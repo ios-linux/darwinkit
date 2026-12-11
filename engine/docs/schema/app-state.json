@@ -1,0 +1,147 @@
+{
+  "$defs": {
+    "AppState": {
+      "properties": {
+        "bundle_id": {
+          "type": "string"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "last_exit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "processes": {
+          "items": {
+            "$ref": "#/$defs/Proc"
+          },
+          "type": "array"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "system": {
+          "description": "not an installed app but a process of the system (SpringBoard, a daemon), found by its launchd label",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "bundle_id",
+        "installed",
+        "running"
+      ],
+      "type": "object"
+    },
+    "Exit": {
+      "properties": {
+        "how": {
+          "description": "\"exit(3)\", \"SIGABRT\", \"SIGKILL\" ...",
+          "type": "string"
+        },
+        "line": {
+          "description": "launchd's line as it is",
+          "type": "string"
+        },
+        "reason": {
+          "description": "why it died, when that was recorded (an abort reason)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "when": {
+          "description": "launchd's time of the line (the phone's clock)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "when",
+        "how",
+        "line"
+      ],
+      "type": "object"
+    },
+    "Proc": {
+      "properties": {
+        "cpu_pct": {
+          "description": "over the last fraction of a second",
+          "format": "double",
+          "type": "number"
+        },
+        "host_pid": {
+          "description": "the Linux pid",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memory_mb": {
+          "format": "double",
+          "type": "number"
+        },
+        "pid": {
+          "description": "the pid inside the phone (Darling's pid namespace)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "description": "foreground, background, suspended, running (no UI reader: not a UIKit process, or not yet)",
+          "type": "string"
+        },
+        "uptime_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "host_pid",
+        "state",
+        "memory_mb",
+        "cpu_pct",
+        "uptime_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim app-state --json`, MCP app_state: what the apps are doing",
+  "properties": {
+    "apps": {
+      "description": "the app asked for, or every running app",
+      "items": {
+        "$ref": "#/$defs/AppState"
+      },
+      "type": "array"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "apps"
+  ],
+  "title": "AppStates",
+  "type": "object"
+}

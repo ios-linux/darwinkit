@@ -1,0 +1,27 @@
+{
+  "run": "47291817411",
+  "source_commit": "0b4a9067aca70e30688384c8edd4b9d6b505811d",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "swift": "6.4.3 (swift-6.4.3-RELEASE)",
+  "sdk": "Privately staged Xcode 27.2 simulator SDK and test support",
+  "runtime": "iOS 27.2 (24B8117)",
+  "fixture": "fixtures/swift-logic-tests",
+  "home_wait_seconds": 222.22,
+  "positive": {
+    "exit": 0,
+    "passed": ["XCTestCounter.testCounterAdvancesWithXCTest", "SwiftTestingCounter.counterAdvancesWithSwiftTesting()"],
+    "skipped": ["SwiftTestingCounter.disabledCase()"],
+    "swift_build_seconds": 121.03,
+    "test_run_seconds": 8.868,
+    "command_wall_seconds": 133.77
+  },
+  "negative": {
+    "exit": 1,
+    "failed": ["SwiftTestingCounter.injectedFailure()"],
+    "assertion": "QUALIFICATION_SWIFT_TESTING_NEGATIVE",
+    "swift_build_seconds": 2.19,
+    "test_run_seconds": 6.548,
+    "command_wall_seconds": 12.42
+  }
+}

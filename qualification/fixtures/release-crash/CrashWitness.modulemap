@@ -1,0 +1,4 @@
+framework module CrashWitness {
+    umbrella header "CrashWitness.h"
+    export *
+}

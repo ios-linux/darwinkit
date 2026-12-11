@@ -1,0 +1,159 @@
+//! The GPU helper (mtlvk) of a boot: one per GPU choice in a state dir (`<state>/mtlvk<key>.{sock,pid,log,gpu}`), shared
+//! by every phone that wants that GPU.
+//!
+//! Its lifetime is its clients'. Killing an mtlvk another phone renders through crashed that phone's metalhostd ->
+//! backboardd -> SpringBoard and every app (a black screen with a spinner for ~30-60 s, open apps lost; software
+//! rendering if no mtlvk came back): a CLI boot, a launcher phone with sharing off, and every non-KEEP boot's exit did
+//! it. Users are the darlingservers whose environment names the socket (X86SIM_MTLVK_SOCKET) and the boots still
+//! starting that were given it (A64_MTLVK_SOCKET: a phone still booting has no darlingserver yet, and stopping the
+//! mtlvk's owner in that window took the booting phone's Metal away). Paths compare resolved (RAM 14): a phone booted
+//! through another root naming the same state dir (a worktree's mirror of symlinks) has a textually different path.
+use super::proc::{self, Proc};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// The helper's key for a GPU choice: MTLVK_DEVICE_ID (the launcher's per-device GPU setting, BootSettings::gpu: auto,
+/// cpu, or a GPU's "<deviceUUID>,<vendor>:<device>"; linux/mtlvk/src/gpus.rs), else MTLVK_DEVICE=<n> (the n-th, in the
+/// Vulkan loader's order). auto: plain mtlvk.sock. A phone switched to another GPU never reuses (or stops) the helper
+/// other phones still render through on the old one; phones share a helper only when they want the same GPU.
+pub fn key(device_id: Option<&str>, device_index: Option<&str>) -> String {
+    match device_id.unwrap_or("auto") {
+        "auto" => device_index.filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).map(|n| format!("-i{n}")).unwrap_or_default(),
+        "cpu" => "-cpu".into(),
+        w => {
+            let id: String = w.split(',').next().unwrap_or("").chars().filter(|c| c.is_ascii_hexdigit() || *c == ':').map(|c| if c == ':' { '-' } else { c.to_ascii_lowercase() }).collect();
+            format!("-{}", &id[..id.len().min(8)])
+        }
+    }
+}
+
+fn with(base: &Path, ext: &str) -> PathBuf {
+    PathBuf::from(format!("{}.{ext}", base.display()))
+}
+
+/// The helper of `base` (<state>/mtlvk<key>) runs and has its socket
+pub fn live(base: &Path) -> Option<u32> {
+    proc::pidfile(&with(base, "pid")).filter(|p| proc::is(*p, "mtlvk") && with(base, "sock").exists())
+}
+
+/// How many phones render through `sock`, besides the one in `own_prefix` (its darlingserver, and its boots)
+pub fn users(sock: &Path, own_prefix: Option<&Path>) -> usize {
+    let mine = |pre: &str| own_prefix.is_some_and(|o| Path::new(pre) == o);
+    Proc::all()
+        .filter(|p| match p.comm().as_str() {
+            "darlingserver" => {
+                let argv = p.argv();
+                !argv.get(1).is_some_and(|pre| mine(pre)) && p.var("X86SIM_MTLVK_SOCKET").is_some_and(|v| proc::same_path(Path::new(&v), sock))
+            }
+            super::COMM => !p.var("A64_DPREFIX").is_some_and(|pre| mine(&pre)) && p.var("A64_MTLVK_SOCKET").is_some_and(|v| proc::same_path(Path::new(&v), sock)),
+            _ => false,
+        })
+        .count()
+}
+
+/// Ends the helper of `base` unless another phone uses it; its files go. `own_prefix`: the phone being stopped or
+/// rebooted (its own container does not count).
+pub fn stop(base: &Path, own_prefix: Option<&Path>) {
+    if let Some(pid) = live(base) {
+        let n = users(&with(base, "sock"), own_prefix);
+        if n > 0 {
+            tracing::info!("keeping mtlvk (pid {pid}): {n} other phone(s) render through it");
+            return;
+        }
+    }
+    if let Some(pid) = proc::pidfile(&with(base, "pid")).filter(|p| proc::is(*p, "mtlvk")) {
+        proc::kill(pid, libc::SIGTERM);
+        for _ in 0..20 {
+            if !proc::is(pid, "mtlvk") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if proc::is(pid, "mtlvk") {
+            proc::kill(pid, libc::SIGKILL);
+        }
+    }
+    for ext in ["pid", "sock", "gpu", "sock.state"] {
+        let _ = std::fs::remove_file(with(base, ext));
+    }
+}
+
+/// Every helper a state dir started (one per GPU it was booted on), each unless another phone uses it
+pub fn stop_all(state: &Path, own_prefix: Option<&Path>) {
+    for pidfile in crate::gpu::pidfiles_in(state) {
+        stop(&pidfile.with_extension(""), own_prefix);
+    }
+}
+
+/// Starts a helper on `base`.sock (log appended or new), not as this process's child: a stop that ends an earlier
+/// boot's children must not take a helper other phones started sharing. Waits up to 5 s for its socket.
+pub fn start(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool) -> Option<u32> {
+    let log = std::fs::OpenOptions::new().create(true).write(true).append(append_log).truncate(!append_log).open(with(base, "log")).ok()?;
+    let mut cmd = Command::new(bin);
+    cmd.arg(with(base, "sock")).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log);
+    let pid = proc::spawn_detached(&mut cmd, true, false).ok()?;
+    let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
+    for _ in 0..50 {
+        if with(base, "sock").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Some(pid)
+}
+
+/// Load 1: the helper comes back if it goes while the phone runs. An mtlvk that ended under a running phone (a stop
+/// from another root that did not see the phone using it, a crash, a host OOM) left metalhostd refusing every client
+/// for good: backboardd and SpringBoard restarted onto software rendering until the phone was rebooted. While this
+/// boot's darlingserver runs and names `base`.sock, a new mtlvk is started on the same socket when none serves it,
+/// inside the 5 s metalhostd retries its connect for after a restart. Every stop path ends mtlvk only when no
+/// darlingserver uses it, so this never races them; it ends with the darlingserver. The helper watched is the one
+/// this phone renders through: its own, or the one it shares (another phone's state dir: a new helper there gets that
+/// dir's pidfile, so its owner's stops treat it as before). Log: <state>/mtlvk-watch.log.
+pub fn watch(bin: &Path, base: &Path, prefix: &Path, env: &[(String, String)], log: &Path) {
+    let ds = (0..180).find_map(|i| {
+        if i > 0 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        super::container::darlingserver(prefix)
+    });
+    let Some(ds) = ds else { return };
+    let sock = with(base, "sock");
+    crate::log::to_file("mtlvk", log, true);
+    let _c = crate::log::component("mtlvk");
+    while proc::is(ds, "darlingserver") {
+        std::thread::sleep(Duration::from_secs(1));
+        if live(base).is_some() {
+            continue;
+        }
+        if Proc(ds).var("X86SIM_MTLVK_SOCKET").as_deref() != Some(&*sock.to_string_lossy()) {
+            return;
+        }
+        // a boot of this state dir may be starting one right now
+        std::thread::sleep(Duration::from_millis(300));
+        if live(base).is_some() {
+            continue;
+        }
+        tracing::warn!("mtlvk gone under a running phone (pid {:?}, {}): starting a new one", proc::pidfile(&with(base, "pid")), sock.display());
+        let _ = std::fs::remove_file(&sock);
+        start(bin, base, env, true);
+        match live(base) {
+            Some(p) => tracing::info!("mtlvk up (pid {p})"),
+            None => tracing::warn!("mtlvk did not start"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn keys() {
+        use super::key;
+        assert_eq!(key(None, None), "");
+        assert_eq!(key(Some("auto"), Some("1")), "-i1");
+        assert_eq!(key(Some("auto"), Some("x")), "");
+        assert_eq!(key(Some("cpu"), None), "-cpu");
+        assert_eq!(key(Some("AB12:CD34-ef,1002:15bf"), None), "-ab12-cd3");
+    }
+}

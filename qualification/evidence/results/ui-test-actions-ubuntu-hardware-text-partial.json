@@ -1,0 +1,12 @@
+{
+  "run": "47307476268",
+  "source_commit": "048c80c1659c27a010b8b4037df984962dd96235",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "native_field": {"id": "keyboard-input", "role": "textfield", "focused_before_typing": true},
+  "hardware_text_action_reached_expected_ui": true,
+  "expected_label_asserted_before_return": "Typed: Synthetic sample",
+  "return": {"status": 422, "code": "element_not_actionable", "reason": "The driver did not observe a qualifying focused field before sending Return"},
+  "scope": "Workflow failed at the Return action after the UIKit typed-label assertion completed"
+}

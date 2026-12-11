@@ -1,0 +1,159 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47471562642",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47471562642/artifacts/15912248919",
+  "qualification": "verified",
+  "runner": "Standard Ubuntu x86-64 with patched xcross v2.1.3 and x86Sim v0.11.0",
+  "runtime": "iOS 27.2 build 24B8117, iPhone 17 Pro",
+  "fixture_manifest_sha256": "07ef8a168eb3caf6c09536b30852b520639cd1a3d2ef2af678a69be9856d572e",
+  "apple_reference_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47463032817",
+  "gradle_mirror_init_sha256": "1c585bbe54a2d457a7c4f8830d8d97272369f2bf5d21caceacb8e78e02ae8e5d",
+  "xcross_build_seconds": 491.36,
+  "install_seconds": 23.72,
+  "launch_command_seconds": 4.15,
+  "launch_label_wait_seconds": 30.052,
+  "job_occupancy_seconds": 1395,
+  "gesture_arguments": [
+    {
+      "command": "pointer.drag",
+      "arguments": {
+        "x": 36,
+        "y": 132,
+        "end_x": 74,
+        "end_y": 132,
+        "hold_ms": 110,
+        "duration_ms": 450,
+        "settle": "off"
+      }
+    },
+    {
+      "command": "pointer.drag",
+      "arguments": {
+        "x": 74,
+        "y": 132,
+        "end_x": 36,
+        "end_y": 132,
+        "hold_ms": 110,
+        "duration_ms": 450,
+        "settle": "off"
+      }
+    }
+  ],
+  "observations": [
+    {
+      "label": "Compose switch state off, UIKit events 0",
+      "native_control": {
+        "id": "e11",
+        "role": "switch",
+        "label": "Embedded UIKit switch",
+        "value": "0",
+        "password": false,
+        "bounds": {
+          "x": 24,
+          "y": 118,
+          "width": 63,
+          "height": 28
+        },
+        "visible": true,
+        "enabled": true,
+        "focused": false,
+        "selected": false,
+        "owner_app": "org.ioslinuxqualification.compose",
+        "accessibility_id": "embedded-uikit-switch"
+      },
+      "action_to_native_state_ms": 927.417,
+      "screenshot": {
+        "size": [
+          402,
+          874
+        ],
+        "center_rgb": [
+          223,
+          231,
+          250
+        ],
+        "sha256": "82e3902cbef77b83779e21be5aa025bff96c89c1e353fc9c547eb25c4ad376ea"
+      },
+      "pointer_action": null,
+      "pointer_hold_ms": null
+    },
+    {
+      "label": "Compose switch state on, UIKit events 1",
+      "native_control": {
+        "id": "e11",
+        "role": "switch",
+        "label": "Embedded UIKit switch",
+        "value": "1",
+        "password": false,
+        "bounds": {
+          "x": 24,
+          "y": 118,
+          "width": 63,
+          "height": 28
+        },
+        "visible": true,
+        "enabled": true,
+        "focused": false,
+        "selected": false,
+        "owner_app": "org.ioslinuxqualification.compose",
+        "accessibility_id": "embedded-uikit-switch"
+      },
+      "action_to_native_state_ms": 3228.197,
+      "screenshot": {
+        "size": [
+          402,
+          874
+        ],
+        "center_rgb": [
+          197,
+          235,
+          201
+        ],
+        "sha256": "01b131057f24db5332acdef2538494eaf0a1812a7033d2b75f62bae12a644580"
+      },
+      "pointer_action": "pointer.drag",
+      "pointer_hold_ms": 110
+    },
+    {
+      "label": "Compose switch state off, UIKit events 2",
+      "native_control": {
+        "id": "e11",
+        "role": "switch",
+        "label": "Embedded UIKit switch",
+        "value": "0",
+        "password": false,
+        "bounds": {
+          "x": 24,
+          "y": 118,
+          "width": 63,
+          "height": 28
+        },
+        "visible": true,
+        "enabled": true,
+        "focused": false,
+        "selected": false,
+        "owner_app": "org.ioslinuxqualification.compose",
+        "accessibility_id": "embedded-uikit-switch"
+      },
+      "action_to_native_state_ms": 4078.311,
+      "screenshot": {
+        "size": [
+          402,
+          874
+        ],
+        "center_rgb": [
+          223,
+          231,
+          250
+        ],
+        "sha256": "fff407c1aa527397bb3876543fa2e72b8e2955b62f1adb2562d64f3821dd01d1"
+      },
+      "pointer_action": "pointer.drag",
+      "pointer_hold_ms": 110
+    }
+  ],
+  "screenshots": {
+    "0-off": "evidence/screenshots/ubuntu-27-2-compose-uikit-switch-drag-0-off.png",
+    "1-on": "evidence/screenshots/ubuntu-27-2-compose-uikit-switch-drag-1-on.png",
+    "2-off": "evidence/screenshots/ubuntu-27-2-compose-uikit-switch-drag-2-off.png"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47403020131",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47403020131/artifacts/15879017945",
+  "outcome": "failed",
+  "ios_simulator_build": "24B8117",
+  "both_fixture_installs_completed": true,
+  "primary_boot_seconds": 201,
+  "peer_boot_seconds": 241,
+  "primary_restart_seconds": 165,
+  "failing_command": "xcrun simctl get_app_container",
+  "timeout_seconds": 35,
+  "discovery_started": false,
+  "next_attempt": "Resolve each fixture container while only that guest is booted and reuse the paths during simultaneous execution."
+}

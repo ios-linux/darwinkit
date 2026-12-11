@@ -1,0 +1,131 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357973034",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357973034/artifacts/15854611160",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357973034/artifacts/15853199572"
+  ],
+  "result": "verified",
+  "sdk": "27.2",
+  "fixture": "fixtures/swiftui/Qualification.xcodeproj",
+  "ubuntu_engine": "xcbuild from x86Sim v0.11.0",
+  "macos_engine": "Xcode 27.2 (27B52)",
+  "ubuntu_job_wall_seconds": 969,
+  "macos_job_wall_seconds": 89,
+  "private_initial_sdk_staging": true,
+  "stages": {
+    "ubuntu": [
+      {
+        "stage": "clean-debug",
+        "configuration": "Debug",
+        "seconds": "53.08",
+        "swift_or_link_log_lines": "2",
+        "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+        "executable_sha256": "ae0d5f1ef2620f93b49d3da3c33779f2b0e2e07628e91600f36f6762a5447221",
+        "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030",
+        "implementation_file": "Qualification",
+        "implementation_sha256": "ae0d5f1ef2620f93b49d3da3c33779f2b0e2e07628e91600f36f6762a5447221"
+      },
+      {
+        "stage": "no-change",
+        "configuration": "Debug",
+        "seconds": "0.01",
+        "swift_or_link_log_lines": "0",
+        "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+        "executable_sha256": "ae0d5f1ef2620f93b49d3da3c33779f2b0e2e07628e91600f36f6762a5447221",
+        "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030",
+        "implementation_file": "Qualification",
+        "implementation_sha256": "ae0d5f1ef2620f93b49d3da3c33779f2b0e2e07628e91600f36f6762a5447221"
+      },
+      {
+        "stage": "swift-change",
+        "configuration": "Debug",
+        "seconds": "0.87",
+        "swift_or_link_log_lines": "2",
+        "source_sha256": "cdacdbd587bc8dd7bd3e9d7292d9e60dbbdf5a3aab513e0ede5acd9610f977c2",
+        "executable_sha256": "1993a83e432cfffbf68ea238260e01f8fa6e9214b04c1b3279cfab08aa138874",
+        "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030",
+        "implementation_file": "Qualification",
+        "implementation_sha256": "1993a83e432cfffbf68ea238260e01f8fa6e9214b04c1b3279cfab08aa138874"
+      },
+      {
+        "stage": "resource-change",
+        "configuration": "Debug",
+        "seconds": "0.01",
+        "swift_or_link_log_lines": "0",
+        "source_sha256": "cdacdbd587bc8dd7bd3e9d7292d9e60dbbdf5a3aab513e0ede5acd9610f977c2",
+        "executable_sha256": "1993a83e432cfffbf68ea238260e01f8fa6e9214b04c1b3279cfab08aa138874",
+        "resource_sha256": "93d695f7fe72c1a1d425196d8528920f64fd9860dc8870592127033dd7d500ee",
+        "implementation_file": "Qualification",
+        "implementation_sha256": "1993a83e432cfffbf68ea238260e01f8fa6e9214b04c1b3279cfab08aa138874"
+      },
+      {
+        "stage": "clean-release",
+        "configuration": "Release",
+        "seconds": "4.19",
+        "swift_or_link_log_lines": "2",
+        "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+        "executable_sha256": "d60f943106a635df5b72cf357aea829c45e31c47836e09fe7a86a428772e9b94",
+        "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030",
+        "implementation_file": "Qualification",
+        "implementation_sha256": "d60f943106a635df5b72cf357aea829c45e31c47836e09fe7a86a428772e9b94"
+      }
+    ],
+    "macos": [
+      {
+        "stage": "clean-debug",
+        "configuration": "Debug",
+        "seconds": "35.59",
+        "swift_or_link_log_lines": "6",
+        "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+        "executable_sha256": "17e28344127da780b25838eb5e4947ccac420f455e9bf0f29a9a8e55f6965e3a",
+        "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030",
+        "implementation_file": "Qualification.debug.dylib",
+        "implementation_sha256": "bcf403df1ae627e7d126b47f16e4588842acc45a9e08f4f44b276dda9d93af13"
+      },
+      {
+        "stage": "no-change",
+        "configuration": "Debug",
+        "seconds": "3.52",
+        "swift_or_link_log_lines": "0",
+        "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+        "executable_sha256": "17e28344127da780b25838eb5e4947ccac420f455e9bf0f29a9a8e55f6965e3a",
+        "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030",
+        "implementation_file": "Qualification.debug.dylib",
+        "implementation_sha256": "bcf403df1ae627e7d126b47f16e4588842acc45a9e08f4f44b276dda9d93af13"
+      },
+      {
+        "stage": "swift-change",
+        "configuration": "Debug",
+        "seconds": "6.12",
+        "swift_or_link_log_lines": "5",
+        "source_sha256": "cdacdbd587bc8dd7bd3e9d7292d9e60dbbdf5a3aab513e0ede5acd9610f977c2",
+        "executable_sha256": "17e28344127da780b25838eb5e4947ccac420f455e9bf0f29a9a8e55f6965e3a",
+        "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030",
+        "implementation_file": "Qualification.debug.dylib",
+        "implementation_sha256": "dcc2646d082e17705d373ff2322bcca2992dcd5f2f602d969d5d0fe02ddd70a9"
+      },
+      {
+        "stage": "resource-change",
+        "configuration": "Debug",
+        "seconds": "2.74",
+        "swift_or_link_log_lines": "0",
+        "source_sha256": "cdacdbd587bc8dd7bd3e9d7292d9e60dbbdf5a3aab513e0ede5acd9610f977c2",
+        "executable_sha256": "17e28344127da780b25838eb5e4947ccac420f455e9bf0f29a9a8e55f6965e3a",
+        "resource_sha256": "93d695f7fe72c1a1d425196d8528920f64fd9860dc8870592127033dd7d500ee",
+        "implementation_file": "Qualification.debug.dylib",
+        "implementation_sha256": "dcc2646d082e17705d373ff2322bcca2992dcd5f2f602d969d5d0fe02ddd70a9"
+      },
+      {
+        "stage": "clean-release",
+        "configuration": "Release",
+        "seconds": "13.23",
+        "swift_or_link_log_lines": "4",
+        "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+        "executable_sha256": "aed0bcaf608139e488b37f6b1038d39e0cf0c011dad78f39d986722fc88e03ba",
+        "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030",
+        "implementation_file": "Qualification",
+        "implementation_sha256": "aed0bcaf608139e488b37f6b1038d39e0cf0c011dad78f39d986722fc88e03ba"
+      }
+    ]
+  }
+}

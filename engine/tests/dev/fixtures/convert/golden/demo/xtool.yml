@@ -1,0 +1,8 @@
+version: 1
+bundleID: net.example.demo
+product: DemoApp
+infoPath: Info.plist
+extensions:
+  - product: DemoWidget
+    bundleID: net.example.demo.widget
+    infoPath: DemoWidget-Info.plist

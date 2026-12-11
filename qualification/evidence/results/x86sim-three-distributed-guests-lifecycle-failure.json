@@ -1,0 +1,18 @@
+{
+  "run": "47301571944",
+  "source_commit": "b980967dd42a40391c21692f6689f081e7d96b6c",
+  "runner": "Three GitHub-hosted Ubuntu 24.04 x86-64 runners",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "boot_variant": "no-watchdog",
+  "distinct_runner_hashes": 3,
+  "matching_fixture_source": true,
+  "readiness_skew_seconds": 441,
+  "all_runners_verified_native_uikit_before_barrier": true,
+  "jobs": [
+    {"slot": 1, "ready_at_utc": "09:11:15", "barrier_released_at_utc": "09:11:19", "authenticated_uikit_transition": "0 -> 1"},
+    {"slot": 2, "ready_at_utc": "09:03:54", "barrier_released_at_utc": "09:11:23", "authenticated_uikit_transition": "0 -> 1"},
+    {"slot": 3, "ready_at_utc": "09:05:28", "barrier_released_at_utc": "09:11:19", "failed_operation": "app.terminate", "http_status": 503, "error": "backend_failed"}
+  ],
+  "workflow_outcome": "failed"
+}

@@ -1,0 +1,270 @@
+{
+  "$defs": {
+    "ChunkStatus": {
+      "properties": {
+        "blocks": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "feature": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hot_blocks": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reasons": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "slot_mb": {
+          "format": "double",
+          "type": "number"
+        },
+        "state": {
+          "description": "\"up-to-date\" | \"stale\" | \"missing\" | \"failed\" (its build failed with this key: left out, translated live,\nretried when the key changes or by `update --only NAME --force`)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "state",
+        "reasons",
+        "hot_blocks",
+        "blocks",
+        "bytes",
+        "slot_mb",
+        "feature"
+      ],
+      "type": "object"
+    },
+    "CodegenSource": {
+      "description": "Where the codegen version came from, for status lines.",
+      "oneOf": [
+        {
+          "const": "Translator",
+          "description": "read from the installed libarm64jit.so (its g_build's initial value)",
+          "type": "string"
+        },
+        {
+          "const": "Source",
+          "description": "kCodegenVersion in linux/arm64jit/jitcache.cpp (no readable translator)",
+          "type": "string"
+        },
+        {
+          "const": "Builtin",
+          "description": "compiled into this program",
+          "type": "string"
+        }
+      ]
+    },
+    "Kind": {
+      "oneOf": [
+        {
+          "const": "Cache",
+          "description": "a dylib of the dyld shared cache (system tier)",
+          "type": "string"
+        },
+        {
+          "const": "Placed",
+          "description": "a placed Mach-O of the runtime (system tier)",
+          "type": "string"
+        },
+        {
+          "const": "App",
+          "description": "a placed app executable from a device's Containers/ (app tier)",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim aot status --json`: the pre-translated image of a runtime and its chunks",
+  "properties": {
+    "budget_mb": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "cache_uuid": {
+      "type": "string"
+    },
+    "chunks": {
+      "items": {
+        "$ref": "#/$defs/ChunkStatus"
+      },
+      "type": "array"
+    },
+    "codegen": {
+      "description": "the installed translator's codegen version (and where it was read): keys and the image name follow it",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "codegen_source": {
+      "$ref": "#/$defs/CodegenSource"
+    },
+    "coverage_low": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "dropped": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "failed": {
+      "default": 0,
+      "description": "chunks whose build failed with their current key (left out until the key changes; not counted as stale)",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "hot_blocks": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "image": {
+      "type": "string"
+    },
+    "image_chunks": {
+      "default": 0,
+      "description": "chunks in the image on disk (0: none), and a warning when that is far fewer than the plan wants",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "image_current": {
+      "description": "the image on disk was assembled from exactly the up-to-date chunks",
+      "type": "boolean"
+    },
+    "image_mb": {
+      "description": "MB of code in the image on disk (0: none) and what that leaves each process's code cache for its own code;\nroom_low: under FULL_LIVE_ROOM_MB (busy apps continue in the overflow region; a full build trims the image)",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "image_present": {
+      "type": "boolean"
+    },
+    "key_scheme": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "missing": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "process_room_mb": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "room_low": {
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "scope": {
+      "type": "string"
+    },
+    "stale": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "total": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "training_files": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "translator_behind": {
+      "description": "the installed translator is older than the checkout's source (a note: it still uses its own images)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "translator_key_scheme": {
+      "description": "what the installed translator puts in a cache key (key::TranslatorFacts; None: not readable) and what this\nprogram's image and chunk names hold (key::KEY_SCHEME)",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "translator_mismatch": {
+      "description": "the installed translator can't use the image this program names (image_current is false then): why, with the fix",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "up_to_date": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "cache_uuid",
+    "image",
+    "image_present",
+    "image_current",
+    "scope",
+    "budget_mb",
+    "total",
+    "up_to_date",
+    "stale",
+    "missing",
+    "failed",
+    "dropped",
+    "training_files",
+    "hot_blocks",
+    "codegen",
+    "codegen_source",
+    "translator_key_scheme",
+    "key_scheme",
+    "image_mb",
+    "process_room_mb",
+    "room_low",
+    "image_chunks",
+    "chunks"
+  ],
+  "title": "Status",
+  "type": "object"
+}

@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415664695",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415664695/artifacts/15885429553",
+  "qualification": "partial",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "saved_base_verified": "ci-base",
+  "admission_observations": 43,
+  "first_load_1m": 18.77,
+  "last_load_1m": 0.02,
+  "host_cpus": 4,
+  "error": "gawk: cannot use builtin load as variable name",
+  "official_pool_boot_invoked": false
+}

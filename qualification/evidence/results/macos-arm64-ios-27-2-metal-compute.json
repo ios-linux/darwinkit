@@ -1,0 +1,31 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47471918847",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47471918847/artifacts/15912731047",
+  "qualification": "verified",
+  "host": "Standard GitHub Actions macOS ARM64 xcode-27 runner image 20261123.0387.2",
+  "toolchain": "Xcode 27.2 build 27B52, iOS simulator SDK 27.2 build 24B8118, Apple Swift 6.4.2",
+  "simulator_runtime": "iOS 27.2 build 24B8117, iPhone 17 Pro",
+  "source_manifest_sha256": "638c6a21f023a5c0743450dfce64ef548737f17fd42060e1e37c5bf8367b33e3",
+  "source_files": {
+    "fixtures/xtool-probe/Sources/QualificationProbe/QualificationApp.swift": "da02511003c92cf5e9abae3b797fc738c51483e323ce25e80b2a9b9066bf6e95",
+    "fixtures/xtool-probe/Sources/QualificationProbe/MetalQualification.swift": "7dcfc130b6e6205f600ea2059349af915cd48967f14cd4fbfb56184780fa1e0e"
+  },
+  "metal": {
+    "elapsedSeconds": 1.9680667916668426,
+    "status": "passed",
+    "stage": "readback",
+    "values": [
+      "01234567",
+      "10325476",
+      "23016745",
+      "32107654"
+    ],
+    "device": "Apple iOS simulator GPU"
+  },
+  "xcode_swift_build_seconds": 6.34,
+  "boot_wall_seconds": 184,
+  "install_wall_seconds": 188,
+  "launch_to_observation_wall_seconds": 11,
+  "job_occupancy_seconds": 474,
+  "screenshot": "evidence/screenshots/macos-arm64-ios-27-2-metal-compute.png"
+}

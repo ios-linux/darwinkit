@@ -1,0 +1,71 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47348928643",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47348928643/artifacts/15850124505",
+  "result": "failed",
+  "source_commit": "d06a7ec",
+  "target_duration_seconds": 1800,
+  "last_successful_observation_seconds": 120,
+  "first_failed_observation_seconds": 150,
+  "samples": [
+    {
+      "scheduled_seconds": 30,
+      "elapsed_seconds": 33.29,
+      "observation_seconds": 3.29,
+      "backend_total_ms": 3287.49,
+      "cli_and_parse_ms": 3287.43,
+      "x86sim_reported_ms": 3203,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": 6218672,
+      "host_swap_free_kib": 0,
+      "host_load_1m": 14.58056640625
+    },
+    {
+      "scheduled_seconds": 60,
+      "elapsed_seconds": 60.362,
+      "observation_seconds": 0.362,
+      "backend_total_ms": 356.51,
+      "cli_and_parse_ms": 356.45,
+      "x86sim_reported_ms": 252,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": 6007836,
+      "host_swap_free_kib": 0,
+      "host_load_1m": 12.39697265625
+    },
+    {
+      "scheduled_seconds": 90,
+      "elapsed_seconds": 95.023,
+      "observation_seconds": 5.023,
+      "backend_total_ms": 5019.21,
+      "cli_and_parse_ms": 5019.15,
+      "x86sim_reported_ms": 4962,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": 5331452,
+      "host_swap_free_kib": 0,
+      "host_load_1m": 10.5517578125
+    },
+    {
+      "scheduled_seconds": 120,
+      "elapsed_seconds": 120.144,
+      "observation_seconds": 0.144,
+      "backend_total_ms": 118.47,
+      "cli_and_parse_ms": 118.42,
+      "x86sim_reported_ms": 45,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": 8561724,
+      "host_swap_free_kib": 0,
+      "host_load_1m": 9.86279296875
+    }
+  ],
+  "snapshot_diagnostic": {
+    "command": "tree.snapshot",
+    "status": 503,
+    "code": "backend_failed",
+    "failure": null,
+    "backend_reason": null,
+    "elapsed_seconds": 0.523
+  },
+  "kernel_llvmpipe_fault_utc": "14:11:10",
+  "mtlvk_restarted_utc": "14:11:19",
+  "guest_app_sigkill_utc": "14:12:03.021640",
+  "software_compositing_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47352020719"
+}

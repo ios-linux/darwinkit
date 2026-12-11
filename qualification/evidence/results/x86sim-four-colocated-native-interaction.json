@@ -1,0 +1,278 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47390747396",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47390747396/artifacts/15874205255",
+  "qualification": "verified",
+  "host": "standard Ubuntu 24.04 x86-64, four logical CPUs",
+  "configuration": "x86Sim v0.11.0, iOS 27.2, iPhone 17 Pro, software compositor",
+  "checks": {
+    "qualification": {
+      "authenticated_client_exit": 0,
+      "verification": {
+        "execution": "real-ios-guest",
+        "loopback_auth": "verified",
+        "outside_bundle": "denied",
+        "driver": "ios_x86sim",
+        "device": "qualification",
+        "interaction": "Qualification count: 0 -> 1",
+        "excluded_ocr_nodes_in_initial_tree": 0
+      },
+      "interval": {
+        "earliest_start_utc": "2026-12-04T18:18:29+00:00",
+        "started_utc": "2026-12-04T18:18:29.117305+00:00",
+        "finished_utc": "2026-12-04T18:18:29.957096+00:00",
+        "tap_seconds": 0.505,
+        "screenshot_seconds": 0.3346
+      },
+      "screenshot": true
+    },
+    "qualification-peer": {
+      "authenticated_client_exit": 0,
+      "verification": {
+        "execution": "real-ios-guest",
+        "loopback_auth": "verified",
+        "outside_bundle": "denied",
+        "driver": "ios_x86sim",
+        "device": "qualification-peer",
+        "interaction": "Qualification count: 0 -> 1",
+        "excluded_ocr_nodes_in_initial_tree": 0
+      },
+      "interval": {
+        "earliest_start_utc": "2026-12-04T18:18:29+00:00",
+        "started_utc": "2026-12-04T18:18:29.136814+00:00",
+        "finished_utc": "2026-12-04T18:18:30.121847+00:00",
+        "tap_seconds": 0.698,
+        "screenshot_seconds": 0.2867
+      },
+      "screenshot": true,
+      "initial_admission": {
+        "schema": 1,
+        "ok": false,
+        "reasons": [
+          "load 19.9, a boot needs it under 16.0 (X86SIM_MAX_LOAD=4x, 4 CPUs)"
+        ]
+      },
+      "start_and_home_wait_seconds": [
+        16.7,
+        240.25
+      ]
+    },
+    "qualification-third": {
+      "authenticated_client_exit": 0,
+      "verification": {
+        "execution": "real-ios-guest",
+        "loopback_auth": "verified",
+        "outside_bundle": "denied",
+        "driver": "ios_x86sim",
+        "device": "qualification-third",
+        "interaction": "Qualification count: 0 -> 1",
+        "excluded_ocr_nodes_in_initial_tree": 0
+      },
+      "interval": {
+        "earliest_start_utc": "2026-12-04T18:18:29+00:00",
+        "started_utc": "2026-12-04T18:18:29.164269+00:00",
+        "finished_utc": "2026-12-04T18:18:30.066784+00:00",
+        "tap_seconds": 0.575,
+        "screenshot_seconds": 0.3271
+      },
+      "screenshot": true,
+      "initial_admission": {
+        "schema": 1,
+        "ok": true,
+        "reasons": []
+      },
+      "start_and_home_wait_seconds": [
+        0.51,
+        302.32
+      ]
+    },
+    "qualification-fourth": {
+      "authenticated_client_exit": 0,
+      "verification": {
+        "execution": "real-ios-guest",
+        "loopback_auth": "verified",
+        "outside_bundle": "denied",
+        "driver": "ios_x86sim",
+        "device": "qualification-fourth",
+        "interaction": "Qualification count: 0 -> 1",
+        "excluded_ocr_nodes_in_initial_tree": 0
+      },
+      "interval": {
+        "earliest_start_utc": "2026-12-04T18:18:29+00:00",
+        "started_utc": "2026-12-04T18:18:29.153888+00:00",
+        "finished_utc": "2026-12-04T18:18:30.035818+00:00",
+        "tap_seconds": 0.544,
+        "screenshot_seconds": 0.3373
+      },
+      "screenshot": true,
+      "initial_admission": {
+        "schema": 1,
+        "ok": true,
+        "reasons": []
+      },
+      "start_and_home_wait_seconds": [
+        0.94,
+        312.35
+      ]
+    }
+  },
+  "isolated_data_container_path_sha256": {
+    "qualification": "028d0104c0cabdd92891740de013c3b8bd7bf517b00e448ac3c967d20edc3d68",
+    "qualification-peer": "90a7c829ae7d84f5f8c87c9c1485e5210554e62ae933ad771993b82f49f4a53f",
+    "qualification-third": "8c66723024e72491cd062f05deac5a2381065a48f3095162c9d0cdd200d12266",
+    "qualification-fourth": "0bc4819a1e778f99abd48cc477083b6845ddf78aff7a1be713b0df889aacb6df"
+  },
+  "common_tap_to_state_overlap_ms": 458.036,
+  "common_complete_interaction_overlap_ms": 792.827,
+  "resource_samples": {
+    "one-device": {
+      "slice_counters": {
+        "MemoryCurrent": "12769382400",
+        "MemoryPeak": "12884905984",
+        "MemorySwapCurrent": "0",
+        "CPUUsageNSec": "1406033716000",
+        "MemoryMax": "13958643712"
+      },
+      "x86sim_limits": {
+        "schema": 1,
+        "limits": {
+          "max_devices": 4,
+          "count_watches": true,
+          "min_free_mb": 5120,
+          "max_load": 16.0,
+          "total_mem_max": "13G",
+          "device_swap": false,
+          "device_swap_why": "auto: disk swap /swapfile active (zram only lets devices swap)",
+          "settings": {
+            "X86SIM_COUNT_WATCHES": "1",
+            "X86SIM_DEVICE_SWAP": "auto",
+            "X86SIM_MAX_DEVICES": "4",
+            "X86SIM_MAX_LOAD": "4x",
+            "X86SIM_MIN_FREE_MEM": "5G",
+            "X86SIM_TOTAL_MEM_MAX": "13G"
+          }
+        },
+        "usage": {
+          "devices": 1,
+          "running": [
+            "qualification"
+          ],
+          "starting": [],
+          "watches": [],
+          "mem_available_mb": 8013,
+          "load1": 19.9,
+          "nproc": 4,
+          "slice": {
+            "memory_current": 12775362560,
+            "memory_max": 13958643712
+          }
+        },
+        "can_boot": false,
+        "reasons": [
+          "load 19.9, a boot needs it under 16.0 (X86SIM_MAX_LOAD=4x, 4 CPUs)"
+        ]
+      }
+    },
+    "four-devices": {
+      "slice_counters": {
+        "MemoryCurrent": "13152739328",
+        "MemoryPeak": "13958799360",
+        "MemorySwapCurrent": "0",
+        "CPUUsageNSec": "4379041981000",
+        "MemoryMax": "13958643712"
+      },
+      "x86sim_limits": {
+        "schema": 1,
+        "limits": {
+          "max_devices": 4,
+          "count_watches": true,
+          "min_free_mb": 5120,
+          "max_load": 16.0,
+          "total_mem_max": "13G",
+          "device_swap": false,
+          "device_swap_why": "auto: disk swap /swapfile active (zram only lets devices swap)",
+          "settings": {
+            "X86SIM_COUNT_WATCHES": "1",
+            "X86SIM_DEVICE_SWAP": "auto",
+            "X86SIM_MAX_DEVICES": "4",
+            "X86SIM_MAX_LOAD": "4x",
+            "X86SIM_MIN_FREE_MEM": "5G",
+            "X86SIM_TOTAL_MEM_MAX": "13G"
+          }
+        },
+        "usage": {
+          "devices": 4,
+          "running": [
+            "qualification",
+            "qualification-fourth",
+            "qualification-peer",
+            "qualification-third"
+          ],
+          "starting": [],
+          "watches": [],
+          "mem_available_mb": 7287,
+          "load1": 14.64,
+          "nproc": 4,
+          "slice": {
+            "memory_current": 13158584320,
+            "memory_max": 13958643712
+          }
+        },
+        "can_boot": false,
+        "reasons": [
+          "4 of 4 devices running (X86SIM_MAX_DEVICES): qualification, qualification-fourth, qualification-peer, qualification-third"
+        ]
+      }
+    },
+    "final": {
+      "slice_counters": {
+        "MemoryCurrent": "12221710336",
+        "MemoryPeak": "13958799360",
+        "MemorySwapCurrent": "0",
+        "CPUUsageNSec": "5198315484000",
+        "MemoryMax": "13958643712"
+      },
+      "x86sim_limits": {
+        "schema": 1,
+        "limits": {
+          "max_devices": 4,
+          "count_watches": true,
+          "min_free_mb": 5120,
+          "max_load": 16.0,
+          "total_mem_max": "13G",
+          "device_swap": false,
+          "device_swap_why": "auto: disk swap /swapfile active (zram only lets devices swap)",
+          "settings": {
+            "X86SIM_COUNT_WATCHES": "1",
+            "X86SIM_DEVICE_SWAP": "auto",
+            "X86SIM_MAX_DEVICES": "4",
+            "X86SIM_MAX_LOAD": "4x",
+            "X86SIM_MIN_FREE_MEM": "5G",
+            "X86SIM_TOTAL_MEM_MAX": "13G"
+          }
+        },
+        "usage": {
+          "devices": 4,
+          "running": [
+            "qualification",
+            "qualification-fourth",
+            "qualification-peer",
+            "qualification-third"
+          ],
+          "starting": [],
+          "watches": [],
+          "mem_available_mb": 7216,
+          "load1": 10.59,
+          "nproc": 4,
+          "slice": {
+            "memory_current": 12223463424,
+            "memory_max": 13958643712
+          }
+        },
+        "can_boot": false,
+        "reasons": [
+          "4 of 4 devices running (X86SIM_MAX_DEVICES): qualification, qualification-fourth, qualification-peer, qualification-third"
+        ]
+      }
+    }
+  }
+}

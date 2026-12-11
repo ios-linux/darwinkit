@@ -1,0 +1,9 @@
+gradle.beforeProject { project ->
+    if (project.path == ':native:kotlin-native-utils') {
+        project.tasks.register('exportXtoolUtils', Copy) {
+            from(project.tasks.named('jar').flatMap { it.archiveFile })
+            into(System.getenv('XTOOL_WORK'))
+            rename { 'patched-utils.jar' }
+        }
+    }
+}

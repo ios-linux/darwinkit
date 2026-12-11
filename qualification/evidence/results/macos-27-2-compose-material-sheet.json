@@ -1,0 +1,105 @@
+{
+  "qualification": "verified",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462234637",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462234637/artifacts/15908517873",
+  "source_revision": "1051f70010cc00e25eb69ab9eda61f72fb5ad42c",
+  "fixture_source_manifest_sha256": "34edcce922ef0c7ecfcbf0cfbf3deb3639ad08d749d85058b57e34f2db3ef850",
+  "runner": "Standard macOS ARM64 with Xcode 27.2 build 27B52",
+  "runtime": "iOS 27.2 build 24B8117",
+  "compose": "1.9.3 with Material 3 version 1.9.0",
+  "automation_backend": "AXe 2.1.1 one-shot via authenticated ui-test-actions",
+  "job_occupancy_seconds": 967,
+  "launch_to_startup_marker_seconds": 20,
+  "samples": [
+    {
+      "stage": "initial",
+      "labels": [
+        "Open Compose sheet",
+        "Sheet choices applied 0, dismissed 0"
+      ],
+      "action_to_native_state_ms": 14404.337,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.0,
+        "lower_background_color_fraction": 1.0,
+        "sha256": "55ed0e33f705ab105c53b75db9af70b229f5a3cbfc7d91dc53d4620f3901494c"
+      }
+    },
+    {
+      "stage": "open",
+      "labels": [
+        "Compose sheet choices",
+        "Apply sample"
+      ],
+      "action_to_native_state_ms": 6773.97,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.6583,
+        "lower_background_color_fraction": 0.0,
+        "sha256": "e81b498316a811c6f05b63b3f4ccb76090f6316da1883c94e1dc4c6a0cc6f8b0"
+      }
+    },
+    {
+      "stage": "apply",
+      "labels": [
+        "Open Compose sheet",
+        "Sheet choices applied 1, dismissed 0"
+      ],
+      "action_to_native_state_ms": 6541.308,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.0,
+        "lower_background_color_fraction": 1.0,
+        "sha256": "d1d83cf456b7d00c96fb08f1ccae10b758183c1b1c2b8cfcb442e1a7a92dd17a"
+      }
+    },
+    {
+      "stage": "reopen",
+      "labels": [
+        "Compose sheet choices",
+        "Apply sample"
+      ],
+      "action_to_native_state_ms": 3937.068,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.6583,
+        "lower_background_color_fraction": 0.0,
+        "sha256": "cfa60325e529280139997181e91300bff0874b1ec12d93652e4c889ac23970d8"
+      }
+    },
+    {
+      "stage": "dismiss",
+      "labels": [
+        "Open Compose sheet",
+        "Sheet choices applied 1, dismissed 1"
+      ],
+      "action_to_native_state_ms": 2083.507,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.0,
+        "lower_background_color_fraction": 1.0,
+        "sha256": "f95bc83eeaea19f36348f14e81c8d4999782e9b1d2abec159bee87cf04f5a95f"
+      }
+    }
+  ],
+  "preserved_screenshots": [
+    "evidence/screenshots/macos-27-2-compose-material-sheet-open.png",
+    "evidence/screenshots/macos-27-2-compose-material-sheet-dismissed.png"
+  ],
+  "scope": "One passing Apple reference. The Ubuntu source-matched qualification is tracked separately until it produces equivalent native states and frame evidence."
+}

@@ -1,0 +1,36 @@
+{
+  "framework_compilation_host": "standard macOS ARM64",
+  "swift_compilation_and_final_link_host": "standard Ubuntu x86-64",
+  "framework_producer_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47381791898",
+  "framework_archive_bytes": 13079703,
+  "framework_archive_sha256": "50d11defe821fbad5c803091d3254cb04f54efe48bf5c37beb570132ae1efadb",
+  "handoff_integrity": [
+    "ComposeProbe.tar.gz: OK",
+    "framework-producer.txt: OK"
+  ],
+  "framework_transfer_seconds": 6.52,
+  "framework_linkage": "dynamic",
+  "swift_source_sha256": "faf674a2207e2ccb4a16e3ba1a83ae479c467df41341977737c27cc37a287273",
+  "build_engine": "x86Sim-bundled xtool",
+  "ubuntu_build_seconds": 53.25,
+  "ubuntu_build_log": "x86sim-kmp/build.log",
+  "target_platform": "arm64 iOS Simulator",
+  "app_sdk": "27.2",
+  "framework_producer_sdk": "26.0",
+  "runtime": "iOS 27.2 24B8117 with x86Sim v0.11.0",
+  "install_seconds": 31.66,
+  "launch_command_seconds": 5.97,
+  "tap_command_seconds": 2.13,
+  "post_tap_native_ready_wait_ms": 206,
+  "startup_marker": "compose-effect-executed",
+  "before_pixel_matches": 340,
+  "after_pixel_matches": 340,
+  "pixel_samples_per_frame": 400,
+  "native_compose_labels": [
+    "Compose reference 42",
+    "Compose reference 43"
+  ],
+  "screenshot": "evidence/screenshots/ubuntu-precompiled-dynamic-compose-after.png",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383872527",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383872527/artifacts/15866924226"
+}

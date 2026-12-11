@@ -1,0 +1,327 @@
+usage: x86sim <command> [args]
+
+Devices
+  check [--json] [--no-aot]
+                       can a phone run on this machine, what is missing: processor, kernel, memory, disk, Vulkan and
+                       the GPU a phone gets, Darling (no-root mode or setuid), systemd user manager, runtimes and their
+                       pre-translated image, each device (booted, SpringBoard answering); exit 1 when something fails
+  wait [home|app] [s]  wait for the home screen (or an app page) on the framebuffer
+  device models|list   arm64 device models (iPhone, iPad, Apple TV, Apple Watch) / devices (var/device-a64*)
+  device create --model "iPhone 17 Pro" [name]
+                       new arm64 device of that model (var/device-a64-<name>); boot it with A64_DEVICE=<dir>. An Apple TV
+                       or Apple Watch model takes the newest tvOS / watchOS runtime in runtimes/
+  device delete NAME [--stop] [--privileged] [--json] | device path NAME
+                       delete a device: its folder, state and run folders, prefix and overlay work folder, frame ring,
+                       its LaunchAngels folder in the runtime;
+                       --stop stops a running one first. Darling's launcher removes the overlay's root-owned work
+                       folder; with an older Darling, --privileged does through pkexec (else it is reported; exit 3).
+                       path: the folder of a device named by its name, folder, path or UDID
+  device prune [--dry-run] [--json]
+                       remove the LaunchAngels folders (runtime/System/Library/LaunchAngels/.x86sim-<device>) of
+                       devices that are gone; never one of a device that exists or runs
+  runtime list [ios|tvos|watchos|all] | url B | fetch B
+                       27.x simulator runtimes from Apple (no Mac / Apple ID): fetch downloads build B into runtimes/
+  runtime delete B [--all] [--stop] [--yes] [--dry-run] [--json]
+                       delete an installed version: its runtime files only, or --all also its pre-translated code
+                       (jc-<build>, its files in shared caches, download log; shared data stays). Sizes and the devices
+                       on it are shown first; a running device blocks it (--stop stops those devices first)
+  logs [label]         list the device's job logs, or tail one (<device>/data/var/log/<label>.log)
+  logs BUNDLEID [--follow] [--relaunch] [--lines N]
+                       an app's os_log and the crash report of its last run, symbolicated;
+                       --relaunch restarts it with its os_log recorded and follows it
+  erase | clone NEWNAME
+                       the device back to new (simctl erase) / a copy as a new device (simctl clone); the device must be off
+  ui [appearance|content_size|increase_contrast|reduce_transparency|reduce_motion] [VALUE]
+                       as simctl ui: light|dark, a Dynamic Type size (large, extra-large, accessibility-medium, ...,
+                       increment, decrement), enabled|disabled; no VALUE prints the setting. Off devices: at next boot
+  status_bar override [--time T] [--dataNetwork wifi|5g|lte|...] [--wifiBars N] [--cellularBars N]
+                      [--operatorName S] [--batteryState charging|charged|discharging] [--batteryLevel N] ... | clear | list
+                       as simctl status_bar (clean screenshots): overrides add up until clear
+  pbcopy [--host] [TEXT] | pbpaste [--host] | pbsync
+                       the device's pasteboard (simctl pbcopy / pbpaste: TEXT or stdin); --host takes / puts the host
+                       clipboard (wl-clipboard, xclip or xsel); pbsync keeps both the same until Ctrl-C
+  keychain reset | locale [--language fr-CA,en] [--locale fr_CA] | timezone [ZONE|host]
+                       delete every keychain item; the language / region (apps pick it up at their next start); the
+                       device's time zone (next boot)
+  pair WATCH PHONE | unpair PAIR | pair_activate PAIR | list pairs [--json]
+                       as simctl: pair an Apple Watch with an iPhone (prints the pair's UUID; it becomes the phone's
+                       active pair), remove a pair, make a pair the phone's active one, list them. Both devices booted:
+                       WatchConnectivity / IDS between them (the pairing applies at their next boot; the hub, x86sim
+                       serve and MCP restart booted devices for it)
+  pair_set PAIR --together on|off
+                       start / stop the pair's watch and iPhone together (default on)
+  env [PHONE] [--file ENV.json|ENV.toml] [--appearance dark] [--content-size S] [--language fr-CA,en] [--locale L]
+      [--timezone Z] [--status-bar K=V,...] [--location LAT,LON] [--grant SERVICE=BUNDLEID]... [--keychain-reset]
+      [--restart] [--dry-run] [--json] | env [PHONE] show
+                       a test run's known setup in one command: the ui, locale, timezone, status_bar, location,
+                       privacy and keychain commands above, in an order that works (MCP sim_env).
+                       The clock cannot be set (nor in Apple's simctl): status_bar --time changes only the time shown
+  saved save PHONE NAME [--replace] | saved list [--sizes] [--json] | saved delete NAME
+  saved restore NAME NEWPHONE [--replace] | saved test NAME [test args...]
+                       saved device states (var/saved, reflink copies): keep an off device's apps, data and settings
+                       under a name, make devices from it again (--replace: back to the saved state), run x86sim test
+                       on a fresh device made from it (x86sim test --from-saved NAME ...); pool up --from NAME
+                       (MCP sim_saved)
+  fidelity [1x|fast|high] 1x: 1x scale (same points, fast CI) + reduced effects; fast: a 3x iPhone drawn at 2x +
+                       reduced effects; high: native scale, every effect (the scale applies at the next boot)
+
+Agents (read the screen as text, act on elements; same core as the MCP server's snapshot / tap / ... tools)
+  [--phone NAME] <command>   any command on a device by name / folder / path (default: x86sim.env's X86SIM_DEVICE)
+  snapshot [--diff] [--all] [--json | --compact] [--ocr]
+                       the screen as text: the front app's accessibility elements, SpringBoard's (alerts, home screen,
+                       status bar) and web content, one per line: @e3 role "label" value= id= [states] (x,y points).
+                       Refs stay with their element across snapshots. --diff: only changes since the last snapshot.
+                       Text in large Metal / game / canvas views with no elements is read from pixels ([ocr] lines);
+                       --ocr: the whole screen's text that no element says too. --compact: the JSON in one line, the
+                       most common app / pid / window / layer once at the top (kept only on elements with another),
+                       no oid / key / more, frames in whole points
+  find TARGET          what a target matches. TARGET: @e3 | id:IDENTIFIER | "label text" | ROLE:text (icon:Siri,
+                       button:Save, control:Siri: anything that acts) | X Y (points)
+  tap TARGET | long-press TARGET [--ms N]
+                       touch an element (scrolled into view first if needed); answers with the screen after it settled
+                       (--after diff|none). tap X Y with two numbers stays device pixels (below)
+  type TEXT [--into TARGET] [--clear] [--submit] [--keys]
+                       into the focused field as the software keyboard does (any characters); --submit and a newline in
+                       TEXT press the Return key (submits a field or web form, a new line in a text view); --keys: key presses;
+                       --into: tap TARGET, wait until it has the focus, then type (an error if the text would land elsewhere)
+  fill TARGET=TEXT... [--submit | --submit-tap TARGET] [--append]
+                       a form in one call: each field (by its label, placeholder, the label beside it, @ref or id:) is
+                       scrolled into view, tapped, given the focus, emptied (not with --append) and typed into
+  drag FROM TO [--hold MS] [--ms MS]
+                       press FROM (a target or "X,Y" points), hold to lift (default 600 ms), move to TO, drop
+  set-value TARGET [VALUE]
+                       set a slider / switch / stepper / segmented control / picker wheel / date picker / adjustable
+                       to VALUE as a touch would (the app hears it); no VALUE: the control and the values it takes
+  key NAME|COMBO       return tab escape delete up down ... or cmd+a, shift+tab (a number: a HID usage)
+  scroll up|down|left|right [SCREENS] [--at TARGET] | scroll-to TARGET [--dir D] | swipe up|down|left|right|home|back
+  wait-for TARGET [--gone] [--timeout S] [--value V ...]
+                       until it shows (or goes); wakes on new frames; with expect's conditions: until they hold
+  expect TARGET [--gone] [--label L] [--value V] [--contains T] [--enabled|--disabled] [--selected|--unselected]
+         [--focused|--unfocused] [--count N] [--timeout S]
+                       check the screen: PASS, or FAIL (exit 1) with what is there instead / the nearest by text
+  app-state [BUNDLEID]
+                       installed, running, pid(s), foreground / background / suspended, memory, CPU, uptime, last
+                       exit (launchd's line); no BUNDLEID: every running app; a launchd label: that system process
+  ps [FILTER] [--sort pid|name|cpu|rss|pss] [--json]
+                       the phone's processes: pid inside the phone, Linux pid, RSS / PSS, CPU %, state, name, launchd
+                       label; FILTER: a pid or part of a name, label, bundle id or path
+  press BUTTON | open URL
+                       a hardware button / a URL, answering with the screen
+  ax-inspect [TARGET | X Y] [--json]
+                       Accessibility Inspector: an element's properties (label, value, hint, traits, actions, custom
+                       actions, rotors, language, class, view, controller, hierarchy, font / color)
+  ax-audit [PHONE] [--dynamic-type] [--all] [--rules a,b] [--json]
+                       accessibility audit of the app in front: labels, 44 pt targets, WCAG contrast, Dynamic Type,
+                       duplicate labels, controls VoiceOver cannot reach, missing button traits
+  ax-action NAME [TARGET] [--dir D] [--name CUSTOM]
+                       activate | increment | decrement | scroll | escape | magic_tap | custom, as VoiceOver does
+  keyboard software on|off|toggle | keyboard hardware connect|disconnect|toggle | keyboard [status]
+                       Apple's I/O > Keyboard: Toggle Software Keyboard (Cmd-K: the on-screen keyboard while a hardware
+                       keyboard is connected), Connect Hardware Keyboard (Shift-Cmd-K; disconnected, the software
+                       keyboard shows on every focus as on a device; kept across boots). type works either way
+
+Display and input
+  view [DEVICE]        the same as open: the device in the hub
+  screenshot [out.png] [divisor]
+                       newest frame as PNG (default ./x86sim-<time>.png, full size; an open iPhone Duo: its inner
+                       screen, upright)
+  screenshot [out.png] --scale N | --marks [actionable] | --target TARGET [--scale N]
+                       the screen in use, upright as the front app stands, N times smaller (default: in points); every
+                       element outlined with its @ref (actionable: controls and [ocr] text only); or one element cropped
+                       with a margin
+  tap X Y | swipe X1 Y1 X2 Y2 [ms] | pinch CX CY R1 R2 [ms] | pan2 X1 Y1 X2 Y2 [ms]
+  type TEXT | key USAGE | home | lock | openurl URL | app BUNDLEID | dismiss [rounds] | raw LINE...
+  crown DELTA [steps]  Apple Watch / Vision Pro: turn the Digital Crown
+  button NAME [ms]     a hardware button as Apple's simulator presses it: home lock side volup voldown siri action
+                       wallet (Apple Pay) playpause tv select menu back mute (per platform; see docs/protocols/SIMHID.md)
+  shake | rotate left|right | orientation [NAME] | memwarn
+                       Device > Shake, Rotate Left / Right, set or print the orientation (portrait portraitUpsideDown
+                       landscapeLeft landscapeRight faceUp faceDown), Simulate Memory Warning
+  biometric enroll|unenroll|match|nomatch [face|touch|optic]
+                       Face ID / Touch ID / Optic ID enrollment and a matching / non-matching attempt
+  gamepad press B | B down|up | stick left|right X Y
+                       the simulated game controller (B: up down left right a b x y l1 r1 l2 r2)
+  appswitcher | standby show|hide | gesture doubletap|wristflick
+                       App Switcher (home pressed twice), StandBy (when locked in landscape), the watch's hand gestures
+  pointer move DX DY | at NX NY | click | button down|up | scroll DX DY | remove
+                       an iPad's mouse as in Apple's pointer capture (added at the first command; move: points,
+                       at: a place on the screen, 0..1 as shown), a Vision Pro's pointer
+  trackpad on|off      an iPad's trackpad device (Apple's Simulate Trackpad; Settings shows Trackpad). Its gestures
+                       are not simulated (see docs/protocols/SIMHID.md): pinch / pan2 / swipe from an edge instead
+  fps [secs]           delivered frames per second
+  open [PAGE|DEVICE]   the hub (the GUI: devices, versions, pre-translate, settings, setup, develop) in an app window;
+                       starts it when it is not running. PAGE: versions, aot, settings, setup, develop. open URL (a
+                       scheme:...): the URL on the device, answering with the screen
+  serve [--bg] [--listen ADDR] [--tailscale|--funnel] [--cloudflared] [--ttl 2h] [--open]
+                       every device in a browser: dashboard, live screen (H.264 / JPEG), touch, keys, paste, buttons;
+                       --tailscale: HTTPS on your tailnet, --funnel / --cloudflared: a public HTTPS URL (token links)
+  serve status | stop [TUNNEL] | link [--phone NAME] [--control] [--ttl 1h]
+                       the running server's URLs (and a QR code), stop it or one tunnel, a new expiring link
+  inspect [PHONE] [--url PATTERN] [--list] [--no-open]
+                       Web Inspector (WebKit's, in your browser) for Safari's pages and apps' WKWebViews that set
+                       isInspectable; --url opens the first page whose URL or title has PATTERN; --list only lists
+
+Apps (as xcrun simctl install/uninstall/launch)
+  install PATH.app|PATH.ipa|PATH.xcarchive|ARCHIVE|URL
+                       install an app through installd; it gets a container and an icon. A device build (.ipa,
+                       .xcarchive, a device .app) is converted for the simulator first (arm64 only; FairPlay-encrypted
+                       App Store downloads are refused); x86sim devapp inspect PATH shows what it is. ARCHIVE: a .zip,
+                       .tar.gz, .tgz or .tar holding the .app (a CI / cloud build's artifact); URL: an http(s) link
+                       to any of these, downloaded into ~/.cache/x86sim/downloads
+  uninstall BUNDLEID   remove an installed app
+  launch [--console|--console-pty] [-w|--wait-for-debugger] [--terminate-running-process] [--oslog] [--env K=V] BUNDLEID [args...]
+                       open an app through FrontBoard with arguments and environment (SIMCTL_CHILD_NAME=value in
+                       our environment -> NAME=value); --console streams its stdout/stderr here (files), --console-pty
+                       through a pty (the app sees a terminal)
+  terminate BUNDLEID   stop a running app (FBSSystemService, as simctl terminate)
+  get_app_container BUNDLEID [app|data|groups|GROUPID]
+                       Linux path of the app's bundle / data container / app-group containers
+  listapps [--json]    installed apps (LaunchServices), with type, name and bundle path
+  push [BUNDLEID] PAYLOAD.json|-
+                       simulated remote notification (as simctl push; "Simulator Target Bundle" in the payload)
+  location set LAT,LON | clear | list | run SCENARIO
+  location start|run [--speed=M/S] [--distance=M|--interval=S] LAT,LON LAT,LON...
+                       simulated device location (CLSimulationManager -> locationd, as simctl location): one point,
+                       a scenario (City Run, Freeway Drive, ...) or a route between waypoints (default 20 m/s, 1 s)
+  privacy grant|revoke|reset SERVICE [BUNDLEID]
+                       app permissions without a prompt (as simctl privacy): location, location-always, calendar,
+                       contacts, photos, microphone, motion, reminders, siri, camera, homekit, all
+  addmedia FILE...     add photos/videos to the Photos library (as simctl addmedia)
+  addcontact GIVEN [--family NAME] [--phone NUM] [--email ADDR]
+                       add a contact to the Contacts store (CNContactStore)
+  log stream [--app BUNDLEID] [--process NAME] [--match TEXT]
+                       os_log of an app (relaunched; libsimshim formats os_log into a file) or of a process
+  pidof BUNDLEID       pid of the running app (inside Darling)
+  debug [PHONE] BUNDLEID|PID [--launch|--wait] [--symbols X.dSYM] [--batch] [-o CMD]...
+                       LLDB on the app: attach to it running, or --launch it stopped before dyld; breakpoints, step,
+                       bt all, variables (C / Objective-C; Swift values need swift-lldb), registers, memory
+                       (--start / --cmd / --stop: the MCP server's session)
+  profile [PHONE] BUNDLEID|PID [--secs N] [--out FILE] [--format speedscope|gecko|text] [--period-us N]
+                       CPU profile of the app (as Instruments' Time Profiler): top functions by self / total time per
+                       thread, and a speedscope or Firefox Profiler file (the translator's sampler, profile.rs)
+  gpu [PHONE] [list] | gpu [PHONE] set auto|cpu|NAME|ID
+                       the host's GPUs and the one the device renders on (Metal through the GPU helper, mtlvk); set
+                       picks it for the next start: auto, cpu (no GPU: lavapipe), or a GPU by name (nvidia, amd), id
+                       or list index. Devices on the same GPU share one helper (launcher: Advanced > GPU; MCP sim_gpu)
+  translator [PHONE] [show] | set [--program P] KEY=VALUE... | unset [--program P|--all] KEY... | clear
+                       the device's translator settings (X86SIM_A64_* knobs, <device>/translator.conf) for all its
+                       processes or one program; read by each process at its start (docs/DEBUGGING.md; MCP
+                       sim_translator)
+  documents [PHONE] [list] [--folder F] [--json] | add PATH... [--folder F] | remove PATH
+                       the Files app's On My iPhone (the device's local File Provider storage): what it holds, copy
+                       files or folders into it, delete one (names match in any Unicode normalization; MCP
+                       sim_documents)
+  capture [PHONE] [--out DIR] [--app BUNDLEID] [--label T] [--note T] [--attach FILE]...
+                       one folder with the screen, the last seconds of video (with the frame keeper), the
+                       accessibility snapshot, the app's crash report and log, device and app state, summary.md and
+                       index.html (docs/TESTING.md "Captures"; MCP sim_capture)
+  capture [PHONE] ring start [--secs 12] [--fps 8] | ring stop | ring status | ring dump OUT.mp4
+                       the frame keeper: the device's last seconds of screen in memory, for the video
+  capture index DIR    index.html and summary.md over a folder of captures
+  record [PHONE] start OUT.mp4 [--max S] | stop | status
+                       record the screen in the background until stop (at most --max s, 300); JSON answers (MCP
+                       sim_record_video)
+  compare [PHONE] BASELINE.png [--image SHOT.png] [--tolerance N] [--threshold 0.1%|PIXELS] [--mask X,Y,W,H]...
+          [--mask-element TARGET]... [--diff DIFF.png] [--record-missing] [--json]
+                       the screen (or a PNG) against a baseline: per-pixel tolerance, a changed-pixel threshold, masks
+                       (rectangles, or elements such as a timestamp); a diff image; exit 0 pass, 1 fail
+                       (MCP screen_compare; compare --help)
+  net [PHONE] capture APP on|off [--relaunch] | log [APP] [--filter F] [--since S] [--follow S] | show ID | clear
+  net [PHONE] mock add URL [--status N] [--body B|--body-file F] [--latency MS] [--fail KIND] | mock list|remove ID|clear
+                       an app's network traffic (URLSession requests with headers, bodies, timings; other stacks as
+                       connections) and mock answers, without a proxy (host/simnet, docs/protocols/NET.md)
+  xcresulttool ARGS...  Apple's xcresulttool (as xcrun xcresulttool; from your Xcode.xip, run in a booted device: no Mac)
+  spawn [--env K=V] [--timeout S] PROGRAM [args...]
+                       run a simulator binary in the device (as simctl spawn): its output, its exit status. PROGRAM:
+                       a file here, or the runtime's (a path in it, or a name in its PATH: spawn log stream)
+  appinfo DEVICE BUNDLEID
+                       the installed app's information as simctl prints it (bundle, containers, names, versions, type)
+  install_app_data DEVICE PATH.xcappdata
+                       replace the app's data container with the package's AppData (the app named by its
+                       AppDataInfo.plist; terminated first when it runs), as simctl install_app_data
+  getenv DEVICE NAME   launchd_sim's environment variable (booted or not)
+  upgrade DEVICE RUNTIME
+                       move a device that is off to a newer OS version (com.apple.CoreSimulator.SimRuntime.iOS-27-2, a
+                       build or a runtimes/ dir); apps and data stay
+  logverbose [DEVICE] enable|disable
+                       verbose logging as simctl turns it on (reboot to apply); no DEVICE: every booted one
+  monitor              device notifications as simctl monitor prints them (added, removed, renamed, state, pairs)
+  diagnose [-bX] [--timeout=S] [--output=DIR] [--no-archive] [--all-logs] [--data-containers] [--udid=DEVICE]...
+                       x86Sim's and the devices' logs, crash reports and settings in one archive, for a bug report
+  icloud_sync DEVICE | darwinup [-fnsv] PLATFORM CMD [ROOT...]
+                       as simctl: no iCloud account on a device (BRCloudDocsErrorDomain 153, Apple's answer then); no
+                       darwinup here (-n prints what it would get)
+  io screenshot [out.png] | io recordVideo [--codec h264|hevc] [--secs N] OUT.mp4
+                       as simctl io: newest frame / MP4 from the frame ring until Ctrl-C
+
+Tests (as xcodebuild test-without-building; `x86sim test --help`)
+  test [PHONE] --xctestrun FILE.xctestrun [--only-testing T] [--skip-testing T] [--json F] [--junit F]
+  test [PHONE] --app A.app [--test-bundle B.xctest] | --test-bundle B.xctest | --ui-test-runner R.app --app A.app
+  test [PHONE] --spm DIR
+                       run XCTest unit / logic tests and XCUITest UI tests (UI tests: the device's xctest feature):
+                       per-test results, failures with file:line, junit.xml + results.json; exit 0 passed, 1 failed.
+                       XCTest's frameworks come from Xcode (sdks/<Platform>.platform or the x86sim dev SDK)
+  test fetch-platform [ios|tvos|watchos|xros] [--platform DIR]
+                       copy Xcode's XCTest frameworks for that simulator into sdks/, from the Darwin SDK that
+                       `x86sim dev setup sdk --xip Xcode.xip` builds on Linux (or DIR)
+
+Develop apps (`x86sim dev help` for all)
+  dev status | setup [all|swift|toolchain|sdk --xip X|repair|verify] [--bg] | job [--follow]
+                       the app toolchain (Swift, xtool, the iOS SDK from Xcode.xip): state, install (no root)
+  dev new NAME | build [DIR] | run [DIR] [--phone P] [--start] | test [DIR] [--phone P]
+                       a new SwiftUI app; build it for the simulator; build + install + launch on a device in one step
+  dev test --xctest [DIR] [--phone P]
+                       the package's XCTest / Swift Testing tests, built here and run on the device (x86sim test --spm)
+  dev device | ship | ship-mac | flutter | convert | auth
+                       real iPhones (USB, tailnet, LLDB, console, crash reports), App Store / TestFlight (signing,
+                       offline validation, upload, .xcarchive), macOS apps (Developer ID, notarization),
+                       Flutter apps for iPhones, Xcode project conversion
+  devapp convert|inspect INPUT [--work DIR] [--json]
+                       a device build (.ipa, .xcarchive, device .app, an archive or URL of one) as a simulator .app
+Apple Account (`x86sim account help`; the hub's Settings › Apple Account)
+  account login|logout|status
+                       one Apple ID sign-in (password + two-factor; the session in the keyring) for Xcode downloads
+                       and the dev toolchain's signing (xtool, signed in with it)
+  account download-xcode [VERSION]
+                       Xcode.xip from developer.apple.com (resumable, Apple's signature checked), then the dev SDK
+                       and the device types from it
+
+Limits (docs/LIMITS.md; every boot checks them: the hub, MCP, pool, x86sim test, x86sim ctl boot)
+  limits [--json]      host-wide limits and their use: devices running / X86SIM_MAX_DEVICES, free memory /
+                       X86SIM_MIN_FREE_MEM, load / X86SIM_MAX_LOAD, all devices' memory / X86SIM_TOTAL_MEM_MAX
+  limits set KEY=VALUE...
+                       change them (~/.config/x86sim/limits.env; VALUE empty: back to the default)
+  limits device NAME [mem_max=6G] [cpu_quota=400%] [cpu_weight=N] [io_max=40M] [io_iops=N]
+                       a device's own caps (empty: the host-wide default); applies at its next start
+  limits check [NAME]  would a boot start now (exit 3 and why not)
+  start NAME [--wait S] [--passkit] | stop NAME | restart NAME [--passkit]
+                       boot / stop / restart a device; at a host limit the boot is refused (exit 1, the reason), or
+                       waits up to S seconds for room. By default, background Apple Pay / Wallet daemons (`passd`,
+                       `financed`) are paused while a foreground app runs to save CPU; pass `--passkit` (or set
+                       `X86SIM_ENABLE_PASSKIT=1` / `X86SIM_KEEP_DAEMONS=passd,financed`) to keep them awake
+                       (also auto-enabled when the foreground app declares PassKit / FinanceKit entitlements)
+
+Pool (devices kept booted for agents / CI; `x86sim pool help`)
+  pool up N [--model M] [--preset lean]   clone and boot N devices (memory permitting)
+  pool take [--ttl S] [--reset none|apps|restart|erase] [--pid PID|--hold-parent] [--wait S]
+                       a booted free device's name; the lease ends at the TTL or when the holder process exits
+  pool release PHONE [--reset MODE] | renew PHONE | status | down [--delete] | ksm [on|off]
+                       (--pool NAME for another pool; default "pool")
+
+Tools
+  mcp                  the MCP server for AI agents (stdio): claude mcp add x86sim -- /path/to/x86sim mcp
+  aot [--jc DIR] [--device D] status|update|build|config|features|sim|check|setup ...
+                       the pre-translated (AOT) image, feature toggles, sim control
+  ctl TOOL [ARGS]      the device-driving tools the boot and scripts run (`x86sim ctl help`)
+
+Build
+  build [target]       make [target] in the repo root (mtlvk, darling, ...; see `make help`)
+
+Repos (every submodule is a fork in the x86sim GitHub org)
+  repos [status]       dirty / unpushed submodules
+  repos commit -m MSG [--dry-run]
+                       commit tracked changes in every dirty submodule (deepest first), push each, then commit
+                       and push the bumped pointers in x86sim
+  upstream-sync [--apply] [PATH...]
+                       fetch each fork's GitHub parent and rebase our x86sim branch onto it (dry run reports
+                       behind/ahead and conflicts; --apply rebases, force-with-lease pushes, aborts on conflict)

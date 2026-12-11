@@ -1,0 +1,26 @@
+{
+  "run": "47327644507",
+  "source_commit": "814da7960cc295afeff8d4345d6afffff6b90268",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47327644507/artifacts/15838394385",
+  "result": "partial",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "x86sim": "0.11.0",
+  "ios": "27.2 (24B8117)",
+  "crash": {
+    "exit": 1,
+    "test_started": true,
+    "junit_failure_class": "Crash"
+  },
+  "timeout": {
+    "exit": 1,
+    "test_started": true,
+    "reported_case_seconds": 66.189,
+    "junit_failure": "Test exceeded execution time allowance of 1 minute"
+  },
+  "empty_selection": {
+    "exit": 0,
+    "tests": 0,
+    "junit_suite_seconds": 4.737
+  },
+  "qualification_job_exit": 1
+}

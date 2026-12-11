@@ -1,0 +1,107 @@
+{
+  "$defs": {
+    "Keeper": {
+      "description": "A frame keeper's state, as it answers it",
+      "properties": {
+        "fps": {
+          "description": "frames a second it keeps",
+          "format": "double",
+          "type": "number"
+        },
+        "frames": {
+          "description": "frames kept now",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kept_kb": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "owners": {
+          "description": "the processes it runs for: it ends when they all have (none: until stopped)",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "since": {
+          "description": "when it started (unix seconds)",
+          "format": "double",
+          "type": "number"
+        },
+        "span_ms": {
+          "description": "the time from the oldest kept frame to the newest",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window_ms": {
+          "description": "how much screen it keeps",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid",
+        "window_ms",
+        "fps",
+        "frames",
+        "span_ms",
+        "kept_kb",
+        "since",
+        "owners"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim capture ring start|stop|status --json`, MCP sim_capture ring_*: a device's frame keeper",
+  "properties": {
+    "keeper": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Keeper"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "phone": {
+      "type": "string"
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "started": {
+      "description": "start: this call started it (false: one ran already)",
+      "type": "boolean"
+    },
+    "stopped": {
+      "description": "stop: this call stopped one",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "running"
+  ],
+  "title": "RingState",
+  "type": "object"
+}

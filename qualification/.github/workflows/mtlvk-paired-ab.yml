@@ -1,0 +1,388 @@
+name: Paired mtlvk graphics benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_platform:
+        description: Compose fixture build platform
+        type: choice
+        options: [ubuntu, macos-reference]
+        default: ubuntu
+      arm_a_ref:
+        description: Arm A AppImage OCI ref
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:mtlvk-arm-a
+      arm_b_ref:
+        description: Arm B AppImage OCI ref
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:mtlvk-arm-b
+      mesa_driver:
+        description: Lavapipe ICD for both arms unless arm B overrides it
+        type: choice
+        options: [bundled, system]
+        default: bundled
+      arm_b_mesa_driver:
+        description: Override arm B to compare drivers on the same image
+        type: choice
+        options: [same, bundled, system]
+        default: same
+      boot_mode:
+        description: Measure the install boot or restart the installed device first
+        type: choice
+        options: [cold, warm]
+        default: cold
+      seconds:
+        description: Active seconds per leg (30–600, at most 150 for ABBA)
+        type: string
+        default: '150'
+      order:
+        description: Serial leg order on one Ubuntu runner
+        type: choice
+        options: [ABBA, AB, BA]
+        default: ABBA
+      app_aot:
+        description: Enable X86SIM_APP_AOT during Compose fixture install (0 or 1)
+        type: choice
+        options: ['0', '1']
+        default: '0'
+      arm_b_app_aot:
+        description: Override arm B X86SIM_APP_AOT to A/B app-tier AOT on the same image
+        type: choice
+        options: [same, '0', '1']
+        default: same
+      simfb_file_write:
+        description: Control SIMFB_FILE_WRITE (default, 0, or 1)
+        type: choice
+        options: [default, '0', '1']
+        default: default
+      arm_b_simfb_file_write:
+        description: Override arm B SIMFB_FILE_WRITE to A/B disk write elision
+        type: choice
+        options: [same, default, '0', '1']
+        default: same
+      lp_num_threads:
+        description: Control Lavapipe LP_NUM_THREADS (default or 1-4)
+        type: choice
+        options: [default, '1', '2', '3', '4']
+        default: default
+      arm_b_lp_num_threads:
+        description: Override arm B LP_NUM_THREADS to A/B Lavapipe worker thread count
+        type: choice
+        options: [same, default, '1', '2', '3', '4']
+        default: same
+      compose_build_config:
+        description: Compose graphics fixture build configuration (debug or release)
+        type: choice
+        options: [debug, release]
+        default: release
+      fidelity:
+        description: Device fidelity preset (fast=2x 804x1748, 1x=402x874, standard=3x)
+        type: choice
+        options: [fast, 1x, standard]
+        default: fast
+      x86sim_os_log:
+        description: Control X86SIM_OS_LOG for Arm A (default, off, or none)
+        type: choice
+        options: ['default', 'off', 'none']
+        default: 'default'
+      arm_b_x86sim_os_log:
+        description: Optional Arm B X86SIM_OS_LOG override (same, default, off, or none)
+        type: choice
+        options: ['same', 'default', 'off', 'none']
+        default: 'same'
+      mtlvk_diag:
+        description: Optional mtlvk diagnostics (none, draw-stats, log-passes, or quad-diag)
+        type: choice
+        options: ['none', 'draw-stats', 'log-passes', 'quad-diag']
+        default: 'none'
+      perf_profile:
+        description: Optional linux perf + X86SIM_A64_PERFMAP=1 CPU profile ('0' or '1')
+        type: choice
+        options: ['0', '1']
+        default: '0'
+      arm_b_direct_vkmtl:
+        description: Optional Arm B X86SIM_DIRECT_VKMTL override (none, Qualification, backboardd,Qualification, or all)
+        type: choice
+        options: ['none', 'Qualification', 'backboardd,Qualification', 'all']
+        default: 'none'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compose-fixture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.build_platform == 'macos-reference' && 'xcode-27' || 'ubuntu-24.04' }}
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      packages: read
+    env:
+      BUILD_PLATFORM: ${{ inputs.build_platform || 'ubuntu' }}
+    steps:
+      - name: Validate fixture build platform
+        run: |
+          case "$BUILD_PLATFORM" in
+            ubuntu|macos-reference) ;;
+            *) echo '::error::build_platform must be ubuntu or macos-reference.'; exit 2 ;;
+          esac
+      - name: Validate inputs
+        env:
+          QUALIFICATION_SECONDS: ${{ inputs.seconds }}
+          ORDER: ${{ inputs.order }}
+          ARM_A_REF: ${{ inputs.arm_a_ref }}
+          ARM_B_REF: ${{ inputs.arm_b_ref }}
+        run: |
+          if ! [[ "$QUALIFICATION_SECONDS" =~ ^[1-9][0-9]{1,2}$ ]] ||
+              (( QUALIFICATION_SECONDS < 30 || QUALIFICATION_SECONDS > 600 )); then
+            echo '::error::Use an integer from 30 through 600 for seconds.'
+            exit 2
+          fi
+          case "$ORDER" in
+            AB|BA) ;;
+            ABBA)
+              if (( QUALIFICATION_SECONDS > 150 )); then
+                echo '::error::Choose AB or BA for durations above 150 seconds.'
+                exit 2
+              fi
+              ;;
+            *) exit 2 ;;
+          esac
+          ref_pattern='^ghcr[.]io/ios-linux/qualification-x86sim-ci(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$'
+          [[ "$ARM_A_REF" =~ $ref_pattern && "$ARM_B_REF" =~ $ref_pattern ]] || {
+            echo '::error::Both arm refs must specify a tag or SHA-256 digest in ios-linux/qualification-x86sim-ci.'
+            exit 2
+          }
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        with:
+          version: 1.4.0
+      - name: Select Linux Swift and LLVM
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        run: |
+          bash scripts/setup/swift-linux.sh
+          bash scripts/setup/darwin-llvm.sh
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends zstd unzip squashfs-tools python3-yaml
+      - name: Provision pinned Option A xtool
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+        run: bash integrations/option-a/provision.sh --xtool-only
+      - name: Build the simulator Compose graphics fixture on Ubuntu
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        env:
+          COMPOSE_BUILD_CONFIG: ${{ inputs.compose_build_config || 'release' }}
+          QUALIFICATION_COMPONENT_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/build-compose-graphics-fixture-ubuntu.sh "$RUNNER_TEMP/compose-app"
+      - name: Build the simulator Compose graphics fixture on macOS for comparison
+        if: env.BUILD_PLATFORM == 'macos-reference'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+          REFERENCE_BUNDLE_ID: org.ioslinuxqualification.compose
+          COMPOSE_GRAPHICS_TEST: 'true'
+        run: |
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          REFERENCE_EXPORT_DIR="$RUNNER_TEMP/compose-app" bash scripts/qualification/macos-compose.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-compose-simulator-fixture
+          path: |
+            ${{ runner.temp }}/compose-app/ComposeQualification.tar
+            ${{ runner.temp }}/compose-app/app.sha256
+            ${{ runner.temp }}/compose-app/graphics-build-provenance.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  paired-ab:
+    needs: compose-fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: read
+    env:
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-compose-simulator-fixture
+          path: ${{ runner.temp }}/compose-app
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: fad3d771930c05f526d7c92d43740f1eb3d3cb24
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Install Ubuntu dependencies and record the host
+        run: |
+          EVIDENCE="$RUNNER_TEMP/paired-ab-evidence"
+          printf 'EVIDENCE=%s\nX86SIM_CI_DIR=%s\n' "$EVIDENCE" "$RUNNER_TEMP/paired-ab-bootstrap" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            mesa-vulkan-drivers vulkan-tools python3-pil
+          bash scripts/setup/x86sim-userns.sh
+          uname -a > "$EVIDENCE/uname.txt"
+          lscpu > "$EVIDENCE/lscpu.txt"
+          nproc > "$EVIDENCE/logical-cores.txt"
+          awk -F ': *' '/^model name[[:blank:]]*:/ {print $2}' /proc/cpuinfo |
+            sort -u > "$EVIDENCE/cpu-model.txt"
+          test -s "$EVIDENCE/cpu-model.txt"
+          dpkg-query -W mesa-vulkan-drivers > "$EVIDENCE/mesa.txt"
+          vulkaninfo --summary > "$EVIDENCE/vulkan-summary.txt" 2> "$EVIDENCE/vulkan-stderr.txt"
+
+      - name: Resolve and verify both AppImages
+        env:
+          ARM_A_REF: ${{ inputs.arm_a_ref }}
+          ARM_B_REF: ${{ inputs.arm_b_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=ghcr.io/ios-linux/qualification-x86sim-ci
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          digest_a=$(oras resolve "$ARM_A_REF")
+          digest_b=$(oras resolve "$ARM_B_REF")
+          pull_arm() {
+            local arm=$1 ref=$2 digest=$3 dir image filename sum
+            dir="$RUNNER_TEMP/arm-$arm"
+            [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+            mkdir "$dir"
+            oras pull "$repo@$digest" --output "$dir"
+            shopt -s nullglob
+            local images=("$dir/"*x86_64.AppImage)
+            [[ ${#images[@]} == 1 ]]
+            image=${images[0]}
+            filename=${image##*/}
+            [[ "$filename" =~ ^[A-Za-z0-9_.+-]+$ && -f "$image" && -s "$image" ]]
+            test -s "$dir/SHA256SUMS"
+            # Require exactly one manifest entry for the AppImage and verify it in place.
+            awk -v name="$filename" '
+              NF == 2 && ($2 == name || $2 == "*" name) &&
+                length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ {print $1 "  " name; found++}
+              END {if (found != 1) exit 1}
+            ' "$dir/SHA256SUMS" > "$dir/appimage.sha256"
+            (cd "$dir" && sha256sum --check --strict appimage.sha256)
+            read -r sum _ < "$dir/appimage.sha256"
+            jq -n --arg ref "$ref" --arg resolved "$repo@$digest" --arg sha "$sum" \
+              --arg filename "$filename" \
+              '{requested_ref:$ref, resolved_ref:$resolved, appimage_sha256:$sha, filename:$filename}' \
+              > "$EVIDENCE/arm-$arm.json"
+          }
+          pull_arm a "$ARM_A_REF" "$digest_a"
+          pull_arm b "$ARM_B_REF" "$digest_b"
+          oras logout ghcr.io
+          trap - EXIT
+
+      - name: Bootstrap x86Sim for runtime preparation
+        run: |
+          filename=$(jq -er .filename "$EVIDENCE/arm-a.json")
+          bash .deps/x86sim/ci/x86sim-ci.sh install "$RUNNER_TEMP/arm-a/$filename"
+
+      - name: Receive and extract the signed Apple simulator component
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          input=$(mktemp -d "$RUNNER_TEMP/paired-ab-simulator-input.XXXXXX")
+          trap 'rm -rf -- "$input"' EXIT
+          cd "$input"
+          bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+          unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+          sha256sum --check package.sha256
+          /usr/bin/time -p x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+            2>&1 | tee "$EVIDENCE/package-extraction.txt"
+
+      - name: Fetch iOS 27.2 once
+        timeout-minutes: 45
+        run: |
+          bash scripts/qualification/x86sim-fetch-runtime.sh "$EVIDENCE" 24B8117
+          test -d "$X86SIM_DATA/runtimes/ios-27.2-24B8117-arm64/RuntimeRoot"
+          rm -rf -- "$X86SIM_CI_DIR" "$X86SIM_DATA/app" "$X86SIM_CACHE"
+
+      - name: Run paired legs on this runner
+        env:
+          QUALIFICATION_SECONDS: ${{ inputs.seconds }}
+          MESA_DRIVER: ${{ inputs.mesa_driver }}
+          ARM_B_MESA_DRIVER: ${{ inputs.arm_b_mesa_driver }}
+          BOOT_MODE: ${{ inputs.boot_mode }}
+          ORDER: ${{ inputs.order }}
+          APP_AOT: ${{ inputs.app_aot || '0' }}
+          ARM_B_APP_AOT: ${{ inputs.arm_b_app_aot || 'same' }}
+          SIMFB_FILE_WRITE_MODE: ${{ inputs.simfb_file_write || 'default' }}
+          ARM_B_SIMFB_FILE_WRITE_MODE: ${{ inputs.arm_b_simfb_file_write || 'same' }}
+          LP_NUM_THREADS_MODE: ${{ inputs.lp_num_threads || 'default' }}
+          ARM_B_LP_NUM_THREADS_MODE: ${{ inputs.arm_b_lp_num_threads || 'same' }}
+          FIDELITY_MODE: ${{ inputs.fidelity || 'fast' }}
+          X86SIM_OS_LOG_MODE: ${{ inputs.x86sim_os_log || 'default' }}
+          ARM_B_X86SIM_OS_LOG_MODE: ${{ inputs.arm_b_x86sim_os_log || 'same' }}
+          MTLVK_DIAG_MODE: ${{ inputs.mtlvk_diag || 'none' }}
+          PERF_PROFILE_MODE: ${{ inputs.perf_profile || '0' }}
+          ARM_B_DIRECT_VKMTL_MODE: ${{ inputs.arm_b_direct_vkmtl || 'none' }}
+        run: |
+          /usr/bin/python3 scripts/qualification/run-mtlvk-paired-ab.py \
+            --evidence "$EVIDENCE" --fixture "$RUNNER_TEMP/compose-app" \
+            --installer .deps/x86sim/ci/x86sim-ci.sh --seconds "$QUALIFICATION_SECONDS" --order "$ORDER" \
+            --mesa-driver "$MESA_DRIVER" --arm-b-mesa-driver "$ARM_B_MESA_DRIVER" --boot-mode "$BOOT_MODE" \
+            --app-aot "$APP_AOT" --arm-b-app-aot "$ARM_B_APP_AOT" \
+            --simfb-file-write "$SIMFB_FILE_WRITE_MODE" --arm-b-simfb-file-write "$ARM_B_SIMFB_FILE_WRITE_MODE" \
+            --lp-num-threads "$LP_NUM_THREADS_MODE" --arm-b-lp-num-threads "$ARM_B_LP_NUM_THREADS_MODE" \
+            --fidelity "$FIDELITY_MODE" --arm-b-fidelity same \
+            --x86sim-os-log "$X86SIM_OS_LOG_MODE" --arm-b-x86sim-os-log "$ARM_B_X86SIM_OS_LOG_MODE" \
+            --mtlvk-diag "$MTLVK_DIAG_MODE" --perf-profile "$PERF_PROFILE_MODE" \
+            --arm-b-direct-vkmtl "$ARM_B_DIRECT_VKMTL_MODE"
+
+      - name: Restore runner settings
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          applesim="$X86SIM_APPLESIM"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            "$RUNNER_TEMP"/paired-ab-simulator-input.*
+      - name: Upload paired benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mtlvk-paired-ab-evidence
+          path: ${{ runner.temp }}/paired-ab-evidence
+          if-no-files-found: warn
+          retention-days: 30

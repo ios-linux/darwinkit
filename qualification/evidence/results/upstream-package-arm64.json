@@ -1,0 +1,11 @@
+{
+  "upstream-package-xcross": {
+    "provenance": "tool=xcross\nsource_commit=299dd2b3ef0380705dcc98f3c6a3b6bc30656121\nrelease=v2.1.3\nrelease_commit=d618293e1ac349a82a0002ad67f31392f2980817\nasset=https://github.com/arxdeus/xcross/releases/download/v2.1.3/xcross-linux-arm64.tar.gz\nsha256=d86d46961ed54ec1580f5d40731b207eb65e8381c5dae308714b54eff6eabe89\ncommit=1f1a30a890414229f5d479876bb874560802611e\nrun=47243750315\nattempt=1\nimage=20261129.199.1\narchitecture=ARM64\ndownload_bytes=29545866\n",
+    "version.txt": "xcross 2.1.3\n",
+    "attestation.txt": ""
+  },
+  "upstream-package-xtool": {
+    "provenance": "tool=xtool\nsource_commit=a63730944b2a790fe352c2d804dcef23f9a39ec1\nrelease=1.24.0\nrelease_commit=70e1568fdfcb20b560774057cd783f02361293b9\nasset=https://github.com/xtool-org/xtool/releases/download/1.24.0/xtool-aarch64.AppImage\nsha256=4bc0515fed71efb86e82564f358efa0c4c6d76bf1bcfd4c5f256727b53ec59c8\ncommit=1f1a30a890414229f5d479876bb874560802611e\nrun=47243750315\nattempt=1\nimage=20261129.199.1\narchitecture=ARM64\ndownload_bytes=52525576\n",
+    "usage": "USAGE: xtool <subcommand>"
+  }
+}

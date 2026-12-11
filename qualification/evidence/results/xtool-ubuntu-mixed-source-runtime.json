@@ -1,0 +1,30 @@
+{
+  "run": "47303615775",
+  "source_commit": "c85ae713b99c8b8baac1feec858f0512d2eef026",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "xtool": "1.24.0",
+  "swift": "6.4.3",
+  "sdk_inputs": "Privately staged Xcode 27.2 components",
+  "boot_variant": "no-watchdog",
+  "install_app_aot": false,
+  "build_command_seconds": 103.81,
+  "install_seconds": 19.54,
+  "launch_command_seconds": 8.98,
+  "native_title_wait_seconds": 32.073,
+  "binary": {
+    "arch": "arm64",
+    "platform": "iOS Simulator",
+    "minimum_os": "17.0",
+    "load_command_sdk": "17.0",
+    "linked_symbols": ["_qualificationNativeValue", "_qualificationCppProduct"],
+    "observed_dynamic_dependencies": ["libc++.1.dylib", "Foundation", "libobjc.A.dylib", "SwiftUI"]
+  },
+  "observed_native_value": 42,
+  "startup_marker": "swiftui-view-task-executed",
+  "native_counter_transition": "0 -> 1",
+  "tap_command_seconds": 2.36,
+  "screenshot": "evidence/screenshots/x86sim-ubuntu-xtool-mixed-after.png",
+  "previous_foreground_failure": "47300534535",
+  "scope": "One passing mixed-source guest run after an earlier foreground timeout"
+}

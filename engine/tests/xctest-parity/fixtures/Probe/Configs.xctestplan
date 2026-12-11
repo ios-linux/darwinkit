@@ -1,0 +1,50 @@
+{
+  "configurations": [
+    {
+      "id": "B2B2B2B2-0000-4000-8000-000000000002",
+      "name": "English",
+      "options": {}
+    },
+    {
+      "id": "B2B2B2B2-0000-4000-8000-000000000003",
+      "name": "French",
+      "options": {
+        "commandLineArgumentEntries": [
+          {
+            "argument": "-ProbeFrench YES"
+          }
+        ],
+        "environmentVariableEntries": [
+          {
+            "key": "PROBE_CONFIG",
+            "value": "french"
+          }
+        ],
+        "language": "fr",
+        "region": "FR"
+      }
+    }
+  ],
+  "defaultOptions": {
+    "environmentVariableEntries": [
+      {
+        "key": "PROBE_PLAN",
+        "value": "configs"
+      },
+      {
+        "key": "PROBE_CONFIG",
+        "value": "default"
+      }
+    ]
+  },
+  "testTargets": [
+    {
+      "target": {
+        "containerPath": "container:Probe.xcodeproj",
+        "identifier": "0000B200000000000000001D",
+        "name": "ProbeLogicTests"
+      }
+    }
+  ],
+  "version": 1
+}

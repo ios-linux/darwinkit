@@ -1,0 +1,13 @@
+{
+  "run": "47314801917",
+  "source_commit": "060f723c71b71c390d543d6025d6f05f253c0912",
+  "upstream_xcross_commit": "d618293e1ac349a82a0002ad67f31392f2980817",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47314801917/artifacts/15831033132",
+  "runner": "GitHub-hosted standard Ubuntu x86-64",
+  "result": "failed",
+  "failed_stage": "Dart compilation of patched xcross",
+  "diagnostic": "The getter 'environment' isn't defined for the type 'ComposeHost<T>'.",
+  "app_build_started": false,
+  "guest_execution_started": false,
+  "follow_up": "Resolve environment through the simulator target's platform host in the Swift linker signing patch."
+}

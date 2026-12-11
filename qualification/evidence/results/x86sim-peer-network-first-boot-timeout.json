@@ -1,0 +1,13 @@
+{
+  "run": "47280605170",
+  "runner": "ubuntu-24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "startup_watchdog": "extended no-frame threshold of 420 seconds",
+  "primary_home_wait_seconds": 454.48,
+  "primary_uikit_install_and_interaction": "passed",
+  "peer_start_seconds": 1.18,
+  "peer_home_wait_seconds": 600.60,
+  "peer_diagnostic": "no frame",
+  "tcp_exchange": "unexecuted because the peer did not reach home"
+}

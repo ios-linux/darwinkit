@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354280279",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354280279/artifacts/15853078532"
+  ],
+  "result": "failed",
+  "host": "Standard Ubuntu x86-64 with x86Sim v0.11.0 and SDK 27.2",
+  "simulator_build_status": "ready",
+  "engine_exit": 2,
+  "measured_builds": 0,
+  "upstream_dispatch": "https://github.com/x86sim/x86sim/blob/fad3d771930c05f526d7c92d43740f1eb3d3cb24/build/release/AppRun#L124"
+}

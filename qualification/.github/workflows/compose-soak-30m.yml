@@ -1,0 +1,331 @@
+name: Compose active 30-minute soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_platform:
+        description: Compose fixture build platform
+        type: choice
+        options: [ubuntu]
+        default: ubuntu
+      device_counts:
+        description: JSON array of device counts (1, 3, 6, or 7 and 8 with feasibility enabled)
+        type: string
+        default: '[3, 6]'
+      allow_feasibility:
+        description: Allow trials above six devices on the standard runner
+        type: boolean
+        default: false
+      x86sim_source:
+        description: x86Sim AppImage source
+        type: choice
+        options: [v0.11.0, ios-linux-ci-ghcr, ios-linux-ci]
+        default: v0.11.0
+      x86sim_ghcr_ref:
+        description: GHCR OCI ref for ios-linux-ci-ghcr
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+      x86sim_ci_run:
+        description: Successful ios-linux/x86sim ci.yml run ID for ios-linux-ci
+        type: string
+        default: ''
+      seconds:
+        description: Active interval in seconds (30–1800)
+        type: string
+        default: '1800'
+      mesa_driver:
+        description: Software Vulkan driver (system-nocache disables Mesa's shader disk cache)
+        type: choice
+        options: [bundled, system, system-nocache]
+        default: bundled
+  workflow_call:
+    inputs:
+      build_platform:
+        description: Compose fixture build platform (ubuntu)
+        type: string
+        default: ubuntu
+      device_counts:
+        description: Explicit JSON array of device counts (empty uses the concurrent input)
+        type: string
+        default: ''
+      allow_feasibility:
+        type: boolean
+        default: false
+      x86sim_source:
+        type: string
+        default: v0.11.0
+      x86sim_ghcr_ref:
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+      x86sim_ci_run:
+        type: string
+        default: ''
+      seconds:
+        type: string
+        default: '1800'
+      mesa_driver:
+        description: Software Vulkan driver (bundled, system, or system-nocache)
+        type: string
+        default: system
+      concurrent:
+        type: boolean
+        default: false
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY:
+        required: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compose-fixture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      cells: ${{ steps.inputs.outputs.cells }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Check endurance reporting math
+        run: /usr/bin/python3 -B scripts/qualification/test_endurance_metrics.py
+      - name: Validate qualification matrix
+        id: inputs
+        env:
+          BUILD_PLATFORM: ${{ inputs.build_platform }}
+          DEVICE_COUNTS: ${{ inputs.device_counts }}
+          ALLOW_FEASIBILITY: ${{ inputs.allow_feasibility }}
+          CONCURRENT: ${{ inputs.concurrent }}
+        run: |
+          if [[ "$BUILD_PLATFORM" != ubuntu ]]; then
+            echo '::error::build_platform must be ubuntu.'
+            exit 2
+          fi
+          flags=(--allow-single)
+          if [[ "$ALLOW_FEASIBILITY" == true ]]; then flags+=(--allow-feasibility); fi
+          if [[ -z "$DEVICE_COUNTS" && "$CONCURRENT" == true ]]; then
+            cells='[{"devices":3,"threads":"1"},{"devices":3,"threads":"2"},{"devices":6,"threads":"1"}]'
+          else
+            counts=$(/usr/bin/python3 -B scripts/qualification/endurance_metrics.py \
+              --counts="${DEVICE_COUNTS:-[1]}" "${flags[@]}")
+            cells=$(jq -c 'map({devices:.,threads:(if . == 1 then "" else "1" end)})' <<< "$counts")
+          fi
+          printf 'cells=%s\n' "$cells" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Select Linux Swift and LLVM
+        run: |
+          bash scripts/setup/swift-linux.sh
+          bash scripts/setup/darwin-llvm.sh
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends zstd unzip squashfs-tools python3-yaml
+      - name: Provision pinned Option A xtool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+        run: bash integrations/option-a/provision.sh --xtool-only
+      - name: Build the simulator Compose graphics fixture on Ubuntu
+        env:
+          QUALIFICATION_COMPONENT_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/build-compose-graphics-fixture-ubuntu.sh "$RUNNER_TEMP/compose-app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-compose-simulator-fixture
+          path: |
+            ${{ runner.temp }}/compose-app/ComposeQualification.tar
+            ${{ runner.temp }}/compose-app/app.sha256
+            ${{ runner.temp }}/compose-app/graphics-build-provenance.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  qualify:
+    needs: compose-fixture
+    name: Compose (${{ matrix.devices }} devices, LP_NUM_THREADS=${{ matrix.threads || 'unset' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.compose-fixture.outputs.cells) }}
+    env:
+      X86SIM_SOURCE: ${{ inputs.x86sim_source }}
+      X86SIM_GHCR_REF: ${{ inputs.x86sim_ghcr_ref }}
+      X86SIM_CI_RUN: ${{ inputs.x86sim_ci_run }}
+      QUALIFICATION_SECONDS: ${{ inputs.seconds }}
+      DEVICE_COUNT: ${{ matrix.devices }}
+      ALLOW_FEASIBILITY: ${{ inputs.allow_feasibility }}
+      MESA_DRIVER: ${{ inputs.mesa_driver }}
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_AOT_AUTOUPDATE: '0'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      X86SIM_JETSAM_SCENE_SETTLE: ${{ matrix.devices >= 6 && '90' || '45' }}
+      SIMFB_FILE_WRITE: '0'
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Validate qualification inputs
+        shell: bash
+        run: |
+          echo "X86SIM_CI_DIR=$RUNNER_TEMP/x86sim-ci" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/compose-evidence"
+          [[ "$QUALIFICATION_SECONDS" =~ ^[1-9][0-9]{1,3}$ ]]
+          (( QUALIFICATION_SECONDS >= 30 && QUALIFICATION_SECONDS <= 1800 ))
+          case "$MESA_DRIVER" in
+            bundled|system|system-nocache) ;;
+            *) printf 'Unsupported mesa_driver: %s\n' "$MESA_DRIVER" >&2; exit 2 ;;
+          esac
+          case "$X86SIM_SOURCE" in
+            v0.11.0) ;;
+            ios-linux-ci-ghcr) [[ "$X86SIM_GHCR_REF" =~ ^ghcr[.]io/ios-linux/(qualification-)?x86sim-ci ]] ;;
+            ios-linux-ci) [[ "$X86SIM_CI_RUN" =~ ^[0-9]+$ ]] ;;
+            *) exit 2 ;;
+          esac
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-compose-simulator-fixture
+          path: ${{ runner.temp }}/compose-app
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: fad3d771930c05f526d7c92d43740f1eb3d3cb24
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Install Ubuntu runner dependencies
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          pkgs=(python3-pil)
+          if [[ "$MESA_DRIVER" != bundled ]]; then
+            pkgs+=(mesa-vulkan-drivers vulkan-tools)
+          fi
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends "${pkgs[@]}"
+          bash scripts/setup/x86sim-userns.sh
+      - name: Install selected x86Sim AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/qualification/x86sim-compose-qualification.sh install \
+            "$RUNNER_TEMP/compose-evidence" .deps/x86sim/ci/x86sim-ci.sh
+      - name: Verify and extract the signed simulator component handoff
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          input=$(mktemp -d "$RUNNER_TEMP/compose-simulator-input.XXXXXX")
+          trap 'rm -rf -- "$input"' EXIT
+          cd "$input"
+          bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+          unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+          sha256sum --check package.sha256
+          /usr/bin/time -p x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+            2>&1 | tee "$RUNNER_TEMP/compose-evidence/package-extraction.txt"
+      - name: Fetch iOS 27.2 runtime
+        timeout-minutes: 45
+        run: bash scripts/qualification/x86sim-fetch-runtime.sh "$RUNNER_TEMP/compose-evidence" 24B8117
+      - name: Enable bounded compressed swap for six or more devices
+        if: matrix.devices >= 6
+        run: bash scripts/qualification/x86sim-runner-zram.sh prepare "$RUNNER_TEMP/compose-evidence"
+
+      - name: Run active Compose qualification
+        env:
+          LP_NUM_THREADS: ${{ matrix.threads }}
+        run: |
+          unset VK_ICD_FILENAMES VK_ADD_DRIVER_FILES MESA_SHADER_CACHE_DISABLE MESA_GLSL_CACHE_DISABLE
+          unset SIMFB_RING SIMFB_RING_LINUX
+          if [[ -z "$LP_NUM_THREADS" ]]; then unset LP_NUM_THREADS; fi
+          shopt -s nullglob
+          if [[ "$MESA_DRIVER" == bundled ]]; then
+            mapfile -t icds < <(find "$X86SIM_CI_DIR/appimage" -path '*/lavapipe/lvp_icd.json')
+          else
+            icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          fi
+          if (( ${#icds[@]} != 1 )); then
+            printf 'Expected exactly one lavapipe ICD for %s, found %s\n' "$MESA_DRIVER" "${#icds[@]}" >&2
+            exit 1
+          fi
+          export VK_DRIVER_FILES=${icds[0]}
+          if [[ "$MESA_DRIVER" == system-nocache ]]; then
+            export MESA_SHADER_CACHE_DISABLE=true
+          fi
+          export MESA_SHADER_CACHE_DIR=$RUNNER_TEMP/compose-mesa-shaders
+          export MTLVK_PIPELINE_CACHE=$RUNNER_TEMP/compose-mtlvk-cache
+          mkdir "$MESA_SHADER_CACHE_DIR" "$MTLVK_PIPELINE_CACHE"
+          printf 'mesa_driver=%s\nVK_DRIVER_FILES=%s\nMESA_SHADER_CACHE_DISABLE=%s\nMESA_SHADER_CACHE_DIR=%s\nMTLVK_PIPELINE_CACHE=%s\n' \
+            "$MESA_DRIVER" "$VK_DRIVER_FILES" "${MESA_SHADER_CACHE_DISABLE:-unset}" \
+            "$MESA_SHADER_CACHE_DIR" "$MTLVK_PIPELINE_CACHE" > "$RUNNER_TEMP/compose-evidence/mesa-selection.txt"
+          flags=()
+          if [[ "$ALLOW_FEASIBILITY" == true ]]; then flags+=(--allow-feasibility); fi
+          /usr/bin/python3 -B scripts/qualification/run-compose-multidevice-soak.py \
+            --evidence "$RUNNER_TEMP/compose-evidence" --fixture "$RUNNER_TEMP/compose-app" \
+            --devices "$DEVICE_COUNT" --seconds "$QUALIFICATION_SECONDS" "${flags[@]}"
+      - name: Release runner settings
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+          if (( DEVICE_COUNT >= 6 )); then
+            bash scripts/qualification/x86sim-runner-zram.sh cleanup "$RUNNER_TEMP/compose-evidence"
+          fi
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          applesim="$X86SIM_APPLESIM"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            "$RUNNER_TEMP"/compose-simulator-input.*
+      - name: Report preparation failure when the harness did not start
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/compose-evidence"
+          mkdir -p "$evidence"
+          if [[ ! -s "$evidence/summary.json" ]]; then
+            duration=null
+            if [[ "$QUALIFICATION_SECONDS" =~ ^[1-9][0-9]{1,3}$ ]]; then duration=$QUALIFICATION_SECONDS; fi
+            jq -n --argjson count "$DEVICE_COUNT" --argjson seconds "$duration" \
+              '{schema_version:3,status:"failed",stage:"preparation",device_count:$count,
+                duration_seconds:$seconds,admission:{status:"not_run",checks:[]}}' > "$evidence/summary.json"
+            touch "$evidence/samples.jsonl"
+            echo 'Compose qualification preparation failed.' > "$evidence/summary.md"
+            cat "$evidence/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload cell evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compose-${{ matrix.devices }}-device-lp-${{ matrix.threads || 'unset' }}
+          path: ${{ runner.temp }}/compose-evidence
+          if-no-files-found: warn
+          retention-days: 30

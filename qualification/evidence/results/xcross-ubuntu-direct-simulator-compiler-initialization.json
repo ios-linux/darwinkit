@@ -1,0 +1,18 @@
+{
+  "run": "47309674351",
+  "source_commit": "a96272b6cb0bb06d318ee2e06e8b02bf3aabaafa",
+  "xcross_commit": "d618293e1ac349a82a0002ad67f31392f2980817",
+  "patch_sha256": "330d53ff74c8d191b7b0d8830e03f0970000e8329fa6e854998a4dc045288547",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "dart": "3.14.2",
+  "sdk_inputs": "Privately staged Xcode 27.2 components",
+  "xcross_source_binary_built": true,
+  "sdk_import_succeeded": true,
+  "requested_target": "iosSimulatorArm64",
+  "compiler_entered": "Kotlin/Native 2.2.20",
+  "failed_task": ":shared:compileKotlinIosSimulatorArm64",
+  "failure": "NullPointerException in AppleConfigurablesImpl.<init>(Apple.kt:32)",
+  "gradle_elapsed_seconds_reported": 39,
+  "framework_produced": false,
+  "exit": 1
+}

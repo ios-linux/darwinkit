@@ -1,0 +1,17 @@
+{
+  "run": "47284962267",
+  "runner": "GitHub-hosted macOS ARM64 xcode-27",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "fixture": "fixtures/x86sim-uikit/Main.m",
+  "driver": "AXe v2.1.1 with the already booted simulator",
+  "unauthenticated_http_status": 401,
+  "observed_counter": ["Qualification count: 0", "Qualification count: 1"],
+  "tap_to_native_observation_seconds": 0.811,
+  "screenshot_seconds": 1.2906,
+  "observation_seconds": [0.168, 0.1027, 0.1429, 0.1035, 0.0834, 0.0989, 0.0754, 0.0732, 0.0802, 0.3648, 0.4839, 0.0715, 0.0608, 0.1011, 0.071],
+  "median_observation_seconds": 0.0989,
+  "slowest_observation_seconds": 0.4839,
+  "observations_per_second": 7.204,
+  "screenshot": "evidence/screenshots/macos-27-2-uikit-axe-after.png"
+}

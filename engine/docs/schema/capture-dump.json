@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim capture ring dump --json`: the kept frames as a video, or (no ffmpeg) as JPEGs",
+  "properties": {
+    "bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "distinct": {
+      "description": "different frames among them (the video)",
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "duration_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "frames": {
+      "description": "frames written",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "frames_dir": {
+      "description": "the frames as JPEGs, named by their time, when no video could be made",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "note": {
+      "type": "string"
+    },
+    "path": {
+      "description": "the .mp4",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema": {
+      "const": 1,
+      "default": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "frames"
+  ],
+  "title": "Dump",
+  "type": "object"
+}

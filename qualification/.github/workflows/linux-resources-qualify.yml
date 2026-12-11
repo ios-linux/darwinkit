@@ -1,0 +1,44 @@
+name: Qualify Linux native app resources
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  qualify-resources:
+    name: Pinned app resource checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Install Ubuntu build and Python dependencies
+        shell: bash
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            build-essential clang cmake libcurl4-openssl-dev libedit2 \
+            libsqlite3-0 libxml2-dev libz3-dev nasm pkg-config python3-pil python3-yaml \
+            zlib1g-dev
+
+      - name: Set up the repository's pinned Swift toolchain
+        shell: bash
+        run: bash scripts/setup/swift-linux.sh
+
+      - name: Install Rust stable
+        shell: bash
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Compile and verify resources for both iOS platforms
+        shell: bash
+        run: bash integrations/option-a/actions-check.sh
+

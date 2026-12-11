@@ -1,0 +1,14 @@
+{
+  "run": "47295464997",
+  "runner": "One GitHub-hosted Ubuntu 24.04 x86-64 runner",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "transport": "IPv4 TCP loopback with explicitly supplied port",
+  "peer_home_wait_seconds": 236.25,
+  "primary_home_wait_seconds_after_peer": 160.22,
+  "peer_install_command_seconds": 51.16,
+  "host_rounds": 2,
+  "join_rounds": 2,
+  "app_launch_and_exchange_wall_seconds": 36,
+  "scope": "The two guest apps verified every request and reply on two connections. The runner handed the port from host to join. Bonjour and cross-host networking have separate acceptance criteria."
+}

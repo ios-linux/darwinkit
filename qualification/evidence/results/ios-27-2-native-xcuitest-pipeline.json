@@ -1,0 +1,261 @@
+{
+  "workload": "Original SwiftUI XCUITest interaction and secure-field case followed by the expected injected failure",
+  "source_manifest_sha256": "b78d74434801011bba7ce9e56b421fa983d1a8dad0731b96155e918dd1c98a40",
+  "analysis_run": "47431679894",
+  "platforms": {
+    "ubuntu": {
+      "summary": {
+        "attempted_jobs": 1,
+        "successful_jobs": 1,
+        "median_success_queue_seconds": 3,
+        "median_success_elapsed_seconds": 909,
+        "median_success_occupancy_seconds": 906,
+        "success_rounded_job_minutes": 16,
+        "failure_rounded_job_minutes": 0
+      },
+      "successful_jobs": [
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47427631857",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47427631857/job/145372223458",
+          "name": "runtime",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47427631857/artifacts/15893456320",
+          "revision": "93904f34ad0089f0ba0ed71fe39107ed7ef969d9",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 3,
+          "workflow_creation_to_workload_step_end_seconds": 828,
+          "workflow_creation_to_job_end_seconds": 909,
+          "job_occupancy_seconds": 906,
+          "rounded_job_minutes": 16,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 3,
+              "name": "Run oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 4,
+              "name": "Fetch and verify the signed component package handoff",
+              "conclusion": "success",
+              "seconds": 11
+            },
+            {
+              "number": 6,
+              "name": "Record available runner capacity",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 7,
+              "name": "Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 8,
+              "name": "Configure the ephemeral x86Sim paths",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 9,
+              "name": "Install stable x86Sim using upstream CI setup",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 15,
+              "name": "Extract the signed package with x86Sim",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 17,
+              "name": "Fetch and unpack the iOS 27.2 runtime",
+              "conclusion": "success",
+              "seconds": 245
+            },
+            {
+              "number": 23,
+              "name": "Install the Ubuntu Mesa software Vulkan driver",
+              "conclusion": "success",
+              "seconds": 36
+            },
+            {
+              "number": 29,
+              "name": "Attempt documented device creation and boot",
+              "conclusion": "success",
+              "seconds": 236
+            },
+            {
+              "number": 30,
+              "name": "Verify the booted device and observe a native app",
+              "conclusion": "success",
+              "seconds": 14
+            },
+            {
+              "number": 31,
+              "name": "Build, install, render and interact with a synthetic UIKit app",
+              "conclusion": "success",
+              "seconds": 45
+            },
+            {
+              "number": 34,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 38,
+              "name": "Exercise the patched ui-test-actions session against the real guest",
+              "conclusion": "success",
+              "seconds": 18
+            },
+            {
+              "number": 47,
+              "name": "Supply the LLVM tools x86Sim uses to thin XCTest support",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 48,
+              "name": "Verify XCUITest accessibility and injected failure on the Ubuntu guest",
+              "conclusion": "success",
+              "seconds": 204
+            },
+            {
+              "number": 72,
+              "name": "Collect runtime diagnostics and capacity after the attempt",
+              "conclusion": "success",
+              "seconds": 76
+            },
+            {
+              "number": 74,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 75,
+              "name": "Shut down the fixture and restore runner settings",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 148,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 149,
+              "name": "Post Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 150,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 151,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 0
+            }
+          ],
+          "verified_case_commands": {
+            "pass_command_seconds": 54.26,
+            "fail_command_seconds": 149.92
+          }
+        }
+      ],
+      "failed_jobs": []
+    },
+    "macos": {
+      "summary": {
+        "attempted_jobs": 1,
+        "successful_jobs": 1,
+        "median_success_queue_seconds": 4,
+        "median_success_elapsed_seconds": 915,
+        "median_success_occupancy_seconds": 911,
+        "success_rounded_job_minutes": 16,
+        "failure_rounded_job_minutes": 0
+      },
+      "successful_jobs": [
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47428973390",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47428973390/job/145376928212",
+          "name": "exercise-xcuitest",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47428973390/artifacts/15893472886",
+          "revision": "1e8a41cfdf615225d72726eac310d1ecf3e06564",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 4,
+          "workflow_creation_to_workload_step_end_seconds": 903,
+          "workflow_creation_to_job_end_seconds": 915,
+          "job_occupancy_seconds": 911,
+          "rounded_job_minutes": 16,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 3,
+              "name": "Run an interaction test and verify injected failure propagation",
+              "conclusion": "success",
+              "seconds": 892
+            },
+            {
+              "number": 4,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 8,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 9,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 5
+            }
+          ],
+          "verified_case_commands": {
+            "pass_command_seconds": 357.79,
+            "fail_command_seconds": 36.61,
+            "build_for_testing_seconds": 205.24
+          }
+        }
+      ],
+      "failed_jobs": []
+    }
+  },
+  "scope": "Observed dispatch and job windows. The job windows exclude prior private preparation."
+}

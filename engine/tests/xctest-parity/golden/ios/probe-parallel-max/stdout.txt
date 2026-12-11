@@ -1,0 +1,20 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:ProbeLogicTests" -parallel-testing-enabled YES -maximum-parallel-testing-workers 2
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started
+Test suite 'LogicProbe' started on 'Clone 1 of xctp-iphone - xctest (<PID>)'
+Test case 'LogicProbe.testConfiguration()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test case 'LogicProbe.testFails()' failed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test case 'LogicProbe.testPasses()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test case 'LogicProbe.testSlowish()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test suite 'LogicSecond' started on 'Clone 1 of xctp-iphone - xctest (<PID>)'
+Test case 'LogicSecond.testOne()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test case 'LogicSecond.testThree()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test case 'LogicSecond.testTwo()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)

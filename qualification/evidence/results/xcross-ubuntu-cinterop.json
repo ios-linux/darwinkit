@@ -1,0 +1,11 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "xcross": "v2.1.3",
+  "sdk": "Xcode 27.2 (27B52)",
+  "fixture": "fixtures/compose/shared/src/nativeInterop/cinterop/qualification.h",
+  "gradle_disabled_targets": ["iosArm64", "iosSimulatorArm64"],
+  "target_diagnostic": "Cross compilation containing cinterop 'qualificationNative' cannot be processed on linux_x64.",
+  "failed_task": ":shared:dumpIosDeps",
+  "build_error": "The nativeDirectoryLocation provider was queried before :shared:downloadKotlinNativeDistribution had completed.",
+  "framework_produced": false
+}

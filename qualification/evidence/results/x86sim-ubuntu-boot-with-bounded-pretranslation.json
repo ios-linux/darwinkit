@@ -1,0 +1,20 @@
+{
+  "run": "47320057449",
+  "source_commit": "da3fc6a51c27e538f4d67f88c2a19c05d5a6242c",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47320057449/artifacts/15837310280",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "x86sim": "0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "result": "passed",
+  "watchdog_enabled": false,
+  "pretranslation_seconds": 101.69,
+  "reported_image_code_mb": 1744,
+  "reported_chunks": 158,
+  "home_wait_seconds": 492.48,
+  "pretranslation_plus_home_wait_seconds": 594.17,
+  "native_authenticated_counter": "0 -> 1",
+  "median_of_15_native_observations_seconds": 0.8482,
+  "tap_to_observed_state_change_seconds": 6.712,
+  "screenshot_seconds": 0.9737,
+  "scope": "One sample with explicit pretranslation configured. The archive records image generation and a successful workload."
+}

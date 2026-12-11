@@ -1,0 +1,414 @@
+name: Qualify Parlor multiplayer on x86Sim
+
+on:
+  workflow_dispatch:
+    inputs:
+      topology:
+        description: Device placement and data plane
+        type: choice
+        options: [same-runner, cross-runner-wireguard]
+        default: same-runner
+      device_count:
+        description: Total devices including the room host (8 is exploratory and requires cross-runner-wireguard)
+        type: choice
+        options: ['2', '3', '4', '6', '8']
+        default: '2'
+      games:
+        description: For all, run every game supported by the selected roster
+        type: choice
+        options: [all, mafia, last-light, whodunit, word-impostor, egyptian-dominoes, ghamza]
+        default: all
+      app_run_id:
+        description: Trusted main-branch producer run containing the Parlor simulator artifact
+        type: string
+        required: true
+      build_source:
+        description: Expected Parlor producer lane (ubuntu-option-a or macos-reference)
+        type: choice
+        default: ubuntu-option-a
+        options:
+          - ubuntu-option-a
+          - macos-reference
+      image_ref:
+        description: Optional exact GHCR digest for the pinned route-ifindex build
+        type: string
+        required: false
+      x86sim_source_ref:
+        description: Optional ios-linux/x86sim 40-hex commit SHA matching image_ref annotation
+        type: string
+        required: false
+        default: ''
+      a64_jobs:
+        description: Optional x86Sim A64_JOBS daemon profile (std or slim)
+        type: choice
+        options: [std, slim]
+        default: std
+      app_aot:
+        description: Optional X86SIM_APP_AOT toggle ('1' for >= c9f3034c3 with LC_UUID dedup)
+        type: choice
+        options: ['0', '1']
+        default: '0'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  X86SIM_SOURCE_REF: 93913fcabd2327320962386571df64d8d7663a36
+  UITA_REF: eb4aa1116513de6228b23a599782a7a2c2e16f41
+  PARLOR_REF: 719926cb872267b2f7be3c07d2da12114bef465f
+  IOS_BUILD: '24B8117'
+  SUITE_DIR: scripts/qualification/parlor-multiplayer
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      packages: read
+    outputs:
+      roles: ${{ steps.plan.outputs.roles }}
+      image: ${{ steps.plan.outputs.image }}
+      x86sim_source_ref: ${{ steps.plan.outputs.x86sim_source_ref }}
+      artifact_id: ${{ steps.plan.outputs.artifact_id }}
+      producer_sha: ${{ steps.plan.outputs.producer_sha }}
+      producer_workflow: ${{ steps.plan.outputs.producer_workflow }}
+    steps:
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Validate artifact provenance and freeze the AppImage digest
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_RUN_ID: ${{ inputs.app_run_id }}
+          BUILD_SOURCE: ${{ inputs.build_source }}
+          IMAGE_REF: ${{ inputs.image_ref }}
+          X86SIM_SOURCE_OVERRIDE: ${{ inputs.x86sim_source_ref }}
+          TOPOLOGY: ${{ inputs.topology }}
+          COUNT: ${{ inputs.device_count }}
+        run: |
+          [[ "$APP_RUN_ID" =~ ^[0-9]+$ ]]
+          if [[ "$COUNT" == 8 && "$TOPOLOGY" != cross-runner-wireguard ]]; then
+            echo "::error::Eight-seat exploration requires cross-runner-wireguard"
+            exit 1
+          fi
+          production=".github/workflows/qualify-production-apps.yml"
+          option_a=".github/workflows/qualify-option-a-apps.yml"
+          case "$BUILD_SOURCE" in
+            ubuntu-option-a) artifact_name="parlor-ubuntu-sim-app" ;;
+            macos-reference) artifact_name="parlor-sim-app" ;;
+            *) echo "::error::Unsupported Parlor producer lane"; exit 1 ;;
+          esac
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APP_RUN_ID" | jq -ce \
+            --arg lane "$BUILD_SOURCE" --arg production "$production" --arg option_a "$option_a" '
+              select(.head_branch == "main" and .head_repository.full_name == .repository.full_name
+                and .status == "completed" and .event == "workflow_dispatch"
+                and (.head_sha | test("^[0-9a-f]{40}$"))
+                and (.path == $production or ($lane == "ubuntu-option-a" and .path == $option_a)))
+              | {path, head_sha}')
+          artifact_id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$APP_RUN_ID/artifacts?per_page=100" \
+            | jq -res --arg name "$artifact_name" '
+              [.[] | .artifacts[] | select(.name == $name and (.expired | not))]
+              | select(length == 1) | .[0].id | numbers')
+          {
+            printf 'artifact_id=%s\n' "$artifact_id"
+            printf 'producer_sha=%s\n' "$(jq -r .head_sha <<< "$run")"
+            printf 'producer_workflow=%s\n' "$(jq -r .path <<< "$run")"
+          } >> "$GITHUB_OUTPUT"
+
+          registry=ghcr.io/ios-linux/qualification-x86sim-ci
+          if [[ -n "$IMAGE_REF" ]]; then
+            [[ "$IMAGE_REF" == "$registry@"* && "${IMAGE_REF#*@}" =~ ^sha256:[a-f0-9]{64}$ ]]
+          else
+            IMAGE_REF="$registry@sha256:e5ad82fb4cb9fc2ec5fb0f26abd973b13f8799fe80687cfc8028b07e919a1fec"
+          fi
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null
+          trap 'oras logout ghcr.io > /dev/null 2>&1 || true' EXIT
+          digest=$(oras resolve "$IMAGE_REF") ||
+            { echo '::error::The pinned route-ifindex AppImage is unavailable in GHCR'; exit 1; }
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="$registry@$digest"
+          source_sha="$X86SIM_SOURCE_REF"
+          if [[ -n "$X86SIM_SOURCE_OVERRIDE" ]]; then
+            [[ "$X86SIM_SOURCE_OVERRIDE" =~ ^[0-9a-f]{40}$ ]]
+            source_sha="$X86SIM_SOURCE_OVERRIDE"
+          fi
+          oras manifest fetch "$image" | jq -e --arg sha "$source_sha" \
+            '.annotations["org.opencontainers.image.revision"] == $sha' > /dev/null
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+          printf 'x86sim_source_ref=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
+          if [[ "$TOPOLOGY" == same-runner ]]; then
+            printf 'roles=["solo"]\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'roles=["host","peer"]\n' >> "$GITHUB_OUTPUT"
+          fi
+
+  qualify:
+    name: Parlor / ${{ matrix.role }} / ${{ inputs.device_count }} devices
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        role: ${{ fromJSON(needs.plan.outputs.roles) }}
+    env:
+      PRODUCER_SHA: ${{ needs.plan.outputs.producer_sha }}
+      PRODUCER_RUN_ID: ${{ inputs.app_run_id }}
+      CI_IMAGE: ${{ needs.plan.outputs.image }}
+      ROLE: ${{ matrix.role }}
+      TOPOLOGY: ${{ inputs.topology }}
+      COUNT: ${{ inputs.device_count }}
+      GAME: ${{ inputs.games }}
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_AOT_AUTOUPDATE: '0'
+      X86SIM_APP_AOT: ${{ inputs.app_aot }}
+      X86SIM_OS_LOG: none
+      X86SIM_OCR: '0'
+      X86SIM_JETSAM_SCENE_SETTLE: '90'
+      X86SIM_JETSAM_LAST: '600'
+      X86SIM_JETSAM_APP: '300'
+      X86SIM_JETSAM_INPUT: '180'
+      SIMFB_FILE_WRITE: '0'
+      A64_JOBS: ${{ inputs.a64_jobs }}
+      A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
+      LP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: ${{ needs.plan.outputs.x86sim_source_ref }}
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ env.UITA_REF }}
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: parlor-game/parlor
+          ref: ${{ env.PARLOR_REF }}
+          path: .deps/parlor
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Test Parlor evidence contract
+        run: python3 -B "$SUITE_DIR/test_parlor_matrix.py"
+      - name: Prepare Ubuntu and the pinned controller
+        run: |
+          test "$(uname -sm)" = "Linux x86_64"
+          test -s "$SUITE_DIR/parlor-multiplayer-runner.py"
+          test -s "$SUITE_DIR/parlor-uita-suite.py"
+          umask 077
+          root=$(mktemp -d /mnt/parlor-x86sim.XXXXXX 2>/dev/null) || {
+            root=$(sudo mktemp -d /mnt/parlor-x86sim.XXXXXX)
+            sudo chown "$(id -u):$(id -g)" "$root"
+          }
+          mkdir -p "$RUNNER_TEMP/parlor-evidence" "$root/ci" "$root/data" "$root/cache"
+          {
+            printf 'X86SIM_ROOT=%s\n' "$root"
+            printf 'X86SIM_CI_DIR=%s/ci\nX86SIM_DATA=%s/data\nX86SIM_CACHE=%s/cache\n' "$root" "$root" "$root"
+            printf 'X86SIM_APPLESIM=%s/data/applesim\n' "$root"
+          } >> "$GITHUB_ENV"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
+            ffmpeg mesa-vulkan-drivers wireguard-tools squashfs-tools zstd unzip
+          bash scripts/setup/x86sim-userns.sh
+          git -C .deps/ui-test-actions apply "$PWD/integrations/ui-test-actions/x86sim-session.patch"
+          cp integrations/ui-test-actions/ios_x86sim.py .deps/ui-test-actions/
+          python3 -m venv "$RUNNER_TEMP/parlor-venv"
+          "$RUNNER_TEMP/parlor-venv/bin/python" -m pip --disable-pip-version-check install Pillow==12.1.1 websockets==15.0.1
+
+      - name: Generate an ephemeral WireGuard identity
+        if: matrix.role != 'solo'
+        id: identity
+        working-directory: .deps/ui-test-actions
+        run: bash verification/transports/cross-host.sh identity "$ROLE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.identity.outcome == 'success'
+        with:
+          name: wg-identity-${{ matrix.role }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/identity/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Connect the two Ubuntu runners
+        if: steps.identity.outcome == 'success'
+        id: link
+        timeout-minutes: 13
+        working-directory: .deps/ui-test-actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export PATH="$RUNNER_TEMP/parlor-venv/bin:$PATH"
+          bash verification/transports/cross-host.sh link "$ROLE" > "$RUNNER_TEMP/parlor-wireguard.log" 2>&1 ||
+            { echo '::error::WireGuard relay setup failed'; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.link.outcome == 'success' && matrix.role == 'host'
+        with:
+          name: wg-relay-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/relay/origin
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.plan.outputs.artifact_id }}
+          merge-multiple: true
+          run-id: ${{ inputs.app_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/parlor-app
+      - name: Verify the simulator product and provision the pinned x86Sim
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_SOURCE: ${{ inputs.build_source }}
+          PRODUCER_WORKFLOW: ${{ needs.plan.outputs.producer_workflow }}
+          PRODUCER_ARTIFACT_ID: ${{ needs.plan.outputs.artifact_id }}
+        run: |
+          umask 077
+          stage="$RUNNER_TEMP/parlor-app"
+          cd "$stage"
+          jq -e --arg revision "$PARLOR_REF" --arg lane "$BUILD_SOURCE" \
+            --arg run_id "$PRODUCER_RUN_ID" --arg producer_sha "$PRODUCER_SHA" \
+            --arg workflow "$PRODUCER_WORKFLOW" '
+            (($lane == "ubuntu-option-a" and ($workflow | endswith("/qualify-production-apps.yml"))) as $required
+              | (((has("producer_run_id") or $required) | not) or .producer_run_id == $run_id)
+              and (((has("producer_workflow_sha") or $required) | not) or .producer_workflow_sha == $producer_sha)) and
+            .repository == "parlor-game/parlor" and .commit == $revision and .product == "Parlor.app" and
+            .bundle_id == "me.parlor.ios.debug" and .platform == "iOS Simulator" and
+            .architecture == "arm64" and
+            (if $lane == "ubuntu-option-a" then
+               .build_source == "ubuntu-option-a" and .build_host == "ubuntu-24.04"
+             elif $lane == "macos-reference" then
+               .xcode_build == "27B52"
+             else false
+             end)' build-receipt.json >/dev/null
+          read -r hash archive < app.sha256
+          [[ "$hash" =~ ^[0-9a-f]{64}$ && "$archive" == simulator-app.tar ]]
+          if [[ "$BUILD_SOURCE" == ubuntu-option-a ]]; then
+            jq -e --arg hash "$hash" '.appArchiveSHA256 == $hash' build-receipt.json >/dev/null
+          fi
+          printf '%s  simulator-app.tar\n' "$hash" | sha256sum --check --status
+          jq -n --arg source "$BUILD_SOURCE" --arg commit "$PARLOR_REF" --arg sha256 "$hash" \
+            --arg workflow "$PRODUCER_WORKFLOW" --arg producer_sha "$PRODUCER_SHA" \
+            --arg run_id "$PRODUCER_RUN_ID" --arg artifact_id "$PRODUCER_ARTIFACT_ID" \
+            '{build_source:$source,source_commit:$commit,simulator_app_sha256:$sha256,
+              producer_workflow:$workflow,producer_workflow_sha:$producer_sha,
+              producer_run_id:$run_id,artifact_id:$artifact_id,consumer_runner:"ubuntu-24.04"}' \
+            > "$RUNNER_TEMP/parlor-evidence/provenance.json"
+          tar -xf simulator-app.tar --no-same-owner --no-same-permissions
+          python3 - <<'PYTHON'
+          import plistlib
+          from pathlib import Path
+          with Path("Parlor.app/Info.plist").open("rb") as handle:
+              if plistlib.load(handle).get("CFBundleIdentifier") != "me.parlor.ios.debug":
+                  raise SystemExit("Unexpected Parlor app bundle identifier")
+          PYTHON
+          test -s Parlor.app/Frameworks/ComposeApp.framework/Info.plist
+          test -d Parlor.app/compose-resources/composeResources
+          printf 'PARLOR_APP_SHA256=%s\n' "$hash" >> "$GITHUB_ENV"
+
+          cd "$GITHUB_WORKSPACE"
+          mkdir -m 700 "$RUNNER_TEMP/parlor-install"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin > /dev/null
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          python3 scripts/qualification/run-capabilities-qualify.py install \
+            --out "$RUNNER_TEMP/parlor-install" --image "$CI_IMAGE" \
+            --installer "$PWD/.deps/x86sim/ci/x86sim-ci.sh"
+          digest=$(jq -er --arg image "$CI_IMAGE" 'select(.image == $image) | .sha256 |
+            select(test("^[a-f0-9]{64}$"))' "$RUNNER_TEMP/parlor-install/image.json")
+          printf 'APPIMAGE_SHA256=%s\n' "$digest" >> "$GITHUB_ENV"
+          rm -f "$X86SIM_CI_DIR/x86sim.AppImage"
+      - name: Stage authorized simulator inputs
+        timeout-minutes: 35
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          stage=$(mktemp -d "$X86SIM_ROOT/apple-input.XXXXXX")
+          trap 'rm -rf "$stage"' EXIT
+          if ! bash -euo pipefail -c '
+            stage="$1"
+            cd "$stage"
+            bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+            unset PACKAGE_AGE_IDENTITY GH_TOKEN
+            unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+            sha256sum --check --status package.sha256
+            x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+            bash "$GITHUB_WORKSPACE/scripts/qualification/x86sim-fetch-runtime.sh" "$stage" "$IOS_BUILD"
+          ' _ "$stage" > "$stage/setup.log" 2>&1; then
+            echo '::error::Simulator input staging failed'
+            exit 1
+          fi
+
+      - name: Prepare bounded compressed swap for multiple guests
+        if: matrix.role == 'solo' || fromJSON(inputs.device_count) > 2
+        run: bash scripts/qualification/x86sim-runner-zram.sh prepare "$RUNNER_TEMP/parlor-zram"
+
+      - name: Qualify room discovery, reconnect, and two fresh matches per game
+        timeout-minutes: 245
+        run: |
+          export PATH="$RUNNER_TEMP/parlor-venv/bin:$PATH"
+          python -B "$SUITE_DIR/parlor-multiplayer-runner.py"
+      - name: Clean up owned guests, relay and simulator inputs
+        if: always()
+        timeout-minutes: 8
+        run: |
+          for control in "$RUNNER_TEMP"/parlor-private/server-*; do
+            [[ ! -d "$control" ]] || touch "$control/stop"
+          done
+          if [[ -n "${X86SIM_ROOT:-}" ]]; then
+            while IFS= read -r device; do
+              [[ "$device" =~ ^parlor-[0-9]+-[0-9]+-(host|p[2-8])$ ]] || continue
+              timeout 20 x86sim stop "$device" > /dev/null 2>&1 || true
+            done < <(cat "$RUNNER_TEMP/parlor-devices" 2>/dev/null || true)
+            rm -rf -- "$X86SIM_ROOT" 2>/dev/null || sudo -n rm -rf -- "$X86SIM_ROOT"
+          fi
+          if [[ "$ROLE" != solo ]]; then
+            sudo -n ip link del en9 2>/dev/null || true
+            sudo -n ip link del ui-mc 2>/dev/null || true
+            wg_local=10.204.0.2
+            [[ "$ROLE" != host ]] || wg_local=10.204.0.1
+            sudo -n iptables -w 5 -D INPUT '!' -i ui-wg -p gre -d "$wg_local" \
+              -m comment --comment parlor-qualification-gretap -j DROP 2>/dev/null || true
+            if [[ -f .deps/ui-test-actions/verification/transports/cross-host.sh ]]; then
+              (cd .deps/ui-test-actions && bash verification/transports/cross-host.sh cleanup "$ROLE") || true
+            fi
+          fi
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 > /dev/null
+          fi
+          rm -rf "$RUNNER_TEMP"/{parlor-private,parlor-app,parlor-install,transport-proof}
+          rm -f "$RUNNER_TEMP/parlor-wireguard.log"
+      - name: Release compressed swap
+        if: always() && (matrix.role == 'solo' || fromJSON(inputs.device_count) > 2)
+        run: |
+          bash scripts/qualification/x86sim-runner-zram.sh cleanup "$RUNNER_TEMP/parlor-zram"
+          rm -rf -- "$RUNNER_TEMP/parlor-zram"
+      - name: Publish sanitized results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: parlor-${{ inputs.topology }}-${{ inputs.device_count }}-${{ matrix.role }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parlor-evidence/
+          if-no-files-found: error
+          retention-days: 14

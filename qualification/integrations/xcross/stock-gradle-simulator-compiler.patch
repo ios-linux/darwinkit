@@ -1,0 +1,17 @@
+--- a/packages/xcross/lib/src/target/simulator/compose/simulator_compose_target.dart
++++ b/packages/xcross/lib/src/target/simulator/compose/simulator_compose_target.dart
+@@ -42,9 +42,11 @@
+   String generatedRunnerDirectory(String root) =>
+       p.join(root, 'build', outputDirectory, 'Runner');
+   @override
+-  List<String> gradleArguments(String kotlinHome) => [
+-    '-Pkotlin.native.home=$kotlinHome',
+-  ];
++  // Gradle compiles the KLIB with the Kotlin Gradle plugin's stock compiler
++  // on Linux, as for iosArm64. The framework linker uses the xcross overlay.
++  List<String> gradleArguments(String kotlinHome) => host is LinuxHostInterface
++      ? const []
++      : ['-Pkotlin.native.home=$kotlinHome'];
+   @override
+   Iterable<String> resourceCandidates(
+     String modulePath,

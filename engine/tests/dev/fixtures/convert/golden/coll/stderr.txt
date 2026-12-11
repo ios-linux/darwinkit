@@ -1,0 +1,2 @@
+warning: 1 Interface Builder resource(s) excluded - Linux ibtool cannot compile them: support/Extra/Base.lproj/Main.storyboard
+warning: Info.plist references excluded storyboard 'Main.storyboard'; the launch/main UI will be missing from the bundle

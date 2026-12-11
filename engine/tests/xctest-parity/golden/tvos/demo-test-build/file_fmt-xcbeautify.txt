@@ -1,0 +1,126 @@
+note: Building targets in dependency order
+note: Target dependency graph (4 targets)
+Signing XCTestDemo.app (in target 'XCTestDemo' from project 'XCTestDemo')
+Signing XCTestDemo.debug.dylib (in target 'XCTestDemo' from project 'XCTestDemo')
+Signing XCTestDemoLogicTests.xctest (in target 'XCTestDemoLogicTests' from project 'XCTestDemo')
+Signing XCTestDemoTests.xctest (in target 'XCTestDemoTests' from project 'XCTestDemo')
+Signing XCTestDemoUITests-Runner.app (in target 'XCTestDemoUITests' from project 'XCTestDemo')
+Signing XCTestDemoUITests.xctest (in target 'XCTestDemoUITests' from project 'XCTestDemo')
+Signing __preview.dylib (in target 'XCTestDemo' from project 'XCTestDemo')
+[XCTestDemoLogicTests] Compiling LogicTests.swift
+[XCTestDemoLogicTests] Copy arm64-apple-tvos-simulator.abi.json -> XCTestDemoLogicTests.abi.json
+[XCTestDemoLogicTests] Copy arm64-apple-tvos-simulator.swiftdoc -> XCTestDemoLogicTests.swiftdoc
+[XCTestDemoLogicTests] Copy arm64-apple-tvos-simulator.swiftmodule -> XCTestDemoLogicTests.swiftmodule
+[XCTestDemoLogicTests] Copy arm64-apple-tvos-simulator.swiftsourceinfo -> XCTestDemoLogicTests.swiftsourceinfo
+[XCTestDemoLogicTests] Extract App Intents Metadata
+[XCTestDemoLogicTests] Processing empty-XCTestDemoLogicTests.plist
+[XCTestDemoLogicTests] RegisterExecutionPolicyException XCTestDemoLogicTests.xctest
+[XCTestDemoLogicTests] Touching XCTestDemoLogicTests.xctest
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests-OutputFileMap.json
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests-all-non-framework-target-headers.hmap
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests-all-target-headers.hmap
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests-generated-files.hmap
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests-own-target-headers.hmap
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests-project-headers.hmap
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests.DependencyMetadataFileList
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests.DependencyStaticMetadataFileList
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests.LinkFileList
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests.SwiftConstValuesFileList
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests.SwiftFileList
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests.hmap
+[XCTestDemoLogicTests] Write Auxiliary File XCTestDemoLogicTests_const_extract_protocols.json
+[XCTestDemoLogicTests] Write Auxiliary File empty-XCTestDemoLogicTests.plist
+[XCTestDemoTests] Compiling LateSwiftTests.swift
+[XCTestDemoTests] Compiling XCTestDemoTests.swift
+[XCTestDemoTests] Copy arm64-apple-tvos-simulator.abi.json -> XCTestDemoTests.abi.json
+[XCTestDemoTests] Copy arm64-apple-tvos-simulator.swiftdoc -> XCTestDemoTests.swiftdoc
+[XCTestDemoTests] Copy arm64-apple-tvos-simulator.swiftmodule -> XCTestDemoTests.swiftmodule
+[XCTestDemoTests] Copy arm64-apple-tvos-simulator.swiftsourceinfo -> XCTestDemoTests.swiftsourceinfo
+[XCTestDemoTests] Extract App Intents Metadata
+[XCTestDemoTests] Processing empty-XCTestDemoTests.plist
+[XCTestDemoTests] RegisterExecutionPolicyException XCTestDemoTests.xctest
+[XCTestDemoTests] Touching XCTestDemoTests.xctest
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests-OutputFileMap.json
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests-all-non-framework-target-headers.hmap
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests-all-target-headers.hmap
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests-generated-files.hmap
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests-own-target-headers.hmap
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests-project-headers.hmap
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests.DependencyMetadataFileList
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests.DependencyStaticMetadataFileList
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests.LinkFileList
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests.SwiftConstValuesFileList
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests.SwiftFileList
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests.hmap
+[XCTestDemoTests] Write Auxiliary File XCTestDemoTests_const_extract_protocols.json
+[XCTestDemoTests] Write Auxiliary File empty-XCTestDemoTests.plist
+[XCTestDemoUITests] Compiling XCTestDemoUITests.swift
+[XCTestDemoUITests] Copy PkgInfo -> PkgInfo
+[XCTestDemoUITests] Copy arm64-apple-tvos-simulator.abi.json -> XCTestDemoUITests.abi.json
+[XCTestDemoUITests] Copy arm64-apple-tvos-simulator.swiftdoc -> XCTestDemoUITests.swiftdoc
+[XCTestDemoUITests] Copy arm64-apple-tvos-simulator.swiftmodule -> XCTestDemoUITests.swiftmodule
+[XCTestDemoUITests] Copy arm64-apple-tvos-simulator.swiftsourceinfo -> XCTestDemoUITests.swiftsourceinfo
+[XCTestDemoUITests] Copying Info.plist
+[XCTestDemoUITests] Extract App Intents Metadata
+[XCTestDemoUITests] Processing empty-XCTestDemoUITests.plist
+[XCTestDemoUITests] RegisterExecutionPolicyException XCTestDemoUITests.xctest
+[XCTestDemoUITests] Touching XCTestDemoUITests.xctest
+[XCTestDemoUITests] Write Auxiliary File Entitlements-Simulated.plist
+[XCTestDemoUITests] Write Auxiliary File ProductTypeInfoPlistAdditions.plist
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests-OutputFileMap.json
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests-all-non-framework-target-headers.hmap
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests-all-target-headers.hmap
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests-generated-files.hmap
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests-own-target-headers.hmap
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests-project-headers.hmap
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests.DependencyMetadataFileList
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests.DependencyStaticMetadataFileList
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests.LinkFileList
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests.SwiftConstValuesFileList
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests.SwiftFileList
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests.hmap
+[XCTestDemoUITests] Write Auxiliary File XCTestDemoUITests_const_extract_protocols.json
+[XCTestDemoUITests] Write Auxiliary File empty-XCTestDemoUITests.plist
+[XCTestDemo] Compiling App.swift
+[XCTestDemo] Copy arm64-apple-tvos-simulator.abi.json -> XCTestDemo.abi.json
+[XCTestDemo] Copy arm64-apple-tvos-simulator.swiftdoc -> XCTestDemo.swiftdoc
+[XCTestDemo] Copy arm64-apple-tvos-simulator.swiftmodule -> XCTestDemo.swiftmodule
+[XCTestDemo] Copy arm64-apple-tvos-simulator.swiftsourceinfo -> XCTestDemo.swiftsourceinfo
+[XCTestDemo] Extract App Intents Metadata
+[XCTestDemo] Processing empty-XCTestDemo.plist
+[XCTestDemo] RegisterExecutionPolicyException XCTestDemo.app
+[XCTestDemo] Touching XCTestDemo.app
+[XCTestDemo] Validate XCTestDemo.app
+[XCTestDemo] Write Auxiliary File Entitlements-Simulated.plist
+[XCTestDemo] Write Auxiliary File XCTestDemo-DebugDylibInstallName-normal-arm64.txt
+[XCTestDemo] Write Auxiliary File XCTestDemo-DebugDylibPath-normal-arm64.txt
+[XCTestDemo] Write Auxiliary File XCTestDemo-OutputFileMap.json
+[XCTestDemo] Write Auxiliary File XCTestDemo-all-non-framework-target-headers.hmap
+[XCTestDemo] Write Auxiliary File XCTestDemo-all-target-headers.hmap
+[XCTestDemo] Write Auxiliary File XCTestDemo-generated-files.hmap
+[XCTestDemo] Write Auxiliary File XCTestDemo-own-target-headers.hmap
+[XCTestDemo] Write Auxiliary File XCTestDemo-project-headers.hmap
+[XCTestDemo] Write Auxiliary File XCTestDemo.DependencyMetadataFileList
+[XCTestDemo] Write Auxiliary File XCTestDemo.DependencyStaticMetadataFileList
+[XCTestDemo] Write Auxiliary File XCTestDemo.LinkFileList
+[XCTestDemo] Write Auxiliary File XCTestDemo.SwiftConstValuesFileList
+[XCTestDemo] Write Auxiliary File XCTestDemo.SwiftFileList
+[XCTestDemo] Write Auxiliary File XCTestDemo.hmap
+[XCTestDemo] Write Auxiliary File XCTestDemo_const_extract_protocols.json
+[XCTestDemo] Write Auxiliary File empty-XCTestDemo.plist
+note: Using stub executor library with Swift entry point. (in target 'XCTestDemo' from project 'XCTestDemo')
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+    ✖ LogicTests testDeliberateFailure], XCTAssertTrue failed - deliberate logic failure
+    ✔ LogicTests testNoHostApp] (<T> seconds)
+    ✔ LogicTests testSort] (<T> seconds)
+    ✔ LogicTests testString] (<T> seconds)
+Test Suite 'LogicTests' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

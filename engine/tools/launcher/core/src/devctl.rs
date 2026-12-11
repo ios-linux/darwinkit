@@ -1,0 +1,1021 @@
+//! simctl's device settings and lifecycle (ui, status_bar, pbcopy / pbpaste, keychain, erase, clone) plus language,
+//! time zone, fidelity and an app's logs: `x86sim ctl devctl`, and in-process for the MCP server, the hub and simenv.
+//! A running device is changed through host/openurl (devctl.m: what CoreSimulatorBridge does on a Mac); one that is
+//! off gets the same preferences written into its data, read at its next boot.
+use crate::aot::repo_root;
+use crate::exit::fail;
+use anyhow::{Context, Result};
+use clap::Parser;
+use serde_json::{json, Map, Value};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// Where a command's output goes, what it reads as stdin, and when one that runs until interrupted (pbsync, applog
+/// --follow / --relaunch) stops
+pub struct Io<'a> {
+    pub out: &'a mut dyn Write,
+    pub err: &'a mut dyn Write,
+    pub stdin: &'a mut dyn Read,
+    pub stop: &'a dyn Fn() -> bool,
+}
+
+pub const WHATS: [&str; 5] = ["appearance", "content_size", "increase_contrast", "reduce_transparency", "reduce_motion"];
+pub const SB_OPTS: [&str; 9] = ["time", "dataNetwork", "wifiMode", "wifiBars", "cellularMode", "cellularBars", "operatorName", "batteryState", "batteryLevel"];
+
+#[derive(Parser)]
+#[command(name = "x86sim")]
+enum Cmd {
+    /// No VALUE: print the setting(s). appearance light|dark; content_size a Dynamic Type size, increment or
+    /// decrement; the others enabled|disabled
+    Ui {
+        #[arg(value_parser = WHATS)]
+        what: Option<String>,
+        value: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// override [--time T] [--dataNetwork N] [--wifiMode M] [--wifiBars 0-3] [--cellularMode M] [--cellularBars 0-4]
+    /// [--operatorName S] [--batteryState S] [--batteryLevel 0-100] | clear | list (a running device, as simctl)
+    #[command(name = "status_bar")]
+    StatusBar {
+        #[arg(value_parser = ["override", "clear", "list"])]
+        action: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        opts: Vec<String>,
+    },
+    /// The device's pasteboard from TEXT, stdin, or (--host) the host clipboard
+    Pbcopy {
+        #[arg(long)]
+        host: bool,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        text: Vec<String>,
+    },
+    /// The device's pasteboard (--host: also onto the host clipboard)
+    Pbpaste {
+        #[arg(long)]
+        host: bool,
+    },
+    /// Keep the device's pasteboard and the host clipboard the same until Ctrl-C
+    Pbsync {
+        #[arg(long, default_value_t = 1.0)]
+        interval: f64,
+    },
+    /// reset: delete every keychain item
+    Keychain {
+        #[arg(value_parser = ["reset"])]
+        action: String,
+    },
+    /// AppleLanguages / AppleLocale (apps pick them up at their next start)
+    Locale {
+        #[arg(long, alias = "languages", value_delimiter = ',')]
+        language: Vec<String>,
+        #[arg(long)]
+        locale: Option<String>,
+    },
+    /// The device's time zone (an Olson name, or host: the host's); applies at its next boot
+    Timezone { zone: Option<String> },
+    /// 1x: 1x scale (fast CI) + Reduce Transparency/Motion; fast: 3x iPhone at 2x + reduced effects; high: native
+    Fidelity {
+        #[arg(value_parser = ["1x", "fast", "high"])]
+        mode: Option<String>,
+    },
+    /// The device back to a new one (it must be off)
+    Erase {
+        #[arg(long)]
+        force: bool,
+    },
+    /// A copy of the device as a new device (it must be off)
+    Clone {
+        #[arg(required = true)]
+        name: Vec<String>,
+    },
+    /// An app's os_log and the crash report of its last run, symbolicated
+    Applog {
+        bundle: String,
+        #[arg(long, short)]
+        follow: bool,
+        #[arg(long)]
+        relaunch: bool,
+        #[arg(long, default_value_t = 40, allow_negative_numbers = true)]
+        lines: i64,
+    },
+}
+
+/// Runs devctl `cmd` with `args` on `dev`: its exit status (a failure's message written to io.err)
+pub fn run(dev: &Path, cmd: &str, args: &[String], io: &mut Io) -> i32 {
+    let argv: Vec<String> = std::iter::once(cmd.to_string()).chain(args.iter().cloned()).collect();
+    let mut c = Ctx { dev: crate::devlife::realpath(dev), io };
+    let r = crate::exit::parse::<Cmd>("x86sim", &argv).and_then(|cmd| c.run(cmd));
+    let _ = c.io.out.flush();
+    match r {
+        Ok(()) => 0,
+        Err(e) if crate::exit::code(&e) == 0 => {
+            let _ = writeln!(c.io.out, "{e}");
+            0
+        }
+        Err(e) => {
+            // (an empty message: what failed said why already)
+            if !e.to_string().is_empty() {
+                let _ = writeln!(c.io.err, "{e:#}");
+            }
+            crate::exit::code(&e)
+        }
+    }
+}
+
+/// `run` with its output collected: stdout (trimmed at the end), else the error (stderr, or stdout when that is empty)
+pub fn run_captured(dev: &Path, cmd: &str, args: &[String], stop: &dyn Fn() -> bool) -> Result<String> {
+    let (mut o, mut e) = (Vec::new(), Vec::new());
+    let code = run(dev, cmd, args, &mut Io { out: &mut o, err: &mut e, stdin: &mut std::io::empty(), stop });
+    let text = String::from_utf8_lossy(&o).trim_end().to_string();
+    let err = String::from_utf8_lossy(&e).trim().to_string();
+    anyhow::ensure!(code == 0, "{}", if err.is_empty() { text } else { err });
+    Ok(text)
+}
+
+/// The device's platform: ios, tvos, watchos or xros (its runtimes/ dir name)
+pub fn platform(dev: &Path) -> &'static str {
+    match crate::devlife::runtime_dir(dev).split('-').next().unwrap_or("") {
+        "tvos" => "tvos",
+        "watchos" => "watchos",
+        "xros" => "xros",
+        _ => "ios",
+    }
+}
+
+/// Apple's tvOS and watchOS simulators have no appearance setting and no status bar overrides (ENOTSUP, exit 45)
+fn no_style(p: &str) -> Option<&'static str> {
+    match p {
+        "tvos" => Some("tvOS"),
+        "watchos" => Some("watchOS"),
+        _ => None,
+    }
+}
+
+pub const SIZES: [&str; 12] = [
+    "extra-small",
+    "small",
+    "medium",
+    "large",
+    "extra-large",
+    "extra-extra-large",
+    "extra-extra-extra-large",
+    "accessibility-medium",
+    "accessibility-large",
+    "accessibility-extra-large",
+    "accessibility-extra-extra-large",
+    "accessibility-extra-extra-extra-large",
+];
+const SIZE_CAT: [&str; 12] = ["XS", "S", "M", "L", "XL", "XXL", "XXXL", "AccessibilityM", "AccessibilityL", "AccessibilityXL", "AccessibilityXXL", "AccessibilityXXXL"];
+
+/// Dynamic Type's size name -> UIKit's content size category (UICTContentSizeCategoryL)
+pub fn size_category(name: &str) -> Option<String> {
+    SIZES.iter().position(|s| *s == name).map(|i| format!("UICTContentSizeCategory{}", SIZE_CAT[i]))
+}
+
+// the preferences each setting is kept in (what Apple's simulator writes: see devctl.m), for a device that is off
+const AX: &str = "com.apple.Accessibility.plist";
+const AX_KEYS: [(&str, &str); 3] = [("increase_contrast", "DarkenSystemColors"), ("reduce_transparency", "EnhancedBackgroundContrastEnabled"), ("reduce_motion", "ReduceMotionEnabled")];
+const STYLE: &str = "com.apple.uikitservices.userInterfaceStyleMode.plist";
+
+/// A JSON value as text (a string without quotes)
+fn text(v: &Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), String::from)
+}
+
+/// A plist value as text
+fn pl_text(v: &plist::Value) -> String {
+    match v {
+        plist::Value::String(s) => s.clone(),
+        plist::Value::Integer(i) => i.to_string(),
+        plist::Value::Real(f) => f.to_string(),
+        plist::Value::Boolean(b) => b.to_string(),
+        o => format!("{o:?}"),
+    }
+}
+
+/// A number or true in a plist
+fn pl_on(v: Option<&plist::Value>) -> bool {
+    match v {
+        Some(plist::Value::Boolean(b)) => *b,
+        Some(plist::Value::Integer(i)) => i.as_signed() != Some(0),
+        Some(plist::Value::Real(f)) => *f != 0.0,
+        _ => false,
+    }
+}
+
+struct Ctx<'a, 'b> {
+    dev: PathBuf,
+    io: &'a mut Io<'b>,
+}
+
+impl Ctx<'_, '_> {
+    fn data(&self) -> PathBuf {
+        self.dev.join("data")
+    }
+
+    fn out(&mut self, s: &str) {
+        let _ = writeln!(self.io.out, "{s}");
+    }
+
+    fn note(&mut self, s: &str) {
+        let _ = writeln!(self.io.err, "{s}");
+    }
+
+    fn running(&self) -> bool {
+        crate::devlife::running(&self.dev)
+    }
+
+    /// A request to the device's host/openurl; its answer must say ok
+    fn helper(&self, cmd: &str, kw: Value) -> Result<Value> {
+        crate::simctl::check(crate::simctl::request(&crate::simctl::Dev::new(&self.dev), cmd, kw, 30)?, cmd)
+    }
+
+    fn need_running(&self, what: &str) -> Result<()> {
+        anyhow::ensure!(self.running(), "x86sim {what}: the device is not running");
+        Ok(())
+    }
+
+    fn read_plist(&self, name: &str) -> plist::Dictionary {
+        crate::simctl::plist_dict(&self.data().join("Library/Preferences").join(name)).unwrap_or_default()
+    }
+
+    /// Sets (Some) or removes (None) keys of a preferences plist in the device's data (cfprefsd reads it at the next
+    /// boot), written binary with sorted keys
+    fn edit_plist(&self, name: &str, kv: &[(&str, Option<plist::Value>)]) -> Result<()> {
+        let dir = self.data().join("Library/Preferences");
+        let p = dir.join(name);
+        let mut d = self.read_plist(name);
+        for (k, v) in kv {
+            match v {
+                None => d.remove(k),
+                Some(v) => d.insert(k.to_string(), v.clone()),
+            };
+        }
+        d.sort_keys();
+        let tmp = dir.join(format!("{name}.x86sim-new"));
+        let write = || -> Result<()> {
+            std::fs::create_dir_all(&dir)?;
+            plist::Value::Dictionary(d).to_file_binary(&tmp)?;
+            Ok(std::fs::rename(&tmp, &p)?)
+        };
+        write().with_context(|| format!("x86sim: {}", p.display()))
+    }
+
+    fn run(&mut self, cmd: Cmd) -> Result<()> {
+        match cmd {
+            Cmd::Ui { what, value, json } => self.ui(what.as_deref(), value.as_deref().filter(|v| !v.is_empty()), json),
+            Cmd::StatusBar { action, opts } => self.status_bar(&action, &opts),
+            Cmd::Pbcopy { host, text } => {
+                self.need_running("pbcopy")?;
+                let s = if host {
+                    host_get()?
+                } else if !text.is_empty() {
+                    text.join(" ")
+                } else {
+                    let mut b = Vec::new();
+                    self.io.stdin.read_to_end(&mut b)?;
+                    String::from_utf8_lossy(&b).into_owned()
+                };
+                self.helper("pasteboard", json!({"action": "set", "string": s})).map(|_| ())
+            }
+            Cmd::Pbpaste { host } => {
+                self.need_running("pbpaste")?;
+                let r = self.helper("pasteboard", json!({"action": "get"}))?;
+                let s = r["string"].as_str().unwrap_or("");
+                if host {
+                    host_set(s)?;
+                }
+                Ok(self.io.out.write_all(s.as_bytes())?)
+            }
+            Cmd::Pbsync { interval } => self.pbsync(interval),
+            Cmd::Keychain { .. } => self.keychain(),
+            Cmd::Locale { language, locale } => self.locale(language, locale.filter(|l| !l.is_empty())),
+            Cmd::Timezone { zone } => self.timezone(zone),
+            Cmd::Fidelity { mode } => self.fidelity(mode),
+            Cmd::Erase { force } => self.erase(force),
+            Cmd::Clone { name } => self.clone_to(&name.join(" ")),
+            Cmd::Applog { bundle, follow, relaunch, lines } => self.applog(&bundle, follow, relaunch, lines),
+        }
+    }
+
+    fn ui_offline(&self) -> Vec<(String, String)> {
+        let dark = self.read_plist(STYLE).get("UserInterfaceStyleMode").and_then(|v| v.as_signed_integer().or(v.as_real().map(|f| f as i64))) == Some(2);
+        let cat = self.read_plist("com.apple.UIKit.plist").get("UIPreferredContentSizeCategoryName").map_or("UICTContentSizeCategoryL".into(), pl_text);
+        let size = SIZES.iter().find(|s| size_category(s).as_deref() == Some(cat.as_str())).map_or(cat, |s| s.to_string());
+        let ax = self.read_plist(AX);
+        let mut st = vec![("appearance".to_string(), if dark { "dark" } else { "light" }.to_string()), ("content_size".into(), size)];
+        st.extend(AX_KEYS.iter().map(|(k, key)| (k.to_string(), if pl_on(ax.get(key)) { "enabled" } else { "disabled" }.to_string())));
+        st
+    }
+
+    fn ui_set_offline(&self, what: &str, value: &str) -> Result<()> {
+        let int = |v: i64| Some(plist::Value::Integer(v.into()));
+        match what {
+            "appearance" => {
+                anyhow::ensure!(matches!(value, "light" | "dark"), fail(2, "x86sim ui appearance: light or dark"));
+                self.edit_plist(STYLE, &[("UserInterfaceStyleMode", int(if value == "dark" { 2 } else { 1 }))])
+            }
+            "content_size" => {
+                let value = match value {
+                    "increment" | "decrement" => {
+                        let cur = self.ui_offline().into_iter().find(|kv| kv.0 == "content_size").map(|kv| kv.1).unwrap_or_default();
+                        let i = SIZES.iter().position(|s| *s == cur).unwrap_or(3);
+                        SIZES[if value == "increment" { (i + 1).min(SIZES.len() - 1) } else { i.saturating_sub(1) }]
+                    }
+                    v => v,
+                };
+                let cat = size_category(value).ok_or_else(|| fail(2, format!("x86sim ui content_size: one of {}, increment, decrement", SIZES.join(", "))))?;
+                self.edit_plist("com.apple.UIKit.plist", &[("UIPreferredContentSizeCategoryName", Some(cat.into()))])?;
+                if value.starts_with("accessibility-") {
+                    self.edit_plist(AX, &[("LargeTextUsesExtendedRange", int(1))])?;
+                }
+                Ok(())
+            }
+            w => {
+                let key = AX_KEYS.iter().find(|k| k.0 == w).map(|k| k.1).ok_or_else(|| fail(2, format!("x86sim ui: {}", WHATS.join(" | "))))?;
+                let on = match value {
+                    "enabled" | "on" | "1" => 1,
+                    "disabled" | "off" | "0" => 0,
+                    _ => return Err(fail(2, format!("x86sim ui {w}: enabled or disabled"))),
+                };
+                self.edit_plist(AX, &[(key, int(on))])
+            }
+        }
+    }
+
+    fn ui(&mut self, what: Option<&str>, value: Option<&str>, json: bool) -> Result<()> {
+        let no_style = no_style(platform(&self.dev));
+        if let (Some("appearance"), Some(pn)) = (what, no_style) {
+            anyhow::ensure!(value.is_none(), fail(45, format!("x86sim ui appearance: Operation not supported (the {pn} runtime does not support userInterfaceStyle, as in Apple's simulator)")));
+            self.out("unsupported");
+            return Ok(());
+        }
+        let mut st = if self.running() {
+            let r = self.helper("ui", json!({"what": what.unwrap_or(""), "value": value.unwrap_or("")}))?;
+            let st: Vec<(String, String)> = WHATS.iter().filter(|k| r.get(**k).is_some()).map(|k| (k.to_string(), text(&r[*k]))).collect();
+            if let (Some("content_size"), Some(v)) = (what, value.filter(|v| !matches!(*v, "increment" | "decrement"))) {
+                let now = st.iter().find(|kv| kv.0 == "content_size").map_or("none", |kv| kv.1.as_str());
+                anyhow::ensure!(now == v, "x86sim ui: content_size is {now}, not {v}");
+            }
+            st
+        } else {
+            if let Some(v) = value {
+                self.ui_set_offline(what.unwrap_or(""), v)?;
+            }
+            let mut st = self.ui_offline();
+            st.push(("note".into(), "device off: applies at its next boot".into()));
+            st
+        };
+        if no_style.is_some() {
+            st.retain(|kv| kv.0 != "appearance");
+            st.insert(0, ("appearance".into(), "unsupported".into()));
+        }
+        match (what, value) {
+            (Some(w), None) => {
+                let v = st.into_iter().find(|kv| kv.0 == w).with_context(|| format!("x86sim ui: the device did not report {w}"))?.1;
+                self.out(&v);
+            }
+            _ if json => {
+                let m: Map<String, Value> = st.into_iter().map(|(k, v)| (k, Value::String(v))).collect();
+                self.out(&serde_json::to_string_pretty(&m)?);
+            }
+            _ => {
+                let t: Vec<String> = st.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+                self.out(&t.join("\n"));
+            }
+        }
+        Ok(())
+    }
+
+    fn status_bar(&mut self, action: &str, opts: &[String]) -> Result<()> {
+        if let Some(pn) = no_style(platform(&self.dev)) {
+            anyhow::ensure!(action == "list", fail(45, format!("x86sim status_bar: Operation not supported (no status bar overrides on {pn}, as in Apple's simulator)")));
+            self.out("Current Status Bar Overrides:\n=============================");
+            return Ok(());
+        }
+        anyhow::ensure!(self.running(), "x86sim status_bar: the device is not running (overrides live in the running SpringBoard, as in Apple's simulator)");
+        let mut kw = json!({"action": action});
+        let mut rest = opts.iter();
+        // --key value or --key=value
+        while let Some(o) = rest.next() {
+            let (k, v) = o.trim_start_matches('-').split_once('=').map_or((o.trim_start_matches('-'), None), |(k, v)| (k, Some(v.to_string())));
+            anyhow::ensure!(SB_OPTS.contains(&k), fail(2, format!("x86sim status_bar: unknown option {o}")));
+            let v = v.or_else(|| rest.next().cloned()).ok_or_else(|| fail(2, format!("x86sim status_bar: {o} needs a value")))?;
+            kw[k] = match k {
+                "wifiBars" | "cellularBars" | "batteryLevel" => json!(v.trim().parse::<i64>().with_context(|| format!("x86sim status_bar: {k}: {v:?} is not a number"))?),
+                _ => json!(v),
+            };
+        }
+        let r = self.helper("statusbar", kw)?;
+        for (k, v) in r["overrides"].as_object().into_iter().flatten() {
+            self.out(&format!("{k}: {}", text(v)));
+        }
+        Ok(())
+    }
+
+    /// Both ways, by polling: the device's changeCount and the host clipboard's text; the newer change wins
+    fn pbsync(&mut self, every: f64) -> Result<()> {
+        self.need_running("pbsync")?;
+        let r = self.helper("pasteboard", json!({"action": "get"}))?;
+        let (mut count, mut phone) = (r["changeCount"].clone(), text(&r["string"]));
+        let mut host = host_get()?;
+        self.note("x86sim pbsync: syncing the device's pasteboard with the host clipboard (Ctrl-C to stop)");
+        loop {
+            crate::simctl::sleep_unless(Duration::from_secs_f64(every.max(0.05)), self.io.stop);
+            if (self.io.stop)() {
+                return Ok(());
+            }
+            let h = host_get()?;
+            if h != host && h != phone {
+                count = self.helper("pasteboard", json!({"action": "set", "string": h}))?["changeCount"].clone();
+                (phone, host) = (h.clone(), h.clone());
+                self.note(&format!("host -> device: {} chars", h.chars().count()));
+                continue;
+            }
+            host = h;
+            if self.helper("pasteboard", json!({"action": "count"}))?["changeCount"] != count {
+                let r = self.helper("pasteboard", json!({"action": "get"}))?;
+                count = r["changeCount"].clone();
+                if let Some(s) = r["string"].as_str() {
+                    if s != host {
+                        host_set(s)?;
+                        host = s.to_string();
+                        self.note(&format!("device -> host: {} chars", s.chars().count()));
+                    }
+                    phone = s.to_string();
+                }
+            }
+        }
+    }
+
+    fn keychain(&mut self) -> Result<()> {
+        if self.running() {
+            self.helper("keychain", json!({}))?;
+        } else {
+            let mut n = 0;
+            for e in std::fs::read_dir(self.data().join("Library/Keychains")).into_iter().flatten().flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')) {
+                let f = e.path();
+                if f.is_dir() && !f.is_symlink() { std::fs::remove_dir_all(&f) } else { std::fs::remove_file(&f) }.with_context(|| format!("x86sim keychain: {}", f.display()))?;
+                n += 1;
+            }
+            self.note(&format!("x86sim keychain: removed {n} keychain files (device off)"));
+        }
+        self.out("keychain reset");
+        Ok(())
+    }
+
+    fn locale(&mut self, langs: Vec<String>, loc: Option<String>) -> Result<()> {
+        let langs: Vec<String> = langs.into_iter().filter(|l| !l.is_empty()).collect();
+        if let Some(l) = langs.iter().find(|l| !valid_language(l)) {
+            return Err(fail(2, format!("x86sim locale: {l:?} is not a language code (en, fr-CA, zh-Hans)")));
+        }
+        if let Some(l) = loc.as_ref().filter(|l| !valid_locale(l)) {
+            return Err(fail(2, format!("x86sim locale: {l:?} is not a locale (en_US, fr_FR)")));
+        }
+        let (now_langs, now_loc): (Vec<String>, String) = if self.running() {
+            let mut kw = json!({});
+            if !langs.is_empty() {
+                kw["languages"] = json!(langs);
+            }
+            if let Some(l) = &loc {
+                kw["locale"] = json!(l);
+            }
+            let set = kw.as_object().is_some_and(|m| !m.is_empty());
+            let r = self.helper("globalprefs", kw)?;
+            if set {
+                self.note("x86sim locale: set; running apps take it at their next start (SpringBoard: x86sim restart)");
+            }
+            (r["languages"].as_array().into_iter().flatten().map(text).collect(), r["locale"].as_str().unwrap_or("").to_string())
+        } else {
+            let mut kv: Vec<(&str, Option<plist::Value>)> = vec![];
+            if !langs.is_empty() {
+                kv.push(("AppleLanguages", Some(plist::Value::Array(langs.iter().map(|l| l.clone().into()).collect()))));
+            }
+            if let Some(l) = &loc {
+                kv.push(("AppleLocale", Some(l.clone().into())));
+            }
+            if !kv.is_empty() {
+                self.edit_plist(".GlobalPreferences.plist", &kv)?;
+            }
+            let gp = self.read_plist(".GlobalPreferences.plist");
+            (gp.get("AppleLanguages").and_then(|v| v.as_array()).into_iter().flatten().map(pl_text).collect(), gp.get("AppleLocale").map(pl_text).unwrap_or_default())
+        };
+        self.out(&format!("languages: {}\nlocale: {now_loc}", now_langs.join(",")));
+        Ok(())
+    }
+
+    fn timezone(&mut self, zone: Option<String>) -> Result<()> {
+        let f = self.dev.join("timezone");
+        if let Some(z) = zone {
+            if z == "host" {
+                let _ = std::fs::remove_file(&f);
+            } else {
+                let known = !z.starts_with(['/', '-']) && !z.contains("..") && Path::new("/usr/share/zoneinfo").join(&z).is_file();
+                anyhow::ensure!(known, fail(2, format!("x86sim timezone: unknown zone {z:?} (an Olson name such as Europe/Paris, or host)")));
+                std::fs::write(&f, format!("{z}\n")).context("x86sim timezone")?;
+            }
+            if self.running() {
+                self.note("x86sim timezone: applies at the device's next boot (x86sim restart)");
+            }
+        }
+        match std::fs::read_to_string(&f) {
+            Ok(t) => self.out(&format!("{} (this device's)", t.trim())),
+            Err(_) => self.out(&format!("{} (the host's)", host_zone())),
+        }
+        Ok(())
+    }
+
+    fn fidelity(&mut self, mode: Option<String>) -> Result<()> {
+        let f = self.dev.join("fidelity");
+        if let Some(p) = mode {
+            std::fs::write(&f, format!("{p}\n")).context("x86sim fidelity")?;
+            let v = if matches!(p.as_str(), "fast" | "1x") { "enabled" } else { "disabled" };
+            for w in ["reduce_transparency", "reduce_motion"] {
+                if self.running() {
+                    self.helper("ui", json!({"what": w, "value": v}))?;
+                } else {
+                    self.ui_set_offline(w, v)?;
+                }
+            }
+            if self.running() {
+                self.note("x86sim fidelity: effects changed now; the screen scale applies at the next boot (x86sim restart)");
+            }
+        }
+        let p = std::fs::read_to_string(&f).map_or("high".into(), |s| s.trim().to_string());
+        let d = crate::simctl::Dev::new(&self.dev);
+        let g = |k: &str| d.sim_env(k).unwrap_or_else(|| "?".into());
+        let scale = g("SIMULATOR_MAINSCREEN_SCALE");
+        let scale = scale.trim_end_matches('0').trim_end_matches('.');
+        self.out(&format!("{p} (screen {}x{} at {scale}x)", g("SIMULATOR_MAINSCREEN_WIDTH"), g("SIMULATOR_MAINSCREEN_HEIGHT")));
+        Ok(())
+    }
+
+    /// erase / clone act on an arm64 device's own dir only (var/device-a64*), never on another configured device
+    fn own_phone(&self, what: &str) -> Result<()> {
+        let ok = self.dev.file_name().is_some_and(|n| n.to_string_lossy().starts_with("device-a64")) && self.dev.join("runtime").exists();
+        anyhow::ensure!(ok, "x86sim {what}: {} is not an arm64 device (x86sim device list)", self.dev.display());
+        Ok(())
+    }
+
+    fn erase(&mut self, force: bool) -> Result<()> {
+        self.own_phone("erase")?;
+        anyhow::ensure!(!is_default(&self.dev) || force, "x86sim erase: this is the main device (var/device-a64); add --force to erase it anyway");
+        let dev = self.dev.clone();
+        let _lock = crate::devlife::Lifecycle::take(&dev, "erase")?;
+        let data = dev.join("data");
+        if data.is_dir() {
+            std::fs::remove_dir_all(&data).with_context(|| format!("x86sim erase: {}", data.display()))?;
+        }
+        for f in [".home-reached", "capabilities.plist", "sim.env"] {
+            let _ = std::fs::remove_file(dev.join(f));
+        }
+        let _ = std::fs::remove_dir_all(dev.join("LaunchDaemons"));
+        crate::devlife::regenerate(&dev, &repo_root()).context("x86sim")?;
+        // the pre-translated code of apps that were only on this device goes at the next upkeep; prune now (best effort)
+        if crate::aot::bin().exists() {
+            let _ = crate::aot::tool("aot").arg("--device").arg(&dev).args(["app", "prune"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+        self.out(&format!("erased {} (its next boot is a first boot)", dev.display()));
+        Ok(())
+    }
+
+    /// Runs a helper program, its stderr (and with `keep_out` its stdout) passed on to ours
+    fn forward(&mut self, cmd: &mut Command, keep_out: bool) -> bool {
+        let Ok(o) = cmd.stdin(Stdio::null()).output() else { return false };
+        if keep_out {
+            let _ = self.io.out.write_all(&o.stdout);
+        }
+        let _ = self.io.err.write_all(&o.stderr);
+        o.status.success()
+    }
+
+    fn clone_to(&mut self, name: &str) -> Result<()> {
+        self.own_phone("clone")?;
+        let dev = self.dev.clone();
+        // as simctl clone: not a device its runtime refuses (CoreSimulator's "unavailable")
+        if let Some(why) = crate::sim::device_unavailable(&dev) {
+            anyhow::bail!("{} is unavailable: {why}", dev.file_name().unwrap_or_default().to_string_lossy());
+        }
+        let slug = crate::devlife::slug(name);
+        anyhow::ensure!(!slug.is_empty(), fail(2, "x86sim clone: give the new device a name"));
+        let _lock = crate::devlife::Lifecycle::take(&dev, "clone")?;
+        let new = crate::devlife::realpath(&repo_root().join("var")).join(format!("device-a64-{slug}"));
+        // made here (atomically: a second clone of the same name fails), then filled
+        std::fs::create_dir(&new).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                anyhow::anyhow!("x86sim clone: {} exists", new.display())
+            } else {
+                anyhow::anyhow!("x86sim clone: {}: {e}", new.display())
+            }
+        })?;
+        // reflinks: a clone costs no space until it changes; the source is never written
+        if !self.forward(Command::new("cp").args(["-a", "--reflink=auto"]).arg(dev.join(".")).arg(&new), true) {
+            let _ = std::fs::remove_dir_all(&new);
+            anyhow::bail!("x86sim clone: copying failed");
+        }
+        crate::devlife::clean_copy(&new).map_err(|(d, e)| anyhow::anyhow!("x86sim clone: {}: {e}", d.display()))?;
+        std::fs::write(new.join("name"), format!("{name}\n")).context("x86sim clone")?;
+        // its stores keep the source's absolute paths (lsd's csstore, FrontBoard's db): rewritten to the clone's own,
+        // then its sim.env with its own paths and UDID
+        let _ = crate::repath::repath(&new, &dev, false, &mut std::io::sink());
+        crate::devlife::regenerate(&new, &repo_root()).context("x86sim")?;
+        self.out(&new.display().to_string());
+        Ok(())
+    }
+
+    fn applog(&mut self, bid: &str, mut follow: bool, relaunch: bool, n: i64) -> Result<()> {
+        let dev = self.dev.clone();
+        let devname = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let (_, exe) = app_bundle(&dev, bid).with_context(|| format!("x86sim logs: no app {bid} on {devname} (x86sim listapps)"))?;
+        self.out(&format!("== {bid} ({devname}, executable {exe})"));
+        // the crash report of the last run that crashed
+        let crash = last_crash(&dev, &exe);
+        let reports = apple_reports(&dev, &exe);
+        if let Some(r) = reports.last() {
+            self.out(&format!("\n== crash report {}", r.display()));
+            let t = std::fs::read(r).unwrap_or_default();
+            let t = String::from_utf8_lossy(&t);
+            let tail: String = t.chars().skip(t.chars().count().saturating_sub(20000)).collect();
+            self.io.out.write_all(tail.as_bytes())?;
+        }
+        if let Some((path, txt)) = &crash {
+            let ps = path.display().to_string();
+            let pid = ps.rsplit('.').nth(1).unwrap_or("");
+            self.out(&format!("\n== crash of {exe} pid {pid}, {} (translator log {ps})", local_time(mtime(path))));
+            let mut sym = Symbolizer::new(&repo_root().join("runtimes").join(crate::devlife::runtime_dir(&dev)).join("RuntimeRoot"));
+            let start = txt[..crash_at(txt).unwrap_or(0)].rfind('\n').map_or(0, |i| i + 1);
+            for l in txt[start..].lines().take(80) {
+                let s = sym.line(l);
+                self.out(&s);
+            }
+        } else if reports.is_empty() {
+            self.out(&format!("\n== no crash recorded for {exe} (this boot or the last)"));
+        }
+        // why its last run that aborted did (abort_with_payload / abort_with_reason, dyld's halts)
+        if let Some((apath, why)) = last_abort(&dev, &exe) {
+            self.out(&format!("\n== abort reason, {} ({})\n{why}", local_time(mtime(&apath)), apath.display()));
+        }
+        let mut logs: Vec<PathBuf> = logs_of(&[dev.join("data/var/log")], &format!("oslog.{exe}"));
+        logs.sort_by_key(|p| mtime(p));
+        if relaunch {
+            self.need_running("logs --relaunch")?;
+            let r = crate::simctl::relaunch_with_oslog(&crate::simctl::Dev::new(&dev), bid)?;
+            self.out(&format!("\n== {bid} relaunched with its os_log to a file (pid {})", r["pid"]));
+            follow = true;
+        } else if let Some(l) = logs.last() {
+            self.out(&format!("\n== os_log {} (last {n} lines)", l.display()));
+            let t = std::fs::read(l).unwrap_or_default();
+            let t = String::from_utf8_lossy(&t);
+            let lines: Vec<&str> = t.split_inclusive('\n').collect();
+            for l in &lines[lines.len().saturating_sub(n.max(0) as usize)..] {
+                self.io.out.write_all(l.as_bytes())?;
+            }
+        } else {
+            self.out(&format!("\n== no os_log file for {exe}: x86sim logs {bid} --relaunch (or x86sim launch --oslog) records it"));
+        }
+        if follow {
+            self.io.out.flush()?;
+            let (out, stop) = (&mut *self.io.out, self.io.stop);
+            crate::simctl::log_stream(
+                &crate::simctl::Dev::new(&dev),
+                Some(&exe),
+                None,
+                &mut |l| {
+                    let _ = writeln!(out, "{l}");
+                    let _ = out.flush();
+                },
+                stop,
+            );
+        }
+        Ok(())
+    }
+}
+
+fn which(p: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| std::fs::metadata(d.join(p)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)))
+}
+
+fn host_clip_cmd(write: bool) -> Result<&'static [&'static str]> {
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    Ok(match (write, wayland && which("wl-copy"), which("xclip"), which("xsel")) {
+        (true, true, ..) => &["wl-copy"],
+        (false, true, ..) => &["wl-paste", "--no-newline"],
+        (true, _, true, _) => &["xclip", "-selection", "clipboard"],
+        (false, _, true, _) => &["xclip", "-selection", "clipboard", "-o"],
+        (true, _, _, true) => &["xsel", "--clipboard", "--input"],
+        (false, _, _, true) => &["xsel", "--clipboard", "--output"],
+        _ => anyhow::bail!("x86sim: no host clipboard tool (wl-clipboard, xclip or xsel)"),
+    })
+}
+
+fn host_get() -> Result<String> {
+    let cmd = host_clip_cmd(false)?;
+    let o = crate::devlife::run_within(Command::new(cmd[0]).args(&cmd[1..]), Duration::from_secs(5)).with_context(|| format!("x86sim: {}", cmd[0]))?;
+    let o = o.with_context(|| format!("x86sim: {} did not answer in 5 s", cmd[0]))?;
+    Ok(if o.status.success() { String::from_utf8_lossy(&o.stdout).into_owned() } else { String::new() })
+}
+
+fn host_set(s: &str) -> Result<()> {
+    let cmd = host_clip_cmd(true)?;
+    use std::os::unix::process::CommandExt;
+    // wl-copy stays in the background to serve the selection: not waited for (a server reaps it in its own loop)
+    // SAFETY: setsid is async-signal-safe
+    let mut ch = unsafe {
+        Command::new(cmd[0])
+            .args(&cmd[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            })
+            .spawn()
+    }
+    .with_context(|| format!("x86sim: {}", cmd[0]))?;
+    if let Some(mut i) = ch.stdin.take() {
+        let _ = i.write_all(s.as_bytes());
+    }
+    std::thread::spawn(move || ch.wait());
+    Ok(())
+}
+
+/// A language code as AppleLanguages takes it: en, fr-CA, zh-Hans
+pub fn valid_language(l: &str) -> bool {
+    code_parts(l.split(['-', '_']))
+}
+
+/// A locale as AppleLocale takes it: en_US, fr_FR, sr_Latn_RS@calendar=gregorian
+pub fn valid_locale(l: &str) -> bool {
+    code_parts(l.split_once('@').map_or(l, |x| x.0).split('_'))
+}
+
+/// a 2-3 letter lower-case language, then non-empty alphanumeric parts
+fn code_parts<'a>(mut parts: impl Iterator<Item = &'a str>) -> bool {
+    let first = parts.next().unwrap_or("");
+    (2..=3).contains(&first.len()) && first.bytes().all(|b| b.is_ascii_lowercase()) && parts.all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// The host's time zone: /etc/localtime's target below .../zoneinfo/
+pub fn host_zone() -> String {
+    let p = std::fs::canonicalize("/etc/localtime").unwrap_or_else(|_| "/etc/localtime".into()).to_string_lossy().into_owned();
+    p.split_once("/zoneinfo/").map_or_else(|| p.clone(), |x| x.1.to_string())
+}
+
+pub fn is_default(dev: &Path) -> bool {
+    dev.file_name().is_some_and(|n| n == "device-a64")
+}
+
+/// (bundle path, executable) of an installed or system app, from the files (the device may be off)
+pub fn app_bundle(dev: &Path, bid: &str) -> Option<(PathBuf, String)> {
+    let rr = repo_root().join("runtimes").join(crate::devlife::runtime_dir(dev)).join("RuntimeRoot");
+    let ls = |d: PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path());
+    let installed = ls(dev.join("data/Containers/Bundle/Application")).flat_map(ls);
+    let apps = installed.chain(ls(rr.join("Applications"))).chain(ls(rr.join("System/Library/CoreServices")));
+    apps.filter(|p| p.extension().is_some_and(|x| x == "app") && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).find_map(|app| {
+        let info = crate::simctl::plist_dict(&app.join("Info.plist"))?;
+        (info.get("CFBundleIdentifier")?.as_string()? == bid).then(|| {
+            let exe = info.get("CFBundleExecutable").and_then(|v| v.as_string()).filter(|s| !s.is_empty()).map(String::from);
+            let exe = exe.unwrap_or_else(|| app.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+            (app, exe)
+        })
+    })
+}
+
+/// Files `<dir>/<stem>.*.log` in each dir
+fn logs_of(dirs: &[PathBuf], stem: &str) -> Vec<PathBuf> {
+    let pre = format!("{stem}.");
+    dirs.iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.len() >= pre.len() + 4 && n.starts_with(&pre) && n.ends_with(".log")))
+        .map(|e| e.path())
+        .collect()
+}
+
+fn mtime(p: &Path) -> std::time::SystemTime {
+    std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH)
+}
+
+fn newest_first(mut v: Vec<PathBuf>) -> Vec<PathBuf> {
+    v.sort_by_key(|p| std::cmp::Reverse(mtime(p)));
+    v
+}
+
+/// Where the first sign of a crash is in a translator log
+pub fn crash_at(txt: &str) -> Option<usize> {
+    ["no guest handler", "SIGABRT (code", "fatal native fault", "guest fault at pc", "translator fatal: "].iter().filter_map(|m| txt.find(m)).min()
+}
+
+/// The translator's log folders of this boot and the last one (in the device's prefix)
+fn translator_dirs(dev: &Path) -> Vec<PathBuf> {
+    let p = std::env::var_os("A64_DPREFIX").filter(|p| !p.is_empty()).map(PathBuf::from).unwrap_or_else(|| crate::instance::own_prefix(&dev.file_name().unwrap_or_default().to_string_lossy()));
+    vec![p.join("private/var/tmp/x86sim-a64"), p.join("private/var/tmp/x86sim-a64.prev")]
+}
+
+/// The newest translator log of `exe` that records a crash
+fn last_crash(dev: &Path, exe: &str) -> Option<(PathBuf, String)> {
+    newest_first(logs_of(&translator_dirs(dev), exe)).into_iter().find_map(|p| {
+        let txt = String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned();
+        crash_at(&txt).map(|_| (p, txt))
+    })
+}
+
+/// An abort_with_payload / abort_with_reason line as the translator and libsimshim log it: (namespace, code, why)
+pub fn parse_abort(l: &str) -> Option<(String, String, String)> {
+    l.match_indices("abort_with_").find_map(|(at, m)| {
+        let r = &l[at + m.len()..];
+        let r = r.strip_prefix("payload").or_else(|| r.strip_prefix("reason"))?;
+        let r = r.strip_prefix(':').unwrap_or(r).strip_prefix(" namespace ")?;
+        let nd = r.bytes().take_while(u8::is_ascii_digit).count();
+        let (ns, r) = (&r[..nd], r[nd..].strip_prefix(" code ")?);
+        // the code: the token before ": "
+        let (code, why) = r.split_once(": ").filter(|(c, _)| !c.is_empty() && !c.contains(char::is_whitespace) && nd > 0)?;
+        // a trailing " (lr 0x<hex>)" is not part of it
+        let why = why.rsplit_once(" (lr 0x").filter(|(_, h)| h.strip_suffix(')').is_some_and(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_hexdigit()))).map_or(why, |x| x.0);
+        Some((ns.to_string(), code.to_string(), why.to_string()))
+    })
+}
+
+/// Why the newest run of `exe` that aborted did: libsimshim's records (data/var/log/x86sim-exit) and the translator's
+/// process logs (dyld's halts come before libsimshim loads)
+fn last_abort(dev: &Path, exe: &str) -> Option<(PathBuf, String)> {
+    let mut dirs = vec![dev.join("data/var/log/x86sim-exit")];
+    dirs.extend(translator_dirs(dev));
+    newest_first(logs_of(&dirs, exe)).into_iter().find_map(|p| {
+        let txt = String::from_utf8_lossy(&std::fs::read(&p).ok()?).into_owned();
+        // the translator's own fatal message is why that process died: before any abort_with_*
+        let why = txt
+            .lines()
+            .rev()
+            .find_map(|l| Some(format!("translator: {}", l.split_once("translator fatal: ")?.1.trim())))
+            .or_else(|| txt.lines().rev().find_map(parse_abort).map(|(ns, code, why)| if ns == "6" { format!("dyld: {why}") } else { format!("namespace {ns} code {code}: {why}") }))
+            .or_else(|| txt.lines().rev().find_map(|l| Some(format!("crash_info: {}", l.split_once("crash_info ")?.1.trim()))))
+            .or_else(|| txt.lines().rev().find_map(|l| Some(format!("objc: {}", l.split_once("last ObjC exception: ")?.1.trim()))))?;
+        Some((p, why))
+    })
+}
+
+fn apple_reports(dev: &Path, exe: &str) -> Vec<PathBuf> {
+    let d = dev.join("data/Library/Logs");
+    let mut out: Vec<PathBuf> = [("DiagnosticReports", ".ips"), ("DiagnosticReports", ".crash"), ("CrashReporter", "")]
+        .iter()
+        .flat_map(|(dir, sfx)| std::fs::read_dir(d.join(dir)).into_iter().flatten().flatten().filter(move |e| e.file_name().to_str().is_some_and(|n| n.starts_with(exe) && n.ends_with(sfx))))
+        .map(|e| e.path())
+        .collect();
+    out.sort_by_key(|p| mtime(p));
+    out
+}
+
+fn local_time(t: std::time::SystemTime) -> String {
+    crate::capture::local_time(t.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()))
+}
+
+/// Guest backtrace lines symbolicated by the images' symbol tables (crate::profile::symbols): dyld cache addresses
+/// by the cache's images, file addresses by the file's
+pub struct Symbolizer {
+    cache: Option<crate::dyldcache::Cache>,
+    /// the cache's images (address, path), sorted
+    images: Vec<(u64, String)>,
+    /// an image's (end of __TEXT, named symbols sorted), by path
+    syms: std::collections::HashMap<String, (u64, Vec<(u64, String)>)>,
+}
+
+impl Symbolizer {
+    pub fn new(runtime_root: &Path) -> Symbolizer {
+        let cache = crate::dyldcache::Cache::open(runtime_root).ok();
+        let mut images: Vec<(u64, String)> = cache.iter().flat_map(|c| c.images.iter().map(|i| (i.addr, i.path.clone()))).collect();
+        images.sort();
+        Symbolizer { cache, images, syms: Default::default() }
+    }
+
+    /// "<image>  <symbol> + <offset>" of address `a` in the image at `path` (`load`s its symbols the first time)
+    fn sym(&mut self, path: &str, a: u64, load: impl FnOnce() -> Option<(u64, Vec<(u64, String)>)>) -> String {
+        let (end, syms) = self.syms.entry(path.to_string()).or_insert_with(|| load().unwrap_or_default());
+        let name = path.rsplit('/').next().unwrap_or(path);
+        match syms.partition_point(|s| s.0 <= a).checked_sub(1).filter(|_| a < *end) {
+            Some(i) => format!("{name}  {} + {}", syms[i].1, a - syms[i].0),
+            None => format!("{name}  "),
+        }
+    }
+
+    /// One line of a translator log: a frame ("#3 0x... cache", "lr 0x... /path+0x...") with its symbol, else as is
+    pub fn line(&mut self, l: &str) -> String {
+        let Some((pre, hex, rest)) = frame_parts(l) else { return l.to_string() };
+        let Ok(a) = u64::from_str_radix(hex, 16) else { return l.to_string() };
+        let rest = rest.trim_end();
+        let named = |h: &crate::macho::Header, mem: &dyn crate::macho::AddrSpace| {
+            let end = h.segments.iter().find(|g| g.name == "__TEXT").map_or(0, |g| g.vmaddr + g.vmsize);
+            Some((end, crate::profile::symbols(h, mem, 0).into_iter().filter_map(|(a, n)| Some((a, n?))).collect()))
+        };
+        if rest == "cache" || rest.starts_with("cache ") {
+            let Some(k) = self.images.partition_point(|i| i.0 <= a).checked_sub(1).filter(|_| self.cache.is_some()) else { return format!("{pre}0x{hex}  (dyld cache)") };
+            let (mh, path) = self.images[k].clone();
+            let cache = self.cache.take();
+            let s = self.sym(&path, a, || {
+                let c = cache.as_ref()?;
+                named(&c.header(c.images.iter().find(|i| i.addr == mh)?)?, c)
+            });
+            self.cache = cache;
+            return format!("{pre}0x{hex}  {s}");
+        }
+        let file = rest.rsplit_once("+0x").filter(|(p, o)| p.len() > 1 && p.starts_with('/') && !rest.contains(char::is_whitespace) && !o.is_empty() && o.bytes().all(|b| b.is_ascii_hexdigit()));
+        let Some((path, off)) = file.and_then(|(p, o)| Some((p.strip_prefix(crate::rundir::DARLING_VIEW).unwrap_or(p), u64::from_str_radix(o, 16).ok()?))) else { return l.to_string() };
+        let bytes = std::fs::read(path).unwrap_or_default();
+        let fi = crate::macho::FileImage::parse(&bytes);
+        let text = fi.as_ref().map_or(0, |f| f.header.text_vmaddr());
+        format!("{pre}0x{hex}  {}", self.sym(path, text.wrapping_add(off), || fi.as_ref().and_then(|f| named(&f.header, f))))
+    }
+}
+
+/// "<space>#N<space>0x<hex><space>REST" or "<space>lr<space>0x<hex><space>REST": (prefix up to 0x, hex, REST)
+fn frame_parts(l: &str) -> Option<(&str, &str, &str)> {
+    let t = l.trim_start();
+    let tag = if let Some(r) = t.strip_prefix('#') {
+        let r2 = r.strip_prefix('-').unwrap_or(r);
+        let d = r2.bytes().take_while(u8::is_ascii_digit).count();
+        (d > 0).then_some(1 + r.len() - r2.len() + d)?
+    } else {
+        t.starts_with("lr").then_some(2)?
+    };
+    let after = &t[tag..];
+    let r = after.trim_start();
+    let pre = &l[..l.len() - r.len()];
+    let r = r.strip_prefix("0x").filter(|_| r.len() < after.len())?;
+    let h = r.bytes().take_while(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b)).count();
+    let rest = r[h..].trim_start();
+    (h > 0 && rest.len() < r.len() - h).then_some((pre, &r[..h], rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validators() {
+        for l in ["en", "fr-CA", "zh-Hans", "sr_Latn_RS", "haw"] {
+            assert!(valid_language(l), "{l}");
+        }
+        for l in ["EN", "e", "english", "fr-", "fr--CA", "fr CA", ""] {
+            assert!(!valid_language(l), "{l}");
+        }
+        for l in ["en_US", "fr_FR", "en", "sr_Latn_RS@calendar=gregorian", "en@x"] {
+            assert!(valid_locale(l), "{l}");
+        }
+        for l in ["french", "en-US", "EN_us", "en_", "en__US"] {
+            assert!(!valid_locale(l), "{l}");
+        }
+        assert_eq!(size_category("accessibility-large").as_deref(), Some("UICTContentSizeCategoryAccessibilityL"));
+        assert_eq!(size_category("huge"), None);
+    }
+
+    #[test]
+    fn abort_lines() {
+        assert_eq!(
+            parse_abort("x86sim: abort_with_reason namespace 1 code 0x2a: x86forms test abort: the reason (lr 0x1c9b17384)"),
+            Some(("1".into(), "0x2a".into(), "x86forms test abort: the reason".into()))
+        );
+        assert_eq!(parse_abort("abort_with_payload: namespace 6 code 4: Library not loaded: @rpath/X"), Some(("6".into(), "4".into(), "Library not loaded: @rpath/X".into())));
+        assert_eq!(parse_abort("abort_with_reason namespace x code 1: y"), None);
+        assert_eq!(parse_abort("nothing here"), None);
+        assert_eq!(crash_at("a\nb SIGABRT (code -6) c\nguest fault at pc"), Some(4));
+    }
+
+    #[test]
+    fn frames() {
+        assert_eq!(frame_parts("  #2 0x1c9b17384 cache"), Some(("  #2 ", "1c9b17384", "cache")));
+        assert_eq!(frame_parts("  lr 0x7ffff589b80c /Volumes/SystemRoot/x/libsimshim.dylib+0x1234"), Some(("  lr ", "7ffff589b80c", "/Volumes/SystemRoot/x/libsimshim.dylib+0x1234")));
+        assert_eq!(frame_parts("  #-1 0xab  cache  "), Some(("  #-1 ", "ab", "cache  ")));
+        assert_eq!(frame_parts("guest pc 0x2fff01adc"), None);
+        let mut s = Symbolizer { cache: None, images: vec![], syms: Default::default() };
+        assert_eq!(s.line("  #6 0x7ffff5a82800 anon+0x7f800"), "  #6 0x7ffff5a82800 anon+0x7f800");
+        assert_eq!(s.line("  #2 0x1c9b17384 cache"), "  #2 0x1c9b17384  (dyld cache)");
+        assert_eq!(s.line("  lr 0x10 /nonexistent/libx.dylib+0x10"), "  lr 0x10  libx.dylib  ");
+    }
+
+    #[test]
+    fn offline_ui_writes_plists() {
+        let t = std::env::temp_dir().join(format!("x86sim-devctl-{}", std::process::id()));
+        std::fs::create_dir_all(t.join("data")).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io { out: &mut out, err: &mut err, stdin: &mut std::io::empty(), stop: &|| true };
+        let mut run = |a: &[&str]| run(&t, a[0], &a[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>(), &mut io);
+        assert_eq!(run(&["ui", "appearance", "dark"]), 0);
+        assert_eq!(run(&["ui", "content_size", "accessibility-large"]), 0);
+        assert_eq!(run(&["ui", "content_size", "increment"]), 0);
+        assert_eq!(run(&["ui", "reduce_motion", "on"]), 0);
+        assert_eq!(run(&["ui", "reduce_motion", "maybe"]), 2);
+        assert_eq!(run(&["ui", "frob"]), 2);
+        assert_eq!(run(&["locale", "--language", "fr-CA,en", "--locale", "fr_CA"]), 0);
+        let s = String::from_utf8(out).unwrap();
+        assert!(s.ends_with("appearance: dark\ncontent_size: accessibility-extra-large\nincrease_contrast: disabled\nreduce_transparency: disabled\nreduce_motion: enabled\nnote: device off: applies at its next boot\nlanguages: fr-CA,en\nlocale: fr_CA\n"), "{s}");
+        assert!(String::from_utf8(err).unwrap().starts_with("x86sim ui reduce_motion: enabled or disabled\n"));
+        let ax = plist::Value::from_file(t.join("data/Library/Preferences").join(AX)).unwrap().into_dictionary().unwrap();
+        assert_eq!(ax.keys().cloned().collect::<Vec<_>>(), ["LargeTextUsesExtendedRange", "ReduceMotionEnabled"]);
+        assert_eq!(std::fs::read(t.join("data/Library/Preferences").join(STYLE)).unwrap()[..8], *b"bplist00");
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+}

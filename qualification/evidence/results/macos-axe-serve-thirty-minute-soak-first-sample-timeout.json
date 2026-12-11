@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47375423523",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47375423523/artifacts/15863750795"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2 build 24B8117 with AXe serve",
+  "first_scheduled_observation_seconds": 30,
+  "recorded_samples": 0,
+  "http_status": 504,
+  "error_code": "driver_timeout",
+  "failure_class": "apple-native-soak-first-sample-timeout"
+}

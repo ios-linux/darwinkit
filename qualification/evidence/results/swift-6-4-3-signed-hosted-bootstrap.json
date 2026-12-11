@@ -1,0 +1,25 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47389903662",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47389903662/artifacts/15868319284",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47389903662/artifacts/15867459828"
+  ],
+  "qualification": "verified",
+  "version": "6.4.3",
+  "release_key_source_blob": "6beea0b72f96338a883f06b76b30916e366d18b3",
+  "initial_arm64_failure": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388979804/artifacts/15870015286",
+  "architectures": {
+    "x86-64": {
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47389903662/artifacts/15868319284",
+      "signer": "52BB7E3DE28A71BE22EC05FFEF80A866B47A981F",
+      "archive_sha256": "9456e95bcbf73849dde44c90e94c6e4f747f72b35f70891eb7ea8562a2aea202",
+      "program_result": "qualification-swift-bootstrap-verified"
+    },
+    "arm64": {
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47389903662/artifacts/15867459828",
+      "signer": "52BB7E3DE28A71BE22EC05FFEF80A866B47A981F",
+      "archive_sha256": "759306b7f7375e1b944c914cfebb2c164229da60dbd70430e4455d9b82186906",
+      "program_result": "qualification-swift-bootstrap-verified"
+    }
+  }
+}

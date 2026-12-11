@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two native iOS automation sessions per host</title>
+<style>
+  body { color: var(--foreground, CanvasText); font: 1rem/1.45 var(--font-sans, system-ui); margin: 0; }
+  h1 { font-size: 1.4rem; margin: 0 0 .45rem; }
+  h2 { font-size: 1rem; margin: 1rem 0 .4rem; }
+  p { margin: .5rem 0; }
+  ul { padding: 0; margin: 0; }
+  li { display: grid; grid-template-columns: 5rem minmax(1px, 1fr) 5.5rem; gap: .6rem; align-items: center; margin: .35rem 0; }
+  meter { width: 100%; height: 1rem; accent-color: var(--chart-1, #007c66); }
+  li + li meter { accent-color: var(--chart-2, #6d60ae); }
+  footer { margin-top: 1rem; font-size: .88rem; }
+  a { color: var(--primary, LinkText); }
+</style>
+<h1>Two native iOS automation sessions per host</h1>
+<p>One standard runner per platform. Both jobs verified 30 authenticated native observations and isolated UIKit counters.</p>
+<section>
+  <h2>Median fresh native observation</h2>
+  <ul>
+    <li><span>Ubuntu</span><meter aria-label="Ubuntu median" min="0" max="850" value="46.2"></meter><strong>46.2 ms</strong></li>
+    <li><span>Apple</span><meter aria-label="Apple median" min="0" max="850" value="830.45"></meter><strong>830.5 ms</strong></li>
+  </ul>
+</section>
+<section>
+  <h2>Combined observations per second</h2>
+  <ul>
+    <li><span>Ubuntu</span><meter aria-label="Ubuntu rate" min="0" max="30" value="29.5079"></meter><strong>29.51</strong></li>
+    <li><span>Apple</span><meter aria-label="Apple rate" min="0" max="30" value="1.9418"></meter><strong>1.94</strong></li>
+  </ul>
+</section>
+<section>
+  <h2>Full hosted job</h2>
+  <ul>
+    <li><span>Ubuntu</span><meter aria-label="Ubuntu job occupancy" min="0" max="1320" value="1305"></meter><strong>21m 45s</strong></li>
+    <li><span>Apple</span><meter aria-label="Apple job occupancy" min="0" max="1320" value="1140"></meter><strong>19m 00s</strong></li>
+  </ul>
+</section>
+<footer>
+  <p>Ubuntu used four x86-64 vCPUs with x86Sim and software compositing. Apple used three ARM64 vCPUs with AXe. The Ubuntu job timing starts after the private support package was prepared.</p>
+  <p><a href="https://github.com/ios-linux/ios-linux-qualification/actions/runs/47437502013/artifacts/15898915820">Ubuntu measurements</a> · <a href="https://github.com/ios-linux/ios-linux-qualification/actions/runs/47435081203/artifacts/15893758958">Apple measurements</a></p>
+</footer>
+</html>

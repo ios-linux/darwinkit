@@ -1,0 +1,14 @@
+{
+  "run": "47290926358",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "peer_home_wait_seconds": 298.34,
+  "primary_home_wait_seconds_after_peer": 246.43,
+  "both_apps_launched": true,
+  "primary_count_after_tap": 1,
+  "peer_count_after_primary_tap": 0,
+  "peer_tap_assertion": "Timed out after 30 seconds, with SpringBoard in the foreground.",
+  "tcp_exchange_executed": false,
+  "next_change": "Start the peer network test immediately after installing the synthetic app on the second qualified guest."
+}

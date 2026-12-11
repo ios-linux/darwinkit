@@ -1,0 +1,28 @@
+version: 2
+product: Veyra
+bundleID: dev.veyra.app
+host:
+  moduleName: "VeyraHost"
+  deploymentTarget: "16.0"
+  marketingVersion: "1.0.0"
+  buildVersion: "1"
+  sources: ["iosApp/iosApp/VeyraApp.swift", "iosApp/iosApp/AppDelegate.swift", "iosApp/iosApp/ContentView.swift"]
+  debugSwiftDefines: ["DEBUG"]
+  emitDSYM: true
+  infoPath: "iosApp/iosApp/Info.plist"
+frameworks:
+  - producer: "gradle"
+    wrapper: ".option-a/gradle-bridge"
+    root: "."
+    module: ":composeApp"
+    name: "Veyra"
+    linkage: "static"
+    bundleID: "dev.veyra.app.shared"
+    preLinkTasks:
+      - ":composeApp:compileKotlin{GradleTarget}"
+    linkGradleArgs:
+      - "-Pkotlin.native.disableCompilerDaemon=true"
+      - "-Pkotlin.native.jvmArgs=-Xmx5g -XX:ErrorFile=.option-a/veyra-link-%p.log"
+    retryTransientRepoFailures: true
+    composeResourcesTask: ":composeApp:{gradleTarget}AggregateResources"
+    composeResourcesPath: "composeApp/build/kotlin-multiplatform-resources/aggregated-resources/{gradleTarget}"

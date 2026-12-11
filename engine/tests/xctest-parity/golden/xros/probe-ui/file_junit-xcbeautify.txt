@@ -1,0 +1,53 @@
+<testsuites name="All tests" tests="23" failures="13">
+    <testsuite name="-[ProbeUITests" tests="23" failures="13">
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testAccessibilityAudit]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testScreenshots]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testActivitiesAroundActions]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:264 - XCTAssertEqual failed: (&quot;Count: 2&quot;) is not equal to (&quot;Count: 3&quot;) - deliberate UI failure in an activity" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testAlertsAndSheets]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:198 - Failed to tap &quot;Alerts&quot; Button: No matches found for Descendants matching type TabBar from input {(" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testControls]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:159 - Failed to synthesize event: Unable to get expected attributes for slider, found {" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testCoordinatesAndDrag]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:179 - XCTAssertEqual failed: (&quot;Count: 0&quot;) is not equal to (&quot;Count: 1&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testCoordinatesAndDrag]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:181 - Failed to synthesize event: Received invalid scene ID (nil) from Accessibility." />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testNavigation]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testPermissionPrompt]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:222 - Failed to tap &quot;Alerts&quot; Button: No matches found for Descendants matching type TabBar from input {(" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testScrollList]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:188 - Failed to tap &quot;List&quot; Button: No matches found for Descendants matching type TabBar from input {(" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testTapsAndGestures]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testTyping]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:147 - XCTAssertEqual failed: (&quot;Hello, Ad!&quot;) is not equal to (&quot;Hello!&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testWebView]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:231 - Failed to tap &quot;Web&quot; Button: No matches found for Descendants matching type TabBar from input {(" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UILaunchTests testLaunchPerformance]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UILaunchTests testLaunchStateTerminate]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:27 - XCTAssertEqual failed: (&quot;XCUIApplicationState(rawValue: 4)&quot;) is not equal to (&quot;XCUIApplicationState(rawValue: 1)&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UILaunchTests testOtherApps]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UILaunchTests testRelaunchKeepsNothing]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testDebugDescription]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testMultipleMatchesFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:104 - Failed to get matching snapshot: Find single matching element. Multiple matching elements found for &lt;XCUIElementQuery: <ADDR>&gt;." />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testNoMatchFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:98 - Failed to tap &quot;noSuchButton&quot; Button: No matches found for Elements matching predicate &apos;&quot;noSuchButton&quot; IN identifiers&apos; from input {(" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testQueriesAndProperties]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testWaitFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:122 - XCTAssertTrue failed - element never shows" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testWaits]" time="<T>" />
+    </testsuite>
+</testsuites>

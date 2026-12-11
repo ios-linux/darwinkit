@@ -1,0 +1,18 @@
+{
+  "run": "47317635740",
+  "source_commit": "724d35f5f413d47f0421a3e23c8a6c0d5f5c3dd1",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47317635740/artifacts/15831812494",
+  "runner": "GitHub-hosted standard macOS ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "result": "passed",
+  "swift_build_seconds": 11.12,
+  "boot_wall_seconds": 186,
+  "entitlement_location": "Mach-O __TEXT,__entitlements",
+  "access_group": "org.ioslinuxqualification.xtool",
+  "keychain_first_launch": {"status_before_insert": -25300, "insert_status": 0, "read_status": 0, "bytes_matched": true},
+  "keychain_second_launch": {"read_status_at_start": 0, "bytes_matched_at_start": true},
+  "other_checks": {"file": true, "user_defaults": true, "sqlite": true, "cryptokit_sha256": true},
+  "reference_without_access_group": "47314778948"
+}

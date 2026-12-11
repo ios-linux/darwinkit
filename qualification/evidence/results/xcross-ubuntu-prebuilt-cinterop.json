@@ -1,0 +1,15 @@
+{
+  "linux_runner": "ubuntu-24.04 x86-64",
+  "binding_producer": "GitHub-hosted macOS ARM64 with Xcode 27.2",
+  "sdk": "Xcode 27.2 (27B52) staged from hosted macOS",
+  "xcross": "v2.1.3",
+  "original_header": "fixtures/compose/shared/src/nativeInterop/cinterop/qualification.h",
+  "binding_generation_seconds": 153.88,
+  "linux_sdk_import_seconds": 9.38,
+  "linux_compose_toolchain_setup_seconds": 53.45,
+  "linux_build_and_link_seconds": 427.52,
+  "product": "ComposeProbe.framework",
+  "macho_platform": "ios",
+  "swift_visible_export": "qualificationCSeed()",
+  "swift_caller_execution": "pending"
+}

@@ -1,0 +1,1108 @@
+{
+  "app_archive_sha256": "1b398e45893fb3453c3d85ff86d699437ea3e81e03e41c7330425702c0b0c0c8",
+  "trials": [
+    {
+      "configuration": "apple-native",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15919034702",
+      "status": "trial errors",
+      "errors": [
+        "compose recorded=True: Command '['xcrun', 'simctl', 'launch', '--terminate-running-process', 'EF6E355B-E60C-4CB9-8EBF-3F8191CFA8CE', 'org.ioslinuxqualification.compose']' timed out after 40 seconds",
+        "swiftui recorded=True: Command '['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'csv=p=0', '/Users/runner/work/_temp/graphics/swiftui-video/usage.mp4']' timed out after 60 seconds"
+      ]
+    },
+    {
+      "mode": "compose",
+      "recorded": false,
+      "host": "macos",
+      "display_link_callback_cadence": {
+        "samples": 6404,
+        "span_seconds": 147.30642312500004,
+        "average_events_per_second": 43.467215238581936,
+        "median_one_second_rate": 50,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.677166666568155,
+        "p95_ms": 50.103791666742836,
+        "p99_ms": 133.32370833336427,
+        "interval_over_25_ms_count": 718,
+        "interval_over_25_ms_pct": 11.213493674839919,
+        "estimated_missed_60hz_callback_opportunities_pct": 27.526881720430108
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 17,
+          "median": 182.5,
+          "max": 260.9
+        },
+        "rss_kib_sum": {
+          "count": 17,
+          "median": 24301280.0,
+          "max": 24661232.0
+        },
+        "load_1m": {
+          "count": 17,
+          "median": 636.4931640625,
+          "max": 706.68603515625
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 153.5763485,
+      "compose_frame_clock": {
+        "samples": 6811,
+        "span_seconds": 150.0278027500001,
+        "average_events_per_second": 44.35844475500056,
+        "median_one_second_rate": 52.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 64,
+        "p50_ms": 16.666666999981317,
+        "p95_ms": 51.175290999935896,
+        "p99_ms": 129.65095899994594,
+        "interval_over_25_ms_count": 705,
+        "interval_over_25_ms_pct": 10.593538692712247
+      },
+      "configuration": "apple-native",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15919034702",
+      "condition": "baseline",
+      "status": "summary available",
+      "canvas_animation_durations_ms": {
+        "700": {
+          "median": 709.0,
+          "min": 704,
+          "max": 2042,
+          "n": 8
+        },
+        "1400": {
+          "median": 1410.5,
+          "min": 1402,
+          "max": 1650,
+          "n": 8
+        }
+      }
+    },
+    {
+      "mode": "compose",
+      "recorded": true,
+      "configuration": "apple-native",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15919034702",
+      "condition": "video",
+      "status": "recovered raw observations"
+    },
+    {
+      "mode": "swiftui",
+      "recorded": false,
+      "host": "macos",
+      "display_link_callback_cadence": {
+        "samples": 7872,
+        "span_seconds": 149.88051966666671,
+        "average_events_per_second": 52.51516352828941,
+        "median_one_second_rate": 59,
+        "min_one_second_rate": 7,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.669249999949898,
+        "p95_ms": 20.989124999687192,
+        "p99_ms": 83.13958333337723,
+        "interval_over_25_ms_count": 359,
+        "interval_over_25_ms_pct": 4.561046880955406,
+        "estimated_missed_60hz_callback_opportunities_pct": 12.612412568002664
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 59,
+          "median": 188.0,
+          "max": 259.9
+        },
+        "rss_kib_sum": {
+          "count": 59,
+          "median": 16276768.0,
+          "max": 17541488.0
+        },
+        "load_1m": {
+          "count": 59,
+          "median": 105.88720703125,
+          "max": 166.498046875
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 152.500215833,
+      "configuration": "apple-native",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15919034702",
+      "condition": "baseline",
+      "status": "summary available"
+    },
+    {
+      "mode": "swiftui",
+      "recorded": true,
+      "configuration": "apple-native",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15919034702",
+      "condition": "video",
+      "status": "recovered raw observations",
+      "display_link_callback_cadence": {
+        "samples": 7808,
+        "span_seconds": 148.9425376249999,
+        "average_events_per_second": 52.41618764181443,
+        "median_one_second_rate": 59.0,
+        "min_one_second_rate": 1,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.66770833321607,
+        "p95_ms": 19.04762499998469,
+        "p99_ms": 80.56479166657482,
+        "interval_over_25_ms_count": 330,
+        "interval_over_25_ms_pct": 4.226975790956834,
+        "estimated_missed_60hz_callback_opportunities_pct": 12.683145062073594
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 57,
+          "median": 171.7,
+          "max": 259.7
+        },
+        "rss_kib_sum": {
+          "count": 57,
+          "median": 10936304.0,
+          "max": 14427264.0
+        },
+        "load_1m": {
+          "count": 57,
+          "median": 566.79296875,
+          "max": 721.3212890625
+        }
+      },
+      "video": {
+        "encoded_stream": {
+          "codec_name": "h264",
+          "width": 1206,
+          "height": 2622,
+          "avg_frame_rate": "855600/13717",
+          "duration": "160.028333",
+          "nb_frames": "9982"
+        },
+        "distinct_one_hz_samples": 157,
+        "video_pts": {
+          "samples": 9982,
+          "span_seconds": 160.013333,
+          "average_events_per_second": 62.35730368793706,
+          "median_one_second_rate": 61.0,
+          "min_one_second_rate": 0,
+          "max_one_second_rate": 137,
+          "p50_ms": 16.666000000000736,
+          "p95_ms": 23.333999999977095,
+          "p99_ms": 58.332999999997526,
+          "interval_over_25_ms_count": 456,
+          "interval_over_25_ms_pct": 4.570054119061936
+        }
+      },
+      "video_verified_by_hosted_analysis": true
+    },
+    {
+      "mode": "uikit",
+      "recorded": false,
+      "host": "macos",
+      "display_link_callback_cadence": {
+        "samples": 8498,
+        "span_seconds": 149.91125620833327,
+        "average_events_per_second": 56.68020010579879,
+        "median_one_second_rate": 59,
+        "min_one_second_rate": 6,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.667958333528077,
+        "p95_ms": 18.01116666638336,
+        "p99_ms": 33.36704166667914,
+        "interval_over_25_ms_count": 172,
+        "interval_over_25_ms_pct": 2.02424385077086,
+        "estimated_missed_60hz_callback_opportunities_pct": 5.641310383120489
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 65,
+          "median": 77.1,
+          "max": 235.7
+        },
+        "rss_kib_sum": {
+          "count": 65,
+          "median": 18202256.0,
+          "max": 18225680.0
+        },
+        "load_1m": {
+          "count": 65,
+          "median": 38.07470703125,
+          "max": 60.5556640625
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 152.272350958,
+      "configuration": "apple-native",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15919034702",
+      "condition": "baseline",
+      "status": "summary available"
+    },
+    {
+      "mode": "uikit",
+      "recorded": true,
+      "host": "macos",
+      "display_link_callback_cadence": {
+        "samples": 8450,
+        "span_seconds": 149.84990666666636,
+        "average_events_per_second": 56.383084834309436,
+        "median_one_second_rate": 59,
+        "min_one_second_rate": 3,
+        "max_one_second_rate": 61,
+        "p50_ms": 16.668291666519508,
+        "p95_ms": 18.02712500011694,
+        "p99_ms": 33.37950000013734,
+        "interval_over_25_ms_count": 175,
+        "interval_over_25_ms_pct": 2.071251035625518,
+        "estimated_missed_60hz_callback_opportunities_pct": 6.14307931570762
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 66,
+          "median": 140.55,
+          "max": 235.79999999999998
+        },
+        "rss_kib_sum": {
+          "count": 66,
+          "median": 18333992.0,
+          "max": 18644832.0
+        },
+        "load_1m": {
+          "count": 66,
+          "median": 52.1640625,
+          "max": 69.82421875
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 152.5468095,
+      "video": {
+        "encoded_stream": {
+          "codec_name": "h264",
+          "width": 1206,
+          "height": 2622,
+          "avg_frame_rate": "3026100/46513",
+          "duration": "155.035000",
+          "nb_frames": "10087"
+        },
+        "distinct_one_hz_samples": 155,
+        "video_pts": {
+          "samples": 10087,
+          "average_events_per_second": 64.89773564753918,
+          "median_one_second_rate": 60,
+          "min_one_second_rate": 28,
+          "max_one_second_rate": 136,
+          "p50_ms": 16.666000000014947,
+          "p95_ms": 23.33300000000804,
+          "p99_ms": 43.33299999999696,
+          "interval_over_25_ms_pct": 4.1150223103619235
+        }
+      },
+      "configuration": "apple-native",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15919034702",
+      "condition": "video",
+      "status": "summary available"
+    },
+    {
+      "mode": "compose",
+      "recorded": false,
+      "host": "macos",
+      "missing_app_exports": [],
+      "display_link_callback_cadence": {
+        "samples": 6567,
+        "span_seconds": 149.34756374999984,
+        "average_events_per_second": 43.9645604865115,
+        "median_one_second_rate": 49,
+        "min_one_second_rate": 1,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.68254166679617,
+        "p95_ms": 51.30587500002548,
+        "p99_ms": 129.84366666682945,
+        "interval_over_25_ms_count": 749,
+        "interval_over_25_ms_pct": 11.40724946695096,
+        "estimated_missed_60hz_callback_opportunities_pct": 26.767789426723176
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 42,
+          "median": 162.8,
+          "max": 240.6
+        },
+        "rss_kib_sum": {
+          "count": 42,
+          "median": 25361872.0,
+          "max": 26543056.0
+        },
+        "load_1m": {
+          "count": 42,
+          "median": 461.56494140625,
+          "max": 708.25927734375
+        },
+        "host_cpu_busy_pct": {
+          "count": 42,
+          "median": 100.0,
+          "max": 100.0
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 154.265222916,
+      "compose_frame_clock": {
+        "samples": 6989,
+        "span_seconds": 150.02199729199992,
+        "average_events_per_second": 45.39334312917556,
+        "median_one_second_rate": 52.0,
+        "min_one_second_rate": 1,
+        "max_one_second_rate": 66,
+        "p50_ms": 16.666666999981317,
+        "p95_ms": 55.06983399982346,
+        "p99_ms": 126.68974999996863,
+        "interval_over_25_ms_count": 709,
+        "interval_over_25_ms_pct": 10.411160058737151
+      },
+      "configuration": "apple-compose",
+      "run": "47489656916",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47489656916/artifacts/15919944362",
+      "condition": "baseline",
+      "status": "summary available",
+      "canvas_animation_durations_ms": {
+        "700": {
+          "median": 710,
+          "min": 702,
+          "max": 835,
+          "n": 9
+        },
+        "1400": {
+          "median": 1405.5,
+          "min": 1402,
+          "max": 1409,
+          "n": 8
+        }
+      }
+    },
+    {
+      "mode": "compose",
+      "recorded": true,
+      "host": "macos",
+      "missing_app_exports": [],
+      "display_link_callback_cadence": {
+        "samples": 6371,
+        "span_seconds": 147.60998495833337,
+        "average_events_per_second": 43.15426223908967,
+        "median_one_second_rate": 50,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.68495833337147,
+        "p95_ms": 65.03166666675497,
+        "p99_ms": 133.4022083333366,
+        "interval_over_25_ms_count": 705,
+        "interval_over_25_ms_pct": 11.067503924646783,
+        "estimated_missed_60hz_callback_opportunities_pct": 28.1524926686217
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 45,
+          "median": 195.2,
+          "max": 256.5
+        },
+        "rss_kib_sum": {
+          "count": 45,
+          "median": 24108144.0,
+          "max": 25884336.0
+        },
+        "load_1m": {
+          "count": 45,
+          "median": 743.26220703125,
+          "max": 763.23388671875
+        },
+        "host_cpu_busy_pct": {
+          "count": 45,
+          "median": 100.0,
+          "max": 100.0
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 153.566143166,
+      "compose_frame_clock": {
+        "samples": 6708,
+        "span_seconds": 150.02492800000005,
+        "average_events_per_second": 43.99935456059674,
+        "median_one_second_rate": 51.5,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.666666999981317,
+        "p95_ms": 57.93245799986835,
+        "p99_ms": 131.43129199988834,
+        "interval_over_25_ms_count": 691,
+        "interval_over_25_ms_pct": 10.468110892289047
+      },
+      "video_assessment_pending": "Run the hosted Ubuntu video verifier.",
+      "configuration": "apple-compose",
+      "run": "47489656916",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47489656916/artifacts/15919944362",
+      "condition": "video",
+      "status": "summary available",
+      "canvas_animation_durations_ms": {
+        "700": {
+          "median": 711.0,
+          "min": 702,
+          "max": 1778,
+          "n": 8
+        },
+        "1400": {
+          "median": 1404.5,
+          "min": 1390,
+          "max": 1421,
+          "n": 8
+        }
+      },
+      "video": {
+        "encoded_stream": {
+          "codec_name": "h264",
+          "width": 1206,
+          "height": 2622,
+          "avg_frame_rate": "5878200/93137",
+          "duration": "155.228333",
+          "nb_frames": "9797"
+        },
+        "distinct_one_hz_samples": 151,
+        "video_pts": {
+          "samples": 9797,
+          "span_seconds": 155.211667,
+          "average_events_per_second": 63.049384038894445,
+          "median_one_second_rate": 63,
+          "min_one_second_rate": 0,
+          "max_one_second_rate": 136,
+          "p50_ms": 14.999999999986358,
+          "p95_ms": 31.66699999999878,
+          "p99_ms": 81.66699999999594,
+          "interval_over_25_ms_count": 776,
+          "interval_over_25_ms_pct": 7.9296954833435525
+        }
+      },
+      "video_verified_by_hosted_analysis": true
+    },
+    {
+      "mode": "compose",
+      "recorded": false,
+      "host": "ubuntu",
+      "missing_app_exports": [],
+      "display_link_callback_cadence": {
+        "samples": 3012,
+        "span_seconds": 146.28784683333333,
+        "average_events_per_second": 20.582707758563508,
+        "median_one_second_rate": 19.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 51,
+        "p50_ms": 22.072124999908738,
+        "p95_ms": 194.83437500002765,
+        "p99_ms": 350.6722083333216,
+        "interval_over_25_ms_count": 1218,
+        "interval_over_25_ms_pct": 40.45167718365991,
+        "estimated_missed_60hz_callback_opportunities_pct": 64.7671425228177
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 79,
+          "median": 138.2,
+          "max": 147.2
+        },
+        "rss_kib_sum": {
+          "count": 79,
+          "median": 1576924.0,
+          "max": 1818720.0
+        },
+        "load_1m": {
+          "count": 79,
+          "median": 5.7080078125,
+          "max": 7.8232421875
+        },
+        "host_cpu_busy_pct": {
+          "count": 79,
+          "median": 75.16005121638925,
+          "max": 100.0
+        },
+        "x86sim_slice_memory_kib": {
+          "count": 79,
+          "median": 7349384.0,
+          "max": 9619948.0
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 157.675945388,
+      "compose_frame_clock": {
+        "samples": 3190,
+        "span_seconds": 150.02548850000005,
+        "average_events_per_second": 21.243056975615175,
+        "median_one_second_rate": 19.0,
+        "min_one_second_rate": 1,
+        "max_one_second_rate": 51,
+        "p50_ms": 16.666667000095003,
+        "p95_ms": 170.22995800004992,
+        "p99_ms": 348.53204099999857,
+        "interval_over_25_ms_count": 1431,
+        "interval_over_25_ms_pct": 44.901160966426104
+      },
+      "compositor_ring_observed_count": 3625,
+      "compositor_ring_publications": {
+        "samples": 3625,
+        "span_seconds": 158.28965377807617,
+        "average_events_per_second": 22.894737043779802,
+        "median_one_second_rate": 20.5,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 51,
+        "p50_ms": 25.308847427368164,
+        "p95_ms": 128.53193283081055,
+        "p99_ms": 281.63886070251465,
+        "interval_over_25_ms_count": 1836,
+        "interval_over_25_ms_pct": 50.66225165562914
+      },
+      "ring_sequences_missed_by_observer": 0,
+      "compositor_count_deltas": {
+        "submits": 4492,
+        "superseded": 15,
+        "watchdog_copies": 0,
+        "copied": 3623
+      },
+      "configuration": "linux-compose-resources",
+      "run": "47489870095",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47489870095/artifacts/15920745748",
+      "condition": "baseline",
+      "status": "summary available",
+      "canvas_animation_durations_ms": {
+        "700": {
+          "median": 985,
+          "min": 961,
+          "max": 2390,
+          "n": 7
+        },
+        "1400": {
+          "median": 1423,
+          "min": 1409,
+          "max": 1443,
+          "n": 7
+        }
+      }
+    },
+    {
+      "mode": "compose",
+      "recorded": true,
+      "host": "ubuntu",
+      "missing_app_exports": [],
+      "display_link_callback_cadence": {
+        "samples": 2136,
+        "span_seconds": 143.49866658333337,
+        "average_events_per_second": 14.878187030122335,
+        "median_one_second_rate": 10,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 43,
+        "p50_ms": 30.742666666697005,
+        "p95_ms": 266.58562499994787,
+        "p99_ms": 556.5831249999746,
+        "interval_over_25_ms_count": 1358,
+        "interval_over_25_ms_pct": 63.60655737704918,
+        "estimated_missed_60hz_callback_opportunities_pct": 74.99707225670453
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 81,
+          "median": 165.3,
+          "max": 189.8
+        },
+        "rss_kib_sum": {
+          "count": 81,
+          "median": 1696392.0,
+          "max": 1832384.0
+        },
+        "load_1m": {
+          "count": 81,
+          "median": 9.37060546875,
+          "max": 13.6142578125
+        },
+        "host_cpu_busy_pct": {
+          "count": 81,
+          "median": 84.91761723700887,
+          "max": 100.0
+        },
+        "x86sim_slice_memory_kib": {
+          "count": 81,
+          "median": 8982400.0,
+          "max": 9144084.0
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 160.043218817,
+      "compose_frame_clock": {
+        "samples": 2238,
+        "span_seconds": 149.95525475,
+        "average_events_per_second": 14.904446021088836,
+        "median_one_second_rate": 11,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 43,
+        "p50_ms": 33.447709000029135,
+        "p95_ms": 243.3797079999067,
+        "p99_ms": 486.65058400001726,
+        "interval_over_25_ms_count": 1364,
+        "interval_over_25_ms_pct": 61.029082774049215
+      },
+      "compositor_ring_observed_count": 2591,
+      "compositor_ring_publications": {
+        "samples": 2591,
+        "span_seconds": 163.70650506019592,
+        "average_events_per_second": 15.820996233763836,
+        "median_one_second_rate": 15,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 43,
+        "p50_ms": 33.44368934631348,
+        "p95_ms": 195.6160068511963,
+        "p99_ms": 363.97576332092285,
+        "interval_over_25_ms_count": 1949,
+        "interval_over_25_ms_pct": 75.25096525096525
+      },
+      "ring_sequences_missed_by_observer": 0,
+      "compositor_count_deltas": {
+        "submits": 3325,
+        "superseded": 14,
+        "watchdog_copies": 2,
+        "copied": 2589
+      },
+      "video": {
+        "encoded_stream": {
+          "codec_name": "h264",
+          "width": 804,
+          "height": 1748,
+          "avg_frame_rate": "60/1",
+          "duration": "161.750000",
+          "nb_frames": "9705"
+        },
+        "distinct_one_hz_samples": 151,
+        "video_pts": {
+          "samples": 9705,
+          "span_seconds": 161.733333,
+          "average_events_per_second": 60.00000012366035,
+          "median_one_second_rate": 60,
+          "min_one_second_rate": 60,
+          "max_one_second_rate": 60,
+          "p50_ms": 16.66699999999821,
+          "p95_ms": 16.667000000012422,
+          "p99_ms": 16.667000000012422,
+          "interval_over_25_ms_count": 0,
+          "interval_over_25_ms_pct": 0.0
+        }
+      },
+      "configuration": "linux-compose-resources",
+      "run": "47489870095",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47489870095/artifacts/15920745748",
+      "condition": "video",
+      "status": "summary available",
+      "canvas_animation_durations_ms": {
+        "700": {
+          "median": 1072.0,
+          "min": 997,
+          "max": 5160,
+          "n": 6
+        },
+        "1400": {
+          "median": 1439.5,
+          "min": 1423,
+          "max": 1453,
+          "n": 6
+        }
+      }
+    },
+    {
+      "mode": "swiftui",
+      "recorded": false,
+      "host": "ubuntu",
+      "missing_app_exports": [],
+      "display_link_callback_cadence": {
+        "samples": 6338,
+        "span_seconds": 149.2039609166667,
+        "average_events_per_second": 42.47206281299287,
+        "median_one_second_rate": 51,
+        "min_one_second_rate": 1,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.669583333396076,
+        "p95_ms": 26.087625000059234,
+        "p99_ms": 258.4908750000068,
+        "interval_over_25_ms_count": 327,
+        "interval_over_25_ms_pct": 5.160170427647151,
+        "estimated_missed_60hz_callback_opportunities_pct": 29.1638721216186
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 77,
+          "median": 96.7,
+          "max": 115.2
+        },
+        "rss_kib_sum": {
+          "count": 77,
+          "median": 1349956.0,
+          "max": 1746408.0
+        },
+        "load_1m": {
+          "count": 77,
+          "median": 4.8115234375,
+          "max": 5.96484375
+        },
+        "host_cpu_busy_pct": {
+          "count": 77,
+          "median": 58.61182519280206,
+          "max": 100.0
+        },
+        "x86sim_slice_memory_kib": {
+          "count": 77,
+          "median": 7295856.0,
+          "max": 9002960.0
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 154.627249512,
+      "compositor_ring_observed_count": 6554,
+      "compositor_ring_publications": {
+        "samples": 6554,
+        "span_seconds": 155.6930811405182,
+        "average_events_per_second": 42.08921778666387,
+        "median_one_second_rate": 52,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.695022583007812,
+        "p95_ms": 39.000749588012695,
+        "p99_ms": 176.7563819885254,
+        "interval_over_25_ms_count": 747,
+        "interval_over_25_ms_pct": 11.399359072180681
+      },
+      "ring_sequences_missed_by_observer": 0,
+      "compositor_count_deltas": {
+        "submits": 8091,
+        "superseded": 1100,
+        "watchdog_copies": 0,
+        "copied": 6552
+      },
+      "configuration": "linux-swiftui-resources",
+      "run": "47490590066",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47490590066/artifacts/15920573780",
+      "condition": "baseline",
+      "status": "summary available"
+    },
+    {
+      "mode": "swiftui",
+      "recorded": true,
+      "host": "ubuntu",
+      "missing_app_exports": [],
+      "display_link_callback_cadence": {
+        "samples": 5614,
+        "span_seconds": 146.90300804166668,
+        "average_events_per_second": 38.20888404414403,
+        "median_one_second_rate": 49.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.672583333388502,
+        "p95_ms": 32.28954166661424,
+        "p99_ms": 310.44074999999793,
+        "interval_over_25_ms_count": 339,
+        "interval_over_25_ms_pct": 6.03955104222341,
+        "estimated_missed_60hz_callback_opportunities_pct": 36.24488868696047
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 83,
+          "median": 139.1,
+          "max": 143.9
+        },
+        "rss_kib_sum": {
+          "count": 83,
+          "median": 1529224.0,
+          "max": 1802224.0
+        },
+        "load_1m": {
+          "count": 83,
+          "median": 9.12744140625,
+          "max": 17.3583984375
+        },
+        "host_cpu_busy_pct": {
+          "count": 83,
+          "median": 68.03594351732991,
+          "max": 100.0
+        },
+        "x86sim_slice_memory_kib": {
+          "count": 83,
+          "median": 9285748.0,
+          "max": 9464320.0
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 163.118228155,
+      "compositor_ring_observed_count": 5698,
+      "compositor_ring_publications": {
+        "samples": 5698,
+        "span_seconds": 170.87469172477722,
+        "average_events_per_second": 33.34022108537869,
+        "median_one_second_rate": 43.5,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 61,
+        "p50_ms": 16.73293113708496,
+        "p95_ms": 45.397043228149414,
+        "p99_ms": 239.55273628234863,
+        "interval_over_25_ms_count": 724,
+        "interval_over_25_ms_pct": 12.708443040196595
+      },
+      "ring_sequences_missed_by_observer": 0,
+      "compositor_count_deltas": {
+        "submits": 7154,
+        "superseded": 1035,
+        "watchdog_copies": 1,
+        "copied": 5695
+      },
+      "video": {
+        "encoded_stream": {
+          "codec_name": "h264",
+          "width": 804,
+          "height": 1748,
+          "avg_frame_rate": "60/1",
+          "duration": "164.516667",
+          "nb_frames": "9871"
+        },
+        "distinct_one_hz_samples": 154,
+        "video_pts": {
+          "samples": 9871,
+          "span_seconds": 164.5,
+          "average_events_per_second": 59.99999999999999,
+          "median_one_second_rate": 60.0,
+          "min_one_second_rate": 60,
+          "max_one_second_rate": 60,
+          "p50_ms": 16.66699999999821,
+          "p95_ms": 16.667000000012422,
+          "p99_ms": 16.667000000012422,
+          "interval_over_25_ms_count": 0,
+          "interval_over_25_ms_pct": 0.0
+        }
+      },
+      "configuration": "linux-swiftui-resources",
+      "run": "47490590066",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47490590066/artifacts/15920573780",
+      "condition": "video",
+      "status": "summary available"
+    },
+    {
+      "mode": "uikit",
+      "recorded": false,
+      "host": "ubuntu",
+      "missing_app_exports": [],
+      "display_link_callback_cadence": {
+        "samples": 7629,
+        "span_seconds": 149.51674491666677,
+        "average_events_per_second": 51.01769707634733,
+        "median_one_second_rate": 57,
+        "min_one_second_rate": 4,
+        "max_one_second_rate": 61,
+        "p50_ms": 16.669374999992215,
+        "p95_ms": 18.230666666681827,
+        "p99_ms": 71.40362500001629,
+        "interval_over_25_ms_count": 240,
+        "interval_over_25_ms_pct": 3.146303093864709,
+        "estimated_missed_60hz_callback_opportunities_pct": 15.017825311942959
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 83,
+          "median": 91.1,
+          "max": 135.7
+        },
+        "rss_kib_sum": {
+          "count": 83,
+          "median": 1286744.0,
+          "max": 1772540.0
+        },
+        "load_1m": {
+          "count": 83,
+          "median": 3.6162109375,
+          "max": 7.86474609375
+        },
+        "host_cpu_busy_pct": {
+          "count": 83,
+          "median": 31.218274111675125,
+          "max": 100.0
+        },
+        "x86sim_slice_memory_kib": {
+          "count": 83,
+          "median": 7243004.0,
+          "max": 9912460.0
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 165.850897146,
+      "compositor_ring_observed_count": 8399,
+      "compositor_ring_publications": {
+        "samples": 8399,
+        "span_seconds": 166.70323705673218,
+        "average_events_per_second": 50.37694617256896,
+        "median_one_second_rate": 58.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 61,
+        "p50_ms": 16.71290397644043,
+        "p95_ms": 28.639793395996094,
+        "p99_ms": 42.86003112792969,
+        "interval_over_25_ms_count": 489,
+        "interval_over_25_ms_pct": 5.822814955941891
+      },
+      "ring_sequences_missed_by_observer": 0,
+      "compositor_count_deltas": {
+        "submits": 9871,
+        "superseded": 1413,
+        "watchdog_copies": 0,
+        "copied": 8397
+      },
+      "configuration": "linux-uikit-resources",
+      "run": "47490594215",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47490594215/artifacts/15920797284",
+      "condition": "baseline",
+      "status": "summary available"
+    },
+    {
+      "mode": "uikit",
+      "recorded": true,
+      "host": "ubuntu",
+      "missing_app_exports": [],
+      "display_link_callback_cadence": {
+        "samples": 6447,
+        "span_seconds": 148.90695299999993,
+        "average_events_per_second": 43.28877779132317,
+        "median_one_second_rate": 56.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 60,
+        "p50_ms": 16.675791666671103,
+        "p95_ms": 22.11316666671337,
+        "p99_ms": 117.21354166672882,
+        "interval_over_25_ms_count": 287,
+        "interval_over_25_ms_pct": 4.452373565001551,
+        "estimated_missed_60hz_callback_opportunities_pct": 27.880957708659654
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 81,
+          "median": 142.9,
+          "max": 291.7
+        },
+        "rss_kib_sum": {
+          "count": 81,
+          "median": 1435976.0,
+          "max": 1728212.0
+        },
+        "load_1m": {
+          "count": 81,
+          "median": 8.75439453125,
+          "max": 14.32421875
+        },
+        "host_cpu_busy_pct": {
+          "count": 81,
+          "median": 88.13131313131312,
+          "max": 100.0
+        },
+        "x86sim_slice_memory_kib": {
+          "count": 81,
+          "median": 8435288.0,
+          "max": 8912940.0
+        }
+      },
+      "host_launch_request_to_metric_export_seconds": 160.153691395,
+      "compositor_ring_observed_count": 7190,
+      "compositor_ring_publications": {
+        "samples": 7190,
+        "span_seconds": 163.5879499912262,
+        "average_events_per_second": 43.94577962732323,
+        "median_one_second_rate": 51,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 61,
+        "p50_ms": 17.054080963134766,
+        "p95_ms": 37.34898567199707,
+        "p99_ms": 82.94987678527832,
+        "interval_over_25_ms_count": 1062,
+        "interval_over_25_ms_pct": 14.772569202948949
+      },
+      "ring_sequences_missed_by_observer": 0,
+      "compositor_count_deltas": {
+        "submits": 8531,
+        "superseded": 1314,
+        "watchdog_copies": 2,
+        "copied": 7189
+      },
+      "video": {
+        "encoded_stream": {
+          "codec_name": "h264",
+          "width": 804,
+          "height": 1748,
+          "avg_frame_rate": "60/1",
+          "duration": "162.700000",
+          "nb_frames": "9762"
+        },
+        "distinct_one_hz_samples": 157,
+        "video_pts": {
+          "samples": 9762,
+          "span_seconds": 162.683333,
+          "average_events_per_second": 60.000000122938225,
+          "median_one_second_rate": 60.0,
+          "min_one_second_rate": 60,
+          "max_one_second_rate": 60,
+          "p50_ms": 16.66699999999821,
+          "p95_ms": 16.667000000012422,
+          "p99_ms": 16.667000000012422,
+          "interval_over_25_ms_count": 0,
+          "interval_over_25_ms_pct": 0.0
+        }
+      },
+      "configuration": "linux-uikit-resources",
+      "run": "47490594215",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47490594215/artifacts/15920797284",
+      "condition": "video",
+      "status": "summary available"
+    }
+  ],
+  "recording_condition_deltas": [
+    {
+      "configuration": "apple-compose",
+      "mode": "compose",
+      "pairs": 1,
+      "callback_rate_delta_events_s": -0.8102982474218337,
+      "callback_p95_delta_ms": 13.725791666729492,
+      "recorded_run": "47489656916",
+      "unrecorded_run": "47489656916"
+    },
+    {
+      "configuration": "apple-native",
+      "mode": "swiftui",
+      "pairs": 1,
+      "callback_rate_delta_events_s": -0.09897588647498168,
+      "callback_p95_delta_ms": -1.9414999997025006,
+      "recorded_run": "47486072408",
+      "unrecorded_run": "47486072408"
+    },
+    {
+      "configuration": "apple-native",
+      "mode": "uikit",
+      "pairs": 1,
+      "callback_rate_delta_events_s": -0.29711527148935346,
+      "callback_p95_delta_ms": 0.01595833373357891,
+      "recorded_run": "47486072408",
+      "unrecorded_run": "47486072408"
+    },
+    {
+      "configuration": "linux-compose-resources",
+      "mode": "compose",
+      "pairs": 1,
+      "callback_rate_delta_events_s": -5.704520728441173,
+      "callback_p95_delta_ms": 71.75124999992022,
+      "recorded_run": "47489870095",
+      "unrecorded_run": "47489870095"
+    },
+    {
+      "configuration": "linux-swiftui-resources",
+      "mode": "swiftui",
+      "pairs": 1,
+      "callback_rate_delta_events_s": -4.263178768848839,
+      "callback_p95_delta_ms": 6.201916666555007,
+      "recorded_run": "47490590066",
+      "unrecorded_run": "47490590066"
+    },
+    {
+      "configuration": "linux-uikit-resources",
+      "mode": "uikit",
+      "pairs": 1,
+      "callback_rate_delta_events_s": -7.728919285024162,
+      "callback_p95_delta_ms": 3.8825000000315413,
+      "recorded_run": "47490594215",
+      "unrecorded_run": "47490594215"
+    }
+  ]
+}

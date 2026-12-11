@@ -1,0 +1,26 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406976673",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406976673/artifacts/15882920953",
+  "qualification": "failed",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "tools": {
+    "xcross": "v2.1.3 with the pinned simulator overlay",
+    "x86sim": "v0.11.0"
+  },
+  "runtime": "iOS 27.2 build 24B8117",
+  "build": {
+    "target": "arm64 iOS Simulator",
+    "sdk": "27.2",
+    "seconds": 703.77
+  },
+  "home_verified": true,
+  "manifest": {
+    "failing_check": "sha256 manifest after xcross build",
+    "missing_path": "fixtures/compose/shared/src/iosMain/kotlin/qualification/ComposeReference.kt",
+    "reason": "The pinned xcross SwiftUI host preparation moves this original Kotlin file under iosSimulatorArm64Main.",
+    "exit_code": 123
+  },
+  "installation_attempted": false,
+  "launch_attempted": false,
+  "native_timing_attempted": false
+}

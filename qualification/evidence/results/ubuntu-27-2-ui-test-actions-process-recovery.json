@@ -1,0 +1,25 @@
+{
+  "first_server_exit": -9,
+  "old_listener_refused_connection": true,
+  "lease_reclaimed_reason": "owner_process_dead",
+  "fence_advanced": true,
+  "old_token_status_on_replacement": 401,
+  "same_guest_and_app_process": true,
+  "native_state_recovery_seconds": 1.477,
+  "native_counts": [
+    0,
+    1,
+    1,
+    2
+  ],
+  "replacement_closed_and_released": true,
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47470794527",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47470794527/artifacts/15911844684",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 on iOS 27.2 build 24B8117, software compositing",
+  "automation": "Patched ui-test-actions at bdb80c8cb288f839b4ca06f45271f320b7fff1f4",
+  "job_occupancy_seconds": 851,
+  "recovery_step_seconds": 14,
+  "screenshot": "evidence/screenshots/ubuntu-27-2-ui-test-actions-after-process-recovery.png"
+}

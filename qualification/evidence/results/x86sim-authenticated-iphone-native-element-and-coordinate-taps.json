@@ -1,0 +1,16 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637366",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637366/artifacts/15886655772",
+  "qualification": "verified",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 build 24B8117",
+  "device": "iPhone 17 Pro",
+  "first_authenticated_tap": {"source": "x86sim-native-element", "native_counts": [0, 1]},
+  "additional_verified_taps": 10,
+  "final_native_count": 11,
+  "median_authenticated_response_seconds": {"selector": 1.853709, "coordinates": 0.551120},
+  "median_tap_to_observed_state_seconds": {"selector": 2.617925, "coordinates": 0.944298},
+  "settle": "off",
+  "scope": "One hosted iPhone session with five alternating observations per action type"
+}

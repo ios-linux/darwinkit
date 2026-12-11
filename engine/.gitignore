@@ -1,0 +1,72 @@
+# x86Sim .gitignore: nothing from Apple (runtime, SDK, frameworks), no device data, no build outputs, no secrets.
+
+# local configuration and runtime state
+/x86sim.env
+/var/
+/spike3/
+# Apple runtime / SDK / frameworks and reference material (kept locally only)
+/runtimes/
+/RuntimeRoot
+/hostfw/
+/research/
+/analysis/
+/patches/
+# Darling install prefix and the compat symlink to external/darling
+/darling-prefix/
+/darling
+/third_party/
+# build outputs
+target/
+__pycache__/
+*.pyc
+*.dylib
+*.dylib.new
+*.new
+*.framework/
+# the no-Xcode sysroot's own headers (written for x86Sim, no SDK files)
+!tools/dev/nosdk/**/*.framework/
+*.core
+core.[0-9]*
+/tests/metal/shaders/probe.air
+/tests/metal/shaders/probe.ll
+/tests/metal/shaders/probe.metallib
+# Mach-O probes built by hand on the Mac (the outputs of build/mac-build-*.sh are committed, see the end of this file)
+/host/debugserver/debugserver
+*.profraw
+/host/arm64host/arm64host
+
+/sdks/
+# x86Sim: our own simulator-side binaries, the outputs of build/mac-build-*.sh (built on Linux with build/linux-env.sh
+# or on the Mac), are committed. Not debugserver (LLVM's, ignored above); never sdks/, runtimes/ or Apple binaries.
+!/host/simaudio/libsimaudio.dylib
+!/host/simaudio/arm64/libsimaudio.dylib
+!/host/simshim/compat/libsimshim.dylib
+!/host/simshim/arm64/compat/libsimshim.dylib
+!/host/simshim/diag/lib*.dylib
+!/host/simshim/diag/arm64/lib*.dylib
+!/host/simfb/SimFramebuffer.framework/
+!/host/simfb/arm64/SimFramebuffer.framework/
+!/host/indigohid/arm64/X86SimHinge.framework/
+# Platforms 1: the tvOS and watchOS builds of the same (X86SIM_PLATFORM=tvos|watchos build/mac-build-arm64-shims.sh)
+!/host/simaudio/arm64-tvos/libsimaudio.dylib
+!/host/simaudio/arm64-watchos/libsimaudio.dylib
+!/host/simshim/arm64-tvos/compat/libsimshim.dylib
+!/host/simshim/arm64-watchos/compat/libsimshim.dylib
+!/host/simfb/arm64-tvos/SimFramebuffer.framework/
+!/host/simfb/arm64-watchos/SimFramebuffer.framework/
+# Platforms 2: and the visionOS builds (X86SIM_PLATFORM=xros)
+!/host/simaudio/arm64-xros/libsimaudio.dylib
+!/host/simshim/arm64-xros/compat/libsimshim.dylib
+!/host/simfb/arm64-xros/SimFramebuffer.framework/
+# release build outputs (build/release/build.sh, appimage.sh)
+/build/release/out/
+
+# a local unpack of Apple's Metal toolchain (Apple content: never committed; build/metal-toolchain.py keeps it in sdks/)
+/build/metal-research/
+# x86sim test's libsimswt (issue #114: a release has no Swift toolchain to build it)
+!/host/simswt/arm64/libsimswt.dylib
+!/host/simswt/arm64-tvos/libsimswt.dylib
+!/host/simswt/arm64-watchos/libsimswt.dylib
+!/host/simswt/arm64-xros/libsimswt.dylib
+# x86sim's xcresulttool shim (issue #184: a release has no toolchain to build it)
+!/host/xcrt/arm64*/libxcrtshim.dylib

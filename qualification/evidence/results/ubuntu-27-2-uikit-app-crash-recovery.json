@@ -1,0 +1,22 @@
+{
+  "old_guest_pid": 4504,
+  "new_guest_pid": 4695,
+  "trigger_exit_code": 0,
+  "guest_exit": "SIGABRT",
+  "seconds_to_observed_crash": 18.439,
+  "seconds_from_relaunch_to_native_input": 5.909,
+  "same_data_container": true,
+  "preserved_state_sha256": "3fb99235cdc42ed41164ffcfa1bfbb5e8772b827459c6f9a37fc5f149ac271e5",
+  "native_count_after_relaunch_and_tap": [
+    0,
+    1
+  ],
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47474310150",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47474310150/artifacts/15914295680",
+  "qualification": "verified",
+  "host": "Standard GitHub Actions Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117, software compositing",
+  "recovery_step_seconds": 25,
+  "job_occupancy_seconds": 739,
+  "screenshot": "evidence/screenshots/ubuntu-27-2-uikit-app-crash-recovered.png"
+}

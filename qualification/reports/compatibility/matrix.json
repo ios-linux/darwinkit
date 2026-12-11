@@ -1,0 +1,1406 @@
+{
+  "last_updated": "2026-12-05",
+  "scope": "Technical feasibility on standard GitHub Actions. Each status applies only to its capability and recorded configuration.",
+  "configurations": [
+    {
+      "configuration": "Matched macOS ARM64",
+      "capability": "Build and execute the UIKit reference with native accessibility",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2; AXe v2.1.1",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Hosted macOS Xcode image and native AXe",
+      "modifications": "Use AXe with the already booted device when the graphical app is absent",
+      "limitations": "Synthetic UIKit reference only",
+      "performance": "98.9 ms median fresh observation in one authenticated session",
+      "reliability": "Repeated warm boots verified separately",
+      "security": "Locally authenticated observation of a synthetic app",
+      "recommendation": "Reference",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47284962267",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47275414751"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xtool and x86Sim",
+      "capability": "Build and execute an original SwiftUI app",
+      "qualification": "verified",
+      "toolchain": "xtool 1.24.0; Swift 6.4.3; Xcode 27.2 inputs; x86Sim v0.10.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS component handoff; Apple runtime catalogue; Mesa",
+      "modifications": "Watchdog-disabled runtime path used for this trial",
+      "limitations": "Physical signing and release scope deferred",
+      "performance": "Build 55.32 s; install 18.57 s; launch command 8.52 s",
+      "reliability": "Native tap changed state in the recorded run",
+      "security": "Synthetic source and observations; private SDK material",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47281418208"
+      ]
+    },
+    {
+      "configuration": "Ubuntu ARM64 xtool",
+      "capability": "Build the original SwiftUI simulator app with native xtool",
+      "qualification": "verified",
+      "toolchain": "xtool 1.24.0; Swift 6.4.3; Xcode 27.2 inputs",
+      "runtime": "No runtime",
+      "dependencies": "Standard Ubuntu ARM64 runner; pinned release; private hosted macOS SDK handoff",
+      "modifications": "Use the pinned native aarch64 release on ubuntu-24.04-arm",
+      "limitations": "Verified arm64 iOS Simulator build. The pinned x86Sim release requires x86-64 Linux.",
+      "performance": "SDK install 9.75 s; build command 44.15 s",
+      "reliability": "One original-source build verified",
+      "security": "Verified package and output digests; privately staged SDK",
+      "recommendation": "Scoped build proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47243750315",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47304783554"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 x86Sim development tools",
+      "capability": "Build the synthetic SwiftPM verifier and Xcode workspace and execute the project app",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.10.2; Xcode 27.2 SDK",
+      "runtime": "iOS 27.2 (24B8117) for the Xcode-project app",
+      "dependencies": "Private SDK handoff and pinned Swift toolchain",
+      "modifications": "Use xcbuild and include the project Frameworks phase",
+      "limitations": "Default Swift Build fails at CreateBuildOperation for the Xcode project and workspace. The workspace linked with xcbuild.",
+      "performance": "xcbuild 60.95 s; guest install 38.60 s; launch 11.55 s; workspace xcbuild 75.12 s",
+      "reliability": "Default engine failed again and xcbuild produced an app that responded to native input",
+      "security": "Synthetic projects; private SDK material",
+      "recommendation": "Scoped build proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47262028697",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47281417392",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47296734438",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47300893997"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 x86Sim runtime",
+      "capability": "Boot the Apple simulator and run original Objective-C and UIKit",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.10.2; Mesa llvmpipe",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private Xcode simulator components; Apple runtime download",
+      "modifications": "420-second watchdog threshold or watchdog-disabled diagnostic variant",
+      "limitations": "Stock watchdog failed in a documented trial; cold boot and foreground flakiness remain",
+      "performance": "194.17 s to home with the extended watchdog in one run",
+      "reliability": "Three warm restarts and state persistence verified separately. Clone isolation and erase passed after clearing the fixture device's orphaned sleep process.",
+      "security": "Guest runtime on ephemeral hosted VM; publish only logs and synthetic evidence",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47273026017",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47274104136",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47297729261"
+      ]
+    },
+    {
+      "configuration": "Ubuntu ARM64 x86Sim runtime",
+      "capability": "Boot and verify a native guest workload",
+      "qualification": "unverified",
+      "toolchain": "x86Sim v0.10.2 candidate",
+      "runtime": "No runtime tested",
+      "dependencies": "Standard Ubuntu ARM64 runner",
+      "modifications": "None tested",
+      "limitations": "Release evidence in this project covers Ubuntu x86-64 execution",
+      "performance": "Pending",
+      "reliability": "Pending",
+      "security": "Architecture-specific supply chain remains open",
+      "recommendation": "Unqualified",
+      "licensing": "Formal production assessment deferred",
+      "evidence": []
+    },
+    {
+      "configuration": "Ubuntu x86-64 stock Kotlin/Native",
+      "capability": "Generate Apple-target KLIBs from original source",
+      "qualification": "verified",
+      "toolchain": "Kotlin/Native 2.2.21",
+      "runtime": "No runtime",
+      "dependencies": "Pinned Kotlin compiler for Linux",
+      "modifications": "Use no proprietary cinterop in this KLIB control",
+      "limitations": "Final Apple executable asserted separately",
+      "performance": "See KLIB generation run",
+      "reliability": "Scoped three-target smoke test",
+      "security": "Original source and KLIB-only evidence",
+      "recommendation": "KLIB proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47240645999"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xcross",
+      "capability": "Build original Compose sources into an arm64 iPhone app and framework",
+      "qualification": "verified",
+      "toolchain": "xcross v2.1.3; Kotlin Gradle 2.2.21 and Kotlin/Native compiler overlay 2.2.20; Xcode 27.2 inputs",
+      "runtime": "No physical-device execution",
+      "dependencies": "Private Darwin SDK; xcross compiler overlay; LLVM",
+      "modifications": "Use the iPhone target for this build",
+      "limitations": "Direct Compose simulator path needs the macOS signing backend; physical signing deferred",
+      "performance": "Device app build 401.17 s in linked runtime run",
+      "reliability": "Build and artifact type verified; runtime covered separately",
+      "security": "Synthetic source and build metadata; private SDK material",
+      "recommendation": "Scoped build proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47270867936",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47281418208"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xcross with x86Sim",
+      "capability": "Convert and execute the generated Kotlin-entry app",
+      "qualification": "partial",
+      "toolchain": "xcross v2.1.3; x86Sim v0.10.2; Xcode 27.2 inputs",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private SDK handoff; x86Sim's app conversion; Mesa",
+      "modifications": "Diagnostic retry bypassed the install-time app AOT update",
+      "limitations": "UIKit rejects the generated legacy Objective-C lifecycle; the SwiftUI scene host passed separately",
+      "performance": "Conversion and installation measured 129.18 s with the default install path",
+      "reliability": "SIGTRAP reproduced on relaunch",
+      "security": "Publish the diagnostic and synthetic evidence only",
+      "recommendation": "Retain the macOS reference",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47285949720"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xcross SwiftUI host with x86Sim",
+      "capability": "Build original Kotlin and Compose and verify the converted app, including scrolling, dialog and animation",
+      "qualification": "verified",
+      "toolchain": "xcross v2.1.3; Kotlin Gradle 2.2.21 and Kotlin/Native compiler overlay 2.2.20; Xcode 27.2; x86Sim v0.10.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS SDK and simulator component preparation; Apple runtime catalogue; Mesa",
+      "modifications": "Select the original SwiftUI scene host and bypass the install-time app AOT update",
+      "limitations": "This configuration targets iPhone and converts the app at install. See the direct simulator configuration for the native artifact.",
+      "performance": "Build 475.93 s; conversion and install 21.04 s; launch 1.97 s",
+      "reliability": "Two successful build and guest configurations cover the original and extended Compose surfaces",
+      "security": "Synthetic source and observations; private SDK material",
+      "recommendation": "Scoped proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47290209385",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47307065012"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xcross direct simulator framework",
+      "capability": "Build the original Kotlin and Compose framework for arm64 iOS Simulator",
+      "qualification": "verified",
+      "toolchain": "xcross v2.1.3 with downstream patches; Kotlin Gradle 2.2.21 and Kotlin/Native linker overlay 2.2.20; Xcode 27.2 inputs",
+      "runtime": "No runtime in the framework trial",
+      "dependencies": "Private hosted macOS simulator SDK handoff and public Kotlin toolchain",
+      "modifications": "Defer app signing, generate the KLIB with stock Gradle and populate the simulator overlay",
+      "limitations": "This configuration verifies the static framework. See the direct simulator app configuration for linking and execution.",
+      "performance": "Framework build 418.62 s; peak RSS 1,659,648 KiB",
+      "reliability": "One successful framework build after two diagnostic failures",
+      "security": "Synthetic source and Mach-O headers; private SDK material",
+      "recommendation": "Scoped build proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47312076723"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 direct xcross simulator app with x86Sim",
+      "capability": "Build a simulator-native original Compose app and verify native scrolling, dialog and animation",
+      "qualification": "verified",
+      "toolchain": "Patched xcross v2.1.3; Kotlin/Native overlay 2.2.20; Xcode 27.2 inputs; x86Sim v0.10.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS SDK and simulator component preparation; Apple runtime catalogue; Mesa",
+      "modifications": "Use the stock Gradle KLIB, simulator overlay and SwiftUI host with linker ad-hoc signing",
+      "limitations": "One direct simulator rendering workload. Bundled resources, keyboard and repeated startup remain under test.",
+      "performance": "App build 588.41 s; install 22.04 s; launch command 2.76 s",
+      "reliability": "One successful end-to-end run after correcting a Dart host lookup",
+      "security": "Synthetic app and observations with private SDK material",
+      "recommendation": "Scoped build and execution proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47316608374"
+      ]
+    },
+    {
+      "configuration": "Ubuntu ARM64 xcross",
+      "capability": "Verify the ARM64 CLI release",
+      "qualification": "verified",
+      "toolchain": "xcross v2.1.3",
+      "runtime": "No runtime",
+      "dependencies": "Standard ARM64 runner; pinned release archive",
+      "modifications": "None for the CLI check",
+      "limitations": "Pinned build path limits Linux ARM64 Compose hosts",
+      "performance": "Application timing pending",
+      "reliability": "CLI proof only",
+      "security": "Verified release artifact",
+      "recommendation": "CLI proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47243750315"
+      ]
+    },
+    {
+      "configuration": "Hosted macOS Compose build with Ubuntu execution",
+      "capability": "Render and interact with original Compose and exercise Swift-to-C through Kotlin",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2; Kotlin/Native 2.2.21; x86Sim v0.10.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Hosted macOS simulator app; x86Sim staged components; Mesa",
+      "modifications": "Skip install-time app AOT update in the verified cinterop run",
+      "limitations": "Mac build dependency; broader UI and graphics cases remain open",
+      "performance": "Install 13.16 s; launch 2.56 s; tap command 1.09 s",
+      "reliability": "Passed after SIGKILL in an earlier run of the same binary",
+      "security": "Only the original synthetic simulator fixture and observations are public",
+      "recommendation": "Hybrid proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47285627445"
+      ]
+    },
+    {
+      "configuration": "Hosted macOS XCUITest build with Ubuntu execution",
+      "capability": "Verify native SwiftUI UI tests and failure propagation",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2; x86Sim v0.10.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private XCTest platform input and macOS-produced test bundles",
+      "modifications": "Supply llvm-lipo and the qualified test budget",
+      "limitations": "Other test frameworks, repeat execution and timeout behavior are separate",
+      "performance": "Test-body sample 27.790 s",
+      "reliability": "Positive interaction and injected failure independently observed",
+      "security": "Private test support packages and public result summaries",
+      "recommendation": "Hybrid proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47277343954"
+      ]
+    },
+    {
+      "configuration": "Hosted macOS ARM64 SwiftPM tests",
+      "capability": "Run original XCTest and Swift Testing logic with an isolated failure",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2; bundled Swift Testing library 2403",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Native CoreSimulator and platform test frameworks",
+      "modifications": "Use a package directory whose inferred name differs from swift_testing",
+      "limitations": "Synthetic package, one reference session",
+      "performance": "Positive command 80.83 s; negative command 282.74 s",
+      "reliability": "Two passing cases, one skipped case, and injected assertion propagated separately",
+      "security": "Only synthetic sources and selected test observations are public",
+      "recommendation": "Reference",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47290169226"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 SwiftPM tests",
+      "capability": "Build and execute the original Swift package in the iOS guest",
+      "qualification": "verified",
+      "toolchain": "Swift 6.4.3; x86Sim v0.10.2; privately staged Xcode 27.2 components",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Linux Swift distribution and private iOS simulator test frameworks",
+      "modifications": "Rename the Swift package to avoid colliding with the native Testing module",
+      "limitations": "One SwiftPM fixture with selected cases and one injected failure",
+      "performance": "Cold build 121.03 s; positive runner 8.868 s; negative runner 6.548 s",
+      "reliability": "Passed one XCTest and one Swift Testing case; observed one skip and one isolated failure",
+      "security": "Synthetic sources and diagnostics with private SDK components",
+      "recommendation": "Scoped proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47291817411"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 ui-test-actions",
+      "capability": "Verify authenticated UIKit observation, tap, swipe, long press, text entry, Return and screenshot",
+      "qualification": "verified",
+      "toolchain": "Pinned ui-test-actions bdb80c8 with downstream x86Sim patch; x86Sim v0.10.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Running Linux iOS guest; loopback HTTP; pinned upstream client",
+      "modifications": "Use explicit ios_x86sim backend",
+      "limitations": "Secure redaction needs a known ID when the guest reports a generic role. The input trial used short printable ASCII and Return.",
+      "performance": "Two solo and two co-resident native observation samples, 15 observations per session",
+      "reliability": "Single and simultaneous same-host client sessions verified",
+      "security": "Authenticated loopback and restricted app list",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47286227923",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47277861605",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47294952563",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47298569570",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47303430524",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47306071709",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47313263834"
+      ]
+    },
+    {
+      "configuration": "Ubuntu standard multi-device",
+      "capability": "Run coordinated authenticated UIKit workloads in simultaneous guests",
+      "qualification": "partial",
+      "toolchain": "x86Sim v0.10.2; downstream ui-test-actions patch",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Standard four-CPU runners; private boot components",
+      "modifications": "Peer admission override needed on a single runner",
+      "limitations": "Two guests passed on a single runner and on separate runners. Three distinct guests passed readiness, then failed the coordinated interaction.",
+      "performance": "Observed host one-minute load of 17.93 and 26.26 in two independent two-guest runs",
+      "reliability": "Peer boot failures and distributed barrier failures preserved",
+      "security": "Independent device leases and synthetic state",
+      "recommendation": "Use only qualified counts for this proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47277861605",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47286456267",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47299179311",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47306071709",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47309150874"
+      ]
+    },
+    {
+      "configuration": "Two Ubuntu iOS guests with direct TCP",
+      "capability": "Exchange and verify request and reply frames on two TCP connections",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.10.2; Mesa",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "One standard Ubuntu host with privately staged simulator components",
+      "modifications": "Cold boot the peer with the primary stopped, then restart the primary",
+      "limitations": "Runner-supplied IPv4 loopback port; Bonjour and cross-host traffic are separate",
+      "performance": "App launch and exchange 36 s; peer home wait 236.25 s",
+      "reliability": "One successful network run following separately recorded boot and input failures",
+      "security": "Synthetic payload verified in both app sandboxes",
+      "recommendation": "Scoped direct-connection proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47295464997"
+      ]
+    },
+    {
+      "configuration": "Two Ubuntu iOS guests with Bonjour",
+      "capability": "Advertise and discover the same service in two iOS guests",
+      "qualification": "partial",
+      "toolchain": "x86Sim v0.10.2; Foundation NSNetService",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Two guests on one standard Ubuntu runner",
+      "modifications": "Cold boot the peer with the primary stopped, then restart the primary",
+      "limitations": "Local publication and resolution passed. Peer browse timed out and the pinned responder lacks LAN multicast.",
+      "performance": "25 s peer discovery timeout",
+      "reliability": "One checked local resolution and one peer timeout",
+      "security": "Synthetic ephemeral service with a random run identifier",
+      "recommendation": "Use explicit endpoints for the verified same-runner exchange",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47299108927"
+      ]
+    },
+    {
+      "configuration": "Production macOS ARM64 and release workflows",
+      "capability": "Verify original production applications, physical devices and distribution",
+      "qualification": "deferred",
+      "toolchain": "Production toolchain inventory deferred",
+      "runtime": "Production runtime inventory deferred",
+      "dependencies": "Authorized production source, hardware, signing and distribution inputs",
+      "modifications": "None within this technical phase",
+      "limitations": "No production replacement decision in scope",
+      "performance": "Pending production workloads",
+      "reliability": "Pending production workloads",
+      "security": "Production security assessment deferred",
+      "recommendation": "Production assessment deferred",
+      "licensing": "Formal production assessment deferred",
+      "evidence": []
+    },
+    {
+      "configuration": "Ubuntu x86-64 xcross resource app and matched macOS ARM64",
+      "capability": "Verify bundled Compose text, raw bytes, vector colors and custom glyph pixels",
+      "qualification": "verified",
+      "toolchain": "xcross v2.1.3; x86Sim v0.10.2; Xcode 27.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS SDK and simulator component preparation; Apple runtime catalogue; Mesa",
+      "modifications": "Use the resource-specific SwiftUI scene host and convert the iPhone app at installation",
+      "limitations": "Single original string, raw text file, vector image and glyph. Direct simulator resource packaging remains separate.",
+      "performance": "Ubuntu app build 568.53 s; conversion and install 14.19 s; launch command 1.78 s",
+      "reliability": "The Ubuntu runtime retry and the separate matched macOS run both passed",
+      "security": "Synthetic resources and screenshot evidence with private SDK material",
+      "recommendation": "Scoped rendering proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47321539687",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47318027416"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xcross direct simulator app with local C interop",
+      "capability": "Build and consume the original local simulator C binding through Swift and Kotlin",
+      "qualification": "verified",
+      "toolchain": "Patched xcross v2.1.3; Kotlin/Native 2.2.20; x86Sim v0.11.0; Xcode 27.2 SDK",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private standard hosted macOS SDK and simulator component preparation; Apple runtime catalogue; Mesa",
+      "modifications": "Expose the staged SDK to Kotlin's platform queries; use the simulator framework overlay and ad-hoc linker signing",
+      "limitations": "Original local C fixture. Third-party or Objective-C bindings need separate results.",
+      "performance": "C binding 9.22 s; app build 557.80 s; guest install 13.72 s; launch command 1.39 s",
+      "reliability": "A fresh Ubuntu app build regenerated the earlier local framework binding and verified the native callback",
+      "security": "Only synthetic source, metadata and observations are public",
+      "recommendation": "Scoped local C interop proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47327927682",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325854792"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xcross Objective-C interop",
+      "capability": "Call an original Objective-C class through Kotlin and Swift",
+      "qualification": "verified",
+      "toolchain": "Patched xcross v2.1.3 and x86Sim v0.11.0 with Xcode 27.2 inputs",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Privately staged simulator support from standard hosted macOS and Apple runtime fetched on Ubuntu with an additional staged simulator SDK",
+      "modifications": "Embed the arm64 Objective-C archive in the KLIB",
+      "limitations": "One original static Objective-C class",
+      "performance": "Install 9.12 s. Launch 3.60 s.",
+      "reliability": "The app returned 46 through the Objective-C call and registered the Compose tap.",
+      "security": "Published evidence contains synthetic observations and metadata.",
+      "recommendation": "Scoped standard-runner qualification",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47334982968",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47327927682"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 with patched ui-test-actions",
+      "capability": "Reject a takeover mutation and return the native incremental diff",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 and patched ui-test-actions",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Privately staged simulator support from standard hosted macOS and Apple runtime fetched on Ubuntu",
+      "modifications": "Use the foreground application ID from x86Sim in the snapshot engine",
+      "limitations": "Authenticated loopback UIKit fixture",
+      "performance": "13.392 s to quiet settle in one native interaction.",
+      "reliability": "The action was fenced during takeover. The release allowed the exact counter change.",
+      "security": "Published evidence contains synthetic observations and metadata.",
+      "recommendation": "Scoped standard-runner qualification",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339254951",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339170001"
+      ]
+    },
+    {
+      "configuration": "Four standard Ubuntu x86-64 runners with one guest each",
+      "capability": "Complete all four coordinated native UIKit interactions",
+      "qualification": "failed",
+      "toolchain": "x86Sim v0.11.0 with one Mesa renderer thread",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Privately staged simulator support from standard hosted macOS and Apple runtime fetched on Ubuntu",
+      "modifications": "One renderer thread per host plus bounded pre-start recovery",
+      "limitations": "Three of four interactions passed in the one-thread trial.",
+      "performance": "The two overlapping passes shared 352 ms of their interaction windows.",
+      "reliability": "The fourth app exited and the host logged a renderer fault.",
+      "security": "Published evidence contains synthetic observations and metadata.",
+      "recommendation": "Scoped standard-runner qualification",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47337353297",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47334435479",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47330675226"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 with single-thread Mesa",
+      "capability": "Observe the native counter for six minutes",
+      "qualification": "failed",
+      "toolchain": "x86Sim v0.11.0 with one Mesa renderer thread",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Privately staged simulator support from standard hosted macOS and Apple runtime fetched on Ubuntu",
+      "modifications": "Renew the CI hold lease and record snapshot timing stages",
+      "limitations": "The first failed native observation was at 180 seconds after a fixture SIGKILL.",
+      "performance": "The longest successful observation took 8.119 s. x86Sim reported 8.036 s.",
+      "reliability": "The Metal helper restarted after a llvmpipe fault.",
+      "security": "Published evidence contains synthetic observations and metadata.",
+      "recommendation": "Scoped standard-runner qualification",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47337863829",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47335107383"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 x86Sim with bundled Mesa",
+      "capability": "Retain native UIKit state through a six-minute idle interval",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0; Mesa 26.2.5; one renderer thread",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Standard Ubuntu x86-64 and private hosted macOS preparation of Xcode 27.2 inputs",
+      "modifications": "Select the AppImage Vulkan ICD explicitly",
+      "limitations": "Single guest and single idle workload",
+      "performance": "12 observations, 47.5 ms median and 286 ms maximum",
+      "reliability": "One six-minute run completed with native state visible at every observation",
+      "security": "Synthetic source and observations with private Apple inputs",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47341538823"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 x86Sim development toolchain",
+      "capability": "Build and run the original URLSession HTTPS fixture",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0; Xcode 27.2 SDK; xcbuild",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Standard Ubuntu x86-64 and private hosted macOS preparation of Xcode 27.2 inputs",
+      "modifications": "Use xcbuild after the Swift Build engine fails",
+      "limitations": "One runner-local endpoint and an ephemeral test CA",
+      "performance": "Build 55.85 s and install 28.57 s",
+      "reliability": "One test passed negative and positive trust assertions in the same app",
+      "security": "Synthetic source and observations with private Apple inputs",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339817311"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xcross with third-party C interop",
+      "capability": "Verify pinned xxHash through the original Swift and Kotlin call",
+      "qualification": "verified",
+      "toolchain": "xcross v2.1.3; Kotlin/Native 2.2.20 overlay; x86Sim v0.11.0",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Standard Ubuntu x86-64 and private hosted macOS preparation of Xcode 27.2 inputs",
+      "modifications": "Compile the pinned archive for the simulator and embed it in the KLIB",
+      "limitations": "Linker warned about archive minimum iOS 18.0 and app minimum 15.0",
+      "performance": "C build 3.72 s, cinterop 9.65 s, app build 577.58 s",
+      "reliability": "One runtime verified both digests and a native Compose tap",
+      "security": "Synthetic source and observations with private Apple inputs",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339630062"
+      ]
+    },
+    {
+      "configuration": "Ubuntu x86-64 xtool before x86Sim guest boot",
+      "capability": "Build, install and verify the original URLSession HTTPS workload",
+      "qualification": "verified",
+      "toolchain": "xtool 1.24.0; x86Sim v0.11.0; Xcode 27.2 staged SDK",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS SDK and simulator component preparation; bundled Mesa CPU Vulkan",
+      "modifications": "Build before guest boot and record first install status",
+      "limitations": "One synthetic endpoint and ephemeral CA; Mach-O SDK field reports 17.0",
+      "performance": "xtool build report 78.89 s; first install 76.71 s",
+      "reliability": "One end-to-end passing run after a previous installer timeout",
+      "security": "Default trust rejected, exact synthetic response verified using explicit fixture trust",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346920973"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu with x86Sim software compositing",
+      "capability": "Complete a synchronized authenticated UIKit interaction on four Ubuntu runners",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0; Metal disabled",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS simulator components and authorized Apple runtime",
+      "modifications": "Set the per-device Metal mode to zero and verify the helper is absent",
+      "limitations": "One guest per runner. Larger counts need their own evidence.",
+      "performance": "Tap to state 266–356 ms with 238 ms shared overlap",
+      "reliability": "Four guests reached native readiness, captured screenshots and verified the tap.",
+      "security": "Synthetic UIKit observations",
+      "recommendation": "Advance to the six-runner trial",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357822785",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47353251342"
+      ]
+    },
+    {
+      "configuration": "Standard macOS ARM64 Share extension",
+      "capability": "Build and install both original targets and verify exact Share payload",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2 (27B52); AXe v2.1.1",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Standard hosted Xcode runner",
+      "modifications": "Send an explicitly typed UTF-8 item and use screenshot OCR to select the system activity",
+      "limitations": "Scoped synthetic text attachment",
+      "performance": "Build 33.35 s",
+      "reliability": "Guest verified the exact payload after an earlier text mismatch",
+      "security": "Synthetic 26-byte attachment; guest log records byte count and exact match",
+      "recommendation": "Matched Apple reference",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354601267"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu Interface Builder",
+      "capability": "Compile, install and visibly render storyboard and XIB on an Ubuntu-hosted guest",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0; xcbuild; Xcode 27.2 SDK",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS SDK and simulator preparation",
+      "modifications": "Use xcbuild after the default engine failed",
+      "limitations": "One original storyboard and one original XIB on the xcbuild path",
+      "performance": "Build 54.66 s / install 29.07 s",
+      "reliability": "Four installed hashes matched. UIKit, native accessibility and screenshot OCR observed both labels.",
+      "security": "Synthetic project and screenshots",
+      "recommendation": "Verified for the two original resources",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354783981",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47350803294",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346330600"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu Share extension",
+      "capability": "Build, install and invoke the original Share extension and verify exact received text",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0, xcbuild and Xcode 27.2 SDK",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS SDK and simulator preparation",
+      "modifications": "Portable embedding phase, explicit UTF-8 item, and a tap from settled screenshot OCR",
+      "limitations": "One synthetic text attachment",
+      "performance": "Build 106.40 s / install 34.09 s",
+      "reliability": "Installed executable matched. Native accessibility observed the exact-text success label.",
+      "security": "Original synthetic fixture",
+      "recommendation": "Verified for the original Share fixture",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357225145",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47350828833"
+      ]
+    },
+    {
+      "configuration": "Six standard Ubuntu x86-64 runners with software compositing",
+      "capability": "Synchronize six isolated native UIKit interactions and screenshots",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 with Metal disabled",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS simulator support and the Apple runtime fetched on Ubuntu",
+      "modifications": "One guest per runner with a cross-job native-readiness barrier",
+      "limitations": "One six-runner sample. Host density and larger counts use independent experiments.",
+      "performance": "Tap to state 239–304 ms with 223 ms of common overlap",
+      "reliability": "Six guests verified the counter tap and captured a screenshot.",
+      "security": "Runner-local authenticated sessions with synthetic input",
+      "recommendation": "Use the same workload for the eight-runner trial",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362417055"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu and macOS ARM64 Core Location",
+      "capability": "Respect denied permission and deliver two exact injected locations after authorization",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 and Xcode 27.2 (27B52)",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS simulator support for Ubuntu and native CoreSimulator for Apple",
+      "modifications": "Original UIKit fixture requests Core Location and records app-received coordinates",
+      "limitations": "Two fixed synthetic coordinates in one session on each host",
+      "performance": "Ubuntu 0.3313 and 0.8651 s / Apple 4.3064 and 1.0165 s",
+      "reliability": "Both permission checks and both app callbacks passed on both hosts.",
+      "security": "Fixed synthetic coordinates",
+      "recommendation": "Scoped native framework pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47364018231",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47361542711"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu software-composited runtime soak",
+      "capability": "Verify authenticated native app state over 30 minutes",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 with Metal disabled",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS simulator support and the Apple runtime fetched on Ubuntu",
+      "modifications": "Renew session lease and observe native state at 30-second intervals",
+      "limitations": "One guest and one 30-minute interval for the original UIKit app",
+      "performance": "Median 42.635 ms and maximum 259.84 ms backend time",
+      "reliability": "All 60 native observations passed.",
+      "security": "Authenticated loopback connection and synthetic state",
+      "recommendation": "Repeat for longer intervals and with other qualified workloads",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357382475"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu with integrated x86Sim Kotlin and Compose build",
+      "capability": "Compile the original Kotlin and Swift source, install the linked simulator app and verify Compose interaction",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0, Kotlin/Native 2.2.21, Compose 1.9.3 and bundled xtool",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS staging of Xcode 27.2 SDK and simulator components. Published Kotlin and GNU/Linux compiler dependencies.",
+      "modifications": "Pin JetBrains LLVM and libffi digests. Disable the startup watchdog and app AOT update for this trial.",
+      "limitations": "Scoped original Compose counter fixture. Broader visuals and release build use separate evidence.",
+      "performance": "Development build 382.90 s, install 35.79 s, launch command 11.36 s",
+      "reliability": "Both color frames and native counter change verified after initial frame retries.",
+      "security": "Original synthetic fixture. Public evidence preserves logs, metadata and screenshots.",
+      "recommendation": "Evaluate the integrated path for matching simulator applications",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47364248114"
+      ]
+    },
+    {
+      "configuration": "Ubuntu with xcross using runner Mesa",
+      "capability": "Compose themes, Dynamic Type, safe areas and native landscape layout",
+      "qualification": "verified",
+      "toolchain": "xcross v2.1.3 and x86Sim v0.11.0",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private Xcode 27.2 inputs and the xcross simulator compiler overlay",
+      "modifications": "Use Mesa shipped on the runner for the appearance trial",
+      "limitations": "One original Compose workload. Earlier bundled lavapipe run recorded a renderer fault.",
+      "performance": "Build step 550 s, install 16.18 s, launch 3.97 s",
+      "reliability": "All four appearance phases passed.",
+      "security": "Synthetic app and screenshots",
+      "recommendation": "Scoped Compose appearance pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47377760209",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47356791967"
+      ]
+    },
+    {
+      "configuration": "Ubuntu simulated Face ID",
+      "capability": "Exercise unenrolled state, enrollment and successful LAContext authentication",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 simulator biometric commands",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Original UIKit app and private simulator support",
+      "modifications": "Use the software compositor and scripted Face ID enrollment",
+      "limitations": "Synthetic simulator match in one guest. Apple baseline still reported unenrolled.",
+      "performance": "3.2597 s from request observation to callback, including capture",
+      "reliability": "Exact native availability and match were observed.",
+      "security": "Synthetic Face ID simulation",
+      "recommendation": "Scoped native framework pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379981786",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47376505837"
+      ]
+    },
+    {
+      "configuration": "macOS ARM64 using one-shot AXe",
+      "capability": "Type and submit the exact original Unicode sample in the Compose field",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2 and AXe v2.1.1",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Original Kotlin and Swift app and native simulator backend",
+      "modifications": "Select the displayed Paste confirmation after Command-V",
+      "limitations": "The coordinates target the visible system menu in this fixture.",
+      "performance": "One cold app session",
+      "reliability": "The typed and submitted values matched exactly.",
+      "security": "Fixed synthetic clipboard text and local authentication",
+      "recommendation": "Scoped keyboard pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379317443"
+      ]
+    },
+    {
+      "configuration": "One standard Ubuntu x86-64 runner with three guests",
+      "capability": "Verify app-state isolation and simultaneous authenticated native interaction",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 with software compositing",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private hosted macOS simulator support and Apple runtime download",
+      "modifications": "Set a 13 GiB slice cap and wait for the third admission transient",
+      "limitations": "Four CPUs and one sample. Shared slice peak was 12.42 GiB.",
+      "performance": "357 ms common tap-to-state overlap",
+      "reliability": "All three isolated counters and screenshots passed.",
+      "security": "Independent runner-local authenticated clients",
+      "recommendation": "Scoped same-runner density pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379798478"
+      ]
+    },
+    {
+      "configuration": "Standard hosted macOS and Ubuntu with an encrypted private registry",
+      "capability": "Transfer selected Xcode components to multiple hosted Ubuntu receivers",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2, GitHub Container registry, ORAS and age 1.4.0",
+      "runtime": "Component handoff stage",
+      "dependencies": "Standard public-repository Actions and a private encrypted package",
+      "modifications": "Verify private visibility, use immutable digest and a temporary age identity",
+      "limitations": "This verifies setup and transfer. Build and guest outcomes have separate rows.",
+      "performance": "Three independent receivers verified one encrypted package",
+      "reliability": "Each receiver verified the Apple component and SDK checksums. Temporary credentials and package were removed.",
+      "security": "Private ciphertext, anonymous denial, job-scoped decryption and read-only package access",
+      "recommendation": "Available component preparation path",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47382802244",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383468366",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47384129983"
+      ]
+    },
+    {
+      "configuration": "Hosted macOS Kotlin and Ubuntu Swift, static Compose framework",
+      "capability": "Link the original Swift host against the unchanged static XCFramework and verify native Compose",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2, Kotlin/Native 2.2.21, x86Sim v0.11.0 xcbuild",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Standard macOS ARM64 framework producer; private Xcode inputs; Ubuntu x86-64",
+      "modifications": "Declare the static framework explicitly in the Xcode Frameworks phase",
+      "limitations": "Default Swift Build still failed. The separate xtool SwiftPM static link hit duplicate Skia symbols.",
+      "performance": "177.13 s macOS framework, 1.39 s transfer, 55.55 s Ubuntu Swift build and link",
+      "reliability": "One original app verified both frames and native counter from 42 to 43",
+      "security": "Component inputs privately transferred; original synthetic framework checksums verified",
+      "recommendation": "Hybrid proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383853842",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47378514112"
+      ]
+    },
+    {
+      "configuration": "Hosted macOS Kotlin and Ubuntu Swift, dynamic Compose framework",
+      "capability": "Link and embed the original simulator dylib and verify native Compose",
+      "qualification": "verified",
+      "toolchain": "Kotlin/Native 2.2.21, xtool bundled with x86Sim v0.11.0, Xcode 27.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Standard macOS ARM64 framework producer; private Xcode inputs; Ubuntu x86-64",
+      "modifications": "Link and embed the checksummed arm64 framework via its rpath",
+      "limitations": "One workload. App reports SDK 27.2 and the embedded Kotlin dylib reports SDK 26.0.",
+      "performance": "367.34 s macOS framework, 6.52 s transfer, 53.25 s Ubuntu Swift build and link",
+      "reliability": "One original app verified both frames and native counter from 42 to 43",
+      "security": "Component inputs privately transferred; original synthetic framework checksums verified",
+      "recommendation": "Hybrid proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383872527",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47381791898"
+      ]
+    },
+    {
+      "configuration": "Ubuntu and matched macOS native TLS WebSocket",
+      "capability": "Run the native URLSession HTTPS and WebSocket exchange with a private fixture CA",
+      "qualification": "verified",
+      "toolchain": "xtool, x86Sim v0.11.0, Xcode 27.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Standard Ubuntu x86-64 and macOS ARM64; runner-local TLS server",
+      "modifications": "Configure the application delegate to trust only the ephemeral fixture root after default trust rejection",
+      "limitations": "One synthetic runner-loopback exchange per host",
+      "performance": "302.37 ms Ubuntu and 51.20 ms macOS for the app-measured WebSocket exchange",
+      "reliability": "Both byte-exact exchanges and default trust rejection verified",
+      "security": "Standard default trust preserved; synthetic payload and ephemeral local CA",
+      "recommendation": "Scoped native framework pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47386081587",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385662670"
+      ]
+    },
+    {
+      "configuration": "Eight synchronized standard Ubuntu jobs",
+      "capability": "Pass eight independent authenticated native UIKit interactions",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 software compositor; patched ui-test-actions",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "One iPhone 17 Pro guest per standard x86-64 runner; supported private Xcode input",
+      "modifications": "Extend readiness polling and use the bounded pre-start recovery",
+      "limitations": "One passing eight-runner trial; original receipt failure retained",
+      "performance": "237 to 349 ms tap-to-state; 198.181 ms common overlap; 200 rounded public runner minutes",
+      "reliability": "All eight reached native readiness and verified native state and screenshots",
+      "security": "Authenticated runner loopback and checked component handoff",
+      "recommendation": "Scoped standard runner fanout",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47378971194"
+      ]
+    },
+    {
+      "configuration": "Ubuntu and Apple simulator H.264 fixture",
+      "capability": "Decode and display the original checksummed clip",
+      "qualification": "verified",
+      "toolchain": "xtool and x86Sim v0.11.0 on Ubuntu; Xcode 27.2 on macOS",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Original synthetic 160×120 H.264 media and private Xcode input",
+      "modifications": "Isolate AVPlayer and use one Ubuntu Mesa renderer thread",
+      "limitations": "Short synthetic clip. The earlier combined fixture was killed.",
+      "performance": "Launch to observation 32 s Ubuntu and 10 s macOS in distinct fixture layouts",
+      "reliability": "Both hosts decoded exactly matching ordered RGB values",
+      "security": "Synthetic clip and sanitized observations",
+      "recommendation": "Scoped native playback",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388390087",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47377168515"
+      ]
+    },
+    {
+      "configuration": "Native synthetic microphone input on Ubuntu",
+      "capability": "Record and recover a known 733 Hz signal",
+      "qualification": "verified",
+      "toolchain": "xtool and x86Sim v0.11.0 AVAudioRecorder",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "x86Sim runner-local audio tap; fixed generated tone; private Xcode input",
+      "modifications": "Grant permission to the original fixture and inject PCM from the same runner",
+      "limitations": "Apple job records hardware availability. Physical microphone input is outside this test.",
+      "performance": "96,768 recorded frames, 48 kHz, 2.016 s",
+      "reliability": "733 Hz measured amplitude 0.34998 and 487 Hz control amplitude 0.000081",
+      "security": "Generated PCM only, no recorded audio artifact",
+      "recommendation": "Scoped simulator recording",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388216657",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217355"
+      ]
+    },
+    {
+      "configuration": "Matched native UDP runner loopback",
+      "capability": "Verify exact native UDP requests and replies through runner loopback",
+      "qualification": "verified",
+      "toolchain": "xtool plus x86Sim v0.11.0 and Apple Simulator from Xcode 27.2",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Runner-local IPv4 UDP server",
+      "modifications": "Exchange and independently validate three complete datagrams",
+      "limitations": "One local sequence per host; inter-runner UDP is separate",
+      "performance": "Ubuntu 1.38 to 12.27 ms; macOS 0.36 to 106.92 ms",
+      "reliability": "Both hosts verified 16-, 240- and 1200-byte exchanges",
+      "security": "Synthetic bytes on IPv4 loopback",
+      "recommendation": "Scoped transport proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217113",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47387373707"
+      ]
+    },
+    {
+      "configuration": "Four co-resident guests on standard Ubuntu",
+      "capability": "Verify application container isolation and native authenticated interaction in four simultaneous guests",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 software compositor; patched ui-test-actions",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "One standard four-vCPU Ubuntu runner and signed simulator components",
+      "modifications": "13 GiB shared slice, 5 GiB admission floor and bounded wait",
+      "limitations": "One UIKit workload with the guest slice at its memory cap",
+      "performance": "458.036 ms shared tap-to-state interval; 32m 31s job occupancy",
+      "reliability": "Four separate data containers, native count changes and screenshots passed",
+      "security": "Authenticated loopback sessions and independent bundle containers",
+      "recommendation": "Four guests qualified for this fixture",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47390747396"
+      ]
+    },
+    {
+      "configuration": "Five co-resident guests on standard Ubuntu",
+      "capability": "Verify five isolated UIKit app containers and authenticated interactions",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 software compositor; patched ui-test-actions",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "One standard four-vCPU Ubuntu runner and signed simulator components",
+      "modifications": "Preinstalled saved device, 13 GiB shared slice, 5 GiB admission floor and zram",
+      "limitations": "One UIKit workload. The save needed bounded cleanup of a device-tagged orphan process.",
+      "performance": "648.662 ms shared tap-to-state interval; 35m 11s job occupancy",
+      "reliability": "All five isolated app containers, native count changes and screenshots passed",
+      "security": "Authenticated loopback sessions and independent bundle containers",
+      "recommendation": "Five guests qualified for this original UIKit workload",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47439340063"
+      ]
+    },
+    {
+      "configuration": "Twelve synchronized standard Ubuntu jobs",
+      "capability": "Pass twelve independent authenticated native UIKit interactions",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 software compositor; patched ui-test-actions",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "One iPhone 17 Pro guest per standard x86-64 runner and signed simulator components",
+      "modifications": "Bounded native readiness preflight and common release",
+      "limitations": "One complete passing run. These sessions exercise separate runner-local apps.",
+      "performance": "207.102 ms common tap-to-state overlap; 22m 25s elapsed; 276 rounded runner minutes",
+      "reliability": "Twelve passed in the measured retry. The first run passed nine.",
+      "security": "Authenticated runner-local control and verified input receipt",
+      "recommendation": "Twelve-runner fanout qualified for this fixture",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47394778019",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47399157912",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47390738471"
+      ]
+    },
+    {
+      "configuration": "Two standard Ubuntu x86-64 runners over private WireGuard",
+      "capability": "Verify original native iOS app TCP on both hosted runners",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private Xcode components and pinned encrypted test carrier",
+      "modifications": "Bind only to the WireGuard interface and verify distinct runners and matching source hash",
+      "limitations": "Explicit application endpoint",
+      "performance": "181.879 ms median client connect plus checked exchange",
+      "reliability": "One successful cross-runner attempt verified four rounds on both apps",
+      "security": "Private address and encrypted carrier",
+      "recommendation": "Scoped technical pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404094190"
+      ]
+    },
+    {
+      "configuration": "Two iOS guests on one standard Ubuntu x86-64 runner",
+      "capability": "Discover a native Multipeer participant and exchange the original application frames",
+      "qualification": "failed",
+      "toolchain": "x86Sim v0.11.0",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Native MultipeerConnectivity framework and runtime SDK",
+      "modifications": "Use typed declarations when the runtime header overlay omits the Apple Events headers",
+      "limitations": "No cross-guest discovery callback or session",
+      "performance": "Both guest discovery timers reached 90 seconds",
+      "reliability": "One fully executed discovery attempt failed",
+      "security": "Isolated synthetic peer identities and payloads",
+      "recommendation": "Use separate evidence for explicit TCP workloads",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401225123"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu iPad mini A17 Pro",
+      "capability": "Boot and verify the original UIKit app at the iPad display density",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 CLI and patched ui-test-actions",
+      "runtime": "iOS 27.2 build 24B8117",
+      "dependencies": "Private Xcode simulator components and Ubuntu Mesa",
+      "modifications": "The original fixture bundle declares iPad family support",
+      "limitations": "Earlier logical-point route missed the iPad counter",
+      "performance": "1488 by 2266 portrait frames, catalog scale 2",
+      "reliability": "Direct and authenticated native-element taps verified",
+      "security": "Synthetic original app and PNG metadata",
+      "recommendation": "Scoped native tap pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406990792",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415294006"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu and macOS ARM64 UIKit background reference",
+      "capability": "Commit exact original fixture bytes during background and verify native same-process resume",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 and Xcode 27.2 with AXe v2.1.1",
+      "runtime": "iOS 27.2 build 24B8117",
+      "dependencies": "Privately prepared Apple components for Linux and hosted Xcode for macOS",
+      "modifications": "Same original probe checksum and actual native foreground observations",
+      "limitations": "Single observation per host under their measured load",
+      "performance": "7.027 s Ubuntu and 30.381 s Apple from background entry to commit",
+      "reliability": "Both hosts verified same-process resume",
+      "security": "Original synthetic payload and no user data",
+      "recommendation": "Scoped lifecycle pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401253278",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406371300"
+      ]
+    },
+    {
+      "configuration": "Official x86Sim composite action on standard Ubuntu",
+      "capability": "Prepare a saved base and native UIKit pool member through the official action",
+      "qualification": "verified",
+      "toolchain": "Pinned x86Sim v0.11.0 action, checked out sparsely",
+      "runtime": "iOS 27.2 build 24B8117",
+      "dependencies": "Digest-pinned AppImage, Apple catalogue and private signed support",
+      "modifications": "Sparse pinned action checkout, system Darling and documented same-runner CLI preparation",
+      "limitations": "The tested one-guest workflow uses a local saved base. Cold composite and installed-link trials failed separately.",
+      "performance": "The local preparation took 538.69 s. The composite took 213 s and pool boot-to-Home took 116.53 s.",
+      "reliability": "The official output selected a ready ci-1. Install, launch and native tap passed. Earlier cold runs hit AOT, overlay cleanup and host admission limits.",
+      "security": "Workflow runtime cache stays disabled",
+      "recommendation": "Use the documented prepared configuration for one native UIKit guest",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47408878888",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47409293488",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410879112",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47412875019",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415664695",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47436402420",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47436402420/artifacts/15897170064"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu iPhone 17 Pro with iOS 27.0",
+      "capability": "Boot, install, render and tap the original UIKit app",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 and patched ui-test-actions",
+      "runtime": "iOS 27.0 build 24A434",
+      "dependencies": "Apple runtime catalogue and private Xcode simulator support",
+      "modifications": "Select the general arm64 runtime and derive its build SDK",
+      "limitations": "One synthetic app and one hosted session",
+      "performance": "220.19 s Home wait and 27.05 s install",
+      "reliability": "Both direct and authenticated native counters advanced",
+      "security": "Synthetic fixture data with scoped observation",
+      "recommendation": "Scoped runtime pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414475348"
+      ]
+    },
+    {
+      "configuration": "iOS app TCP across a standard Ubuntu and macOS runner",
+      "capability": "Check four original app request and reply frames on two independent runtimes",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 and Apple Simulator with Xcode 27.2",
+      "runtime": "iOS 27.2 build 24B8117 on both hosts",
+      "dependencies": "Private simulator support and an ephemeral encrypted carrier",
+      "modifications": "Explicit WireGuard address with exact original fixture frames",
+      "limitations": "One pair and four exchanges",
+      "performance": "56.654 ms median client connect and exchange",
+      "reliability": "Both apps passed and both runners captured a frame",
+      "security": "Synthetic fixture data with scoped observation",
+      "recommendation": "Scoped explicit TCP pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637815"
+      ]
+    },
+    {
+      "configuration": "Two iOS guests on one standard macOS ARM64 runner",
+      "capability": "Discover the native Multipeer host and exchange four original frames",
+      "qualification": "verified",
+      "toolchain": "Xcode 27.2 and native MultipeerConnectivity",
+      "runtime": "iOS 27.2 build 24B8117",
+      "dependencies": "Hosted Apple runtime",
+      "modifications": "Start the host before the peer and gate discovery on both app-owned ready markers",
+      "limitations": "Both screenshot commands timed out",
+      "performance": "1.160 s from browse to host discovery and 5.769 s to completed exchange",
+      "reliability": "Each original app verified its own expected frames",
+      "security": "Synthetic fixture data with scoped observation",
+      "recommendation": "Scoped native discovery pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414454919"
+      ]
+    },
+    {
+      "configuration": "Standard Ubuntu x86-64 and pinned official x86Sim pool",
+      "capability": "Boot from the composite saved base and verify the original native UIKit interaction",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 and the pinned composite Action",
+      "runtime": "iOS 27.2 (24B8117) on iPhone 17 Pro",
+      "dependencies": "Private Apple simulator support, direct Apple runtime download and standard hosted Ubuntu",
+      "modifications": "Disable launcher watchdog, set AOT scope all and recover using the pinned pool command after load settles",
+      "limitations": "The composite itself exits 3 at the Darling overlay cleanup. The verifier reports the recovered pipeline separately.",
+      "performance": "Base reached Home in 282.3 s; cloned member reached Home in 128.5 s; native tap command 1.32 s",
+      "reliability": "One successful recovered hosted run with actual earlier cold-boot failures",
+      "security": "Private signed inputs were deleted after receipt; upload contains only scoped observations",
+      "recommendation": "Scoped pool feasibility with recovery",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47426191877"
+      ]
+    },
+    {
+      "configuration": "Matched XCUITest failure attachment on standard Ubuntu and macOS ARM64",
+      "capability": "Build the original native SwiftUI testcase and retain its named screenshot after the expected assertion",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 Swift Build on Ubuntu and Xcode 27.2 on macOS",
+      "runtime": "iOS 27.2 build 24B8117",
+      "dependencies": "Private SDK and XCTRunner template for Ubuntu; hosted Xcode for macOS",
+      "modifications": "Select the named synthetic failure case and validate its actual PNG and digest",
+      "limitations": "The Ubuntu trial checks the XCResult root and reads the attachment from x86Sim's native result. Apple xcresulttool export was verified only on macOS in this trial.",
+      "performance": "Ubuntu build 46.27 s, selected case 20.178 s",
+      "reliability": "Both hosted jobs used byte-identical fixture manifests and verified the expected failed assertion",
+      "security": "Public evidence includes synthetic screenshots, results and hashes",
+      "recommendation": "Scoped native screenshot-on-failure pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47448114086/artifacts/15902424396",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447862892/artifacts/15901835906"
+      ]
+    },
+    {
+      "configuration": "Opt-in native traits and ancestry through ui-test-actions on Ubuntu",
+      "capability": "Return the original native disabled button's UIKit trait and group identity through the authenticated tree",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 and patched ui-test-actions",
+      "runtime": "iOS 27.2 build 24B8117",
+      "dependencies": "Private simulator support and a running Linux iOS guest",
+      "modifications": "Opt into ax-inspect with UI_TEST_IOS_X86SIM_NATIVE_DETAILS=1",
+      "limitations": "One UIKit fixture. Settings accessibility independently failed in the same job.",
+      "performance": "5.769 s for the initial detailed snapshot",
+      "reliability": "The disabled node and group matched. The hidden child was omitted and the native counter advanced.",
+      "security": "Authenticated loopback and native metadata restricted to the app allowlist",
+      "recommendation": "Scoped native metadata and interaction pass",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47449364212/artifacts/15901813830"
+      ]
+    },
+    {
+      "configuration": "Cold x86Sim composite with bounded Ubuntu pool admission wait",
+      "capability": "Prepare its own runtime and saved base, boot the native guest and verify an original UIKit tap",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 composite Action with versioned downstream patch",
+      "runtime": "iOS 27.2 build 24B8117 on iPhone 17 Pro",
+      "dependencies": "Private Apple simulator support, direct Apple runtime catalogue and standard hosted Ubuntu",
+      "modifications": "Wait for the normal load threshold before invoking the original pool command",
+      "limitations": "One cold hosted pass with the patched composite. Prior unchanged cold action exceeded load admission.",
+      "performance": "70.088 s to reach the admission limit and 1,133 s occupied in the hosted job",
+      "reliability": "Guest ci-1 reached Home and verified the UIKit counter changing from zero to one",
+      "security": "Private signed inputs and synthetic runtime evidence",
+      "recommendation": "Scoped cold-pool pass with the bounded wait",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447188368/artifacts/15902510329"
+      ]
+    },
+    {
+      "configuration": "Six preinstalled iOS guests on one standard Ubuntu runner",
+      "capability": "Verify six independent UIKit containers, authenticated actions and screenshots",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 software compositor and patched ui-test-actions",
+      "runtime": "iOS 27.2 build 24B8117 on iPhone 17 Pro",
+      "dependencies": "One four-vCPU standard Ubuntu runner with signed simulator components",
+      "modifications": "Restore one preinstalled saved device, keep the 13 GiB slice and 5 GiB admission floor, and use bounded zram",
+      "limitations": "One passing run. The slice reached 95.6 percent of the cap. The systemd scope-stop fallback did not execute.",
+      "performance": "946.347 ms shared tap-to-state interval and 29m 33s hosted occupancy",
+      "reliability": "All six native state changes and screenshots passed. Cleanup removed the swap device.",
+      "security": "Authenticated loopback and independent app containers",
+      "recommendation": "Scoped six-guest native UIKit feasibility",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47449369166/artifacts/15902976894"
+      ]
+    },
+    {
+      "configuration": "Default Swift Build workspace on standard Ubuntu x86-64",
+      "capability": "Build the original workspace, then run the native SwiftUI app",
+      "qualification": "verified",
+      "runtime": "iOS 27.2 (24B8117)",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "toolchain": "x86Sim v0.11.0; Swift Build; Xcode 27.2 inputs",
+      "dependencies": "Private Apple SDK handoff and Bubblewrap user namespace",
+      "modifications": "Verify the user namespace before the workspace build",
+      "limitations": "One qualified original-workspace rerun",
+      "performance": "54.00 s workspace build",
+      "reliability": "Default engine exited 0 and a native tap updated the installed app",
+      "security": "Privately staged SDK; public synthetic source and screenshots",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453081565/artifacts/15905535839"
+      ]
+    },
+    {
+      "configuration": "Six iOS guests across two standard Ubuntu x86-64 runners",
+      "capability": "Run one TCP room with five concurrent native UIKit clients",
+      "qualification": "verified",
+      "runtime": "iOS 27.2 (24B8117)",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "toolchain": "x86Sim v0.11.0 with software compositing",
+      "dependencies": "Isolated WireGuard link and signed simulator component handoff",
+      "modifications": "Three isolated guests on each runner; one host app and five client apps",
+      "limitations": "One original TCP room; native Bonjour discovery is a separate workload",
+      "performance": "39.798 ms median exchange; 2.005 s of common activity; 55 rounded runner minutes",
+      "reliability": "15 exact replies; six distinct app containers and verified PNGs",
+      "security": "Bound the fixture listener to the private WireGuard interface",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47455132333/artifacts/15905162238"
+      ]
+    },
+    {
+      "configuration": "x86Sim native stdio MCP on standard Ubuntu x86-64",
+      "capability": "Resolve and tap native UIKit state and capture the real guest framebuffer",
+      "qualification": "verified",
+      "runtime": "iOS 27.2 (24B8117)",
+      "recommendation": "Technical proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "toolchain": "x86Sim v0.11.0; MCP protocol 2025-06-18",
+      "dependencies": "Signed simulator component handoff and the original UIKit fixture",
+      "modifications": "Use the x86Sim MCP process over stdio",
+      "limitations": "Single local MCP sample",
+      "performance": "231.51 ms native tap call; 770.03 ms screenshot call",
+      "reliability": "Verified missing target rejection and native counter transition 0 to 1",
+      "security": "Local stdio; original synthetic app and image only",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47456578384/artifacts/15906466009"
+      ]
+    },
+    {
+      "configuration": "Matched Ubuntu x86-64 and macOS ARM64 Compose Material 3 sheet",
+      "capability": "Open twice, apply a selection, dismiss outside and verify five native and framebuffer states",
+      "qualification": "verified",
+      "toolchain": "xcross v2.1.3 and x86Sim v0.11.0 on Ubuntu, with Xcode 27.2 and AXe 2.1.1 on Apple",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Signed Apple SDK and simulator component handoff to Ubuntu; native reference uses the hosted Xcode image",
+      "modifications": "Use the revised Swift event bridge and authenticated native sessions",
+      "limitations": "One successful paired run. The earlier Kotlin UIKit subclass failed Ubuntu lowering.",
+      "performance": "Ubuntu xcross build took 540.72 s. Job occupancy was 1,440 s on Ubuntu and 1,028 s on Apple.",
+      "reliability": "Identical fixture source digest and verified open, apply and dismiss sequences",
+      "security": "Original synthetic app, compact native evidence and screenshots",
+      "recommendation": "Scoped Compose proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47465305601/artifacts/15909189533",
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47464984305/artifacts/15909621620"
+      ]
+    },
+    {
+      "configuration": "Three co-resident iOS guests on standard Ubuntu x86-64",
+      "capability": "Sustain isolated authenticated UIKit state across 180 native observations over 30 minutes",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 software compositor and patched ui-test-actions",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Private simulator support, Apple runtime download and standard four-vCPU Ubuntu",
+      "modifications": "Use a 13 GiB device slice and one authenticated session per guest",
+      "limitations": "Idle native observation after initial taps on three guests",
+      "performance": "87.5 to 93.5 ms median per guest, 12.64 GiB peak slice memory and 55m 12s runner occupancy",
+      "reliability": "Three separate data containers and final PNGs, zero missed observations, zero sampled swap use and zero OOM kills",
+      "security": "Loopback sessions, original synthetic data and ephemeral device state",
+      "recommendation": "Scoped multi-device endurance proof of concept",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462675733/artifacts/15910536535"
+      ]
+    },
+    {
+      "configuration": "Standard macOS ARM64 UIKit notifications",
+      "capability": "Request provisional notification authorization before querying settings and verify local and simulated push delivery",
+      "qualification": "failed",
+      "toolchain": "Xcode 27.2 build 27B52 and the signed original UIKit fixture",
+      "runtime": "iOS 27.2 (24B8117)",
+      "dependencies": "Hosted Xcode simulator and native UserNotifications services",
+      "modifications": "Request provisional authorization directly from the original app",
+      "limitations": "Authorization callback timed out after 90 seconds with the app running and notification daemons present",
+      "performance": "Boot 246 s, install 81 s and runner occupancy 499 s",
+      "reliability": "Signed launch and request marker verified. Local and simulated push delivery were untested in this run.",
+      "security": "App and diagnostics used the synthetic fixture on an ephemeral runner",
+      "recommendation": "Retain as a scoped Apple reference failure",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47467936312/artifacts/15910292938"
+      ]
+    },
+    {
+      "configuration": "Unchanged cold x86Sim composite on standard Ubuntu",
+      "capability": "Prepare the Apple runtime and saved base in the composite and verify the native UIKit counter in its own ready pool member",
+      "qualification": "verified",
+      "toolchain": "x86Sim v0.11.0 at fad3d771 and system Darling",
+      "runtime": "iOS 27.2 build 24B8117 on iPhone 17 Pro",
+      "dependencies": "Privately supplied simulator support and direct Apple runtime download",
+      "modifications": "Use documented system Darling and the 8x load and 13 GiB memory settings",
+      "limitations": "One four-vCPU runner. The sampled 22.28 peak stayed below the previous 24.0 limit.",
+      "performance": "645 s composite, 109.47 s from pool start to Home, 822 s runner occupancy",
+      "reliability": "The Action emitted ci-1 ready and the original native counter advanced from zero to one",
+      "security": "Short-lived private input handoff and scoped synthetic logs and frames",
+      "recommendation": "Verified cold proof of concept with the recorded inputs",
+      "licensing": "Formal production assessment deferred",
+      "evidence": [
+        "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47469468628/artifacts/15911532849"
+      ]
+    }
+  ]
+}

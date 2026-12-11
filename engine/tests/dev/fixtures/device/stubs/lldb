@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+. "$RIG/stubs/_log"
+[ -n "${PYTHONHOME:-}" ] && echo "lldb env PYTHONHOME=$PYTHONHOME LD_LIBRARY_PATH=$LD_LIBRARY_PATH" >>"$LOG"
+exit "${S_LLDB_RC:-0}"

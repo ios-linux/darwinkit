@@ -1,0 +1,1 @@
+{"commonFailureInsights":[{"associatedTestIdentifiers":["test://com.apple.xcode/Probe/ProbeLogicTests/LogicProbe/testFails"],"description":"XCTAssertEqual failed: (\"a\") is not equal to (\"b\") - logic failure","failuresCount":1,"impact":"(100%)"}],"failureDistributionInsights":[],"longestTestRunsInsights":[]}

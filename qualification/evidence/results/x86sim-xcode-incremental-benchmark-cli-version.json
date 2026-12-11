@@ -1,0 +1,10 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47349815892",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47349815892/artifacts/15848584414",
+  "result": "failed",
+  "host": "Standard Ubuntu x86-64 with x86Sim v0.11.0 and Apple SDK 27.2",
+  "engine_exit": 2,
+  "build_started": false,
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354280279",
+  "toolchain_error": "x86sim open: no page or device \"--version\""
+}

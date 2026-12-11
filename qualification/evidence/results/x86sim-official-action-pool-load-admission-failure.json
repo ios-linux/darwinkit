@@ -1,0 +1,23 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47412875019",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47412875019/artifacts/15884265853",
+  "qualification": "partial",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 build 24B8117",
+  "saved_base_verified": "ci-base",
+  "temporary_base_overlay_leftover_verified": true,
+  "recovery": {
+    "pool": "ci",
+    "member": "ci-1",
+    "clone_seconds": 3.9,
+    "clone_method": "full copy on a filesystem without reflinks",
+    "host_cpus": 4,
+    "host_load_1m": 18.7,
+    "x86sim_load_limit": 8.0,
+    "host_admission_refused": true,
+    "members_at_home": 0,
+    "exit": 1
+  },
+  "native_application_test_attempted": false
+}

@@ -1,0 +1,12 @@
+{
+  "run": "47281417392",
+  "runner": "ubuntu-24.04 x86-64",
+  "xcode_sdk": "27.2",
+  "source_fixture": "fixtures/swiftui/Qualification.xcodeproj",
+  "sdk_preparation": "Components from hosted macOS in the private short-lived SDK handoff",
+  "default_swift_build": {"stage": "CreateBuildOperation", "engine_exit": 65},
+  "fallback": "XCODEBUILD_ENGINE=xcbuild",
+  "fallback_seconds": 84.16,
+  "fallback_completed_stages": ["Swift compile", "Link Qualification.app", "Info.plist"],
+  "mach_o": {"cpu": "arm64", "type": "Executable", "platform": "iossimulator", "minimum_os": "17.0", "sdk": "27.2"}
+}

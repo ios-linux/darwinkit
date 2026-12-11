@@ -1,0 +1,19 @@
+{
+  "qualification": "failed",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47466907456",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47466907456/artifacts/15908919072",
+  "workflow_revision": "c522e99a6a50946c8f578fee10a39cfccdd0ad0d",
+  "fixture_revision": "74b5f548227a48a040ec6065edafb303bc39e0c4",
+  "original_manifest_sha256": "40f9fa5726fb1da65ea7c68b23041bbfd19c00849d1bdbcb413e8f5315097f19",
+  "verified_plugin_diff": {
+    "multiplatform": ["2.2.21", "2.2.20"],
+    "plugin.compose": ["2.2.21", "2.2.20"]
+  },
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "job_occupancy_seconds": 362,
+  "failure_class": "historical-fixture-checksum-file-list",
+  "error": "shasum: fixtures/compose/shared/src/qualificationSheet/kotlin/qualification/ComposeSheetProbe.kt: No such file or directory",
+  "step_exit": 123,
+  "fixture_compiler_started": false,
+  "runtime_started": false
+}

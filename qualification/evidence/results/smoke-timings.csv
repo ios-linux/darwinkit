@@ -1,0 +1,14 @@
+run_id,runner_or_artifact,stage,target,wall_seconds,samples
+47240243894,sdk-free-objects-ubuntu-24.04,clang-object,arm64-apple-ios17.0-simulator,0.02,1
+47240243894,sdk-free-objects-ubuntu-24.04,clang-object,arm64-apple-ios17.0,0.44,1
+47240243894,sdk-free-objects-ubuntu-24.04,clang-object,x86_64-apple-ios17.0-simulator,0.03,1
+47240243894,sdk-free-objects-ubuntu-24.04-arm,clang-object,arm64-apple-ios17.0-simulator,0.01,1
+47240243894,sdk-free-objects-ubuntu-24.04-arm,clang-object,arm64-apple-ios17.0,1.12,1
+47240243894,sdk-free-objects-ubuntu-24.04-arm,clang-object,x86_64-apple-ios17.0-simulator,0.63,1
+47240645999,stock-kotlin-klib,konanc-klib,ios_arm64,2.47,1
+47240645999,stock-kotlin-klib,konanc-klib,ios_simulator_arm64,1.83,1
+47240645999,stock-kotlin-klib,konanc-klib,ios_x64,1.98,1
+47240239909,macos-15,swiftc,arm64-apple-ios17.0-simulator,10.97,1
+47240239909,macos-15,boot,iOS 26.2 (23C54),107,1
+47240239909,macos-15,install,iOS 26.2 (23C54),136,1
+47240239909,macos-15,launch_to_marker,iOS 26.2 (23C54),53,1

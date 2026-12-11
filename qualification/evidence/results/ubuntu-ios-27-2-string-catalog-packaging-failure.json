@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47476757151",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47476757151/artifacts/15915028570",
+  "qualification": "partial",
+  "host": "Standard GitHub-hosted Ubuntu 24.04 x86-64",
+  "simulator": "x86Sim v0.11.0 and iOS 27.2 (24B8117)",
+  "swift_build_result": "CreateBuildOperation, exit 1",
+  "xcbuild_result": "App built and installed",
+  "installation_seconds": 27.65,
+  "missing_built_files": ["en.lproj/Localizable.strings", "fr.lproj/Localizable.strings"],
+  "translation_lookup_exercised": false,
+  "retry": "Prepare the same Bubblewrap namespace that enabled Swift Build on the workspace fixture. If the app build does not package the tables, run the x86Sim SDK's xcstringstool directly on the original catalog and check both tables before installation."
+}

@@ -1,0 +1,60 @@
+{
+  "runtime": "iOS 27.2 (24B8117)",
+  "apple": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47332096985",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47332096985/artifacts/15840185565",
+    "result": "verified",
+    "actool_seconds": 6.74,
+    "compiled_sha256": "79a96d168657a4c97b266de50ca765190150a711a674b7988f6a7eb579f19d99",
+    "observed_rgba": [
+      32,
+      128,
+      224,
+      255
+    ]
+  },
+  "ubuntu": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47332163561",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47332163561/artifacts/15841833904",
+    "source_commit": "2f8c798f87c8735cc3265ae74b5f60f194c1199f",
+    "x86sim": "v0.11.0",
+    "build_engine": "xcbuild",
+    "result": "failed",
+    "actool_seconds": 0.01,
+    "compiled_sha256": "4b3fbb1f8dde4c19eb3708f7e47eabcdf012f5d3c5a4ab4d18586eb0b742202b",
+    "install_seconds": 41.42,
+    "launch_seconds": 13.41,
+    "launch_pid": 5252,
+    "foreground_wait_seconds": 120,
+    "foreground_after_wait": "com.apple.springboard",
+    "observed_rgba": null
+  },
+  "ubuntu_retry": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47338303338",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47338303338/artifacts/15846546813",
+    "source_commit": "261b4022147daa500fc04c120b84d1eb608acc1e",
+    "x86sim": "v0.11.0",
+    "boot_experiment": "v0.11.0-no-watchdog-one-render-thread",
+    "build_engine": "xcbuild",
+    "result": "verified",
+    "actool_seconds": 0.01,
+    "compiled_sha256": "4b3fbb1f8dde4c19eb3708f7e47eabcdf012f5d3c5a4ab4d18586eb0b742202b",
+    "installed_sha256": "4b3fbb1f8dde4c19eb3708f7e47eabcdf012f5d3c5a4ab4d18586eb0b742202b",
+    "install_seconds": 35.11,
+    "launch_seconds": 10.56,
+    "launch_pid": 5292,
+    "foreground_seen_after_seconds": 25.354,
+    "observed_rgba": [
+      32,
+      128,
+      224,
+      255
+    ],
+    "native_count_before": 0,
+    "native_count_after": 1,
+    "screenshots": [
+      "x86sim-project/before.png",
+      "x86sim-project/after.png"
+    ]
+  }
+}

@@ -1,0 +1,292 @@
+import Foundation
+import Subprocess
+import SystemPackage
+import XUtils
+
+/// Zero-root cross-platform `.dmg` disk image packager for macOS application bundles.
+/// Uses `hdiutil` on macOS and an unprivileged HFS+/ISO-9660 image wrapped in a valid
+/// Apple UDIF (`koly` + XML `blkx`) container on Linux.
+public struct DMGPackager: Sendable {
+    public struct Options: Sendable, Equatable {
+        public let volumeName: String
+        public let includeApplicationsSymlink: Bool
+
+        public init(volumeName: String, includeApplicationsSymlink: Bool = true) {
+            self.volumeName = volumeName
+            self.includeApplicationsSymlink = includeApplicationsSymlink
+        }
+    }
+
+    public init() {}
+
+    public func package(
+        sourceBundleURL: URL,
+        outputDMGURL: URL,
+        options: Options? = nil
+    ) async throws -> URL {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sourceBundleURL.path) else {
+            throw StringError("Cannot create DMG: input bundle does not exist at '\(sourceBundleURL.path)'.")
+        }
+        let defaultName = sourceBundleURL.deletingPathExtension().lastPathComponent
+        let effective = options ?? Options(volumeName: defaultName, includeApplicationsSymlink: true)
+
+        try fm.createDirectory(
+            at: outputDMGURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try? fm.removeItem(at: outputDMGURL)
+
+        let stageDir = try TemporaryDirectory(name: "xtool-dmg-stage")
+        let volumeDir = stageDir.url.appendingPathComponent("volume", isDirectory: true)
+        try fm.createDirectory(at: volumeDir, withIntermediateDirectories: true)
+
+        let stagedBundle = volumeDir.appendingPathComponent(sourceBundleURL.lastPathComponent)
+        try fm.copyItem(at: sourceBundleURL, to: stagedBundle)
+        if effective.includeApplicationsSymlink {
+            let appsLink = volumeDir.appendingPathComponent("Applications")
+            try fm.createSymbolicLink(atPath: appsLink.path, withDestinationPath: "/Applications")
+        }
+
+        #if os(macOS)
+        try await Subprocess.run(
+            .path(FilePath("/usr/bin/hdiutil")),
+            arguments: [
+                "create",
+                "-volname", effective.volumeName,
+                "-srcfolder", volumeDir.path,
+                "-ov",
+                "-format", "UDZO",
+                outputDMGURL.path,
+            ],
+            output: .discarded,
+            error: .currentStandardError
+        ).checkSuccess()
+        #else
+        let rawImage = stageDir.url.appendingPathComponent("raw.img")
+        try await createLinuxFilesystemImage(
+            from: volumeDir,
+            to: rawImage,
+            volumeName: effective.volumeName
+        )
+        if let dmgTool = Self.findExecutable(named: "dmg") {
+            try await Subprocess.run(
+                .path(FilePath(dmgTool)),
+                arguments: ["dmg", rawImage.path, outputDMGURL.path],
+                output: .discarded,
+                error: .currentStandardError
+            ).checkSuccess()
+        } else {
+            try Self.wrapRawImageAsUDIF(rawImageURL: rawImage, outputDMGURL: outputDMGURL)
+        }
+        #endif
+
+        return outputDMGURL
+    }
+
+    private func createLinuxFilesystemImage(
+        from volumeDir: URL,
+        to rawImageURL: URL,
+        volumeName: String
+    ) async throws {
+        if let xorriso = Self.findExecutable(named: "xorriso") {
+            try await Subprocess.run(
+                .path(FilePath(xorriso)),
+                arguments: [
+                    "-as", "mkisofs",
+                    "-V", volumeName,
+                    "-hfsplus",
+                    "-r",
+                    "-o", rawImageURL.path,
+                    volumeDir.path,
+                ],
+                output: .discarded,
+                error: .currentStandardError
+            ).checkSuccess()
+            return
+        }
+        if let geniso = Self.findExecutable(named: "genisoimage") ?? Self.findExecutable(named: "mkisofs") {
+            try await Subprocess.run(
+                .path(FilePath(geniso)),
+                arguments: [
+                    "-V", volumeName,
+                    "-D",
+                    "-R",
+                    "-apple",
+                    "-no-pad",
+                    "-o", rawImageURL.path,
+                    volumeDir.path,
+                ],
+                output: .discarded,
+                error: .currentStandardError
+            ).checkSuccess()
+            return
+        }
+        throw StringError(
+            "Creating a .dmg on Linux requires 'xorriso', 'genisoimage', or 'mkisofs' in PATH."
+        )
+    }
+
+    /// Wraps a raw sector-aligned filesystem image in a valid Apple UDIF `.dmg` container
+    /// (raw `UDRO` chunk table in XML `plist` + big-endian 512-byte `koly` trailer with CRC-32).
+    public static func wrapRawImageAsUDIF(rawImageURL: URL, outputDMGURL: URL) throws {
+        var rawData = try Data(contentsOf: rawImageURL)
+        let sectorSize = 512
+        let remainder = rawData.count % sectorSize
+        if remainder != 0 {
+            rawData.append(Data(repeating: 0, count: sectorSize - remainder))
+        }
+        let sectorCount = UInt64(rawData.count / sectorSize)
+        let dataCRC = crc32(rawData)
+        let blkxData = buildUDROBlkxTable(
+            sectorCount: sectorCount,
+            compressedLength: UInt64(rawData.count),
+            crc: dataCRC
+        )
+        let plistData = try buildUDIFPlist(blkx: blkxData)
+        let trailer = buildKolyTrailer(
+            dataForkLength: UInt64(rawData.count),
+            xmlOffset: UInt64(rawData.count),
+            xmlLength: UInt64(plistData.count),
+            sectorCount: sectorCount,
+            dataCRC: dataCRC
+        )
+
+        var output = Data(capacity: rawData.count + plistData.count + trailer.count)
+        output.append(rawData)
+        output.append(plistData)
+        output.append(trailer)
+        try output.write(to: outputDMGURL, options: .atomic)
+    }
+
+    private static func buildUDROBlkxTable(
+        sectorCount: UInt64,
+        compressedLength: UInt64,
+        crc: UInt32
+    ) -> Data {
+        // Apple UDIF mish block header (204 bytes) + 2 chunk entries (40 bytes each):
+        //   entry 0: raw uncompressed sectors (0x00000001)
+        //   entry 1: terminator (0xFFFFFFFF)
+        var table = Data()
+        table.append(contentsOf: "mish".utf8)
+        appendBE32(&table, 1)                // version
+        appendBE64(&table, 0)                // first sector
+        appendBE64(&table, sectorCount)      // sector count
+        appendBE64(&table, 0)                // data start
+        appendBE32(&table, 0)                // buffers needed
+        appendBE32(&table, 0)                // block descriptors
+        table.append(Data(repeating: 0, count: 24)) // reserved
+        appendBE32(&table, 2)                // checksum type = CRC-32
+        appendBE32(&table, 32)               // checksum size in bits
+        appendBE32(&table, crc)              // checksum value
+        table.append(Data(repeating: 0, count: 124)) // rest of 128-byte checksum data
+        appendBE32(&table, 2)                // number of chunk entries
+
+        // Chunk 0: Raw uncompressed data
+        appendBE32(&table, 0x00000001)
+        appendBE32(&table, 0)
+        appendBE64(&table, 0)
+        appendBE64(&table, sectorCount)
+        appendBE64(&table, 0)
+        appendBE64(&table, compressedLength)
+
+        // Chunk 1: End-of-table terminator
+        appendBE32(&table, 0xFFFFFFFF)
+        appendBE32(&table, 0)
+        appendBE64(&table, sectorCount)
+        appendBE64(&table, 0)
+        appendBE64(&table, compressedLength)
+        appendBE64(&table, 0)
+
+        return table
+    }
+
+    private static func buildUDIFPlist(blkx: Data) throws -> Data {
+        let plist: [String: Any] = [
+            "resource-fork": [
+                "blkx": [
+                    [
+                        "Attributes": "0x0050",
+                        "CFName": "whole disk (Apple_HFS : 0)",
+                        "Data": blkx,
+                        "ID": "0",
+                        "Name": "whole disk (Apple_HFS : 0)",
+                    ] as [String: Any],
+                ],
+            ],
+        ]
+        return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+    }
+
+    private static func buildKolyTrailer(
+        dataForkLength: UInt64,
+        xmlOffset: UInt64,
+        xmlLength: UInt64,
+        sectorCount: UInt64,
+        dataCRC: UInt32
+    ) -> Data {
+        var koly = Data()
+        koly.append(contentsOf: "koly".utf8) // 0..4: signature
+        appendBE32(&koly, 4)                 // 4..8: version
+        appendBE32(&koly, 512)               // 8..12: header size
+        appendBE32(&koly, 1)                 // 12..16: flags (flattened)
+        appendBE64(&koly, 0)                 // 16..24: running data fork offset
+        appendBE64(&koly, 0)                 // 24..32: data fork offset
+        appendBE64(&koly, dataForkLength)    // 32..40: data fork length
+        appendBE64(&koly, 0)                 // 40..48: rsrc fork offset
+        appendBE64(&koly, 0)                 // 48..56: rsrc fork length
+        appendBE32(&koly, 1)                 // 56..60: segment number
+        appendBE32(&koly, 1)                 // 60..64: segment count
+        koly.append(Data(repeating: 0, count: 16)) // 64..80: segment UUID
+        appendBE32(&koly, 2)                 // 80..84: data fork checksum type (CRC-32)
+        appendBE32(&koly, 32)                // 84..88: checksum bit length
+        appendBE32(&koly, dataCRC)           // 88..92: checksum value
+        koly.append(Data(repeating: 0, count: 124)) // 92..216: rest of checksum field
+        appendBE64(&koly, xmlOffset)         // 216..224: XML offset
+        appendBE64(&koly, xmlLength)         // 224..232: XML length
+        koly.append(Data(repeating: 0, count: 120)) // 232..352: reserved
+        appendBE32(&koly, 2)                 // 352..356: master checksum type (CRC-32)
+        appendBE32(&koly, 32)                // 356..360: master checksum bit length
+        appendBE32(&koly, dataCRC)           // 360..364: master checksum value
+        koly.append(Data(repeating: 0, count: 124)) // 364..488: rest of master checksum
+        appendBE32(&koly, 1)                 // 488..492: image variant (UDIF device)
+        appendBE64(&koly, sectorCount)       // 492..500: sector count
+        koly.append(Data(repeating: 0, count: 12)) // 500..512: reserved
+        return koly
+    }
+
+    private static func appendBE32(_ data: inout Data, _ value: UInt32) {
+        var be = value.bigEndian
+        withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+    }
+
+    private static func appendBE64(_ data: inout Data, _ value: UInt64) {
+        var be = value.bigEndian
+        withUnsafeBytes(of: &be) { data.append(contentsOf: $0) }
+    }
+
+    /// Standard IEEE 802.3 CRC-32 matching Apple UDIF checksum type 2.
+    public static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xFFFFFFFF
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                let mask = UInt32(bitPattern: -Int32(crc & 1))
+                crc = (crc >> 1) ^ (0xEDB88320 & mask)
+            }
+        }
+        return ~crc
+    }
+
+    private static func findExecutable(named name: String) -> String? {
+        let fm = FileManager.default
+        let pathEnv = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"
+        for dir in pathEnv.split(separator: ":") {
+            let candidate = "\(dir)/\(name)"
+            if fm.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+}

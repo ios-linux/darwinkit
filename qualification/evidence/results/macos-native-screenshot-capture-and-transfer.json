@@ -1,0 +1,221 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47371460641",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47371460641/artifacts/15861360544"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard macOS ARM64, Xcode 27.2 (27B52), iPhone 17 Pro, iOS 27.2 (24B8117), AXe v2.1.1",
+  "sessions": 1,
+  "warm_captures": 15,
+  "screenshot_action": {
+    "bind_snapshot": false,
+    "wait_stable_ms": 0
+  },
+  "transport": "authenticated loopback HTTP",
+  "png_validation": [
+    "signature",
+    "viewport",
+    "byte count",
+    "SHA-256"
+  ],
+  "native_state_after_tap": "Qualification count: 1",
+  "summary": {
+    "capture_server_ms": {
+      "p50": 1475.6,
+      "p95_nearest_rank": 2252.1,
+      "max": 2252.1
+    },
+    "capture_roundtrip_ms": {
+      "p50": 1480.822,
+      "p95_nearest_rank": 2259.769,
+      "max": 2259.769
+    },
+    "png_transfer_roundtrip_ms": {
+      "p50": 1.601,
+      "p95_nearest_rank": 9.57,
+      "max": 9.57
+    }
+  },
+  "samples": [
+    {
+      "sample": 1,
+      "capture_server_ms": 2252.1,
+      "capture_roundtrip_ms": 2259.769,
+      "png_transfer_roundtrip_ms": 3.792,
+      "png_bytes": 21406,
+      "png_sha256": "dce1ea63a4acb70296a2cbfa4b6fbadc34a546a387eaf1616691ea994ef14cc7",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 2,
+      "capture_server_ms": 1840.8,
+      "capture_roundtrip_ms": 1848.221,
+      "png_transfer_roundtrip_ms": 9.555,
+      "png_bytes": 21406,
+      "png_sha256": "dce1ea63a4acb70296a2cbfa4b6fbadc34a546a387eaf1616691ea994ef14cc7",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 3,
+      "capture_server_ms": 1803.7,
+      "capture_roundtrip_ms": 1809.557,
+      "png_transfer_roundtrip_ms": 1.601,
+      "png_bytes": 21406,
+      "png_sha256": "dce1ea63a4acb70296a2cbfa4b6fbadc34a546a387eaf1616691ea994ef14cc7",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 4,
+      "capture_server_ms": 1571.1,
+      "capture_roundtrip_ms": 1573.664,
+      "png_transfer_roundtrip_ms": 0.984,
+      "png_bytes": 21406,
+      "png_sha256": "dce1ea63a4acb70296a2cbfa4b6fbadc34a546a387eaf1616691ea994ef14cc7",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 5,
+      "capture_server_ms": 1373.2,
+      "capture_roundtrip_ms": 1382.619,
+      "png_transfer_roundtrip_ms": 2.439,
+      "png_bytes": 21406,
+      "png_sha256": "dce1ea63a4acb70296a2cbfa4b6fbadc34a546a387eaf1616691ea994ef14cc7",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 6,
+      "capture_server_ms": 1475.6,
+      "capture_roundtrip_ms": 1480.822,
+      "png_transfer_roundtrip_ms": 1.13,
+      "png_bytes": 21406,
+      "png_sha256": "dce1ea63a4acb70296a2cbfa4b6fbadc34a546a387eaf1616691ea994ef14cc7",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 7,
+      "capture_server_ms": 1914.2,
+      "capture_roundtrip_ms": 1930.148,
+      "png_transfer_roundtrip_ms": 4.547,
+      "png_bytes": 21406,
+      "png_sha256": "dce1ea63a4acb70296a2cbfa4b6fbadc34a546a387eaf1616691ea994ef14cc7",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 8,
+      "capture_server_ms": 1630.1,
+      "capture_roundtrip_ms": 1634.56,
+      "png_transfer_roundtrip_ms": 1.504,
+      "png_bytes": 21571,
+      "png_sha256": "57abc19109dc347335a6529ba0e1877e0e36d379bd37dcfda938bb6cbd99dd2e",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 9,
+      "capture_server_ms": 1143.0,
+      "capture_roundtrip_ms": 1145.358,
+      "png_transfer_roundtrip_ms": 0.571,
+      "png_bytes": 21571,
+      "png_sha256": "57abc19109dc347335a6529ba0e1877e0e36d379bd37dcfda938bb6cbd99dd2e",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 10,
+      "capture_server_ms": 999.6,
+      "capture_roundtrip_ms": 1002.156,
+      "png_transfer_roundtrip_ms": 1.319,
+      "png_bytes": 21571,
+      "png_sha256": "57abc19109dc347335a6529ba0e1877e0e36d379bd37dcfda938bb6cbd99dd2e",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 11,
+      "capture_server_ms": 1607.3,
+      "capture_roundtrip_ms": 1617.916,
+      "png_transfer_roundtrip_ms": 2.755,
+      "png_bytes": 21571,
+      "png_sha256": "57abc19109dc347335a6529ba0e1877e0e36d379bd37dcfda938bb6cbd99dd2e",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 12,
+      "capture_server_ms": 1081.3,
+      "capture_roundtrip_ms": 1088.31,
+      "png_transfer_roundtrip_ms": 9.57,
+      "png_bytes": 21571,
+      "png_sha256": "57abc19109dc347335a6529ba0e1877e0e36d379bd37dcfda938bb6cbd99dd2e",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 13,
+      "capture_server_ms": 1048.9,
+      "capture_roundtrip_ms": 1050.742,
+      "png_transfer_roundtrip_ms": 0.544,
+      "png_bytes": 21571,
+      "png_sha256": "57abc19109dc347335a6529ba0e1877e0e36d379bd37dcfda938bb6cbd99dd2e",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 14,
+      "capture_server_ms": 1155.3,
+      "capture_roundtrip_ms": 1162.728,
+      "png_transfer_roundtrip_ms": 2.216,
+      "png_bytes": 21571,
+      "png_sha256": "57abc19109dc347335a6529ba0e1877e0e36d379bd37dcfda938bb6cbd99dd2e",
+      "viewport": [
+        402,
+        874
+      ]
+    },
+    {
+      "sample": 15,
+      "capture_server_ms": 1035.6,
+      "capture_roundtrip_ms": 1037.556,
+      "png_transfer_roundtrip_ms": 0.883,
+      "png_bytes": 21571,
+      "png_sha256": "57abc19109dc347335a6529ba0e1877e0e36d379bd37dcfda938bb6cbd99dd2e",
+      "viewport": [
+        402,
+        874
+      ]
+    }
+  ]
+}

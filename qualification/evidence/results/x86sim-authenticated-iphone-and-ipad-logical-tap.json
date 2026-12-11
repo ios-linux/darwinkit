@@ -1,0 +1,36 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410514514",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410514514/artifacts/15883890080",
+  "qualification": "partial",
+  "runtime": "iOS 27.2 build 24B8117",
+  "host": "standard Ubuntu 24.04 x86-64",
+  "backend": "patched ui-test-actions using the x86Sim logical-point CLI",
+  "ipad": {
+    "model": "iPad mini A17 Pro",
+    "direct_cli_native_counts": [
+      0,
+      1
+    ],
+    "authenticated_native_counts": [
+      0,
+      0
+    ],
+    "authenticated_wait_seconds": 35,
+    "button_native_bounds": {
+      "x": 24,
+      "y": 200,
+      "width": 190,
+      "height": 60
+    }
+  },
+  "iphone": {
+    "model": "iPhone 17 Pro",
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410522206",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410522206/artifacts/15882728652",
+    "authenticated_native_counts": [
+      0,
+      1
+    ],
+    "unrelated_job_failure": "Settings smoke check"
+  }
+}

@@ -1,0 +1,38 @@
+<testsuites name="All tests" tests="16" failures="5">
+    <testsuite name="-[XCTestDemoTests" tests="7" failures="2">
+        <testcase classname="-[XCTestDemoTests" name="CalcTests testAdd]" time="<T>" />
+        <testcase classname="-[XCTestDemoTests" name="CalcTests testAsyncExpectation]" time="<T>" />
+        <testcase classname="-[XCTestDemoTests" name="CalcTests testDeliberateFailure]">
+            <failure message="<SRC>/XCTestDemoTests/XCTestDemoTests.swift:15 - XCTAssertEqual failed: (&quot;4&quot;) is not equal to (&quot;5&quot;) - deliberate failure" />
+        </testcase>
+        <testcase classname="-[XCTestDemoTests" name="CalcTests testGreeting]" time="<T>" />
+        <testcase classname="-[XCTestDemoTests" name="CalcTests testSkipped]" time="<T>">
+            <skipped />
+        </testcase>
+        <testcase classname="-[XCTestDemoTests" name="HostTests testDeliberateThrow]">
+            <failure message="<SRC>/XCTestDemoTests/XCTestDemoTests.swift:35 - failed: caught error: &quot;Oops()&quot;" />
+        </testcase>
+        <testcase classname="-[XCTestDemoTests" name="HostTests testRunsInsideHostApp]" time="<T>" />
+    </testsuite>
+    <testsuite name="-[XCTestDemoLogicTests" tests="4" failures="1">
+        <testcase classname="-[XCTestDemoLogicTests" name="LogicTests testDeliberateFailure]">
+            <failure message="<SRC>/XCTestDemoLogicTests/LogicTests.swift:8 - XCTAssertTrue failed - deliberate logic failure" />
+        </testcase>
+        <testcase classname="-[XCTestDemoLogicTests" name="LogicTests testNoHostApp]" time="<T>" />
+        <testcase classname="-[XCTestDemoLogicTests" name="LogicTests testSort]" time="<T>" />
+        <testcase classname="-[XCTestDemoLogicTests" name="LogicTests testString]" time="<T>" />
+    </testsuite>
+    <testsuite name="-[XCTestDemoUITests" tests="3" failures="1">
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testDeliberateUIFailure]">
+            <failure message="<SRC>/XCTestDemoUITests/XCTestDemoUITests.swift:49 - XCTAssertTrue failed - deliberate UI failure" />
+        </testcase>
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testIncrement]" time="<T>" />
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testTypeName]" time="<T>" />
+    </testsuite>
+    <testsuite name="SwiftTesting" tests="2" failures="1">
+        <testcase classname="SwiftTesting" name="completesQuickly()" time="<T>" />
+        <testcase classname="SwiftTesting" name="failsAfterTwentyFiveSeconds()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+    </testsuite>
+</testsuites>

@@ -1,0 +1,13 @@
+{
+  "runner": "xcode-27 ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "fixture": "fixtures/x86sim-uikit/Main.m",
+  "compile_and_link_seconds": 2.54,
+  "boot_to_simctl_bootstatus_seconds": 170,
+  "install_seconds": 93,
+  "launch_to_marker_seconds": 35,
+  "marker": "uikit-app-started",
+  "sample_count": 1
+}

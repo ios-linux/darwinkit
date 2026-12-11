@@ -1,0 +1,263 @@
+name: Linux Kotlin/Native Apple cinterop qualification (Ubuntu 24.04)
+
+on:
+  workflow_dispatch:
+    inputs:
+      full_module:
+        description: Build upstream native-utils module instead of fast release overlay
+        type: boolean
+        default: false
+      kotlin_versions:
+        description: JSON array of Kotlin versions to qualify
+        type: string
+        default: '["2.4.20","2.4.21"]'
+      targets:
+        description: JSON array of Konan targets to qualify
+        type: string
+        default: '["ios_simulator_arm64","ios_arm64","ios_x64"]'
+      image_ref:
+        description: GHCR x86Sim CI AppImage ref for simulator runtime verification
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+
+permissions: {}
+
+jobs:
+  seed-public-tools:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/cache-public-tool-inputs.yml
+    permissions:
+      contents: read
+    with:
+      gradle_versions: '["9.6.1"]'
+      kotlin_versions: ${{ inputs.kotlin_versions || '["2.4.20","2.4.21"]' }}
+
+  build-utils:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Build patched native-utils overlay (Kotlin ${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.20","2.4.21"]') }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Build versioned Kotlin native-utils class overlay
+        env:
+          KOTLIN_VERSION: ${{ matrix.version }}
+          XTOOL_WORK: ${{ runner.temp }}/patch
+          BUILD_SCRIPT: ${{ inputs.full_module && 'build-patch.sh' || 'build-fast.sh' }}
+        run: |
+          integrations/kotlin-linux-apple/scripts/"$BUILD_SCRIPT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-apple-utils-${{ matrix.version }}
+          path: ${{ runner.temp }}/patch/patched-utils.jar
+          if-no-files-found: error
+          retention-days: 14
+
+  qualify:
+    needs: [build-utils, seed-public-tools]
+    if: ${{ !cancelled() && needs.build-utils.result == 'success' && github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main' }}
+    name: Qualify cinterop (Kotlin ${{ matrix.version }}, ${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.20","2.4.21"]') }}
+        target: ${{ fromJSON(inputs.targets || '["ios_simulator_arm64","ios_arm64","ios_x64"]') }}
+    env:
+      KOTLIN_VERSION: ${{ matrix.version }}
+      XTOOL_KONAN_TARGET: ${{ matrix.target }}
+      CI_IMAGE: ${{ inputs.image_ref || 'ghcr.io/ios-linux/qualification-x86sim-ci:main' }}
+      QUALIFICATION_IOS_BUILD: '24B8117'
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_CI_DIR: /mnt/x86sim/ci
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: matrix.target == 'ios_simulator_arm64'
+        with:
+          repository: ios-linux/x86sim
+          ref: main
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Restore the pinned public Gradle distribution
+        id: gradle-archive
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: gradle-9.6.1
+      - name: Restore public Konan host archives
+        id: konan-host
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: konan-linux-x64
+      - name: Restore the pinned public Kotlin/Native release archives
+        id: kotlin-release
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: kotlin-${{ matrix.version }}
+
+      - name: Install Ubuntu LLVM 20 and initialize private Gradle and Konan storage
+        env:
+          GRADLE_INPUTS: ${{ steps.gradle-archive.outputs.directory }}
+          KONAN_HOST_INPUTS: ${{ steps.konan-host.outputs.directory }}
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so=$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          test -f /usr/lib/llvm-20/lib/libclang.so
+          dir=$(mktemp -d "$RUNNER_TEMP/xtool-cinterop.XXXXXX")
+          unzip -q "$GRADLE_INPUTS/gradle-9.6.1-bin.zip" -d "$dir"
+          test -x "$dir/gradle-9.6.1/bin/gradle"
+          mkdir -p "$dir/konan-data/dependencies/cache"
+          cp -- "$KONAN_HOST_INPUTS/"*.tar.gz "$dir/konan-data/dependencies/cache/"
+          printf 'XTOOL_WORK=%s\nGRADLE_USER_HOME=%s/gradle-home\nKONAN_DATA_DIR=%s/konan-data\nLLVM_HOME=/usr/lib/llvm-20\nGRADLE_BIN=%s/gradle-9.6.1/bin/gradle\n' \
+            "$dir" "$dir" "$dir" "$dir" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-apple-utils-${{ matrix.version }}
+          path: ${{ env.XTOOL_WORK }}
+
+      - name: Pull cached x86Sim CI AppImage (simulator cells only)
+        if: matrix.target == 'ios_simulator_arm64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cinterop-evidence"
+          bash scripts/setup/x86sim-userns.sh
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io || true' EXIT
+          digest=$(oras resolve "$CI_IMAGE")
+          pkg="${CI_IMAGE%%[:@]*}@$digest"
+          python3 scripts/qualification/run-capabilities-qualify.py install \
+            --out "$RUNNER_TEMP/cinterop-evidence" --image "$pkg" \
+            --installer "$PWD/.deps/x86sim/ci/x86sim-ci.sh"
+          oras logout ghcr.io || true
+          trap - EXIT
+          rm -f "$X86SIM_CI_DIR/x86sim.AppImage"
+
+      - name: Stage persistent encrypted SDK, build Linux Apple toolchain view, and run cinterop + Gradle + runtime controls
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KOTLIN_RELEASE_ARCHIVES: ${{ steps.kotlin-release.outputs.directory }}
+        shell: bash
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/cinterop-evidence"
+          stage=$(mktemp -d /mnt/x86sim/cinterop-sdk.XXXXXX)
+          xcode_dir=$(mktemp -d /mnt/x86sim/cinterop-xcode.XXXXXX)
+          apple_tc=$(mktemp -d /mnt/x86sim/cinterop-tc.XXXXXX)
+          cleanup() {
+            if [[ "$XTOOL_KONAN_TARGET" == ios_simulator_arm64 ]] && command -v x86sim >/dev/null; then
+              timeout 30 x86sim stop cinterop-dev >/dev/null 2>&1 || true
+            fi
+            rm -rf "$stage" "$xcode_dir" "$apple_tc" "$XTOOL_WORK/kn" "$XTOOL_WORK/kotlin-native-prebuilt-"*
+          }
+          trap cleanup EXIT
+
+          (
+            cd "$stage"
+            bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+            unset PACKAGE_AGE_IDENTITY GH_TOKEN
+            if [[ "$XTOOL_KONAN_TARGET" == ios_simulator_arm64 ]]; then
+              unzip -q artifact.zip XcodeSystemResources.pkg package.sha256 xcode-sdk-input.tar.zst sdk.sha256
+              sha256sum --check package.sha256 sdk.sha256
+              x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+            else
+              unzip -q artifact.zip xcode-sdk-input.tar.zst sdk.sha256
+              sha256sum --check sdk.sha256
+            fi
+            mkdir -m 700 "$xcode_dir/Xcode.app"
+            tar --warning=no-unknown-keyword --zstd -xf xcode-sdk-input.tar.zst -C "$xcode_dir/Xcode.app"
+          )
+          rm -rf "$stage"
+
+          if [[ "$XTOOL_KONAN_TARGET" == ios_arm64 ]]; then
+            export SDKROOT="$xcode_dir/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.2.sdk"
+          else
+            export SDKROOT="$xcode_dir/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.2.sdk"
+          fi
+          test -d "$SDKROOT"
+
+          export APPLE_TOOLCHAIN="$apple_tc/tc"
+          bash scripts/setup/xtool-linker.sh "$apple_tc/darwin-toolset"
+          export LD64_LLD="$apple_tc/darwin-toolset/bin/ld64.lld"
+          bash integrations/kotlin-linux-apple/scripts/toolchain.sh "$APPLE_TOOLCHAIN" "$LLVM_HOME" \
+            "$xcode_dir/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr"
+
+          if [[ "$XTOOL_KONAN_TARGET" == ios_simulator_arm64 ]]; then
+            bash scripts/qualification/x86sim-fetch-runtime.sh "$RUNNER_TEMP/cinterop-evidence" "$QUALIFICATION_IOS_BUILD"
+            x86sim device create --model 'iPhone 17 Pro' --ios "$QUALIFICATION_IOS_BUILD" cinterop-dev
+            x86sim fidelity cinterop-dev fast
+            timeout 300 x86sim start cinterop-dev --wait 120
+            timeout 620 x86sim --phone cinterop-dev wait home 600
+            export X86SIM_DEVICE=cinterop-dev
+          fi
+
+          base=integrations/kotlin-linux-apple/scripts
+          echo "=== Running prepare.sh ==="
+          "$base/prepare.sh" 2>&1 | tee "$RUNNER_TEMP/cinterop-evidence/prepare.log"
+          echo "=== Running qualify.sh ==="
+          "$base/qualify.sh" 2>&1 | tee "$RUNNER_TEMP/cinterop-evidence/qualify.log"
+          cp "$XTOOL_WORK/receipt.json" "$RUNNER_TEMP/cinterop-evidence/receipt.json"
+          cat "$RUNNER_TEMP/cinterop-evidence/receipt.json"
+
+      - name: Restore runner settings & upload sanitized receipts
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          if command -v x86sim >/dev/null; then
+            timeout 30 x86sim stop cinterop-dev >/dev/null 2>&1 || true
+          fi
+          applesim="$X86SIM_APPLESIM"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            /mnt/x86sim/cinterop-sdk.* /mnt/x86sim/cinterop-xcode.* /mnt/x86sim/cinterop-tc.* \
+            "$RUNNER_TEMP"/xtool-cinterop.*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-cinterop-${{ matrix.version }}-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/cinterop-evidence/receipt.json
+            ${{ runner.temp }}/cinterop-evidence/prepare.log
+            ${{ runner.temp }}/cinterop-evidence/qualify.log
+          if-no-files-found: warn
+          retention-days: 14

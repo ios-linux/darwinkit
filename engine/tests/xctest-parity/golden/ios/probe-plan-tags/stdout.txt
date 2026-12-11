@@ -1,0 +1,115 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult -testPlan Tags
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> Probe[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+↳ Target Platform: arm64-apple-ios17.0-simulator
+↳ Testing Library Version: 2403
+◇ Suite "Basics" started.
+◇ Test "A display name" started.
+◇ Test asyncPasses() started.
+◇ Test conditionallyOn() started.
+◇ Test currentTest() started.
+◇ Test expectFails() started.
+◇ Test expectThrows() started.
+◇ Test issueRecord() started.
+◇ Test passes() started.
+◇ Test requireBool() started.
+◇ Test requireFails() started.
+◇ Test run started.
+◇ Test tagged() started.
+◇ Test throwsError() started.
+◇ Test withBug() started.
+◇ Test withTimeLimit() started.
+➜ Test conditionallyOff() skipped: "condition false"
+➜ Test disabled() skipped: "not today"
+Test.current: currentTest()
+↳     x → 1
+↳     x → 1
+↳     y → 2
+↳     y → 3
+↳   Never → <not evaluated>
+↳   ProbeError → <not evaluated>
+↳   ProbeLogic.words("a b c").count → 3
+↳   a + b → 5
+↳   o → nil
+↳   self → <not evaluated>
+↳   self → <not evaluated>
+↳ 1 > 2 → false
+↳ Never.self → <not evaluated>
+↳ Point(x: 1, y: 2) == Point(x: 1, y: 3) → false
+↳ ProbeError.self → <not evaluated>
+↳ ProbeLogic.words("a b c").count == 2 → false
+↳ [1, 2, 3].contains(4) → false
+↳ a + b == 6 → false
+↳ o != nil → false
+↳ o → nil
+↳ recorded error
+↳ recorded issue
+↳ required comparison
+↳ words count
+✔ Test "A display name" passed after <T> seconds.
+✔ Test asyncPasses() passed after <T> seconds.
+✔ Test conditionallyOn() passed after <T> seconds.
+✔ Test currentTest() passed after <T> seconds.
+✔ Test passes() passed after <T> seconds.
+✔ Test tagged() passed after <T> seconds.
+✔ Test withBug() passed after <T> seconds.
+✔ Test withTimeLimit() passed after <T> seconds.
+✘ Suite "Basics" failed after <T> seconds with 12 issues.
+✘ Test expectFails() failed after <T> seconds with 5 issues.
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:29:9: Expectation failed: a + b == 6
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:30:9: Expectation failed: ProbeLogic.words("a b c").count == 2
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:31:9: Expectation failed: Point(x: 1, y: 2) == Point(x: 1, y: 3)
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:32:9: Expectation failed: [1, 2, 3].contains(4)
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:34:9: Expectation failed: o != nil
+✘ Test expectThrows() failed after <T> seconds with 2 issues.
+✘ Test expectThrows() recorded an issue at SwiftTestingProbe.swift:50:9: Expectation failed: an error was expected but none was thrown
+✘ Test expectThrows() recorded an issue at SwiftTestingProbe.swift:51:9: Expectation failed: an error was thrown when none was expected: "ProbeError(code: 3)"
+✘ Test issueRecord() failed after <T> seconds with 2 issues.
+✘ Test issueRecord() recorded an issue at SwiftTestingProbe.swift:57:21: Issue recorded
+✘ Test issueRecord() recorded an issue at SwiftTestingProbe.swift:58:21: Caught error: ProbeError(code: 22)
+✘ Test requireBool() failed after <T> seconds with 1 issue.
+✘ Test requireBool() recorded an issue at SwiftTestingProbe.swift:44:13: Expectation failed: 1 > 2
+✘ Test requireFails() failed after <T> seconds with 1 issue.
+✘ Test requireFails() recorded an issue at SwiftTestingProbe.swift:39:21: Expectation failed: o
+✘ Test run with 16 tests in 1 suite failed after <T> seconds with 12 issues.
+✘ Test throwsError() failed after <T> seconds with 1 issue.
+✘ Test throwsError() recorded an issue at SwiftTestingProbe.swift:54:6: Caught error: ProbeError(code: 21)
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'ProbeLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicProbe' started at <DATE>.
+Test Case '-[ProbeLogicTests.LogicProbe testConfiguration]' started.
+logic locale en_US language en-US
+logic PROBE_CONFIG=unset PROBE_PLAN=unset
+logic arguments []
+Test Case '-[ProbeLogicTests.LogicProbe testConfiguration]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testFails]' started.
+<SRC>/ProbeLogicTests/LogicProbe.swift:7: error: -[ProbeLogicTests.LogicProbe testFails] : XCTAssertEqual failed: ("a") is not equal to ("b") - logic failure
+Test Case '-[ProbeLogicTests.LogicProbe testFails]' failed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testPasses]' started.
+Test Case '-[ProbeLogicTests.LogicProbe testPasses]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testSlowish]' started.
+Test Case '-[ProbeLogicTests.LogicProbe testSlowish]' passed (<T> seconds).
+Test Suite 'LogicProbe' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'LogicSecond' started at <DATE>.
+Test Case '-[ProbeLogicTests.LogicSecond testOne]' started.
+Test Case '-[ProbeLogicTests.LogicSecond testOne]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicSecond testThree]' started.
+Test Case '-[ProbeLogicTests.LogicSecond testThree]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicSecond testTwo]' started.
+Test Case '-[ProbeLogicTests.LogicSecond testTwo]' passed (<T> seconds).
+Test Suite 'LogicSecond' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeLogicTests.xctest' failed at <DATE>.
+	 Executed 7 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 7 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

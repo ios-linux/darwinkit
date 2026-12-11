@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410490040",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410490040/artifacts/15883287831",
+  "qualification": "failed",
+  "runtime": "iOS 27.2 build 24B8117",
+  "host": "standard GitHub Actions macOS ARM64",
+  "native_case_started": "RunnerFailureTests.testFixtureExceedsAllowance",
+  "fixture_body_marker_observed": true,
+  "signal_sent": "SIGINT",
+  "cleanup_observation": "Xcode waited for workers while blocking on test session cleanup.",
+  "grace_deadline_seconds": 45,
+  "exited_within_grace": false,
+  "recovery_attempted": false
+}

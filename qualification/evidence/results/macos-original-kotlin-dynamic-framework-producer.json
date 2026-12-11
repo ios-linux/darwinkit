@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47381791898",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47381791898/artifacts/15864851393",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47381791898/artifacts/15864596756"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2 build 24B8117",
+  "gradle_build_seconds": 367.34,
+  "archive_bytes": 13079703,
+  "framework": "arm64 iOS Simulator dylib",
+  "framework_recorded_sdk": "26.0",
+  "install_name": "@rpath/ComposeProbe.framework/ComposeProbe",
+  "swift_app_built": false
+}

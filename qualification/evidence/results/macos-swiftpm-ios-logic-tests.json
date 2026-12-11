@@ -1,0 +1,21 @@
+{
+  "run": "47290169226",
+  "runner": "GitHub-hosted macOS ARM64 xcode-27",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "fixture": "fixtures/swift-logic-tests",
+  "positive": {
+    "exit": 0,
+    "passed": ["testCounterAdvancesWithXCTest()", "counterAdvancesWithSwiftTesting()"],
+    "skipped": ["disabledCase()"],
+    "failed": [],
+    "command_wall_seconds": 80.83
+  },
+  "negative": {
+    "exit": 65,
+    "failed": ["injectedFailure()"],
+    "assertion": "QUALIFICATION_SWIFT_TESTING_NEGATIVE",
+    "command_wall_seconds": 282.74
+  }
+}

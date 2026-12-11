@@ -1,0 +1,36 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473961463",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473961463/artifacts/15914311042",
+  "qualification": "verified",
+  "runner": "Standard GitHub Actions Ubuntu 24.04 x86-64",
+  "toolchain": "xtool 2.0.0-beta.2, Linux Swift 6.4.3 and x86Sim v0.11.0",
+  "xtool_source_commit": "dd83569d75d0fde601b802f5c3666b99e0cba2a4",
+  "xtool_archive_sha256": "512fce299d48b0c59e7bd32787a07ecd018d61a529ed17757b9019d709a667fd",
+  "fixture_manifest_sha256": "638c6a21f023a5c0743450dfce64ef548737f17fd42060e1e37c5bf8367b33e3",
+  "runtime": "iOS 27.2 build 24B8117",
+  "stable_reference": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47471876707",
+  "macho": {
+    "arch": "arm64",
+    "platform": "iOS Simulator",
+    "minimum_ios": "17.0",
+    "sdk": "27.2"
+  },
+  "metal": {
+    "stage": "readback",
+    "values": [
+      "01234567",
+      "10325476",
+      "23016745",
+      "32107654"
+    ],
+    "elapsedSeconds": 7.771801333333315,
+    "status": "passed",
+    "device": "Apple iOS simulator GPU"
+  },
+  "dev_build_command_seconds": 94.58,
+  "home_wait_seconds": 302.31,
+  "install_seconds": 19.07,
+  "launch_to_observation_wall_seconds": 18,
+  "job_occupancy_seconds": 1091,
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-xtool-beta-metal-compute.png"
+}

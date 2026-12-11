@@ -1,0 +1,51 @@
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'ProbeUITests.xctest' started at <DATE>.
+Test Suite 'UIDeviceTests' started at <DATE>.
+    ✖ UIDeviceTests testAccessibilityAudit], Contrast nearly passed
+    ✖ UIDeviceTests testAccessibilityAudit], Contrast nearly passed
+    ✖ UIDeviceTests testAccessibilityAudit], Contrast failed
+    ✖ UIDeviceTests testAccessibilityAudit], Contrast failed
+    ✔ UIDeviceTests testAppearanceAndLocation] (<T> seconds)
+    ✖ UIDeviceTests testOrientationAndHome], XCTAssertEqual failed: ("XCUIApplicationState(rawValue: 4)") is not equal to ("XCUIApplicationState(rawValue: 3)")
+    ✖ UIDeviceTests testOrientationAndHome], XCTAssertEqual failed: ("XCUIApplicationState(rawValue: 3)") is not equal to ("XCUIApplicationState(rawValue: 4)")
+    ✔ UIDeviceTests testScreenshots] (<T> seconds)
+Test Suite 'UIDeviceTests' failed at <DATE>.
+Executed 4 tests, with 6 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'UIInteractionTests' started at <DATE>.
+    ✖ UIInteractionTests testActivitiesAroundActions], XCTAssertEqual failed: ("Count: 2") is not equal to ("Count: 3") - deliberate UI failure in an activity
+    ✔ UIInteractionTests testAlertsAndSheets] (<T> seconds)
+    ✖ UIInteractionTests testControls], Failed to get matching snapshot: No matches found for first query match sequence: `Descendants matching type StaticText` -> `Elements matching predicate 'label BEGINSWITH "Steps"'`, given input App element pid <PID>
+    ✔ UIInteractionTests testCoordinatesAndDrag] (<T> seconds)
+    ✔ UIInteractionTests testNavigation] (<T> seconds)
+    ✔ UIInteractionTests testPermissionPrompt] (<T> seconds)
+    ✔ UIInteractionTests testPickerWheel] (<T> seconds)
+    ✔ UIInteractionTests testPinchAndRotate] (<T> seconds)
+    ✔ UIInteractionTests testScrollList] (<T> seconds)
+    ✔ UIInteractionTests testTapsAndGestures] (<T> seconds)
+    ✔ UIInteractionTests testTyping] (<T> seconds)
+    ✔ UIInteractionTests testWebView] (<T> seconds)
+Test Suite 'UIInteractionTests' failed at <DATE>.
+Executed 12 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'UILaunchTests' started at <DATE>.
+    ◷ UILaunchTests testLaunchPerformance] measured (3.577 s ±2.482% -- Duration (AppLaunch))
+    ✔ UILaunchTests testLaunchPerformance] (<T> seconds)
+    ✖ UILaunchTests testLaunchStateTerminate], XCTAssertEqual failed: ("XCUIApplicationState(rawValue: 4)") is not equal to ("XCUIApplicationState(rawValue: 1)")
+    ✔ UILaunchTests testOtherApps] (<T> seconds)
+    ✔ UILaunchTests testRelaunchKeepsNothing] (<T> seconds)
+Test Suite 'UILaunchTests' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'UIQueryTests' started at <DATE>.
+    ✔ UIQueryTests testDebugDescription] (<T> seconds)
+    ✖ UIQueryTests testMultipleMatchesFails], Failed to get matching snapshot: Find single matching element. Multiple matching elements found for <XCUIElementQuery: <ADDR>>.
+    ✖ UIQueryTests testNoMatchFails], Failed to tap "noSuchButton" Button: No matches found for Elements matching predicate '"noSuchButton" IN identifiers' from input {(
+    ✔ UIQueryTests testQueriesAndProperties] (<T> seconds)
+    ✖ UIQueryTests testWaitFails], XCTAssertTrue failed - element never shows
+    ✔ UIQueryTests testWaits] (<T> seconds)
+Test Suite 'UIQueryTests' failed at <DATE>.
+Executed 6 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeUITests.xctest' failed at <DATE>.
+Executed 26 tests, with 12 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 26 tests, with 12 failures (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

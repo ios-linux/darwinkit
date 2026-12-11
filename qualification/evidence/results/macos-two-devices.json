@@ -1,0 +1,25 @@
+{
+  "isolation": "devices=2\ndistinct_data_containers=true\nwall_seconds=713\n",
+  "devices": {
+    "device-1": {
+      "runtime": "device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro\nruntime=com.apple.CoreSimulator.SimRuntime.iOS-26-2\nruntime_build=23C54\n",
+      "execution": {
+        "boot_wall_seconds": "239",
+        "install_wall_seconds": "165",
+        "data_container_id_sha256": "290965c55a944685c9f9fcb35ab31140866267be2591b4d5709ef189c659fe3b",
+        "marker": "swiftui-view-task-executed:host-local-1",
+        "launch_to_marker_wall_seconds": "230"
+      }
+    },
+    "device-2": {
+      "runtime": "device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro\nruntime=com.apple.CoreSimulator.SimRuntime.iOS-26-2\nruntime_build=23C54\n",
+      "execution": {
+        "boot_wall_seconds": "239",
+        "install_wall_seconds": "164",
+        "data_container_id_sha256": "b1146f1f80b306c1b089567d9daa651a73e01f0497766a4600be726a29295e7f",
+        "marker": "swiftui-view-task-executed:host-local-2",
+        "launch_to_marker_wall_seconds": "230"
+      }
+    }
+  }
+}

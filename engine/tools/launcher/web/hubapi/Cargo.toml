@@ -1,0 +1,22 @@
+# The hub's JSON API types, shared by the server (core/src/share) and the page (web/): serde only, so it builds for the
+# host and for wasm32 alike. A member of the page's workspace: cargo hashes a member by its path inside the workspace,
+# so the page's WebAssembly is the same bytes wherever the checkout is (a path dependency outside it is hashed by its
+# absolute path, which changes symbol hashes and type ids).
+[package]
+name = "x86sim-hubapi"
+edition = "2021"
+version = "0.1.0"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# JSON Schema of the documented types (docs/schema/), for x86sim-core's docs test only; the page builds without it
+schemars = { version = "1", default-features = false, features = ["derive", "std"], optional = true }
+
+[features]
+schema = ["dep:schemars"]

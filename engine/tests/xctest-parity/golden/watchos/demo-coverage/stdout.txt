@@ -1,0 +1,50 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=watchOS Simulator,name=xctp-watch" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:XCTestDemoLogicTests" "-only-testing:XCTestDemoTests/CalcTests" -enableCodeCoverage YES
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'XCTestDemoTests.xctest' started at <DATE>.
+Test Suite 'CalcTests' started at <DATE>.
+Test Case '-[XCTestDemoTests.CalcTests testAdd]' started.
+Test Case '-[XCTestDemoTests.CalcTests testAdd]' passed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testAsyncExpectation]' started.
+Test Case '-[XCTestDemoTests.CalcTests testAsyncExpectation]' passed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testDeliberateFailure]' started.
+<SRC>/XCTestDemoTests/XCTestDemoTests.swift:15: error: -[XCTestDemoTests.CalcTests testDeliberateFailure] : XCTAssertEqual failed: ("4") is not equal to ("5") - deliberate failure
+Test Case '-[XCTestDemoTests.CalcTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testGreeting]' started.
+Test Case '-[XCTestDemoTests.CalcTests testGreeting]' passed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testSkipped]' started.
+<SRC>/XCTestDemoTests/XCTestDemoTests.swift:16: -[XCTestDemoTests.CalcTests testSkipped] : Test skipped - deliberately skipped
+Test Case '-[XCTestDemoTests.CalcTests testSkipped]' skipped (<T> seconds).
+Test Suite 'CalcTests' failed at <DATE>.
+	 Executed 5 tests, with 1 test skipped and 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoTests.xctest' failed at <DATE>.
+	 Executed 5 tests, with 1 test skipped and 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+	 Executed 5 tests, with 1 test skipped and 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' started.
+<SRC>/XCTestDemoLogicTests/LogicTests.swift:8: error: -[XCTestDemoLogicTests.LogicTests testDeliberateFailure] : XCTAssertTrue failed - deliberate logic failure
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testNoHostApp]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testNoHostApp]' passed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testSort]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testSort]' passed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testString]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testString]' passed (<T> seconds).
+Test Suite 'LogicTests' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

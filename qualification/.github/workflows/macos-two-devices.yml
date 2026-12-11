@@ -1,0 +1,75 @@
+name: macOS two-simulator isolation
+on:
+  workflow_dispatch:
+    inputs:
+      multipeer:
+        description: Discover, invite, and exchange state between two iOS 27.2 guests using Multipeer Connectivity
+        type: boolean
+        default: false
+      native_concurrency:
+        description: Measure overlapping authenticated AXe observations and isolate two UIKit app counters on iOS 27.2
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  two-devices:
+    if: '!inputs.multipeer'
+    runs-on: ${{ inputs.native_concurrency && 'xcode-27' || 'macos-15' }}
+    timeout-minutes: ${{ inputs.native_concurrency && 36 || 15 }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: inputs.native_concurrency
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: inputs.native_concurrency
+        with:
+          python-version: '3.13.17'
+          architecture: arm64
+      - name: Verify independently addressed apps on two concurrent devices
+        shell: bash
+        env:
+          NATIVE_CONCURRENCY: ${{ inputs.native_concurrency }}
+        run: bash scripts/qualification/macos-two-devices.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-two-devices
+          path: ${{ runner.temp }}/multi-device-evidence
+          retention-days: 14
+          if-no-files-found: error
+  multipeer:
+    if: inputs.multipeer
+    runs-on: xcode-27
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      REFERENCE_INFO_PLIST: fixtures/x86sim-uikit/Info.plist
+      REFERENCE_OBJC_SOURCE: fixtures/x86sim-uikit/Main.m
+      REFERENCE_RUNTIME_BUILD: 24B8117
+      REFERENCE_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro
+      PEER_MULTIPEER: 'true'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Verify the native Multipeer exchange on two matched Apple simulators
+        run: |
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          bash scripts/qualification/macos-reference.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-two-guest-multipeer
+          path: ${{ runner.temp }}/reference-evidence
+          retention-days: 14
+          if-no-files-found: error

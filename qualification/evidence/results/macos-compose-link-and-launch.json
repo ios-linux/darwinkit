@@ -1,0 +1,14 @@
+{
+  "toolchain": "gradle_archive=https://services.gradle.org/distributions/gradle-8.14.3-bin.zip\ngradle_sha256=bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531\ncommit=9e9b6203b2001639680456a1c142e7b3ff73ab9a\nrun=47243558742\nattempt=1\nimage=20261130.0538.1\nopenjdk version \"17.0.21.1\" 2026-11-17\nOpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)\nOpenJDK 64-Bit Server VM Temurin-17.0.21.1+2 (build 17.0.21.1+2, mixed mode, sharing)\nXcode 26.6\nBuild version 17F113\nhw.ncpu: 3\nhw.memsize: 7516192768\n4d06bf8f5234aa1262ebfbf80e88759b8d915afdfdc3b5521bf3d063168e4b1c  fixtures/compose/build.gradle.kts\na01550941e8c442669622c274ffad3649b1113505f955fead340eb26e38981e5  fixtures/compose/settings.gradle.kts\n72a4c97ef30200b631e6066e51fa544ae7801c44dfdb4816d45594137dfa4af9  fixtures/compose/gradle.properties\n2ece9b65f567686551b2ee04abe261a7b79acdfcc7668796f4d33672ec85e0ed  fixtures/compose/src/iosMain/kotlin/qualification/ComposeReference.kt\n",
+  "framework": "/Users/runner/work/ios-linux-qualification/ios-linux-qualification/fixtures/compose/build/bin/iosSimulatorArm64/debugFramework/ComposeProbe.framework/ComposeProbe: current ar archive\nNon-fat file: /Users/runner/work/ios-linux-qualification/ios-linux-qualification/fixtures/compose/build/bin/iosSimulatorArm64/debugFramework/ComposeProbe.framework/ComposeProbe is architecture: arm64\n914e7b352216970d214197eb44b960111bb809b3df3c50a5e8b95b06268237ca  /Users/runner/work/ios-linux-qualification/ios-linux-qualification/fixtures/compose/build/bin/iosSimulatorArm64/debugFramework/ComposeProbe.framework/ComposeProbe\nd6f5bfbacd9e873c08f76d2672a3985075588f172b997a8c7d4fa4d8eab109ea  /Users/runner/work/ios-linux-qualification/ios-linux-qualification/fixtures/compose/build/bin/iosSimulatorArm64/debugFramework/ComposeProbe.framework/Headers/ComposeProbe.h\n",
+  "runtime": "device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro\nruntime=com.apple.CoreSimulator.SimRuntime.iOS-26-5\nruntime_build=23F77\n",
+  "execution": {
+    "boot_wall_seconds": "134",
+    "install_wall_seconds": "66",
+    "marker": "compose-effect-executed",
+    "launch_to_marker_wall_seconds": "10"
+  },
+  "framework_build_seconds": 260.72,
+  "swift_host_compile_seconds": 15.61,
+  "frame_observation": "Simulator home screen. Compose fixture rendering was inconclusive."
+}

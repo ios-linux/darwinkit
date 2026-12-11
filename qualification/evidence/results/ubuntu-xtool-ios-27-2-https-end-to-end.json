@@ -1,0 +1,31 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346920973",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346920973/artifacts/15848662677",
+  "result": "verified",
+  "source_commit": "68c7ea9",
+  "tool": "xtool 1.24.0",
+  "guest": "x86Sim v0.11.0, iOS 27.2 (24B8117)",
+  "runner": "ubuntu-24.04, x86-64",
+  "preparation": "Private hosted macOS Xcode 27.2 SDK and signed component handoff",
+  "boot_experiment": "v0.11.0-no-watchdog-bundled-lavapipe",
+  "build_seconds_reported_by_xtool": 78.89,
+  "built_before_guest_boot": true,
+  "macho_platform": "arm64 iOS Simulator",
+  "macho_deployment_target": "17.0",
+  "macho_sdk_field": "17.0",
+  "first_install_exit": 0,
+  "install_wall_seconds": 76.71,
+  "install_retry_required": false,
+  "client": {
+    "body_matches": true,
+    "default_rejection_code": -1202,
+    "http_status": 200,
+    "verified": true
+  },
+  "server": {
+    "status": 200,
+    "tls": "TLSv1.3",
+    "body_bytes": 33
+  },
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-xtool-https.png"
+}

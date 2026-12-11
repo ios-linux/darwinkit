@@ -1,0 +1,229 @@
+name: Package & Sign macOS App on Linux
+description: Assemble universal Mach-O (.app), sign with rcodesign (ad-hoc or Developer ID .p12), package genuine UDIF (UDZO) HFS+ .dmg (signable, zero FinderInfo detritus), and build component or product .pkg installers (with Bom, Scripts, Distribution, and Developer ID Installer signing) on Ubuntu Linux.
+
+inputs:
+  app_name:
+    description: Application display and bundle name (without .app; may exceed 32 chars)
+    required: true
+  volume_name:
+    description: Optional HFS+ DMG volume label (defaults to app_name truncated to 27 chars)
+    required: false
+    default: ''
+  bundle_id:
+    description: macOS CFBundleIdentifier (e.g. com.example.MyApp)
+    required: true
+  version:
+    description: Application version (CFBundleShortVersionString / CFBundleVersion)
+    required: false
+    default: '1.0.0'
+  min_macos:
+    description: Minimum macOS version (LSMinimumSystemVersion)
+    required: false
+    default: '15.0'
+  arm64_binary:
+    description: Path to aarch64-apple-darwin Mach-O executable
+    required: false
+    default: ''
+  x86_64_binary:
+    description: Path to x86_64-apple-darwin Mach-O executable
+    required: false
+    default: ''
+  app_bundle:
+    description: Existing .app bundle directory to sign and package instead of assembling from binaries
+    required: false
+    default: ''
+  info_plist:
+    description: Optional custom Info.plist path
+    required: false
+    default: ''
+  resources:
+    description: Optional directory copied into Contents/Resources
+    required: false
+    default: ''
+  out_dir:
+    description: Output directory for .app, .dmg, and .pkg
+    required: false
+    default: dist/macos
+  sign_mode:
+    description: Code signing mode for .app and UDIF .dmg (adhoc, p12, or none)
+    required: false
+    default: adhoc
+  p12_base64:
+    description: Base64-encoded Developer ID Application .p12 (required when sign_mode=p12)
+    required: false
+    default: ''
+  p12_password:
+    description: Password for Developer ID Application .p12 (when sign_mode=p12)
+    required: false
+    default: ''
+  entitlements:
+    description: Optional entitlements.plist path for rcodesign
+    required: false
+    default: ''
+  make_dmg:
+    description: Create a genuine UDIF (UDZO) HFS+ .dmg disk image (zero FinderInfo detritus)
+    required: false
+    default: 'true'
+  make_pkg:
+    description: Create a macOS Installer .pkg with Bom, Payload, and optional Scripts
+    required: false
+    default: 'true'
+  pkg_kind:
+    description: Installer package kind (component or product)
+    required: false
+    default: component
+  install_location:
+    description: PackageInfo install-location attribute (default '/')
+    required: false
+    default: '/'
+  relocatable:
+    description: Allow macOS Installer bundle relocation (true/false)
+    required: false
+    default: 'false'
+  pkg_auth:
+    description: PackageInfo auth attribute (default 'root')
+    required: false
+    default: root
+  scripts_dir:
+    description: Optional directory containing preinstall/postinstall scripts for the .pkg
+    required: false
+    default: ''
+  distribution_xml:
+    description: Optional custom Distribution XML path when pkg_kind=product
+    required: false
+    default: ''
+  installer_p12_base64:
+    description: Optional base64-encoded Developer ID Installer .p12 to sign the final .pkg
+    required: false
+    default: ''
+  installer_p12_password:
+    description: Password for installer_p12_base64
+    required: false
+    default: ''
+
+outputs:
+  app_bundle:
+    description: Path to the assembled/signed .app bundle
+    value: ${{ steps.pkg.outputs.app_bundle }}
+  dmg_path:
+    description: Path to the created UDIF .dmg (if make_dmg=true)
+    value: ${{ steps.pkg.outputs.dmg_path }}
+  pkg_path:
+    description: Path to the created .pkg (if make_pkg=true)
+    value: ${{ steps.pkg.outputs.pkg_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Assemble, sign & package macOS .app / UDIF .dmg / .pkg on Linux
+      id: pkg
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        APP_NAME: ${{ inputs.app_name }}
+        VOLUME_NAME: ${{ inputs.volume_name }}
+        BUNDLE_ID: ${{ inputs.bundle_id }}
+        VERSION: ${{ inputs.version }}
+        MIN_MACOS: ${{ inputs.min_macos }}
+        ARM64_BIN: ${{ inputs.arm64_binary }}
+        X64_BIN: ${{ inputs.x86_64_binary }}
+        APP_BUNDLE_IN: ${{ inputs.app_bundle }}
+        INFO_PLIST: ${{ inputs.info_plist }}
+        RESOURCES: ${{ inputs.resources }}
+        OUT_DIR: ${{ inputs.out_dir }}
+        SIGN_MODE: ${{ inputs.sign_mode }}
+        P12_B64: ${{ inputs.p12_base64 }}
+        APPLE_P12_PASSWORD: ${{ inputs.p12_password }}
+        ENTITLEMENTS: ${{ inputs.entitlements }}
+        MAKE_DMG: ${{ inputs.make_dmg }}
+        MAKE_PKG: ${{ inputs.make_pkg }}
+        PKG_KIND: ${{ inputs.pkg_kind }}
+        INSTALL_LOCATION: ${{ inputs.install_location }}
+        RELOCATABLE: ${{ inputs.relocatable }}
+        PKG_AUTH: ${{ inputs.pkg_auth }}
+        SCRIPTS_DIR: ${{ inputs.scripts_dir }}
+        DISTRIBUTION_XML: ${{ inputs.distribution_xml }}
+        INST_P12_B64: ${{ inputs.installer_p12_base64 }}
+        APPLE_INSTALLER_P12_PASSWORD: ${{ inputs.installer_p12_password }}
+      run: |
+        set -euo pipefail
+        umask 077
+
+        args=(
+          --app-name "$APP_NAME"
+          --bundle-id "$BUNDLE_ID"
+          --version "$VERSION"
+          --min-macos "$MIN_MACOS"
+          --out-dir "$OUT_DIR"
+          --sign-mode "$SIGN_MODE"
+          --pkg-kind "$PKG_KIND"
+          --install-location "$INSTALL_LOCATION"
+          --pkg-auth "$PKG_AUTH"
+        )
+        [[ -n "$VOLUME_NAME" ]] && args+=(--volume-name "$VOLUME_NAME")
+        [[ -n "$ARM64_BIN" ]] && args+=(--arm64-bin "$ARM64_BIN")
+        [[ -n "$X64_BIN" ]] && args+=(--x86-64-bin "$X64_BIN")
+        [[ -n "$APP_BUNDLE_IN" ]] && args+=(--app-bundle "$APP_BUNDLE_IN")
+        [[ -n "$INFO_PLIST" ]] && args+=(--info-plist "$INFO_PLIST")
+        [[ -n "$RESOURCES" ]] && args+=(--resources "$RESOURCES")
+        [[ -n "$ENTITLEMENTS" ]] && args+=(--entitlements "$ENTITLEMENTS")
+        [[ "$MAKE_DMG" == "true" ]] && args+=(--make-dmg)
+        [[ "$MAKE_PKG" == "true" ]] && args+=(--make-pkg)
+        [[ "$RELOCATABLE" == "true" ]] && args+=(--relocatable)
+        [[ -n "$SCRIPTS_DIR" ]] && args+=(--scripts-dir "$SCRIPTS_DIR")
+        [[ -n "$DISTRIBUTION_XML" ]] && args+=(--distribution-xml "$DISTRIBUTION_XML")
+
+        p12_tmp=""
+        trap '[[ -n "$p12_tmp" ]] && rm -rf -- "$p12_tmp"' EXIT
+        if [[ "$SIGN_MODE" == "p12" || -n "$INST_P12_B64" ]]; then
+          p12_tmp=$(mktemp -d "$RUNNER_TEMP/p12.XXXXXX")
+          chmod 700 "$p12_tmp"
+        fi
+        if [[ "$SIGN_MODE" == "p12" ]]; then
+          if [[ -z "$P12_B64" ]]; then
+            echo "::error::sign_mode=p12 requires p12_base64 input."
+            exit 1
+          fi
+          printf '%s' "$P12_B64" | base64 -d > "$p12_tmp/app.p12"
+          chmod 600 "$p12_tmp/app.p12"
+          args+=(--p12-path "$p12_tmp/app.p12" --p12-password-env APPLE_P12_PASSWORD)
+        fi
+        if [[ -n "$INST_P12_B64" ]]; then
+          printf '%s' "$INST_P12_B64" | base64 -d > "$p12_tmp/installer.p12"
+          chmod 600 "$p12_tmp/installer.p12"
+          args+=(--installer-p12-path "$p12_tmp/installer.p12" --installer-p12-password-env APPLE_INSTALLER_P12_PASSWORD)
+        fi
+
+        out_log=$(python3 "$ACTION_ROOT/scripts/package-macos-bundle.py" "${args[@]}")
+        echo "$out_log"
+
+        app_out=$(printf '%s\n' "$out_log" | awk -F= '/^APP_BUNDLE=/{print $2}')
+        dmg_out=$(printf '%s\n' "$out_log" | awk -F= '/^DMG_PATH=/{print $2}')
+        pkg_out=$(printf '%s\n' "$out_log" | awk -F= '/^PKG_PATH=/{print $2}')
+
+        # Verify assembled Mach-O executable, UDIF HFS+ DMG (zero FinderInfo), and Installer PKG contracts
+        exe="$app_out/Contents/MacOS/$APP_NAME"
+        if [[ -f "$exe" ]]; then
+          python3 "$ACTION_ROOT/scripts/verify-macho.py" "$exe"
+        fi
+        if [[ -n "$dmg_out" && -f "$dmg_out" ]]; then
+          dmg_verify=(verify-dmg "$dmg_out" --app-name "$APP_NAME")
+          [[ "$SIGN_MODE" == "p12" ]] && dmg_verify+=(--expect-signed)
+          python3 "$ACTION_ROOT/scripts/verify-macos-artifacts.py" "${dmg_verify[@]}"
+        fi
+        if [[ -n "$pkg_out" && -f "$pkg_out" ]]; then
+          pkg_verify=(verify-pkg "$pkg_out" --expect-kind "$PKG_KIND" --expect-install-location "$INSTALL_LOCATION")
+          [[ -n "$INST_P12_B64" ]] && pkg_verify+=(--expect-signed)
+          python3 "$ACTION_ROOT/scripts/verify-macos-artifacts.py" "${pkg_verify[@]}"
+        fi
+
+        {
+          echo "app_bundle=$app_out"
+          echo "dmg_path=$dmg_out"
+          echo "pkg_path=$pkg_out"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Scrub temporary signing certificates
+      if: always()
+      shell: bash
+      run: rm -rf -- "$RUNNER_TEMP"/p12.*

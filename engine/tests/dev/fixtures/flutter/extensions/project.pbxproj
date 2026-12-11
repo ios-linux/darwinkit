@@ -1,0 +1,220 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		EEEE00000000000000000001 /* WidgetExt.appex in CopyFiles */ = {isa = PBXBuildFile; fileRef = AAAA00000000000000000006 /* WidgetExt.appex */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		EEEE00000000000000000002 /* CopyFiles */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				EEEE00000000000000000001 /* WidgetExt.appex in CopyFiles */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		AAAA00000000000000000001 /* Runner.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Runner.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AAAA00000000000000000006 /* WidgetExt.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WidgetExt.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		EEEE00000000000000000003 /* Exceptions for "Widget" folder in "WidgetExt" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = AAAA00000000000000000004 /* WidgetExt */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		AAAA00000000000000000007 /* Widget */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				EEEE00000000000000000003 /* Exceptions for "Widget" folder in "WidgetExt" target */,
+			);
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = Widget;
+			sourceTree = "<group>";
+		};
+		AAAA00000000000000000008 /* Bare */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+			);
+			explicitFileTypes = {
+			};
+			explicitFolders = (
+			);
+			path = Bare;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXGroup section */
+		AAAA00000000000000000009 /* main */ = {
+			isa = PBXGroup;
+			children = (
+				AAAA00000000000000000007 /* Widget */,
+				AAAA00000000000000000008 /* Bare */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AAAA00000000000000000002 /* Runner */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CCCC00000000000000000001 /* Build configuration list for PBXNativeTarget "Runner" */;
+			buildPhases = (
+				EEEE00000000000000000002 /* CopyFiles */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				EEEE00000000000000000004 /* PBXTargetDependency */,
+				EEEE00000000000000000006 /* PBXTargetDependency */,
+			);
+			name = Runner;
+			productName = Runner;
+			productReference = AAAA00000000000000000001 /* Runner.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AAAA00000000000000000004 /* WidgetExt */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CCCC00000000000000000002 /* Build configuration list for PBXNativeTarget "WidgetExt" */;
+			buildPhases = (
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AAAA00000000000000000007 /* Widget */,
+			);
+			name = WidgetExt;
+			productName = WidgetExt;
+			productReference = AAAA00000000000000000006 /* WidgetExt.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		AAAA00000000000000000005 /* BareExt */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CCCC00000000000000000003 /* Build configuration list for PBXNativeTarget "BareExt" */;
+			buildPhases = (
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AAAA00000000000000000008 /* Bare */,
+			);
+			name = BareExt;
+			productName = BareExt;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AAAA00000000000000000000 /* Project object */ = {
+			isa = PBXProject;
+			developmentRegion = en;
+			mainGroup = AAAA00000000000000000009 /* main */;
+			rootObject = AAAA00000000000000000000 /* Project object */;
+		};
+/* End PBXProject section */
+
+/* Begin PBXTargetDependency section */
+		EEEE00000000000000000006 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AAAA00000000000000000005 /* BareExt */;
+		};
+		EEEE00000000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AAAA00000000000000000004 /* WidgetExt */;
+			targetProxy = EEEE00000000000000000005 /* PBXContainerItemProxy */;
+		};
+		EEEE00000000000000000005 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AAAA00000000000000000000 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AAAA00000000000000000004;
+			remoteInfo = WidgetExt;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		DDDD00000000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Runner/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.App;
+			};
+			name = Release;
+		};
+		DDDD00000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Widget/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Widget;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.4;
+				MARKETING_VERSION = 2.5;
+				CURRENT_PROJECT_VERSION = 7;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.App.Widget;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		DDDD00000000000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.example.App.Bare;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		CCCC00000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DDDD00000000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CCCC00000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DDDD00000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CCCC00000000000000000003 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DDDD00000000000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = AAAA00000000000000000000 /* Project object */;
+}

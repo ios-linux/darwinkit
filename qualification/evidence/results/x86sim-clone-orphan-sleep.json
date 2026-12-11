@@ -1,0 +1,11 @@
+{
+  "run": "47295071128",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "clone_attempts_rejected": 20,
+  "process": {"pid": 3505, "name": "sleep", "state": "S (sleeping)", "parent_pid": 1},
+  "process_device_tag_matched": true,
+  "stop_reported_success": true,
+  "erase_executed": false
+}

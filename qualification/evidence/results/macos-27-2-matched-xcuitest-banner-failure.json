@@ -1,0 +1,20 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47427136289",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47427136289/artifacts/15892541051",
+  "qualification": "partial",
+  "runner": "standard GitHub Actions macOS ARM64",
+  "xcode_build": "27B52",
+  "runtime_build": "24B8117",
+  "device_model": "iPhone 17 Pro",
+  "fixture_source_manifest_sha256": "b78d74434801011bba7ce9e56b421fa983d1a8dad0731b96155e918dd1c98a40",
+  "bootstatus_seconds": 186.57,
+  "build_for_testing_seconds": 168.64,
+  "positive_command_seconds": 90.12,
+  "positive_case_seconds": 29.847,
+  "positive_case": "testNativeAccessibilityAndInteraction",
+  "positive_test_count": 1,
+  "positive_failure_count": 0,
+  "xcode_success_banner": "** TEST EXECUTE SUCCEEDED **",
+  "test_fixture_injected_failure_ran": false,
+  "failure": "The qualification wrapper checked for the regular test success banner after invoking test-without-building. It exited before exporting XCResult JSON or invoking the negative case."
+}

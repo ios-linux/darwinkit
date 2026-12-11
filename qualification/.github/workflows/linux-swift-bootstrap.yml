@@ -1,0 +1,37 @@
+name: Signed Swift bootstrap on Ubuntu
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Verify the exact toolchain archive before extraction
+        run: |
+          set -o pipefail
+          bash scripts/setup/swift-linux.sh --verify-download 2>&1 | tee "$RUNNER_TEMP/swift-bootstrap.txt"
+      - name: Compile and execute a synthetic program with the verified compiler
+        run: |
+          set -o pipefail
+          test "$(command -v swiftc)" = "$RUNNER_TEMP/qualification-swift-6.4.3/usr/bin/swiftc"
+          printf 'print("qualification-swift-bootstrap-verified")\n' > "$RUNNER_TEMP/fixture.swift"
+          swiftc "$RUNNER_TEMP/fixture.swift" -o "$RUNNER_TEMP/swift-bootstrap-probe"
+          "$RUNNER_TEMP/swift-bootstrap-probe" | grep -Fx qualification-swift-bootstrap-verified |
+            tee -a "$RUNNER_TEMP/swift-bootstrap.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: swift-bootstrap-${{ matrix.runner }}
+          path: ${{ runner.temp }}/swift-bootstrap.txt
+          if-no-files-found: error

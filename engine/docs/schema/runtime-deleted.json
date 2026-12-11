@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim runtime delete --yes --json`, MCP runtime_delete confirm=true: what was deleted",
+  "properties": {
+    "all": {
+      "description": "its pre-translated code went too",
+      "type": "boolean"
+    },
+    "dir": {
+      "description": "the folder in runtimes/",
+      "type": "string"
+    },
+    "freed_bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "label": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "dir",
+    "label",
+    "all",
+    "freed_bytes"
+  ],
+  "title": "Deleted",
+  "type": "object"
+}

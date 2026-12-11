@@ -1,0 +1,89 @@
+{
+  "$defs": {
+    "Entry": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "folder": {
+          "type": "boolean"
+        },
+        "host_path": {
+          "description": "the file on this machine",
+          "type": "string"
+        },
+        "path": {
+          "description": "the path inside the storage, composed (as typed, as Files shows it)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "folder",
+        "bytes",
+        "host_path"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim documents --json`, MCP sim_documents: list gives `host_dir` and `entries`, add `added`, remove `removed`",
+  "properties": {
+    "added": {
+      "items": {
+        "$ref": "#/$defs/Entry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/Entry"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "host_dir": {
+      "description": "where it is on this host",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "phone": {
+      "type": "string"
+    },
+    "removed": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Entry"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "storage": {
+      "description": "the storage's name in the Files app (On My iPhone, On My iPad ...)",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "storage"
+  ],
+  "title": "Documents",
+  "type": "object"
+}

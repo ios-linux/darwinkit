@@ -1,0 +1,128 @@
+// Scope the release-coordinate override to two release modules and one runner-local repository.
+def addOverlay = { repos ->
+    def repo = repos.maven {
+        name = 'xtoolPatchedNativeUtils'
+        url = new File(System.getenv('XTOOL_WORK'), 'maven').toURI()
+        metadataSources { mavenPom(); ignoreGradleMetadataRedirection() }
+        content {
+            ['kotlin-native-utils','kotlin-compiler-embeddable'].each {
+                includeVersion('org.jetbrains.kotlin', it, System.getenv('KOTLIN_VERSION'))
+            }
+        }
+    }
+    repos.remove(repo)
+    repos.addFirst(repo)
+}
+// Maven Central answers shared GitHub runner IPs with HTTP 429, and Gradle disables a repository after an error
+// instead of trying the next one. Only the qualification fixture opts in (qualify.sh sets
+// XTOOL_FIXTURE_CENTRAL_MIRROR=1) to resolve through Google's Central mirror first; consumer and production
+// builds keep their own repository order.
+def addCentralMirror = { repos ->
+    if (System.getenv('XTOOL_FIXTURE_CENTRAL_MIRROR') != '1') return
+    def mirror = repos.maven {
+        name = 'mavenCentralGoogleMirror'
+        url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+    }
+    repos.remove(mirror)
+    repos.addFirst(mirror)
+}
+beforeSettings { s ->
+    // addOverlay runs second so the overlay stays ahead of the mirror.
+    addCentralMirror(s.pluginManagement.repositories)
+    addOverlay(s.pluginManagement.repositories)
+    // These pinned apps and their included builds declare the portal in their own order.
+    if (!(System.getenv('APP') in ['nativecmpkit', 'parlor', 'passvault'])) {
+        s.pluginManagement.repositories.gradlePluginPortal()
+    }
+    addCentralMirror(s.buildscript.repositories)
+    addOverlay(s.buildscript.repositories)
+    addCentralMirror(s.dependencyResolutionManagement.repositories)
+    addOverlay(s.dependencyResolutionManagement.repositories)
+}
+def useProjectRepos = false
+gradle.settingsEvaluated { s ->
+    useProjectRepos = s.dependencyResolutionManagement.repositoriesMode.get().name() == 'PREFER_PROJECT'
+}
+gradle.beforeProject { p ->
+    addOverlay(p.buildscript.repositories)
+    if (useProjectRepos) {
+        // Adding a project repository to an empty container would suppress settings repositories.
+        p.repositories.whenObjectAdded { repo ->
+            if (repo.name != 'xtoolPatchedNativeUtils' && !p.repositories.findByName('xtoolPatchedNativeUtils')) {
+                addOverlay(p.repositories)
+            }
+        }
+    }
+    p.plugins.withId('org.jetbrains.kotlin.multiplatform') { plugin ->
+        def selected = System.getenv('XTOOL_KONAN_TARGET')
+        def sdk = new File(System.getenv('SDKROOT'))
+        def flags = ['-iframework', new File(sdk,'System/Library/Frameworks').path]
+        def sub = new File(sdk,'System/Library/SubFrameworks')
+        if (sub.isDirectory()) flags.addAll(['-iframework', sub.path])
+        p.extensions.getByName('kotlin').targets.configureEach { t ->
+            if (t.hasProperty('konanTarget') && t.konanTarget.name == selected) {
+                t.binaries.matching { it.buildType.name == 'DEBUG' }.configureEach { binary ->
+                    binary.binaryOption('enableDebugTransparentStepping', 'false')
+                }
+                t.compilations.configureEach { c ->
+                    c.cinterops.configureEach { it.compilerOpts(flags) }
+                }
+            }
+        }
+        def loader = plugin.class.classLoader
+        def managerType = loader.loadClass('org.jetbrains.kotlin.konan.target.HostManager')
+        def manager = managerType.getDeclaredConstructor().newInstance()
+        def target = manager.targetByName(System.getenv('XTOOL_KONAN_TARGET'))
+        if (!manager.isEnabled(target)) {
+            throw new GradleException("KGP resolved an unpatched HostManager in " + p.path)
+        }
+        if (System.getenv('XTOOL_CASE_INSENSITIVE_SOURCESETS') == '1') {
+            def resolveCaseInsensitive = { File root, File targetDir ->
+                def rootPath = root.toPath().toAbsolutePath().normalize()
+                def targetPath = targetDir.toPath().toAbsolutePath().normalize()
+                if (!targetPath.startsWith(rootPath)) return null
+                def cur = rootPath.toFile()
+                for (def seg : rootPath.relativize(targetPath)) {
+                    def name = seg.toString()
+                    def exact = new File(cur, name)
+                    if (exact.exists()) {
+                        cur = exact
+                    } else {
+                        def hit = cur.listFiles()?.find { it.name.equalsIgnoreCase(name) }
+                        if (hit == null) return null
+                        cur = hit
+                    }
+                }
+                return cur.isDirectory() ? cur : null
+            }
+            p.extensions.getByName('kotlin').sourceSets.configureEach { ss ->
+                [ss.kotlin, ss.resources].each { srcSet ->
+                    def extra = []
+                    srcSet.srcDirs.each { dir ->
+                        if (!dir.exists()) {
+                            def match = resolveCaseInsensitive(p.projectDir, dir)
+                            if (match != null) extra.add(match)
+                        }
+                    }
+                    extra.each { srcSet.srcDir(it) }
+                }
+            }
+        }
+        // Kotlin 2.5 Swift Export tasks (GenerateSPMPackageFromSwiftExport,
+        // BuildSPMSwiftExportPackage, MergeStaticLibrariesTask) guard execution with
+        // `onlyIf { HostManager.hostIsMac }`, causing embedSwiftExportForXcode / SPM
+        // generation to skip stages 2-4 on Linux even though stage 2 is pure JVM and
+        // stages 3-4 use llvm-libtool-darwin + x86sim xcodebuild. Clear that gate here.
+        def swiftExportTaskPrefixes = [
+            'org.jetbrains.kotlin.gradle.plugin.mpp.apple.swiftexport.tasks.GenerateSPMPackageFromSwiftExport',
+            'org.jetbrains.kotlin.gradle.plugin.mpp.apple.swiftexport.tasks.BuildSPMSwiftExportPackage',
+            'org.jetbrains.kotlin.gradle.plugin.mpp.apple.swiftexport.tasks.MergeStaticLibrariesTask',
+        ]
+        p.tasks.configureEach { t ->
+            def cls = t.class.name
+            if (swiftExportTaskPrefixes.any { cls.startsWith(it) }) {
+                t.setOnlyIf { true }
+            }
+        }
+    }
+}

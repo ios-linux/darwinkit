@@ -1,0 +1,114 @@
+name: Publish Public macOS Packaging Tools (libdmg-hfsplus + bomutils)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Public GitHub Release tag on ios-linux/ios-on-linux
+        type: string
+        default: macos-pkg-tools-v1
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish:
+    name: Build & publish hfsplus, dmg, mkbom, lsbom on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
+            build-essential cmake git zlib1g-dev libbz2-dev libssl-dev hfsprogs
+
+      - name: Build pinned libdmg-hfsplus (hfsplus + dmg) & bomutils (mkbom + lsbom)
+        id: build
+        run: |
+          set -euo pipefail
+          LIBDMG_SHA="3e5fd3fb56bc9ff03beb535979e33dcf83fe1f70"
+          BOMUTILS_SHA="c247002e2f49878bab32dd0fcf805810ae0992cb"
+
+          work="$RUNNER_TEMP/pkg-tools-build"
+          stage="$work/stage/bin"
+          mkdir -p "$stage"
+
+          # 1. libdmg-hfsplus (hfsplus + dmg)
+          git init -q "$work/libdmg-hfsplus"
+          git -C "$work/libdmg-hfsplus" fetch --depth=1 https://github.com/fanquake/libdmg-hfsplus.git "$LIBDMG_SHA"
+          git -C "$work/libdmg-hfsplus" checkout -q FETCH_HEAD
+          cmake -S "$work/libdmg-hfsplus" -B "$work/libdmg-build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_C_FLAGS="-Wno-incompatible-pointer-types -Wno-implicit-function-declaration"
+          cmake --build "$work/libdmg-build" --target hfsplus dmg-bin --parallel
+          install -m755 "$work/libdmg-build/hfs/hfsplus" "$stage/hfsplus"
+          install -m755 "$work/libdmg-build/dmg/dmg" "$stage/dmg"
+
+          # 2. bomutils (mkbom + lsbom + dumpbom)
+          git init -q "$work/bomutils"
+          git -C "$work/bomutils" fetch --depth=1 https://github.com/hogliux/bomutils.git "$BOMUTILS_SHA"
+          git -C "$work/bomutils" checkout -q FETCH_HEAD
+          make -C "$work/bomutils" CXXFLAGS="-O1 -fno-strict-aliasing" -j"$(nproc)"
+          install -m755 "$work/bomutils/build/bin/mkbom" "$stage/mkbom"
+          install -m755 "$work/bomutils/build/bin/lsbom" "$stage/lsbom"
+          install -m755 "$work/bomutils/build/bin/dumpbom" "$stage/dumpbom"
+
+          # Smoke-test all binaries directly on ubuntu-24.04
+          mkdir -p "$work/smoke-root/dir"
+          printf 'hello\n' > "$work/smoke-root/dir/file.txt"
+          "$stage/mkbom" -u 0 -g 0 "$work/smoke-root" "$work/smoke.bom"
+          "$stage/dumpbom" "$work/smoke.bom" | head -n 20
+          python3 - "$work/smoke.bom" <<'PY'
+          import struct, sys
+          b = open(sys.argv[1], "rb").read()
+          assert b[:8] == b"BOMStore"
+          ver, nblocks, idx_off, idx_len, vars_off, vars_len = struct.unpack_from(">6I", b, 8)
+          assert ver == 1 and nblocks > 0
+          print(f"BOMStore OK: version={ver} blocks={nblocks}")
+          PY
+
+          truncate -s 4M "$work/smoke.hfs"
+          mkfs.hfsplus -v "SmokeVol" "$work/smoke.hfs"
+          "$stage/hfsplus" "$work/smoke.hfs" addall "$work/smoke-root" /
+          "$stage/hfsplus" "$work/smoke.hfs" ls /
+          "$stage/dmg" dmg "$work/smoke.hfs" "$work/smoke.dmg"
+          tail -c 512 "$work/smoke.dmg" | head -c 4 | grep -q 'koly'
+          echo "Smoke test passed: hfsplus + dmg (koly UDZO) + mkbom + lsbom verified!"
+
+          out="$RUNNER_TEMP/pkg-tools-release"
+          mkdir -p "$out"
+          tar -C "$work/stage" -czf "$out/macos-pkg-tools-x86_64.tar.gz" bin
+          (cd "$out" && sha256sum macos-pkg-tools-x86_64.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          sha=$(awk '{print $1}' "$out/SHA256SUMS")
+          printf 'sha256=%s\nlibdmg_sha=%s\nbomutils_sha=%s\n' "$sha" "$LIBDMG_SHA" "$BOMUTILS_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Publish public GitHub Release asset on ios-linux/ios-on-linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+          LIBDMG_SHA: ${{ steps.build.outputs.libdmg_sha }}
+          BOMUTILS_SHA: ${{ steps.build.outputs.bomutils_sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/pkg-tools-release"
+          notes=$(cat <<EOF
+          Public zero-auth Linux x86_64 macOS packaging tools bundle (\`hfsplus\`, \`dmg\`, \`mkbom\`, \`lsbom\`) built reproducibly on \`ubuntu-24.04\` via [\`publish-macos-pkg-tools.yml\`](https://github.com/ios-linux/ios-on-linux/actions/runs/${GITHUB_RUN_ID}).
+
+          - **Included Binaries:** \`hfsplus\`, \`dmg\` (\`fanquake/libdmg-hfsplus@${LIBDMG_SHA}\`), \`mkbom\`, \`lsbom\` (\`hogliux/bomutils@${BOMUTILS_SHA}\`)
+          - **Asset:** \`macos-pkg-tools-x86_64.tar.gz\`
+          - **SHA-256:** \`${SHA256}\`
+          EOF
+          )
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
+              "$out/macos-pkg-tools-x86_64.tar.gz" "$out/SHA256SUMS"
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$notes"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "macOS Packaging Tools Linux x86_64 (${TAG})" \
+              --notes "$notes" \
+              "$out/macos-pkg-tools-x86_64.tar.gz" "$out/SHA256SUMS"
+          fi

@@ -1,0 +1,1155 @@
+{
+ "err-console-abc": {
+  "argv": [],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-console-nonrsd": {
+  "argv": [],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-console0": {
+  "argv": [],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-emptybid": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-emptybid-console": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-noyml": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift"
+  ]
+ },
+ "err-rsd-short": {
+  "argv": [],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-sudo": {
+  "argv": [],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-sym-nonrsd": {
+  "argv": [],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-tailnet-short": {
+  "argv": [],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-udid": {
+  "argv": [],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "err-unknown": {
+  "argv": [],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "lldb": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--suspended] [--no-kill-existing] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level minimal] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 4242]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-attach": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]"
+  ],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "lldb-attach-notrunning": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "pymobiledevice3 [lockdown] [info] [--udid] [U9]",
+   "pymobiledevice3 [mounter] [list] [--udid] [U9] [--userspace]",
+   "pymobiledevice3 [apps] [list] [--udid] [U9]",
+   "pymobiledevice3 [apps] [list] [--udid] [U9]",
+   "pymobiledevice3 [apps] [list] [--udid] [U9]"
+  ],
+  "frames": [],
+  "rc": 2,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "lldb-cmds": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--suspended] [--no-kill-existing] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level complete] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 4242] [-o] [breakpoint set -n main] [-o] [continue]",
+   "lldb env PYTHONHOME=/opt/py312 LD_LIBRARY_PATH=/opt/py312/lib"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-mount": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [mounter] [mount-personalized] [--userspace] [W/ddi/Restore/022-20190-411.dmg] [W/ddi/Restore/Firmware/022-20190-411.dmg.trustcache] [W/ddi/Restore/BuildManifest.plist]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--suspended] [--no-kill-existing] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level minimal] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 4242]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-mount-fail": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [mounter] [mount-personalized] [--userspace] [W/ddi/Restore/022-20190-411.dmg] [W/ddi/Restore/Firmware/022-20190-411.dmg.trustcache] [W/ddi/Restore/BuildManifest.plist]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-nosym": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [developer] [fetch-symbols] [download] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc] [--userspace]",
+   "ipsw [dyld] [info] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc/a/b/dyld_shared_cache_arm64e] [--dylibs]",
+   "ipsw [dyld] [extract] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc/a/b/dyld_shared_cache_arm64e] [libswiftCore.dylib] [--slide] [-o] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/Symbols/usr/lib/swift]",
+   "ipsw [dyld] [extract] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc/a/b/dyld_shared_cache_arm64e] [libobjc.A.dylib] [--slide] [-o] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/Symbols/usr/lib]",
+   "ipsw [dyld] [extract] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc/a/b/dyld_shared_cache_arm64e] [libswiftFoundation.dylib] [--slide] [-o] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/Symbols/usr/lib/swift]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--suspended] [--no-kill-existing] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level minimal] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 4242]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-notinstalled": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-rc": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--suspended] [--no-kill-existing] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level minimal] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 4242]"
+  ],
+  "frames": [],
+  "rc": 5,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-rc-running": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level minimal] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 777]"
+  ],
+  "frames": [],
+  "rc": 5,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-running": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level minimal] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 777]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-shadow": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--suspended] [--no-kill-existing] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level minimal] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [settings set target.sdk-path \"W/home/.config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 4242]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-sudo": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [mounter] [list]",
+   "pymobiledevice3 [mounter] [list]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [lockdown] [start-tunnel]",
+   "pymobiledevice3 [lockdown] [start-tunnel]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "sudo [env] [PATH=W/tc/usr/bin:W/home/.local/bin:W/pathbin:W/tc/usr/bin:/usr/bin:/bin:/usr/local/bin] [W/home/pymobile3-venv/bin/pymobiledevice3] [developer] [debugserver] [lldb] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123] [--lldb-command] [TMP]",
+   "pymobiledevice3 [developer] [debugserver] [lldb] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123] [--lldb-command] [TMP]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-sudo-cmds": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "pymobiledevice3 [lockdown] [info]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [mounter] [list]",
+   "pymobiledevice3 [mounter] [list]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [lockdown] [start-tunnel]",
+   "pymobiledevice3 [lockdown] [start-tunnel]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "sudo [env] [PATH=W/tc/usr/bin:W/home/.local/bin:W/pathbin:W/tc/usr/bin:/usr/bin:/bin:/usr/local/bin] [W/home/pymobile3-venv/bin/pymobiledevice3] [developer] [debugserver] [lldb] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123] [--lldb-command] [TMP] [-c] [bt] [-c] [c]",
+   "pymobiledevice3 [developer] [debugserver] [lldb] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123] [--lldb-command] [TMP] [-c] [bt] [-c] [c]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "lldb-sudo-mount": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [mounter] [list]",
+   "pymobiledevice3 [mounter] [list]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [mounter] [mount-personalized] [W/ddi/Restore/022-20190-411.dmg] [W/ddi/Restore/Firmware/022-20190-411.dmg.trustcache] [W/ddi/Restore/BuildManifest.plist]",
+   "pymobiledevice3 [mounter] [mount-personalized] [W/ddi/Restore/022-20190-411.dmg] [W/ddi/Restore/Firmware/022-20190-411.dmg.trustcache] [W/ddi/Restore/BuildManifest.plist]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [lockdown] [start-tunnel]",
+   "pymobiledevice3 [lockdown] [start-tunnel]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "sudo [env] [PATH=W/tc/usr/bin:W/home/.local/bin:W/pathbin:W/tc/usr/bin:/usr/bin:/bin:/usr/local/bin] [W/home/pymobile3-venv/bin/pymobiledevice3] [developer] [debugserver] [lldb] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123] [--lldb-command] [TMP]",
+   "pymobiledevice3 [developer] [debugserver] [lldb] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123] [--lldb-command] [TMP]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "lldb-sudo-nosym": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "pymobiledevice3 [lockdown] [info]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [mounter] [list]",
+   "pymobiledevice3 [mounter] [list]",
+   "sudo [W/home/pymobile3-venv/bin/pymobiledevice3] [lockdown] [start-tunnel]",
+   "pymobiledevice3 [lockdown] [start-tunnel]",
+   "pymobiledevice3 [developer] [fetch-symbols] [download] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc] [--rsd] [fd00::1] [50123]",
+   "ipsw [dyld] [info] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc/a/b/dyld_shared_cache_arm64e] [--dylibs]",
+   "ipsw [dyld] [extract] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc/a/b/dyld_shared_cache_arm64e] [libswiftCore.dylib] [--slide] [-o] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/Symbols/usr/lib/swift]",
+   "ipsw [dyld] [extract] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc/a/b/dyld_shared_cache_arm64e] [libobjc.A.dylib] [--slide] [-o] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/Symbols/usr/lib]",
+   "ipsw [dyld] [extract] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/dsc/a/b/dyld_shared_cache_arm64e] [libswiftFoundation.dylib] [--slide] [-o] [W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)/Symbols/usr/lib/swift]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "sudo [env] [PATH=W/tc/usr/bin:W/home/.local/bin:W/pathbin:W/tc/usr/bin:/usr/bin:/bin:/usr/local/bin] [W/home/pymobile3-venv/bin/pymobiledevice3] [developer] [debugserver] [lldb] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123] [--lldb-command] [TMP]",
+   "pymobiledevice3 [developer] [debugserver] [lldb] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50123] [--lldb-command] [TMP]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "network": {
+  "argv": [
+   "xtool [devices] [--network]",
+   "xtool [dev] [build]",
+   "xtool [install] [--network] [xtool/Demo.app]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "network-udid": {
+  "argv": [
+   "xtool [devices] [--network]",
+   "xtool [dev] [build]",
+   "xtool [install] [--network] [--udid] [U9] [xtool/Demo.app]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "rsd": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-console": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--stream] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [proclist] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-console-appsbad": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-console-ctrlc": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--stream] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 130,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-console-eq": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--stream] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [proclist] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-console-fail": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--stream] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 7,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-console-nopid": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--stream] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-console-notinstalled": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-console-sym": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--stream] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [proclist] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [crash] [pull] [pulled] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  [unreadable frame]",
+   "  1  ?  ?",
+   "  2  DemoApp  [unreadable imageOffset]",
+   "  3  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]"
+  ],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "pulled/DemoApp-2026-12-01.ips",
+   "pulled/DemoApp-2026-12-02.ips",
+   "pulled/Other-2026-12-01.ips"
+  ]
+ },
+ "rsd-install-fail": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 3,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-launch-fail": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 3,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-sym-app": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [crash] [pull] [pulled] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  [unreadable frame]",
+   "  1  ?  ?",
+   "  2  DemoApp  [unreadable imageOffset]",
+   "  3  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]"
+  ],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "pulled/DemoApp-2026-12-01.ips",
+   "pulled/DemoApp-2026-12-02.ips",
+   "pulled/Other-2026-12-01.ips"
+  ]
+ },
+ "rsd-sym-badpkg": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/crashes] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-sym-default": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [crash] [pull] [./crash-TS] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  [unreadable frame]",
+   "  1  ?  ?",
+   "  2  DemoApp  [unreadable imageOffset]",
+   "  3  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]"
+  ],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "crash-TS/DemoApp-2026-12-01.ips",
+   "crash-TS/DemoApp-2026-12-02.ips",
+   "crash-TS/Other-2026-12-01.ips"
+  ]
+ },
+ "rsd-sym-eq": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [crash] [pull] [pulled] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  [unreadable frame]",
+   "  1  ?  ?",
+   "  2  DemoApp  [unreadable imageOffset]",
+   "  3  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]"
+  ],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "pulled/DemoApp-2026-12-01.ips",
+   "pulled/DemoApp-2026-12-02.ips",
+   "pulled/Other-2026-12-01.ips"
+  ]
+ },
+ "rsd-sym-ipa": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.ipa] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [crash] [pull] [pulled] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  [unreadable frame]",
+   "  1  ?  ?",
+   "  2  DemoApp  [unreadable imageOffset]",
+   "  3  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]"
+  ],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "pulled/DemoApp-2026-12-01.ips",
+   "pulled/DemoApp-2026-12-02.ips",
+   "pulled/Other-2026-12-01.ips"
+  ]
+ },
+ "rsd-sym-none": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [crash] [pull] [pulled] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "rsd-sym-other": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [crash] [pull] [pulled] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]"
+  ],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "pulled/Other-2026-12-01.ips"
+  ]
+ },
+ "rsd-sym-pullfail": {
+  "argv": [
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::1] [50000]",
+   "pymobiledevice3 [crash] [pull] [pulled] [--rsd] [fd00::1] [50000]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "tailnet": {
+  "argv": [
+   "sudo [-v]",
+   "python [ROOT/tools/dev/device/tailnet.py] [00008140-ABC] [100.64.0.9] [scan] [3600]",
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.app] [--rsd] [fd00::2] [61001]",
+   "pymobiledevice3 [developer] [core-device] [launch-application] [com.example.Demo] [] [--rsd] [fd00::2] [61001]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "tailnet-console-sym": {
+  "argv": [
+   "sudo [-v]",
+   "python [ROOT/tools/dev/device/tailnet.py] [00008140-ABC] [100.64.0.9] [scan] [3600]",
+   "pymobiledevice3 [apps] [install] [W/pkg/DemoApp.ipa] [--rsd] [fd00::2] [61001]",
+   "pymobiledevice3 [apps] [list] [--rsd] [fd00::2] [61001]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--stream] [--rsd] [fd00::2] [61001]",
+   "pymobiledevice3 [developer] [dvt] [proclist] [--rsd] [fd00::2] [61001]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--rsd] [fd00::2] [61001]",
+   "pymobiledevice3 [crash] [pull] [pulled] [--rsd] [fd00::2] [61001]"
+  ],
+  "frames": [
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  [unreadable frame]",
+   "  1  ?  ?",
+   "  2  DemoApp  [unreadable imageOffset]",
+   "  3  DemoApp  appfunc+0x0 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+8",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]",
+   "  2  DemoApp  appmain+0x18 [resolved locally]",
+   "  3  DemoApp  appmain+0xe8 [resolved locally]",
+   "  0  libsystem_kernel.dylib  mach_msg_trap+4",
+   "  1  DemoApp  appfunc+0x0 [resolved locally]"
+  ],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "pulled/DemoApp-2026-12-01.ips",
+   "pulled/DemoApp-2026-12-02.ips",
+   "pulled/Other-2026-12-01.ips"
+  ]
+ },
+ "tailnet-nosudo": {
+  "argv": [
+   "sudo [-v]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "tailnet-tunnelfail": {
+  "argv": [
+   "sudo [-v]",
+   "python [ROOT/tools/dev/device/tailnet.py] [00008140-ABC] [100.64.0.9] [scan] [3600]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "usb": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "xtool [install] [xtool/Demo.app]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "usb-build-fail": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]"
+  ],
+  "frames": [],
+  "rc": 4,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "usb-devices-fail": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]"
+  ],
+  "frames": [],
+  "rc": 5,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "usb-icon": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "actool [W/proj/Sources/Demo/Assets.xcassets] [--compile] [xtool/Demo.app] [--platform] [iphoneos] [--app-icon] [AppIcon] [--minimum-deployment-target] [17.0] [--output-partial-info-plist] [TMP/icon.plist] [--output-format] [human-readable-text]",
+   "xtool [install] [xtool/Demo.app]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "Sources/Demo/Assets.xcassets/AppIcon.appiconset/Contents.json",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleIcons\": {\"CFBundlePrimaryIcon\": {\"CFBundleIconName\": \"AppIcon\"}}, \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "usb-icon-alt": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "actool [W/proj/Sources/Demo/Assets.xcassets] [--compile] [xtool/Demo.app] [--platform] [iphoneos] [--app-icon] [AppIcon] [--alternate-app-icon] [\"Dark] [--include-all-app-icons] [--minimum-deployment-target] [17.0] [--output-partial-info-plist] [TMP/icon.plist] [--output-format] [human-readable-text]",
+   "pymobiledevice3 [lockdown] [info]",
+   "pymobiledevice3 [mounter] [list] [--userspace]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [dvt] [pkill] [--bundle] [XTL-AB12.com.example.Demo] [--userspace]",
+   "xtool [install] [xtool/Demo.app]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [apps] [list]",
+   "pymobiledevice3 [developer] [debugserver] [start-server] [--local-port] [PORT] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [process-id-for-bundle-id] [XTL-AB12.com.example.Demo] [--userspace]",
+   "pymobiledevice3 [developer] [dvt] [launch] [XTL-AB12.com.example.Demo] [--suspended] [--no-kill-existing] [--userspace]",
+   "lldb [-o] [settings set target.memory-module-load-level minimal] [-o] [platform select remote-ios --sysroot \"W/home/.cache/omarchy-apple-dev/DeviceSupport/27.0 (24A100)\"] [-o] [target create \"W/proj/xtool/Demo.app/Demo\"] [-o] [script lldb.target.module[0].SetPlatformFileSpec(lldb.SBFileSpec(\"/private/var/containers/Bundle/Application/X/Demo.app/Demo\"))] [-o] [script lldb.debugger.SetAsync(True)] [-o] [process connect connect://127.0.0.1:PORT] [-o] [script import time; ok = any(lldb.target.GetProcess().IsValid() or time.sleep(0.1) for _ in range(100)); ok or lldb.debugger.HandleCommand('quit 1'); assert ok, 'process connect: no debugserver connection'] [-o] [script lldb.debugger.SetAsync(False)] [-o] [process attach --pid 4242]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "Sources/Demo/Assets.xcassets/AppIcon.appiconset/Contents.json",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleIcons\": {\"CFBundlePrimaryIcon\": {\"CFBundleIconName\": \"AppIcon\"}}, \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "usb-install-fail": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "xtool [install] [xtool/Demo.app]"
+  ],
+  "frames": [],
+  "rc": 3,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "usb-noapp": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]"
+  ],
+  "frames": [],
+  "rc": 1,
+  "tree": [
+   "Package.swift",
+   "xtool.yml"
+  ]
+ },
+ "usb-notpaired": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "xtool [install] [xtool/Demo.app]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "usb-nousb": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "xtool [install] [xtool/Demo.app]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ },
+ "usb-udid": {
+  "argv": [
+   "pymobiledevice3 [lockdown] [info]",
+   "xtool [devices]",
+   "xtool [dev] [build]",
+   "xtool [install] [--udid] [U9] [xtool/Demo.app]"
+  ],
+  "frames": [],
+  "rc": 0,
+  "tree": [
+   "Package.swift",
+   "xtool.yml",
+   "xtool/Demo.app/Demo",
+   "xtool/Demo.app/Info.plist",
+   "{\"CFBundleExecutable\": \"Demo\", \"CFBundleSupportedPlatforms\": [\"iPhoneOS\"], \"MinimumOSVersion\": \"17.0\"}"
+  ]
+ }
+}

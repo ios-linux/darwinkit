@@ -1,0 +1,2 @@
+Test session results: <W>/R.xcresult
+Test Execute Succeeded

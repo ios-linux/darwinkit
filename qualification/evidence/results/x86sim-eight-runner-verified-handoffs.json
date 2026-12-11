@@ -1,0 +1,307 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584",
+  "qualification": "verified",
+  "scope": "Component handoff only",
+  "successful_receipts": [
+    {
+      "id": 145226178633,
+      "name": "runtime (runner 1)",
+      "receipt": {
+        "completed_at": "2026-12-04T17:20:59Z",
+        "conclusion": "success",
+        "started_at": "2026-12-04T17:20:40Z"
+      }
+    },
+    {
+      "id": 145226179191,
+      "name": "runtime (runner 2)",
+      "receipt": {
+        "completed_at": "2026-12-04T17:20:48Z",
+        "conclusion": "success",
+        "started_at": "2026-12-04T17:20:38Z"
+      }
+    },
+    {
+      "id": 145226179088,
+      "name": "runtime (runner 3)",
+      "receipt": {
+        "completed_at": "2026-12-04T17:20:56Z",
+        "conclusion": "success",
+        "started_at": "2026-12-04T17:20:36Z"
+      }
+    },
+    {
+      "id": 145226179085,
+      "name": "runtime (runner 4)",
+      "receipt": {
+        "completed_at": "2026-12-04T17:20:52Z",
+        "conclusion": "success",
+        "started_at": "2026-12-04T17:20:39Z"
+      }
+    },
+    {
+      "id": 145226178952,
+      "name": "runtime (runner 5)",
+      "receipt": {
+        "completed_at": "2026-12-04T17:20:39Z",
+        "conclusion": "success",
+        "started_at": "2026-12-04T17:20:36Z"
+      }
+    },
+    {
+      "id": 145226179010,
+      "name": "runtime (runner 6)",
+      "receipt": {
+        "completed_at": "2026-12-04T17:20:48Z",
+        "conclusion": "success",
+        "started_at": "2026-12-04T17:20:38Z"
+      }
+    },
+    {
+      "id": 145226179151,
+      "name": "runtime (runner 7)",
+      "receipt": {
+        "completed_at": "2026-12-04T17:21:08Z",
+        "conclusion": "success",
+        "started_at": "2026-12-04T17:20:37Z"
+      }
+    },
+    {
+      "id": 145226179037,
+      "name": "runtime (runner 8)",
+      "receipt": {
+        "completed_at": "2026-12-04T17:20:41Z",
+        "conclusion": "success",
+        "started_at": "2026-12-04T17:20:36Z"
+      }
+    }
+  ],
+  "synchronized_native_execution": "verified",
+  "native_execution": {
+    "artifacts": [
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584/artifacts/15869586250",
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584/artifacts/15869069196",
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584/artifacts/15870555541",
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584/artifacts/15869770688",
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584/artifacts/15868154248",
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584/artifacts/15869730748",
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584/artifacts/15870930053",
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385941584/artifacts/15869846908"
+    ],
+    "sample_screenshot": "evidence/screenshots/ubuntu-eight-runner-native-after.png",
+    "guest_count": 8,
+    "configuration": "Eight standard Ubuntu x86-64 runners with one software-composited iOS 27.2 guest each",
+    "readiness_spread_seconds": 631.0,
+    "tap_state_overlap_seconds": 0.198181,
+    "interaction_overlap_seconds": 0.306074,
+    "rounded_runner_minutes": 200,
+    "samples": [
+      {
+        "slot": 1,
+        "runner_hash": "8ef691f6242023fd9db094d530ca8c82fdd4b417d275ab79bb0362d00708862f",
+        "source_hash": "7d4044c5fd10ec95aac8ead7c4246c14e59a0c02b18ae27c3315d96eda957e6f",
+        "guest_ready_at": "2026-12-04T17:31:24Z",
+        "fixture_state": "native-ready",
+        "earliest_start_utc": "2026-12-04T17:43:15+00:00",
+        "started_utc": "2026-12-04T17:43:15.043513+00:00",
+        "finished_utc": "2026-12-04T17:43:15.388406+00:00",
+        "tap_seconds": 0.237,
+        "screenshot_seconds": 0.1073,
+        "fixture_result": {
+          "execution": "real-ios-guest",
+          "loopback_auth": "verified",
+          "outside_bundle": "denied",
+          "driver": "ios_x86sim",
+          "device": "qualification",
+          "interaction": "Qualification count: 0 -> 1",
+          "excluded_ocr_nodes_in_initial_tree": 0
+        },
+        "runtime_fetch_step_seconds": 244.0,
+        "post_workload_host_available_mib": 11132,
+        "job_seconds": 1448,
+        "artifact_id": "15869586250"
+      },
+      {
+        "slot": 2,
+        "runner_hash": "d28264d7748c5bbbdb669a3822c9cbd476e00ad95a03acccbb848f023144ac87",
+        "source_hash": "7d4044c5fd10ec95aac8ead7c4246c14e59a0c02b18ae27c3315d96eda957e6f",
+        "guest_ready_at": "2026-12-04T17:31:36Z",
+        "fixture_state": "native-ready",
+        "earliest_start_utc": "2026-12-04T17:43:15+00:00",
+        "started_utc": "2026-12-04T17:43:15.046022+00:00",
+        "finished_utc": "2026-12-04T17:43:15.400019+00:00",
+        "tap_seconds": 0.24,
+        "screenshot_seconds": 0.114,
+        "fixture_result": {
+          "execution": "real-ios-guest",
+          "loopback_auth": "verified",
+          "outside_bundle": "denied",
+          "driver": "ios_x86sim",
+          "device": "qualification",
+          "interaction": "Qualification count: 0 -> 1",
+          "excluded_ocr_nodes_in_initial_tree": 0
+        },
+        "runtime_fetch_step_seconds": 243.0,
+        "post_workload_host_available_mib": 12409,
+        "job_seconds": 1446,
+        "artifact_id": "15869069196",
+        "pre_start_recovery": {
+          "start_utc": "2026-12-04T17:41:49.782385+00:00",
+          "reason": "fixture_absent_from_native_snapshot",
+          "ready_utc": "2026-12-04T17:41:52.100403+00:00",
+          "recovered_count": 0
+        }
+      },
+      {
+        "slot": 3,
+        "runner_hash": "4c3a7d29a071e459837525d85423046172b1b80c55dd590e2d1ec0b5545ab46f",
+        "source_hash": "7d4044c5fd10ec95aac8ead7c4246c14e59a0c02b18ae27c3315d96eda957e6f",
+        "guest_ready_at": "2026-12-04T17:33:34Z",
+        "fixture_state": "native-ready",
+        "earliest_start_utc": "2026-12-04T17:43:15+00:00",
+        "started_utc": "2026-12-04T17:43:15.058023+00:00",
+        "finished_utc": "2026-12-04T17:43:15.478235+00:00",
+        "tap_seconds": 0.285,
+        "screenshot_seconds": 0.1341,
+        "fixture_result": {
+          "execution": "real-ios-guest",
+          "loopback_auth": "verified",
+          "outside_bundle": "denied",
+          "driver": "ios_x86sim",
+          "device": "qualification",
+          "interaction": "Qualification count: 0 -> 1",
+          "excluded_ocr_nodes_in_initial_tree": 0
+        },
+        "runtime_fetch_step_seconds": 307.0,
+        "post_workload_host_available_mib": 12048,
+        "job_seconds": 1449,
+        "artifact_id": "15870555541"
+      },
+      {
+        "slot": 4,
+        "runner_hash": "c450e6010268e94d5c8118f7161c9705af2c2f2ac1dc3f8cc0d930449991a05e",
+        "source_hash": "7d4044c5fd10ec95aac8ead7c4246c14e59a0c02b18ae27c3315d96eda957e6f",
+        "guest_ready_at": "2026-12-04T17:32:00Z",
+        "fixture_state": "native-ready",
+        "earliest_start_utc": "2026-12-04T17:43:15+00:00",
+        "started_utc": "2026-12-04T17:43:15.044494+00:00",
+        "finished_utc": "2026-12-04T17:43:15.403602+00:00",
+        "tap_seconds": 0.249,
+        "screenshot_seconds": 0.11,
+        "fixture_result": {
+          "execution": "real-ios-guest",
+          "loopback_auth": "verified",
+          "outside_bundle": "denied",
+          "driver": "ios_x86sim",
+          "device": "qualification",
+          "interaction": "Qualification count: 0 -> 1",
+          "excluded_ocr_nodes_in_initial_tree": 0
+        },
+        "runtime_fetch_step_seconds": 244.0,
+        "post_workload_host_available_mib": 12178,
+        "job_seconds": 1443,
+        "artifact_id": "15869770688"
+      },
+      {
+        "slot": 5,
+        "runner_hash": "cc0276b08658f3a7675352ac19baab65b028a73a31740002132353eaae303f8f",
+        "source_hash": "7d4044c5fd10ec95aac8ead7c4246c14e59a0c02b18ae27c3315d96eda957e6f",
+        "guest_ready_at": "2026-12-04T17:41:35Z",
+        "fixture_state": "native-ready",
+        "earliest_start_utc": "2026-12-04T17:43:15+00:00",
+        "started_utc": "2026-12-04T17:43:15.059487+00:00",
+        "finished_utc": "2026-12-04T17:43:15.534202+00:00",
+        "tap_seconds": 0.283,
+        "screenshot_seconds": 0.1763,
+        "fixture_result": {
+          "execution": "real-ios-guest",
+          "loopback_auth": "verified",
+          "outside_bundle": "denied",
+          "driver": "ios_x86sim",
+          "device": "qualification",
+          "interaction": "Qualification count: 0 -> 1",
+          "excluded_ocr_nodes_in_initial_tree": 0
+        },
+        "runtime_fetch_step_seconds": 926.0,
+        "post_workload_host_available_mib": 10500,
+        "job_seconds": 1445,
+        "artifact_id": "15868154248"
+      },
+      {
+        "slot": 6,
+        "runner_hash": "4711f6bcbb466d4d144b36214f775c03ba6421d6efc4be01ffefc9e34ccc0822",
+        "source_hash": "7d4044c5fd10ec95aac8ead7c4246c14e59a0c02b18ae27c3315d96eda957e6f",
+        "guest_ready_at": "2026-12-04T17:31:04Z",
+        "fixture_state": "native-ready",
+        "earliest_start_utc": "2026-12-04T17:43:15+00:00",
+        "started_utc": "2026-12-04T17:43:15.046951+00:00",
+        "finished_utc": "2026-12-04T17:43:15.399490+00:00",
+        "tap_seconds": 0.24,
+        "screenshot_seconds": 0.1121,
+        "fixture_result": {
+          "execution": "real-ios-guest",
+          "loopback_auth": "verified",
+          "outside_bundle": "denied",
+          "driver": "ios_x86sim",
+          "device": "qualification",
+          "interaction": "Qualification count: 0 -> 1",
+          "excluded_ocr_nodes_in_initial_tree": 0
+        },
+        "runtime_fetch_step_seconds": 244.0,
+        "post_workload_host_available_mib": 11262,
+        "job_seconds": 1444,
+        "artifact_id": "15869730748"
+      },
+      {
+        "slot": 7,
+        "runner_hash": "2b0032c9f5706a376ea14752964e19918480197790b1ae4ca5f0d3a356342dd9",
+        "source_hash": "7d4044c5fd10ec95aac8ead7c4246c14e59a0c02b18ae27c3315d96eda957e6f",
+        "guest_ready_at": "2026-12-04T17:32:08Z",
+        "fixture_state": "native-ready",
+        "earliest_start_utc": "2026-12-04T17:43:15+00:00",
+        "started_utc": "2026-12-04T17:43:15.050792+00:00",
+        "finished_utc": "2026-12-04T17:43:15.461696+00:00",
+        "tap_seconds": 0.273,
+        "screenshot_seconds": 0.1373,
+        "fixture_result": {
+          "execution": "real-ios-guest",
+          "loopback_auth": "verified",
+          "outside_bundle": "denied",
+          "driver": "ios_x86sim",
+          "device": "qualification",
+          "interaction": "Qualification count: 0 -> 1",
+          "excluded_ocr_nodes_in_initial_tree": 0
+        },
+        "runtime_fetch_step_seconds": 310.0,
+        "post_workload_host_available_mib": 11605,
+        "job_seconds": 1447,
+        "artifact_id": "15870930053"
+      },
+      {
+        "slot": 8,
+        "runner_hash": "e3c36dbb58dea2916011a54c9b04dbf76f710fb91947314b86cd02ea4f252d23",
+        "source_hash": "7d4044c5fd10ec95aac8ead7c4246c14e59a0c02b18ae27c3315d96eda957e6f",
+        "guest_ready_at": "2026-12-04T17:37:45Z",
+        "fixture_state": "native-ready",
+        "earliest_start_utc": "2026-12-04T17:43:15+00:00",
+        "started_utc": "2026-12-04T17:43:15.082332+00:00",
+        "finished_utc": "2026-12-04T17:43:15.632006+00:00",
+        "tap_seconds": 0.349,
+        "screenshot_seconds": 0.1996,
+        "fixture_result": {
+          "execution": "real-ios-guest",
+          "loopback_auth": "verified",
+          "outside_bundle": "denied",
+          "driver": "ios_x86sim",
+          "device": "qualification",
+          "interaction": "Qualification count: 0 -> 1",
+          "excluded_ocr_nodes_in_initial_tree": 0
+        },
+        "runtime_fetch_step_seconds": 273.0,
+        "post_workload_host_available_mib": 12007,
+        "job_seconds": 1446,
+        "artifact_id": "15869846908"
+      }
+    ]
+  }
+}

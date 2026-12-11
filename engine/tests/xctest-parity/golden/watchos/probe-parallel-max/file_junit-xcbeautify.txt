@@ -1,0 +1,15 @@
+<testsuites name="PARALLEL_TESTS" tests="7" failures="1">
+    <testsuite name="LogicProbe" tests="4" failures="1">
+        <testcase classname="LogicProbe" name="testConfiguration" time="<T>" />
+        <testcase classname="LogicProbe" name="testFails">
+            <failure message="Parallel test failed" />
+        </testcase>
+        <testcase classname="LogicProbe" name="testPasses" time="<T>" />
+        <testcase classname="LogicProbe" name="testSlowish" time="<T>" />
+    </testsuite>
+    <testsuite name="LogicSecond" tests="3" failures="0">
+        <testcase classname="LogicSecond" name="testOne" time="<T>" />
+        <testcase classname="LogicSecond" name="testThree" time="<T>" />
+        <testcase classname="LogicSecond" name="testTwo" time="<T>" />
+    </testsuite>
+</testsuites>

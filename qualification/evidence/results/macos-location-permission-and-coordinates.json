@@ -1,0 +1,38 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47361542711",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47361542711/artifacts/15854368524"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2",
+  "denied": {
+    "status": 2
+  },
+  "authorized": {
+    "status": 4
+  },
+  "coordinates": [
+    {
+      "requested": [
+        37.42,
+        -122.08
+      ],
+      "observed": {
+        "longitude": -122.08,
+        "latitude": 37.42
+      },
+      "observed_after_seconds": 4.3064
+    },
+    {
+      "requested": [
+        37.43,
+        -122.07
+      ],
+      "observed": {
+        "longitude": -122.07,
+        "latitude": 37.43
+      },
+      "observed_after_seconds": 1.0165
+    }
+  ]
+}

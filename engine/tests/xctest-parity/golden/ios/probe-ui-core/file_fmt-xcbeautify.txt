@@ -1,0 +1,22 @@
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeUITests.xctest' started at <DATE>.
+Test Suite 'UIInteractionTests' started at <DATE>.
+    ✔ UIInteractionTests testTapsAndGestures] (<T> seconds)
+    ✔ UIInteractionTests testTyping] (<T> seconds)
+Test Suite 'UIInteractionTests' passed at <DATE>.
+Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'UIQueryTests' started at <DATE>.
+    ✔ UIQueryTests testDebugDescription] (<T> seconds)
+    ✖ UIQueryTests testMultipleMatchesFails], Failed to get matching snapshot: Find single matching element. Multiple matching elements found for <XCUIElementQuery: <ADDR>>.
+    ✖ UIQueryTests testNoMatchFails], Failed to tap "noSuchButton" Button: No matches found for Elements matching predicate '"noSuchButton" IN identifiers' from input {(
+    ✔ UIQueryTests testQueriesAndProperties] (<T> seconds)
+    ✖ UIQueryTests testWaitFails], XCTAssertTrue failed - element never shows
+    ✔ UIQueryTests testWaits] (<T> seconds)
+Test Suite 'UIQueryTests' failed at <DATE>.
+Executed 6 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeUITests.xctest' failed at <DATE>.
+Executed 8 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+Executed 8 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

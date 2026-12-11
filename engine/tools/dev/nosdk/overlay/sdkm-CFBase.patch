@@ -1,0 +1,11 @@
+--- a/CFBase.h
++++ b/CFBase.h
+@@ -92,7 +92,7 @@
+ 
+ #if !defined(__MACTYPES__)
+ #if !defined(_OS_OSTYPES_H)
+-    typedef unsigned char           Boolean;
++    typedef _Bool Boolean; /* imports as Swift Bool, as on Apple's SDK */
+     typedef unsigned char           UInt8;
+     typedef signed char             SInt8;
+     typedef unsigned short          UInt16;

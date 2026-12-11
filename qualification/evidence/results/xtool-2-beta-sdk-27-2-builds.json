@@ -1,0 +1,23 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362455917",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362455917/artifacts/15856595261"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu x86-64 and privately staged Xcode 27.2 SDK",
+  "version": "xtool 2.0.0-beta.2",
+  "fixtures": {
+    "xtool-probe": {
+      "build_seconds": 75.42,
+      "platform": "iossimulator",
+      "architecture": "arm64",
+      "sdk": "27.2"
+    },
+    "swiftui": {
+      "build_seconds": 42.53,
+      "platform": "iossimulator",
+      "architecture": "arm64",
+      "sdk": "27.2"
+    }
+  }
+}

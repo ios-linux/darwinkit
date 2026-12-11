@@ -1,0 +1,13 @@
+[submodule "engine/external/darling"]
+	path = engine/external/darling
+	url = https://github.com/ios-linux/darling.git
+	branch = x86sim-eeca5e9e
+[submodule "engine/external/metal2vulkan"]
+	path = engine/external/metal2vulkan
+	url = https://github.com/ios-linux/metal2vulkan.git
+	branch = x86sim
+	sync = merge
+[submodule "engine/external/dynarmic"]
+	path = engine/external/dynarmic
+	url = https://github.com/ios-linux/dynarmic.git
+	branch = x86sim

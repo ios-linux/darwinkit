@@ -1,0 +1,13 @@
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+    ✔ LogicTests testSort] (<T> seconds)
+Test Suite 'LogicTests' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Test Execute Succeeded
+Testing started

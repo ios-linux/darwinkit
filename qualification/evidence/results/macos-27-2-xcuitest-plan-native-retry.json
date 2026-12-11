@@ -1,0 +1,27 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453588460",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453588460/artifacts/15903178371",
+  "qualification": "verified",
+  "host": "Standard macOS ARM64 with Xcode 27.2 build 27B52 and iOS 27.2 build 24B8117",
+  "source_manifest_sha256": "ab7bc11e29cb3c4a2892acc1a118b2975a93a734c86afe3684ffe56da4e66334",
+  "test_plan_format_version": 2,
+  "configurations": ["Stable", "Retry"],
+  "build_seconds": 164.3,
+  "job_occupancy_seconds": 602,
+  "stable_selection": {
+    "process": 10443,
+    "verdict": "passed",
+    "case_seconds": 20.563,
+    "command_seconds": 82.03
+  },
+  "retry_selection": {
+    "command_seconds": 30.72,
+    "attempts": [
+      {"process": 12437, "verdict": "failed", "assertion": "QUALIFICATION_PLAN_FIRST_ATTEMPT", "case_seconds": 1.404},
+      {"process": 12964, "verdict": "passed", "case_seconds": 0.401}
+    ],
+    "first_attempt_relaunch_verified": true,
+    "test_runner_data_persisted": true
+  },
+  "evidence_scope": "The test runner read the Stable marker and the first attempt PID marker inside the guest. Two distinct XCTest runner PIDs were also recorded independently by Xcode. This result covers the Apple reference."
+}

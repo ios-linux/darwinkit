@@ -1,0 +1,39 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47426199501",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47426199501/artifacts/15895146620",
+  "qualification": "failed",
+  "runner": "standard ubuntu-24.04 x86-64, four vCPUs",
+  "simulator": "x86Sim v0.11.0, iOS 27.2, iPhone 17 Pro, software compositing",
+  "memory_max_bytes": 13958643712,
+  "admission_min_free_mb": 5120,
+  "admission_max_load": 16.0,
+  "zram": {
+    "algorithm": "zstd",
+    "capacity_gib": 8,
+    "resident_limit_gib": 3,
+    "active_swap_kib_before_release": 104116
+  },
+  "simultaneously_running_guests": 5,
+  "peer_home_wait_seconds": [
+    324.32,
+    436.47,
+    468.48,
+    544.58
+  ],
+  "peer_install_seconds": [
+    54.73,
+    75.2,
+    72.11,
+    120.0
+  ],
+  "last_peer_install_exit": 124,
+  "load_after_all_five_home": 21.47,
+  "load_at_failure": 39.05,
+  "memory_current_bytes_at_failure": 12913434624,
+  "kernel_oom_evidence": "No matching event in the saved kernel log.",
+  "simultaneous_authenticated_interactions_verified": 0,
+  "cleanup": {
+    "peer_stop_confirmations": 4,
+    "zram_removal": "swapoff and reset advanced to the hot_remove write, which returned No such device. Final inactive swap and absent device were not recorded."
+  }
+}

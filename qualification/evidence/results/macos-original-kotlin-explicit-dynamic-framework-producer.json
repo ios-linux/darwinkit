@@ -1,0 +1,17 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47421695261",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47421695261/artifacts/15890076246",
+  "framework_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47421695261/artifacts/15889341580",
+  "qualification": "verified",
+  "scope": "Export of the original Kotlin framework after scoping dynamic linkage to this producer",
+  "runner": "standard GitHub Actions macOS ARM64",
+  "xcode_build": "27B52",
+  "platform": "arm64 iOS Simulator",
+  "framework_sdk_field": "26.0",
+  "minimum_target": "14.0",
+  "install_name": "@rpath/ComposeProbe.framework/ComposeProbe",
+  "gradle_assembly_seconds": 273.93,
+  "archive_bytes": 13079701,
+  "hosted_job_seconds": 321,
+  "prior_dynamic_consumer_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383872527"
+}

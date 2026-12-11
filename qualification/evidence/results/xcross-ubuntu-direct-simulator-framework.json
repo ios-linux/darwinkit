@@ -1,0 +1,29 @@
+{
+  "run": "47312076723",
+  "source_commit": "4eedac177c9387507fad89f81ee3a7522ba39a56",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47312076723/artifacts/15829926497",
+  "xcross_version": "2.1.3",
+  "xcross_commit": "d618293e1ac349a82a0002ad67f31392f2980817",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "target": "iosSimulatorArm64",
+  "sdk_input": "Privately staged Xcode 27.2 components",
+  "kotlin_native_linker": "2.2.20",
+  "patches": [
+    "defer-simulator-signing.patch",
+    "stock-gradle-simulator-compiler.patch",
+    "install-simulator-kotlin-overlay.patch"
+  ],
+  "result": "passed",
+  "gradle_klib_seconds": 57,
+  "xcross_build_seconds": 418.62,
+  "xcross_build_max_rss_kib": 1659648,
+  "product": {
+    "name": "ComposeProbe.framework",
+    "binary_kind": "static archive containing Mach-O relocatable objects",
+    "arch": "arm64",
+    "platform": "iOS Simulator",
+    "probe_object_minimum_os": "14.0",
+    "probe_object_load_command_sdk": "18.0"
+  },
+  "scope": "Framework generation and inspection completed on Ubuntu. The trial did not link, package or launch a simulator app from this artifact."
+}

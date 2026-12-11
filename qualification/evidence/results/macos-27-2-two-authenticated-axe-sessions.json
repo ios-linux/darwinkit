@@ -1,0 +1,129 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47435081203",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47435081203/artifacts/15893758958",
+  "qualification": "verified",
+  "runner": {
+    "os": "macOS ARM64",
+    "label": "xcode-27",
+    "cpu_count": 3,
+    "physical_bytes": 7516192768
+  },
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "ui_test_actions_commit": "bdb80c8cb288f839b4ca06f45271f320b7fff1f4",
+  "axe_version": "2.1.1",
+  "source_sha256": {
+    "Main.m": "dfa02ba889f22c2ba8880a28cee287c6c1c342f823709fbe4be4b07f93158a60",
+    "Info.plist": "21ecf2743f3c28d3c360a45fa9b78aeefa873cfd5ab228b2d7357033373307a8"
+  },
+  "simulator_bootstatus_seconds": [
+    501,
+    501
+  ],
+  "app_install_seconds": [
+    90,
+    89
+  ],
+  "app_launch_to_marker_seconds": [
+    75,
+    76
+  ],
+  "workload_step_seconds": 1104,
+  "job_occupancy_seconds": 1140,
+  "backend": "ios_axe",
+  "sessions": [
+    {
+      "transport": "local",
+      "unauthenticated_status": 401,
+      "native_ax_backend": "ios_axe",
+      "before": "Qualification count: 0",
+      "after": "Qualification count: 1",
+      "tap_response_seconds": 4.7405,
+      "tap_settle_disabled": true,
+      "action_to_observation_seconds": 5.998,
+      "screenshot_seconds": 2.3685,
+      "loaded_tree_lookup": "Exact label scan in the native tree already returned to the client",
+      "loaded_tree_lookup_node_count": 8,
+      "loaded_tree_lookup_samples": 100,
+      "loaded_tree_lookup_p50_ms": 0.001083,
+      "forced_observation_seconds": [
+        2.8625,
+        0.8636,
+        0.5728,
+        1.1235,
+        0.9954,
+        0.6592,
+        0.8526,
+        0.849,
+        1.2286,
+        0.583,
+        0.6438,
+        0.6647,
+        0.6702,
+        0.8792,
+        0.9196
+      ],
+      "median_forced_observation_seconds": 0.8526,
+      "slowest_forced_observation_seconds": 2.8625,
+      "verified_observations_per_second": 1.044,
+      "concurrent_batch_started_monotonic_ns": 1295265641375,
+      "concurrent_batch_finished_monotonic_ns": 1309635762750
+    },
+    {
+      "transport": "local",
+      "unauthenticated_status": 401,
+      "native_ax_backend": "ios_axe",
+      "before": "Qualification count: 0",
+      "after": "Qualification count: 1",
+      "tap_response_seconds": 3.6862,
+      "tap_settle_disabled": true,
+      "action_to_observation_seconds": 6.854,
+      "screenshot_seconds": 1.8892,
+      "loaded_tree_lookup": "Exact label scan in the native tree already returned to the client",
+      "loaded_tree_lookup_node_count": 8,
+      "loaded_tree_lookup_samples": 100,
+      "loaded_tree_lookup_p50_ms": 0.000416,
+      "forced_observation_seconds": [
+        1.1192,
+        0.8086,
+        1.266,
+        0.8119,
+        0.6106,
+        1.4572,
+        0.7575,
+        0.804,
+        1.0166,
+        1.3865,
+        0.7718,
+        0.792,
+        0.7267,
+        0.8084,
+        2.3106
+      ],
+      "median_forced_observation_seconds": 0.8086,
+      "slowest_forced_observation_seconds": 2.3106,
+      "verified_observations_per_second": 0.971,
+      "concurrent_batch_started_monotonic_ns": 1295014372666,
+      "concurrent_batch_finished_monotonic_ns": 1310464120666
+    }
+  ],
+  "isolated_after_first_tap": true,
+  "distinct_data_containers": true,
+  "observation_overlap_seconds": 14.370121375,
+  "combined_observations_per_second": 1.9417792445546684,
+  "screenshots": [
+    {
+      "device": "device-1",
+      "width": 402,
+      "height": 874,
+      "sha256": "773ab1daccdbb03df3b6cd7cf304d137e14a25b72ba334ab08ae38ed4871b600"
+    },
+    {
+      "device": "device-2",
+      "width": 402,
+      "height": 874,
+      "sha256": "773ab1daccdbb03df3b6cd7cf304d137e14a25b72ba334ab08ae38ed4871b600"
+    }
+  ]
+}

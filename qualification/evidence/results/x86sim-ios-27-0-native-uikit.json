@@ -1,0 +1,23 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414475348",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414475348/artifacts/15884521683",
+  "qualification": "verified",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.0 build 24A434 general arm64",
+  "device": "iPhone 17 Pro",
+  "build_inputs": "Runtime-derived substitute simulator SDK and Apple Command Line Tools macOS SDK",
+  "mach_o_sdk_field": "17.0",
+  "runtime_fetch_and_unpack_seconds": 266.57,
+  "start_command_seconds": 0.05,
+  "home_wait_seconds": 220.19,
+  "install_seconds": 27.05,
+  "launch_command_seconds": 14.58,
+  "launch_to_app_marker_seconds": 19,
+  "native_counter_direct_cli": [0, 1],
+  "native_counter_authenticated_ui_test_actions": [0, 1],
+  "screen_pixels": [804, 1748],
+  "screenshot": "evidence/screenshots/x86sim-linux-ios-27-0-uikit-after.png",
+  "screenshot_sha256": "9b587ada043fda6d0b24c4fd4042274d5e161a167bf4f383778bc4d60961ac48",
+  "unpack_notice": "The extractor ignored the libswiftWebKit.dylib link via another link. This UIKit fixture did not use WebKit."
+}

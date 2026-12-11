@@ -1,0 +1,14 @@
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoUITests.xctest' started at <DATE>.
+Test Suite 'XCTestDemoUITests' started at <DATE>.
+    ✖ XCTestDemoUITests testDeliberateUIFailure], XCTAssertTrue failed - deliberate UI failure
+    ✔ XCTestDemoUITests testIncrement] (<T> seconds)
+    ✔ XCTestDemoUITests testTypeName] (<T> seconds)
+Test Suite 'XCTestDemoUITests' failed at <DATE>.
+Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoUITests.xctest' failed at <DATE>.
+Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

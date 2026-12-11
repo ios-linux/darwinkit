@@ -1,0 +1,18 @@
+{
+  "run": "47295557654",
+  "build_run": "47293580533",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "compiler_option": "kotlin.native.binary.sourceInfoType=noop",
+  "binary": {"arch": "arm64", "platform": "iOS Simulator", "sdk": "26.0", "minimum_os": "14.0"},
+  "positive": {"exit": 0, "passed": 2, "suite_elapsed_milliseconds": 48, "command_wall_seconds": 2.73},
+  "negative": {
+    "exit": 1,
+    "failed": 1,
+    "assertion": "QUALIFICATION_KOTLIN_NEGATIVE",
+    "suite_elapsed_milliseconds": 83,
+    "command_wall_seconds": 2.01,
+    "failure_summary_observed": true
+  }
+}

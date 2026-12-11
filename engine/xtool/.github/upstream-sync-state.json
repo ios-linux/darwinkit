@@ -1,0 +1,9 @@
+{
+  "upstream_repo": "xtool-org/xtool",
+  "upstream_branch": "main",
+  "upstream_sha": "27c3022a2c029a18c3ce25915b4233caf823d6a0",
+  "maintained_branch": "main",
+  "latest_upstream_release": "2.0.0-beta.2",
+  "synced_at_utc": "2026-12-05T07:48:00Z",
+  "status": "initialized"
+}

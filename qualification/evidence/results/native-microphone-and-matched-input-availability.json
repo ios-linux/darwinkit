@@ -1,0 +1,40 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388216657",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388216657/artifacts/15868464436",
+  "qualification": "verified",
+  "ubuntu": {
+    "input_route": "x86Sim local audio tap, synthetic mono float32 PCM at 48 kHz",
+    "native_observation": {
+      "accelerometerAvailable": false,
+      "audioInputs": [
+        "MicrophoneBuiltIn"
+      ],
+      "audioVerified": true,
+      "cameraCount": 0,
+      "controlAmplitude": 8.062181576877968e-05,
+      "controlHz": 487,
+      "deviceMotionAvailable": false,
+      "gyroscopeAvailable": false,
+      "microphonePermission": 1735552628,
+      "recordedFrames": 96768,
+      "recordedSeconds": 2.016,
+      "sampleRate": 48000,
+      "toneAmplitude": 0.349977504322592,
+      "toneHz": 733
+    }
+  },
+  "macos": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217355",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217355/artifacts/15869767137",
+    "scope": "Camera and motion inventory from the same original source on standard macOS ARM64",
+    "native_observation": {
+      "accelerometerAvailable": false,
+      "cameraCount": 0,
+      "deviceMotionAvailable": false,
+      "gyroscopeAvailable": false,
+      "microphonePermission": 1970168948
+    }
+  },
+  "recorded_audio_scope": "AVAudioRecorder captured only the generated tone in the tested Ubuntu guest. The fixture deleted its raw CAF file.",
+  "screenshot": "evidence/screenshots/ubuntu-synthetic-microphone-tone.png"
+}

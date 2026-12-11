@@ -1,0 +1,18 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47432676184",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47432676184/artifacts/15895593227",
+  "qualification": "partial",
+  "runner": "standard ubuntu-24.04 x86-64",
+  "simulator": "x86Sim v0.11.0",
+  "xcode_and_sdk": "27.2, private simulator SDK and retained XCTRunner template",
+  "sweetpad": "0.1.29",
+  "sdk_setup_seconds": 884.91,
+  "sweetpad_setup_seconds": 2.3,
+  "build_for_testing_seconds": 0.08,
+  "exit_code": 65,
+  "reported_failure": "Building project Qualification for testing with scheme Qualification",
+  "structured_capture_started": false,
+  "reason_capture_was_skipped": "The check required a CreateBuildOperation line from the console. The console emitted only a project-level failure.",
+  "build_products": 0,
+  "scope": "This run did not identify the underlying build error."
+}

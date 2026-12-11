@@ -1,0 +1,9 @@
+{
+  "run": "47303074269",
+  "source_commit": "678beb68b1fd6cf5ea2d9724fa9ab4a1888281cf",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "scope": "Authenticated upstream HTTP session and synthetic x86Sim CLI boundary",
+  "unfocused_text_rejected": true,
+  "focused_text_label": "Typed: Synthetic sample",
+  "return_key_label": "Submitted: Synthetic sample"
+}

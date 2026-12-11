@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47356791967",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47356791967/artifacts/15855699824"
+  ],
+  "qualification": "partial",
+  "configuration": "Standard Ubuntu with xcross v2.1.3 source and checksum-identical archive URLs, x86Sim v0.11.0, bundled lavapipe, iOS 27.2",
+  "original_source_build_seconds": 643.49,
+  "build": "success",
+  "launch_seconds": 2.96,
+  "initial_pid": 8724,
+  "installed_platform": "arm64 iOS Simulator SDK 27.2",
+  "renderer_observation": "Kernel reported an llvmpipe-0 segmentation fault at 15:16:07 UTC, between launch and the observed frame.",
+  "failure": "Initial frame had a black app area. No app-reported appearance state arrived in 50 seconds. The harness tried to read the missing file."
+}

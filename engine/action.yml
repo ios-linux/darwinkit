@@ -1,0 +1,138 @@
+name: x86Sim devices
+description: Boot iOS simulator devices on a Linux runner with x86Sim (Apple's simulator runtimes, no Mac, no KVM, no GPU).
+branding:
+  icon: smartphone
+  color: blue
+
+inputs:
+  devices:
+    description: How many devices to boot (pool members ci-1 .. ci-N). Each needs about 2.5 GB of memory.
+    default: "1"
+  model:
+    description: The device model (x86sim device models).
+    default: iPhone 17 Pro
+  runtime:
+    description: The simulator runtime build, downloaded from Apple (24B8117 is iOS 27.2).
+    default: 24B8117
+  version:
+    description: The x86Sim release (latest or a tag such as v0.8.0), or the path of an AppImage on the runner.
+    default: latest
+  fidelity:
+    description: fast (fewer pixels, reduced effects; quicker on a CPU-only runner) or high (native scale, every effect).
+    default: fast
+  env-file:
+    description: An `x86sim env` file (JSON or TOML) applied to every device after it boots (appearance, language, status bar, permissions...).
+    default: ""
+  cache:
+    description: >
+      Keep the runtime (about 27 GB unpacked), the pre-translated code and the prepared base device in the Actions
+      cache (private repositories only; disabled on public repositories to prevent caching proprietary Apple runtimes).
+    default: "false"
+  data-dir:
+    description: >
+      Where x86Sim keeps runtimes, devices and pre-translated code. The runtime needs about 45 GB free while it
+      unpacks; on GitHub's hosted runners /mnt has the room. Empty: /mnt/x86sim when /mnt exists, else the home directory.
+    default: ""
+
+outputs:
+  devices:
+    description: The booted devices, comma-separated (for x86sim test --shards, or --phone NAME).
+    value: ${{ steps.boot.outputs.devices }}
+  device:
+    description: The first device.
+    value: ${{ steps.boot.outputs.device }}
+  pool:
+    description: The devices' pool (ci), for x86sim test --shards N --shard-pool ci and x86sim pool take --pool ci.
+    value: ${{ steps.boot.outputs.pool }}
+  runtime-cache-hit:
+    description: Whether the runtime came from the cache.
+    value: ${{ steps.runtime-cache.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Data directories
+      shell: bash
+      env:
+        DATA_DIR: ${{ inputs.data-dir }}
+        RUNTIME: ${{ inputs.runtime }}
+        MODEL: ${{ inputs.model }}
+        FIDELITY: ${{ inputs.fidelity }}
+      run: |
+        dir=$DATA_DIR
+        if [ -z "$dir" ] && [ -d /mnt ] && sudo -n true 2>/dev/null; then dir=/mnt/x86sim; fi
+        if [ -n "$dir" ]; then
+          sudo -n mkdir -p "$dir" 2>/dev/null || mkdir -p "$dir"
+          sudo -n chown "$(id -u):$(id -g)" "$dir" 2>/dev/null || true
+          echo "X86SIM_DATA=$dir/data" >> "$GITHUB_ENV"
+          echo "X86SIM_CACHE=$dir/cache" >> "$GITHUB_ENV"
+        fi
+        {
+          echo "X86SIM_CI_RUNTIME=$RUNTIME"
+          echo "X86SIM_CI_MODEL=$MODEL"
+          echo "X86SIM_CI_FIDELITY=$FIDELITY"
+          echo "X86SIM_CI_DIR=$RUNNER_TEMP/x86sim-ci"
+        } >> "$GITHUB_ENV"
+
+    - name: Install x86Sim
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        GITHUB_TOKEN: ${{ github.token }}
+      run: '"$GITHUB_ACTION_PATH/ci/x86sim-ci.sh" install "$VERSION"'
+
+    - name: Cache keys
+      id: keys
+      shell: bash
+      run: |
+        "$GITHUB_ACTION_PATH/ci/x86sim-ci.sh" cache-keys | while IFS='=' read -r k v; do
+          if [ "${k%-path}" != "$k" ]; then
+            # actions/cache takes one path per line
+            { echo "$k<<X86SIM_EOF"; tr ' ' '\n' <<<"$v"; echo X86SIM_EOF; } >> "$GITHUB_OUTPUT"
+          else
+            echo "$k=$v" >> "$GITHUB_OUTPUT"
+          fi
+        done
+
+    - name: Restore the runtime
+      id: runtime-cache
+      if: inputs.cache == 'true' && github.event.repository.private == true
+      uses: actions/cache/restore@v4
+      with:
+        key: ${{ steps.keys.outputs.runtime-key }}
+        path: ${{ steps.keys.outputs.runtime-path }}
+
+    - name: Restore the pre-translated code and the base device
+      id: prepared-cache
+      if: inputs.cache == 'true' && github.event.repository.private == true
+      uses: actions/cache/restore@v4
+      with:
+        key: ${{ steps.keys.outputs.prepared-key }}
+        path: ${{ steps.keys.outputs.prepared-path }}
+
+    - name: Prepare (runtime, pre-translated code, base device)
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/ci/x86sim-ci.sh" prepare'
+
+    # saved before any device boots from them: the next run starts from the same files
+    - name: Save the runtime
+      if: inputs.cache == 'true' && github.event.repository.private == true && steps.runtime-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ steps.keys.outputs.runtime-key }}
+        path: ${{ steps.keys.outputs.runtime-path }}
+
+    - name: Save the pre-translated code and the base device
+      if: inputs.cache == 'true' && github.event.repository.private == true && steps.prepared-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        key: ${{ steps.keys.outputs.prepared-key }}
+        path: ${{ steps.keys.outputs.prepared-path }}
+
+    - name: Boot the devices
+      id: boot
+      shell: bash
+      env:
+        DEVICES: ${{ inputs.devices }}
+        X86SIM_CI_ENV: ${{ inputs.env-file }}
+      run: '"$GITHUB_ACTION_PATH/ci/x86sim-ci.sh" boot "$DEVICES"'

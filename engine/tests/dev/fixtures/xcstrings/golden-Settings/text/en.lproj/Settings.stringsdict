@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Hello, %@!</key>
+	<dict>
+		<key>9lives</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>d</string>
+			<key>other</key>
+			<string>é ünïcode ’s</string>
+		</dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+	</dict>
+	<key>back\slash</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>applewatch</key>
+			<dict>
+				<key>NSStringLocalizedFormatKey</key>
+				<string>%#@value@</string>
+				<key>value</key>
+				<dict>
+					<key>NSStringFormatSpecTypeKey</key>
+					<string>NSStringPluralRuleType</string>
+					<key>NSStringFormatValueTypeKey</key>
+					<string>d</string>
+					<key>few</key>
+					<string>%arg things</string>
+					<key>many</key>
+					<string>a &amp; b &lt; c &gt; d</string>
+					<key>other</key>
+					<string>%#@a@ and %#@b@</string>
+				</dict>
+			</dict>
+			<key>iphone</key>
+			<string>%lld files</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

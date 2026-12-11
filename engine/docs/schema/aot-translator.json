@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim aot translator --json`: can the installed translator use this checkout's pre-translated images",
+  "properties": {
+    "behind": {
+      "description": "it is older than the checkout's source (a note: it still uses its own images)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "codegen": {
+      "description": "its kCodegenVersion",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "expected_key_scheme": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "key_scheme": {
+      "description": "what it puts in a cache key, and what this program's images hold",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "mismatch": {
+      "description": "why not, with the fix",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "path": {
+      "description": "the translator library",
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "usable": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema",
+    "path",
+    "codegen",
+    "key_scheme",
+    "expected_key_scheme",
+    "usable",
+    "mismatch",
+    "behind"
+  ],
+  "title": "TranslatorCheck",
+  "type": "object"
+}

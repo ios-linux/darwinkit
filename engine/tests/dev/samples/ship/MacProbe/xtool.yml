@@ -1,0 +1,8 @@
+version: 1
+bundleID: com.example.macprobe
+product: MacProbe
+infoPath: Info.plist
+extensions:
+  - product: MacShare
+    bundleID: com.example.macprobe.share
+    infoPath: MacShare-Info.plist

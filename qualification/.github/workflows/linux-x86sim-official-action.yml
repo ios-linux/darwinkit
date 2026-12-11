@@ -1,0 +1,314 @@
+name: Official x86Sim Action with a native iOS fixture
+on:
+  workflow_dispatch:
+    inputs:
+      system_darling:
+        description: Install the pinned Darling in its documented system mode and require the composite itself to finish
+        type: boolean
+        default: false
+      prepare_before_action:
+        description: Use system Darling, prepare on this runner and let load settle before invoking the unchanged Action
+        type: boolean
+        default: false
+      cold_pool_wait:
+        description: Qualify a cold composite with a bounded wait between its internal preparation and pool boot
+        type: boolean
+        default: false
+      cold_burst_admission:
+        description: Run the unchanged cold composite with system Darling, an 8x load limit and one guest
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: x86sim-official-action
+  cancel-in-progress: false
+
+jobs:
+  runtime:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 56
+    env:
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_A64_JITCACHE_DIR: /mnt/x86sim/cache/jc-24B8117
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Fetch and verify the signed component package handoff
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          input="$RUNNER_TEMP/simulator-input"
+          cleanup_input() {
+            if (( $? == 0 )); then
+              rm -f -- "$input/artifact.zip"
+            else
+              rm -rf -- "$input"
+            fi
+          }
+          trap cleanup_input EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          bash scripts/setup/receive-xcode-registry.sh "$input"
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+          cd "$input"
+          unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+          sha256sum --check package.sha256
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: x86sim/x86sim
+          ref: fad3d771930c05f526d7c92d43740f1eb3d3cb24
+          path: .deps/x86sim
+          sparse-checkout: |
+            ci
+            build/sdk
+          persist-credentials: false
+      - name: Verify the cold burst trial keeps the upstream source and a cold build
+        if: inputs.cold_burst_admission
+        env:
+          SYSTEM_DARLING: ${{ inputs.system_darling }}
+          PREPARE_BEFORE_ACTION: ${{ inputs.prepare_before_action }}
+          COLD_POOL_WAIT: ${{ inputs.cold_pool_wait }}
+        run: |
+          test "$SYSTEM_DARLING" = true
+          test "$PREPARE_BEFORE_ACTION" = false
+          test "$COLD_POOL_WAIT" = false
+          git -C .deps/x86sim diff --exit-code -- action.yml ci
+          evidence="$RUNNER_TEMP/official-action-evidence"
+          mkdir -p "$evidence"
+          git -C .deps/x86sim rev-parse HEAD > "$evidence/unchanged-action-revision.txt"
+          printf 'max_load=8x\nmax_memory=13G\nrequested_guests=1\n' > "$evidence/cold-burst-limits.txt"
+      - name: Apply the pinned cold pool admission patch
+        if: inputs.cold_pool_wait
+        env:
+          PREPARE_BEFORE_ACTION: ${{ inputs.prepare_before_action }}
+        run: |
+          test "$PREPARE_BEFORE_ACTION" = false
+          evidence="$RUNNER_TEMP/official-action-evidence"
+          mkdir -p "$evidence"
+          patch="$GITHUB_WORKSPACE/patches/x86sim/v0.11.0-cold-pool-admission.patch"
+          sha256sum "$patch" > "$evidence/cold-pool-patch.sha256"
+          git -C .deps/x86sim apply "$patch"
+          git -C .deps/x86sim diff -- action.yml > "$evidence/cold-pool-patch.diff"
+      - name: Verify the release and prepare its Apple simulator components
+        id: prepare
+        timeout-minutes: 10
+        env:
+          USE_SYSTEM_DARLING: ${{ inputs.system_darling || inputs.prepare_before_action || inputs.cold_pool_wait }}
+          KEEP_INSTALLED_CLI: ${{ inputs.prepare_before_action }}
+        run: |
+          evidence="$RUNNER_TEMP/official-action-evidence"
+          mkdir -p "$evidence"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          {
+            date -u
+            uname -sm
+            df -h /mnt
+            free -m
+            printf 'runner_image=%s\n' "${ImageVersion:-unknown}"
+          } > "$evidence/runner.txt"
+          restrict=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [[ -r "$restrict" ]]; then
+            printf 'QUALIFICATION_USERNS_ORIGINAL=%s\n' "$(cat "$restrict")" >> "$GITHUB_ENV"
+          fi
+          asset=x86sim-0.11.0-x86_64.AppImage
+          curl -fsSL --retry 3 --max-time 300 \
+            "https://github.com/x86sim/x86sim/releases/download/v0.11.0/$asset" -o "$RUNNER_TEMP/$asset"
+          (cd "$RUNNER_TEMP" && sha256sum -c "$GITHUB_WORKSPACE/manifests/x86sim-0.11.0.sha256") |
+            tee "$evidence/release-checksum.txt"
+          export X86SIM_CI_DIR="$RUNNER_TEMP/x86sim-component-extraction"
+          trap 'rm -rf "$RUNNER_TEMP/simulator-input"; if [[ "$KEEP_INSTALLED_CLI" != true ]]; then rm -rf "$X86SIM_CI_DIR"; fi' EXIT
+          env -u GITHUB_PATH bash .deps/x86sim/ci/x86sim-ci.sh install "$RUNNER_TEMP/$asset"
+          if [[ "$USE_SYSTEM_DARLING" == true ]]; then
+            payload="$X86SIM_CI_DIR/appimage/usr/share/x86sim"
+            darling_id=$(<"$payload/DARLING_ID")
+            [[ "$darling_id" =~ ^[0-9a-f]+$ ]]
+            helper="$RUNNER_TEMP/x86sim-system-install-helper.sh"
+            install -m 755 "$payload/install-helper.sh" "$helper"
+            sudo -n sh "$helper" install "$payload/darling" "$darling_id" |
+              tee "$evidence/darling-system-install.txt"
+            binary=/opt/x86sim/darling/bin/darling
+            stat -Lc '%u %a %n' "$binary" | tee "$evidence/darling-system-binary.txt"
+            [[ "$(stat -Lc '%u %a' "$binary")" == '0 4755' ]]
+            "$binary" </dev/null >/dev/null 2> "$evidence/darling-usage.txt" || true
+            grep -F 'remove-workdir' "$evidence/darling-usage.txt"
+            export X86SIM_DARLING_MODE=system
+            printf 'X86SIM_DARLING_MODE=system\n' >> "$GITHUB_ENV"
+            "$X86SIM_CI_DIR/appimage/AppRun" version > "$evidence/darling-mode.txt"
+            grep -F 'system mode' "$evidence/darling-mode.txt"
+          fi
+          /usr/bin/time -p "$X86SIM_CI_DIR/bin/x86sim" ctl xip applesim \
+            "$RUNNER_TEMP/simulator-input/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+            2>&1 | tee "$evidence/component-extraction.txt"
+          "$X86SIM_CI_DIR/bin/x86sim" aot config scope all >/dev/null
+          "$X86SIM_CI_DIR/bin/x86sim" aot config budget_mb 2048 | tee "$evidence/aot-config.json"
+          printf 'appimage=%s\n' "$RUNNER_TEMP/$asset" >> "$GITHUB_OUTPUT"
+      - name: Install the runner's software Vulkan driver
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary > "$RUNNER_TEMP/official-action-evidence/vulkan.txt" 2>&1
+      - name: Record timestamped frames and logs before the action deletes temporary guests
+        env:
+          X86SIM_OBSERVER_CLI: ${{ inputs.prepare_before_action && format('{0}/x86sim-component-extraction/bin/x86sim', runner.temp) || '' }}
+        run: |
+          evidence="$RUNNER_TEMP/official-action-evidence/boot-trace"
+          mkdir -p "$evidence"
+          bash scripts/qualification/x86sim-observe-official-boot.sh "$evidence" \
+            "$RUNNER_TEMP/official-boot-observer.stop" </dev/null > "$evidence/observer.log" 2>&1 &
+          printf '%s\n' "$!" > "$RUNNER_TEMP/official-boot-observer.pid"
+          kill -0 "$!"
+      - name: Prepare on this runner through the pinned CLI and wait for normal pool admission
+        if: inputs.prepare_before_action
+        timeout-minutes: 34
+        env:
+          X86SIM_CI_DIR: ${{ runner.temp }}/x86sim-component-extraction
+          X86SIM_CI_RUNTIME: '24B8117'
+          X86SIM_CI_MODEL: iPhone 17 Pro
+          X86SIM_CI_FIDELITY: fast
+          X86SIM_MAX_LOAD: '6x'
+          X86SIM_TOTAL_MEM_MAX: '13G'
+          A64_BOOTWATCH: '0'
+        run: |
+          evidence="$RUNNER_TEMP/official-action-evidence"
+          /usr/bin/time -p timeout 1500 bash .deps/x86sim/ci/x86sim-ci.sh prepare \
+            2>&1 | tee "$evidence/same-runner-prepare.txt"
+          "$X86SIM_CI_DIR/bin/x86sim" saved list --json | tee "$evidence/prepared-saved-states.json" |
+            jq -e 'any(.saved[]; .id == "ci-base")'
+          echo same-runner-pinned-cli > "$evidence/base-origin.txt"
+          bash scripts/qualification/x86sim-wait-pool-admission.sh "$evidence/pool-admission-wait.txt"
+      - name: Prepare a saved state and boot a device with the official action
+        id: sim
+        continue-on-error: true
+        uses: ./.deps/x86sim
+        env:
+          A64_BOOTWATCH: '0'
+          X86SIM_MAX_LOAD: ${{ inputs.cold_burst_admission && '8x' || ((inputs.system_darling || inputs.cold_pool_wait) && !inputs.prepare_before_action) && '6x' || '2x' }}
+          X86SIM_TOTAL_MEM_MAX: ${{ (inputs.system_darling || inputs.prepare_before_action || inputs.cold_pool_wait) && '13G' || '' }}
+        with:
+          version: ${{ steps.prepare.outputs.appimage }}
+          runtime: '24B8117'
+          model: iPhone 17 Pro
+          devices: '1'
+          fidelity: fast
+          cache: 'false'
+          data-dir: /mnt/x86sim
+      - name: Resume official pool boot after checking or preparing the saved base
+        id: resume-pool
+        if: steps.sim.outcome == 'failure' && !inputs.system_darling && !inputs.prepare_before_action && !inputs.cold_pool_wait
+        timeout-minutes: 27
+        env:
+          A64_BOOTWATCH: '0'
+          X86SIM_MAX_LOAD: '2x'
+          X86SIM_NO_AUTO_AOT: '1'
+        run: |
+          evidence="$RUNNER_TEMP/official-action-evidence"
+          x86sim saved list --json > "$evidence/saved-after-prepare.json"
+          if jq -e 'any(.saved[]; .id == "ci-base")' "$evidence/saved-after-prepare.json"; then
+            echo composite > "$evidence/base-origin.txt"
+            compgen -G "$X86SIM_CACHE/a64prefix-ci-prep-*.workdir" > "$evidence/leftover-base-workdir.txt" || true
+          else
+            # Reuse the freshly translated runtime, then save a separately booted guest for the official pool.
+            test -s "$evidence/aot-config.json"
+            test -d "$X86SIM_DATA/runtimes/ios-27.2-24B8117-arm64"
+            base=qualification-ci-base
+            echo manual-software-compositing > "$evidence/base-origin.txt"
+            x86sim device create --model 'iPhone 17 Pro' "$base"
+            x86sim fidelity "$base" fast
+            bash scripts/qualification/x86sim-software-compositing.sh "$base" "$evidence/recovery-graphics-mode.json"
+            timeout 150 x86sim start "$base" --wait 120 2>&1 | tee "$evidence/recovery-start.txt"
+            timeout 620 x86sim --phone "$base" wait home 600 2>&1 | tee "$evidence/recovery-home.txt"
+            x86sim --phone "$base" screenshot "$evidence/recovery-home.png"
+            x86sim stop "$base"
+            x86sim saved save "$base" ci-base --replace 2>&1 | tee "$evidence/recovery-save.txt"
+          fi
+          bash scripts/qualification/x86sim-wait-pool-admission.sh "$evidence/pool-admission-wait.txt"
+          bash .deps/x86sim/ci/x86sim-ci.sh boot 1
+      - name: Verify the saved base, ready pool member and native app
+        timeout-minutes: 10
+        env:
+          DEVICE: ${{ steps.sim.outputs.device || steps.resume-pool.outputs.device }}
+          POOL: ${{ steps.sim.outputs.pool || steps.resume-pool.outputs.pool }}
+          ACTION_OUTCOME: ${{ steps.sim.outcome }}
+          REQUIRE_ACTION_OUTPUT: ${{ inputs.system_darling || inputs.prepare_before_action || inputs.cold_pool_wait }}
+        run: |
+          evidence="$RUNNER_TEMP/official-action-evidence"
+          printf 'device=%s\npool=%s\ncomposite_outcome=%s\n' "$DEVICE" "$POOL" "$ACTION_OUTCOME" |
+            tee "$evidence/action-outputs.txt"
+          if [[ "$REQUIRE_ACTION_OUTPUT" == true ]]; then
+            [[ "$ACTION_OUTCOME" == success ]]
+          fi
+          [[ "$DEVICE" == ci-1 && "$POOL" == ci ]]
+          x86sim saved list --json | tee "$evidence/saved-states.json" |
+            jq -e 'any(.saved[]; .id == "ci-base")'
+          x86sim pool status --pool "$POOL" --json | tee "$evidence/pool.json" |
+            jq -e --arg phone "$DEVICE" 'any(.members[]; .phone == $phone and .ready == true)'
+          x86sim --phone "$DEVICE" screenshot "$evidence/home.png"
+          bash scripts/qualification/x86sim-uikit.sh "$DEVICE" "$evidence"
+          for state in before after; do
+            label='Qualification count: 0'
+            [[ "$state" != after ]] || label='Qualification count: 1'
+            jq -e --arg app org.ioslinuxqualification.reference --arg label "$label" '
+              .front[0] == $app and any(.elements[]; .app == $app and .label == $label
+                and (.ocr | not) and (.offscreen | not) and (.covered | not))
+            ' "$evidence/fixture-$state.json"
+          done
+      - name: Capture diagnostics
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/official-action-evidence"
+          mkdir -p "$evidence"
+          touch "$RUNNER_TEMP/official-boot-observer.stop"
+          if [[ -s "$RUNNER_TEMP/official-boot-observer.pid" ]]; then
+            observer=$(cat "$RUNNER_TEMP/official-boot-observer.pid")
+            timeout 30 bash -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done' observer "$observer" || true
+          fi
+          { date -u; df -h /mnt; free -m; } > "$evidence/finish.txt"
+          if command -v x86sim >/dev/null; then
+            timeout 15 x86sim device list > "$evidence/devices.txt" 2>&1 || true
+            timeout 15 x86sim aot sim status --json > "$evidence/guest-status.json" 2>&1 || true
+            timeout 30 x86sim stop qualification-ci-base > "$evidence/recovery-stop.txt" 2>&1 || true
+          fi
+          for log in "$X86SIM_CACHE"/launcher-boot-device-a64-ci*.log; do
+            [[ ! -f "$log" ]] || tail -n 150 "$log" > "$evidence/$(basename "$log")"
+          done
+      - name: Stop the official action pool and upload scoped evidence
+        if: always() && steps.prepare.outcome == 'success'
+        uses: ./.deps/x86sim/ci/cleanup
+        with:
+          collect: 'false'
+          dir: ${{ runner.temp }}/official-action-evidence
+          name: official-x86sim-action-observations
+      - name: Restore the runner user namespace setting
+        if: always() && env.QUALIFICATION_USERNS_ORIGINAL == '1'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+      - name: Uninstall the qualification runner's system Darling
+        if: always() && (inputs.system_darling || inputs.prepare_before_action || inputs.cold_pool_wait)
+        run: |
+          trap 'rm -rf "$RUNNER_TEMP/x86sim-component-extraction"' EXIT
+          helper="$RUNNER_TEMP/x86sim-system-install-helper.sh"
+          if [[ -f "$helper" ]]; then
+            sudo -n sh "$helper" uninstall
+          fi
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          applesim="$X86SIM_APPLESIM"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            "$RUNNER_TEMP/simulator-input" \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/x86sim"/{applesim,applesim.old,.applesim.*}

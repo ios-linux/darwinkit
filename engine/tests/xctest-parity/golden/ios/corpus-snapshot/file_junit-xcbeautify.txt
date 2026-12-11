@@ -1,0 +1,530 @@
+<testsuites name="All tests" tests="224" failures="149">
+    <testsuite name="-[SnapshotTestingTests" tests="185" failures="149">
+        <testcase classname="-[SnapshotTestingTests" name="DeprecationTests testIsRecordingProxy]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="RecordTests testRecordAll_Fresh]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="RecordTests testRecordAll_Overwrite]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="RecordTests testRecordFailed_MissingFile]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="RecordTests testRecordFailed_NoFailure]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="RecordTests testRecordFailed_WhenFailure]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="RecordTests testRecordMissing]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="RecordTests testRecordMissing_ExistingFile]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="RecordTests testRecordNever]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testAny]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testAnyAsJson]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testAnySnapshotStringConvertible]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testAssertMultipleSnapshot]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:374 - failed - Snapshot &quot;iPhoneSE-image&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testAssertMultipleSnapshot]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:374 - failed - Snapshot &quot;iPad-image&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testAssertMultipleSnapshot]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:377 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testAssertMultipleSnapshot]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:377 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testAutolayout]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:84 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testCALayer]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testCALayerWithGradient]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1071 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testCaseIterable]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testCGPath]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testCollectionViewsWithMultipleScreenSizes]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testData]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testDeterministicDictionaryAndSetSnapshots]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testEmbeddedWebView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1206 - failed - Snapshot &quot;ios&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testEncodable]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testImagePrecision]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testMixedViews]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testMultipleSnapshots]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testNamedAssertion]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testNSBezierPath]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testNSView]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testNSViewWithLayer]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testPrecision]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testRecursion]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testSCNView]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testSKView]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testSwiftUIView_iOS]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1289 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testSwiftUIView_iOS]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1290 - failed - Snapshot &quot;size-that-fits&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testSwiftUIView_iOS]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1293 - failed - Snapshot &quot;fixed&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testSwiftUIView_iOS]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1298 - failed - Snapshot &quot;device&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTableViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:350 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:456 - failed - Snapshot &quot;iphone-se&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:457 - failed - Snapshot &quot;iphone-8&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:458 - failed - Snapshot &quot;iphone-8-plus&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:459 - failed - Snapshot &quot;iphone-x&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:460 - failed - Snapshot &quot;iphone-xr&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:461 - failed - Snapshot &quot;iphone-xs-max&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:462 - failed - Snapshot &quot;ipad-mini&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:463 - failed - Snapshot &quot;ipad-9-7&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:464 - failed - Snapshot &quot;ipad-10-2&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:465 - failed - Snapshot &quot;ipad-pro-10-5&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:466 - failed - Snapshot &quot;ipad-pro-11&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:467 - failed - Snapshot &quot;ipad-pro-12-9&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:469 - failed - Snapshot &quot;iphone-se&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:471 - failed - Snapshot &quot;iphone-8&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:473 - failed - Snapshot &quot;iphone-8-plus&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:475 - failed - Snapshot &quot;iphone-x&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:477 - failed - Snapshot &quot;iphone-xr&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:479 - failed - Snapshot &quot;iphone-xs-max&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:481 - failed - Snapshot &quot;ipad-mini&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:483 - failed - Snapshot &quot;ipad-9-7&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:485 - failed - Snapshot &quot;ipad-10-2&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:487 - failed - Snapshot &quot;ipad-pro-10-5&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:489 - failed - Snapshot &quot;ipad-pro-11&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:491 - failed - Snapshot &quot;ipad-pro-12-9&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:517 - failed - Snapshot &quot;ipad-mini-33-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:520 - failed - Snapshot &quot;ipad-mini-50-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:523 - failed - Snapshot &quot;ipad-mini-66-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:526 - failed - Snapshot &quot;ipad-mini-33-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:529 - failed - Snapshot &quot;ipad-mini-66-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:533 - failed - Snapshot &quot;ipad-9-7-33-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:536 - failed - Snapshot &quot;ipad-9-7-50-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:539 - failed - Snapshot &quot;ipad-9-7-66-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:542 - failed - Snapshot &quot;ipad-9-7-33-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:545 - failed - Snapshot &quot;ipad-9-7-66-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:549 - failed - Snapshot &quot;ipad-10-2-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:552 - failed - Snapshot &quot;ipad-10-2-50-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:555 - failed - Snapshot &quot;ipad-10-2-66-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:558 - failed - Snapshot &quot;ipad-10-2-33-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:561 - failed - Snapshot &quot;ipad-10-2-66-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:565 - failed - Snapshot &quot;ipad-pro-10inch-33-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:568 - failed - Snapshot &quot;ipad-pro-10inch-50-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:571 - failed - Snapshot &quot;ipad-pro-10inch-66-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:574 - failed - Snapshot &quot;ipad-pro-10inch-33-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:577 - failed - Snapshot &quot;ipad-pro-10inch-66-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:581 - failed - Snapshot &quot;ipad-pro-11inch-33-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:584 - failed - Snapshot &quot;ipad-pro-11inch-50-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:587 - failed - Snapshot &quot;ipad-pro-11inch-66-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:590 - failed - Snapshot &quot;ipad-pro-11inch-33-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:593 - failed - Snapshot &quot;ipad-pro-11inch-66-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:597 - failed - Snapshot &quot;ipad-pro-12inch-33-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:600 - failed - Snapshot &quot;ipad-pro-12inch-50-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:603 - failed - Snapshot &quot;ipad-pro-12inch-66-split-landscape&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:606 - failed - Snapshot &quot;ipad-pro-12inch-33-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:609 - failed - Snapshot &quot;ipad-pro-12inch-66-split-portrait&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:613 - failed - Snapshot &quot;iphone-se-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:616 - failed - Snapshot &quot;iphone-8-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:618 - failed - Snapshot &quot;iphone-8-plus-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:621 - failed - Snapshot &quot;iphone-x-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:623 - failed - Snapshot &quot;iphone-xr-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:626 - failed - Snapshot &quot;iphone-xs-max-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:629 - failed - Snapshot &quot;ipad-mini-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:632 - failed - Snapshot &quot;ipad-9-7-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:634 - failed - Snapshot &quot;ipad-10-2-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:637 - failed - Snapshot &quot;ipad-pro-10-5-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:640 - failed - Snapshot &quot;ipad-pro-11-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:643 - failed - Snapshot &quot;ipad-pro-12-9-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-accessibility-medium&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-extra-small&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-accessibility-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-accessibility-extra-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-accessibility-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-extra-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-accessibility-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-small&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraits]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:648 - failed - Snapshot &quot;iphone-se-medium&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:740 - failed - Snapshot &quot;iphone-se&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:741 - failed - Snapshot &quot;iphone-8&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:742 - failed - Snapshot &quot;iphone-8-plus&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:743 - failed - Snapshot &quot;iphone-x&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:744 - failed - Snapshot &quot;iphone-xr&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:745 - failed - Snapshot &quot;iphone-xs-max&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:746 - failed - Snapshot &quot;ipad-mini&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:747 - failed - Snapshot &quot;ipad-9-7&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:748 - failed - Snapshot &quot;ipad-10-2&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:749 - failed - Snapshot &quot;ipad-pro-10-5&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:750 - failed - Snapshot &quot;ipad-pro-11&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:751 - failed - Snapshot &quot;ipad-pro-12-9&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:773 - failed - Snapshot &quot;iphone-se-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:775 - failed - Snapshot &quot;iphone-8-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:777 - failed - Snapshot &quot;iphone-8-plus-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:780 - failed - Snapshot &quot;iphone-x-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:782 - failed - Snapshot &quot;iphone-xr-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:784 - failed - Snapshot &quot;iphone-xs-max-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:787 - failed - Snapshot &quot;ipad-mini-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:789 - failed - Snapshot &quot;ipad-9-7-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:791 - failed - Snapshot &quot;ipad-10-2-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:793 - failed - Snapshot &quot;ipad-pro-10-5-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:796 - failed - Snapshot &quot;ipad-pro-11-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsEmbeddedInTabNavigation]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:799 - failed - Snapshot &quot;ipad-pro-12-9-alternative&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-accessibility-medium&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-extra-small&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-accessibility-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-accessibility-extra-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-accessibility-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-extra-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-accessibility-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-small&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:904 - failed - Snapshot &quot;label-medium&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-accessibility-medium&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-extra-small&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-accessibility-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-accessibility-extra-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-accessibility-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-extra-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-accessibility-extra-extra-large&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-small&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testTraitsWithViewController]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:934 - failed - Snapshot &quot;label-medium&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testUIBezierPath]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testUIView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:968 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testUIView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:969 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testUIViewControllerLifeCycle]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1038 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testUIViewControllerLifeCycle]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1039 - failed - Snapshot does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testUIViewControllerLifeCycle]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1041 - Asynchronous wait failed: Exceeded timeout of 1 seconds, with unfulfilled expectations: &quot;viewWillDisappear&quot;, &quot;viewDidDisappear&quot;." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testURLRequest]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testViewAgainstEmptyImage]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testViewControllerHierarchy]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testViewWithZeroHeightOrWidth]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1164 - failed - Snapshot &quot;noHeight&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testViewWithZeroHeightOrWidth]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1169 - failed - Snapshot &quot;noWidth&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testViewWithZeroHeightOrWidth]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1174 - failed - Snapshot &quot;noWidth.noHeight&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testWebView]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1150 - failed - Snapshot &quot;ios&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testWebViewWithCancellingNavigationDelegate]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1262 - failed - Snapshot &quot;ios&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="SnapshotTestingTests testWebViewWithManipulatingNavigationDelegate]">
+            <failure message="<SRC>/Tests/SnapshotTestingTests/SnapshotTestingTests.swift:1232 - failed - Snapshot &quot;ios&quot; does not match reference. A new snapshot was automatically recorded." />
+        </testcase>
+        <testcase classname="-[SnapshotTestingTests" name="WaitTests testWait]" time="<T>" />
+        <testcase classname="-[SnapshotTestingTests" name="WithSnapshotTestingTests testNesting]" time="<T>" />
+    </testsuite>
+    <testsuite name="-[InlineSnapshotTestingTests" tests="16" failures="0">
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testArgumentlessInlineSnapshot]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testAsyncThrowing]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testCarriageReturnInlineSnapshot]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testCarriageReturnRawInlineSnapshot]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testCustomInlineSnapshot]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testCustomInlineSnapshot_Multiline]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testCustomInlineSnapshot_MultilineSingleTrailingClosure]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testCustomInlineSnapshot_NoTrailingClosure]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testCustomInlineSnapshot_SingleTrailingClosure]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testInlineSnapshot]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testInlineSnapshot_Escaping]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testInlineSnapshot_NamedTrailingClosure]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testMultipleInlineSnapshots]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testNestedInClosureFunction]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testRecordFailed_IncorrectExpectation]" time="<T>" />
+        <testcase classname="-[InlineSnapshotTestingTests" name="InlineSnapshotTestingTests testRecordFailed_MissingExpectation]" time="<T>" />
+    </testsuite>
+    <testsuite name="SwiftTesting" tests="23" failures="0">
+        <testcase classname="SwiftTesting" name="config()" time="<T>" />
+        <testcase classname="SwiftTesting" name="config()" time="<T>" />
+        <testcase classname="SwiftTesting" name="testDiffTool()" time="<T>" />
+        <testcase classname="SwiftTesting" name="testDiffToolOverride()" time="<T>" />
+        <testcase classname="SwiftTesting" name="dump()" time="<T>" />
+        <testcase classname="SwiftTesting" name="dump()" time="<T>" />
+        <testcase classname="SwiftTesting" name="argumentlessInlineSnapshot()" time="<T>" />
+        <testcase classname="SwiftTesting" name="asyncThrowing()" time="<T>" />
+        <testcase classname="SwiftTesting" name="basics()" time="<T>" />
+        <testcase classname="SwiftTesting" name="carriageReturnInlineSnapshot()" time="<T>" />
+        <testcase classname="SwiftTesting" name="carriageReturnRawInlineSnapshot()" time="<T>" />
+        <testcase classname="SwiftTesting" name="conditionalInlineSnapshot_Hello()" time="<T>" />
+        <testcase classname="SwiftTesting" name="customInlineSnapshot()" time="<T>" />
+        <testcase classname="SwiftTesting" name="customInlineSnapshot_Multiline()" time="<T>" />
+        <testcase classname="SwiftTesting" name="customInlineSnapshot_MultilineSingleTrailingClosure()" time="<T>" />
+        <testcase classname="SwiftTesting" name="customInlineSnapshot_NoTrailingClosure()" time="<T>" />
+        <testcase classname="SwiftTesting" name="customInlineSnapshot_SingleTrailingClosure()" time="<T>" />
+        <testcase classname="SwiftTesting" name="empty()" time="<T>" />
+        <testcase classname="SwiftTesting" name="inlineSnapshot()" time="<T>" />
+        <testcase classname="SwiftTesting" name="inlineSnapshot_Escaping()" time="<T>" />
+        <testcase classname="SwiftTesting" name="inlineSnapshot_NamedTrailingClosure()" time="<T>" />
+        <testcase classname="SwiftTesting" name="multipleInlineSnapshots()" time="<T>" />
+        <testcase classname="SwiftTesting" name="nestedInClosureFunction()" time="<T>" />
+    </testsuite>
+</testsuites>

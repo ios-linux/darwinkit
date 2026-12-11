@@ -1,0 +1,2130 @@
+{
+  "$defs": {
+    "Activity": {
+      "description": "An XCTest activity (libsimshim's or the IDE session's), its children nested",
+      "properties": {
+        "children": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Activity"
+          },
+          "type": "array"
+        },
+        "finish": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "start": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "title": {
+          "default": "",
+          "type": "string"
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uuid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid",
+        "title",
+        "type",
+        "start",
+        "finish",
+        "children"
+      ],
+      "type": "object"
+    },
+    "AppOutput": {
+      "properties": {
+        "bid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "pids": {
+          "default": [],
+          "items": {
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "bid",
+        "path",
+        "pids"
+      ],
+      "type": "object"
+    },
+    "Attachment": {
+      "description": "A test's attachment, saved in the run's attachments/<Class>.<test>/",
+      "properties": {
+        "activity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "from": {
+          "description": "test (XCTestCase.add), activity, issue, x86sim (the screen recording)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issue": {
+          "description": "which of the test's failures it belongs to",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "lifetime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "original_name": {
+          "description": "a crash report: its own file name",
+          "type": "boolean"
+        },
+        "path": {
+          "type": "string"
+        },
+        "time": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "userInfo": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "type",
+        "from"
+      ],
+      "type": "object"
+    },
+    "Bug": {
+      "properties": {
+        "id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "title"
+      ],
+      "type": "object"
+    },
+    "BuildIssue": {
+      "description": "A build error / warning of the xcodebuild stand-in's build log, kept as it wrote it"
+    },
+    "Case": {
+      "description": "One test case (argument) of a parameterized Swift Testing test",
+      "properties": {
+        "args": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CaseArg"
+          },
+          "type": "array"
+        },
+        "duration": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "expected_failures": {
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        "failures": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        "id": {
+          "default": "",
+          "description": "Xcode's ?args= hash",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "result": {
+          "default": "",
+          "type": "string"
+        },
+        "started": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "id",
+        "args",
+        "result",
+        "duration",
+        "failures"
+      ],
+      "type": "object"
+    },
+    "CaseArg": {
+      "properties": {
+        "debug": {
+          "type": "string"
+        },
+        "full_type": {
+          "type": "string"
+        },
+        "is_collection": {
+          "type": "boolean"
+        },
+        "label": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "value_full_type": {
+          "type": "string"
+        },
+        "value_type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "type",
+        "full_type",
+        "value",
+        "debug",
+        "value_type",
+        "value_full_type",
+        "is_collection"
+      ],
+      "type": "object"
+    },
+    "Counts": {
+      "properties": {
+        "expected_failures": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "failed": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "passed": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "skipped": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "total": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "passed",
+        "failed",
+        "skipped",
+        "expected_failures",
+        "total"
+      ],
+      "type": "object"
+    },
+    "CovFile": {
+      "properties": {
+        "covered": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "executable": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "file": {
+          "type": "string"
+        },
+        "percent": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "file",
+        "covered",
+        "executable",
+        "percent"
+      ],
+      "type": "object"
+    },
+    "CovLines": {
+      "properties": {
+        "covered": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "executable": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "percent": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "covered",
+        "executable",
+        "percent"
+      ],
+      "type": "object"
+    },
+    "CovProduct": {
+      "properties": {
+        "binaries": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "covered": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "executable": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "files": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CovFile"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "percent": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "binaries",
+        "covered",
+        "executable",
+        "percent",
+        "files"
+      ],
+      "type": "object"
+    },
+    "Coverage": {
+      "description": "--coverage: the merged profile and xccov's report of it",
+      "properties": {
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "finished": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "lines": {
+          "$ref": "#/$defs/CovLines",
+          "default": {
+            "covered": 0,
+            "executable": 0,
+            "percent": 0.0
+          }
+        },
+        "merged": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "products": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/CovProduct"
+          },
+          "type": "array"
+        },
+        "profdata": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profdata_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profiles": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "started": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "profdata",
+        "products",
+        "lines"
+      ],
+      "type": "object"
+    },
+    "EnumDiag": {
+      "description": "A listing process's files (the result bundle's diagnostics)",
+      "properties": {
+        "log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "session_log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "log",
+        "session_log",
+        "started"
+      ],
+      "type": "object"
+    },
+    "EnumNode": {
+      "description": "A target / class / suite / test of the listing",
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/$defs/EnumNode"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "disabled": {
+          "description": "(none on a target)",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "Enumeration": {
+      "description": "-enumerate-tests: the listing (no test runs)",
+      "properties": {
+        "format": {
+          "type": "string"
+        },
+        "output": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "type": "string"
+        },
+        "style": {
+          "type": "string"
+        },
+        "targets": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/EnumNode"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "plan",
+        "targets",
+        "style",
+        "format",
+        "output"
+      ],
+      "type": "object"
+    },
+    "ErrorInfo": {
+      "properties": {
+        "code": {
+          "default": 0,
+          "format": "int64",
+          "type": "integer"
+        },
+        "domain": {
+          "default": "",
+          "type": "string"
+        },
+        "userInfo": {
+          "additionalProperties": true,
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "domain",
+        "code"
+      ],
+      "type": "object"
+    },
+    "Expression": {
+      "description": "A failed #expect / #require's expression",
+      "properties": {
+        "source": {
+          "default": "",
+          "type": "string"
+        },
+        "subexpressions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Expression"
+          },
+          "type": "array"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TestValue"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "source",
+        "value",
+        "subexpressions"
+      ],
+      "type": "object"
+    },
+    "Frame": {
+      "description": "A call stack frame, symbolicated when it is in the test bundle",
+      "properties": {
+        "address": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "symbol": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "type": "object"
+    },
+    "IdeLaunch": {
+      "description": "An app the IDE session launched for XCUIApplication",
+      "properties": {
+        "args": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "pid": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "shown_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "time": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "bid",
+        "pid",
+        "args",
+        "env",
+        "time"
+      ],
+      "type": "object"
+    },
+    "Issue": {
+      "description": "A failure or expected failure (an XCTest issue, a Swift Testing issue)",
+      "properties": {
+        "activity": {
+          "description": "the activity it was recorded in",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "crash": {
+          "description": "a crash's or a hang's (no file: line 1, Xcode 27.2)",
+          "type": "boolean"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "expression": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Expression"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "issue_type": {
+          "description": "XCTIssue.type",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "line": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "description": "an expected failure's reason (XCTExpectFailure's, withKnownIssue's comment)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stack": {
+          "description": "its call stack (empty: one with no stack, as Xcode's; none: the test's own frame)",
+          "items": {
+            "$ref": "#/$defs/Frame"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "time": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "file",
+        "line",
+        "message"
+      ],
+      "type": "object"
+    },
+    "Iteration": {
+      "description": "One run of a repeated test",
+      "properties": {
+        "duration": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "expected_failures": {
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        "failures": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        "iteration": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "result": {
+          "default": "",
+          "type": "string"
+        },
+        "skip_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "iteration",
+        "result",
+        "duration",
+        "failures"
+      ],
+      "type": "object"
+    },
+    "Launch": {
+      "description": "A test process's launch (Xcode's \"Launch actions\")",
+      "properties": {
+        "args": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "bid": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "install": {
+          "description": "its host's install (start, end)",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "path": {
+          "default": "",
+          "type": "string"
+        },
+        "pid": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LaunchTarget"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "a UI test's app under test"
+        },
+        "time": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "time",
+        "duration",
+        "path",
+        "env",
+        "pid",
+        "args"
+      ],
+      "type": "object"
+    },
+    "LaunchTarget": {
+      "properties": {
+        "bid": {
+          "type": "string"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "install": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "bid",
+        "install",
+        "env"
+      ],
+      "type": "object"
+    },
+    "Metric": {
+      "description": "A performance test's metric, as XCTest reported it",
+      "properties": {
+        "baselineAverage": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "baselineName": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "maxPercentRegression": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maxPercentRelativeStandardDeviation": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maxRegression": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "maxStandardDeviation": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "polarity": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "units": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "values": {
+          "default": [],
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "units",
+        "values",
+        "baselineName",
+        "baselineAverage",
+        "maxPercentRegression",
+        "maxPercentRelativeStandardDeviation",
+        "maxRegression",
+        "maxStandardDeviation",
+        "polarity"
+      ],
+      "type": "object"
+    },
+    "Repetition": {
+      "properties": {
+        "mode": {
+          "default": null,
+          "description": "FixedIterations / RunUntilFailure / RunRetryOnFailure",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relaunch": {
+          "type": "boolean"
+        },
+        "total": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "total"
+      ],
+      "type": "object"
+    },
+    "RunView": {
+      "description": "A repetition run in a process of its own",
+      "properties": {
+        "attachments": {
+          "default": null,
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "duration": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "launch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Launch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "log": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "process": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rewrites": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "session_log": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tests": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Test"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "log",
+        "pid",
+        "session_log",
+        "process",
+        "started",
+        "duration",
+        "rewrites",
+        "tests",
+        "launch",
+        "attachments"
+      ],
+      "type": "object"
+    },
+    "SystemFailure": {
+      "description": "A test process that ended before any test ran (Xcode's \"System Failures\")",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ErrorInfo"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "time": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "name",
+        "message",
+        "time"
+      ],
+      "type": "object"
+    },
+    "Target": {
+      "description": "A test target's run (one configuration of a test plan)",
+      "properties": {
+        "app_output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AppOutput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "attachments": {
+          "description": "attachments added outside any test (class setUp)",
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "configuration": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "crashed": {
+          "type": "boolean"
+        },
+        "device_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "driven": {
+          "type": "boolean"
+        },
+        "duration": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hung": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ide_events": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ide_launches": {
+          "items": {
+            "$ref": "#/$defs/IdeLaunch"
+          },
+          "type": "array"
+        },
+        "ide_log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "incomplete": {
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "logic / hosted / ui",
+          "type": "string"
+        },
+        "language": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "launch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Launch"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "launches": {
+          "description": "every launch (relaunches after a crash, parallel workers, repetitions in new processes)",
+          "items": {
+            "$ref": "#/$defs/Launch"
+          },
+          "type": "array"
+        },
+        "log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "logs": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "planned": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "process": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "queue": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "region": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "relaunched": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "string"
+        },
+        "rewrites": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "output lines as the console showed them instead (a thrown error's file:line)",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "runnable": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runs": {
+          "description": "repetitions in new processes, each as Xcode keeps it",
+          "items": {
+            "$ref": "#/$defs/RunView"
+          },
+          "type": "array"
+        },
+        "schedule": {
+          "description": "the IDE-driven scheduler's log: [time, pid, what, group?]",
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "schedule_groups": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "session_log": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "system_failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SystemFailure"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tests": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Test"
+          },
+          "type": "array"
+        },
+        "timed_out": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "workers": {
+          "items": {
+            "$ref": "#/$defs/Worker"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "result",
+        "tests",
+        "duration",
+        "log"
+      ],
+      "type": "object"
+    },
+    "Test": {
+      "description": "One test function (XCTest's, or Swift Testing's by its suite path)",
+      "properties": {
+        "activities": {
+          "items": {
+            "$ref": "#/$defs/Activity"
+          },
+          "type": "array"
+        },
+        "arguments": {
+          "description": "a parameterized Swift Testing test's cases",
+          "items": {
+            "$ref": "#/$defs/Case"
+          },
+          "type": "array"
+        },
+        "attachments": {
+          "items": {
+            "$ref": "#/$defs/Attachment"
+          },
+          "type": "array"
+        },
+        "bugs": {
+          "items": {
+            "$ref": "#/$defs/Bug"
+          },
+          "type": "array"
+        },
+        "class": {
+          "type": "string"
+        },
+        "comments": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "display_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "expected_failures": {
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        "failures": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        "flaky": {
+          "type": "boolean"
+        },
+        "flaky_failures": {
+          "items": {
+            "$ref": "#/$defs/Issue"
+          },
+          "type": "array"
+        },
+        "identifier": {
+          "type": "string"
+        },
+        "iterations": {
+          "items": {
+            "$ref": "#/$defs/Iteration"
+          },
+          "type": "array"
+        },
+        "metrics": {
+          "items": {
+            "$ref": "#/$defs/Metric"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "repetition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Repetition"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "type": "string"
+        },
+        "skip_file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "skip_line": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "skip_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "source": true,
+        "started": {
+          "description": "when it really started (libsimshim's / libsimswt's wall clock)",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "suite": {
+          "description": "a Swift Testing test's suite path (empty: none)",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "suite_traits": {
+          "items": {
+            "$ref": "#/$defs/Traits"
+          },
+          "type": "array"
+        },
+        "swift_testing": {
+          "type": "boolean"
+        },
+        "system": {
+          "description": "Xcode's \"System Failures\" test of a runner that ended before any test ran",
+          "type": "boolean"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "class",
+        "name",
+        "identifier",
+        "result",
+        "duration",
+        "failures"
+      ],
+      "type": "object"
+    },
+    "TestValue": {
+      "properties": {
+        "children": {
+          "items": {
+            "$ref": "#/$defs/TestValue"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "debug": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "full_type": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_collection": {
+          "default": false,
+          "type": "boolean"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "description",
+        "debug",
+        "type",
+        "full_type",
+        "is_collection"
+      ],
+      "type": "object"
+    },
+    "Traits": {
+      "description": "A Swift Testing suite's display name, tags, bugs and comments (all None: a suite it saw nothing of)",
+      "properties": {
+        "bugs": {
+          "items": {
+            "$ref": "#/$defs/Bug"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "comments": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "display": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Worker": {
+      "description": "A parallel testing worker of a target",
+      "properties": {
+        "classes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "device": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "log": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pid": {
+          "default": null,
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "process": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rewrites": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": null,
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "session_log": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "started": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tests": {
+          "default": [],
+          "description": "its tests, as indexes into the target's",
+          "items": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "classes",
+        "pid",
+        "log",
+        "device",
+        "session_log",
+        "process",
+        "started",
+        "duration",
+        "rewrites",
+        "tests"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim test --json`, results.json: one run on one device",
+  "properties": {
+    "baselines": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "build": {
+      "description": "the result bundle's build action: \"succeeded\" / \"failed\" (none: not requested)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "build_action": {
+      "description": "\"separate\": build-for-testing test-without-building on one command line",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "build_issues": {
+      "items": {
+        "$ref": "#/$defs/BuildIssue"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "build_log": {
+      "description": "`xcresulttool get log --type build`'s shape, as the xcodebuild stand-in writes it"
+    },
+    "cancelled_targets": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "collect_diagnostics": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "container": {
+      "description": "\"project\", or \"workspace\" (a package, an -workspace)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "counts": {
+      "$ref": "#/$defs/Counts",
+      "default": {
+        "expected_failures": 0,
+        "failed": 0,
+        "passed": 0,
+        "skipped": 0,
+        "total": 0
+      }
+    },
+    "coverage": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Coverage"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "device": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "duration": {
+      "default": 0.0,
+      "format": "double",
+      "type": "number"
+    },
+    "enumeration": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Enumeration"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "enumeration_diagnostics": {
+      "items": {
+        "$ref": "#/$defs/EnumDiag"
+      },
+      "type": "array"
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "out": {
+      "default": "",
+      "type": "string"
+    },
+    "phone": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "platform": {
+      "default": "",
+      "type": "string"
+    },
+    "project": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "project_name": {
+      "description": "(a run that could not start: the .xctestrun's)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "result": {
+      "default": "",
+      "type": "string"
+    },
+    "result_bundle": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "result_stream": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "runtime": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema": {
+      "const": 1,
+      "default": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "scheme": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "scheme_name": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "shards": {
+      "description": "a sharded run: {\"devices\", \"report\"}"
+    },
+    "source_root": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "start_error": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "start_title": {
+      "description": "(a run that could not start)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "started": {
+      "default": "",
+      "type": "string"
+    },
+    "started_unix": {
+      "default": 0.0,
+      "format": "double",
+      "type": "number"
+    },
+    "targets": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Target"
+      },
+      "type": "array"
+    },
+    "test_plan": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "xctestrun": {
+      "description": "(not in a build that failed)",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "device",
+    "runtime",
+    "platform",
+    "started",
+    "started_unix",
+    "duration",
+    "result",
+    "counts",
+    "out",
+    "targets"
+  ],
+  "title": "Summary",
+  "type": "object"
+}

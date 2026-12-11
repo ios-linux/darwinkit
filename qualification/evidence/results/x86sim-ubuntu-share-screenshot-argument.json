@@ -1,0 +1,21 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345194115",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345194115/artifacts/15848612589",
+  "result": "failed",
+  "host_launched": true,
+  "share_sheet_opened": true,
+  "extension_visible_in_pixels": true,
+  "native_preview_label": "Qualification share sample",
+  "extension_row_label": "Qualification",
+  "extension_row_label_source": "x86Sim OCR",
+  "extension_row_frame_points": [
+    118.0,
+    258.0,
+    75.0,
+    21.0
+  ],
+  "failure": "The x86Sim screenshot command expected a positional divisor and rejected --scale.",
+  "extension_tapped": false,
+  "extension_received_assertion_reached": false,
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-share-sheet.png"
+}

@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47411808654",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47411808654/artifacts/15884782229",
+  "qualification": "failed",
+  "runtime": "iOS 27.2 build 24B8117",
+  "readiness_budget_seconds": 900,
+  "probe_samples": 44,
+  "matching_native_samples": 37,
+  "lowest_host_load_1m": 95.56591796875,
+  "required_host_load_maximum": 12,
+  "last_probe_seconds": 890.231,
+  "full_30_minute_window_started": false
+}

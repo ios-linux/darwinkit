@@ -1,0 +1,986 @@
+run_id,workflow,reported_attempt,status,conclusion,created_at,run_started_at,updated_at,elapsed_seconds
+47479599181,Evidence validation,1,completed,success,2026-12-05T04:36:59Z,2026-12-05T04:36:59Z,2026-12-05T04:37:14Z,15.0
+47479485455,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:35:41Z,2026-12-05T04:35:41Z,2026-12-05T04:35:53Z,12.0
+47479397683,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T04:34:44Z,2026-12-05T04:34:44Z,2026-12-05T05:07:33Z,1969.0
+47478628165,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:26:07Z,2026-12-05T04:26:07Z,2026-12-05T04:27:41Z,94.0
+47478616557,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-05T04:25:59Z,2026-12-05T04:25:59Z,2026-12-05T04:26:26Z,27.0
+47478595396,Evidence validation,1,completed,success,2026-12-05T04:25:46Z,2026-12-05T04:25:46Z,2026-12-05T04:26:01Z,15.0
+47478314334,Evidence validation,1,completed,success,2026-12-05T04:22:34Z,2026-12-05T04:22:34Z,2026-12-05T04:22:49Z,15.0
+47478014403,Symbolicate an original iOS simulator crash on Ubuntu,1,completed,failure,2026-12-05T04:19:20Z,2026-12-05T04:19:20Z,2026-12-05T04:25:39Z,379.0
+47477995090,Evidence validation,1,completed,success,2026-12-05T04:19:06Z,2026-12-05T04:19:06Z,2026-12-05T04:19:21Z,15.0
+47477834190,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:17:19Z,2026-12-05T04:17:19Z,2026-12-05T04:17:30Z,11.0
+47477708590,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T04:15:58Z,2026-12-05T04:15:58Z,2026-12-05T04:31:14Z,916.0
+47477547896,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:14:17Z,2026-12-05T04:14:17Z,2026-12-05T04:15:36Z,79.0
+47477516590,Evidence validation,1,completed,success,2026-12-05T04:13:56Z,2026-12-05T04:13:56Z,2026-12-05T04:14:11Z,15.0
+47477442314,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:13:05Z,2026-12-05T04:13:05Z,2026-12-05T04:13:14Z,9.0
+47477314136,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T04:11:42Z,2026-12-05T04:11:42Z,2026-12-05T04:29:45Z,1083.0
+47477143100,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:09:51Z,2026-12-05T04:09:51Z,2026-12-05T04:11:25Z,94.0
+47477133268,macOS iOS 27.2 Xcode resources reference,1,completed,success,2026-12-05T04:09:44Z,2026-12-05T04:09:44Z,2026-12-05T04:10:53Z,69.0
+47477107747,Evidence validation,1,completed,success,2026-12-05T04:09:26Z,2026-12-05T04:09:26Z,2026-12-05T04:09:35Z,9.0
+47476829481,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:06:19Z,2026-12-05T04:06:19Z,2026-12-05T04:06:33Z,14.0
+47476757151,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T04:05:30Z,2026-12-05T04:05:30Z,2026-12-05T04:32:18Z,1608.0
+47476558842,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:03:20Z,2026-12-05T04:03:20Z,2026-12-05T04:04:25Z,65.0
+47476526234,macOS iOS 27.2 Xcode resources reference,1,completed,success,2026-12-05T04:03:00Z,2026-12-05T04:03:00Z,2026-12-05T04:11:33Z,513.0
+47476517312,Evidence validation,1,completed,success,2026-12-05T04:02:53Z,2026-12-05T04:02:53Z,2026-12-05T04:03:01Z,8.0
+47476504934,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T04:02:45Z,2026-12-05T04:02:45Z,2026-12-05T04:02:54Z,9.0
+47476349600,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T04:01:04Z,2026-12-05T04:01:04Z,2026-12-05T04:16:00Z,896.0
+47476212878,Evidence validation,1,completed,success,2026-12-05T03:59:42Z,2026-12-05T03:59:42Z,2026-12-05T03:59:56Z,14.0
+47476124346,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:58:36Z,2026-12-05T03:58:36Z,2026-12-05T04:00:33Z,117.0
+47475963548,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:56:39Z,2026-12-05T03:56:39Z,2026-12-05T03:56:52Z,13.0
+47475909672,Evidence validation,1,completed,success,2026-12-05T03:56:01Z,2026-12-05T03:56:01Z,2026-12-05T03:56:08Z,7.0
+47475887639,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T03:55:46Z,2026-12-05T03:55:46Z,2026-12-05T04:23:44Z,1678.0
+47475782796,Evidence validation,1,completed,success,2026-12-05T03:54:34Z,2026-12-05T03:54:34Z,2026-12-05T03:54:45Z,11.0
+47475753092,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:54:12Z,2026-12-05T03:54:12Z,2026-12-05T03:55:23Z,71.0
+47475694855,Evidence validation,1,completed,success,2026-12-05T03:53:31Z,2026-12-05T03:53:31Z,2026-12-05T03:53:42Z,11.0
+47475537466,Evidence validation,1,completed,success,2026-12-05T03:51:38Z,2026-12-05T03:51:38Z,2026-12-05T03:51:52Z,14.0
+47475407204,Evidence validation,1,completed,success,2026-12-05T03:50:08Z,2026-12-05T03:50:08Z,2026-12-05T03:50:26Z,18.0
+47475357696,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:49:35Z,2026-12-05T03:49:35Z,2026-12-05T03:49:45Z,10.0
+47475301354,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T03:48:55Z,2026-12-05T03:48:55Z,2026-12-05T04:08:48Z,1193.0
+47475230244,Evidence validation,1,completed,success,2026-12-05T03:48:06Z,2026-12-05T03:48:06Z,2026-12-05T03:48:14Z,8.0
+47475176116,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:47:29Z,2026-12-05T03:47:29Z,2026-12-05T03:48:34Z,65.0
+47475117880,Evidence validation,1,completed,success,2026-12-05T03:46:51Z,2026-12-05T03:46:51Z,2026-12-05T03:47:04Z,13.0
+47474883556,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:44:15Z,2026-12-05T03:44:15Z,2026-12-05T03:44:23Z,8.0
+47474855263,Evidence validation,1,completed,success,2026-12-05T03:43:56Z,2026-12-05T03:43:56Z,2026-12-05T03:44:07Z,11.0
+47474810349,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T03:43:23Z,2026-12-05T03:43:23Z,2026-12-05T03:52:20Z,537.0
+47474791691,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-05T03:43:11Z,2026-12-05T03:43:11Z,2026-12-05T03:43:34Z,23.0
+47474781372,Evidence validation,1,completed,success,2026-12-05T03:43:04Z,2026-12-05T03:43:04Z,2026-12-05T03:43:19Z,15.0
+47474625127,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:41:18Z,2026-12-05T03:41:18Z,2026-12-05T03:42:42Z,84.0
+47474397836,Evidence validation,1,completed,success,2026-12-05T03:38:47Z,2026-12-05T03:38:47Z,2026-12-05T03:39:00Z,13.0
+47474369503,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:38:27Z,2026-12-05T03:38:27Z,2026-12-05T03:38:36Z,9.0
+47474310150,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T03:37:47Z,2026-12-05T03:37:47Z,2026-12-05T03:50:10Z,743.0
+47474206254,Evidence validation,1,completed,success,2026-12-05T03:36:39Z,2026-12-05T03:36:39Z,2026-12-05T03:36:49Z,10.0
+47474182785,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:36:23Z,2026-12-05T03:36:23Z,2026-12-05T03:37:17Z,54.0
+47474049542,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:34:57Z,2026-12-05T03:34:57Z,2026-12-05T03:35:04Z,7.0
+47473961463,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T03:33:57Z,2026-12-05T03:33:57Z,2026-12-05T03:52:13Z,1096.0
+47473919966,Evidence validation,1,completed,success,2026-12-05T03:33:30Z,2026-12-05T03:33:30Z,2026-12-05T03:33:37Z,7.0
+47473807471,Evidence validation,1,completed,success,2026-12-05T03:32:17Z,2026-12-05T03:32:17Z,2026-12-05T03:32:26Z,9.0
+47473748644,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:31:41Z,2026-12-05T03:31:41Z,2026-12-05T03:33:03Z,82.0
+47473684253,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:31:00Z,2026-12-05T03:31:00Z,2026-12-05T03:31:13Z,13.0
+47473576886,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T03:30:00Z,2026-12-05T03:30:00Z,2026-12-05T03:44:39Z,879.0
+47473520794,macOS iOS 27.2 native graphics,1,completed,success,2026-12-05T03:29:23Z,2026-12-05T03:29:23Z,2026-12-05T03:37:11Z,468.0
+47473511069,Evidence validation,1,completed,success,2026-12-05T03:29:16Z,2026-12-05T03:29:16Z,2026-12-05T03:29:29Z,13.0
+47473379973,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:27:49Z,2026-12-05T03:27:49Z,2026-12-05T03:29:30Z,101.0
+47473221010,Evidence validation,1,completed,success,2026-12-05T03:26:04Z,2026-12-05T03:26:04Z,2026-12-05T03:26:10Z,6.0
+47473166596,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:25:30Z,2026-12-05T03:25:30Z,2026-12-05T03:25:43Z,13.0
+47473100040,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T03:24:48Z,2026-12-05T03:24:48Z,2026-12-05T03:45:16Z,1228.0
+47472957204,Evidence validation,1,completed,success,2026-12-05T03:23:14Z,2026-12-05T03:23:14Z,2026-12-05T03:23:21Z,7.0
+47472909398,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:22:42Z,2026-12-05T03:22:42Z,2026-12-05T03:24:13Z,91.0
+47472763790,Evidence validation,1,completed,success,2026-12-05T03:21:10Z,2026-12-05T03:21:10Z,2026-12-05T03:21:23Z,13.0
+47472504910,Evidence validation,1,completed,success,2026-12-05T03:18:27Z,2026-12-05T03:18:27Z,2026-12-05T03:18:40Z,13.0
+47472435446,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:17:44Z,2026-12-05T03:17:44Z,2026-12-05T03:17:55Z,11.0
+47472359018,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T03:16:53Z,2026-12-05T03:16:53Z,2026-12-05T03:40:30Z,1417.0
+47472285775,Evidence validation,1,completed,success,2026-12-05T03:16:08Z,2026-12-05T03:16:08Z,2026-12-05T03:16:22Z,14.0
+47472207524,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:15:20Z,2026-12-05T03:15:20Z,2026-12-05T03:16:34Z,74.0
+47472081391,Evidence validation,1,completed,success,2026-12-05T03:14:04Z,2026-12-05T03:14:04Z,2026-12-05T03:14:17Z,13.0
+47471954747,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:12:42Z,2026-12-05T03:12:42Z,2026-12-05T03:12:55Z,13.0
+47471918847,macOS iOS 27.2 Metal compute,1,completed,success,2026-12-05T03:12:19Z,2026-12-05T03:12:19Z,2026-12-05T03:20:17Z,478.0
+47471876707,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T03:11:52Z,2026-12-05T03:11:52Z,2026-12-05T03:24:40Z,768.0
+47471833024,Evidence validation,1,completed,success,2026-12-05T03:11:24Z,2026-12-05T03:11:24Z,2026-12-05T03:11:30Z,6.0
+47471831806,.github/workflows/macos-xcode-27-reference.yml,1,completed,failure,2026-12-05T03:11:23Z,2026-12-05T03:11:23Z,2026-12-05T03:11:23Z,0.0
+47471562642,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T03:08:32Z,2026-12-05T03:08:32Z,2026-12-05T03:31:52Z,1400.0
+47471487194,Evidence validation,1,completed,success,2026-12-05T03:07:43Z,2026-12-05T03:07:43Z,2026-12-05T03:07:55Z,12.0
+47471345645,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:06:13Z,2026-12-05T03:06:13Z,2026-12-05T03:07:59Z,106.0
+47471185798,Evidence validation,1,completed,success,2026-12-05T03:04:32Z,2026-12-05T03:04:32Z,2026-12-05T03:04:40Z,8.0
+47470960456,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T03:02:09Z,2026-12-05T03:02:09Z,2026-12-05T03:02:20Z,11.0
+47470794527,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T03:00:35Z,2026-12-05T03:00:35Z,2026-12-05T03:14:50Z,855.0
+47470757275,Evidence validation,1,completed,success,2026-12-05T03:00:15Z,2026-12-05T03:00:15Z,2026-12-05T03:00:22Z,7.0
+47470694947,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T02:59:36Z,2026-12-05T02:59:36Z,2026-12-05T03:21:34Z,1318.0
+47470463064,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:56:55Z,2026-12-05T02:56:55Z,2026-12-05T02:58:32Z,97.0
+47470390509,Evidence validation,1,completed,success,2026-12-05T02:56:06Z,2026-12-05T02:56:06Z,2026-12-05T02:56:21Z,15.0
+47470282208,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:54:56Z,2026-12-05T02:54:56Z,2026-12-05T02:55:05Z,9.0
+47470253538,Evidence validation,1,completed,success,2026-12-05T02:54:36Z,2026-12-05T02:54:36Z,2026-12-05T02:54:46Z,10.0
+47470176377,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T02:53:45Z,2026-12-05T02:53:45Z,2026-12-05T03:02:37Z,532.0
+47470020287,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:52:03Z,2026-12-05T02:52:03Z,2026-12-05T02:53:16Z,73.0
+47469700715,Evidence validation,1,completed,success,2026-12-05T02:48:39Z,2026-12-05T02:48:39Z,2026-12-05T02:48:50Z,11.0
+47469590225,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:47:28Z,2026-12-05T02:47:28Z,2026-12-05T02:47:42Z,14.0
+47469468628,Official x86Sim Action with a native iOS fixture,1,completed,success,2026-12-05T02:46:12Z,2026-12-05T02:46:12Z,2026-12-05T02:59:59Z,827.0
+47469445865,Evidence validation,1,completed,success,2026-12-05T02:45:58Z,2026-12-05T02:45:58Z,2026-12-05T02:46:12Z,14.0
+47469309428,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:44:34Z,2026-12-05T02:44:34Z,2026-12-05T02:45:55Z,81.0
+47469276705,Evidence validation,1,completed,success,2026-12-05T02:44:11Z,2026-12-05T02:44:11Z,2026-12-05T02:44:25Z,14.0
+47469107024,Evidence validation,1,completed,success,2026-12-05T02:42:20Z,2026-12-05T02:42:20Z,2026-12-05T02:42:32Z,12.0
+47469025355,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:41:28Z,2026-12-05T02:41:28Z,2026-12-05T02:41:41Z,13.0
+47468860421,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T02:39:48Z,2026-12-05T02:39:48Z,2026-12-05T02:54:38Z,890.0
+47468840533,Evidence validation,1,completed,failure,2026-12-05T02:39:35Z,2026-12-05T02:39:35Z,2026-12-05T02:39:48Z,13.0
+47468713878,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:38:14Z,2026-12-05T02:38:14Z,2026-12-05T02:39:26Z,72.0
+47468699972,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-05T02:38:06Z,2026-12-05T02:38:06Z,2026-12-05T02:38:38Z,32.0
+47468667506,Evidence validation,1,completed,failure,2026-12-05T02:37:44Z,2026-12-05T02:37:44Z,2026-12-05T02:37:57Z,13.0
+47468539793,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:36:26Z,2026-12-05T02:36:26Z,2026-12-05T02:36:36Z,10.0
+47468438797,Evidence validation,1,completed,failure,2026-12-05T02:35:26Z,2026-12-05T02:35:26Z,2026-12-05T02:35:32Z,6.0
+47468298712,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T02:34:01Z,2026-12-05T02:34:01Z,2026-12-05T03:05:26Z,1885.0
+47467936312,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-05T02:30:26Z,2026-12-05T02:30:26Z,2026-12-05T02:38:51Z,505.0
+47467848930,Evidence validation,1,completed,failure,2026-12-05T02:29:39Z,2026-12-05T02:29:39Z,2026-12-05T02:29:48Z,9.0
+47467847556,.github/workflows/macos-xcode-27-reference.yml,1,completed,failure,2026-12-05T02:29:38Z,2026-12-05T02:29:38Z,2026-12-05T02:29:38Z,0.0
+47467774657,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:28:52Z,2026-12-05T02:28:52Z,2026-12-05T02:33:09Z,257.0
+47467718620,Evidence validation,1,completed,success,2026-12-05T02:28:18Z,2026-12-05T02:28:18Z,2026-12-05T02:28:27Z,9.0
+47467327154,Evidence validation,1,completed,success,2026-12-05T02:24:21Z,2026-12-05T02:24:21Z,2026-12-05T02:24:37Z,16.0
+47466974319,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:20:50Z,2026-12-05T02:20:50Z,2026-12-05T02:20:59Z,9.0
+47466907456,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T02:20:12Z,2026-12-05T02:20:12Z,2026-12-05T02:26:17Z,365.0
+47466884098,Evidence validation,1,completed,success,2026-12-05T02:19:59Z,2026-12-05T02:19:59Z,2026-12-05T02:20:13Z,14.0
+47466741489,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:18:36Z,2026-12-05T02:18:36Z,2026-12-05T02:19:51Z,75.0
+47466732412,Evidence validation,1,completed,success,2026-12-05T02:18:30Z,2026-12-05T02:18:30Z,2026-12-05T02:18:38Z,8.0
+47466518686,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:16:22Z,2026-12-05T02:16:22Z,2026-12-05T02:16:33Z,11.0
+47466403220,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T02:15:18Z,2026-12-05T02:15:18Z,2026-12-05T02:52:50Z,2252.0
+47466356747,Evidence validation,1,completed,success,2026-12-05T02:14:53Z,2026-12-05T02:14:53Z,2026-12-05T02:15:01Z,8.0
+47466131848,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:12:37Z,2026-12-05T02:12:37Z,2026-12-05T02:14:46Z,129.0
+47466058477,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:11:53Z,2026-12-05T02:11:53Z,2026-12-05T02:12:02Z,9.0
+47465988449,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T02:11:11Z,2026-12-05T02:11:11Z,2026-12-05T02:30:32Z,1161.0
+47465789403,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:09:12Z,2026-12-05T02:09:12Z,2026-12-05T02:10:29Z,77.0
+47465746387,Evidence validation,1,completed,success,2026-12-05T02:08:46Z,2026-12-05T02:08:46Z,2026-12-05T02:08:53Z,7.0
+47465551459,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:06:49Z,2026-12-05T02:06:49Z,2026-12-05T02:07:03Z,14.0
+47465486238,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T02:06:10Z,2026-12-05T02:06:10Z,2026-12-05T02:22:55Z,1005.0
+47465332760,x86Sim iOS runtime on standard Ubuntu,1,completed,cancelled,2026-12-05T02:04:44Z,2026-12-05T02:04:44Z,2026-12-05T02:05:43Z,59.0
+47465305601,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T02:04:28Z,2026-12-05T02:04:28Z,2026-12-05T02:28:33Z,1445.0
+47465287324,Evidence validation,1,completed,success,2026-12-05T02:04:16Z,2026-12-05T02:04:16Z,2026-12-05T02:04:24Z,8.0
+47464997773,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T02:01:32Z,2026-12-05T02:01:32Z,2026-12-05T02:03:00Z,88.0
+47464984305,macOS Kotlin and Compose reference,1,completed,success,2026-12-05T02:01:24Z,2026-12-05T02:01:24Z,2026-12-05T02:18:37Z,1033.0
+47464071413,Evidence validation,1,completed,success,2026-12-05T01:52:12Z,2026-12-05T01:52:12Z,2026-12-05T01:52:24Z,12.0
+47463542666,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:47:04Z,2026-12-05T01:47:04Z,2026-12-05T01:47:17Z,13.0
+47463493864,Evidence validation,1,completed,success,2026-12-05T01:46:35Z,2026-12-05T01:46:35Z,2026-12-05T01:46:50Z,15.0
+47463425530,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T01:45:56Z,2026-12-05T01:45:56Z,2026-12-05T02:00:11Z,855.0
+47463214386,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:43:56Z,2026-12-05T01:43:56Z,2026-12-05T01:45:34Z,98.0
+47463189876,Evidence validation,1,completed,success,2026-12-05T01:43:41Z,2026-12-05T01:43:41Z,2026-12-05T01:43:56Z,15.0
+47463032817,macOS Kotlin and Compose reference,1,completed,success,2026-12-05T01:42:10Z,2026-12-05T01:42:10Z,2026-12-05T01:57:07Z,897.0
+47463032467,Evidence validation,1,completed,success,2026-12-05T01:42:09Z,2026-12-05T01:42:09Z,2026-12-05T01:42:18Z,9.0
+47462817435,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:40:11Z,2026-12-05T01:40:11Z,2026-12-05T01:40:22Z,11.0
+47462675733,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T01:38:53Z,2026-12-05T01:38:53Z,2026-12-05T02:34:09Z,3316.0
+47462672023,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T01:38:51Z,2026-12-05T01:38:51Z,2026-12-05T02:13:08Z,2057.0
+47462647738,Evidence validation,1,completed,success,2026-12-05T01:38:36Z,2026-12-05T01:38:36Z,2026-12-05T01:38:48Z,12.0
+47462567602,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T01:37:50Z,2026-12-05T01:37:50Z,2026-12-05T01:56:46Z,1136.0
+47462336549,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:35:41Z,2026-12-05T01:35:41Z,2026-12-05T01:37:25Z,104.0
+47462234637,macOS Kotlin and Compose reference,1,completed,success,2026-12-05T01:34:46Z,2026-12-05T01:34:46Z,2026-12-05T01:50:56Z,970.0
+47462222185,Evidence validation,1,completed,success,2026-12-05T01:34:39Z,2026-12-05T01:34:39Z,2026-12-05T01:34:46Z,7.0
+47462171477,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:34:09Z,2026-12-05T01:34:09Z,2026-12-05T01:34:23Z,14.0
+47461975554,x86Sim iOS runtime on standard Ubuntu,1,completed,cancelled,2026-12-05T01:32:17Z,2026-12-05T01:32:17Z,2026-12-05T01:34:57Z,160.0
+47461773715,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:30:29Z,2026-12-05T01:30:29Z,2026-12-05T01:32:02Z,93.0
+47461756066,macOS Kotlin and Compose reference,1,completed,failure,2026-12-05T01:30:21Z,2026-12-05T01:30:21Z,2026-12-05T01:31:33Z,72.0
+47461743226,Evidence validation,1,completed,success,2026-12-05T01:30:14Z,2026-12-05T01:30:14Z,2026-12-05T01:30:28Z,14.0
+47461211489,macOS Kotlin and Compose reference,1,completed,failure,2026-12-05T01:25:10Z,2026-12-05T01:25:10Z,2026-12-05T01:39:56Z,886.0
+47461126131,Evidence validation,1,completed,success,2026-12-05T01:24:24Z,2026-12-05T01:24:24Z,2026-12-05T01:24:33Z,9.0
+47461053543,Evidence validation,1,completed,failure,2026-12-05T01:23:43Z,2026-12-05T01:23:43Z,2026-12-05T01:23:51Z,8.0
+47460916326,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:22:31Z,2026-12-05T01:22:31Z,2026-12-05T01:22:40Z,9.0
+47460787533,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T01:21:21Z,2026-12-05T01:21:21Z,2026-12-05T01:42:19Z,1258.0
+47460536708,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:19:08Z,2026-12-05T01:19:08Z,2026-12-05T01:20:41Z,93.0
+47460506973,Evidence validation,1,completed,success,2026-12-05T01:18:52Z,2026-12-05T01:18:52Z,2026-12-05T01:19:00Z,8.0
+47460301479,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:17:02Z,2026-12-05T01:17:02Z,2026-12-05T01:17:14Z,12.0
+47460249327,Evidence validation,1,completed,success,2026-12-05T01:16:34Z,2026-12-05T01:16:34Z,2026-12-05T01:16:43Z,9.0
+47460178884,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T01:15:54Z,2026-12-05T01:15:54Z,2026-12-05T01:34:21Z,1107.0
+47459919500,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:13:36Z,2026-12-05T01:13:36Z,2026-12-05T01:15:16Z,100.0
+47459905553,macOS Kotlin and Compose reference,1,completed,failure,2026-12-05T01:13:29Z,2026-12-05T01:13:29Z,2026-12-05T01:24:18Z,649.0
+47459884429,Evidence validation,1,completed,success,2026-12-05T01:13:18Z,2026-12-05T01:13:18Z,2026-12-05T01:13:34Z,16.0
+47459796322,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:12:30Z,2026-12-05T01:12:30Z,2026-12-05T01:12:39Z,9.0
+47459654054,x86Sim iOS runtime on standard Ubuntu,1,completed,cancelled,2026-12-05T01:11:11Z,2026-12-05T01:11:11Z,2026-12-05T01:13:23Z,132.0
+47459415137,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:09:05Z,2026-12-05T01:09:05Z,2026-12-05T01:10:34Z,89.0
+47459335720,macOS Kotlin and Compose reference,1,completed,failure,2026-12-05T01:08:21Z,2026-12-05T01:08:21Z,2026-12-05T01:10:42Z,141.0
+47459320076,Evidence validation,1,completed,success,2026-12-05T01:08:13Z,2026-12-05T01:08:13Z,2026-12-05T01:08:21Z,8.0
+47458893150,Evidence validation,1,completed,success,2026-12-05T01:04:29Z,2026-12-05T01:04:29Z,2026-12-05T01:04:36Z,7.0
+47458533623,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T01:01:22Z,2026-12-05T01:01:22Z,2026-12-05T01:01:31Z,9.0
+47458370374,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T01:00:06Z,2026-12-05T01:00:06Z,2026-12-05T01:12:34Z,748.0
+47458266454,Evidence validation,1,completed,success,2026-12-05T00:59:08Z,2026-12-05T00:59:08Z,2026-12-05T00:59:20Z,12.0
+47458139885,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:58:00Z,2026-12-05T00:58:00Z,2026-12-05T00:59:44Z,104.0
+47457621608,Evidence validation,1,completed,success,2026-12-05T00:53:33Z,2026-12-05T00:53:33Z,2026-12-05T00:53:42Z,9.0
+47457533835,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:52:46Z,2026-12-05T00:52:46Z,2026-12-05T00:52:54Z,8.0
+47457364809,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T00:51:22Z,2026-12-05T00:51:22Z,2026-12-05T01:22:02Z,1840.0
+47457220349,Evidence validation,1,completed,success,2026-12-05T00:50:10Z,2026-12-05T00:50:10Z,2026-12-05T00:50:18Z,8.0
+47457127805,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:49:21Z,2026-12-05T00:49:21Z,2026-12-05T00:51:04Z,103.0
+47456873804,Evidence validation,1,completed,success,2026-12-05T00:47:09Z,2026-12-05T00:47:09Z,2026-12-05T00:47:17Z,8.0
+47456751381,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:46:08Z,2026-12-05T00:46:08Z,2026-12-05T00:46:21Z,13.0
+47456578384,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T00:44:42Z,2026-12-05T00:44:42Z,2026-12-05T00:57:43Z,781.0
+47456315901,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:42:29Z,2026-12-05T00:42:29Z,2026-12-05T00:44:10Z,101.0
+47456277890,Evidence validation,1,completed,success,2026-12-05T00:42:11Z,2026-12-05T00:42:11Z,2026-12-05T00:42:26Z,15.0
+47455651102,Evidence validation,1,completed,success,2026-12-05T00:36:56Z,2026-12-05T00:36:56Z,2026-12-05T00:37:11Z,15.0
+47455369420,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:34:38Z,2026-12-05T00:34:38Z,2026-12-05T00:34:51Z,13.0
+47455132333,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T00:32:41Z,2026-12-05T00:32:41Z,2026-12-05T00:59:48Z,1627.0
+47454831510,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:30:16Z,2026-12-05T00:30:16Z,2026-12-05T00:31:38Z,82.0
+47454790719,Evidence validation,1,completed,success,2026-12-05T00:29:57Z,2026-12-05T00:29:57Z,2026-12-05T00:30:12Z,15.0
+47453763070,Evidence validation,1,completed,success,2026-12-05T00:21:27Z,2026-12-05T00:21:27Z,2026-12-05T00:21:34Z,7.0
+47453588460,macOS native accessibility reference,1,completed,success,2026-12-05T00:20:05Z,2026-12-05T00:20:05Z,2026-12-05T00:30:12Z,607.0
+47453586164,Evidence validation,1,completed,success,2026-12-05T00:20:04Z,2026-12-05T00:20:04Z,2026-12-05T00:20:17Z,13.0
+47453263463,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:17:20Z,2026-12-05T00:17:20Z,2026-12-05T00:17:32Z,12.0
+47453081565,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-05T00:15:52Z,2026-12-05T00:15:52Z,2026-12-05T00:52:26Z,2194.0
+47452893432,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:14:23Z,2026-12-05T00:14:23Z,2026-12-05T00:15:29Z,66.0
+47452332810,Evidence validation,1,completed,success,2026-12-05T00:09:50Z,2026-12-05T00:09:50Z,2026-12-05T00:10:07Z,17.0
+47452254862,Evidence validation,1,completed,failure,2026-12-05T00:09:11Z,2026-12-05T00:09:11Z,2026-12-05T00:09:18Z,7.0
+47452046025,Evidence validation,1,completed,failure,2026-12-05T00:07:30Z,2026-12-05T00:07:30Z,2026-12-05T00:07:44Z,14.0
+47451874366,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:06:08Z,2026-12-05T00:06:08Z,2026-12-05T00:06:16Z,8.0
+47451787531,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-05T00:05:27Z,2026-12-05T00:05:27Z,2026-12-05T00:48:00Z,2553.0
+47451704946,macOS native accessibility reference,1,completed,failure,2026-12-05T00:04:50Z,2026-12-05T00:04:50Z,2026-12-05T00:16:43Z,713.0
+47451475443,Encrypted private Xcode component handoff,1,completed,success,2026-12-05T00:03:02Z,2026-12-05T00:03:02Z,2026-12-05T00:05:01Z,119.0
+47451471698,macOS native accessibility reference,1,completed,failure,2026-12-05T00:03:00Z,2026-12-05T00:03:00Z,2026-12-05T00:11:30Z,510.0
+47451457537,Evidence validation,1,completed,success,2026-12-05T00:02:54Z,2026-12-05T00:02:54Z,2026-12-05T00:03:07Z,13.0
+47451051413,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:59:52Z,2026-12-04T23:59:52Z,2026-12-05T00:00:03Z,11.0
+47450946749,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T23:58:59Z,2026-12-04T23:58:59Z,2026-12-05T00:33:46Z,2087.0
+47450619662,Evidence validation,1,completed,success,2026-12-04T23:56:16Z,2026-12-04T23:56:16Z,2026-12-04T23:56:24Z,8.0
+47450540230,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:55:37Z,2026-12-04T23:55:37Z,2026-12-04T23:57:13Z,96.0
+47449956466,Evidence validation,1,completed,success,2026-12-04T23:50:58Z,2026-12-04T23:50:58Z,2026-12-04T23:51:05Z,7.0
+47449502398,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:47:23Z,2026-12-04T23:47:23Z,2026-12-04T23:47:32Z,9.0
+47449369166,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T23:46:20Z,2026-12-04T23:46:20Z,2026-12-05T00:15:57Z,1777.0
+47449364212,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T23:46:17Z,2026-12-04T23:46:17Z,2026-12-05T00:06:44Z,1227.0
+47449005388,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:43:30Z,2026-12-04T23:43:30Z,2026-12-04T23:45:04Z,94.0
+47448820957,Evidence validation,1,completed,success,2026-12-04T23:42:05Z,2026-12-04T23:42:05Z,2026-12-04T23:42:21Z,16.0
+47448278816,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:37:53Z,2026-12-04T23:37:53Z,2026-12-04T23:38:05Z,12.0
+47448114086,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T23:36:37Z,2026-12-04T23:36:37Z,2026-12-05T00:05:29Z,1732.0
+47447868185,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:34:47Z,2026-12-04T23:34:47Z,2026-12-04T23:36:20Z,93.0
+47447862892,macOS native accessibility reference,1,completed,success,2026-12-04T23:34:44Z,2026-12-04T23:34:44Z,2026-12-04T23:47:29Z,765.0
+47447630766,Evidence validation,1,completed,success,2026-12-04T23:33:01Z,2026-12-04T23:33:01Z,2026-12-04T23:33:09Z,8.0
+47447339344,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:30:53Z,2026-12-04T23:30:53Z,2026-12-04T23:31:00Z,7.0
+47447197442,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T23:29:56Z,2026-12-04T23:29:56Z,2026-12-04T23:44:35Z,879.0
+47447192819,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T23:29:53Z,2026-12-04T23:29:53Z,2026-12-04T23:54:36Z,1483.0
+47447188368,Official x86Sim Action with a native iOS fixture,1,completed,success,2026-12-04T23:29:51Z,2026-12-04T23:29:51Z,2026-12-04T23:48:48Z,1137.0
+47447017301,Evidence validation,1,completed,success,2026-12-04T23:28:29Z,2026-12-04T23:28:29Z,2026-12-04T23:28:36Z,7.0
+47446861439,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:27:16Z,2026-12-04T23:27:16Z,2026-12-04T23:28:48Z,92.0
+47446246885,Evidence validation,1,completed,success,2026-12-04T23:22:44Z,2026-12-04T23:22:44Z,2026-12-04T23:22:52Z,8.0
+47446130501,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:21:54Z,2026-12-04T23:21:54Z,2026-12-04T23:22:03Z,9.0
+47446082962,Evidence validation,1,completed,success,2026-12-04T23:21:33Z,2026-12-04T23:21:33Z,2026-12-04T23:21:48Z,15.0
+47445823338,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T23:19:42Z,2026-12-04T23:19:42Z,2026-12-04T23:39:37Z,1195.0
+47445554786,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:17:44Z,2026-12-04T23:17:44Z,2026-12-04T23:19:28Z,104.0
+47445244419,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:15:28Z,2026-12-04T23:15:28Z,2026-12-04T23:15:36Z,8.0
+47445109687,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T23:14:32Z,2026-12-04T23:14:32Z,2026-12-04T23:27:27Z,775.0
+47445044719,Evidence validation,1,completed,success,2026-12-04T23:14:04Z,2026-12-04T23:14:04Z,2026-12-04T23:14:16Z,12.0
+47444727832,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:11:50Z,2026-12-04T23:11:50Z,2026-12-04T23:13:37Z,107.0
+47444400770,Measure qualified native iOS pipelines,1,completed,success,2026-12-04T23:09:32Z,2026-12-04T23:09:32Z,2026-12-04T23:09:51Z,19.0
+47444345503,Evidence validation,1,completed,success,2026-12-04T23:09:08Z,2026-12-04T23:09:08Z,2026-12-04T23:09:16Z,8.0
+47444165239,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:07:51Z,2026-12-04T23:07:51Z,2026-12-04T23:08:05Z,14.0
+47444022582,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T23:06:51Z,2026-12-04T23:06:51Z,2026-12-04T23:19:44Z,773.0
+47443923555,x86Sim iOS runtime on standard Ubuntu,1,completed,cancelled,2026-12-04T23:06:08Z,2026-12-04T23:06:08Z,2026-12-04T23:07:01Z,53.0
+47443917942,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T23:06:06Z,2026-12-04T23:06:06Z,2026-12-04T23:26:11Z,1205.0
+47443657897,Evidence validation,1,completed,success,2026-12-04T23:04:17Z,2026-12-04T23:04:17Z,2026-12-04T23:04:26Z,9.0
+47443191955,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T23:01:05Z,2026-12-04T23:01:05Z,2026-12-04T23:05:39Z,274.0
+47443016799,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:59:57Z,2026-12-04T22:59:57Z,2026-12-04T23:00:06Z,9.0
+47442807941,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T22:58:23Z,2026-12-04T22:58:23Z,2026-12-04T23:39:50Z,2487.0
+47442392969,Evidence validation,1,completed,success,2026-12-04T22:55:20Z,2026-12-04T22:55:20Z,2026-12-04T22:55:34Z,14.0
+47442306262,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:54:44Z,2026-12-04T22:54:44Z,2026-12-04T22:58:01Z,197.0
+47441244818,Evidence validation,1,completed,success,2026-12-04T22:47:15Z,2026-12-04T22:47:15Z,2026-12-04T22:47:23Z,8.0
+47440779229,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:44:07Z,2026-12-04T22:44:07Z,2026-12-04T22:44:16Z,9.0
+47440653898,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T22:43:16Z,2026-12-04T22:43:16Z,2026-12-04T23:09:20Z,1564.0
+47440648087,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T22:43:14Z,2026-12-04T22:43:14Z,2026-12-04T22:58:47Z,933.0
+47440096366,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:39:30Z,2026-12-04T22:39:30Z,2026-12-04T22:42:15Z,165.0
+47439696335,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:36:44Z,2026-12-04T22:36:44Z,2026-12-04T22:36:55Z,11.0
+47439646668,Evidence validation,1,completed,success,2026-12-04T22:36:25Z,2026-12-04T22:36:25Z,2026-12-04T22:36:32Z,7.0
+47439340063,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T22:34:21Z,2026-12-04T22:34:21Z,2026-12-04T23:09:36Z,2115.0
+47439003143,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T22:32:07Z,2026-12-04T22:32:07Z,2026-12-04T22:39:58Z,471.0
+47438996013,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T22:32:05Z,2026-12-04T22:32:05Z,2026-12-04T22:52:48Z,1243.0
+47438592296,Measure qualified native iOS pipelines,1,completed,success,2026-12-04T22:29:27Z,2026-12-04T22:29:27Z,2026-12-04T22:29:41Z,14.0
+47438416390,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:28:14Z,2026-12-04T22:28:14Z,2026-12-04T22:30:26Z,132.0
+47438277622,Evidence validation,1,completed,success,2026-12-04T22:27:17Z,2026-12-04T22:27:17Z,2026-12-04T22:27:25Z,8.0
+47438164408,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T22:26:31Z,2026-12-04T22:26:31Z,2026-12-04T22:42:25Z,954.0
+47437611667,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:22:56Z,2026-12-04T22:22:56Z,2026-12-04T22:23:10Z,14.0
+47437502013,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T22:22:15Z,2026-12-04T22:22:15Z,2026-12-04T22:44:03Z,1308.0
+47437115949,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:19:46Z,2026-12-04T22:19:46Z,2026-12-04T22:21:25Z,99.0
+47436720090,Evidence validation,1,completed,success,2026-12-04T22:17:11Z,2026-12-04T22:17:11Z,2026-12-04T22:17:19Z,8.0
+47436568721,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:16:12Z,2026-12-04T22:16:12Z,2026-12-04T22:16:24Z,12.0
+47436402420,Official x86Sim Action with a native iOS fixture,1,completed,success,2026-12-04T22:15:09Z,2026-12-04T22:15:09Z,2026-12-04T22:31:47Z,998.0
+47436186394,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T22:13:46Z,2026-12-04T22:13:46Z,2026-12-04T22:28:48Z,902.0
+47436179501,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T22:13:44Z,2026-12-04T22:13:44Z,2026-12-04T22:27:08Z,804.0
+47436130698,Evidence validation,1,completed,failure,2026-12-04T22:13:26Z,2026-12-04T22:13:26Z,2026-12-04T22:13:39Z,13.0
+47435794491,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:11:20Z,2026-12-04T22:11:20Z,2026-12-04T22:12:55Z,95.0
+47435081203,macOS two-simulator isolation,1,completed,success,2026-12-04T22:06:55Z,2026-12-04T22:06:55Z,2026-12-04T22:26:01Z,1146.0
+47434460527,Evidence validation,1,completed,success,2026-12-04T22:03:06Z,2026-12-04T22:03:06Z,2026-12-04T22:03:17Z,11.0
+47434127073,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T22:01:03Z,2026-12-04T22:01:03Z,2026-12-04T22:01:18Z,15.0
+47433928548,Official x86Sim Action with a native iOS fixture,1,completed,failure,2026-12-04T21:59:53Z,2026-12-04T21:59:53Z,2026-12-04T22:11:50Z,717.0
+47433509955,Evidence validation,1,completed,success,2026-12-04T21:57:06Z,2026-12-04T21:57:06Z,2026-12-04T21:57:15Z,9.0
+47433191381,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:55:02Z,2026-12-04T21:55:02Z,2026-12-04T21:56:33Z,91.0
+47433129794,Evidence validation,1,completed,success,2026-12-04T21:54:38Z,2026-12-04T21:54:38Z,2026-12-04T21:54:45Z,7.0
+47432841733,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:52:46Z,2026-12-04T21:52:46Z,2026-12-04T21:52:55Z,9.0
+47432676184,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T21:51:42Z,2026-12-04T21:51:42Z,2026-12-04T22:08:29Z,1007.0
+47432560111,Evidence validation,1,completed,success,2026-12-04T21:50:58Z,2026-12-04T21:50:58Z,2026-12-04T21:51:13Z,15.0
+47432288445,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:49:15Z,2026-12-04T21:49:15Z,2026-12-04T21:50:56Z,101.0
+47432144339,Evidence validation,1,completed,success,2026-12-04T21:48:19Z,2026-12-04T21:48:19Z,2026-12-04T21:48:33Z,14.0
+47431826609,macOS native accessibility reference,1,completed,success,2026-12-04T21:46:17Z,2026-12-04T21:46:17Z,2026-12-04T21:56:37Z,620.0
+47431679894,Measure qualified native iOS pipelines,1,completed,success,2026-12-04T21:45:22Z,2026-12-04T21:45:22Z,2026-12-04T21:45:47Z,25.0
+47431631662,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T21:45:05Z,2026-12-04T21:45:05Z,2026-12-04T21:55:05Z,600.0
+47431461590,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:44:01Z,2026-12-04T21:44:01Z,2026-12-04T21:44:09Z,8.0
+47431275317,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T21:42:49Z,2026-12-04T21:42:49Z,2026-12-04T22:07:18Z,1469.0
+47431222280,Evidence validation,1,completed,success,2026-12-04T21:42:29Z,2026-12-04T21:42:29Z,2026-12-04T21:42:39Z,10.0
+47430714473,Official x86Sim Action with a native iOS fixture,1,completed,failure,2026-12-04T21:39:21Z,2026-12-04T21:39:21Z,2026-12-04T21:53:02Z,821.0
+47430470281,Evidence validation,1,completed,success,2026-12-04T21:37:47Z,2026-12-04T21:37:47Z,2026-12-04T21:37:56Z,9.0
+47430213201,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:36:11Z,2026-12-04T21:36:11Z,2026-12-04T21:38:01Z,110.0
+47429800216,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:33:38Z,2026-12-04T21:33:38Z,2026-12-04T21:33:50Z,12.0
+47429495507,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T21:31:47Z,2026-12-04T21:31:47Z,2026-12-04T21:47:05Z,918.0
+47429294428,Evidence validation,1,completed,success,2026-12-04T21:30:38Z,2026-12-04T21:30:38Z,2026-12-04T21:30:51Z,13.0
+47428980573,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:28:40Z,2026-12-04T21:28:40Z,2026-12-04T21:31:22Z,162.0
+47428973390,macOS native accessibility reference,1,completed,success,2026-12-04T21:28:38Z,2026-12-04T21:28:38Z,2026-12-04T21:43:53Z,915.0
+47428956285,Evidence validation,1,completed,success,2026-12-04T21:28:31Z,2026-12-04T21:28:31Z,2026-12-04T21:28:44Z,13.0
+47428076617,Evidence validation,1,completed,success,2026-12-04T21:23:01Z,2026-12-04T21:23:01Z,2026-12-04T21:23:14Z,13.0
+47427879695,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:21:51Z,2026-12-04T21:21:51Z,2026-12-04T21:21:59Z,8.0
+47427682984,Measure qualified native iOS pipelines,1,completed,success,2026-12-04T21:20:43Z,2026-12-04T21:20:43Z,2026-12-04T21:20:56Z,13.0
+47427631857,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T21:20:27Z,2026-12-04T21:20:27Z,2026-12-04T21:35:37Z,910.0
+47427136289,macOS native accessibility reference,1,completed,failure,2026-12-04T21:17:26Z,2026-12-04T21:17:26Z,2026-12-04T21:26:27Z,541.0
+47427119651,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:17:20Z,2026-12-04T21:17:20Z,2026-12-04T21:19:44Z,144.0
+47426372872,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:12:55Z,2026-12-04T21:12:55Z,2026-12-04T21:13:02Z,7.0
+47426314100,Evidence validation,1,completed,success,2026-12-04T21:12:34Z,2026-12-04T21:12:34Z,2026-12-04T21:12:42Z,8.0
+47426199501,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T21:11:54Z,2026-12-04T21:11:54Z,2026-12-04T22:07:06Z,3312.0
+47426191877,Official x86Sim Action with a native iOS fixture,1,completed,success,2026-12-04T21:11:51Z,2026-12-04T21:11:51Z,2026-12-04T21:30:45Z,1134.0
+47425539515,Measure qualified native iOS pipelines,1,completed,success,2026-12-04T21:07:58Z,2026-12-04T21:07:58Z,2026-12-04T21:08:18Z,20.0
+47425485972,Evidence validation,1,completed,success,2026-12-04T21:07:38Z,2026-12-04T21:07:38Z,2026-12-04T21:07:54Z,16.0
+47425051328,Evidence validation,1,completed,success,2026-12-04T21:05:04Z,2026-12-04T21:05:04Z,2026-12-04T21:05:29Z,25.0
+47424690299,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T21:02:52Z,2026-12-04T21:02:52Z,2026-12-04T21:10:23Z,451.0
+47424157512,Evidence validation,1,completed,success,2026-12-04T20:59:47Z,2026-12-04T20:59:47Z,2026-12-04T21:00:02Z,15.0
+47423675819,Runner inventory,1,completed,success,2026-12-04T20:56:43Z,2026-12-04T20:56:43Z,2026-12-04T20:57:06Z,23.0
+47422806309,Evidence validation,1,completed,success,2026-12-04T20:51:27Z,2026-12-04T20:51:27Z,2026-12-04T20:51:37Z,10.0
+47422630560,Evidence validation,1,completed,success,2026-12-04T20:50:23Z,2026-12-04T20:50:23Z,2026-12-04T20:50:35Z,12.0
+47422218344,Evidence validation,1,completed,failure,2026-12-04T20:47:52Z,2026-12-04T20:47:52Z,2026-12-04T20:48:04Z,12.0
+47422052397,Evidence validation,1,completed,success,2026-12-04T20:46:52Z,2026-12-04T20:46:52Z,2026-12-04T20:47:00Z,8.0
+47421695261,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T20:44:48Z,2026-12-04T20:44:48Z,2026-12-04T20:50:13Z,325.0
+47421493658,Evidence validation,1,completed,success,2026-12-04T20:43:34Z,2026-12-04T20:43:34Z,2026-12-04T20:43:41Z,7.0
+47421053137,Compare observed native UIKit accessibility,1,completed,success,2026-12-04T20:40:56Z,2026-12-04T20:40:56Z,2026-12-04T20:41:21Z,25.0
+47421052281,Evidence validation,1,completed,success,2026-12-04T20:40:55Z,2026-12-04T20:40:55Z,2026-12-04T20:41:03Z,8.0
+47420830847,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T20:39:38Z,2026-12-04T20:39:38Z,2026-12-04T20:39:53Z,15.0
+47420422589,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T20:37:11Z,2026-12-04T20:37:11Z,2026-12-04T20:58:07Z,1256.0
+47420420965,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T20:37:11Z,2026-12-04T20:37:11Z,2026-12-04T20:58:20Z,1269.0
+47420420737,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T20:37:11Z,2026-12-04T20:37:11Z,2026-12-04T21:07:12Z,1801.0
+47420420613,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T20:37:11Z,2026-12-04T20:37:11Z,2026-12-04T20:57:15Z,1204.0
+47420420420,Official x86Sim Action with a native iOS fixture,1,completed,failure,2026-12-04T20:37:11Z,2026-12-04T20:37:11Z,2026-12-04T20:59:35Z,1344.0
+47420302860,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T20:36:30Z,2026-12-04T20:36:30Z,2026-12-04T20:36:57Z,27.0
+47420268752,Evidence validation,1,completed,success,2026-12-04T20:36:17Z,2026-12-04T20:36:17Z,2026-12-04T20:36:32Z,15.0
+47419730567,Swift package test reference on macOS ARM64,1,completed,success,2026-12-04T20:33:09Z,2026-12-04T20:33:09Z,2026-12-04T20:46:19Z,790.0
+47419503861,Evidence validation,1,completed,success,2026-12-04T20:31:48Z,2026-12-04T20:31:48Z,2026-12-04T20:31:58Z,10.0
+47419097165,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T20:29:26Z,2026-12-04T20:29:26Z,2026-12-04T20:36:14Z,408.0
+47419090254,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T20:29:24Z,2026-12-04T20:29:24Z,2026-12-04T20:45:33Z,969.0
+47419067741,Evidence validation,1,completed,success,2026-12-04T20:29:16Z,2026-12-04T20:29:16Z,2026-12-04T20:29:25Z,9.0
+47418377218,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T20:25:07Z,2026-12-04T20:25:07Z,2026-12-04T21:08:37Z,2610.0
+47418376314,Evidence validation,1,completed,success,2026-12-04T20:25:07Z,2026-12-04T20:25:07Z,2026-12-04T20:25:23Z,16.0
+47417818680,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T20:21:53Z,2026-12-04T20:21:53Z,2026-12-04T20:22:01Z,8.0
+47417637815,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T20:20:49Z,2026-12-04T20:20:49Z,2026-12-04T20:41:09Z,1220.0
+47417637366,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T20:20:48Z,2026-12-04T20:20:48Z,2026-12-04T20:33:57Z,789.0
+47417576682,Evidence validation,1,completed,success,2026-12-04T20:20:28Z,2026-12-04T20:20:28Z,2026-12-04T20:20:45Z,17.0
+47417266766,Evidence validation,1,completed,success,2026-12-04T20:18:38Z,2026-12-04T20:18:38Z,2026-12-04T20:18:46Z,8.0
+47417116511,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T20:17:44Z,2026-12-04T20:17:44Z,2026-12-04T20:19:42Z,118.0
+47417085647,Evidence validation,1,completed,success,2026-12-04T20:17:33Z,2026-12-04T20:17:33Z,2026-12-04T20:17:48Z,15.0
+47416268105,Evidence validation,1,completed,success,2026-12-04T20:12:51Z,2026-12-04T20:12:51Z,2026-12-04T20:13:05Z,14.0
+47415871729,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T20:10:32Z,2026-12-04T20:10:32Z,2026-12-04T20:10:42Z,10.0
+47415664695,Official x86Sim Action with a native iOS fixture,1,completed,failure,2026-12-04T20:09:21Z,2026-12-04T20:09:21Z,2026-12-04T20:26:52Z,1051.0
+47415663038,Evidence validation,1,completed,success,2026-12-04T20:09:21Z,2026-12-04T20:09:21Z,2026-12-04T20:09:28Z,7.0
+47415294071,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T20:07:11Z,2026-12-04T20:07:11Z,2026-12-04T20:07:37Z,26.0
+47415294006,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T20:07:11Z,2026-12-04T20:07:11Z,2026-12-04T20:18:57Z,706.0
+47415293567,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T20:07:11Z,2026-12-04T20:07:11Z,2026-12-04T20:27:58Z,1247.0
+47415276582,Evidence validation,1,completed,success,2026-12-04T20:07:05Z,2026-12-04T20:07:05Z,2026-12-04T20:07:12Z,7.0
+47414475348,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T20:02:28Z,2026-12-04T20:02:28Z,2026-12-04T20:15:40Z,792.0
+47414462755,Swift package test reference on macOS ARM64,1,completed,failure,2026-12-04T20:02:24Z,2026-12-04T20:02:24Z,2026-12-04T20:21:30Z,1146.0
+47414454919,macOS two-simulator isolation,1,completed,success,2026-12-04T20:02:21Z,2026-12-04T20:02:21Z,2026-12-04T20:22:42Z,1221.0
+47414370174,Evidence validation,1,completed,success,2026-12-04T20:01:51Z,2026-12-04T20:01:51Z,2026-12-04T20:01:59Z,8.0
+47413549581,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:56:58Z,2026-12-04T19:56:58Z,2026-12-04T19:59:42Z,164.0
+47413055078,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:54:02Z,2026-12-04T19:54:02Z,2026-12-04T19:54:10Z,8.0
+47412875019,Official x86Sim Action with a native iOS fixture,1,completed,failure,2026-12-04T19:52:59Z,2026-12-04T19:52:59Z,2026-12-04T20:06:28Z,809.0
+47412840710,Evidence validation,1,completed,success,2026-12-04T19:52:47Z,2026-12-04T19:52:47Z,2026-12-04T19:52:57Z,10.0
+47412580034,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T19:51:15Z,2026-12-04T19:51:15Z,2026-12-04T20:22:16Z,1861.0
+47412397444,Evidence validation,1,completed,success,2026-12-04T19:50:12Z,2026-12-04T19:50:12Z,2026-12-04T19:50:24Z,12.0
+47412222229,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:49:09Z,2026-12-04T19:49:09Z,2026-12-04T19:50:47Z,98.0
+47411808654,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T19:46:40Z,2026-12-04T19:46:40Z,2026-12-04T20:21:56Z,2116.0
+47411767612,Evidence validation,1,completed,success,2026-12-04T19:46:26Z,2026-12-04T19:46:26Z,2026-12-04T19:46:34Z,8.0
+47411640734,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:45:40Z,2026-12-04T19:45:40Z,2026-12-04T19:45:49Z,9.0
+47411317646,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T19:43:48Z,2026-12-04T19:43:48Z,2026-12-04T20:00:22Z,994.0
+47411269353,Evidence validation,1,completed,success,2026-12-04T19:43:32Z,2026-12-04T19:43:32Z,2026-12-04T19:43:39Z,7.0
+47410879112,Official x86Sim Action with a native iOS fixture,1,completed,failure,2026-12-04T19:41:15Z,2026-12-04T19:41:15Z,2026-12-04T19:50:58Z,583.0
+47410845853,Evidence validation,1,completed,success,2026-12-04T19:41:04Z,2026-12-04T19:41:04Z,2026-12-04T19:41:20Z,16.0
+47410522206,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T19:39:11Z,2026-12-04T19:39:11Z,2026-12-04T19:58:39Z,1168.0
+47410514514,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T19:39:09Z,2026-12-04T19:39:09Z,2026-12-04T19:59:22Z,1213.0
+47410507809,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T19:39:06Z,2026-12-04T19:39:06Z,2026-12-04T20:17:44Z,2318.0
+47410497231,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T19:39:02Z,2026-12-04T19:39:02Z,2026-12-04T19:39:28Z,26.0
+47410490040,Swift package test reference on macOS ARM64,1,completed,failure,2026-12-04T19:39:00Z,2026-12-04T19:39:00Z,2026-12-04T19:57:24Z,1104.0
+47410426223,Evidence validation,1,completed,success,2026-12-04T19:38:36Z,2026-12-04T19:38:36Z,2026-12-04T19:38:52Z,16.0
+47410003325,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:36:09Z,2026-12-04T19:36:09Z,2026-12-04T19:37:49Z,100.0
+47409461997,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:33:04Z,2026-12-04T19:33:04Z,2026-12-04T19:33:11Z,7.0
+47409447444,macOS two-simulator isolation,1,completed,failure,2026-12-04T19:32:59Z,2026-12-04T19:32:59Z,2026-12-04T19:54:59Z,1320.0
+47409293488,Official x86Sim Action with a native iOS fixture,1,completed,failure,2026-12-04T19:32:06Z,2026-12-04T19:32:06Z,2026-12-04T19:37:28Z,322.0
+47409248416,Evidence validation,1,completed,success,2026-12-04T19:31:51Z,2026-12-04T19:31:51Z,2026-12-04T19:32:08Z,17.0
+47408878888,Official x86Sim Action with a native iOS fixture,1,completed,failure,2026-12-04T19:29:48Z,2026-12-04T19:29:48Z,2026-12-04T19:30:07Z,19.0
+47408798253,Evidence validation,1,completed,success,2026-12-04T19:29:19Z,2026-12-04T19:29:19Z,2026-12-04T19:29:24Z,5.0
+47408444476,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:27:12Z,2026-12-04T19:27:12Z,2026-12-04T19:29:02Z,110.0
+47407907924,Evidence validation,1,completed,success,2026-12-04T19:24:05Z,2026-12-04T19:24:05Z,2026-12-04T19:24:13Z,8.0
+47407672837,Evidence validation,1,completed,success,2026-12-04T19:22:46Z,2026-12-04T19:22:46Z,2026-12-04T19:22:53Z,7.0
+47407582520,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:22:14Z,2026-12-04T19:22:14Z,2026-12-04T19:22:24Z,10.0
+47407410268,Evidence validation,1,completed,failure,2026-12-04T19:21:16Z,2026-12-04T19:21:16Z,2026-12-04T19:21:30Z,14.0
+47406990792,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T19:18:54Z,2026-12-04T19:18:54Z,2026-12-04T19:33:05Z,851.0
+47406984125,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T19:18:51Z,2026-12-04T19:18:51Z,2026-12-04T19:41:59Z,1388.0
+47406976673,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T19:18:48Z,2026-12-04T19:18:48Z,2026-12-04T19:48:26Z,1778.0
+47406707905,macOS two-simulator isolation,1,completed,failure,2026-12-04T19:17:16Z,2026-12-04T19:17:16Z,2026-12-04T19:32:19Z,903.0
+47406664953,Evidence validation,1,completed,success,2026-12-04T19:17:01Z,2026-12-04T19:17:01Z,2026-12-04T19:17:10Z,9.0
+47406371300,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T19:15:21Z,2026-12-04T19:15:21Z,2026-12-04T19:27:14Z,713.0
+47406315545,Evidence validation,1,completed,success,2026-12-04T19:15:03Z,2026-12-04T19:15:03Z,2026-12-04T19:15:17Z,14.0
+47405603401,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:11:03Z,2026-12-04T19:11:03Z,2026-12-04T19:17:37Z,394.0
+47404953611,Evidence validation,1,completed,success,2026-12-04T19:07:21Z,2026-12-04T19:07:21Z,2026-12-04T19:07:36Z,15.0
+47404841894,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T19:06:43Z,2026-12-04T19:06:43Z,2026-12-04T19:07:07Z,24.0
+47404439789,ui-test-actions iOS entry point on Ubuntu,1,completed,failure,2026-12-04T19:04:29Z,2026-12-04T19:04:29Z,2026-12-04T19:04:59Z,30.0
+47404387266,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T19:04:11Z,2026-12-04T19:04:11Z,2026-12-04T19:04:24Z,13.0
+47404279477,Evidence validation,1,completed,success,2026-12-04T19:03:36Z,2026-12-04T19:03:36Z,2026-12-04T19:03:43Z,7.0
+47404131830,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T19:02:47Z,2026-12-04T19:02:47Z,2026-12-04T19:23:02Z,1215.0
+47404111694,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T19:02:40Z,2026-12-04T19:02:40Z,2026-12-04T19:14:44Z,724.0
+47404094482,ui-test-actions iOS entry point on Ubuntu,1,completed,failure,2026-12-04T19:02:34Z,2026-12-04T19:02:34Z,2026-12-04T19:03:00Z,26.0
+47404094190,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T19:02:34Z,2026-12-04T19:02:34Z,2026-12-04T19:17:52Z,918.0
+47404022749,Evidence validation,1,completed,success,2026-12-04T19:02:09Z,2026-12-04T19:02:09Z,2026-12-04T19:02:18Z,9.0
+47403766014,Evidence validation,1,completed,success,2026-12-04T19:00:46Z,2026-12-04T19:00:46Z,2026-12-04T19:00:55Z,9.0
+47403300492,Evidence validation,1,completed,success,2026-12-04T18:58:05Z,2026-12-04T18:58:05Z,2026-12-04T18:58:17Z,12.0
+47403149849,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T18:57:12Z,2026-12-04T18:57:12Z,2026-12-04T18:58:56Z,104.0
+47403020131,macOS two-simulator isolation,1,completed,failure,2026-12-04T18:56:27Z,2026-12-04T18:56:27Z,2026-12-04T19:15:55Z,1168.0
+47402510258,Evidence validation,1,completed,success,2026-12-04T18:53:29Z,2026-12-04T18:53:29Z,2026-12-04T18:53:39Z,10.0
+47402377573,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T18:52:43Z,2026-12-04T18:52:43Z,2026-12-04T19:42:00Z,2957.0
+47402357574,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T18:52:36Z,2026-12-04T18:52:36Z,2026-12-04T19:10:52Z,1096.0
+47402319479,Evidence validation,1,completed,success,2026-12-04T18:52:23Z,2026-12-04T18:52:23Z,2026-12-04T18:52:35Z,12.0
+47401792589,Evidence validation,1,completed,success,2026-12-04T18:49:24Z,2026-12-04T18:49:24Z,2026-12-04T18:49:31Z,7.0
+47401608562,Evidence validation,1,completed,failure,2026-12-04T18:48:21Z,2026-12-04T18:48:21Z,2026-12-04T18:48:33Z,12.0
+47401514062,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T18:47:49Z,2026-12-04T18:47:49Z,2026-12-04T18:47:58Z,9.0
+47401280003,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T18:46:30Z,2026-12-04T18:46:30Z,2026-12-04T19:00:29Z,839.0
+47401267596,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T18:46:25Z,2026-12-04T18:46:25Z,2026-12-04T19:07:46Z,1281.0
+47401253278,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T18:46:21Z,2026-12-04T18:46:21Z,2026-12-04T19:06:00Z,1179.0
+47401238134,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T18:46:15Z,2026-12-04T18:46:15Z,2026-12-04T18:58:03Z,708.0
+47401225123,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T18:46:11Z,2026-12-04T18:46:11Z,2026-12-04T19:17:48Z,1897.0
+47400298310,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T18:40:53Z,2026-12-04T18:40:53Z,2026-12-04T18:51:29Z,636.0
+47400261556,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T18:40:41Z,2026-12-04T18:40:41Z,2026-12-04T18:50:38Z,597.0
+47400245871,macOS two-simulator isolation,1,completed,failure,2026-12-04T18:40:35Z,2026-12-04T18:40:35Z,2026-12-04T18:55:38Z,903.0
+47400186409,Evidence validation,1,completed,success,2026-12-04T18:40:15Z,2026-12-04T18:40:15Z,2026-12-04T18:40:24Z,9.0
+47399777768,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T18:37:55Z,2026-12-04T18:37:55Z,2026-12-04T18:45:20Z,445.0
+47399563712,Evidence validation,1,completed,failure,2026-12-04T18:36:41Z,2026-12-04T18:36:41Z,2026-12-04T18:36:55Z,14.0
+47399157912,Verify distributed iOS fanout evidence,1,completed,success,2026-12-04T18:34:23Z,2026-12-04T18:34:23Z,2026-12-04T18:34:46Z,23.0
+47398785628,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T18:32:17Z,2026-12-04T18:32:17Z,2026-12-04T18:55:21Z,1384.0
+47398184006,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T18:29:01Z,2026-12-04T18:29:01Z,2026-12-04T18:36:01Z,420.0
+47397467284,Evidence validation,1,completed,success,2026-12-04T18:24:56Z,2026-12-04T18:24:56Z,2026-12-04T18:25:04Z,8.0
+47397020604,Encrypted private Xcode component handoff,1,completed,failure,2026-12-04T18:22:27Z,2026-12-04T18:22:27Z,2026-12-04T18:37:29Z,902.0
+47396981120,Evidence validation,1,completed,success,2026-12-04T18:22:13Z,2026-12-04T18:22:13Z,2026-12-04T18:22:25Z,12.0
+47396410566,Evidence validation,1,completed,success,2026-12-04T18:19:02Z,2026-12-04T18:19:02Z,2026-12-04T18:19:19Z,17.0
+47396319728,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T18:18:31Z,2026-12-04T18:18:31Z,2026-12-04T18:38:04Z,1173.0
+47396302986,Evidence validation,1,completed,success,2026-12-04T18:18:25Z,2026-12-04T18:18:25Z,2026-12-04T18:18:39Z,14.0
+47395898027,macOS two-simulator isolation,1,completed,failure,2026-12-04T18:16:10Z,2026-12-04T18:16:10Z,2026-12-04T18:36:45Z,1235.0
+47395782942,Evidence validation,1,completed,success,2026-12-04T18:15:33Z,2026-12-04T18:15:33Z,2026-12-04T18:15:47Z,14.0
+47395258045,Measure the qualified native UIKit pipeline,1,completed,success,2026-12-04T18:12:39Z,2026-12-04T18:12:39Z,2026-12-04T18:12:56Z,17.0
+47395162983,Evidence validation,1,completed,success,2026-12-04T18:12:06Z,2026-12-04T18:12:06Z,2026-12-04T18:12:22Z,16.0
+47395023554,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T18:11:19Z,2026-12-04T18:11:19Z,2026-12-04T18:11:31Z,12.0
+47394804915,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T18:10:06Z,2026-12-04T18:10:06Z,2026-12-04T18:10:37Z,31.0
+47394795467,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T18:10:03Z,2026-12-04T18:10:03Z,2026-12-04T18:23:57Z,834.0
+47394786302,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T18:10:00Z,2026-12-04T18:10:00Z,2026-12-04T18:20:32Z,632.0
+47394778019,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T18:09:57Z,2026-12-04T18:09:57Z,2026-12-04T18:32:22Z,1345.0
+47393857171,Measure the qualified native UIKit pipeline,1,completed,success,2026-12-04T18:04:47Z,2026-12-04T18:04:47Z,2026-12-04T18:05:08Z,21.0
+47393458242,Evidence validation,1,completed,success,2026-12-04T18:02:33Z,2026-12-04T18:02:33Z,2026-12-04T18:02:45Z,12.0
+47393014573,macOS two-simulator isolation,1,completed,failure,2026-12-04T18:00:10Z,2026-12-04T18:00:10Z,2026-12-04T18:15:16Z,906.0
+47392877044,Evidence validation,1,completed,success,2026-12-04T17:59:23Z,2026-12-04T17:59:23Z,2026-12-04T17:59:34Z,11.0
+47392603915,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:57:47Z,2026-12-04T17:57:47Z,2026-12-04T18:09:38Z,711.0
+47391731511,Evidence validation,1,completed,success,2026-12-04T17:52:49Z,2026-12-04T17:52:49Z,2026-12-04T17:52:55Z,6.0
+47390870277,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:47:58Z,2026-12-04T17:47:58Z,2026-12-04T17:48:12Z,14.0
+47390747396,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T17:47:16Z,2026-12-04T17:47:16Z,2026-12-04T18:19:57Z,1961.0
+47390738471,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T17:47:13Z,2026-12-04T17:47:13Z,2026-12-04T18:07:29Z,1216.0
+47390184912,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:44:09Z,2026-12-04T17:44:09Z,2026-12-04T17:46:10Z,121.0
+47389903662,Signed Swift bootstrap on Ubuntu,1,completed,success,2026-12-04T17:42:35Z,2026-12-04T17:42:35Z,2026-12-04T17:43:15Z,40.0
+47389836634,Evidence validation,1,completed,success,2026-12-04T17:42:12Z,2026-12-04T17:42:12Z,2026-12-04T17:42:22Z,10.0
+47388980755,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T17:37:24Z,2026-12-04T17:37:24Z,2026-12-04T18:15:40Z,2296.0
+47388979804,Signed Swift bootstrap on Ubuntu,1,completed,failure,2026-12-04T17:37:24Z,2026-12-04T17:37:24Z,2026-12-04T17:38:01Z,37.0
+47388664016,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:35:38Z,2026-12-04T17:35:38Z,2026-12-04T17:35:50Z,12.0
+47388390087,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T17:34:07Z,2026-12-04T17:34:07Z,2026-12-04T17:48:44Z,877.0
+47388217355,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T17:33:10Z,2026-12-04T17:33:10Z,2026-12-04T17:44:59Z,709.0
+47388217113,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T17:33:10Z,2026-12-04T17:33:10Z,2026-12-04T17:50:56Z,1066.0
+47388216657,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T17:33:10Z,2026-12-04T17:33:10Z,2026-12-04T17:45:52Z,762.0
+47388151352,Evidence validation,1,completed,success,2026-12-04T17:32:48Z,2026-12-04T17:32:48Z,2026-12-04T17:32:56Z,8.0
+47387451179,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:28:55Z,2026-12-04T17:28:55Z,2026-12-04T17:31:06Z,131.0
+47387373707,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T17:28:27Z,2026-12-04T17:28:27Z,2026-12-04T17:36:18Z,471.0
+47387330261,Evidence validation,1,completed,success,2026-12-04T17:28:12Z,2026-12-04T17:28:12Z,2026-12-04T17:28:20Z,8.0
+47386501425,Evidence validation,1,completed,success,2026-12-04T17:23:34Z,2026-12-04T17:23:34Z,2026-12-04T17:23:41Z,7.0
+47386365502,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:22:50Z,2026-12-04T17:22:50Z,2026-12-04T17:23:02Z,12.0
+47386081587,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T17:21:16Z,2026-12-04T17:21:16Z,2026-12-04T17:34:32Z,796.0
+47385941584,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T17:20:31Z,2026-12-04T17:20:31Z,2026-12-04T17:44:43Z,1452.0
+47385845143,Evidence validation,1,completed,success,2026-12-04T17:20:01Z,2026-12-04T17:20:01Z,2026-12-04T17:20:17Z,16.0
+47385724455,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:19:21Z,2026-12-04T17:19:21Z,2026-12-04T17:20:41Z,80.0
+47385662670,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T17:19:00Z,2026-12-04T17:19:00Z,2026-12-04T17:36:26Z,1046.0
+47385143637,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T17:16:10Z,2026-12-04T17:16:10Z,2026-12-04T17:33:03Z,1013.0
+47385096733,Evidence validation,1,completed,success,2026-12-04T17:15:54Z,2026-12-04T17:15:54Z,2026-12-04T17:16:08Z,14.0
+47384129983,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:10:40Z,2026-12-04T17:10:40Z,2026-12-04T17:10:51Z,11.0
+47383892272,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T17:09:23Z,2026-12-04T17:09:23Z,2026-12-04T17:31:41Z,1338.0
+47383872527,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T17:09:16Z,2026-12-04T17:09:16Z,2026-12-04T17:36:10Z,1614.0
+47383853842,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T17:09:10Z,2026-12-04T17:09:10Z,2026-12-04T17:36:37Z,1647.0
+47383468366,Encrypted private Xcode component handoff,1,completed,success,2026-12-04T17:07:02Z,2026-12-04T17:07:02Z,2026-12-04T17:08:36Z,94.0
+47382802244,Synthetic private container registry handoff,1,completed,success,2026-12-04T17:03:25Z,2026-12-04T17:03:25Z,2026-12-04T17:04:00Z,35.0
+47381791898,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T16:57:56Z,2026-12-04T16:57:56Z,2026-12-04T17:05:11Z,435.0
+47380153578,Evidence validation,1,completed,success,2026-12-04T16:48:54Z,2026-12-04T16:48:54Z,2026-12-04T16:49:10Z,16.0
+47379981786,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T16:47:57Z,2026-12-04T16:47:57Z,2026-12-04T17:00:47Z,770.0
+47379798478,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T16:46:56Z,2026-12-04T16:46:56Z,2026-12-04T17:12:19Z,1523.0
+47379717296,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T16:46:30Z,2026-12-04T16:46:30Z,2026-12-04T16:58:04Z,694.0
+47379336746,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T16:44:29Z,2026-12-04T16:44:29Z,2026-12-04T16:57:32Z,783.0
+47379317443,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T16:44:22Z,2026-12-04T16:44:22Z,2026-12-04T17:07:44Z,1402.0
+47378971194,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T16:42:29Z,2026-12-04T16:42:29Z,2026-12-04T17:20:01Z,2252.0
+47378836453,Evidence validation,1,completed,success,2026-12-04T16:41:45Z,2026-12-04T16:41:45Z,2026-12-04T16:41:59Z,14.0
+47378514112,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T16:40:04Z,2026-12-04T16:40:04Z,2026-12-04T16:55:28Z,924.0
+47378209873,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T16:38:24Z,2026-12-04T16:38:24Z,2026-12-04T16:55:15Z,1011.0
+47378175398,Evidence validation,1,completed,success,2026-12-04T16:38:13Z,2026-12-04T16:38:13Z,2026-12-04T16:38:27Z,14.0
+47377760209,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T16:36:00Z,2026-12-04T16:36:00Z,2026-12-04T17:01:42Z,1542.0
+47377168515,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T16:32:52Z,2026-12-04T16:32:52Z,2026-12-04T16:44:22Z,690.0
+47377113283,.github/workflows/linux-x86sim-runtime.yml,1,completed,failure,2026-12-04T16:32:35Z,2026-12-04T16:32:35Z,2026-12-04T16:32:35Z,0.0
+47376505837,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T16:29:24Z,2026-12-04T16:29:24Z,2026-12-04T16:40:54Z,690.0
+47376480799,Evidence validation,1,completed,success,2026-12-04T16:29:16Z,2026-12-04T16:29:16Z,2026-12-04T16:29:24Z,8.0
+47376095196,Evidence validation,1,completed,success,2026-12-04T16:27:13Z,2026-12-04T16:27:13Z,2026-12-04T16:27:20Z,7.0
+47375423523,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T16:23:38Z,2026-12-04T16:23:38Z,2026-12-04T16:39:34Z,956.0
+47374941169,Evidence validation,1,completed,success,2026-12-04T16:21:05Z,2026-12-04T16:21:05Z,2026-12-04T16:21:24Z,19.0
+47374467716,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T16:18:35Z,2026-12-04T16:18:35Z,2026-12-04T16:30:06Z,691.0
+47373600739,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T16:13:57Z,2026-12-04T16:13:57Z,2026-12-04T16:33:58Z,1201.0
+47373596909,Evidence validation,1,completed,success,2026-12-04T16:13:56Z,2026-12-04T16:13:56Z,2026-12-04T16:14:04Z,8.0
+47373390596,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T16:12:48Z,2026-12-04T16:12:48Z,2026-12-04T16:42:12Z,1764.0
+47373389360,Evidence validation,1,completed,success,2026-12-04T16:12:48Z,2026-12-04T16:12:48Z,2026-12-04T16:13:00Z,12.0
+47373028183,Evidence validation,1,completed,success,2026-12-04T16:10:49Z,2026-12-04T16:10:49Z,2026-12-04T16:10:57Z,8.0
+47372857069,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T16:09:55Z,2026-12-04T16:09:55Z,2026-12-04T16:27:37Z,1062.0
+47372354766,Evidence validation,1,completed,success,2026-12-04T16:07:10Z,2026-12-04T16:07:10Z,2026-12-04T16:07:22Z,12.0
+47371939056,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T16:04:57Z,2026-12-04T16:04:57Z,2026-12-04T16:12:19Z,442.0
+47371807082,Evidence validation,1,completed,success,2026-12-04T16:04:14Z,2026-12-04T16:04:14Z,2026-12-04T16:04:25Z,11.0
+47371460641,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T16:02:21Z,2026-12-04T16:02:21Z,2026-12-04T16:18:49Z,988.0
+47370997475,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T15:59:59Z,2026-12-04T15:59:59Z,2026-12-04T16:22:19Z,1340.0
+47370996006,Evidence validation,1,completed,success,2026-12-04T15:59:58Z,2026-12-04T15:59:58Z,2026-12-04T16:00:10Z,12.0
+47370698697,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T15:58:19Z,2026-12-04T15:58:19Z,2026-12-04T16:02:02Z,223.0
+47369945746,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T15:54:11Z,2026-12-04T15:54:11Z,2026-12-04T16:08:44Z,873.0
+47368966544,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T15:48:56Z,2026-12-04T15:48:56Z,2026-12-04T16:09:28Z,1232.0
+47368965360,Evidence validation,1,completed,success,2026-12-04T15:48:56Z,2026-12-04T15:48:56Z,2026-12-04T15:49:08Z,12.0
+47368502227,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T15:46:23Z,2026-12-04T15:46:23Z,2026-12-04T16:01:41Z,918.0
+47368502108,Evidence validation,1,completed,success,2026-12-04T15:46:23Z,2026-12-04T15:46:23Z,2026-12-04T15:46:31Z,8.0
+47367787772,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T15:42:29Z,2026-12-04T15:42:29Z,2026-12-04T15:58:22Z,953.0
+47367494131,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T15:40:53Z,2026-12-04T15:40:53Z,2026-12-04T15:56:45Z,952.0
+47367149126,Evidence validation,1,completed,success,2026-12-04T15:39:00Z,2026-12-04T15:39:00Z,2026-12-04T15:39:07Z,7.0
+47366592823,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T15:35:57Z,2026-12-04T15:35:57Z,2026-12-04T15:43:44Z,467.0
+47365886998,Evidence validation,1,completed,success,2026-12-04T15:32:09Z,2026-12-04T15:32:09Z,2026-12-04T15:32:22Z,13.0
+47365212473,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T15:28:28Z,2026-12-04T15:28:28Z,2026-12-04T15:45:56Z,1048.0
+47365209854,Evidence validation,1,completed,success,2026-12-04T15:28:27Z,2026-12-04T15:28:27Z,2026-12-04T15:28:33Z,6.0
+47364271708,Evidence validation,1,completed,success,2026-12-04T15:23:22Z,2026-12-04T15:23:22Z,2026-12-04T15:23:29Z,7.0
+47364248114,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T15:23:14Z,2026-12-04T15:23:14Z,2026-12-04T16:02:14Z,2340.0
+47364188975,Evidence validation,1,completed,success,2026-12-04T15:22:55Z,2026-12-04T15:22:55Z,2026-12-04T15:23:10Z,15.0
+47364018231,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T15:22:00Z,2026-12-04T15:22:00Z,2026-12-04T15:34:42Z,762.0
+47363802383,Evidence validation,1,completed,failure,2026-12-04T15:20:50Z,2026-12-04T15:20:50Z,2026-12-04T15:20:57Z,7.0
+47363210647,Evidence validation,1,completed,success,2026-12-04T15:17:38Z,2026-12-04T15:17:38Z,2026-12-04T15:17:46Z,8.0
+47362455917,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T15:13:39Z,2026-12-04T15:13:39Z,2026-12-04T15:17:55Z,256.0
+47362417055,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T15:13:27Z,2026-12-04T15:13:27Z,2026-12-04T15:34:34Z,1267.0
+47362381537,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T15:13:15Z,2026-12-04T15:13:15Z,2026-12-04T15:25:25Z,730.0
+47361542711,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T15:08:45Z,2026-12-04T15:08:45Z,2026-12-04T15:19:57Z,672.0
+47360525047,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T15:03:16Z,2026-12-04T15:03:16Z,2026-12-04T15:19:21Z,965.0
+47360345642,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T15:02:17Z,2026-12-04T15:02:17Z,2026-12-04T15:12:23Z,606.0
+47359742138,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T14:59:06Z,2026-12-04T14:59:06Z,2026-12-04T15:00:58Z,112.0
+47359397176,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T14:57:05Z,2026-12-04T14:57:05Z,2026-12-04T15:11:10Z,845.0
+47359355414,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T14:56:51Z,2026-12-04T14:56:51Z,2026-12-04T15:06:42Z,591.0
+47358375136,Evidence validation,1,completed,success,2026-12-04T14:51:20Z,2026-12-04T14:51:20Z,2026-12-04T14:51:33Z,13.0
+47358262584,Evidence validation,1,completed,success,2026-12-04T14:50:42Z,2026-12-04T14:50:42Z,2026-12-04T14:50:55Z,13.0
+47357973034,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T14:49:06Z,2026-12-04T14:49:06Z,2026-12-04T15:05:19Z,973.0
+47357822785,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T14:48:16Z,2026-12-04T14:48:16Z,2026-12-04T15:09:10Z,1254.0
+47357470902,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T14:46:17Z,2026-12-04T14:46:17Z,2026-12-04T14:56:55Z,638.0
+47357382475,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T14:45:47Z,2026-12-04T14:45:47Z,2026-12-04T15:27:27Z,2500.0
+47357225145,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T14:44:56Z,2026-12-04T14:44:56Z,2026-12-04T15:15:00Z,1804.0
+47357208155,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T14:44:51Z,2026-12-04T14:44:51Z,2026-12-04T15:01:32Z,1001.0
+47356791967,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:42:28Z,2026-12-04T14:42:28Z,2026-12-04T15:18:43Z,2175.0
+47356282536,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:39:36Z,2026-12-04T14:39:36Z,2026-12-04T14:55:43Z,967.0
+47355548245,Evidence validation,1,completed,success,2026-12-04T14:35:22Z,2026-12-04T14:35:22Z,2026-12-04T14:35:36Z,14.0
+47355522675,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:35:14Z,2026-12-04T14:35:14Z,2026-12-04T14:55:30Z,1216.0
+47355391835,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T14:34:31Z,2026-12-04T14:34:31Z,2026-12-04T14:44:22Z,591.0
+47355390929,Evidence validation,1,completed,failure,2026-12-04T14:34:30Z,2026-12-04T14:34:30Z,2026-12-04T14:34:39Z,9.0
+47355002993,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:32:20Z,2026-12-04T14:32:20Z,2026-12-04T15:17:02Z,2682.0
+47354783981,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T14:31:06Z,2026-12-04T14:31:06Z,2026-12-04T14:57:32Z,1586.0
+47354601267,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T14:30:08Z,2026-12-04T14:30:08Z,2026-12-04T14:40:37Z,629.0
+47354280279,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T14:28:18Z,2026-12-04T14:28:18Z,2026-12-04T14:46:11Z,1073.0
+47354277385,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:28:17Z,2026-12-04T14:28:17Z,2026-12-04T14:35:31Z,434.0
+47353523303,Evidence validation,1,completed,success,2026-12-04T14:24:02Z,2026-12-04T14:24:02Z,2026-12-04T14:24:11Z,9.0
+47353480223,Evidence validation,1,completed,success,2026-12-04T14:23:47Z,2026-12-04T14:23:47Z,2026-12-04T14:23:55Z,8.0
+47353251342,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:22:30Z,2026-12-04T14:22:30Z,2026-12-04T14:45:27Z,1377.0
+47353155340,Evidence validation,1,completed,success,2026-12-04T14:21:58Z,2026-12-04T14:21:58Z,2026-12-04T14:22:09Z,11.0
+47352493268,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T14:18:12Z,2026-12-04T14:18:12Z,2026-12-04T14:29:25Z,673.0
+47352467468,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T14:18:04Z,2026-12-04T14:18:04Z,2026-12-04T14:33:16Z,912.0
+47352467132,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T14:18:04Z,2026-12-04T14:18:04Z,2026-12-04T14:27:43Z,579.0
+47352389745,Evidence validation,1,completed,failure,2026-12-04T14:17:37Z,2026-12-04T14:17:37Z,2026-12-04T14:17:50Z,13.0
+47352020719,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:15:32Z,2026-12-04T14:15:32Z,2026-12-04T14:36:04Z,1232.0
+47351921818,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T14:15:02Z,2026-12-04T14:15:02Z,2026-12-04T14:16:37Z,95.0
+47351920529,Evidence validation,1,completed,success,2026-12-04T14:15:01Z,2026-12-04T14:15:01Z,2026-12-04T14:15:09Z,8.0
+47351597063,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T14:13:10Z,2026-12-04T14:13:10Z,2026-12-04T14:23:42Z,632.0
+47351596263,Evidence validation,1,completed,failure,2026-12-04T14:13:09Z,2026-12-04T14:13:09Z,2026-12-04T14:13:18Z,9.0
+47351223281,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T14:10:59Z,2026-12-04T14:10:59Z,2026-12-04T14:12:02Z,63.0
+47350828833,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:08:44Z,2026-12-04T14:08:44Z,2026-12-04T14:39:52Z,1868.0
+47350803294,macOS iOS 27.2 Interface Builder reference,1,completed,success,2026-12-04T14:08:35Z,2026-12-04T14:08:35Z,2026-12-04T14:17:37Z,542.0
+47350628446,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T14:07:33Z,2026-12-04T14:07:33Z,2026-12-04T14:22:43Z,910.0
+47350471964,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T14:06:40Z,2026-12-04T14:06:40Z,2026-12-04T14:21:56Z,916.0
+47349815892,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T14:02:56Z,2026-12-04T14:02:56Z,2026-12-04T14:18:28Z,932.0
+47349282600,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:59:55Z,2026-12-04T13:59:55Z,2026-12-04T14:15:42Z,947.0
+47349258517,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T13:59:46Z,2026-12-04T13:59:46Z,2026-12-04T14:14:58Z,912.0
+47348928643,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:57:43Z,2026-12-04T13:57:43Z,2026-12-04T14:13:40Z,957.0
+47348905965,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T13:57:35Z,2026-12-04T13:57:35Z,2026-12-04T14:08:05Z,630.0
+47348363221,Evidence validation,1,completed,success,2026-12-04T13:54:18Z,2026-12-04T13:54:18Z,2026-12-04T13:54:32Z,14.0
+47348291845,macOS iOS 27.2 Interface Builder reference,1,completed,failure,2026-12-04T13:53:52Z,2026-12-04T13:53:52Z,2026-12-04T14:05:05Z,673.0
+47348138186,Evidence validation,1,completed,success,2026-12-04T13:52:56Z,2026-12-04T13:52:56Z,2026-12-04T13:53:04Z,8.0
+47347915336,Upstream package integrity,1,completed,success,2026-12-04T13:51:35Z,2026-12-04T13:51:35Z,2026-12-04T13:51:56Z,21.0
+47347913291,Evidence validation,1,completed,success,2026-12-04T13:51:34Z,2026-12-04T13:51:34Z,2026-12-04T13:51:41Z,7.0
+47347666667,Upstream package integrity,1,completed,success,2026-12-04T13:50:06Z,2026-12-04T13:50:06Z,2026-12-04T13:50:23Z,17.0
+47347504679,Upstream package integrity,1,completed,success,2026-12-04T13:49:07Z,2026-12-04T13:49:07Z,2026-12-04T13:49:26Z,19.0
+47347502393,Evidence validation,1,completed,success,2026-12-04T13:49:06Z,2026-12-04T13:49:06Z,2026-12-04T13:49:12Z,6.0
+47346961950,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T13:45:51Z,2026-12-04T13:45:51Z,2026-12-04T13:55:11Z,560.0
+47346920973,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T13:45:36Z,2026-12-04T13:45:36Z,2026-12-04T14:05:17Z,1181.0
+47346744258,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:44:34Z,2026-12-04T13:44:34Z,2026-12-04T14:15:38Z,1864.0
+47346330600,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T13:42:03Z,2026-12-04T13:42:03Z,2026-12-04T14:21:01Z,2338.0
+47346306310,macOS iOS 27.2 Interface Builder reference,1,completed,failure,2026-12-04T13:41:54Z,2026-12-04T13:41:54Z,2026-12-04T13:52:25Z,631.0
+47345934283,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T13:39:37Z,2026-12-04T13:39:37Z,2026-12-04T13:57:24Z,1067.0
+47345767248,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T13:38:35Z,2026-12-04T13:38:35Z,2026-12-04T14:15:26Z,2211.0
+47345670801,Evidence validation,1,completed,success,2026-12-04T13:37:58Z,2026-12-04T13:37:58Z,2026-12-04T13:38:14Z,16.0
+47345194115,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:35:03Z,2026-12-04T13:35:03Z,2026-12-04T14:05:00Z,1797.0
+47345102369,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:34:29Z,2026-12-04T13:34:29Z,2026-12-04T13:56:16Z,1307.0
+47344620512,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T13:31:33Z,2026-12-04T13:31:33Z,2026-12-04T13:43:53Z,740.0
+47344482042,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T13:30:45Z,2026-12-04T13:30:45Z,2026-12-04T13:44:31Z,826.0
+47344458112,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T13:30:37Z,2026-12-04T13:30:37Z,2026-12-04T13:31:04Z,27.0
+47343899984,Evidence validation,1,completed,success,2026-12-04T13:27:10Z,2026-12-04T13:27:10Z,2026-12-04T13:27:22Z,12.0
+47343860766,Evidence validation,1,completed,success,2026-12-04T13:26:56Z,2026-12-04T13:26:56Z,2026-12-04T13:27:12Z,16.0
+47343375890,Evidence validation,1,completed,success,2026-12-04T13:23:59Z,2026-12-04T13:23:59Z,2026-12-04T13:24:14Z,15.0
+47343267136,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:23:20Z,2026-12-04T13:23:20Z,2026-12-04T13:42:10Z,1130.0
+47343177775,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T13:22:49Z,2026-12-04T13:22:49Z,2026-12-04T13:36:30Z,821.0
+47342833956,Evidence validation,1,completed,success,2026-12-04T13:20:43Z,2026-12-04T13:20:43Z,2026-12-04T13:20:50Z,7.0
+47342727050,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:20:05Z,2026-12-04T13:20:05Z,2026-12-04T13:20:59Z,54.0
+47342422581,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T13:18:12Z,2026-12-04T13:18:12Z,2026-12-04T13:27:06Z,534.0
+47342066746,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T13:15:58Z,2026-12-04T13:15:58Z,2026-12-04T13:18:01Z,123.0
+47342003365,Evidence validation,1,completed,success,2026-12-04T13:15:35Z,2026-12-04T13:15:35Z,2026-12-04T13:15:47Z,12.0
+47341659345,Evidence validation,1,completed,success,2026-12-04T13:13:31Z,2026-12-04T13:13:31Z,2026-12-04T13:13:39Z,8.0
+47341538823,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T13:12:46Z,2026-12-04T13:12:46Z,2026-12-04T13:30:28Z,1062.0
+47341329551,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:11:28Z,2026-12-04T13:11:28Z,2026-12-04T13:25:55Z,867.0
+47341145395,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T13:10:20Z,2026-12-04T13:10:20Z,2026-12-04T13:16:59Z,399.0
+47340689688,Evidence validation,1,completed,success,2026-12-04T13:07:31Z,2026-12-04T13:07:31Z,2026-12-04T13:07:39Z,8.0
+47340541661,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T13:06:36Z,2026-12-04T13:06:36Z,2026-12-04T13:25:50Z,1154.0
+47340057347,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T13:03:37Z,2026-12-04T13:03:37Z,2026-12-04T13:20:43Z,1026.0
+47339817311,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T13:02:08Z,2026-12-04T13:02:08Z,2026-12-04T13:28:34Z,1586.0
+47339630062,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T13:00:59Z,2026-12-04T13:00:59Z,2026-12-04T13:31:36Z,1837.0
+47339425584,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:59:47Z,2026-12-04T12:59:47Z,2026-12-04T13:22:57Z,1390.0
+47339254951,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:58:39Z,2026-12-04T12:58:39Z,2026-12-04T13:12:00Z,801.0
+47339170001,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T12:58:05Z,2026-12-04T12:58:05Z,2026-12-04T12:58:32Z,27.0
+47338821845,Evidence validation,1,completed,success,2026-12-04T12:55:46Z,2026-12-04T12:55:46Z,2026-12-04T12:56:00Z,14.0
+47338631581,Evidence validation,1,completed,success,2026-12-04T12:54:34Z,2026-12-04T12:54:34Z,2026-12-04T12:54:41Z,7.0
+47338455962,Evidence validation,1,completed,success,2026-12-04T12:53:26Z,2026-12-04T12:53:26Z,2026-12-04T12:53:38Z,12.0
+47338303338,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:52:28Z,2026-12-04T12:52:28Z,2026-12-04T13:24:10Z,1902.0
+47338239567,Evidence validation,1,completed,success,2026-12-04T12:52:04Z,2026-12-04T12:52:04Z,2026-12-04T12:52:15Z,11.0
+47337917675,Evidence validation,1,completed,success,2026-12-04T12:50:01Z,2026-12-04T12:50:01Z,2026-12-04T12:50:17Z,16.0
+47337886329,Evidence validation,1,completed,failure,2026-12-04T12:49:49Z,2026-12-04T12:49:49Z,2026-12-04T12:49:55Z,6.0
+47337863829,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:49:40Z,2026-12-04T12:49:40Z,2026-12-04T13:09:08Z,1168.0
+47337798261,Evidence validation,1,completed,failure,2026-12-04T12:49:14Z,2026-12-04T12:49:14Z,2026-12-04T12:49:24Z,10.0
+47337562574,Evidence validation,1,completed,failure,2026-12-04T12:47:42Z,2026-12-04T12:47:42Z,2026-12-04T12:47:55Z,13.0
+47337353297,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:46:22Z,2026-12-04T12:46:22Z,2026-12-04T13:01:08Z,886.0
+47337281883,Evidence validation,1,completed,success,2026-12-04T12:45:55Z,2026-12-04T12:45:55Z,2026-12-04T12:46:03Z,8.0
+47337086183,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:44:42Z,2026-12-04T12:44:42Z,2026-12-04T12:52:16Z,454.0
+47336794184,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:42:51Z,2026-12-04T12:42:51Z,2026-12-04T12:54:26Z,695.0
+47336732521,Evidence validation,1,completed,success,2026-12-04T12:42:27Z,2026-12-04T12:42:27Z,2026-12-04T12:42:34Z,7.0
+47336639822,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T12:41:53Z,2026-12-04T12:41:53Z,2026-12-04T13:01:17Z,1164.0
+47336273427,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T12:39:32Z,2026-12-04T12:39:32Z,2026-12-04T12:45:28Z,356.0
+47336118221,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:38:30Z,2026-12-04T12:38:30Z,2026-12-04T12:53:55Z,925.0
+47336033119,Evidence validation,1,completed,success,2026-12-04T12:37:56Z,2026-12-04T12:37:56Z,2026-12-04T12:38:11Z,15.0
+47335904257,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T12:37:06Z,2026-12-04T12:37:06Z,2026-12-04T12:44:09Z,423.0
+47335550717,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:34:49Z,2026-12-04T12:34:49Z,2026-12-04T12:47:59Z,790.0
+47335107383,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:31:56Z,2026-12-04T12:31:56Z,2026-12-04T12:47:01Z,905.0
+47334982968,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:31:08Z,2026-12-04T12:31:08Z,2026-12-04T12:54:42Z,1414.0
+47334643268,Evidence validation,1,completed,success,2026-12-04T12:29:01Z,2026-12-04T12:29:01Z,2026-12-04T12:29:13Z,12.0
+47334435479,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:27:37Z,2026-12-04T12:27:37Z,2026-12-04T12:42:55Z,918.0
+47333840231,Evidence validation,1,completed,success,2026-12-04T12:23:45Z,2026-12-04T12:23:45Z,2026-12-04T12:23:57Z,12.0
+47333732884,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:23:04Z,2026-12-04T12:23:04Z,2026-12-04T12:34:13Z,669.0
+47333164713,Evidence validation,1,completed,success,2026-12-04T12:19:26Z,2026-12-04T12:19:26Z,2026-12-04T12:19:33Z,7.0
+47333017146,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:18:25Z,2026-12-04T12:18:25Z,2026-12-04T12:37:43Z,1158.0
+47332732593,Evidence validation,1,completed,success,2026-12-04T12:16:35Z,2026-12-04T12:16:35Z,2026-12-04T12:16:50Z,15.0
+47332604061,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:15:45Z,2026-12-04T12:15:45Z,2026-12-04T12:45:11Z,1766.0
+47332163561,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:12:56Z,2026-12-04T12:12:56Z,2026-12-04T12:48:30Z,2134.0
+47332096985,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T12:12:29Z,2026-12-04T12:12:29Z,2026-12-04T12:19:19Z,410.0
+47331757522,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T12:10:17Z,2026-12-04T12:10:17Z,2026-12-04T12:27:47Z,1050.0
+47331561540,Evidence validation,1,completed,success,2026-12-04T12:09:00Z,2026-12-04T12:09:00Z,2026-12-04T12:09:06Z,6.0
+47331395394,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:07:53Z,2026-12-04T12:07:53Z,2026-12-04T12:21:36Z,823.0
+47330982756,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:05:12Z,2026-12-04T12:05:12Z,2026-12-04T12:18:20Z,788.0
+47330675226,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:03:13Z,2026-12-04T12:03:13Z,2026-12-04T12:25:38Z,1345.0
+47330430060,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T12:01:36Z,2026-12-04T12:01:36Z,2026-12-04T12:24:44Z,1388.0
+47330346436,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T12:01:04Z,2026-12-04T12:01:04Z,2026-12-04T12:17:19Z,975.0
+47330107435,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T11:59:34Z,2026-12-04T11:59:34Z,2026-12-04T11:59:44Z,10.0
+47329884063,Evidence validation,1,completed,success,2026-12-04T11:57:58Z,2026-12-04T11:57:58Z,2026-12-04T11:58:06Z,8.0
+47329253201,Evidence validation,1,completed,success,2026-12-04T11:53:34Z,2026-12-04T11:53:34Z,2026-12-04T11:53:49Z,15.0
+47329116610,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T11:52:38Z,2026-12-04T11:52:38Z,2026-12-04T11:58:50Z,372.0
+47328732597,Evidence validation,1,completed,success,2026-12-04T11:50:04Z,2026-12-04T11:50:04Z,2026-12-04T11:50:11Z,7.0
+47328474136,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T11:48:16Z,2026-12-04T11:48:16Z,2026-12-04T12:05:17Z,1021.0
+47328432130,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T11:48:00Z,2026-12-04T11:48:00Z,2026-12-04T11:55:22Z,442.0
+47328222461,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T11:46:35Z,2026-12-04T11:46:35Z,2026-12-04T12:03:13Z,998.0
+47328031724,Evidence validation,1,completed,success,2026-12-04T11:45:19Z,2026-12-04T11:45:19Z,2026-12-04T11:45:26Z,7.0
+47327927682,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T11:44:37Z,2026-12-04T11:44:37Z,2026-12-04T12:14:02Z,1765.0
+47327644507,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T11:42:40Z,2026-12-04T11:42:40Z,2026-12-04T12:12:46Z,1806.0
+47327572317,Evidence validation,1,completed,success,2026-12-04T11:42:11Z,2026-12-04T11:42:11Z,2026-12-04T11:42:22Z,11.0
+47327350380,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T11:40:41Z,2026-12-04T11:40:41Z,2026-12-04T12:00:54Z,1213.0
+47327177215,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T11:39:30Z,2026-12-04T11:39:30Z,2026-12-04T11:50:58Z,688.0
+47326874816,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T11:37:26Z,2026-12-04T11:37:26Z,2026-12-04T11:59:55Z,1349.0
+47326544343,Evidence validation,1,completed,success,2026-12-04T11:35:12Z,2026-12-04T11:35:12Z,2026-12-04T11:35:21Z,9.0
+47326432907,Evidence validation,1,completed,failure,2026-12-04T11:34:28Z,2026-12-04T11:34:28Z,2026-12-04T11:34:35Z,7.0
+47326308482,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T11:33:41Z,2026-12-04T11:33:41Z,2026-12-04T12:00:00Z,1579.0
+47325854792,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T11:30:35Z,2026-12-04T11:30:35Z,2026-12-04T11:42:18Z,703.0
+47325852614,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T11:30:34Z,2026-12-04T11:30:34Z,2026-12-04T11:55:07Z,1473.0
+47325575337,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T11:28:43Z,2026-12-04T11:28:43Z,2026-12-04T11:48:26Z,1183.0
+47325235907,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T11:26:22Z,2026-12-04T11:26:22Z,2026-12-04T11:34:40Z,498.0
+47325227399,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T11:26:19Z,2026-12-04T11:26:19Z,2026-12-04T11:37:21Z,662.0
+47325219702,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T11:26:16Z,2026-12-04T11:26:16Z,2026-12-04T11:32:50Z,394.0
+47325147312,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T11:25:47Z,2026-12-04T11:25:47Z,2026-12-04T11:28:30Z,163.0
+47324920533,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T11:24:18Z,2026-12-04T11:24:18Z,2026-12-04T11:54:53Z,1835.0
+47324842038,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T11:23:48Z,2026-12-04T11:23:48Z,2026-12-04T11:24:07Z,19.0
+47324572667,Evidence validation,1,completed,success,2026-12-04T11:22:03Z,2026-12-04T11:22:03Z,2026-12-04T11:22:16Z,13.0
+47324313972,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T11:20:23Z,2026-12-04T11:20:23Z,2026-12-04T11:46:19Z,1556.0
+47324281167,Evidence validation,1,completed,success,2026-12-04T11:20:11Z,2026-12-04T11:20:11Z,2026-12-04T11:20:23Z,12.0
+47323464290,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T11:14:55Z,2026-12-04T11:14:55Z,2026-12-04T11:35:46Z,1251.0
+47323347988,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T11:14:09Z,2026-12-04T11:14:09Z,2026-12-04T11:17:25Z,196.0
+47323236131,Evidence validation,1,completed,success,2026-12-04T11:13:26Z,2026-12-04T11:13:26Z,2026-12-04T11:13:35Z,9.0
+47322724449,Evidence validation,1,completed,success,2026-12-04T11:10:13Z,2026-12-04T11:10:13Z,2026-12-04T11:10:20Z,7.0
+47322083206,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T11:06:07Z,2026-12-04T11:06:07Z,2026-12-04T11:14:23Z,496.0
+47321729837,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T11:03:54Z,2026-12-04T11:03:54Z,2026-12-04T11:20:30Z,996.0
+47321539687,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T11:02:40Z,2026-12-04T11:02:40Z,2026-12-04T11:30:54Z,1694.0
+47321453385,Evidence validation,1,completed,success,2026-12-04T11:02:06Z,2026-12-04T11:02:06Z,2026-12-04T11:02:14Z,8.0
+47320753729,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T10:57:34Z,2026-12-04T10:57:34Z,2026-12-04T11:10:35Z,781.0
+47320676239,Evidence validation,1,completed,success,2026-12-04T10:57:03Z,2026-12-04T10:57:03Z,2026-12-04T10:57:16Z,13.0
+47320057449,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T10:53:00Z,2026-12-04T10:53:00Z,2026-12-04T11:15:13Z,1333.0
+47319609278,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T10:50:07Z,2026-12-04T10:50:07Z,2026-12-04T11:04:24Z,857.0
+47319586957,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T10:49:59Z,2026-12-04T10:49:59Z,2026-12-04T10:53:32Z,213.0
+47319530041,Evidence validation,1,completed,success,2026-12-04T10:49:36Z,2026-12-04T10:49:36Z,2026-12-04T10:49:47Z,11.0
+47318960125,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T10:45:54Z,2026-12-04T10:45:54Z,2026-12-04T11:16:20Z,1826.0
+47318813726,Evidence validation,1,completed,success,2026-12-04T10:45:00Z,2026-12-04T10:45:00Z,2026-12-04T10:45:14Z,14.0
+47318384454,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T10:42:10Z,2026-12-04T10:42:10Z,2026-12-04T11:02:37Z,1227.0
+47318308667,Evidence validation,1,completed,success,2026-12-04T10:41:40Z,2026-12-04T10:41:40Z,2026-12-04T10:41:55Z,15.0
+47318027416,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T10:39:50Z,2026-12-04T10:39:50Z,2026-12-04T10:56:15Z,985.0
+47317936337,Evidence validation,1,completed,failure,2026-12-04T10:39:12Z,2026-12-04T10:39:12Z,2026-12-04T10:39:20Z,8.0
+47317658004,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T10:37:22Z,2026-12-04T10:37:22Z,2026-12-04T10:55:44Z,1102.0
+47317635740,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T10:37:14Z,2026-12-04T10:37:14Z,2026-12-04T10:44:51Z,457.0
+47317558138,Evidence validation,1,completed,success,2026-12-04T10:36:45Z,2026-12-04T10:36:45Z,2026-12-04T10:36:57Z,12.0
+47316608374,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T10:30:46Z,2026-12-04T10:30:46Z,2026-12-04T11:04:30Z,2024.0
+47316397128,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T10:29:27Z,2026-12-04T10:29:27Z,2026-12-04T10:36:52Z,445.0
+47316335707,Evidence validation,1,completed,success,2026-12-04T10:29:03Z,2026-12-04T10:29:03Z,2026-12-04T10:29:11Z,8.0
+47315020230,Evidence validation,1,completed,success,2026-12-04T10:20:42Z,2026-12-04T10:20:42Z,2026-12-04T10:20:51Z,9.0
+47314801917,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T10:19:19Z,2026-12-04T10:19:19Z,2026-12-04T10:25:23Z,364.0
+47314778948,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T10:19:11Z,2026-12-04T10:19:11Z,2026-12-04T10:25:31Z,380.0
+47314714215,Evidence validation,1,completed,success,2026-12-04T10:18:46Z,2026-12-04T10:18:46Z,2026-12-04T10:18:55Z,9.0
+47314216711,Evidence validation,1,completed,success,2026-12-04T10:15:34Z,2026-12-04T10:15:34Z,2026-12-04T10:15:52Z,18.0
+47313263834,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T10:09:37Z,2026-12-04T10:09:37Z,2026-12-04T10:29:59Z,1222.0
+47312353789,Evidence validation,1,completed,success,2026-12-04T10:03:49Z,2026-12-04T10:03:49Z,2026-12-04T10:04:04Z,15.0
+47312076723,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T10:02:03Z,2026-12-04T10:02:03Z,2026-12-04T10:12:00Z,597.0
+47311875346,Evidence validation,1,completed,success,2026-12-04T10:00:49Z,2026-12-04T10:00:49Z,2026-12-04T10:00:56Z,7.0
+47311173957,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T09:56:14Z,2026-12-04T09:56:14Z,2026-12-04T10:11:17Z,903.0
+47310807135,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T09:53:52Z,2026-12-04T09:53:52Z,2026-12-04T09:58:04Z,252.0
+47310363419,Evidence validation,1,completed,success,2026-12-04T09:51:01Z,2026-12-04T09:51:01Z,2026-12-04T09:51:08Z,7.0
+47309917153,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T09:48:10Z,2026-12-04T09:48:10Z,2026-12-04T09:48:28Z,18.0
+47309884622,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T09:47:58Z,2026-12-04T09:47:58Z,2026-12-04T10:04:39Z,1001.0
+47309674351,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T09:46:36Z,2026-12-04T09:46:36Z,2026-12-04T09:50:05Z,209.0
+47309150874,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T09:43:17Z,2026-12-04T09:43:17Z,2026-12-04T09:59:29Z,972.0
+47308590645,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T09:39:40Z,2026-12-04T09:39:40Z,2026-12-04T10:05:08Z,1528.0
+47308569172,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T09:39:31Z,2026-12-04T09:39:31Z,2026-12-04T09:54:34Z,903.0
+47308505658,Evidence validation,1,completed,success,2026-12-04T09:39:05Z,2026-12-04T09:39:05Z,2026-12-04T09:39:13Z,8.0
+47308005514,Evidence validation,1,completed,failure,2026-12-04T09:35:51Z,2026-12-04T09:35:51Z,2026-12-04T09:35:59Z,8.0
+47307476268,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T09:32:29Z,2026-12-04T09:32:29Z,2026-12-04T09:45:57Z,808.0
+47307454588,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T09:32:20Z,2026-12-04T09:32:20Z,2026-12-04T09:32:42Z,22.0
+47307065012,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T09:29:58Z,2026-12-04T09:29:58Z,2026-12-04T09:53:50Z,1432.0
+47306673054,Kotlin Native test reference on macOS ARM64,1,completed,success,2026-12-04T09:27:23Z,2026-12-04T09:27:23Z,2026-12-04T09:38:50Z,687.0
+47306592664,.github/workflows/linux-x86sim-runtime.yml,1,completed,failure,2026-12-04T09:26:52Z,2026-12-04T09:26:52Z,2026-12-04T09:26:52Z,0.0
+47306071709,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T09:23:29Z,2026-12-04T09:23:29Z,2026-12-04T09:54:38Z,1869.0
+47305708853,Evidence validation,1,completed,success,2026-12-04T09:21:08Z,2026-12-04T09:21:08Z,2026-12-04T09:21:21Z,13.0
+47305480566,Evidence validation,1,completed,success,2026-12-04T09:19:40Z,2026-12-04T09:19:40Z,2026-12-04T09:19:49Z,9.0
+47305268185,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T09:18:17Z,2026-12-04T09:18:17Z,2026-12-04T09:40:32Z,1335.0
+47305248332,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T09:18:09Z,2026-12-04T09:18:09Z,2026-12-04T09:18:27Z,18.0
+47305203721,Evidence validation,1,completed,success,2026-12-04T09:17:51Z,2026-12-04T09:17:51Z,2026-12-04T09:18:00Z,9.0
+47304783554,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T09:15:13Z,2026-12-04T09:15:13Z,2026-12-04T09:16:38Z,85.0
+47304443574,Evidence validation,1,completed,success,2026-12-04T09:13:01Z,2026-12-04T09:13:01Z,2026-12-04T09:13:17Z,16.0
+47303990130,Evidence validation,1,completed,success,2026-12-04T09:10:08Z,2026-12-04T09:10:08Z,2026-12-04T09:10:17Z,9.0
+47303615775,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T09:07:43Z,2026-12-04T09:07:43Z,2026-12-04T09:21:50Z,847.0
+47303548733,Evidence validation,1,completed,failure,2026-12-04T09:07:17Z,2026-12-04T09:07:17Z,2026-12-04T09:07:28Z,11.0
+47303430524,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T09:06:31Z,2026-12-04T09:06:31Z,2026-12-04T09:21:38Z,907.0
+47303233023,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T09:05:14Z,2026-12-04T09:05:14Z,2026-12-04T09:14:19Z,545.0
+47303123475,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T09:04:32Z,2026-12-04T09:04:32Z,2026-12-04T09:23:43Z,1151.0
+47303074269,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T09:04:11Z,2026-12-04T09:04:11Z,2026-12-04T09:04:30Z,19.0
+47303034235,Evidence validation,1,completed,success,2026-12-04T09:03:55Z,2026-12-04T09:03:55Z,2026-12-04T09:04:07Z,12.0
+47301571944,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T08:54:05Z,2026-12-04T08:54:05Z,2026-12-04T09:13:36Z,1171.0
+47301486807,Evidence validation,1,completed,success,2026-12-04T08:53:29Z,2026-12-04T08:53:29Z,2026-12-04T08:53:36Z,7.0
+47301257962,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T08:51:54Z,2026-12-04T08:51:54Z,2026-12-04T09:29:51Z,2277.0
+47300893997,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T08:49:27Z,2026-12-04T08:49:27Z,2026-12-04T09:10:08Z,1241.0
+47300534535,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T08:46:59Z,2026-12-04T08:46:59Z,2026-12-04T09:03:44Z,1005.0
+47300401279,Evidence validation,1,completed,success,2026-12-04T08:46:04Z,2026-12-04T08:46:04Z,2026-12-04T08:46:09Z,5.0
+47299738006,Evidence validation,1,completed,success,2026-12-04T08:41:27Z,2026-12-04T08:41:27Z,2026-12-04T08:41:34Z,7.0
+47299542715,Evidence validation,1,completed,success,2026-12-04T08:40:07Z,2026-12-04T08:40:07Z,2026-12-04T08:40:18Z,11.0
+47299179311,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T08:37:37Z,2026-12-04T08:37:37Z,2026-12-04T08:50:48Z,791.0
+47299108927,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T08:37:08Z,2026-12-04T08:37:08Z,2026-12-04T08:57:34Z,1226.0
+47299018618,Evidence validation,1,completed,success,2026-12-04T08:36:30Z,2026-12-04T08:36:30Z,2026-12-04T08:36:43Z,13.0
+47298569570,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T08:33:25Z,2026-12-04T08:33:25Z,2026-12-04T08:52:00Z,1115.0
+47298345479,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T08:31:54Z,2026-12-04T08:31:54Z,2026-12-04T08:32:15Z,21.0
+47298343901,Evidence validation,1,completed,success,2026-12-04T08:31:53Z,2026-12-04T08:31:53Z,2026-12-04T08:32:01Z,8.0
+47298014036,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T08:29:43Z,2026-12-04T08:29:43Z,2026-12-04T08:42:55Z,792.0
+47297729261,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T08:27:43Z,2026-12-04T08:27:43Z,2026-12-04T08:51:02Z,1399.0
+47297636087,Evidence validation,1,completed,success,2026-12-04T08:27:03Z,2026-12-04T08:27:03Z,2026-12-04T08:27:15Z,12.0
+47297008641,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T08:22:45Z,2026-12-04T08:22:45Z,2026-12-04T08:23:02Z,17.0
+47296734438,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T08:20:52Z,2026-12-04T08:20:52Z,2026-12-04T08:53:45Z,1973.0
+47296687730,Evidence validation,1,completed,success,2026-12-04T08:20:33Z,2026-12-04T08:20:33Z,2026-12-04T08:20:44Z,11.0
+47296303713,.github/workflows/linux-x86sim-runtime.yml,1,completed,failure,2026-12-04T08:17:54Z,2026-12-04T08:17:54Z,2026-12-04T08:17:54Z,0.0
+47296011266,Kotlin Native test reference on macOS ARM64,1,completed,success,2026-12-04T08:15:53Z,2026-12-04T08:15:53Z,2026-12-04T08:27:37Z,704.0
+47295652001,Evidence validation,1,completed,success,2026-12-04T08:13:25Z,2026-12-04T08:13:25Z,2026-12-04T08:13:37Z,12.0
+47295557654,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T08:12:45Z,2026-12-04T08:12:45Z,2026-12-04T08:26:40Z,835.0
+47295464997,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T08:12:05Z,2026-12-04T08:12:05Z,2026-12-04T08:32:56Z,1251.0
+47295374001,Evidence validation,1,completed,success,2026-12-04T08:11:27Z,2026-12-04T08:11:27Z,2026-12-04T08:11:33Z,6.0
+47295071128,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T08:09:21Z,2026-12-04T08:09:21Z,2026-12-04T08:22:51Z,810.0
+47294957009,Evidence validation,1,completed,success,2026-12-04T08:08:32Z,2026-12-04T08:08:32Z,2026-12-04T08:08:40Z,8.0
+47294952563,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T08:08:30Z,2026-12-04T08:08:30Z,2026-12-04T08:23:01Z,871.0
+47294566111,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T08:05:49Z,2026-12-04T08:05:49Z,2026-12-04T08:30:35Z,1486.0
+47294504433,Evidence validation,1,completed,success,2026-12-04T08:05:23Z,2026-12-04T08:05:23Z,2026-12-04T08:05:36Z,13.0
+47294137464,Evidence validation,1,completed,success,2026-12-04T08:02:47Z,2026-12-04T08:02:47Z,2026-12-04T08:02:58Z,11.0
+47294022504,Evidence validation,1,completed,failure,2026-12-04T08:01:57Z,2026-12-04T08:01:57Z,2026-12-04T08:02:05Z,8.0
+47293580533,Kotlin Native test reference on macOS ARM64,1,completed,success,2026-12-04T07:58:50Z,2026-12-04T07:58:50Z,2026-12-04T08:11:09Z,739.0
+47293579386,Evidence validation,1,completed,success,2026-12-04T07:58:50Z,2026-12-04T07:58:50Z,2026-12-04T07:59:00Z,10.0
+47293014333,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:54:35Z,2026-12-04T07:54:35Z,2026-12-04T08:05:01Z,626.0
+47292880553,Evidence validation,1,completed,success,2026-12-04T07:53:35Z,2026-12-04T07:53:35Z,2026-12-04T07:53:42Z,7.0
+47292533473,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:51:00Z,2026-12-04T07:51:00Z,2026-12-04T08:03:53Z,773.0
+47292270727,Evidence validation,1,completed,success,2026-12-04T07:49:04Z,2026-12-04T07:49:04Z,2026-12-04T07:49:13Z,9.0
+47291817411,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T07:45:42Z,2026-12-04T07:45:42Z,2026-12-04T08:15:42Z,1800.0
+47290979366,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:39:29Z,2026-12-04T07:39:29Z,2026-12-04T08:01:17Z,1308.0
+47290926358,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:39:04Z,2026-12-04T07:39:04Z,2026-12-04T08:10:31Z,1887.0
+47290895513,Evidence validation,1,completed,success,2026-12-04T07:38:50Z,2026-12-04T07:38:50Z,2026-12-04T07:39:01Z,11.0
+47290411592,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:35:14Z,2026-12-04T07:35:14Z,2026-12-04T07:57:07Z,1313.0
+47290209385,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T07:33:46Z,2026-12-04T07:33:46Z,2026-12-04T07:58:32Z,1486.0
+47290169226,Swift package test reference on macOS ARM64,1,completed,success,2026-12-04T07:33:29Z,2026-12-04T07:33:29Z,2026-12-04T07:45:10Z,701.0
+47290166614,Evidence validation,1,completed,success,2026-12-04T07:33:28Z,2026-12-04T07:33:28Z,2026-12-04T07:33:42Z,14.0
+47289093381,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:25:34Z,2026-12-04T07:25:34Z,2026-12-04T07:50:42Z,1508.0
+47289074911,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T07:25:26Z,2026-12-04T07:25:26Z,2026-12-04T07:25:50Z,24.0
+47289058689,Evidence validation,1,completed,success,2026-12-04T07:25:19Z,2026-12-04T07:25:19Z,2026-12-04T07:25:30Z,11.0
+47288125515,Kotlin Native test reference on macOS ARM64,1,completed,success,2026-12-04T07:18:20Z,2026-12-04T07:18:20Z,2026-12-04T07:26:27Z,487.0
+47288092550,Evidence validation,1,completed,success,2026-12-04T07:18:05Z,2026-12-04T07:18:05Z,2026-12-04T07:18:12Z,7.0
+47288090704,.github/workflows/macos-kmp-tests.yml,1,completed,failure,2026-12-04T07:18:04Z,2026-12-04T07:18:04Z,2026-12-04T07:18:04Z,0.0
+47287489025,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:13:34Z,2026-12-04T07:13:34Z,2026-12-04T07:41:41Z,1687.0
+47287341560,Swift package test reference on macOS ARM64,1,completed,failure,2026-12-04T07:12:29Z,2026-12-04T07:12:29Z,2026-12-04T07:25:32Z,783.0
+47286456267,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:05:47Z,2026-12-04T07:05:47Z,2026-12-04T07:25:45Z,1198.0
+47286427952,Evidence validation,1,completed,success,2026-12-04T07:05:35Z,2026-12-04T07:05:35Z,2026-12-04T07:05:50Z,15.0
+47286227923,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T07:04:07Z,2026-12-04T07:04:07Z,2026-12-04T07:18:25Z,858.0
+47285949720,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T07:01:59Z,2026-12-04T07:01:59Z,2026-12-04T07:25:44Z,1425.0
+47285627445,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T06:59:39Z,2026-12-04T06:59:39Z,2026-12-04T07:13:57Z,858.0
+47285598761,Evidence validation,1,completed,success,2026-12-04T06:59:24Z,2026-12-04T06:59:24Z,2026-12-04T06:59:33Z,9.0
+47284962267,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T06:54:16Z,2026-12-04T06:54:16Z,2026-12-04T07:00:32Z,376.0
+47284960357,Evidence validation,1,completed,success,2026-12-04T06:54:15Z,2026-12-04T06:54:15Z,2026-12-04T06:54:22Z,7.0
+47284600143,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T06:51:29Z,2026-12-04T06:51:29Z,2026-12-04T07:21:25Z,1796.0
+47284550716,Evidence validation,1,completed,success,2026-12-04T06:51:07Z,2026-12-04T06:51:07Z,2026-12-04T06:51:16Z,9.0
+47284143985,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T06:48:01Z,2026-12-04T06:48:01Z,2026-12-04T07:07:53Z,1192.0
+47284111920,Evidence validation,1,completed,success,2026-12-04T06:47:46Z,2026-12-04T06:47:46Z,2026-12-04T06:48:00Z,14.0
+47283672030,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T06:44:26Z,2026-12-04T06:44:26Z,2026-12-04T07:04:03Z,1177.0
+47283655996,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T06:44:19Z,2026-12-04T06:44:19Z,2026-12-04T06:50:55Z,396.0
+47283217923,Evidence validation,1,completed,success,2026-12-04T06:40:58Z,2026-12-04T06:40:58Z,2026-12-04T06:41:13Z,15.0
+47282569056,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T06:35:56Z,2026-12-04T06:35:56Z,2026-12-04T06:53:29Z,1053.0
+47282304430,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T06:33:54Z,2026-12-04T06:33:54Z,2026-12-04T07:02:23Z,1709.0
+47282264252,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T06:33:36Z,2026-12-04T06:33:36Z,2026-12-04T06:41:48Z,492.0
+47282263468,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T06:33:36Z,2026-12-04T06:33:36Z,2026-12-04T06:33:59Z,23.0
+47281914701,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T06:30:55Z,2026-12-04T06:30:55Z,2026-12-04T06:42:46Z,711.0
+47281418208,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T06:27:08Z,2026-12-04T06:27:08Z,2026-12-04T06:54:02Z,1614.0
+47281417392,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T06:27:08Z,2026-12-04T06:27:08Z,2026-12-04T06:50:38Z,1410.0
+47281381027,Evidence validation,1,completed,success,2026-12-04T06:26:50Z,2026-12-04T06:26:50Z,2026-12-04T06:27:02Z,12.0
+47280605170,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T06:20:53Z,2026-12-04T06:20:53Z,2026-12-04T06:49:28Z,1715.0
+47279827588,Evidence validation,1,completed,success,2026-12-04T06:14:50Z,2026-12-04T06:14:50Z,2026-12-04T06:14:57Z,7.0
+47279443620,Evidence validation,1,completed,success,2026-12-04T06:11:48Z,2026-12-04T06:11:48Z,2026-12-04T06:12:01Z,13.0
+47279122795,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T06:09:23Z,2026-12-04T06:09:23Z,2026-12-04T06:22:10Z,767.0
+47278955616,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T06:08:03Z,2026-12-04T06:08:03Z,2026-12-04T06:23:36Z,933.0
+47278755838,Evidence validation,1,completed,success,2026-12-04T06:06:28Z,2026-12-04T06:06:28Z,2026-12-04T06:06:34Z,6.0
+47278151623,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T06:01:37Z,2026-12-04T06:01:37Z,2026-12-04T06:13:06Z,689.0
+47278138682,Evidence validation,1,completed,success,2026-12-04T06:01:31Z,2026-12-04T06:01:31Z,2026-12-04T06:01:38Z,7.0
+47277861605,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T05:59:23Z,2026-12-04T05:59:23Z,2026-12-04T06:16:56Z,1053.0
+47277844361,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T05:59:14Z,2026-12-04T05:59:14Z,2026-12-04T05:59:37Z,23.0
+47277796155,Evidence validation,1,completed,success,2026-12-04T05:58:48Z,2026-12-04T05:58:48Z,2026-12-04T05:59:03Z,15.0
+47277343954,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T05:54:54Z,2026-12-04T05:54:54Z,2026-12-04T06:09:43Z,889.0
+47277282112,Evidence validation,1,completed,success,2026-12-04T05:54:23Z,2026-12-04T05:54:23Z,2026-12-04T05:54:36Z,13.0
+47277129655,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T05:53:06Z,2026-12-04T05:53:06Z,2026-12-04T06:23:12Z,1806.0
+47277108354,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T05:52:56Z,2026-12-04T05:52:56Z,2026-12-04T05:58:06Z,310.0
+47277040532,Evidence validation,1,completed,success,2026-12-04T05:52:22Z,2026-12-04T05:52:22Z,2026-12-04T05:52:36Z,14.0
+47276486414,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T05:47:46Z,2026-12-04T05:47:46Z,2026-12-04T06:03:16Z,930.0
+47276385019,Evidence validation,1,completed,success,2026-12-04T05:46:55Z,2026-12-04T05:46:55Z,2026-12-04T05:47:02Z,7.0
+47276207089,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,cancelled,2026-12-04T05:45:27Z,2026-12-04T05:45:27Z,2026-12-04T05:51:33Z,366.0
+47276120940,Evidence validation,1,completed,success,2026-12-04T05:44:47Z,2026-12-04T05:44:47Z,2026-12-04T05:45:00Z,13.0
+47275963268,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T05:43:27Z,2026-12-04T05:43:27Z,2026-12-04T05:49:38Z,371.0
+47275414751,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T05:38:57Z,2026-12-04T05:38:57Z,2026-12-04T05:52:09Z,792.0
+47275209439,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T05:37:14Z,2026-12-04T05:37:14Z,2026-12-04T05:40:13Z,179.0
+47274980448,x86Sim iOS runtime on standard Ubuntu,1,completed,cancelled,2026-12-04T05:35:23Z,2026-12-04T05:35:23Z,2026-12-04T06:08:08Z,1965.0
+47274921547,Evidence validation,1,completed,success,2026-12-04T05:34:56Z,2026-12-04T05:34:56Z,2026-12-04T05:35:04Z,8.0
+47274707157,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T05:33:13Z,2026-12-04T05:33:13Z,2026-12-04T05:52:26Z,1153.0
+47274648850,Evidence validation,1,completed,success,2026-12-04T05:32:45Z,2026-12-04T05:32:45Z,2026-12-04T05:33:00Z,15.0
+47274104136,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T05:28:21Z,2026-12-04T05:28:21Z,2026-12-04T05:44:33Z,972.0
+47274037028,Evidence validation,1,completed,success,2026-12-04T05:27:48Z,2026-12-04T05:27:48Z,2026-12-04T05:27:59Z,11.0
+47273665924,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T05:24:47Z,2026-12-04T05:24:47Z,2026-12-04T05:55:49Z,1862.0
+47273514871,Evidence validation,1,completed,success,2026-12-04T05:23:34Z,2026-12-04T05:23:34Z,2026-12-04T05:23:41Z,7.0
+47273026017,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T05:19:33Z,2026-12-04T05:19:33Z,2026-12-04T05:30:44Z,671.0
+47272969240,Evidence validation,1,completed,success,2026-12-04T05:19:06Z,2026-12-04T05:19:06Z,2026-12-04T05:19:13Z,7.0
+47272638900,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T05:16:25Z,2026-12-04T05:16:25Z,2026-12-04T05:29:47Z,802.0
+47272544874,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T05:15:39Z,2026-12-04T05:15:39Z,2026-12-04T05:21:37Z,358.0
+47272502977,Evidence validation,1,completed,success,2026-12-04T05:15:21Z,2026-12-04T05:15:21Z,2026-12-04T05:15:36Z,15.0
+47272125747,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T05:12:20Z,2026-12-04T05:12:20Z,2026-12-04T05:32:35Z,1215.0
+47272077743,Evidence validation,1,completed,success,2026-12-04T05:11:57Z,2026-12-04T05:11:57Z,2026-12-04T05:12:09Z,12.0
+47271433611,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T05:06:51Z,2026-12-04T05:06:51Z,2026-12-04T05:21:51Z,900.0
+47271384809,Evidence validation,1,completed,success,2026-12-04T05:06:26Z,2026-12-04T05:06:26Z,2026-12-04T05:06:33Z,7.0
+47270867936,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T05:02:11Z,2026-12-04T05:02:11Z,2026-12-04T05:11:37Z,566.0
+47270538575,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T04:59:37Z,2026-12-04T04:59:37Z,2026-12-04T05:17:08Z,1051.0
+47270490954,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T04:59:11Z,2026-12-04T04:59:11Z,2026-12-04T04:59:25Z,14.0
+47270373332,ui-test-actions iOS entry point on Ubuntu,1,completed,failure,2026-12-04T04:58:08Z,2026-12-04T04:58:08Z,2026-12-04T04:58:27Z,19.0
+47270115842,x86Sim iOS runtime on standard Ubuntu,1,completed,success,2026-12-04T04:55:51Z,2026-12-04T04:55:51Z,2026-12-04T05:06:50Z,659.0
+47268834183,Evidence validation,1,completed,success,2026-12-04T04:44:59Z,2026-12-04T04:44:59Z,2026-12-04T04:45:10Z,11.0
+47266787533,Evidence validation,1,completed,success,2026-12-04T04:28:08Z,2026-12-04T04:28:08Z,2026-12-04T04:28:15Z,7.0
+47266758744,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T04:27:54Z,2026-12-04T04:27:54Z,2026-12-04T04:38:41Z,647.0
+47266262539,Evidence validation,1,completed,success,2026-12-04T04:23:49Z,2026-12-04T04:23:49Z,2026-12-04T04:24:01Z,12.0
+47266010284,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T04:21:47Z,2026-12-04T04:21:47Z,2026-12-04T04:22:51Z,64.0
+47265901467,Evidence validation,1,completed,success,2026-12-04T04:20:55Z,2026-12-04T04:20:55Z,2026-12-04T04:21:07Z,12.0
+47265875810,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T04:20:43Z,2026-12-04T04:20:43Z,2026-12-04T04:21:23Z,40.0
+47265061697,Evidence validation,1,completed,success,2026-12-04T04:14:14Z,2026-12-04T04:14:14Z,2026-12-04T04:14:26Z,12.0
+47264706783,Evidence validation,1,completed,success,2026-12-04T04:11:23Z,2026-12-04T04:11:23Z,2026-12-04T04:11:39Z,16.0
+47264259188,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T04:07:53Z,2026-12-04T04:07:53Z,2026-12-04T04:24:50Z,1017.0
+47264049932,Evidence validation,1,completed,success,2026-12-04T04:06:16Z,2026-12-04T04:06:16Z,2026-12-04T04:06:23Z,7.0
+47264004079,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T04:05:55Z,2026-12-04T04:05:55Z,2026-12-04T04:18:00Z,725.0
+47263584809,Evidence validation,1,completed,success,2026-12-04T04:02:36Z,2026-12-04T04:02:36Z,2026-12-04T04:02:52Z,16.0
+47263173452,Evidence validation,1,completed,success,2026-12-04T03:59:22Z,2026-12-04T03:59:22Z,2026-12-04T03:59:28Z,6.0
+47263113708,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T03:58:50Z,2026-12-04T03:58:50Z,2026-12-04T04:03:22Z,272.0
+47262884892,Evidence validation,1,completed,success,2026-12-04T03:56:48Z,2026-12-04T03:56:48Z,2026-12-04T03:56:55Z,7.0
+47262812085,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T03:56:11Z,2026-12-04T03:56:11Z,2026-12-04T04:13:04Z,1013.0
+47262745736,ui-test-actions iOS entry point on Ubuntu,1,completed,success,2026-12-04T03:55:35Z,2026-12-04T03:55:35Z,2026-12-04T03:55:53Z,18.0
+47262551232,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T03:53:55Z,2026-12-04T03:53:55Z,2026-12-04T03:56:38Z,163.0
+47262283790,Evidence validation,1,completed,success,2026-12-04T03:51:37Z,2026-12-04T03:51:37Z,2026-12-04T03:51:45Z,8.0
+47262028697,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,success,2026-12-04T03:49:28Z,2026-12-04T03:49:28Z,2026-12-04T04:10:38Z,1270.0
+47261773108,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T03:47:21Z,2026-12-04T03:47:21Z,2026-12-04T04:03:20Z,959.0
+47261549477,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,success,2026-12-04T03:45:30Z,2026-12-04T03:45:30Z,2026-12-04T03:53:29Z,479.0
+47261461788,Public Ubuntu build with hosted Xcode SDK inputs,1,completed,failure,2026-12-04T03:44:49Z,2026-12-04T03:44:49Z,2026-12-04T03:57:43Z,774.0
+47260957274,Evidence validation,1,completed,success,2026-12-04T03:40:42Z,2026-12-04T03:40:42Z,2026-12-04T03:40:49Z,7.0
+47259499769,Xcode 27.2 input acquisition probe,1,completed,success,2026-12-04T03:28:58Z,2026-12-04T03:28:58Z,2026-12-04T03:30:06Z,68.0
+47259301430,Evidence validation,1,completed,success,2026-12-04T03:27:21Z,2026-12-04T03:27:21Z,2026-12-04T03:27:32Z,11.0
+47258750370,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T03:22:59Z,2026-12-04T03:22:59Z,2026-12-04T03:26:44Z,225.0
+47258015426,Evidence validation,1,completed,success,2026-12-04T03:17:11Z,2026-12-04T03:17:11Z,2026-12-04T03:17:19Z,8.0
+47257953864,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T03:16:40Z,2026-12-04T03:16:40Z,2026-12-04T03:25:45Z,545.0
+47257680175,macOS Xcode 27.2 and iOS 27.2 matched reference,1,completed,failure,2026-12-04T03:14:32Z,2026-12-04T03:14:32Z,2026-12-04T03:21:25Z,413.0
+47257243792,Evidence validation,1,completed,success,2026-12-04T03:11:03Z,2026-12-04T03:11:03Z,2026-12-04T03:11:15Z,12.0
+47257106601,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T03:10:00Z,2026-12-04T03:10:00Z,2026-12-04T03:14:55Z,295.0
+47256971074,Evidence validation,1,completed,success,2026-12-04T03:08:54Z,2026-12-04T03:08:54Z,2026-12-04T03:09:01Z,7.0
+47256895538,x86Sim iOS runtime on standard Ubuntu,1,completed,cancelled,2026-12-04T03:08:17Z,2026-12-04T03:08:17Z,2026-12-04T03:10:23Z,126.0
+47256176025,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T03:02:41Z,2026-12-04T03:02:41Z,2026-12-04T03:09:07Z,386.0
+47256055885,x86Sim iOS runtime on standard Ubuntu,1,completed,failure,2026-12-04T03:01:44Z,2026-12-04T03:01:44Z,2026-12-04T03:01:59Z,15.0
+47255879742,x86Sim ARM64 JIT execution on Ubuntu,1,completed,failure,2026-12-04T03:00:23Z,2026-12-04T03:00:23Z,2026-12-04T03:02:36Z,133.0
+47255813647,Upstream package integrity,1,completed,success,2026-12-04T02:59:54Z,2026-12-04T02:59:54Z,2026-12-04T03:00:22Z,28.0
+47255763313,x86Sim ARM64 JIT execution on Ubuntu,1,completed,failure,2026-12-04T02:59:26Z,2026-12-04T02:59:26Z,2026-12-04T02:59:32Z,6.0
+47255630860,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T02:58:18Z,2026-12-04T02:58:18Z,2026-12-04T03:07:56Z,578.0
+47255625469,Upstream package integrity,1,completed,success,2026-12-04T02:58:15Z,2026-12-04T02:58:15Z,2026-12-04T02:58:38Z,23.0
+47255619416,Ubuntu Compose rendering and input control,1,completed,cancelled,2026-12-04T02:58:13Z,2026-12-04T02:58:13Z,2026-12-04T03:04:40Z,387.0
+47255434394,Upstream package integrity,1,completed,success,2026-12-04T02:56:39Z,2026-12-04T02:56:39Z,2026-12-04T02:57:04Z,25.0
+47255428691,x86Sim Linux development shim compilation,1,completed,success,2026-12-04T02:56:36Z,2026-12-04T02:56:36Z,2026-12-04T02:56:47Z,11.0
+47255427843,Evidence validation,1,completed,success,2026-12-04T02:56:36Z,2026-12-04T02:56:36Z,2026-12-04T02:56:51Z,15.0
+47255291993,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T02:55:28Z,2026-12-04T02:55:28Z,2026-12-04T03:07:10Z,702.0
+47255286671,Ubuntu Compose rendering and input control,1,completed,failure,2026-12-04T02:55:25Z,2026-12-04T02:55:25Z,2026-12-04T02:56:52Z,87.0
+47255192258,x86Sim Linux development shim compilation,1,completed,failure,2026-12-04T02:54:40Z,2026-12-04T02:54:40Z,2026-12-04T02:54:59Z,19.0
+47255187025,Ubuntu SDK-free final Mach-O link,1,completed,success,2026-12-04T02:54:38Z,2026-12-04T02:54:38Z,2026-12-04T02:54:55Z,17.0
+47254914158,Ubuntu SDK-free final Mach-O link,1,completed,failure,2026-12-04T02:52:23Z,2026-12-04T02:52:23Z,2026-12-04T02:52:42Z,19.0
+47253355549,macOS two-simulator isolation,1,completed,success,2026-12-04T02:40:04Z,2026-12-04T02:40:04Z,2026-12-04T02:53:47Z,823.0
+47248740822,Evidence validation,1,completed,success,2026-12-04T02:04:32Z,2026-12-04T02:04:32Z,2026-12-04T02:04:44Z,12.0
+47247537204,Evidence validation,1,completed,success,2026-12-04T01:55:20Z,2026-12-04T01:55:20Z,2026-12-04T01:55:33Z,13.0
+47247069556,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T01:51:55Z,2026-12-04T01:51:55Z,2026-12-04T02:02:25Z,630.0
+47246501720,macOS Kotlin and Compose reference,1,completed,cancelled,2026-12-04T01:47:50Z,2026-12-04T01:47:50Z,2026-12-04T01:51:53Z,243.0
+47246270252,Evidence validation,1,completed,success,2026-12-04T01:46:13Z,2026-12-04T01:46:13Z,2026-12-04T01:46:25Z,12.0
+47246067335,Evidence validation,1,completed,success,2026-12-04T01:44:49Z,2026-12-04T01:44:49Z,2026-12-04T01:44:57Z,8.0
+47245796239,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T01:42:52Z,2026-12-04T01:42:52Z,2026-12-04T01:50:52Z,480.0
+47245795315,macOS simulator reference,1,completed,success,2026-12-04T01:42:52Z,2026-12-04T01:42:52Z,2026-12-04T01:47:35Z,283.0
+47244714428,Evidence validation,1,completed,success,2026-12-04T01:35:14Z,2026-12-04T01:35:14Z,2026-12-04T01:35:27Z,13.0
+47244256572,Evidence validation,1,completed,success,2026-12-04T01:31:50Z,2026-12-04T01:31:50Z,2026-12-04T01:31:58Z,8.0
+47244024087,macOS two-simulator isolation,1,completed,success,2026-12-04T01:30:14Z,2026-12-04T01:30:14Z,2026-12-04T01:42:29Z,735.0
+47244023771,macOS simulator reference,1,completed,success,2026-12-04T01:30:14Z,2026-12-04T01:30:14Z,2026-12-04T01:35:14Z,300.0
+47243756988,Evidence validation,1,completed,success,2026-12-04T01:28:26Z,2026-12-04T01:28:26Z,2026-12-04T01:28:48Z,22.0
+47243750315,Upstream package integrity,1,completed,success,2026-12-04T01:28:23Z,2026-12-04T01:28:23Z,2026-12-04T01:28:54Z,31.0
+47243747773,Evidence validation,1,completed,success,2026-12-04T01:28:22Z,2026-12-04T01:28:22Z,2026-12-04T01:28:49Z,27.0
+47243558742,macOS Kotlin and Compose reference,1,completed,success,2026-12-04T01:27:00Z,2026-12-04T01:27:00Z,2026-12-04T01:41:30Z,870.0
+47243479904,ui-test-actions macOS loopback reference,1,completed,success,2026-12-04T01:26:23Z,2026-12-04T01:26:23Z,2026-12-04T01:32:59Z,396.0
+47243473848,macOS simulator reference,1,completed,success,2026-12-04T01:26:20Z,2026-12-04T01:26:20Z,2026-12-04T01:29:59Z,219.0
+47243316829,Runner inventory,1,completed,success,2026-12-04T01:25:11Z,2026-12-04T01:25:11Z,2026-12-04T01:27:26Z,135.0
+47243316682,Linux SDK-free object feasibility,1,completed,success,2026-12-04T01:25:10Z,2026-12-04T01:25:10Z,2026-12-04T01:25:53Z,43.0
+47243302569,Upstream package integrity,1,completed,failure,2026-12-04T01:25:04Z,2026-12-04T01:25:04Z,2026-12-04T01:25:21Z,17.0
+47243219116,Evidence validation,1,completed,failure,2026-12-04T01:24:27Z,2026-12-04T01:24:27Z,2026-12-04T01:26:53Z,146.0
+47243098888,Evidence validation,1,completed,failure,2026-12-04T01:23:38Z,2026-12-04T01:23:38Z,2026-12-04T01:26:56Z,198.0
+47242942508,macOS simulator reference,1,completed,cancelled,2026-12-04T01:22:35Z,2026-12-04T01:22:35Z,2026-12-04T01:23:34Z,59.0
+47242925070,Evidence validation,1,completed,failure,2026-12-04T01:22:28Z,2026-12-04T01:22:28Z,2026-12-04T01:22:39Z,11.0
+47242822134,macOS simulator reference,1,completed,success,2026-12-04T01:21:47Z,2026-12-04T01:21:47Z,2026-12-04T01:27:29Z,342.0
+47242728379,macOS simulator reference,1,completed,cancelled,2026-12-04T01:21:09Z,2026-12-04T01:21:09Z,2026-12-04T01:23:36Z,147.0
+47242622204,ui-test-actions macOS loopback reference,1,completed,success,2026-12-04T01:20:28Z,2026-12-04T01:20:28Z,2026-12-04T01:23:47Z,199.0
+47242162785,.github/workflows/upstream-packages.yml,1,completed,failure,2026-12-04T01:17:35Z,2026-12-04T01:17:35Z,2026-12-04T01:17:35Z,0.0
+47242033969,Upstream package integrity,1,completed,success,2026-12-04T01:16:48Z,2026-12-04T01:16:48Z,2026-12-04T01:24:09Z,441.0
+47241905939,macOS Kotlin and Compose reference,1,completed,failure,2026-12-04T01:16:01Z,2026-12-04T01:16:01Z,2026-12-04T01:25:24Z,563.0
+47241105421,macOS native accessibility reference,1,completed,success,2026-12-04T01:11:55Z,2026-12-04T01:11:55Z,2026-12-04T01:17:26Z,331.0
+47240874123,Upstream package integrity,1,completed,success,2026-12-04T01:09:39Z,2026-12-04T01:09:39Z,2026-12-04T01:16:00Z,381.0
+47240645999,Stock Kotlin Native Apple-target KLIB,1,completed,success,2026-12-04T01:07:15Z,2026-12-04T01:07:15Z,2026-12-04T01:09:55Z,160.0
+47240243894,Linux SDK-free object feasibility,1,completed,success,2026-12-04T01:03:01Z,2026-12-04T01:03:01Z,2026-12-04T01:06:46Z,225.0
+47240239909,macOS simulator reference,1,completed,success,2026-12-04T01:02:58Z,2026-12-04T01:02:58Z,2026-12-04T01:10:52Z,474.0
+47240235768,Runner inventory,1,completed,success,2026-12-04T01:02:55Z,2026-12-04T01:02:55Z,2026-12-04T01:07:29Z,274.0
+47240097482,Linux SDK-free object feasibility,1,completed,cancelled,2026-12-04T01:01:27Z,2026-12-04T01:01:27Z,2026-12-04T01:02:25Z,58.0
+47239832553,macOS simulator reference,1,completed,cancelled,2026-12-04T00:58:59Z,2026-12-04T00:58:59Z,2026-12-04T01:02:23Z,204.0
+47239826590,Runner inventory,1,completed,cancelled,2026-12-04T00:58:56Z,2026-12-04T00:58:56Z,2026-12-04T01:01:58Z,182.0

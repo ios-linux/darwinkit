@@ -1,0 +1,14 @@
+{
+  "run": "47310807135",
+  "source_commit": "57a2cdaf961b803cfa19cc7d7cd57e97f7203992",
+  "xcross_commit": "d618293e1ac349a82a0002ad67f31392f2980817",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "target": "iosSimulatorArm64",
+  "sdk_input": "Privately staged Xcode 27.2 components",
+  "gradle_klib_and_dependency_tasks_succeeded": true,
+  "gradle_seconds": 59,
+  "linker_compiler": "Kotlin/Native 2.2.20",
+  "failed_output_kind": "STATIC_CACHE",
+  "missing_file": "konan/targets/ios_simulator_arm64/native/compiler_interface.bc",
+  "framework_produced": false
+}

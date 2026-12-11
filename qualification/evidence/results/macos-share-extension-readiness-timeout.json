@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344620512",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344620512/artifacts/15847243138",
+  "result": "failed",
+  "packaged": true,
+  "installed": true,
+  "launched": true,
+  "stage": "simctl list devices booted during AXe startup",
+  "last_read_timeout_seconds": 40,
+  "extension_selected": false,
+  "readiness_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346961950"
+}

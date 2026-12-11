@@ -1,0 +1,20 @@
+{
+  "run": "47317658004",
+  "source_commit": "724d35f5f413d47f0421a3e23c8a6c0d5f5c3dd1",
+  "runner": "GitHub-hosted standard Ubuntu x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "xtool": "1.24.0",
+  "result": "failed",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47317658004/artifacts/15832217708",
+  "built_with_expected_signed_entitlements": true,
+  "application_identifier": "org.ioslinuxqualification.xtool",
+  "keychain_access_group": "org.ioslinuxqualification.xtool",
+  "install_succeeded": true,
+  "launch_error": {
+    "domain": "FBSOpenApplicationServiceErrorDomain",
+    "code": 5,
+    "reported_diagnostic": "The system shell (SpringBoard:69) probably crashed."
+  },
+  "keychain_queries_executed": false,
+  "follow_up": "Link the same simulator entitlement section that passed on macOS. Record guest app state, logs and frames on any launch error."
+}

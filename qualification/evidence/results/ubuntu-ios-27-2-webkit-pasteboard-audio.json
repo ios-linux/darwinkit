@@ -1,0 +1,20 @@
+{
+  "run": "47319609278",
+  "source_commit": "da3fc6a51c27e538f4d67f88c2a19c05d5a6242c",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47319609278/artifacts/15831994545",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "xtool": "1.24.0",
+  "x86sim": "0.10.2",
+  "sdk_input": "Privately staged Xcode 27.2 simulator SDK and simulator components",
+  "runtime": "iOS 27.2 (24B8117)",
+  "result": "passed",
+  "reference_run": "47319586957",
+  "build_seconds": 77.11,
+  "home_wait_wall_seconds": 220.2,
+  "install_seconds": 28.04,
+  "launch_to_observation_wall_seconds": 17,
+  "webKit": {"result": "passed", "evaluated_dom_value": "Updated by WebKit 479"},
+  "named_pasteboard": {"result": "passed", "exact_round_trip": true},
+  "audio": {"result": "passed", "playing_position_seconds": 0.2305, "simulator_routes": ["Speaker"]},
+  "scope": "The synthetic WebKit document changed through JavaScript. App-named pasteboard bytes round-tripped. Audio evidence covers the simulated playback clock and route."
+}

@@ -1,0 +1,23 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406984125",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406984125/artifacts/15881672124",
+  "qualification": "failed",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "ios_runtime": "27.2 build 24B8117",
+  "ios_fixture_installed_and_native_tap_verified": true,
+  "android": {
+    "emulator": "37.3.10.0 build 16970787",
+    "api": 35,
+    "image_revision": 9,
+    "abi": "x86_64",
+    "kvm_version": 12,
+    "kvm_usable": true,
+    "dynamic_link_check_passed": true,
+    "original_apk_built_and_signature_verified": true,
+    "emulator_boot_completed": false
+  },
+  "failing_stage": "Android AVD lookup before emulator startup",
+  "emulator_error": "Unknown AVD name [ios-qualification-peer]. ANDROID_AVD_HOME is defined but there is no matching .ini file.",
+  "downstream_adb_wait_exit": 124,
+  "tcp_exchanges_attempted": false
+}

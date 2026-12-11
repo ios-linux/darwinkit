@@ -1,0 +1,25 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346744258",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346744258/artifacts/15850737865",
+  "result": "partial",
+  "host": "Standard Ubuntu x86-64 with x86Sim v0.11.0 and iOS 27.2",
+  "pid": 7558,
+  "tests": [
+    {
+      "name": "testFirstWorker",
+      "started": 1796393616.610873,
+      "duration": 3.026,
+      "result": "passed"
+    },
+    {
+      "name": "testSecondWorker",
+      "started": 1796393619.648921,
+      "duration": 3.007,
+      "result": "passed"
+    }
+  ],
+  "counter_coverage_percent": 100,
+  "xcresult_generated": true,
+  "xcresult_apple_reader_verified": false,
+  "upstream_source": "https://github.com/x86sim/x86sim/blob/fad3d771930c05f526d7c92d43740f1eb3d3cb24/tools/launcher/core/src/xctest/runner.rs#L1714"
+}

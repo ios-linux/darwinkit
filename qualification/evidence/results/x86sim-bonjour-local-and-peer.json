@@ -1,0 +1,13 @@
+{
+  "run": "47299108927",
+  "runner": "One GitHub-hosted Ubuntu 24.04 x86-64 runner with two iOS guests",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "service_api": "Foundation NSNetService and NSNetServiceBrowser",
+  "both_guests_booted": true,
+  "host_published": true,
+  "host_resolved_its_own_service": true,
+  "published_and_resolved_port": 39927,
+  "peer_browse": {"matched_service": false, "timeout_seconds": 25, "diagnostic": "browse timed out without finding the service"},
+  "upstream_scope": "Registration is per guest. The pinned responder provides no LAN multicast DNS."
+}

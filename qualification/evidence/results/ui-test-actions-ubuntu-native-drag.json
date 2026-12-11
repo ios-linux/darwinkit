@@ -1,0 +1,19 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47333017146",
+  "source_commit": "30c893c674f88710ec9df93c91038170a4d8d80f",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47333017146/artifacts/15839938504",
+  "result": "verified",
+  "runtime": "iOS 27.2",
+  "x86sim": "0.11.0",
+  "runner": "standard Ubuntu 24.04 x86-64",
+  "gesture": {
+    "backend": "x86sim drag",
+    "duration_ms": 650,
+    "initial_hold_ms": 180,
+    "observed_gesture": "original UIKit UIPanGestureRecognizer",
+    "before": "Drag ready",
+    "after": "Drag completed",
+    "source": "native accessibility"
+  },
+  "screenshot": "evidence/screenshots/ui-test-actions-ubuntu-native-drag.png"
+}

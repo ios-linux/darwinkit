@@ -1,0 +1,8 @@
+{
+  "run": "47298345479",
+  "runner": "GitHub-hosted Ubuntu 24.04",
+  "execution": "Synthetic x86Sim CLI contract",
+  "backend": "ios_x86sim",
+  "commands": ["pointer.swipe", "pointer.long_press"],
+  "verified": ["pixel-scaled swipe endpoints and duration", "point-based long press and duration", "authenticated resulting fixture states"]
+}

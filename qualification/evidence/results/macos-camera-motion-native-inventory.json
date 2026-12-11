@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217355",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217355/artifacts/15869767137"
+  ],
+  "qualification": "partial",
+  "scope": "Native camera and Core Motion availability on the Apple simulator",
+  "observed": {
+    "accelerometerAvailable": false,
+    "cameraCount": 0,
+    "deviceMotionAvailable": false,
+    "gyroscopeAvailable": false,
+    "microphonePermission": 1970168948
+  }
+}

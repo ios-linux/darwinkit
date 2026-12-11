@@ -1,0 +1,1 @@
+warning: no Info.plist file and GENERATE_INFOPLIST_FILE != YES; xtool.yml gets no infoPath

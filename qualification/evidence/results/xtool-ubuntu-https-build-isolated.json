@@ -1,0 +1,15 @@
+{
+  "run": "47342066746",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47342066746/artifacts/15846695841",
+  "source_commit": "6a92c8dd8db4c0f58d6e443cc38e3f7f0bb93604",
+  "result": "verified",
+  "scope": "native simulator app build before any x86Sim guest startup",
+  "xtool": "1.24.0",
+  "staged_xcode": "27.2",
+  "binary": "arm64 iOS Simulator",
+  "macho_sdk_tag": "17.0",
+  "sdk_import_wall_seconds": 23.98,
+  "build_wall_seconds": 77.15,
+  "network_fixture_source_sha256": "f063e10936e9cccc998c656578cde566457f095abb191a7370a3555eaee8474b",
+  "runtime_exercised": false
+}

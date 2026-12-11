@@ -1,0 +1,17 @@
+{
+  "input_sha256": "878b84c378a90c07a4da5a24feeebbcd2be9dff46d9d1ef7213abfb2c363a282",
+  "xtool_compile_status": "passed",
+  "xtool_build_wall_seconds": 180.23,
+  "app_install_seconds": 44.11,
+  "launch_pid": 7469,
+  "observation_wall_seconds": 119,
+  "app_state": "org.ioslinuxqualification.xtool (QualificationProbe): installed, not running\n  last exit: SIGKILL at 2026-12-04 17:29:18.422402",
+  "renderer_watchdog_log": [
+    "17:28:27 [qualification] mtlvk: WARNING: mtlvk gone under a running phone (pid Some(3588), /mnt/x86sim/data/var/run-a64-qualification/mtlvk.sock): starting a new one",
+    "17:28:27 [qualification] mtlvk: mtlvk up (pid 15241)"
+  ],
+  "playback_observations": "Missing result file. The framebuffer showed a spinner.",
+  "screenshot": "evidence/screenshots/ubuntu-h264-launch-terminated.png",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383892272",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383892272/artifacts/15869538293"
+}

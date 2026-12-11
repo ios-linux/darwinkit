@@ -1,0 +1,54 @@
+name: Synthetic warm encrypted store security
+
+on:
+  workflow_dispatch:
+  workflow_call:
+  pull_request:
+    paths:
+      - '.github/workflows/warm-xcode-store-security.yml'
+      - 'scripts/qualification/warm-store-security-proof.sh'
+      - 'scripts/setup/decrypt-xcode-component.sh'
+      - 'scripts/setup/qualification-age.sh'
+      - 'scripts/setup/receive-xcode-registry.sh'
+      - 'scripts/setup/store-cleanup-manifest.sh'
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Seed a disposable authenticated store with synthetic ciphertext
+        run: bash scripts/qualification/warm-store-security-proof.sh prepare
+      - name: Receive and install from a warm immutable pin
+        id: normal
+        run: bash scripts/qualification/warm-store-security-proof.sh consume normal
+      - name: Fail mid-consumer with staged data still present
+        id: failure
+        continue-on-error: true
+        run: bash scripts/qualification/warm-store-security-proof.sh consume failure
+      - name: Send SIGTERM mid-consumer with staged data still present
+        id: sigterm
+        continue-on-error: true
+        run: bash scripts/qualification/warm-store-security-proof.sh consume sigterm
+      - name: Qualify reader overlap, cutover, rejection and recovery
+        run: bash scripts/qualification/warm-store-security-proof.sh rotate
+      - name: Verify outcomes and remove and inspect all registered transient state
+        if: always()
+        env:
+          NORMAL_OUTCOME: ${{ steps.normal.outcome }}
+          FAILURE_OUTCOME: ${{ steps.failure.outcome }}
+          SIGNAL_OUTCOME: ${{ steps.sigterm.outcome }}
+        run: bash scripts/qualification/warm-store-security-proof.sh finish

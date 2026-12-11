@@ -1,0 +1,9 @@
+<testsuites name="Selected tests" tests="5" failures="0">
+    <testsuite name="-[ProbeTests" tests="5" failures="0">
+        <testcase classname="-[ProbeTests" name="PerformanceTests testMeasureDefault]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testMeasureManual]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testMeasureMetrics]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testMeasureMetricsLegacy]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testSignpostMetric]" time="<T>" />
+    </testsuite>
+</testsuites>

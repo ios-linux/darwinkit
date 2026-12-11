@@ -1,0 +1,67 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47347504679",
+  "source_commit": "be22afe",
+  "host": "ubuntu-24.04 x86-64",
+  "qualification": "verified",
+  "scope": "Archive digests, release metadata and attestation availability",
+  "archive_allowlist_check": "No entry matched the SDK or runtime filename patterns",
+  "packages": [
+    {
+      "tool": "xtool",
+      "tag_name": "1.24.0",
+      "immutable": false,
+      "prerelease": false,
+      "commit": "70e1568fdfcb20b560774057cd783f02361293b9",
+      "asset": {
+        "name": "xtool-x86_64.AppImage",
+        "size": 54135288,
+        "digest": "sha256:dbfd9d7216f077c84c171b688c4173c37c23ca76bf7fd185d1a9ae8a53dab59f"
+      },
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47347504679/artifacts/15847569236",
+      "listed_entries": 130,
+      "github_build_attestation": "HTTP 404 for this digest"
+    },
+    {
+      "tool": "x86Sim",
+      "tag_name": "v0.11.0",
+      "immutable": true,
+      "prerelease": false,
+      "commit": "fad3d771930c05f526d7c92d43740f1eb3d3cb24",
+      "asset": {
+        "name": "x86sim-0.11.0-x86_64.AppImage",
+        "size": 266766840,
+        "digest": "sha256:c0858b9ad362ee197874b43ce47317f7f554bc3033ebcc0a30511f664e92dec6"
+      },
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47347504679/artifacts/15847958485",
+      "listed_entries": 48020,
+      "github_build_attestation": "HTTP 404 for this digest"
+    },
+    {
+      "tool": "xcross",
+      "tag_name": "v2.1.3",
+      "immutable": false,
+      "prerelease": false,
+      "commit": "d618293e1ac349a82a0002ad67f31392f2980817",
+      "asset": {
+        "name": "xcross-linux-x64.tar.gz",
+        "size": 30470939,
+        "digest": "sha256:3bf9d63bc050f74fecd81554a7600321ae016892118bf4b723dd795b66fba6b7"
+      },
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47347504679/artifacts/15847918679",
+      "listed_entries": 11,
+      "github_build_attestation": "Verification step exited successfully with pinned tag, source and signer workflow"
+    }
+  ],
+  "xcross_structured_verification": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47347915336",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47347915336/artifacts/15847844312",
+    "statement_type": "https://in-toto.io/Statement/v1",
+    "predicate_type": "https://slsa.dev/provenance/v1",
+    "subject": {
+      "name": "xcross-linux-x64.tar.gz",
+      "digest": {
+        "sha256": "3bf9d63bc050f74fecd81554a7600321ae016892118bf4b723dd795b66fba6b7"
+      }
+    }
+  }
+}

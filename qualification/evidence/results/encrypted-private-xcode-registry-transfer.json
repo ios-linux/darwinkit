@@ -1,0 +1,16 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383468366",
+  "artifacts": [],
+  "qualification": "verified",
+  "configuration": "Standard GitHub-hosted macOS ARM64 producer and three standard Ubuntu x86-64 receivers",
+  "registry_visibility": "private",
+  "encryption": "age 1.4.0 with ephemeral recipient",
+  "anonymous_probe_denied": true,
+  "receiver_handoff_success_runs": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383853842",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383872527",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47383892272"
+  ],
+  "cleanup_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47384129983",
+  "scope": "Component transfer, decryption and hash verification only"
+}

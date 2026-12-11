@@ -1,0 +1,7 @@
+Test session results: <W>/R.xcresult
+Testing started
+Test Suite LogicTests started on 'Clone 1 of xctp-vision - xctest (<PID>)'
+    ✖ [LogicTests] testDeliberateFailure on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+    ✔ [LogicTests] testNoHostApp on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+    ✔ [LogicTests] testSort on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+    ✔ [LogicTests] testString on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)

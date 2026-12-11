@@ -1,0 +1,140 @@
+{
+  "$defs": {
+    "Device": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "state": {
+          "description": "\"off\" | \"starting\" | \"running\" | \"stopping\"",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "state"
+      ],
+      "type": "object"
+    },
+    "Item": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "what": {
+          "description": "what it is, for the confirmation (\"runtime files\", \"pre-translated code\", ...)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "bytes",
+        "what"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim runtime delete --json` (with --dry-run, or without --yes), MCP runtime_delete without confirm: what deleting\nan installed version frees (nothing is deleted)",
+  "properties": {
+    "aot_running": {
+      "description": "an AOT run on its cache dir is live (pid)",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "blocker": {
+      "description": "why it can't be deleted now (none: it can)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "build": {
+      "type": "string"
+    },
+    "caches": {
+      "description": "added by \"Delete everything\"",
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "caches_bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "devices": {
+      "description": "phones on this version",
+      "items": {
+        "$ref": "#/$defs/Device"
+      },
+      "type": "array"
+    },
+    "dir": {
+      "description": "its folder in runtimes/",
+      "type": "string"
+    },
+    "downloading": {
+      "description": "a download of this build is running",
+      "type": "boolean"
+    },
+    "kept": {
+      "description": "what is kept although it looks related, and why",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "label": {
+      "type": "string"
+    },
+    "runtime": {
+      "description": "\"Delete the version only\"",
+      "items": {
+        "$ref": "#/$defs/Item"
+      },
+      "type": "array"
+    },
+    "runtime_bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "dir",
+    "label",
+    "build",
+    "runtime",
+    "runtime_bytes",
+    "caches",
+    "caches_bytes",
+    "devices",
+    "downloading",
+    "aot_running",
+    "kept",
+    "blocker"
+  ],
+  "title": "Plan",
+  "type": "object"
+}

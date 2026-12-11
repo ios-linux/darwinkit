@@ -1,0 +1,277 @@
+<testsuites name="All tests" tests="119" failures="68">
+    <testsuite name="-[ProbeTests" tests="86" failures="53">
+        <testcase classname="-[ProbeTests" name="ActivityAttachmentTests testActivitiesAndAttachments]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ActivityAttachmentTests testAttachmentsOnFailure]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:311 - failed - failure inside an activity" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testAllPass]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:38 - XCTAssertTrue failed" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:39 - XCTAssertTrue failed - plain assert with message" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:40 - XCTAssertTrue failed - true expected" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:41 - XCTAssertFalse failed" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:42 - XCTAssertNil failed: &quot;7&quot;" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:43 - XCTAssertNil failed: &quot;seven&quot; - nil expected" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:44 - XCTAssertNotNil failed" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:45 - XCTAssertEqual failed: (&quot;4&quot;) is not equal to (&quot;5&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:46 - XCTAssertEqual failed: (&quot;abc&quot;) is not equal to (&quot;abd&quot;) - strings" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:47 - XCTAssertEqual failed: (&quot;[1, 2, 3]&quot;) is not equal to (&quot;[1, 2, 4]&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:48 - XCTAssertEqualWithAccuracy failed: (&quot;0.30000000000000004&quot;) is not equal to (&quot;0.4&quot;) +/- (&quot;0.0001&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:49 - XCTAssertNotEqual failed: (&quot;3&quot;) is equal to (&quot;3&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:50 - XCTAssertNotEqualWithAccuracy failed: (&quot;1.0&quot;) is equal to (&quot;1.05&quot;) +/- (&quot;0.1&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:51 - XCTAssertGreaterThan failed: (&quot;1&quot;) is not greater than (&quot;2&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:52 - XCTAssertGreaterThanOrEqual failed: (&quot;1&quot;) is less than (&quot;2&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:53 - XCTAssertLessThan failed: (&quot;2&quot;) is not less than (&quot;1&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:54 - XCTAssertLessThanOrEqual failed: (&quot;2&quot;) is greater than (&quot;1&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:55 - XCTAssertThrowsError failed: did not throw an error" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:56 - XCTAssertNoThrow failed: threw error &quot;ProbeError(code: 2)&quot;" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:58 - XCTAssertIdentical failed: (&quot;&lt;NSObject: <ADDR>&gt;&quot;) is not identical to (&quot;&lt;NSObject: <ADDR>&gt;&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:59 - XCTAssertNotIdentical failed: (&quot;&lt;NSObject: <ADDR>&gt;&quot;) is identical to (&quot;&lt;NSObject: <ADDR>&gt;&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:60 - failed" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:61 - failed - explicit failure ✓ ünïcödé" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:62 - XCTAssertEqual failed: (&quot;nil&quot;) is not equal to (&quot;Optional(1)&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testFailureMessages]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:63 - XCTUnwrap failed: expected non-nil value of type &quot;String&quot; - unwrap message" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testStopsAfterFirstFailure]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:76 - XCTAssertEqual failed: (&quot;1&quot;) is not equal to (&quot;2&quot;) - first" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testThrows]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:67 - failed: caught error: &quot;ProbeError(code: 42)&quot;" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testThrowsNSError]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:71 - failed: caught error: &quot;Error Domain=ProbeDomain Code=7 &quot;a described NSError&quot; UserInfo={NSLocalizedDescription=a described NSError}&quot;" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AssertionTests testUncaughtObjCException]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:81 - probe exception reason (NSInvalidArgumentException)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AsyncTests testAsyncPass]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="AsyncTests testAsyncThrows]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:377 - failed: caught error: &quot;ProbeError(code: 11)&quot;" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="AsyncTests testMainActor]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="EnvironmentTests testEnvironment]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ExpectFailureTests testExpectFailure]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ExpectFailureTests testExpectFailureBlock]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ExpectFailureTests testExpectFailureDisabled]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:131 - failed - still a failure" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectFailureTests testExpectFailureMatcher]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:125 - failed - this one is not" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectFailureTests testExpectFailureNonStrictNone]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ExpectFailureTests testExpectFailureStrictNone]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:118 - Expected failure &apos;strict, none happens&apos; but none recorded" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectFailureTests testExpectFailureThrown]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ExpectationTests testAsyncFulfillmentTimesOut]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:199 - Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: &quot;async never&quot;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testAsyncFulfillment]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ExpectationTests testDarwinNotification]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:227 - Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: &quot;Expect Darwin notification &apos;com.x86sim.probe.never&apos;&quot;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testEnforceOrder]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:180 - Failed due to expectation fulfilled in incorrect order: requires &apos;A&apos;, actually fulfilled &apos;B&apos;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testFulfilled]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ExpectationTests testFulfillmentCount]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:169 - Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: &quot;three times&quot;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testInvertedFails]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:162 - Fulfilled inverted expectation &quot;inverted but fulfilled&quot;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testInvertedPasses]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="ExpectationTests testKVO]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:223 - Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: &quot;Expect value of &apos;kvoValue&apos; of -[ExpectationTests testKVO] to be &apos;9&apos;&quot;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testNotification]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:207 - Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: &quot;Expect notification &apos;ProbeNever&apos; from any object&quot;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testOverFulfill]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:175 - API violation - multiple calls made to -[XCTestExpectation fulfill] for over fulfilled. (NSInternalInconsistencyException)" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testOverFulfill]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:172 - Failed due to unwaited expectation &apos;over fulfilled&apos;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testPredicate]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:213 - Asynchronous wait failed: Exceeded timeout of 2 seconds, with unfulfilled expectations: &quot;Expect predicate `count == 1` for object (" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testPredicate]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:215 - Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: &quot;Expect predicate `count == 5` for object (" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testTimesOut]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:147 - Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: &quot;never fulfilled&quot;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testTwoTimeOut]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:152 - Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: &quot;first never&quot;, &quot;second never&quot;." />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ExpectationTests testWaiterResults]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testAfterGated]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testCrash]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testFatalError]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testFlaky]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testHang]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="IssueTests testRecordIssue]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:300 - custom issue" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="IssueTests testRecordSystemIssue]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:0 - a system issue" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="IssueTests testRecordThrownErrorIssue]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:0 - recorded as thrown" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="LifecycleTests testA]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="LifecycleTests testB]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="LifecycleTests testTeardownBlockFails]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:248 - failed - failure in a teardown block" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ObserverTests testObserved]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:325 - failed - seen by the observer" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="ObserverTests testObservedPass]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testMeasureDefault]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testMeasureManual]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testMeasureMetrics]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testMeasureMetricsLegacy]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="PerformanceTests testSignpostMetric]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="SkipInSetUpTests testOne]" time="<T>">
+            <skipped />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="SkipInSetUpTests testTwo]" time="<T>">
+            <skipped />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="SkipTests testSkipAfterFailure]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:92 - failed - failed before skipping" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="SkipTests testSkip]" time="<T>">
+            <skipped />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="SkipTests testSkipIf]" time="<T>">
+            <skipped />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="SkipTests testSkipIfFalse]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="SkipTests testSkipNoMessage]" time="<T>">
+            <skipped />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="SkipTests testSkipUnless]" time="<T>">
+            <skipped />
+        </testcase>
+    </testsuite>
+    <testsuite name="SwiftTesting" tests="33" failures="15">
+        <testcase classname="SwiftTesting" name="conditionallyOff()">
+            <skipped message="condition false" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="disabled()">
+            <skipped message="not today" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="freeFunction()" time="<T>" />
+        <testcase classname="SwiftTesting" name="&quot;A display name&quot;" time="<T>" />
+        <testcase classname="SwiftTesting" name="attachText()" time="<T>" />
+        <testcase classname="SwiftTesting" name="conditionallyOn()" time="<T>" />
+        <testcase classname="SwiftTesting" name="confirmed()" time="<T>" />
+        <testcase classname="SwiftTesting" name="passes()" time="<T>" />
+        <testcase classname="SwiftTesting" name="tagged()" time="<T>" />
+        <testcase classname="SwiftTesting" name="withBug()" time="<T>" />
+        <testcase classname="SwiftTesting" name="cartesian(s:n:) with 4 test cases" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="even(n:) with 4 test cases" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="flavors(f:) with 3 test cases" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="freeFunctionFails()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="issueRecord()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="neverConfirmed()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="requireBool()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="requireFails()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="throwsError()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="underConfirmed()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="zipped(s:n:) with 2 test cases" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="asyncPasses()" time="<T>" />
+        <testcase classname="SwiftTesting" name="currentTest()" time="<T>" />
+        <testcase classname="SwiftTesting" name="first()" time="<T>" />
+        <testcase classname="SwiftTesting" name="insideScope()" time="<T>" />
+        <testcase classname="SwiftTesting" name="knownIntermittent()" time="<T>" />
+        <testcase classname="SwiftTesting" name="attachAndFail()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="expectThrows()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="knownNotRecorded()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+        <testcase classname="SwiftTesting" name="inner()" time="<T>" />
+        <testcase classname="SwiftTesting" name="second()" time="<T>" />
+        <testcase classname="SwiftTesting" name="withTimeLimit()" time="<T>" />
+        <testcase classname="SwiftTesting" name="expectFails()" time="<T>">
+            <failure message="Swift testing test failed" />
+        </testcase>
+    </testsuite>
+</testsuites>

@@ -1,0 +1,12 @@
+<testsuites name="Selected tests" tests="6" failures="1">
+    <testsuite name="-[ProbeTests" tests="6" failures="1">
+        <testcase classname="-[ProbeTests" name="GatedTests testAfterGated]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testCrash]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testFatalError]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testFlaky]">
+            <failure message="<SRC>/ProbeTests/XCTestAPIProbe.swift:424 - failed - fails the first time only" />
+        </testcase>
+        <testcase classname="-[ProbeTests" name="GatedTests testFlaky]" time="<T>" />
+        <testcase classname="-[ProbeTests" name="GatedTests testHang]" time="<T>" />
+    </testsuite>
+</testsuites>

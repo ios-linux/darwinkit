@@ -1,0 +1,11 @@
+{
+  "run": "47282569056",
+  "producer": "standard GitHub-hosted macOS ARM64 with Xcode 27.2",
+  "consumer": "standard Ubuntu 24.04 x86-64 with x86Sim and iOS 27.2",
+  "build_verified": "Compiled the original C binding, Kotlin framework and Swift caller into a simulator app.",
+  "install_seconds": 105.60,
+  "launch_command_seconds": 8.03,
+  "app_state_after_launch": "installed, not running; last exit SIGKILL",
+  "render": "No expected Compose color samples. Final native accessibility tree showed SpringBoard.",
+  "runtime_result": "The intended Swift to Kotlin to C return value remains unverified."
+}

@@ -1,0 +1,37 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47456578384",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47456578384/artifacts/15906466009",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117",
+  "transport": "native x86Sim MCP stdio subprocess",
+  "protocol": "2025-06-18",
+  "tools": ["app_launch", "app_terminate", "screenshot", "snapshot", "tap", "wait_for"],
+  "foreground_bundle": "org.ioslinuxqualification.reference",
+  "missing_target_rejected": true,
+  "rejected_tap_preserved_snapshot_revision": true,
+  "native_counter_transition": [0, 1],
+  "before_revision": "63b06f1126c73ab6",
+  "after_revision": "14ee6d8817dbe653",
+  "milliseconds": {
+    "app_terminate": 470.33,
+    "app_launch": 5884.52,
+    "native_counter_ready": 4852.47,
+    "before_tap_snapshot": 828.67,
+    "missing_element": 724.23,
+    "after_rejected_tap_snapshot": 213.27,
+    "tap_command": 231.51,
+    "wait_for_changed_counter": 455.58,
+    "after_tap_snapshot": 130.31,
+    "screenshot": 770.03
+  },
+  "png": {
+    "path": "evidence/screenshots/ubuntu-27-2-x86sim-mcp-native-tap.png",
+    "width": 804,
+    "height": 1748,
+    "bytes": 26990,
+    "sha256": "9514c9a2390f97604b19dbd00e0777c07fea664070ed3fb60d292ab861d3e826"
+  },
+  "runner_occupancy_seconds": 777,
+  "scope": "One hosted UIKit fixture and the x86Sim stdio server. Remote MCP and other platform availability were outside this run."
+}

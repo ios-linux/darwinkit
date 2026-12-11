@@ -1,0 +1,19 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "graphics": "Mesa llvmpipe",
+  "boot_variant": "A64_BOOTSTRAP_DONE=1 with default watchdog",
+  "first_observed_ring_seconds_after_start": 36,
+  "watchdog_decision_utc": "2026-12-04T05:08:57Z",
+  "watchdog_message": "boot stalled (no frame 181 s into the boot): restarting it once",
+  "last_present_frame": {
+    "time_utc": "2026-12-04T05:08:51Z",
+    "sequence": 5155,
+    "dark_fraction": 0.9909295550847458
+  },
+  "first_missing_ring_after_restart_utc": "2026-12-04T05:09:03Z",
+  "oom_kills_observed": 0,
+  "wait_home_seconds": 600.19,
+  "wait_home_error": "no frame"
+}

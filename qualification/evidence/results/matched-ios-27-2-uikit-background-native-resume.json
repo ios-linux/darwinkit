@@ -1,0 +1,81 @@
+{
+  "qualification": "verified",
+  "scope": "Same original UIKit fixture on standard GitHub Actions Ubuntu x86-64 and macOS ARM64",
+  "runtime": "iOS 27.2 build 24B8117",
+  "background_probe_source_sha256": "edc628be8f053dd188f54792c6f4f106364f97502ae97ff7b09b213297a6651f",
+  "owner_app": "org.ioslinuxqualification.reference",
+  "native_label": "Background work resumed",
+  "ubuntu": {
+    "foreground_pid": 6118,
+    "assertion_acquired_while_active": true,
+    "commit_delay_seconds": 7.027,
+    "commit_while_in_background": true,
+    "unchanged_pid_and_exact_payload_after_resume": true,
+    "x86sim_native_foreground_verified": true,
+    "events": [
+      {
+        "event": "assertion-acquired",
+        "uptime_seconds": 1021.4219020833334,
+        "application_state": 0
+      },
+      {
+        "event": "entered-background",
+        "uptime_seconds": 1037.4860300833334,
+        "application_state": 2
+      },
+      {
+        "event": "payload-committed",
+        "uptime_seconds": 1044.5129698333335,
+        "application_state": 2
+      },
+      {
+        "event": "active-after-background",
+        "uptime_seconds": 1051.1872644166667,
+        "application_state": 0
+      }
+    ],
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401253278",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401253278/artifacts/15878906717",
+    "qualification": "verified",
+    "runtime": "iOS 27.2 build 24B8117",
+    "driver": "x86Sim v0.11.0 native accessibility",
+    "owner_app": "org.ioslinuxqualification.reference",
+    "native_id": "qualification-background",
+    "native_label": "Background work resumed"
+  },
+  "macos": {
+    "foreground_pid": 3453,
+    "assertion_acquired_while_active": true,
+    "commit_delay_seconds": 30.381,
+    "commit_while_in_background": true,
+    "unchanged_pid_and_exact_payload_after_resume": true,
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406371300",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406371300/artifacts/15880406858",
+    "backend": "AXe v2.1.1",
+    "native_role": "AXStaticText",
+    "native_node_pid_matches": true,
+    "events": [
+      {
+        "event": "assertion-acquired",
+        "uptime_seconds": 450.40542545833335,
+        "application_state": 0
+      },
+      {
+        "event": "entered-background",
+        "uptime_seconds": 469.53963725000006,
+        "application_state": 2
+      },
+      {
+        "event": "payload-committed",
+        "uptime_seconds": 499.92097525,
+        "application_state": 2
+      },
+      {
+        "event": "active-after-background",
+        "uptime_seconds": 513.8674842916666,
+        "application_state": 0
+      }
+    ],
+    "resumed_frame": "evidence/screenshots/macos-27-2-uikit-background-native-resume.png"
+  }
+}

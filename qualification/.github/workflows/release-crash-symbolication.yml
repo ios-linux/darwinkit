@@ -1,0 +1,237 @@
+name: Symbolicate an original iOS simulator crash on Ubuntu
+on:
+  workflow_dispatch:
+    inputs:
+      build_platform:
+        description: Capture a fresh Release crash on Ubuntu, replay a retained capture, or compare macOS atos
+        type: choice
+        default: ubuntu-capture
+        options: [ubuntu-capture, ubuntu-replay, macos-reference]
+      replay_fixture:
+        description: 'Ubuntu replay fixture as run ID:manifest SHA-256 (defaults to QUALIFICATION_RELEASE_CRASH_REPLAY)'
+        type: string
+      xtool_ref:
+        description: ios-linux xtool AppImage OCI ref for a fresh Ubuntu capture
+        type: string
+        default: ghcr.io/ios-linux/qualification-xtool-ci:main
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ubuntu-original-crash:
+    if: inputs.build_platform == 'ubuntu-capture'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: read
+    env:
+      RELEASE_CRASH_WORK: /mnt/qualification-release-crash
+      RELEASE_CRASH_RUNTIME: '24B8117'
+      X86SIM_DATA: /mnt/qualification-release-crash/x86sim/data
+      X86SIM_CACHE: /mnt/qualification-release-crash/x86sim/cache
+      X86SIM_APPLESIM: /mnt/qualification-release-crash/x86sim/data/applesim
+      X86SIM_CI_DIR: /mnt/qualification-release-crash/x86sim/ci
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require the hosted Ubuntu runner and protected main branch
+        run: |
+          test "$GITHUB_REPOSITORY" = ios-linux/ios-linux-qualification
+          test "$GITHUB_REF" = refs/heads/main
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          source /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:24.04
+          sudo install -d -m 700 -o "$(id -u)" -g "$(id -g)" "$RELEASE_CRASH_WORK"
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: x86sim/x86sim
+          ref: fad3d771930c05f526d7c92d43740f1eb3d3cb24
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Install Ubuntu build and simulator dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
+            clang-18 llvm-18 squashfs-tools zstd zip unzip openssl libssl-dev libcurl4-openssl-dev \
+            libxml2-dev zlib1g-dev libtool-bin pkg-config ffmpeg iproute2 mesa-vulkan-drivers
+          bash scripts/setup/swift-linux.sh
+          bash scripts/setup/x86sim-libimobiledevice.sh
+          bash scripts/setup/x86sim-userns.sh
+          asset=x86sim-0.11.0-x86_64.AppImage
+          curl -fsSL --retry 3 --max-time 300 \
+            "https://github.com/x86sim/x86sim/releases/download/v0.11.0/$asset" -o "$RELEASE_CRASH_WORK/$asset"
+          (cd "$RELEASE_CRASH_WORK" && sha256sum --check --strict "$GITHUB_WORKSPACE/manifests/x86sim-0.11.0.sha256")
+          bash .deps/x86sim/ci/x86sim-ci.sh install "$RELEASE_CRASH_WORK/$asset"
+          rm -f "$RELEASE_CRASH_WORK/$asset" "$X86SIM_CI_DIR/x86sim.AppImage"
+      - name: Build the original ARM64 simulator host with native Release dSYM emission
+        timeout-minutes: 25
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_REF: ${{ inputs.xtool_ref }}
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+        run: bash scripts/qualification/build-ubuntu-release-crash.sh
+      - name: Fetch and boot the pinned iOS runtime in x86Sim
+        timeout-minutes: 30
+        run: |
+          mkdir -p "$RELEASE_CRASH_WORK/runtime-logs"
+          bash scripts/qualification/x86sim-fetch-runtime.sh "$RELEASE_CRASH_WORK/runtime-logs" "$RELEASE_CRASH_RUNTIME"
+          x86sim device create --model "iPhone 17 Pro" --ios "$RELEASE_CRASH_RUNTIME" release-crash
+          x86sim fidelity release-crash fast
+          timeout 300 x86sim start release-crash --wait 120
+          timeout 630 x86sim --phone release-crash wait home 600
+      - name: Capture the guest fault and prove exact Swift source symbolication
+        timeout-minutes: 7
+        run: |
+          evidence="$RUNNER_TEMP/ubuntu-release-crash-evidence"
+          handoff="$RUNNER_TEMP/ubuntu-release-crash-v1"
+          project="$RELEASE_CRASH_WORK/project"
+          verifier=scripts/qualification/ubuntu-release-crash.py
+          mkdir -p "$evidence"
+          python3 "$verifier" capture release-crash "$project/xtool/QualificationReleaseCrash.app" \
+            "$project" "$handoff" "$RELEASE_CRASH_WORK/provenance.json" "$evidence"
+          digest=$(sha256sum "$handoff/inputs.sha256" | cut -d ' ' -f1)
+          python3 "$verifier" manifest "$handoff" "$digest" "$evidence"
+          python3 "$verifier" analyze "$handoff" "$evidence"
+          printf 'Replay fixture: `%s:%s`\n' "$GITHUB_RUN_ID" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '"Swift crash site: \(.file):\(.line). App UUID: \(.dsym_uuid)."' \
+            "$evidence/release-crash-proof.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: original-release-crash-input
+          path: ${{ runner.temp }}/ubuntu-release-crash-v1
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ubuntu-release-crash-observations
+          path: ${{ runner.temp }}/ubuntu-release-crash-evidence
+          if-no-files-found: ignore
+      - name: Remove the guest and private staging
+        if: always()
+        timeout-minutes: 3
+        run: |
+          if command -v x86sim >/dev/null; then
+            timeout 60 x86sim device delete release-crash --stop || true
+          fi
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+          sudo rm -rf --one-file-system -- "$RELEASE_CRASH_WORK"
+  original-crash:
+    if: inputs.build_platform == 'macos-reference'
+    runs-on: xcode-27
+    timeout-minutes: 18
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Capture a real crash of the original app and symbolicate with atos
+        run: bash scripts/qualification/macos-release-crash.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: original-release-crash-input
+          path: |
+            ${{ runner.temp }}/release-crash-fixture/Qualification
+            ${{ runner.temp }}/release-crash-fixture/fixture.ips
+            ${{ runner.temp }}/release-crash-fixture/inputs.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Record the fixture selector for future Ubuntu replay
+        shell: bash
+        run: |
+          digest=$(shasum -a 256 "$RUNNER_TEMP/release-crash-fixture/inputs.sha256" | cut -d ' ' -f1)
+          printf 'Replay fixture: `%s:%s`\n' "$GITHUB_RUN_ID" "$digest" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-crash-symbolication-observations
+          path: ${{ runner.temp }}/release-crash-evidence
+          if-no-files-found: warn
+  ubuntu-symbolication:
+    needs: original-crash
+    if: >-
+      !cancelled() && (inputs.build_platform == 'ubuntu-replay' ||
+      (inputs.build_platform == 'macos-reference' && needs.original-crash.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Replay the retained crash and verify selector and UUID controls
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_PLATFORM: ${{ inputs.build_platform }}
+          REPLAY_FIXTURE: ${{ inputs.replay_fixture || vars.QUALIFICATION_RELEASE_CRASH_REPLAY }}
+        run: |
+          capture_run="$GITHUB_RUN_ID"
+          expected_manifest=''
+          if [[ "$BUILD_PLATFORM" == ubuntu-replay ]]; then
+            if [[ ! "$REPLAY_FIXTURE" =~ ^([1-9][0-9]*):([0-9a-f]{64})$ ]]; then
+              echo '::error::Set replay_fixture or QUALIFICATION_RELEASE_CRASH_REPLAY to the retained capture run ID and manifest SHA-256.'
+              exit 2
+            fi
+            capture_run="${BASH_REMATCH[1]}"
+            expected_manifest="${BASH_REMATCH[2]}"
+          fi
+
+          evidence="$RUNNER_TEMP/ubuntu-crash-symbolication"
+          mkdir -p "$evidence"
+          input=$(mktemp -d "$RUNNER_TEMP/crash-input.XXXXXX")
+          trap 'rm -rf -- "$input"' EXIT
+          gh run download "$capture_run" --repo "$GITHUB_REPOSITORY" \
+            --name original-release-crash-input --dir "$input"
+          cd "$input"
+          manifest=$(sha256sum inputs.sha256 | cut -d ' ' -f1)
+          verifier="$GITHUB_WORKSPACE/scripts/qualification/ubuntu-release-crash.py"
+          format=$(python3 "$verifier" manifest "$input" "${expected_manifest:-$manifest}" "$evidence")
+          printf 'mode=%s\ncapture_run=%s\nmanifest_sha256=%s\nformat=%s\nrunner_label=ubuntu-24.04\n' \
+            "$BUILD_PLATFORM" "$capture_run" "$manifest" "$format" > "$evidence/fixture-source.txt"
+          if [[ "$format" == ubuntu-v1 ]]; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends llvm-18
+            python3 "$verifier" analyze "$input" "$evidence"
+            exit 0
+          fi
+          asset=x86sim-0.11.0-x86_64.AppImage
+          curl -fsSL --retry 3 --max-time 300 \
+            "https://github.com/x86sim/x86sim/releases/download/v0.11.0/$asset" -o "$asset"
+          sha256sum -c "$GITHUB_WORKSPACE/manifests/x86sim-0.11.0.sha256" | tee "$evidence/x86sim-integrity.txt"
+          chmod +x "$asset"
+          "./$asset" --appimage-extract > /dev/null
+          app="$PWD/squashfs-root/AppRun"
+          "$app" version | tee "$evidence/version.txt"
+          /usr/bin/time -p "$app" dev device symbolicate "$PWD/fixture.ips" --binary "$PWD/Qualification" \
+            2>&1 | tee "$evidence/matching-uuid.txt"
+          grep -E 'qualificationIntentionalCrash.*\[resolved locally\]' "$evidence/matching-uuid.txt"
+          jq -cs '.[0], (.[1] | .usedImages[0].uuid = "00000000-0000-0000-0000-000000000000")' fixture.ips > wrong-uuid.ips
+          "$app" dev device symbolicate "$PWD/wrong-uuid.ips" --binary "$PWD/Qualification" \
+            2>&1 | tee "$evidence/wrong-uuid.txt"
+          grep -F '[no local binary for Qualification 00000000-0000-0000-0000-000000000000]' "$evidence/wrong-uuid.txt"
+          if grep -F '[resolved locally]' "$evidence/wrong-uuid.txt"; then
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ubuntu-crash-symbolication-observations
+          path: ${{ runner.temp }}/ubuntu-crash-symbolication
+          if-no-files-found: warn

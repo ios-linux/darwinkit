@@ -1,0 +1,17 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47409447444",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47409447444/artifacts/15883072004",
+  "qualification": "failed",
+  "runtime": "iOS 27.2 build 24B8117",
+  "host": "standard GitHub Actions macOS ARM64",
+  "host_boot_status_seconds": 197,
+  "host_install_seconds": 132,
+  "peer_boot_status_seconds": 133,
+  "host_restart_boot_status_seconds": 149,
+  "both_apps_installed": true,
+  "both_app_containers_resolved": true,
+  "native_launch_command_deadline_seconds": 100,
+  "native_launch_verified": false,
+  "discovery_attempted": false,
+  "frame_exchange_attempted": false
+}

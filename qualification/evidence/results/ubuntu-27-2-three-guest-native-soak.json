@@ -1,0 +1,41 @@
+{
+  "qualification": "verified",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462675733",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462675733/artifacts/15910536535",
+  "source_revision": "4129f7ba87d55c2bd9206cf0c4f8edd9bb86ad70",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "runner_vcpus": 4,
+  "runtime": "iOS 27.2 build 24B8117",
+  "x86sim": "v0.11.0",
+  "graphics": "Software compositor",
+  "job_occupancy_seconds": 3312,
+  "slice_memory_cap_bytes": 13958643712,
+  "distinct_data_containers": 3,
+  "authenticated_session_exit_by_device": {
+    "qualification": 0,
+    "qualification-peer": 0,
+    "qualification-third": 0
+  },
+  "verified_final_frames": 3,
+  "idle_final_frame_sha256": "afd3d54c976da50d61ddcf58c0f820bb114934250a3553748be4c6fb6cffc214",
+  "repository_screenshot": "evidence/screenshots/ubuntu-27-2-three-guest-soak-final.png",
+  "workload": {
+    "devices": [
+      "qualification",
+      "qualification-peer",
+      "qualification-third"
+    ],
+    "scheduled_seconds": 1800,
+    "verified_native_observations": 180,
+    "shared_ticks": 60,
+    "max_native_observation_start_spread_seconds": 0.002,
+    "median_native_observation_seconds_by_device": {
+      "qualification": 0.0935,
+      "qualification-peer": 0.092,
+      "qualification-third": 0.0875
+    },
+    "peak_device_slice_memory_bytes": 13572702208,
+    "peak_sampled_device_slice_swap_bytes": 0,
+    "device_slice_oom_kills": 0
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47340541661",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47340541661/artifacts/15846368094",
+  "result": "failed",
+  "stage": "Initial app.status after valid guest snapshot",
+  "http": 503,
+  "code": "backend_failed",
+  "terminated_app": false,
+  "cancellation_reached": false,
+  "cause_in_source": "Adapter destructured a bare array. x86Sim v0.11.0 returns a schema-1 object with an apps array.",
+  "contract_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344458112",
+  "native_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344482042"
+}

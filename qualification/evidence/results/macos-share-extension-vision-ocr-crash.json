@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346961950",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346961950/artifacts/15849755691",
+  "result": "failed",
+  "source_commit": "054e93e",
+  "app_installed_and_launched": true,
+  "host_pid": 7275,
+  "screenshot": "share-sheet.png",
+  "screenshot_valid_png": true,
+  "failure": "Apple Vision reader raised GenericObjCError.nilError and exited via SIGTRAP.",
+  "extension_selection_reached": false,
+  "ocr_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47348905965"
+}

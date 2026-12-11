@@ -1,0 +1,17 @@
+{
+  "run": "47296734438",
+  "source_commit": "e2bffa483f6faf607075970182c9f6930c5310e8",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "sdk": "Privately staged Xcode 27.2 components",
+  "fixture": "Qualification.xcodeproj",
+  "default_build_engine": {"name": "Swift Build", "outcome": "CreateBuildOperation failed", "underlying_exit": 65, "dev_build_exit": 1},
+  "fallback_build_engine": {"name": "xcbuild", "elapsed_seconds": 60.95},
+  "binary": {"arch": "arm64", "platform": "iOS Simulator", "minimum_os": "17.0", "sdk": "27.2"},
+  "install_seconds": 38.6,
+  "launch_seconds": 11.55,
+  "startup_marker_verified": true,
+  "native_counter_transition": "0 -> 1",
+  "tap_seconds": 1.54
+}

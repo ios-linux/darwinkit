@@ -1,0 +1,11 @@
+Test session results: <W>/R.xcresult
+Testing started
+Test Suite LogicProbe started on 'Clone 1 of xctp-vision - xctest (<PID>)'
+    ✔ [LogicProbe] testConfiguration on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+    ✖ [LogicProbe] testFails on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+    ✔ [LogicProbe] testPasses on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+    ✔ [LogicProbe] testSlowish on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+Test Suite LogicSecond started on 'Clone 1 of xctp-vision - xctest (<PID>)'
+    ✔ [LogicSecond] testOne on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+    ✔ [LogicSecond] testThree on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)
+    ✔ [LogicSecond] testTwo on 'Clone 1 of xctp-vision - xctest (<PID>)' (<T> seconds)

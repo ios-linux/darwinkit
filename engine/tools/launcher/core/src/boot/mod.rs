@@ -1,0 +1,1040 @@
+//! Boots and stops a phone (`x86sim ctl boot`; the launcher, hub, MCP and pool start it through crate::instance).
+//!
+//! A boot runs every process of the phone under libarm64jit in a Darling prefix of its own (A64_DPREFIX, default
+//! $X86SIM_SCRATCH/a64prefix<sfx>: only that container is shut down and restarted), with its device dir (A64_DEVICE),
+//! state dir (A64_STATE, default var/run-a64<sfx>) and frame ring. It is one process, named `x86sim-boot`, that
+//!   1. gates on the host limits (crate::limits; a slot claimed for this device, owned by this process),
+//!   2. starts the GPU helper (mtlvk.rs) and writes the device (jobs.rs -> crate::mksimdevice) and prefix (prep.rs),
+//!   3. stops the device's last container (container.rs) and starts its host services (`x86sim ctl simaudio`,
+//!      `jetsam`, `mdnsresponder`, `fmrelay`: crate::services),
+//!   4. starts the container in a systemd scope with IO / CPU / memory caps (`x86sim ctl boot inner`),
+//!   5. keeps watching the phone: its GPU helper, the AOT image check, the page-cache records, the boot watchdog
+//!      (crate::bootwatch). SECS (default 90) seconds in, it prints a summary; without A64_KEEP=1 it then stops the
+//!      phone, else it lives on until its watches end (the GPU helper's: with the container).
+//!
+//! The boot outlives whoever started it (the launcher spawns it with setsid); a stop or a new boot of the device ends
+//! it. The container's processes never are its children (proc::spawn_detached).
+//!
+//! Its knobs are environment variables (as the launcher and the scripts pass them): A64_KEEP, SECS, A64_JOBS
+//! (min|slim|std|full), X86SIM_METAL (0|1|backboardd|all, default all), MTLVK_DEVICE_ID / MTLVK_DEVICE, A64_MTLVK_SOCKET
+//! (share a running helper), A64_MTLVK_WAIT (a paired partner's state dir: wait for its helper), A64_ENV (extra K=V for
+//! launchd_sim), A64_RUNTIME, A64_DROP, A64_PARK, A64_SLIM, A64_KEEP_WIDGETS, A64_CLONE_FROM, A64_GATE_ONLY,
+//! X86SIM_LIMITS(_WAIT), A64_PREFETCH, A64_BOOTWATCH, A64_MTLVK_WATCH, A64_PREFIX_HEAL, A64_HOST_DAEMONS, X86SIM_MDNS,
+//! X86SIM_JETSAM, X86SIM_AUDIO, X86SIM_OS_LOG, X86SIM_FM_RELAY, X86SIM_HID, X86SIM_AOT_AUTOUPDATE. Everything else comes
+//! from cli/lib/config.sh (environment > x86sim.env > limits.env > defaults) and goes to the container's environment.
+pub mod container;
+pub mod jobs;
+pub mod mtlvk;
+pub mod prep;
+pub mod proc;
+
+use crate::exit::fail;
+use anyhow::{Context, Result};
+use proc::{same_path, spawn_detached, Proc};
+use std::collections::{BTreeMap, HashMap};
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use tracing::{debug, info, warn};
+
+/// The process name of a boot (comm), as the launcher, erase / clone and the GPU helpers' stops find it
+pub const COMM: &str = "x86sim-boot";
+const DV: &str = "/Volumes/SystemRoot";
+
+/// A boot running on this host and its device (A64_DEVICE: a boot re-execs itself with it, resolved)
+pub struct BootProc {
+    pub pid: u32,
+    pub device: PathBuf,
+}
+
+pub fn boots() -> Vec<BootProc> {
+    Proc::all().filter(|p| p.comm() == COMM).filter_map(|p| Some(BootProc { device: PathBuf::from(p.var("A64_DEVICE")?), pid: p.0 })).collect()
+}
+
+/// A boot of `dev` runs (starting, or watching its phone)
+pub fn booting(dev: &Path) -> bool {
+    boots().iter().any(|b| same_path(&b.device, dev))
+}
+
+/// cli/lib/config.sh's settings: `all` as the shell sees them (x86sim.env's plain assignments too), `env` what it
+/// exports (the environment of the boot's programs and of the container)
+struct Cfg {
+    all: HashMap<String, String>,
+    env: BTreeMap<String, String>,
+}
+
+impl Cfg {
+    fn load(pre: &[(String, String)]) -> Result<Cfg> {
+        let c = crate::config::source(None, pre)?;
+        Ok(Cfg { all: c.all, env: c.env.into_iter().collect() })
+    }
+
+    /// A setting ("" when unset)
+    fn var(&self, k: &str) -> String {
+        self.all.get(k).cloned().unwrap_or_default()
+    }
+
+    fn is_set(&self, k: &str) -> bool {
+        self.all.contains_key(k)
+    }
+
+    /// A setting, or `default` when unset or empty (sh's ${K:-default})
+    fn or(&self, k: &str, default: &str) -> String {
+        Some(self.var(k)).filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
+    }
+
+    /// Exports `k` to every program the boot starts from here on
+    fn set(&mut self, k: &str, v: impl Into<String>) {
+        let v = v.into();
+        self.all.insert(k.into(), v.clone());
+        self.env.insert(k.into(), v);
+    }
+
+    fn cmd(&self, prog: impl AsRef<std::ffi::OsStr>) -> Command {
+        let mut c = Command::new(prog);
+        c.env_clear().envs(&self.env).stdin(Stdio::null());
+        c
+    }
+
+    fn pairs(&self) -> Vec<(String, String)> {
+        self.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+}
+
+/// The phone's dirs: device, state dir, Darling prefix, as the launcher names them (instance.rs: device-a64<sfx> ->
+/// var/run-a64<sfx>, a64prefix<sfx>; another dir name <n>: -<n>). These defaulted to device-a64's, so a script booting
+/// another device by A64_DEVICE alone wrote into the user's phone (2026-11-19). The state dir is resolved: a worktree
+/// reaches var/ through a link, and the GPU helper's socket in it got longer than a Darwin socket path (104 bytes with
+/// /Volumes/SystemRoot in front): metalhostd's connect was cut short and no process had a Metal device.
+struct Dirs {
+    root: PathBuf,
+    dev: PathBuf,
+    st: PathBuf,
+    prefix: PathBuf,
+}
+
+fn sfx(dev: &Path) -> String {
+    let name = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    name.strip_prefix("device-a64").map(str::to_string).unwrap_or_else(|| format!("-{name}"))
+}
+
+fn state_of(root: &Path, dev: &Path) -> PathBuf {
+    proc::realpath(&std::env::var_os("A64_STATE").map(PathBuf::from).unwrap_or_else(|| root.join(format!("var/run-a64{}", sfx(dev)))))
+}
+
+fn dirs(root: &Path, dev: &Path, cfg: &Cfg) -> Dirs {
+    let prefix = std::env::var_os("A64_DPREFIX").map(PathBuf::from).unwrap_or_else(|| Path::new(&cfg.var("X86SIM_SCRATCH")).join(format!("a64prefix{}", sfx(dev))));
+    Dirs { root: root.into(), dev: dev.into(), st: state_of(root, dev), prefix }
+}
+
+fn device_of_env(root: &Path) -> PathBuf {
+    proc::realpath(&std::env::var_os("A64_DEVICE").map(PathBuf::from).unwrap_or_else(|| root.join("var/device-a64")))
+}
+
+/// Soft open-files limit to the hard one (at most 65536): Darling keeps each thread's darlingserver socket at the top
+/// of the soft limit and other descriptors at 1000 and up, so with 1024 a process with a few dozen threads ran out
+/// (launchd_sim aborted). darlingserver passes it on to every phone process. A hard limit of 1024 can't be helped here:
+/// launchd_sim aborts ~1 s into the boot.
+fn raise_nofile() {
+    let mut r = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: plain libc calls on a local struct
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) != 0 {
+            return;
+        }
+        let want = r.rlim_max.min(65536);
+        if r.rlim_cur < want {
+            r.rlim_cur = want;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+    }
+    if r.rlim_max <= 1024 {
+        warn!("the open files limit is {} (hard): phones abort at 1024 (raise it: ulimit -Hn / LimitNOFILE)", r.rlim_max);
+    }
+}
+
+fn sim_env(dev: &Path) -> Vec<String> {
+    std::fs::read_to_string(dev.join("sim.env")).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+fn sim_var(lines: &[String], k: &str) -> String {
+    lines.iter().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").to_string()
+}
+
+/// A host service of the boot (`x86sim ctl <args>`), in a session of its own, its pid in <state>/<name>.pid
+fn service(cfg: &Cfg, st: &Path, name: &str, args: &[&std::ffi::OsStr], extra: &[(&str, &str)]) {
+    let Some((out, err)) = std::fs::File::create(st.join(format!("{name}.log"))).ok().and_then(|l| Some((l.try_clone().ok()?, l))) else { return };
+    let mut c = cfg.cmd(crate::aot::bin());
+    c.arg("ctl").args(args).envs(extra.iter().copied()).stdout(out).stderr(err);
+    if let Ok(pid) = spawn_detached(&mut c, true, false) {
+        debug!(pid, "started {name}");
+        let pidname = if name == "mdnsresponder" { "mdns" } else { name };
+        let _ = std::fs::write(st.join(format!("{pidname}.pid")), format!("{pid}\n"));
+    }
+}
+
+/// Ends the boot's host services (jetsam, mDNS, simaudio, the FoundationModels relay), also an mDNS server whose
+/// pidfile a later boot overwrote (two from the day before still served var/run-a64)
+fn stop_services(st: &Path) {
+    for (pid, sock) in [("jetsam", None), ("mdns", Some("mDNSResponder")), ("simaudio", Some("simaudio-tap.sock")), ("fmrelay", None)] {
+        proc::end_pidfile(&st.join(format!("{pid}.pid")), "x86sim-ctl");
+        if let Some(s) = sock {
+            let _ = std::fs::remove_file(st.join(s));
+        }
+    }
+    let mine = st.join("mDNSResponder");
+    for p in Proc::all().filter(|p| p.comm() == "x86sim-ctl") {
+        let a = p.argv();
+        if let [_, _, tool, sock] = a.as_slice() {
+            if tool == "mdnsresponder" && same_path(Path::new(sock), &mine) {
+                proc::kill(p.0, libc::SIGTERM);
+            }
+        }
+    }
+}
+
+/// Stops a phone: its container, its host services, and (unless `keep_mtlvk`, the launcher's restart) every GPU
+/// helper its state dir started that no other phone uses. Its frame rings go (RAM 15: /run/user is RAM; a stopped
+/// phone's stayed resident until its next boot), and a long-path simhid socket's target.
+pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()> {
+    let root = crate::aot::repo_root();
+    let cfg = Cfg::load(&[])?;
+    let darling = PathBuf::from(cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy())).join("bin/darling");
+    let (dev, st) = (proc::realpath(dev), proc::realpath(st));
+    container::stop(&darling, &dev, &st, prefix);
+    stop_services(&st);
+    if !keep_mtlvk {
+        mtlvk::stop_all(&st, Some(prefix));
+    }
+    let ring = sim_var(&sim_env(&dev), "SIMFB_RING");
+    if let Some(r) = ring.strip_prefix(DV).filter(|r| !r.is_empty()) {
+        let _ = std::fs::remove_file(r);
+        let base = r.strip_suffix(".ring").unwrap_or(r);
+        (0..10).for_each(|i| drop(std::fs::remove_file(format!("{base}-{i}.ring"))));
+    }
+    let hid = dev.join("data/simhid.sock");
+    if let Ok(t) = std::fs::read_link(&hid) {
+        let _ = std::fs::remove_file(t);
+        let _ = std::fs::remove_file(hid);
+    }
+    Ok(())
+}
+
+/// `x86sim ctl boot --stop`: stops A64_DEVICE (A64_STATE, A64_DPREFIX as for a boot)
+pub fn stop_cli() -> Result<i32> {
+    let root = crate::aot::repo_root();
+    let dev = device_of_env(&root);
+    let d = dirs(&root, &dev, &Cfg::load(&[])?);
+    stop(&d.dev, &d.st, &d.prefix, std::env::var("A64_KEEP_MTLVK").as_deref() == Ok("1"))?;
+    Ok(0)
+}
+
+/// `x86sim ctl boot [JOB...]`: boots A64_DEVICE (extra JOBs: mksimdevice's job specs). Exit 3 at a host limit, 1 when
+/// the device can't boot.
+pub fn start(extra: &[String]) -> Result<i32> {
+    let root = crate::aot::repo_root();
+    let dev = device_of_env(&root);
+    // the device resolved in the environment and the boot's name, for every check that looks for a boot of a device
+    if std::env::var_os("A64_DEVICE").as_deref() != Some(dev.as_os_str()) {
+        return Err(crate::aot::tool("ctl").arg("boot").args(extra).env("A64_DEVICE", &dev).exec().into());
+    }
+    // SAFETY: plain libc call with a NUL-terminated name
+    unsafe { libc::prctl(libc::PR_SET_NAME, c"x86sim-boot".as_ptr()) };
+    raise_nofile();
+    if !crate::sim::is_device(&dev) {
+        return Err(crate::sim::no_device(&dev));
+    }
+    let env = |k: &str| std::env::var(k).unwrap_or_default();
+    // erase / clone (crate::devlife::Lifecycle) hold <phone>/.lifecycle.lock while they work: no boot of a phone being
+    // erased. Checked after this process exists with A64_DEVICE, as they look for it after taking the lock.
+    if dev.is_dir() {
+        let f = std::fs::File::options().create(true).append(true).open(dev.join(".lifecycle.lock"))?;
+        // SAFETY: plain flock on an open file
+        if unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&f), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(fail(1, format!("x86sim boot: {} is being erased or cloned", dev.display())));
+        }
+    }
+    // Speed 24: a device's iOS version is its <device>/runtime (a runtimes/ dir name); A64_RUNTIME overrides. A device
+    // whose runtime refuses its model is "unavailable" in CoreSimulator, which won't boot it.
+    let runtime = match std::env::var_os("A64_RUNTIME") {
+        Some(r) => PathBuf::from(r),
+        None => {
+            if let Some(why) = crate::sim::device_unavailable(&dev) {
+                return Err(fail(1, format!("{} is unavailable: {why}", dev.file_name().unwrap_or_default().to_string_lossy())));
+            }
+            let rt = std::fs::read_to_string(dev.join("runtime")).map(|s| s.trim().to_string()).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "ios-27.2-24B8117-arm64".into());
+            root.join("runtimes").join(rt).join("RuntimeRoot")
+        }
+    };
+    // the host limits for every boot, whoever starts it: a slot claimed for this device under a host-wide lock (two
+    // boots racing for the last slot: one gets it), held by this process. One the launcher / MCP / pool let through
+    // already is found and taken over. X86SIM_LIMITS_WAIT=S waits up to S s for room; A64_GATE_ONLY=1: only this check.
+    let devs = dev.display().to_string();
+    if env("X86SIM_LIMITS") != "0" {
+        let wait = env("X86SIM_LIMITS_WAIT").parse().unwrap_or(0.0);
+        let why = crate::limits::gate_wait(std::slice::from_ref(&devs), std::process::id() as i64, 0.0, wait, &crate::queue::Who::me("boot"), Some(&|m: &str| info!("{m}")))?;
+        if !why.is_empty() {
+            return Err(fail(crate::limits::EXIT_LIMIT, format!("x86sim: not booting {}: {}", dev.file_name().unwrap_or_default().to_string_lossy(), why.join("; "))));
+        }
+    }
+    if env("A64_GATE_ONLY") == "1" {
+        return Ok(0);
+    }
+    let rtname = runtime.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
+    let (platform, build) = match crate::sim::parse_runtime_dir(&rtname) {
+        Some((p, _, b)) => (p, b),
+        None => {
+            let v = crate::mksimdevice::read_dict(&runtime.join("System/Library/CoreServices/SystemVersion.plist"));
+            let name = v.as_ref().and_then(|d| d.get("ProductName")?.as_string().map(str::to_string)).unwrap_or_default();
+            (
+                match name.as_str() {
+                    "Apple TVOS" => "tvos",
+                    "Watch OS" => "watchos",
+                    "xrOS" | "visionOS" => "xros",
+                    _ => "ios",
+                },
+                String::new(),
+            )
+        }
+    };
+    let hostdir = if platform == "ios" { "arm64".to_string() } else { format!("arm64-{platform}") };
+    let mut pre = crate::limits::device_vars(&dev);
+    for (k, v) in [
+        ("X86SIM_ARCH", "arm64"),
+        ("A64_DEVICE", &*devs),
+        ("X86SIM_DEVICE", &devs),
+        ("X86SIM_RUNTIME", &runtime.to_string_lossy()),
+        ("A64_PLATFORM", platform),
+        ("X86SIM_STATE", &state_of(&root, &dev).to_string_lossy()),
+    ] {
+        pre.push((k.into(), v.into()));
+    }
+    let cfg = Cfg::load(&pre)?;
+    let d = dirs(&root, &dev, &cfg);
+    debug!(runtime = %runtime.display(), state = %d.st.display(), prefix = %d.prefix.display(), "booting {}", dev.display());
+    Boot { cfg, d, runtime, platform, build, hostdir, secs: env("SECS").parse().unwrap_or(90), keep: env("A64_KEEP") == "1" }.run(extra)
+}
+
+struct Boot {
+    cfg: Cfg,
+    d: Dirs,
+    runtime: PathBuf,
+    platform: &'static str,
+    build: String,
+    hostdir: String,
+    secs: u64,
+    keep: bool,
+}
+
+impl Boot {
+    fn metal(&self) -> bool {
+        !matches!(self.cfg.var("X86SIM_METAL").as_str(), "" | "0")
+    }
+
+    fn run(mut self, extra: &[String]) -> Result<i32> {
+        let Dirs { root, dev, st, .. } = &self.d;
+        let (root, dev, st) = (root.clone(), dev.clone(), st.clone());
+        let scratch = PathBuf::from(self.cfg.var("X86SIM_SCRATCH"));
+        let jc = match self.cfg.var("X86SIM_A64_JITCACHE_DIR") {
+            j if !j.is_empty() => PathBuf::from(j),
+            _ if !self.build.is_empty() && self.build != "24A434" => scratch.join(format!("jc-{}", self.build)),
+            _ => scratch.join("jitcache"),
+        };
+        if !self.build.is_empty() && self.build != "24A434" && self.cfg.var("X86SIM_A64_JITCACHE_DIR").is_empty() {
+            self.cfg.set("X86SIM_A64_JITCACHE_DIR", jc.to_string_lossy());
+        }
+        let prefix = self.d.prefix.clone();
+        self.cfg.set("DPREFIX", prefix.to_string_lossy());
+        self.cfg.set("X86SIM_DPREFIX", prefix.to_string_lossy());
+        // Metal for every process by default, as Apple's simulator always has a device; software rendering below when
+        // mtlvk does not start. With no MTLDevice iconservicesagent crashed in CoreUI (Settings' gray row icons) and
+        // WebGL had no context. visionOS needs it (wakeboardd's Metal compositor).
+        if !self.cfg.is_set("X86SIM_METAL") {
+            self.cfg.set("X86SIM_METAL", "all");
+        }
+        // Real shared boot sum VmRSS at home is ~8.4-9.4 GB (PSS/cgroup ~4.6 GB): 12G does not OOM on the sum-RSS guests
+        if !self.cfg.is_set("X86SIM_MEM_MAX") {
+            self.cfg.set("X86SIM_MEM_MAX", "12G");
+        }
+        std::env::set_current_dir(&root)?;
+        std::fs::create_dir_all(&st)?;
+        std::fs::create_dir_all(&dev)?;
+        // Speed 22: the booted device, for the CLI (input socket, logs) and the launcher
+        std::fs::write(st.join("device"), format!("{}\n", dev.display()))?;
+        for e in std::fs::read_dir(dev.join("data/var/log")).into_iter().flatten().flatten() {
+            if e.path().extension().is_some_and(|x| x == "log") && !e.path().is_dir() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        crate::log::to_file("prefetch", &st.join("prefetch.log"), false);
+        let mtlvk_bin = self.gpu_helper(&st, &prefix, &scratch);
+        if self.platform == "xros" && !self.metal() {
+            return Err(fail(1, "x86sim boot: visionOS needs Metal (X86SIM_METAL=all and a working mtlvk); not booting without it"));
+        }
+        let fm_mac = match self.cfg.var("X86SIM_FM_RELAY").as_str() {
+            "" | "0" => String::new(),
+            "1" | "on" | "mac" => self.cfg.var("X86SIM_MAC"),
+            m => m.to_string(),
+        };
+        let f = self.write_device(&dev, &fm_mac, extra)?;
+        // Speed 8: the container gets a private /dev/shm (darlingserver): its remount no longer stacks a tmpfs over the
+        // host's /dev/shm, and two devices' shm objects stay apart
+        self.cfg.set("X86SIM_PRIVATE_SHM", "1");
+        // Speed 28: the AOT image's huge-page copy: a boot retries a copy the last one dropped for lack of 2 MB pages
+        for e in std::fs::read_dir("/tmp/x86sim-a64-img").into_iter().flatten().flatten() {
+            if e.path().extension().is_some_and(|x| x == "small") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let senv = sim_env(&dev);
+        self.ring_links(&senv);
+        let keep_widgets = if f.keep_widgets && self.cfg.var("A64_KEEP_WIDGETS").is_empty() { "1".into() } else { self.cfg.var("A64_KEEP_WIDGETS") };
+        if keep_widgets != "1" && self.platform == "ios" {
+            prep::icon_state(&dev.join("data/Library/SpringBoard"), &sim_var(&senv, "SIMULATOR_LEGACY_ASSET_SUFFIX"), &self.runtime.join("System/Library/CoreServices/SpringBoard.app"))?;
+        }
+        prep::accessibility_off(&dev.join("data/Library/Preferences/com.apple.Accessibility.plist"))?;
+        let udid = sim_var(&senv, "SIMULATOR_UDID");
+        let lsim_log = prefix.join(format!("private/var/tmp/com.apple.CoreSimulator.SimDevice.{udid}/launchd.log"));
+        for s in ["", ".1", ".2"] {
+            let _ = std::fs::remove_file(format!("{}{s}", lsim_log.display()));
+        }
+        self.slim_park(&dev, &scratch, &f)?;
+        let senv = sim_env(&dev);
+        let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
+        container::stop(&darling, &dev, &st, &prefix);
+        stop_services(&st);
+        self.write_prefix(&root, &dev, &prefix);
+        self.start_services(&st, &prefix, &fm_mac, &dev);
+        let cmdfile = self.write_cmdfile(&root, &dev, &st, &senv, &fm_mac)?;
+        // Speed 14: fixed placement of non-cache Mach-Os (core placement.rs): the jitcache dir gets the committed table
+        // when it has none (it is part of the JIT cache key: the AOT image must be built with the same one)
+        std::fs::create_dir_all(&jc)?;
+        if !jc.join("placement.txt").exists() {
+            let b = if self.build.is_empty() { "24A434" } else { &self.build };
+            let _ = std::fs::copy(root.join(format!("cli/libexec/arm64/placement-{b}.txt")), jc.join("placement.txt"));
+        }
+        // Speed 14: the early set (pages in first-touch order up to ~home) is read in that order here, outside the
+        // IO-capped scope: ~1-2 s of sequential reads instead of ~10-20 s at 40 MB/s. The rest (prefetch.hot) stays a
+        // capped readahead inside the scope. A64_PREFETCH_EARLY_CAPPED=1: the early set capped too.
+        let prefetch = self.cfg.var("A64_PREFETCH") != "0";
+        let mut hot = vec![st.join("prefetch.early"), st.join("prefetch.hot")];
+        if prefetch && self.cfg.var("A64_PREFETCH_EARLY_CAPPED") != "1" && hot[0].exists() {
+            let early = hot.remove(0);
+            std::thread::spawn(move || {
+                if let Some(n) = crate::services::prefetch::read_ordered(&early.to_string_lossy()) {
+                    info!(component = "prefetch", "read {} MB", n >> 20);
+                }
+            });
+        }
+        let hot = if prefetch { hot.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(" ") } else { String::new() };
+        self.start_container(&st, &prefix, &cmdfile, &hot)?;
+        let mut watches = vec![];
+        if let (true, Some(bin)) = (self.metal() && self.cfg.var("A64_MTLVK_WATCH") != "0", mtlvk_bin.filter(|b| is_exec(b))) {
+            if let Some(sock) = self.cfg.env.get("X86SIM_MTLVK_SOCKET").cloned() {
+                let (env, p, log) = (self.cfg.pairs(), prefix.clone(), st.join("mtlvk-watch.log"));
+                watches.push(std::thread::spawn(move || mtlvk::watch(&bin, Path::new(sock.strip_suffix(".sock").unwrap_or(&sock)), &p, &env, &log)));
+            }
+        }
+        if let Some(t) = self.aot_upkeep(&dev, &st, &prefix, &jc) {
+            watches.push(t);
+        }
+        if prefetch {
+            watches.push(self.prefetch_record(&root, &st, &jc));
+        }
+        // a boot that stalls before home (no frame in 3 min, or no CPU for 30 s): diagnostics + one restart
+        if let Some(why) = crate::bootwatch::last_restart(&dev).filter(|(t, _)| crate::services::now() - t < 120.0).map(|(_, w)| w) {
+            info!(component = "bootwatch", "this boot restarts one that stalled: {why}");
+        }
+        if self.cfg.or("A64_BOOTWATCH", "1") == "1" {
+            let (dev, st, p) = (dev.clone(), st.clone(), prefix.clone());
+            watches.push(std::thread::spawn(move || crate::bootwatch::guard(&dev, &st, &p)));
+        }
+        std::thread::sleep(Duration::from_secs(self.secs));
+        copy_launchd_log(&lsim_log, &st.join("launchd.log"));
+        summary(&st, &prefix);
+        if !self.keep {
+            container::stop(&darling, &dev, &st, &prefix);
+            mtlvk::stop_all(&st, Some(&prefix));
+            stop_services(&st);
+            return Ok(0);
+        }
+        // the container runs: it holds its slot itself
+        let _ = crate::limits::release(&dev.to_string_lossy(), Some(std::process::id() as i64));
+        watches.into_iter().for_each(|t| drop(t.join()));
+        Ok(0)
+    }
+
+    /// The GPU helper this boot renders through (sets X86SIM_MTLVK_SOCKET, or X86SIM_METAL=0); returns mtlvk's path
+    fn gpu_helper(&mut self, st: &Path, prefix: &Path, scratch: &Path) -> Option<PathBuf> {
+        let key = mtlvk::key(Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()).as_deref(), Some(&self.cfg.var("MTLVK_DEVICE")));
+        let m = st.join(format!("mtlvk{key}"));
+        let sock = |b: &Path| PathBuf::from(format!("{}.sock", b.display()));
+        // past sockaddr_un's 104 bytes no process in the phone gets a Metal device: said loudly, it degrades silently
+        let inside = format!("{DV}{}", sock(&m).display());
+        if inside.len() > 103 {
+            warn!("Metal will be off in this phone: its GPU helper's socket path is {} bytes in the phone (more than 103): {inside}", inside.len());
+        }
+        // On-disk binaries for cache-only frameworks hosting XPCServices/*.xpc (Metal, MediaConversionService,
+        // PhotoLibraryServicesCore, ImageIO, FileProviderResolver, DocumentManagerCore, FileBrowsingServices)
+        // so CFBundle / xpc_bundle can resolve their embedded XPC services on both Metal and non-Metal boots.
+        if let Err(e) = prep::extract_xpc_frameworks(&self.runtime, scratch) {
+            warn!("XPC frameworks: {e:#}; pipelines or embedded XPC services may not resolve");
+        }
+        if !self.metal() {
+            return None;
+        }
+        // a paired device booted with its partner (crate::pairs, "boot together"): A64_MTLVK_WAIT=<the partner's state
+        // dir> waits up to 30 s for the partner's boot to bring up its helper for this GPU and shares it (~370 MB less)
+        let wait = self.cfg.var("A64_MTLVK_WAIT");
+        if !wait.is_empty() && self.cfg.var("A64_MTLVK_SOCKET").is_empty() {
+            let w = Path::new(&wait).join(format!("mtlvk{key}"));
+            match (0..60).find_map(|i| {
+                if i > 0 {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                mtlvk::live(&w)
+            }) {
+                Some(_) => self.cfg.set("A64_MTLVK_SOCKET", sock(&w).to_string_lossy()),
+                None => info!("no mtlvk at {} after 30 s: starting this boot's own", w.display()),
+            }
+        }
+        let bin = PathBuf::from(self.cfg.or("MTLVK", &self.cfg.var("X86SIM_MTLVK")));
+        let shared = self.cfg.var("A64_MTLVK_SOCKET");
+        if !shared.is_empty() {
+            if std::fs::metadata(&shared).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
+                self.cfg.set("X86SIM_MTLVK_SOCKET", &*shared);
+                info!("sharing mtlvk at {shared}, Metal for: {}", self.cfg.var("X86SIM_METAL"));
+            } else {
+                warn!("A64_MTLVK_SOCKET {shared} is not a socket: software rendering");
+                self.cfg.set("X86SIM_METAL", "0");
+            }
+            return Some(bin);
+        }
+        self.cfg.set("X86SIM_MTLVK_SOCKET", sock(&m).to_string_lossy());
+        match mtlvk::live(&m) {
+            // another phone renders through this state dir's helper for this GPU: use it too (a new one would take
+            // theirs down)
+            Some(pid) if mtlvk::users(&sock(&m), Some(prefix)) > 0 => info!("reusing mtlvk (pid {pid}), other phones use it"),
+            _ => {
+                mtlvk::stop(&m, Some(prefix));
+                if is_exec(&bin) {
+                    // Persist Mesa's compiled Vulkan/LLVM shader cache across warm boots and paired legs
+                    // so llvmpipe avoids multi-second cold shader compile stalls on every restart.
+                    if self.cfg.var("MESA_SHADER_CACHE_DIR").is_empty() && self.cfg.var("MESA_SHADER_CACHE_DISABLE") != "true" {
+                        let cache_dir = scratch.join("mesa-shader-cache");
+                        if std::fs::create_dir_all(&cache_dir).is_ok() {
+                            self.cfg.set("MESA_SHADER_CACHE_DIR", cache_dir.to_string_lossy());
+                        }
+                    }
+                    mtlvk::start(&bin, &m, &self.cfg.pairs(), false);
+                }
+            }
+        }
+        match mtlvk::live(&m) {
+            Some(pid) => info!("mtlvk up (pid {pid}, GPU {}), Metal for: {}", self.cfg.or("MTLVK_DEVICE_ID", "auto"), self.cfg.var("X86SIM_METAL")),
+            None => {
+                // without Metal Core Image has no images either, and UI tests' accessibility audits crash testmanagerd
+                if is_exec(&bin) {
+                    warn!("Metal off in this phone: mtlvk did not start ({}, see {}.log): software rendering", bin.display(), m.display());
+                } else {
+                    warn!("Metal off in this phone: no mtlvk at {} (build it: cd linux/mtlvk && cargo build --release; or set X86SIM_MTLVK): software rendering", bin.display());
+                }
+                self.cfg.set("X86SIM_METAL", "0");
+                mtlvk::stop(&m, Some(prefix));
+            }
+        }
+        Some(bin)
+    }
+
+    /// The device's job list (jobs.rs), its pairing, then mksimdevice
+    fn write_device(&mut self, dev: &Path, fm_mac: &str, extra: &[String]) -> Result<jobs::Features> {
+        let hid_problem = crate::applesim::problem(Some(self.platform));
+        if let Some(p) = &hid_problem {
+            warn!("NO INPUT on this phone (no touches, keys or buttons): {p}");
+        }
+        let hid = hid_problem.is_none() && self.cfg.var("X86SIM_HID") != "0";
+        let mut jobs = jobs::list(self.platform, &self.hostdir, &self.cfg.or("A64_JOBS", "std"), !fm_mac.is_empty(), hid);
+        let f = jobs::features(dev);
+        if !f.changed.is_empty() {
+            info!("features changed from the defaults: {}", f.changed.join(" "));
+        }
+        if f.wallpaper_once {
+            info!("no wallpaper snapshot for this screen: PosterBoard runs this boot to make one");
+        }
+        jobs.extend(f.add.iter().cloned());
+        for j in self.cfg.var("A64_DROP").split_whitespace().map(str::to_string).chain(f.drop.iter().cloned()) {
+            jobs::drop(&mut jobs, &j);
+        }
+        if self.platform != "ios" {
+            let gone = jobs::keep_shipped(&mut jobs, &self.runtime);
+            if !gone.is_empty() {
+                info!("not in this {} runtime: {}", self.platform, gone.join(" "));
+            }
+        }
+        // Speed 10: A64_CLONE_FROM=<device dir> starts a new device (no data/ yet) from a copy of that device's data/,
+        // like simctl clone (a fresh device's first boot otherwise builds the LaunchServices database for ~80 s)
+        let from = self.cfg.var("A64_CLONE_FROM");
+        if !from.is_empty() && !dev.join("data").is_dir() && Path::new(&from).join("data/var/db/lsd").is_dir() {
+            let ok = Command::new("cp").args(["-a", "--reflink=auto"]).arg(Path::new(&from).join("data")).arg(dev.join("data")).status().is_ok_and(|s| s.success());
+            if !ok {
+                return Err(fail(1, format!("x86sim boot: copying {from}/data failed")));
+            }
+            for g in ["var/log", "var/run", "tmp", "simhid.sock", "framebuffer.bgra"] {
+                let p = dev.join("data").join(g);
+                let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) };
+            }
+            ["var/log", "var/run", "tmp"].iter().for_each(|g| drop(std::fs::create_dir_all(dev.join("data").join(g))));
+            info!("cloned data/ from {from}");
+        }
+        if matches!(self.platform, "ios" | "watchos") {
+            self.pair_jobs(dev, &mut jobs)?;
+        }
+        jobs.extend(extra.iter().cloned());
+        // Speed 21: os_log DT mode (formatted text of every log call on the job's stderr log) is off by default: it was
+        // ~25% of SpringBoard's CPU per tap. X86SIM_NODT= (empty) brings it back, X86SIM_NODT=all,-<label> for one job.
+        let mut env = self.cfg.env.clone();
+        env.insert("X86SIM_NODT".into(), self.cfg.all.get("X86SIM_NODT").cloned().unwrap_or_else(|| "all".into()));
+        env.insert("X86SIM_JOBLOG".into(), "1".into());
+        crate::mksimdevice::make(dev, &jobs, &crate::mksimdevice::Env::of(&env)).map_err(|e| fail(1, format!("x86sim boot: mksimdevice: {e:#}")))?;
+        Ok(f)
+    }
+
+    /// A watch paired with an iPhone (x86sim pair, crate::pairs; var/device_pairs.json as Apple's device_set.plist
+    /// DevicePairs). On a Mac CoreSimulatorService hands each device the other's ids_simd port and has its
+    /// CoreSimulatorBridge connect IDS to it and make it NanoRegistry's active pair, every boot of the pair. Here
+    /// pairsimhost (host/pairsimhost, RunAtLoad) does both: it holds com.apple.IDSSimRPC.remote.<peer> and carries the
+    /// messages over a Unix socket (<sockdir>/<UDID>.sock) to the peer's pairsimhost, which hands them to its ids_simd.
+    /// A device unpaired since its last boot (pair-cleanup, written by unpair) runs it once to remove the stale
+    /// NanoRegistry pairing. <device>/pair-boot: the pairing this boot runs with (a change since is pending).
+    fn pair_jobs(&mut self, dev: &Path, jobs: &mut Vec<String>) -> Result<()> {
+        let udid = sim_var(&sim_env(dev), "SIMULATOR_UDID");
+        let pairs = crate::pairs::list();
+        let pair = Some(&udid).filter(|u| !u.is_empty()).and_then(|u| crate::pairs::boot_pair(&pairs, u));
+        let (peer, active, role) = match pair {
+            Some(p) => (p.peer_of(&udid).unwrap_or("").to_string(), p.active, if p.phone == udid { "phone" } else { "watch" }),
+            None => (String::new(), false, ""),
+        };
+        std::fs::write(dev.join("pair-boot"), format!("{peer} {}\n", active as u8))?;
+        if peer.is_empty() && !dev.join("pair-cleanup").exists() {
+            return Ok(());
+        }
+        let sd = crate::pairs::sock_dir();
+        std::fs::create_dir_all(&sd)?;
+        let mut pj = format!("com.x86sim.pairsimhost=host/pairsimhost/{}/pairsimhost|load|env:PAIRSIM_CLEANUP={DV}{}/pair-cleanup", self.hostdir, dev.display());
+        if !peer.is_empty() {
+            let s = |u: &str| format!("{DV}{}/{u}.sock", sd.display());
+            pj += &format!("|mach:com.apple.IDSSimRPC.remote.{peer}|env:PAIRSIM_PEER={peer}|env:PAIRSIM_ACTIVE={}|env:PAIRSIM_SOCK={}|env:PAIRSIM_PEER_SOCK={}", active as u8, s(&udid), s(&peer));
+        }
+        // nanoprefsyncd (both, as on Apple's paired sims; on demand here): the paired devices' preference sync, which the
+        // watch faces' backups and settings use. pairedsyncd (iPhone only, as on Apple's): PairedSync's state.
+        let pj_jobs: &[&str] = if self.platform == "watchos" {
+            &["com.apple.ids_simd", "com.apple.identityservicesd", "com.apple.apsd", "com.apple.appconduitd", "com.apple.gizmoappd", "com.apple.nanoprefsyncd"]
+        } else {
+            &["com.apple.ids_simd", "com.apple.identityservicesd", "com.apple.apsd", "com.apple.appconduitd", "com.apple.companionappd", "com.apple.nanoprefsyncd", "com.apple.pairedsyncd"]
+        };
+        jobs.extend(pj_jobs.iter().map(|j| j.to_string()));
+        jobs.push(pj);
+        // appconduitd at boot (RunAtLoad + KeepAlive as Apple ships it): it tells the watch its apps' iPhone apps are
+        // installed and the iPhone which watch apps are; on demand nothing started it and the watch refused companion apps
+        let eager = self.cfg.var("X86SIM_EAGER_JOBS");
+        self.cfg.set("X86SIM_EAGER_JOBS", if eager.is_empty() { "com.apple.appconduitd".into() } else { format!("{eager},com.apple.appconduitd") });
+        if !peer.is_empty() {
+            info!("paired ({role}) with {peer}{}", if active { "" } else { ", inactive pair" });
+        }
+        Ok(())
+    }
+
+    /// One /dev/shm link per phone, named after its ring (the launcher's SIMFB_RING_LINUX); the frame ring itself is in
+    /// /run/user. A SIMFB_RING_LINUX naming another phone's link (the generic default from the environment) is left
+    /// alone: re-pointing it made the main phone's viewers and the gate read a second phone's screen.
+    fn ring_links(&self, senv: &[String]) {
+        let ring = sim_var(senv, "SIMFB_RING");
+        let Some(ring) = ring.strip_prefix(DV).filter(|r| !r.is_empty()) else { return };
+        let name = Path::new(ring).file_name().unwrap_or_default();
+        let lnk = |at: &Path| {
+            let _ = std::fs::remove_file(at);
+            let _ = std::os::unix::fs::symlink(ring, at);
+        };
+        lnk(&Path::new("/dev/shm").join(name));
+        let linux = self.cfg.var("SIMFB_RING_LINUX");
+        if !linux.is_empty() && linux != ring && Path::new(&linux).file_name() == Some(name) {
+            lnk(Path::new(&linux));
+        }
+    }
+
+    /// The slim park list: path substrings arm64host parks before dyld (A64_PARK, default WidgetRenderer, + the
+    /// features'). Not MachServices daemons (cloudd, diagnosticd): a lookup succeeds, then clients block forever on the
+    /// unreplied port. Speed 15: Spotlight is no longer parked (the home screen's Search pill showed nothing).
+    fn slim_park(&self, dev: &Path, scratch: &Path, f: &jobs::Features) -> Result<()> {
+        let base = if self.cfg.is_set("A64_PARK") { self.cfg.var("A64_PARK") } else { "WidgetRenderer".into() };
+        let extra: Vec<String> = self.cfg.var("A64_PARK_EXTRA").split(',').filter(|s| !s.is_empty()).map(str::to_string).chain(f.park.iter().cloned()).collect();
+        let list = if extra.is_empty() { base } else { format!("{base},{}", extra.join(",")) };
+        let list = list.split(',').filter(|p| !f.unpark.iter().any(|u| u == p)).collect::<Vec<_>>().join(",");
+        let file = scratch.join("a64-slim-park");
+        if self.cfg.or("A64_SLIM", "1") == "1" && self.cfg.or("A64_JOBS", "std") != "full" {
+            let mut lines: Vec<String> = sim_env(dev).into_iter().filter(|l| !l.starts_with("X86SIM_A64_SLIM_PARK=")).collect();
+            lines.push(format!("X86SIM_A64_SLIM_PARK={list}"));
+            std::fs::write(dev.join("sim.env"), lines.join("\n") + "\n")?;
+            // launchd does not pass sim.env into job environ; arm64host reads this path
+            std::fs::write(file, format!("{list}\n"))?;
+        } else {
+            let _ = std::fs::remove_file(file);
+        }
+        Ok(())
+    }
+
+    /// The prefix's state before a container starts: the marks of the last boot (Darling pids are reused), the
+    /// translator logs (the last boot's kept as x86sim-a64.prev: they were never removed, 7000 files / 253 MB in a
+    /// day), Darling's pieces (prep::heal), its own daemons, the host bundles, preferences
+    fn write_prefix(&self, root: &Path, dev: &Path, prefix: &Path) {
+        let run = prefix.join("private/var/run");
+        for m in ["x86sim-suspended", "x86sim-jetsam", "x86sim-iopol"] {
+            let _ = std::fs::remove_dir_all(run.join(m)).or_else(|_| std::fs::remove_file(run.join(m)));
+        }
+        let _ = std::fs::remove_file(run.join("x86sim-unsupported.log"));
+        let tl = prefix.join("private/var/tmp/x86sim-a64");
+        if tl.is_dir() {
+            let prev = prefix.join("private/var/tmp/x86sim-a64.prev");
+            let _ = std::fs::remove_dir_all(&prev);
+            let _ = std::fs::rename(&tl, &prev);
+            let _ = std::fs::create_dir_all(&tl);
+        }
+        let lower = PathBuf::from(self.cfg.or("X86SIM_DARLING_ROOT", &root.join("darling-prefix/libexec/darling").to_string_lossy()));
+        let heal = self.cfg.var("A64_PREFIX_HEAL");
+        if heal != "0" {
+            prep::heal(root, &lower, prefix, heal == "force");
+        }
+        // A64_HOST_DAEMONS=all: every job as installed
+        let r = if self.cfg.var("A64_HOST_DAEMONS") == "all" {
+            std::fs::read_dir(prefix.join("System/Library/LaunchDaemons"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "plist"))
+                .for_each(|e| drop(std::fs::remove_file(e.path())));
+            Ok(())
+        } else {
+            prep::host_daemons(&lower, prefix)
+        };
+        let r = r.and_then(|_| prep::host_bundles(&self.runtime, prefix, &lower, root));
+        // TextToSpeech's voice database is refilled at every start, each loader skipped when com.apple.SpeakSelection's
+        // PreferencesLastLoadedOn says it loaded in this boot: the value is kern.boottime, the Linux host's for every
+        // device boot, so after the first boot speechVoices() stayed empty. A device boot is a new boot for it.
+        let r = r.and_then(|_| prep::drop_prefs(&dev.join("data/Library/Preferences/com.apple.SpeakSelection.plist"), &["PreferencesLastLoadedOn"], None));
+        let r = r.and_then(|_| prep::network_extension(&prefix.join("Library/Preferences/com.apple.networkextension.plist")));
+        if let Err(e) = r {
+            warn!("prefix: {e:#}");
+        }
+    }
+
+    /// The boot's host services: simaudio (Speed 27: the audio devices a Mac's CoreSimulator/coreaudiod provide; its
+    /// tap lets x86sim serve play the phone in a browser; X86SIM_AUDIO=1 also plays it on PipeWire and records the host's
+    /// microphone), jetsam (Speed 23: reclaims extensions and older background apps RunningBoard keeps suspended, as a
+    /// device's memorystatus does; X86SIM_JETSAM=0 off), mDNSResponder (Speed 26: the host's DNS the simulator's
+    /// libsystem_dnssd talks to; X86SIM_MDNS=0 none), and the FoundationModels relay (X86SIM_FM_RELAY: a Mac with Apple
+    /// Intelligence runs the model, as Apple's simulators run it on theirs)
+    fn start_services(&self, st: &Path, prefix: &Path, fm_mac: &str, dev: &Path) {
+        let os = |s: &Path| s.as_os_str().to_owned();
+        let play = if matches!(self.cfg.or("X86SIM_AUDIO", "0").as_str(), "0") { "0" } else { "1" };
+        service(&self.cfg, st, "simaudio", &[&*os(Path::new("simaudio")), &os(&st.join("simaudio.sock"))], &[("X86SIM_AUDIO_PLAYBACK", play)]);
+        if self.cfg.var("X86SIM_JETSAM") != "0" {
+            let passkit = self.cfg.var("X86SIM_ENABLE_PASSKIT");
+            let keep_daemons = self.cfg.var("X86SIM_KEEP_DAEMONS");
+            let mut extra: Vec<(&str, &str)> = Vec::new();
+            if !passkit.is_empty() {
+                extra.push(("X86SIM_ENABLE_PASSKIT", &passkit));
+            }
+            if !keep_daemons.is_empty() {
+                extra.push(("X86SIM_KEEP_DAEMONS", &keep_daemons));
+            }
+            service(&self.cfg, st, "jetsam", &["jetsam".as_ref()], &extra);
+        }
+        if self.cfg.var("X86SIM_MDNS") != "0" {
+            service(&self.cfg, st, "mdnsresponder", &["mdnsresponder".as_ref(), &os(&st.join("mDNSResponder"))], &[]);
+        }
+        // generativeexperiencesd keeps the host model's availability in /var/mobile/Library/AppleIntelligencePlatform by
+        // absolute path (on a Mac the host's, which it may not write): here it outlived the boot, and apps saw the model
+        // available without the relay (ModelManagerError 1008 instead of modelNotReady)
+        let _ = std::fs::remove_dir_all(prefix.join("var/mobile/Library/AppleIntelligencePlatform"));
+        if !fm_mac.is_empty() {
+            service(&self.cfg, st, "fmrelay", &["fmrelay".as_ref(), &os(&st.join("fmrelay.sock")), fm_mac.as_ref()], &[]);
+        } else {
+            // nor its availability cache from a boot with the relay (com.apple.gms.* in its domain and the global one)
+            let prefs = dev.join("data/Library/Preferences");
+            let _ = std::fs::remove_file(prefs.join("com.apple.gms.availability.plist"));
+            let _ = prep::drop_prefs(&prefs.join(".GlobalPreferences.plist"), &[], Some("com.apple.gms."));
+        }
+        // the services' sockets before the first guest looks for them
+        for _ in 0..20 {
+            if st.join("simaudio.sock").exists() && (self.cfg.var("X86SIM_MDNS") == "0" || st.join("mDNSResponder").exists()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The command the container's shell runs (`darling shell sh -c`): the guest-side links (the photo library, DNS,
+    /// the relay), the time zone, the os_log marker, then simhost with launchd_sim
+    fn write_cmdfile(&self, root: &Path, dev: &Path, st: &Path, senv: &[String], fm_mac: &str) -> Result<PathBuf> {
+        let mut pre = String::new();
+        // mksimdevice seeds Apple's SampleContent into <device>/data/Media, while assetsd and Photos read
+        // /var/mobile/Media inside Darling: linked when missing, empty, or a link (an older prefix's library is kept)
+        std::fs::create_dir_all(dev.join("data/Media"))?;
+        pre += &format!(
+            r#"mkdir -p /var/mobile; if [ -L /var/mobile/Media ]; then rm -f /var/mobile/Media; elif [ -d /var/mobile/Media ] && [ -z "$(ls -A /var/mobile/Media 2>/dev/null)" ]; then rmdir /var/mobile/Media; fi; [ -e /var/mobile/Media ] || ln -s "{DV}{}/data/Media" /var/mobile/Media; "#,
+            dev.display()
+        );
+        if self.cfg.var("X86SIM_MDNS") != "0" {
+            pre += &format!("ln -sf '{DV}{}/mDNSResponder' /var/run/mDNSResponder; ", st.display());
+        }
+        if !fm_mac.is_empty() {
+            pre += &format!("ln -sf '{DV}{}/fmrelay.sock' /var/run/x86sim-fmrelay.sock; ", st.display());
+        }
+        // the phone's own time zone (x86sim timezone ZONE: <device>/timezone), else the host's (as a Mac's simulator)
+        let host_tz = std::fs::canonicalize("/etc/localtime").ok().and_then(|p| p.to_string_lossy().split_once("/zoneinfo/").map(|(_, z)| z.to_string()));
+        let own = std::fs::read_to_string(dev.join("timezone")).ok().map(|s| s.trim().to_string()).filter(|z| !z.is_empty() && Path::new("/usr/share/zoneinfo").join(z).exists());
+        if let Some(tz) = own.or(host_tz).filter(|z| Path::new("/usr/share/zoneinfo").join(z).is_file()) {
+            pre += &format!("ln -sf '/usr/share/zoneinfo/{tz}' /private/etc/localtime; ");
+        }
+        // Inv 148: default X86SIM_OS_LOG=off silences system daemons (avoiding diagnosticd/logd firehose storms during
+        // interactive typing/focus) while keeping installed apps' OSLogStore working; X86SIM_OS_LOG=on restores full
+        // daemon logging; X86SIM_OS_LOG=none silences installed apps as well (libsimshim reads these markers in the
+        // container). Made from inside, once Darling has the prefix: a host-side file in a new device's prefix stops its
+        // initialization.
+        pre += match self.cfg.var("X86SIM_OS_LOG").as_str() {
+            "none" => ": > /private/var/tmp/x86sim-os-log-off; : > /private/var/tmp/x86sim-os-log-none; ",
+            "on" | "1" | "all" => "rm -f /private/var/tmp/x86sim-os-log-off /private/var/tmp/x86sim-os-log-none; ",
+            _ => ": > /private/var/tmp/x86sim-os-log-off; rm -f /private/var/tmp/x86sim-os-log-none; ",
+        };
+        // Platforms 1: tvOS / watchOS launchd_sim has only the system domain, which stays in bootstrap mode until the
+        // host's MIG 700: simhost sends it. A64_BOOTSTRAP_DONE=1: on iOS too.
+        if self.platform != "ios" || self.cfg.var("A64_BOOTSTRAP_DONE") == "1" {
+            pre += "SIMHOST_BOOTSTRAP_DONE=1 ";
+        }
+        let envs: String = senv.iter().map(|l| format!("\"{l}\" ")).collect();
+        let cmd = format!(
+            "{pre}exec \"{DV}{}/host/simhost/simhost\" /usr/bin/env {envs}{} \"{DV}{}/sbin/launchd_sim\" \"{DV}{}/data/var/run/launchd_bootstrap.plist\"\n",
+            root.display(),
+            self.cfg.var("A64_ENV"),
+            self.runtime.display(),
+            dev.display()
+        );
+        let f = st.join("simhost.cmd");
+        std::fs::write(&f, cmd)?;
+        Ok(f)
+    }
+
+    /// The container, in the scope (container::scope), at the highest OOM score (inherited by darlingserver and every
+    /// guest): in a host-wide OOM the kernel takes a guest process (one its launchd restarts), not the shared mtlvk
+    /// (2026-11-15: an OOM during parallel boots killed the iphone-duo's mtlvk and every phone rendering through it lost
+    /// Metal until rebooted). A64_KEEP=1: it runs up to a day, else SECS + 5 s.
+    fn start_container(&self, st: &Path, prefix: &Path, cmdfile: &Path, hot: &str) -> Result<()> {
+        let timeout = if self.keep { 86400 } else { self.secs + 5 };
+        let me = crate::aot::bin();
+        let argv = [me.as_os_str(), "ctl".as_ref(), "boot".as_ref(), "inner".as_ref()];
+        let mut c = container::scope(&|k| self.cfg.var(k), &format!("x86sim-{}", std::process::id()), &argv);
+        let log = std::fs::File::create(st.join("lsim.out"))?;
+        c.env_clear().envs(&self.cfg.env).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
+        let t = timeout.to_string();
+        for (k, v) in
+            [("DPREFIX", &*prefix.to_string_lossy()), ("X86SIM_DARLING", &self.cfg.var("X86SIM_DARLING")), ("A64_TIMEOUT", &t), ("A64_CMDFILE", &cmdfile.to_string_lossy()), ("A64_PREFETCH_HOT", hot)]
+        {
+            c.env(k, v);
+        }
+        // Inv 160/168: darlingserver's busy-spin loops (both unconditional DSERVER_SPIN_US and
+        // burst-only DSERVER_BURST_SPIN_US) add +1.5%..+5.1% core CPU on 4-vCPU runners without
+        // reducing KBD Bucket B/C stalls; default both to 0 unless explicitly overridden while
+        // keeping Wave B reply batching, inline cmsg, and buffer pooling active.
+        if !self.cfg.env.contains_key("DSERVER_SPIN_US") {
+            c.env("DSERVER_SPIN_US", "0");
+        }
+        if !self.cfg.env.contains_key("DSERVER_BURST_SPIN_US") {
+            c.env("DSERVER_BURST_SPIN_US", "0");
+        }
+        spawn_detached(&mut c, false, true).context("starting the container")?;
+        Ok(())
+    }
+
+    /// Speed 18: once the phone is idle, AOT cache upkeep (x86sim aot maintain: an image for the current placement from
+    /// the chunks that are up to date, then the cleanup of what nothing uses), then the image checked against this
+    /// runtime / placement / codegen (<state>/aot-status.txt, the launcher offers the rebuild). A missing image, one a
+    /// translator update made stale, or one far smaller than planned is rebuilt at once (2 builders, nice 19, idle
+    /// IO); X86SIM_AOT_AUTOUPDATE=1 also a partly stale one, =0 never; X86SIM_NO_AUTO_AOT=1 skips upkeep completely.
+    /// RAM 14: the programs running then are this runtime's residents, ranked higher for the image (hot.rs
+    /// RESIDENT_WEIGHT): the union over boots.
+    fn aot_upkeep(&self, dev: &Path, st: &Path, prefix: &Path, jc: &Path) -> Option<std::thread::JoinHandle<()>> {
+        let no_auto = self.cfg.var("X86SIM_NO_AUTO_AOT");
+        if !aot_upkeep_enabled(&no_auto) {
+            return None;
+        }
+        let aot = crate::aot::bin();
+        if !is_exec(&aot) {
+            return None;
+        }
+        // the installed translator must key its cache as x86sim aot names the image (core key.rs): said at once
+        if let Some(w) = crate::key::translator_mismatch() {
+            warn!("NO AOT IMAGE for this phone's processes: {w}");
+        }
+        let (dev, st, prefix, jc, env) = (dev.to_path_buf(), st.to_path_buf(), prefix.to_path_buf(), jc.to_path_buf(), self.cfg.env.clone());
+        let au = self.cfg.or("X86SIM_AOT_AUTOUPDATE", "translator");
+        Some(std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(90));
+            // Launch 1: only once the phone is idle (its scope used under half a core over 5 s; at most 5 min more): the
+            // check reads the image, its index and every training profile (~7 CPU s, GBs of IO) and landed in the
+            // middle of any app opened ~1.5 min after boot
+            let stat = container::darlingserver(&prefix).and_then(|d| Proc(d).cgroup()).map(|cg| format!("/sys/fs/cgroup{cg}/cpu.stat"));
+            let usage = || stat.as_ref().and_then(|s| std::fs::read_to_string(s).ok()?.lines().find_map(|l| l.strip_prefix("usage_usec ")?.trim().parse::<u64>().ok()));
+            for _ in 0..60 {
+                let Some(u0) = usage() else { break };
+                std::thread::sleep(Duration::from_secs(5));
+                if usage().unwrap_or(u0).saturating_sub(u0) < 2_500_000 {
+                    break;
+                }
+            }
+            if jc.join("aot").is_dir() {
+                let f = jc.join("aot/resident.txt");
+                let sock = format!("__mldr_sockpath={}/.darlingserver.sock", prefix.display());
+                let mut names: std::collections::BTreeSet<String> = std::fs::read_to_string(&f).unwrap_or_default().lines().map(str::to_string).collect();
+                names.extend(Proc::all().filter(|p| p.env().contains(&sock)).filter_map(|p| p.argv().first()?.rsplit('/').next().map(str::to_string)));
+                let tmp = f.with_extension(format!("txt.{}", std::process::id()));
+                if std::fs::write(&tmp, names.into_iter().filter(|n| !n.is_empty()).map(|n| n + "\n").collect::<String>()).is_ok() {
+                    let _ = std::fs::rename(&tmp, &f);
+                }
+            }
+            let run = |args: &[&str], log: &str| {
+                let Ok(out) = std::fs::File::create(st.join(log)) else { return };
+                let mut c = Command::new("nice");
+                c.args(["-n", "19", "ionice", "-c", "3"]).arg(&aot).arg("aot").arg("--jc").arg(&jc).arg("--device").arg(&dev).args(args);
+                let _ = c.env_clear().envs(&env).stdin(Stdio::null()).stdout(out.try_clone().expect("log")).stderr(out).status();
+            };
+            run(&["maintain"], "aot-maintain.log");
+            run(&["status"], "aot-status.txt");
+            let status = std::fs::read_to_string(st.join("aot-status.txt")).unwrap_or_default();
+            if aot_should_autoupdate(&no_auto, &au, &status) {
+                run(&["update", "--workers", "2"], "aot-update.log");
+            }
+        }))
+    }
+
+    /// Speed 11/14: what this boot's processes mapped, for the next boot's prefetch: prefetch.early = the pages present
+    /// up to A64_PREFETCH_EARLY_SECS (default 24, ~home), snapshotted every 3 s and saved by first-touch time (also every
+    /// other mapped file of the runtime, the jitcache dir and the darling prefix: what the boot otherwise faults in at
+    /// the scope's 40 MB/s); prefetch.hot = everything mapped 60 s in (read after, capped)
+    fn prefetch_record(&self, root: &Path, st: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
+        let cache = self.runtime.join("System/Library/Caches/com.apple.dyld");
+        let mut files: Vec<String> = std::fs::read_dir(&cache)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("dyld_sim_shared_cache_arm64"))
+            .map(|e| e.path().to_string_lossy().into_owned())
+            .collect();
+        files.extend(
+            std::fs::read_dir(jc)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.to_string_lossy().ends_with(".map") || p.to_string_lossy().ends_with(".map.idx"))
+                .map(|p| p.to_string_lossy().into_owned()),
+        );
+        files.sort();
+        let mut early = files.clone();
+        early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", root.join("darling-prefix").display())]);
+        let secs: f64 = self.cfg.or("A64_PREFETCH_EARLY_SECS", "24").parse().unwrap_or(24.0);
+        let st = st.to_path_buf();
+        std::thread::spawn(move || {
+            let _c = crate::log::component("prefetch");
+            // SAFETY: plain libc calls on this thread
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as u32, 19) };
+            let e = crate::services::prefetch::record_seq(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early);
+            std::thread::sleep(Duration::from_secs_f64((60.0 - secs).max(0.0)));
+            let h = crate::services::prefetch::record(&st.join("prefetch.hot").to_string_lossy(), &files);
+            if let Some(err) = e.err().or(h.err()) {
+                warn!("{err}");
+            }
+        })
+    }
+}
+
+fn is_exec(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// launchd_sim's log as of SECS into the boot (its "failed lookup" / repeat lines left out), in the state dir
+fn copy_launchd_log(src: &Path, dst: &Path) {
+    let t = std::fs::read_to_string(src).unwrap_or_default();
+    let _ = std::fs::write(dst, t.lines().filter(|l| !l.contains("failed lookup") && !l.contains("Last log repeated")).map(|l| format!("{l}\n")).collect::<String>());
+}
+
+/// SECS into the boot: what launchd spawned and saw exit, launchd_sim's last lines, the container's scope
+fn summary(st: &Path, prefix: &Path) {
+    let log = std::fs::read_to_string(st.join("launchd.log")).unwrap_or_default();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for l in log.lines().filter(|l| ["Successfully spawned", "exited due", "exited with"].iter().any(|k| l.contains(k))) {
+        // "<date> <time> ... [pid] ... because ..., ran for ..." -> the job and what happened
+        let l = l.splitn(3, ' ').nth(2).unwrap_or(l).replace("<Notice>: ", "");
+        let s = l.split(" because").next().unwrap_or(&l).split(", ran for").next().unwrap_or("");
+        // without the pids ("[123]")
+        let mut parts = s.split('[');
+        let mut s = parts.next().unwrap_or("").to_string();
+        for p in parts {
+            match p.split_once(']') {
+                Some((n, rest)) if n.bytes().all(|c| c.is_ascii_digit()) => s += rest,
+                _ => s += &format!("[{p}"),
+            }
+        }
+        *counts.entry(s.chars().take(132).collect()).or_default() += 1;
+    }
+    println!("== spawns/exits");
+    counts.iter().for_each(|(l, n)| println!("{n:7} {l}"));
+    println!("== lsim.out (tail)");
+    let lsim = std::fs::read_to_string(st.join("lsim.out")).unwrap_or_default();
+    lsim.lines().rev().take(5).collect::<Vec<_>>().iter().rev().for_each(|l| println!("{l}"));
+    if let Some(cg) = container::darlingserver(prefix).and_then(|d| Proc(d).cgroup()) {
+        let r = |f: &str| std::fs::read_to_string(format!("/sys/fs/cgroup{cg}/{f}")).unwrap_or_default().trim().to_string();
+        println!("== scope {}: memory.current={} memory.max={}", cg.rsplit('/').next().unwrap_or(""), r("memory.current"), r("memory.max"));
+    }
+}
+
+/// `x86sim ctl boot scope [--device DIR] CMD...`: CMD in the systemd scope a boot of DIR would get (its own caps, then
+/// the configuration's), as this process (the scope's unit: x86sim-<pid>)
+pub fn scope_cli(dev: Option<&Path>, cmd: &[String]) -> Result<i32> {
+    anyhow::ensure!(!cmd.is_empty(), "x86sim ctl boot scope [--device DIR] CMD...");
+    let cfg = Cfg::load(&dev.map(crate::limits::device_vars).unwrap_or_default())?;
+    let argv: Vec<&std::ffi::OsStr> = cmd.iter().map(|s| s.as_ref()).collect();
+    Err(container::scope(&|k| cfg.var(k), &format!("x86sim-{}", std::process::id()), &argv).env_clear().envs(&cfg.env).exec().into())
+}
+
+fn aot_upkeep_enabled(no_auto_aot: &str) -> bool {
+    no_auto_aot != "1"
+}
+
+fn aot_should_autoupdate(no_auto_aot: &str, autoupdate: &str, status: &str) -> bool {
+    if !aot_upkeep_enabled(no_auto_aot) {
+        return false;
+    }
+    let stale = status.lines().any(|l| (l.starts_with("image ") && l.ends_with("(missing)")) || l.contains("[translator update") || l.starts_with("warning: the image holds"));
+    (autoupdate == "1" && status.contains("need rebuilding")) || (autoupdate == "translator" && stale)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aot_upkeep_honors_no_auto_aot() {
+        assert!(!aot_upkeep_enabled("1"));
+        assert!(aot_upkeep_enabled(""));
+        assert!(aot_upkeep_enabled("0"));
+        assert!(!aot_should_autoupdate("1", "translator", "image foo (missing)\n"));
+        assert!(!aot_should_autoupdate("1", "1", "need rebuilding\n"));
+        assert!(!aot_should_autoupdate("", "0", "image foo (missing)\n"));
+        assert!(aot_should_autoupdate("", "translator", "image foo (missing)\n"));
+        assert!(aot_should_autoupdate("", "translator", "chunk bar [translator update]\n"));
+        assert!(!aot_should_autoupdate("", "translator", "image foo ok\n"));
+        assert!(aot_should_autoupdate("", "1", "need rebuilding\n"));
+    }
+}

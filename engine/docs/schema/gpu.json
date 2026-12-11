@@ -1,0 +1,123 @@
+{
+  "$defs": {
+    "Gpu": {
+      "description": "A Vulkan device, as `mtlvk --list-gpus` lists it",
+      "properties": {
+        "auto": {
+          "description": "what \"auto\" picks",
+          "type": "boolean"
+        },
+        "driver": {
+          "type": "string"
+        },
+        "id": {
+          "description": "the setting's form: \"<uuid>,<vendor>:<device>\"",
+          "type": "string"
+        },
+        "index": {
+          "description": "in the loader's order (changes between boots; never stored)",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "pci": {
+          "type": "string"
+        },
+        "type": {
+          "description": "discrete | integrated | virtual | cpu | other",
+          "type": "string"
+        },
+        "usable": {
+          "description": "above the Metal translator's floor (mtlvk can serve on it)",
+          "type": "boolean"
+        },
+        "uuid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "id",
+        "uuid",
+        "pci",
+        "name",
+        "type",
+        "driver",
+        "usable",
+        "auto"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim gpu --json`, MCP sim_gpu: the host's GPUs and the device's GPU",
+  "properties": {
+    "changed": {
+      "description": "this call changed the setting",
+      "type": "boolean"
+    },
+    "gpu": {
+      "description": "its GPU setting: auto, cpu or a GPU's id",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gpu_label": {
+      "description": "that setting in words",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "gpus": {
+      "description": "the host's Vulkan devices",
+      "items": {
+        "$ref": "#/$defs/Gpu"
+      },
+      "type": "array"
+    },
+    "needs_restart": {
+      "description": "changed while running: it applies at the next start",
+      "type": "boolean"
+    },
+    "phone": {
+      "description": "the device (none: `gpu list` without one)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "renders_on": {
+      "description": "the GPU it renders on now (running)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "gpu",
+    "gpu_label",
+    "renders_on",
+    "running",
+    "changed",
+    "needs_restart",
+    "gpus"
+  ],
+  "title": "GpuInfo",
+  "type": "object"
+}

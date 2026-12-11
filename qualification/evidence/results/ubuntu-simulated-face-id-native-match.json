@@ -1,0 +1,30 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379981786",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379981786/artifacts/15863942811"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu 24.04 x86-64 with x86Sim v0.11.0 and iOS 27.2 build 24B8117 and software compositing",
+  "native_observations": {
+    "unenrolled": {
+      "error_domain": "com.apple.LocalAuthentication",
+      "biometry_type": 2,
+      "available": false,
+      "error_code": -7
+    },
+    "enrolled": {
+      "error_domain": "",
+      "biometry_type": 2,
+      "available": true,
+      "error_code": 0
+    },
+    "match-1": {
+      "matched": true,
+      "error_domain": "",
+      "error_code": 0,
+      "seconds_from_request_observed": 3.2597
+    }
+  },
+  "time_measurement": "From observing the app request marker through callback, including a prompt capture",
+  "mechanism": "Documented x86Sim Face ID simulator commands and original UIKit LAContext"
+}

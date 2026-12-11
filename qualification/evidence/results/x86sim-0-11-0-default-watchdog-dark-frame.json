@@ -1,0 +1,18 @@
+{
+  "run": "47328222461",
+  "result": "failed",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47328222461/artifacts/15838213195",
+  "source_commit": "03d3062607087c2854dd3cf216f49108489cdf83",
+  "x86sim": "0.11.0",
+  "ios": "27.2 (24B8117)",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "watchdog_trigger_seconds": 184,
+  "watchdog_restart_utc": "2026-12-04T11:55:01Z",
+  "home_wait_seconds": 600.23,
+  "last_sampled_frame": {
+    "utc": "2026-12-04T11:54:56Z",
+    "sequence": 6512,
+    "dark_fraction": 0.9861626
+  },
+  "first_absent_ring_after_restart_utc": "2026-12-04T11:55:08Z"
+}

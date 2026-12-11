@@ -1,0 +1,31 @@
+--- a/UIKit.h
++++ b/UIKit.h
+@@ -12,8 +12,8 @@
+ #define IB_DESIGNABLE
+ 
+ typedef NSString *UIApplicationLaunchOptionsKey __attribute__((swift_wrapper(struct)));
+-typedef NSString *UIApplicationOpenURLOptionsKey __attribute__((swift_wrapper(struct)));
+-typedef NSString *UIApplicationOpenExternalURLOptionsKey __attribute__((swift_wrapper(struct)));
++typedef NSString *UIApplicationOpenURLOptionsKey __attribute__((swift_wrapper(struct))) __attribute__((swift_name("UIApplication.OpenURLOptionsKey")));
++typedef NSString *UIApplicationOpenExternalURLOptionsKey __attribute__((swift_wrapper(struct))) __attribute__((swift_name("UIApplication.OpenExternalURLOptionsKey")));
+ typedef NSUInteger UIBackgroundTaskIdentifier;
+ typedef NS_ENUM(NSInteger, UIApplicationState) { UIApplicationStateActive, UIApplicationStateInactive, UIApplicationStateBackground };
+ typedef NS_ENUM(NSUInteger, UIBackgroundFetchResult) {
+@@ -271,14 +271,15 @@
+ @property(nonatomic, readonly, nullable) UIWindow *keyWindow;
+ @property(nonatomic, readonly) NSArray<UIWindow *> *windows;
+ @property(nonatomic, getter=isIdleTimerDisabled) BOOL idleTimerDisabled;
+-- (BOOL)canOpenURL:(NSURL *)url;
+-- (void)openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenExternalURLOptionsKey, id> *)options completionHandler:(void (^_Nullable)(BOOL success))completion;
++- (BOOL)canOpenURL:(NSURL *)url __attribute__((swift_name("canOpenURL(_:)")));
++- (void)openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenExternalURLOptionsKey, id> *)options completionHandler:(void (^_Nullable)(BOOL success))completion __attribute__((swift_name("open(_:options:completionHandler:)")));
+ - (void)registerForRemoteNotifications;
+ - (UIBackgroundTaskIdentifier)beginBackgroundTaskWithExpirationHandler:(void (^_Nullable)(void))handler;
+ - (void)endBackgroundTask:(UIBackgroundTaskIdentifier)identifier;
+ @end
+ 
+ UIKIT_EXTERN int UIApplicationMain(int argc, char *_Nonnull *_Nonnull argv, NSString *_Nullable principalClassName, NSString *_Nullable delegateClassName);
++UIKIT_EXTERN UIApplicationOpenExternalURLOptionsKey const UIApplicationOpenURLOptionUniversalLinksOnly __attribute__((swift_name("UIApplicationOpenExternalURLOptionsKey.universalLinksOnly")));
+ UIKIT_EXTERN NSString *const UIApplicationLaunchOptionsURLKey;
+ UIKIT_EXTERN UIApplicationOpenURLOptionsKey const UIApplicationOpenURLOptionsSourceApplicationKey;
+ 

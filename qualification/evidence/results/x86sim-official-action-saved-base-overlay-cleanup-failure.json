@@ -1,0 +1,21 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410879112",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410879112/artifacts/15883221233",
+  "qualification": "failed",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 build 24B8117",
+  "aot_scope": "all",
+  "aot_budget_mib": 2048,
+  "translated_image_code_mb": 1744,
+  "translated_chunks": 55,
+  "aot_elapsed_seconds": 69,
+  "first_guest_home_verified": true,
+  "base_state_name": "ci-base",
+  "base_state_saved": true,
+  "failing_stage": "Delete the stopped temporary base guest",
+  "exit_code": 3,
+  "diagnostic": "Old Darling left a root-owned overlayfs work directory after deleting the temporary base device.",
+  "official_pool_boot_attempted": false,
+  "native_app_attempted": false
+}

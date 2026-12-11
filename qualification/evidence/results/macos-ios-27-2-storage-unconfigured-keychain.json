@@ -1,0 +1,22 @@
+{
+  "run": "47314778948",
+  "source_commit": "060f723c71b71c390d543d6025d6f05f253c0912",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47314778948/artifacts/15831028018",
+  "runner": "GitHub-hosted standard macOS ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "workflow_conclusion": "failure",
+  "file_persistence": true,
+  "user_defaults_before_after": [[0, 1], [1, 2]],
+  "sqlite_rows_before_after": [[0, 1], [1, 2]],
+  "cryptokit_sha256_both_launches": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "keychain": {
+    "read_status_all_attempts": -34018,
+    "first_launch_insert_status": -34018,
+    "status_name": "errSecMissingEntitlement",
+    "explicit_access_group_configured": false
+  },
+  "signing": {"kind": "linker-signed ad hoc", "team_identifier": null, "info_plist_bound": false},
+  "comparison": "The Ubuntu fixture in run 47308590645 recorded the same four successful checks and identical Keychain status codes."
+}

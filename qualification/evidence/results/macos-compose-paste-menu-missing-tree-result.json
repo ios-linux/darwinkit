@@ -1,0 +1,9 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357208155",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357208155/artifacts/15853357998",
+  "result": "failed",
+  "host": "Standard macOS ARM64 with AXe and iOS 27.2",
+  "failure": "tree.snapshot reply lacked result",
+  "write_to_pasteboard": false,
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47360525047"
+}

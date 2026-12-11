@@ -1,0 +1,72 @@
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> elapsed -- Testing started completed.
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- start
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- end
+Failing tests:
+	UIInteractionTests.testActivitiesAroundActions()
+	UIInteractionTests.testAlertsAndSheets()
+	UIInteractionTests.testControls()
+	UIInteractionTests.testCoordinatesAndDrag()
+	UIInteractionTests.testCoordinatesAndDrag()
+	UIInteractionTests.testPermissionPrompt()
+	UIInteractionTests.testScrollList()
+	UIInteractionTests.testTyping()
+	UIInteractionTests.testWebView()
+	UILaunchTests.testLaunchStateTerminate()
+	UIQueryTests.testMultipleMatchesFails()
+	UIQueryTests.testNoMatchFails()
+	UIQueryTests.testWaitFails()
+
+** TEST EXECUTE FAILED **
+

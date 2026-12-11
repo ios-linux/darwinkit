@@ -1,0 +1,466 @@
+name: Build and publish open-source x86Sim CI AppImage
+
+on:
+  workflow_dispatch:
+    inputs:
+      x86sim_ref:
+        description: Commit SHA or branch in ios-linux/x86sim
+        type: string
+        default: main
+      tag_alias:
+        description: Floating GHCR tag alias to update (e.g. main or mtlvk-ab)
+        type: string
+        default: main
+      metal2vulkan_repo:
+        description: Optional fork repo for external/metal2vulkan (e.g. ios-linux/metal2vulkan)
+        type: string
+        default: ''
+      metal2vulkan_ref:
+        description: Optional branch/SHA for external/metal2vulkan override
+        type: string
+        default: ''
+      fresh:
+        description: Ignore component caches and rebuild all components
+        type: boolean
+        default: false
+      enable_surface_diag:
+        description: Build mtlvk with surface diagnostics and publish under surface-diag tags
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  simax:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/x86sim-branch-verify.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      x86sim_ref: ${{ inputs.x86sim_ref }}
+      simax_only: true
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+
+  build-appimage:
+    needs: simax
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ghcr_ref: ${{ steps.publish.outputs.ref }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    env:
+      OUT: ${{ github.workspace }}/build/release/out
+      CCACHE: '1'
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPRESS: '1'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: ${{ needs.simax.outputs.x86sim_sha }}
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Validate inputs and record source revision
+        id: meta
+        env:
+          EXPECTED_SHA: ${{ needs.simax.outputs.x86sim_sha }}
+          TAG_ALIAS: ${{ inputs.tag_alias }}
+          ENABLE_SURFACE_DIAG: ${{ inputs.enable_surface_diag }}
+          M2V_REPO: ${{ inputs.metal2vulkan_repo }}
+          M2V_REF: ${{ inputs.metal2vulkan_ref }}
+        run: |
+          [[ "$TAG_ALIAS" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ && "$TAG_ALIAS" != surface-diag-* ]]
+          if [[ "$ENABLE_SURFACE_DIAG" == true && "$TAG_ALIAS" == sha-* ]]; then
+            echo '::error::Use an alias outside the reserved diagnostic SHA tag prefix.'
+            exit 2
+          fi
+          if [[ -n "$M2V_REPO" || -n "$M2V_REF" ]]; then
+            [[ "$M2V_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+            [[ "$M2V_REF" =~ ^[A-Za-z0-9_./-]{1,128}$ ]]
+          fi
+          sha=$(git rev-parse HEAD)
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ && "$sha" == "$EXPECTED_SHA" ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${sha:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Component keys
+        id: keys
+        env:
+          ENABLE_SURFACE_DIAG: ${{ inputs.enable_surface_diag }}
+          M2V_REPO: ${{ inputs.metal2vulkan_repo }}
+          M2V_REF: ${{ inputs.metal2vulkan_ref }}
+        run: |
+          build/release/ci.sh keys | tee "$RUNNER_TEMP/raw-keys.txt"
+          mtlvk_key=$(sed -n 's/^mtlvk=//p' "$RUNNER_TEMP/raw-keys.txt")
+          if [[ -n "$M2V_REPO" ]]; then
+            # Key the override by the commit it resolves to. A branch name alone would keep
+            # restoring an mtlvk built before new commits landed on that branch.
+            [[ "$M2V_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && -n "$M2V_REF" ]]
+            if [[ "$M2V_REF" =~ ^[0-9a-f]{40}$ ]]; then
+              m2v_rev=$M2V_REF
+            else
+              m2v_rev=$(git ls-remote "https://github.com/${M2V_REPO}.git" \
+                "refs/heads/$M2V_REF" "refs/tags/$M2V_REF^{}" "refs/tags/$M2V_REF" |
+                awk 'NR == 1 {print $1}')
+              if [[ -z "$m2v_rev" && "$M2V_REF" =~ ^[0-9a-f]{7,39}$ ]]; then
+                m2v_rev=$M2V_REF
+              fi
+            fi
+            if [[ ! "$m2v_rev" =~ ^[0-9a-f]{7,40}$ ]]; then
+              echo '::error::metal2vulkan_ref did not resolve to a commit'
+              exit 1
+            fi
+            echo "m2v_rev=$m2v_rev" >> "$GITHUB_OUTPUT"
+            override=$(printf '%s@%s' "$M2V_REPO" "$m2v_rev" | sha256sum | cut -c1-24)
+            if [[ "$ENABLE_SURFACE_DIAG" == true ]]; then
+              mtlvk_key="$mtlvk_key-override-$override"
+            else
+              mtlvk_key="mtlvk-override-$override"
+            fi
+          fi
+          if [[ "$ENABLE_SURFACE_DIAG" == true ]]; then
+            mtlvk_key="${mtlvk_key}-surface-diag"
+          fi
+          sed -E "s|^mtlvk=.*|mtlvk=${mtlvk_key}|" "$RUNNER_TEMP/raw-keys.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Cached Darling + arm64host
+        id: darling
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            build/release/out/destdir
+            build/release/out/parts/darling
+          key: ${{ steps.keys.outputs.darling }}
+      - name: Cached arm64jit
+        id: arm64jit
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@v4
+        with:
+          path: build/release/out/parts/arm64jit
+          key: ${{ steps.keys.outputs.arm64jit }}
+      - name: Cached mtlvk
+        id: mtlvk
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@v4
+        with:
+          path: build/release/out/parts/mtlvk
+          key: ${{ steps.keys.outputs.mtlvk }}
+      - name: Cached launcher
+        id: launcher
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@v4
+        with:
+          path: build/release/out/parts/launcher
+          key: ${{ steps.keys.outputs.launcher }}
+      - name: Cached lavapipe
+        id: lavapipe
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@v4
+        with:
+          path: build/release/out/parts/lavapipe
+          key: ${{ steps.keys.outputs.lavapipe }}
+
+      - name: Plan build components
+        id: plan
+        env:
+          HIT_darling: ${{ steps.darling.outputs.cache-hit }}
+          HIT_arm64jit: ${{ steps.arm64jit.outputs.cache-hit }}
+          HIT_mtlvk: ${{ steps.mtlvk.outputs.cache-hit }}
+          HIT_launcher: ${{ steps.launcher.outputs.cache-hit }}
+          HIT_lavapipe: ${{ steps.lavapipe.outputs.cache-hit }}
+          ENABLE_SURFACE_DIAG: ${{ inputs.enable_surface_diag }}
+        run: |
+          rest= hits= cc= rust= any=
+          for c in darling arm64jit mtlvk launcher lavapipe; do
+            eval hit=\$HIT_$c
+            if [ "$hit" = true ]; then
+              hits="$hits $c"; b=false
+            else
+              b=true any=true
+              case $c in darling|arm64jit) cc=true ;; mtlvk|launcher) rust=true ;; esac
+              if [[ "$c" != darling && ( "$c" != mtlvk || "$ENABLE_SURFACE_DIAG" != true ) ]]; then
+                rest="$rest $c"
+              fi
+            fi
+            echo "$c=$b" >> "$GITHUB_OUTPUT"
+          done
+          { echo "rest=${rest# }"; echo "hits=${hits# }"; echo "cc=$cc"; echo "rust=$rust"; echo "any=$any"; } | tee -a "$GITHUB_OUTPUT"
+
+      - name: Free disk space for Darling build
+        if: steps.plan.outputs.darling == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+            /usr/local/graalvm /usr/local/share/powershell /usr/share/swift
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Checkout required submodules
+        env:
+          B_DARLING: ${{ steps.plan.outputs.darling }}
+          B_ARM64JIT: ${{ steps.plan.outputs.arm64jit }}
+          B_MTLVK: ${{ steps.plan.outputs.mtlvk }}
+          M2V_REPO: ${{ inputs.metal2vulkan_repo }}
+          M2V_REF: ${{ steps.keys.outputs.m2v_rev || inputs.metal2vulkan_ref }}
+        run: |
+          git config --global url."https://github.com/".insteadOf "git@github.com:"
+          git config --global url."https://github.com/".insteadOf "ssh://git@github.com/" --add
+          git submodule sync
+          if [ "$B_MTLVK" = true ]; then
+            if [ -n "$M2V_REPO" ]; then
+              rm -rf external/metal2vulkan
+              git clone --depth 1 --branch "$M2V_REF" "https://github.com/${M2V_REPO}.git" external/metal2vulkan || {
+                git clone "https://github.com/${M2V_REPO}.git" external/metal2vulkan
+                git -C external/metal2vulkan checkout "$M2V_REF"
+              }
+            else
+              git submodule update --init --depth 1 --jobs 8 external/metal2vulkan
+            fi
+          fi
+          [ "$B_ARM64JIT" != true ] || git submodule update --init --recursive --depth 1 --jobs 8 external/dynarmic
+          if [ "$B_DARLING" = true ]; then
+            git lfs install
+            git submodule sync --recursive external/darling
+            git submodule update --init --recursive --depth 1 --jobs 8 external/darling
+          fi
+
+      - name: Install build packages
+        timeout-minutes: 15
+        run: |
+          if [ "${{ steps.plan.outputs.any }}" = true ]; then sudo build/release/deps-ubuntu.sh
+          else sudo build/release/deps-ubuntu.sh --pack; fi
+
+      - name: Install Rust
+        if: steps.plan.outputs.rust == 'true'
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Restore ccache
+        id: ccache
+        if: steps.plan.outputs.cc == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: qual-x86sim-ccache-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: qual-x86sim-ccache-${{ runner.os }}-
+
+      - name: Cargo cache
+        if: steps.plan.outputs.rust == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            build/release/out/cargo-mtlvk
+            build/release/out/cargo-launcher
+          key: qual-x86sim-cargo-${{ runner.os }}-${{ hashFiles('linux/mtlvk/Cargo.lock', 'tools/launcher/Cargo.lock') }}
+          restore-keys: qual-x86sim-cargo-${{ runner.os }}-
+
+      - name: Build Darling + arm64host
+        if: steps.plan.outputs.darling == 'true'
+        run: |
+          STEPS="darling arm64host" JOBS=$(nproc) build/release/build.sh
+          build/release/ci.sh collect darling
+      - name: Save Darling + arm64host
+        if: steps.plan.outputs.darling == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            build/release/out/destdir
+            build/release/out/parts/darling
+          key: ${{ steps.keys.outputs.darling }}
+
+      - name: Stage cached components
+        if: steps.plan.outputs.hits != ''
+        run: for c in ${{ steps.plan.outputs.hits }}; do build/release/ci.sh stage "$c"; done
+
+      - name: Build mtlvk with surface diagnostics
+        if: inputs.enable_surface_diag && steps.plan.outputs.mtlvk == 'true'
+        working-directory: linux/mtlvk
+        run: |
+          CARGO_TARGET_DIR="$OUT/cargo-mtlvk" cargo build --release --locked -q --features surface-diag,metal2vulkan-runtime/surface-diag
+          # The capabilities and over events come from metal2vulkan-runtime's own surface-diag
+          # feature. Refuse to publish a surface-diag image whose renderer cannot emit them.
+          for event in mtlvk_surface_capabilities mtlvk_surface_over mtlvk_surface_bridge; do
+            if ! grep -aFq -- "\"$event\"" "$OUT/cargo-mtlvk/release/mtlvk"; then
+              echo "::error::mtlvk was built without the $event surface diagnostics event"
+              exit 1
+            fi
+          done
+          ../../build/release/ci.sh collect mtlvk
+
+      - name: Build remaining components
+        if: steps.plan.outputs.rest != ''
+        run: |
+          STEPS="${{ steps.plan.outputs.rest }}" JOBS=$(nproc) build/release/build.sh
+          for c in ${{ steps.plan.outputs.rest }}; do build/release/ci.sh collect "$c"; done
+          rm -rf build/release/out/lavapipe-build
+
+      - name: Save arm64jit
+        if: steps.plan.outputs.arm64jit == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/release/out/parts/arm64jit
+          key: ${{ steps.keys.outputs.arm64jit }}
+      - name: Save mtlvk
+        if: steps.plan.outputs.mtlvk == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/release/out/parts/mtlvk
+          key: ${{ steps.keys.outputs.mtlvk }}
+      - name: Save launcher
+        if: steps.plan.outputs.launcher == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/release/out/parts/launcher
+          key: ${{ steps.keys.outputs.launcher }}
+      - name: Save lavapipe
+        if: steps.plan.outputs.lavapipe == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: build/release/out/parts/lavapipe
+          key: ${{ steps.keys.outputs.lavapipe }}
+
+      - name: AppImage downloads cache
+        uses: actions/cache@v4
+        with:
+          path: build/release/out/downloads
+          key: qual-x86sim-dl-${{ hashFiles('build/release/appimage.sh', 'build/webinspector.sh') }}
+
+      - name: Check out the qualification AppImage reader
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          path: .qualification
+          sparse-checkout: scripts/provenance/appimage-offset.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Download iOS SIMAX built from this exact x86Sim revision
+        uses: actions/download-artifact@v4
+        with:
+          name: libsimax-arm64-linux-built
+          path: ${{ runner.temp }}/simax-out
+
+      - name: Pack AppImage
+        id: pack
+        shell: bash
+        env:
+          ZSTD_LEVEL: '9'
+        run: |
+          simax="$RUNNER_TEMP/simax-out"
+          test "$(cat "$simax/source-revision.txt")" = "$(git rev-parse HEAD)"
+          (cd "$simax" && sha256sum --check libsimax.dylib.sha256 && sha256sum --check iosurfaced.sha256 && sha256sum --check SimFramebuffer.sha256 && sha256sum --check metalhostd.sha256 && sha256sum --check libsimaudio.dylib.sha256 && sha256sum --check libsimshim.dylib.sha256 && sha256sum --check openurl.sha256)
+          test -s "$simax/libsimax.dylib"
+          test -s "$simax/iosurfaced"
+          test -s "$simax/SimFramebuffer"
+          test -s "$simax/metalhostd"
+          test -s "$simax/libsimaudio.dylib"
+          test -s "$simax/libsimshim.dylib"
+          test -s "$simax/openurl"
+          git ls-files --error-unmatch -- host/simax/arm64/libsimax.dylib host/iosurfaced/arm64/iosurfaced host/simfb/arm64/SimFramebuffer.framework/SimFramebuffer host/metalhostd/arm64/metalhostd host/simaudio/arm64/libsimaudio.dylib host/simshim/arm64/compat/libsimshim.dylib host/openurl/arm64/openurl
+          install -m 644 "$simax/libsimax.dylib" host/simax/arm64/libsimax.dylib
+          install -m 755 "$simax/iosurfaced" host/iosurfaced/arm64/iosurfaced
+          install -m 755 "$simax/SimFramebuffer" host/simfb/arm64/SimFramebuffer.framework/SimFramebuffer
+          install -m 755 "$simax/metalhostd" host/metalhostd/arm64/metalhostd
+          install -m 644 "$simax/libsimaudio.dylib" host/simaudio/arm64/libsimaudio.dylib
+          install -m 644 "$simax/libsimshim.dylib" host/simshim/arm64/compat/libsimshim.dylib
+          install -m 755 "$simax/openurl" host/openurl/arm64/openurl
+          if [[ -s "$simax/libvkmtl.dylib" ]]; then
+            (cd "$simax" && sha256sum --check libvkmtl.dylib.sha256)
+            install -m 644 "$simax/libvkmtl.dylib" host/metalhostd/arm64/libvkmtl.dylib
+          fi
+          rm -rf build/release/out/dbuild/src
+          V=$(git describe --tags --always)
+          VERSION="$V" build/release/appimage.sh
+          name="x86sim-${V#v}-x86_64.AppImage"
+          offset=$(python3 .qualification/scripts/provenance/appimage-offset.py "$OUT/$name")
+          if [[ -s "$simax/libvkmtl.dylib" ]]; then
+            unsquashfs -no-progress -offset "$offset" -cat "$OUT/$name" \
+              usr/share/x86sim/payload/host/metalhostd/arm64/libvkmtl.dylib |
+              cmp "$simax/libvkmtl.dylib" -
+          fi
+          unsquashfs -no-progress -offset "$offset" -cat "$OUT/$name" \
+            usr/share/x86sim/payload/host/simax/arm64/libsimax.dylib |
+            cmp "$simax/libsimax.dylib" -
+          unsquashfs -no-progress -offset "$offset" -cat "$OUT/$name" \
+            usr/share/x86sim/payload/host/iosurfaced/arm64/iosurfaced |
+            cmp "$simax/iosurfaced" -
+          unsquashfs -no-progress -offset "$offset" -cat "$OUT/$name" \
+            usr/share/x86sim/payload/host/simfb/arm64/SimFramebuffer.framework/SimFramebuffer |
+            cmp "$simax/SimFramebuffer" -
+          unsquashfs -no-progress -offset "$offset" -cat "$OUT/$name" \
+            usr/share/x86sim/payload/host/metalhostd/arm64/metalhostd |
+            cmp "$simax/metalhostd" -
+          unsquashfs -no-progress -offset "$offset" -cat "$OUT/$name" \
+            usr/share/x86sim/payload/host/simaudio/arm64/libsimaudio.dylib |
+            cmp "$simax/libsimaudio.dylib" -
+          unsquashfs -no-progress -offset "$offset" -cat "$OUT/$name" \
+            usr/share/x86sim/payload/host/simshim/arm64/compat/libsimshim.dylib |
+            cmp "$simax/libsimshim.dylib" -
+          unsquashfs -no-progress -offset "$offset" -cat "$OUT/$name" \
+            usr/share/x86sim/payload/host/openurl/arm64/openurl |
+            cmp "$simax/openurl" -
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Publish open-source CI AppImage to repo-owned GHCR package
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPIMAGE_NAME: ${{ steps.pack.outputs.name }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          TAG_ALIAS: ${{ inputs.tag_alias }}
+          FULL_SHA: ${{ steps.meta.outputs.sha }}
+          ENABLE_SURFACE_DIAG: ${{ inputs.enable_surface_diag }}
+        run: |
+          REPO_REF="ghcr.io/ios-linux/qualification-x86sim-ci"
+          sha_tag="sha-${SHORT_SHA}"
+          annotations=()
+          if [[ "$ENABLE_SURFACE_DIAG" == true ]]; then
+            sha_tag="surface-diag-$sha_tag"
+            TAG_ALIAS="surface-diag-$TAG_ALIAS"
+            annotations+=(--annotation "io.ios-linux.surface-diag=true")
+          fi
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cd "$OUT"
+          test -s "$APPIMAGE_NAME"
+          if [[ ! -s SHA256SUMS ]]; then
+            sha256sum "$APPIMAGE_NAME" > SHA256SUMS
+          fi
+          DIGEST=$(oras push \
+            "${REPO_REF}:${sha_tag}" "${annotations[@]}" \
+            --annotation "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "org.opencontainers.image.revision=${FULL_SHA}" \
+            "${APPIMAGE_NAME}:application/octet-stream" \
+            "SHA256SUMS:text/plain" \
+            | awk '/^Digest:/ {print $2}')
+          test -n "$DIGEST"
+          oras tag "${REPO_REF}@${DIGEST}" "$TAG_ALIAS"
+          oras logout ghcr.io || true
+          echo "ref=${REPO_REF}@${DIGEST}" >> "$GITHUB_OUTPUT"
+          {
+            echo "Published open-source x86Sim CI AppImage:"
+            echo "- Tag: \`${REPO_REF}:${sha_tag}\` and \`${REPO_REF}:${TAG_ALIAS}\`"
+            echo "- Digest: \`${REPO_REF}@${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qualification-x86sim-appimage-${{ steps.meta.outputs.short_sha }}${{ inputs.enable_surface_diag && '-surface-diag' || '' }}
+          path: |
+            build/release/out/x86sim-*.AppImage
+            build/release/out/SHA256SUMS
+          retention-days: 7
+          compression-level: 0

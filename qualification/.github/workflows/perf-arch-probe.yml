@@ -1,0 +1,396 @@
+name: Performance architecture probe (short)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: x86Sim AppImage OCI ref (tag or @sha256 digest)
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+      compose_build_config:
+        description: Compose fixture build configuration (debug or release)
+        type: choice
+        options: [debug, release]
+        default: debug
+      seconds:
+        description: Active seconds per leg (30–180, default 60 for fast probes)
+        type: string
+        default: '60'
+      order:
+        description: Leg order on one Ubuntu runner
+        type: choice
+        options: [AB, BA]
+        default: AB
+      boot_mode:
+        description: Boot mode (warm avoids first-boot iOS poster generation storm)
+        type: choice
+        options: [warm, cold]
+        default: warm
+      app_aot:
+        description: Enable X86SIM_APP_AOT for Arm A (1 or 0)
+        type: choice
+        options: ['1', '0']
+        default: '1'
+      arm_b_app_aot:
+        description: Override Arm B X86SIM_APP_AOT
+        type: choice
+        options: [same, '0', '1']
+        default: same
+      lp_native_vector_width:
+        description: Lavapipe LP_NATIVE_VECTOR_WIDTH for Arm A
+        type: choice
+        options: [default, '256', '512']
+        default: default
+      arm_b_lp_native_vector_width:
+        description: Override Arm B LP_NATIVE_VECTOR_WIDTH
+        type: choice
+        options: [same, default, '256', '512']
+        default: '512'
+      mtlvk_vram_targets:
+        description: Control MTLVK_VRAM_TARGETS for Arm A
+        type: choice
+        options: [default, '0', '1']
+        default: default
+      arm_b_mtlvk_vram_targets:
+        description: Override Arm B MTLVK_VRAM_TARGETS
+        type: choice
+        options: [same, default, '0', '1']
+        default: same
+      mtlvk_vram_min_pixels:
+        description: Control MTLVK_VRAM_MIN_PIXELS for Arm A (default=1000000 or 200000 for 1x VRAM proxy)
+        type: choice
+        options: [default, '200000']
+        default: default
+      arm_b_mtlvk_vram_min_pixels:
+        description: Override Arm B MTLVK_VRAM_MIN_PIXELS
+        type: choice
+        options: [same, default, '200000']
+        default: same
+      x86sim_metal:
+        description: Control X86SIM_METAL for Arm A (default=all or Qualification)
+        type: choice
+        options: [default, Qualification]
+        default: default
+      arm_b_x86sim_metal:
+        description: Override Arm B X86SIM_METAL
+        type: choice
+        options: [same, default, Qualification]
+        default: same
+      system_aot_only:
+        description: Ephemeral selective system AOT build for Arm A (none or top16)
+        type: choice
+        options: [none, top16]
+        default: none
+      arm_b_system_aot_only:
+        description: Override Arm B selective system AOT build
+        type: choice
+        options: [same, none, top16]
+        default: same
+      features_preset:
+        description: Background daemon feature preset for Arm A
+        type: choice
+        options: [default, lean, minimal]
+        default: default
+      arm_b_features_preset:
+        description: Override Arm B background daemon feature preset
+        type: choice
+        options: [same, default, lean, minimal]
+        default: same
+      fidelity:
+        description: Display fidelity mode for Arm A (fast=2x 804x1748, 1x=402x874 Fast CI, high=3x)
+        type: choice
+        options: [fast, 1x, high]
+        default: fast
+      arm_b_fidelity:
+        description: Override Arm B display fidelity mode
+        type: choice
+        options: [same, fast, 1x, high]
+        default: same
+      perf_profile:
+        description: Capture cpu-clock perf report during each leg (1 or 0)
+        type: choice
+        options: ['1', '0']
+        default: '1'
+      mtlvk_diag:
+        description: Optional Arm B mtlvk pass/draw diagnostics (none, draw-stats, log-passes, quad-diag)
+        type: choice
+        options: [none, draw-stats, log-passes, quad-diag]
+        default: none
+      x86sim_os_log:
+        description: Control X86SIM_OS_LOG for Arm A (default or off — quiets system daemons while keeping app os_log enabled)
+        type: choice
+        options: ['default', 'off']
+        default: 'default'
+      arm_b_x86sim_os_log:
+        description: Override Arm B X86SIM_OS_LOG
+        type: choice
+        options: ['same', 'default', 'off']
+        default: 'same'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compose-fixture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Validate inputs
+        env:
+          QUALIFICATION_SECONDS: ${{ inputs.seconds }}
+          IMAGE_REF: ${{ inputs.image_ref }}
+          COMPOSE_BUILD_CONFIG: ${{ inputs.compose_build_config }}
+        run: |
+          if ! [[ "$QUALIFICATION_SECONDS" =~ ^[1-9][0-9]{1,2}$ ]] ||
+              (( QUALIFICATION_SECONDS < 30 || QUALIFICATION_SECONDS > 180 )); then
+            echo '::error::Use an integer from 30 through 180 for seconds.'
+            exit 2
+          fi
+          case "$COMPOSE_BUILD_CONFIG" in
+            debug|release) ;;
+            *) echo '::error::compose_build_config must be debug or release.'; exit 2 ;;
+          esac
+          ref_pattern='^ghcr[.]io/ios-linux/qualification-x86sim-ci(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$'
+          [[ "$IMAGE_REF" =~ $ref_pattern ]] || {
+            echo '::error::image_ref must specify a tag or SHA-256 digest in ios-linux/qualification-x86sim-ci.'
+            exit 2
+          }
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Select Linux Swift and LLVM
+        run: |
+          bash scripts/setup/swift-linux.sh
+          bash scripts/setup/darwin-llvm.sh
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends zstd unzip squashfs-tools python3-yaml
+      - name: Provision pinned Option A xtool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+        run: bash integrations/option-a/provision.sh --xtool-only
+      - name: Build Compose graphics fixture on Ubuntu
+        env:
+          QUALIFICATION_COMPONENT_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          COMPOSE_BUILD_CONFIG: ${{ inputs.compose_build_config }}
+        run: bash scripts/qualification/build-compose-graphics-fixture-ubuntu.sh "$RUNNER_TEMP/compose-app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: perf-arch-compose-fixture
+          path: |
+            ${{ runner.temp }}/compose-app/ComposeQualification.tar
+            ${{ runner.temp }}/compose-app/app.sha256
+            ${{ runner.temp }}/compose-app/graphics-build-provenance.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  probe:
+    needs: compose-fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    env:
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: perf-arch-compose-fixture
+          path: ${{ runner.temp }}/compose-app
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: fad3d771930c05f526d7c92d43740f1eb3d3cb24
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Install Ubuntu dependencies and record host
+        run: |
+          EVIDENCE="$RUNNER_TEMP/perf-arch-evidence"
+          printf 'EVIDENCE=%s\nX86SIM_CI_DIR=%s\n' "$EVIDENCE" "$RUNNER_TEMP/perf-arch-bootstrap" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            mesa-vulkan-drivers vulkan-tools python3-pil
+          if [[ "${{ inputs.perf_profile }}" == "1" ]]; then
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+              linux-tools-common "linux-tools-$(uname -r)" 2>&1 | tee "$EVIDENCE/perf-install.log" || true
+          fi
+          bash scripts/setup/x86sim-userns.sh
+          uname -a > "$EVIDENCE/uname.txt"
+          lscpu > "$EVIDENCE/lscpu.txt"
+          nproc > "$EVIDENCE/logical-cores.txt"
+          awk -F ': *' '/^model name[[:blank:]]*:/ {print $2}' /proc/cpuinfo |
+            sort -u > "$EVIDENCE/cpu-model.txt"
+          test -s "$EVIDENCE/cpu-model.txt"
+          dpkg-query -W mesa-vulkan-drivers > "$EVIDENCE/mesa.txt"
+          vulkaninfo --summary > "$EVIDENCE/vulkan-summary.txt" 2> "$EVIDENCE/vulkan-stderr.txt"
+
+      - name: Resolve and verify AppImage
+        env:
+          IMAGE_REF: ${{ inputs.image_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=ghcr.io/ios-linux/qualification-x86sim-ci
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          digest=$(oras resolve "$IMAGE_REF")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/arm-a" "$RUNNER_TEMP/arm-b"
+          oras pull "$repo@$digest" --output "$RUNNER_TEMP/arm-a"
+          shopt -s nullglob
+          images=("$RUNNER_TEMP/arm-a/"*x86_64.AppImage)
+          [[ ${#images[@]} == 1 ]]
+          image=${images[0]}
+          filename=${image##*/}
+          [[ "$filename" =~ ^[A-Za-z0-9_.+-]+$ && -f "$image" && -s "$image" ]]
+          test -s "$RUNNER_TEMP/arm-a/SHA256SUMS"
+          awk -v name="$filename" '
+            NF == 2 && ($2 == name || $2 == "*" name) &&
+              length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ {print $1 "  " name; found++}
+            END {if (found != 1) exit 1}
+          ' "$RUNNER_TEMP/arm-a/SHA256SUMS" > "$RUNNER_TEMP/arm-a/appimage.sha256"
+          (cd "$RUNNER_TEMP/arm-a" && sha256sum --check --strict appimage.sha256)
+          read -r sum _ < "$RUNNER_TEMP/arm-a/appimage.sha256"
+          ln -s "$image" "$RUNNER_TEMP/arm-b/$filename"
+          for arm in a b; do
+            jq -n --arg ref "$IMAGE_REF" --arg resolved "$repo@$digest" --arg sha "$sum" \
+              --arg filename "$filename" \
+              '{requested_ref:$ref, resolved_ref:$resolved, appimage_sha256:$sha, filename:$filename}' \
+              > "$EVIDENCE/arm-$arm.json"
+          done
+          oras logout ghcr.io
+          trap - EXIT
+
+      - name: Bootstrap x86Sim for runtime preparation
+        run: |
+          filename=$(jq -er .filename "$EVIDENCE/arm-a.json")
+          bash .deps/x86sim/ci/x86sim-ci.sh install "$RUNNER_TEMP/arm-a/$filename"
+
+      - name: Receive and extract signed Apple simulator component
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          input=$(mktemp -d "$RUNNER_TEMP/perf-arch-simulator-input.XXXXXX")
+          trap 'rm -rf -- "$input"' EXIT
+          cd "$input"
+          bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+          unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+          sha256sum --check package.sha256
+          /usr/bin/time -p x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+            2>&1 | tee "$EVIDENCE/package-extraction.txt"
+
+      - name: Fetch iOS 27.2 once
+        timeout-minutes: 45
+        run: |
+          bash scripts/qualification/x86sim-fetch-runtime.sh "$EVIDENCE" 24B8117
+          test -d "$X86SIM_DATA/runtimes/ios-27.2-24B8117-arm64/RuntimeRoot"
+          rm -rf -- "$X86SIM_CI_DIR" "$X86SIM_DATA/app" "$X86SIM_CACHE"
+
+      - name: Run short architectural probe legs
+        env:
+          QUALIFICATION_SECONDS: ${{ inputs.seconds }}
+          ORDER: ${{ inputs.order }}
+          BOOT_MODE: ${{ inputs.boot_mode }}
+          APP_AOT: ${{ inputs.app_aot }}
+          ARM_B_APP_AOT: ${{ inputs.arm_b_app_aot }}
+          LP_NATIVE_VECTOR_WIDTH_MODE: ${{ inputs.lp_native_vector_width }}
+          ARM_B_LP_NATIVE_VECTOR_WIDTH_MODE: ${{ inputs.arm_b_lp_native_vector_width }}
+          MTLVK_VRAM_TARGETS_MODE: ${{ inputs.mtlvk_vram_targets }}
+          ARM_B_MTLVK_VRAM_TARGETS_MODE: ${{ inputs.arm_b_mtlvk_vram_targets }}
+          MTLVK_VRAM_MIN_PIXELS_MODE: ${{ inputs.mtlvk_vram_min_pixels }}
+          ARM_B_MTLVK_VRAM_MIN_PIXELS_MODE: ${{ inputs.arm_b_mtlvk_vram_min_pixels }}
+          X86SIM_METAL_MODE: ${{ inputs.x86sim_metal }}
+          ARM_B_X86SIM_METAL_MODE: ${{ inputs.arm_b_x86sim_metal }}
+          SYSTEM_AOT_ONLY_MODE: ${{ inputs.system_aot_only }}
+          ARM_B_SYSTEM_AOT_ONLY_MODE: ${{ inputs.arm_b_system_aot_only }}
+          FEATURES_PRESET_MODE: ${{ inputs.features_preset }}
+          ARM_B_FEATURES_PRESET_MODE: ${{ inputs.arm_b_features_preset }}
+          FIDELITY_MODE: ${{ inputs.fidelity }}
+          ARM_B_FIDELITY_MODE: ${{ inputs.arm_b_fidelity }}
+          PERF_PROFILE_MODE: ${{ inputs.perf_profile }}
+          MTLVK_DIAG_MODE: ${{ inputs.mtlvk_diag }}
+          X86SIM_OS_LOG_MODE: ${{ inputs.x86sim_os_log }}
+          ARM_B_X86SIM_OS_LOG_MODE: ${{ inputs.arm_b_x86sim_os_log }}
+        run: |
+          /usr/bin/python3 scripts/qualification/run-mtlvk-paired-ab.py \
+            --evidence "$EVIDENCE" --fixture "$RUNNER_TEMP/compose-app" \
+            --installer .deps/x86sim/ci/x86sim-ci.sh --seconds "$QUALIFICATION_SECONDS" --order "$ORDER" \
+            --mesa-driver bundled --arm-b-mesa-driver same --boot-mode "$BOOT_MODE" \
+            --app-aot "$APP_AOT" --arm-b-app-aot "$ARM_B_APP_AOT" \
+            --lp-native-vector-width "$LP_NATIVE_VECTOR_WIDTH_MODE" \
+            --arm-b-lp-native-vector-width "$ARM_B_LP_NATIVE_VECTOR_WIDTH_MODE" \
+            --mtlvk-vram-targets "$MTLVK_VRAM_TARGETS_MODE" \
+            --arm-b-mtlvk-vram-targets "$ARM_B_MTLVK_VRAM_TARGETS_MODE" \
+            --mtlvk-vram-min-pixels "$MTLVK_VRAM_MIN_PIXELS_MODE" \
+            --arm-b-mtlvk-vram-min-pixels "$ARM_B_MTLVK_VRAM_MIN_PIXELS_MODE" \
+            --x86sim-metal "$X86SIM_METAL_MODE" \
+            --arm-b-x86sim-metal "$ARM_B_X86SIM_METAL_MODE" \
+            --system-aot-only "$SYSTEM_AOT_ONLY_MODE" \
+            --arm-b-system-aot-only "$ARM_B_SYSTEM_AOT_ONLY_MODE" \
+            --features-preset "$FEATURES_PRESET_MODE" \
+            --arm-b-features-preset "$ARM_B_FEATURES_PRESET_MODE" \
+            --fidelity "$FIDELITY_MODE" \
+            --arm-b-fidelity "$ARM_B_FIDELITY_MODE" \
+            --perf-profile "$PERF_PROFILE_MODE" \
+            --mtlvk-diag "$MTLVK_DIAG_MODE" \
+            --x86sim-os-log "$X86SIM_OS_LOG_MODE" \
+            --arm-b-x86sim-os-log "$ARM_B_X86SIM_OS_LOG_MODE"
+
+      - name: Restore runner settings
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+
+      - name: Remove private Apple simulator components
+        if: always()
+        run: |
+          applesim="$X86SIM_APPLESIM"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            "$RUNNER_TEMP"/perf-arch-simulator-input.*
+
+      - name: Upload probe evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: perf-arch-probe-evidence
+          path: ${{ runner.temp }}/perf-arch-evidence
+          if-no-files-found: warn
+          retention-days: 14

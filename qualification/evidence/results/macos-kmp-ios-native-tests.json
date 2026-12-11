@@ -1,0 +1,13 @@
+{
+  "run": "47288125515",
+  "runner": "GitHub-hosted macOS ARM64 xcode-27",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "kotlin_native": "2.2.21",
+  "test_binary": {"architecture": "arm64", "platform": "IOSSIMULATOR", "minimum_os": "14.0", "recorded_sdk": "26.0"},
+  "xcode": "27.2 (27B52)",
+  "native_test_build_seconds": 193.74,
+  "positive": {"exit": 0, "passed": 2, "simctl_spawn_seconds": 35.97},
+  "injected_failure": {"exit": 1, "failed": 1, "assertion": "QUALIFICATION_KOTLIN_NEGATIVE"},
+  "scope": "Original common Compose state logic built into a Kotlin/Native executable and executed on Apple's simulator."
+}

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim pool take --json`, MCP phone_take: a leased device",
+  "properties": {
+    "expires": {
+      "description": "when the lease ends (unix seconds)",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "phone": {
+      "description": "the phone's name (as x86sim / MCP tools take it)",
+      "type": "string"
+    },
+    "reset": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "ttl_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "watch": {
+      "description": "its paired watch's name (paired_watch), released and reset with it",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "watch_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "watch_path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "id",
+    "path",
+    "expires",
+    "ttl_ms",
+    "reset"
+  ],
+  "title": "Taken",
+  "type": "object"
+}

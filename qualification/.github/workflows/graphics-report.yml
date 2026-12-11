@@ -1,0 +1,87 @@
+name: Analyze hosted iOS graphics evidence
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Space-delimited config:run-id:artifact entries from terminal graphics runs
+        required: false
+        type: string
+      encoder_probe:
+        description: Check the exact standard Ubuntu H.264 encoder selection
+        type: boolean
+        default: false
+permissions:
+  actions: read
+  contents: read
+jobs:
+  analyze:
+    if: inputs.runs != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Verify fixture identity and summarize original hosted graphics evidence
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GRAPHICS_RUNS: ${{ inputs.runs }}
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
+          fi
+          read -r -a trials <<< "$GRAPHICS_RUNS"
+          python3 scripts/qualification/report-graphics.py "$RUNNER_TEMP/graphics-report" "${trials[@]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: graphics-comparison
+          path: ${{ runner.temp }}/graphics-report
+          if-no-files-found: warn
+          retention-days: 30
+  encoder-probe:
+    if: inputs.encoder_probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Compare advertised encoder with actual H.264 output
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/graphics-encoder"
+          mkdir -p "$evidence"
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
+          fi
+          export QUALIFICATION_FFMPEG_BIN
+          QUALIFICATION_FFMPEG_BIN=$(command -v ffmpeg)
+          ffmpeg -version > "$evidence/ffmpeg.txt"
+          ffmpeg -hide_banner -encoders > "$evidence/original-encoders.txt"
+          bash scripts/qualification/ffmpeg-hosted-cpu.sh -hide_banner -encoders > "$evidence/scoped-encoders.txt"
+          if grep -q h264_nvenc "$evidence/original-encoders.txt"; then
+            status=0
+            ffmpeg -hide_banner -y -f lavfi -i testsrc2=size=256x192:rate=60 -t 1 -c:v h264_nvenc \
+              "$evidence/nvenc.mp4" > "$evidence/nvenc.log" 2>&1 || status=$?
+            printf 'nvenc_status=%d\n' "$status" | tee "$evidence/selection.txt"
+          else
+            printf 'nvenc_not_advertised\n' | tee "$evidence/selection.txt"
+          fi
+          if grep -q h264_nvenc "$evidence/scoped-encoders.txt"; then
+            exit 1
+          fi
+          ffmpeg -v error -f lavfi -i testsrc2=size=256x192:rate=60 -t 1 -c:v libx264 "$evidence/cpu.mp4"
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,nb_frames "$evidence/cpu.mp4" \
+            | tee "$evidence/cpu-format.txt"
+          grep -Fx codec_name=h264 "$evidence/cpu-format.txt"
+          grep -Fx nb_frames=60 "$evidence/cpu-format.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: standard-ubuntu-graphics-encoder
+          path: ${{ runner.temp }}/graphics-encoder
+          retention-days: 14

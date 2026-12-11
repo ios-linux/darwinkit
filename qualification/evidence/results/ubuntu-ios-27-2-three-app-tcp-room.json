@@ -1,0 +1,51 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47431275317",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47431275317/artifacts/15894161535",
+  "qualification": "verified",
+  "runner": "standard ubuntu-24.04 x86-64",
+  "simulator": "x86Sim v0.11.0, iOS 27.2, iPhone 17 Pro, software compositing",
+  "simultaneously_running_guests": 3,
+  "distinct_app_data_containers": 3,
+  "independent_native_counters_after_first_guest_tap": [
+    1,
+    0,
+    0
+  ],
+  "completed_frames_per_client": [
+    4,
+    4
+  ],
+  "transport": "TCP over runner loopback",
+  "accepted_round_order": [
+    1,
+    5,
+    2,
+    6,
+    3,
+    7,
+    4,
+    8
+  ],
+  "client_active_overlap_ms": 3009.6659660339355,
+  "host_client_switches": 7,
+  "client_connect_and_exchange_ms": [
+    [
+      3.221458,
+      1.762417,
+      1.286292,
+      1.528875
+    ],
+    [
+      2.729167,
+      0.875875,
+      3.754083,
+      2.51125
+    ]
+  ],
+  "screenshots": {
+    "count": 3,
+    "width": 804,
+    "height": 1748
+  },
+  "scope": "Original applications on one host with explicitly routed runner loopback TCP."
+}

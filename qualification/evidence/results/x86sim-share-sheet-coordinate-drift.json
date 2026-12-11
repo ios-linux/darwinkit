@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47350828833",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47350828833/artifacts/15853316404"
+  ],
+  "result": "failed",
+  "host": "Standard Ubuntu x86-64 on x86Sim v0.11.0 and iOS 27.2",
+  "native_preview": true,
+  "target_snapshot_y_logical": 206.5,
+  "settled_label_y_logical": 270,
+  "result_visible": false
+}

@@ -1,0 +1,20 @@
+{
+  "run": "47335904257",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47335904257/artifacts/15841414202",
+  "host": "standard macOS ARM64, Xcode 27.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "result": "verified",
+  "client": "URLSession",
+  "scope": "Runner-local localhost HTTPS with a fresh explicit trust anchor",
+  "fixture_source_sha256": "f063e10936e9cccc998c656578cde566457f095abb191a7370a3555eaee8474b",
+  "client_result": {
+    "body_matches": true,
+    "default_rejection_code": -1202,
+    "http_status": 200,
+    "verified": true
+  },
+  "server_result": {
+    "tls": "TLSv1.3",
+    "body_bytes": 33
+  }
+}

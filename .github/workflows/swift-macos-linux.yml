@@ -1,0 +1,134 @@
+name: Swift for macOS on Linux (apple-clt)
+
+# Issue #10 acceptance: Linux-hosted swiftc for arm64/x86_64-apple-macosx from the Command Line Tools
+# payload (sdk_mode apple-clt, no xcode-archive), signed with rcodesign. Every check runs on
+# ubuntu-24.04 (scripts/check-free-runner-policy.py); the universal binary is uploaded for optional
+# manual checks on a Mac (codesign --verify --strict, otool -L, ./HelloSwiftMacOS --version).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/swift-macos-linux.yml
+      - actions/setup-apple-sdk/**
+      - actions/setup-toolchain/**
+      - examples/HelloSwiftMacOS/**
+      - scripts/fetch-macos-sdk.py
+      - scripts/setup-macos-swift.py
+      - scripts/swift-org-keys.asc
+      - scripts/check-swift-macos-binary.py
+  pull_request:
+    paths:
+      - .github/workflows/swift-macos-linux.yml
+      - actions/setup-apple-sdk/**
+      - actions/setup-toolchain/**
+      - examples/HelloSwiftMacOS/**
+      - scripts/fetch-macos-sdk.py
+      - scripts/setup-macos-swift.py
+      - scripts/swift-org-keys.asc
+      - scripts/check-swift-macos-binary.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  swift-macos:
+    name: swiftc + SwiftPM → universal macOS (AppKit/Foundation), rcodesign hardened runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      EXAMPLE: examples/HelloSwiftMacOS
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+
+      - id: sdk
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: apple-clt
+          accept_apple_clt_license: 'true'
+          macos_deployment_target: '13.0'
+          install_swift: 'true'
+
+      - name: Toolchain provenance
+        run: |
+          "$SWIFTC" --version
+          echo "swiftc output: ${{ steps.sdk.outputs.swiftc }}"
+          cat "$SWIFT_RESOURCE_DIR_MACOS/../clt-swift.json"
+          test "${{ steps.sdk.outputs.swiftc }}" = "$SWIFTC"
+
+      - name: swiftc single-file AppKit + Foundation → arm64 + x86_64 (macOS 13.0), lipo
+        run: |
+          out="$RUNNER_TEMP/swift-macos-out"
+          mkdir -p "$out"
+          src="$EXAMPLE/Sources/HelloSwiftMacOS/main.swift"
+          # shellcheck disable=SC2086 # the exported flag strings are word lists
+          "$SWIFTC" $SWIFT_MACOS_ARM64_FLAGS -O "$src" -o "$out/HelloSwiftMacOS-arm64"
+          # shellcheck disable=SC2086
+          "$SWIFTC" $SWIFT_MACOS_X86_64_FLAGS -O "$src" -o "$out/HelloSwiftMacOS-x86_64"
+          llvm-lipo -create "$out/HelloSwiftMacOS-arm64" "$out/HelloSwiftMacOS-x86_64" -output "$out/HelloSwiftMacOS"
+          llvm-lipo -archs "$out/HelloSwiftMacOS"
+          python3 scripts/check-swift-macos-binary.py "$out/HelloSwiftMacOS" --arch arm64 --arch x86_64 --minos 13.0
+
+      - name: rcodesign ad hoc signature with hardened runtime
+        run: |
+          bin="$RUNNER_TEMP/swift-macos-out/HelloSwiftMacOS"
+          # One identifier for every slice: ld64 ad-hoc signs each per-arch output with its own file
+          # name (HelloSwiftMacOS-arm64), and lipo keeps that unless the signer overrides it.
+          rcodesign sign --binary-identifier HelloSwiftMacOS --code-signature-flags runtime "$bin"
+          rcodesign print-signature-info "$bin"
+          # rcodesign's `verify` is self-described as unreliable and rejects ad hoc signatures (no CMS);
+          # the checker recomputes each slice's SHA-256 CodeDirectory page hashes and checks the flags.
+          python3 scripts/check-swift-macos-binary.py "$bin" --arch arm64 --arch x86_64 --minos 13.0 \
+            --signed --hardened-runtime --identifier HelloSwiftMacOS
+
+      - name: SwiftPM (swift build --swift-sdk) with @Observable and a static library product
+        run: |
+          # $SWIFT_BUILD_MACOS = swift build --build-system native --swift-sdks-path ... --swift-sdk <triple>,
+          # with SDKROOT unset for the Linux-host manifest build (see scripts/setup-macos-swift.py).
+          cat "$SWIFT_BUILD_MACOS"
+          for triple in arm64-apple-macosx x86_64-apple-macosx; do
+            arch=${triple%%-*}
+            "$SWIFT_BUILD_MACOS" "$triple" --package-path "$EXAMPLE" -c release
+            "$SWIFT_BUILD_MACOS" "$triple" --package-path "$EXAMPLE" -c release --product CounterModel
+            build="$EXAMPLE/.build/$triple/release"
+            python3 scripts/check-swift-macos-binary.py "$build/HelloSwiftMacOS" --arch "$arch" --minos 14.0
+            members=$(llvm-ar-18 t "$build/libCounterModel.a")
+            echo "$members"
+            grep -q 'Counter' <<<"$members"
+            headers=$(llvm-objdump-18 --macho --private-headers "$build/libCounterModel.a")
+            grep -q 'LC_BUILD_VERSION' <<<"$headers"
+          done
+
+      - name: Job summary
+        if: always()
+        run: |
+          bin="$RUNNER_TEMP/swift-macos-out/HelloSwiftMacOS"
+          {
+            echo "### Swift for macOS from apple-clt on ubuntu-24.04"
+            echo '```'
+            "$SWIFTC" --version 2>&1 || true
+            cat "$SWIFT_RESOURCE_DIR_MACOS/../clt-swift.json" 2>/dev/null || true
+            [ -f "$bin" ] && python3 scripts/check-swift-macos-binary.py "$bin" --arch arm64 --arch x86_64 --minos 13.0 --signed --hardened-runtime --identifier HelloSwiftMacOS 2>&1 || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: HelloSwiftMacOS-universal
+          path: ${{ runner.temp }}/swift-macos-out/HelloSwiftMacOS
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Clean temporary SDK staging
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP/swift-macos-out"

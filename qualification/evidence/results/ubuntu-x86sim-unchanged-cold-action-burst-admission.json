@@ -1,0 +1,50 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47469468628",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47469468628/artifacts/15911532849",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64, four vCPUs, image 20261129.29.1",
+  "x86sim_release": "v0.11.0",
+  "runtime_build": "24B8117",
+  "action_revision": "fad3d771930c05f526d7c92d43740f1eb3d3cb24",
+  "action_source_unchanged": true,
+  "darling_mode": "system",
+  "preexisting_saved_base": false,
+  "tool_cache_enabled": false,
+  "runtime_downloaded_from_apple": true,
+  "runtime_download_gb_reported": 8.3,
+  "memory_limit_gib": 13,
+  "cpu_normalized_load_limit": "8x",
+  "load_observation_interval_seconds_approx": 15,
+  "load_near_pool_admission": [
+    {
+      "observed_at": "2026-12-05T02:56:15Z",
+      "load_1m": 21.96
+    },
+    {
+      "observed_at": "2026-12-05T02:56:30Z",
+      "load_1m": 19.25
+    }
+  ],
+  "peak_sampled_load_1m": 22.28,
+  "samples_above_6x_four_cpus": 0,
+  "cold_action_seconds_by_github_step_timestamp": 645,
+  "pool_phase_seconds_from_log": 109.47,
+  "saved_base": "ci-base",
+  "pool": "ci",
+  "ready_member": "ci-1",
+  "job_occupancy_seconds": 822,
+  "app_install_seconds": 28.76,
+  "app_launch_to_marker_wall_seconds": 23,
+  "native_count": [
+    0,
+    1
+  ],
+  "screenshot": "evidence/screenshots/ubuntu-27-2-unchanged-cold-x86sim-native-tap.png",
+  "startup_evidence": [
+    "boot-trace/host-load.tsv",
+    "boot-trace/ci-1/observations.txt",
+    "boot-trace/ci-1/frame-08.png",
+    "home.png"
+  ],
+  "limitation": "The exact load at admission was not reported. Samples were below 24.0, so the result does not isolate a benefit from increasing the limit from 6x."
+}

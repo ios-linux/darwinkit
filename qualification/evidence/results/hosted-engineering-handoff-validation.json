@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47492333929",
+  "head_sha": "c0e9c741a881550823a09b40f859aee2fd275952",
+  "runner": "Standard GitHub-hosted Ubuntu",
+  "conclusion": "success",
+  "tracked_requirements": 325,
+  "index_run_references": 440,
+  "compatibility_rows": 75,
+  "handoff_repository_relative_links": 59,
+  "graphics_repository_relative_links": 27,
+  "live_actions_runs_checked": 26,
+  "live_actions_artifacts_checked": 21,
+  "scope": "Publication, ledger and evidence link verification. The later final revision is checked with a fresh hosted invocation."
+}

@@ -1,0 +1,388 @@
+name: Mesa thread-count and mtlvk Compose benchmark matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      threads_json:
+        description: 'JSON array of LP_NUM_THREADS values to benchmark (e.g. ["1","2","3","4","6","8","default"])'
+        type: string
+        default: '["1","2","3","4","6","8","default"]'
+      x86sim_source:
+        description: Which x86Sim build to benchmark
+        type: choice
+        default: v0.11.0
+        options: [v0.11.0, ios-linux-ci]
+      x86sim_ci_run:
+        description: Run ID of ios-linux/x86sim ci.yml when x86sim_source=ios-linux-ci
+        type: string
+        default: ''
+      x86sim_ci_sha:
+        description: Expected commit SHA of ios-linux/x86sim when x86sim_source=ios-linux-ci
+        type: string
+        default: ''
+      renderer:
+        description: Vulkan CPU ICD to benchmark
+        type: choice
+        default: system-mesa
+        options: [system-mesa, bundled-lavapipe]
+      mtlvk_vram_targets:
+        description: Override MTLVK_VRAM_TARGETS (default=unset, 0=disabled, 1=enabled)
+        type: choice
+        default: default
+        options: [default, '0', '1']
+      mtlvk_timing:
+        description: Enable MTLVK_TIMING=1 per-command-buffer profiling in mtlvk
+        type: boolean
+        default: true
+
+permissions: {}
+
+jobs:
+  compose-fixture:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/compose-graphics-fixture-ubuntu.yml
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+
+  bench:
+    needs: compose-fixture
+    name: Compose Mesa (LP_NUM_THREADS=${{ matrix.threads }}, vram=${{ inputs.mtlvk_vram_targets }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        threads: ${{ fromJSON(inputs.threads_json) }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-compose-simulator-fixture
+          path: ${{ runner.temp }}/compose-app
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Fetch and verify signed Apple simulator components
+        shell: bash
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/simulator-input"
+          cd "$RUNNER_TEMP/simulator-input"
+          cleanup_input() {
+            if (( $? == 0 )); then
+              rm -f -- artifact.zip inputs.zip.age identity.txt registry.json
+            else
+              rm -rf -- "$RUNNER_TEMP/simulator-input"
+            fi
+          }
+          trap cleanup_input EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+          unset PACKAGE_AGE_IDENTITY
+          unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+          sha256sum --check package.sha256
+
+      - name: Record runner and Vulkan environment
+        shell: bash
+        run: |
+          cell="$RUNNER_TEMP/cell-evidence"
+          mkdir -p "$cell"
+          {
+            printf 'commit=%s\nimage=%s\nthreads=%s\nrenderer=%s\nvram_targets=%s\nx86sim_source=%s\n' \
+              "$GITHUB_SHA" "${ImageVersion:-unknown}" "${{ matrix.threads }}" \
+              "${{ inputs.renderer }}" "${{ inputs.mtlvk_vram_targets }}" "${{ inputs.x86sim_source }}"
+            date -u '+start=%Y-%m-%dT%H:%M:%SZ'
+            uname -sm
+            lscpu | grep -E 'Model name|CPU\(s\):|Thread|Core|Flags' || lscpu
+            free -m
+            df -h / /mnt
+          } | tee "$cell/runner.txt"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          dpkg-query -W mesa-vulkan-drivers > "$cell/mesa-version.txt"
+          vulkaninfo --summary 2>&1 | tee "$cell/vulkan-system.txt"
+
+      - name: Check out x86sim CI installer helper
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: ${{ inputs.x86sim_source == 'ios-linux-ci' && inputs.x86sim_ci_sha || 'fad3d771930c05f526d7c92d43740f1eb3d3cb24' }}
+          path: .deps/x86sim
+          sparse-checkout: |
+            ci
+          persist-credentials: false
+
+      - name: Configure ephemeral x86Sim paths and install selected AppImage
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          X86SIM_SOURCE: ${{ inputs.x86sim_source }}
+          X86SIM_CI_RUN: ${{ inputs.x86sim_ci_run }}
+          X86SIM_CI_SHA: ${{ inputs.x86sim_ci_sha }}
+        run: |
+          cell="$RUNNER_TEMP/cell-evidence"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          {
+            echo "X86SIM_DATA=/mnt/x86sim/data"
+            echo "X86SIM_CACHE=/mnt/x86sim/cache"
+            echo "X86SIM_CI_DIR=$RUNNER_TEMP/x86sim-ci"
+            echo "X86SIM_APPLESIM=/mnt/x86sim/data/applesim"
+          } >> "$GITHUB_ENV"
+          export X86SIM_DATA=/mnt/x86sim/data X86SIM_CACHE=/mnt/x86sim/cache
+          export X86SIM_CI_DIR="$RUNNER_TEMP/x86sim-ci" X86SIM_APPLESIM=/mnt/x86sim/data/applesim
+
+          if [[ "$X86SIM_SOURCE" == v0.11.0 ]]; then
+            asset=x86sim-0.11.0-x86_64.AppImage
+            curl -fsSL --retry 3 --max-time 300 \
+              "https://github.com/x86sim/x86sim/releases/download/v0.11.0/$asset" \
+              -o "$RUNNER_TEMP/$asset"
+            (cd "$RUNNER_TEMP" && sha256sum -c "$GITHUB_WORKSPACE/manifests/x86sim-0.11.0.sha256") \
+              | tee "$cell/x86sim-appimage.sha256"
+            .deps/x86sim/ci/x86sim-ci.sh install "$RUNNER_TEMP/$asset"
+            rm -f "$RUNNER_TEMP/$asset"
+          else
+            [[ "$X86SIM_CI_RUN" =~ ^[0-9]+$ ]]
+            meta=$(gh run view "$X86SIM_CI_RUN" --repo ios-linux/x86sim --json conclusion,headSha)
+            test "$(jq -r .conclusion <<< "$meta")" = success
+            actual_sha=$(jq -r .headSha <<< "$meta")
+            if [[ -n "$X86SIM_CI_SHA" ]]; then
+              test "$actual_sha" = "$X86SIM_CI_SHA"
+            fi
+            dl="$RUNNER_TEMP/x86sim-ci-artifact"
+            mkdir -p "$dl"
+            gh run download "$X86SIM_CI_RUN" --repo ios-linux/x86sim --name x86sim-appimage --dir "$dl"
+            appimage=$(find "$dl" -maxdepth 2 -type f -name '*.AppImage' | head -n 1)
+            test -s "$appimage"
+            if [[ -f "$dl/SHA256SUMS" ]]; then
+              (cd "$dl" && sha256sum -c SHA256SUMS) | tee "$cell/x86sim-appimage.sha256"
+            else
+              sha256sum "$appimage" | tee "$cell/x86sim-appimage.sha256"
+            fi
+            .deps/x86sim/ci/x86sim-ci.sh install "$appimage"
+            rm -rf "$dl"
+          fi
+
+      - name: Extract Apple simulator components and fetch iOS 27.2 runtime
+        shell: bash
+        run: |
+          cell="$RUNNER_TEMP/cell-evidence"
+          cd "$RUNNER_TEMP/simulator-input"
+          trap 'rm -rf "$RUNNER_TEMP/simulator-input"' EXIT
+          /usr/bin/time -p x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+            2>&1 | tee "$cell/package-extraction.txt"
+          cd "$GITHUB_WORKSPACE"
+          bash scripts/qualification/x86sim-fetch-runtime.sh "$cell" 24B8117
+
+      - name: Boot iPhone 17 Pro with exact Mesa and mtlvk settings
+        id: boot
+        shell: bash
+        env:
+          THREADS: ${{ matrix.threads }}
+          RENDERER: ${{ inputs.renderer }}
+          VRAM_TARGETS: ${{ inputs.mtlvk_vram_targets }}
+          ENABLE_MTLVK_TIMING: ${{ inputs.mtlvk_timing }}
+        run: |
+          cell="$RUNNER_TEMP/cell-evidence"
+          bash scripts/setup/x86sim-userns.sh
+          export X86SIM_NO_AUTO_AOT=1
+          export A64_BOOTWATCH=0
+          if [[ "$THREADS" != default ]]; then
+            export LP_NUM_THREADS="$THREADS"
+            printf 'LP_NUM_THREADS=%s\n' "$THREADS" >> "$GITHUB_ENV"
+          else
+            unset LP_NUM_THREADS || true
+          fi
+          if [[ "$VRAM_TARGETS" != default ]]; then
+            export MTLVK_VRAM_TARGETS="$VRAM_TARGETS"
+            printf 'MTLVK_VRAM_TARGETS=%s\n' "$VRAM_TARGETS" >> "$GITHUB_ENV"
+          fi
+          if [[ "$ENABLE_MTLVK_TIMING" == true ]]; then
+            export MTLVK_TIMING=1
+            echo 'MTLVK_TIMING=1' >> "$GITHUB_ENV"
+          fi
+          if [[ "$RENDERER" == bundled-lavapipe ]]; then
+            bundled_icd=$(find "$X86SIM_CI_DIR/appimage" -type f -path '*/lavapipe/lvp_icd.json' -print -quit)
+            test -n "$bundled_icd"
+            export VK_DRIVER_FILES="$bundled_icd"
+            printf 'VK_DRIVER_FILES=%s\n' "$VK_DRIVER_FILES" >> "$GITHUB_ENV"
+            sha256sum "$bundled_icd" > "$cell/bundled-lavapipe-icd.sha256"
+            vulkaninfo --summary 2>&1 | tee "$cell/vulkan-effective.txt"
+          fi
+
+          device=qualification
+          /usr/bin/time -p x86sim device create --model 'iPhone 17 Pro' "$device" 2>&1 | tee "$cell/create.txt"
+          if [[ "$RENDERER" == bundled-lavapipe ]]; then
+            x86sim --phone "$device" gpu set cpu
+          fi
+          x86sim fidelity "$device" fast
+          /usr/bin/time -p timeout 300 x86sim start "$device" --wait 120 2>&1 | tee "$cell/boot.txt"
+          /usr/bin/time -p timeout 620 x86sim --phone "$device" wait home 600 2>&1 | tee "$cell/home.txt"
+
+          ring="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/x86sim-a64-$device-simfb.ring"
+          test -s "$ring"
+          echo "SIMFB_RING_LINUX=$ring" >> "$GITHUB_ENV"
+          echo "DEVICE=$device" >> "$GITHUB_ENV"
+
+      - name: Run unrecorded Compose graphics benchmark and collect mtlvk/fault telemetry
+        shell: bash
+        env:
+          THREADS: ${{ matrix.threads }}
+          RENDERER: ${{ inputs.renderer }}
+          VRAM_TARGETS: ${{ inputs.mtlvk_vram_targets }}
+          X86SIM_SOURCE: ${{ inputs.x86sim_source }}
+          X86SIM_CI_SHA: ${{ inputs.x86sim_ci_sha }}
+        run: |
+          cell="$RUNNER_TEMP/cell-evidence"
+          work=$(mktemp -d "$RUNNER_TEMP/compose-bench.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+
+          # Capture effective renderer workers and loaded ICD/maps before workload
+          llvmpipe_count=$(ps -eL -o comm= | grep -c '^llvmpipe' || true)
+          printf 'LP_NUM_THREADS=%s\nllvmpipe_threads=%s\n' "${LP_NUM_THREADS:-default}" "$llvmpipe_count" \
+            | tee "$cell/mesa-render-threads.txt"
+          mtlvk_pid=$(pgrep -x mtlvk | head -n 1 || true)
+          if [[ -n "$mtlvk_pid" ]]; then
+            grep -E 'vulkan|lvp|mesa|llvm' "/proc/$mtlvk_pid/maps" > "$cell/mtlvk-maps.txt" || true
+            kill -USR1 "$mtlvk_pid" || true
+          fi
+
+          fixture="$RUNNER_TEMP/compose-app"
+          (cd "$fixture" && sha256sum -c app.sha256)
+          tar -xf "$fixture/ComposeQualification.tar" -C "$work"
+          cp "$fixture/app.sha256" "$cell/compose-fixture.sha256"
+          cp "$fixture/graphics-build-provenance.txt" "$cell/"
+
+          X86SIM_APP_AOT=0 /usr/bin/time -p timeout 180 x86sim --phone "$DEVICE" install "$work/Qualification.app" \
+            2>&1 | tee "$cell/install.txt"
+
+          bench_rc=0
+          python3 scripts/qualification/run-graphics-workload.py ubuntu "$DEVICE" "$cell/graphics" \
+            --ring "$SIMFB_RING_LINUX" --modes compose --recording off \
+            2>&1 | tee "$cell/workload.log" || bench_rc=$?
+
+          # Capture post-workload mtlvk stats, state, logs, app survival, and kernel faults
+          mtlvk_pid_after=$(pgrep -x mtlvk | head -n 1 || true)
+          if [[ -n "$mtlvk_pid_after" ]]; then
+            kill -USR1 "$mtlvk_pid_after" || true
+            sleep 1
+          fi
+          state_file=$(find "$X86SIM_DATA" "$X86SIM_CACHE" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" -maxdepth 3 -name 'mtlvk*.state' 2>/dev/null | head -n 1 || true)
+          buf_state=''
+          if [[ -n "$state_file" && -s "$state_file" ]]; then
+            cp "$state_file" "$cell/mtlvk.state"
+            buf_state=$(tr '\n' ' ' < "$state_file" | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//')
+          fi
+          gpu_file=$(find "$X86SIM_DATA" "$X86SIM_CACHE" "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" -maxdepth 3 -name 'mtlvk*.gpu' 2>/dev/null | head -n 1 || true)
+          if [[ -n "$gpu_file" && -s "$gpu_file" ]]; then
+            cp "$gpu_file" "$cell/mtlvk.gpu.json"
+          fi
+          mtlvk_log=$(find "$X86SIM_DATA" "$X86SIM_CACHE" -maxdepth 4 -name 'mtlvk*.log' 2>/dev/null | head -n 1 || true)
+          if [[ -n "$mtlvk_log" && -s "$mtlvk_log" ]]; then
+            cp "$mtlvk_log" "$cell/mtlvk.log"
+            grep -E 'mtlvk timing|mtlvk stats|mtlvk metrics|mtlvk hang|VRAM|Vulkan driver|error|FAILED' "$mtlvk_log" \
+              > "$cell/mtlvk-summary.txt" || true
+          fi
+
+          survived=false
+          if timeout 15 x86sim --phone "$DEVICE" app-state org.ioslinuxqualification.compose --json > "$cell/app-state.json" 2>&1; then
+            if jq -e '.apps[0].running == true' "$cell/app-state.json" >/dev/null 2>&1; then
+              survived=true
+            fi
+          fi
+          sudo dmesg -T | grep -iE 'llvmpipe|mtlvk|segfault|oom|killed process' > "$cell/dmesg-faults.txt" || true
+
+          python3 - "$cell/cell-meta.json" "$THREADS" "$llvmpipe_count" "$X86SIM_SOURCE" "$X86SIM_CI_SHA" \
+            "$VRAM_TARGETS" "$RENDERER" "$survived" "$buf_state" "$mtlvk_pid" "$mtlvk_pid_after" <<'PY'
+          import json, sys
+          out, threads, lvp_n, src, sha, vram, rend, surv, bstate, p1, p2 = sys.argv[1:]
+          with open(out, "w", encoding="utf-8") as f:
+              json.dump({
+                  "lp_num_threads": threads,
+                  "llvmpipe_threads_observed": int(lvp_n or 0),
+                  "x86sim_source": src,
+                  "x86sim_sha": sha or ("fad3d771930c05f526d7c92d43740f1eb3d3cb24" if src == "v0.11.0" else ""),
+                  "mtlvk_vram_targets": vram,
+                  "renderer": rend,
+                  "app_survived": surv == "true",
+                  "mtlvk_buffer_state": bstate,
+                  "mtlvk_pid_before": p1,
+                  "mtlvk_pid_after": p2,
+                  "mtlvk_restarted": bool(p1 and p2 and p1 != p2),
+              }, f, indent=2)
+          PY
+          exit "$bench_rc"
+
+      - name: Stop simulator and clean ephemeral state
+        if: always()
+        shell: bash
+        run: |
+          if [[ -n "${DEVICE:-}" ]]; then
+            timeout 60 x86sim stop "$DEVICE" || true
+          fi
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          fi
+
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          applesim="${X86SIM_APPLESIM:-/mnt/x86sim/data/applesim}"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            "$RUNNER_TEMP/simulator-input"
+      - name: Upload per-cell benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mesa-cell-${{ matrix.threads }}
+          path: ${{ runner.temp }}/cell-evidence
+          retention-days: 30
+
+  summarize:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Download all cell artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mesa-cell-*
+          path: ${{ runner.temp }}/cells
+
+      - name: Summarize Mesa matrix
+        run: |
+          python3 scripts/qualification/summarize-mesa-matrix.py \
+            "$RUNNER_TEMP/cells" "$RUNNER_TEMP/summary" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload consolidated Mesa matrix summary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mesa-matrix-summary
+          path: ${{ runner.temp }}/summary
+          retention-days: 30

@@ -1,0 +1,11 @@
+{
+  "tool": "x86Sim v0.10.2",
+  "runner": "ubuntu-24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "runtime_fetch_and_unpack_seconds": 362.82,
+  "free_disk_before_gib_displayed": 88,
+  "free_disk_after_gib_displayed": 59,
+  "failed_stage": "AOT preparation",
+  "error": "x86sim: unknown command aot",
+  "boot_attempted": false
+}

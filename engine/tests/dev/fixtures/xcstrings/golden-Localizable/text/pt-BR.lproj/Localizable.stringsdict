@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CANCEL</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>x %#@count_x@</string>
+		<key>count_x</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>zz</string>
+			<key>many</key>
+			<string>%1$lld left</string>
+			<key>one</key>
+			<string>Tab	quote" back\slash
+new</string>
+			<key>two</key>
+			<string>%lld apples</string>
+			<key>zero</key>
+			<string>%#@items@</string>
+		</dict>
+		<key>items</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>d</string>
+			<key>many</key>
+			<string>%ld %ld</string>
+			<key>zero</key>
+			<string>%d</string>
+		</dict>
+	</dict>
+	<key>日本語</key>
+	<dict>
+		<key>9lives</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>d</string>
+			<key>many</key>
+			<string>%@ has %lld</string>
+		</dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+	</dict>
+</dict>
+</plist>

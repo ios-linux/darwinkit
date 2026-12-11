@@ -1,0 +1,80 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47359355414",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47359355414/artifacts/15853398720"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard macOS ARM64 with AXe and iOS 27.2",
+  "samples": [
+    {
+      "method": "selector",
+      "observed_count": 2,
+      "response_seconds": 0.494168,
+      "observed_state_seconds": 0.661798
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 3,
+      "response_seconds": 0.46658,
+      "observed_state_seconds": 0.608424
+    },
+    {
+      "method": "selector",
+      "observed_count": 4,
+      "response_seconds": 0.570557,
+      "observed_state_seconds": 0.752419
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 5,
+      "response_seconds": 0.425086,
+      "observed_state_seconds": 0.624364
+    },
+    {
+      "method": "selector",
+      "observed_count": 6,
+      "response_seconds": 0.46397,
+      "observed_state_seconds": 0.633984
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 7,
+      "response_seconds": 0.31829,
+      "observed_state_seconds": 0.473744
+    },
+    {
+      "method": "selector",
+      "observed_count": 8,
+      "response_seconds": 0.359254,
+      "observed_state_seconds": 0.443543
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 9,
+      "response_seconds": 0.350484,
+      "observed_state_seconds": 0.478066
+    },
+    {
+      "method": "selector",
+      "observed_count": 10,
+      "response_seconds": 0.53096,
+      "observed_state_seconds": 0.904097
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 11,
+      "response_seconds": 0.4893,
+      "observed_state_seconds": 0.648741
+    }
+  ],
+  "medians": {
+    "selector": {
+      "response_seconds": 0.494168,
+      "observed_state_seconds": 0.661798
+    },
+    "coordinates": {
+      "response_seconds": 0.425086,
+      "observed_state_seconds": 0.608424
+    }
+  }
+}

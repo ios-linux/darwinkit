@@ -1,0 +1,34 @@
+{
+  "foreground_pid": 2909,
+  "assertion_acquired_while_active": true,
+  "commit_delay_seconds": 20.976,
+  "commit_while_in_background": true,
+  "unchanged_pid_and_exact_payload_after_resume": true,
+  "x86sim_native_foreground_verified": false,
+  "events": [
+    {
+      "event": "assertion-acquired",
+      "uptime_seconds": 399.11015000000003,
+      "application_state": 0
+    },
+    {
+      "event": "entered-background",
+      "uptime_seconds": 409.58638587500002,
+      "application_state": 2
+    },
+    {
+      "event": "payload-committed",
+      "uptime_seconds": 430.56189620833334,
+      "application_state": 2
+    },
+    {
+      "event": "active-after-background",
+      "uptime_seconds": 439.11748091666669,
+      "application_state": 0
+    }
+  ],
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47400261556",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47400261556/artifacts/15878316714",
+  "scope": "Same-process UIKit task and state transitions verified on Apple iOS 27.2. AXe startup timed out afterward.",
+  "native_accessibility_result": "startup-capture-timeout"
+}

@@ -1,0 +1,23 @@
+{
+  "run": "47300893997",
+  "source_commit": "7cae5f02b1dc4b033cd193a02acc9515f17faabf",
+  "fixture": "fixtures/swiftui-workspace/Qualification.xcworkspace",
+  "scheme": "Qualification",
+  "binary_platform": "iOS Simulator",
+  "minimum_os": "17.0",
+  "sdk": "27.2",
+  "ubuntu": {
+    "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+    "tool": "x86Sim v0.10.2 with privately staged Xcode input",
+    "arch": "arm64",
+    "default_swift_build": {"outcome": "CreateBuildOperation failed", "underlying_exit": 65, "dev_build_exit": 1},
+    "xcbuild": {"outcome": "linked", "elapsed_seconds": 75.12}
+  },
+  "macos": {
+    "runner": "GitHub-hosted standard macOS ARM64",
+    "tool": "Xcode 27.2 (27B52)",
+    "arch": "arm64",
+    "xcodebuild": {"outcome": "linked", "elapsed_seconds": 28.64}
+  },
+  "scope": "One build-only sample per configuration, with toolchain setup excluded"
+}

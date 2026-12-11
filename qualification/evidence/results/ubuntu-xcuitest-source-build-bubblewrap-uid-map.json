@@ -1,0 +1,22 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47438996013",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47438996013/artifacts/15896903142",
+  "qualification": "partial",
+  "runner": "standard Ubuntu 24.04 x86-64",
+  "x86sim": "v0.11.0",
+  "sweetpad": "0.1.29",
+  "sdk": "Xcode 27.2",
+  "wrapped": {
+    "exit": 65,
+    "seconds": 0.11,
+    "driver_diagnostic": "bwrap: setting up uid map: Permission denied"
+  },
+  "direct": {
+    "exit": 3,
+    "seconds": 0.08,
+    "driver_diagnostic": "bwrap: setting up uid map: Permission denied"
+  },
+  "build_products": 0,
+  "workflow_order": "This trial compiled before the workflow's existing AppArmor user namespace setting in the simulator boot step.",
+  "next_trial": "Reuse the same setting immediately before the build, verify that Bubblewrap can create a namespace, and restore the runner setting at job teardown."
+}

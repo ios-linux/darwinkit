@@ -1,0 +1,196 @@
+name: Mesa paired root-cause diagnosis (system 25.2.8 vs bundled 26.2.5 vs custom)
+
+on:
+  workflow_dispatch:
+    inputs:
+      renderer_ref:
+        description: GHCR OCI ref for diagnostic x86Sim AppImage (e.g. ghcr.io/ios-linux/qualification-x86sim-ci:mtlvk-diag)
+        required: true
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:mtlvk-diag
+      seconds:
+        description: Active Compose measurement seconds per leg (30-1800)
+        type: string
+        default: '300'
+      threads_list:
+        description: JSON array of LP_NUM_THREADS values to test
+        type: string
+        default: '["unset","1"]'
+      reps:
+        description: JSON array of repetitions per threads cell
+        type: string
+        default: '[1]'
+      order:
+        description: Measured cache order (both runs both sequences from one independent seed)
+        type: choice
+        options: [cold-warm, warm-cold, both]
+        default: cold-warm
+      cache_mode:
+        description: Disk caches used in each cold/warm pair (all runs the four cache modes)
+        type: choice
+        options: [all, mesa-nocache, mtlvk-nocache, both-nocache, both-warm, shared, mesa-disabled, mtlvk-disabled, both-disabled]
+        default: both-warm
+      mesa_ver:
+        description: Optional custom Mesa version (e.g. 26.0.4) to compile and include as third arm
+        type: string
+        default: ''
+      mesa_sha:
+        description: Verified SHA256 for custom Mesa release tarball
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  compose-fixture:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/compose-graphics-fixture-ubuntu.yml
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+
+  pair:
+    needs: compose-fixture
+    name: Mesa pair (${{ matrix.cache_mode }}, LP=${{ matrix.threads }}, rep ${{ matrix.rep }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        cache_mode: ${{ fromJSON(inputs.cache_mode == 'all' && '["mesa-nocache","mtlvk-nocache","both-nocache","both-warm"]' || format('[{0}]', toJSON(inputs.cache_mode || 'both-warm'))) }}
+        threads: ${{ fromJSON(inputs.threads_list || '["unset","1"]') }}
+        rep: ${{ fromJSON(inputs.reps || '[1]') }}
+    env:
+      MESA_PAIR_ORDER: ${{ inputs.order || 'cold-warm' }}
+      CACHE_MODE: ${{ matrix.cache_mode }}
+      THREADS: ${{ matrix.threads }}
+      REP: ${{ matrix.rep }}
+      X86SIM_SOURCE: ios-linux-ci-ghcr
+      X86SIM_GHCR_REF: ${{ inputs.renderer_ref || 'ghcr.io/ios-linux/qualification-x86sim-ci:mtlvk-diag' }}
+      QUALIFICATION_SECONDS: ${{ inputs.seconds || '300' }}
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Validate inputs
+        shell: bash
+        run: |
+          echo "X86SIM_CI_DIR=$RUNNER_TEMP/x86sim-ci" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/compose-evidence"
+          [[ "$QUALIFICATION_SECONDS" =~ ^[1-9][0-9]{1,3}$ ]]
+          (( QUALIFICATION_SECONDS >= 30 && QUALIFICATION_SECONDS <= 1800 ))
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-compose-simulator-fixture
+          path: ${{ runner.temp }}/compose-app
+      - name: Record runner and fixture provenance
+        shell: bash
+        run: |
+          cell="$RUNNER_TEMP/compose-evidence"
+          cp "$RUNNER_TEMP/compose-app/graphics-build-provenance.txt" "$cell/"
+          {
+            printf 'cache_mode=%s\nthreads=%s\nrep=%s\nimage=%s\n' \
+              "$CACHE_MODE" "$THREADS" "$REP" "${ImageVersion:-unknown}"
+            lscpu
+          } > "$cell/runner.txt"
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: a6146af3fce9798a0e89cfb25cde40a8f68f2737
+          path: .deps/x86sim
+          sparse-checkout: |
+            ci
+            build
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Install Ubuntu runner dependencies
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            python3-pil mesa-vulkan-drivers vulkan-tools gdb binutils
+          bash scripts/setup/x86sim-userns.sh
+      - name: Install diagnostic x86Sim AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/qualification/x86sim-compose-qualification.sh install \
+            "$RUNNER_TEMP/compose-evidence" .deps/x86sim/ci/x86sim-ci.sh
+          # Fail fast if the pulled AppImage predates feat/mtlvk-diagnostics (MTLVK_DIAGNOSTICS telemetry).
+          mapfile -t mtlvk_bins < <(find "$X86SIM_CI_DIR/appimage" -type f -name mtlvk -perm -111)
+          if [[ ${#mtlvk_bins[@]} -ne 1 ]] || ! grep -qFa 'mtlvk diag:' "${mtlvk_bins[0]}" ||
+              ! grep -qFa 'mtlvk progress:' "${mtlvk_bins[0]}"; then
+            echo '::error::The installed x86Sim AppImage lacks MTLVK_DIAGNOSTICS telemetry (a6146af); pass a renderer_ref built from feat/mtlvk-diagnostics or a branch containing it.'
+            exit 1
+          fi
+      - name: Verify and extract persistent encrypted simulator component store
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          input=$(mktemp -d "$RUNNER_TEMP/compose-simulator-input.XXXXXX")
+          trap 'rm -rf -- "$input"' EXIT
+          cd "$input"
+          bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+          unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+          sha256sum --check package.sha256
+          /usr/bin/time -p x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+            2>&1 | tee "$RUNNER_TEMP/compose-evidence/package-extraction.txt"
+      - name: Fetch iOS 27.2 runtime
+        timeout-minutes: 45
+        run: bash scripts/qualification/x86sim-fetch-runtime.sh "$RUNNER_TEMP/compose-evidence" 24B8117
+      - name: Run paired Mesa diagnosis legs
+        env:
+          MESA_VER: ${{ inputs.mesa_ver }}
+          MESA_SHA: ${{ inputs.mesa_sha }}
+        run: |
+          args=()
+          case "$CACHE_MODE" in
+            both-warm|shared) ;;
+            mesa-nocache|mesa-disabled) args+=(--disable-mesa-cache) ;;
+            mtlvk-nocache|mtlvk-disabled) args+=(--disable-mtlvk-cache) ;;
+            both-nocache|both-disabled) args+=(--disable-mesa-cache --disable-mtlvk-cache) ;;
+            *) printf 'Unknown cache mode: %s\n' "$CACHE_MODE" >&2; exit 2 ;;
+          esac
+          bash scripts/qualification/mesa-pair.sh "${args[@]}"
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          applesim="$X86SIM_APPLESIM"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            "$RUNNER_TEMP"/compose-simulator-input.*
+      - name: Upload sanitized Mesa diagnosis evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mesa-diag-${{ matrix.cache_mode }}-${{ matrix.threads }}-rep${{ matrix.rep }}
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/mesa-results/*/summary.json
+            ${{ runner.temp }}/mesa-results/*/summary.md
+            ${{ runner.temp }}/mesa-results/*/queue.txt
+            ${{ runner.temp }}/mesa-results/*/modules.txt
+            ${{ runner.temp }}/mesa-results/*/renderer.txt
+            ${{ runner.temp }}/mesa-results/*/cache-before.txt
+            ${{ runner.temp }}/mesa-results/*/cache-after.txt
+            ${{ runner.temp }}/mesa-results/*/*.stack
+            ${{ runner.temp }}/mesa-results/*/invalid.txt
+            ${{ runner.temp }}/mesa-results/*/compose-fixture.sha256
+            ${{ runner.temp }}/compose-evidence/x86sim-build.json
+            ${{ runner.temp }}/compose-evidence/graphics-build-provenance.txt
+            ${{ runner.temp }}/compose-evidence/runner.txt

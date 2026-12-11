@@ -1,0 +1,19 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637815",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637815/artifacts/15888070926",
+  "host_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637815/artifacts/15884744974",
+  "qualification": "verified",
+  "runtime": "iOS 27.2 build 24B8117",
+  "host": "x86Sim v0.11.0 on standard Ubuntu 24.04 x86-64",
+  "client": "Apple Simulator with Xcode 27.2 on standard macOS ARM64",
+  "transport": "WireGuard over the ephemeral pinned carrier, with an explicit private address",
+  "distinct_hosted_runners_verified": true,
+  "matching_original_source_sha256": "6f4d192abf40391ab3b2ba1bdf368a9efaa0e5b97c1269c9bae106f785be6286",
+  "host_verified_rounds": 4,
+  "client_verified_rounds": 4,
+  "client_connect_and_exchange_ms": [53.806, 60.179, 21.877, 59.503],
+  "client_connect_and_exchange_median_ms": 56.654,
+  "host_overlay_received_bytes": 2964,
+  "host_overlay_sent_bytes": 2396,
+  "guest_screenshot_pixels": {"ubuntu": [804, 1748], "macos": [1206, 2622]}
+}

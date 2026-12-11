@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warm iOS screenshot timings</title>
+<style>
+  body { max-width: 44rem; margin: 1rem auto; font: 16px/1.55 var(--font-sans, system-ui, sans-serif); color: var(--foreground, #192534); }
+  h1 { line-height: 1.2; margin-bottom: .6rem; }
+  h2 { font-size: 1.13rem; margin: 0 0 .5rem; }
+  section { padding: 16px; background: var(--card, #f7f9fc); border: 1px solid var(--border, #dae2ea); border-radius: var(--radius, .5rem); margin-block: 1rem; }
+  .axis { display: flex; justify-content: space-between; font-size: .78rem; color: var(--muted-foreground, #475568); }
+  .bar { position: relative; height: .65rem; border-radius: .2rem; background: var(--muted, #eaf0f6); overflow: hidden; }
+  .bar::before { content: ""; display: block; width: var(--percent); height: 100%; background: var(--color); }
+  .ubuntu { --color: var(--chart-1, #0d735c); }
+  .macos { --color: var(--chart-2, #415eaa); }
+  .row { margin-block: .6rem; }
+  .row p { display: flex; justify-content: space-between; margin: 0 0 .25rem; }
+  .notes { color: var(--muted-foreground, #475568); font-size: .9rem; }
+  a { color: var(--primary, #24532f); }
+</style>
+<main>
+  <h1>Warm iOS screenshot timings</h1>
+  <p>Median elapsed time across 15 captures on one hosted runner per platform. Each chart uses its own scale.</p>
+  <section>
+    <h2>Capture at the server</h2>
+    <div class="axis"><span>0 ms</span><span>1,600 ms</span></div>
+    <div class="row ubuntu"><p><span>Ubuntu x86Sim</span><strong>108.5 ms</strong></p><div class="bar" style="--percent:6.78%" aria-hidden="true"></div></div>
+    <div class="row macos"><p><span>macOS AXe</span><strong>1,475.6 ms</strong></p><div class="bar" style="--percent:92.23%" aria-hidden="true"></div></div>
+  </section>
+  <section>
+    <h2>Capture request round trip</h2>
+    <div class="axis"><span>0 ms</span><span>1,600 ms</span></div>
+    <div class="row ubuntu"><p><span>Ubuntu x86Sim</span><strong>109.664 ms</strong></p><div class="bar" style="--percent:6.85%" aria-hidden="true"></div></div>
+    <div class="row macos"><p><span>macOS AXe</span><strong>1,480.822 ms</strong></p><div class="bar" style="--percent:92.55%" aria-hidden="true"></div></div>
+  </section>
+  <section>
+    <h2>PNG retrieval round trip</h2>
+    <div class="axis"><span>0 ms</span><span>2 ms</span></div>
+    <div class="row ubuntu"><p><span>Ubuntu x86Sim</span><strong>0.498 ms</strong></p><div class="bar" style="--percent:24.9%" aria-hidden="true"></div></div>
+    <div class="row macos"><p><span>macOS AXe</span><strong>1.601 ms</strong></p><div class="bar" style="--percent:80.05%" aria-hidden="true"></div></div>
+  </section>
+  <p class="notes">Both iOS 27.2 runs used the same UIKit counter workload. The backends returned different image dimensions and PNG sizes. Timings exclude simulator startup and app installation.</p>
+  <p><a href="https://github.com/ios-linux/ios-linux-qualification/actions/runs/47374467716/artifacts/15861384682">Ubuntu samples and screenshot</a> · <a href="https://github.com/ios-linux/ios-linux-qualification/actions/runs/47371460641/artifacts/15861360544">macOS samples and screenshot</a></p>
+</main>
+</html>

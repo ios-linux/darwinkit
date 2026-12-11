@@ -1,0 +1,27 @@
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'PerformanceTests' started at <DATE>.
+    ◷ PerformanceTests testMeasureDefault] measured (<T> seconds ±5.013% -- Time)
+    ✔ PerformanceTests testMeasureDefault] (<T> seconds)
+    ◷ PerformanceTests testMeasureManual] measured (0.000 s ±2.048% -- Clock Monotonic Time)
+    ✔ PerformanceTests testMeasureManual] (<T> seconds)
+    ◷ PerformanceTests testMeasureMetrics] measured (0.000 kB ±0.000% -- Disk Logical Writes)
+    ◷ PerformanceTests testMeasureMetrics] measured (0.000 s ±1.416% -- Clock Monotonic Time)
+    ◷ PerformanceTests testMeasureMetrics] measured (0.001 s ±13.920% -- CPU Time)
+    ◷ PerformanceTests testMeasureMetrics] measured (5.461 kB ±141.421% -- Memory Physical)
+    ◷ PerformanceTests testMeasureMetrics] measured (7056.703 kI ±0.730% -- CPU Instructions Retired)
+    ◷ PerformanceTests testMeasureMetrics] measured (32704.912 kB ±0.000% -- Memory Peak Physical)
+    ◷ PerformanceTests testMeasureMetrics] measured (2681.931 kC ±10.609% -- CPU Cycles)
+    ✔ PerformanceTests testMeasureMetrics] (<T> seconds)
+    ◷ PerformanceTests testMeasureMetricsLegacy] measured (<T> seconds ±10.400% -- Time)
+    ✔ PerformanceTests testMeasureMetricsLegacy] (<T> seconds)
+    ✔ PerformanceTests testSignpostMetric] (<T> seconds)
+Test Suite 'PerformanceTests' passed at <DATE>.
+Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' passed at <DATE>.
+Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Test Execute Succeeded
+Testing started

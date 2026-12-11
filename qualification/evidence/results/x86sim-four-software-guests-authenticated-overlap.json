@@ -1,0 +1,58 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357822785",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357822785/artifacts/15854189204",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357822785/artifacts/15853894468",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357822785/artifacts/15855011260",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357822785/artifacts/15854117069"
+  ],
+  "qualification": "verified",
+  "configuration": "Four standard Ubuntu x86-64 runners with one x86Sim v0.11.0 iOS 27.2 guest each",
+  "guests": [
+    {
+      "slot": 1,
+      "ready_at": "2026-12-04T15:06:03Z",
+      "metal": "0",
+      "earliest_start_utc": "2026-12-04T15:07:43+00:00",
+      "started_utc": "2026-12-04T15:07:43.076572+00:00",
+      "finished_utc": "2026-12-04T15:07:43.641676+00:00",
+      "tap_seconds": 0.356,
+      "screenshot_seconds": 0.2079
+    },
+    {
+      "slot": 2,
+      "ready_at": "2026-12-04T15:01:21Z",
+      "metal": "0",
+      "earliest_start_utc": "2026-12-04T15:07:43+00:00",
+      "started_utc": "2026-12-04T15:07:43.048776+00:00",
+      "finished_utc": "2026-12-04T15:07:43.450852+00:00",
+      "tap_seconds": 0.266,
+      "screenshot_seconds": 0.1357
+    },
+    {
+      "slot": 3,
+      "ready_at": "2026-12-04T15:05:39Z",
+      "metal": "0",
+      "earliest_start_utc": "2026-12-04T15:07:43+00:00",
+      "started_utc": "2026-12-04T15:07:43.062418+00:00",
+      "finished_utc": "2026-12-04T15:07:43.528324+00:00",
+      "tap_seconds": 0.302,
+      "screenshot_seconds": 0.1636
+    },
+    {
+      "slot": 4,
+      "ready_at": "2026-12-04T15:05:37Z",
+      "metal": "0",
+      "earliest_start_utc": "2026-12-04T15:07:43+00:00",
+      "started_utc": "2026-12-04T15:07:43.075748+00:00",
+      "finished_utc": "2026-12-04T15:07:43.633077+00:00",
+      "tap_seconds": 0.35,
+      "screenshot_seconds": 0.2065
+    }
+  ],
+  "tap_to_state_overlap_seconds": 0.238204,
+  "interaction_overlap_seconds": 0.37428,
+  "native_transition": "0 -> 1",
+  "readiness_barrier_seconds": 840,
+  "all_metadata_and_successful_screenshots_present": true
+}

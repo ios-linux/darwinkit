@@ -1,0 +1,7 @@
+version: 1
+bundleID: com.example.shipprobe
+product: ShipProbe
+infoPath: Info.plist
+extensions:
+  - product: ProbeShare
+    infoPath: Share-Info.plist

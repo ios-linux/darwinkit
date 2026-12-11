@@ -1,0 +1,221 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47421053137",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47421053137/artifacts/15886522769",
+  "qualification": "verified",
+  "scope": "Exact fixture identifiers, roles, labels, visible/enabled state and logical bounds",
+  "excluded_from_precision_and_recall": "Unidentified wrapper and child nodes, other apps and OCR",
+  "samples": [
+    {
+      "configuration": "ubuntu-background",
+      "stage": "resumed",
+      "source_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401253278/artifacts/15878906717",
+      "native_engine": "x86sim native snapshot",
+      "native_nodes": 4,
+      "app_owned_nodes": 3,
+      "expected_identified_nodes": 3,
+      "observed_identified_nodes": 3,
+      "exact_nodes": 3,
+      "missing_ids": [],
+      "duplicate_ids": [],
+      "unexpected_ids": [],
+      "per_id_exactness": {
+        "qualification-count": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        },
+        "qualification-increment": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        },
+        "qualification-background": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        }
+      },
+      "visible_enabled_identified_buttons": 1,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    {
+      "configuration": "macos-background",
+      "stage": "resumed",
+      "source_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406371300/artifacts/15880406858",
+      "native_engine": "axe_oneshot",
+      "native_nodes": 9,
+      "app_owned_nodes": 9,
+      "expected_identified_nodes": 3,
+      "observed_identified_nodes": 3,
+      "exact_nodes": 3,
+      "missing_ids": [],
+      "duplicate_ids": [],
+      "unexpected_ids": [],
+      "per_id_exactness": {
+        "qualification-count": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        },
+        "qualification-increment": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        },
+        "qualification-background": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        }
+      },
+      "visible_enabled_identified_buttons": 1,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    {
+      "configuration": "ubuntu-iphone",
+      "stage": "before-tap",
+      "source_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637366/artifacts/15886655772",
+      "native_engine": "x86sim_ax",
+      "native_nodes": 6,
+      "app_owned_nodes": 2,
+      "expected_identified_nodes": 2,
+      "observed_identified_nodes": 2,
+      "exact_nodes": 2,
+      "missing_ids": [],
+      "duplicate_ids": [],
+      "unexpected_ids": [],
+      "per_id_exactness": {
+        "qualification-count": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        },
+        "qualification-increment": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        }
+      },
+      "visible_enabled_identified_buttons": 1,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    {
+      "configuration": "ubuntu-iphone",
+      "stage": "after-tap",
+      "source_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637366/artifacts/15886655772",
+      "native_engine": "x86sim_ax",
+      "native_nodes": 6,
+      "app_owned_nodes": 2,
+      "expected_identified_nodes": 2,
+      "observed_identified_nodes": 2,
+      "exact_nodes": 2,
+      "missing_ids": [],
+      "duplicate_ids": [],
+      "unexpected_ids": [],
+      "per_id_exactness": {
+        "qualification-count": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        },
+        "qualification-increment": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        }
+      },
+      "visible_enabled_identified_buttons": 1,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    {
+      "configuration": "ubuntu-ipad",
+      "stage": "before-tap",
+      "source_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415294006/artifacts/15885387916",
+      "native_engine": "x86sim_ax",
+      "native_nodes": 8,
+      "app_owned_nodes": 2,
+      "expected_identified_nodes": 2,
+      "observed_identified_nodes": 2,
+      "exact_nodes": 2,
+      "missing_ids": [],
+      "duplicate_ids": [],
+      "unexpected_ids": [],
+      "per_id_exactness": {
+        "qualification-count": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        },
+        "qualification-increment": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        }
+      },
+      "visible_enabled_identified_buttons": 1,
+      "precision": 1.0,
+      "recall": 1.0
+    },
+    {
+      "configuration": "ubuntu-ipad",
+      "stage": "after-tap",
+      "source_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415294006/artifacts/15885387916",
+      "native_engine": "x86sim_ax",
+      "native_nodes": 8,
+      "app_owned_nodes": 2,
+      "expected_identified_nodes": 2,
+      "observed_identified_nodes": 2,
+      "exact_nodes": 2,
+      "missing_ids": [],
+      "duplicate_ids": [],
+      "unexpected_ids": [],
+      "per_id_exactness": {
+        "qualification-count": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        },
+        "qualification-increment": {
+          "role": true,
+          "label": true,
+          "bounds": true,
+          "visible": true,
+          "enabled": true
+        }
+      },
+      "visible_enabled_identified_buttons": 1,
+      "precision": 1.0,
+      "recall": 1.0
+    }
+  ]
+}

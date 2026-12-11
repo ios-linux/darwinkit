@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379336746",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379336746/artifacts/15865200428"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard Ubuntu 24.04 x86-64, xtool, Swift 6 mode, iOS 27.2 Simulator SDK",
+  "runtime_prepared": true,
+  "video_input_sha256_verified": true,
+  "failed_phase": "SwiftCompile normal arm64",
+  "failure": "converting function value of type '@MainActor (URL) -> QualificationVideo' to '(URL) -> QualificationVideo' loses global actor 'MainActor'",
+  "video_launched": false
+}

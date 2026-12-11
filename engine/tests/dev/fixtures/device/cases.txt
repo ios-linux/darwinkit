@@ -1,0 +1,64 @@
+# name|env|args
+usb||
+usb-udid||--udid U9
+usb-nousb|S_USB=0|
+usb-notpaired|S_FAIL=info|
+usb-devices-fail|S_FAIL=devices|
+usb-build-fail|S_FAIL=build|
+usb-noapp|S_NOAPP=1|
+usb-install-fail|S_FAIL=xinstall|
+network||--network
+network-udid||--network -u U9
+rsd||--rsd fd00::1 50000 $W/pkg/DemoApp.app
+rsd-install-fail|S_FAIL=install|--rsd fd00::1 50000 $W/pkg/DemoApp.app
+rsd-launch-fail|S_FAIL=launch|--rsd fd00::1 50000 $W/pkg/DemoApp.app
+rsd-console|S_STREAM=run|--rsd fd00::1 50000 $W/pkg/DemoApp.app --console 2
+rsd-console-eq|S_STREAM=quiet|--rsd fd00::1 50000 $W/pkg/DemoApp.app --console=2
+rsd-console-nopid|S_STREAM=nopid|--console 2 --rsd fd00::1 50000 $W/pkg/DemoApp.app
+rsd-console-fail|S_STREAM=fail|--rsd fd00::1 50000 $W/pkg/DemoApp.app --console 2
+rsd-console-notinstalled|S_APPS='{"com.other": {}}'|--rsd fd00::1 50000 $W/pkg/DemoApp.app --console 2
+rsd-console-appsbad|S_FAIL=apps|--rsd fd00::1 50000 $W/pkg/DemoApp.app --console 2
+rsd-sym-app|S_CRASH=$W/crashes|--rsd fd00::1 50000 $W/pkg/DemoApp.app --symbolicate pulled
+rsd-sym-eq|S_CRASH=$W/crashes|--rsd fd00::1 50000 $W/pkg/DemoApp.app --symbolicate=pulled
+rsd-sym-default|S_CRASH=$W/crashes|--rsd fd00::1 50000 $W/pkg/DemoApp.app --symbolicate
+rsd-sym-ipa|S_CRASH=$W/crashes|--rsd fd00::1 50000 $W/pkg/DemoApp.ipa --symbolicate pulled
+rsd-sym-other|S_CRASH=$W/crashes-other|--rsd fd00::1 50000 $W/pkg/DemoApp.app --symbolicate pulled
+rsd-sym-none||--rsd fd00::1 50000 $W/pkg/DemoApp.app --symbolicate pulled
+rsd-sym-pullfail|S_FAIL=crash|--rsd fd00::1 50000 $W/pkg/DemoApp.app --symbolicate pulled
+rsd-sym-badpkg|S_CRASH=$W/crashes|--rsd fd00::1 50000 $W/crashes --symbolicate pulled
+rsd-console-sym|S_CRASH=$W/crashes S_STREAM=run|--rsd fd00::1 50000 $W/pkg/DemoApp.app --console 2 --symbolicate pulled
+tailnet||--over-tailnet 100.64.0.9 $W/pkg/DemoApp.app
+tailnet-console-sym|S_CRASH=$W/crashes S_STREAM=run|--over-tailnet 100.64.0.9 $W/pkg/DemoApp.ipa --console 2 --symbolicate pulled
+tailnet-nosudo|S_SUDO_V=1|--over-tailnet 100.64.0.9 $W/pkg/DemoApp.app
+tailnet-tunnelfail|S_TUNNEL=fail|--over-tailnet 100.64.0.9 $W/pkg/DemoApp.app
+lldb||--lldb
+lldb-running|S_PID=777|--lldb
+lldb-attach|S_PID=777|--attach
+lldb-attach-notrunning||--attach -u U9
+lldb-cmds|LLDB_CMDS=$'breakpoint set -n main\n\ncontinue' LLDB_LOAD_LEVEL=complete LLDB_PYTHONHOME=/opt/py312|--lldb
+lldb-rc|S_LLDB_RC=5|--lldb
+lldb-rc-running|S_LLDB_RC=5 S_PID=777|--lldb
+lldb-mount|S_MOUNTED=0|--lldb
+lldb-mount-fail|S_MOUNTED=0 S_FAIL=mount|--lldb
+lldb-nosym|S_NOSYM=1|--lldb
+lldb-notinstalled|S_APPS='{}'|--lldb
+lldb-shadow|LLDB_PLAIN=|--lldb
+lldb-sudo||--lldb --sudo
+lldb-sudo-cmds|LLDB_CMDS=$'bt\nc' LLDB_PYTHONHOME=/opt/py312|--attach --sudo
+lldb-sudo-mount|S_MOUNTED=0|--lldb --sudo
+lldb-sudo-nosym|S_NOSYM=1|--lldb --sudo
+err-unknown||--bogus
+err-console0||--rsd h 1 p --console 0
+err-console-nonrsd||--console 5
+err-console-abc||--rsd h 1 p --console abc
+err-sym-nonrsd||--symbolicate x
+err-sudo||--sudo
+err-rsd-short||--rsd h 1
+err-tailnet-short||--over-tailnet h
+err-udid||--udid
+err-noyml|S_RMYML=1|--rsd fd00::1 50000 $W/pkg/DemoApp.app
+err-emptybid|S_EMPTYBID=1|--rsd fd00::1 50000 $W/pkg/DemoApp.app
+err-emptybid-console|S_EMPTYBID=1|--rsd fd00::1 50000 $W/pkg/DemoApp.app --console 2
+rsd-console-ctrlc|S_STREAM=run S_INT=2|--rsd fd00::1 50000 $W/pkg/DemoApp.app --console 10
+usb-icon|S_ICON=1 ACTOOL=$W/pathbin/actool|
+usb-icon-alt|S_ICON=1 ACTOOL=$W/pathbin/actool ALTERNATE_APP_ICONS="Dark Light" INCLUDE_ALL_APP_ICONS=YES|--lldb

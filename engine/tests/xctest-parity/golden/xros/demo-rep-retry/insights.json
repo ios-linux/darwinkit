@@ -1,0 +1,1 @@
+{"commonFailureInsights":[{"associatedTestIdentifiers":["test://com.apple.xcode/XCTestDemo/XCTestDemoLogicTests/LogicTests/testDeliberateFailure"],"description":"XCTAssertTrue failed - deliberate logic failure","failuresCount":1,"impact":"(100%)"}],"failureDistributionInsights":[],"longestTestRunsInsights":[]}

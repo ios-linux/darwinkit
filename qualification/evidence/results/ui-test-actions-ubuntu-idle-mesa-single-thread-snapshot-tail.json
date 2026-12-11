@@ -1,0 +1,72 @@
+{
+  "run": "47337863829",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47337863829/artifacts/15844307890",
+  "source_commit": "f6f6488320a87d2aba5998399ddc58a914f96e68",
+  "result": "failed",
+  "runner": "standard Ubuntu x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 (24B8117)",
+  "mesa_renderer_threads": 1,
+  "last_passed_sample_s": 150,
+  "first_failed_sample_s": 180,
+  "fixture_exit_utc": "2026-12-04T13:07:27.195496Z",
+  "fixture_exit_signal": "SIGKILL",
+  "renderer_fault_utc": "2026-12-04T13:06:31Z",
+  "renderer_helper_restarted_utc": "2026-12-04T13:06:46Z",
+  "renderer_fault_causality_established": false,
+  "samples": [
+    {
+      "scheduled_seconds": 30,
+      "elapsed_seconds": 38.119,
+      "observation_seconds": 8.119,
+      "backend_total_ms": 8113.91,
+      "cli_and_parse_ms": 8113.85,
+      "x86sim_reported_ms": 8036,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 60,
+      "elapsed_seconds": 66.903,
+      "observation_seconds": 6.803,
+      "backend_total_ms": 2568.53,
+      "cli_and_parse_ms": 2298.18,
+      "x86sim_reported_ms": 945,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 90,
+      "elapsed_seconds": 94.748,
+      "observation_seconds": 4.748,
+      "backend_total_ms": 4671.64,
+      "cli_and_parse_ms": 4671.59,
+      "x86sim_reported_ms": 4621,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 120,
+      "elapsed_seconds": 125.835,
+      "observation_seconds": 5.835,
+      "backend_total_ms": 5744.99,
+      "cli_and_parse_ms": 5744.94,
+      "x86sim_reported_ms": 5704,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 150,
+      "elapsed_seconds": 150.444,
+      "observation_seconds": 0.444,
+      "backend_total_ms": 440.75,
+      "cli_and_parse_ms": 440.69,
+      "x86sim_reported_ms": 235,
+      "native_count_1_visible": true
+    }
+  ],
+  "failure": {
+    "command": "tree.snapshot",
+    "status": 503,
+    "code": "backend_failed",
+    "failure": null,
+    "backend_reason": null,
+    "elapsed_seconds": 0.878
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47352020719",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47352020719/artifacts/15852281785"
+  ],
+  "result": "failed",
+  "host": "Standard Ubuntu x86-64 with x86Sim v0.11.0 and iOS 27.2",
+  "effective_metal": "all",
+  "last_passed_sample_seconds": 60,
+  "failed_sample_seconds": 90,
+  "http": 503,
+  "llvmpipe_fault_utc": "14:33:40",
+  "metal_helper_restart_utc": "14:33:55",
+  "fixture_sigkill_utc": "14:34:25.960436"
+}

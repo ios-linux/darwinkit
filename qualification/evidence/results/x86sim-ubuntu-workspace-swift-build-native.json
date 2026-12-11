@@ -1,0 +1,23 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453081565",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453081565/artifacts/15905535839",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117",
+  "workspace": "fixtures/swiftui-workspace",
+  "bubblewrap_version": "0.9.0",
+  "bubblewrap_user_namespace_verified": true,
+  "engine": "Default Swift Build",
+  "swift_build_exit": 0,
+  "xcbuild_fallback_used": false,
+  "swift_build_seconds": 54.0,
+  "executable": {"arch": "arm64", "platform": "iossimulator", "minimum_os": "17.0", "sdk": "27.2"},
+  "install_seconds": 46.03,
+  "launch_seconds": 12.8,
+  "launch_marker": "swiftui-view-task-executed:x86sim-47453081565-1",
+  "native_tap_command_seconds": 7.24,
+  "native_counter_transition": [0, 1],
+  "job_occupancy_seconds": 2190,
+  "screenshot": "evidence/screenshots/ubuntu-27-2-swift-build-workspace-native-tap.png",
+  "screenshot_sha256": "7d67ccfb25667b5351f1c745562055146c27114601f4533b6c492dfdfa079f86"
+}

@@ -1,0 +1,47 @@
+--- a/packages/xcross/lib/src/target/simulator/compose/simulator_compose_target.dart
++++ b/packages/xcross/lib/src/target/simulator/compose/simulator_compose_target.dart
+@@ -60,4 +60,10 @@
+   @override
+-  Future<void> finishBundle(String appPath, ProcessRunner<T> runner) =>
+-      signing.signBundle(appPath);
++  Future<void> finishBundle(String appPath, ProcessRunner<T> runner) async {
++    if (host is LinuxHostInterface &&
++        host.environment.values['XCROSS_SIMULATOR_LINKER_SIGNING'] == '1') {
++      // The Linux Swift runner supplies the Mach-O ad-hoc signature.
++      return;
++    }
++    await signing.signBundle(appPath);
++  }
+ }
+--- a/packages/xcross/lib/src/shared/compose/build/swift_runner_builder.dart
++++ b/packages/xcross/lib/src/shared/compose/build/swift_runner_builder.dart
+@@ -141,4 +141,16 @@
+       // _findCompilerRtDarwinDir there for the exact layout/rationale).
+       if (compilerRt != null) ...['-Xlinker', compilerRt],
++      if (toolchain.target.host is LinuxHostInterface &&
++          toolchain.target.konanTarget == 'ios_simulator_arm64' &&
++          toolchain.target.host.environment.values['XCROSS_SIMULATOR_LINKER_SIGNING'] == '1')
++        ...['-Xlinker', '-adhoc_codesign'],
++      if (toolchain.target.host.environment.values['QUALIFICATION_CINTEROP_RUNTIME'] == '1')
++        ...['-D', 'QUALIFICATION_CINTEROP_RUNTIME'],
++      if (toolchain.target.host.environment.values['QUALIFICATION_OBJC_INTEROP_RUNTIME'] == '1')
++        ...['-D', 'QUALIFICATION_OBJC_INTEROP_RUNTIME'],
++      if (toolchain.target.host.environment.values['QUALIFICATION_XXHASH_RUNTIME'] == '1')
++        ...['-D', 'QUALIFICATION_XXHASH_RUNTIME'],
++      if (toolchain.target.host.environment.values['QUALIFICATION_COMPOSE_SHEET_RUNTIME'] == '1')
++        ...['-D', 'QUALIFICATION_COMPOSE_SHEET_RUNTIME'],
+       '-Xlinker',
+       '-dead_strip',
+--- a/packages/xcross/lib/src/shared/compose/build/objc_runner_builder.dart
++++ b/packages/xcross/lib/src/shared/compose/build/objc_runner_builder.dart
+@@ -125,6 +125,10 @@
+           )
+           case final String rt)
+         rt,
++      if (toolchain.target.host is LinuxHostInterface &&
++          toolchain.target.konanTarget == 'ios_simulator_arm64' &&
++          toolchain.target.host.environment.values['XCROSS_SIMULATOR_LINKER_SIGNING'] == '1')
++        '-adhoc_codesign',
+       '-dead_strip',
+       '-rpath',
+       '@executable_path/Frameworks',

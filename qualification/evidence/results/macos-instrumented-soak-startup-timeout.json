@@ -1,0 +1,8 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47400298310",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47400298310/artifacts/15876529441",
+  "qualification": "failed",
+  "failure": "AXe timed out during initial capture before the authenticated session was published.",
+  "samples": 51,
+  "max_renewal_interval_seconds": 5.268
+}

@@ -1,0 +1,46 @@
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicSecond' started at <DATE>.
+    ✔ LogicSecond testTwo] (<T> seconds)
+    ✔ LogicSecond testOne] (<T> seconds)
+    ✔ LogicSecond testThree] (<T> seconds)
+Test Suite 'LogicSecond' passed at <DATE>.
+Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'LogicProbe' started at <DATE>.
+    ✔ LogicProbe testConfiguration] (<T> seconds)
+    ✔ LogicProbe testPasses] (<T> seconds)
+    ✖ LogicProbe testFails], XCTAssertEqual failed: ("a") is not equal to ("b") - logic failure
+    ✖ LogicProbe testFails], XCTAssertEqual failed: ("a") is not equal to ("b") - logic failure
+Test Suite 'LogicProbe' failed at <DATE>.
+Executed 4 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeLogicTests.xctest' failed at <DATE>.
+Executed 7 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+Executed 7 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+    ✖ GatedTests testFlaky], failed - fails the first time only
+    ✔ GatedTests testFlaky] (<T> seconds)
+Test Suite 'GatedTests' failed at <DATE>.
+Executed 2 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SkipTests' started at <DATE>.
+    ✖ SkipTests testSkipAfterFailure], failed - failed before skipping
+    ✖ SkipTests testSkipAfterFailure], failed - failed before skipping
+    ⊘ SkipTests testSkip] (<T> seconds)
+    ⊘ SkipTests testSkipUnless] (<T> seconds)
+    ✔ SkipTests testSkipIfFalse] (<T> seconds)
+    ⊘ SkipTests testSkipIf] (<T> seconds)
+    ⊘ SkipTests testSkipNoMessage] (<T> seconds)
+Test Suite 'SkipTests' failed at <DATE>.
+Executed 7 tests, with 6 tests skipped and 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'AssertionTests' started at <DATE>.
+    ✔ AssertionTests testAllPass] (<T> seconds)
+Test Suite 'AssertionTests' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' failed at <DATE>.
+Executed 10 tests, with 6 tests skipped and 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+Executed 10 tests, with 6 tests skipped and 3 failures (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

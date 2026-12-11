@@ -1,0 +1,26 @@
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: debugger version lookup failed for path '<nil>': noURL
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDELaunchParametersSnapshot: no debugger version
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> elapsed -- Testing started completed.
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- start
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- end
+Failing tests:
+	UIQueryTests.testMultipleMatchesFails()
+	UIQueryTests.testNoMatchFails()
+	UIQueryTests.testWaitFails()
+
+** TEST EXECUTE FAILED **
+

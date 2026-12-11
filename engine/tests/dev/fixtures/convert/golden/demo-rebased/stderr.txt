@@ -1,0 +1,7 @@
+warning: https://example.com/branchy.git is pinned to branch 'main': the build follows the branch head, not the Package.resolved commit abc123de that Xcode built
+warning: exact version requirement without a version for https://example.com/noversion.git; skipped
+warning: wrote a minimal Info.plist from INFOPLIST_KEY_* settings; review it before shipping
+warning: DemoWidget: 1 file(s) shared from other targets' synced folders added, e.g. shared/WidgetShared.swift
+warning: declared additional packages for modules the target imports through indirect dependencies (Xcode allows this, SwiftPM does not): DemoLib
+warning: DemoWidget Info.plist keeps ['AppIdentifierPrefix'] with $(AppIdentifierPrefix)-style placeholders; fill-team-prefix.py fills them from the signing team before packaging
+warning: DemoWidget Info.plist dropped ['CFBundleExecutable', 'Unknown'] (the first two are set by xtool from the product name and bundleID; the rest use build settings the generator cannot resolve)

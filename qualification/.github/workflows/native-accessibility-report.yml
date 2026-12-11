@@ -1,0 +1,27 @@
+name: Compare observed native UIKit accessibility
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Check known UIKit controls in saved native snapshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/qualification/report-native-accessibility.py "$RUNNER_TEMP/native-accessibility"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: native-uikit-accessibility-comparison
+          path: ${{ runner.temp }}/native-accessibility
+          if-no-files-found: error
+          retention-days: 14

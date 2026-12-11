@@ -1,0 +1,16 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult -enumerate-tests
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [Default] Running tests...
+objc[<PID>]: Class UIAccessibilityLoaderWebShared is implemented in both <RUNTIMEROOT>/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (<ADDR>) and <RUNTIMEROOT>/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (<ADDR>). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =      nans Interface orientation changed to Portrait
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+<build tasks>

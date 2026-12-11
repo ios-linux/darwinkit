@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47478014403",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47478014403/artifacts/15914906666",
+  "qualification": "partial",
+  "host": "Standard GitHub-hosted macOS ARM64",
+  "release_build_seconds": 27.59,
+  "executable_and_dsym_uuid": "925A0B3A-48D8-347E-BB0E-77BA8BF572BE",
+  "original_simulator_process_pid": 15039,
+  "report_pid_and_exception_verified": true,
+  "faulting_function_source_lookup_verified": false,
+  "ubuntu_symbolication_exercised": false
+}

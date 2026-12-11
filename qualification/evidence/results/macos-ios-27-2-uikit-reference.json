@@ -1,0 +1,13 @@
+{
+  "runner": "xcode-27 ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 18 Pro Max",
+  "fixture": "fixtures/x86sim-uikit/Main.m",
+  "compile_and_link_seconds": 3.84,
+  "boot_seconds": 330,
+  "install_seconds": 51,
+  "launch_to_marker_seconds": 20,
+  "marker": "uikit-app-started",
+  "screenshot": "evidence/screenshots/uikit-macos-ios-27-2.png"
+}

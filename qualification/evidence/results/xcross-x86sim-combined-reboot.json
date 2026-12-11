@@ -1,0 +1,13 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "xcode": "27.2 (27B52)",
+  "xcross_version": "2.1.3",
+  "xcross_arm64_iphone_build_seconds": 650.21,
+  "home_wait_seconds": 600.44,
+  "watchdog_restart_after_seconds": 422,
+  "watchdog_diagnostic": "boot stalled (no frame 422 s into the boot): restarting it once",
+  "ring_captures_retained": true,
+  "xcross_device_app_conversion": "skipped after boot failure",
+  "xtool_guest_interaction": "skipped after boot failure"
+}

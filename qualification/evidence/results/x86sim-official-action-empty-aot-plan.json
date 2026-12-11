@@ -1,0 +1,18 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47409293488",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47409293488/artifacts/15882540854",
+  "qualification": "failed",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 build 24B8117",
+  "source_action": "https://github.com/x86sim/x86sim/blob/v0.11.0/action.yml",
+  "input_receipt_verified": true,
+  "runtime_fetch_completed": true,
+  "failing_step": "pre-translated image",
+  "chunks_in_aot_assembly_rebuild_message": 411,
+  "aot_chunks_with_output": 0,
+  "aot_exit_code": 1,
+  "aot_error": "nothing to pre-translate yet",
+  "base_device_creation_attempted": false,
+  "next_configuration": "Use the runtime cache's all scope with a 2048 MiB AOT budget"
+}

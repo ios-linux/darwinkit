@@ -1,0 +1,10 @@
+{
+  "run": "47283672030",
+  "runner": "Two distinct standard Ubuntu 24.04 x86-64 Actions VMs",
+  "runtime": "iOS 27.2 (24B8117)",
+  "authenticated_ready_utc": {"runner_2": "2026-12-04T06:56:19Z", "runner_1": "2026-12-04T07:02:11Z"},
+  "readiness_skew_seconds": 352,
+  "runner_1": "Authenticated guest test, peer marker verification and follow-up UIKit interaction all completed",
+  "runner_2": "Authenticated guest test completed. The peer-ready check timed out before runner 1 published its artifact.",
+  "scope": "Both guest and client paths passed independently. Two-sided barrier interaction remains unverified."
+}

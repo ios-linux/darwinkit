@@ -1,0 +1,92 @@
+[package]
+name = "x86sim-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "x86Sim launcher core: chunked AOT image (static discovery, incremental build), feature toggles, sim control"
+
+[lib]
+name = "x86sim_core"
+path = "src/lib.rs"
+
+# one program: the tools that were programs of their own are its subcommands (x86sim ctl|aot|mcp|serve)
+[[bin]]
+name = "x86sim"
+path = "src/bin/x86sim.rs"
+
+[dependencies]
+# the hub's JSON API types, shared with the page (web/)
+x86sim-hubapi = { path = "../web/hubapi", features = ["schema"] }
+# the documented JSON outputs' JSON Schema (json.rs, docs/schema/), from the types
+schemars = { version = "1", default-features = false, features = ["derive", "std", "indexmap2"] }
+anyhow = "1"
+memmap2 = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+libc = "0.2"
+png = "0.18"
+# Share: the browser stream (x86sim serve): H.264 built from source (no ffmpeg in the AppImage), JPEG fallback,
+# QR codes for the share URL, SHA-1 for the WebSocket handshake
+openh264 = "0.9"
+jpeg-encoder = "0.7"
+qrcode = { version = "0.14", default-features = false }
+sha1_smol = "1"
+# Share audio: Opus (libopus built from source by audiopus_sys and linked statically; tools/launcher/.cargo/config.toml
+# keeps it off the host's pkg-config and lets its CMake build under CMake 4)
+opus = "0.3"
+audiopus_sys = { version = "0.2", features = ["static"] }
+# OCR of frames (snapshot ocr, text in Metal / game / canvas views): pure Rust, models downloaded once (ocr.rs)
+ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten-imageproc = "0.28"
+sha2 = "0.10"
+# Apple Account sign-in (account.rs): SRP-6a (rsa's BigUint, below) with PBKDF2-SHA256 as Apple's sign-in wants, base64
+# for its JSON, and the .xip's zlib table of contents (HTTP stays curl)
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+base64 = "0.23"
+flate2 = "1"
+# Xcode's 3D device models (devicemodel.rs): Apple's .usdz read from the user's own Xcode.xip (never shipped); a pure Rust
+# USD reader and the package's zip (the web page decodes the textures itself)
+openusd = "0.9"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# Unicode normalization: names in the Files app's storage matched in any form (documents.rs), labels compared
+# composed (ax.rs: Foundation hands file names out decomposed)
+unicode-normalization = "0.1"
+# x86sim dev convert: asset symbol names as Swift reads Unicode (letters, numbers, marks, unassigned code points)
+unicode-general-category = "1"
+# x86sim env --file ENV.toml (simenv.rs)
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde", "preserve_order"] }
+# property lists (binary or XML): device preferences, app bundles, Web Inspector messages
+plist = { version = "1", default-features = false, features = ["serde"] }
+# Xcode.xip and its packages (xip.rs): the xar table of contents (the XML reader plist already uses)
+quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
+# the command lines of x86sim's tools (no colour, no suggestions: small)
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# device repath (repath.rs): byte search in the device's files, and its sqlite stores rewritten (SQLite built in, as
+# the binaries link nothing beyond libc / libstdc++)
+memchr = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+# pbzx chunks are xz: Apple Archive (aar.rs), Xcode.xip (xip.rs); a current liblzma built in (xz2 bundled 5.2, 1.7x
+# slower on a .xip)
+liblzma = { version = "0.4", features = ["static"] }
+# x86sim test (xctest/): the .xcresult bundle's objects (zstd frames named by their BLAKE2b-512), XCTest's log lines,
+# launch environments in their order, an .xctestrun's arguments split as a shell does
+zstd = { version = "0.13", default-features = false }
+blake2 = "0.10"
+regex-lite = "0.1"
+indexmap = { version = "2", features = ["serde"] }
+shlex = "1"
+# one logging layer for every binary (log.rs): tracing's macros and spans; the subscriber's registry only (its own
+# lines and JSON are log.rs's: no fmt, ansi, regex filter or json features)
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+# x86sim dev ship (dev/ship/): signing identities and App Store profiles (RSA keys, X.509 certificates and requests,
+# CMS), the App Store Connect API's ES256 tokens, MD5 for its upload checksums and the App Shortcuts model's name,
+# and Apple's LZFSE (the reference C encoder, byte for byte what Xcode writes) for the App Shortcuts archive
+rsa = { version = "0.9", default-features = false, features = ["std", "sha2", "pem"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8", "pem", "std"] }
+x509-cert = { version = "0.2", default-features = false, features = ["pem", "std"] }
+cms = { version = "0.2", default-features = false, features = ["std"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+md-5 = { version = "0.10", default-features = false }
+lzfse = "0.2"

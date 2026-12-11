@@ -1,0 +1,39 @@
+---
+name: ios-build-and-run-on-linux
+description: Build iOS applications (SwiftPM/xtool, Xcodeproj, KMP/Compose Multiplatform, Objective-C/C/Rust), sign .app/.ipa bundles with rcodesign, and boot/run/test/screenshot them headlessly inside x86sim on ubuntu-24.04 GitHub Actions runners.
+---
+
+# `ios-build-and-run-on-linux` — Build, Sign & Run iOS Apps Headlessly on Linux
+
+Use this skill whenever building an iOS app (`arm64-apple-ios-simulator` or `arm64-apple-ios`), signing it on Linux, or booting/running/testing it headlessly inside `x86sim` on `ubuntu-24.04`.
+
+## 1. Strict Rules
+- **100% Free Ubuntu Runners (`ubuntu-24.04`):** Execute all iOS cross-builds and `x86sim` simulator runs on `ubuntu-24.04` — zero macOS runners and zero local host builds/simulators.
+- **Public Zero-Auth Toolchain Only:** Pull `xtool` and `x86sim` via `ios-linux/ios-on-linux/actions/setup-toolchain@main` (public GitHub Releases with `SHA256SUMS` verification — never org-private GHCR packages).
+- **Strict Issue-Reporting Rule:** Report all `xtool`, `x86sim`, `mtlvk`, or workflow issues **ONLY** at `https://github.com/ios-linux/ios-on-linux/issues`. **NEVER** file issues on external upstream repositories (such as `xtool-org/xtool`).
+- **Scrub Apple Inputs:** Always wipe temporary `Xcode.app` / `XcodeSystemResources.pkg` / `applesim` directories and `.p12` files in `if: always()`.
+
+## 2. Step-by-Step Workflow
+
+### A. Build & Sign iOS App on Ubuntu 24.04
+1. Install `xtool` + `rcodesign` (and `x86sim` if using `x86sim dev xcodebuild` or running tests) via `actions/setup-toolchain@main`.
+2. Provision the slim Xcode SDK (`actions/setup-apple-sdk@main`, `platform: ios-simulator` or `ios`, `sdk_mode: xcode-archive`, `xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}`).
+3. Build for your stack:
+   - **SwiftPM / `xtool.yml`:** `TERM=dumb xtool dev build --triple arm64-apple-ios-simulator` (or `arm64-apple-ios`).
+   - **Xcode `.xcodeproj` / `.xcworkspace`:** `x86sim dev xcodebuild -workspace App.xcworkspace -scheme App -sdk iphonesimulator build`.
+   - **KMP / Compose Multiplatform:** Build `iosSimulatorArm64` / `iosArm64` / `iosX64` framework via `kotlin-linux-apple` (set `XTOOL_KONAN_TARGET` to one of `ios_simulator_arm64`, `ios_arm64`, `ios_x64` per invocation; `ios_x64` uses the iPhoneSimulator SDK and is verified at link/Mach-O level only, since x86sim executes arm64 simulator binaries), then link/package via `xtool` (`export XTOOL_CASE_INSENSITIVE_SOURCESETS=1` if source sets mix case).
+4. Sign with `rcodesign sign MyApp.app` (ad-hoc) or `rcodesign sign --p12-file cert.p12 --p12-password "$APPLE_P12_PASSWORD" MyApp.app`.
+
+### B. Boot & Run Headlessly in `x86sim` on Ubuntu 24.04
+1. Prepare the Ubuntu host: install `mesa-vulkan-drivers` (Lavapipe) and temporarily allow unprivileged user namespaces (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, restore in `if: always()`).
+2. Export headless CI flags:
+   - `X86SIM_DATA=/mnt/x86sim/data`, `X86SIM_CACHE=/mnt/x86sim/cache`, `X86SIM_APPLESIM=/mnt/x86sim/data/applesim`
+   - `X86SIM_NO_AUTO_AOT=1`, `X86SIM_APP_AOT=0`, `A64_BOOTWATCH=0`, `A64_DROP=com.apple.PosterBoard`
+   - Optional PassKit / daemon flags: `X86SIM_ENABLE_PASSKIT=1` (or `x86sim start <device> --passkit`), `X86SIM_KEEP_DAEMONS=passd,financed`.
+3. Stage Apple simulator support (`x86sim ctl xip applesim XcodeSystemResources.pkg --out "$X86SIM_APPLESIM"`) and fetch the runtime (`x86sim runtime fetch 24B8117`).
+4. Run [`scripts/run-x86sim-ci.sh`](scripts/run-x86sim-ci.sh) (or invoke `.github/workflows/run-ios-x86sim.yml@main`) to boot (`1x` Fast CI or `fast` `2x` Retina), install, launch, run taps/assertions, capture stdout/stderr/`os_log`/screenshots plus this run's crash reports, and shut down cleanly. Crash reports go through [`scripts/collect-x86sim-crashes.sh`](scripts/collect-x86sim-crashes.sh): only reports newer than a marker touched before `launch`, never x86sim's bundled DemoApp fixtures, classified as `app` or `other` in `crash-reports/summary.tsv`. Set `X86SIM_FAIL_ON_APP_CRASH=1` (or the workflow's `fail_on_app_crash: true`) to fail on an app crash.
+
+## 3. Included Resources
+- Full `x86sim` CLI & debugging reference: [`references/x86sim-cli-reference.md`](references/x86sim-cli-reference.md)
+- End-to-end build + run workflow template: [`templates/ios-build-and-run.yml`](templates/ios-build-and-run.yml)
+- Headless CI runner script: [`scripts/run-x86sim-ci.sh`](scripts/run-x86sim-ci.sh)

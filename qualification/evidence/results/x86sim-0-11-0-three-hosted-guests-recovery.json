@@ -1,0 +1,64 @@
+{
+  "run": "47330675226",
+  "source_commit": "cabc5de46230441ce6869be4466d91e0b59a8ff4",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "0.11.0",
+  "result": "verified",
+  "standard_ubuntu_runners": 3,
+  "guests_per_runner": 1,
+  "runner_1_and_2_overlap_seconds": 0.318754,
+  "all_three_interactions_overlapped": false,
+  "runner_1_recovery": {
+    "start_utc": "2026-12-04T12:22:20.880356+00:00",
+    "reason": "fixture_absent_from_native_snapshot",
+    "ready_utc": "2026-12-04T12:22:24.304917+00:00",
+    "recovered_count": 0
+  },
+  "runners": [
+    {
+      "slot": 1,
+      "runner_hash": "db8acacbb33b2695bb4b19b24c396bb161c1a2a1e4ee3dc8a9166166161f59d5",
+      "source_hash": "89c7cc7c2c6207d7097b925577847e7ab1e663e24040330b210b72bc1d1e60c2",
+      "guest_ready_at": "2026-12-04T12:17:33Z",
+      "fixture_state": "native-ready",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47330675226/artifacts/15840986400",
+      "home_wait_seconds": 312.28,
+      "interaction": "Qualification count: 0 -> 1",
+      "earliest_start_utc": "2026-12-04T12:23:49+00:00",
+      "started_utc": "2026-12-04T12:23:49.076274+00:00",
+      "finished_utc": "2026-12-04T12:23:49.516576+00:00",
+      "tap_seconds": 0.29,
+      "screenshot_seconds": 0.1492
+    },
+    {
+      "slot": 2,
+      "runner_hash": "e5ee4586ed2f94920e51d3e1cb7c0c0144a6f4f7984795730ea8c3359a53c3cd",
+      "source_hash": "89c7cc7c2c6207d7097b925577847e7ab1e663e24040330b210b72bc1d1e60c2",
+      "guest_ready_at": "2026-12-04T12:13:20Z",
+      "fixture_state": "native-ready",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47330675226/artifacts/15840671573",
+      "home_wait_seconds": 212.21,
+      "interaction": "Qualification count: 0 -> 1",
+      "earliest_start_utc": "2026-12-04T12:23:49+00:00",
+      "started_utc": "2026-12-04T12:23:49.045155+00:00",
+      "finished_utc": "2026-12-04T12:23:49.395028+00:00",
+      "tap_seconds": 0.241,
+      "screenshot_seconds": 0.1086
+    },
+    {
+      "slot": 3,
+      "runner_hash": "1946f73cbafdff550666ff17d7a9630272f79288cae88c6d0ac598c5c2be35a9",
+      "source_hash": "89c7cc7c2c6207d7097b925577847e7ab1e663e24040330b210b72bc1d1e60c2",
+      "guest_ready_at": "2026-12-04T12:22:09Z",
+      "fixture_state": "native-ready",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47330675226/artifacts/15840282896",
+      "home_wait_seconds": 352.39,
+      "interaction": "Qualification count: 0 -> 1",
+      "earliest_start_utc": "2026-12-04T12:23:49+00:00",
+      "started_utc": "2026-12-04T12:23:55.234531+00:00",
+      "finished_utc": "2026-12-04T12:23:57.740237+00:00",
+      "tap_seconds": 1.958,
+      "screenshot_seconds": 0.547
+    }
+  ]
+}

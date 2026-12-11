@@ -1,0 +1,42 @@
+--- a/packages/xcross/lib/src/target/simulator/runtime/build_features.dart
++++ b/packages/xcross/lib/src/target/simulator/runtime/build_features.dart
+@@ -2,8 +2,10 @@
+ import 'package:darwin_sdk_kit/target/simulator/simulator_target.dart';
+ import 'package:meta/meta.dart';
+ import 'package:xcross/src/shared/compose/build/compose_pack_operation.dart';
++import 'package:xcross/src/shared/compose/compose_simulator_signing.dart';
+ import 'package:xcross/src/shared/compose/toolchain/compose_toolchain_resolver.dart';
+ import 'package:xcross/src/shared/flutter/flutter_build_runtime.dart';
++import 'package:xcross/src/shared/runtime/compose_simulator_capability.dart';
+ import 'package:xcross/src/shared/runtime/xcross_runtime.dart';
+ import 'package:xcross/src/shared/swiftpm/package_builder.dart';
+ import 'package:xcross/src/target/shared/compose/compose_target.dart';
+@@ -29,7 +31,7 @@
+   );
+   late final ComposeTarget<T> _composeTarget = _resolveComposeTarget();
+   ComposeTarget<T> _resolveComposeTarget() {
+-    final signing = runtime.composeSimulatorCapability.requireSigning();
++    final signing = _DeferredComposeSimulatorSigning(runtime.composeSimulatorCapability);
+     return SimulatorComposeTarget(
+       target,
+       runtime.composeHostProvider.resolve(),
+@@ -61,3 +63,19 @@
+         cacheRoot: runtime.config.roots?.konanData,
+       );
+ }
++
++// Framework-only builds never call finishBundle. Resolve the original host
++// signing capability only when an assembled application has to be signed.
++final class _DeferredComposeSimulatorSigning<T extends PlatformHostInterface>
++    implements ComposeSimulatorSigning<T> {
++  const _DeferredComposeSimulatorSigning(this.capability);
++
++  final ComposeSimulatorCapability<T> capability;
++
++  @override
++  T get host => capability.host;
++
++  @override
++  Future<void> signBundle(String appPath) =>
++      capability.requireSigning().signBundle(appPath);
++}

@@ -1,0 +1,12 @@
+{
+  "run": "47336639822",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47336639822/artifacts/15843121904",
+  "source_commit": "4d1de1949c21c0273b3f6b82a54555c6668176c4",
+  "runner": "standard macOS ARM64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "result": "failed",
+  "stage": "native AXe initial screenshot hierarchy capture",
+  "startup_capture_attempts": 2,
+  "configured_describe_ui_timeout_seconds": 10,
+  "input_attempted": false
+}

@@ -1,0 +1,31 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47451787531",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47451787531/artifacts/15904609440",
+  "qualification": "partial",
+  "workflow_conclusion": "failure",
+  "host": "Standard Ubuntu 24.04 x86-64, x86Sim v0.11.0, Swift Build, iOS 27.2 build 24B8117",
+  "source_manifest_sha256": "ab7bc11e29cb3c4a2892acc1a118b2975a93a734c86afe3684ffe56da4e66334",
+  "identical_fixture_to_passing_apple_reference": true,
+  "apple_reference": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453588460",
+  "test_plan_format_version": 2,
+  "configurations": ["Retry", "Stable"],
+  "swift_build_exit": 0,
+  "swift_build_seconds": 70.02,
+  "hosted_job_occupancy_seconds": 2549,
+  "stable_selection": {
+    "test": "testPlanSelectionAndRetry",
+    "result": "passed",
+    "case_seconds": 23.543,
+    "command_seconds": 163.84
+  },
+  "retry_selection": {
+    "command_seconds": 128.28,
+    "attempts": [
+      {"iteration": 1, "result": "failed", "assertion": "QUALIFICATION_PLAN_FIRST_ATTEMPT", "case_seconds": 2.176},
+      {"iteration": 2, "result": "passed", "case_seconds": 0.849}
+    ],
+    "fixture_markers_and_process_relaunch_assertions_passed": true
+  },
+  "qualification_harness_failure": "The shell returned exit 1 in its post-test runner-container check after native JUnit and structured results passed. The check emitted no path or PID summary.",
+  "follow_up_witness": "Read both launch PIDs from x86Sim's structured retry records after validating the exact in-guest assertions."
+}

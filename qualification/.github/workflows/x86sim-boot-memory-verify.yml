@@ -1,0 +1,185 @@
+name: Verify x86Sim Boot Memory Bounds (Issue #13)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: GHCR x86Sim CI AppImage ref
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Verify cold boot pre-overlay memory & native XPC extraction (Ubuntu 16 GB)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CI_IMAGE: ${{ inputs.image_ref || 'ghcr.io/ios-linux/qualification-x86sim-ci:main' }}
+      QUALIFICATION_IOS_BUILD: '24B8117'
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_CI_DIR: /mnt/x86sim/ci
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      LP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: ecfaf51826818241ed52a45e225804d72127bbd9
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Prepare Ubuntu runner dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/boot-mem-evidence"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
+            iproute2 mesa-vulkan-drivers unzip
+          bash scripts/setup/x86sim-userns.sh
+          free -m
+          nproc
+
+      - name: Pull & install x86Sim CI AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io || true' EXIT
+          digest=$(oras resolve "$CI_IMAGE")
+          pkg="${CI_IMAGE%%[:@]*}@$digest"
+          python3 scripts/qualification/run-capabilities-qualify.py install \
+            --out "$RUNNER_TEMP/boot-mem-evidence" --image "$pkg" \
+            --installer "$PWD/.deps/x86sim/ci/x86sim-ci.sh"
+          oras logout ghcr.io || true
+          trap - EXIT
+          rm -f "$X86SIM_CI_DIR/x86sim.AppImage"
+
+      - name: Fetch Apple simulator inputs and iOS runtime
+        timeout-minutes: 30
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          stage=$(mktemp -d /mnt/x86sim/apple-input.XXXXXX)
+          trap 'rm -rf "$stage"' EXIT
+          (
+            cd "$stage"
+            bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+            unset PACKAGE_AGE_IDENTITY GH_TOKEN
+            unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+            sha256sum --check package.sha256
+            x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          )
+          rm -rf "$stage"
+          x86sim runtime fetch "$QUALIFICATION_IOS_BUILD"
+
+      - name: Run cold x86sim start with 1s memory & top-RSS sampler
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/boot-mem-evidence"
+          x86sim device create --model "iPhone 17 Pro" --ios "$QUALIFICATION_IOS_BUILD" ci-dev
+          x86sim fidelity ci-dev 1x
+
+          (
+            while true; do
+              ts=$(date -u +%H:%M:%S.%2N)
+              mem=$(awk '
+                /^MemAvailable:/ {avail=int($2/1024)}
+                /^AnonPages:/    {anon=int($2/1024)}
+                /^Shmem:/        {shmem=int($2/1024)}
+                /^Cached:/       {cached=int($2/1024)}
+                /^SwapTotal:/    {st=int($2/1024)}
+                /^SwapFree:/     {sf=int($2/1024)}
+                END {printf "avail=%dM anon=%dM shmem=%dM cached=%dM swap=%dM", avail, anon, shmem, cached, st-sf}
+              ' /proc/meminfo)
+              top=$(ps -eo comm=,rss= --sort=-rss | head -n 4 | awk '{printf "%s%s:%dM", (NR>1?",":""), $1, int($2/1024)}')
+              printf '%s [mem] %s load=%s top=%s\n' "$ts" "$mem" "$(cut -d' ' -f1-3 /proc/loadavg)" "$top" | tee -a "$out/mem-trace.log"
+              sleep 1
+            done
+          ) &
+          mon_pid=$!
+          (sudo dmesg -w --time-format iso 2>&1 | grep --line-buffered -E 'overlayfs|oom|Killed process' | sed -u 's/^/[kmsg] /' | tee -a "$out/kmsg.log") &
+          kmsg_pid=$!
+          cleanup() {
+            kill "$mon_pid" "$kmsg_pid" 2>/dev/null || true
+            x86sim --phone ci-dev stop >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          echo "=== starting ci-dev at $(date -u +%H:%M:%S.%2N) ==="
+          timeout 300 x86sim start ci-dev --wait 120
+          timeout 900 x86sim --phone ci-dev wait home 900
+          echo "=== home reached at $(date -u +%H:%M:%S.%2N) ==="
+
+          kill "$mon_pid" "$kmsg_pid" 2>/dev/null || true
+          wait "$mon_pid" "$kmsg_pid" 2>/dev/null || true
+
+          echo "=== boot.log XPC extraction lines ==="
+          boot_log=$(find "$X86SIM_CACHE" "$X86SIM_DATA" -maxdepth 3 -name '*boot*ci-dev*.log' 2>/dev/null | head -n 1 || true)
+          test -n "$boot_log"
+          cp "$boot_log" "$out/boot.log"
+          grep -E 'extracted |extracting |falling back to ipsw|XPC frameworks|mtlvk up' "$boot_log" || true
+
+          # Assert native extraction ran for Metal and never fell back to ipsw
+          grep -Fq 'extracted /System/Library/Frameworks/Metal.framework/Metal from the dyld cache' "$boot_log"
+          if grep -Fq 'falling back to ipsw' "$boot_log"; then
+            echo "::error::Native dyld cache extraction unexpectedly fell back to ipsw"
+            exit 1
+          fi
+          if grep -Fq 'ipsw:' "$out/mem-trace.log"; then
+            echo "::error::ipsw process observed during x86sim start"
+            exit 1
+          fi
+
+          # Compute pre-overlay and overall peak anon memory during boot
+          python3 - "$out/mem-trace.log" "$out/kmsg.log" <<'PY'
+          import re, sys
+          mem_lines = open(sys.argv[1]).read().splitlines()
+          kmsg_lines = open(sys.argv[2]).read().splitlines()
+          overlay_ts = None
+          for l in kmsg_lines:
+              m = re.search(r'T(\d\d:\d\d:\d\d)', l)
+              if 'overlayfs' in l and m:
+                  overlay_ts = m.group(1)
+                  break
+          pre_anon, all_anon, min_avail, max_swap = [], [], [], []
+          for l in mem_lines:
+              tm = re.match(r'^(\d\d:\d\d:\d\d)', l)
+              am = re.search(r'anon=(\d+)M', l)
+              vm = re.search(r'avail=(\d+)M', l)
+              sm = re.search(r'swap=(\d+)M', l)
+              if not (tm and am and vm and sm):
+                  continue
+              t, a, v, s = tm.group(1), int(am.group(1)), int(vm.group(1)), int(sm.group(1))
+              all_anon.append(a)
+              min_avail.append(v)
+              max_swap.append(s)
+              if overlay_ts is None or t <= overlay_ts:
+                  pre_anon.append(a)
+          print(f"overlay_ts={overlay_ts}")
+          print(f"pre_overlay_peak_anon_mb={max(pre_anon) if pre_anon else -1}")
+          print(f"overall_peak_anon_mb={max(all_anon) if all_anon else -1}")
+          print(f"min_avail_mb={min(min_avail) if min_avail else -1}")
+          print(f"max_swap_mb={max(max_swap) if max_swap else -1}")
+          assert pre_anon and max(pre_anon) < 2048, f"Pre-overlay AnonPages exceeded 2048 MB: {max(pre_anon)} MB"
+          PY

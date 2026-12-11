@@ -1,0 +1,19 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47348905965",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47348905965/artifacts/15848922636",
+  "result": "failed",
+  "source_commit": "d06a7ec",
+  "ocr_engine": "Tesseract 5.5.4",
+  "native_host_button_tapped": true,
+  "preview_read_from_real_screenshot": true,
+  "target_fragments": [
+    "Qualifc",
+    "tion"
+  ],
+  "correct_neighbor_labels": [
+    "Reminders",
+    "More"
+  ],
+  "extension_selected": false,
+  "upscaled_ocr_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47351597063"
+}

@@ -1,0 +1,275 @@
+name: Keychain & securityd discriminating probe (Ubuntu x86Sim)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: GHCR x86Sim CI AppImage ref
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+
+permissions: {}
+
+jobs:
+  probe:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Compare unsigned vs ad-hoc vs entitlement-signed Keychain on Ubuntu x86Sim
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CI_IMAGE: ${{ inputs.image_ref || 'ghcr.io/ios-linux/qualification-x86sim-ci:main' }}
+      QUALIFICATION_IOS_BUILD: '24B8117'
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_CI_DIR: /mnt/x86sim/ci
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: 525a8f4062a2ec425b11e1e157639d837576c731
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Prepare Ubuntu runner dependencies
+        run: |
+          mkdir -p "$RUNNER_TEMP/keychain-evidence"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
+            clang-18 llvm-18 zstd unzip
+          bash scripts/setup/x86sim-userns.sh
+
+      - name: Pull & install cached x86Sim CI AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io || true' EXIT
+          digest=$(oras resolve "$CI_IMAGE")
+          pkg="${CI_IMAGE%%[:@]*}@$digest"
+          python3 scripts/qualification/run-capabilities-qualify.py install \
+            --out "$RUNNER_TEMP/keychain-evidence" --image "$pkg" \
+            --installer "$PWD/.deps/x86sim/ci/x86sim-ci.sh"
+          oras logout ghcr.io || true
+          trap - EXIT
+          rm -f "$X86SIM_CI_DIR/x86sim.AppImage"
+
+      - name: Fetch persistent encrypted Xcode SDK & build control and production-shaped Keychain probes on Ubuntu
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          stage=$(mktemp -d /mnt/x86sim/apple-input.XXXXXX)
+          xcode_dir=$(mktemp -d /mnt/x86sim/xcode-sdk.XXXXXX)
+          work=$(mktemp -d "$RUNNER_TEMP/kc-build.XXXXXX")
+          trap 'rm -rf "$stage" "$xcode_dir" "$work"' EXIT
+          (
+            cd "$stage"
+            bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+            unset PACKAGE_AGE_IDENTITY GH_TOKEN
+            unzip -q artifact.zip XcodeSystemResources.pkg package.sha256 xcode-sdk-input.tar.zst sdk.sha256
+            sha256sum --check package.sha256 sdk.sha256
+            x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+            mkdir -m 700 "$xcode_dir/Xcode.app"
+            tar --warning=no-unknown-keyword --zstd -xf xcode-sdk-input.tar.zst -C "$xcode_dir/Xcode.app"
+          )
+          sdk="$xcode_dir/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.2.sdk"
+          bash scripts/setup/xtool-linker.sh "$work/toolset"
+          clang-18 -target arm64-apple-ios17.0-simulator -isysroot "$sdk" \
+            -iframework "$sdk/System/Library/SubFrameworks" -fobjc-arc \
+            -c fixtures/keychain-probe/KeychainProbe.m -o "$work/KeychainProbe.o"
+
+          build_variant() {
+            local name=$1; shift
+            local app="$RUNNER_TEMP/variants/$name/KeychainProbe.app"
+            mkdir -p "$app"
+            cp fixtures/keychain-probe/Info.plist "$app/"
+            "$work/toolset/bin/ld64.lld" -arch arm64 -platform_version ios-simulator 17.0 27.2 \
+              -syslibroot "$sdk" -framework Foundation -framework UIKit -framework Security \
+              -lobjc -lSystem "$@" -o "$app/KeychainProbe" "$work/KeychainProbe.o"
+            llvm-objdump-18 --macho --private-headers "$app/KeychainProbe" \
+              > "$RUNNER_TEMP/keychain-evidence/$name-macho.txt"
+          }
+
+          # 1. Unsigned (simulates CODE_SIGNING_ALLOWED=NO without ad-hoc signature)
+          build_variant unsigned -no_adhoc_codesign
+          if grep -q LC_CODE_SIGNATURE "$RUNNER_TEMP/keychain-evidence/unsigned-macho.txt"; then exit 1; fi
+          # 2. Ad-hoc signed WITHOUT entitlements
+          build_variant adhoc-no-entitlements -adhoc_codesign
+          # 3. Ad-hoc signed WITH KeychainSimulator.entitlements (__TEXT,__entitlements)
+          build_variant adhoc-with-entitlements -adhoc_codesign \
+            -sectcreate __TEXT __entitlements "$PWD/fixtures/xtool-probe/KeychainSimulator.entitlements"
+
+          kira=KIRATEST00.dev.kira.app.uitest
+          vault=PVTEST0000.com.passvault.ios.debug
+          for variant in kirabot passvault; do
+            group=$kira
+            foreign=$vault
+            if [[ "$variant" == passvault ]]; then group=$vault; foreign=$kira; fi
+            bundle=$(awk '$1 == "bundleID:" && !/^ / {print $2}' "integrations/option-a/$variant/xtool.yml")
+            [[ "$bundle" == "${group#*.}" ]]
+            app="$RUNNER_TEMP/variants/$variant/KeychainProbe.app"
+            ent="$work/$variant.entitlements"
+            python3 - "$group" "$ent" <<'PY'
+          import plistlib, sys
+          from pathlib import Path
+          group, path = sys.argv[1:]
+          Path(path).write_bytes(plistlib.dumps({"application-identifier": group, "keychain-access-groups": [group]}))
+          PY
+            build_variant "$variant" -adhoc_codesign -sectcreate __TEXT __entitlements "$ent"
+            python3 scripts/qualification/check-storage-entitlements.py "$app/KeychainProbe" "$ent" section \
+              > "$RUNNER_TEMP/keychain-evidence/$variant-entitlements.json"
+            python3 - "$app/Info.plist" "$bundle" "$group" "$foreign" <<'PY'
+          import plistlib, sys
+          from pathlib import Path
+          path, bundle, group, foreign = sys.argv[1:]
+          info = plistlib.loads(Path(path).read_bytes())
+          info.update(CFBundleIdentifier=bundle, ProbeGroup=group, ProbeForeignGroup=foreign)
+          Path(path).write_bytes(plistlib.dumps(info))
+          PY
+          done
+
+      - name: Fetch iOS 27.2 runtime
+        timeout-minutes: 35
+        run: bash scripts/qualification/x86sim-fetch-runtime.sh "$RUNNER_TEMP/keychain-evidence" "$QUALIFICATION_IOS_BUILD"
+
+      - name: Run control and production-shaped Keychain variants on x86Sim and record exact OSStatus + securityd state
+        timeout-minutes: 35
+        run: |
+          evidence="$RUNNER_TEMP/keychain-evidence"
+          x86sim device create --model 'iPhone 17 Pro' --ios "$QUALIFICATION_IOS_BUILD" kc-dev
+          x86sim fidelity kc-dev fast
+          dev_root=$(x86sim device path kc-dev)
+          export X86SIM_OSLOG=securityd
+          export X86SIM_OSLOG_DIR="/Volumes/SystemRoot$dev_root/data/var/log"
+          timeout 300 x86sim start kc-dev --wait 120 2>&1 | tee "$evidence/boot.txt"
+          timeout 620 x86sim --phone kc-dev wait home 600 2>&1 | tee "$evidence/home.txt"
+
+          for variant in unsigned adhoc-no-entitlements adhoc-with-entitlements; do
+            echo "=== VARIANT: $variant ==="
+            out="$evidence/$variant"
+            mkdir -p "$out"
+            x86sim --phone kc-dev uninstall org.ioslinuxqualification.xtool >/dev/null 2>&1 || true
+            if ! x86sim --phone kc-dev install "$RUNNER_TEMP/variants/$variant/KeychainProbe.app" >"$out/install.log" 2>&1; then
+              cat "$out/install.log"
+              continue
+            fi
+            bundle=org.ioslinuxqualification.xtool
+            container=$(timeout 20 x86sim --phone kc-dev get_app_container "$bundle" data 2>"$out/container.err") || container=''
+            # Keep the console attached while the app starts. Poll for its atomic report concurrently.
+            timeout 130 x86sim --phone kc-dev launch --terminate-running-process --oslog --console "$bundle" >"$out/launch.log" 2>&1 &
+            console=$!
+            for _ in $(seq 1 120); do
+              if [[ -n "$container" && -s "$container/Documents/keychain.json" ]]; then
+                cp "$container/Documents/keychain.json" "$out/keychain.json"
+                break
+              fi
+              if grep -q '^KEYCHAIN_PROBE_JSON=' "$out/launch.log"; then
+                break
+              fi
+              kill -0 "$console" 2>/dev/null || break
+              sleep 1
+            done
+            timeout 15 x86sim --phone kc-dev logs "$bundle" >"$out/app.log" 2>&1 || true
+            x86sim --phone kc-dev terminate org.ioslinuxqualification.xtool >/dev/null 2>&1 || true
+            status=0
+            wait "$console" || status=$?
+            echo "$status" > "$out/launch.exit"
+            if [[ ! -s "$out/keychain.json" ]]; then
+              sed -n 's/^KEYCHAIN_PROBE_JSON=//p' "$out/launch.log" | tail -1 > "$out/keychain.json"
+            fi
+            if [[ -s "$out/keychain.json" ]]; then
+              cat "$out/keychain.json"
+            else
+              echo "MISSING keychain.json for variant=$variant (container=$container)"
+              tail -n 40 "$out/launch.log" || true
+            fi
+          done
+
+          for variant in kirabot passvault; do
+            out="$evidence/$variant"
+            mkdir -p "$out"
+            bundle=$(awk '$1 == "bundleID:" && !/^ / {print $2}' "integrations/option-a/$variant/xtool.yml")
+            timeout 60 x86sim --phone kc-dev install "$RUNNER_TEMP/variants/$variant/KeychainProbe.app"
+            container=$(timeout 20 x86sim --phone kc-dev get_app_container "$bundle" data)
+            [[ -n "$container" && -d "$container" ]]
+            for phase in write reopen; do
+              receipt="$container/Documents/$phase.json"
+              [[ ! -e "$receipt" ]]
+              timeout 130 x86sim --phone kc-dev launch --terminate-running-process --console "$bundle" > /dev/null 2>&1 &
+              console=$!
+              for _ in $(seq 1 120); do
+                [[ -s "$receipt" ]] && break
+                kill -0 "$console" 2>/dev/null || break
+                sleep 1
+              done
+              timeout 20 x86sim --phone kc-dev terminate "$bundle"
+              wait "$console" || true
+              cp "$receipt" "$out/$phase.json"
+            done
+          done
+
+          # Capture non-sensitive guest securityd/keychain directory status
+          # Include daemon job/oslog output and native crash/exit reports when emitted.
+          (cd "$dev_root/data" && find var/log Library/Logs -type f -iname '*securityd*' \
+            -exec cp --parents -t "$evidence" -- {} +) || true
+          translator="$X86SIM_CACHE/a64prefix-kc-dev/private/var/tmp/x86sim-a64"
+          if [[ -d "$translator" ]]; then
+            mkdir -p "$evidence/translator"
+            find "$translator" -maxdepth 1 -type f -iname '*securityd*' \
+              -exec cp -t "$evidence/translator" -- {} +
+          fi
+          ls -la "$dev_root/data/Library/Keychains" > "$evidence/keychains-dir.txt" 2>&1 || true
+          timeout 30 x86sim stop kc-dev >/dev/null 2>&1 || true
+          for variant in unsigned adhoc-no-entitlements adhoc-with-entitlements; do
+            status=-34018
+            if [[ "$variant" == adhoc-with-entitlements ]]; then status=0; fi
+            jq -e --argjson status "$status" '(.cases | map(.explicitGroup) == [false,true]) and
+              all(.cases[]; [.add,.read,.update,.delete] | all(. == $status))' "$evidence/$variant/keychain.json" >/dev/null
+          done
+
+          for variant in kirabot passvault; do
+            python3 scripts/qualification/verify-keychain-relaunch.py "$evidence/$variant" "$evidence/$variant-entitlements.json"
+          done
+
+      - name: Restore runner settings & upload evidence
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          if command -v x86sim >/dev/null; then
+            timeout 30 x86sim stop kc-dev >/dev/null 2>&1 || true
+          fi
+          applesim="$X86SIM_APPLESIM"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            /mnt/x86sim/apple-input.* /mnt/x86sim/xcode-sdk.* "$RUNNER_TEMP"/kc-build.*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: x86sim-keychain-probe
+          path: ${{ runner.temp }}/keychain-evidence
+          if-no-files-found: warn
+          retention-days: 14

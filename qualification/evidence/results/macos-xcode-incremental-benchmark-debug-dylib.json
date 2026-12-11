@@ -1,0 +1,58 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47351223281",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47351223281/artifacts/15849593298",
+  "result": "partial",
+  "source_commit": "b4199dd",
+  "xcode": "27.2 (27B52)",
+  "host": "standard macOS ARM64",
+  "stages": [
+    {
+      "stage": "clean-debug",
+      "configuration": "Debug",
+      "seconds": "23.04",
+      "swift_or_link_log_lines": "6",
+      "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+      "binary_sha256": "17e28344127da780b25838eb5e4947ccac420f455e9bf0f29a9a8e55f6965e3a",
+      "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030"
+    },
+    {
+      "stage": "no-change",
+      "configuration": "Debug",
+      "seconds": "2.11",
+      "swift_or_link_log_lines": "0",
+      "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+      "binary_sha256": "17e28344127da780b25838eb5e4947ccac420f455e9bf0f29a9a8e55f6965e3a",
+      "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030"
+    },
+    {
+      "stage": "swift-change",
+      "configuration": "Debug",
+      "seconds": "4.43",
+      "swift_or_link_log_lines": "5",
+      "source_sha256": "cdacdbd587bc8dd7bd3e9d7292d9e60dbbdf5a3aab513e0ede5acd9610f977c2",
+      "binary_sha256": "17e28344127da780b25838eb5e4947ccac420f455e9bf0f29a9a8e55f6965e3a",
+      "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030"
+    },
+    {
+      "stage": "resource-change",
+      "configuration": "Debug",
+      "seconds": "2.77",
+      "swift_or_link_log_lines": "0",
+      "source_sha256": "cdacdbd587bc8dd7bd3e9d7292d9e60dbbdf5a3aab513e0ede5acd9610f977c2",
+      "binary_sha256": "17e28344127da780b25838eb5e4947ccac420f455e9bf0f29a9a8e55f6965e3a",
+      "resource_sha256": "93d695f7fe72c1a1d425196d8528920f64fd9860dc8870592127033dd7d500ee"
+    },
+    {
+      "stage": "clean-release",
+      "configuration": "Release",
+      "seconds": "9.36",
+      "swift_or_link_log_lines": "4",
+      "source_sha256": "1709733fe9df2430d55fcf196131b98f527f2e19c95c4019b6490ce16e00937b",
+      "binary_sha256": "e9b40fca7ef5fd4c51c22c63879cafa173120123501cc2fa12d567f36c1445da",
+      "resource_sha256": "cbdf85e016985f9f1e723415a339b9433013e4bbf0d7bddbbcd4c94d82c0d030"
+    }
+  ],
+  "all_build_steps_succeeded": true,
+  "failure": "The assertion compared the unchanged Debug launcher stub. The Swift edit compiled and relinked Qualification.debug.dylib.",
+  "payload_aware_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47351921818"
+}

@@ -1,0 +1,101 @@
+{
+  "errors" : [
+
+  ],
+  "values" : [
+    {
+      "children" : [
+        {
+          "children" : [
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testDeliberateFailure()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testNoHostApp()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testSort()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testString()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "LogicTests"
+            }
+          ],
+          "kind" : "target",
+          "name" : "XCTestDemoLogicTests"
+        },
+        {
+          "children" : [
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testAdd()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testAsyncExpectation()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testDeliberateFailure()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testGreeting()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testSkipped()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "CalcTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testDeliberateThrow()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testRunsInsideHostApp()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "HostTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "completesQuickly()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "failsAfterTwentyFiveSeconds()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "LateSwiftTests"
+            }
+          ],
+          "kind" : "target",
+          "name" : "XCTestDemoTests"
+        }
+      ],
+      "kind" : "plan",
+      "name" : "XCTestDemo"
+    }
+  ]
+}

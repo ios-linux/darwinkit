@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim limits check|gate --json`: may the device start",
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "reasons": {
+      "description": "why not",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "ok",
+    "reasons"
+  ],
+  "title": "Verdict",
+  "type": "object"
+}

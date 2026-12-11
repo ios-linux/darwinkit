@@ -1,0 +1,38 @@
+{
+  "qualification": "failed",
+  "failure_class": "ubuntu-point-tap-no-native-state-change",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462672023",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462672023/artifacts/15910020454",
+  "source_revision": "4129f7ba87d55c2bd9206cf0c4f8edd9bb86ad70",
+  "fixture_source_manifest_sha256": "07ef8a168eb3caf6c09536b30852b520639cd1a3d2ef2af678a69be9856d572e",
+  "matched_apple_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47463032817",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "toolchain": "Patched xcross 2.1.3, Kotlin Gradle plugin 2.2.21 and Kotlin/Native 2.2.20",
+  "job_occupancy_seconds": 2053,
+  "xcross_built_arm64_simulator_app": true,
+  "xcross_framework_and_app_wall_seconds": 580.16,
+  "install_seconds": 12.19,
+  "launch_seconds": 2.56,
+  "native_initial_wait_ms": 20437,
+  "compose_startup_marker": "compose-effect-executed",
+  "authenticated_input": {
+    "command": "pointer.click",
+    "logical_point": [55, 132],
+    "bounds": [24, 118, 63, 28]
+  },
+  "native_control": {
+    "accessibility_id": "embedded-uikit-switch",
+    "role": "switch",
+    "value_before": "0",
+    "value_after": "0",
+    "compose_event_count_before": 0,
+    "compose_event_count_after": 0
+  },
+  "initial_screenshot": {
+    "path": "evidence/screenshots/ubuntu-27-2-compose-uikit-switch-initial.png",
+    "size": [402, 874],
+    "center_rgb": [223, 231, 250],
+    "sha256": "174ad2c93927ff3978f8c6014110d19ab79a0dafc93feb4ca555585b0b057284"
+  }
+}

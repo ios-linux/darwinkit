@@ -1,0 +1,20 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47378514112",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47378514112/artifacts/15864745255"
+  ],
+  "qualification": "failed",
+  "framework_producer_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47370698697",
+  "framework_format": "static arm64 iOS Simulator XCFramework",
+  "archive_bytes": 32033358,
+  "framework_transfer_seconds": 3.48,
+  "archive_and_producer_checksums_verified": true,
+  "failed_phase": "Swift app link",
+  "linker": "ld64.lld through xtool",
+  "observed_linker_flags": [
+    "-all_load",
+    "-framework ComposeProbe"
+  ],
+  "first_duplicate_member": "libskresources.SkAnimCodecPlayer.o",
+  "runtime_executed": false
+}

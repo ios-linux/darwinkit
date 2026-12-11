@@ -1,0 +1,41 @@
+Send touches/keys/buttons to the simulator (host/indigohid, backboardd's virtual HID services).
+x86sim ctl simtouch tap <x> <y>                    device pixels (size from the frame ring / device env)
+x86sim ctl simtouch swipe <x1> <y1> <x2> <y2> [ms] [hold_ms]   a swipe that starts at a screen edge is an edge
+                                              touch, as in Apple's Simulator (bottom: home indicator; top
+                                              left/right: Notification/Control Center); hold_ms: stay at
+                                              (x2,y2) before lifting (swipe up + hold = app switcher)
+x86sim ctl simtouch edgeswipe <edge|none> <x1> <y1> <x2> <y2> [ms] [hold_ms]   the edge given explicitly
+x86sim ctl simtouch home | lock                    press + release
+x86sim ctl simtouch pinch <cx> <cy> <r1> <r2> [ms]   two fingers on a horizontal line through (cx,cy), their
+                                              distance from it going from r1 to r2 (r2 > r1 = zoom in)
+x86sim ctl simtouch pan2 <x1> <y1> <x2> <y2> [ms]   two fingers 200 px apart, moved together from (x1,y1) to (x2,y2)
+x86sim ctl simtouch key <usage> | text <ascii>
+x86sim ctl simtouch crown <delta> [steps]          Apple Watch: turn the Digital Crown (<delta> per step, positive =
+                                              down / towards the bottom; default 8 steps of 30 ms)
+x86sim ctl simtouch button <name> [hold_ms]        press a hardware button as Apple's simulator does: home lock side
+                                              volup voldown siri action wallet playpause tv select menu back
+                                              mute (per platform, docs/protocols/SIMHID.md; hold default 100 ms)
+x86sim ctl simtouch shake                          Device > Shake (UIKit's motion event)
+x86sim ctl simtouch rotate left|right              Rotate Left / Right (iPhone, iPad)
+x86sim ctl simtouch orientation [name]             set (portrait portraitUpsideDown landscapeLeft landscapeRight
+                                              faceUp faceDown) and/or print the device orientation
+x86sim ctl simtouch biometric enroll|unenroll|match|nomatch [face|touch|optic]
+                                              Face ID / Touch ID / Optic ID: enrolled, a matching or
+                                              non-matching face / finger
+x86sim ctl simtouch gamepad press <b> | <b> down|up | stick left|right <x> <y>
+                                              the simulated game controller (b: up down left right a b x y l1
+                                              r1 l2 r2; sticks -1..1)
+x86sim ctl simtouch pointer move <dx> <dy> | at <nx> <ny> | click | button down|up | scroll <dx> <dy> | remove
+                                              an iPad's mouse (pointer capture; points), a Vision Pro's pointer
+x86sim ctl simtouch trackpad on|off                an iPad's trackpad device (Apple's Simulate Trackpad)
+x86sim ctl simtouch appswitcher | standby show|hide   iPhone / iPad: App Switcher (home pressed twice); StandBy
+                                              (shown when the phone is locked and in landscape)
+x86sim ctl simtouch gesture doubletap|wristflick   Apple Watch hand gestures
+x86sim ctl simtouch memwarn                        Simulate Memory Warning (every process's memory-pressure event)
+x86sim ctl simtouch raw "<line>" ...               protocol lines (see docs/protocols/SIMHID.md)
+x86sim ctl simtouch app <bundle id>                open an app (also ones the home screen doesn't show); as openurl
+x86sim ctl simtouch dismiss [rounds]               answer permission prompts on screen (location: "Allow While Using
+                                              App", notifications/others: "Allow"), found by OCR (tesseract)
+x86sim ctl simtouch openurl <url>                  open a URL (as `simctl openurl`); needs the boot's openurl job:
+                                              com.x86sim.openurl (the phone's boot starts it; log:
+                                              var/device/data/var/log/x86sim-openurl.log)

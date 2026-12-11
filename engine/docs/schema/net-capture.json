@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim net capture APP on|off --json`, MCP net_capture: capture turned on (with a body limit) or off for an app.\nOn: the hook is loaded at the app's next launch, so `relaunch` restarts it now (its first requests are then in the\nlog). Off: at once (requests go to the system's loader again; the loaded hook stays inert).",
+  "properties": {
+    "app": {
+      "type": "string"
+    },
+    "body_limit": {
+      "description": "on: the largest body kept, in bytes",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "capture": {
+      "description": "recording is on for it",
+      "type": "boolean"
+    },
+    "hooked": {
+      "description": "relaunched: its hook started (false: not within 15 s)",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "note": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "app",
+    "capture"
+  ],
+  "title": "CaptureSet",
+  "type": "object"
+}

@@ -1,0 +1,17 @@
+{
+  "tool": "x86Sim v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "runner": "ubuntu-24.04 x86-64",
+  "runtime_fetch_seconds": 273.35,
+  "device_create_seconds": 0.09,
+  "start_command_seconds": 0.15,
+  "start_status": "booting",
+  "home_frame_wait_seconds": 240.21,
+  "home_frame_result": "no frame",
+  "missing_xcode_components": [
+    "SimulatorHID",
+    "CoreSimulatorBridge"
+  ],
+  "darling": "rootless user namespace available",
+  "vulkan_driver": "not found"
+}

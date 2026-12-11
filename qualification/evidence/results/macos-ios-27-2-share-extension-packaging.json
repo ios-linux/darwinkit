@@ -1,0 +1,19 @@
+{
+  "run": "47341145395",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47341145395/artifacts/15845276528",
+  "source_commit": "873b1e1a7c790aeed1855e6a305f45cfd4bbecb9",
+  "result": "verified",
+  "runner": "standard macOS ARM64",
+  "toolchain": "Xcode 27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "build_wall_seconds": 29.08,
+  "embedded_plugin": "PlugIns/QualificationShare.appex",
+  "extension_macho_platform": "arm64 iOS Simulator",
+  "installed_extension_executable_matches": true,
+  "extension_ui_invoked": false,
+  "host_id": "org.ioslinuxqualification.reference",
+  "extension_id": "org.ioslinuxqualification.reference.share",
+  "extension_point": "com.apple.share-services",
+  "extension_executable_bytes": 65568,
+  "extension_executable_sha256": "78962219623a2237a645f6aa1a60e0fe9e03c557e04f8980216d053c2afbd39e"
+}

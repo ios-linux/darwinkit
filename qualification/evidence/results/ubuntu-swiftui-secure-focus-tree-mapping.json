@@ -1,0 +1,40 @@
+{
+  "qualification": "verified",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47465988449",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47465988449/artifacts/15909444593",
+  "source_revision": "82aa2ec7c0777147ed737537f38474819eb3f9f2",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 build 24B8117",
+  "x86sim": "v0.11.0",
+  "job_occupancy_seconds": 1157,
+  "focus": {
+    "native_app_identity_verified_on_focus_connection": true,
+    "native_before_text_input": false,
+    "native_focused_kind": "securefield",
+    "tap_to_native_focus_ms": 3744.851,
+    "native_value_is_masked": true,
+    "seeded_utf8_byte_count": 20,
+    "authenticated_tree_value_absent": true,
+    "authenticated_password_nodes_after_focus": 0
+  },
+  "mapping": {
+    "visible_native_fields": 1,
+    "target_tree_reports_focused": true,
+    "same_object": {
+      "candidate_count": 1,
+      "uniquely_matches_target": true
+    },
+    "ancestor_object": {
+      "candidate_count": 0,
+      "uniquely_matches_target": false
+    },
+    "same_identifier": {
+      "candidate_count": 1,
+      "uniquely_matches_target": true
+    },
+    "contains_focus_center": {
+      "candidate_count": 0,
+      "uniquely_matches_target": false
+    }
+  }
+}

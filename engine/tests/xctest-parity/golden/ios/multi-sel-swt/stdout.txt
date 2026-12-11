@@ -1,0 +1,86 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test -scheme Multi -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:AlphaTests/shared()" "-only-testing:GammaTests/Second/same()" "-only-testing:BetaTests/SharedXCTests/testShared" "-skip-testing:GammaTests/Second/Inner"
+
+Resolve Package Graph
+
+
+Resolved source packages:
+  Multi: <SRC>
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (6 targets)
+    Target 'Core-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'AlphaTests-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'BetaTests-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'DeltaTests-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'GammaTests-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'Core' in project 'Multi' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+<build tasks>
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'GammaTests.xctest' started at <DATE>.
+Test Suite 'GammaTests.xctest' passed at <DATE>.
+	 Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+	 Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+↳ Target Platform: arm64-apple-ios17.0-simulator
+↳ Testing Library Version: 2403
+◇ Suite Second started.
+◇ Test run started.
+◇ Test same() started.
+✔ Suite Second passed after <T> seconds.
+✔ Test run with 1 test in 1 suite passed after <T> seconds.
+✔ Test same() passed after <T> seconds.
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'BetaTests.xctest' started at <DATE>.
+Test Suite 'SharedXCTests' started at <DATE>.
+Test Case '-[BetaTests.SharedXCTests testShared]' started.
+Test Case '-[BetaTests.SharedXCTests testShared]' passed (<T> seconds).
+Test Suite 'SharedXCTests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'BetaTests.xctest' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'AlphaTests.xctest' started at <DATE>.
+Test Suite 'AlphaTests.xctest' passed at <DATE>.
+	 Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+	 Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+↳ Target Platform: arm64-apple-ios17.0-simulator
+↳ Testing Library Version: 2403
+◇ Test run started.
+◇ Test shared() started.
+✔ Test run with 1 test in 0 suites passed after <T> seconds.
+✔ Test shared() passed after <T> seconds.
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+** TEST SUCCEEDED **
+
+Testing started

@@ -1,0 +1,68 @@
+{
+  "$defs": {
+    "Row": {
+      "description": "A runtime in Apple's catalogue",
+      "properties": {
+        "alt_of": {
+          "description": "a build for particular devices: the general build it stands beside (iOS 27.2 24B91016s, the iPhone Duo's, beside\n24B8117), from Apple's sdkToSimulatorMappings: the group's \"preferred\" build is the general one",
+          "type": "string"
+        },
+        "beta": {
+          "description": "a beta or release candidate",
+          "type": "boolean"
+        },
+        "build": {
+          "type": "string"
+        },
+        "downloaded": {
+          "type": "boolean"
+        },
+        "gb": {
+          "format": "double",
+          "type": "number"
+        },
+        "name": {
+          "type": "string"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "build",
+        "name",
+        "gb",
+        "platform",
+        "beta",
+        "alt_of",
+        "downloaded"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim runtime list --json`: the runtimes in Apple's catalogue",
+  "properties": {
+    "runtimes": {
+      "items": {
+        "$ref": "#/$defs/Row"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "runtimes"
+  ],
+  "title": "Catalogue",
+  "type": "object"
+}

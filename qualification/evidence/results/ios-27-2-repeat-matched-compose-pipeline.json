@@ -1,0 +1,910 @@
+{
+  "workload": "Original Compose Kotlin and Swift app, native 42-to-43 transition, two checked frames and 15 observations",
+  "source_manifest_sha256": "4aa707bcda6d7e498a7a5e5ca7ad1262d488005e64672bee4a2a3a6c224f0736",
+  "matched_pairs": 2,
+  "analysis_run": "47444400770",
+  "platforms": {
+    "ubuntu": {
+      "summary": {
+        "attempted_jobs": 2,
+        "successful_jobs": 2,
+        "median_success_queue_seconds": 4.0,
+        "median_success_elapsed_seconds": 1682.0,
+        "median_success_occupancy_seconds": 1678.0,
+        "success_rounded_job_minutes": 56,
+        "failure_rounded_job_minutes": 0,
+        "native_observation_count": 30,
+        "native_observation_p50_seconds": 0.1588,
+        "native_observation_p95_nearest_rank_seconds": 0.2718,
+        "median_tap_response_seconds": 0.5022,
+        "median_tap_to_verified_state_seconds": 6.19055
+      },
+      "successful_jobs": [
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47420420737",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47420420737/job/145347177345",
+          "name": "runtime",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47420420737/artifacts/15890950183",
+          "revision": "a18227c2fc2d2fec6f3636e1c3e64859a46fcb49",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 4,
+          "workflow_creation_to_workload_step_end_seconds": 1706,
+          "workflow_creation_to_job_end_seconds": 1800,
+          "job_occupancy_seconds": 1796,
+          "rounded_job_minutes": 30,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 3,
+              "name": "Run oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 4,
+              "name": "Fetch and verify the signed component package handoff",
+              "conclusion": "success",
+              "seconds": 17
+            },
+            {
+              "number": 6,
+              "name": "Record available runner capacity",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 7,
+              "name": "Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 8,
+              "name": "Configure the ephemeral x86Sim paths",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 9,
+              "name": "Install stable x86Sim using upstream CI setup",
+              "conclusion": "success",
+              "seconds": 7
+            },
+            {
+              "number": 15,
+              "name": "Extract the signed package with x86Sim",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 17,
+              "name": "Fetch and unpack the iOS 27.2 runtime",
+              "conclusion": "success",
+              "seconds": 239
+            },
+            {
+              "number": 18,
+              "name": "Select Linux Swift and LLVM for the combined xcross workflow",
+              "conclusion": "success",
+              "seconds": 22
+            },
+            {
+              "number": 19,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 20,
+              "name": "Run dart-lang/setup-dart@65eb853c7ba17dde3be364c3d2858773e7144260",
+              "conclusion": "success",
+              "seconds": 9
+            },
+            {
+              "number": 21,
+              "name": "Build the pinned xcross source for simulator app linking",
+              "conclusion": "success",
+              "seconds": 36
+            },
+            {
+              "number": 22,
+              "name": "Build the original Compose app using xcross on Ubuntu",
+              "conclusion": "success",
+              "seconds": 753
+            },
+            {
+              "number": 23,
+              "name": "Install the Ubuntu Mesa software Vulkan driver",
+              "conclusion": "success",
+              "seconds": 8
+            },
+            {
+              "number": 28,
+              "name": "Attempt documented device creation and boot",
+              "conclusion": "success",
+              "seconds": 401
+            },
+            {
+              "number": 29,
+              "name": "Verify the booted device and observe a native app",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 33,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 43,
+              "name": "Install the xcross app with x86Sim and verify Compose interaction",
+              "conclusion": "success",
+              "seconds": 162
+            },
+            {
+              "number": 44,
+              "name": "Verify the matched Compose native tap, frames and timing samples",
+              "conclusion": "success",
+              "seconds": 33
+            },
+            {
+              "number": 71,
+              "name": "Collect runtime diagnostics and capacity after the attempt",
+              "conclusion": "success",
+              "seconds": 85
+            },
+            {
+              "number": 72,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 73,
+              "name": "Shut down the fixture and restore runner settings",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 143,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 144,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 145,
+              "name": "Post Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 146,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 147,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 0
+            }
+          ],
+          "verified_native_observations": 15,
+          "native_timings": {
+            "native_counter": [
+              42,
+              43
+            ],
+            "pixel_checks": [
+              "before",
+              "after"
+            ],
+            "tap_response_seconds": 0.3121,
+            "tap_to_verified_tree_and_frame_seconds": 10.3054,
+            "forced_observation_seconds": [
+              0.2718,
+              0.1787,
+              0.1789,
+              0.2253,
+              0.2178,
+              0.2142,
+              0.2162,
+              0.2655,
+              0.1629,
+              0.2005,
+              0.2158,
+              0.1938,
+              0.2464,
+              0.2972,
+              0.2216
+            ],
+            "median_forced_observation_seconds": 0.2162,
+            "slowest_forced_observation_seconds": 0.2972,
+            "verified_observations_per_second": 4.536,
+            "x86sim_snapshot_stage_ms": [
+              {
+                "api_roundtrip_ms": 271.83,
+                "backend_total_ms": 269.95,
+                "cli_and_parse_ms": 269.89,
+                "x86sim_reported_ms": 186
+              },
+              {
+                "api_roundtrip_ms": 178.68,
+                "backend_total_ms": 176.49,
+                "cli_and_parse_ms": 176.43,
+                "x86sim_reported_ms": 92
+              },
+              {
+                "api_roundtrip_ms": 178.89,
+                "backend_total_ms": 176.92,
+                "cli_and_parse_ms": 176.87,
+                "x86sim_reported_ms": 103
+              },
+              {
+                "api_roundtrip_ms": 225.26,
+                "backend_total_ms": 223.51,
+                "cli_and_parse_ms": 223.46,
+                "x86sim_reported_ms": 160
+              },
+              {
+                "api_roundtrip_ms": 217.8,
+                "backend_total_ms": 216.13,
+                "cli_and_parse_ms": 216.06,
+                "x86sim_reported_ms": 157
+              },
+              {
+                "api_roundtrip_ms": 214.24,
+                "backend_total_ms": 212.5,
+                "cli_and_parse_ms": 212.45,
+                "x86sim_reported_ms": 133
+              },
+              {
+                "api_roundtrip_ms": 216.16,
+                "backend_total_ms": 213.86,
+                "cli_and_parse_ms": 213.8,
+                "x86sim_reported_ms": 141
+              },
+              {
+                "api_roundtrip_ms": 265.51,
+                "backend_total_ms": 263.84,
+                "cli_and_parse_ms": 263.79,
+                "x86sim_reported_ms": 196
+              },
+              {
+                "api_roundtrip_ms": 162.88,
+                "backend_total_ms": 160.29,
+                "cli_and_parse_ms": 160.23,
+                "x86sim_reported_ms": 93
+              },
+              {
+                "api_roundtrip_ms": 200.5,
+                "backend_total_ms": 197.18,
+                "cli_and_parse_ms": 197.11,
+                "x86sim_reported_ms": 129
+              },
+              {
+                "api_roundtrip_ms": 215.79,
+                "backend_total_ms": 213.88,
+                "cli_and_parse_ms": 213.83,
+                "x86sim_reported_ms": 141
+              },
+              {
+                "api_roundtrip_ms": 193.81,
+                "backend_total_ms": 192.14,
+                "cli_and_parse_ms": 192.08,
+                "x86sim_reported_ms": 119
+              },
+              {
+                "api_roundtrip_ms": 246.37,
+                "backend_total_ms": 244.66,
+                "cli_and_parse_ms": 244.61,
+                "x86sim_reported_ms": 190
+              },
+              {
+                "api_roundtrip_ms": 297.22,
+                "backend_total_ms": 295.31,
+                "cli_and_parse_ms": 295.26,
+                "x86sim_reported_ms": 230
+              },
+              {
+                "api_roundtrip_ms": 221.57,
+                "backend_total_ms": 219.82,
+                "cli_and_parse_ms": 219.76,
+                "x86sim_reported_ms": 148
+              }
+            ]
+          },
+          "matching_pixels_out_of_400": {
+            "before": 340,
+            "after": 340
+          },
+          "compose_install_attempts": 1
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47440653898",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47440653898/job/145417213145",
+          "name": "runtime",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47440653898/artifacts/15899485606",
+          "revision": "0f033327b3e4881f63d6f5fb628795ae67563bb4",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 4,
+          "workflow_creation_to_workload_step_end_seconds": 1466,
+          "workflow_creation_to_job_end_seconds": 1564,
+          "job_occupancy_seconds": 1560,
+          "rounded_job_minutes": 26,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 3,
+              "name": "Run oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 4,
+              "name": "Fetch and verify the signed component package handoff",
+              "conclusion": "success",
+              "seconds": 16
+            },
+            {
+              "number": 6,
+              "name": "Record available runner capacity",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 7,
+              "name": "Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 8,
+              "name": "Configure the ephemeral x86Sim paths",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 9,
+              "name": "Install stable x86Sim using upstream CI setup",
+              "conclusion": "success",
+              "seconds": 8
+            },
+            {
+              "number": 16,
+              "name": "Extract the signed package with x86Sim",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 18,
+              "name": "Fetch and unpack the iOS 27.2 runtime",
+              "conclusion": "success",
+              "seconds": 304
+            },
+            {
+              "number": 19,
+              "name": "Select Linux Swift and LLVM for the combined xcross workflow",
+              "conclusion": "success",
+              "seconds": 40
+            },
+            {
+              "number": 20,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 21,
+              "name": "Run dart-lang/setup-dart@65eb853c7ba17dde3be364c3d2858773e7144260",
+              "conclusion": "success",
+              "seconds": 10
+            },
+            {
+              "number": 22,
+              "name": "Build the pinned xcross source for simulator app linking",
+              "conclusion": "success",
+              "seconds": 33
+            },
+            {
+              "number": 23,
+              "name": "Build the original Compose app using xcross on Ubuntu",
+              "conclusion": "success",
+              "seconds": 697
+            },
+            {
+              "number": 24,
+              "name": "Install the Ubuntu Mesa software Vulkan driver",
+              "conclusion": "success",
+              "seconds": 8
+            },
+            {
+              "number": 30,
+              "name": "Attempt documented device creation and boot",
+              "conclusion": "success",
+              "seconds": 275
+            },
+            {
+              "number": 31,
+              "name": "Verify the booted device and observe a native app",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 35,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 45,
+              "name": "Install the xcross app with x86Sim and verify Compose interaction",
+              "conclusion": "success",
+              "seconds": 42
+            },
+            {
+              "number": 46,
+              "name": "Verify the matched Compose native tap, frames and timing samples",
+              "conclusion": "success",
+              "seconds": 16
+            },
+            {
+              "number": 73,
+              "name": "Collect runtime diagnostics and capacity after the attempt",
+              "conclusion": "success",
+              "seconds": 89
+            },
+            {
+              "number": 75,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 76,
+              "name": "Shut down the fixture and restore runner settings",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 149,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 150,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 151,
+              "name": "Post Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 152,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 153,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 0
+            }
+          ],
+          "verified_native_observations": 15,
+          "native_timings": {
+            "native_counter": [
+              42,
+              43
+            ],
+            "pixel_checks": [
+              "before",
+              "after"
+            ],
+            "tap_response_seconds": 0.6923,
+            "tap_to_verified_tree_and_frame_seconds": 2.0757,
+            "forced_observation_seconds": [
+              0.0705,
+              0.0695,
+              0.0663,
+              0.0722,
+              0.0657,
+              0.0896,
+              0.0828,
+              0.1547,
+              0.0763,
+              0.08,
+              0.0786,
+              0.1413,
+              0.1212,
+              0.0974,
+              0.0743
+            ],
+            "median_forced_observation_seconds": 0.0786,
+            "slowest_forced_observation_seconds": 0.1547,
+            "verified_observations_per_second": 11.188,
+            "x86sim_snapshot_stage_ms": [
+              {
+                "api_roundtrip_ms": 70.52,
+                "backend_total_ms": 69.07,
+                "cli_and_parse_ms": 69.03,
+                "x86sim_reported_ms": 41
+              },
+              {
+                "api_roundtrip_ms": 69.45,
+                "backend_total_ms": 68.15,
+                "cli_and_parse_ms": 68.11,
+                "x86sim_reported_ms": 37
+              },
+              {
+                "api_roundtrip_ms": 66.31,
+                "backend_total_ms": 64.88,
+                "cli_and_parse_ms": 64.85,
+                "x86sim_reported_ms": 37
+              },
+              {
+                "api_roundtrip_ms": 72.2,
+                "backend_total_ms": 70.79,
+                "cli_and_parse_ms": 70.75,
+                "x86sim_reported_ms": 39
+              },
+              {
+                "api_roundtrip_ms": 65.69,
+                "backend_total_ms": 64.17,
+                "cli_and_parse_ms": 64.12,
+                "x86sim_reported_ms": 38
+              },
+              {
+                "api_roundtrip_ms": 89.65,
+                "backend_total_ms": 88.25,
+                "cli_and_parse_ms": 88.21,
+                "x86sim_reported_ms": 51
+              },
+              {
+                "api_roundtrip_ms": 82.78,
+                "backend_total_ms": 80.67,
+                "cli_and_parse_ms": 80.62,
+                "x86sim_reported_ms": 47
+              },
+              {
+                "api_roundtrip_ms": 154.71,
+                "backend_total_ms": 153.09,
+                "cli_and_parse_ms": 153.05,
+                "x86sim_reported_ms": 39
+              },
+              {
+                "api_roundtrip_ms": 76.3,
+                "backend_total_ms": 74.92,
+                "cli_and_parse_ms": 74.89,
+                "x86sim_reported_ms": 41
+              },
+              {
+                "api_roundtrip_ms": 79.99,
+                "backend_total_ms": 78.37,
+                "cli_and_parse_ms": 78.33,
+                "x86sim_reported_ms": 42
+              },
+              {
+                "api_roundtrip_ms": 78.58,
+                "backend_total_ms": 76.93,
+                "cli_and_parse_ms": 76.88,
+                "x86sim_reported_ms": 44
+              },
+              {
+                "api_roundtrip_ms": 141.27,
+                "backend_total_ms": 139.69,
+                "cli_and_parse_ms": 139.65,
+                "x86sim_reported_ms": 88
+              },
+              {
+                "api_roundtrip_ms": 121.17,
+                "backend_total_ms": 119.17,
+                "cli_and_parse_ms": 119.12,
+                "x86sim_reported_ms": 61
+              },
+              {
+                "api_roundtrip_ms": 97.43,
+                "backend_total_ms": 95.84,
+                "cli_and_parse_ms": 95.8,
+                "x86sim_reported_ms": 59
+              },
+              {
+                "api_roundtrip_ms": 74.29,
+                "backend_total_ms": 72.46,
+                "cli_and_parse_ms": 72.4,
+                "x86sim_reported_ms": 41
+              }
+            ]
+          },
+          "matching_pixels_out_of_400": {
+            "before": 340,
+            "after": 340
+          },
+          "compose_install_attempts": 1,
+          "compose_build_attempts": 1
+        }
+      ],
+      "failed_jobs": []
+    },
+    "macos": {
+      "summary": {
+        "attempted_jobs": 2,
+        "successful_jobs": 2,
+        "median_success_queue_seconds": 3.5,
+        "median_success_elapsed_seconds": 961.0,
+        "median_success_occupancy_seconds": 957.5,
+        "success_rounded_job_minutes": 33,
+        "failure_rounded_job_minutes": 0,
+        "native_observation_count": 30,
+        "native_observation_p50_seconds": 0.58405,
+        "native_observation_p95_nearest_rank_seconds": 4.5719,
+        "median_tap_response_seconds": 6.180350000000001,
+        "median_tap_to_verified_state_seconds": 16.1679
+      },
+      "successful_jobs": [
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47419090254",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47419090254/job/145342591548",
+          "name": "compose",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47419090254/artifacts/15888461174",
+          "revision": "522f3166da55da253875f3e0af2e96a13e1bad1f",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 3,
+          "workflow_creation_to_workload_step_end_seconds": 959,
+          "workflow_creation_to_job_end_seconds": 969,
+          "job_occupancy_seconds": 966,
+          "rounded_job_minutes": 17,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 4,
+              "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 6,
+              "name": "Build source into an iOS framework and link the Swift host",
+              "conclusion": "success",
+              "seconds": 947
+            },
+            {
+              "number": 9,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 16,
+              "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 17,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 18,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 19,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 4
+            }
+          ],
+          "verified_native_observations": 15,
+          "native_timings": {
+            "native_counter": [
+              42,
+              43
+            ],
+            "pixel_checks": [
+              "before",
+              "after"
+            ],
+            "tap_response_seconds": 10.6934,
+            "tap_to_verified_tree_and_frame_seconds": 27.2059,
+            "forced_observation_seconds": [
+              11.3789,
+              1.973,
+              2.4772,
+              1.8402,
+              1.1586,
+              0.6354,
+              0.6514,
+              0.8022,
+              1.6919,
+              4.5719,
+              1.4806,
+              0.5516,
+              0.6696,
+              0.8244,
+              1.8131
+            ],
+            "median_forced_observation_seconds": 1.4806,
+            "slowest_forced_observation_seconds": 11.3789,
+            "verified_observations_per_second": 0.461
+          },
+          "matching_pixels_out_of_400": {
+            "before": 339,
+            "after": 337
+          }
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47438164408",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47438164408/job/145408596322",
+          "name": "compose",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47438164408/artifacts/15896931575",
+          "revision": "c7e3ec39ba80a8661c2cb637ff0d2ff3d7115170",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 4,
+          "workflow_creation_to_workload_step_end_seconds": 939,
+          "workflow_creation_to_job_end_seconds": 953,
+          "job_occupancy_seconds": 949,
+          "rounded_job_minutes": 16,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 4,
+              "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 6,
+              "name": "Build source into an iOS framework and link the Swift host",
+              "conclusion": "success",
+              "seconds": 924
+            },
+            {
+              "number": 10,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 18,
+              "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 19,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 20,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 21,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 7
+            }
+          ],
+          "verified_native_observations": 15,
+          "native_timings": {
+            "native_counter": [
+              42,
+              43
+            ],
+            "pixel_checks": [
+              "before",
+              "after"
+            ],
+            "tap_response_seconds": 1.6673,
+            "tap_to_verified_tree_and_frame_seconds": 5.1299,
+            "forced_observation_seconds": [
+              0.5223,
+              0.4161,
+              0.3636,
+              0.5835,
+              0.5846,
+              0.5169,
+              0.5268,
+              0.4587,
+              0.5327,
+              0.5355,
+              0.4494,
+              0.4809,
+              0.4934,
+              0.4418,
+              0.3963
+            ],
+            "median_forced_observation_seconds": 0.4934,
+            "slowest_forced_observation_seconds": 0.5846,
+            "verified_observations_per_second": 2.053
+          },
+          "matching_pixels_out_of_400": {
+            "before": 339,
+            "after": 337
+          }
+        }
+      ],
+      "failed_jobs": []
+    }
+  },
+  "scope": "Observed dispatch and job windows. The job windows exclude prior private preparation."
+}

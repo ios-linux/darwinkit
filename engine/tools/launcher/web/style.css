@@ -1,0 +1,209 @@
+/* x86Sim hub: the page's styles, built by Tailwind's standalone binary (build/web.sh; no Node). Tailwind's defaults
+   only: its palette (zinc, with red/amber/green/blue for states), radii, shadows and type; no theme of our own. Light
+   or dark follows the system unless Settings › Appearance picks one (html.dark). Classes come from the Rust sources
+   (src/**.rs). */
+@import "tailwindcss" source(none);
+@source "./src";
+
+@custom-variant dark (&:is(.dark *));
+
+@layer base {
+  /* Tailwind 4's borders are currentColor by default; the page's are zinc */
+  *, ::after, ::before, ::backdrop {
+    @apply border-zinc-200 dark:border-zinc-800;
+  }
+  html, body, #main {
+    height: 100%;
+  }
+  /* the shell never scrolls as a whole: the page area (main, positioned, so it also holds the sr-only text's
+     absolute boxes) and the sidebar scroll on their own */
+  html, body {
+    overflow: hidden;
+    /* no bounce, no glow, no pull-to-refresh or swipe navigation from the page's edges, and a scroll that reaches
+       a pane's end stops there instead of moving the shell */
+    overscroll-behavior: none;
+  }
+  /* the app pinned to the window: nothing reaches past it, so neither a wheel nor a focus or scrollIntoView can
+     move the shell (overflow: hidden alone still lets a script or a focused element scroll the root) */
+  #main {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+  }
+  /* the shell's own scroll areas (the page area, the sidebar, a device's panels, a dialog's body) end where they
+     end: no bounce of their own and no hand-off to what's around them */
+  [data-scroll], #pages, #pages nav, #dv-side, dialog, dialog > *, [role=menu] {
+    overscroll-behavior: none;
+  }
+  /* native controls (selects, scrollbars) follow Settings › Appearance, not only the system */
+  html { color-scheme: light; }
+  html.dark { color-scheme: dark; }
+  /* one focus mark for every control: 2 px, the text colour (19:1 on the page in both themes; WCAG 2.4.7, 1.4.11) */
+  :focus-visible {
+    outline: 2px solid var(--color-zinc-950);
+    outline-offset: 2px;
+  }
+  .dark :focus-visible { outline-color: var(--color-zinc-50); }
+  /* the heading a page move focuses, the page itself (skip link): no mark */
+  h1[tabindex="-1"]:focus, main[tabindex="-1"]:focus { outline: none; }
+  /* reduced motion: nothing moves for long (WCAG 2.3.3) */
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+  }
+  body {
+    @apply bg-white font-sans text-zinc-950 antialiased dark:bg-zinc-950 dark:text-zinc-50;
+  }
+}
+
+/* ---- the device's screen: a canvas in a plain bezel, the device type's corners (--sr, PhoneView fit()), touches as
+   dots, the Accessibility Inspector's layer and the overlay over it ---- */
+.screenwrap { position: relative; display: flex; flex: none; --sr: 18px; line-height: 0; }
+.screenwrap.watch { --sr: 36px; }
+.screenwrap.tv { --sr: 4px; }
+canvas.screen {
+  display: block; background: #000; border-radius: var(--sr); touch-action: none; cursor: pointer;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  box-shadow: 0 0 0 6px var(--color-zinc-900), 0 0 0 7px var(--color-zinc-300);
+}
+.dark canvas.screen { box-shadow: 0 0 0 6px #000, 0 0 0 7px var(--color-zinc-800); }
+canvas.screen:focus-visible, canvas.pairscreen:focus-visible, canvas.duo3d:focus-visible { outline-offset: 9px; }
+canvas.screen.readonly { cursor: default; }
+.screenwrap .overlay {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+  color: #fff; background: rgb(0 0 0 / 0.55); border-radius: var(--sr); padding: 20px; pointer-events: none;
+  font-size: 14px; line-height: 1.3;
+}
+.screenwrap .overlay[hidden] { display: none; }
+/* the Duo drawn in 3D: the overlay is its label only (a backdrop would cover the drawn device's own edges) */
+.screenwrap:has(.duo3dwrap) .overlay { background: transparent; border-radius: 0; text-shadow: 0 1px 3px rgb(0 0 0 / 0.8); }
+.screenwrap .dots { position: absolute; inset: 0; pointer-events: none; }
+.screenwrap .dots i {
+  position: absolute; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 50%;
+  background: rgb(255 255 255 / 0.35); border: 2px solid rgb(255 255 255 / 0.8);
+}
+.axlayer { position: absolute; inset: 0; border-radius: var(--sr); overflow: hidden; line-height: 1.2; }
+.axlayer[hidden] { display: none; }
+.axlayer.live { cursor: crosshair; }
+.axbox { position: absolute; border: 1px solid var(--color-sky-400); pointer-events: none; }
+.axbox.all { border-color: --alpha(var(--color-sky-400) / 45%); }
+.axbox.hover { background: --alpha(var(--color-sky-400) / 18%); }
+.axbox.sel { border: 2px solid var(--color-amber-400); background: --alpha(var(--color-amber-400) / 15%); }
+.axbox.mark { border: 2px dashed var(--color-red-400); }
+.axbox.mark.warning { border-color: var(--color-amber-400); }
+.axbox span {
+  position: absolute; left: -1px; top: -18px; max-width: 260px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: 11px; padding: 1px 5px; border-radius: 4px; background: var(--color-zinc-900); color: #fff;
+}
+/* a two-screen phone drawn in 3D (duo3d.js) */
+.duo3dwrap { position: relative; }
+canvas.duo3d { display: block; touch-action: none; cursor: pointer; }
+.duoshadow {
+  position: absolute; pointer-events: none; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.18) 55%, transparent);
+}
+/* the partner of a paired device, beside it */
+canvas.pairscreen {
+  display: block; background: #000; border-radius: var(--sr, 24px); touch-action: none;
+  box-shadow: 0 0 0 4px var(--color-zinc-900), 0 0 0 5px var(--color-zinc-300);
+}
+.dark canvas.pairscreen { box-shadow: 0 0 0 4px #000, 0 0 0 5px var(--color-zinc-800); }
+
+/* ---- the classes the Rust components use, in Tailwind's default utilities ---- */
+@layer components {
+  .btn {
+    @apply inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-md border border-zinc-900 bg-zinc-900 px-3 text-sm font-medium whitespace-nowrap text-white shadow-sm hover:bg-zinc-800;
+    @apply disabled:pointer-events-none disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50;
+    @apply dark:border-zinc-50 dark:bg-zinc-50 dark:text-zinc-900 dark:hover:bg-zinc-200;
+  }
+  .btn svg { @apply pointer-events-none size-4 shrink-0; }
+  .btn.outline { @apply border-zinc-300 bg-white text-zinc-900 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50 dark:hover:bg-zinc-800; }
+  .btn.ghost { @apply border-transparent bg-transparent text-zinc-900 shadow-none hover:bg-zinc-100 dark:text-zinc-50 dark:hover:bg-zinc-800; }
+  .btn.secondary { @apply border-transparent bg-zinc-100 text-zinc-900 shadow-none hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-50 dark:hover:bg-zinc-700; }
+  .btn.danger { @apply border-red-600 bg-red-600 text-white hover:bg-red-700 dark:border-red-600 dark:bg-red-600 dark:text-white dark:hover:bg-red-700; }
+  .btn.danger-outline { @apply border-zinc-300 bg-white text-red-700 hover:bg-red-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-red-400 dark:hover:bg-red-950; }
+  .btn.sm { @apply h-7 gap-1.5 px-2.5; }
+  .btn.xs { @apply h-6 gap-1 rounded px-2 text-xs; }
+  .btn.xs svg { @apply size-3.5; }
+  .btn.icon { @apply size-8 px-0; }
+  .btn.icon-sm { @apply size-7 px-0; }
+  .btn.icon-xs { @apply size-6 rounded px-0; }
+  .btn.icon-xs svg { @apply size-3.5; }
+  .btn.on, .btn[aria-pressed="true"].ghost { @apply bg-zinc-200 text-zinc-950 dark:bg-zinc-700 dark:text-zinc-50; }
+  .badge { @apply inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 text-xs font-medium whitespace-nowrap; }
+  .badge.success { @apply bg-green-100 text-green-800 dark:bg-green-950 dark:text-green-400; }
+  .badge.warning { @apply bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-400; }
+  .badge.error { @apply bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-400; }
+  .badge.info { @apply bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-400; }
+  .badge.secondary { @apply bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300; }
+  /* secondary text: 4.5:1 on white, zinc-50 and zinc-100 (zinc-500 is 4.39:1 on zinc-100) and on the dark surfaces */
+  .muted { @apply text-zinc-600 dark:text-zinc-400; }
+  .badge.outline { @apply border border-zinc-300 dark:border-zinc-700; }
+  .input {
+    @apply h-8 w-full min-w-0 rounded-md border border-zinc-300 bg-white px-3 text-sm text-zinc-950 placeholder:text-zinc-500 dark:placeholder:text-zinc-400;
+    @apply focus-visible:border-zinc-950 focus-visible:outline-offset-0 disabled:opacity-50 aria-invalid:border-red-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50 dark:focus-visible:border-zinc-50;
+  }
+  .input.sm { @apply h-7 px-2.5; }
+  textarea.input { @apply h-auto py-2; }
+  .select {
+    @apply h-8 w-auto min-w-36 cursor-pointer rounded-md border border-zinc-300 bg-white px-2 text-sm text-zinc-950 focus-visible:outline-offset-0;
+    @apply disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-50;
+  }
+  .select.sm { @apply h-7; }
+  .select option, .select optgroup { @apply bg-white text-zinc-950 dark:bg-zinc-900 dark:text-zinc-50; }
+  /* the switch: data-state checked | unchecked */
+  .switch { @apply inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full bg-zinc-500 p-0.5 motion-safe:transition-colors disabled:cursor-not-allowed disabled:opacity-50 dark:bg-zinc-500; }
+  .switch[data-state="checked"] { @apply bg-zinc-900 dark:bg-zinc-50; }
+  .switch-thumb { @apply block size-4 rounded-full bg-white shadow motion-safe:transition-transform dark:bg-zinc-950; }
+  .switch[data-state="checked"] .switch-thumb { @apply translate-x-4; }
+  .check { @apply size-4 cursor-pointer accent-zinc-900 dark:accent-zinc-50; }
+  .range { @apply h-1.5 cursor-pointer accent-zinc-900 dark:accent-zinc-50; }
+  .card { @apply rounded-lg border bg-white dark:bg-zinc-900; }
+  .kbd { @apply inline-flex h-5 min-w-5 items-center justify-center rounded border bg-zinc-100 px-1 text-[11px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400; }
+  /* DioxusLabs' radio group as a segmented choice: items have data-state checked | unchecked; h-8 in all, as inputs */
+  .seg { @apply inline-flex flex-wrap rounded-md bg-zinc-100 p-0.5 dark:bg-zinc-800; }
+  .seg button { @apply inline-flex h-7 cursor-pointer items-center rounded px-2.5 text-xs font-medium whitespace-nowrap text-zinc-600 hover:text-zinc-950 focus-visible:outline-offset-0 disabled:cursor-not-allowed dark:text-zinc-400 dark:hover:text-zinc-50; }
+  .seg button[data-state="checked"] { @apply bg-white text-zinc-950 shadow-sm ring-1 ring-zinc-300 dark:bg-zinc-950 dark:text-zinc-50 dark:ring-zinc-600; }
+  dialog.modal { @apply m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border bg-white p-0 text-zinc-950 shadow-lg outline-none dark:bg-zinc-900 dark:text-zinc-50; }
+  dialog.modal.wide { @apply max-w-lg; }
+  dialog.modal::backdrop { @apply bg-black/50; }
+  .menu { @apply m-0 min-w-44 rounded-md border bg-white p-1 text-sm text-zinc-950 shadow-lg dark:bg-zinc-900 dark:text-zinc-50; inset: auto; }
+  .menu button[role=menuitem], .menu > button { @apply flex min-h-8 w-full cursor-pointer items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-zinc-100 focus:bg-zinc-100 focus-visible:outline-offset-[-2px] disabled:cursor-default disabled:opacity-50 dark:hover:bg-zinc-800 dark:focus:bg-zinc-800; }
+  .fold-trigger:focus-visible { outline-offset: -2px; }
+  .menu button.danger { @apply text-red-700 dark:text-red-400; }
+  .menu > hr { @apply my-1; }
+  .toast { @apply pointer-events-auto rounded-md border bg-white py-2 ps-3 pe-2 text-sm text-zinc-950 shadow-lg dark:bg-zinc-900 dark:text-zinc-50; }
+  .toast.error { @apply border-red-300 dark:border-red-900; }
+  .toast.success { @apply border-green-300 dark:border-green-900; }
+}
+
+/* a log line: one line, its full text while the pointer is on it (a plain :hover, as the old page: Tailwind's hover:
+   also needs a hover-capable pointer) */
+#dv-logbox .ll:hover { white-space: normal; }
+
+/* tooltips: one box for every element's data-tip, placed by ui.rs TipBox (inside the window, never over a device
+   screen); the pointer can move onto it (WCAG 1.4.13) */
+.tip {
+  position: fixed;
+  z-index: 90;
+  width: max-content;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  padding: 0.25rem 0.5rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-zinc-900);
+  color: var(--color-zinc-50);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+  box-shadow: var(--shadow-md);
+}
+.tip[hidden] { display: none; }
+.dark .tip { background: var(--color-zinc-50); color: var(--color-zinc-900); }
+
+/* `.btn.outline` and `.badge.outline` share their name with Tailwind's `outline` utility (outline-style: solid),
+   which sits in a later layer: only the focus mark draws an outline on them */
+.btn.outline:not(:focus-visible), .badge.outline:not(:focus-visible) { outline-style: none; }
+
+/* a running device's dot: green, glowing (ui.rs Dot) */
+.dot-glow { box-shadow: 0 0 6px 1px --alpha(var(--color-green-500) / 70%); }

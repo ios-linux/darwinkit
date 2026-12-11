@@ -1,0 +1,19 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47376505837",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47376505837/artifacts/15863505682"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2 build 24B8117",
+  "reported_darwin_enrollment_state": 1,
+  "posted_darwin_notification": true,
+  "app_relaunched": true,
+  "app_observation_after_enrollment": {
+    "error_domain": "com.apple.LocalAuthentication",
+    "biometry_type": 2,
+    "available": false,
+    "error_code": -7
+  },
+  "match_requested": false,
+  "failure_class": "simulator-enrollment-did-not-reach-local-authentication"
+}

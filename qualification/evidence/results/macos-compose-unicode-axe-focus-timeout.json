@@ -1,0 +1,12 @@
+{
+  "run": "47340057347",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47340057347/artifacts/15846386216",
+  "result": "failed",
+  "runner": "standard macOS ARM64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "axe_mode": "one-shot",
+  "stage": "native focus snapshot requested immediately after the Compose field tap",
+  "http": 504,
+  "code": "driver_timeout",
+  "input_attempted": false
+}

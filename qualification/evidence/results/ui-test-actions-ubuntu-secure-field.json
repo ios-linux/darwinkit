@@ -1,0 +1,15 @@
+{
+  "run": "47294952563",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "build_tool": "xtool 1.24.0 with privately staged Xcode 27.2 SDK inputs",
+  "backend": "ios_x86sim",
+  "configured_secure_field_id": "reference-password",
+  "synthetic_input_byte_count_in_guest": 20,
+  "authenticated_native_redacted_field_count": 1,
+  "value_exposed": false,
+  "accessibility_identifier_exposed": false,
+  "install_command_seconds": 22.05,
+  "launch_command_seconds": 5.14
+}

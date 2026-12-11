@@ -1,0 +1,20 @@
+--- a/action.yml
++++ b/action.yml
+@@ -130,10 +130,17 @@
+         key: ${{ steps.keys.outputs.prepared-key }}
+         path: ${{ steps.keys.outputs.prepared-path }}
+ 
++    - name: Wait for bounded pool admission after cold preparation
++      shell: bash
++      run: |
++        bash "$GITHUB_WORKSPACE/scripts/qualification/x86sim-wait-pool-admission.sh" \
++          "$RUNNER_TEMP/official-action-evidence/pool-admission-wait.txt"
++
+     - name: Boot the devices
+       id: boot
+       shell: bash
+       env:
++        X86SIM_MAX_LOAD: '2x'
+         DEVICES: ${{ inputs.devices }}
+         X86SIM_CI_ENV: ${{ inputs.env-file }}
+       run: '"$GITHUB_ACTION_PATH/ci/x86sim-ci.sh" boot "$DEVICES"'

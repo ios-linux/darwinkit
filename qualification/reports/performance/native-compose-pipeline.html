@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hosted iOS native pipeline timing</title>
+<style>body{font:1rem/1.6 system-ui;max-width:55rem;margin:4rem auto;padding:0 1.5rem}h1{line-height:1.1}
+h2{font-size:1.12rem;margin-top:2rem}ul{padding:0}li{display:grid;grid-template-columns:8rem 1fr 6rem;
+gap:.8rem;align-items:center;margin:.4rem 0}meter{width:100%;height:1.1rem;accent-color:#126e53}</style>
+<h1>Hosted iOS native pipeline timing</h1><p>One verified Compose source-to-native interaction job per host. Each chart section has its own scale.
+The Ubuntu jobs include runtime download and SDK receipt. Prior component preparation is recorded separately.</p><h2>Queue to assigned job</h2><ul><li><span>Ubuntu x86-64</span><meter min="0" max="4" value="4"></meter><strong>4 s</strong></li><li><span>macOS ARM64</span><meter min="0" max="4" value="3"></meter><strong>3 s</strong></li></ul>
+<h2>Workflow creation to completed job</h2><ul><li><span>Ubuntu x86-64</span><meter min="0" max="1800" value="1800"></meter><strong>1800 s</strong></li><li><span>macOS ARM64</span><meter min="0" max="1800" value="969"></meter><strong>969 s</strong></li></ul>
+<h2>Assigned job occupancy</h2><ul><li><span>Ubuntu x86-64</span><meter min="0" max="1796" value="1796"></meter><strong>1796 s</strong></li><li><span>macOS ARM64</span><meter min="0" max="1796" value="966"></meter><strong>966 s</strong></li></ul>
+</html>

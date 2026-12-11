@@ -1,0 +1,90 @@
+{
+  "$defs": {
+    "Info": {
+      "description": "A pair, plus the devices a restart is pending on",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "connected": {
+          "type": "boolean"
+        },
+        "pair": {
+          "description": "the pair's UUID",
+          "type": "string"
+        },
+        "phone": {
+          "$ref": "#/$defs/Side"
+        },
+        "restart_pending": {
+          "description": "running devices of the pair whose pairing changed since they booted (it applies at their restart)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "together": {
+          "type": "boolean"
+        },
+        "watch": {
+          "$ref": "#/$defs/Side"
+        }
+      },
+      "required": [
+        "pair",
+        "active",
+        "together",
+        "connected",
+        "watch",
+        "phone",
+        "restart_pending"
+      ],
+      "type": "object"
+    },
+    "Side": {
+      "description": "One device of a pair, as tools show it",
+      "properties": {
+        "id": {
+          "description": "its folder (device-a64-NAME), None when the device is gone",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "udid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "udid",
+        "id",
+        "name"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim list pairs --json`, MCP sim_pairs: the watch / phone pairs",
+  "properties": {
+    "pairs": {
+      "items": {
+        "$ref": "#/$defs/Info"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "pairs"
+  ],
+  "title": "Pairs",
+  "type": "object"
+}

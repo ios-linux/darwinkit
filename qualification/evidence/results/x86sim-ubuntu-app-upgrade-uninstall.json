@@ -1,0 +1,15 @@
+{
+  "run": "47281914701",
+  "runner": "ubuntu-24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "x86sim": "v0.10.2",
+  "upgrade_seconds": 10.98,
+  "upgrade_assertion": "Installed version 2 retained the original tap-created file through relaunch",
+  "uninstall_seconds": 6.24,
+  "uninstall_debug": "App removal succeeded. The AOT prune warned and the subsequent install pruned the stale executable placement.",
+  "reinstall_seconds": 10.28,
+  "reinstall_assertion": "The app relaunched without the previous state. A native tap changed the counter and created the new state file.",
+  "screenshot": "evidence/screenshots/x86sim-ubuntu-lifecycle-reinstalled.png",
+  "clone": "x86Sim stop reported stopped, then clone returned the running, starting or stopping guard before copying."
+}

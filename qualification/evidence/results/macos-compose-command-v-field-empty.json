@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47365212473",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47365212473/artifacts/15858867085"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64 with AXe and iOS 27.2",
+  "observations": {
+    "guest_pasteboard_exact": true,
+    "keyboard_press_reported_ok": true,
+    "keyboard_onboarding_present_in_focus_tree": true,
+    "field_filled": false
+  },
+  "failure": "The native Typed label did not report the expected Unicode text. The final screenshot showed an empty field."
+}

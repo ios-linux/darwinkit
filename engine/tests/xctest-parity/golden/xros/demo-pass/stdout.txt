@@ -1,0 +1,24 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=visionOS Simulator,name=xctp-vision" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:XCTestDemoLogicTests/LogicTests/testSort"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+Test Case '-[XCTestDemoLogicTests.LogicTests testSort]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testSort]' passed (<T> seconds).
+Test Suite 'LogicTests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

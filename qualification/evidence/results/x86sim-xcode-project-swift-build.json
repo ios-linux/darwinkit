@@ -1,0 +1,14 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "sdk": "Xcode 27.2 (27B52)",
+  "fixture": "fixtures/swiftui/Qualification.xcodeproj",
+  "scheme": "Qualification",
+  "destination": "generic/platform=iOS Simulator",
+  "swift_build_setup": "passed",
+  "swift_build_version": "6.4.0 with sweetpad patches 74d32fccebed",
+  "build_attempt_seconds": 0.20,
+  "last_build_phase": "CreateBuildOperation",
+  "build_engine_exit": 65,
+  "build_product": false
+}

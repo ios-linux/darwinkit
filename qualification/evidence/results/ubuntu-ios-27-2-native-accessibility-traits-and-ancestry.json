@@ -1,0 +1,33 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47445823338",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47445823338/artifacts/15900909308",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117",
+  "native_inspector": {
+    "id": "qualification-disabled",
+    "role": "button",
+    "enabled": false,
+    "traits": [
+      "button",
+      "notEnabled"
+    ],
+    "ancestry": [
+      "UIWindow",
+      "UITransitionView",
+      "UIDropShadowView",
+      "UIView \"Qualification group\" #qualification-group"
+    ]
+  },
+  "authenticated_client": {
+    "disabled_button_visible": true,
+    "disabled_button_enabled": false,
+    "hidden_child_omitted": true,
+    "native_counter": [
+      0,
+      1
+    ]
+  },
+  "job_occupancy_seconds": 1190,
+  "scope": "The driver tree verifies role, state and omission. Full ancestry and traits came from the native inspector."
+}

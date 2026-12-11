@@ -1,0 +1,46 @@
+name: Apple Cross-Build on Ubuntu Linux (ios-on-linux)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apple-on-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Install pinned public ios-on-linux toolchain (zero org-private tokens)
+        uses: ios-linux/ios-on-linux/actions/setup-toolchain@main
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - name: Configure Apple SDK & cross-compilation environment
+        uses: ios-linux/ios-on-linux/actions/setup-apple-sdk@main
+        with:
+          platform: macos                  # change to 'ios-simulator', 'ios', or 'all'
+          sdk_mode: auto                   # 'xcode-archive' if secret set, else 'apple-clt' or 'nosdk'
+          accept_apple_clt_license: 'true' # set 'false' if using only xcode-archive or nosdk
+          xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
+
+      - name: Verify exported cross environment
+        run: |
+          echo "APPLE_SDK_MODE=$APPLE_SDK_MODE"
+          echo "SDKROOT=$SDKROOT"
+          xtool --version
+          rcodesign --version
+
+      - name: Clean temporary Apple SDK staging
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks"

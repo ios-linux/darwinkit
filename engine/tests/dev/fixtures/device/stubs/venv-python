@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# the venv's python: the tailnet tunnel glue is faked (S_TUNNEL=ok|fail), everything else is the system's
+case "$1" in
+*tailnet.py)
+  . "$RIG/stubs/_log"
+  case "${S_TUNNEL:-ok}" in ok) echo "RSD fd00::2 61001"; exec sleep 600 ;; fail) echo "no RemotePairing service answered on $2: boom" >&2; exit 1 ;; esac ;;
+esac
+exec /usr/bin/python3 "$@"

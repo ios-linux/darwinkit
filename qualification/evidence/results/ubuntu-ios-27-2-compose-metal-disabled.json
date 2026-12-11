@@ -1,0 +1,17 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47488194920",
+  "observations": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47488194920/artifacts/15920078364",
+  "runtime_diagnostics": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47488194920/artifacts/15920202168",
+  "device_metal_setting": "0",
+  "metal_helper_absence_verified": true,
+  "runtime": "iOS 27.2 (24B8117), x86Sim v0.11.0 on standard Ubuntu x86-64",
+  "shared_app_sha256": "1b398e45893fb3453c3d85ff86d699437ea3e81e03e41c7330425702c0b0c0c8",
+  "capture_attempts": [
+    {"encoder_setting_fps": 60, "encoded_duration_seconds": 194.533333, "encoded_frames": 11672, "distinct_sampled_images": 15, "ring_publications": 46},
+    {"encoder_setting_fps": 30, "encoded_duration_seconds": 188.7, "encoded_frames": 5661, "distinct_sampled_images": 13, "ring_publications": 9}
+  ],
+  "control_ring_publications": 8,
+  "required_app_exports_in_all_conditions": [],
+  "result": "The Metal-disabled guest installed and launched the command, but did not execute the expected Compose graphics workload. No animation or frame-clock output was exported. The failed recordings show limited image changes.",
+  "pinned_upstream_renderer": "https://github.com/JetBrains/compose-multiplatform-core/blob/v1.9.3/compose/ui/ui/src/uikitMain/kotlin/androidx/compose/ui/window/MetalRedrawer.uikit.kt#L129-L149"
+}

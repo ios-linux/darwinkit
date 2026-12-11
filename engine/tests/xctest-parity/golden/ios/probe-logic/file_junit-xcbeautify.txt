@@ -1,0 +1,13 @@
+<testsuites name="All tests" tests="7" failures="1">
+    <testsuite name="-[ProbeLogicTests" tests="7" failures="1">
+        <testcase classname="-[ProbeLogicTests" name="LogicProbe testConfiguration]" time="<T>" />
+        <testcase classname="-[ProbeLogicTests" name="LogicProbe testFails]">
+            <failure message="<SRC>/ProbeLogicTests/LogicProbe.swift:7 - XCTAssertEqual failed: (&quot;a&quot;) is not equal to (&quot;b&quot;) - logic failure" />
+        </testcase>
+        <testcase classname="-[ProbeLogicTests" name="LogicProbe testPasses]" time="<T>" />
+        <testcase classname="-[ProbeLogicTests" name="LogicProbe testSlowish]" time="<T>" />
+        <testcase classname="-[ProbeLogicTests" name="LogicSecond testOne]" time="<T>" />
+        <testcase classname="-[ProbeLogicTests" name="LogicSecond testThree]" time="<T>" />
+        <testcase classname="-[ProbeLogicTests" name="LogicSecond testTwo]" time="<T>" />
+    </testsuite>
+</testsuites>

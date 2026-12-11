@@ -1,0 +1,16 @@
+{
+  "result": "failed",
+  "run": "47325147312",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325147312/artifacts/15835328161",
+  "source_commit": "dd571ba7027540d59926812ef8248292d652dfe3",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "xcross": "2.1.3",
+  "kotlin_native": "2.2.20",
+  "target": "ios_simulator_arm64",
+  "elapsed_seconds": 0.2,
+  "exit_code": 1,
+  "failed_stage": "Xcode discovery after loading the Apple target configuration",
+  "diagnostic": "Cannot run program /usr/bin/xcrun. CurrentXcode.getXcodebuildVersion requested a hardcoded path.",
+  "klib_emitted": false,
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325854792"
+}

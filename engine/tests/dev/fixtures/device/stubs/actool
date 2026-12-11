@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+. "$RIG/stubs/_log"
+while [ $# -gt 0 ]; do [ "$1" = --output-partial-info-plist ] && python3 -c 'import plistlib,sys; plistlib.dump({"CFBundleIcons": {"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}}}, open(sys.argv[1], "wb"))' "$2"; shift; done
+echo "/* com.apple.actool.compilation-results */"

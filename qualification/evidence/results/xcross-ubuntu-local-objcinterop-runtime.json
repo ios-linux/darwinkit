@@ -1,0 +1,9 @@
+{
+  "run": "47334982968",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47334982968/artifacts/15842409100",
+  "result": "verified",
+  "swift_to_kotlin_to_objc": 46,
+  "compiled_class": "QualificationArithmetic",
+  "archive_embedded_in_klib": true,
+  "native_compose_tap": "42 to 43"
+}

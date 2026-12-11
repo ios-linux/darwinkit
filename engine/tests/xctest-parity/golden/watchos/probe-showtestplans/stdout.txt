@@ -1,0 +1,8 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project Probe.xcodeproj -scheme Probe -showTestPlans
+
+Test plans associated with the scheme "Probe":
+        Probe
+        Configs
+        Tags
+        Options

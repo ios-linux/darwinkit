@@ -1,0 +1,57 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47450946749",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47450946749/artifacts/15903053950",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117",
+  "toolchain": "Kotlin/Native 2.2.21, x86Sim development compiler overlay, Compose Multiplatform 1.9.3 and Gradle 8.14.3",
+  "xcode_preparation": "The standard hosted Apple publisher supplied the privately staged, signed Xcode 27.2 SDK and simulator support. The app and test executable were compiled on Ubuntu.",
+  "fixture_source_manifest_sha256": "4aa707bcda6d7e498a7a5e5ca7ad1262d488005e64672bee4a2a3a6c224f0736",
+  "gradle_test_input_seconds": 16.21,
+  "native_test_link_seconds": 141.7,
+  "test_executable": {
+    "sha256": "7c0946b477e25fa181d8416780509adffea145a5f75bb6b09347f00e2816b508",
+    "format": "arm64 Mach-O executable",
+    "platform": "iossimulator",
+    "minimum_os": "14.0",
+    "sdk": "27.2"
+  },
+  "suites": {
+    "logic": {
+      "positive": {
+        "cases": ["ProbeStateTest.initialLabelAndRenderingState", "ProbeStateTest.incrementChangesTheLabelAndRenderingState"],
+        "exit": 0,
+        "command_seconds": 0.44
+      },
+      "negative": {
+        "case": "GuestInjectionTest.failurePropagatesInGuest",
+        "assertion": "QUALIFICATION_KOTLIN_NEGATIVE",
+        "exit": 1,
+        "command_seconds": 0.44
+      }
+    },
+    "compose_ui": {
+      "positive": {
+        "cases": ["ProbeComposeUiTest.probeCounterChangesThroughComposeSemantics", "ProbeComposeUiTest.probeScrollsOpensDialogAndAnimates"],
+        "exit": 0,
+        "command_seconds": 1.44
+      },
+      "negative": {
+        "case": "ProbeComposeUiTest.wrongLabelFailsComposeAssertion",
+        "assertion": "QUALIFICATION_COMPOSE_UI_NEGATIVE",
+        "exit": 1,
+        "command_seconds": 1.24
+      }
+    }
+  },
+  "same_job_original_app": {
+    "build_seconds": 373.22,
+    "native_counter_before": 42,
+    "native_counter_after": 43,
+    "matching_background_samples_per_accepted_frame": 340,
+    "background_samples_per_frame": 400,
+    "screenshot": "evidence/screenshots/ubuntu-27-2-kotlin-source-tests-compose-app.png",
+    "screenshot_sha256": "a9bd3177ca05d8881ca8b4ec92c342a5c9d7a9ad72eff00d22ad611802494609"
+  },
+  "hosted_job_occupancy_seconds": 2083
+}

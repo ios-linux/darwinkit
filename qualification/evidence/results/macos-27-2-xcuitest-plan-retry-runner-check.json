@@ -1,0 +1,24 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47451704946",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47451704946/artifacts/15903206605",
+  "qualification": "partial",
+  "workflow_conclusion": "failure",
+  "host": "Standard macOS ARM64, Xcode 27.2 build 27B52, iOS 27.2 build 24B8117",
+  "source_manifest_sha256": "ab7bc11e29cb3c4a2892acc1a118b2975a93a734c86afe3684ffe56da4e66334",
+  "test_plan_format_version": 2,
+  "configurations": ["Stable", "Retry"],
+  "build_seconds": 215.7,
+  "stable_test_case_seconds": 21.733,
+  "stable_test_command_seconds": 74.79,
+  "retry_test_command_seconds": 46.68,
+  "retry_attempts": [
+    {"verdict": "failed", "process": 8131, "case_seconds": 4.322, "assertion": "QUALIFICATION_PLAN_FIRST_ATTEMPT"},
+    {"verdict": "passed", "process": 8286, "case_seconds": 0.219}
+  ],
+  "fixture_markers_persisted_through_retry": true,
+  "host_side_container_check": {
+    "result": "shell exit 1 after a passing retry and before writing the runner reuse summary",
+    "path_comparison_verified": false
+  },
+  "follow_up": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453588460"
+}

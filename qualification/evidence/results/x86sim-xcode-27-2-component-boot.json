@@ -1,0 +1,87 @@
+{
+  "tool": "x86Sim v0.10.2",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "public_runner": {
+    "label": "ubuntu-24.04 x86-64",
+    "available_disk_gib_initial": 85,
+    "ram_mib": 15983,
+    "cpu_threads": 4
+  },
+  "simulator_package": {
+    "version": "CoreSimulator 1174.21",
+    "extracted_files": 192,
+    "extract_seconds": 2.76,
+    "setup_check": "passed"
+  },
+  "runtime_fetch_seconds": 272.73,
+  "device_create_seconds": 0.13,
+  "start_seconds": 0.14,
+  "start_status": "booting",
+  "home_wait_seconds": 600.23,
+  "home_screen": "no frame",
+  "terminal_status": "qualification is not running (no launchd_sim of it)",
+  "setup_observations": {
+    "vulkan_driver": "absent",
+    "darling_user_namespace": "available"
+  },
+  "smaller_runner_retry": {
+    "initial_free_gib": 9.6,
+    "free_gib_after_cleanup": 46,
+    "runtime_fetch_seconds": 549.38,
+    "home_wait_seconds": 600.42,
+    "home_screen": "no frame",
+    "run": "https://github.com/ios-linux/ios-linux-private-ci/actions/runs/47260874383"
+  },
+  "pretranslation": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47262812085",
+    "build_seconds": 76.89,
+    "code_mib_reported": 1744,
+    "chunks": 158,
+    "start_seconds": 0.08,
+    "home_wait_seconds": 600.21,
+    "home_screen": "no frame",
+    "terminal_status": "qualification is not running (no launchd_sim of it)"
+  },
+  "mesa_software_vulkan": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47264259188",
+    "driver": "llvmpipe (LLVM 20.1.2, 256 bits)",
+    "guest_services_observed": [
+      "SpringBoard",
+      "backboardd",
+      "CoreSimulatorBridge",
+      "iosurfaced",
+      "indigohid"
+    ],
+    "guest_frames": {
+      "resolution": "804x1748",
+      "last_periodic_frame_number": 6000,
+      "total_copied_at_last_report": 7200
+    },
+    "bridge_log": "CSBOrientationManager: failed to connect to SimFramebufferClient",
+    "host_home_wait_seconds": 600.19,
+    "host_home_wait_result": "no frame",
+    "terminal_status": "qualification is not running (no launchd_sim of it)"
+  },
+  "explicit_framebuffer_capture": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47266758744",
+    "runtime_fetch_seconds": 242.92,
+    "png_count": 8,
+    "dimensions_px": [
+      804,
+      1748
+    ],
+    "first_ring_observation_seconds_after_start": 36,
+    "last_ring_observation_seconds_after_start": 182,
+    "first_absent_observation_after_frames_seconds_after_start": 194,
+    "first_png_sequence": 67,
+    "last_png_sequence": 4438,
+    "last_sampled_sequence": 5681,
+    "screen_contents": "Apple boot logo and a partially filled progress bar",
+    "home_wait_seconds": 250.17,
+    "home_wait_result": "no frame",
+    "terminal_status": "qualification is not running (no launchd_sim of it)",
+    "screenshot": "evidence/screenshots/x86sim-linux-ios-27-2-boot-progress.png"
+  }
+}

@@ -1,0 +1,19 @@
+--- a/native/utils/src/org/jetbrains/kotlin/konan/target/ClangArgs.kt
++++ b/native/utils/src/org/jetbrains/kotlin/konan/target/ClangArgs.kt
+@@ -72,2 +72,6 @@
+     private val binDir = "$absoluteTargetToolchain/bin"
++    private val xtoolResource = if (!forJni && configurables is AppleConfigurables &&
++            HostManager.host == KonanTarget.LINUX_X64 && target.name == System.getenv("XTOOL_KONAN_TARGET"))
++        "$absoluteTargetToolchain/lib/swift/clang" else null
++
+     // TODO: Use buildList
+@@ -87,2 +91,3 @@
+         }
++        xtoolResource?.let { add(listOf("-resource-dir", it, "-isystem", "$it/include")) }
+         add(listOf("-fno-stack-protector"))
+@@ -203,4 +208,4 @@
+             // TODO: Revise after update to LLVM 10.
+-            listOf("-isystem", "$absoluteLlvmHome/lib/clang/${configurables.llvmVersion}/include")
++            if (xtoolResource != null) emptyList() else listOf("-isystem", "$absoluteLlvmHome/lib/clang/${configurables.llvmVersion}/include")
+
+     /**

@@ -1,0 +1,25 @@
+{
+  "run": "47318027416",
+  "source_commit": "12eff03fa13e21c63fb57f2fda199ae6e0b2d32f",
+  "runtime": "iOS 27.2 (24B8117)",
+  "workflow_conclusion": "failure",
+  "macos": {
+    "runner": "GitHub-hosted standard macOS ARM64",
+    "result": "passed",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47318027416/artifacts/15833126651",
+    "screenshot": "evidence/screenshots/macos-ios-27-2-compose-resources.png",
+    "marker": "compose-resource-bytes-verified",
+    "vector_color_pixel_counts_on_160_by_160_frame": [928, 899],
+    "visible_custom_glyph_bar_widths_on_160_by_160_frame": [5, 4, 5],
+    "launch_to_marker_wall_seconds": 45
+  },
+  "ubuntu": {
+    "runner": "GitHub-hosted standard Ubuntu x86-64",
+    "result": "failed_before_build",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47318027416/artifacts/15830738803",
+    "failed_stage": "Fetch and unpack the iOS Simulator Runtime",
+    "diagnostic": "curl: (56) Recv failure: Connection reset by peer",
+    "download_percent_at_error": 74,
+    "wall_seconds": 24.1
+  }
+}

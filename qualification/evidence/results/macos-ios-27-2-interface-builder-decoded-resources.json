@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47348291845",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47348291845/artifacts/15849527437",
+  "result": "partial",
+  "source_commit": "48fde2c",
+  "build_wall_seconds": 30.81,
+  "compiled_and_installed_hashes_match": true,
+  "runtime_decoded_uikit_label_strings": [
+    "Storyboard decoded",
+    "XIB decoded"
+  ],
+  "screenshot": "interface-builder-frame.png",
+  "visual_observation": "Two black rectangles appear where the expected glyphs should be.",
+  "native_label_result": "AXe and xcrun timed out before the label assertion"
+}

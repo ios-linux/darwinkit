@@ -1,0 +1,17 @@
+{
+  "qualification": "failed",
+  "failure_class": "simax-focus-response-envelope",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47460787533",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47460787533/artifacts/15907207263",
+  "source_revision": "ebfe992589039fbb9c3b3bb6814755df2aa198b9",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "toolchain": "xtool 1.24.0, x86Sim v0.11.0, iOS 27.2 (24B8117)",
+  "seeded_utf8_byte_count": 20,
+  "app_owned_unclassified_candidates": 1,
+  "authenticated_tree_reported_password_node": false,
+  "authenticated_tree_exposed_synthetic_value": false,
+  "focus_tap_attempted": false,
+  "failure": "The first probe required app identity fields on the successful focus response. In this release the request handler adds timing fields only and the focus handler returns focus details. The info request on the same connection identifies the process.",
+  "job_occupancy_seconds": 1249,
+  "protocol_source": "https://github.com/x86sim/x86sim/blob/v0.11.0/host/simax/simax_actions.m#L41-L83"
+}

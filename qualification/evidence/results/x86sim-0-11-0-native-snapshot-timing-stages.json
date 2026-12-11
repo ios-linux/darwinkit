@@ -1,0 +1,163 @@
+{
+  "run": "47333732884",
+  "source_commit": "5543b146e2aaaef4457db401d72e88b8d5f0fa0d",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47333732884/artifacts/15840444811",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "0.11.0",
+  "boot_experiment": "v0.11.0-no-watchdog",
+  "home_wait_seconds": 204.21,
+  "result": "verified",
+  "timing": {
+    "device": "qualification",
+    "native_ax_backend": "ios_x86sim",
+    "action_to_observation_seconds": 1.06,
+    "screenshot_seconds": 0.1086,
+    "forced_observation_seconds": [
+      0.125,
+      0.1094,
+      0.0888,
+      0.0795,
+      0.0918,
+      0.0759,
+      0.0621,
+      0.0907,
+      0.0631,
+      0.0618,
+      0.059,
+      0.0578,
+      0.0539,
+      0.0602,
+      0.0484
+    ],
+    "median_forced_observation_seconds": 0.0631,
+    "slowest_forced_observation_seconds": 0.125,
+    "verified_observations_per_second": 13.301,
+    "x86sim_snapshot_stage_ms": [
+      {
+        "api_roundtrip_ms": 125.03,
+        "backend_total_ms": 122.96,
+        "cli_and_parse_ms": 122.91,
+        "x86sim_reported_ms": 74
+      },
+      {
+        "api_roundtrip_ms": 109.42,
+        "backend_total_ms": 107.49,
+        "cli_and_parse_ms": 107.44,
+        "x86sim_reported_ms": 56
+      },
+      {
+        "api_roundtrip_ms": 88.77,
+        "backend_total_ms": 86.59,
+        "cli_and_parse_ms": 86.54,
+        "x86sim_reported_ms": 45
+      },
+      {
+        "api_roundtrip_ms": 79.51,
+        "backend_total_ms": 77.93,
+        "cli_and_parse_ms": 77.88,
+        "x86sim_reported_ms": 42
+      },
+      {
+        "api_roundtrip_ms": 91.82,
+        "backend_total_ms": 90.24,
+        "cli_and_parse_ms": 90.18,
+        "x86sim_reported_ms": 52
+      },
+      {
+        "api_roundtrip_ms": 75.88,
+        "backend_total_ms": 74.5,
+        "cli_and_parse_ms": 74.47,
+        "x86sim_reported_ms": 34
+      },
+      {
+        "api_roundtrip_ms": 62.12,
+        "backend_total_ms": 60.65,
+        "cli_and_parse_ms": 60.6,
+        "x86sim_reported_ms": 24
+      },
+      {
+        "api_roundtrip_ms": 90.74,
+        "backend_total_ms": 88.96,
+        "cli_and_parse_ms": 88.9,
+        "x86sim_reported_ms": 31
+      },
+      {
+        "api_roundtrip_ms": 63.08,
+        "backend_total_ms": 61.58,
+        "cli_and_parse_ms": 61.54,
+        "x86sim_reported_ms": 28
+      },
+      {
+        "api_roundtrip_ms": 61.82,
+        "backend_total_ms": 60.32,
+        "cli_and_parse_ms": 60.26,
+        "x86sim_reported_ms": 28
+      },
+      {
+        "api_roundtrip_ms": 58.97,
+        "backend_total_ms": 57.32,
+        "cli_and_parse_ms": 57.27,
+        "x86sim_reported_ms": 24
+      },
+      {
+        "api_roundtrip_ms": 57.8,
+        "backend_total_ms": 56.31,
+        "cli_and_parse_ms": 56.27,
+        "x86sim_reported_ms": 25
+      },
+      {
+        "api_roundtrip_ms": 53.87,
+        "backend_total_ms": 52.36,
+        "cli_and_parse_ms": 52.31,
+        "x86sim_reported_ms": 23
+      },
+      {
+        "api_roundtrip_ms": 60.21,
+        "backend_total_ms": 58.77,
+        "cli_and_parse_ms": 58.73,
+        "x86sim_reported_ms": 27
+      },
+      {
+        "api_roundtrip_ms": 48.41,
+        "backend_total_ms": 47.07,
+        "cli_and_parse_ms": 47.03,
+        "x86sim_reported_ms": 19
+      }
+    ]
+  },
+  "median_observation_stage_differences": {
+    "median_api_minus_backend_ms": 1.51,
+    "median_backend_minus_cli_and_parse_ms": 0.05,
+    "median_cli_and_parse_minus_reported_ms": 35.88,
+    "median_x86sim_reported_ms": 28
+  },
+  "gross_tail_latency_reproduced": false,
+  "host_conditions": {
+    "runner_image": "20261129.29.1",
+    "cpu_count": 4,
+    "ram_mib": 15701,
+    "vulkan": {
+      "device": "llvmpipe (LLVM 20.1.2, 256 bits)",
+      "device_type": "CPU",
+      "vendor": "Mesa 25.2.8"
+    },
+    "apparmor_user_namespace": {
+      "default": 1,
+      "during_fixture": 0,
+      "restored": 1
+    },
+    "reported_runtime_download_gb": 8.3,
+    "runtime_fetch_and_unpack_seconds": 241.17,
+    "simulator_support_package_extraction_seconds": 2.52,
+    "simulator_support_files": 192,
+    "runner_used_disk_gib_reported": {
+      "initial": 57,
+      "final": 90
+    },
+    "runner_available_memory_mib": {
+      "initial": 14797,
+      "final": 8898
+    },
+    "resource_sampling": "Start and finish of the job. No measured high-water marks."
+  }
+}

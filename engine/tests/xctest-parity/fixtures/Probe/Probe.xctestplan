@@ -1,0 +1,34 @@
+{
+  "configurations": [
+    {
+      "id": "B2B2B2B2-0000-4000-8000-000000000001",
+      "name": "Test Scheme Action",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {},
+  "testTargets": [
+    {
+      "target": {
+        "containerPath": "container:Probe.xcodeproj",
+        "identifier": "0000B2000000000000000012",
+        "name": "ProbeTests"
+      }
+    },
+    {
+      "target": {
+        "containerPath": "container:Probe.xcodeproj",
+        "identifier": "0000B200000000000000001D",
+        "name": "ProbeLogicTests"
+      }
+    },
+    {
+      "target": {
+        "containerPath": "container:Probe.xcodeproj",
+        "identifier": "0000B2000000000000000028",
+        "name": "ProbeUITests"
+      }
+    }
+  ],
+  "version": 1
+}

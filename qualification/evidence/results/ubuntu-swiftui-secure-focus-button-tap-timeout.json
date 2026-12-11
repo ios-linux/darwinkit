@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47477708590",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47477708590/artifacts/15914899204",
+  "qualification": "partial",
+  "host": "Standard GitHub-hosted Ubuntu 24.04 x86-64",
+  "secure_redaction_and_insertion_denial_verified": true,
+  "fixture_button_visible_and_enabled": true,
+  "button_bounds": {"x": 135, "y": 432, "width": 124, "height": 20},
+  "action": "native-fixture-button-center",
+  "native_kind_at_timeout": "securefield",
+  "plain_focus_verified": false,
+  "plain_insertion_attempted": false
+}

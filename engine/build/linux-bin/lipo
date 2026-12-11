@@ -1,0 +1,3 @@
+#!/bin/sh
+# x86Sim: lipo for the Linux build (build/linux-env.sh)
+exec llvm-lipo "$@"

@@ -1,0 +1,437 @@
+import XCLIUtils
+import Foundation
+import ArgumentParser
+import PackLib
+import XKit
+import Dependencies
+import XUtils
+
+struct PackOperation {
+    struct BuildOptions: ParsableArguments {
+        @Option(
+            name: .shortAndLong,
+            help: "Build with configuration"
+        ) var configuration: BuildConfiguration = .debug
+
+        init() {}
+
+        init(configuration: BuildConfiguration) {
+            self.configuration = configuration
+        }
+    }
+
+    static let defaultTriple = "arm64-apple-ios"
+
+    var triple: String?
+    var buildOptions = BuildOptions(configuration: .debug)
+    var xcode = false
+    var receiptPath: String?
+    var frameworkOnly = false
+
+    @discardableResult
+    func run() async throws -> URL {
+        // TODO: support running inside a child directory
+
+        let configPath = URL(fileURLWithPath: "xtool.yml")
+        let explicitSchema: PackSchema?
+        if FileManager.default.fileExists(atPath: configPath.path) {
+            explicitSchema = try await PackSchema(url: configPath)
+        } else {
+            explicitSchema = nil
+        }
+
+        if let explicitSchema, explicitSchema.version == .v2 {
+            try await EnsureSDKOperation(quiet: true).run()
+            if xcode {
+                if let project = explicitSchema.host?.project {
+                    return URL(fileURLWithPath: project)
+                }
+                throw Console.Error("xtool.yml (v2) has no 'host.project' to open.")
+            }
+            return try await OriginalHostBuildOperation(
+                schema: explicitSchema,
+                triple: triple ?? Self.defaultTriple,
+                configuration: buildOptions.configuration,
+                receiptPath: receiptPath,
+                frameworkOnly: frameworkOnly
+            ).run()
+        }
+
+        let contents = try FileManager.default.contentsOfDirectory(atPath: ".")
+        guard contents.contains("Package.swift")
+            || contents.contains(where: { $0.hasPrefix("Package@") && $0.hasSuffix(".swift") })
+            else {
+            throw Console.Error("Could not find Package.swift in this directory.")
+        }
+
+        try await EnsureSDKOperation(quiet: true).run()
+
+        d.out.print("Planning...")
+
+        let schema: PackSchema
+        if let explicitSchema {
+            schema = explicitSchema
+        } else {
+            schema = .default
+            d.out.print("""
+            warning: Could not locate configuration file '\(configPath.path)'. Using default \
+            configuration with 'com.example' organization ID.
+            """)
+        }
+
+        await LSPConfig.tryEnsure(using: schema)
+
+        let buildSettings = try await BuildSettings(
+            configuration: buildOptions.configuration,
+            triple: triple ?? Self.defaultTriple,
+            options: []
+        )
+
+        let planner = Planner(
+            buildSettings: buildSettings,
+            schema: schema
+        )
+        let plan = try await planner.createPlan()
+
+        if xcode {
+            return try await XcodePacker(plan: plan).createProject()
+        }
+
+        let packer = Packer(
+            buildSettings: buildSettings,
+            plan: plan
+        )
+        let bundle = try await packer.pack()
+
+        let productsWithEntitlements = plan
+            .allProducts
+            .compactMap { p in p.entitlementsPath.map { (p, $0) } }
+        if !productsWithEntitlements.isEmpty {
+            let mapping = try await withThrowingTaskGroup(of: (URL, Data).self) { group in
+                for (product, path) in productsWithEntitlements {
+                    group.addTask {
+                        let entitlements = try await Data(reading: URL(fileURLWithPath: path))
+                        return (product.directory(inApp: bundle), entitlements)
+                    }
+                }
+                return try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
+            }
+            d.out.print("Applying entitlements...")
+            try await d.signer.sign(
+                app: bundle,
+                identity: .adhoc,
+                entitlementMapping: mapping,
+                deep: true,
+                progress: { _ in }
+            )
+        }
+
+        return bundle
+    }
+}
+
+struct DevXcodeCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "generate-xcode-project",
+        abstract: "Generate Xcode project"
+    )
+
+    func run() async throws {
+        let result = try await PackOperation(xcode: true).run()
+        d.out.print("Wrote to \(result.path)")
+    }
+}
+
+struct DevBuildCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "build",
+        abstract: "Build app with SwiftPM",
+        discussion: """
+        This command builds the SwiftPM-based iOS app in the current directory
+        """
+    )
+
+    @OptionGroup var packOptions: PackOperation.BuildOptions
+
+    @Flag(
+        name: .shortAndLong,
+        help: "Codesign the built app",
+    ) var sign = false
+
+    @Flag(
+        name: .shortAndLong,
+        help: "Output a .ipa file instead of a .app"
+    ) var ipa = false
+
+    @Flag(
+        name: .long,
+        help: "Output a .dmg disk image instead of a .app (macOS bundles)"
+    ) var dmg = false
+
+    @Option(
+        help: ArgumentHelp(
+            "Custom target triple to build for",
+            discussion: "Defaults to '\(PackOperation.defaultTriple)'"
+        )
+    ) var triple: String?
+
+    @Option(
+        name: .long,
+        help: "Write sanitized JSON build receipt to this path (xtool.yml v2)"
+    ) var receipt: String?
+
+    @Flag(
+        name: .long,
+        help: "Stop after producing the KMP/Kotlin framework (xtool.yml v2)"
+    ) var frameworkOnly = false
+
+    @Option(
+        name: .long,
+        help: "DER or PEM signing certificate for non-interactive CI signing"
+    ) var signingCert: String?
+
+    @Option(
+        name: .long,
+        help: "PEM private key for non-interactive CI signing"
+    ) var signingKey: String?
+
+    @Option(
+        name: .long,
+        help: "Provisioning profile (.mobileprovision) to embed during non-interactive signing"
+    ) var provisioningProfile: String?
+
+    @Option(
+        name: .long,
+        help: "Optional XML entitlements plist for non-interactive signing"
+    ) var signingEntitlements: String?
+
+    func run() async throws {
+        if frameworkOnly && (ipa || dmg) {
+            throw Console.Error("`--framework-only` cannot be combined with `--ipa` or `--dmg`.")
+        }
+        if ipa && dmg {
+            throw Console.Error("`--ipa` cannot be combined with `--dmg`.")
+        }
+
+        let offlineSigning = try OfflineSigningOptions.resolve(
+            sign: sign,
+            certPath: signingCert,
+            keyPath: signingKey,
+            provisioningProfilePath: provisioningProfile,
+            entitlementsPath: signingEntitlements
+        )
+        if frameworkOnly && (sign || offlineSigning != nil) {
+            throw Console.Error("`--framework-only` cannot be combined with signing options.")
+        }
+
+        let signingAuthToken: AuthToken?
+        if sign {
+            guard let token = try AuthToken.savedIfPresent() else {
+                throw Console.Error("`build --sign` requires logging in with `xtool auth`")
+            }
+            signingAuthToken = token
+        } else {
+            signingAuthToken = nil
+        }
+
+        let workingDir = URL(
+            fileURLWithPath: FileManager.default.currentDirectoryPath,
+            isDirectory: true
+        )
+        let hasXToolManifest = FileManager.default.fileExists(
+            atPath: workingDir.appendingPathComponent("xtool.yml").path
+        )
+        let hasSwiftPackage = FileManager.default.fileExists(
+            atPath: workingDir.appendingPathComponent("Package.swift").path
+        )
+        let url: URL
+        if !hasXToolManifest,
+           !hasSwiftPackage,
+           let tauriConfigURL = TauriBundler.findConfig(in: workingDir),
+           (dmg || (triple?.contains("darwin") ?? false))
+        {
+            let tauriConfig = try TauriConfig.load(from: tauriConfigURL)
+            let resolvedTriple = triple ?? "aarch64-apple-darwin"
+            let bundleResult = try TauriBundler().bundle(
+                config: tauriConfig,
+                options: .init(
+                    targetTriple: resolvedTriple,
+                    configuration: packOptions.configuration.rawValue
+                )
+            )
+            url = bundleResult.appBundleURL
+        } else {
+            url = try await PackOperation(
+                triple: triple,
+                buildOptions: packOptions,
+                receiptPath: receipt,
+                frameworkOnly: frameworkOnly
+            ).run()
+        }
+
+        if let signingAuthToken {
+            try await signWithAuthToken(signingAuthToken, appURL: url)
+        } else if let offlineSigning {
+            try await offlineSigning.sign(app: url, workingDir: workingDir)
+        }
+
+        let finalURL: URL
+        if ipa {
+            finalURL = try await packageIPA(from: url)
+        } else if dmg {
+            let dmgURL = url.deletingPathExtension().appendingPathExtension("dmg")
+            finalURL = try await DMGPackager().package(sourceBundleURL: url, outputDMGURL: dmgURL)
+        } else {
+            finalURL = url
+        }
+        d.out.print("Wrote to \(finalURL.path)")
+    }
+
+    private func signWithAuthToken(_ token: AuthToken, appURL: URL) async throws {
+        let installDelegate = XToolInstallerDelegate()
+        let installer = IntegratedInstaller(
+            auth: token.authData(),
+            delegate: installDelegate
+        )
+        do {
+            defer { d.out.print() }
+            try await installer.signInPlace(app: appURL)
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            d.out.print("Error: \(error)")
+            throw ExitCode.failure
+        }
+    }
+
+    private func packageIPA(from url: URL) async throws -> URL {
+        @Dependency(\.zipCompressor) var compressor
+        let finalURL = url.deletingPathExtension().appendingPathExtension("ipa")
+        let tmpDir = try TemporaryDirectory(name: "Payload")
+        let payloadDir = tmpDir.url
+        try FileManager.default.moveItem(at: url, to: payloadDir.appendingPathComponent(url.lastPathComponent))
+        let ipaURL = try await compressor.compress(directory: payloadDir) { progress in
+            if let progress {
+                let percent = Int(progress * 100)
+                d.out.print("\rPackaging... \(percent)%", terminator: "")
+            } else {
+                d.out.print("\rPackaging...", terminator: "")
+            }
+        }
+        d.out.print()
+        try? FileManager.default.removeItem(at: finalURL)
+        try FileManager.default.moveItem(at: ipaURL, to: finalURL)
+        return finalURL
+    }
+}
+
+struct DevRunCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "run",
+        abstract: "Build and run app with SwiftPM",
+        discussion: """
+        This command deploys the SwiftPM-based iOS app in the current directory
+        """
+    )
+
+    @OptionGroup var packOptions: PackOperation.BuildOptions
+
+    #if os(macOS)
+    @Flag(
+        name: .shortAndLong,
+        help: "Target the iOS Simulator"
+    ) var simulator = false
+
+    var triple: String? {
+        if simulator {
+            #if arch(arm64)
+            return "arm64-apple-ios-simulator"
+            #elseif arch(x86_64)
+            return "x86_64-apple-ios-simulator"
+            #else
+            #error("Unsupported architecture")
+            #endif
+        }
+        return nil
+    }
+    #else
+    var triple: String? { nil }
+    #endif
+
+    @OptionGroup var connectionOptions: ConnectionOptions
+
+    func run() async throws {
+        let output = try await PackOperation(triple: triple, buildOptions: packOptions).run()
+
+        #if os(macOS)
+        if simulator {
+            try await SimInstallOperation(path: output).run()
+            return
+        }
+        #endif
+
+        let token = try AuthToken.saved()
+
+        let client = try await connectionOptions.client()
+        d.out.print("Installing to device: \(client.deviceName) (udid: \(client.udid))")
+
+        let installDelegate = XToolInstallerDelegate()
+        let installer = IntegratedInstaller(
+            auth: token.authData(),
+            delegate: installDelegate
+        )
+
+        defer { d.out.print() }
+
+        do {
+            try await installer.install(
+                app: output,
+                udid: client.udid,
+                lookupMode: .only(client.connectionType),
+                configureDevice: false,
+            )
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            d.out.print("\nError: \(error)")
+            throw ExitCode.failure
+        }
+    }
+}
+
+struct DevCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "dev",
+        abstract: "Build and run an xtool SwiftPM project",
+        subcommands: [
+            DevXcodeCommand.self,
+            DevBuildCommand.self,
+            DevRunCommand.self,
+            DevBSPCommand.self,
+        ],
+        defaultSubcommand: DevRunCommand.self
+    )
+}
+
+extension BuildConfiguration: ExpressibleByArgument {}
+
+#if os(macOS)
+import Subprocess
+
+struct SimInstallOperation {
+    var path: URL
+
+    // TODO: allow customizing this
+    var simulator = "booted"
+
+    func run() async throws {
+        try await Subprocess.run(
+            .path("/usr/bin/xcrun"),
+            arguments: ["simctl", "install", simulator, path.path],
+            output: .discarded
+        )
+        .checkSuccess()
+        d.out.print("Installed to simulator")
+    }
+}
+#endif

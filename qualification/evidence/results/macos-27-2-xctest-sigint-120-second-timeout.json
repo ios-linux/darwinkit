@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414462755",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414462755/artifacts/15883104892",
+  "qualification": "failed",
+  "runtime": "iOS 27.2 build 24B8117",
+  "build_for_testing_completed": true,
+  "native_case_started": true,
+  "signal": "SIGINT",
+  "grace_seconds": 120,
+  "cleanup_elapsed_seconds": 127.354,
+  "forced_cleanup_exit_code": -9,
+  "same_guest_recovery_attempted": false
+}

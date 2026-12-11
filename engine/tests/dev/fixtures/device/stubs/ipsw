@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+. "$RIG/stubs/_log"
+case "$1 $2" in
+"dyld info") printf '%s\n' "0x180000 0x1000 /usr/lib/libSystem.B.dylib" "0x190000 0x2000 /usr/lib/swift/libswiftCore.dylib" "0x1a0000 0x2000 /usr/lib/libobjc.A.dylib" "0x1b0000 0x2000 /System/Library/Frameworks/UIKit.framework/UIKit" "0x1c0000 0x2000 /usr/lib/swift/libswiftFoundation.dylib" ;;
+"dyld extract") mkdir -p "$7"; : >"$7/$4" ;;
+esac

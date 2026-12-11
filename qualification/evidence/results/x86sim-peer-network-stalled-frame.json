@@ -1,0 +1,17 @@
+{
+  "run": "47284600143",
+  "runner": "Standard Ubuntu 24.04 x86-64 (4 logical CPUs)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "peer_home_wait_seconds": 600.89,
+  "boot_watchdog": "disabled",
+  "host_load_before_peer": 13.6,
+  "default_boot_admission_limit": 8.0,
+  "peer_run_admission_override": "4x",
+  "last_new_frame_sequence": 6012,
+  "last_new_frame_utc": "2026-12-04T07:13:48Z",
+  "last_observed_same_frame_utc": "2026-12-04T07:19:48Z",
+  "last_frame": "Apple logo and boot progress bar",
+  "peer_cgroup_oom_kills_last_sample": 0,
+  "peer_cgroup_sock_throttled_last_sample": 1388,
+  "tcp_exchange": "The peer never reached home, so the TCP exchange did not run."
+}

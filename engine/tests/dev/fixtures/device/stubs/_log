@@ -1,0 +1,2 @@
+# sourced: log this stub's argv (one line, args quoted)
+printf '%s' "$(basename "$0")" >>"$LOG"; for a in "$@"; do printf ' [%s]' "$a" >>"$LOG"; done; echo >>"$LOG"

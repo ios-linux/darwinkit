@@ -1,0 +1,11 @@
+Testing failed:
+	The iOS Simulator deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 9.0, but the range of supported deployment target versions is 15.0 to 27.2.x.
+	The iOS Simulator deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 9.1, but the range of supported deployment target versions is 15.0 to 27.2.x.
+	Testing cancelled because the build failed.
+
+** TEST FAILED **
+
+
+The following build commands failed:
+	Testing project SwiftyJSON with scheme SwiftyJSON iOS
+(1 failure)

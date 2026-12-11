@@ -1,0 +1,58 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217113",
+  "qualification": "verified",
+  "scope": "Three exact POSIX UDP request/reply exchanges on each runner's IPv4 loopback",
+  "ubuntu": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217113",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388217113/artifacts/15869933446",
+    "ios_client": {
+      "verified": true,
+      "exchanges": [
+        {
+          "bytes": 16,
+          "seconds": 0.001383458
+        },
+        {
+          "bytes": 240,
+          "seconds": 0.004415375
+        },
+        {
+          "bytes": 1200,
+          "seconds": 0.012271167
+        }
+      ]
+    },
+    "runner_server": [
+      "fixture_udp index=0 request_bytes=16 reply_bytes=16",
+      "fixture_udp index=1 request_bytes=240 reply_bytes=240",
+      "fixture_udp index=2 request_bytes=1200 reply_bytes=1200"
+    ]
+  },
+  "macos": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47387373707",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47387373707/artifacts/15868887831",
+    "ios_client": {
+      "verified": true,
+      "exchanges": [
+        {
+          "seconds": 0.106923667,
+          "bytes": 16
+        },
+        {
+          "seconds": 0.006745042,
+          "bytes": 240
+        },
+        {
+          "seconds": 0.000357166,
+          "bytes": 1200
+        }
+      ]
+    },
+    "runner_server": [
+      "fixture_udp index=0 request_bytes=16 reply_bytes=16",
+      "fixture_udp index=1 request_bytes=240 reply_bytes=240",
+      "fixture_udp index=2 request_bytes=1200 reply_bytes=1200"
+    ]
+  },
+  "screenshot": "evidence/screenshots/ubuntu-native-udp-exchanges.png"
+}

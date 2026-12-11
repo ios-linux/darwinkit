@@ -1,0 +1,34 @@
+name: Build & Run iOS App on Ubuntu Linux (xtool + x86sim)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    uses: ios-linux/ios-on-linux/.github/workflows/build-ios-linux.yml@main
+    with:
+      app_path: examples/HelloIOSLinux
+      platform: ios-simulator
+      sdk_mode: xcode-archive
+      sign_mode: adhoc
+    secrets:
+      XCODE_SDK_TAR_ZST_URL: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
+
+  run-ios:
+    needs: build-ios
+    uses: ios-linux/ios-on-linux/.github/workflows/run-ios-x86sim.yml@main
+    with:
+      app_artifact_name: ios-app-bundle
+      bundle_id: org.ioslinux.hello-ios-linux
+      fidelity: 1x
+      enable_passkit: false
+      post_launch_script: |
+        x86sim --phone ci-device tap 200 320
+        sleep 2
+    secrets:
+      XCODE_SYSTEM_RESOURCES_PKG_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}

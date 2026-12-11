@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "An AOT build's progress (`x86sim aot update --json`: one a line; also <cache>/progress.json)",
+  "properties": {
+    "blocks": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "chunks_done": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "chunks_skipped": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "chunks_total": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "current": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "elapsed_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "eta_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "failed": {
+      "default": [],
+      "description": "AOT cache 1: chunks whose builder failed (left out of this image; the next update retries them)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "failed_reached": {
+      "description": "of `failed`, the chunks a builder was working on when it stopped (the others were never reached)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "failed_why": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "the error a builder reported for a failed chunk",
+      "type": "object"
+    },
+    "mb_written": {
+      "format": "double",
+      "type": "number"
+    },
+    "message": {
+      "type": "string"
+    },
+    "pid": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pool_clash": {
+      "description": "chunks left out of this image because their constant pool clashed with another chunk's (rebuilt next)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "default": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "state": {
+      "description": "\"idle\" | \"planning\" | \"building\" | \"assembling\" | \"done\" | \"cancelled\" | \"error\"",
+      "type": "string"
+    },
+    "updated": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "workers": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "state",
+    "message",
+    "current",
+    "chunks_done",
+    "chunks_total",
+    "chunks_skipped",
+    "blocks",
+    "mb_written",
+    "elapsed_ms",
+    "eta_ms",
+    "workers",
+    "pid",
+    "updated",
+    "failed"
+  ],
+  "title": "Progress",
+  "type": "object"
+}

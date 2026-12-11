@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Run from a fresh checkout of the chosen public app in an Ubuntu Actions job.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && $(uname -sm) == 'Linux x86_64' ]]
+export OPTION_A=$(cd "$(dirname "$0")" && pwd)
+case "$1" in veyra|parlor|nativecmpkit|passvault|kirabot);; *) exit 2;; esac
+phase=${2:-app}
+case "$phase" in framework|app|device-ipa);; *) exit 2;; esac
+source "$OPTION_A/$1/pin.env"
+if [[ $phase == device-ipa ]]; then
+  konan_target=ios_arm64
+else
+  konan_target=ios_simulator_arm64
+fi
+export APP KOTLIN_VERSION IOS_MIN XTOOL_KONAN_TARGET="$konan_target"
+[[ $(git rev-parse HEAD) == "$SOURCE_COMMIT" ]]
+[[ -z $(git status --porcelain) ]]
+export XTOOL_NATIVE_TOOL="${KOTLIN_LINUX_APPLE:?absolute integration directory}/scripts/native-tool"
+: "${SDKROOT:?}" "${LLVM_HOME:?}" "${APPLE_TOOLCHAIN:?}" "${XTOOL_WORK:?job-private work directory}"
+export PATH="$PATH:$LLVM_HOME/bin"
+mkdir -p "$XTOOL_WORK"
+"$KOTLIN_LINUX_APPLE/scripts/build-fast.sh"
+"$KOTLIN_LINUX_APPLE/scripts/prepare.sh"
+mkdir .option-a
+install -m755 "$OPTION_A/gradle-bridge" .option-a/gradle-bridge
+if [[ $APP == parlor ]]; then
+  cp "$OPTION_A/parlor/compat.init.gradle" .option-a/compat.init.gradle
+fi
+cp "$OPTION_A/$APP/xtool.yml" xtool.yml
+python3 "$OPTION_A/overlay-verification.py"
+if [[ $APP == kirabot ]]; then
+  : "${XTOOL_INPUT_DIGEST:?digest of pinned SDK and native toolchain inputs}"
+  python3 "$KOTLIN_LINUX_APPLE/scripts/kira-sqlite3mc.py" . > .option-a/sqlite.patch
+  git apply .option-a/sqlite.patch
+  if [[ $phase == app ]]; then
+    python3 -B "$OPTION_A/kirabot/provider-fixture.py"
+  fi
+fi
+if [[ $phase == framework ]]; then
+  exec xtool dev build --configuration debug --triple arm64-apple-ios-simulator --framework-only
+fi
+if [[ $phase == device-ipa ]]; then
+  xtool dev build --configuration release --triple arm64-apple-ios --ipa --receipt .option-a/receipt.json
+else
+  xtool dev build --configuration debug --triple arm64-apple-ios-simulator --receipt .option-a/receipt.json
+fi

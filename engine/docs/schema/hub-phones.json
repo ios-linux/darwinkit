@@ -1,0 +1,392 @@
+{
+  "$defs": {
+    "Fetch": {
+      "properties": {
+        "build": {
+          "default": "",
+          "type": "string"
+        },
+        "done_bytes": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "eta_ms": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pct": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "phase": {
+          "default": "",
+          "type": "string"
+        },
+        "speed": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total_bytes": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "build",
+        "phase",
+        "pct",
+        "done_bytes",
+        "total_bytes",
+        "speed",
+        "eta_ms"
+      ],
+      "type": "object"
+    },
+    "Gpu": {
+      "properties": {
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "short": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "short"
+      ],
+      "type": "object"
+    },
+    "Hold": {
+      "description": "A device's holder",
+      "properties": {
+        "holder": {
+          "default": "",
+          "type": "string"
+        },
+        "state": {
+          "default": "",
+          "description": "held | parked (a boot that waits may have its room) | kept (never)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "holder",
+        "state"
+      ],
+      "type": "object"
+    },
+    "Pair": {
+      "properties": {
+        "active": {
+          "default": false,
+          "type": "boolean"
+        },
+        "id": {
+          "default": "",
+          "type": "string"
+        },
+        "peer": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "peer_name": {
+          "default": "",
+          "type": "string"
+        },
+        "role": {
+          "default": "",
+          "type": "string"
+        },
+        "together": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "peer",
+        "peer_name",
+        "role",
+        "active",
+        "together"
+      ],
+      "type": "object"
+    },
+    "Phone": {
+      "properties": {
+        "build": {
+          "default": "",
+          "type": "string"
+        },
+        "corner": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "cpu_pct": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "created": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "default": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fetch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fetch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "gpu": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Gpu"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "hinge": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hold": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Hold"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "who holds it (core queue.rs): an agent's session, the hub, a pool"
+        },
+        "home": {
+          "default": false,
+          "type": "boolean"
+        },
+        "id": {
+          "default": "",
+          "type": "string"
+        },
+        "inner_active": {
+          "default": false,
+          "type": "boolean"
+        },
+        "installed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "ipad": {
+          "default": false,
+          "type": "boolean"
+        },
+        "memory_mb": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "model": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "needs_restart": {
+          "default": false,
+          "type": "boolean"
+        },
+        "orientation": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "os": {
+          "default": "",
+          "type": "string"
+        },
+        "pair": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pair_pending": {
+          "default": false,
+          "type": "boolean"
+        },
+        "pairable": {
+          "default": false,
+          "type": "boolean"
+        },
+        "pairs": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Pair"
+          },
+          "type": "array"
+        },
+        "platform": {
+          "default": "",
+          "type": "string"
+        },
+        "pt": {
+          "default": [],
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "screen": {
+          "default": [],
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "array"
+        },
+        "state": {
+          "default": "",
+          "type": "string"
+        },
+        "two_screens": {
+          "default": false,
+          "type": "boolean"
+        },
+        "uptime_ms": {
+          "default": null,
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "model",
+        "os",
+        "platform",
+        "installed",
+        "state",
+        "home",
+        "memory_mb",
+        "cpu_pct",
+        "uptime_ms",
+        "gpu",
+        "screen",
+        "corner",
+        "two_screens",
+        "inner_active",
+        "orientation",
+        "hinge",
+        "ipad",
+        "pairable",
+        "pt",
+        "pair",
+        "pairs",
+        "pair_pending",
+        "default",
+        "build",
+        "created",
+        "needs_restart",
+        "fetch",
+        "hold"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "GET /api/phones: the devices this link may see",
+  "properties": {
+    "phones": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Phone"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "default": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phones"
+  ],
+  "title": "PhoneList",
+  "type": "object"
+}

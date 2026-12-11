@@ -1,0 +1,16 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47477133268",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47477133268/artifacts/15915015030",
+  "qualification": "verified",
+  "host": "Standard GitHub-hosted macOS ARM64",
+  "xcode": "27.2 (27B52)",
+  "configuration": "Release arm64 simulator, Swift -O",
+  "source_sha256": "94fe1707220a2433161085f7e214fa95b2e1e48428415ffdd540d7f1cfb78374",
+  "generation": "build-system",
+  "macho_and_dsym_uuid": "8E7261D7-28AE-3C4D-A229-3C39D3D69B64",
+  "build_seconds": 36.36,
+  "address": "0x100001ed8",
+  "atos": "qualificationIncrement(_:) (in Qualification) (QualificationApp.swift:62)",
+  "unmapped_address": "0x0",
+  "unmapped_address_result": "0x0"
+}

@@ -1,0 +1,25 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "producer": "GitHub-hosted macOS ARM64 with Xcode 27.2",
+  "producer_run": "47272125747",
+  "runtime": "iOS 27.2 (24B8117)",
+  "graphics": "Mesa llvmpipe",
+  "fixture_install_seconds": 18.61,
+  "fixture_launch_command_seconds": 2.12,
+  "fixture_startup_marker": "compose-effect-executed",
+  "native_tap_command_seconds": 1.22,
+  "frames": {
+    "before": {
+      "native_button_text": "Compose reference 42",
+      "expected_color_matches": 340,
+      "color_samples": 400,
+      "screenshot": "evidence/screenshots/x86sim-ubuntu-compose-interaction-before.png"
+    },
+    "after": {
+      "native_button_text": "Compose reference 43",
+      "expected_color_matches": 339,
+      "color_samples": 400,
+      "screenshot": "evidence/screenshots/x86sim-ubuntu-compose-interaction-after.png"
+    }
+  }
+}

@@ -1,0 +1,223 @@
+name: Measure mtlvk Compose surface diagnostics
+
+on:
+  workflow_dispatch:
+    inputs:
+      appimage_ref:
+        description: Surface-diagnostics AppImage tag or digest in qualification-x86sim-ci
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:surface-diag-main
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  surface-diag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      packages: read
+    env:
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_CI_DIR: /mnt/x86sim/ci
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      A64_MTLVK_WATCH: '0'
+      DEVICE: surface-diag
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: eb240bfedbd5ace7abbdb485453f0b6c34e5242c
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Prepare Ubuntu toolchain and system lavapipe
+        run: |
+          bash scripts/setup/swift-linux.sh
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            clang-20 llvm-20 lld-20 zstd unzip squashfs-tools python3-yaml mesa-vulkan-drivers
+          echo /usr/lib/llvm-20/bin >> "$GITHUB_PATH"
+          bash scripts/setup/x86sim-userns.sh
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          EVIDENCE="$RUNNER_TEMP/surface-diag-evidence"
+          echo "EVIDENCE=$EVIDENCE" >> "$GITHUB_ENV"
+          mkdir -p "$EVIDENCE"
+          install -d -m 700 "$RUNNER_TEMP/surface-diag-private"
+
+          mesa=$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers:amd64)
+          if [[ ! "$mesa" =~ ^25[.]2[.]8([-+~][A-Za-z0-9.+~-]+)?$ ]]; then
+            echo '::error::This measurement requires Ubuntu Mesa 25.2.8.'
+            exit 1
+          fi
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          [[ ${#icds[@]} == 1 ]]
+          library=$(dpkg -L mesa-vulkan-drivers:amd64 | awk '/\/libvulkan_lvp[.]so$/')
+          library=$(realpath -e "$library")
+          printf 'SYSTEM_LVP_ICD=%s\nSYSTEM_LVP_LIBRARY=%s\nSYSTEM_MESA_PACKAGE=%s\n' \
+            "${icds[0]}" "$library" "$mesa" >> "$GITHUB_ENV"
+
+      - name: Resolve and verify the instrumented AppImage
+        env:
+          APPIMAGE_REF: ${{ inputs.appimage_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          repo=ghcr.io/ios-linux/qualification-x86sim-ci
+          pattern='^(:surface-diag-[A-Za-z0-9_.-]{1,115}|@sha256:[a-f0-9]{64})$'
+          [[ "${APPIMAGE_REF#"$repo"}" =~ $pattern && "$APPIMAGE_REF" == "$repo"* ]]
+          private="$RUNNER_TEMP/surface-diag-private"
+          credentials="$private/registry.json"
+          trap 'rm -f -- "$credentials"' EXIT
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin \
+            --registry-config "$credentials"
+          unset GH_TOKEN
+          digest=$(oras resolve --registry-config "$credentials" "$APPIMAGE_REF")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          manifest=$(oras manifest fetch --registry-config "$credentials" "$repo@$digest")
+          revision=$(jq -er '.annotations | select(.["io.ios-linux.surface-diag"] == "true") |
+            .["org.opencontainers.image.revision"] | select(test("^[a-f0-9]{40}$"))' <<< "$manifest")
+          oras pull --registry-config "$credentials" "$repo@$digest" --output "$private/image"
+          rm -f -- "$credentials"
+          cd "$private/image"
+          shopt -s nullglob
+          images=(*-x86_64.AppImage)
+          [[ ${#images[@]} == 1 && "${images[0]}" =~ ^[A-Za-z0-9_.+-]+$ && -s "${images[0]}" ]]
+          awk -v name="${images[0]}" '
+            NF == 2 && ($2 == name || $2 == "*" name) &&
+              length($1) == 64 && $1 ~ /^[[:xdigit:]]+$/ {print $1 "  " name; found++}
+            END {if (found != 1) exit 1}
+          ' SHA256SUMS > appimage.sha256
+          sha256sum --check --strict appimage.sha256
+          read -r sha _ < appimage.sha256
+          jq -n --arg image "$repo@$digest" --arg revision "$revision" --arg sha "$sha" \
+            --arg mesa "$SYSTEM_MESA_PACKAGE" --arg icd "$SYSTEM_LVP_ICD" \
+            '{appimage:$image, x86sim_revision:$revision, appimage_sha256:$sha,
+              mesa_package:$mesa, lavapipe_icd:$icd, mesa_shader_cache_disabled:true,
+              runtime_build:"24B8117"}' > "$EVIDENCE/provenance.json"
+          mv -- "${images[0]}" "$private/verified.AppImage"
+
+      - name: Provision Option A xtool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+        run: bash integrations/option-a/provision.sh --xtool-only
+
+      - name: Build the Compose graphics fixture on Ubuntu
+        env:
+          QUALIFICATION_COMPONENT_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/build-compose-graphics-fixture-ubuntu.sh "$RUNNER_TEMP/surface-diag-private/fixture"
+
+      - name: Install the verified AppImage
+        run: |
+          image="$RUNNER_TEMP/surface-diag-private/verified.AppImage"
+          bash .deps/x86sim/ci/x86sim-ci.sh install "$image"
+          rm -f -- "$image" "$X86SIM_CI_DIR/x86sim.AppImage"
+
+      - name: Extract the signed Apple simulator component
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          input=$(mktemp -d "$RUNNER_TEMP/surface-diag-private/simulator-input.XXXXXX")
+          trap 'rm -rf -- "$input"' EXIT
+          cd "$input"
+          if ! {
+            bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD" &&
+            unset PACKAGE_AGE_IDENTITY GH_TOKEN &&
+            unzip -q artifact.zip XcodeSystemResources.pkg package.sha256 &&
+            sha256sum --check --status package.sha256 &&
+            x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          } > "$input/extraction.log" 2>&1; then
+            echo '::error::Apple simulator component extraction failed.'
+            exit 1
+          fi
+
+      - name: Fetch the iOS 27.2 runtime
+        timeout-minutes: 35
+        run: bash scripts/qualification/x86sim-fetch-runtime.sh "$RUNNER_TEMP/surface-diag-private" 24B8117
+
+      - name: Measure one 30-second Compose graphics window
+        timeout-minutes: 20
+        env:
+          MTLVK_SURFACE_DIAG: '1'
+          MTLVK_IDLE_EXIT: '30'
+          MESA_SHADER_CACHE_DISABLE: 'true'
+        run: |
+          unset VK_ICD_FILENAMES VK_ADD_DRIVER_FILES MTLVK_LAVAPIPE_ICD MESA_GLSL_CACHE_DISABLE
+          export VK_DRIVER_FILES="$SYSTEM_LVP_ICD"
+          private="$RUNNER_TEMP/surface-diag-private"
+          cleanup() {
+            if [[ -d "$X86SIM_DATA/var/device-a64-$DEVICE" ]]; then
+              timeout 90 x86sim device delete "$DEVICE" --stop >> "$private/cleanup.log" 2>&1 || true
+            fi
+            sudo -n rm -rf --one-file-system -- "$X86SIM_APPLESIM" "$X86SIM_APPLESIM.old" \
+              "${X86SIM_APPLESIM%/*}"/.applesim.*
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          (
+            cd "$private/fixture"
+            sha256sum --check --status app.sha256
+            tar -xf ComposeQualification.tar
+          )
+          python3 scripts/qualification/run-mtlvk-surface-diag.py
+
+      - name: Remove private SDK and simulator state
+        if: always()
+        run: |
+          if [[ -x "$X86SIM_CI_DIR/bin/x86sim" && -d "$X86SIM_DATA/var/device-a64-$DEVICE" ]]; then
+            timeout 90 "$X86SIM_CI_DIR/bin/x86sim" device delete "$DEVICE" --stop >/dev/null 2>&1 || true
+          fi
+          sudo -n rm -rf --one-file-system -- /mnt/x86sim \
+            "$X86SIM_CI_DIR" "$RUNNER_TEMP/surface-diag-private" \
+            "$RUNNER_TEMP"/compose-graphics-build.*
+
+      - name: Restore runner user-namespace setting
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+
+      - name: Upload sanitized surface diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mtlvk-surface-diag
+          path: |
+            ${{ runner.temp }}/surface-diag-evidence/provenance.json
+            ${{ runner.temp }}/surface-diag-evidence/window.json
+            ${{ runner.temp }}/surface-diag-evidence/capabilities.jsonl
+            ${{ runner.temp }}/surface-diag-evidence/start.jsonl
+            ${{ runner.temp }}/surface-diag-evidence/end.jsonl
+            ${{ runner.temp }}/surface-diag-evidence/teardown.jsonl
+          if-no-files-found: warn
+          retention-days: 7

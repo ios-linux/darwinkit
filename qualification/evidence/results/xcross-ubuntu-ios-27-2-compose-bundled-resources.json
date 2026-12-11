@@ -1,0 +1,45 @@
+{
+  "result": "verified",
+  "run": "47321539687",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47321539687/artifacts/15834674130",
+  "source_commit": "6c2d1f60dd0e90343a92463b1c827994c46bfe38",
+  "reference_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47318027416/artifacts/15833126651",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "xcross": "2.1.3",
+  "x86sim": "0.10.2",
+  "ios": "27.2 (24B8117)",
+  "build_target": "arm64 iPhoneOS",
+  "installed_target": "arm64 iOS Simulator",
+  "sdk": "27.2",
+  "private_preparation": "Xcode SDK and signed simulator support from standard GitHub-hosted macOS ARM64",
+  "runtime_fetch_attempts": 1,
+  "runtime_fetch_and_unpack_seconds": 377.63,
+  "xcross_sdk_install_seconds": 24.68,
+  "xcross_compose_setup_seconds": 69.43,
+  "xcross_app_build_seconds": 568.53,
+  "home_wait_seconds": 298.27,
+  "conversion_and_install_seconds": 14.19,
+  "launch_command_seconds": 1.78,
+  "resource_sha256": {
+    "qualification.txt": "ab9a869b9d8326467435c7e9c6fe754eed63ea47615c10d8d62e18c4ff9bbf93",
+    "qualification_badge.xml": "df492a3a7fa2a879d1121b9f93029de137169e1b5664a1074c3c22eb6c2d8aa8",
+    "strings.commonMain.cvr": "dc69bfc09938dfae06444e066325495a4a1c8838219f5b1ed30b0d1d399e8ea7",
+    "qualification_marker.ttf": "7a5fe96dd9065955756e701db9c9bc87498b04d85ba679a846decf79d075d7b4"
+  },
+  "native_labels": [
+    "Bundled Compose resource text",
+    "Bundled two-color image",
+    "\ue000",
+    "Bundled resource bytes verified"
+  ],
+  "rendered_vector_color_samples": {
+    "left": 870,
+    "right": 870
+  },
+  "rendered_glyph_bar_widths": [
+    5,
+    4,
+    4
+  ],
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-compose-resources.png"
+}

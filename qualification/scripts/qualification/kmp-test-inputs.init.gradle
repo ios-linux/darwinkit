@@ -1,0 +1,24 @@
+allprojects { project ->
+    project.gradle.projectsEvaluated {
+        def kotlin = project.extensions.findByName('kotlin')
+        if (kotlin == null || !kotlin.hasProperty('targets')) return
+        def target = kotlin.targets.findByName('iosSimulatorArm64')
+        if (target == null) return
+
+        def tests = target.compilations.getByName('test')
+        def mainCompile = target.compilations.getByName('main').compileTaskProvider
+        def testCompile = tests.compileTaskProvider
+        def mainArchive = mainCompile.flatMap { it.outputFile }
+        def testArchive = testCompile.flatMap { it.outputFile }
+        def testDependencies = tests.compileDependencyFiles
+
+        project.tasks.register('qualificationIosTestInputs') {
+            dependsOn(mainCompile, testCompile, testDependencies)
+            doLast {
+                println "KMP_TEST_INCLUDE\t${testArchive.get().canonicalPath}"
+                println "KMP_TEST_LIBRARY\t${mainArchive.get().canonicalPath}"
+                testDependencies.files.each { println "KMP_TEST_LIBRARY\t${it}" }
+            }
+        }
+    }
+}

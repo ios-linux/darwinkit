@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354277385",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354277385/artifacts/15852161910"
+  ],
+  "result": "failed",
+  "host": "Standard Ubuntu x86-64 with xcross v2.1.3",
+  "http_status": 429,
+  "attempts": 4,
+  "compiler": "2.2.20",
+  "archive_mirror": "https://github.com/JetBrains/kotlin/releases/tag/v2.2.20",
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47356791967"
+}

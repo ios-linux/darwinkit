@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401238134",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401238134/artifacts/15878885608",
+  "configuration": "Standard Ubuntu 24.04 x86-64, x86Sim v0.11.0 with iOS 27.2 and Android API 35 Google APIs image",
+  "qualification": "failed",
+  "emulator_package_and_image_installed": true,
+  "kvm_acceleration_check_exit_zero": true,
+  "kvm_reported_version": 12,
+  "android_emulator_started": false,
+  "failed_command": "emulator -version",
+  "exit_code": 127,
+  "loader_error": "libpulse.so.0: cannot open shared object file: No such file or directory"
+}

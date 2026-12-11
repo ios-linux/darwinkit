@@ -1,0 +1,110 @@
+# x86Sim CI: build on every push to main and every pull request (artifact only, no release). Docs-only changes skip it.
+# Every component comes from its cache unless its inputs changed (build.yml). The AppImage is packed for pushes to main
+# and manual runs; a pull request packs one only while it carries the `appimage` label (adding the label starts a run).
+# A manual run (Actions > ci > Run workflow, or `gh workflow run ci --ref <branch>`) can skip packing or rebuild all.
+name: ci
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+    inputs:
+      appimage:
+        description: pack the AppImage
+        type: boolean
+        default: true
+      fresh:
+        description: rebuild every component (ignore the component caches)
+        type: boolean
+        default: false
+concurrency:
+  # another label being added must not cancel a running build: its (skipped) run gets a group of its own
+  group: ci-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'appimage' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+permissions: {}
+jobs:
+  build:
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build.yml
+    with:
+      pack: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.appimage) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'appimage')) }}
+      zstd-level: "9"
+      fresh: ${{ github.event_name == 'workflow_dispatch' && inputs.fresh }}
+      publish-ghcr: ${{ github.repository == 'ios-linux/x86sim' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.appimage)) }}
+  web:
+    # the hub's page (Rust → WebAssembly): its committed build (tools/launcher/core/src/share/dist) is what its source builds
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust toolchain of the page (tools/launcher/web/rust-toolchain.toml)
+        run: cd tools/launcher/web && rustup show active-toolchain
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/x86sim/web-tools
+            ~/.cargo/registry
+            tools/launcher/web/target
+          key: web-${{ runner.os }}-${{ hashFiles('tools/launcher/web/Cargo.lock', 'tools/launcher/web/rust-toolchain.toml', 'build/web.sh') }}
+      - run: build/web.sh --check
+  rust-launcher-tests:
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/launcher/target
+          key: ci-launcher-cargo-${{ runner.os }}-${{ hashFiles('tools/launcher/Cargo.lock') }}
+          restore-keys: ci-launcher-cargo-${{ runner.os }}-
+      - name: Run launcher unit tests and bin checks
+        run: |
+          cd tools/launcher
+          cargo test --lib -- --nocapture
+          cargo check --bins
+  rust-mtlvk-tests:
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Initialize metal2vulkan submodule over HTTPS
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --depth 1 external/metal2vulkan
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            linux/mtlvk/target
+          key: ci-mtlvk-cargo-${{ runner.os }}-${{ hashFiles('linux/mtlvk/Cargo.lock') }}
+          restore-keys: ci-mtlvk-cargo-${{ runner.os }}-
+      - name: Run mtlvk unit tests
+        run: |
+          cd linux/mtlvk
+          cargo test --bin mtlvk -- --nocapture

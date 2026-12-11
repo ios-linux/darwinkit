@@ -1,0 +1,579 @@
+//! `x86sim debug`: LLDB on an app (or any process) in a phone.
+//!
+//! Guest code is arm64 translated by libarm64jit, so the debug stub is in libarm64jit (linux/arm64jit/gdbstub.cpp). It
+//! listens on <debug dir>/x86sim-dbg-<UDID>-<pid>.sock when asked (X86SIM_A64_DEBUG at launch, or at run time a request
+//! file <debug dir>/x86sim-dbg-req-<UDID>-<pid> and SIGUSR1) and speaks the GDB remote protocol as debugserver does.
+//! lldb connects with `process connect --plugin gdb-remote unix-connect://<socket>`.
+//!
+//! The MCP server's session (--start / --cmd / --stop) is a background process that drives lldb-dap (the Debug
+//! Adapter Protocol: JSON over stdio) and answers one command per connection on <device>/data/tmp/x86sim-lldb.sock.
+use crate::macho;
+use crate::profile::linux_pid;
+use crate::simctl::{self as sc, Dev};
+use crate::swiftlldb::{self, SwiftLldb};
+use anyhow::{anyhow, Context, Result};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+const SYSTEM_LLDB: &str = "/usr/bin/lldb";
+
+// ---- the process and its stub ---------------------------------------------------------------------------------------
+
+/// Where the phone's processes put their debug sockets (issue #55): sim.env's X86SIM_A64_DEBUG_DIR, else the run dir
+pub fn debug_dir(dev: &Dev) -> PathBuf {
+    dev.sim_env("X86SIM_A64_DEBUG_DIR").map(|d| PathBuf::from(d.trim())).unwrap_or_else(|| crate::rundir::run_dir().to_path_buf())
+}
+
+pub fn udid(dev: &Dev) -> Result<String> {
+    dev.sim_env("SIMULATOR_UDID").map(|u| u.trim().to_string()).ok_or_else(|| anyhow!("no device ({})", dev.dir.join("sim.env").display()))
+}
+
+fn argv0(hp: i32) -> Option<String> {
+    let b = std::fs::read(format!("/proc/{hp}/cmdline")).ok()?;
+    Some(String::from_utf8_lossy(b.split(|c| *c == 0).next()?).into_owned())
+}
+
+/// The process ended before its stub was up (--wait looks for the app again)
+struct Gone;
+
+/// The process's stub socket: a running process is asked to start it (request file + SIGUSR1, again every 2 s). With
+/// `exe`, first waits until the process runs it: a process found by bundle id can still be the launch helper.
+fn ensure_stub(dir: &Path, udid: &str, gpid: i32, exe: Option<&Path>) -> Result<Result<PathBuf, Gone>> {
+    let pre = format!("x86sim-dbg-{udid}-");
+    // sockets of processes that were killed (an exit removes its own)
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if let Some(p) = n.strip_prefix(&pre).and_then(|r| r.strip_suffix(".sock")).and_then(|p| p.parse().ok()) {
+            if linux_pid(p, udid).is_none() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let sock = dir.join(format!("{pre}{gpid}.sock"));
+    let Some(hp) = linux_pid(gpid, udid) else {
+        let _ = std::fs::remove_file(&sock);
+        return if exe.is_some() { Ok(Err(Gone)) } else { Err(anyhow!("no process {gpid} in this device")) };
+    };
+    let end = Instant::now() + Duration::from_secs(15);
+    if let Some(exe) = exe {
+        let is_exe = || argv0(hp).is_some_and(|a| Path::new(&a).file_name() == exe.file_name());
+        while !is_exe() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+            if linux_pid(gpid, udid).is_none() {
+                return Ok(Err(Gone));
+            }
+        }
+        if !is_exe() {
+            let _ = std::fs::remove_file(&sock);
+        }
+    }
+    // never probed with connect(): the stub takes every connection as a debugger and stops the process
+    let mut asked: Option<Instant> = None;
+    while Instant::now() < end {
+        if sock.exists() {
+            return Ok(Ok(sock));
+        }
+        if asked.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+            asked = Some(Instant::now());
+            let _ = std::fs::File::create(dir.join(format!("x86sim-dbg-req-{udid}-{gpid}")));
+            // with the translator's value: taken even when the guest handles SIGUSR1 (host.cpp on_usr1)
+            let val = libc::sigval { sival_ptr: crate::profile::TOOL_SIGVAL as *mut libc::c_void };
+            if unsafe { libc::sigqueue(hp, libc::SIGUSR1, val) } != 0 && unsafe { libc::kill(hp, libc::SIGUSR1) } != 0 {
+                return Err(anyhow!("no process {gpid} in this device"));
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(anyhow!("process {gpid} did not start its debug stub (an older translator: use --launch)"))
+}
+
+/// ios / tvos / watchos / xros, from the executable's LC_BUILD_VERSION
+fn macho_platform(exe: &Path) -> &'static str {
+    let plat = std::fs::read(exe).ok().and_then(|b| {
+        let (o, n) = macho::arm64_slice(&b)?;
+        macho::Header::parse(&b[o..o + n])?.platform
+    });
+    match plat {
+        Some(8) => "tvos",
+        Some(9) => "watchos",
+        Some(12) => "xros",
+        _ => "ios",
+    }
+}
+
+/// (Darwin pid, executable's Linux path) of a bundle id or pid; launches stopped or waits as asked
+fn resolve(dev: &Dev, udid: &str, target: &str, launch: bool, wait: bool) -> Result<(i32, Option<PathBuf>)> {
+    if let Ok(gpid) = target.parse::<i32>() {
+        let exe = linux_pid(gpid, udid).and_then(argv0).map(|a| PathBuf::from(crate::appstate::linux_path(&a)));
+        return Ok((gpid, exe));
+    }
+    let app = sc::app_info(dev, target)?;
+    let exe = Path::new(&crate::appstate::linux_path(app["Path"].as_str().unwrap_or_default())).join(app["CFBundleExecutable"].as_str().unwrap_or_default());
+    if launch {
+        // the stub parks the main thread before dyld_sim runs (X86SIM_A64_DEBUG=wait) until the debugger continues
+        let mut l = sc::Launch { bundle: target.into(), terminate: true, ..Default::default() };
+        l.env.insert("X86SIM_A64_DEBUG".into(), json!("wait"));
+        let pid = sc::launch(dev, &l).with_context(|| format!("launch of {target} failed"))?;
+        return Ok((pid as i32, Some(exe)));
+    }
+    match sc::pidof(dev, target, if wait { 3600.0 } else { 0.0 })? {
+        Some(p) => Ok((p as i32, Some(exe))),
+        None => Err(anyhow!("{target} is not running (x86sim launch {target}, or --launch / --wait)")),
+    }
+}
+
+/// The DWARF file of a .dSYM (given, or <App>.app.dSYM next to the bundle), or the file given
+fn find_symbols(exe: Option<&Path>, given: Option<&str>) -> Option<PathBuf> {
+    let dwarf = |d: &Path| std::fs::read_dir(d.join("Contents/Resources/DWARF")).ok()?.flatten().next().map(|e| e.path());
+    if let Some(g) = given {
+        let g = Path::new(g);
+        return Some(if g.is_dir() { dwarf(g).unwrap_or(g.into()) } else { g.into() });
+    }
+    let exe = exe?;
+    let app = exe.parent()?;
+    [app, exe].iter().find_map(|p| dwarf(&PathBuf::from(format!("{}.dSYM", p.display()))))
+}
+
+/// The simulator SDK the debug info names (DW_AT_LLVM_sysroot, the Swift AST's -sdk), if it is still there
+fn recorded_sdk(files: &[&Path]) -> Option<PathBuf> {
+    for f in files {
+        let Ok(file) = std::fs::File::open(f) else { continue };
+        let Ok(map) = (unsafe { memmap2::Mmap::map(&file) }) else { continue };
+        let data = &map[..map.len().min(256 << 20)];
+        let mut at = 0;
+        while let Some(i) = data[at..].windows(9).position(|w| w == b"Simulator").map(|i| at + i) {
+            at = i + 9;
+            let rest = &data[at..];
+            let digits = rest.iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
+            // `.sdk` after the version and a path end after it ("Simulator.sdk/", "Simulator27.2.sdk\0")
+            let Some(k) = (0..=digits).rev().find(|&k| rest[k..].starts_with(b".sdk") && matches!(rest.get(k + 4), Some(b'/' | 0 | b'"'))) else { continue };
+            let start = data[..i].iter().rposition(|c| matches!(c, 0 | b'\n' | b'"')).map_or(0, |s| s + 1);
+            let Some(slash) = data[start..i].iter().position(|c| *c == b'/') else { continue };
+            let sdk = PathBuf::from(String::from_utf8_lossy(&data[start + slash..at + k + 4]).into_owned());
+            if sdk.join("SDKSettings.json").is_file() {
+                return Some(sdk);
+            }
+        }
+    }
+    None
+}
+
+// ---- which lldb ---------------------------------------------------------------------------------------------------
+
+/// The lldb to run, its lldb-dap (the session), and the Swift lldb's setup when it is that one
+pub struct Lldb {
+    pub lldb: PathBuf,
+    pub dap: Option<PathBuf>,
+    pub swift: Option<SwiftLldb>,
+}
+
+impl Lldb {
+    /// The Swift toolchain's lldb (set up on first use) unless X86SIM_LLDB names one or X86SIM_SWIFT_LLDB=0; else
+    /// /usr/bin/lldb. Notes go to stderr (stdout is JSON in the session modes).
+    pub fn choose() -> Result<Lldb> {
+        let sibling = |p: &Path| Some(p.with_file_name("lldb-dap")).filter(|d| d.is_file());
+        if let Some(p) = std::env::var_os("X86SIM_LLDB").filter(|p| !p.is_empty()).map(PathBuf::from) {
+            if !p.exists() {
+                return Err(anyhow!("X86SIM_LLDB={} not found", p.display()));
+            }
+            return Ok(Lldb { dap: sibling(&p), lldb: p, swift: None });
+        }
+        if std::env::var("X86SIM_SWIFT_LLDB").as_deref() != Ok("0") {
+            let mut say = |m: &str| eprintln!("x86sim debug: {m}");
+            let info = swiftlldb::load().or_else(|| {
+                (!swiftlldb::toolchains().is_empty()).then(|| say("setting up the Swift toolchain's lldb (once; x86sim dev setup lldb does the same)"))?;
+                swiftlldb::ensure(&mut say)
+            });
+            if let Some(i) = info {
+                return Ok(Lldb { lldb: i.lldb.clone(), dap: i.lldb_dap.clone(), swift: Some(i) });
+            }
+            say(&format!("no Swift lldb ({}): using {SYSTEM_LLDB}, which shows Swift values only as raw memory", swiftlldb::status().1));
+        }
+        let lldb = PathBuf::from(SYSTEM_LLDB);
+        if !lldb.exists() {
+            return Err(anyhow!("{SYSTEM_LLDB} not found (pacman -S lldb, x86sim dev setup swift, or X86SIM_LLDB=/path/to/lldb)"));
+        }
+        Ok(Lldb { dap: sibling(&lldb), lldb, swift: None })
+    }
+
+    pub fn command(&self, prog: &Path) -> Command {
+        let mut c = Command::new(prog);
+        SwiftLldb::apply_env(self.swift.as_ref(), &mut c);
+        c
+    }
+}
+
+/// What `x86sim debug` attaches to
+pub struct Request<'a> {
+    pub target: &'a str,
+    pub launch: bool,
+    pub wait: bool,
+    pub symbols: Option<&'a str>,
+}
+
+/// An attached-to-be process: lldb's setup commands for it
+pub struct Attach {
+    pub gpid: i32,
+    pub exe: Option<PathBuf>,
+    pub sock: PathBuf,
+    pub setup: Vec<String>,
+}
+
+/// Finds (or launches) the process, gets its stub up and makes lldb's setup commands
+pub fn prepare(dev: &Dev, r: &Request, ll: &Lldb) -> Result<Attach> {
+    let u = udid(dev)?;
+    let dir = debug_dir(dev);
+    let (mut gpid, mut exe) = resolve(dev, &u, r.target, r.launch, r.wait)?;
+    // --wait: the first process found can be one that never becomes the app (a replaced launch): look again
+    let mut sock = None;
+    for _ in 0..20 {
+        match ensure_stub(&dir, &u, gpid, exe.as_deref().filter(|_| r.wait))? {
+            Ok(s) => {
+                sock = Some(s);
+                break;
+            }
+            Err(Gone) => (gpid, exe) = resolve(dev, &u, r.target, false, true)?,
+        }
+    }
+    let sock = sock.ok_or_else(|| anyhow!("{} kept ending before its debug stub was up", r.target))?;
+    let exe = exe.filter(|e| e.exists());
+    let syms = find_symbols(exe.as_deref(), r.symbols);
+    let plat = exe.as_deref().map_or("ios", macho_platform);
+    let mut setup = vec!["settings set target.load-script-from-symbol-file false".to_string(), "platform select remote-ios".into()];
+    if ll.swift.as_ref().is_some_and(|s| s.resource_dir.is_some()) {
+        // po / expression compile against the SDK the app was built with: another copy would define every shim twice.
+        // Global (-g): lldb-dap selects a target of its own first, and new targets copy the global value
+        let files: Vec<&Path> = syms.iter().chain(exe.iter()).map(|p| p.as_path()).collect();
+        if let Some(sdk) = recorded_sdk(&files).or_else(|| swiftlldb::sim_sdk(plat)) {
+            setup.push(format!("settings set -g target.sdk-path \"{}\"", sdk.display()));
+        }
+    }
+    if let Some(e) = &exe {
+        setup.push(format!("target create --arch arm64-apple-{plat}-simulator \"{}\"", e.display()));
+        if let Some(s) = &syms {
+            setup.push(format!("target symbols add \"{}\"", s.display()));
+        }
+    }
+    setup.push(format!("process connect --plugin gdb-remote unix-connect://{}", sock.display()));
+    Ok(Attach { gpid, exe, sock, setup })
+}
+
+// ---- the session (lldb-dap) ----------------------------------------------------------------------------------------
+
+pub fn session_sock(dev: &Dev) -> PathBuf {
+    dev.data().join("tmp/x86sim-lldb.sock")
+}
+
+fn pidfile(dev: &Dev) -> PathBuf {
+    PathBuf::from(format!("{}.pid", session_sock(dev).display()))
+}
+
+pub fn session_alive(dev: &Dev) -> bool {
+    let pid = std::fs::read_to_string(pidfile(dev)).ok().and_then(|s| s.trim().parse::<i32>().ok());
+    pid.is_some_and(|p| unsafe { libc::kill(p, 0) } == 0) && session_sock(dev).exists()
+}
+
+/// Starts the background session (`x86sim ctl debug --serve-session`): its first answer (setup, state, threads)
+pub fn start(dev: &Dev, a: &Attach, ll: &Lldb, extra: &[String]) -> Result<Value> {
+    if session_alive(dev) {
+        return Err(anyhow!("a debug session is already running on this device (x86sim debug --stop)"));
+    }
+    let dap = ll.dap.as_ref().ok_or_else(|| anyhow!("no lldb-dap next to {} (the session needs it)", ll.lldb.display()))?;
+    let log = dev.data().join("tmp/x86sim-lldb.log");
+    let logf = std::fs::File::create(&log).with_context(|| log.display().to_string())?;
+    let cfg = json!({"dap": dap, "setup": a.setup, "extra": extra, "device": dev.dir});
+    let mut c = ll.command(&crate::aot::bin());
+    c.args(["ctl", "debug", "--serve-session", &cfg.to_string()]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(logf);
+    // its own session: it outlives this command (and an MCP call's process group)
+    unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || (libc::setsid() >= 0).then_some(()).ok_or_else(std::io::Error::last_os_error)) };
+    let mut child = c.spawn().context("starting the session")?;
+    let _ = std::fs::write(pidfile(dev), child.id().to_string());
+    let mut line = String::new();
+    let _ = BufReader::new(child.stdout.take().unwrap()).read_line(&mut line);
+    let mut v: Value = serde_json::from_str(line.trim()).map_err(|_| anyhow!("the lldb session ended at once (see {})", log.display()))?;
+    let more = json!({"pid": a.gpid, "socket": a.sock, "executable": a.exe, "lldb": dap, "swift": ll.swift.is_some()});
+    if let (Some(o), Value::Object(m)) = (v.as_object_mut(), more) {
+        o.extend(m);
+    }
+    Ok(v)
+}
+
+/// One request to the session: its answer line
+pub fn ask(dev: &Dev, req: &Value, timeout: f64) -> Result<String> {
+    let mut s = UnixStream::connect(session_sock(dev)).map_err(|_| anyhow!("no debug session on this device (x86sim debug --start BUNDLEID)"))?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs_f64(timeout.max(0.0) + 30.0)));
+    writeln!(s, "{req}").context("the session")?;
+    let mut line = String::new();
+    BufReader::new(s).read_line(&mut line).context("the session")?;
+    Ok(line.trim_end().to_string())
+}
+
+#[derive(Default)]
+struct DapState {
+    responses: HashMap<i64, Value>,
+    /// stopped / running / exited
+    state: &'static str,
+    stops: u64,
+    console: String,
+    ended: bool,
+}
+
+/// An lldb-dap child: requests out, responses and events in (a reader thread)
+struct Dap {
+    stdin: ChildStdin,
+    _child: Child,
+    seq: i64,
+    sh: Arc<(Mutex<DapState>, Condvar)>,
+}
+
+impl Dap {
+    fn spawn(prog: &Path) -> std::io::Result<Dap> {
+        // repl-mode command: every evaluate is an lldb command
+        let mut child = Command::new(prog).args(["--repl-mode", "command"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let sh = Arc::new((Mutex::new(DapState { state: "none", ..Default::default() }), Condvar::new()));
+        let (out, sh2) = (child.stdout.take().unwrap(), sh.clone());
+        std::thread::spawn(move || {
+            let mut r = BufReader::new(out);
+            while let Some(m) = read_frame(&mut r) {
+                let (lock, cv) = &*sh2;
+                let mut s = lock.lock().unwrap();
+                match (m["type"].as_str(), m["event"].as_str()) {
+                    (Some("response"), _) => {
+                        s.responses.insert(m["request_seq"].as_i64().unwrap_or(-1), m);
+                    }
+                    (_, Some("stopped")) => {
+                        s.state = "stopped";
+                        s.stops += 1;
+                    }
+                    (_, Some("continued")) => s.state = "running",
+                    (_, Some("exited")) => s.state = "exited",
+                    (_, Some("output")) if m["body"]["category"] == "console" => s.console.push_str(m["body"]["output"].as_str().unwrap_or_default()),
+                    _ => {}
+                }
+                cv.notify_all();
+            }
+            sh2.0.lock().unwrap().ended = true;
+            sh2.1.notify_all();
+        });
+        Ok(Dap { stdin: child.stdin.take().unwrap(), _child: child, seq: 0, sh })
+    }
+
+    fn send(&mut self, command: &str, args: Value) -> i64 {
+        self.seq += 1;
+        let b = json!({"seq": self.seq, "type": "request", "command": command, "arguments": args}).to_string();
+        let _ = write!(self.stdin, "Content-Length: {}\r\n\r\n{b}", b.len());
+        let _ = self.stdin.flush();
+        self.seq
+    }
+
+    /// Waits until `f` gives a value or `timeout` passes
+    fn wait<T>(&self, timeout: Duration, mut f: impl FnMut(&mut DapState) -> Option<T>) -> Option<T> {
+        let (lock, cv) = &*self.sh;
+        let end = Instant::now() + timeout;
+        let mut s = lock.lock().unwrap();
+        loop {
+            if let Some(v) = f(&mut s) {
+                return Some(v);
+            }
+            let left = end.checked_duration_since(Instant::now()).filter(|d| !d.is_zero())?;
+            if s.ended {
+                return None;
+            }
+            s = cv.wait_timeout(s, left.min(Duration::from_millis(100))).unwrap().0;
+        }
+    }
+
+    /// A request's response; Err with its message when it failed or none came
+    fn request(&mut self, command: &str, args: Value, timeout: Duration) -> Result<Value, String> {
+        let seq = self.send(command, args);
+        let r = self.wait(timeout, |s| s.responses.remove(&seq)).ok_or_else(|| format!("lldb-dap gave no answer to {command}"))?;
+        if r["success"] == true {
+            return Ok(r);
+        }
+        Err(r["body"]["error"]["format"].as_str().or(r["message"].as_str()).unwrap_or("failed").to_string())
+    }
+
+    /// One lldb command's output
+    fn eval(&mut self, cmd: &str, timeout: Duration) -> Result<String, String> {
+        let r = self.request("evaluate", json!({"expression": cmd, "context": "repl"}), timeout)?;
+        Ok(r["body"]["result"].as_str().unwrap_or_default().to_string())
+    }
+
+    fn snapshot(&self) -> (&'static str, u64) {
+        let s = self.sh.0.lock().unwrap();
+        (s.state, s.stops)
+    }
+
+    /// Runs a command; a resume waits up to `timeout` for the next stop. A new stop adds the thread list.
+    fn run(&mut self, cmd: &str, timeout: f64) -> Value {
+        let (before, stops) = self.snapshot();
+        let mut out = match self.eval(cmd, Duration::from_secs(60)) {
+            Ok(o) => o,
+            Err(e) => return json!({"ok": false, "error": e}),
+        };
+        // a resume may not have its event yet; then wait for the stop
+        let _ = self.wait(Duration::from_millis(500), |s| (s.state == "running" || s.stops != stops).then_some(()));
+        let _ = self.wait(Duration::from_secs_f64(timeout.max(0.0)), |s| (s.state != "running").then_some(()));
+        let ok = !has_error(&out);
+        let (state, now) = self.snapshot();
+        if state == "stopped" && (before != "stopped" || now != stops) {
+            out += &self.eval("thread list", Duration::from_secs(60)).unwrap_or_default();
+        }
+        json!({"ok": ok, "output": out, "state": state})
+    }
+}
+
+/// One DAP message (Content-Length framed JSON)
+fn read_frame(r: &mut impl BufRead) -> Option<Value> {
+    let mut len = None;
+    loop {
+        let mut h = String::new();
+        if r.read_line(&mut h).ok()? == 0 {
+            return None;
+        }
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((_, v)) = h.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("content-length")) {
+            len = v.trim().parse::<usize>().ok();
+        }
+    }
+    let mut b = vec![0; len?];
+    r.read_exact(&mut b).ok()?;
+    serde_json::from_slice(&b).ok()
+}
+
+/// lldb printed an error (lldb-dap answers every command as a success)
+fn has_error(out: &str) -> bool {
+    out.lines().any(|l| l.starts_with("error:"))
+}
+
+/// The attach commands' outputs, from lldb-dap's console echo ("(lldb) <command>" then its output)
+fn split_setup(console: &str, cmds: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
+    let body = console.split_once("Running attachCommands:\n").map_or("", |(_, b)| b);
+    for l in body.lines().map(|l| l.trim_end_matches('\r')) {
+        match cmds.get(out.len()) {
+            Some(c) if l == format!("(lldb) {c}") => out.push((c.clone(), String::new())),
+            _ => {
+                if let Some(last) = out.last_mut() {
+                    last.1 += l;
+                    last.1.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The session process (`x86sim ctl debug --serve-session CONFIG`): attaches through lldb-dap, prints its first
+/// answer on stdout, then serves the session socket until --stop
+pub fn serve(cfg: &Value) -> Result<()> {
+    let dev = Dev::new(cfg["device"].as_str().unwrap_or_default());
+    let strs = |k: &str| -> Vec<String> { cfg[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
+    let (setup, extra) = (strs("setup"), strs("extra"));
+    let mut dap = Dap::spawn(Path::new(cfg["dap"].as_str().unwrap_or_default())).context("lldb-dap")?;
+    let first = (|| -> std::result::Result<Value, String> {
+        let init = json!({"adapterID": "x86sim", "clientID": "x86sim", "linesStartAt1": true, "columnsStartAt1": true, "pathFormat": "path"});
+        dap.request("initialize", init, Duration::from_secs(30))?;
+        let attach = dap.send("attach", json!({"attachCommands": setup, "stopOnEntry": true}));
+        dap.request("configurationDone", json!({}), Duration::from_secs(120))?;
+        let r = dap.wait(Duration::from_secs(120), |s| s.responses.remove(&attach)).ok_or("lldb-dap gave no answer to attach")?;
+        let console = std::mem::take(&mut dap.sh.0.lock().unwrap().console);
+        let n = setup.len();
+        let mut items: Vec<Value> = split_setup(&console, &setup)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (c, o))| {
+                let st = if i + 1 == n && r["success"] == true { "stopped" } else { "none" };
+                json!({"command": c, "ok": !has_error(&o), "output": o, "state": st})
+            })
+            .collect();
+        if r["success"] != true {
+            return Err(r["body"]["error"]["format"].as_str().unwrap_or("attach failed").to_string());
+        }
+        for c in &extra {
+            let mut res = dap.run(c, 60.0);
+            res["command"] = json!(c);
+            items.push(res);
+        }
+        let threads = dap.eval("thread list", Duration::from_secs(60))?;
+        let state = dap.snapshot().0;
+        Ok(json!({"setup": items, "ok": state == "stopped", "state": state, "threads": threads}))
+    })();
+    let first = first.map_err(|e| {
+        println!("{}", json!({"ok": false, "error": e}));
+        let _ = std::fs::remove_file(pidfile(&dev));
+        anyhow!(e)
+    })?;
+    println!("{first}");
+    // the starter reads one line: stdout goes nowhere from here on
+    if let Ok(null) = std::fs::File::open("/dev/null") {
+        unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&null), 1) };
+    }
+    let path = session_sock(&dev);
+    let _ = std::fs::remove_file(&path);
+    let ls = UnixListener::bind(&path).with_context(|| path.display().to_string())?;
+    for c in ls.incoming().flatten() {
+        let mut line = String::new();
+        let _ = BufReader::new(&c).read_line(&mut line);
+        let req: Value = serde_json::from_str(&line).unwrap_or_else(|_| json!({}));
+        let cmd = req["cmd"].as_str().unwrap_or_default();
+        let (ans, stop) = match cmd {
+            "__stop__" => {
+                let _ = dap.request("disconnect", json!({"terminateDebuggee": false}), Duration::from_secs(10));
+                (json!({"ok": true, "state": "detached"}), true)
+            }
+            // lldb repeats the last command on an empty line
+            c if c.trim().is_empty() => (json!({"ok": false, "error": "no command"}), false),
+            c => (dap.run(c, req["timeout"].as_f64().unwrap_or(30.0)), dap.sh.0.lock().unwrap().ended),
+        };
+        let _ = writeln!(&c, "{ans}");
+        if stop {
+            break;
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(pidfile(&dev));
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_split_from_console() {
+        let cmds = vec!["platform select remote-ios".to_string(), "process connect x".to_string()];
+        let console = "To get started\nRunning attachCommands:\n(lldb) platform select remote-ios\n  Platform: remote-ios\n(lldb) process connect x\nProcess 7 stopped\r\n";
+        let s = split_setup(console, &cmds);
+        assert_eq!(s, vec![(cmds[0].clone(), "  Platform: remote-ios\n".into()), (cmds[1].clone(), "Process 7 stopped\n".into())]);
+    }
+
+    #[test]
+    fn frames() {
+        let mut r = std::io::Cursor::new(b"Content-Length: 10\r\n\r\n{\"seq\": 1}Content-Length: 2\r\n\r\n{}".to_vec());
+        assert_eq!(read_frame(&mut r), Some(json!({"seq": 1})));
+        assert_eq!(read_frame(&mut r), Some(json!({})));
+        assert_eq!(read_frame(&mut r), None);
+    }
+
+    #[test]
+    fn sdk_in_debug_info() {
+        let d = std::env::temp_dir().join(format!("dbg-sdk-{}", std::process::id()));
+        let sdk = d.join("sdks/iPhoneSimulator27.2.sdk");
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(sdk.join("SDKSettings.json"), "{}").unwrap();
+        let f = d.join("dwarf");
+        std::fs::write(&f, format!("junk\0Simulator\0-sdk\0{}\0more", sdk.display())).unwrap();
+        assert_eq!(recorded_sdk(&[&f]), Some(sdk));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

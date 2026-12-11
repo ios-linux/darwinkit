@@ -1,0 +1,10 @@
+<testsuites name="All tests" tests="4" failures="1">
+    <testsuite name="-[XCTestDemoLogicTests" tests="4" failures="1">
+        <testcase classname="-[XCTestDemoLogicTests" name="LogicTests testDeliberateFailure]">
+            <failure message="<SRC>/XCTestDemoLogicTests/LogicTests.swift:8 - XCTAssertTrue failed - deliberate logic failure" />
+        </testcase>
+        <testcase classname="-[XCTestDemoLogicTests" name="LogicTests testNoHostApp]" time="<T>" />
+        <testcase classname="-[XCTestDemoLogicTests" name="LogicTests testSort]" time="<T>" />
+        <testcase classname="-[XCTestDemoLogicTests" name="LogicTests testString]" time="<T>" />
+    </testsuite>
+</testsuites>

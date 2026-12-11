@@ -1,0 +1,10 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47349258517",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47349258517/artifacts/15849033499",
+  "result": "failed",
+  "source_commit": "ce9a6e6",
+  "mode": "one-shot AXe with eight-minute session",
+  "failure": "Initial forced native tree request returned HTTP 504",
+  "clipboard_reached": false,
+  "return_reached": false
+}

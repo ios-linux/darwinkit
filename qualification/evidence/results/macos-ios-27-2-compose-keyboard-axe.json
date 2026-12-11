@@ -1,0 +1,15 @@
+{
+  "run": "47330346436",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47330346436/artifacts/15841250661",
+  "result": "verified",
+  "source_commit": "f177d541748556087b22124a3856adcadb4eec90",
+  "sdk": "Xcode 27.2 (27B52)",
+  "ios": "27.2 (24B8117)",
+  "runner": "GitHub-hosted standard macOS ARM64 xcode-27",
+  "device": "iPhone 17 Pro",
+  "axe": "2.1.1",
+  "screenshot": "evidence/screenshots/macos-ios-27-2-compose-keyboard-submitted.png",
+  "driver": "ios_axe",
+  "typed": "Typed: Synthetic sample",
+  "submitted": "Submitted: Synthetic sample"
+}

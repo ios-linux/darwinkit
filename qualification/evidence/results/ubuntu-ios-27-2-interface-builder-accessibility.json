@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346330600",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346330600/artifacts/15851265808",
+  "result": "partial",
+  "host": "Standard Ubuntu x86-64 with x86Sim v0.11.0 and iOS 27.2",
+  "build_seconds": 90.42,
+  "install_seconds": 70.2,
+  "installed_resource_sha256_match": true,
+  "native_labels": [
+    "Storyboard decoded",
+    "XIB decoded"
+  ],
+  "framebuffer": "Black frame with system spinner"
+}

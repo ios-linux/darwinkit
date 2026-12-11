@@ -1,0 +1,154 @@
+{
+  "$defs": {
+    "Job": {
+      "properties": {
+        "kind": {
+          "description": "what runs: swift, toolchain, sdk, repair, verify, all",
+          "type": "string"
+        },
+        "last": {
+          "description": "the last line (a download's progress included)",
+          "type": "string"
+        },
+        "log": {
+          "type": "string"
+        },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "progress": {
+          "description": "0..1 from the steps seen so far",
+          "format": "float",
+          "type": "number"
+        },
+        "rc": {
+          "description": "the exit code once finished",
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "started": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "description": "the installer's last \"== N. step ==\" heading",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "pid",
+        "running",
+        "rc",
+        "log",
+        "step",
+        "last",
+        "progress",
+        "started"
+      ],
+      "type": "object"
+    },
+    "Piece": {
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "fix": {
+          "description": "what to do (empty when nothing); `x86sim dev setup <piece>` when x86Sim can do it",
+          "type": "string"
+        },
+        "id": {
+          "description": "swift, xtool, packages, sdk, tools, sysroot, device, cocoapods, rust, swiftbuild, carthage, xcodegen, tuist,\nlldb, xcresulttool",
+          "type": "string"
+        },
+        "state": {
+          "description": "ok, missing, stale (installed, but not the pinned version), warn (optional / partly there)",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "state",
+        "detail",
+        "fix"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim dev status --json`, MCP dev_status: the app toolchain's state",
+  "properties": {
+    "job": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Job"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "mode": {
+      "description": "the install mode (`x86sim dev setup --mode`): full (the SDK from Xcode.xip), no-xcode (a sysroot from an\niPhone or Apple's public iOS update), or \"\" before the first setup",
+      "type": "string"
+    },
+    "pieces": {
+      "items": {
+        "$ref": "#/$defs/Piece"
+      },
+      "type": "array"
+    },
+    "pins": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "the external tools setup installs: name -> pinned version (or commit)",
+      "type": "object"
+    },
+    "platforms": {
+      "description": "SDK platforms (iPhoneSimulator, AppleTVSimulator, ...)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "ready_device": {
+      "description": "device installs work (ready_sim's pieces with iPhoneOS, plus pymobiledevice3 and an xtool sign-in)",
+      "type": "boolean"
+    },
+    "ready_sim": {
+      "description": "simulator builds work (Swift, current xtool, a current SDK with the simulator platforms)",
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 2,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "mode",
+    "pieces",
+    "platforms",
+    "ready_sim",
+    "ready_device",
+    "job",
+    "pins"
+  ],
+  "title": "Status",
+  "type": "object"
+}

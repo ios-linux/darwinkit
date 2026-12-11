@@ -1,0 +1,61 @@
+name: Build the Option A Compose graphics fixture on Ubuntu
+
+on:
+  workflow_call:
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY:
+        required: true
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Prepare Linux Swift and LLVM
+        run: |
+          bash scripts/setup/swift-linux.sh
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            clang-20 llvm-20 lld-20 zstd unzip squashfs-tools python3-yaml
+          echo /usr/lib/llvm-20/bin >> "$GITHUB_PATH"
+      - name: Provision pinned Option A xtool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+        run: bash integrations/option-a/provision.sh --xtool-only
+      - name: Build the simulator Compose graphics fixture
+        env:
+          QUALIFICATION_COMPONENT_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/build-compose-graphics-fixture-ubuntu.sh "$RUNNER_TEMP/compose-app"
+      - name: Remove private Xcode SDK staging
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP"/compose-graphics-build.*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-compose-simulator-fixture
+          path: |
+            ${{ runner.temp }}/compose-app/ComposeQualification.tar
+            ${{ runner.temp }}/compose-app/app.sha256
+            ${{ runner.temp }}/compose-app/graphics-build-provenance.txt
+          if-no-files-found: error
+          retention-days: 3

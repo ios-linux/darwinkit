@@ -1,0 +1,5 @@
+language = Objective-C
+package = probe.apple
+modules = ProbeApple
+staticLibraries = libapple.a
+linkerOpts = -framework Foundation -framework UIKit

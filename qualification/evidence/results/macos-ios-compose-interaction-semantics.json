@@ -1,0 +1,18 @@
+{
+  "run": "47306673054",
+  "source_commit": "08ba99a773abeef8da5dd03e94fb7b7dbdc8c2cf",
+  "runner": "GitHub-hosted standard macOS ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "kotlin": "2.2.21",
+  "compose": "1.9.3",
+  "binary": {"arch": "arm64", "platform": "iOS Simulator", "minimum_os": "14.0", "load_command_sdk": "26.0"},
+  "positive": {
+    "exit": 0,
+    "counter_test_ms": 217,
+    "scroll_dialog_animation_test_ms": 120,
+    "activities": ["later list row visible", "dialog visible and dismissed", "animation updated through an intermediate value"]
+  },
+  "negative": {"exit": 1, "test_ms": 62, "diagnostic": "QUALIFICATION_COMPOSE_UI_NEGATIVE"},
+  "scope": "Compose semantics test driven by the test clock, with no wall-clock animation performance claim"
+}

@@ -1,0 +1,200 @@
+name: Run & Test iOS App on Linux (x86sim)
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_artifact_name:
+        description: Artifact name containing app-bundle.zip (from build-ios-linux.yml)
+        type: string
+        default: ios-app-bundle
+      bundle_id:
+        description: iOS app CFBundleIdentifier to launch
+        type: string
+        default: org.ioslinux.hello-ios-linux
+      fidelity:
+        description: Simulator rendering fidelity (1x = 402x874 Fast CI, fast = 804x1748 2x Retina)
+        type: choice
+        options:
+          - 1x
+          - fast
+        default: 1x
+      ios_build:
+        description: Apple iOS Simulator runtime build ID
+        type: string
+        default: '24B8117'
+      enable_passkit:
+        description: Enable PassKit daemons (passd / financed) via X86SIM_ENABLE_PASSKIT=1
+        type: boolean
+        default: false
+      keep_daemons:
+        description: Comma-separated extra daemons to keep active (X86SIM_KEEP_DAEMONS)
+        type: string
+        default: ''
+      post_launch_script:
+        description: Optional shell snippet executed after app launch (e.g. x86sim tap / UI assertions)
+        type: string
+        default: ''
+      fail_on_app_crash:
+        description: Fail when the app under test wrote a crash report during this run
+        type: boolean
+        default: false
+
+  workflow_call:
+    inputs:
+      app_artifact_name:
+        type: string
+        default: ios-app-bundle
+      bundle_id:
+        type: string
+        default: org.ioslinux.hello-ios-linux
+      fidelity:
+        type: string
+        default: 1x
+      ios_build:
+        type: string
+        default: '24B8117'
+      enable_passkit:
+        type: boolean
+        default: false
+      keep_daemons:
+        type: string
+        default: ''
+      post_launch_script:
+        type: string
+        default: ''
+      fail_on_app_crash:
+        type: boolean
+        default: false
+    secrets:
+      XCODE_SYSTEM_RESOURCES_PKG_URL:
+        description: Pre-signed URL to your authorized XcodeSystemResources.pkg
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  run-ios-sim:
+    name: Boot iOS Simulator & Run App on Ubuntu 24.04 (${{ inputs.fidelity }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
+      X86SIM_ENABLE_PASSKIT: ${{ inputs.enable_passkit && '1' || '0' }}
+      X86SIM_KEEP_DAEMONS: ${{ inputs.keep_daemons }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Checkout ios-on-linux helper actions
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/ios-on-linux
+          ref: main
+          path: .ios-on-linux
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ inputs.app_artifact_name }}
+          path: ${{ runner.temp }}/app
+
+      - name: Setup public Final Golden x86sim release (zero org-private tokens)
+        uses: ./.ios-on-linux/actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'true'
+          install_rcodesign: 'false'
+
+      - name: Prepare Ubuntu host (Vulkan Lavapipe + unprivileged userns)
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends mesa-vulkan-drivers
+          if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] && \
+             [[ "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            echo 'X86SIM_RESTORE_USERNS=1' >> "$GITHUB_ENV"
+          fi
+
+      - name: Stage Apple simulator support & fetch iOS runtime
+        env:
+          PKG_URL: ${{ secrets.XCODE_SYSTEM_RESOURCES_PKG_URL }}
+          IOS_BUILD: ${{ inputs.ios_build }}
+        run: |
+          if [[ -z "$PKG_URL" ]]; then
+            echo "::error::Set secret XCODE_SYSTEM_RESOURCES_PKG_URL to your authorized XcodeSystemResources.pkg (see README.md)."
+            exit 1
+          fi
+          umask 077
+          stage=$(mktemp -d /mnt/x86sim/apple-stage.XXXXXX)
+          trap 'rm -rf -- "$stage"' EXIT
+          curl -fsSL --retry 2 "$PKG_URL" -o "$stage/XcodeSystemResources.pkg"
+          x86sim ctl xip applesim "$stage/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM"
+          x86sim runtime fetch "$IOS_BUILD"
+
+      - name: Boot simulator, install & launch app, capture stdout/logs/crashes/screenshot
+        env:
+          BUNDLE_ID: ${{ inputs.bundle_id }}
+          FIDELITY: ${{ inputs.fidelity }}
+          IOS_BUILD: ${{ inputs.ios_build }}
+          POST_LAUNCH: ${{ inputs.post_launch_script }}
+          FAIL_ON_APP_CRASH: ${{ inputs.fail_on_app_crash && '1' || '0' }}
+        run: |
+          set -euo pipefail
+          ev="$RUNNER_TEMP/sim-evidence"
+          mkdir -p "$ev"
+          marker="$RUNNER_TEMP/x86sim-launch.marker"
+          unzip -q "$RUNNER_TEMP/app/app-bundle.zip" -d "$RUNNER_TEMP/app" < /dev/null
+          app_bundle=$(find "$RUNNER_TEMP/app" -maxdepth 2 -name '*.app' -type d | head -n 1)
+          test -d "$app_bundle"
+
+          x86sim device create --model "iPhone 17 Pro" --ios "$IOS_BUILD" ci-device
+          x86sim --phone ci-device fidelity "$FIDELITY"   # per-device setting, applied at the next boot
+          x86sim start ci-device > "$ev/sim-boot.log" 2>&1
+          x86sim --phone ci-device wait home 600
+          x86sim --phone ci-device install "$app_bundle"
+          # Only crash reports newer than this marker belong to this run: the x86sim release ships
+          # fixture .ips files (DemoApp, dev.omarchy.demoapp) under $X86SIM_DATA.
+          touch "$marker"
+          x86sim --phone ci-device launch "$BUNDLE_ID" > "$ev/app-launch.log" 2>&1
+          sleep 5
+
+          if [[ -n "$POST_LAUNCH" ]]; then
+            bash -euo pipefail -c "$POST_LAUNCH" | tee "$ev/post-launch.log"
+          fi
+
+          x86sim --phone ci-device screenshot "$ev/app-launch.png"
+          x86sim --phone ci-device logs "$BUNDLE_ID" --lines 2000 > "$ev/os_log.txt" 2>&1 || true
+          x86sim --phone ci-device ps > "$ev/ps-after-launch.txt" 2>&1 || true
+          if grep -qF -- "$BUNDLE_ID" "$ev/ps-after-launch.txt"; then
+            echo "$BUNDLE_ID is running"
+          else
+            echo "::warning::$BUNDLE_ID is not in x86sim ps after launch (see ps-after-launch.txt)"
+          fi
+          collect_args=(--since "$marker" --bundle-id "$BUNDLE_ID" --out "$ev")
+          [[ "$FAIL_ON_APP_CRASH" == "1" ]] && collect_args+=(--fail-on-app-crash)
+          .ios-on-linux/skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.sh "${collect_args[@]}"
+
+      - name: Stop simulator, restore host sysctl & scrub temporary Apple components
+        if: always()
+        run: |
+          x86sim stop ci-device || true
+          rm -rf -- /mnt/x86sim/data/applesim /mnt/x86sim/apple-stage.*
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == "1" ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1 || true
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ios-sim-evidence
+          path: ${{ runner.temp }}/sim-evidence
+          retention-days: 5

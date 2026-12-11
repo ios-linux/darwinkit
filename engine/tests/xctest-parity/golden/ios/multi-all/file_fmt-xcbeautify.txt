@@ -1,0 +1,103 @@
+Resolving Package Graph
+Resolved source packages
+note: Building targets in dependency order
+note: Target dependency graph (6 targets)
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'All tests' passed at <DATE>.
+Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Suite First started
+Suite Inner started
+Suite Second started
+Suite Values started
+Test run started.
+Suite First passed after <T> seconds
+    ✔ check() (<T> seconds)
+    ✔ gammaOnly() (<T> seconds)
+    ✔ same() (<T> seconds)
+    ✔ same() (<T> seconds)
+    ✔ same() (<T> seconds)
+    ✔ shared() (<T> seconds)
+Suite Second failed after <T> seconds with 1 issue(s)
+Suite Values failed after <T> seconds with 4 issue(s)
+    ✖ array() (<T> seconds) 1 issue(s)
+    [!]  Test array() recorded an issue at GammaTests.swift:32:26: Expectation failed: [1, 2, 3] == [Core.twice(1), 2, 4]
+    ✖ check() (<T> seconds) 1 issue(s)
+    [!]  Test check() recorded an issue at GammaTests.swift:18:26: Expectation failed: Core.twice(1) == 3
+    ✖ dictionary() (<T> seconds) 1 issue(s)
+    [!]  Test dictionary() recorded an issue at GammaTests.swift:33:31: Expectation failed: ["b": Core.twice(1)] == ["b": 3]
+    ✖ optional() (<T> seconds) 1 issue(s)
+    [!]  Test optional() recorded an issue at GammaTests.swift:34:58: Expectation failed: v == nil
+    [!]  Test positive(x:) recorded an issue with 1 argument(s)
+    ✖ positive(x:) with 2 test cases (<T> seconds) 1 issue(s)
+    ✖ structure() (<T> seconds) 1 issue(s)
+    [!]  Test structure() recorded an issue at GammaTests.swift:35:30: Expectation failed: Point(x: 1, y: Core.twice(1)) == Point(x: 1, y: 3)
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'DeltaTests.xctest' started at <DATE>.
+Test Suite 'DeltaXCTests' started at <DATE>.
+    ✔ DeltaXCTests testExpectFailure] (<T> seconds)
+    ✔ DeltaXCTests testExpectFailureBlock] (<T> seconds)
+    ✖ DeltaXCTests testExpectFailureNone], Expected failure 'nothing fails' but none recorded
+    ✔ DeltaXCTests testExpectFailureThrown] (<T> seconds)
+Test Suite 'DeltaXCTests' failed at <DATE>.
+Executed 4 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Test Suite 'DeltaTests.xctest' failed at <DATE>.
+Executed 4 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 4 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Suite Known started
+Test run started.
+    ✔ knownIssueIntermittent() (<T> seconds)
+    ✖ knownIssueNotRecorded() (<T> seconds) 1 issue(s)
+    [!]  Test knownIssueNotRecorded() recorded an issue at DeltaTests.swift:14:20: Known issue was not recorded
+    [!]  Test partly() recorded an issue at DeltaTests.swift:38:9: Expectation failed: Core.twice(3) == 7
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'BetaTests.xctest' started at <DATE>.
+Test Suite 'BetaXCTests' started at <DATE>.
+    ✔ BetaXCTests testB1] (<T> seconds)
+Test Suite 'BetaXCTests' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SharedXCTests' started at <DATE>.
+    ✔ SharedXCTests testBetaSide] (<T> seconds)
+    ✔ SharedXCTests testShared] (<T> seconds)
+Test Suite 'SharedXCTests' passed at <DATE>.
+Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'BetaTests.xctest' passed at <DATE>.
+Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' passed at <DATE>.
+Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Suite Common started
+Test run started.
+Suite Common passed after <T> seconds
+    ✔ betaExtra() (<T> seconds)
+    ✔ betaOnly() (<T> seconds)
+    ✔ shared() (<T> seconds)
+    ✔ t() (<T> seconds)
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'AlphaTests.xctest' started at <DATE>.
+Test Suite 'AlphaXCTests' started at <DATE>.
+    ✔ AlphaXCTests testA1] (<T> seconds)
+    ✔ AlphaXCTests testA2] (<T> seconds)
+Test Suite 'AlphaXCTests' passed at <DATE>.
+Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SharedXCTests' started at <DATE>.
+    ✔ SharedXCTests testAlphaSide] (<T> seconds)
+    ✔ SharedXCTests testShared] (<T> seconds)
+Test Suite 'SharedXCTests' passed at <DATE>.
+Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'AlphaTests.xctest' passed at <DATE>.
+Executed 4 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' passed at <DATE>.
+Executed 4 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Suite AlphaSuite started
+Suite Common started
+Test run started.
+Suite AlphaSuite passed after <T> seconds
+Suite Common passed after <T> seconds
+    ✔ alphaOnly() (<T> seconds)
+    ✔ inSuite() (<T> seconds)
+    ✔ labelled(x:) with 2 test cases (<T> seconds)
+    ✔ other() (<T> seconds)
+    ✔ shared() (<T> seconds)
+    ✔ t() (<T> seconds)
+Test session results: <W>/R.xcresult
+Testing started

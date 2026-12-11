@@ -1,0 +1,19 @@
+{
+  "run": "47313263834",
+  "source_commit": "5f68ad3e5832c3723531810f31418759b0d7af99",
+  "runner": "GitHub-hosted standard Ubuntu x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "0.10.2",
+  "driver": "ios_x86sim",
+  "result": "passed",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47313263834/artifacts/15831790199",
+  "boot_variant": "no-watchdog",
+  "home_wait_wall_seconds": 418.41,
+  "loopback_auth": "verified",
+  "nonnative_ocr_elements_excluded_from_initial_tree": 3,
+  "nontarget_bundle_denied": true,
+  "typed_value": "Typed: Synthetic sample",
+  "observed_value_after_refocus_and_return": "Submitted: Synthetic sample",
+  "typing_without_focus_denied": true,
+  "limitations": "This trial exercised short printable ASCII and Return in the original native UIKit field. The earlier software insertion route returned HTTP 503."
+}

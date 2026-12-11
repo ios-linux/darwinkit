@@ -1,0 +1,18 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447192819",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447192819/artifacts/15902186689",
+  "qualification": "partial",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "tools": "Kotlin Native 2.2.21, Compose 1.9.3, x86Sim v0.11.0",
+  "klib_compilation_and_dependency_extraction": "passed",
+  "gradle_seconds": 15.76,
+  "native_link_seconds": 41.37,
+  "native_link_exit": 134,
+  "failure": "DICreateFunctionShared assertion",
+  "native_tests_executed": 0,
+  "next_link_settings": [
+    "-opt",
+    "-Xadd-light-debug=disable"
+  ],
+  "upstream_debug_info": "https://github.com/JetBrains/kotlin/blob/v2.2.21/kotlin-native/llvmDebugInfoC/src/main/cpp/DebugInfoC.cpp#L76-L89"
+}

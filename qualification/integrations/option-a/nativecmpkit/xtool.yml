@@ -1,0 +1,49 @@
+version: 2
+product: NativeCmpKit
+bundleID: io.github.apdelrahman1911.nativecmpkit.sample
+host:
+  moduleName: "NativeCmpKitSample"
+  deploymentTarget: "18.5"
+  marketingVersion: "1.0"
+  buildVersion: "1"
+  sources: ["sample/ios/NativeCmpKit/NativeCmpKitApp.swift", "sample/ios/NativeCmpKit/ContentView.swift"]
+  debugSwiftDefines: ["DEBUG"]
+  emitDSYM: true
+  infoPath: "sample/ios/NativeCmpKit/Info.plist"
+  infoDefaults:
+    UIApplicationSceneManifest:
+      UIApplicationSupportsMultipleScenes: false
+  infoOverrides:
+    NCKPhysicalApnsVariant: "Unentitled Control Build"
+    UIApplicationSupportsIndirectInputEvents: true
+    UISupportedInterfaceOrientations:
+      - "UIInterfaceOrientationPortrait"
+      - "UIInterfaceOrientationLandscapeLeft"
+      - "UIInterfaceOrientationLandscapeRight"
+    UISupportedInterfaceOrientations~ipad:
+      - "UIInterfaceOrientationPortrait"
+      - "UIInterfaceOrientationLandscapeLeft"
+      - "UIInterfaceOrientationLandscapeRight"
+      - "UIInterfaceOrientationPortraitUpsideDown"
+  entitlementsPath: "sample/ios/NativeCmpKit/NativeCmpKit-Unentitled.entitlements"
+frameworks:
+  - producer: "gradle"
+    wrapper: ".option-a/gradle-bridge"
+    root: "."
+    module: ":sample:common"
+    name: "NativeCmpKit"
+    linkage: "static"
+    bundleID: "io.github.apdelrahman1911.nativecmpkit.framework"
+    preLinkTasks:
+      - ":nativecmpkit-webview:cinteropNskeyvalueobserving{GradleTarget}"
+      - ":sample:common:compileKotlin{GradleTarget}"
+    preLinkGradleArgs:
+      - "--max-workers=1"
+    linkGradleArgs:
+      - "--max-workers=1"
+      - "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
+      - "-Pkotlin.native.disableCompilerDaemon=true"
+      - "-Pkotlin.native.jvmArgs=-Xmx5g -XX:ErrorFile=.option-a/nativecmpkit-link-%p.log"
+    retryTransientRepoFailures: true
+    composeResourcesTask: ":sample:common:{gradleTarget}AggregateResources"
+    composeResourcesPath: "sample/common/build/kotlin-multiplatform-resources/aggregated-resources/{gradleTarget}"

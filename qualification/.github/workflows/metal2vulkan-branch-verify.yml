@@ -1,0 +1,124 @@
+name: Verify ios-linux/metal2vulkan Feature Branches
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch or commit SHA in ios-linux/metal2vulkan
+        required: true
+        type: string
+        default: feat/mtlvk-copy-elision-and-batch-stamps
+
+permissions: {}
+
+jobs:
+  verify-runtime:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/metal2vulkan
+          ref: ${{ inputs.branch }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup toolchain install
+
+      - name: Install lavapipe, Vulkan validation, and shader tools
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            libvulkan1 mesa-vulkan-drivers vulkan-validationlayers spirv-tools llvm-20
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: m2v-verify-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: m2v-verify-${{ runner.os }}-
+
+      - name: Run unit tests, readback/API rules, clippy, and private rustdoc
+        run: |
+          cargo test -p metal2vulkan-runtime --lib
+          cargo clippy -p metal2vulkan-runtime --all-targets -- -Dwarnings
+          RUSTDOCFLAGS="-Dwarnings -A rustdoc::private-intra-doc-links" cargo doc -p metal2vulkan-runtime --no-deps --document-private-items
+
+      - name: Run API signature test
+        run: cargo test -p metal2vulkan --test api_signatures
+
+      - name: Run deterministic draw and command-count tests on lavapipe
+        shell: bash
+        env:
+          RUSTFLAGS: -Dwarnings --cfg m2v_cpu_icd
+          LP_NUM_THREADS: '1'
+          METAL2VULKAN_LLVM_AS: /usr/bin/llvm-as-20
+        run: |
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          if [[ ${#icds[@]} != 1 || ! -r "${icds[0]}" ]]; then
+            echo '::error::Expected one readable Mesa lavapipe ICD manifest.'
+            exit 1
+          fi
+          export VK_DRIVER_FILES="${icds[0]}"
+          export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+          "$METAL2VULKAN_LLVM_AS" --version
+
+          tests=(
+            tests::draw::on_device::every_device_draws_triangles_where_metal_puts_them
+            tests::draw::on_device::every_device_binds_only_changed_indices_within_an_encoder
+            tests::draw::on_device::every_device_records_only_changed_stencil_references
+            tests::draw::on_device::every_device_records_blend_constants_only_for_pipelines_that_use_them
+            tests::draw::on_device::every_device_batches_adjacent_vertex_bindings
+            tests::draw::on_device::every_device_records_only_changed_triangle_facing
+            tests::draw::on_device::every_device_records_depth_bias_only_when_needed
+            tests::draw::on_device::every_device_combines_equal_stencil_faces
+            tests::draw::on_device::every_device_records_only_changed_primitive_restart
+            tests::draw::on_device::every_device_elides_repeated_blend_color
+            tests::draw::on_device::every_device_elides_viewport_clipped_scissors
+            tests::draw::on_device::every_device_elides_bit_identical_vulkan_viewports
+            tests::draw::on_device::unpublished_iosurface_sample_and_render_match_staging
+            tests::draw::on_device::every_device_reuses_index_bindings_across_render_passes
+            tests::draw::on_device::every_device_reuses_viewport_and_scissor_across_render_passes
+            tests::draw::on_device::every_device_reuses_triangle_facing_across_render_passes
+            tests::draw::on_device::every_device_reuses_input_assembly_across_render_passes
+            tests::draw::on_device::every_device_reuses_depth_bias_across_render_passes
+            tests::draw::on_device::every_device_reuses_blend_constants_across_render_passes
+            tests::draw::on_device::unpublished_iosurface_padded_rows_match_staging
+            tests::draw::on_device::every_device_reuses_stencil_across_render_passes
+            tests::draw::on_device::every_device_reuses_depth_and_stencil_tests_across_render_passes
+            render_encoder::offset_tests::on_device::a_shorter_draw_reuses_the_recorded_push_prefix
+            tests::pass::on_device::every_device_preserves_sparse_color_slots_across_passes
+            tests::attachment_views::on_device::every_device_keeps_a_cubes_faces_and_its_layered_view
+            tests::attachment_views::on_device::every_device_bounds_an_arrays_views_and_keeps_a_held_one_until_it_retires
+            tests::retained_import::discard_load_skips_only_the_full_import
+            tests::retained_import::only_a_first_whole_blit_skips_the_import
+            tests::draw::on_device::every_device_keeps_its_draw_state_across_an_ended_rendering
+            tests::draw::on_device::every_device_moves_an_image_its_pass_renders_at_home_to_the_loop_in_one_barrier
+            tests::blit::on_device::every_device_coalesces_back_to_back_blit_barriers
+            tests::blit::on_device::every_device_coalesces_blit_closing_barrier_into_following_render_pass
+            tests::layouts::on_device::every_barrier_rt_records_is_counted
+            tests::blit::on_device::every_device_synchronizes_a_managed_buffer
+          )
+          extra_cargo_args=()
+          if grep -q '^experimental-gpu-tests[[:space:]]*=' crates/metal2vulkan-runtime/Cargo.toml; then
+            extra_cargo_args+=(--features experimental-gpu-tests)
+          fi
+          # Earlier refs contain only the tests introduced up to that point.
+          listed=$(cargo test -p metal2vulkan-runtime --lib "${extra_cargo_args[@]}" -- --list --exact "${tests[@]}")
+          printf '%s\n' "$listed"
+          if ! grep -q ': test$' <<< "$listed"; then
+            echo '::error::No deterministic draw tests matched in the CPU ICD build.'
+            exit 1
+          fi
+          cargo test -p metal2vulkan-runtime --lib "${extra_cargo_args[@]}" -- \
+            --exact --test-threads=1 --nocapture "${tests[@]}"

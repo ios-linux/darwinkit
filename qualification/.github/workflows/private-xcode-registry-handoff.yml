@@ -1,0 +1,240 @@
+name: Encrypted private Xcode component store
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: ensure reuses existing verified persistent store; rotate/stage refreshes via xcode-27; delete removes a named package
+        type: choice
+        required: true
+        default: ensure
+        options: [ensure, rotate, stage, delete]
+      recipient:
+        description: Public age encryption recipient (required when staging or rotating)
+        type: string
+        default: ''
+      xcode_key:
+        description: Versioned store key (<xcode_version>-<build>-<arch>)
+        type: string
+        default: 27.2-27b52-arm64
+      variant:
+        description: Payload variant stored under the versioned package
+        type: choice
+        default: full
+        options: [full, sdk_only]
+      force_restage:
+        description: Force macOS restaging even when the verified persistent digest already exists
+        type: boolean
+        default: false
+      stage_run:
+        description: Legacy ephemeral run ID or full package suffix to delete (delete operation only)
+        type: string
+        default: ''
+      xcuitest:
+        description: Include the original synthetic XCUITest build and its Apple simulator platform support
+        type: boolean
+        default: false
+      xctrunner:
+        description: Include the Xcode UI-test runner template in the private SDK
+        type: boolean
+        default: true
+      sdk_only:
+        description: Legacy alias for variant=sdk_only
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  check-store:
+    if: (inputs.operation == 'ensure' || inputs.operation == 'rotate') && github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Verify persistent encrypted component store (Ubuntu, 0 macOS min on hit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      exists: ${{ steps.check.outputs.exists }}
+      ref: ${{ steps.check.outputs.ref }}
+      package: ${{ steps.check.outputs.package }}
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Check existing private GHCR digest without starting macOS
+        id: check
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XCODE_KEY: ${{ inputs.xcode_key }}
+          VARIANT: ${{ inputs.sdk_only && 'sdk_only' || inputs.variant }}
+          XCTRUNNER: ${{ inputs.xctrunner }}
+          XCUITEST: ${{ inputs.xcuitest }}
+        run: |
+          start_epoch=$(date +%s)
+          [[ "$XCODE_KEY" =~ ^[0-9a-z._-]+$ ]]
+          package="qualification-xcode-$XCODE_KEY"
+          tag="sealed-$VARIANT"
+          if [[ "$VARIANT" == full && "$XCTRUNNER" == true ]]; then
+            tag="sealed-full-xctrunner"
+          fi
+          if [[ "$XCUITEST" == true ]]; then
+            tag="${tag}-xcuitest"
+          fi
+          reference="ghcr.io/$GITHUB_REPOSITORY_OWNER/$package"
+          package_api="orgs/$GITHUB_REPOSITORY_OWNER/packages/container/$package"
+
+          printf 'package=%s\ntag=%s\n' "$package" "$tag" >> "$GITHUB_OUTPUT"
+          directory=$(mktemp -d "$RUNNER_TEMP/store-check.XXXXXX")
+          trap 'rm -rf "$directory"' EXIT
+          umask 077
+          registry="$directory/registry.json"
+          printf '%s' "$GH_TOKEN" | oras login --registry-config "$registry" \
+            --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+
+          if visibility=$(gh api "$package_api" --jq .visibility 2>/dev/null) && [[ "$visibility" == private ]]; then
+            if digest=$(oras resolve --registry-config "$registry" "$reference:$tag" 2>/dev/null) && [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              printf '{}\n' > "$directory/anonymous.json"
+              if oras manifest fetch --registry-config "$directory/anonymous.json" "$reference@$digest" > "$directory/anonymous.log" 2>&1; then
+                echo '::error::Persistent store unexpectedly allowed anonymous access!'
+                exit 1
+              fi
+              grep -Ei 'unauthorized|denied|401|403' "$directory/anonymous.log"
+              end_epoch=$(date +%s)
+              printf 'exists=true\nref=%s@%s\n' "$reference" "$digest" >> "$GITHUB_OUTPUT"
+              printf 'persistent_store_hit=true prep_seconds=%d encrypted_private_input=%s@%s\n' \
+                "$((end_epoch - start_epoch))" "$reference" "$digest"
+              exit 0
+            fi
+          fi
+          end_epoch=$(date +%s)
+          printf 'exists=false\nref=\n' >> "$GITHUB_OUTPUT"
+          printf 'persistent_store_hit=false check_seconds=%d (will stage once via xcode-27)\n' \
+            "$((end_epoch - start_epoch))"
+
+  stage:
+    needs: [check-store]
+    if: >-
+      always() &&
+      github.repository == 'ios-linux/ios-linux-qualification' &&
+      github.ref == 'refs/heads/main' &&
+      (
+        inputs.operation == 'stage' ||
+        inputs.operation == 'rotate' ||
+        (inputs.operation == 'ensure' && (needs.check-store.outputs.exists != 'true' || inputs.force_restage))
+      )
+    name: Stage persistent versioned encrypted component store (xcode-27)
+    runs-on: xcode-27
+    timeout-minutes: ${{ inputs.xcuitest && 18 || 12 }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Verify private registry visibility and publish persistent versioned ciphertext
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AGE_RECIPIENT: ${{ inputs.recipient }}
+          QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          OPERATION: ${{ inputs.operation }}
+          XCODE_KEY: ${{ inputs.xcode_key }}
+          VARIANT: ${{ inputs.sdk_only && 'sdk_only' || inputs.variant }}
+          STAGE_XCUITEST: ${{ inputs.xcuitest }}
+          STAGE_XCTRUNNER: ${{ inputs.xctrunner }}
+        run: |
+          start_epoch=$(date +%s)
+          [[ "$XCODE_KEY" =~ ^[0-9a-z._-]+$ ]]
+          directory=$(mktemp -d "$RUNNER_TEMP/xcode-registry.XXXXXX")
+          trap 'rm -rf "$directory"' EXIT
+          umask 077
+          bash scripts/setup/qualification-age.sh "$directory/tools"
+          if [[ -z "$AGE_RECIPIENT" && -n "${QUALIFICATION_COMPONENT_AGE_IDENTITY:-}" ]]; then
+            AGE_RECIPIENT=$("$directory/tools/age/age-keygen" -y <<< "$QUALIFICATION_COMPONENT_AGE_IDENTITY")
+          fi
+          unset QUALIFICATION_COMPONENT_AGE_IDENTITY
+          [[ "$AGE_RECIPIENT" =~ ^age1[a-z0-9]+$ ]]
+          bash scripts/qualification/stage-xcode-linux-input.sh "$directory/input" "$STAGE_XCTRUNNER"
+          if [[ "$VARIANT" == sdk_only ]]; then
+            files=(xcode-sdk-input.tar.zst sdk.sha256 manifest.json)
+          else
+            files=(XcodeSystemResources.pkg package.sha256 xcode-sdk-input.tar.zst sdk.sha256 manifest.json)
+          fi
+          if [[ "$STAGE_XCUITEST" == true ]]; then
+            bash scripts/qualification/stage-xcode-xcuitest-input.sh "$directory/input"
+            files+=(XCTestQualification.tar.gz xctest.sha256)
+          fi
+          cat "$directory/input/manifest.json"
+          cd "$directory"
+          (cd input && zip -q -0 - "${files[@]}") |
+            tools/age/age --encrypt --recipient "$AGE_RECIPIENT" --output inputs.zip.age
+          rm -rf input
+
+          if [[ "$OPERATION" == stage ]]; then
+            package="qualification-components-$GITHUB_RUN_ID"
+            tag="sealed"
+          else
+            package="qualification-xcode-$XCODE_KEY"
+            tag="sealed-$VARIANT"
+            if [[ "$VARIANT" == full && "$STAGE_XCTRUNNER" == true ]]; then
+              tag="sealed-full-xctrunner"
+            fi
+            if [[ "$STAGE_XCUITEST" == true ]]; then
+              tag="${tag}-xcuitest"
+            fi
+          fi
+          reference="ghcr.io/$GITHUB_REPOSITORY_OWNER/$package"
+          package_api="orgs/$GITHUB_REPOSITORY_OWNER/packages/container/$package"
+          registry="$directory/registry.json"
+          printf '%s' "$GH_TOKEN" | oras login --registry-config "$registry" \
+            --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          printf 'Synthetic visibility check %s\n' "$GITHUB_RUN_ID" > probe.txt
+          oras push --registry-config "$registry" \
+            --artifact-type application/vnd.ios-linux.qualification.probe.v1 "$reference:probe" probe.txt:text/plain
+          test "$(gh api "$package_api" --jq .visibility)" = private
+          printf '{}\n' > anonymous.json
+          if oras manifest fetch --registry-config "$directory/anonymous.json" "$reference:probe" > anonymous.log 2>&1; then
+            echo 'The visibility check unexpectedly allowed anonymous access'
+            exit 1
+          fi
+          grep -Ei 'unauthorized|denied|401|403' anonymous.log
+          oras push --registry-config "$registry" \
+            --artifact-type application/vnd.ios-linux.qualification.encrypted-input.v1 \
+            "$reference:$tag" inputs.zip.age:application/octet-stream
+          digest=$(oras resolve --registry-config "$registry" "$reference:$tag")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(gh api "$package_api" --jq .visibility)" = private
+          end_epoch=$(date +%s)
+          printf 'persistent_store_staged=true prep_seconds=%d tag=%s\n' "$((end_epoch - start_epoch))" "$tag"
+          printf 'encrypted_private_input=%s@%s\n' "$reference" "$digest"
+
+  delete:
+    if: inputs.operation == 'delete' && github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - name: Delete the selected private package (explicit retirement only)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGE_RUN: ${{ inputs.stage_run }}
+        run: |
+          if [[ "$STAGE_RUN" =~ ^[0-9]+$ ]]; then
+            pkg_name="qualification-components-$STAGE_RUN"
+          elif [[ "$STAGE_RUN" =~ ^qualification-xcode-[0-9a-z._-]+$ ]]; then
+            pkg_name="$STAGE_RUN"
+          else
+            echo '::error::Invalid stage_run or package name for deletion.'
+            exit 2
+          fi
+          package="orgs/$GITHUB_REPOSITORY_OWNER/packages/container/$pkg_name"
+          test "$(gh api "$package" --jq .visibility)" = private
+          gh api -X DELETE "$package"

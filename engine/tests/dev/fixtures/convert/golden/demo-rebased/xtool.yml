@@ -1,0 +1,8 @@
+version: 1
+bundleID: io.test.rebased
+product: DemoApp
+infoPath: Info.plist
+extensions:
+  - product: DemoWidget
+    bundleID: io.test.rebased.widget
+    infoPath: DemoWidget-Info.plist

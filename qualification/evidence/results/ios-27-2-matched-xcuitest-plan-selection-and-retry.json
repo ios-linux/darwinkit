@@ -1,0 +1,36 @@
+{
+  "qualification": "verified",
+  "runtime": "iOS 27.2 (24B8117)",
+  "test_plan_format_version": 2,
+  "named_configurations": ["Retry", "Stable"],
+  "test_case": "testPlanSelectionAndRetry",
+  "fixture_manifest_files": 10,
+  "matched_fixture_manifest_sha256": "ab7bc11e29cb3c4a2892acc1a118b2975a93a734c86afe3684ffe56da4e66334",
+  "ubuntu": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47457364809",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47457364809/artifacts/15906876584",
+    "source_revision": "b20e837f8547e797fdecf7a6494b9ff7109b35e4",
+    "toolchain": "x86Sim v0.11.0, Xcode 27.2 inputs",
+    "stable_only_result": "passed",
+    "exclude_stable_attempt_results": ["failed", "passed"],
+    "retry_runner_processes": [6982, 7141],
+    "test_runner_data_persisted": true,
+    "stable_command_seconds": 119.75,
+    "retry_command_seconds": 168.67,
+    "job_occupancy_seconds": 1836
+  },
+  "macos_arm64": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453588460",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47453588460/artifacts/15903178371",
+    "source_revision": "6f3db235c7c8a8de5d26abcafac0c83e57bf3db5",
+    "toolchain": "Xcode 27.2 (27B52)",
+    "stable_only_result": "passed",
+    "exclude_stable_attempt_results": ["failed", "passed"],
+    "retry_runner_processes": [12437, 12964],
+    "test_runner_data_persisted": true,
+    "stable_command_seconds": 82.03,
+    "retry_command_seconds": 30.72,
+    "job_occupancy_seconds": 602
+  },
+  "scope": "One successful selected-plan replay per host. The test asserted the Stable marker, emitted the intended first-attempt failure and required the prior marker and a different process on retry. The times cover the selected commands and include platform-specific setup inside those commands."
+}

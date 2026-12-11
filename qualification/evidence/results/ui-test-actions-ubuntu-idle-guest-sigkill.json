@@ -1,0 +1,42 @@
+{
+  "run": "47335107383",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47335107383/artifacts/15839894909",
+  "result": "failed",
+  "runner": "standard Ubuntu x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.11.0",
+  "ci_hold_renewal_active": true,
+  "samples": [
+    {
+      "scheduled_seconds": 30,
+      "elapsed_seconds": 30.147,
+      "observation_seconds": 0.147,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 60,
+      "elapsed_seconds": 60.208,
+      "observation_seconds": 0.208,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 90,
+      "elapsed_seconds": 95.742,
+      "observation_seconds": 5.742,
+      "native_count_1_visible": true
+    }
+  ],
+  "first_failed_sample_seconds": 120,
+  "application_exit": "SIGKILL",
+  "application_exit_utc": "2026-12-04T12:45:22.883354Z",
+  "last_prior_llvmpipe_fault_utc": "2026-12-04T12:44:48Z",
+  "kernel_event_causality_established": false,
+  "error": {
+    "command": "tree.snapshot",
+    "status": 503,
+    "code": "backend_failed",
+    "failure": null,
+    "backend_reason": null,
+    "elapsed_seconds": 0.317
+  }
+}

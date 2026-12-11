@@ -1,0 +1,17 @@
+{
+  "run": "47290979366",
+  "runner": "Two GitHub-hosted Ubuntu 24.04 x86-64 jobs",
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "pre_barrier_authenticated_clients_passed": 2,
+  "distinct_assigned_runner_hashes": 2,
+  "same_fixture_source_hash": true,
+  "ready_at_utc_by_slot": { "1": "2026-12-04T07:58:54Z", "2": "2026-12-04T07:56:55Z" },
+  "readiness_skew_seconds": 119,
+  "both_jobs_observed_ready_at_utc": "2026-12-04T07:58:59Z",
+  "post_barrier_results": {
+    "slot_1": "App relaunched, but the reported tap did not change the count before the 30-second wait expired.",
+    "slot_2": "FrontBoard launch failed with FBSOpenApplicationServiceErrorDomain code 5 and reported SpringBoard probably crashed."
+  },
+  "next_change": "Coordinate the verified native fixtures before running one matched authenticated interaction on each runner."
+}

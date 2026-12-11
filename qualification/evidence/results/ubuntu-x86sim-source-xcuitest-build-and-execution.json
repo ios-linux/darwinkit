@@ -1,0 +1,36 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47442807941",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47442807941/artifacts/15901078846",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117",
+  "toolchain": "x86Sim xcodebuild Swift Build path, signed private Xcode 27.2 SDK and XCTRunner template",
+  "build": {
+    "bubblewrap_version": "0.9.0",
+    "namespace_verified": true,
+    "wrapper_exit": 0,
+    "arm64_simulator_macho_products": 2,
+    "xctestrun_present": true,
+    "swift_build_command_seconds": 58.2,
+    "build_step_seconds": 75,
+    "development_environment_setup_seconds": 961
+  },
+  "native_tests": {
+    "success": {
+      "name": "testNativeAccessibilityAndInteraction",
+      "exit": 0,
+      "failure_count": 0,
+      "test_case_seconds": 30.151,
+      "command_wall_seconds": 279.17
+    },
+    "failure": {
+      "name": "testInjectedFailure",
+      "exit": 1,
+      "failure_count": 1,
+      "test_case_seconds": 1.29,
+      "command_wall_seconds": 89.4
+    }
+  },
+  "expected_negative_marker": "QUALIFICATION_EXPECTED_FAILURE",
+  "job_occupancy_seconds": 2483
+}

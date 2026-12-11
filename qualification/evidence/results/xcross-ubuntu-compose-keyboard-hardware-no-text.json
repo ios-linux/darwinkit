@@ -1,0 +1,17 @@
+{
+  "run": "47318960125",
+  "source_commit": "1a10251c2dbbaab490e72ba2ec3f48a351cdddf3",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47318960125/artifacts/15836635562",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "0.10.2",
+  "result": "failed",
+  "compose_app_built_and_rendered": true,
+  "native_accessibility_id": "keyboard-input",
+  "native_role": "textfield",
+  "native_focus_verified": true,
+  "authenticated_text_action_returned_success": true,
+  "app_owned_label_after_text": "Typed: ",
+  "expected_app_owned_label": "Typed: Synthetic sample",
+  "return_exercised": false,
+  "follow_up": "Test the documented software text command with the same native focus and exact app-side assertion."
+}

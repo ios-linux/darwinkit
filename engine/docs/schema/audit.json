@@ -1,0 +1,162 @@
+{
+  "$defs": {
+    "Finding": {
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "class": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "detail": true,
+        "fix": {
+          "type": "string"
+        },
+        "frame": {
+          "description": "x, y, width, height in screen points",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "type": "string"
+        },
+        "rule": {
+          "type": "string"
+        },
+        "severity": {
+          "description": "error, warning or info",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "severity",
+        "role",
+        "frame",
+        "app",
+        "message",
+        "fix"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim ax-audit --json`, MCP ax_audit: the accessibility audit of the screen",
+  "properties": {
+    "apps": {
+      "description": "the apps audited (bundle ids)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "checked": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "errors": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/$defs/Finding"
+      },
+      "type": "array"
+    },
+    "infos": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "platform": {
+      "type": "string"
+    },
+    "rules": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "screen": {
+      "maxItems": 2,
+      "minItems": 2,
+      "prefixItems": [
+        {
+          "format": "double",
+          "type": "number"
+        },
+        {
+          "format": "double",
+          "type": "number"
+        }
+      ],
+      "type": "array"
+    },
+    "warnings": {
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "platform",
+    "apps",
+    "screen",
+    "checked",
+    "errors",
+    "warnings",
+    "infos",
+    "findings",
+    "rules",
+    "ms"
+  ],
+  "title": "Report",
+  "type": "object"
+}

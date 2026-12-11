@@ -1,0 +1,211 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "continue": {
+      "localizations": {}
+    },
+    "Hello, %@!": {},
+    "CANCEL": {
+      "extractionState": "manual",
+      "shouldTranslate": false,
+      "localizations": {
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "x %#@count_x@"
+          },
+          "substitutions": {
+            "count_x": {
+              "formatSpecifier": "zz",
+              "variations": {
+                "plural": {
+                  "two": {
+                    "stringUnit": {
+                      "value": "%(count)lld apples",
+                      "state": "translated"
+                    }
+                  },
+                  "zero": {
+                    "stringUnit": {
+                      "value": "%#@items@",
+                      "state": "new"
+                    }
+                  },
+                  "one": {
+                    "stringUnit": {
+                      "value": "Tab\tquote\" back\\slash\nnew"
+                    }
+                  },
+                  "many": {
+                    "stringUnit": {
+                      "value": "%1$(limit)lld left"
+                    }
+                  }
+                }
+              }
+            },
+            "items": {
+              "argNum": 3,
+              "variations": {
+                "plural": {
+                  "zero": {
+                    "stringUnit": {
+                      "value": "%d",
+                      "state": "new"
+                    }
+                  },
+                  "many": {
+                    "stringUnit": {
+                      "value": "%ld %ld",
+                      "state": "new"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "value": "%1$(limit)lld left",
+                  "state": "translated"
+                }
+              },
+              "zero": {
+                "stringUnit": {
+                  "value": "%#@a@ and %#@b@",
+                  "state": "needs_review"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "value": "%3$@ %1$@",
+            "state": "translated"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "value": "100%% sure",
+            "state": "needs_review"
+          }
+        }
+      }
+    },
+    "%@ says %@": {
+      "shouldTranslate": false,
+      "localizations": {}
+    },
+    "tab\tkey": {
+      "localizations": {
+        "fr": {
+          "variations": {
+            "plural": {
+              "zero": {
+                "stringUnit": {
+                  "value": "%ld %ld",
+                  "state": "needs_review"
+                }
+              },
+              "one": {
+                "stringUnit": {
+                  "value": "%lld files",
+                  "state": "translated"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "value": "%5$(x)lld",
+                  "state": "needs_review"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "value": "é ünïcode ’s",
+                  "state": "translated"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@items@"
+          },
+          "substitutions": {
+            "b": {
+              "argNum": 1,
+              "formatSpecifier": "zz",
+              "variations": {
+                "plural": {
+                  "many": {
+                    "stringUnit": {
+                      "value": "%c %s %p %S %C",
+                      "state": "translated"
+                    }
+                  }
+                }
+              }
+            },
+            "count_x": {
+              "argNum": 1,
+              "formatSpecifier": "@",
+              "variations": {
+                "plural": {
+                  "few": {
+                    "stringUnit": {
+                      "value": "Hello",
+                      "state": "translated"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "value": "%@ items"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "1st place": {},
+    "日本語": {
+      "extractionState": "manual",
+      "shouldTranslate": false,
+      "localizations": {
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@items@"
+          },
+          "substitutions": {
+            "9lives": {
+              "argNum": 3,
+              "formatSpecifier": "d",
+              "variations": {
+                "plural": {
+                  "many": {
+                    "stringUnit": {
+                      "value": "%(name)@ has %(n)lld",
+                      "state": "new"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Some Long Key With Words": {}
+  },
+  "version": "1.0"
+}

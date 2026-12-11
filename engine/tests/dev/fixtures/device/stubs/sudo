@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+. "$RIG/stubs/_log"
+case "$1" in
+-v) exit "${S_SUDO_V:-0}" ;;
+pkill) [ -f "$RIG/tunnel.pid" ] && kill "$(cat "$RIG/tunnel.pid")" 2>/dev/null; exit 0 ;;
+-n) shift; [ "$1" = kill ] && { kill "$2"; exit; }; exec "$@" ;;
+*) exec "$@" ;;
+esac

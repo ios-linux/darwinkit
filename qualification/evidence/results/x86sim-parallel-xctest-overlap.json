@@ -1,0 +1,28 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47355002993",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47355002993/artifacts/15855629577"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu x86-64, x86Sim v0.11.0 and iOS 27.2",
+  "test_step": "success",
+  "overall_workflow": "failure",
+  "independent_failed_step": "Settings native foreground observation. Its accessibility output reported a main thread timeout.",
+  "engine_exit": 0,
+  "tests_passed": 2,
+  "workers": {
+    "testFirstWorker": {
+      "pid": 9316,
+      "start": 1796397309.767164,
+      "end": 1796397324.787164
+    },
+    "testSecondWorker": {
+      "pid": 9365,
+      "start": 1796397311.516223,
+      "end": 1796397326.535223
+    }
+  },
+  "overlap_seconds": 13.270941019058228,
+  "xcresult_root_record": true,
+  "coverage_report_contains_original_counter": true
+}

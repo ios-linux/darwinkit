@@ -1,0 +1,84 @@
+name: Re-key encrypted private Xcode store (Ubuntu)
+
+on:
+  workflow_dispatch:
+    inputs:
+      recipient:
+        description: Public age encryption recipient (age1...)
+        required: true
+        type: string
+      tag:
+        description: Target OCI tag inside ghcr.io/ios-linux/qualification-xcode-27.2-27b52-arm64
+        required: false
+        default: rekey-20261207
+        type: string
+
+permissions: {}
+
+jobs:
+  rekey:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    env:
+      NEW_RECIPIENT: ${{ inputs.recipient }}
+      NEW_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          [[ "$NEW_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]] || { echo "Invalid age recipient" >&2; exit 1; }
+          [[ "$NEW_TAG" =~ ^[0-9a-z._-]+$ ]] || { echo "Invalid OCI tag" >&2; exit 1; }
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Decrypt existing store and re-encrypt to new recipient
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/rekey-xcode.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          mkdir -p "$work/tools" "$work/decrypted" "$work/rekey"
+          bash scripts/setup/qualification-age.sh "$work/tools"
+          bash scripts/setup/receive-xcode-registry.sh "$work/decrypted"
+          unset PACKAGE_AGE_IDENTITY
+
+          "$work/tools/age/age" -r "$NEW_RECIPIENT" -o "$work/rekey/inputs.zip.age" "$work/decrypted/artifact.zip"
+          rm -rf -- "$work/decrypted"
+
+          package="${PACKAGE_REGISTRY_REF#ghcr.io/ios-linux/}"
+          package="${package%@*}"
+          reference="ghcr.io/ios-linux/$package"
+          package_api="orgs/ios-linux/packages/container/$package"
+          test "$(gh api "$package_api" --jq .visibility)" = private
+
+          registry="$work/registry.json"
+          printf '%s' "$GH_TOKEN" | oras login --registry-config "$registry" \
+            --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          unset GH_TOKEN
+
+          cd "$work/rekey"
+          oras push --registry-config "$registry" \
+            --artifact-type application/vnd.ios-linux.qualification.encrypted-input.v1 \
+            "$reference:$NEW_TAG" inputs.zip.age:application/octet-stream
+          digest=$(oras resolve --registry-config "$registry" "$reference:$NEW_TAG")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(gh api "$package_api" --jq .visibility)" = private
+          printf 'rekeyed_private_input=%s@%s\n' "$reference" "$digest"
+
+      - name: Wipe rekey workspace
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP"/rekey-xcode.*

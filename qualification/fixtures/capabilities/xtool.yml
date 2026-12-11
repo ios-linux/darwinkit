@@ -1,0 +1,4 @@
+version: 1
+bundleID: org.ioslinuxqualification.capabilities
+product: CapabilitiesProbeApp
+infoPath: Info.plist

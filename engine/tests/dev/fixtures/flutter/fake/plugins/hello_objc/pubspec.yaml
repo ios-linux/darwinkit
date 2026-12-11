@@ -1,0 +1,6 @@
+name: hello_objc
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: HelloObjcPlugin

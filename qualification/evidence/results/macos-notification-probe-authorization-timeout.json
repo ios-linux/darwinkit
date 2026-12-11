@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47366592823",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47366592823/artifacts/15857581754"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2",
+  "build": "passed",
+  "install": "passed",
+  "launch": "foreground confirmed by framebuffer",
+  "expected_first_stage": "native provisional authorization observation",
+  "observed": "The foreground rendering showed Waiting for notifications. No authorization state appeared in the probed container within 45 seconds.",
+  "local_delivery_executed": false,
+  "remote_injection_executed": false
+}

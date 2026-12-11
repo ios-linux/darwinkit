@@ -1,0 +1,44 @@
+{
+  "run": "47325852614",
+  "result": "verified",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325852614/artifacts/15838237001",
+  "source_commit": "b46b64a49be07a9be192ed34f42f1227c4e15f22",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "xtool": "1.24.0",
+  "x86sim": "0.11.0",
+  "ios": "27.2 (24B8117)",
+  "sdk": "Xcode 27.2",
+  "reference_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47317635740/artifacts/15831812494",
+  "home_wait_seconds": 314.29,
+  "macho_entitlement_section": "__TEXT,__entitlements",
+  "entitlements_verified": {
+    "application-identifier": "org.ioslinuxqualification.xtool",
+    "keychain-access-groups": [
+      "org.ioslinuxqualification.xtool"
+    ]
+  },
+  "keychain_by_launch": [
+    {
+      "access_group": "org.ioslinuxqualification.xtool",
+      "insert": 0,
+      "matched_after": true,
+      "matched_before": false,
+      "read_after": 0,
+      "read_before": -25300
+    },
+    {
+      "access_group": "org.ioslinuxqualification.xtool",
+      "matched_after": true,
+      "matched_before": true,
+      "read_after": 0,
+      "read_before": 0
+    }
+  ],
+  "verified": {
+    "file_persistence": true,
+    "user_defaults_persistence": true,
+    "sqlite_persistence": true,
+    "keychain_persistence": true,
+    "cryptokit_sha256": true
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "checks": {
+    "transport": "local",
+    "unauthenticated_status": 401,
+    "native_ax_backend": "ios_axe",
+    "before": "Count: 0",
+    "after": "Count: 1",
+    "action_to_observation_seconds": 3.919,
+    "forced_observation_seconds": [
+      0.237,
+      0.1652,
+      0.1417,
+      0.1172,
+      0.1357,
+      0.1231,
+      0.0755,
+      0.1267,
+      0.0753,
+      0.0603,
+      0.0707,
+      0.0929,
+      0.1023,
+      0.0528,
+      0.0813
+    ],
+    "median_forced_observation_seconds": 0.1023
+  },
+  "provenance": "ui_test_actions_commit=bdb80c8cb288f839b4ca06f45271f320b7fff1f4\naxe_origin=https://github.com/cameroncooke/AXe/releases/download/v2.1.1/AXe-macOS-v2.1.1-universal.tar.gz\naxe_sha256=8788838b1b32059d143cf06541b72fcaead85c16274457cdbff086510a5b17fa\nPython 3.15.2\nv2.1.1\n",
+  "runtime": "device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro\nruntime=com.apple.CoreSimulator.SimRuntime.iOS-26-2\nruntime_build=23C54\n"
+}

@@ -1,0 +1,23 @@
+{
+  "result": "verified",
+  "workflow": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47463425530",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47463425530/artifacts/15908554494",
+  "revision": "a14ae2645b0a3875aa465f669e3b394c10f013f3",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.11.0",
+  "runner_seconds": 851,
+  "backend": "ios_x86sim",
+  "native_app_identity_verified_on_focus_connection": true,
+  "native_before_text_input": false,
+  "native_focused_kind": "securefield",
+  "tap_to_native_focus_ms": 2661.871,
+  "native_value_is_masked": true,
+  "seeded_utf8_byte_count": 20,
+  "authenticated_tree_value_absent": true,
+  "authenticated_password_nodes_after_focus": 0,
+  "app_owned_unclassified_candidates": 1,
+  "configured_identifier_override": false,
+  "native_observation": "secure-field/secure-focus.json",
+  "authenticated_tree_observation": "secure-field/secure-field.json"
+}

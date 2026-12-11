@@ -1,0 +1,18 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47370698697",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47370698697/artifacts/15858762916",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47370698697/artifacts/15859411134"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard hosted macOS ARM64, Xcode 27.2, Kotlin 2.2.21, Compose 1.9.3",
+  "gradle_framework_build_seconds": 177.13,
+  "hosted_job_seconds": 215,
+  "archived_framework_bytes": 32033358,
+  "github_artifact_bytes": 31756825,
+  "target": "arm64 iOS Simulator",
+  "kind": "static archive in XCFramework",
+  "framework_sha256": "5c5cc8410f7f4a711476119317f1b2922037bf964913a04cb66bae53a84b5595",
+  "header_sha256": "26cb5450ef806bab56da8f430fde4e3821342cc08f19cc099660a4d1d1aba6e3",
+  "scope": "The producer includes only the original generated framework and metadata. Consumer compilation, link and runtime have separate evidence."
+}

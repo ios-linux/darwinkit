@@ -1,0 +1,4 @@
+run_id,concurrent_devices,device,build_seconds,boot_seconds,install_seconds,launch_to_marker_seconds
+47244023771,1,1,8.63,104,31,104
+47244024087,2,1,9.67,239,165,230
+47244024087,2,2,9.67,239,164,230

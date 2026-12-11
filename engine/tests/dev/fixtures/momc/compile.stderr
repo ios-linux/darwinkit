@@ -1,0 +1,4 @@
+momc/Model.xcdatamodeld: note: Model Model 2 version checksum: ZqEyoQUoq4FoAGzEx0sjimicKzZMBAt05V2sgFG5fxc=
+momc/Model.xcdatamodeld/Model 2.xcdatamodel:E.tf2: warning: E.tf2 is using a nil or insecure value transformer. Please switch to NSSecureUnarchiveFromDataTransformerName or a custom NSValueTransformer subclass of NSSecureUnarchiveFromDataTransformer [2]
+momc/Model.xcdatamodeld/Model 2.xcdatamodel:E.loose: warning: E.loose should have an inverse [2]
+momc/Model.xcdatamodeld: note: Model Model version checksum: +kHVfTUWHMr9JbO1ndYemiyoatNdNy4KFipdHVmh5I8=

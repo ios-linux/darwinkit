@@ -1,0 +1,16 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47445109687",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47445109687/artifacts/15899729908",
+  "qualification": "failed",
+  "host": "Standard Ubuntu 24.04 x86-64, four vCPUs",
+  "configuration": "x86Sim v0.11.0, iOS 27.2 build 24B8117, iPhone 17 Pro, software compositing, 13 GiB slice and zram",
+  "original_app_install_seconds": 11.06,
+  "save_attempt_seconds": 0.03,
+  "stop_result": "stopped",
+  "save_result": "qualification is running: stop it first",
+  "guard": "x86Sim devlife.running observed the simulator launchd after stop",
+  "peers_restored": 0,
+  "six_guest_native_sessions_executed": 0,
+  "zram_removed": true,
+  "follow_up": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447197442"
+}

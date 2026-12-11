@@ -1,0 +1,368 @@
+name: Campaign 14-App Independent Qualification Runner
+
+on:
+  workflow_dispatch:
+    inputs:
+      agent_branch:
+        description: Branch in p2pKit/fb3cbgcbnf (agent-01-.. to agent-14-..)
+        required: true
+        type: string
+      app_slug:
+        description: Application directory slug (01-.. to 14-..)
+        required: true
+        type: string
+      script_relpath:
+        description: Relative path to runner script inside p2pKit/fb3cbgcbnf (apps/<slug>/....sh)
+        required: true
+        type: string
+      phase:
+        description: Phase selector passed as QUAL_PHASE (build, runtime, all)
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - build
+          - runtime
+      mode:
+        description: Simulator fidelity selector passed as QUAL_MODE (1x, 2x, both)
+        required: false
+        default: both
+        type: choice
+        options:
+          - both
+          - 1x
+          - 2x
+      provision_x86sim:
+        description: Provision pinned x86sim AppImage and actool
+        required: false
+        default: true
+        type: boolean
+      fetch_ios_runtime:
+        description: Pre-fetch iOS 27.2 (24B8117) simulator runtime via x86sim runtime fetch
+        required: false
+        default: false
+        type: boolean
+      extract_macos_sdk:
+        description: Keep MacOSX.platform/MacOSX*.sdk when extracting encrypted Xcode archive (for macOS-on-Ubuntu build check)
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  qualify:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    env:
+      AGENT_BRANCH: ${{ inputs.agent_branch }}
+      APP_SLUG: ${{ inputs.app_slug }}
+      SCRIPT_RELPATH: ${{ inputs.script_relpath }}
+      QUAL_PHASE: ${{ inputs.phase }}
+      QUAL_MODE: ${{ inputs.mode }}
+      PROVISION_X86SIM: ${{ inputs.provision_x86sim }}
+      FETCH_IOS_RUNTIME: ${{ inputs.fetch_ios_runtime }}
+      EXTRACT_MACOS_SDK: ${{ inputs.extract_macos_sdk }}
+    steps:
+      - name: Validate dispatch inputs
+        run: |
+          set -euo pipefail
+          [[ "$AGENT_BRANCH" =~ ^agent-(0[1-9]|1[0-4])-[a-z0-9-]+$ ]] || { echo "Invalid agent_branch" >&2; exit 1; }
+          [[ "$APP_SLUG" =~ ^(0[1-9]|1[0-4])-[a-z0-9-]+$ ]] || { echo "Invalid app_slug" >&2; exit 1; }
+          [[ "$SCRIPT_RELPATH" =~ ^apps/(0[1-9]|1[0-4])-[a-z0-9-]+/[A-Za-z0-9._/-]+\.sh$ ]] || { echo "Invalid script_relpath" >&2; exit 1; }
+          [[ "$SCRIPT_RELPATH" != *".."* ]] || { echo "Path traversal rejected" >&2; exit 1; }
+          [[ "$SCRIPT_RELPATH" == "apps/$APP_SLUG/"* ]] || { echo "script_relpath must reside under apps/$APP_SLUG/" >&2; exit 1; }
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: p2pKit/fb3cbgcbnf
+          ref: ${{ inputs.agent_branch }}
+          path: campaign-repo
+          persist-credentials: false
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: 93913fcabd2327320962386571df64d8d7663a36
+          sparse-checkout: |
+            ci
+            tools/dev/actool
+          path: .deps/x86sim
+          persist-credentials: false
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Prepare Linux host toolchains
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /opt/az /usr/local/share/chromium \
+            /opt/google /usr/share/miniconda /opt/pipx
+          # Provision 8 GiB swapfile (preferring /mnt ephemeral SSD so / keeps maximum room for Xcode + iOS runtime + DerivedData).
+          swap_dir=""
+          if (( $(df -Pk /mnt | awk 'NR==2 {print $4}') >= 10 * 1024 * 1024 )); then
+            swap_dir="/mnt"
+          elif (( $(df -Pk / | awk 'NR==2 {print $4}') >= 28 * 1024 * 1024 )); then
+            swap_dir="/"
+          fi
+          if [[ -n "$swap_dir" && ! -f "${swap_dir%/}/swapfile-campaign" ]]; then
+            sudo fallocate -l 8G "${swap_dir%/}/swapfile-campaign" || sudo dd if=/dev/zero of="${swap_dir%/}/swapfile-campaign" bs=1M count=8192 status=none
+            sudo chmod 600 "${swap_dir%/}/swapfile-campaign"
+            sudo mkswap "${swap_dir%/}/swapfile-campaign" >/dev/null
+            sudo swapon "${swap_dir%/}/swapfile-campaign"
+            free -h
+          fi
+          df -h / /mnt
+          bash scripts/setup/darwin-llvm.sh
+          sudo apt-get install -y --no-install-recommends \
+            squashfs-tools python3-yaml python3-pil nasm libssl-dev libxml2-dev zstd jq unzip librsvg2-bin xorriso p7zip-full \
+            libheif-examples libheif-plugin-libde265 poppler-utils mesa-vulkan-drivers vulkan-tools
+          sudo install -m 0755 -D scripts/setup/plistbuddy.py /usr/libexec/PlistBuddy
+          sudo ln -sf /usr/libexec/PlistBuddy /usr/local/bin/PlistBuddy
+          bash scripts/setup/swift-linux.sh
+          if [[ "$PROVISION_X86SIM" == "true" ]]; then
+            bash scripts/setup/x86sim-userns.sh
+            bash scripts/setup/x86sim-libimobiledevice.sh
+          fi
+
+      - name: Provision pinned baseline tools (xtool 280c93a8c / PR #83 OAM v1.5.0-x86sim.4, x86sim ffa370d30 / fe27cf057)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci@sha256:f4ea07662d0179453a23ffae018bba1fbe478012990da68b97773c0499a5c5ca
+          X86SIM_IMAGE: ghcr.io/ios-linux/qualification-x86sim-ci@sha256:e5ad82fb4cb9fc2ec5fb0f26abd973b13f8799fe80687cfc8028b07e919a1fec
+        run: |
+          set -euo pipefail
+          umask 077
+          tools="$RUNNER_TEMP/baseline-tools"
+          mkdir -p "$tools"/{xtool,bin}
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d "$tools/login.XXXXXXXX")
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+
+          oras manifest fetch "$XTOOL_IMAGE" > "$tools/xtool-manifest.json"
+          xtool_rev=$(jq -er '.annotations["org.opencontainers.image.revision"]' "$tools/xtool-manifest.json")
+          [[ "$xtool_rev" == "280c93a8c2d8258a190359c17171e059df085c2b" ]]
+          oras pull "$XTOOL_IMAGE" --output "$tools/xtool"
+          (
+            cd "$tools/xtool"
+            grep -Ex '[a-f0-9]{64}  xtool-x86_64.AppImage' SHA256SUMS | sha256sum -c -
+            offset=$(python3 "$GITHUB_WORKSPACE/scripts/provenance/appimage-offset.py" xtool-x86_64.AppImage)
+            unsquashfs -offset "$offset" -d extracted xtool-x86_64.AppImage >/dev/null
+            rm xtool-x86_64.AppImage
+          )
+          cat > "$tools/bin/xtool" <<'WRAPPER'
+          #!/usr/bin/env bash
+          root="$RUNNER_TEMP/baseline-tools/xtool/extracted/usr"
+          export OPTION_A_HOST_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+          export LD_LIBRARY_PATH="$root/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          exec "$root/bin/xtool" "$@"
+          WRAPPER
+          chmod 755 "$tools/bin/xtool"
+
+          wrap_host_tool() {
+            local name=$1 target=$2
+            [[ -x $target ]]
+            {
+              echo '#!/usr/bin/env bash'
+              echo 'if [[ -v OPTION_A_HOST_LD_LIBRARY_PATH ]]; then export LD_LIBRARY_PATH="$OPTION_A_HOST_LD_LIBRARY_PATH"; fi'
+              printf 'exec %q "$@"\n' "$target"
+            } > "$tools/bin/$name"
+            chmod 755 "$tools/bin/$name"
+          }
+          # Prevent xtool AppImage's bundled libnghttp2 from breaking child git/curl HTTPS fetches (#24).
+          wrap_host_tool git /usr/bin/git
+          wrap_host_tool curl /usr/bin/curl
+          # Provide Apple-compatible genstrings on PATH for Xcode localization script phases (#34).
+          install -m755 "$GITHUB_WORKSPACE/scripts/setup/genstrings" "$tools/bin/genstrings"
+          # Provision pinned rcodesign 0.29.0 (xtool sign) and ipsw 3.1.743 (x86sim dev setup metal #15).
+          rcodesign_tgz="$tools/rcodesign.tar.gz"
+          curl -fsSL --retry 3 -o "$rcodesign_tgz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          printf 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  %s\n' "$rcodesign_tgz" | sha256sum -c -
+          tar -xzf "$rcodesign_tgz" --strip-components=1 -C "$tools/bin" --wildcards '*/rcodesign'
+          chmod 755 "$tools/bin/rcodesign"
+          rm -f "$rcodesign_tgz"
+          ipsw_tgz="$tools/ipsw.tar.gz"
+          curl -fsSL --retry 3 -o "$ipsw_tgz" \
+            "https://github.com/blacktop/ipsw/releases/download/v3.1.743/ipsw_3.1.743_linux_x86_64.tar.gz"
+          printf '56e9ba754781dfeaa3b84f733ad25e63ef8e2683214a321e06b31a0d85f95e4c  %s\n' "$ipsw_tgz" | sha256sum -c -
+          tar -xzf "$ipsw_tgz" -C "$tools/bin" ipsw
+          chmod 755 "$tools/bin/ipsw"
+          rm -f "$ipsw_tgz"
+
+          if [[ "$PROVISION_X86SIM" == "true" ]]; then
+            oras manifest fetch "$X86SIM_IMAGE" > "$tools/x86sim-manifest.json"
+            x86sim_rev=$(jq -er '.annotations["org.opencontainers.image.revision"]' "$tools/x86sim-manifest.json")
+            [[ "$x86sim_rev" == "93913fcabd2327320962386571df64d8d7663a36" ]]
+            mkdir -p "$tools/x86sim-pkg"
+            oras pull "$X86SIM_IMAGE" --output "$tools/x86sim-pkg"
+            export X86SIM_CI_DIR="$tools/simulator"
+            bash "$GITHUB_WORKSPACE/.deps/x86sim/ci/x86sim-ci.sh" install "$tools/x86sim-pkg"/x86sim-*.AppImage
+            rm -rf "$tools/x86sim-pkg"
+            wrap_host_tool x86sim "$X86SIM_CI_DIR/bin/x86sim"
+            # Expose x86sim Place::Bin tool wrappers on PATH so scripts calling bare xcrun/xcodebuild/metal/metallib work out of the box.
+            for tool_name in xcodebuild xcode-select xcrun exutil metal metallib darwin-exec; do
+              {
+                echo '#!/usr/bin/env bash'
+                echo 'if [[ -v OPTION_A_HOST_LD_LIBRARY_PATH ]]; then export LD_LIBRARY_PATH="$OPTION_A_HOST_LD_LIBRARY_PATH"; fi'
+                printf 'exec %q tool %q "$@"\n' "$X86SIM_CI_DIR/bin/x86sim" "$tool_name"
+              } > "$tools/bin/$tool_name"
+              chmod 755 "$tools/bin/$tool_name"
+            done
+            pkg="$GITHUB_WORKSPACE/.deps/x86sim/tools/dev/actool"
+            swift build --package-path "$pkg" --only-use-versions-from-resolved-file -c release --product actool
+            bin=$(swift build --package-path "$pkg" -c release --show-bin-path)
+            install -m755 "$bin/actool" "$tools/actool"
+            wrap_host_tool actool "$tools/actool"
+            printf 'X86SIM_BIN=%s/bin/x86sim\nACTOOL_BIN=%s/bin/actool\nSIM_REF=%s\nSIM_REV=%s\n' \
+              "$tools" "$tools" "$X86SIM_IMAGE" "$x86sim_rev" >> "$GITHUB_ENV"
+          fi
+
+          printf '%s\n' "$tools/bin" >> "$GITHUB_PATH"
+          printf 'XTOOL_BIN=%s/bin/xtool\nXTOOL_REF=%s\nXTOOL_REV=%s\n' \
+            "$tools" "$XTOOL_IMAGE" "$xtool_rev" >> "$GITHUB_ENV"
+
+      - name: Provision encrypted Xcode 27.2 SDK and execute agent qualification script
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if (( $(df -Pk /mnt 2>/dev/null | awk 'NR==2 {print $4+0}') >= 20 * 1024 * 1024 )); then
+            sudo mkdir -m700 -p /mnt/c
+            sudo chown "$USER:$USER" /mnt/c
+            priv="/mnt/c"
+          else
+            priv="$RUNNER_TEMP/campaign-private"
+            mkdir -m700 -p "$priv"
+          fi
+          evidence="$RUNNER_TEMP/campaign-evidence"
+          mkdir -m700 -p "$evidence"
+          trap 'rm -rf -- "$priv" 2>/dev/null || sudo rm -rf -- "$priv" || true' EXIT
+          export TMPDIR="$priv/tmp"
+          export XDG_CONFIG_HOME="$priv/config"
+          export XDG_CACHE_HOME="$priv/cache"
+          export CLANG_MODULE_CACHE_PATH="$priv/modules"
+          export SWIFT_MODULECACHE_PATH="$priv/modules"
+          export PYTHONDONTWRITEBYTECODE=1
+          xcode="$priv/Xcode.app"
+          mkdir -p "$TMPDIR" "$xcode" "$priv/handoff"
+
+          bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$priv/handoff"
+          # Drop all secrets from the environment BEFORE invoking any agent script.
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+
+          (
+            cd "$priv/handoff"
+            unzip -q artifact.zip xcode-sdk-input.tar.zst manifest.json sdk.sha256
+            if [[ "$PROVISION_X86SIM" == "true" ]]; then
+              unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+              sha256sum --check package.sha256
+              mkdir -p "$priv/x86sim/data/applesim"
+              x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$priv/x86sim/data/applesim"
+              rm -f XcodeSystemResources.pkg package.sha256
+            fi
+            rm -f artifact.zip
+            grep -Ex '[0-9a-f]{64}  (\./)?xcode-sdk-input.tar.zst' sdk.sha256 | sha256sum -c -
+            sdk_digest=$(sha256sum xcode-sdk-input.tar.zst | cut -d' ' -f1)
+            jq -e --arg hash "$sdk_digest" '.sdk_sha256 == $hash and .xcode_version == "27.2" and .xcode_build == "27B52"' manifest.json >/dev/null
+            if [[ "$EXTRACT_MACOS_SDK" == "true" ]]; then
+              tar --warning=no-unknown-keyword --zstd -xf xcode-sdk-input.tar.zst -C "$xcode"
+            else
+              tar --warning=no-unknown-keyword --zstd --exclude='MacOSX.platform' --exclude='MacOSX*.sdk' -xf xcode-sdk-input.tar.zst -C "$xcode"
+            fi
+          )
+          chmod -R u+rwX "$xcode"
+          rm -rf "$priv/handoff"
+
+          if [[ "$PROVISION_X86SIM" == "true" ]]; then
+            export X86SIM_DATA="$priv/x86sim/data"
+            export X86SIM_CACHE="$priv/x86sim/cache"
+            export X86SIM_APPLESIM="$priv/x86sim/data/applesim"
+            export X86SIM_NO_AUTO_AOT=1
+            export X86SIM_AOT_AUTOUPDATE=0
+            export X86SIM_OS_LOG=none
+            export A64_BOOTWATCH=0
+            mkdir -p "$X86SIM_DATA" "$X86SIM_CACHE"
+          fi
+
+          xtool sdk install --slim "$xcode"
+          bundle="$XDG_CONFIG_HOME/swiftpm/swift-sdks/darwin.artifactbundle"
+          # Expose darwin-tools LLD 21 ahead of host LLVM 20 ld64.lld for Xcode 27.2 arm64e.x1 stubs (#32).
+          # Use an exec wrapper (not a symlink) so the toolset's ld64.lld script resolves its sibling orig/ld64.lld.
+          if [[ -x "$bundle/toolset/bin/ld64.lld" ]]; then
+            {
+              echo '#!/usr/bin/env bash'
+              printf 'exec %q "$@"\n' "$bundle/toolset/bin/ld64.lld"
+            } > "$RUNNER_TEMP/baseline-tools/bin/ld64.lld"
+            chmod 755 "$RUNNER_TEMP/baseline-tools/bin/ld64.lld"
+            export DARWIN_LLD_BIN="$bundle/toolset/bin/ld64.lld"
+          fi
+          if [[ -n "${ACTOOL_BIN:-}" && -x "$ACTOOL_BIN" ]]; then
+            export XTOOL_ACTOOL="$ACTOOL_BIN"
+          fi
+          meta="$bundle/swift-sdk.json"
+          SDKROOT_SIM=$(realpath -e "$bundle/$(jq -er '.targetTriples["arm64-apple-ios-simulator"].sdkRootPath' "$meta")")
+          SDKROOT_IOS=$(realpath -e "$bundle/$(jq -er '.targetTriples["arm64-apple-ios"].sdkRootPath' "$meta")")
+          export SDKROOT_SIM SDKROOT_IOS
+          export SWIFT_SDK_BUNDLE="$bundle"
+          export XTOOL_SDK_ROOT="$bundle"
+          export X86SIM_XCTEST_PLATFORMS="$bundle/Developer/Platforms"
+          export XCODE_APP_DIR="$xcode"
+          export CAMPAIGN_DIR="$GITHUB_WORKSPACE/campaign-repo"
+          export APP_DIR="$CAMPAIGN_DIR/apps/$APP_SLUG"
+          export EVIDENCE_DIR="$evidence"
+          export UITA_DIR="$GITHUB_WORKSPACE/.deps/ui-test-actions"
+          export WORK_DIR="$priv/work"
+          export LLVM_HOME=/usr/lib/llvm-20
+          export KOTLIN_LINUX_APPLE="$GITHUB_WORKSPACE/integrations/kotlin-linux-apple"
+          mkdir -p "$WORK_DIR"
+
+          if [[ "$PROVISION_X86SIM" == "true" && "$FETCH_IOS_RUNTIME" == "true" ]]; then
+            bash "$GITHUB_WORKSPACE/scripts/qualification/x86sim-fetch-runtime.sh" "$EVIDENCE_DIR" 24B8117
+          fi
+
+          script="$CAMPAIGN_DIR/$SCRIPT_RELPATH"
+          test -f "$script"
+          bash "$script"
+
+      - name: Wipe private SDK/tool artifacts and sanitize evidence directory
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf -- "$RUNNER_TEMP/campaign-private" "$RUNNER_TEMP/baseline-tools"
+          sudo rm -rf -- /mnt/c 2>/dev/null || true
+          if [[ -d "$RUNNER_TEMP/campaign-evidence" ]]; then
+            find "$RUNNER_TEMP/campaign-evidence" \( -name 'Xcode.app' -o -name '*.sdk' -o -name '*.age' -o -name '*.key' -o -name '*.p12' -o -name '*.mobileprovision' \) -exec rm -rf {} + 2>/dev/null || true
+          fi
+
+      - name: Upload sanitized campaign evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: campaign-${{ inputs.app_slug }}-evidence
+          path: ${{ runner.temp }}/campaign-evidence
+          if-no-files-found: warn
+          retention-days: 7

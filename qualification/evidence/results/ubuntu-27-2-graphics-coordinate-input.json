@@ -1,0 +1,53 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47489873751",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47489873751/artifacts/15920690518",
+  "observations": {
+    "compose": {
+      "mode": "compose",
+      "host": "ubuntu",
+      "method": "bounds from timed screenshot requests plus app witness",
+      "input_route": "x86Sim logical point",
+      "first_change_lower_ms": 674.09316,
+      "first_change_upper_ms": 1066.122966,
+      "tap_transport_error": [],
+      "dispatch_command_ms": 190.552821,
+      "rotated_frame": "evidence/screenshots/ubuntu-27-2-graphics-compose-rotated.png",
+      "raw_rotated_frame_pixels": [
+        804,
+        1748
+      ]
+    },
+    "swiftui": {
+      "mode": "swiftui",
+      "host": "ubuntu",
+      "method": "bounds from timed screenshot requests plus app witness",
+      "input_route": "x86Sim logical point",
+      "first_change_lower_ms": 1630.115079,
+      "first_change_upper_ms": 2056.498795,
+      "tap_transport_error": [],
+      "dispatch_command_ms": 1343.284275,
+      "rotated_frame": "evidence/screenshots/ubuntu-27-2-graphics-swiftui-rotated.png",
+      "raw_rotated_frame_pixels": [
+        804,
+        1748
+      ]
+    },
+    "uikit": {
+      "mode": "uikit",
+      "host": "ubuntu",
+      "method": "bounds from timed screenshot requests plus app witness",
+      "input_route": "x86Sim logical point",
+      "first_change_lower_ms": 1799.483459,
+      "first_change_upper_ms": 2190.635133,
+      "tap_transport_error": [],
+      "dispatch_command_ms": 1349.447325,
+      "rotated_frame": "evidence/screenshots/ubuntu-27-2-graphics-uikit-rotated.png",
+      "raw_rotated_frame_pixels": [
+        804,
+        1748
+      ]
+    }
+  },
+  "rotation": "All three saved frames show the app rendered in landscape within a fixed portrait-size x86Sim raw pixel buffer. The workflow's width-greater-than-height condition rejected that real layout change.",
+  "acceptance_scope": "First verified visible response bounds include host-side input and screenshot processing. Matched Apple input bounds exist for UIKit only."
+}

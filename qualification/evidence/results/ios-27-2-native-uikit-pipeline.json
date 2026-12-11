@@ -1,0 +1,1239 @@
+{
+  "workload": "Original UIKit native toggle, 15 fresh authenticated observations and one screenshot",
+  "cohort_source": "evidence/results/ios-27-2-repeated-native-runtime-timing.json",
+  "analysis_run": "47395258045",
+  "scope": "Observed dispatch and job windows from the recorded fixture cohort. The job windows exclude prior private preparation.",
+  "platforms": {
+    "ubuntu": {
+      "summary": {
+        "attempted_jobs": 5,
+        "successful_jobs": 5,
+        "median_success_queue_seconds": 3,
+        "median_success_elapsed_seconds": 811,
+        "median_success_occupancy_seconds": 807,
+        "success_rounded_job_minutes": 75,
+        "failure_rounded_job_minutes": 0
+      },
+      "successful_jobs": [
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47320753729",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47320753729/job/144999337884",
+          "name": "runtime",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47320753729/artifacts/15834316709",
+          "revision": "194eef8154825a2c297ca35c97fe369e50ab9365",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 3,
+          "workflow_creation_to_workload_step_end_seconds": 690,
+          "workflow_creation_to_job_end_seconds": 779,
+          "job_occupancy_seconds": 776,
+          "rounded_job_minutes": 13,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Fetch and verify the signed component package handoff",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 5
+            },
+            {
+              "number": 4,
+              "name": "Record available runner capacity",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 5,
+              "name": "Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 6,
+              "name": "Configure the ephemeral x86Sim paths",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 7,
+              "name": "Install stable x86Sim using upstream CI setup",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 12,
+              "name": "Extract the signed package with x86Sim",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 14,
+              "name": "Fetch and unpack the iOS 27.2 runtime",
+              "conclusion": "success",
+              "seconds": 242
+            },
+            {
+              "number": 20,
+              "name": "Install the Ubuntu Mesa software Vulkan driver",
+              "conclusion": "success",
+              "seconds": 35
+            },
+            {
+              "number": 21,
+              "name": "Attempt documented device creation and boot",
+              "conclusion": "success",
+              "seconds": 236
+            },
+            {
+              "number": 22,
+              "name": "Verify the booted device and observe a native app",
+              "conclusion": "success",
+              "seconds": 36
+            },
+            {
+              "number": 23,
+              "name": "Build, install, render and interact with a synthetic UIKit app",
+              "conclusion": "success",
+              "seconds": 84
+            },
+            {
+              "number": 25,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 29,
+              "name": "Exercise the patched ui-test-actions session against the real guest",
+              "conclusion": "success",
+              "seconds": 34
+            },
+            {
+              "number": 45,
+              "name": "Collect runtime diagnostics and capacity after the attempt",
+              "conclusion": "success",
+              "seconds": 77
+            },
+            {
+              "number": 46,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 47,
+              "name": "Shut down the fixture and restore runner settings",
+              "conclusion": "success",
+              "seconds": 8
+            },
+            {
+              "number": 92,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 93,
+              "name": "Post Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 94,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 95,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 0
+            }
+          ],
+          "verified_native_observations": 15
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337/job/145015768802",
+          "name": "runtime (runner 1)",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337/artifacts/15837532559",
+          "revision": "0a59ab8e780825cf9c8a0aff2f12fcfa4252e8cd",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 3,
+          "workflow_creation_to_workload_step_end_seconds": 742,
+          "workflow_creation_to_job_end_seconds": 830,
+          "job_occupancy_seconds": 827,
+          "rounded_job_minutes": 14,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Fetch and verify the signed component package handoff",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 4,
+              "name": "Record available runner capacity",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 5,
+              "name": "Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 6,
+              "name": "Configure the ephemeral x86Sim paths",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 7,
+              "name": "Install stable x86Sim using upstream CI setup",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 12,
+              "name": "Extract the signed package with x86Sim",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 14,
+              "name": "Fetch and unpack the iOS 27.2 runtime",
+              "conclusion": "success",
+              "seconds": 308
+            },
+            {
+              "number": 20,
+              "name": "Install the Ubuntu Mesa software Vulkan driver",
+              "conclusion": "success",
+              "seconds": 32
+            },
+            {
+              "number": 21,
+              "name": "Attempt documented device creation and boot",
+              "conclusion": "success",
+              "seconds": 224
+            },
+            {
+              "number": 22,
+              "name": "Verify the booted device and observe a native app",
+              "conclusion": "success",
+              "seconds": 28
+            },
+            {
+              "number": 23,
+              "name": "Build, install, render and interact with a synthetic UIKit app",
+              "conclusion": "success",
+              "seconds": 87
+            },
+            {
+              "number": 25,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 29,
+              "name": "Exercise the patched ui-test-actions session against the real guest",
+              "conclusion": "success",
+              "seconds": 41
+            },
+            {
+              "number": 45,
+              "name": "Collect runtime diagnostics and capacity after the attempt",
+              "conclusion": "success",
+              "seconds": 76
+            },
+            {
+              "number": 46,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 47,
+              "name": "Shut down the fixture and restore runner settings",
+              "conclusion": "success",
+              "seconds": 7
+            },
+            {
+              "number": 92,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 93,
+              "name": "Post Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 94,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 95,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 0
+            }
+          ],
+          "verified_native_observations": 15
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337/job/145015768836",
+          "name": "runtime (runner 2)",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337/artifacts/15836714631",
+          "revision": "0a59ab8e780825cf9c8a0aff2f12fcfa4252e8cd",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 3,
+          "workflow_creation_to_workload_step_end_seconds": 715,
+          "workflow_creation_to_job_end_seconds": 803,
+          "job_occupancy_seconds": 800,
+          "rounded_job_minutes": 14,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 2,
+              "name": "Fetch and verify the signed component package handoff",
+              "conclusion": "success",
+              "seconds": 13
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 4,
+              "name": "Record available runner capacity",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 5,
+              "name": "Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 6,
+              "name": "Configure the ephemeral x86Sim paths",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 7,
+              "name": "Install stable x86Sim using upstream CI setup",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 12,
+              "name": "Extract the signed package with x86Sim",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 14,
+              "name": "Fetch and unpack the iOS 27.2 runtime",
+              "conclusion": "success",
+              "seconds": 244
+            },
+            {
+              "number": 20,
+              "name": "Install the Ubuntu Mesa software Vulkan driver",
+              "conclusion": "success",
+              "seconds": 53
+            },
+            {
+              "number": 21,
+              "name": "Attempt documented device creation and boot",
+              "conclusion": "success",
+              "seconds": 224
+            },
+            {
+              "number": 22,
+              "name": "Verify the booted device and observe a native app",
+              "conclusion": "success",
+              "seconds": 32
+            },
+            {
+              "number": 23,
+              "name": "Build, install, render and interact with a synthetic UIKit app",
+              "conclusion": "success",
+              "seconds": 81
+            },
+            {
+              "number": 25,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 29,
+              "name": "Exercise the patched ui-test-actions session against the real guest",
+              "conclusion": "success",
+              "seconds": 48
+            },
+            {
+              "number": 45,
+              "name": "Collect runtime diagnostics and capacity after the attempt",
+              "conclusion": "success",
+              "seconds": 76
+            },
+            {
+              "number": 46,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 47,
+              "name": "Shut down the fixture and restore runner settings",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 92,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 93,
+              "name": "Post Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 94,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 95,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 0
+            }
+          ],
+          "verified_native_observations": 15
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337/job/145015768819",
+          "name": "runtime (runner 3)",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337/artifacts/15836524629",
+          "revision": "0a59ab8e780825cf9c8a0aff2f12fcfa4252e8cd",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 4,
+          "workflow_creation_to_workload_step_end_seconds": 715,
+          "workflow_creation_to_job_end_seconds": 811,
+          "job_occupancy_seconds": 807,
+          "rounded_job_minutes": 14,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 2,
+              "name": "Fetch and verify the signed component package handoff",
+              "conclusion": "success",
+              "seconds": 7
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 5
+            },
+            {
+              "number": 4,
+              "name": "Record available runner capacity",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 5,
+              "name": "Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 6,
+              "name": "Configure the ephemeral x86Sim paths",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 7,
+              "name": "Install stable x86Sim using upstream CI setup",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 12,
+              "name": "Extract the signed package with x86Sim",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 14,
+              "name": "Fetch and unpack the iOS 27.2 runtime",
+              "conclusion": "success",
+              "seconds": 243
+            },
+            {
+              "number": 20,
+              "name": "Install the Ubuntu Mesa software Vulkan driver",
+              "conclusion": "success",
+              "seconds": 36
+            },
+            {
+              "number": 21,
+              "name": "Attempt documented device creation and boot",
+              "conclusion": "success",
+              "seconds": 236
+            },
+            {
+              "number": 22,
+              "name": "Verify the booted device and observe a native app",
+              "conclusion": "success",
+              "seconds": 33
+            },
+            {
+              "number": 23,
+              "name": "Build, install, render and interact with a synthetic UIKit app",
+              "conclusion": "success",
+              "seconds": 81
+            },
+            {
+              "number": 25,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 29,
+              "name": "Exercise the patched ui-test-actions session against the real guest",
+              "conclusion": "success",
+              "seconds": 56
+            },
+            {
+              "number": 45,
+              "name": "Collect runtime diagnostics and capacity after the attempt",
+              "conclusion": "success",
+              "seconds": 76
+            },
+            {
+              "number": 46,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 47,
+              "name": "Shut down the fixture and restore runner settings",
+              "conclusion": "success",
+              "seconds": 11
+            },
+            {
+              "number": 92,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 93,
+              "name": "Post Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 94,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 95,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 1
+            }
+          ],
+          "verified_native_observations": 15
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337/job/145015768308",
+          "name": "runtime (runner 4)",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325575337/artifacts/15837593877",
+          "revision": "0a59ab8e780825cf9c8a0aff2f12fcfa4252e8cd",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 3,
+          "workflow_creation_to_workload_step_end_seconds": 1096,
+          "workflow_creation_to_job_end_seconds": 1183,
+          "job_occupancy_seconds": 1180,
+          "rounded_job_minutes": 20,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 2,
+              "name": "Fetch and verify the signed component package handoff",
+              "conclusion": "success",
+              "seconds": 5
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 4,
+              "name": "Record available runner capacity",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 5,
+              "name": "Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 6,
+              "name": "Configure the ephemeral x86Sim paths",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 7,
+              "name": "Install stable x86Sim using upstream CI setup",
+              "conclusion": "success",
+              "seconds": 6
+            },
+            {
+              "number": 12,
+              "name": "Extract the signed package with x86Sim",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 14,
+              "name": "Fetch and unpack the iOS 27.2 runtime",
+              "conclusion": "success",
+              "seconds": 279
+            },
+            {
+              "number": 20,
+              "name": "Install the Ubuntu Mesa software Vulkan driver",
+              "conclusion": "success",
+              "seconds": 24
+            },
+            {
+              "number": 21,
+              "name": "Attempt documented device creation and boot",
+              "conclusion": "success",
+              "seconds": 428
+            },
+            {
+              "number": 22,
+              "name": "Verify the booted device and observe a native app",
+              "conclusion": "success",
+              "seconds": 71
+            },
+            {
+              "number": 23,
+              "name": "Build, install, render and interact with a synthetic UIKit app",
+              "conclusion": "success",
+              "seconds": 221
+            },
+            {
+              "number": 25,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 29,
+              "name": "Exercise the patched ui-test-actions session against the real guest",
+              "conclusion": "success",
+              "seconds": 48
+            },
+            {
+              "number": 45,
+              "name": "Collect runtime diagnostics and capacity after the attempt",
+              "conclusion": "success",
+              "seconds": 77
+            },
+            {
+              "number": 46,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 47,
+              "name": "Shut down the fixture and restore runner settings",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 92,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 93,
+              "name": "Post Check out the published action without its release archive symlinks",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 94,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 95,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 0
+            }
+          ],
+          "verified_native_observations": 15
+        }
+      ],
+      "failed_jobs": []
+    },
+    "macos": {
+      "summary": {
+        "attempted_jobs": 7,
+        "successful_jobs": 5,
+        "median_success_queue_seconds": 4,
+        "median_success_elapsed_seconds": 388,
+        "median_success_occupancy_seconds": 385,
+        "success_rounded_job_minutes": 39,
+        "failure_rounded_job_minutes": 23
+      },
+      "successful_jobs": [
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47284962267",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47284962267/job/144879307900",
+          "name": "reference",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47284962267/artifacts/15817262205",
+          "revision": "e3652757cb74aa3aee47bf451511a34fb4a40799",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 3,
+          "workflow_creation_to_workload_step_end_seconds": 368,
+          "workflow_creation_to_job_end_seconds": 375,
+          "job_occupancy_seconds": 372,
+          "rounded_job_minutes": 7,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 4,
+              "name": "Run the same UIKit source with Apple's SDK and the matched runtime",
+              "conclusion": "success",
+              "seconds": 359
+            },
+            {
+              "number": 5,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 9,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 10,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 11,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 1
+            }
+          ],
+          "verified_native_observations": 15
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47303233023",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47303233023/job/144939731521",
+          "name": "reference",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47303233023/artifacts/15825746709",
+          "revision": "678beb68b1fd6cf5ea2d9724fa9ab4a1888281cf",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 5,
+          "workflow_creation_to_workload_step_end_seconds": 532,
+          "workflow_creation_to_job_end_seconds": 544,
+          "job_occupancy_seconds": 539,
+          "rounded_job_minutes": 9,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 4,
+              "name": "Run the same UIKit source with Apple's SDK and the matched runtime",
+              "conclusion": "success",
+              "seconds": 518
+            },
+            {
+              "number": 5,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 9,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 10,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 11,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 4
+            }
+          ],
+          "verified_native_observations": 15
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325219702",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325219702/job/145014531779",
+          "name": "reference",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325219702/artifacts/15837179933",
+          "revision": "dd571ba7027540d59926812ef8248292d652dfe3",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 3,
+          "workflow_creation_to_workload_step_end_seconds": 375,
+          "workflow_creation_to_job_end_seconds": 388,
+          "job_occupancy_seconds": 385,
+          "rounded_job_minutes": 7,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 4,
+              "name": "Run the same UIKit source with Apple's SDK and the matched runtime",
+              "conclusion": "success",
+              "seconds": 366
+            },
+            {
+              "number": 5,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 9,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 10,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 11,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 4
+            }
+          ],
+          "verified_native_observations": 15
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325235907",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325235907/job/145014587482",
+          "name": "reference",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325235907/artifacts/15836218664",
+          "revision": "dd571ba7027540d59926812ef8248292d652dfe3",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 5,
+          "workflow_creation_to_workload_step_end_seconds": 488,
+          "workflow_creation_to_job_end_seconds": 497,
+          "job_occupancy_seconds": 492,
+          "rounded_job_minutes": 9,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 4,
+              "name": "Run the same UIKit source with Apple's SDK and the matched runtime",
+              "conclusion": "success",
+              "seconds": 475
+            },
+            {
+              "number": 5,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 9,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 10,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 11,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 2
+            }
+          ],
+          "verified_native_observations": 15
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47329116610",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47329116610/job/145027881450",
+          "name": "reference",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47329116610/artifacts/15839192086",
+          "revision": "1fc6fc7366dafe5f3fe75cf869186ca0296fa010",
+          "verdict": "success",
+          "workflow_creation_to_job_start_seconds": 4,
+          "workflow_creation_to_workload_step_end_seconds": 359,
+          "workflow_creation_to_job_end_seconds": 371,
+          "job_occupancy_seconds": 367,
+          "rounded_job_minutes": 7,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 4,
+              "name": "Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 5,
+              "name": "Run the same UIKit source with Apple's SDK and the matched runtime",
+              "conclusion": "success",
+              "seconds": 349
+            },
+            {
+              "number": 6,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 10,
+              "name": "Post Run actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+              "conclusion": "success",
+              "seconds": 0
+            },
+            {
+              "number": 11,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 12,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 13,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 4
+            }
+          ],
+          "verified_native_observations": 15
+        }
+      ],
+      "failed_jobs": [
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325227399",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325227399/job/145014552657",
+          "name": "reference",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47325227399/artifacts/15837163708",
+          "revision": "dd571ba7027540d59926812ef8248292d652dfe3",
+          "verdict": "failure",
+          "workflow_creation_to_job_start_seconds": 4,
+          "workflow_creation_to_workload_step_end_seconds": 641,
+          "workflow_creation_to_job_end_seconds": 662,
+          "job_occupancy_seconds": 658,
+          "rounded_job_minutes": 11,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 4
+            },
+            {
+              "number": 4,
+              "name": "Run the same UIKit source with Apple's SDK and the matched runtime",
+              "conclusion": "failure",
+              "seconds": 627
+            },
+            {
+              "number": 5,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 9
+            },
+            {
+              "number": 9,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 10,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 11,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 8
+            }
+          ],
+          "failure_stage": "client dependency installation",
+          "failure_message": "Pillow pip installation exceeded 180 seconds"
+        },
+        {
+          "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47327177215",
+          "job": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47327177215/job/145021233465",
+          "name": "reference",
+          "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47327177215/artifacts/15839270877",
+          "revision": "c1cd307eb49b3383244c78b6bbe0bb376194fb99",
+          "verdict": "failure",
+          "workflow_creation_to_job_start_seconds": 5,
+          "workflow_creation_to_workload_step_end_seconds": 676,
+          "workflow_creation_to_job_end_seconds": 687,
+          "job_occupancy_seconds": 682,
+          "rounded_job_minutes": 12,
+          "steps": [
+            {
+              "number": 1,
+              "name": "Set up job",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 2,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 3,
+              "name": "Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 4,
+              "name": "Run the same UIKit source with Apple's SDK and the matched runtime",
+              "conclusion": "failure",
+              "seconds": 663
+            },
+            {
+              "number": 5,
+              "name": "Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+              "conclusion": "success",
+              "seconds": 3
+            },
+            {
+              "number": 9,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 2
+            },
+            {
+              "number": 10,
+              "name": "Post Run actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a",
+              "conclusion": "success",
+              "seconds": 1
+            },
+            {
+              "number": 11,
+              "name": "Complete job",
+              "conclusion": "success",
+              "seconds": 3
+            }
+          ],
+          "failure_stage": "client dependency installation",
+          "failure_message": "The 47 MB Pillow 12.2.0 source build exceeded 180 seconds under Python 3.15.2."
+        }
+      ]
+    }
+  }
+}

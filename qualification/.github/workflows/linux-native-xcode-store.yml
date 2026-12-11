@@ -1,0 +1,120 @@
+name: Linux-native Xcode 27.2 component store
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Ingest to a candidate, ingest and publish directly, or promote a qualified candidate
+        type: choice
+        options: [ingest, ingest-and-publish, promote]
+        default: ingest
+      source:
+        description: Authorized XIP transfer for ingest operations
+        type: choice
+        options: [url, ghcr, artifact]
+        default: url
+      source_ghcr_ref:
+        description: Same-org private GHCR digest ref with the Xcode_27.2.xip.age layer
+        type: string
+      source_run_id:
+        description: Same-repo private run ID with the authorized-xcode-27-2-xip-age artifact
+        type: string
+      candidate_digest:
+        description: Verified candidate OCI manifest digest for promote
+        type: string
+      expected_target:
+        description: Current sealed-ios-xctrunner digest or absent for a first seed
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: private-xcode-component-store-27.2-27b52-arm64
+  cancel-in-progress: false
+
+jobs:
+  store:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: xcode-ingest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    outputs:
+      encrypted_private_input: ${{ steps.store.outputs.ref }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Reclaim cold-ingest disk space
+        if: inputs.operation != 'promote'
+        run: |
+          . /etc/os-release
+          [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 && $(uname -m) == x86_64 ]] ||
+            { echo '::error::Use x86-64 Ubuntu 24.04.'; exit 1; }
+          before=$(df -PB1 / | awk 'NR == 2 {print $4}')
+          sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/Go /opt/hostedtoolcache/Ruby \
+            /usr/local/.ghcup /usr/local/share/boost /opt/az
+          sudo apt-get clean
+          after=$(df -PB1 / | awk 'NR == 2 {print $4}')
+          printf 'root_before_bytes=%s root_after_bytes=%s root_reclaimed_bytes=%s\n' \
+            "$before" "$after" "$((after - before))"
+          df -PB1 / /mnt "$RUNNER_TEMP"
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Install Linux extraction dependencies
+        if: inputs.operation != 'promote'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends cpio libarchive-tools squashfs-tools zstd zip
+          sudo apt-get clean
+      - name: Prepare pinned public Linux tools
+        if: inputs.operation != 'promote'
+        run: |
+          umask 077
+          tools="$RUNNER_TEMP/linux-xcode-ingest-tools"
+          mkdir "$tools"
+          bash scripts/setup/qualification-age.sh "$tools"
+          download=(curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https'
+                    --retry 2 --max-time 600)
+          appimage=x86sim-0.11.0-x86_64.AppImage
+          "${download[@]}" "https://github.com/x86sim/x86sim/releases/download/v0.11.0/$appimage" \
+            -o "$tools/$appimage"
+          (cd "$tools" && sha256sum --check "$GITHUB_WORKSPACE/manifests/x86sim-0.11.0.sha256")
+          offset=$(python3 scripts/provenance/appimage-offset.py "$tools/$appimage")
+          member=usr/share/x86sim/payload/tools/launcher/target/release/x86sim
+          unsquashfs -no-progress -offset "$offset" -d "$tools/x86sim-root" "$tools/$appimage" "$member"
+          install -m 700 "$tools/x86sim-root/$member" "$tools/x86sim"
+          rm -rf -- "$tools/$appimage" "$tools/x86sim-root"
+
+          archive=macospkg_0.7.3_linux_amd64.tar.gz
+          "${download[@]}" "https://github.com/deploymenttheory/go-macos-pkg/releases/download/v0.7.3/$archive" \
+            -o "$tools/$archive"
+          (cd "$tools" && printf '%s  %s\n' 23bcf8fafa3e6041e50cc3a96952d252dc65b721bc6d59faa5de9a9c77c91031 "$archive" |
+            sha256sum --check && tar -xzf "$archive" macospkg)
+          rm -f -- "$tools/$archive"
+
+          printf 'INGEST_TOOLS=%s\n' "$tools" >> "$GITHUB_ENV"
+      - name: Stage and verify the encrypted component store
+        id: store
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          SOURCE_KIND: ${{ inputs.source }}
+          SOURCE_GHCR_REF: ${{ inputs.source_ghcr_ref }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          CANDIDATE_DIGEST: ${{ inputs.candidate_digest }}
+          EXPECTED_TARGET: ${{ inputs.expected_target }}
+          XCODE_XIP_URL: ${{ inputs.operation != 'promote' && inputs.source == 'url' && secrets.XCODE_XIP_URL || '' }}
+          XCODE_XIP_SOURCE_AGE_IDENTITY: ${{ inputs.operation != 'promote' && inputs.source != 'url' && secrets.XCODE_XIP_SOURCE_AGE_IDENTITY || '' }}
+          XCODE_XIP_SHA256: ${{ vars.XCODE_27_2_27B52_XIP_SHA256 }}
+          XCODE_SYSTEM_PKG_SIGNER_SHA256: ${{ vars.XCODE_27_2_27B52_SYSTEM_PKG_SIGNER_SHA256 }}
+          AGE_RECIPIENT: ${{ vars.QUALIFICATION_COMPONENT_AGE_RECIPIENT }}
+        run: bash scripts/setup/linux-native-xcode-ingest.sh

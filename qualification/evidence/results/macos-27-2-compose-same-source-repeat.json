@@ -1,0 +1,53 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47438164408",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47438164408/artifacts/15896931575",
+  "qualification": "verified",
+  "runner": "standard Apple ARM64 xcode-27",
+  "xcode": "27.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "source_manifest_sha256": "4aa707bcda6d7e498a7a5e5ca7ad1262d488005e64672bee4a2a3a6c224f0736",
+  "kotlin_framework_seconds": 333.32,
+  "swift_host_link_seconds": 13.17,
+  "simulator_bootstatus_seconds": 156,
+  "app_install_seconds": 75,
+  "app_launch_to_native_marker_seconds": 121,
+  "job_occupancy_seconds": 949,
+  "matching_pixels": {
+    "before": 339,
+    "after": 337,
+    "sample_count": 400
+  },
+  "native_timings": {
+    "native_counter": [
+      42,
+      43
+    ],
+    "pixel_checks": [
+      "before",
+      "after"
+    ],
+    "tap_response_seconds": 1.6673,
+    "tap_to_verified_tree_and_frame_seconds": 5.1299,
+    "forced_observation_seconds": [
+      0.5223,
+      0.4161,
+      0.3636,
+      0.5835,
+      0.5846,
+      0.5169,
+      0.5268,
+      0.4587,
+      0.5327,
+      0.5355,
+      0.4494,
+      0.4809,
+      0.4934,
+      0.4418,
+      0.3963
+    ],
+    "median_forced_observation_seconds": 0.4934,
+    "slowest_forced_observation_seconds": 0.5846,
+    "verified_observations_per_second": 2.053
+  },
+  "scope": "One standalone repeat of the original source-matched Apple workload."
+}

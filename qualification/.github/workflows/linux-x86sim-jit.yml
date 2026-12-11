@@ -1,0 +1,53 @@
+name: x86Sim ARM64 JIT execution on Ubuntu
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  jit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: x86sim/x86sim
+          ref: 253294d6ad1b5229e86a62ac814f9c9d5d3422de
+          path: x86sim
+          persist-credentials: false
+          sparse-checkout: tests/arm64/frint
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: x86sim/dynarmic
+          ref: 4c0aa65e585cb94cef7cd0a0b77824dcd6a5256b
+          path: x86sim/external/dynarmic
+          submodules: recursive
+          persist-credentials: false
+      - name: Build the translation core and execute guest ARM64 instructions
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/jit-evidence"
+          mkdir -p "$evidence"
+          exec > >(tee "$evidence/jit.log") 2>&1
+          set -x
+          uname -sm
+          printf 'image=%s\n' "${ImageVersion:-unknown}"
+          git -C x86sim rev-parse HEAD
+          git -C x86sim/external/dynarmic rev-parse HEAD
+          git -C x86sim/external/dynarmic submodule status --recursive
+          if [[ ! -r /usr/include/boost/version.hpp ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libboost-dev
+          fi
+          export B="$RUNNER_TEMP/jit-build"
+          cmake -S x86sim/external/dynarmic -B "$B/dynarmic" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DDYNARMIC_TESTS=OFF -DDYNARMIC_USE_BUNDLED_EXTERNALS=ON \
+            -DDYNARMIC_WARNINGS_AS_ERRORS=OFF
+          /usr/bin/time -v cmake --build "$B/dynarmic" --parallel 3
+          export O="$RUNNER_TEMP/frinttest"
+          /usr/bin/time -v bash x86sim/tests/arm64/frint/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: x86sim-jit
+          path: ${{ runner.temp }}/jit-evidence
+          if-no-files-found: error

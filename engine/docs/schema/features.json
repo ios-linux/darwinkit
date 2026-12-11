@@ -1,0 +1,78 @@
+{
+  "$defs": {
+    "FeatureState": {
+      "properties": {
+        "cost_mb": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "default": {
+          "type": "boolean"
+        },
+        "desc": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "tech": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "when": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "desc",
+        "tech",
+        "enabled",
+        "default",
+        "cost_mb",
+        "when"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim aot features list --json`, MCP features_list: a device's features",
+  "properties": {
+    "features": {
+      "items": {
+        "$ref": "#/$defs/FeatureState"
+      },
+      "type": "array"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "preset": {
+      "description": "the preset the features match (none: custom)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "preset",
+    "features"
+  ],
+  "title": "Features",
+  "type": "object"
+}

@@ -1,0 +1,14 @@
+{
+  "run": "47322083206",
+  "source_commit": "6c2d1f60dd0e90343a92463b1c827994c46bfe38",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "result": "failed",
+  "x86sim": "0.11.0",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47322083206/artifacts/15837265164",
+  "failed_stage": "Darwin SDK registration in integrated Rust toolchain",
+  "legacy_sdk_env": "SDK_SRC=/mnt/qualification",
+  "setup_elapsed_seconds": 367.04,
+  "diagnostic": "toolchain ready except the iOS SDK",
+  "xcode_project_build_started": false,
+  "follow_up": "Expose the authorized extracted tree at the release's supported ~/xcode-apple-sdk-src/Xcode.app source path."
+}

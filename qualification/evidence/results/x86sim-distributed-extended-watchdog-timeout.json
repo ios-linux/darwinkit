@@ -1,0 +1,10 @@
+{
+  "run": "47294566111",
+  "runner": "Two GitHub-hosted Ubuntu 24.04 x86-64 jobs",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "boot_variant": "Extended watchdog, 420-second no-frame threshold",
+  "slot_1": "The native fixture passed and published readiness. Its nine-minute readiness wait expired.",
+  "slot_2": "The guest produced no usable frame before the watchdog restarted it at 423 seconds. The home wait expired at 600.43 seconds.",
+  "post_barrier_authenticated_sessions_executed": 0
+}

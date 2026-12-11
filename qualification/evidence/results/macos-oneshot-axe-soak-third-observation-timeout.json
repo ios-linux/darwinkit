@@ -1,0 +1,43 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379717296",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379717296/artifacts/15863998902"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64, iOS 27.2 and one-shot AXe",
+  "observations": [
+    {
+      "scheduled_seconds": 30,
+      "elapsed_seconds": 35.117,
+      "observation_seconds": 4.978,
+      "backend_total_ms": 4957.16,
+      "cli_and_parse_ms": null,
+      "x86sim_reported_ms": null,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": null,
+      "host_swap_free_kib": null,
+      "host_load_1m": 401.54345703125
+    },
+    {
+      "scheduled_seconds": 60,
+      "elapsed_seconds": 66.98,
+      "observation_seconds": 6.844,
+      "backend_total_ms": 6807.8,
+      "cli_and_parse_ms": null,
+      "x86sim_reported_ms": null,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": null,
+      "host_swap_free_kib": null,
+      "host_load_1m": 320.98486328125
+    },
+    {
+      "scheduled_seconds": 90,
+      "elapsed_seconds": 108.729,
+      "observation_seconds": 18.581,
+      "error_status": 504,
+      "error_code": "driver_timeout"
+    }
+  ],
+  "completed_successful_native_observations": 2,
+  "failure_class": "apple-native-soak-third-sample-timeout"
+}

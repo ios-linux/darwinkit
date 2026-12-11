@@ -1,0 +1,15 @@
+{
+  "run": "47335550717",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47335550717/artifacts/15841729086",
+  "result": "verified",
+  "source_commit": "0f953441bcec9eb1ca6418c5c247c143cb03e815",
+  "runner": "standard Ubuntu x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.11.0",
+  "observations": {
+    "single_tap_did_not_trigger_double_tap": true,
+    "double_tap": "Double tap recognized",
+    "pinch": "Pinch spread recognized"
+  },
+  "screenshot": "evidence/screenshots/ui-test-actions-ubuntu-native-pinch.png"
+}

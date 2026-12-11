@@ -1,0 +1,47 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47468298712",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47468298712/artifacts/15910879768",
+  "qualification": "partial",
+  "runner": "Standard GitHub Actions Ubuntu 24.04 x86-64",
+  "toolchain": "patched xcross 2.1.3 and Kotlin/Native 2.2.20",
+  "original_fixture_manifest_sha256": "40f9fa5726fb1da65ea7c68b23041bbfd19c00849d1bdbcb413e8f5315097f19",
+  "aligned_fixture_manifest_sha256": "c8ad8c85711b5e6201e36445c020c6281de950793e4798bb50ff2d61aae3ca55",
+  "fixture_changes": "Kotlin multiplatform and Kotlin Compose Gradle plugins changed from 2.2.21 to 2.2.20. No other tracked fixture changes.",
+  "previous_unaligned_compiler_failure": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47460178884",
+  "build_completed": true,
+  "xcross_compose_build_seconds": 592.82,
+  "github_build_step_seconds": 704,
+  "job_occupancy_seconds": 1881,
+  "native_app": {
+    "arch": "arm64",
+    "platform": "iOS Simulator",
+    "sdk": "27.2",
+    "minimum_ios": "15.0"
+  },
+  "compiler_warning": "The embedded libicu.icudtl_dat.o advertises iOS 17.2 despite the app targeting 15.0.",
+  "install_and_launch_passed": true,
+  "app_launch_seconds": 6.43,
+  "compose_effect_marker": true,
+  "initial_native_label": "Compose switch state off, UIKit events 0",
+  "initial_switch_value": "0",
+  "initial_frame": {
+    "size": [
+      402,
+      874
+    ],
+    "center_rgb": [
+      223,
+      231,
+      250
+    ],
+    "sha256": "a6ac465d31391c5e898aa0be3b77c7976d42bd5820d0dde4c33955b181755f13"
+  },
+  "screenshot": "evidence/screenshots/ubuntu-xcross-aligned-kotlin-uikit-switch-initial.png",
+  "attempted_interaction": {
+    "command": "pointer.long_press",
+    "hold_ms": 110,
+    "switch_after": "0",
+    "compose_events_after": 0
+  },
+  "limit": "The first expected Compose event never appeared. The second native state was not tested."
+}

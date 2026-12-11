@@ -1,0 +1,1 @@
+[{"attachments":[{"configurationName":"Test Scheme Action","deviceId":"<VAR>","deviceName":"xctp-iphone","exportedFileName":"<UUID>.txt","isAssociatedWithFailure":true,"suggestedHumanReadableName":"<DATE>-Spindump_0_<UUID>.txt","timestamp":"<T>"}],"testIdentifier":"GatedTests/testHang()","testIdentifierURL":"test://com.apple.xcode/Probe/ProbeTests/GatedTests/testHang"}]

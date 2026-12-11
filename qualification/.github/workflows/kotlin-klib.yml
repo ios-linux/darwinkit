@@ -1,0 +1,65 @@
+name: Stock Kotlin Native Apple-target KLIB
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  linux-library:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Produce Apple-target libraries with proprietary dependency downloads disabled
+        run: |
+          evidence="$RUNNER_TEMP/kotlin-klib"
+          work="$RUNNER_TEMP/kotlin-compiler"
+          mkdir -p "$evidence" "$work"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          export KONAN_DATA_DIR="$work/dependencies"
+          version=2.2.21
+          name="kotlin-native-prebuilt-linux-x86_64-$version"
+          url="https://github.com/JetBrains/kotlin/releases/download/v$version/$name.tar.gz"
+          archive="$work/$name.tar.gz"
+          digest=a135baa9ef92925c5c2aef20c1cf036734ca8fe2fae5db986173beb96a7a81f8
+          {
+            printf 'commit=%s\nimage=%s\nrun=%s\nattempt=%s\ncompiler_url=%s\narchive_sha256=%s\n' \
+              "$GITHUB_SHA" "${ImageVersion:-unknown}" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$url" "$digest"
+            uname -sm
+            java -version
+            sha256sum fixtures/kmp/Shared.kt
+          } 2>&1 | tee "$evidence/provenance.txt"
+          curl --fail --show-error --silent --location --retry 2 --max-time 180 --output "$archive" "$url"
+          printf '%s  %s\n' "$digest" "$archive" | sha256sum --check
+          tar -tzf "$archive" > "$work/archive-list.txt"
+          if grep -Ei '\.(sdk|simruntime|xip|dmg)(/|$)' "$work/archive-list.txt"; then
+            printf '%s\n' 'Unexpected SDK, runtime or installer archive entries.'
+            exit 1
+          fi
+          tar -xzf "$archive" -C "$work"
+          compiler="$work/$name/bin"
+          "$compiler/konanc" -version 2>&1 | tee -a "$evidence/provenance.txt"
+          for target in ios_arm64 ios_simulator_arm64 ios_x64; do
+            (
+              set -x
+              /usr/bin/time -v "$compiler/konanc" -target "$target" -produce library                 '-Xoverride-konan-properties=airplaneMode=true;dependenciesUrl=file:/nonexistent'                 fixtures/kmp/Shared.kt -o "$evidence/$target"
+            ) 2>&1 | tee "$evidence/$target.log"
+            test -s "$evidence/$target.klib"
+            "$compiler/klib" info "$evidence/$target.klib" | tee "$evidence/$target.info.txt"
+          done
+          (cd "$evidence" && sha256sum ./*.klib > libraries.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: stock-kotlin-klib
+          path: ${{ runner.temp }}/kotlin-klib
+          retention-days: 14
+          if-no-files-found: error

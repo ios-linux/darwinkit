@@ -1,0 +1,18 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47394786302",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47394786302/artifacts/15873801328",
+  "qualification": "failed",
+  "host": "standard Ubuntu with x86Sim v0.11.0, iOS 27.2 and the runtime-derived SDK",
+  "runtime_boot": "passed",
+  "failure": "header import",
+  "include_chain": [
+    "PeerMultipeer.m",
+    "MultipeerConnectivity.h",
+    "AppKit",
+    "ApplicationServices",
+    "CoreServices.h",
+    "AE/AE.h"
+  ],
+  "diagnostic": "CoreServices.h:23:10: fatal error: 'AE/AE.h' file not found",
+  "native_multipeer_executed": false
+}

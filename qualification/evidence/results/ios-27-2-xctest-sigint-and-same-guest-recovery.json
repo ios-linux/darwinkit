@@ -1,0 +1,32 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47419730567",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47419730567/artifacts/15888601239",
+  "qualification": "verified",
+  "runtime": "iOS 27.2 build 24B8117 on both platforms",
+  "selected_case": "RunnerFailureTests.testFixtureExceedsAllowance",
+  "signal": "SIGINT",
+  "recovery_case": "XCTestCounter.testCounterAdvancesWithXCTest",
+  "ubuntu": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410507809",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410507809/artifacts/15884232713",
+    "driver": "x86Sim v0.11.0",
+    "process_exit_code": -2,
+    "signal_to_exit_seconds": 0.003,
+    "forced_cleanup": false,
+    "same_guest_recovery_passed": true,
+    "recovery_command_seconds": 8.41
+  },
+  "macos": {
+    "driver": "Xcode 27.2 build 27B52",
+    "automatic_test_diagnostics": "never",
+    "build_for_testing_seconds": 288.44,
+    "fixture_body_marker_observed": true,
+    "process_exit_code": 73,
+    "signal_to_exit_seconds": 39.4,
+    "forced_cleanup": false,
+    "same_guest_recovery_passed": true,
+    "recovery_command_seconds": 14.53,
+    "recovery_xcresult_case_seconds": 0.0079
+  },
+  "earlier_apple_default_diagnostics_attempt": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414462755/artifacts/15883104892"
+}

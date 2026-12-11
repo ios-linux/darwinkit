@@ -1,0 +1,28 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339817311",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339817311/artifacts/15846563845",
+  "result": "verified",
+  "source_commit": "664bfc9",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 (24B8117)",
+  "network_source_sha256": "f063e10936e9cccc998c656578cde566457f095abb191a7370a3555eaee8474b",
+  "swift_build_wrapper_exit": 1,
+  "engine": "xcbuild",
+  "build_wall_seconds": 55.85,
+  "install_wall_seconds": 28.57,
+  "macho_platform": "arm64 iOS Simulator",
+  "macho_minimum_os": "17.0",
+  "macho_sdk_version": "27.2",
+  "client": {
+    "body_matches": true,
+    "default_rejection_code": -1202,
+    "http_status": 200,
+    "verified": true
+  },
+  "server": {
+    "status": 200,
+    "tls": "TLSv1.3",
+    "bytes": 33
+  },
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-x86sim-https.png"
+}

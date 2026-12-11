@@ -1,0 +1,37 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=watchOS Simulator,name=xctp-watch" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:XCTestDemoLogicTests"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (4 targets)
+    Target 'XCTestDemoUITests' in project 'XCTestDemo'
+        ➜ Explicit dependency on target 'XCTestDemo' in project 'XCTestDemo'
+    Target 'XCTestDemoLogicTests' in project 'XCTestDemo' (no dependencies)
+    Target 'XCTestDemoTests' in project 'XCTestDemo'
+        ➜ Explicit dependency on target 'XCTestDemo' in project 'XCTestDemo'
+    Target 'XCTestDemo' in project 'XCTestDemo' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+Build description signature: <HASH>
+Build description path: <DD>/Build/Intermediates.noindex/XCBuildData/<HASH>.xcbuilddata
+<build tasks>
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+

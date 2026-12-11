@@ -1,0 +1,51 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47444022582",
+  "qualification": "verified",
+  "platform": "iOS 27.2 build 24B8117, arm64 simulator, x86Sim v0.11.0",
+  "producer": {
+    "host": "Standard macOS ARM64 with Xcode 27.2",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47444022582/artifacts/15898109119",
+    "archive_sha256": "5db00872af2efdf96ed75ed7b503ced011d3980496035ce0d0f008d6c81cc5b8",
+    "build_step_seconds": 361,
+    "job_occupancy_seconds": 381
+  },
+  "native_consumers": [
+    {
+      "slot": 1,
+      "runner_id_sha256": "bdc119d3f81869ef92421dedfd5c3cb32cceed920119c568b7ffed1923542362",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47444022582/artifacts/15899481896",
+      "job_occupancy_seconds": 662,
+      "native_counter": [
+        42,
+        43
+      ],
+      "verified_native_observations": 15,
+      "matching_pixels_out_of_400": {
+        "before": 340,
+        "after": 339
+      },
+      "screenshot": "evidence/screenshots/ubuntu-27-2-hybrid-compose-runner-1-after.png",
+      "tap_to_verified_tree_and_frame_seconds": 1.462,
+      "median_native_observation_seconds": 0.0531
+    },
+    {
+      "slot": 2,
+      "runner_id_sha256": "5bf7f88ad4a8bcb8cff8dcccef884cb13046c70c36c262dceb7e8d1833576ac2",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47444022582/artifacts/15899079608",
+      "job_occupancy_seconds": 759,
+      "native_counter": [
+        42,
+        43
+      ],
+      "verified_native_observations": 15,
+      "matching_pixels_out_of_400": {
+        "before": 340,
+        "after": 339
+      },
+      "screenshot": "evidence/screenshots/ubuntu-27-2-hybrid-compose-runner-2-after.png",
+      "tap_to_verified_tree_and_frame_seconds": 3.8479,
+      "median_native_observation_seconds": 0.2355
+    }
+  ],
+  "scope": "Two independent standard Ubuntu runners with overlapping job intervals. UI actions did not use a common release barrier."
+}

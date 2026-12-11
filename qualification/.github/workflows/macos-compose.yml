@@ -1,0 +1,146 @@
+name: macOS Kotlin and Compose reference
+on:
+  workflow_dispatch:
+    inputs:
+      keyboard:
+        description: Verify native text entry and Return in the original Compose field on iOS 27.2
+        type: boolean
+        default: false
+      keyboard_unicode:
+        description: Verify a printable Unicode sample in the original Compose field
+        type: boolean
+        default: false
+      keyboard_unicode_clipboard:
+        description: Verify the same Unicode Compose fixture using the AXe clipboard route
+        type: boolean
+        default: false
+      keyboard_unicode_paste_menu:
+        description: Verify the Unicode Compose fixture by selecting the system Paste item after Command-V
+        type: boolean
+        default: false
+      keyboard_unicode_paste_shortcut:
+        description: Verify the Unicode Compose fixture through the simulator pasteboard and Command-V
+        type: boolean
+        default: false
+      appearance:
+        description: Verify Compose light and dark appearance, safe areas and Dynamic Type
+        type: boolean
+        default: false
+      uikit_interop:
+        description: Verify an embedded UIKit control and Compose state transitions on iOS 27.2
+        type: boolean
+        default: false
+      sheet:
+        description: Verify the Compose Material 3 bottom sheet on iOS 27.2
+        type: boolean
+        default: false
+      framework_only:
+        description: Export the original Kotlin simulator framework for the Ubuntu Swift link trial
+        type: boolean
+        default: false
+      dynamic_framework:
+        description: With framework_only, export the original simulator framework as a dylib
+        type: boolean
+        default: false
+      benchmark:
+        description: Measure the matched hosted Compose source-to-native-counter workload on iOS 27.2
+        type: boolean
+        default: false
+      ios_x64:
+        description: Compile the original Compose fixture and link its release framework for the Intel iOS Simulator target
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compose:
+    runs-on: ${{ (inputs.keyboard || inputs.keyboard_unicode || inputs.keyboard_unicode_clipboard || inputs.keyboard_unicode_paste_menu || inputs.keyboard_unicode_paste_shortcut || inputs.appearance || inputs.uikit_interop || inputs.sheet || inputs.framework_only || inputs.benchmark || inputs.ios_x64) && 'xcode-27' || 'macos-26' }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: inputs.keyboard || inputs.keyboard_unicode || inputs.keyboard_unicode_clipboard || inputs.keyboard_unicode_paste_menu || inputs.keyboard_unicode_paste_shortcut || inputs.uikit_interop || inputs.sheet || inputs.benchmark
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: inputs.keyboard || inputs.keyboard_unicode || inputs.keyboard_unicode_clipboard || inputs.keyboard_unicode_paste_menu || inputs.keyboard_unicode_paste_shortcut || inputs.uikit_interop || inputs.sheet || inputs.benchmark
+        with:
+          python-version: '3.13.17'
+          architecture: arm64
+      - name: Prepare the Paste menu screenshot reader
+        if: inputs.keyboard_unicode_paste_menu
+        run: |
+          if ! command -v tesseract >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install tesseract
+          fi
+      - name: Build source into an iOS framework and link the Swift host
+        if: '!inputs.framework_only && !inputs.ios_x64'
+        env:
+          COMPOSE_KEYBOARD_TEST: ${{ inputs.keyboard || inputs.keyboard_unicode || inputs.keyboard_unicode_clipboard || inputs.keyboard_unicode_paste_menu || inputs.keyboard_unicode_paste_shortcut }}
+          COMPOSE_APPEARANCE_TEST: ${{ inputs.appearance }}
+          COMPOSE_UIKIT_INTEROP_TEST: ${{ inputs.uikit_interop }}
+          COMPOSE_SHEET_TEST: ${{ inputs.sheet }}
+          COMPOSE_PIPELINE_BENCHMARK: ${{ inputs.benchmark }}
+          UI_TEST_KEYBOARD_UNICODE: ${{ inputs.keyboard_unicode || inputs.keyboard_unicode_clipboard || inputs.keyboard_unicode_paste_menu || inputs.keyboard_unicode_paste_shortcut }}
+          UI_TEST_KEYBOARD_METHOD: ${{ inputs.keyboard_unicode_paste_shortcut && 'paste-shortcut' || inputs.keyboard_unicode_paste_menu && 'paste-menu' || inputs.keyboard_unicode_clipboard && 'clipboard' || 'native' }}
+          UI_TEST_AXE_SERVE: ${{ (inputs.uikit_interop || inputs.sheet || inputs.benchmark || (inputs.keyboard_unicode && !inputs.keyboard_unicode_clipboard)) && '0' || '1' }}
+          UI_TEST_SESSION_MINUTES: ${{ (inputs.keyboard_unicode || inputs.keyboard_unicode_clipboard || inputs.keyboard_unicode_paste_menu || inputs.keyboard_unicode_paste_shortcut || inputs.uikit_interop || inputs.sheet || inputs.benchmark) && '8' || '3' }}
+        run: |
+          if [[ "$COMPOSE_KEYBOARD_TEST" == true || "$COMPOSE_APPEARANCE_TEST" == true || "$COMPOSE_UIKIT_INTEROP_TEST" == true || "$COMPOSE_SHEET_TEST" == true || "$COMPOSE_PIPELINE_BENCHMARK" == true ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+            export REFERENCE_RUNTIME_BUILD=24B8117
+            export REFERENCE_DEVICE_TYPE=com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro
+            export REFERENCE_BUNDLE_ID=org.ioslinuxqualification.compose
+            xcodebuild -version | grep -Fx 'Build version 27B52'
+          fi
+          if [[ "$COMPOSE_KEYBOARD_TEST" == true ]]; then
+            export REFERENCE_RUN_UI_TEST_ACTIONS=1 UI_TEST_FIXTURE=compose-keyboard
+            export PIP_ONLY_BINARY=Pillow
+          elif [[ "$COMPOSE_UIKIT_INTEROP_TEST" == true ]]; then
+            export REFERENCE_RUN_UI_TEST_ACTIONS=1 UI_TEST_FIXTURE=compose-uikit-interop
+            export PIP_ONLY_BINARY=Pillow
+          elif [[ "$COMPOSE_SHEET_TEST" == true ]]; then
+            export REFERENCE_RUN_UI_TEST_ACTIONS=1 UI_TEST_FIXTURE=compose-sheet
+            export PIP_ONLY_BINARY=Pillow
+          elif [[ "$COMPOSE_PIPELINE_BENCHMARK" == true ]]; then
+            export REFERENCE_RUN_UI_TEST_ACTIONS=1 UI_TEST_FIXTURE=compose-counter
+            export PIP_ONLY_BINARY=Pillow
+          fi
+          bash scripts/qualification/macos-compose.sh
+      - name: Build and export only the original Kotlin simulator framework
+        if: inputs.framework_only
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+          ORG_GRADLE_PROJECT_qualificationDynamicFramework: ${{ inputs.dynamic_framework }}
+        run: |
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          REFERENCE_FRAMEWORK_EXPORT_DIR="$RUNNER_TEMP/compose-framework" bash scripts/qualification/macos-compose.sh
+      - name: Compile and link the original Kotlin fixture for the Intel Simulator target
+        if: inputs.ios_x64
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+          REFERENCE_IOS_X64: 'true'
+        run: bash scripts/qualification/macos-compose.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: inputs.framework_only
+        with:
+          name: synthetic-compose-simulator-framework
+          path: ${{ runner.temp }}/compose-framework
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-compose-reference
+          path: |
+            ${{ runner.temp }}/compose-evidence
+            ${{ runner.temp }}/reference-evidence
+          retention-days: 14
+          if-no-files-found: error

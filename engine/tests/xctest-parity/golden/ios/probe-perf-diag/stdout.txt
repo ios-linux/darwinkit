@@ -1,0 +1,43 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:ProbeTests/PerformanceTests" -enablePerformanceTestsDiagnostics YES
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> Probe[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'PerformanceTests' started at <DATE>.
+Test Case '-[ProbeTests.PerformanceTests testMeasureDefault]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:331: Test Case '-[ProbeTests.PerformanceTests testMeasureDefault]' measured [Time, seconds] average: 0.001, relative standard deviation: 5.013%, values: [0.000908, 0.000813, 0.000795, 0.000791, 0.000818, 0.000802, 0.000832, 0.000797, 0.000826, 0.000907], performanceMetricID:com.apple.XCTPerformanceMetric_WallClockTime, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.100, maxStandardDeviation: 0.100
+Test Case '-[ProbeTests.PerformanceTests testMeasureDefault]' passed (<T> seconds).
+Test Case '-[ProbeTests.PerformanceTests testMeasureManual]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:344: Test Case '-[ProbeTests.PerformanceTests testMeasureManual]' measured [Clock Monotonic Time, s] average: 0.000, relative standard deviation: 2.048%, values: [0.000090, 0.000086], performanceMetricID:com.apple.dt.XCTMetric_Clock.time.monotonic, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+Test Case '-[ProbeTests.PerformanceTests testMeasureManual]' passed (<T> seconds).
+Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [Disk Logical Writes, kB] average: 0.000, relative standard deviation: 0.000%, values: [0.000000, 0.000000, 0.000000], performanceMetricID:com.apple.dt.XCTMetric_Disk.logical_writes, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [Clock Monotonic Time, s] average: 0.000, relative standard deviation: 1.416%, values: [0.000253, 0.000246, 0.000254], performanceMetricID:com.apple.dt.XCTMetric_Clock.time.monotonic, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [CPU Time, s] average: 0.001, relative standard deviation: 13.920%, values: [0.001210, 0.000926, 0.000900], performanceMetricID:com.apple.dt.XCTMetric_CPU.time, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [Memory Physical, kB] average: 5.461, relative standard deviation: 141.421%, values: [16.384000, 0.000000, 0.000000], performanceMetricID:com.apple.dt.XCTMetric_Memory.physical, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [CPU Instructions Retired, kI] average: 7056.703, relative standard deviation: 0.730%, values: [7081.325000, 7103.735000, 6985.049000], performanceMetricID:com.apple.dt.XCTMetric_CPU.instructions_retired, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [Memory Peak Physical, kB] average: 32704.912, relative standard deviation: 0.000%, values: [32704.912000, 32704.912000, 32704.912000], performanceMetricID:com.apple.dt.XCTMetric_Memory.physical_peak, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [CPU Cycles, kC] average: 2681.931, relative standard deviation: 10.609%, values: [3082.100000, 2518.249000, 2445.444000], performanceMetricID:com.apple.dt.XCTMetric_CPU.cycles, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' passed (<T> seconds).
+Test Case '-[ProbeTests.PerformanceTests testMeasureMetricsLegacy]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:351: Test Case '-[ProbeTests.PerformanceTests testMeasureMetricsLegacy]' measured [Time, seconds] average: 0.000, relative standard deviation: 10.400%, values: [0.000120, 0.000091, 0.000088, 0.000088, 0.000088, 0.000088, 0.000088, 0.000088, 0.000088, 0.000088], performanceMetricID:com.apple.XCTPerformanceMetric_WallClockTime, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.100, maxStandardDeviation: 0.100
+Test Case '-[ProbeTests.PerformanceTests testMeasureMetricsLegacy]' passed (<T> seconds).
+Test Case '-[ProbeTests.PerformanceTests testSignpostMetric]' started.
+Test Case '-[ProbeTests.PerformanceTests testSignpostMetric]' passed (<T> seconds).
+Test Suite 'PerformanceTests' passed at <DATE>.
+	 Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' passed at <DATE>.
+	 Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+	 Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+Testing started

@@ -1,0 +1,14 @@
+{
+  "pid": 3823,
+  "events": [
+    {
+      "event": "assertion-acquired",
+      "uptime_seconds": 469.30445387500004,
+      "application_state": 1
+    }
+  ],
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47398184006",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47398184006/artifacts/15876933355",
+  "qualification": "failed",
+  "failure": "UIKit reported inactive when the scene callback acquired the assertion. The workflow stopped before requesting background execution."
+}

@@ -1,0 +1,23 @@
+{
+  "run": "47300534535",
+  "source_commit": "a3e649dbcc23df829db5435ade3fb2807a6afce4",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "xtool": "1.24.0",
+  "sdk_inputs": "Privately staged Xcode 27.2 components",
+  "build_command_seconds": 109.89,
+  "binary": {
+    "arch": "arm64",
+    "platform": "iOS Simulator",
+    "minimum_os": "17.0",
+    "load_command_sdk": "17.0",
+    "linked_symbols": ["_qualificationNativeValue", "_qualificationCppProduct"]
+  },
+  "install_seconds": 41.64,
+  "launch_command_seconds": 15.04,
+  "launch_pid_reported": true,
+  "foreground_wait_seconds": 120,
+  "final_foreground": "com.apple.springboard",
+  "expected_value_verified": false,
+  "runtime_outcome": "foreground timed out before the SwiftUI assertions"
+}

@@ -1,0 +1,20 @@
+{
+  "run": "47285627445",
+  "fixture_producer_run": "47282569056",
+  "producer": "GitHub-hosted macOS ARM64 with Xcode 27.2",
+  "consumer": "Standard Ubuntu 24.04 x86-64 with x86Sim v0.10.2 and iOS 27.2 (24B8117)",
+  "app_install_aot_cache_update": false,
+  "install_seconds": 13.16,
+  "launch_command_seconds": 2.56,
+  "swift_to_kotlin_to_c_result": 42,
+  "button_before": "Compose reference 42",
+  "button_after": "Compose reference 43",
+  "tap_command_seconds": 1.09,
+  "color_matches_before": 340,
+  "color_matches_after": 339,
+  "color_samples_per_frame": 400,
+  "screenshots": [
+    "evidence/screenshots/x86sim-hybrid-compose-interop-before.png",
+    "evidence/screenshots/x86sim-hybrid-compose-interop-after.png"
+  ]
+}

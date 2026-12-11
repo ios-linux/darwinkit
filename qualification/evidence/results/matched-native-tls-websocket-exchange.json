@@ -1,0 +1,27 @@
+{
+  "fixture": "URLSession with a runner-local endpoint and per-run CA",
+  "macos": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385662670",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385662670/artifacts/15869262871",
+    "body_matches": true,
+    "default_rejection_code": -1202,
+    "http_status": 200,
+    "verified": true,
+    "websocket_matches": true,
+    "websocket_seconds": 0.051195708
+  },
+  "ubuntu": {
+    "body_matches": true,
+    "default_rejection_code": -1202,
+    "http_status": 200,
+    "verified": true,
+    "websocket_matches": true,
+    "websocket_seconds": 0.302373125
+  },
+  "tls_version": "TLSv1.3",
+  "websocket_request_bytes": 28,
+  "websocket_reply_bytes": 26,
+  "screenshot": "evidence/screenshots/ubuntu-tls-websocket-exchange.png",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47386081587",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47386081587/artifacts/15867204042"
+}

@@ -1,0 +1,34 @@
+{
+  "bundle": "org.ioslinuxqualification.reference",
+  "interruption_phase": "host-staging-before-install-request",
+  "before": {
+    "installed": false,
+    "running": false
+  },
+  "seconds_to_partial_copy": 0.102,
+  "interrupted_exit": -15,
+  "after_interruption": {
+    "installed": false,
+    "running": false
+  },
+  "retry_seconds": 36.572,
+  "after_retry": {
+    "installed": true,
+    "running": false
+  },
+  "original_executable_sha256": "6549a7077ad7dc6b527145134c3c242c5ee46f199b317ccfdcb10d1926d5701f",
+  "installed_executable_sha256": "6549a7077ad7dc6b527145134c3c242c5ee46f199b317ccfdcb10d1926d5701f",
+  "staging_recovery_verified": true,
+  "qualification": "verified",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47465486238",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47465486238/artifacts/15909707018",
+  "source_revision": "663917986e7327514267d8592f48dd845d024e45",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 build 24B8117",
+  "x86sim": "v0.11.0",
+  "runner_seconds": 1002,
+  "direct_native_counter_after": 1,
+  "authenticated_native_counter_after": 1,
+  "repository_screenshot": "evidence/screenshots/ubuntu-27-2-install-recovery-authenticated-after.png",
+  "authenticated_screenshot_sha256": "a4f365ef50eef92875eab38f9cf7391dae5a003c987212952414631772b95536"
+}

@@ -1,0 +1,34 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47431826609",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47431826609/artifacts/15894960194",
+  "qualification": "verified",
+  "runner": "standard GitHub Actions macOS ARM64",
+  "xcode_build": "27B52",
+  "runtime_build": "24B8117",
+  "device_model": "iPhone 17 Pro",
+  "fixture_source_manifest_sha256": "b78d74434801011bba7ce9e56b421fa983d1a8dad0731b96155e918dd1c98a40",
+  "job_occupancy_seconds": 615,
+  "dispatch_to_job_completion_seconds": 619,
+  "bootstatus_seconds": 172.86,
+  "build_for_testing_seconds": 219.72,
+  "positive_case": {
+    "name": "testNativeAccessibilityAndInteraction",
+    "result": "passed",
+    "case_seconds": 44.085,
+    "command_seconds": 101.35,
+    "secure_field_idle_wait_log_seconds": 24.29,
+    "secure_field_type_log_seconds": 34.66
+  },
+  "negative_case": {
+    "name": "testInjectedFailure",
+    "result": "failed as expected",
+    "assertion": "QUALIFICATION_EXPECTED_FAILURE",
+    "case_seconds": 1.329,
+    "command_seconds": 51.26
+  },
+  "previous_matched_apple_result": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47428973390",
+    "positive_case_seconds": 293.455,
+    "secure_field_idle_wait_to_type_seconds": 250.27
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "run": "47342003365",
+  "log_job": 145071959540,
+  "source_commit": "6a92c8dd8db4c0f58d6e443cc38e3f7f0bb93604",
+  "runner": "standard Ubuntu 24.04",
+  "result": "verified",
+  "validated_requirements": 148,
+  "validated_evidence_run_references": 175,
+  "validated_compatibility_rows": 28,
+  "validator": "scripts/validation/evidence.py"
+}

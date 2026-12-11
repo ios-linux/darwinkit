@@ -1,0 +1,499 @@
+{
+  "app_archive_sha256": "1b398e45893fb3453c3d85ff86d699437ea3e81e03e41c7330425702c0b0c0c8",
+  "trials": [
+    {
+      "configuration": "system-default-initial",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15918759205",
+      "status": "trial errors",
+      "errors": [
+        "compose recorded=True: Recorder exited before the workload",
+        "compose recorded=False: Too few timing intervals",
+        "swiftui recorded=True: Recorder exited before the workload",
+        "swiftui recorded=False: Too few timing intervals",
+        "uikit recorded=True: Recorder exited before the workload",
+        "uikit recorded=False: Command '['x86sim', '--phone', 'qualification', 'launch', '--terminate-running-process', '--env', 'QUALIFICATION_GRAPHICS_MODE=uikit', 'org.ioslinuxqualification.compose']' timed out after 40 seconds"
+      ]
+    },
+    {
+      "mode": "compose",
+      "recorded": false,
+      "configuration": "system-default-initial",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15918759205",
+      "condition": "baseline",
+      "status": "recovered raw observations",
+      "display_link_callback_cadence": {
+        "samples": 126,
+        "span_seconds": 126.08673533333342,
+        "average_events_per_second": 0.9913810494778817,
+        "median_one_second_rate": 1.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 14,
+        "p50_ms": 599.5664583333564,
+        "p95_ms": 3111.569083333279,
+        "p99_ms": 13592.37225000004,
+        "interval_over_25_ms_count": 124,
+        "interval_over_25_ms_pct": 99.2,
+        "estimated_missed_60hz_callback_opportunities_pct": 98.34699814863792
+      },
+      "compose_frame_clock": {
+        "samples": 143,
+        "span_seconds": 150.274380833,
+        "average_events_per_second": 0.9449381804993404,
+        "median_one_second_rate": 0.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 14,
+        "p50_ms": 448.4194589999788,
+        "p95_ms": 2225.698083999987,
+        "p99_ms": 20539.66716699995,
+        "interval_over_25_ms_count": 141,
+        "interval_over_25_ms_pct": 99.29577464788733
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 90,
+          "median": 72.30000000000001,
+          "max": 80.1
+        },
+        "rss_kib_sum": {
+          "count": 90,
+          "median": 1234396.0,
+          "max": 1417744.0
+        },
+        "load_1m": {
+          "count": 90,
+          "median": 16.86767578125,
+          "max": 25.40087890625
+        }
+      },
+      "canvas_animation_durations_ms": {
+        "700": {
+          "median": 18660.0,
+          "min": 1759,
+          "max": 35561,
+          "n": 2
+        },
+        "1400": {
+          "median": 2618.5,
+          "min": 2077,
+          "max": 3160,
+          "n": 2
+        }
+      }
+    },
+    {
+      "mode": "compose",
+      "recorded": true,
+      "configuration": "system-default-initial",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15918759205",
+      "condition": "video",
+      "status": "recovered raw observations",
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 2,
+          "median": 46.4,
+          "max": 46.5
+        },
+        "rss_kib_sum": {
+          "count": 2,
+          "median": 868068.0,
+          "max": 880452.0
+        },
+        "load_1m": {
+          "count": 2,
+          "median": 22.2275390625,
+          "max": 22.2275390625
+        }
+      }
+    },
+    {
+      "mode": "swiftui",
+      "recorded": false,
+      "configuration": "system-default-initial",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15918759205",
+      "condition": "baseline",
+      "status": "recovered raw observations",
+      "display_link_callback_cadence": {
+        "samples": 845,
+        "span_seconds": 142.93112758333336,
+        "average_events_per_second": 5.904941871447291,
+        "median_one_second_rate": 1.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 60,
+        "p50_ms": 17.468791666715333,
+        "p95_ms": 638.8070833331767,
+        "p99_ms": 3234.889791666774,
+        "interval_over_25_ms_count": 200,
+        "interval_over_25_ms_pct": 23.696682464454977,
+        "estimated_missed_60hz_callback_opportunities_pct": 90.17233348858873
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 82,
+          "median": 82.75,
+          "max": 93.2
+        },
+        "rss_kib_sum": {
+          "count": 82,
+          "median": 1379856.0,
+          "max": 1854148.0
+        },
+        "load_1m": {
+          "count": 82,
+          "median": 13.7841796875,
+          "max": 16.748046875
+        }
+      }
+    },
+    {
+      "mode": "swiftui",
+      "recorded": true,
+      "configuration": "system-default-initial",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15918759205",
+      "condition": "video",
+      "status": "recovered raw observations",
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 2,
+          "median": 80.25,
+          "max": 80.3
+        },
+        "rss_kib_sum": {
+          "count": 2,
+          "median": 1387220.0,
+          "max": 1424460.0
+        },
+        "load_1m": {
+          "count": 2,
+          "median": 15.2314453125,
+          "max": 15.2314453125
+        }
+      }
+    },
+    {
+      "mode": "uikit",
+      "recorded": false,
+      "configuration": "system-default-initial",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15918759205",
+      "condition": "baseline",
+      "status": "recovered raw observations",
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 20,
+          "median": 26.65,
+          "max": 93.39999999999999
+        },
+        "rss_kib_sum": {
+          "count": 20,
+          "median": 2332376.0,
+          "max": 2334960.0
+        },
+        "load_1m": {
+          "count": 20,
+          "median": 9.779296875,
+          "max": 12.60107421875
+        }
+      }
+    },
+    {
+      "mode": "uikit",
+      "recorded": true,
+      "configuration": "system-default-initial",
+      "run": "47486072408",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486072408/artifacts/15918759205",
+      "condition": "video",
+      "status": "recovered raw observations",
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 2,
+          "median": 93.35,
+          "max": 93.39999999999999
+        },
+        "rss_kib_sum": {
+          "count": 2,
+          "median": 1426176.0,
+          "max": 1458780.0
+        },
+        "load_1m": {
+          "count": 2,
+          "median": 13.26318359375,
+          "max": 13.26318359375
+        }
+      }
+    },
+    {
+      "configuration": "system-one-initial",
+      "run": "47486092085",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486092085/artifacts/15919106041",
+      "status": "trial errors",
+      "errors": [
+        "compose recorded=True: Recorder exited before the workload",
+        "compose recorded=False: Too few timing intervals"
+      ]
+    },
+    {
+      "mode": "compose",
+      "recorded": false,
+      "configuration": "system-one-initial",
+      "run": "47486092085",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486092085/artifacts/15919106041",
+      "condition": "baseline",
+      "status": "recovered raw observations",
+      "display_link_callback_cadence": {
+        "samples": 123,
+        "span_seconds": 130.2713376666668,
+        "average_events_per_second": 0.9365068493590573,
+        "median_one_second_rate": 1.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 8,
+        "p50_ms": 765.2301666666972,
+        "p95_ms": 3086.6714583335124,
+        "p99_ms": 4741.374708333296,
+        "interval_over_25_ms_count": 120,
+        "interval_over_25_ms_pct": 98.36065573770492,
+        "estimated_missed_60hz_callback_opportunities_pct": 98.43949859299053
+      },
+      "compose_frame_clock": {
+        "samples": 138,
+        "span_seconds": 149.69119983300016,
+        "average_events_per_second": 0.9152174620341154,
+        "median_one_second_rate": 1,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 9,
+        "p50_ms": 692.1346250001079,
+        "p95_ms": 2588.451207999924,
+        "p99_ms": 17520.39858300009,
+        "interval_over_25_ms_count": 134,
+        "interval_over_25_ms_pct": 97.81021897810218
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 92,
+          "median": 71.4,
+          "max": 83.1
+        },
+        "rss_kib_sum": {
+          "count": 92,
+          "median": 1471202.0,
+          "max": 1811476.0
+        },
+        "load_1m": {
+          "count": 92,
+          "median": 14.791015625,
+          "max": 25.9951171875
+        }
+      },
+      "canvas_animation_durations_ms": {
+        "700": {
+          "median": 9947.5,
+          "min": 1829,
+          "max": 18066,
+          "n": 2
+        },
+        "1400": {
+          "median": 2083.5,
+          "min": 1850,
+          "max": 2317,
+          "n": 2
+        }
+      }
+    },
+    {
+      "mode": "compose",
+      "recorded": true,
+      "configuration": "system-one-initial",
+      "run": "47486092085",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486092085/artifacts/15919106041",
+      "condition": "video",
+      "status": "recovered raw observations",
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 2,
+          "median": 46.800000000000004,
+          "max": 46.800000000000004
+        },
+        "rss_kib_sum": {
+          "count": 2,
+          "median": 901044.0,
+          "max": 921656.0
+        },
+        "load_1m": {
+          "count": 2,
+          "median": 23.177734375,
+          "max": 23.177734375
+        }
+      }
+    },
+    {
+      "configuration": "bundled-initial",
+      "run": "47486095754",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486095754/artifacts/15918808861",
+      "status": "trial errors",
+      "errors": [
+        "compose recorded=True: Recorder exited before the workload",
+        "compose recorded=False: Too few timing intervals"
+      ]
+    },
+    {
+      "mode": "compose",
+      "recorded": false,
+      "configuration": "bundled-initial",
+      "run": "47486095754",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486095754/artifacts/15918808861",
+      "condition": "baseline",
+      "status": "recovered raw observations",
+      "display_link_callback_cadence": {
+        "samples": 140,
+        "span_seconds": 128.78938779166674,
+        "average_events_per_second": 1.0792814717377974,
+        "median_one_second_rate": 1.0,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 16,
+        "p50_ms": 512.0804166667767,
+        "p95_ms": 3008.059124999818,
+        "p99_ms": 9394.310416666713,
+        "interval_over_25_ms_count": 137,
+        "interval_over_25_ms_pct": 98.56115107913669,
+        "estimated_missed_60hz_callback_opportunities_pct": 98.20111298045813
+      },
+      "compose_frame_clock": {
+        "samples": 182,
+        "span_seconds": 149.46116495799993,
+        "average_events_per_second": 1.2110169223614895,
+        "median_one_second_rate": 1,
+        "min_one_second_rate": 0,
+        "max_one_second_rate": 16,
+        "p50_ms": 317.3708329998135,
+        "p95_ms": 2429.6959170001173,
+        "p99_ms": 16044.475040999941,
+        "interval_over_25_ms_count": 177,
+        "interval_over_25_ms_pct": 97.79005524861878
+      },
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 95,
+          "median": 76.39999999999999,
+          "max": 83.8
+        },
+        "rss_kib_sum": {
+          "count": 95,
+          "median": 1260812.0,
+          "max": 1422208.0
+        },
+        "load_1m": {
+          "count": 95,
+          "median": 16.330078125,
+          "max": 26.99365234375
+        }
+      },
+      "canvas_animation_durations_ms": {
+        "700": {
+          "median": 9129.5,
+          "min": 1966,
+          "max": 16293,
+          "n": 2
+        },
+        "1400": {
+          "median": 2212.5,
+          "min": 1736,
+          "max": 2689,
+          "n": 2
+        }
+      }
+    },
+    {
+      "mode": "compose",
+      "recorded": true,
+      "configuration": "bundled-initial",
+      "run": "47486095754",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486095754/artifacts/15918808861",
+      "condition": "video",
+      "status": "recovered raw observations",
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 2,
+          "median": 48.5,
+          "max": 48.6
+        },
+        "rss_kib_sum": {
+          "count": 2,
+          "median": 850104.0,
+          "max": 885796.0
+        },
+        "load_1m": {
+          "count": 2,
+          "median": 24.984375,
+          "max": 24.984375
+        }
+      }
+    },
+    {
+      "configuration": "metal-off-initial",
+      "run": "47486099172",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486099172/artifacts/15918857649",
+      "status": "trial errors",
+      "errors": [
+        "compose recorded=True: Recorder exited before the workload",
+        "compose recorded=False: [Errno 2] No such file or directory: '/mnt/x86sim/data/var/device-a64-qualification/data/Containers/Data/Application/6B017185-82B3-4494-9944-72A3D33EE71F/Documents/graphics-compose-animations.csv'"
+      ]
+    },
+    {
+      "mode": "compose",
+      "recorded": false,
+      "configuration": "metal-off-initial",
+      "run": "47486099172",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486099172/artifacts/15918857649",
+      "condition": "baseline",
+      "status": "recovered raw observations",
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 96,
+          "median": 47.3,
+          "max": 63.599999999999994
+        },
+        "rss_kib_sum": {
+          "count": 96,
+          "median": 397388.0,
+          "max": 971424.0
+        },
+        "load_1m": {
+          "count": 96,
+          "median": 9.71142578125,
+          "max": 17.720703125
+        }
+      }
+    },
+    {
+      "mode": "compose",
+      "recorded": true,
+      "configuration": "metal-off-initial",
+      "run": "47486099172",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486099172/artifacts/15918857649",
+      "condition": "video",
+      "status": "recovered raw observations",
+      "host_process_samples": {
+        "cpu_pct_reported_sum": {
+          "count": 2,
+          "median": 39.1,
+          "max": 39.1
+        },
+        "rss_kib_sum": {
+          "count": 2,
+          "median": 331108.0,
+          "max": 358288.0
+        },
+        "load_1m": {
+          "count": 2,
+          "median": 14.61474609375,
+          "max": 14.61474609375
+        }
+      }
+    }
+  ],
+  "recording_condition_deltas": []
+}

@@ -1,0 +1,8 @@
+{
+  "toolchain": "gradle_archive=https://services.gradle.org/distributions/gradle-8.14.3-bin.zip\ngradle_sha256=bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531\ncommit=bbb1b49432f7b2939235b481c718f85035bac5bb\nrun=47241905939\nattempt=1\nimage=20261130.0538.1\nopenjdk version \"17.0.21.1\" 2026-11-17\nOpenJDK Runtime Environment Temurin-17.0.21.1+2 (build 17.0.21.1+2)\nOpenJDK 64-Bit Server VM Temurin-17.0.21.1+2 (build 17.0.21.1+2, mixed mode, sharing)\nXcode 26.6\nBuild version 17F113\n4d06bf8f5234aa1262ebfbf80e88759b8d915afdfdc3b5521bf3d063168e4b1c  fixtures/compose/build.gradle.kts\na01550941e8c442669622c274ffad3649b1113505f955fead340eb26e38981e5  fixtures/compose/settings.gradle.kts\n2ece9b65f567686551b2ee04abe261a7b79acdfcc7668796f4d33672ec85e0ed  fixtures/compose/src/iosMain/kotlin/qualification/ComposeReference.kt\n",
+  "stage": "linkDebugFrameworkIosSimulatorArm64",
+  "result": "failed",
+  "classification": "gradle-daemon-heap-pressure",
+  "heap_limit_mib": 512,
+  "framework_build_elapsed_seconds": 228.07
+}

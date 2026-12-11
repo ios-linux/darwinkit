@@ -1,0 +1,17 @@
+{
+  "run": "47299179311",
+  "runner": "Two distinct GitHub-hosted Ubuntu 24.04 x86-64 jobs",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "boot_variant": "no-watchdog",
+  "same_fixture_source_hash": true,
+  "distinct_assigned_runner_hashes": 2,
+  "ready_at_utc_by_slot": {"1": "2026-12-04T08:48:37Z", "2": "2026-12-04T08:48:45Z"},
+  "readiness_skew_seconds": 8,
+  "post_barrier_authenticated_start_utc_by_slot": {"1": "2026-12-04T08:48:47Z", "2": "2026-12-04T08:48:48Z"},
+  "post_barrier_authenticated_clients_passed": 2,
+  "native_counter_transition_per_guest": "0 -> 1",
+  "screenshots_verified": 2,
+  "ocr_nodes_filtered_from_initial_native_tree_by_slot": {"1": 1, "2": 0},
+  "scope": "One iOS guest on each runner with synchronized readiness and independent local automation. Cross-host device networking is a separate check."
+}

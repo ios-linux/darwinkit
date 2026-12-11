@@ -1,0 +1,2 @@
+APP_ICON=AppIcon   # pass to ship.sh
+wrote @ROOT@/proj/omarchy-xtool (Package.swift, xtool.yml, xtool.env, 1 symlinks under Sources/, 0 extensions, 1 alternate icon dirs)

@@ -1,0 +1,45 @@
+name: x86Sim Linux development shim compilation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Compile synthetic Objective-C through the pinned upstream xcrun shim
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/x86sim-dev"
+          mkdir -p "$evidence" "$RUNNER_TEMP/empty-sysroot" "$RUNNER_TEMP/compiler-path"
+          exec > >(tee "$evidence/compile.log") 2>&1
+          set -x
+          sha=253294d6ad1b5229e86a62ac814f9c9d5d3422de
+          for shim in xcrun plutil; do
+            curl -fsSL --retry 2 --max-time 30 \
+              "https://raw.githubusercontent.com/x86sim/x86sim/$sha/build/linux-bin/$shim" \
+              -o "$RUNNER_TEMP/$shim"
+          done
+          sha256sum "$RUNNER_TEMP/xcrun" "$RUNNER_TEMP/plutil" fixtures/objective-c/Probe.m
+          python3 "$RUNNER_TEMP/plutil" -lint fixtures/swiftui/Info.plist
+          ln -s "$(command -v clang-18)" "$RUNNER_TEMP/compiler-path/clang"
+          export PATH="$RUNNER_TEMP/compiler-path:$PATH"
+          export SDK_IOS="$RUNNER_TEMP/empty-sysroot"
+          for arch in arm64 x86_64; do
+            /usr/bin/time -v sh "$RUNNER_TEMP/xcrun" -sdk iphonesimulator clang \
+              -arch "$arch" -nostdinc -ffreestanding -c fixtures/objective-c/Probe.m \
+              -o "$evidence/$arch.o"
+            file "$evidence/$arch.o"
+            llvm-readobj-18 --file-headers --macho-version-min "$evidence/$arch.o" | tee "$evidence/$arch.txt"
+            grep -E 'Platform: (iossimulator|7)$' "$evidence/$arch.txt"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: x86sim-development-evidence
+          path: ${{ runner.temp }}/x86sim-dev
+          if-no-files-found: error

@@ -1,0 +1,10 @@
+diff --git a/automation.py b/automation.py
+--- a/automation.py
++++ b/automation.py
+@@ -1801,5 +1801,5 @@ class Automation:
+             try:
+                 node, _current = self._resolve_target_node(params, require_actionable=False, _for_action=True)
+             except CommandError as err:
+-                raise CommandError(err.code, "The replacement target could not be resolved.", err.status) from None
++                raise CommandError(err.code, "The replacement target could not be resolved.", err.status, details=err.details) from None
+             self.check_live()

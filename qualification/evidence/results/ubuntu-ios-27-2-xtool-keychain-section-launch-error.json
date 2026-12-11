@@ -1,0 +1,20 @@
+{
+  "run": "47321729837",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47321729837/artifacts/15837146176",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "result": "failed",
+  "source_commit": "6c2d1f60dd0e90343a92463b1c827994c46bfe38",
+  "xtool": "1.24.0",
+  "x86sim": "0.10.2",
+  "ios": "27.2 (24B8117)",
+  "build_seconds": 90.89,
+  "entitlement_section": "__TEXT,__entitlements",
+  "entitlement_section_verified": true,
+  "synthetic_access_group": "org.ioslinuxqualification.xtool",
+  "installed": true,
+  "launch_exit_status": 5,
+  "launch_error": "FBSOpenApplicationServiceErrorDomain",
+  "guest_state_after_launch": "installed, not running",
+  "app_crash_record_present": false,
+  "keychain_query_executed": false
+}

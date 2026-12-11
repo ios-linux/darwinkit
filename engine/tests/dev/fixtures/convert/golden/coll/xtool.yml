@@ -1,0 +1,4 @@
+version: 1
+bundleID: net.example.collision
+product: CollApp
+infoPath: Info.plist

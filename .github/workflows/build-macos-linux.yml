@@ -1,0 +1,312 @@
+name: Build, Sign & Package macOS App on Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: macOS app bundle name (without .app)
+        type: string
+        default: HelloMacOSLinux
+      volume_name:
+        description: Optional DMG volume label (defaults to app_name[:27])
+        type: string
+        default: ''
+      bundle_id:
+        description: macOS CFBundleIdentifier
+        type: string
+        default: org.ioslinux.hello-macos-linux
+      version:
+        description: Bundle version string
+        type: string
+        default: 1.0.0
+      project_path:
+        description: Path to Rust/Cargo, CMake, or custom project directory
+        type: string
+        default: examples/HelloMacOSLinux
+      build_system:
+        description: Build system preset (rust-cargo, cmake, or custom)
+        type: choice
+        options:
+          - rust-cargo
+          - cmake
+          - custom
+        default: rust-cargo
+      binary_name:
+        description: Compiled executable name produced by the build
+        type: string
+        default: hello-macos-linux
+      custom_build_command:
+        description: Custom shell command when build_system=custom (runs once per target with TARGET_TRIPLE set)
+        type: string
+        default: ''
+      targets:
+        description: Target architectures (universal, aarch64-apple-darwin, or x86_64-apple-darwin)
+        type: choice
+        options:
+          - universal
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+        default: universal
+      sdk_mode:
+        description: SDK mode (auto, apple-clt, xcode-archive, or nosdk)
+        type: choice
+        options:
+          - auto
+          - apple-clt
+          - xcode-archive
+          - nosdk
+        default: apple-clt
+      accept_apple_clt_license:
+        description: Confirm acceptance of Apple Xcode & SDKs Agreement when sdk_mode=apple-clt
+        type: boolean
+        default: true
+      macos_deployment_target:
+        description: Minimum macOS version (MACOSX_DEPLOYMENT_TARGET)
+        type: string
+        default: '15.0'
+      sign_mode:
+        description: Code signing mode (adhoc, p12, or none)
+        type: choice
+        options:
+          - adhoc
+          - p12
+          - none
+        default: adhoc
+      make_dmg:
+        description: Package a .dmg disk image
+        type: boolean
+        default: true
+      make_pkg:
+        description: Package a macOS Installer .pkg (with Bom, Payload & optional Scripts)
+        type: boolean
+        default: true
+      pkg_kind:
+        description: Installer package kind (component or product)
+        type: choice
+        options:
+          - component
+          - product
+        default: product
+      install_location:
+        description: PackageInfo install-location attribute
+        type: string
+        default: '/'
+      scripts_dir:
+        description: Optional directory containing preinstall/postinstall scripts
+        type: string
+        default: ''
+      distribution_xml:
+        description: Optional custom Distribution XML path when pkg_kind=product
+        type: string
+        default: ''
+
+  workflow_call:
+    inputs:
+      app_name:
+        type: string
+        required: true
+      volume_name:
+        type: string
+        default: ''
+      bundle_id:
+        type: string
+        required: true
+      version:
+        type: string
+        default: 1.0.0
+      project_path:
+        type: string
+        default: .
+      build_system:
+        type: string
+        default: rust-cargo
+      binary_name:
+        type: string
+        required: true
+      custom_build_command:
+        type: string
+        default: ''
+      targets:
+        type: string
+        default: universal
+      sdk_mode:
+        type: string
+        default: auto
+      accept_apple_clt_license:
+        type: boolean
+        default: false
+      macos_deployment_target:
+        type: string
+        default: '15.0'
+      sign_mode:
+        type: string
+        default: adhoc
+      make_dmg:
+        type: boolean
+        default: true
+      make_pkg:
+        type: boolean
+        default: true
+      pkg_kind:
+        type: string
+        default: product
+      install_location:
+        type: string
+        default: '/'
+      scripts_dir:
+        type: string
+        default: ''
+      distribution_xml:
+        type: string
+        default: ''
+    secrets:
+      XCODE_SDK_TAR_ZST_URL:
+        description: Optional owner Xcode SDK archive URL (for xcode-archive mode)
+        required: false
+      APPLE_P12_BASE64:
+        description: Optional base64-encoded Developer ID Application .p12 (for sign_mode=p12)
+        required: false
+      APPLE_P12_PASSWORD:
+        description: Optional password for APPLE_P12_BASE64
+        required: false
+      APPLE_INSTALLER_P12_BASE64:
+        description: Optional base64-encoded Developer ID Installer .p12 (for signing .pkg)
+        required: false
+      APPLE_INSTALLER_P12_PASSWORD:
+        description: Optional password for APPLE_INSTALLER_P12_BASE64
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-macos:
+    name: Cross-build & package macOS app on Ubuntu 24.04 (${{ inputs.targets }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Checkout ios-on-linux helper actions
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/ios-on-linux
+          ref: main
+          path: .ios-on-linux
+          persist-credentials: false
+
+      - name: Setup public ios-on-linux toolchain (LLVM 18 + rcodesign + xorriso)
+        uses: ./.ios-on-linux/actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - name: Setup MacOSX.sdk & export cross-compilation environment
+        uses: ./.ios-on-linux/actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: ${{ inputs.sdk_mode }}
+          accept_apple_clt_license: ${{ inputs.accept_apple_clt_license }}
+          xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
+          macos_deployment_target: ${{ inputs.macos_deployment_target }}
+
+      - name: Compile macOS target binaries (${{ inputs.build_system }})
+        id: compile
+        env:
+          PROJECT_PATH: ${{ inputs.project_path }}
+          BUILD_SYSTEM: ${{ inputs.build_system }}
+          BINARY_NAME: ${{ inputs.binary_name }}
+          CUSTOM_CMD: ${{ inputs.custom_build_command }}
+          TARGETS_SEL: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          case "$TARGETS_SEL" in
+            universal)            target_list=(aarch64-apple-darwin x86_64-apple-darwin) ;;
+            aarch64-apple-darwin) target_list=(aarch64-apple-darwin) ;;
+            x86_64-apple-darwin)  target_list=(x86_64-apple-darwin) ;;
+            *) echo "::error::Unsupported targets '$TARGETS_SEL'"; exit 1 ;;
+          esac
+
+          arm64_bin=""
+          x64_bin=""
+
+          if [[ "$BUILD_SYSTEM" == "rust-cargo" ]]; then
+            for t in "${target_list[@]}"; do
+              rustup target add "$t"
+            done
+            for t in "${target_list[@]}"; do
+              (
+                cd "$PROJECT_PATH"
+                cargo build --release --target "$t"
+              )
+              out_bin="$PROJECT_PATH/target/$t/release/$BINARY_NAME"
+              test -f "$out_bin"
+              python3 .ios-on-linux/scripts/verify-macho.py "$out_bin"
+              [[ "$t" == "aarch64-apple-darwin" ]] && arm64_bin="$out_bin"
+              [[ "$t" == "x86_64-apple-darwin" ]] && x64_bin="$out_bin"
+            done
+          elif [[ "$BUILD_SYSTEM" == "cmake" ]]; then
+            for t in "${target_list[@]}"; do
+              tc="$CMAKE_TOOLCHAIN_MACOS_ARM64"
+              [[ "$t" == "x86_64-apple-darwin" ]] && tc="$CMAKE_TOOLCHAIN_MACOS_X86_64"
+              bdir="$RUNNER_TEMP/cmake-build-$t"
+              cmake -S "$PROJECT_PATH" -B "$bdir" -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOOLCHAIN_FILE="$tc"
+              cmake --build "$bdir" --parallel
+              out_bin=$(find "$bdir" -type f -name "$BINARY_NAME" | head -n 1)
+              test -f "$out_bin"
+              python3 .ios-on-linux/scripts/verify-macho.py "$out_bin"
+              [[ "$t" == "aarch64-apple-darwin" ]] && arm64_bin="$out_bin"
+              [[ "$t" == "x86_64-apple-darwin" ]] && x64_bin="$out_bin"
+            done
+          elif [[ "$BUILD_SYSTEM" == "custom" ]]; then
+            for t in "${target_list[@]}"; do
+              TARGET_TRIPLE="$t" bash -euo pipefail -c "$CUSTOM_CMD"
+              out_bin="$RUNNER_TEMP/custom-out/$t/$BINARY_NAME"
+              test -f "$out_bin"
+              [[ "$t" == "aarch64-apple-darwin" ]] && arm64_bin="$out_bin"
+              [[ "$t" == "x86_64-apple-darwin" ]] && x64_bin="$out_bin"
+            done
+          else
+            echo "::error::Unsupported build_system '$BUILD_SYSTEM'"
+            exit 1
+          fi
+
+          printf 'arm64_bin=%s\nx86_64_bin=%s\n' "$arm64_bin" "$x64_bin" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble, sign & package .app / UDIF .dmg / .pkg
+        id: package
+        uses: ./.ios-on-linux/actions/package-macos
+        with:
+          app_name: ${{ inputs.app_name }}
+          volume_name: ${{ inputs.volume_name }}
+          bundle_id: ${{ inputs.bundle_id }}
+          version: ${{ inputs.version }}
+          min_macos: ${{ inputs.macos_deployment_target }}
+          arm64_binary: ${{ steps.compile.outputs.arm64_bin }}
+          x86_64_binary: ${{ steps.compile.outputs.x86_64_bin }}
+          out_dir: ${{ runner.temp }}/macos-dist
+          sign_mode: ${{ inputs.sign_mode }}
+          p12_base64: ${{ secrets.APPLE_P12_BASE64 }}
+          p12_password: ${{ secrets.APPLE_P12_PASSWORD }}
+          make_dmg: ${{ inputs.make_dmg }}
+          make_pkg: ${{ inputs.make_pkg }}
+          pkg_kind: ${{ inputs.pkg_kind }}
+          install_location: ${{ inputs.install_location }}
+          scripts_dir: ${{ inputs.scripts_dir }}
+          distribution_xml: ${{ inputs.distribution_xml }}
+          installer_p12_base64: ${{ secrets.APPLE_INSTALLER_P12_BASE64 }}
+          installer_p12_password: ${{ secrets.APPLE_INSTALLER_P12_PASSWORD }}
+
+      - name: Clean temporary SDK staging
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-dist-${{ inputs.app_name }}
+          path: ${{ runner.temp }}/macos-dist
+          retention-days: 5

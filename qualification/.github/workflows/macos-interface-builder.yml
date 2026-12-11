@@ -1,0 +1,48 @@
+name: macOS iOS 27.2 Xcode resources reference
+on:
+  workflow_dispatch:
+    inputs:
+      fixture:
+        description: Select the original resource or release-symbol fixture
+        type: choice
+        options: [interface-builder, localization, release-symbols]
+        default: interface-builder
+permissions:
+  contents: read
+jobs:
+  interface-builder:
+    runs-on: xcode-27
+    timeout-minutes: 18
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: inputs.fixture == 'interface-builder'
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: inputs.fixture == 'interface-builder'
+        with:
+          python-version: '3.13.17'
+          architecture: arm64
+      - name: Build, install and read the original storyboard and XIB
+        if: inputs.fixture == 'interface-builder'
+        run: bash scripts/qualification/macos-interface-builder.sh
+      - name: Build, install and read both original catalog translations
+        if: inputs.fixture == 'localization'
+        run: bash scripts/qualification/macos-localization.sh
+      - name: Verify Release dSYM provenance and native source lookup
+        if: inputs.fixture == 'release-symbols'
+        run: bash scripts/qualification/xcode-release-symbols.sh "$RUNNER_TEMP/release-symbols-evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-${{ inputs.fixture }}-observations
+          path: ${{ runner.temp }}/${{ inputs.fixture }}-evidence
+          if-no-files-found: error

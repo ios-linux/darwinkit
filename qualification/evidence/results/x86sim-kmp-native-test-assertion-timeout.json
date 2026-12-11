@@ -1,0 +1,19 @@
+{
+  "run": "47290411592",
+  "build_run": "47288125515",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "binary": { "arch": "arm64", "platform": "iOS Simulator", "sdk": "26.0", "minimum_os": "14.0" },
+  "positive": { "exit": 0, "passed": 2, "suite_elapsed_milliseconds": 24, "command_wall_seconds": 1.74 },
+  "negative": {
+    "assertion_observed": "QUALIFICATION_KOTLIN_NEGATIVE",
+    "reported_cli_exit": 1,
+    "reported_cli_exit_reason": "spawn timeout",
+    "command_wall_seconds": 120.23,
+    "pid": 8086,
+    "process_present_during_cleanup": true,
+    "test_runner_failure_summary_observed": false
+  },
+  "next_change": "Build the same test with Kotlin Native exception source symbolication disabled and compare both hosts. The guest hang's cause is unconfirmed."
+}

@@ -1,0 +1,4 @@
+headers = xxhash.h
+headerFilter = xxhash.h
+package = qualificationxxhash
+staticLibraries = libQualificationXxhash.a

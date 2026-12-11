@@ -1,0 +1,6 @@
+{
+  "samples": 27,
+  "samples_with_zero_cpu_idle": 24,
+  "peak_swap_mebibytes": 786.81,
+  "wall_seconds": 798
+}

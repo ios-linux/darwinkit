@@ -1,0 +1,34 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47364248114",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47364248114/artifacts/15858598273"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu x86-64 with x86Sim v0.11.0 dev build and simulator, Kotlin 2.2.21, Compose 1.9.3, iOS 27.2",
+  "apple_input_preparation": "Selected SDK and runtime support components staged privately on hosted macOS. Runtime fetched directly on Ubuntu.",
+  "kotlin_source_build_host": "Ubuntu",
+  "swift_source_build_host": "Ubuntu",
+  "application_framework": "ComposeProbe.xcframework with an arm64 iOS Simulator framework",
+  "sdk": "27.2",
+  "framework_minimum_os": "14.0",
+  "app_minimum_os": "17.0",
+  "toolchain_preparation_seconds": 877,
+  "dev_build_command_seconds": 382.9,
+  "integrated_xtool_build_seconds": 57.23,
+  "home_wait_seconds": 314.28,
+  "install_seconds": 35.79,
+  "launch_command_seconds": 11.36,
+  "tap_command_seconds": 2.84,
+  "startup_marker": "compose-effect-executed",
+  "native_interaction": "Compose reference 42 to 43",
+  "background_samples": {
+    "before": 340,
+    "after": 340,
+    "total_per_frame": 400
+  },
+  "screenshots": {
+    "before": "evidence/screenshots/x86sim-development-compose-before.png",
+    "after": "evidence/screenshots/x86sim-development-compose-after.png"
+  },
+  "runtime_limitation": "Early captures missed the fixture color. The harness retried and later verified the correct frames and native target."
+}

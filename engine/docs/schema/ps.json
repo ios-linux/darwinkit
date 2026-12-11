@@ -1,0 +1,123 @@
+{
+  "$defs": {
+    "GuestProc": {
+      "properties": {
+        "bundle_id": {
+          "description": "an app's bundle id (from a UIKitApplication label)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cpu_pct": {
+          "format": "double",
+          "type": "number"
+        },
+        "host_pid": {
+          "description": "the Linux pid",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "description": "launchd's job label, when launchd started it (com.apple.SpringBoard, UIKitApplication:com.x.app[0x..][rb-legacy])",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "the Mach-O's file name (SpringBoard, backboardd, an app's executable)",
+          "type": "string"
+        },
+        "path": {
+          "description": "the program's path as the guest sees it",
+          "type": "string"
+        },
+        "pid": {
+          "description": "the pid inside the phone",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ppid": {
+          "description": "the parent's pid inside the phone (none for launchd_sim)",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pss_mb": {
+          "description": "proportional set size: shared pages split between the processes mapping them (what the phone really costs)",
+          "format": "double",
+          "type": "number"
+        },
+        "rss_mb": {
+          "format": "double",
+          "type": "number"
+        },
+        "state": {
+          "description": "Linux's process state letter: R running, S sleeping, D disk wait, T stopped (suspended), Z zombie",
+          "type": "string"
+        },
+        "threads": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "uptime_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "pid",
+        "host_pid",
+        "state",
+        "rss_mb",
+        "pss_mb",
+        "cpu_pct",
+        "threads",
+        "uptime_ms"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim ps --json`, MCP sim_processes: a phone's guest processes",
+  "properties": {
+    "phone": {
+      "type": "string"
+    },
+    "processes": {
+      "items": {
+        "$ref": "#/$defs/GuestProc"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "total": {
+      "description": "how many matched (MCP `limit` lists the first ones)",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "processes",
+    "total"
+  ],
+  "title": "Procs",
+  "type": "object"
+}

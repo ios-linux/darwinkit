@@ -1,0 +1,57 @@
+name: Linux SDK-free object feasibility
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - .github/workflows/linux-sdk-free.yml
+      - fixtures/objective-c/Probe.m
+      - scripts/provenance/verify-macho-object.py
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  objective-c:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Compile and verify Mach-O objects without SDK inputs
+        env:
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: |
+          evidence="$RUNNER_TEMP/macho-evidence"
+          mkdir -p "$evidence"
+          {
+            printf 'commit=%s\nrun_id=%s\nattempt=%s\nrunner=%s\nimage=%s\n' \
+              "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$RUNNER_LABEL" "${ImageVersion:-unknown}"
+            uname -sm
+            command -v clang-18
+            clang-18 --version
+            sha256sum "$(command -v clang-18)" fixtures/objective-c/Probe.m
+          } | tee "$evidence/provenance.txt"
+          for target in arm64-apple-ios17.0 arm64-apple-ios17.0-simulator x86_64-apple-ios17.0-simulator; do
+            (
+              set -x
+              /usr/bin/time -v clang-18 -target "$target" -nostdinc -c \
+                fixtures/objective-c/Probe.m -o "$evidence/$target.o"
+            ) 2>&1 | tee "$evidence/$target.log"
+          done
+          python3 scripts/provenance/verify-macho-object.py "$evidence" | tee "$evidence/objects.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: sdk-free-objects-${{ matrix.runner }}
+          path: ${{ runner.temp }}/macho-evidence
+          if-no-files-found: error
+          retention-days: 14

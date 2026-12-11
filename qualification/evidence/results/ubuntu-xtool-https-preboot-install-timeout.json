@@ -1,0 +1,25 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47343267136",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47343267136/artifacts/15847387805",
+  "result": "failed",
+  "xtool": "1.24.0",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 (24B8117)",
+  "build_elapsed_seconds_reported_by_xtool": 63.6,
+  "built_macho_platform": "arm64 iOS Simulator",
+  "built_macho_sdk_version": "17.0",
+  "install_elapsed_seconds": 120.12,
+  "installer_service_exits": {
+    "com.apple.mobile.installd": {
+      "guest_timestamp_utc": "2026-12-04T13:39:52.431723Z",
+      "signal": "SIGKILL"
+    },
+    "com.apple.MobileInstallationHelperService": {
+      "guest_timestamp_utc": "2026-12-04T13:39:54.438958Z",
+      "signal": "SIGKILL"
+    }
+  },
+  "launched": false,
+  "https_started": false,
+  "bundled_driver_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346920973"
+}

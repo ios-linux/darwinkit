@@ -1,0 +1,515 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:ProbeTests"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<build tasks>
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'ActivityAttachmentTests' started at <DATE>.
+Test Case '-[ProbeTests.ActivityAttachmentTests testActivitiesAndAttachments]' started.
+Test Case '-[ProbeTests.ActivityAttachmentTests testActivitiesAndAttachments]' passed (<T> seconds).
+Test Case '-[ProbeTests.ActivityAttachmentTests testAttachmentsOnFailure]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:311: error: -[ProbeTests.ActivityAttachmentTests testAttachmentsOnFailure] : failed - failure inside an activity
+Test Case '-[ProbeTests.ActivityAttachmentTests testAttachmentsOnFailure]' failed (<T> seconds).
+Test Suite 'ActivityAttachmentTests' failed at <DATE>.
+	 Executed 2 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'AssertionTests' started at <DATE>.
+Test Case '-[ProbeTests.AssertionTests testAllPass]' started.
+Test Case '-[ProbeTests.AssertionTests testAllPass]' passed (<T> seconds).
+Test Case '-[ProbeTests.AssertionTests testFailureMessages]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:38: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertTrue failed
+<SRC>/ProbeTests/XCTestAPIProbe.swift:39: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertTrue failed - plain assert with message
+<SRC>/ProbeTests/XCTestAPIProbe.swift:40: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertTrue failed - true expected
+<SRC>/ProbeTests/XCTestAPIProbe.swift:41: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertFalse failed
+<SRC>/ProbeTests/XCTestAPIProbe.swift:42: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertNil failed: "7"
+<SRC>/ProbeTests/XCTestAPIProbe.swift:43: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertNil failed: "seven" - nil expected
+<SRC>/ProbeTests/XCTestAPIProbe.swift:44: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertNotNil failed
+<SRC>/ProbeTests/XCTestAPIProbe.swift:45: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertEqual failed: ("4") is not equal to ("5")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:46: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertEqual failed: ("abc") is not equal to ("abd") - strings
+<SRC>/ProbeTests/XCTestAPIProbe.swift:47: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertEqual failed: ("[1, 2, 3]") is not equal to ("[1, 2, 4]")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:48: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertEqualWithAccuracy failed: ("0.30000000000000004") is not equal to ("0.4") +/- ("0.0001")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:49: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertNotEqual failed: ("3") is equal to ("3")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:50: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertNotEqualWithAccuracy failed: ("1.0") is equal to ("1.05") +/- ("0.1")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:51: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertGreaterThan failed: ("1") is not greater than ("2")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:52: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertGreaterThanOrEqual failed: ("1") is less than ("2")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:53: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertLessThan failed: ("2") is not less than ("1")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:54: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertLessThanOrEqual failed: ("2") is greater than ("1")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:55: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertThrowsError failed: did not throw an error
+<SRC>/ProbeTests/XCTestAPIProbe.swift:56: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertNoThrow failed: threw error "ProbeError(code: 2)"
+<SRC>/ProbeTests/XCTestAPIProbe.swift:58: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertIdentical failed: ("<NSObject: <ADDR>>") is not identical to ("<NSObject: <ADDR>>")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:59: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertNotIdentical failed: ("<NSObject: <ADDR>>") is identical to ("<NSObject: <ADDR>>")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:60: error: -[ProbeTests.AssertionTests testFailureMessages] : failed
+<SRC>/ProbeTests/XCTestAPIProbe.swift:61: error: -[ProbeTests.AssertionTests testFailureMessages] : failed - explicit failure ✓ ünïcödé
+<SRC>/ProbeTests/XCTestAPIProbe.swift:62: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTAssertEqual failed: ("nil") is not equal to ("Optional(1)")
+<SRC>/ProbeTests/XCTestAPIProbe.swift:63: error: -[ProbeTests.AssertionTests testFailureMessages] : XCTUnwrap failed: expected non-nil value of type "String" - unwrap message
+Test Case '-[ProbeTests.AssertionTests testFailureMessages]' failed (<T> seconds).
+Test Case '-[ProbeTests.AssertionTests testStopsAfterFirstFailure]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:76: error: -[ProbeTests.AssertionTests testStopsAfterFirstFailure] : XCTAssertEqual failed: ("1") is not equal to ("2") - first
+Test Case '-[ProbeTests.AssertionTests testStopsAfterFirstFailure]' failed (<T> seconds).
+Test Case '-[ProbeTests.AssertionTests testThrows]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:67: error: -[ProbeTests.AssertionTests testThrows] : failed: caught error: "ProbeError(code: 42)"
+Test Case '-[ProbeTests.AssertionTests testThrows]' failed (<T> seconds).
+Test Case '-[ProbeTests.AssertionTests testThrowsNSError]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:71: error: -[ProbeTests.AssertionTests testThrowsNSError] : failed: caught error: "Error Domain=ProbeDomain Code=7 "a described NSError" UserInfo={NSLocalizedDescription=a described NSError}"
+Test Case '-[ProbeTests.AssertionTests testThrowsNSError]' failed (<T> seconds).
+Test Case '-[ProbeTests.AssertionTests testUncaughtObjCException]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:81: error: -[ProbeTests.AssertionTests testUncaughtObjCException] : probe exception reason (NSInvalidArgumentException)
+Test Case '-[ProbeTests.AssertionTests testUncaughtObjCException]' failed (<T> seconds).
+Test Suite 'AssertionTests' failed at <DATE>.
+	 Executed 6 tests, with 29 failures (3 unexpected) in <T> (<T>) seconds
+Test Suite 'AsyncTests' started at <DATE>.
+Test Case '-[ProbeTests.AsyncTests testAsyncPass]' started.
+Test Case '-[ProbeTests.AsyncTests testAsyncPass]' passed (<T> seconds).
+Test Case '-[ProbeTests.AsyncTests testAsyncThrows]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:377: error: -[ProbeTests.AsyncTests testAsyncThrows] : failed: caught error: "ProbeError(code: 11)"
+Test Case '-[ProbeTests.AsyncTests testAsyncThrows]' failed (<T> seconds).
+Test Case '-[ProbeTests.AsyncTests testMainActor]' started.
+Test Case '-[ProbeTests.AsyncTests testMainActor]' passed (<T> seconds).
+Test Suite 'AsyncTests' failed at <DATE>.
+	 Executed 3 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Test Suite 'EnvironmentTests' started at <DATE>.
+Test Case '-[ProbeTests.EnvironmentTests testEnvironment]' started.
+env PROBE_MODE=unset
+env PROBE_PRINT=set
+env XCTestBundlePath=set
+env XCTestSessionIdentifier=set
+env NSUnbufferedIO=set
+env TERM=set
+env OS_ACTIVITY_DT_MODE=set
+env SWIFT_BACKTRACE=set
+env RUN_DESTINATION_DEVICE_NAME=set
+env RUN_DESTINATION_DEVICE_PLATFORM_IDENTIFIER=set
+env SIMULATOR_DEVICE_NAME=set
+env SIMULATOR_MODEL_IDENTIFIER=set
+env SIMULATOR_RUNTIME_VERSION=set
+env SIMULATOR_RUNTIME_BUILD_VERSION=set
+env XCODE_SCHEME_NAME=set
+env XCODE_PRODUCT_BUILD_VERSION=unset
+env CA_DEBUG_TRANSACTIONS=set
+env CA_ASSERT_MAIN_THREAD_TRANSACTIONS=set
+env SQLITE_ENABLE_THREAD_ASSERTIONS=set
+env XCInjectBundleInto=set
+env DYLD_INSERT_LIBRARIES=unset
+env __XPC_DYLD_LIBRARY_PATH=set
+env LLVM_PROFILE_FILE=set
+env XCTestConfigurationFilePath=set
+env names with TEST_RUNNER: []
+value LLVM_PROFILE_FILE=/var/folders/70/lng8fpvj2nxfg537x5lb9mpw0000gn/T/com.x86sim.test.Probe/<UUID>-40643-00002D63913A0429/<UUID>-%p%c.profraw
+value __XPC_LLVM_PROFILE_FILE=/var/folders/70/lng8fpvj2nxfg537x5lb9mpw0000gn/T/com.x86sim.test.Probe/<UUID>-40643-00002D63913A0429/<UUID>-%p%c.profraw
+value XCInjectBundleInto=unused
+value OS_ACTIVITY_DT_MODE=YES
+value NSUnbufferedIO=YES
+value TERM=dumb
+value SWIFT_BACKTRACE=enable=no
+value NSApplicationQuitWithoutSuddenTermination=YES
+locale en_US languages ["en-US"]
+bundle com.x86sim.test.Probe test bundle com.x86sim.test.ProbeTests
+Test Case '-[ProbeTests.EnvironmentTests testEnvironment]' passed (<T> seconds).
+Test Suite 'EnvironmentTests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ExpectFailureTests' started at <DATE>.
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailure]' started.
+XCTExpectFailure: matcher accepted Assertion Failure at XCTestAPIProbe.swift:106: XCTAssertEqual failed: ("1") is not equal to ("2")
+XCTestAPIProbe.swift:106: Expected failure in -[ProbeTests.ExpectFailureTests testExpectFailure]: XCTAssertEqual failed: ("1") is not equal to ("2")Reason: (known bug 123)
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailure]' passed (<T> seconds).
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureBlock]' started.
+XCTExpectFailure: matcher accepted Assertion Failure at XCTestAPIProbe.swift:110: XCTAssertTrue failed - inside the block
+XCTestAPIProbe.swift:110: Expected failure in -[ProbeTests.ExpectFailureTests testExpectFailureBlock]: XCTAssertTrue failed - inside the blockReason: (block form)
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureBlock]' passed (<T> seconds).
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureDisabled]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:131: error: -[ProbeTests.ExpectFailureTests testExpectFailureDisabled] : failed - still a failure
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureDisabled]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureMatcher]' started.
+XCTExpectFailure: matcher accepted Assertion Failure at XCTestAPIProbe.swift:124: failed - this one is matched
+XCTestAPIProbe.swift:124: Expected failure in -[ProbeTests.ExpectFailureTests testExpectFailureMatcher]: failed - this one is matchedReason: (only matched issues)
+XCTExpectFailure: matcher rejected Assertion Failure at XCTestAPIProbe.swift:125: failed - this one is not
+XCTExpectFailure: matcher rejected Assertion Failure at XCTestAPIProbe.swift:125: failed - this one is not
+XCTExpectFailure: matcher rejected Assertion Failure at XCTestAPIProbe.swift:125: failed - this one is not
+XCTExpectFailure: matcher rejected Assertion Failure at XCTestAPIProbe.swift:125: failed - this one is not
+XCTExpectFailure: matcher rejected Assertion Failure at XCTestAPIProbe.swift:125: failed - this one is not
+XCTExpectFailure: matcher rejected Assertion Failure at XCTestAPIProbe.swift:125: failed - this one is not
+<SRC>/ProbeTests/XCTestAPIProbe.swift:125: error: -[ProbeTests.ExpectFailureTests testExpectFailureMatcher] : failed - this one is not
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureMatcher]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureNonStrictNone]' started.
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureNonStrictNone]' passed (<T> seconds).
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureStrictNone]' started.
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+<SRC>/ProbeTests/XCTestAPIProbe.swift:118: error: -[ProbeTests.ExpectFailureTests testExpectFailureStrictNone] : Expected failure 'strict, none happens' but none recorded
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureStrictNone]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureThrown]' started.
+XCTExpectFailure: matcher accepted Thrown Error at XCTestAPIProbe.swift:135: failed: caught error: "ProbeError(code: 3)"
+XCTestAPIProbe.swift:135: Expected failure in -[ProbeTests.ExpectFailureTests testExpectFailureThrown]: failed: caught error: "ProbeError(code: 3)"Reason: (thrown error expected)
+Test Case '-[ProbeTests.ExpectFailureTests testExpectFailureThrown]' passed (<T> seconds).
+Test Suite 'ExpectFailureTests' failed at <DATE>.
+	 Executed 7 tests, with 3 failures (1 unexpected) in <T> (<T>) seconds
+Test Suite 'ExpectationTests' started at <DATE>.
+Test Case '-[ProbeTests.ExpectationTests testAsyncFulfillmentTimesOut]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:199: error: -[ProbeTests.ExpectationTests testAsyncFulfillmentTimesOut] : Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "async never".
+Test Case '-[ProbeTests.ExpectationTests testAsyncFulfillmentTimesOut]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testAsyncFulfillment]' started.
+Test Case '-[ProbeTests.ExpectationTests testAsyncFulfillment]' passed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testDarwinNotification]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:227: error: -[ProbeTests.ExpectationTests testDarwinNotification] : Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "Expect Darwin notification 'com.x86sim.probe.never'".
+Test Case '-[ProbeTests.ExpectationTests testDarwinNotification]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testEnforceOrder]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:180: error: -[ProbeTests.ExpectationTests testEnforceOrder] : Failed due to expectation fulfilled in incorrect order: requires 'A', actually fulfilled 'B'.
+Test Case '-[ProbeTests.ExpectationTests testEnforceOrder]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testFulfilled]' started.
+Test Case '-[ProbeTests.ExpectationTests testFulfilled]' passed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testFulfillmentCount]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:169: error: -[ProbeTests.ExpectationTests testFulfillmentCount] : Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "three times".
+Test Case '-[ProbeTests.ExpectationTests testFulfillmentCount]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testInvertedFails]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:162: error: -[ProbeTests.ExpectationTests testInvertedFails] : Fulfilled inverted expectation "inverted but fulfilled".
+Test Case '-[ProbeTests.ExpectationTests testInvertedFails]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testInvertedPasses]' started.
+Test Case '-[ProbeTests.ExpectationTests testInvertedPasses]' passed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testKVO]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:223: error: -[ProbeTests.ExpectationTests testKVO] : Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "Expect value of 'kvoValue' of -[ExpectationTests testKVO] to be '9'".
+Test Case '-[ProbeTests.ExpectationTests testKVO]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testNotification]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:207: error: -[ProbeTests.ExpectationTests testNotification] : Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "Expect notification 'ProbeNever' from any object".
+Test Case '-[ProbeTests.ExpectationTests testNotification]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testOverFulfill]' started.
+<DATE> Probe[<PID>:<TID>] [general] *** Assertion failure in -[XCTestExpectation fulfill], XCTestExpectation.m:127
+<SRC>/ProbeTests/XCTestAPIProbe.swift:175: error: -[ProbeTests.ExpectationTests testOverFulfill] : API violation - multiple calls made to -[XCTestExpectation fulfill] for over fulfilled. (NSInternalInconsistencyException)
+<SRC>/ProbeTests/XCTestAPIProbe.swift:172: error: -[ProbeTests.ExpectationTests testOverFulfill] : Failed due to unwaited expectation 'over fulfilled'.
+Test Case '-[ProbeTests.ExpectationTests testOverFulfill]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testPredicate]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:213: error: -[ProbeTests.ExpectationTests testPredicate] : Asynchronous wait failed: Exceeded timeout of 2 seconds, with unfulfilled expectations: "Expect predicate `count == 1` for object (
+    1
+)".
+<SRC>/ProbeTests/XCTestAPIProbe.swift:215: error: -[ProbeTests.ExpectationTests testPredicate] : Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "Expect predicate `count == 5` for object (
+    1
+)".
+Test Case '-[ProbeTests.ExpectationTests testPredicate]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testTimesOut]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:147: error: -[ProbeTests.ExpectationTests testTimesOut] : Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "never fulfilled".
+Test Case '-[ProbeTests.ExpectationTests testTimesOut]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testTwoTimeOut]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:152: error: -[ProbeTests.ExpectationTests testTwoTimeOut] : Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "first never", "second never".
+Test Case '-[ProbeTests.ExpectationTests testTwoTimeOut]' failed (<T> seconds).
+Test Case '-[ProbeTests.ExpectationTests testWaiterResults]' started.
+<build tasks>
+Test Case '-[ProbeTests.ExpectationTests testWaiterResults]' passed (<T> seconds).
+Test Suite 'ExpectationTests' failed at <DATE>.
+	 Executed 15 tests, with 13 failures (2 unexpected) in <T> (<T>) seconds
+Test Suite 'GatedTests' started at <DATE>.
+Test Case '-[ProbeTests.GatedTests testAfterGated]' started.
+Test Case '-[ProbeTests.GatedTests testAfterGated]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testCrash]' started.
+Test Case '-[ProbeTests.GatedTests testCrash]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testFatalError]' started.
+Test Case '-[ProbeTests.GatedTests testFatalError]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testFlaky]' started.
+Test Case '-[ProbeTests.GatedTests testFlaky]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testHang]' started.
+Test Case '-[ProbeTests.GatedTests testHang]' passed (<T> seconds).
+Test Suite 'GatedTests' passed at <DATE>.
+	 Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'IssueTests' started at <DATE>.
+Test Case '-[ProbeTests.IssueTests testRecordIssue]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:300: error: -[ProbeTests.IssueTests testRecordIssue] : custom issue
+Test Case '-[ProbeTests.IssueTests testRecordIssue]' failed (<T> seconds).
+Test Case '-[ProbeTests.IssueTests testRecordSystemIssue]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:0: error: -[ProbeTests.IssueTests testRecordSystemIssue] : a system issue
+Test Case '-[ProbeTests.IssueTests testRecordSystemIssue]' failed (<T> seconds).
+Test Case '-[ProbeTests.IssueTests testRecordThrownErrorIssue]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:0: error: -[ProbeTests.IssueTests testRecordThrownErrorIssue] : recorded as thrown
+Test Case '-[ProbeTests.IssueTests testRecordThrownErrorIssue]' failed (<T> seconds).
+Test Suite 'IssueTests' failed at <DATE>.
+	 Executed 3 tests, with 3 failures (2 unexpected) in <T> (<T>) seconds
+Test Suite 'LifecycleTests' started at <DATE>.
+<build tasks>
+Test Case '-[ProbeTests.LifecycleTests testA]' started.
+async setUp -[LifecycleTests testA]
+setUpWithError -[LifecycleTests testA]
+testA body
+teardown block 2
+teardown block 1
+tearDownWithError -[LifecycleTests testA]
+async tearDown -[LifecycleTests testA]
+Test Case '-[ProbeTests.LifecycleTests testA]' passed (<T> seconds).
+Test Case '-[ProbeTests.LifecycleTests testB]' started.
+async setUp -[LifecycleTests testB]
+setUpWithError -[LifecycleTests testB]
+testB body
+tearDownWithError -[LifecycleTests testB]
+async tearDown -[LifecycleTests testB]
+Test Case '-[ProbeTests.LifecycleTests testB]' passed (<T> seconds).
+Test Case '-[ProbeTests.LifecycleTests testTeardownBlockFails]' started.
+async setUp -[LifecycleTests testTeardownBlockFails]
+setUpWithError -[LifecycleTests testTeardownBlockFails]
+<SRC>/ProbeTests/XCTestAPIProbe.swift:248: error: -[ProbeTests.LifecycleTests testTeardownBlockFails] : failed - failure in a teardown block
+tearDownWithError -[LifecycleTests testTeardownBlockFails]
+async tearDown -[LifecycleTests testTeardownBlockFails]
+Test Case '-[ProbeTests.LifecycleTests testTeardownBlockFails]' failed (<T> seconds).
+<build tasks>
+Test Suite 'LifecycleTests' failed at <DATE>.
+	 Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ObserverTests' started at <DATE>.
+Test Case '-[ProbeTests.ObserverTests testObserved]' started.
+observer: will start -[ObserverTests testObserved]
+<SRC>/ProbeTests/XCTestAPIProbe.swift:325: error: -[ProbeTests.ObserverTests testObserved] : failed - seen by the observer
+observer: issue failed - seen by the observer
+observer: did finish -[ObserverTests testObserved]
+Test Case '-[ProbeTests.ObserverTests testObserved]' failed (<T> seconds).
+Test Case '-[ProbeTests.ObserverTests testObservedPass]' started.
+observer: will start -[ObserverTests testObservedPass]
+observer: did finish -[ObserverTests testObservedPass]
+Test Case '-[ProbeTests.ObserverTests testObservedPass]' passed (<T> seconds).
+Test Suite 'ObserverTests' failed at <DATE>.
+	 Executed 2 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'PerformanceTests' started at <DATE>.
+Test Case '-[ProbeTests.PerformanceTests testMeasureDefault]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:331: Test Case '-[ProbeTests.PerformanceTests testMeasureDefault]' measured [Time, seconds] average: 0.001, relative standard deviation: 47.128%, values: [0.000386, 0.000358, 0.000346, 0.000336, 0.000421, 0.000406, 0.000526, 0.000977, 0.001079, 0.000761], performanceMetricID:com.apple.XCTPerformanceMetric_WallClockTime, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.100, maxStandardDeviation: 0.100
+Test Case '-[ProbeTests.PerformanceTests testMeasureDefault]' passed (<T> seconds).
+Test Case '-[ProbeTests.PerformanceTests testMeasureManual]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:344: Test Case '-[ProbeTests.PerformanceTests testMeasureManual]' measured [Clock Monotonic Time, s] average: 0.000, relative standard deviation: 0.641%, values: [0.000087, 0.000086], performanceMetricID:com.apple.dt.XCTMetric_Clock.time.monotonic, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+Test Case '-[ProbeTests.PerformanceTests testMeasureManual]' passed (<T> seconds).
+Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [Disk Logical Writes, kB] average: 0.000, relative standard deviation: 0.000%, values: [0.000000, 0.000000, 0.000000], performanceMetricID:com.apple.dt.XCTMetric_Disk.logical_writes, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [Clock Monotonic Time, s] average: 0.000, relative standard deviation: 1.603%, values: [0.000241, 0.000250, 0.000242], performanceMetricID:com.apple.dt.XCTMetric_Clock.time.monotonic, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [CPU Time, s] average: 0.001, relative standard deviation: 3.373%, values: [0.000807, 0.000840, 0.000774], performanceMetricID:com.apple.dt.XCTMetric_CPU.time, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [Memory Physical, kB] average: 0.000, relative standard deviation: 0.000%, values: [0.000000, 0.000000, 0.000000], performanceMetricID:com.apple.dt.XCTMetric_Memory.physical, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [CPU Instructions Retired, kI] average: 7193.853, relative standard deviation: 0.502%, values: [7206.074000, 7144.812000, 7230.672000], performanceMetricID:com.apple.dt.XCTMetric_CPU.instructions_retired, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [Memory Peak Physical, kB] average: 46615.024, relative standard deviation: 0.000%, values: [46615.024000, 46615.024000, 46615.024000], performanceMetricID:com.apple.dt.XCTMetric_Memory.physical_peak, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+<SRC>/ProbeTests/XCTestAPIProbe.swift:336: Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' measured [CPU Cycles, kC] average: 2337.684, relative standard deviation: 2.493%, values: [2329.103000, 2412.969000, 2270.980000], performanceMetricID:com.apple.dt.XCTMetric_CPU.cycles, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.000, maxStandardDeviation: 0.000
+Test Case '-[ProbeTests.PerformanceTests testMeasureMetrics]' passed (<T> seconds).
+Test Case '-[ProbeTests.PerformanceTests testMeasureMetricsLegacy]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:351: Test Case '-[ProbeTests.PerformanceTests testMeasureMetricsLegacy]' measured [Time, seconds] average: 0.000, relative standard deviation: 52.235%, values: [0.000133, 0.000126, 0.000099, 0.000090, 0.000089, 0.000099, 0.000092, 0.000312, 0.000266, 0.000128], performanceMetricID:com.apple.XCTPerformanceMetric_WallClockTime, baselineName: "", baselineAverage: , polarity: prefers smaller, maxPercentRegression: 10.000%, maxPercentRelativeStandardDeviation: 10.000%, maxRegression: 0.100, maxStandardDeviation: 0.100
+Test Case '-[ProbeTests.PerformanceTests testMeasureMetricsLegacy]' passed (<T> seconds).
+Test Case '-[ProbeTests.PerformanceTests testSignpostMetric]' started.
+Test Case '-[ProbeTests.PerformanceTests testSignpostMetric]' passed (<T> seconds).
+Test Suite 'PerformanceTests' passed at <DATE>.
+	 Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SkipInSetUpTests' started at <DATE>.
+Test Case '-[ProbeTests.SkipInSetUpTests testOne]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:98: -[ProbeTests.SkipInSetUpTests testOne] : Test skipped - skipped in setUp
+Test Case '-[ProbeTests.SkipInSetUpTests testOne]' skipped (<T> seconds).
+Test Case '-[ProbeTests.SkipInSetUpTests testTwo]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:98: -[ProbeTests.SkipInSetUpTests testTwo] : Test skipped - skipped in setUp
+Test Case '-[ProbeTests.SkipInSetUpTests testTwo]' skipped (<T> seconds).
+Test Suite 'SkipInSetUpTests' passed at <DATE>.
+	 Executed 2 tests, with 2 tests skipped and 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SkipTests' started at <DATE>.
+Test Case '-[ProbeTests.SkipTests testSkipAfterFailure]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:92: error: -[ProbeTests.SkipTests testSkipAfterFailure] : failed - failed before skipping
+<SRC>/ProbeTests/XCTestAPIProbe.swift:93: -[ProbeTests.SkipTests testSkipAfterFailure] : Test skipped - skipped after a failure
+Test Case '-[ProbeTests.SkipTests testSkipAfterFailure]' failed (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkip]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:86: -[ProbeTests.SkipTests testSkip] : Test skipped - plain skip
+Test Case '-[ProbeTests.SkipTests testSkip]' skipped (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipIf]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:88: -[ProbeTests.SkipTests testSkipIf] : Test skipped - skip if true
+Test Case '-[ProbeTests.SkipTests testSkipIf]' skipped (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipIfFalse]' started.
+Test Case '-[ProbeTests.SkipTests testSkipIfFalse]' passed (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipNoMessage]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:87: -[ProbeTests.SkipTests testSkipNoMessage] : Test skipped
+Test Case '-[ProbeTests.SkipTests testSkipNoMessage]' skipped (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipUnless]' started.
+<SRC>/ProbeTests/XCTestAPIProbe.swift:90: -[ProbeTests.SkipTests testSkipUnless] : Test skipped - skip unless
+Test Case '-[ProbeTests.SkipTests testSkipUnless]' skipped (<T> seconds).
+Test Suite 'SkipTests' failed at <DATE>.
+	 Executed 6 tests, with 5 tests skipped and 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' failed at <DATE>.
+	 Executed 60 tests, with 7 tests skipped and 53 failures (9 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 60 tests, with 7 tests skipped and 53 failures (9 unexpected) in <T> (<T>) seconds
+↳ Target Platform: arm64-apple-ios17.0-simulator
+↳ Testing Library Version: 2403
+◇ Test run started.
+scope begins: Scoped
+◇ Suite "Basics" started.
+◇ Suite Attachments started.
+◇ Suite Confirmations started.
+◇ Suite KnownIssues started.
+◇ Suite Parameterized started.
+◇ Suite Scoped started.
+◇ Suite Serialized started.
+◇ Test "A display name" started.
+◇ Test asyncPasses() started.
+◇ Test attachAndFail() started.
+◇ Test attachText() started.
+◇ Test conditionallyOn() started.
+◇ Test confirmed() started.
+◇ Test currentTest() started.
+◇ Test expectFails() started.
+◇ Test expectThrows() started.
+◇ Test freeFunction() started.
+◇ Test freeFunctionFails() started.
+◇ Test known() started.
+◇ Test knownIntermittent() started.
+◇ Test knownMatching() started.
+◇ Test knownNotRecorded() started.
+◇ Test knownThrown() started.
+◇ Test neverConfirmed() started.
+◇ Test passes() started.
+◇ Test requireBool() started.
+◇ Test requireFails() started.
+◇ Test tagged() started.
+◇ Test throwsError() started.
+◇ Test underConfirmed() started.
+◇ Test withBug() started.
+◇ Test withTimeLimit() started.
+➜ Test conditionallyOff() skipped: "condition false"
+➜ Test disabled() skipped: "not today"
+Test.current: currentTest()
+↳   0 → 0.0
+↳   ProbeLogic.ratio(1, 0) → inf
+↳   a + b → 5
+↳ 1 == 2 → false
+↳ 1 > 2 → false
+↳ ProbeLogic.ratio(1, 0) == 0 → false
+↳ a + b == 6 → false
+↳ broken for now
+↳ do not match
+↳ expected but missing
+↳ match me
+↳ required comparison
+━ Test known() recorded a known issue at SwiftTestingProbe.swift:90:44: Expectation failed: 1 == 2
+━ Test knownMatching() recorded a known issue at SwiftTestingProbe.swift:103:25: Issue recorded
+━ Test knownThrown() recorded a known issue at SwiftTestingProbe.swift:93:24: Caught error: ProbeError(code: 31)
+◇ Test first() started.
+◇ Test issueRecord() started.
+✔ Test freeFunction() passed after <T> seconds.
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:29:9: Expectation failed: a + b == 6
+✘ Test freeFunctionFails() recorded an issue at SwiftTestingProbe.swift:155:34: Expectation failed: ProbeLogic.ratio(1, 0) == 0
+✘ Test knownMatching() recorded an issue at SwiftTestingProbe.swift:104:25: Issue recorded
+✘ Test knownNotRecorded() recorded an issue at SwiftTestingProbe.swift:99:23: Known issue was not recorded
+✘ Test requireBool() recorded an issue at SwiftTestingProbe.swift:44:13: Expectation failed: 1 > 2
+⎙ Attached 'bytes.bin' to attachAndFail().
+↳   ProbeLogic.words("a b c").count → 3
+↳ ProbeLogic.words("a b c").count == 2 → false
+↳ fails with an attachment
+↳ words count
+◇ Test insideScope() started.
+✘ Test attachAndFail() recorded an issue at SwiftTestingProbe.swift:149:21: Issue recorded
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:30:9: Expectation failed: ProbeLogic.words("a b c").count == 2
+⎙ Attached 'note.txt' to attachText().
+↳     x → 1
+↳     x → 1
+↳     y → 2
+↳     y → 3
+↳   ProbeError → <not evaluated>
+↳   self → <not evaluated>
+↳ Point(x: 1, y: 2) == Point(x: 1, y: 3) → false
+↳ ProbeError.self → <not evaluated>
+↳ called once, wanted three
+↳ must not happen
+↳ recorded issue
+◇ Test cartesian(s:n:) started.
+◇ Test even(n:) started.
+◇ Test flavors(f:) started.
+◇ Test zipped(s:n:) started.
+✔ Test conditionallyOn() passed after <T> seconds.
+✔ Test currentTest() passed after <T> seconds.
+✔ Test knownIntermittent() passed after <T> seconds.
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:31:9: Expectation failed: Point(x: 1, y: 2) == Point(x: 1, y: 3)
+✘ Test expectThrows() recorded an issue at SwiftTestingProbe.swift:50:9: Expectation failed: an error was expected but none was thrown
+✘ Test issueRecord() recorded an issue at SwiftTestingProbe.swift:57:21: Issue recorded
+✘ Test knownMatching() failed after <T> seconds with 2 issues (including 1 known issue).
+✘ Test knownNotRecorded() failed after <T> seconds with 1 issue.
+✘ Test neverConfirmed() recorded an issue at SwiftTestingProbe.swift:119:27: Confirmation was confirmed 1 time, but expected to be confirmed 0 times
+✘ Test requireBool() failed after <T> seconds with 1 issue.
+✘ Test throwsError() recorded an issue at SwiftTestingProbe.swift:54:6: Caught error: ProbeError(code: 21)
+✘ Test underConfirmed() recorded an issue at SwiftTestingProbe.swift:116:27: Confirmation was confirmed 1 time, but expected to be confirmed 3 times
+serialized first✘ Test requireFails() recorded an issue at SwiftTestingProbe.swift:39:21: Expectation failed: o
+↳ o → nil
+
+↳     n == 2 → true
+↳     s == "b" → true
+↳   Never → <not evaluated>
+↳   o → nil
+↳   s == "b" && n == 2 → false
+↳   self → <not evaluated>
+↳ !(s == "b" && n == 2) → true
+↳ Never.self → <not evaluated>
+↳ [1, 2, 3].contains(4) → false
+↳ o != nil → false
+↳ recorded error
+━ Test known() passed after <T> seconds with 1 known issue.
+━ Test knownThrown() passed after <T> seconds with 1 known issue.
+◇ Test case passing 1 argument f → flavor chocolate to flavors(f:) started.
+◇ Test case passing 1 argument f → flavor mint to flavors(f:) started.
+◇ Test case passing 1 argument f → flavor vanilla to flavors(f:) started.
+◇ Test case passing 1 argument n → 1 to even(n:) started.
+◇ Test case passing 1 argument n → 2 to even(n:) started.
+◇ Test case passing 1 argument n → 3 to even(n:) started.
+◇ Test case passing 1 argument n → 4 to even(n:) started.
+◇ Test case passing 2 arguments s → "a", n → 1 to cartesian(s:n:) started.
+◇ Test case passing 2 arguments s → "a", n → 2 to cartesian(s:n:) started.
+◇ Test case passing 2 arguments s → "b", n → 1 to cartesian(s:n:) started.
+◇ Test case passing 2 arguments s → "b", n → 2 to cartesian(s:n:) started.
+◇ Test case passing 2 arguments s → "x", n → 10 to zipped(s:n:) started.
+◇ Test case passing 2 arguments s → "y", n → 20 to zipped(s:n:) started.
+✔ Test "A display name" passed after <T> seconds.
+✔ Test attachText() passed after <T> seconds.
+✔ Test confirmed() passed after <T> seconds.
+✔ Test passes() passed after <T> seconds.
+✔ Test tagged() passed after <T> seconds.
+✔ Test withBug() passed after <T> seconds.
+✘ Test attachAndFail() failed after <T> seconds with 1 issue.
+✘ Test cartesian(s:n:) recorded an issue with 2 arguments s → "b", n → 2 at SwiftTestingProbe.swift:83:78: Expectation failed: !(s == "b" && n == 2)
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:32:9: Expectation failed: [1, 2, 3].contains(4)
+✘ Test expectFails() recorded an issue at SwiftTestingProbe.swift:34:9: Expectation failed: o != nil
+✘ Test expectThrows() recorded an issue at SwiftTestingProbe.swift:51:9: Expectation failed: an error was thrown when none was expected: "ProbeError(code: 3)"
+✘ Test freeFunctionFails() failed after <T> seconds with 1 issue.
+✘ Test issueRecord() recorded an issue at SwiftTestingProbe.swift:58:21: Caught error: ProbeError(code: 22)
+✘ Test throwsError() failed after <T> seconds with 1 issue.
+XCTestOutputBarrie✘ Test even(n:) recorded an issue with 1 argument n → 3 at SwiftTestingProbe.swift:79:56: Expectation failed: n % 2 == 0
+↳   n % 2 → 1
+↳ n % 2 == 0 → false
+r​✘ Test even(n:) recorded an issue with 1 argument n → 1 at SwiftTestingProbe.swift:79:56: Expectation failed: n % 2 == 0
+↳   .mint → flavor mint
+↳   f → flavor mint
+↳   n % 2 → 1
+↳   n → 20
+↳ f != .mint → false
+↳ n % 2 == 0 → false
+↳ n == 10 → false
+✔ Suite Scoped passed after <T> seconds.
+✔ Test asyncPasses() passed after <T> seconds.
+✔ Test first() passed after <T> seconds.
+✔ Test insideScope() passed after <T> seconds.
+✔ Test withTimeLimit() passed after <T> seconds.
+✘ Suite Attachments failed after <T> seconds with 1 issue.
+✘ Suite Confirmations failed after <T> seconds with 2 issues.
+✘ Suite KnownIssues failed after <T> seconds with 5 issues (including 3 known issues).
+✘ Test cartesian(s:n:) with 4 test cases failed after <T> seconds with 1 issue.
+✘ Test even(n:) with 4 test cases failed after <T> seconds with 2 issues.
+✘ Test expectFails() failed after <T> seconds with 5 issues.
+✘ Test expectThrows() failed after <T> seconds with 2 issues.
+✘ Test flavors(f:) recorded an issue with 1 argument f → flavor mint at SwiftTestingProbe.swift:81:65: Expectation failed: f != .mint
+✘ Test flavors(f:) with 3 test cases failed after <T> seconds with 1 issue.
+✘ Test issueRecord() failed after <T> seconds with 2 issues.
+✘ Test neverConfirmed() failed after <T> seconds with 1 issue.
+✘ Test requireFails() failed after <T> seconds with 1 issue.
+✘ Test underConfirmed() failed after <T> seconds with 1 issue.
+✘ Test zipped(s:n:) recorded an issue with 2 arguments s → "y", n → 20 at SwiftTestingProbe.swift:85:82: Expectation failed: n == 10
+✘ Test zipped(s:n:) with 2 test cases failed after <T> seconds with 1 issue.
+scope ends: Scoped
+◇ Test second() started.
+✘ Suite Parameterized failed after <T> seconds with 5 issues.
+serialized second✘ Suite "Basics" failed after <T> seconds with 12 issues.
+
+◇ Suite Nested started.
+◇ Test inner() started.
+✔ Suite Nested passed after <T> seconds.
+✔ Suite Serialized passed after <T> seconds.
+✔ Test inner() passed after <T> seconds.
+✔ Test second() passed after <T> seconds.
+✘ Test run with 36 tests in 8 suites failed after <T> seconds with 26 issues (including 3 known issues).
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

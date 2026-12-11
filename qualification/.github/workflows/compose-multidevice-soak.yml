@@ -1,0 +1,349 @@
+name: Concurrent Compose stability and performance
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_counts:
+        description: JSON array of device counts (3 and 6, or 7 and 8 with feasibility enabled)
+        type: string
+        default: '[3, 6]'
+      allow_feasibility:
+        description: Allow trials above six devices on the standard runner
+        type: boolean
+        default: false
+      duration_seconds:
+        description: Active seconds per cell (30–1800)
+        type: string
+        default: '600'
+      x86sim_image:
+        description: x86Sim OCI ref (tag or digest in the qualification package)
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+      lp_num_threads:
+        description: llvmpipe worker count (positive integer or unset)
+        type: string
+        default: '1'
+      feature_preset:
+        description: Optional x86Sim device feature preset (default, lean, or lean-no-wallet)
+        type: choice
+        options: [default, lean, lean-no-wallet]
+        default: default
+      fidelity:
+        description: x86Sim display fidelity mode (fast = 2x 804x1748, 1x = 402x874 Fast CI, high = native 3x)
+        type: choice
+        options: [fast, 1x, high]
+        default: fast
+      compose_build_config:
+        description: Compose fixture build configuration (debug or release)
+        type: choice
+        options: [debug, release]
+        default: debug
+      app_aot:
+        description: Enable X86SIM_APP_AOT for Compose guest ('0' or '1')
+        type: choice
+        options: ['0', '1']
+        default: '0'
+      a64_jobs:
+        description: Optional x86Sim A64_JOBS daemon profile (std or slim)
+        type: choice
+        options: [std, slim]
+        default: std
+      bootwatch:
+        description: Optional x86Sim A64_BOOTWATCH setting ('0' or '1')
+        type: choice
+        options: ['0', '1']
+        default: '0'
+      x86sim_os_log:
+        description: Control X86SIM_OS_LOG ('default', 'off', or 'none' — silences app os_log too)
+        type: choice
+        options: ['default', 'off', 'none']
+        default: 'default'
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compose-fixture:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      device_counts: ${{ steps.inputs.outputs.device_counts }}
+      x86sim_ref: ${{ steps.image.outputs.ref }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Check endurance reporting math
+        run: /usr/bin/python3 -B scripts/qualification/test_endurance_metrics.py
+      - name: Validate inputs
+        id: inputs
+        env:
+          DEVICE_COUNTS: ${{ inputs.device_counts }}
+          ALLOW_FEASIBILITY: ${{ inputs.allow_feasibility }}
+          DURATION_SECONDS: ${{ inputs.duration_seconds }}
+          IMAGE: ${{ inputs.x86sim_image }}
+          THREADS: ${{ inputs.lp_num_threads }}
+        run: |
+          flags=(--allow-single)
+          if [[ "$ALLOW_FEASIBILITY" == true ]]; then flags+=(--allow-feasibility); fi
+          counts=$(/usr/bin/python3 -B scripts/qualification/endurance_metrics.py --counts="$DEVICE_COUNTS" "${flags[@]}")
+          [[ "$DURATION_SECONDS" =~ ^[1-9][0-9]{1,3}$ ]]
+          (( DURATION_SECONDS >= 30 && DURATION_SECONDS <= 1800 ))
+          [[ "$THREADS" == unset || "$THREADS" =~ ^[1-9][0-9]{0,8}$ ]]
+          ref_pattern='^ghcr[.]io/ios-linux/qualification-x86sim-ci(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$'
+          [[ "$IMAGE" =~ $ref_pattern ]]
+          printf 'device_counts=%s\n' "$counts" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Resolve one immutable x86Sim image for all cells
+        id: image
+        env:
+          IMAGE: ${{ inputs.x86sim_image }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          stage=$(mktemp -d "$RUNNER_TEMP/compose-image-ref.XXXXXX")
+          trap 'rm -rf -- "$stage"' EXIT
+          printf '%s' "$GH_TOKEN" | oras login --registry-config "$stage/registry.json" \
+            ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          digest=$(oras resolve --registry-config "$stage/registry.json" "$IMAGE")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'ref=ghcr.io/ios-linux/qualification-x86sim-ci@%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Verify anonymous denial for the encrypted component store
+        env:
+          STORE_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+        run: |
+          [[ "$STORE_REF" =~ ^ghcr[.]io/ios-linux/(qualification-xcode-[0-9a-z._-]+|qualification-components-[0-9]+)@sha256:[0-9a-f]{64}$ ]]
+          stage=$(mktemp -d "$RUNNER_TEMP/compose-store-check.XXXXXX")
+          trap 'rm -rf -- "$stage"' EXIT
+          printf '{}\n' > "$stage/anonymous.json"
+          if oras manifest fetch --registry-config "$stage/anonymous.json" "$STORE_REF" > "$stage/probe.log" 2>&1; then
+            echo '::error::The encrypted component store allowed anonymous access.'
+            exit 1
+          fi
+          grep -Eiq 'unauthorized|denied|401|403' "$stage/probe.log"
+      - name: Select Linux Swift and LLVM
+        run: |
+          bash scripts/setup/swift-linux.sh
+          bash scripts/setup/darwin-llvm.sh
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends zstd unzip squashfs-tools python3-yaml
+      - name: Provision pinned Option A xtool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+        run: bash integrations/option-a/provision.sh --xtool-only
+      - name: Build the simulator Compose graphics fixture on Ubuntu
+        env:
+          QUALIFICATION_COMPONENT_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          COMPOSE_BUILD_CONFIG: ${{ inputs.compose_build_config }}
+        run: bash scripts/qualification/build-compose-graphics-fixture-ubuntu.sh "$RUNNER_TEMP/compose-app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: multidevice-compose-fixture
+          path: |
+            ${{ runner.temp }}/compose-app/ComposeQualification.tar
+            ${{ runner.temp }}/compose-app/app.sha256
+            ${{ runner.temp }}/compose-app/graphics-build-provenance.txt
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  qualify:
+    needs: compose-fixture
+    name: Compose (${{ matrix.devices }} devices, LP_NUM_THREADS=${{ inputs.lp_num_threads }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        devices: ${{ fromJSON(needs.compose-fixture.outputs.device_counts) }}
+    env:
+      X86SIM_SOURCE: ios-linux-ci-ghcr
+      X86SIM_GHCR_REF: ${{ needs.compose-fixture.outputs.x86sim_ref }}
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_AOT_AUTOUPDATE: '0'
+      X86SIM_APP_AOT: ${{ inputs.app_aot }}
+      A64_JOBS: ${{ inputs.a64_jobs }}
+      A64_BOOTWATCH: ${{ inputs.bootwatch }}
+      A64_DROP: com.apple.PosterBoard
+      X86SIM_JETSAM_SCENE_SETTLE: '90'
+      X86SIM_JETSAM_LAST: '600'
+      X86SIM_JETSAM_APP: '300'
+      X86SIM_JETSAM_INPUT: '180'
+      SIMFB_FILE_WRITE: '0'
+      DEVICE_COUNT: ${{ matrix.devices }}
+      ALLOW_FEASIBILITY: ${{ inputs.allow_feasibility }}
+      DURATION_SECONDS: ${{ inputs.duration_seconds }}
+    steps:
+      - name: Initialize evidence directory
+        run: |
+          evidence="$RUNNER_TEMP/compose-multidevice-evidence"
+          mkdir -p "$evidence"
+          printf 'EVIDENCE=%s\n' "$evidence" >> "$GITHUB_ENV"
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: multidevice-compose-fixture
+          path: ${{ runner.temp }}/compose-app
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: fad3d771930c05f526d7c92d43740f1eb3d3cb24
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Prepare the Ubuntu runner
+        run: |
+          mkdir -p "$EVIDENCE"
+          printf 'X86SIM_CI_DIR=%s\n' "$RUNNER_TEMP/compose-multidevice-ci" >> "$GITHUB_ENV"
+          sudo mkdir -- /mnt/x86sim
+          sudo chown "$(id -u):$(id -g)" /mnt/x86sim
+          touch /mnt/x86sim/.compose-multidevice-runner
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends unzip
+          bash scripts/setup/x86sim-userns.sh
+          {
+            uname -a
+            lscpu
+            free -m
+            df -h / /mnt
+            printf 'runner_image=%s\n' "${ImageVersion:-unknown}"
+          } > "$EVIDENCE/runner.txt"
+      - name: Install the resolved x86Sim AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/qualification/x86sim-compose-qualification.sh install \
+            "$EVIDENCE" .deps/x86sim/ci/x86sim-ci.sh
+      - name: Receive, verify and extract the Apple simulator component
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          stage=$(mktemp -d "$RUNNER_TEMP/compose-multidevice-input.XXXXXX")
+          trap 'rm -rf -- "$stage"' EXIT
+          start=$SECONDS
+          if ! bash -euo pipefail -c '
+            stage="$1"
+            cd "$stage"
+            bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+            unset PACKAGE_AGE_IDENTITY GH_TOKEN
+            unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+            sha256sum --check --status package.sha256
+          ' _ "$stage" > "$stage/receive.log" 2>&1; then
+            echo '::error::Encrypted component receipt or SHA-256 verification failed.'
+            exit 1
+          fi
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+          printf 'store_receive_and_verify_seconds=%d\n' "$((SECONDS - start))" > "$EVIDENCE/component-timing.txt"
+          start=$SECONDS
+          if ! x86sim ctl xip applesim "$stage/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+               > "$stage/extract.log" 2>&1; then
+            echo '::error::Apple simulator component extraction failed.'
+            exit 1
+          fi
+          printf 'applesim_extract_seconds=%d\n' "$((SECONDS - start))" >> "$EVIDENCE/component-timing.txt"
+      - name: Fetch iOS 27.2 runtime
+        timeout-minutes: 45
+        run: bash scripts/qualification/x86sim-fetch-runtime.sh "$EVIDENCE" 24B8117
+      - name: Prepare bounded compressed swap for six or more devices
+        if: matrix.devices >= 6
+        run: bash scripts/qualification/x86sim-runner-zram.sh prepare "$EVIDENCE"
+      - name: Run the concurrent Compose benchmark
+        env:
+          LP_NUM_THREADS: ${{ inputs.lp_num_threads }}
+          FEATURE_PRESET: ${{ inputs.feature_preset }}
+          FIDELITY_MODE: ${{ inputs.fidelity }}
+          X86SIM_OS_LOG_MODE: ${{ inputs.x86sim_os_log }}
+        run: |
+          if [[ "$LP_NUM_THREADS" == unset ]]; then unset LP_NUM_THREADS; fi
+          if [[ "$X86SIM_OS_LOG_MODE" != default ]]; then export X86SIM_OS_LOG="$X86SIM_OS_LOG_MODE"; fi
+          unset VK_ICD_FILENAMES VK_ADD_DRIVER_FILES MESA_SHADER_CACHE_DISABLE MESA_GLSL_CACHE_DISABLE
+          unset SIMFB_RING SIMFB_RING_LINUX
+          shopt -s nullglob
+          mapfile -t icds < <(find "$X86SIM_CI_DIR/appimage" -path '*/lavapipe/lvp_icd.json')
+          if (( ${#icds[@]} != 1 )); then
+            printf 'Expected exactly one bundled lavapipe ICD, found %s\n' "${#icds[@]}" >&2
+            exit 1
+          fi
+          export VK_DRIVER_FILES=${icds[0]}
+          export MESA_SHADER_CACHE_DIR=$RUNNER_TEMP/compose-multidevice-mesa-shaders
+          export MTLVK_PIPELINE_CACHE=$RUNNER_TEMP/compose-multidevice-mtlvk-cache
+          mkdir -p "$MESA_SHADER_CACHE_DIR" "$MTLVK_PIPELINE_CACHE"
+          printf 'mesa_driver=bundled\nVK_DRIVER_FILES=%s\nLP_NUM_THREADS=%s\nFIDELITY_MODE=%s\nMESA_SHADER_CACHE_DIR=%s\nMTLVK_PIPELINE_CACHE=%s\n' \
+            "$VK_DRIVER_FILES" "${LP_NUM_THREADS:-unset}" "$FIDELITY_MODE" "$MESA_SHADER_CACHE_DIR" "$MTLVK_PIPELINE_CACHE" \
+            > "$EVIDENCE/mesa-selection.txt"
+          flags=()
+          if [[ "$ALLOW_FEASIBILITY" == true ]]; then flags+=(--allow-feasibility); fi
+          /usr/bin/python3 -B scripts/qualification/run-compose-multidevice-soak.py \
+            --evidence "$EVIDENCE" --fixture "$RUNNER_TEMP/compose-app" \
+            --devices "$DEVICE_COUNT" --seconds "$DURATION_SECONDS" \
+            --feature-preset "$FEATURE_PRESET" --fidelity "$FIDELITY_MODE" "${flags[@]}"
+      - name: Remove job-owned simulator components and temporary input
+        if: always()
+        run: |
+          if [[ -f /mnt/x86sim/.compose-multidevice-runner ]]; then
+            sudo rm -rf --one-file-system -- /mnt/x86sim
+            test ! -e /mnt/x86sim
+          fi
+          rm -rf -- "$RUNNER_TEMP"/compose-multidevice-input.*
+      - name: Release compressed swap
+        if: always() && matrix.devices >= 6
+        run: bash scripts/qualification/x86sim-runner-zram.sh cleanup "$EVIDENCE"
+      - name: Restore runner user namespace setting
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+      - name: Report preparation failure when the harness did not start
+        if: always()
+        run: |
+          mkdir -p "$EVIDENCE"
+          if [[ ! -s "$EVIDENCE/summary.json" ]]; then
+            jq -n --argjson count "$DEVICE_COUNT" --argjson seconds "$DURATION_SECONDS" \
+              '{schema_version:3,status:"failed",stage:"preparation",device_count:$count,
+                duration_seconds:$seconds,admission:{status:"not_run",checks:[]}}' \
+              > "$EVIDENCE/summary.json"
+            touch "$EVIDENCE/samples.jsonl"
+            printf '| Devices | Active target | Result |\n| ---: | ---: | --- |\n| %s | %ss | Preparation failed |\n' \
+              "$DEVICE_COUNT" "$DURATION_SECONDS" > "$EVIDENCE/summary.md"
+            cat "$EVIDENCE/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: compose-${{ matrix.devices }}-device-lp-${{ inputs.lp_num_threads }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/compose-multidevice-evidence
+          if-no-files-found: error
+          retention-days: 30

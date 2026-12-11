@@ -1,0 +1,55 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:ProbeTests/Parameterized/even(n:)" "-only-testing:ProbeTests/BasicsSuite/named()" "-only-testing:ProbeTests/freeFunction()" "-only-testing:ProbeTests/Serialized" "-only-testing:ProbeTests/AssertionTests/testAllPass" "-skip-testing:ProbeTests/Serialized/Nested"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> Probe[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'AssertionTests' started at <DATE>.
+Test Case '-[ProbeTests.AssertionTests testAllPass]' started.
+Test Case '-[ProbeTests.AssertionTests testAllPass]' passed (<T> seconds).
+Test Suite 'AssertionTests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+↳ Target Platform: arm64-apple-ios17.0-simulator
+↳ Testing Library Version: 2403
+◇ Suite "Basics" started.
+◇ Suite Parameterized started.
+◇ Suite Serialized started.
+◇ Test "A display name" started.
+◇ Test case passing 1 argument n → 2 to even(n:) started.
+◇ Test case passing 1 argument n → 3 to even(n:) started.
+◇ Test case passing 1 argument n → 4 to even(n:) started.
+◇ Test even(n:) started.
+◇ Test first() started.
+◇ Test freeFunction() started.
+◇ Test run started.
+✔ Suite "Basics" passed after <T> seconds.
+✔ Test "A display name" passed after <T> seconds.
+✔ Test freeFunction() passed after <T> seconds.
+serialized first◇ Test case passing 1 argument n → 1 to even(n:) started.
+
+◇ Test second() started.
+✔ Test first() passed after <T> seconds.
+serialized second
+↳   n % 2 → 1
+↳   n % 2 → 1
+↳ n % 2 == 0 → false
+↳ n % 2 == 0 → false
+✔ Suite Serialized passed after <T> seconds.
+✔ Test second() passed after <T> seconds.
+✘ Suite Parameterized failed after <T> seconds with 2 issues.
+✘ Test even(n:) recorded an issue with 1 argument n → 1 at SwiftTestingProbe.swift:79:56: Expectation failed: n % 2 == 0
+✘ Test even(n:) recorded an issue with 1 argument n → 3 at SwiftTestingProbe.swift:79:56: Expectation failed: n % 2 == 0
+✘ Test even(n:) with 4 test cases failed after <T> seconds with 2 issues.
+✘ Test run with 5 tests in 3 suites failed after <T> seconds with 2 issues.
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

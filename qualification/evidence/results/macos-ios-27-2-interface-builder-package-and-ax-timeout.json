@@ -1,0 +1,17 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346306310",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47346306310/artifacts/15848256466",
+  "result": "partial",
+  "build_wall_seconds": 24.91,
+  "resource_hashes_matched_installed": true,
+  "resource_sha256": {
+    "./QualificationBadge.nib": "6b92c46961b397e370b83fde29e4c3430c31609f7cad2dfb554ebd77b84e0336",
+    "./QualificationScene.storyboardc/Info.plist": "59572b51d912f1dc851b3316f5c77cb2d83a9285aed3e9500e50878d743a5e86",
+    "./QualificationScene.storyboardc/qsc-vc-001-view-qsc-vw-001.nib": "be829f993636378c732d10fa8d8ad8b88786e2dee6b1dce8680d1f59dba918a9",
+    "./QualificationScene.storyboardc/UIViewController-qsc-vc-001.nib": "d97b56e19274bdbb2eb3a7242656f3524916f1e42fbaccd4c47097a1446c6757"
+  },
+  "launch_pid": 5958,
+  "native_label_test_reached": false,
+  "failure": "Four startup captures timed out in AXe describe-ui",
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47348291845"
+}

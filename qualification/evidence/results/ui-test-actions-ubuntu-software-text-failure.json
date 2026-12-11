@@ -1,0 +1,18 @@
+{
+  "run": "47303123475",
+  "source_commit": "678beb68b1fd6cf5ea2d9724fa9ab4a1888281cf",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "driver": "ios_x86sim (x86Sim v0.10.2)",
+  "unauthenticated_request_rejected": true,
+  "unfocused_text_rejected": true,
+  "native_keyboard_field_reached": true,
+  "focused_text": {
+    "command": "text.insert",
+    "x86sim_route": "type",
+    "status": 503,
+    "code": "backend_failed",
+    "failure_class_available": false
+  },
+  "return_key_exercised": false
+}

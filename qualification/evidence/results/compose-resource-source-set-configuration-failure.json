@@ -1,0 +1,19 @@
+{
+  "run": "47316397128",
+  "source_commit": "38c4f7fd4910782f7347c9963d887708beca97e2",
+  "result": "failed",
+  "failed_stage": "Gradle Kotlin source-set configuration",
+  "diagnostic": "KotlinSourceSet with name 'iosMain' not found.",
+  "hosts": [
+    {
+      "runner": "GitHub-hosted standard Ubuntu x86-64",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47316397128/artifacts/15832290032"
+    },
+    {
+      "runner": "GitHub-hosted standard macOS ARM64",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47316397128/artifacts/15830597562"
+    }
+  ],
+  "app_execution_started": false,
+  "follow_up": "Register the optional source on the declared iosArm64Main and iosSimulatorArm64Main target source sets."
+}

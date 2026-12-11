@@ -1,0 +1,99 @@
+name: Upstream Sync
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      maintained_branch:
+        description: "Target maintained branch to synchronize (default: main)"
+        type: string
+        default: main
+      run_compatibility_check:
+        description: "Run Linux compatibility check even when already up to date"
+        type: boolean
+        default: false
+
+concurrency:
+  group: upstream-sync-xtool-${{ inputs.maintained_branch || 'main' }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      status: ${{ steps.sync.outputs.status }}
+      has_changes: ${{ steps.sync.outputs.has_changes }}
+      conflict: ${{ steps.sync.outputs.conflict }}
+      sync_branch: ${{ steps.sync.outputs.sync_branch }}
+      pr_number: ${{ steps.sync.outputs.pr_number }}
+      upstream_sha: ${{ steps.sync.outputs.upstream_sha }}
+    steps:
+      - name: Checkout maintained branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.maintained_branch || 'main' }}
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+
+      - name: Synchronize from upstream xtool-org/xtool
+        id: sync
+        env:
+          UPSTREAM_REPO: xtool-org/xtool
+          UPSTREAM_BRANCH: main
+          MAINTAINED_BRANCH: ${{ inputs.maintained_branch || 'main' }}
+          SYNC_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SYNC_TRACKING_URL: https://github.com/ios-linux/ios-linux-qualification/issues/4
+        run: python3 .github/scripts/upstream-sync.py
+
+  compatibility-check:
+    needs: sync
+    if: ${{ !failure() && needs.sync.outputs.conflict != 'true' && (needs.sync.outputs.has_changes == 'true' || inputs.run_compatibility_check == true) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout synced ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.sync.outputs.has_changes == 'true' && needs.sync.outputs.sync_branch || (inputs.maintained_branch || 'main') }}
+          persist-credentials: false
+
+      - name: Verify Swift package manifest and Linux build compatibility
+        id: compat
+        run: |
+          docker compose run --build -e XTL_CI=1 --rm xtool bash -c \
+            "swift build --product xtool && .build/debug/xtool --help && swift test"
+
+  report:
+    needs: [sync, compatibility-check]
+    if: ${{ !cancelled() && needs.sync.result == 'success' && needs.sync.outputs.has_changes == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Require an open sync PR
+        if: ${{ needs.sync.outputs.pr_number == '' }}
+        run: |
+          echo "::error::The sync branch was pushed, but PR creation was blocked. See the sync summary."
+          exit 1
+
+      - name: Report compatibility result on sync PR
+        if: ${{ needs.sync.outputs.pr_number != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.sync.outputs.pr_number }}
+          RESULT: ${{ needs.compatibility-check.result }}
+          UPSTREAM_SHA: ${{ needs.sync.outputs.upstream_sha }}
+        run: |
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "Automated Linux compatibility check for upstream \`${UPSTREAM_SHA}\`: **${RESULT}** (run ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})."

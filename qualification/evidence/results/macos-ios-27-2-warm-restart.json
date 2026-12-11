@@ -1,0 +1,11 @@
+{
+  "runner": "xcode-27 ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "stop_seconds": [5, 4, 14],
+  "boot_through_simctl_bootstatus_seconds": [86, 67, 74],
+  "all_cycles_preserved_original_marker_and_container": true,
+  "final_app_launch": "passed and replaced its marker",
+  "cycle_failures": 0
+}

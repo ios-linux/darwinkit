@@ -1,0 +1,19 @@
+{
+  "qualification": "failed",
+  "failure_class": "kotlin-native-ir-lowering",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47460178884",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47460178884/artifacts/15908345481",
+  "source_revision": "74b5f548227a48a040ec6065edafb303bc39e0c4",
+  "fixture_source_manifest_sha256": "40f9fa5726fb1da65ea7c68b23041bbfd19c00849d1bdbcb413e8f5315097f19",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "toolchain": "Patched xcross 2.1.3 source build, Kotlin Gradle plugin 2.2.21 and xcross Kotlin/Native 2.2.20 lowerer",
+  "target": "arm64 iOS Simulator with staged SDK 27.2",
+  "gradle_compile_task": ":shared:compileKotlinIosSimulatorArm64",
+  "gradle_compile_passed": true,
+  "gradle_command_wall_seconds_reported": 68,
+  "lowering_error": "No real overrides for FUN FAKE_OVERRIDE name:setNeedsUpdateProperties visibility:public modality:OPEN <> (<this>:platform.UIKit.UIView) returnType:kotlin.Unit",
+  "lowering_command_exit": 2,
+  "app_launched": false,
+  "job_occupancy_seconds": 1102,
+  "next_change": "Instantiate the original UIKit switch without a Kotlin subclass. The Swift host registers value-changed and supplies the actual switch value to Compose."
+}

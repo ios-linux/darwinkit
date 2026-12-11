@@ -1,0 +1,101 @@
+name: Qualify the xtool XKit iOS device build on Ubuntu
+
+on:
+  workflow_dispatch:
+    inputs:
+      xtool_sha:
+        description: Full commit SHA from ios-linux/xtool main history
+        type: string
+        required: true
+        default: 4af76c8807293861beb9fe948b781477ec3d35bf
+      sdk_source:
+        description: Authorized Xcode 27.2 store pin
+        type: choice
+        default: persistent
+        options: [persistent, ios-only-candidate]
+
+concurrency:
+  group: xtool-xkit-ios-sdk
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  xkit-ios:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: XKit ARM64 iPhoneOS compile and link
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: read
+    env:
+      XTL_CI: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/xtool
+          ref: refs/heads/main
+          fetch-depth: 0
+          path: .deps/xtool
+          persist-credentials: false
+      - name: Check out the reviewed xtool revision
+        env:
+          XTOOL_SHA: ${{ inputs.xtool_sha }}
+        run: |
+          [[ "$XTOOL_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git -C .deps/xtool merge-base --is-ancestor "$XTOOL_SHA" HEAD
+          git -C .deps/xtool checkout --detach "$XTOOL_SHA"
+          test "$(git -C .deps/xtool rev-parse HEAD)" = "$XTOOL_SHA"
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Install the Linux Swift and LLVM toolchain
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends llvm-18 zstd unzip libtool-bin
+          bash scripts/setup/swift-linux.sh
+          bash scripts/setup/x86sim-libimobiledevice.sh
+
+      - name: Build host xtool and prepare the pinned XKit consumer graph
+        run: bash scripts/qualification/xtool-xkit-ios.sh prepare
+
+      - name: Verify and stage the private Xcode SDK input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          STORE_KIND: ${{ inputs.sdk_source }}
+          PERSISTENT_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          CANDIDATE_REF: ${{ vars.QUALIFICATION_IOS_TEST_CANDIDATE_REF }}
+        run: bash scripts/qualification/xtool-xkit-ios.sh receive
+
+      - name: Install the slim SDK and qualify the linked device product
+        id: qualify
+        run: bash scripts/qualification/xtool-xkit-ios.sh qualify
+
+      - name: Remove SDK inputs, compiler caches and build outputs
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/xtool-xkit-ios-private"
+
+      - name: Upload the XKit build error headers
+        if: failure() && steps.qualify.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: xtool-xkit-ios-diagnostics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/xtool-xkit-ios-diagnostics.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload the metadata-only XKit receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: xtool-xkit-ios-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/xtool-xkit-ios-receipt.json
+          if-no-files-found: error
+          retention-days: 7

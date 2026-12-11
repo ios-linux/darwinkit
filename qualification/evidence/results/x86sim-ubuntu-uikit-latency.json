@@ -1,0 +1,15 @@
+{
+  "run": "47286227923",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "fixture": "fixtures/x86sim-uikit/Main.m",
+  "driver": "ios_x86sim (x86Sim v0.10.2)",
+  "observed_counter": ["Qualification count: 0", "Qualification count: 1"],
+  "tap_to_native_observation_seconds": 9.163,
+  "screenshot_seconds": 3.3312,
+  "observation_seconds": [1.5379, 1.9288, 0.7253, 0.2858, 5.7862, 0.7237, 0.847, 0.3804, 0.666, 0.3156, 0.2183, 0.3092, 0.2094, 0.1755, 5.817],
+  "median_observation_seconds": 0.666,
+  "slowest_observation_seconds": 5.817,
+  "observations_per_second": 0.753
+}

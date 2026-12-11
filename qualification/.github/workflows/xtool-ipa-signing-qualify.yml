@@ -1,0 +1,103 @@
+name: Qualify xtool iOS device Release and synthetic IPA signing
+
+on:
+  workflow_dispatch:
+    inputs:
+      xtool_ref:
+        description: Cached qualification xtool AppImage OCI tag or digest
+        type: string
+        default: ghcr.io/ios-linux/qualification-xtool-ci:main
+
+permissions: {}
+
+jobs:
+  qualify:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Install Ubuntu toolchain dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get install -y --no-install-recommends clang-18 llvm-18 squashfs-tools \
+            zstd zip unzip openssl libssl-dev libcurl4-openssl-dev libxml2-dev zlib1g-dev \
+            libtool-bin pkg-config
+          bash scripts/setup/swift-linux.sh
+          bash scripts/setup/x86sim-libimobiledevice.sh
+
+      - name: Resolve and unpack the cached AppImage
+        id: appimage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_REF: ${{ inputs.xtool_ref }}
+        run: |
+          umask 077
+          [[ "$XTOOL_REF" =~ ^ghcr\.io/ios-linux/qualification-xtool-ci(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[0-9a-f]{64})$ ]]
+          mkdir -m 700 "$RUNNER_TEMP/xtool-device-contracts" "$RUNNER_TEMP/xtool-qualification-evidence"
+          work="$RUNNER_TEMP/xtool-device-contracts"
+          registry="$work/registry.json"
+          trap 'rm -f "$registry"' EXIT
+          printf '%s' "$GH_TOKEN" | oras login --registry-config "$registry" ghcr.io \
+            -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+          digest=$(oras resolve --registry-config "$registry" "$XTOOL_REF")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="ghcr.io/ios-linux/qualification-xtool-ci@$digest"
+          oras manifest fetch --registry-config "$registry" "$image" > "$work/appimage-manifest.json"
+          revision=$(jq -er '.annotations["org.opencontainers.image.revision"] |
+            select(test("^[0-9a-f]{40}$"))' "$work/appimage-manifest.json")
+          mkdir -m 700 "$work/appimage"
+          oras pull --registry-config "$registry" "$image" -o "$work/appimage" >/dev/null
+          (
+            cd "$work/appimage"
+            grep -Ex '[0-9a-f]{64}  xtool-x86_64\.AppImage' SHA256SUMS > expected.sha256
+            test "$(wc -l < expected.sha256)" -eq 1
+            sha256sum --strict -c expected.sha256
+          )
+          appimage="$work/appimage/xtool-x86_64.AppImage"
+          offset=$(python3 scripts/provenance/appimage-offset.py "$appimage")
+          unsquashfs -offset "$offset" -d "$work/tool" "$appimage" >/dev/null
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/xtool
+          ref: ${{ steps.appimage.outputs.revision }}
+          path: .deps/xtool
+          persist-credentials: false
+
+      - name: Build the device IPA and qualify native Release and Debug symbols
+        timeout-minutes: 18
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/xtool-ipa-signing-qualify.sh build
+
+      - name: Match Release dSYMs and resolve the Swift probe on Ubuntu
+        run: bash scripts/qualification/xtool-ipa-signing-qualify.sh symbolicate
+
+      - name: Exercise offline XKit signing and verify positive and tampered IPAs
+        timeout-minutes: 52
+        run: bash scripts/qualification/xtool-ipa-signing-qualify.sh verify
+
+      - name: Remove temporary signing and build inputs
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/xtool-device-contracts" .deps/xtool
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: xtool-device-ipa-contracts-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/xtool-qualification-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 7

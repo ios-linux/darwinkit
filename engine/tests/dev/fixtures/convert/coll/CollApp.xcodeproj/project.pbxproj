@@ -1,0 +1,142 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 54;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		CCCC00000000000000000A01 /* BundleObj.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCCC00000000000000000B01 /* BundleObj.swift */; };
+		CCCC00000000000000000A02 /* BUNDLE.bundle in Resources */ = {isa = PBXBuildFile; fileRef = CCCC00000000000000000B02 /* BUNDLE.bundle */; };
+		CCCC00000000000000000A03 /* Main.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = CCCC00000000000000000B03 /* Main.storyboard */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		CCCC00000000000000000B01 /* BundleObj.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = BundleObj.swift; sourceTree = "<group>"; };
+		CCCC00000000000000000B02 /* BUNDLE.bundle */ = {isa = PBXFileReference; lastKnownFileType = wrapper.cfbundle; path = BUNDLE.bundle; sourceTree = "<group>"; };
+		CCCC00000000000000000B03 /* Main.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; path = Main.storyboard; sourceTree = "<group>"; };
+		CCCC00000000000000000B04 /* App-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = App-Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		CCCC00000000000000000C01 /* main */ = {
+			isa = PBXGroup;
+			children = (
+				CCCC00000000000000000C02 /* support */,
+			);
+			sourceTree = "<group>";
+		};
+		CCCC00000000000000000C02 /* support */ = {
+			isa = PBXGroup;
+			children = (
+				CCCC00000000000000000C03 /* Extra */,
+			);
+			path = support;
+			sourceTree = "<group>";
+		};
+		CCCC00000000000000000C03 /* Extra */ = {
+			isa = PBXGroup;
+			children = (
+				CCCC00000000000000000B01 /* BundleObj.swift */,
+				CCCC00000000000000000B02 /* BUNDLE.bundle */,
+				CCCC00000000000000000C04 /* Base.lproj */,
+				CCCC00000000000000000B04 /* App-Info.plist */,
+			);
+			path = Extra;
+			sourceTree = "<group>";
+		};
+		CCCC00000000000000000C04 /* Base.lproj */ = {
+			isa = PBXGroup;
+			children = (
+				CCCC00000000000000000B03 /* Main.storyboard */,
+			);
+			path = Base.lproj;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		CCCC00000000000000000D01 /* CollApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CCCC00000000000000000E01;
+			buildPhases = (
+				CCCC00000000000000000D02 /* Sources */,
+				CCCC00000000000000000D03 /* Frameworks */,
+				CCCC00000000000000000D04 /* Resources */,
+			);
+			dependencies = ();
+			name = CollApp;
+			productName = CollApp;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		CCCC00000000000000000E02 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+			};
+			buildConfigurationList = CCCC00000000000000000E03;
+			developmentRegion = en;
+			mainGroup = CCCC00000000000000000C01;
+			targets = (
+				CCCC00000000000000000D01 /* CollApp */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		CCCC00000000000000000D04 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+				CCCC00000000000000000A02 /* BUNDLE.bundle in Resources */,
+				CCCC00000000000000000A03 /* Main.storyboard in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		CCCC00000000000000000D02 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+				CCCC00000000000000000A01 /* BundleObj.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		CCCC00000000000000000E04 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "support/Extra/App-Info.plist";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				PRODUCT_BUNDLE_IDENTIFIER = net.example.collision;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		CCCC00000000000000000E01 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CCCC00000000000000000E04 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CCCC00000000000000000E03 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CCCC00000000000000000E04 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = CCCC00000000000000000E02 /* Project object */;
+}

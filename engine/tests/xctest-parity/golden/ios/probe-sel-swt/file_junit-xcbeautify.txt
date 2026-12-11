@@ -1,0 +1,10 @@
+<testsuites name="Selected tests" tests="4" failures="0">
+    <testsuite name="-[ProbeTests" tests="1" failures="0">
+        <testcase classname="-[ProbeTests" name="AssertionTests testAllPass]" time="<T>" />
+    </testsuite>
+    <testsuite name="SwiftTesting" tests="3" failures="0">
+        <testcase classname="SwiftTesting" name="&quot;A display name&quot;" time="<T>" />
+        <testcase classname="SwiftTesting" name="freeFunction()" time="<T>" />
+        <testcase classname="SwiftTesting" name="second()" time="<T>" />
+    </testsuite>
+</testsuites>

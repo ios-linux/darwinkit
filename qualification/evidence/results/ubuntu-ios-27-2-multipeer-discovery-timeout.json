@@ -1,0 +1,33 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401225123",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401225123/artifacts/15880485120",
+  "outcome": "failed",
+  "runners": "Two iOS guests on one standard Ubuntu x86-64 runner",
+  "ios_simulator_build": "24B8117",
+  "native_framework_linked": true,
+  "native_discovery_callbacks_observed": false,
+  "native_session_started": false,
+  "events": {
+    "host": [
+      {
+        "event": "advertising-requested",
+        "seconds": 0.04146095833334584
+      },
+      {
+        "event": "timed-out",
+        "seconds": 90.06931487499992
+      }
+    ],
+    "join": [
+      {
+        "event": "browse-requested",
+        "seconds": 0.043104874999926324
+      },
+      {
+        "event": "timed-out",
+        "seconds": 90.05309591666673
+      }
+    ]
+  },
+  "other_failure": "The earlier Settings accessibility grep failed. The UIKit apps subsequently installed and the native Multipeer participants both ran to their timers."
+}

@@ -1,0 +1,10 @@
+{
+  "run": "47296011266",
+  "runner": "GitHub-hosted macOS ARM64 xcode-27",
+  "runtime": "iOS 27.2 (24B8117)",
+  "compose_multiplatform": "1.9.3",
+  "compiler_option": "kotlin.native.binary.sourceInfoType=noop",
+  "fixture": "ProbeContent",
+  "positive": {"exit": 0, "case": "probeCounterChangesThroughComposeSemantics", "case_elapsed_milliseconds": 723, "command_wall_seconds": 176.21},
+  "negative": {"exit": 1, "case": "wrongLabelFailsComposeAssertion", "marker": "QUALIFICATION_COMPOSE_UI_NEGATIVE", "case_elapsed_milliseconds": 226, "command_wall_seconds": 26.98}
+}

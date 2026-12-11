@@ -1,0 +1,20 @@
+** TEST BUILD FAILED **
+
+
+The following build commands failed:
+	SwiftCompile normal arm64 <SRC>/XCTestDemo/App.swift (in target 'XCTestDemo' from project 'XCTestDemo')
+	SwiftCompile normal arm64 Compiling\ App.swift <SRC>/XCTestDemo/App.swift (in target 'XCTestDemo' from project 'XCTestDemo')
+	Building project XCTestDemo for testing with scheme XCTestDemo
+(3 failures)
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> elapsed -- Testing started completed.
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- start
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- end
+Testing failed:
+	Cannot convert value of type 'String' to expected argument type 'Int'
+	Cannot find 'noSuchThing' in scope
+
+Failing tests:
+	LogicTests.testDeliberateFailure()
+
+** TEST EXECUTE FAILED **
+

@@ -1,0 +1,122 @@
+{
+  "$defs": {
+    "Entry": {
+      "description": "One request (URLSession) or connection (other stacks)",
+      "properties": {
+        "app": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "<pid>.<n> for a request, <pid>.c<n> for a connection",
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "mock": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "size": {
+          "description": "response body size (connections: bytes in)",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "HTTP status; None while in flight or on a failure before a response",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "ts": {
+          "format": "double",
+          "type": "number"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "app",
+        "pid",
+        "ts",
+        "method",
+        "url",
+        "status",
+        "duration_ms",
+        "size",
+        "error",
+        "mock",
+        "pending"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim net log --json`, MCP net_log json=true: the recorded requests, oldest first",
+  "properties": {
+    "phone": {
+      "type": "string"
+    },
+    "requests": {
+      "items": {
+        "$ref": "#/$defs/Entry"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "total": {
+      "description": "how many matched (MCP `limit` lists the newest ones)",
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "requests",
+    "total"
+  ],
+  "title": "Log",
+  "type": "object"
+}

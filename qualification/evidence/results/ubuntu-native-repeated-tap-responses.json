@@ -1,0 +1,80 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47359397176",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47359397176/artifacts/15853509024"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu x86-64 with x86Sim v0.11.0, patched ui-test-actions and iOS 27.2",
+  "samples": [
+    {
+      "method": "selector",
+      "observed_count": 2,
+      "response_seconds": 0.206614,
+      "observed_state_seconds": 0.265844
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 3,
+      "response_seconds": 0.167289,
+      "observed_state_seconds": 0.233323
+    },
+    {
+      "method": "selector",
+      "observed_count": 4,
+      "response_seconds": 0.249193,
+      "observed_state_seconds": 0.317308
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 5,
+      "response_seconds": 0.170274,
+      "observed_state_seconds": 0.238393
+    },
+    {
+      "method": "selector",
+      "observed_count": 6,
+      "response_seconds": 0.235401,
+      "observed_state_seconds": 0.309801
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 7,
+      "response_seconds": 0.169447,
+      "observed_state_seconds": 0.235423
+    },
+    {
+      "method": "selector",
+      "observed_count": 8,
+      "response_seconds": 0.241415,
+      "observed_state_seconds": 0.305474
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 9,
+      "response_seconds": 0.175151,
+      "observed_state_seconds": 0.232518
+    },
+    {
+      "method": "selector",
+      "observed_count": 10,
+      "response_seconds": 0.232499,
+      "observed_state_seconds": 0.296029
+    },
+    {
+      "method": "coordinates",
+      "observed_count": 11,
+      "response_seconds": 0.170431,
+      "observed_state_seconds": 0.237848
+    }
+  ],
+  "medians": {
+    "selector": {
+      "response_seconds": 0.235401,
+      "observed_state_seconds": 0.305474
+    },
+    "coordinates": {
+      "response_seconds": 0.170274,
+      "observed_state_seconds": 0.235423
+    }
+  }
+}

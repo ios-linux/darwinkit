@@ -1,0 +1,22 @@
+{
+  "run": "47332604061",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47332604061/artifacts/15839939508",
+  "result": "verified",
+  "source_commit": "cbb84378fe9141c1c79afe62bad05bb4f75c832d",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.11.0",
+  "selected_test": {
+    "classname": "QualificationLogicTests.XCTestCounter",
+    "name": "testCounterAdvancesWithXCTest",
+    "time": "0.011"
+  },
+  "junit_case_counts": {
+    "selected": 1,
+    "empty": 0
+  },
+  "selected_engine_exit": 0,
+  "selected_guarded_exit": 0,
+  "empty_engine_exit": 0,
+  "empty_guarded_exit": 1,
+  "raw_engine_failure": "Empty selection still returns exit zero"
+}

@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47477314136",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47477314136/artifacts/15915606833",
+  "qualification": "partial",
+  "host": "Standard GitHub-hosted Ubuntu 24.04 x86-64",
+  "toolchain": "x86Sim v0.11.0 xcbuild and standalone LLVM dsymutil",
+  "release_build_seconds": 62.54,
+  "native_dsym_emitted": false,
+  "standalone_dsym_and_executable_uuid": "4C4C4465-5555-3144-A191-673D81314A48",
+  "standalone_dsym_diagnostic": "warning: no debug symbols in executable (-arch arm64)",
+  "resolved_function": "qualificationIncrement",
+  "resolved_source_line": null,
+  "symbolizer_location": "??:0:0",
+  "guest_execution_exercised": false
+}

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim device delete --json`, MCP sim_delete",
+  "properties": {
+    "freed_bytes": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "left": {
+      "description": "what could not go (the root-owned overlay work folder without `privileged`), with how to remove it",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "phone": {
+      "description": "the device deleted",
+      "type": "string"
+    },
+    "removed": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "stopped": {
+      "description": "it ran and was stopped first",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "stopped",
+    "removed",
+    "freed_bytes"
+  ],
+  "title": "Deleted",
+  "type": "object"
+}

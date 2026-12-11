@@ -1,0 +1,17 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415293567",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415293567/artifacts/15883898917",
+  "qualification": "failed",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "ios_runtime": "27.2 build 24B8117",
+  "ios_listener_verified": "IPv4 loopback bound before Android boot",
+  "ios_listener_launch_and_ready_wall_seconds": 5,
+  "android_api": 35,
+  "android_boot_seconds": 39,
+  "android_apk_install_ms": 2189,
+  "android_activity_launch_ms": 1738,
+  "failed_address": "10.0.2.2",
+  "connect_timeout_ms": 8000,
+  "error": "ENETUNREACH",
+  "validated_rounds": 0
+}

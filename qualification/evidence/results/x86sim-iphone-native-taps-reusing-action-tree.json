@@ -1,0 +1,37 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47420420613",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47420420613/artifacts/15890292589",
+  "qualification": "verified",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64, 4 vCPUs, AMD EPYC 9V74",
+  "runtime": "iOS 27.2 build 24B8117",
+  "device": "iPhone 17 Pro",
+  "first_native_tap_counts": [
+    0,
+    1
+  ],
+  "subsequent_exact_counts": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+  ],
+  "native_element_source_verified_for_each_selector": true,
+  "samples_per_route": 5,
+  "median_authenticated_response_seconds": {
+    "selector": 0.23538,
+    "coordinates": 0.126803
+  },
+  "median_tap_to_observed_state_seconds": {
+    "selector": 0.318011,
+    "coordinates": 0.215015
+  },
+  "baseline_selector_response_seconds": 1.853709,
+  "baseline_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47417637366",
+  "comparison_scope": "One session in each configuration on different processor models. The baseline runner used Intel Xeon 6975P-C."
+}

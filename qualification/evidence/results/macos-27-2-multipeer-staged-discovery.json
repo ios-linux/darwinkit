@@ -1,0 +1,18 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414454919",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47414454919/artifacts/15884892140",
+  "qualification": "partial",
+  "runtime": "iOS 27.2 build 24B8117",
+  "native_discovery_verified": true,
+  "frames": [
+    "room-request:1",
+    "room-state:8",
+    "room-ack:8",
+    "room-confirmed:8"
+  ],
+  "peer_discovery_seconds_after_browse": 1.16043775,
+  "peer_pass_seconds_after_browse": 5.76930979,
+  "both_app_confirmations": true,
+  "screenshot_timeout_seconds_each": 12,
+  "ubuntu_comparison": "Native discovery timed out on the Ubuntu guests in the earlier matched trial."
+}

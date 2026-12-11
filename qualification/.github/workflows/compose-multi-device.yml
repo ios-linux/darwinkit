@@ -1,0 +1,40 @@
+name: Compose concurrent device qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      x86sim_source:
+        description: x86Sim AppImage source
+        type: choice
+        options: [v0.11.0, ios-linux-ci-ghcr, ios-linux-ci]
+        default: v0.11.0
+      x86sim_ghcr_ref:
+        description: GHCR OCI ref for ios-linux-ci-ghcr
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+      x86sim_ci_run:
+        description: Successful ios-linux/x86sim ci.yml run ID for ios-linux-ci
+        type: string
+        default: ''
+      seconds:
+        description: Active interval per concurrent cell in seconds (30–1800)
+        type: string
+        default: '150'
+
+permissions: {}
+
+jobs:
+  concurrent:
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    uses: ./.github/workflows/compose-soak-30m.yml
+    with:
+      concurrent: true
+      x86sim_source: ${{ inputs.x86sim_source }}
+      x86sim_ghcr_ref: ${{ inputs.x86sim_ghcr_ref }}
+      x86sim_ci_run: ${{ inputs.x86sim_ci_run }}
+      seconds: ${{ inputs.seconds }}
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}

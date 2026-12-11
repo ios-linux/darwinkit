@@ -1,0 +1,13 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "xcode_sdk": "27.2",
+  "source_fixture": "fixtures/swiftui/Qualification.xcodeproj",
+  "swift_build": {"version": "6.4.0", "engine_exit": 65, "last_operation": "CreateBuildOperation"},
+  "xcbuild": {
+    "seconds": 54.51,
+    "command_reported": "BUILD SUCCEEDED",
+    "observed": ["Swift compilation", "Info.plist generation"],
+    "executable_assertion": "failed before Mach-O inspection"
+  },
+  "diagnosis": "The fixture had no PBXFrameworksBuildPhase. The pinned xcbuild source schedules a link command only for that phase, and the runner log contained no link step."
+}

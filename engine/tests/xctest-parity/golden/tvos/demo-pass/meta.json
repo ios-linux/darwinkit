@@ -1,0 +1,29 @@
+{
+ "argv": [
+  "xcodebuild",
+  "test-without-building",
+  "-project",
+  "XCTestDemo.xcodeproj",
+  "-scheme",
+  "XCTestDemo",
+  "-destination",
+  "platform=tvOS Simulator,name=xctp-tv",
+  "-derivedDataPath",
+  "<BASE>/dd/tvos/demo-d0cf3fe01597-default",
+  "-resultBundlePath",
+  "<W>/R.xcresult",
+  "-only-testing:XCTestDemoLogicTests/LogicTests/testSort"
+ ],
+ "device_type": "Apple TV 4K (3rd generation)",
+ "env": {},
+ "fixture": "demo",
+ "fixture_hash": "d0cf3fe01597",
+ "macos": "27.0 (26A428)",
+ "normalizer": "e86370c473ca",
+ "platform": "tvos",
+ "refreshed": "2026-11-30",
+ "runtime": "tvOS 27.2 (24K150)",
+ "scenario": "demo-pass",
+ "xcode": "Xcode 27.2 Build version 27B52",
+ "xcresulttool": "xcresulttool version 25407, schema version: 0.5.0 (legacy commands format version: 3.60)"
+}

@@ -1,0 +1,45 @@
+name: Runner inventory
+on:
+  workflow_dispatch:
+    inputs:
+      macos_reference:
+        description: Include the native macOS runner inventory
+        type: boolean
+        default: false
+  push:
+    paths:
+      - .github/workflows/runner-inventory.yml
+      - scripts/diagnostics/runner-inventory.sh
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.macos_reference &&
+          '["ubuntu-24.04","macos-15"]' || '["ubuntu-24.04"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Collect runner inventory
+        env:
+          RUNNER_LABEL: ${{ matrix.runner }}
+        run: bash scripts/diagnostics/runner-inventory.sh | tee "$RUNNER_TEMP/runner-inventory.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: runner-inventory-${{ matrix.runner }}
+          path: ${{ runner.temp }}/runner-inventory.txt
+          if-no-files-found: error
+          retention-days: 14

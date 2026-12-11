@@ -1,0 +1,21 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47436186394",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47436186394/artifacts/15896682510",
+  "qualification": "partial",
+  "runner": "standard ubuntu-24.04 x86_64",
+  "x86sim": "v0.11.0",
+  "sweetpad": "0.1.29",
+  "swift_build": "6.4.0, SweetPad patch 74d32fccebed",
+  "apple_input_preparation": "Private Xcode 27.2 simulator SDK and XCTRunner template were staged on Apple ARM64.",
+  "toolchain_setup_seconds": 775.27,
+  "sweetpad_setup_seconds": 2.19,
+  "build_for_testing_seconds": 0.07,
+  "xcodebuild_exit": 65,
+  "sweetpad_result_events": 1,
+  "build_operation_events": 0,
+  "driver_summary": "building the project: swbuild exited with a non-zero status",
+  "driver_log": "SweetPad state folder, results/Qualification-fea74d3d4e934f47-build.log",
+  "products": 0,
+  "next_trial": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47438996013",
+  "scope": "The top-level structured result identifies a failed child driver. Its separate driver log was absent from this artifact."
+}

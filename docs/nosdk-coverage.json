@@ -1,0 +1,120 @@
+{
+  "schema_version": "1.0",
+  "description": "Machine-readable coverage manifest for ios-on-linux zero-Apple-download nosdk mode vs apple-clt (official Apple CLT MacOSX.sdk) vs xcode-archive (owner XCODE_SDK_TAR_ZST_URL).",
+  "modes": {
+    "nosdk": {
+      "requires_secrets": false,
+      "requires_apple_download": false,
+      "targets": [
+        "arm64-apple-ios-simulator",
+        "arm64-apple-ios",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin"
+      ],
+      "suitable_for": [
+        "SDK-free C99/C11/POSIX Mach-O compilation and linking against libSystem",
+        "Minimal Objective-C ABI codegen against libobjc",
+        "Minimal iOS UIKit/Foundation smoke stubs bundled in x86sim AppImage"
+      ],
+      "not_suitable_for": [
+        "macOS desktop apps using AppKit, Security, ServiceManagement, ApplicationServices, or libbsm",
+        "Full Swift / SwiftUI / UIKit iOS apps (requires Xcode Swift toolchain resources + platform SDKs)",
+        "Rust crates linking Cocoa/CoreFoundation/Security/SystemConfiguration frameworks"
+      ]
+    },
+    "apple-clt": {
+      "requires_secrets": false,
+      "requires_apple_download": true,
+      "requires_opt_in_flag": "accept_apple_clt_license: true",
+      "targets": [
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin"
+      ],
+      "suitable_for": [
+        "Full macOS desktop C / C++ / Objective-C / Objective-C++ / Rust / Tauri / CMake cross-compilation and linking",
+        "All official MacOSX.sdk frameworks (AppKit, Security, ServiceManagement, ApplicationServices, CoreFoundation, Foundation, Metal, IOKit, etc.)",
+        "All official MacOSX.sdk libraries (libSystem.tbd, libbsm.tbd, libobjc.tbd, libc++.tbd, libz.tbd, libsqlite3.tbd)",
+        "Swift (swiftc / SwiftPM) macOS apps with install_swift: true (CLT Swift runtime + matching swift.org Linux swiftc; AppKit/Foundation, @Observable)"
+      ],
+      "not_suitable_for": [
+        "iPhoneOS / iPhoneSimulator builds (CLT package contains MacOSX.sdk only)",
+        "Swift macros without a Linux host plugin (Foundation #Predicate/#Expression, SwiftUI #Preview)"
+      ]
+    },
+    "xcode-archive": {
+      "requires_secrets": true,
+      "secret_name": "XCODE_SDK_TAR_ZST_URL",
+      "requires_apple_download": false,
+      "targets": [
+        "arm64-apple-ios-simulator",
+        "arm64-apple-ios",
+        "aarch64-apple-darwin",
+        "x86_64-apple-darwin"
+      ],
+      "suitable_for": [
+        "Full SwiftPM / SwiftUI / UIKit / Xcodeproj / KMP / Compose Multiplatform iOS & macOS builds",
+        "All iPhoneOS.sdk, iPhoneSimulator.sdk, and MacOSX.sdk frameworks and .tbd stubs",
+        "Full xtool sdk install --slim workflow"
+      ]
+    }
+  },
+  "nosdk_supplement_headers": [
+    "usr/include/Block.h",
+    "usr/include/dlfcn.h",
+    "usr/include/fcntl.h",
+    "usr/include/limits.h",
+    "usr/include/mach-o/dyld.h",
+    "usr/include/pthread.h",
+    "usr/include/stdarg.h",
+    "usr/include/stdbool.h",
+    "usr/include/stddef.h",
+    "usr/include/stdint.h",
+    "usr/include/stdio.h",
+    "usr/include/stdlib.h",
+    "usr/include/string.h",
+    "usr/include/uuid/uuid.h"
+  ],
+  "nosdk_supplement_tbd": [
+    "usr/lib/libSystem.tbd",
+    "usr/lib/libobjc.tbd"
+  ],
+  "x86sim_bundled_nosdk_headers": [
+    "usr/include/Availability.h",
+    "usr/include/AvailabilityMacros.h",
+    "usr/include/TargetConditionals.h",
+    "usr/include/assert.h",
+    "usr/include/ctype.h",
+    "usr/include/dispatch/dispatch.h",
+    "usr/include/errno.h",
+    "usr/include/inttypes.h",
+    "usr/include/math.h",
+    "usr/include/os/log.h",
+    "usr/include/stdio.h",
+    "usr/include/stdlib.h",
+    "usr/include/string.h",
+    "usr/include/sys/cdefs.h",
+    "usr/include/sys/param.h",
+    "usr/include/sys/types.h",
+    "usr/include/time.h",
+    "usr/include/unistd.h",
+    "System/Library/Frameworks/CoreFoundation.framework/Headers/CoreFoundation.h",
+    "System/Library/Frameworks/CoreGraphics.framework/Headers/CoreGraphics.h",
+    "System/Library/Frameworks/CoreMedia.framework/Headers/CoreMedia.h",
+    "System/Library/Frameworks/Foundation.framework/Headers/Foundation.h",
+    "System/Library/Frameworks/SafariServices.framework/Headers/SafariServices.h",
+    "System/Library/Frameworks/UIKit.framework/Headers/UIKit.h",
+    "System/Library/Frameworks/UserNotifications.framework/Headers/UserNotifications.h"
+  ],
+  "frameworks_requiring_full_sdk": {
+    "AppKit": { "macos_route": "apple-clt or xcode-archive", "ios_route": "N/A (macOS only)" },
+    "ApplicationServices": { "macos_route": "apple-clt or xcode-archive", "ios_route": "N/A (macOS only)" },
+    "Security": { "macos_route": "apple-clt or xcode-archive", "ios_route": "xcode-archive" },
+    "ServiceManagement": { "macos_route": "apple-clt or xcode-archive", "ios_route": "N/A (macOS only)" },
+    "SystemConfiguration": { "macos_route": "apple-clt or xcode-archive", "ios_route": "xcode-archive" },
+    "CommonCrypto": { "macos_route": "apple-clt or xcode-archive", "ios_route": "xcode-archive" },
+    "libbsm": { "macos_route": "apple-clt or xcode-archive", "ios_route": "xcode-archive" },
+    "Metal": { "macos_route": "apple-clt or xcode-archive", "ios_route": "xcode-archive" },
+    "SwiftUI": { "macos_route": "xcode-archive", "ios_route": "xcode-archive" },
+    "UIKit_full": { "macos_route": "N/A", "ios_route": "xcode-archive" }
+  }
+}

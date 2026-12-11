@@ -1,0 +1,168 @@
+{
+  "$defs": {
+    "El": {
+      "description": "One element on screen. Frames are in screen points (UIKit's, of the current interface orientation).",
+      "properties": {
+        "app": {
+          "description": "the app (bundle id) whose process draws it",
+          "type": "string"
+        },
+        "container": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "covered": {
+          "description": "under another app's window (iPadOS windowed apps / Stage Manager): not visible, a touch there hits that window",
+          "type": "boolean"
+        },
+        "empty": {
+          "description": "a table / collection view on screen that shows no cell (yet): its rows are usually still loading",
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "focused": {
+          "type": "boolean"
+        },
+        "frame": {
+          "description": "x, y, width, height",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "frame_url": {
+          "description": "web content of an iframe: the frame's URL",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "href": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key": {
+          "description": "what stays the same while the object behind it may not (simax): a table / collection cell's index path\n(\"<list>:<section>.<row>/<role><n>\"), a DOM node's identity (\"dom:<document tag>.<n>\"); refs follow it",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "layer": {
+          "description": "where it is: \"app\", \"system\" (SpringBoard over everything: alerts, banners, Control Center, app switcher),\n\"window\" (SpringBoard's chrome of iPadOS app windows: window controls, resize grabbers, the windows behind),\n\"home\" (home screen, dock, App Library), \"status\" (status bar)",
+          "type": "string"
+        },
+        "more": {
+          "description": "the inspector's extras (SnapOpts::full; simax `more`): language, custom actions, rotors, view / controller\nclass, container path, text font / color / truncation (axinspect.rs, axaudit.rs)"
+        },
+        "ocr": {
+          "description": "text read from the pixels (OCR: ocr.rs), not an accessibility element",
+          "type": "boolean"
+        },
+        "offscreen": {
+          "type": "boolean"
+        },
+        "oid": {
+          "description": "the process-local object (simax's oid): the same object keeps its ref",
+          "type": "string"
+        },
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "rot": {
+          "description": "the interface orientation of its window as a turn of the panel (0, 90, 180, 270; hid::orientation_rot's\nconvention): its frame is in that orientation's coordinates",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "web": {
+          "type": "boolean"
+        },
+        "window": {
+          "description": "the window it is in (class name)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "role",
+        "frame",
+        "app",
+        "pid",
+        "layer",
+        "window",
+        "oid"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim find TARGET --json`: the elements a target matches, best first",
+  "properties": {
+    "elements": {
+      "items": {
+        "$ref": "#/$defs/El"
+      },
+      "type": "array"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "elements"
+  ],
+  "title": "Found",
+  "type": "object"
+}

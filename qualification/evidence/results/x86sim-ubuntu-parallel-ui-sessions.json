@@ -1,0 +1,16 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "device_model": "iPhone 17 Pro",
+  "devices": ["qualification", "qualification-peer"],
+  "peer_home_wait_seconds": 252.29,
+  "peer_install_seconds": 34.19,
+  "two_device_step_seconds": 365,
+  "host_load_one_minute": 17.93,
+  "host_logical_cpus": 4,
+  "each_guest_asserted": ["HTTP loopback authentication", "outside-bundle denial", "native counter 0 to 1", "screenshot"],
+  "driver": "ios_x86sim",
+  "session_exit_codes": {"qualification": 0, "qualification-peer": 0},
+  "scope": "One pair of simultaneous authenticated sessions. Per-request latency and command throughput were not measured."
+}

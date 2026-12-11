@@ -1,0 +1,18 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "graphics": "Mesa llvmpipe",
+  "startup_watchdog_no_frame_seconds": 420,
+  "startup_watchdog_idle_rule": "upstream default",
+  "runtime_fetch_and_unpack_seconds": 242.84,
+  "wait_home_seconds": 194.17,
+  "fixture_install_seconds": 15.18,
+  "fixture_launch_command_seconds": 0.72,
+  "fixture_launch_to_marker_seconds": 4,
+  "fixture_marker": "uikit-app-started",
+  "native_accessibility_tap_seconds": 1.05,
+  "native_ui_test_actions": "passed",
+  "post_tap_snapshot_ms": 400.9
+}

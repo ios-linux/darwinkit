@@ -1,0 +1,1 @@
+[{"attachments":[{"configurationName":"Test Scheme Action","deviceId":"<VAR>","deviceName":"xctp-watch","exportedFileName":"<UUID>.ips","isAssociatedWithFailure":true,"suggestedHumanReadableName":"Crash Log <DATE>.ips","timestamp":"<T>"}],"testIdentifier":"GatedTests/testCrash()","testIdentifierURL":"test://com.apple.xcode/Probe/ProbeTests/GatedTests/testCrash"}]

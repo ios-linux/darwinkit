@@ -1,0 +1,75 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47360345642",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47360345642/artifacts/15855181608"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard macOS ARM64 with AXe and iOS 27.2",
+  "samples": [
+    {
+      "attempt": 1,
+      "previous_process_ids": [
+        3452
+      ],
+      "process_ids": [
+        7291
+      ],
+      "launch_response_seconds": 11.694755,
+      "native_ready_seconds": 11.896528,
+      "verified_tap_seconds_from_launch": 13.404727
+    },
+    {
+      "attempt": 2,
+      "previous_process_ids": [
+        7291
+      ],
+      "process_ids": [
+        8164
+      ],
+      "launch_response_seconds": 11.789133,
+      "native_ready_seconds": 12.036063,
+      "verified_tap_seconds_from_launch": 13.596883
+    },
+    {
+      "attempt": 3,
+      "previous_process_ids": [
+        8164
+      ],
+      "process_ids": [
+        9044
+      ],
+      "launch_response_seconds": 11.594509,
+      "native_ready_seconds": 11.760019,
+      "verified_tap_seconds_from_launch": 13.350934
+    },
+    {
+      "attempt": 4,
+      "previous_process_ids": [
+        9044
+      ],
+      "process_ids": [
+        9799
+      ],
+      "launch_response_seconds": 12.586256,
+      "native_ready_seconds": 12.816648,
+      "verified_tap_seconds_from_launch": 15.132933
+    },
+    {
+      "attempt": 5,
+      "previous_process_ids": [
+        9799
+      ],
+      "process_ids": [
+        10763
+      ],
+      "launch_response_seconds": 12.265653,
+      "native_ready_seconds": 12.471666,
+      "verified_tap_seconds_from_launch": 14.014854
+    }
+  ],
+  "medians": {
+    "launch_response_seconds": 11.789133,
+    "native_ready_seconds": 12.036063,
+    "verified_tap_seconds_from_launch": 13.596883
+  }
+}

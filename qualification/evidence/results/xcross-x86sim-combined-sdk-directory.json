@@ -1,0 +1,10 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "configuration": "xcross iPhone app built on Ubuntu and installed through x86Sim conversion",
+  "signed_runtime_and_sdk_handoff": "passed",
+  "swift_and_llvm_setup": "passed",
+  "error": "mkdir: cannot create directory '/mnt/qualification/tool': Permission denied",
+  "cause": "The Ubuntu workflow assigned ownership of the Xcode.app directory but left its parent owned by root.",
+  "xcross_build_started": false,
+  "device_app_conversion_tested": false
+}

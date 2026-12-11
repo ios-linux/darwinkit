@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47351597063",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47351597063/artifacts/15848809819",
+  "result": "partial",
+  "host": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2",
+  "tap": [
+    156,
+    227
+  ],
+  "selection_source": "tesseract_ocr",
+  "rendered_result": "Extension text mismatched",
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354601267"
+}

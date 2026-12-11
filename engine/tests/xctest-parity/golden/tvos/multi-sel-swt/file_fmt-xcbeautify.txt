@@ -1,0 +1,35 @@
+Resolving Package Graph
+Resolved source packages
+note: Building targets in dependency order
+note: Target dependency graph (6 targets)
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'GammaTests.xctest' started at <DATE>.
+Test Suite 'GammaTests.xctest' passed at <DATE>.
+Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Suite Second started
+Test run started.
+Suite Second passed after <T> seconds
+    ✔ same() (<T> seconds)
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'BetaTests.xctest' started at <DATE>.
+Test Suite 'SharedXCTests' started at <DATE>.
+    ✔ SharedXCTests testShared] (<T> seconds)
+Test Suite 'SharedXCTests' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'BetaTests.xctest' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'AlphaTests.xctest' started at <DATE>.
+Test Suite 'AlphaTests.xctest' passed at <DATE>.
+Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test run started.
+    ✔ shared() (<T> seconds)
+Test session results: <W>/R.xcresult
+Test Succeeded
+Testing started

@@ -1,0 +1,38 @@
+{
+  "foreground_pid": 6118,
+  "assertion_acquired_while_active": true,
+  "commit_delay_seconds": 7.027,
+  "commit_while_in_background": true,
+  "unchanged_pid_and_exact_payload_after_resume": true,
+  "x86sim_native_foreground_verified": true,
+  "events": [
+    {
+      "event": "assertion-acquired",
+      "uptime_seconds": 1021.4219020833334,
+      "application_state": 0
+    },
+    {
+      "event": "entered-background",
+      "uptime_seconds": 1037.4860300833334,
+      "application_state": 2
+    },
+    {
+      "event": "payload-committed",
+      "uptime_seconds": 1044.5129698333335,
+      "application_state": 2
+    },
+    {
+      "event": "active-after-background",
+      "uptime_seconds": 1051.1872644166667,
+      "application_state": 0
+    }
+  ],
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401253278",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47401253278/artifacts/15878906717",
+  "qualification": "verified",
+  "runtime": "iOS 27.2 build 24B8117",
+  "driver": "x86Sim v0.11.0 native accessibility",
+  "owner_app": "org.ioslinuxqualification.reference",
+  "native_id": "qualification-background",
+  "native_label": "Background work resumed"
+}

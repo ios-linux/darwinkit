@@ -1,0 +1,156 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47439340063",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47439340063/artifacts/15899242090",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64, four vCPUs",
+  "configuration": "x86Sim v0.11.0, iOS 27.2 build 24B8117, iPhone 17 Pro, software compositing",
+  "setup": {
+    "app_reinstall_seconds": 20.34,
+    "initial_save_refusal_seconds": 60.17,
+    "followup_save_seconds": 7.51,
+    "stale_device_process": "Device-tagged orphan sleep",
+    "restored_peers": 4,
+    "zram_removed": true
+  },
+  "unique_data_container_path_hashes": 5,
+  "running_devices": 5,
+  "native_checks": {
+    "qualification": {
+      "exit": 0,
+      "directed_primary_tap_expected_native_count": 1,
+      "native_transition": [
+        0,
+        1
+      ],
+      "authenticated": true,
+      "outside_bundle_denied": true,
+      "screenshot_dimensions": [
+        393,
+        852
+      ],
+      "interval": {
+        "earliest_start_utc": "2026-12-04T23:08:02+00:00",
+        "started_utc": "2026-12-04T23:08:02.128641+00:00",
+        "finished_utc": "2026-12-04T23:08:03.445264+00:00",
+        "tap_seconds": 1.13,
+        "screenshot_seconds": 0.1866
+      },
+      "start_and_home_wait_seconds": [
+        0.32,
+        66.08
+      ]
+    },
+    "qualification-peer": {
+      "exit": 0,
+      "directed_primary_tap_expected_native_count": 0,
+      "native_transition": [
+        0,
+        1
+      ],
+      "authenticated": true,
+      "outside_bundle_denied": true,
+      "screenshot_dimensions": [
+        393,
+        852
+      ],
+      "interval": {
+        "earliest_start_utc": "2026-12-04T23:08:02+00:00",
+        "started_utc": "2026-12-04T23:08:02.110583+00:00",
+        "finished_utc": "2026-12-04T23:08:03.555583+00:00",
+        "tap_seconds": 1.203,
+        "screenshot_seconds": 0.2417
+      },
+      "start_and_home_wait_seconds": [
+        0.42,
+        222.58
+      ]
+    },
+    "qualification-third": {
+      "exit": 0,
+      "directed_primary_tap_expected_native_count": 0,
+      "native_transition": [
+        0,
+        1
+      ],
+      "authenticated": true,
+      "outside_bundle_denied": true,
+      "screenshot_dimensions": [
+        393,
+        852
+      ],
+      "interval": {
+        "earliest_start_utc": "2026-12-04T23:08:02+00:00",
+        "started_utc": "2026-12-04T23:08:02.135847+00:00",
+        "finished_utc": "2026-12-04T23:08:03.272344+00:00",
+        "tap_seconds": 0.712,
+        "screenshot_seconds": 0.4231
+      },
+      "start_and_home_wait_seconds": [
+        0.34,
+        152.15
+      ]
+    },
+    "qualification-fourth": {
+      "exit": 0,
+      "directed_primary_tap_expected_native_count": 0,
+      "native_transition": [
+        0,
+        1
+      ],
+      "authenticated": true,
+      "outside_bundle_denied": true,
+      "screenshot_dimensions": [
+        393,
+        852
+      ],
+      "interval": {
+        "earliest_start_utc": "2026-12-04T23:08:02+00:00",
+        "started_utc": "2026-12-04T23:08:02.140149+00:00",
+        "finished_utc": "2026-12-04T23:08:03.540205+00:00",
+        "tap_seconds": 1.16,
+        "screenshot_seconds": 0.2388
+      },
+      "start_and_home_wait_seconds": [
+        0.39,
+        156.17
+      ]
+    },
+    "qualification-fifth": {
+      "exit": 0,
+      "directed_primary_tap_expected_native_count": 0,
+      "native_transition": [
+        0,
+        1
+      ],
+      "authenticated": true,
+      "outside_bundle_denied": true,
+      "screenshot_dimensions": [
+        393,
+        852
+      ],
+      "interval": {
+        "earliest_start_utc": "2026-12-04T23:08:02+00:00",
+        "started_utc": "2026-12-04T23:08:02.133811+00:00",
+        "finished_utc": "2026-12-04T23:08:03.208849+00:00",
+        "tap_seconds": 0.655,
+        "screenshot_seconds": 0.4182
+      },
+      "start_and_home_wait_seconds": [
+        0.5,
+        156.15
+      ]
+    }
+  },
+  "shared_tap_to_state_seconds": 0.648662,
+  "shared_interaction_and_screenshot_seconds": 1.0687,
+  "min_free_admission_mib": 5120,
+  "host_available_mib_at_five": 10459,
+  "slice_memory_charge": {
+    "MemoryPeak": 12884918272,
+    "MemorySwapCurrent": 179658752,
+    "MemoryMax": 13958643712
+  },
+  "colocated_step_seconds": 1059,
+  "occupied_standard_runner_seconds": 2111,
+  "scope": "One saved-template run with the original UIKit fixture."
+}

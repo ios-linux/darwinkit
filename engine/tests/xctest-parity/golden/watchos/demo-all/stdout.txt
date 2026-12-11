@@ -1,0 +1,179 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=watchOS Simulator,name=xctp-watch" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoTests.xctest' started at <DATE>.
+Test Suite 'CalcTests' started at <DATE>.
+Test Case '-[XCTestDemoTests.CalcTests testAdd]' started.
+Test Case '-[XCTestDemoTests.CalcTests testAdd]' passed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testAsyncExpectation]' started.
+Test Case '-[XCTestDemoTests.CalcTests testAsyncExpectation]' passed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testDeliberateFailure]' started.
+<SRC>/XCTestDemoTests/XCTestDemoTests.swift:15: error: -[XCTestDemoTests.CalcTests testDeliberateFailure] : XCTAssertEqual failed: ("4") is not equal to ("5") - deliberate failure
+Test Case '-[XCTestDemoTests.CalcTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testGreeting]' started.
+Test Case '-[XCTestDemoTests.CalcTests testGreeting]' passed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testSkipped]' started.
+<SRC>/XCTestDemoTests/XCTestDemoTests.swift:16: -[XCTestDemoTests.CalcTests testSkipped] : Test skipped - deliberately skipped
+Test Case '-[XCTestDemoTests.CalcTests testSkipped]' skipped (<T> seconds).
+Test Suite 'CalcTests' failed at <DATE>.
+	 Executed 5 tests, with 1 test skipped and 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'HostTests' started at <DATE>.
+Test Case '-[XCTestDemoTests.HostTests testDeliberateThrow]' started.
+<SRC>/XCTestDemoTests/XCTestDemoTests.swift:35: error: -[XCTestDemoTests.HostTests testDeliberateThrow] : failed: caught error: "Oops()"
+Test Case '-[XCTestDemoTests.HostTests testDeliberateThrow]' failed (<T> seconds).
+Test Case '-[XCTestDemoTests.HostTests testRunsInsideHostApp]' started.
+Test Case '-[XCTestDemoTests.HostTests testRunsInsideHostApp]' passed (<T> seconds).
+Test Suite 'HostTests' failed at <DATE>.
+	 Executed 2 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoTests.xctest' failed at <DATE>.
+	 Executed 7 tests, with 1 test skipped and 2 failures (1 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 7 tests, with 1 test skipped and 2 failures (1 unexpected) in <T> (<T>) seconds
+↳ Target Platform: arm64-apple-watchos10.0-simulator
+↳ Testing Library Version: 2403
+↳ intentional late failure
+◇ Suite LateSwiftTests started.
+◇ Test completesQuickly() started.
+◇ Test failsAfterTwentyFiveSeconds() started.
+◇ Test run started.
+✔ Test completesQuickly() passed after <T> seconds.
+✘ Suite LateSwiftTests failed after <T> seconds with 1 issue.
+✘ Test failsAfterTwentyFiveSeconds() failed after <T> seconds with 1 issue.
+✘ Test failsAfterTwentyFiveSeconds() recorded an issue at LateSwiftTests.swift:13:21: Issue recorded
+✘ Test run with 2 tests in 1 suite failed after <T> seconds with 1 issue.
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' started.
+<SRC>/XCTestDemoLogicTests/LogicTests.swift:8: error: -[XCTestDemoLogicTests.LogicTests testDeliberateFailure] : XCTAssertTrue failed - deliberate logic failure
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testNoHostApp]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testNoHostApp]' passed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testSort]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testSort]' passed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testString]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testString]' passed (<T> seconds).
+Test Suite 'LogicTests' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [Default] Running tests...
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoUITests.xctest' started at <DATE>.
+Test Suite 'XCTestDemoUITests' started at <DATE>.
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testDeliberateUIFailure]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.XCTestDemo
+    t = <T>     Launch com.x86sim.test.XCTestDemo
+    t = <T>         Waiting for system app quiescence
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Waiting <T>s for "noSuchButton" Button to exist
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "noSuchButton" Button`
+    t = <T>         Checking existence of `"noSuchButton" Button`
+    t = <T>         Capturing element debug description
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "noSuchButton" Button`
+    t = <T>         Checking existence of `"noSuchButton" Button`
+    t = <T>         Capturing element debug description
+    t = <T>     Checking existence of `"noSuchButton" Button`
+    t = <T> Collecting debug information to assist test failure triage
+    t = <T>     Requesting snapshot of accessibility hierarchy for app with pid <PID>
+<SRC>/XCTestDemoUITests/XCTestDemoUITests.swift:49: error: -[XCTestDemoUITests.XCTestDemoUITests testDeliberateUIFailure] : XCTAssertTrue failed - deliberate UI failure
+    t = <T> Tear Down
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testDeliberateUIFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testIncrement]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.XCTestDemo
+    t = <T>     Launch com.x86sim.test.XCTestDemo
+    t = <T>         Terminate com.x86sim.test.XCTestDemo:<PID>
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Waiting <T>s for "countLabel" StaticText to exist
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "countLabel" StaticText`
+    t = <T>         Checking existence of `"countLabel" StaticText`
+    t = <T> Find the "countLabel" StaticText
+    t = <T> Tap "incrementButton" Button
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "incrementButton" Button
+    t = <T>     Check for interrupting elements affecting "incrementButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Tap "incrementButton" Button
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "incrementButton" Button
+    t = <T>     Check for interrupting elements affecting "incrementButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Find the "countLabel" StaticText
+    t = <T> Tap "resetButton" Button
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "resetButton" Button
+    t = <T>     Check for interrupting elements affecting "resetButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Find the "countLabel" StaticText
+    t = <T> Tear Down
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testIncrement]' passed (<T> seconds).
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testTypeName]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.XCTestDemo
+    t = <T>     Launch com.x86sim.test.XCTestDemo
+    t = <T>         Terminate com.x86sim.test.XCTestDemo:<PID>
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Waiting <T>s for "nameField" TextField to exist
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "nameField" TextField`
+    t = <T>         Checking existence of `"nameField" TextField`
+    t = <T> Tap "nameField" TextField
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "nameField" TextField
+    t = <T>     Check for interrupting elements affecting "nameField" TextField
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Type 'Ada' into "nameField" TextField
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "nameField" TextField
+    t = <T>     Check for interrupting elements affecting "nameField" TextField
+    t = <T>     Synthesize event
+    t = <T>         Get number of matches for: Elements containing elements matching predicate 'hasKeyboardFocus == 1'
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>         Find: Descendants matching type TextField
+    t = <T>         Find: Elements matching predicate '"nameField" IN identifiers'
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>         Find: Descendants matching type TextField
+    t = <T>         Find: Elements matching predicate '"nameField" IN identifiers'
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>         Find: Descendants matching type TextField
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>         Find: Descendants matching type TextField
+    t = <T>         Find: Elements matching predicate '"nameField" IN identifiers'
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>         Find: Descendants matching type TextField
+    t = <T>         Find: Elements matching predicate '"nameField" IN identifiers'
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>         Find: Descendants matching type TextField
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>         Failed: Neither element nor any descendant has keyboard focus. Event dispatch snapshot: TextField, {{2.0, 191.5}, {204.0, 52.5}}, identifier: 'nameField', placeholderValue: 'Name', value: Name
+<build tasks>
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testTypeName]' failed (<T> seconds).
+Test Suite 'XCTestDemoUITests' failed at <DATE>.
+	 Executed 3 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoUITests.xctest' failed at <DATE>.
+	 Executed 3 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 3 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

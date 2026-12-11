@@ -1,0 +1,185 @@
+name: Notarize & Staple macOS Artifact on Linux (rcodesign)
+description: Submit a signed macOS .app (auto-zipped), UDIF .dmg, or flat/product .pkg to Apple's Notary Service and staple the ticket directly on Ubuntu Linux using rcodesign and an App Store Connect API key.
+
+inputs:
+  path:
+    description: Path to signed macOS artifact (.app directory, UDIF .dmg, or .pkg)
+    required: true
+  api_key_p8_base64:
+    description: Base64-encoded App Store Connect API private key (.p8) — never echoed
+    required: true
+  api_key_id:
+    description: App Store Connect API Key ID
+    required: true
+  api_issuer_id:
+    description: App Store Connect API Issuer UUID
+    required: true
+  staple:
+    description: Staple the notarization ticket onto the artifact after Accepted status
+    required: false
+    default: 'true'
+  wait_timeout_minutes:
+    description: Maximum minutes to wait for Apple Notary Service completion
+    required: false
+    default: '30'
+
+outputs:
+  submission_id:
+    description: Apple Notary Service submission UUID
+    value: ${{ steps.notarize.outputs.submission_id }}
+  status:
+    description: Final notarization status (Accepted required for exit code 0)
+    value: ${{ steps.notarize.outputs.status }}
+  stapled:
+    description: Whether the notarization ticket was stapled onto path (true/false)
+    value: ${{ steps.notarize.outputs.stapled }}
+
+runs:
+  using: composite
+  steps:
+    - name: Submit to Apple Notary Service & staple with rcodesign
+      id: notarize
+      shell: bash
+      env:
+        TARGET_PATH: ${{ inputs.path }}
+        API_KEY_P8_B64: ${{ inputs.api_key_p8_base64 }}
+        API_KEY_ID: ${{ inputs.api_key_id }}
+        API_ISSUER_ID: ${{ inputs.api_issuer_id }}
+        STAPLE: ${{ inputs.staple }}
+        WAIT_MINUTES: ${{ inputs.wait_timeout_minutes }}
+      run: |
+        set -euo pipefail
+        umask 077
+
+        # Mask sensitive inputs so they never appear in logs
+        [[ -n "$API_KEY_ID" ]] && echo "::add-mask::$API_KEY_ID"
+        [[ -n "$API_ISSUER_ID" ]] && echo "::add-mask::$API_ISSUER_ID"
+        [[ -n "$API_KEY_P8_B64" ]] && echo "::add-mask::$API_KEY_P8_B64"
+
+        if ! command -v rcodesign >/dev/null 2>&1; then
+          echo "::error::rcodesign not found on PATH. Run ios-linux/ios-on-linux/actions/setup-toolchain@main first."
+          exit 1
+        fi
+        if [[ ! -e "$TARGET_PATH" ]]; then
+          echo "::error::Artifact path not found: $TARGET_PATH"
+          exit 1
+        fi
+        if [[ -z "$API_KEY_P8_B64" || -z "$API_KEY_ID" || -z "$API_ISSUER_ID" ]]; then
+          echo "::error::api_key_p8_base64, api_key_id, and api_issuer_id are all required."
+          exit 1
+        fi
+        if [[ ! "$WAIT_MINUTES" =~ ^[0-9]+$ ]] || (( WAIT_MINUTES < 1 )); then
+          echo "::error::wait_timeout_minutes must be a positive integer."
+          exit 1
+        fi
+
+        # Avoid figment env collision if any caller exported RCODESIGN_BIN
+        unset RCODESIGN_BIN || true
+
+        work_dir=$(mktemp -d "$RUNNER_TEMP/notarize-macos.XXXXXX")
+        chmod 700 "$work_dir"
+        cleanup() {
+          rm -rf -- "$work_dir"
+        }
+        trap cleanup EXIT
+
+        p8_file="$work_dir/AuthKey.p8"
+        key_json="$work_dir/api-key.json"
+        printf '%s' "$API_KEY_P8_B64" | base64 -d > "$p8_file"
+        chmod 600 "$p8_file"
+
+        rcodesign encode-app-store-connect-api-key \
+          --output-path "$key_json" \
+          "$API_ISSUER_ID" \
+          "$API_KEY_ID" \
+          "$p8_file" >/dev/null
+        chmod 600 "$key_json"
+        rm -f "$p8_file"
+
+        # If path is a .app bundle directory, zip it cleanly for notarization submission
+        submit_path="$TARGET_PATH"
+        is_app_dir=false
+        if [[ -d "$TARGET_PATH" && "$TARGET_PATH" == *.app ]]; then
+          is_app_dir=true
+          submit_path="$work_dir/$(basename "$TARGET_PATH").zip"
+          (
+            cd "$(dirname "$TARGET_PATH")"
+            zip -q -r --symlinks "$submit_path" "$(basename "$TARGET_PATH")"
+          )
+        fi
+
+        submit_log="$work_dir/notary-submit.log"
+        submit_args=(
+          notary-submit
+          --api-key-file "$key_json"
+          --wait
+        )
+        # rcodesign --staple works directly on .dmg and .pkg; for zipped .app we staple the .app directory after Accepted
+        if [[ "$STAPLE" == "true" && "$is_app_dir" == "false" ]]; then
+          submit_args+=(--staple)
+        fi
+        submit_args+=("$submit_path")
+
+        set +e
+        timeout "${WAIT_MINUTES}m" rcodesign "${submit_args[@]}" 2>&1 | tee "$submit_log"
+        rc=${PIPESTATUS[0]}
+        set -e
+
+        submission_id=$(python3 -c '
+        import re, sys
+        text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+        for pat in (
+            r"created submission ID:\s*([0-9a-fA-F-]{36})",
+            r"submission(?:\s+ID)?[:=\s]+([0-9a-fA-F-]{36})",
+            r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b",
+        ):
+            m = re.search(pat, text, re.IGNORECASE)
+            if m:
+                print(m.group(1))
+                break
+        ' "$submit_log")
+
+        status=$(python3 -c '
+        import re, sys
+        text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+        m = re.search(r"(?:notarization\s+)?status[:=\s]+(Accepted|Invalid|Rejected|In Progress)", text, re.IGNORECASE)
+        if m:
+            print(m.group(1).title())
+        elif "notarization succeeded" in text.lower() or "accepted" in text.lower():
+            print("Accepted")
+        else:
+            print("Failed")
+        ' "$submit_log")
+
+        stapled="false"
+        if [[ "$rc" -ne 0 || "$status" != "Accepted" ]]; then
+          echo "::error::macOS notarization failed (rc=$rc, status=$status, submission_id=${submission_id:-unknown})."
+          if [[ -n "$submission_id" ]]; then
+            echo "=== Apple Notary Log ($submission_id) ==="
+            rcodesign notary-log --api-key-file "$key_json" "$submission_id" || true
+          fi
+          {
+            echo "submission_id=$submission_id"
+            echo "status=$status"
+            echo "stapled=false"
+          } >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
+
+        if [[ "$STAPLE" == "true" ]]; then
+          if [[ "$is_app_dir" == "true" ]]; then
+            rcodesign staple "$TARGET_PATH"
+          fi
+          stapled="true"
+        fi
+
+        {
+          echo "submission_id=$submission_id"
+          echo "status=$status"
+          echo "stapled=$stapled"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Scrub any leftover notarization temp directory
+      if: always()
+      shell: bash
+      run: rm -rf -- "$RUNNER_TEMP"/notarize-macos.*

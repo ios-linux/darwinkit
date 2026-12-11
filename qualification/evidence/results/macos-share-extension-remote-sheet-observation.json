@@ -1,0 +1,19 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47342422581",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47342422581/artifacts/15846123577",
+  "result": "failed",
+  "package_installed": true,
+  "host_launched": true,
+  "share_sheet_rendered": true,
+  "screenshot": "share-final.png",
+  "screenshot_visible_containing_app": "Qualification",
+  "native_tree_contained_remote_sheet": false,
+  "captured_ax_labels": [
+    "",
+    "Qualification",
+    "Share fixture ready",
+    "Share synthetic sample"
+  ],
+  "extension_selected": false,
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344620512"
+}

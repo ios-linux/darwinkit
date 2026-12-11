@@ -1,0 +1,26 @@
+diff --git a/mobile.py b/mobile.py
+--- a/mobile.py
++++ b/mobile.py
+@@ -3,4 +3,5 @@
+ import json
++import os
+ from shlex import quote
+ import subprocess
+ from uuid import UUID
+@@ -75,4 +76,6 @@
+ def open_simulator(device):
+     udid = selected_simulator(device)
+-    simulator_startup_output("open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", udid)
++    if os.environ.get("UI_TEST_IOS_HEADLESS") != "1":
++        simulator = os.environ.get("UI_TEST_IOS_SIMULATOR_APP", "Simulator")
++        simulator_startup_output("open", "-a", simulator, "--args", "-CurrentDeviceUDID", udid)
+     return udid
+@@ -86,7 +89,7 @@ def selected_simulator(requested):
+         try:
+             udid = str(UUID(requested)).upper()
+             processes = output("xcrun", "simctl", "spawn", udid, "launchctl", "list",
+-                               timeout=18, stderr=subprocess.DEVNULL)
++                               timeout=60, stderr=subprocess.DEVNULL)
+         except (ValueError, OSError, subprocess.SubprocessError):
+             pass
+         else:

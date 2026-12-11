@@ -1,0 +1,11 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "tool_revision": "bdb80c8cb288f839b4ca06f45271f320b7fff1f4",
+  "qualification_revision": "95a066b305f03e910a672d15754429a6f6f60c4a",
+  "execution": "cli-fixture",
+  "loopback_auth": "verified",
+  "outside_bundle": "denied",
+  "driver": "ios_x86sim",
+  "interaction": "Qualification count: 0 -> 1",
+  "real_ios_guest": "pending"
+}

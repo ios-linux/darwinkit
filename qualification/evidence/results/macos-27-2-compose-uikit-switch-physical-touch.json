@@ -1,0 +1,81 @@
+{
+  "qualification": "verified",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47463032817",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47463032817/artifacts/15908777865",
+  "source_revision": "3c16c5680a19e81f4517daad431dd6f472d7c438",
+  "fixture_source_manifest_sha256": "07ef8a168eb3caf6c09536b30852b520639cd1a3d2ef2af678a69be9856d572e",
+  "runner": "Standard macOS ARM64 with Xcode 27.2 build 27B52",
+  "runtime": "iOS 27.2 build 24B8117",
+  "automation_backend": "AXe 2.1.1 one-shot via authenticated ui-test-actions",
+  "job_occupancy_seconds": 775,
+  "samples": [
+    {
+      "compose_label": "Compose switch state off, UIKit events 0",
+      "native_id": "embedded-uikit-switch",
+      "native_role": "switch",
+      "native_subrole": "AXSwitch",
+      "native_switch_value": "0",
+      "physical_hold_ms": null,
+      "observation_ms": 8885.422,
+      "screenshot": {
+        "size": [
+          393,
+          852
+        ],
+        "center_rgb": [
+          223,
+          231,
+          250
+        ],
+        "sha256": "a67d630780b2b45968dc6f186288a6b5fbf5b72bf5f23dbdad03f13b61c12695"
+      }
+    },
+    {
+      "compose_label": "Compose switch state on, UIKit events 1",
+      "native_id": "embedded-uikit-switch",
+      "native_role": "switch",
+      "native_subrole": "AXSwitch",
+      "native_switch_value": "1",
+      "physical_hold_ms": 110,
+      "observation_ms": 4521.263,
+      "screenshot": {
+        "size": [
+          393,
+          852
+        ],
+        "center_rgb": [
+          197,
+          235,
+          201
+        ],
+        "sha256": "bac139406a30dee9b13a6463e6ead0eae2d8d3fea2108bf31cacce576debb005"
+      }
+    },
+    {
+      "compose_label": "Compose switch state off, UIKit events 2",
+      "native_id": "embedded-uikit-switch",
+      "native_role": "switch",
+      "native_subrole": "AXSwitch",
+      "native_switch_value": "0",
+      "physical_hold_ms": 110,
+      "observation_ms": 3727.485,
+      "screenshot": {
+        "size": [
+          393,
+          852
+        ],
+        "center_rgb": [
+          223,
+          231,
+          250
+        ],
+        "sha256": "4dfad41339513f030abe585b1d15ba0c47bb3fd54a02c2c1a44c5d15950dd64d"
+      }
+    }
+  ],
+  "preserved_screenshots": [
+    "evidence/screenshots/macos-27-2-compose-uikit-switch-enabled.png",
+    "evidence/screenshots/macos-27-2-compose-uikit-switch-off-after-touches.png"
+  ],
+  "scope": "The Swift host registered the actual UIKit value-change event. Two 110 ms physical touches changed the native switch value and the Compose state. The initial timing measures native readiness, and the later values measure elapsed time from the start of the touch request to the verified native snapshot."
+}

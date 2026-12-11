@@ -1,0 +1,88 @@
+{
+  "$defs": {
+    "Entry": {
+      "description": "A saved state",
+      "properties": {
+        "created": {
+          "default": 0,
+          "description": "unix seconds",
+          "format": "int64",
+          "type": "integer"
+        },
+        "from": {
+          "default": "",
+          "description": "the device's name, and its folder",
+          "type": "string"
+        },
+        "from_path": {
+          "default": "",
+          "type": "string"
+        },
+        "home_reached": {
+          "default": false,
+          "description": "it had reached its home screen: its copies boot without the first boot's work",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "its folder name",
+          "type": "string"
+        },
+        "model": {
+          "default": "",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "runtime": {
+          "default": "",
+          "type": "string"
+        },
+        "size_mb": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "from",
+        "from_path",
+        "model",
+        "runtime",
+        "home_reached",
+        "created",
+        "id",
+        "path"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim saved list --json`, MCP sim_saved list: the saved device states",
+  "properties": {
+    "saved": {
+      "items": {
+        "$ref": "#/$defs/Entry"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "saved"
+  ],
+  "title": "Saved",
+  "type": "object"
+}

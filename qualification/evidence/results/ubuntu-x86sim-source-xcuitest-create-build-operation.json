@@ -1,0 +1,22 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47429495507",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47429495507/artifacts/15892943818",
+  "qualification": "partial",
+  "source_revision": "179929dc839a2127b00f7f70e91e1bee42a15937",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "x86sim_release": "0.11.0",
+  "xcode_simulator_sdk": "27.2",
+  "xctrunner_template": "retained by SDK setup",
+  "sweetpad": "0.1.29",
+  "swift_build": "6.4.0 with SweetPad patches at 74d32fccebed",
+  "target": "arm64 iOS Simulator",
+  "toolchain_setup_seconds": 772.59,
+  "swift_build_setup_seconds": 2.12,
+  "build_command_seconds": 0.07,
+  "build_exit": 65,
+  "last_build_stage": "CreateBuildOperation",
+  "app_compiled": false,
+  "test_bundle_compiled": false,
+  "test_plan_generated": false,
+  "suite_executed": false
+}

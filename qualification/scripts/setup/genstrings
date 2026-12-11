@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Minimal Apple-compatible genstrings implementation for Linux Xcode/Swift Build phases.
+
+Scans Objective-C/Swift source files for NSLocalizedString / CFCopyLocalizedString
+(and optional -s <routine>) macros and writes UTF-16 .strings files into the -o
+output directory in Apple's genstrings format.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+
+# Match ObjC (@"...") or Swift ("...") string literals, handling escaped quotes/backslashes.
+_STR_LIT = r'@?"((?:[^"\\]|\\.)*)"'
+
+
+def _build_patterns(routines: list[str]) -> list[tuple[re.Pattern[str], str]]:
+    patterns: list[tuple[re.Pattern[str], str]] = []
+    # NSLocalizedStringWithDefaultValue(key, table, bundle, val, comment)
+    patterns.append((
+        re.compile(
+            r"\bNSLocalizedStringWithDefaultValue\s*\(\s*"
+            + _STR_LIT
+            + r"\s*,\s*(?:tableName\s*:\s*)?(?:nil|null|"
+            + _STR_LIT
+            + r")\s*,\s*[^,]+,\s*(?:value\s*:\s*)?"
+            + _STR_LIT
+            + r"\s*,\s*(?:comment\s*:\s*)?(?:nil|null|"
+            + _STR_LIT
+            + r")",
+            re.DOTALL,
+        ),
+        "default_value",
+    ))
+    # NSLocalizedStringFromTableInBundle(key, table, bundle, comment)
+    patterns.append((
+        re.compile(
+            r"\bNSLocalizedStringFromTableInBundle\s*\(\s*"
+            + _STR_LIT
+            + r"\s*,\s*(?:nil|null|"
+            + _STR_LIT
+            + r")\s*,\s*[^,]+,\s*(?:nil|null|"
+            + _STR_LIT
+            + r")",
+            re.DOTALL,
+        ),
+        "from_table",
+    ))
+    # NSLocalizedStringFromTable(key, table, comment)
+    patterns.append((
+        re.compile(
+            r"\bNSLocalizedStringFromTable\s*\(\s*"
+            + _STR_LIT
+            + r"\s*,\s*(?:nil|null|"
+            + _STR_LIT
+            + r")\s*,\s*(?:nil|null|"
+            + _STR_LIT
+            + r")",
+            re.DOTALL,
+        ),
+        "from_table",
+    ))
+    # Swift NSLocalizedString("key", tableName: ..., bundle: ..., value: ..., comment: "...")
+    patterns.append((
+        re.compile(
+            r"\bNSLocalizedString\s*\(\s*"
+            + _STR_LIT
+            + r"(?:\s*,\s*tableName\s*:\s*(?:nil|"
+            + _STR_LIT
+            + r"))?(?:\s*,\s*bundle\s*:\s*[^,)]+)?(?:\s*,\s*value\s*:\s*"
+            + _STR_LIT
+            + r")?\s*,\s*comment\s*:\s*"
+            + _STR_LIT,
+            re.DOTALL,
+        ),
+        "swift_full",
+    ))
+    # Standard 2-arg routine(key, comment)
+    for name in routines:
+        esc = re.escape(name)
+        patterns.append((
+            re.compile(
+                rf"\b{esc}\s*\(\s*"
+                + _STR_LIT
+                + r"\s*,\s*(?:comment\s*:\s*)?(?:nil|null|"
+                + _STR_LIT
+                + r")",
+                re.DOTALL,
+            ),
+            "pair",
+        ))
+    return patterns
+
+
+def _scan_file(
+    path: Path,
+    patterns: list[tuple[re.Pattern[str], str]],
+    tables: dict[str, dict[str, tuple[str, str]]],
+) -> None:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for pat, kind in patterns:
+        for m in pat.finditer(text):
+            if kind == "default_value":
+                key, table, val, comment = m.group(1), m.group(2) or "Localizable", m.group(3), m.group(4) or ""
+            elif kind == "from_table":
+                key, table, comment = m.group(1), m.group(2) or "Localizable", m.group(3) or ""
+                val = key
+            elif kind == "swift_full":
+                key, table, val, comment = m.group(1), m.group(2) or "Localizable", m.group(3) or m.group(1), m.group(4) or ""
+            else:
+                key, comment = m.group(1), m.group(2) or ""
+                table = "Localizable"
+                val = key
+            entries = tables.setdefault(table, {})
+            if key not in entries:
+                entries[key] = (val, comment)
+
+
+def main(argv: list[str]) -> int:
+    out_dir = Path(".")
+    routines = ["NSLocalizedString", "CFCopyLocalizedString"]
+    append = False
+    files: list[Path] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "-o" and i + 1 < len(argv):
+            out_dir = Path(argv[i + 1])
+            i += 2
+        elif arg == "-s" and i + 1 < len(argv):
+            routines.append(argv[i + 1])
+            i += 2
+        elif arg == "-a":
+            append = True
+            i += 1
+        elif arg in ("-u", "-q", "-SwiftUI", "-noPositionalParameters", "-bigEndian", "-littleEndian"):
+            i += 1
+        elif arg in ("-encoding", "-macRoman") and i + 1 < len(argv):
+            i += 2 if arg == "-encoding" else 1
+        elif arg.startswith("-"):
+            i += 1
+        else:
+            files.append(Path(arg))
+            i += 1
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    patterns = _build_patterns(routines)
+    tables: dict[str, dict[str, tuple[str, str]]] = {}
+    for f in files:
+        if f.is_file():
+            _scan_file(f, patterns, tables)
+
+    for table, entries in tables.items():
+        dest = out_dir / f"{table}.strings"
+        lines: list[str] = []
+        for key in sorted(entries):
+            val, comment = entries[key]
+            cmt = comment if comment else "No comment provided by engineer."
+            lines.append(f"/* {cmt} */\n\"{key}\" = \"{val}\";\n\n")
+        payload = "".join(lines)
+        mode = "ab" if append and dest.exists() else "wb"
+        encoded = payload.encode("utf-16-le" if mode == "ab" else "utf-16")
+        with dest.open(mode) as fh:
+            fh.write(encoded)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

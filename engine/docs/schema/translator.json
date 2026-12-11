@@ -1,0 +1,74 @@
+{
+  "$defs": {
+    "Setting": {
+      "properties": {
+        "code_shaping": {
+          "description": "may change translated code: that program runs without the shared pre-translated image",
+          "type": "boolean"
+        },
+        "key": {
+          "description": "without the X86SIM_A64_ prefix (CODECACHE_MB)",
+          "type": "string"
+        },
+        "program": {
+          "description": "a program's file name (SpringBoard, backboardd, an app's executable) or \"*\" for every program",
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "program",
+        "key",
+        "value",
+        "code_shaping"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim translator --json`, MCP sim_translator: a device's translator settings",
+  "properties": {
+    "changed": {
+      "description": "this call changed them",
+      "type": "boolean"
+    },
+    "file": {
+      "description": "<device>/translator.conf",
+      "type": "string"
+    },
+    "needs_restart": {
+      "description": "the running boot predates per-device settings: the change applies after a restart",
+      "type": "boolean"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "running": {
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "settings": {
+      "items": {
+        "$ref": "#/$defs/Setting"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "settings",
+    "file",
+    "running",
+    "changed",
+    "needs_restart"
+  ],
+  "title": "TranslatorInfo",
+  "type": "object"
+}

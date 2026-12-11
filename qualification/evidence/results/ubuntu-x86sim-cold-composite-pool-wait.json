@@ -1,0 +1,28 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447188368",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447188368/artifacts/15902510329",
+  "qualification": "verified",
+  "host": "Standard Ubuntu 24.04 x86-64, four vCPUs",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117 with system Darling",
+  "qualification_patch_sha256": "a67f85931186fcd2418c1db3955b3e9e6abb58dd67403e502cf153b670849d69",
+  "tool_cache_enabled": false,
+  "runtime_from_apple": true,
+  "fresh_preparation_inside_composite": true,
+  "cold_preparation_seconds": 706.376,
+  "saved_device": "ci-base",
+  "base_home_frame_sequence": 6898,
+  "bounded_wait_seconds": 70.088,
+  "before_and_after_wait_cpu_load_1m": [
+    21.77,
+    6.85
+  ],
+  "pool_load_ceiling": "2x the vCPU count",
+  "pool_boot_step_seconds": 149.529,
+  "pool_ready_device": "ci-1",
+  "native_counter": [
+    0,
+    1
+  ],
+  "job_occupancy_seconds": 1133,
+  "screenshot": "evidence/screenshots/ubuntu-27-2-cold-x86sim-pool-native-tap.png"
+}

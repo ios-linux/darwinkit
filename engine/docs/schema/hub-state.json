@@ -1,0 +1,272 @@
+{
+  "$defs": {
+    "AotBrief": {
+      "properties": {
+        "building": {
+          "default": false,
+          "type": "boolean"
+        },
+        "progress": {
+          "default": null
+        }
+      },
+      "required": [
+        "building",
+        "progress"
+      ],
+      "type": "object"
+    },
+    "HubSettings": {
+      "properties": {
+        "aot_auto": {
+          "default": false,
+          "type": "boolean"
+        },
+        "appearance": {
+          "default": "",
+          "type": "string"
+        },
+        "card_w": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        },
+        "channel": {
+          "default": "",
+          "type": "string"
+        },
+        "check_updates": {
+          "default": false,
+          "type": "boolean"
+        },
+        "open_on_start": {
+          "default": false,
+          "type": "boolean"
+        },
+        "sort": {
+          "default": "",
+          "type": "string"
+        },
+        "thumbnails": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "thumbnails",
+        "open_on_start",
+        "card_w",
+        "sort",
+        "check_updates",
+        "channel",
+        "appearance",
+        "aot_auto"
+      ],
+      "type": "object"
+    },
+    "Message": {
+      "properties": {
+        "n": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "n",
+        "text"
+      ],
+      "type": "object"
+    },
+    "Release": {
+      "properties": {
+        "size": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tag": {
+          "default": "",
+          "type": "string"
+        },
+        "url": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tag",
+        "url",
+        "size"
+      ],
+      "type": "object"
+    },
+    "Update": {
+      "properties": {
+        "channel": {
+          "default": "",
+          "type": "string"
+        },
+        "check": {
+          "default": false,
+          "type": "boolean"
+        },
+        "error": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phase": {
+          "default": "",
+          "type": "string"
+        },
+        "progress": {
+          "default": null,
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "release": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Release"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "supported": {
+          "default": false,
+          "type": "boolean"
+        },
+        "version": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "required": [
+        "supported",
+        "version",
+        "check",
+        "channel",
+        "phase",
+        "release",
+        "progress",
+        "error"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "GET /api/hub/state: the hub's state for the page: running devices, messages, the AOT build, updates, setup",
+  "properties": {
+    "account": {
+      "default": false,
+      "description": "the Apple Account may be used here: the local browser, or the owner on their tailnet",
+      "type": "boolean"
+    },
+    "aot": {
+      "$ref": "#/$defs/AotBrief",
+      "default": {
+        "building": false,
+        "progress": null
+      }
+    },
+    "hub": {
+      "$ref": "#/$defs/HubSettings",
+      "default": {
+        "aot_auto": false,
+        "appearance": "",
+        "card_w": 0.0,
+        "channel": "",
+        "check_updates": false,
+        "open_on_start": false,
+        "sort": "",
+        "thumbnails": false
+      }
+    },
+    "local": {
+      "default": false,
+      "type": "boolean"
+    },
+    "memory_mb": {
+      "default": 0.0,
+      "format": "double",
+      "type": "number"
+    },
+    "messages": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Message"
+      },
+      "type": "array"
+    },
+    "n": {
+      "default": 0,
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pools": {
+      "default": false,
+      "type": "boolean"
+    },
+    "running": {
+      "default": 0,
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1,
+      "default": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "setup_needed": {
+      "default": false,
+      "type": "boolean"
+    },
+    "update": {
+      "$ref": "#/$defs/Update",
+      "default": {
+        "channel": "",
+        "check": false,
+        "error": null,
+        "phase": "",
+        "progress": null,
+        "release": null,
+        "supported": false,
+        "version": ""
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "running",
+    "memory_mb",
+    "n",
+    "messages",
+    "aot",
+    "update",
+    "setup_needed",
+    "hub",
+    "local",
+    "account",
+    "pools"
+  ],
+  "title": "HubState",
+  "type": "object"
+}

@@ -1,0 +1,63 @@
+version: 2
+product: PassVault
+bundleID: com.passvault.ios.debug
+host:
+  moduleName: "PassVault"
+  deploymentTarget: "18.5"
+  marketingVersion: "1.0.10"
+  buildVersion: "1017004"
+  sources: ["iosApp/iosApp/PassVaultApp.swift", "iosApp/iosApp/ContentView.swift"]
+  debugSwiftDefines: ["DEBUG"]
+  emitDSYM: true
+  infoPath: "iosApp/iosApp/Info.plist"
+  infoOverrides:
+    CFBundleDisplayName: "PassVault Dev"
+    UIApplicationSupportsIndirectInputEvents: true
+    UISupportedInterfaceOrientations:
+      - "UIInterfaceOrientationPortrait"
+      - "UIInterfaceOrientationLandscapeLeft"
+      - "UIInterfaceOrientationLandscapeRight"
+    UISupportedInterfaceOrientations~ipad:
+      - "UIInterfaceOrientationPortrait"
+      - "UIInterfaceOrientationLandscapeLeft"
+      - "UIInterfaceOrientationLandscapeRight"
+      - "UIInterfaceOrientationPortraitUpsideDown"
+  assetCatalogs: ["iosApp/iosApp/Assets.xcassets"]
+  appIcon: "AppIcon"
+  storyboards: ["iosApp/iosApp/PassVaultLaunchScreen.storyboard"]
+  entitlementsPath: "iosApp/iosApp/iosApp.entitlements"
+  simulatorEntitlementsOverrides:
+    application-identifier: "PVTEST0000.com.passvault.ios.debug"
+    keychain-access-groups:
+      - "PVTEST0000.com.passvault.ios.debug"
+  extraLinkerFlags: ["-map", ".option-a/host-link.map"]
+frameworks:
+  - producer: "gradle"
+    wrapper: ".option-a/gradle-bridge"
+    root: "."
+    module: ":shared"
+    name: "PassVaultShared"
+    linkage: "static"
+    bundleID: "com.passvault.shared"
+    gradleArgs:
+      - ":core:crypto:cinteropRawSodium{GradleTarget}"
+    preLinkTasks:
+      - ":shared:compileKotlin{GradleTarget}"
+    preLinkGradleArgs:
+      - "--max-workers=1"
+    linkGradleArgs:
+      - "--max-workers=1"
+      - "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
+      - "-Pkotlin.native.disableCompilerDaemon=true"
+      - "-Pkotlin.native.jvmArgs=-Xmx5g -XX:ErrorFile=.option-a/passvault-link-%p.log"
+    retryTransientRepoFailures: true
+    composeResourcesTask: ":shared:{gradleTarget}AggregateResources"
+    composeResourcesPath: "shared/build/kotlin-multiplatform-resources/aggregated-resources/{gradleTarget}"
+resources:
+  - iosApp/iosApp/PrivacyInfo.xcprivacy
+  - LICENSE.txt
+  - NOTICE.txt
+  - THIRD_PARTY_NOTICES.md
+  - THIRD_PARTY_LICENSES
+  - iosApp/iosApp/en.lproj
+  - iosApp/iosApp/ar.lproj

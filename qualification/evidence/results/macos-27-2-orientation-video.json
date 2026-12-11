@@ -1,0 +1,104 @@
+{
+  "app_archive_sha256": "dd880136de38be66f90e80ad66758f09209ece41f662fc6665e8950ff45e3d6b",
+  "trials": [
+    {
+      "configuration": "apple-orientation",
+      "run": "47491166848",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47491166848/artifacts/15920781549",
+      "status": "input or orientation errors",
+      "errors": {
+        "compose": "No first green output was verified: [\"Command ['/Users/runner/work/_temp/graphics-probe.AuPlpi/axe', 'tap', '-x', '340', '-y', '81', '--udid', '6AACB8A6-4955-451E-8920-79D38FF943EE'] returned non-zero exit status 1.\"]"
+      }
+    },
+    {
+      "configuration": "apple-orientation",
+      "run": "47491166848",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47491166848/artifacts/15920781549",
+      "mode": "compose",
+      "condition": "orientation"
+    },
+    {
+      "mode": "swiftui",
+      "host": "macos",
+      "method": "bounds from timed screenshot requests plus app witness",
+      "input_route": "AXe coordinate",
+      "first_change_lower_ms": 5.070083,
+      "first_change_upper_ms": 11025.273333,
+      "tap_transport_error": [],
+      "landscape_dimensions": [
+        2622,
+        1206
+      ],
+      "configuration": "apple-orientation",
+      "run": "47491166848",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47491166848/artifacts/15920781549",
+      "condition": "orientation",
+      "video": {
+        "encoded_stream": {
+          "codec_name": "h264",
+          "width": 1206,
+          "height": 2622,
+          "avg_frame_rate": "220800/5987",
+          "duration": "9.978333",
+          "nb_frames": "368"
+        },
+        "distinct_one_hz_samples": 10,
+        "video_pts": {
+          "samples": 368,
+          "span_seconds": 9.976667,
+          "average_events_per_second": 36.68559850699637,
+          "median_one_second_rate": 49,
+          "min_one_second_rate": 1,
+          "max_one_second_rate": 59,
+          "p50_ms": 16.66700000000043,
+          "p95_ms": 56.66700000000002,
+          "p99_ms": 275.00000000000034,
+          "interval_over_25_ms_count": 66,
+          "interval_over_25_ms_pct": 18.0327868852459
+        }
+      }
+    },
+    {
+      "mode": "uikit",
+      "host": "macos",
+      "method": "bounds from timed screenshot requests plus app witness",
+      "input_route": "AXe coordinate",
+      "first_change_lower_ms": 2.216167,
+      "first_change_upper_ms": 3645.298042,
+      "tap_transport_error": [],
+      "landscape_dimensions": [
+        2622,
+        1206
+      ],
+      "configuration": "apple-orientation",
+      "run": "47491166848",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47491166848/artifacts/15920781549",
+      "condition": "orientation",
+      "video": {
+        "encoded_stream": {
+          "codec_name": "h264",
+          "width": 1206,
+          "height": 2622,
+          "avg_frame_rate": "267600/4483",
+          "duration": "14.930000",
+          "nb_frames": "892"
+        },
+        "distinct_one_hz_samples": 15,
+        "video_pts": {
+          "samples": 892,
+          "span_seconds": 14.925,
+          "average_events_per_second": 59.698492462311556,
+          "median_one_second_rate": 59.0,
+          "min_one_second_rate": 44,
+          "max_one_second_rate": 88,
+          "p50_ms": 16.666999999999987,
+          "p95_ms": 25.000000000000135,
+          "p99_ms": 46.66699999999935,
+          "interval_over_25_ms_count": 46,
+          "interval_over_25_ms_pct": 5.162738496071829
+        }
+      }
+    }
+  ],
+  "recording_condition_deltas": []
+}

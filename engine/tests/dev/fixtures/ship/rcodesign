@@ -1,0 +1,25 @@
+#!/bin/bash
+# rcodesign for the ship tests: never reaches Apple. sign: no timestamp server, a pinned signing time,
+# --for-notarization -> the hardened runtime flag (logged to $NOTARY_LOG); notary-submit: logged and
+# answered by FAKE_NOTARY_RC. Everything else runs $X86SIM_TEST_RCODESIGN (not RCODESIGN_*: rcodesign reads those as config).
+real=${X86SIM_TEST_RCODESIGN:?}
+log=${NOTARY_LOG:-/dev/null}
+case "${1:-}" in
+  sign)
+    shift; args=()
+    for a in "$@"; do
+      if [ "$a" = --for-notarization ]; then args+=(--code-signature-flags runtime); echo "sign --for-notarization" >>"$log"; else args+=("$a"); fi
+    done
+    exec "$real" sign --timestamp-url none --signing-time 2026-12-01T00:00:00Z "${args[@]}" ;;
+  notary-submit)
+    shift; line=notary-submit
+    for a in "$@"; do
+      if [ -f "$a" ]; then line="$line <file>"
+      elif [ -d "$a" ]; then line="$line <dir $(basename "$a")>"
+      else line="$line $a"; fi
+    done
+    echo "$line" >>"$log"
+    [ "${FAKE_NOTARY_RC:-0}" = 0 ] && echo "fake notary: accepted; stapled" || echo "fake notary: rejected" >&2
+    exit "${FAKE_NOTARY_RC:-0}" ;;
+  *) exec "$real" "$@" ;;
+esac

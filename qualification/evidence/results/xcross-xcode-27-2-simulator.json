@@ -1,0 +1,33 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "tool": "xcross v2.1.3",
+  "host_swift": "6.4.3",
+  "xcode": "27.2 (27B52)",
+  "darwin_sdk_entries": 22619,
+  "darwin_sdk_import_seconds": 22.07,
+  "compose_setup_seconds": 83.46,
+  "build_command": "xcross compose build --framework --target-platform simulator --verbose",
+  "build_exit_code": 1,
+  "build_rejection_seconds": 0.01,
+  "error": "Compose iOS simulator builds are supported only on macOS.",
+  "separate_iphone_target_run": {
+    "url": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47261461788/job/144801672498",
+    "build_command": "xcross compose build --framework",
+    "build_exit_code": 0,
+    "build_wall_seconds": 602.39,
+    "output": "build/xcross-ios/ComposeProbe.framework/ComposeProbe",
+    "file_format": "static ar archive",
+    "workflow_review": "The file check expected a standalone Mach-O executable. The framework command exited successfully."
+  },
+  "verified_iphone_target": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47264004079",
+    "target": "ios_arm64",
+    "llvm": "Ubuntu LLVM 20",
+    "darwin_sdk_import_seconds": 16.96,
+    "compose_setup_seconds": 73.95,
+    "framework_build_seconds": 597.26,
+    "output": "ComposeProbe.framework",
+    "archive_members_macho_platform": "ios",
+    "previous_retry_failure": "The LLVM tool directory lacked llvm-libtool-darwin."
+  }
+}

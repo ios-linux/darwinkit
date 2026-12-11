@@ -1,0 +1,37 @@
+{
+  "run": "47328474136",
+  "result": "verified",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47328474136/artifacts/15838168578",
+  "source_commit": "e13a1b232153638b5d4b859ec0741c88e71de849",
+  "xtool": "1.24.0",
+  "x86sim": "0.11.0",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "ios": "27.2 (24B8117)",
+  "sdk": "Xcode 27.2",
+  "macos_reference_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47328432130/artifacts/15839495742",
+  "launches": [
+    {
+      "phase": "first",
+      "process_id": 8219,
+      "core_data": {
+        "after": [
+          "launch-1"
+        ],
+        "before": []
+      }
+    },
+    {
+      "phase": "second",
+      "process_id": 8328,
+      "core_data": {
+        "after": [
+          "launch-1",
+          "launch-2"
+        ],
+        "before": [
+          "launch-1"
+        ]
+      }
+    }
+  ]
+}

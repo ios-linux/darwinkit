@@ -1,0 +1,20 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47484209936",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47484209936/artifacts/15918813711",
+  "source_revision": "a72fe6a40bdb017644e047e352ee84febc9cfe09",
+  "host": "Standard GitHub-hosted Ubuntu x86-64",
+  "runtime": "x86Sim v0.11.0 iOS 27.2, iPhone 17 Pro",
+  "swift_build_exit": 0,
+  "string_packaging": "Swift Build CompileXCStrings, after enabling Bubblewrap on the ephemeral runner",
+  "source_manifest_matches_reference": true,
+  "built_and_installed_sha256": {
+    "en.lproj/Localizable.strings": "4d6a0e487cb6059b99460aa840a7b52a6532154e603d1e5365b757f08c74c05c",
+    "fr.lproj/Localizable.strings": "74a2975a01b0acb2bdae6351febaca6c7f8c044e413e43a886e5ef8b1ca39c49"
+  },
+  "installed_foundation_lookup_and_native_labels": {
+    "en": "English catalog ready",
+    "fr": "Catalogue français prêt"
+  },
+  "apple_reference": "evidence/results/macos-ios-27-2-xcode-string-catalog.json",
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-xcode-string-catalog.png"
+}

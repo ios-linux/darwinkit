@@ -1,0 +1,13 @@
+{
+  "run": "47287489025",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "swift": "6.4.3 (swift-6.4.3-RELEASE)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "source_directory": "fixtures/swift-testing",
+  "compiler_diagnostic": "module 'Testing' is in package 'swift_testing' but was built from a non-package interface",
+  "positive_exit": 1,
+  "negative_exit": 1,
+  "tests_executed": 0,
+  "next_change": "Retry with the swift-logic-tests fixture name that resolved the same compiler error on macOS."
+}

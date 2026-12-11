@@ -1,0 +1,25 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47411317646",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47411317646/artifacts/15882364306",
+  "qualification": "failed",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "ios_runtime": "27.2 build 24B8117",
+  "ios_fixture_installed_and_native_tap_verified": true,
+  "android": {
+    "emulator": "37.3.10.0 build 16970787",
+    "api": 35,
+    "image_revision": 9,
+    "kvm_version": 12,
+    "boot_seconds": 54,
+    "original_apk_install_ms": 4787,
+    "original_apk_signature_verified": true
+  },
+  "failing_stage": "Restart the original iOS app as a loopback listener with Android active",
+  "ios_launch_timeout_seconds": 45,
+  "step_exit": 124,
+  "guest_log_timestamp_utc": "2026-12-04T19:58:12.280749Z",
+  "guest_log_observation": "launchd reports PID 4837 exited due to SIGKILL after the explicit terminate-running-process request",
+  "ios_replacement_process_verified": false,
+  "ios_listener_verified": false,
+  "tcp_exchanges_attempted": false
+}

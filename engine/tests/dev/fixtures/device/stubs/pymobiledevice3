@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+. "$RIG/stubs/_log"
+fail() { [ "${S_FAIL:-}" = "$1" ] && exit "${S_RC:-3}"; return 0; }
+case "$1 $2" in
+"lockdown info") fail info; echo '{"ProductVersion": "27.0", "BuildVersion": "24A100", "ChipID": 33088, "UniqueDeviceID": "U1"}' ;;
+"mounter list") [ "${S_MOUNTED:-1}" = 1 ] && echo '[{"ImageSignature": "x", "ImageType": "Personalized"}]' || echo '[]' ;;
+"mounter mount-personalized") fail mount ;;
+"apps list") fail apps; echo "${S_APPS-{\"XTL-AB12.com.example.Demo\": {\"Path\": \"/private/var/containers/Bundle/Application/X/Demo.app\"\}, \"com.other\": {\"Path\": \"/o\"\}\}}" ;;
+"apps install") fail install ;;
+"crash pull") fail crash; mkdir -p "$3"; [ -n "${S_CRASH:-}" ] && cp "$S_CRASH"/*.ips "$3"/ ;;
+"lockdown start-tunnel") echo $$ >"$RIG/tunnel.pid"; echo "Identifier: U1"; echo "RSD Address: fd00::1"; echo "RSD Port: 50123"; exec sleep 600 ;;
+"lockdown remotepairing") mkdir -p "$HOME/.local/share/pymobiledevice3"; python3 -c 'import plistlib,sys; open(sys.argv[1],"wb").write(plistlib.dumps({"private_key": b"k", "remote_unlock_host_key": "h"}))' "$HOME/.local/share/pymobiledevice3/remote_00008140-ABC.plist" ;;
+"developer fetch-symbols") mkdir -p "$4/a/b"; : >"$4/a/b/dyld_shared_cache_arm64e" ;;
+"developer core-device") fail launch ;;
+"developer debugserver")
+  case "$3" in
+  start-server) exec python3 -c '
+import socket, sys, signal, time
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", int(sys.argv[1]))); s.listen()
+print("Started port forwarding", flush=True)
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+time.sleep(600)' "$5" ;;
+  lldb) fail dslldb ;;
+  esac ;;
+"developer dvt")
+  case "$3" in
+  pkill) fail pkill ;;
+  process-id-for-bundle-id) echo "${S_PID:-0}" ;;
+  proclist) echo '[{"pid": 1, "name": "launchd"}, {"pid": 4242, "name": "Demo"}]' ;;
+  launch)
+    if [ "$5" = --suspended ]; then echo "Process launched with pid 4242"; exit 0; fi
+    case "${S_STREAM:-run}" in
+    run) echo "Process launched with pid 4242"; echo "hello from app"; echo "*** Terminating app due to uncaught exception"; exec sleep 600 ;;
+    quiet) echo "Process launched with pid 4243"; exec sleep 600 ;;
+    nopid) echo "Failed to launch process" ; exit 0 ;;
+    fail) echo "boom"; exit 7 ;;
+    esac ;;
+  esac ;;
+esac
+exit 0

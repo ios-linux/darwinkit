@@ -1,0 +1,380 @@
+name: Private x86Sim remote endurance (100 and 1000 actions)
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_model:
+        description: Device profile (dispatch separately to qualify both)
+        type: choice
+        options: ['iPhone 17 Pro', 'iPad mini (A17 Pro)']
+        default: 'iPhone 17 Pro'
+      direct_tap:
+        description: Use direct pixel taps after native AX target resolution
+        type: boolean
+        default: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  A64_BOOTWATCH: '0'
+  A64_DROP: com.apple.PosterBoard
+  X86SIM_OCR: '0'
+  UI_TEST_IOS_X86SIM_OCR: '0'
+  UI_TEST_IOS_X86SIM_DIRECT_TAP: ${{ inputs.direct_tap && '1' || '0' }}
+  UI_TEST_ENDURANCE_MODEL: ${{ inputs.device_model }}
+
+jobs:
+  runtime:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      CI_IMAGE_TAG: ghcr.io/ios-linux/qualification-x86sim-ci:main
+      MIN_X86SIM_REVISION: c6880da8c72a7e7b1418636015287d33168a3ba0
+      QUALIFICATION_IOS_BUILD: '24B8117'
+      DEVICE: qualification
+      X86SIM_CI_DIR: /mnt/x86sim/ci
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: c6880da8c72a7e7b1418636015287d33168a3ba0
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with: &transport-source
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Prepare the Ubuntu runtime runner
+        run: |
+          test "$(uname -m)" = x86_64
+          mkdir -p "$RUNNER_TEMP/runtime-evidence"
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends clang-18 llvm-18 wireguard-tools
+          bash scripts/setup/x86sim-userns.sh
+
+      - name: Resolve and install the checksum-verified main AppImage
+        timeout-minutes: 16
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          if ! digest=$(oras resolve "$CI_IMAGE_TAG"); then
+            printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+            digest=$(oras resolve "$CI_IMAGE_TAG")
+          fi
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          image="${CI_IMAGE_TAG%:*}@$digest"
+          oras manifest fetch "$image" > "$evidence/image-manifest.json"
+          revision=$(jq -er '.annotations["org.opencontainers.image.revision"] |
+            select(test("^[a-f0-9]{40}$"))' "$evidence/image-manifest.json")
+          ancestor=$(gh api "repos/ios-linux/x86sim/compare/$MIN_X86SIM_REVISION...$revision" --jq '.merge_base_commit.sha')
+          if [[ "$ancestor" != "$MIN_X86SIM_REVISION" ]]; then
+            echo "::error::The main AppImage revision $revision predates the mtlvk retirement fix or is on another lineage."
+            exit 1
+          fi
+          unset GH_TOKEN
+          python3 scripts/qualification/run-capabilities-qualify.py install --out "$evidence" \
+            --image "$image" --installer "$PWD/.deps/x86sim/ci/x86sim-ci.sh"
+          rm -f "$X86SIM_CI_DIR/x86sim.AppImage"
+
+      - name: Verify and stage the Apple runtime inputs and simulator SDK
+        timeout-minutes: 15
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          stage=$(mktemp -d /mnt/x86sim/apple-input.XXXXXX)
+          trap 'rm -rf "$stage"' EXIT
+          cd "$stage"
+          bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD" > "$stage/registry.log" 2>&1 ||
+            { echo "::error::Encrypted runtime and SDK store retrieval failed"; exit 1; }
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+          unzip -q artifact.zip XcodeSystemResources.pkg package.sha256 xcode-sdk-input.tar.zst sdk.sha256
+          sha256sum --check package.sha256 sdk.sha256 | tee "$evidence/apple-input.sha256.txt"
+          mkdir -m 700 /mnt/x86sim/Xcode.app
+          tar --warning=no-unknown-keyword --zstd -xf xcode-sdk-input.tar.zst -C /mnt/x86sim/Xcode.app
+          x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+            > "$stage/apple-input.log" 2>&1 ||
+            { echo "::error::Apple simulator support extraction failed"; exit 1; }
+
+      - name: Build the UIKit reference fixture with the staged iPhoneSimulator27.2 SDK
+        timeout-minutes: 5
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          sdk=/mnt/x86sim/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.2.sdk
+          test -d "$sdk"
+          work=$(mktemp -d "$RUNNER_TEMP/uikit-fixture.XXXXXX")
+          trap 'rm -rf "$work" /mnt/x86sim/Xcode.app' EXIT
+          app="$RUNNER_TEMP/Qualification.app"
+          mkdir -p "$app"
+          python3 - "$app/Info.plist" <<'PYTHON'
+          import plistlib
+          from pathlib import Path
+          import sys
+
+          info = plistlib.loads(Path("fixtures/x86sim-uikit/Info.plist").read_bytes())
+          info["UIDeviceFamily"] = [1, 2]
+          Path(sys.argv[1]).write_bytes(plistlib.dumps(info))
+          PYTHON
+          bash scripts/setup/xtool-linker.sh "$work/toolset"
+          clang-18 -target arm64-apple-ios17.0-simulator -isysroot "$sdk" \
+            -iframework "$sdk/System/Library/SubFrameworks" -DQUALIFICATION_UI_REPEATED_TAPS=1 -fobjc-arc \
+            -c fixtures/x86sim-uikit/Main.m -o "$work/Main.o"
+          "$work/toolset/bin/ld64.lld" -arch arm64 -platform_version ios-simulator 17.0 27.2 \
+            -syslibroot "$sdk" -framework Foundation -framework UIKit -lobjc -lSystem -adhoc_codesign \
+            -o "$app/Qualification" "$work/Main.o"
+          llvm-readobj-18 --file-headers --macho-version-min "$app/Qualification" | tee "$evidence/fixture-macho.txt"
+          grep -Eq '^Format: Mach-O arm64[[:space:]]*$' "$evidence/fixture-macho.txt"
+          grep -Eiq '^[[:space:]]*Platform:[[:space:]]*(iossimulator|ios simulator|7)[[:space:]]*$' "$evidence/fixture-macho.txt"
+          sha256sum fixtures/x86sim-uikit/Main.m "$app/Info.plist" "$app/Qualification" > "$evidence/fixture.sha256"
+
+      - name: Fetch the pinned iOS runtime
+        timeout-minutes: 28
+        run: bash scripts/qualification/x86sim-fetch-runtime.sh "$RUNNER_TEMP/runtime-evidence" "$QUALIFICATION_IOS_BUILD"
+
+      - name: Baseline the host kernel fault log
+        id: fault-baseline
+        run: |
+          marker="qualification-endurance-begin-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf '<6>%s\n' "$marker" | sudo -n tee /dev/kmsg >/dev/null
+          sudo -n dmesg --color=never | awk -v m="$marker" 'index($0,m) { seen=1 } END { exit !seen }'
+
+      - name: Boot the guest and install the UIKit fixture
+        timeout-minutes: 17
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          bundled_icd=$(find "$X86SIM_CI_DIR/appimage" -type f -path '*/lavapipe/lvp_icd.json' -print -quit)
+          test -n "$bundled_icd"
+          export VK_DRIVER_FILES="$bundled_icd"
+          x86sim device create --model "$UI_TEST_ENDURANCE_MODEL" --ios "$QUALIFICATION_IOS_BUILD" "$DEVICE"
+          x86sim --phone "$DEVICE" gpu set cpu
+          jq -n --arg model "$UI_TEST_ENDURANCE_MODEL" --arg build "$QUALIFICATION_IOS_BUILD" \
+            --arg revision "$(jq -er '.annotations["org.opencontainers.image.revision"]' "$evidence/image-manifest.json")" \
+            --arg icd_sha256 "$(sha256sum "$bundled_icd" | cut -d' ' -f1)" \
+            '{model:$model,runtime_build:$build,x86sim_revision:$revision,bundled_icd_sha256:$icd_sha256}' \
+            > "$evidence/run-provenance.json"
+          x86sim fidelity "$DEVICE" fast
+          timeout 300 x86sim start "$DEVICE" --wait 120 2>&1 | tee "$evidence/boot.txt"
+          timeout 620 x86sim --phone "$DEVICE" wait home 600 2>&1 | tee "$evidence/home.txt"
+          timeout 60 x86sim --phone "$DEVICE" install "$RUNNER_TEMP/Qualification.app"
+
+      - name: Prepare the host WireGuard identity
+        run: |
+          python3 -m venv "$RUNNER_TEMP/private-relay-venv"
+          "$RUNNER_TEMP/private-relay-venv/bin/python" -m pip --disable-pip-version-check install websockets==15.0.1
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh identity host
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wg-identity-host-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/identity/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Start the pinned private tunnel carrier
+        timeout-minutes: 9
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export PATH="$RUNNER_TEMP/private-relay-venv/bin:$PATH"
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh link host
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wg-relay-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/relay/origin
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Start the x86Sim session on private HTTPS
+        run: bash integrations/ui-test-actions/private-x86sim-endurance-session.sh start
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: private-ios-connection-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/private-x86sim-control/connection.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Confirm checkpoint coverage and the recovered origin counter
+        timeout-minutes: 28
+        run: bash integrations/ui-test-actions/private-x86sim-endurance-session.sh finish
+
+      - name: Detect new kernel renderer faults and OOM kills
+        if: always() && steps.fault-baseline.outcome == 'success'
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          marker="qualification-endurance-begin-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo -n dmesg --color=never > "$RUNNER_TEMP/endurance-kernel.txt"
+          python3 - "$marker" "$RUNNER_TEMP/endurance-kernel.txt" "$evidence/renderer-faults.json" <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import sys
+
+          marker, raw, evidence = sys.argv[1:]
+          _, boundary, tail = Path(raw).read_text(errors="replace").partition(marker)
+          faults = {"renderer": 0, "oom": 0}
+          for line in tail.splitlines():
+              lower = line.lower()
+              if re.search(r"llvmpipe|lavapipe|libvulkan|mtlvk|vulkan|amdgpu|i915", lower) and re.search(
+                  r"segfault|general protection|trap|killed process|device lost|gpu hang|gpu fault|reset", lower
+              ):
+                  faults["renderer"] += 1
+              if re.search(r"out of memory|oom-kill:|oom_reaper:|killed process", lower):
+                  faults["oom"] += 1
+          result = {"marker_retained": bool(boundary), **faults}
+          Path(evidence).write_text(json.dumps(result, indent=2) + "\n")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write(f"Kernel renderer events: {faults['renderer']}, OOM events: {faults['oom']}\n")
+          sys.exit(1 if not boundary or any(faults.values()) else 0)
+          PYTHON
+
+      - name: Stop the guest and remove ephemeral runtime and transport resources
+        if: always()
+        timeout-minutes: 3
+        run: |
+          if [[ -f integrations/ui-test-actions/private-x86sim-endurance-session.sh ]]; then
+            bash integrations/ui-test-actions/private-x86sim-endurance-session.sh cleanup
+          fi
+          if [[ -f .deps/ui-test-actions/verification/transports/cross-host.sh ]]; then
+            (cd .deps/ui-test-actions && bash verification/transports/cross-host.sh cleanup host)
+          fi
+          if command -v x86sim >/dev/null; then
+            timeout 60 x86sim stop "$DEVICE" || true
+          fi
+          if [[ "${X86SIM_RESTORE_USERNS:-0}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          applesim="$X86SIM_APPLESIM"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            /mnt/x86sim/Xcode.app /mnt/x86sim/apple-input.* "$RUNNER_TEMP"/uikit-fixture.*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: remote-endurance-runtime-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/runtime-evidence/host-samples.jsonl
+            ${{ runner.temp }}/runtime-evidence/host-resources.json
+            ${{ runner.temp }}/runtime-evidence/renderer-faults.json
+            ${{ runner.temp }}/runtime-evidence/run-provenance.json
+            ${{ runner.temp }}/runtime-evidence/fixture.sha256
+          if-no-files-found: warn
+          retention-days: 14
+
+  private-controller:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with: *transport-source
+
+      - name: Prepare the controller WireGuard identity
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends wireguard-tools
+          python3 -m venv "$RUNNER_TEMP/private-relay-venv"
+          "$RUNNER_TEMP/private-relay-venv/bin/python" -m pip --disable-pip-version-check install websockets==15.0.1
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh identity peer
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wg-identity-peer-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/identity/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Run both consecutive native counter sequences over WireGuard
+        timeout-minutes: 115
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export PATH="$RUNNER_TEMP/private-relay-venv/bin:$PATH"
+          work="$RUNNER_TEMP/transport-proof"
+          download_until_ready() {
+            local name=$1 destination=$2 deadline=$((SECONDS + $3)) interval=$4
+            while (( SECONDS < deadline )); do
+              if timeout 20 gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$name" -D "$destination" 2>/dev/null; then
+                return 0
+              fi
+              sleep "$interval"
+            done
+            printf 'Timed out waiting for %s\n' "$name" >&2
+            return 1
+          }
+          download_until_ready "wg-relay-$GITHUB_RUN_ATTEMPT" "$work/carrier-ready" 5100 9
+          test -s "$work/carrier-ready/origin"
+          (cd .deps/ui-test-actions && bash verification/transports/cross-host.sh link peer)
+          download_until_ready "private-ios-connection-$GITHUB_RUN_ATTEMPT" "$work/connection" 240 3
+          test -s "$work/connection/connection.json"
+          ping -n -c 2 -w 45 10.204.0.1
+
+          evidence="$RUNNER_TEMP/private-x86sim-observations"
+          PYTHONPATH="$PWD/.deps/ui-test-actions" timeout 24m \
+            python3 -u integrations/ui-test-actions/remote-endurance-client.py \
+            "$work/connection/connection.json" "$work/token" "$evidence"
+
+      - name: Remove controller transport resources
+        if: always()
+        run: |
+          if [[ -f .deps/ui-test-actions/verification/transports/cross-host.sh ]]; then
+            (cd .deps/ui-test-actions && bash verification/transports/cross-host.sh cleanup peer)
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: remote-endurance-controller-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/private-x86sim-observations
+          if-no-files-found: warn
+          retention-days: 14

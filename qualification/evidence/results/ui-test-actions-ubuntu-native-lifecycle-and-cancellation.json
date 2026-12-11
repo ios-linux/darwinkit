@@ -1,0 +1,44 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344482042",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344482042/artifacts/15846179634",
+  "result": "verified",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 (24B8117)",
+  "source_commit": "113486a",
+  "app_state": {
+    "initial": {
+      "id": "org.ioslinuxqualification.reference",
+      "installed": true,
+      "running": true,
+      "process_ids": [
+        5179
+      ]
+    },
+    "stopped": {
+      "id": "org.ioslinuxqualification.reference",
+      "installed": true,
+      "running": false,
+      "process_ids": []
+    },
+    "restarted": {
+      "id": "org.ioslinuxqualification.reference",
+      "installed": true,
+      "running": true,
+      "process_ids": [
+        5589
+      ]
+    }
+  },
+  "missing_element": {
+    "http": 404,
+    "code": "element_not_found",
+    "wall_seconds": 1.947
+  },
+  "cancelled_wait": {
+    "http": 410,
+    "code": "session_ended",
+    "seconds_after_stop": 0.257
+  },
+  "ledger_state_at_cancel": "running",
+  "screenshot": "uita-ios-after.png"
+}

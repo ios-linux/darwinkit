@@ -1,0 +1,16 @@
+{
+  "run": "47309150874",
+  "source_commit": "3ae7c0dc6787b748b04a842e64dfc16d8f9efc64",
+  "runner": "Three distinct GitHub-hosted Ubuntu 24.04 x86-64 runners",
+  "runtime": "iOS 27.2 (24B8117)",
+  "boot_variant": "no-watchdog",
+  "phases": ["boot to home", "install without opening", "verify all distinct runners at the barrier", "launch and interact through authenticated client"],
+  "installed_all_three": true,
+  "readiness_skew_seconds": 219,
+  "jobs": [
+    {"slot": 1, "authenticated_native_counter_transition": "0 -> 1"},
+    {"slot": 2, "failed_operation": "app.launch", "http_status": 503, "failure": "CalledProcessError", "elapsed_seconds": 6.818, "state": "installed, not running"},
+    {"slot": 3, "initial_native_counter": 0, "failed_assertion": "The native tree never reported count 1"}
+  ],
+  "workflow_outcome": "failed"
+}

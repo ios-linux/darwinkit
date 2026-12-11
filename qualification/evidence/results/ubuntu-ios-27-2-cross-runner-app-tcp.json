@@ -1,0 +1,38 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404094190",
+  "host_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404094190/artifacts/15879518142",
+  "client_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404094190/artifacts/15879308245",
+  "outcome": "passed",
+  "runners": "Two distinct standard Ubuntu x86-64 runners",
+  "x86sim": "v0.11.0",
+  "ios_simulator_build": "24B8117",
+  "transport": "Four TCP connections with exact frames through private WireGuard",
+  "verified_listener_scope": "WireGuard IPv4 interface only",
+  "source_sha256": "b625d64017427515884640df1ede232d860db2cf20b34b0b6a961c7f0bf6a02c",
+  "distinct_runner_ids_verified": true,
+  "host_rounds_verified": 4,
+  "client_rounds_verified": 4,
+  "client_samples_ms": [
+    {
+      "round": 1,
+      "connect_and_exchange_ms": 184.37295833336975
+    },
+    {
+      "round": 2,
+      "connect_and_exchange_ms": 182.98545833329172
+    },
+    {
+      "round": 3,
+      "connect_and_exchange_ms": 180.7730416666118
+    },
+    {
+      "round": 4,
+      "connect_and_exchange_ms": 180.58766666661086
+    }
+  ],
+  "median_connect_and_exchange_ms": 181.879,
+  "images": [
+    "evidence/screenshots/ubuntu-ios-overlay-listener.png",
+    "evidence/screenshots/ubuntu-ios-overlay-client.png"
+  ]
+}

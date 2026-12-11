@@ -1,0 +1,13 @@
+{
+  "run": "47287341560",
+  "runner": "GitHub-hosted macOS ARM64 xcode-27",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "source_directory": "fixtures/swift-testing",
+  "compiler_package_name": "swift_testing",
+  "compiler_diagnostic": "module 'Testing' is in package 'swift_testing' but was built from a non-package interface",
+  "positive_build_exit": 65,
+  "negative_build_exit": 65,
+  "tests_executed": 0,
+  "next_change": "Rename the fixture to swift-logic-tests to avoid the Swift Testing package identity."
+}

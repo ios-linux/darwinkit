@@ -1,0 +1,321 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 54;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		EEEE0000000000000000000C /* App.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAA00000000000000000001 /* App.swift */; };
+		EEEE0000000000000000000E /* Helper.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAA00000000000000000002 /* Helper.swift */; };
+		EEEE0000000000000000000D /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AAAA00000000000000000004 /* Assets.xcassets */; };
+		EEEE0000000000000000000F /* Widget.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAA00000000000000000006 /* Widget.swift */; };
+		EEEE00000000000000000010 /* DemoIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = AAAA00000000000000000008 /* DemoIcon.icon */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AAAA00000000000000000001 /* App.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		AAAA00000000000000000002 /* Helper.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = Helper.swift; sourceTree = "<group>"; };
+		AAAA00000000000000000003 /* Unused.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = Unused.swift; sourceTree = "<group>"; };
+		AAAA00000000000000000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AAAA00000000000000000005 /* appent.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = appent.entitlements; sourceTree = "<group>"; };
+		AAAA00000000000000000006 /* Widget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Widget.swift; sourceTree = "<group>"; };
+		AAAA00000000000000000007 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AAAA00000000000000000008 /* DemoIcon.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer; path = DemoIcon.icon; sourceTree = "<group>"; };
+		EEEE00000000000000000008 /* proj.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = proj.xcconfig; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		BBBB00000000000000000001 /* main */ = {
+			isa = PBXGroup;
+			children = (
+				CCCC00000000000000000001 /* src */,
+				CCCC00000000000000000002 /* demo-widget */,
+				CCCC00000000000000000003 /* shared */,
+				AAAA00000000000000000008 /* DemoIcon.icon */,
+				AAAA00000000000000000005 /* appent.entitlements */,
+			);
+			sourceTree = "<group>";
+		};
+		CCCC00000000000000000001 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				AAAA00000000000000000001 /* App.swift */,
+				AAAA00000000000000000002 /* Helper.swift */,
+				AAAA00000000000000000003 /* Unused.swift */,
+				AAAA00000000000000000004 /* Assets.xcassets */,
+			);
+			path = src;
+			sourceTree = "<group>";
+		};
+		CCCC00000000000000000002 /* demo-widget */ = {
+			isa = PBXGroup;
+			children = (
+				AAAA00000000000000000006 /* Widget.swift */,
+				AAAA00000000000000000007 /* Info.plist */,
+			);
+			path = demo-widget;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		CCCC00000000000000000003 /* shared */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (CCCC00000000000000000004 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = shared; sourceTree = "<group>"; };
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		CCCC00000000000000000004 /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				WidgetShared.swift,
+			);
+			target = DDDD0000000000000000000C /* DemoWidget */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
+/* Begin PBXNativeTarget section */
+		DDDD00000000000000000001 /* DemoApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EEEE00000000000000000001;
+			buildPhases = (
+				DDDD00000000000000000002 /* Sources */,
+				DDDD00000000000000000003 /* Frameworks */,
+				DDDD00000000000000000004 /* Resources */,
+			);
+			dependencies = (
+				DDDD0000000000000000000B /* PBXTargetDependency */,
+			);
+			name = DemoApp;
+			packageProductDependencies = (
+				FFFF00000000000000000001 /* Logging */,
+				FFFF00000000000000000002 /* Branchy */,
+				FFFF00000000000000000004 /* Exacty */,
+				FFFF00000000000000000005 /* Legacy */,
+				FFFF00000000000000000006 /* Noversion */,
+				FFFF00000000000000000003 /* DemoLib */,
+			);
+			productName = DemoApp;
+			productType = "com.apple.product-type.application";
+		};
+		DDDD0000000000000000000C /* DemoWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = EEEE00000000000000000011;
+			buildPhases = (
+				DDDD0000000000000000000A /* Sources */,
+			);
+			dependencies = (
+			);
+			name = DemoWidget;
+			productName = DemoWidget;
+			productType = "com.apple.product-type.app-extension";
+		};
+		DDDD0000000000000000000B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DDDD0000000000000000000C /* DemoWidget */;
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		EEEE00000000000000000009 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+			};
+			buildConfigurationList = EEEE00000000000000000007;
+			developmentRegion = en;
+			mainGroup = BBBB00000000000000000001;
+			packageReferences = (
+				EEEE0000000000000000000A /* XCRemoteSwiftPackageReference "swift-log" */,
+				EEEE0000000000000000000B /* XCRemoteSwiftPackageReference "Branchy" */,
+				EEEE00000000000000000014 /* XCRemoteSwiftPackageReference "Exacty" */,
+				EEEE00000000000000000015 /* XCRemoteSwiftPackageReference "Legacy" */,
+				EEEE00000000000000000016 /* XCRemoteSwiftPackageReference "Noversion" */,
+				EEEE00000000000000000013 /* XCLocalSwiftPackageReference "DemoPkg" */,
+			);
+			targets = (
+				DDDD00000000000000000001 /* DemoApp */,
+				DDDD0000000000000000000C /* DemoWidget */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		DDDD00000000000000000004 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+				EEEE0000000000000000000D /* Assets.xcassets in Resources */,
+				EEEE00000000000000000010 /* DemoIcon.icon in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		DDDD0000000000000000000A /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+				EEEE0000000000000000000F /* Widget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DDDD00000000000000000002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+				EEEE0000000000000000000C /* App.swift in Sources */,
+				EEEE0000000000000000000E /* Helper.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		EEEE00000000000000000003 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = EEEE00000000000000000008 /* proj.xcconfig */;
+			buildSettings = {
+				SWIFT_VERSION = "";
+			};
+			name = Release;
+		};
+		EEEE00000000000000000005 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = DemoIcon;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = "Demo App";
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft";
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_PREFIX).demo";
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_UPCOMING_FEATURE_CONCISE_MAGIC_FILE = YES;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		EEEE00000000000000000012 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = demo-widget/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
+				MARKETING_VERSION = 2026.10;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(BUNDLE_PREFIX).demo.widget";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		EEEE00000000000000000011 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EEEE00000000000000000012 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		EEEE00000000000000000001 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EEEE00000000000000000005 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		EEEE00000000000000000007 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EEEE00000000000000000003 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		EEEE0000000000000000000A /* XCRemoteSwiftPackageReference "swift-log" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-log.git";
+			requirement = {
+				kind = upToNextMinorVersion;
+				minimumVersion = 1.5.3;
+			};
+		};
+		EEEE0000000000000000000B /* XCRemoteSwiftPackageReference "Branchy" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://example.com/branchy.git";
+			requirement = {
+				branch = main;
+				kind = branch;
+			};
+		};
+		EEEE00000000000000000014 /* XCRemoteSwiftPackageReference "Exacty" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://example.com/exacty.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.0.3;
+			};
+		};
+		EEEE00000000000000000015 /* XCRemoteSwiftPackageReference "Legacy" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://example.com/legacy.git";
+			requirement = {
+				exactVersion = 2.0.0;
+				kind = exactVersion;
+			};
+		};
+		EEEE00000000000000000016 /* XCRemoteSwiftPackageReference "Noversion" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://example.com/noversion.git";
+			requirement = {
+				kind = exactVersion;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		EEEE00000000000000000013 /* XCLocalSwiftPackageReference "DemoPkg" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = DemoPkg;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		FFFF00000000000000000001 /* Logging */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EEEE0000000000000000000A /* XCRemoteSwiftPackageReference "swift-log" */;
+			productName = Logging;
+		};
+		FFFF00000000000000000002 /* Branchy */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EEEE0000000000000000000B /* XCRemoteSwiftPackageReference "Branchy" */;
+			productName = Branchy;
+		};
+		FFFF00000000000000000004 /* Exacty */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EEEE00000000000000000014 /* XCRemoteSwiftPackageReference "Exacty" */;
+			productName = Exacty;
+		};
+		FFFF00000000000000000005 /* Legacy */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EEEE00000000000000000015 /* XCRemoteSwiftPackageReference "Legacy" */;
+			productName = Legacy;
+		};
+		FFFF00000000000000000006 /* Noversion */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EEEE00000000000000000016 /* XCRemoteSwiftPackageReference "Noversion" */;
+			productName = Noversion;
+		};
+		FFFF00000000000000000003 /* DemoLib */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = EEEE00000000000000000013 /* XCLocalSwiftPackageReference "DemoPkg" */;
+			productName = DemoLib;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = EEEE00000000000000000009 /* Project object */;
+}

@@ -1,0 +1,33 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47471876707",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47471876707/artifacts/15912741766",
+  "qualification": "verified",
+  "host": "Standard GitHub Actions Ubuntu 24.04 x86-64",
+  "toolchain": "xtool 1.24.0, selected iOS simulator SDK 27.2, Linux Swift 6.4.3",
+  "simulator_runtime": "x86Sim v0.11.0 with iOS 27.2 build 24B8117 and iPhone 17 Pro",
+  "host_graphics": "Mesa llvmpipe (LLVM 20.1.2), x86Sim launcher logged Metal for all apps",
+  "source_manifest_sha256": "638c6a21f023a5c0743450dfce64ef548737f17fd42060e1e37c5bf8367b33e3",
+  "apple_reference": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47471918847",
+  "metal": {
+    "stage": "readback",
+    "elapsedSeconds": 6.1234053749999475,
+    "status": "passed",
+    "device": "Apple iOS simulator GPU",
+    "values": [
+      "01234567",
+      "10325476",
+      "23016745",
+      "32107654"
+    ]
+  },
+  "app_macho_reported_sdk": "17.0",
+  "xtool_build_seconds": 64.47,
+  "runtime_fetch_unpack_job_step_seconds": 245,
+  "home_wait_seconds": 208.2,
+  "install_seconds": 15.53,
+  "launch_to_observation_wall_seconds": 17,
+  "job_occupancy_seconds": 764,
+  "matched_apple_metal_seconds": 1.9680667916668426,
+  "ubuntu_to_apple_probe_elapsed_ratio": 3.111,
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-metal-compute.png"
+}

@@ -1,0 +1,41 @@
+name: x86Sim devices cleanup
+description: Collect what the x86Sim devices show (screens, last seconds of video, snapshots, logs), upload it and stop the devices. Run it with `if always()`.
+
+inputs:
+  dir:
+    description: >
+      The artifacts folder. Captures your tests made (x86sim test --capture-on-failure DIR) can be in it already; each
+      running device's capture at the end of the job is added under devices/.
+    default: x86sim-artifacts
+  name:
+    description: The uploaded artifact's name.
+    default: x86sim-artifacts
+  retention-days:
+    description: How long GitHub keeps the upload.
+    default: "14"
+  collect:
+    description: Capture each running device (true) or only upload and stop (false).
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # a composite action has no post step: this is a step of its own, after the tests, with if: always()
+    - name: Capture the devices
+      if: inputs.collect == 'true'
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+      run: '"$GITHUB_ACTION_PATH/../x86sim-ci.sh" collect "$DIR"'
+
+    - name: Upload
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.dir }}
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: ignore
+
+    - name: Stop the devices
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/../x86sim-ci.sh" down'

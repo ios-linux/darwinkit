@@ -1,0 +1,30 @@
+{
+  "qualification": "failed",
+  "failure_class": "apple-point-tap-no-native-state-change",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47461211489",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47461211489/artifacts/15907149875",
+  "source_revision": "a99047632bb176a26ec0b7b2643f862741e5311d",
+  "fixture_source_manifest_sha256": "40f9fa5726fb1da65ea7c68b23041bbfd19c00849d1bdbcb413e8f5315097f19",
+  "runner": "Standard macOS ARM64 with Xcode 27.2 build 27B52",
+  "runtime": "iOS 27.2 build 24B8117",
+  "automation_backend": "AXe 2.1.1 one-shot via authenticated ui-test-actions",
+  "build_install_launch_passed": true,
+  "native_switch": {
+    "id": "embedded-uikit-switch",
+    "role": "switch",
+    "native_subrole": "AXSwitch",
+    "bounds": [24, 118, 51, 31],
+    "before_value": "0",
+    "after_value": "0"
+  },
+  "compose_event_counts": [0, 0],
+  "attempted_action": "Ordinary pointer.click at the center of the native switch bounds",
+  "job_occupancy_seconds": 881,
+  "initial_frame": {
+    "size": [393, 852],
+    "center_rgb": [223, 231, 250],
+    "path": "evidence/screenshots/macos-27-2-compose-embedded-uikit-switch-initial.png",
+    "sha256": "ccbd125a2c06727fc6986be13740e59dd4de96739a2ecff2742997267e20cd44"
+  },
+  "scope": "The first native observation and initial frame passed. The ordinary point tap left both UIKit and Compose unchanged. The next trial uses AXe physical touch and the Swift event bridge."
+}

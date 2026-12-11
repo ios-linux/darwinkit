@@ -1,0 +1,15 @@
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+    ✖ LogicTests testDeliberateFailure], XCTAssertTrue failed - deliberate logic failure
+    ✔ LogicTests testNoHostApp] (<T> seconds)
+    ✔ LogicTests testSort] (<T> seconds)
+    ✔ LogicTests testString] (<T> seconds)
+Test Suite 'LogicTests' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

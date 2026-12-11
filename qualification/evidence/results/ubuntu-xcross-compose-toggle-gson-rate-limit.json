@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47474810349",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47474810349/artifacts/15913627048",
+  "qualification": "failed",
+  "runner": "Standard GitHub Actions Ubuntu 24.04 x86-64",
+  "fixture_manifest_sha256": "07ef8a168eb3caf6c09536b30852b520639cd1a3d2ef2af678a69be9856d572e",
+  "failed_command": "Gradle :shared:dumpIosDeps",
+  "dependency": "com.google.code.gson:gson:2.11.0",
+  "parent_dependency": "org.jetbrains.kotlin:kotlin-build-statistics:2.2.21",
+  "http_status": 429,
+  "attempts": 2,
+  "native_toggle_executed": false,
+  "remediation": "Use Google\u2019s Maven Central mirror for transitive dependencies as well as the original JetBrains groups. The workflow continues to verify the exact source manifest."
+}

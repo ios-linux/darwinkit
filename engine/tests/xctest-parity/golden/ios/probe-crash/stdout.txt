@@ -1,0 +1,36 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:ProbeTests/GatedTests"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> Probe[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+Test Case '-[ProbeTests.GatedTests testAfterGated]' started.
+Test Case '-[ProbeTests.GatedTests testAfterGated]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testCrash]' started.
+<DATE> Probe[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+
+<build tasks>
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+Test Case '-[ProbeTests.GatedTests testFatalError]' started.
+Test Case '-[ProbeTests.GatedTests testFatalError]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testFlaky]' started.
+Test Case '-[ProbeTests.GatedTests testFlaky]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testHang]' started.
+Test Case '-[ProbeTests.GatedTests testHang]' passed (<T> seconds).
+Test Suite 'GatedTests' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

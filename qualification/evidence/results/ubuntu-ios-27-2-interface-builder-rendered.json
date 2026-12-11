@@ -1,0 +1,16 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354783981",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354783981/artifacts/15853724542",
+  "result": "verified",
+  "host": "Standard Ubuntu x86-64 with x86Sim v0.11.0 and iOS 27.2",
+  "build_seconds": 54.66,
+  "install_seconds": 29.07,
+  "installed_resource_sha256_match": true,
+  "native_labels": [
+    "Storyboard decoded",
+    "XIB decoded"
+  ],
+  "ocr_observed_both": true,
+  "capture_time_utc": "2026-12-04T14:56:00Z",
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-interface-builder.png"
+}

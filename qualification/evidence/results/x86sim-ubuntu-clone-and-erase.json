@@ -1,0 +1,22 @@
+{
+  "run": "47297729261",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "clone": {
+    "initial_boot_guard_rejections": 20,
+    "device_tagged_orphan_sleep_pid_released": 3425,
+    "command_seconds_after_release": 4.54,
+    "boot_home_wait_seconds": 96.12,
+    "separate_app_container": true,
+    "original_app_state_retained": true
+  },
+  "erase": {
+    "initial_boot_guard_rejections": 20,
+    "device_tagged_orphan_sleep_pid_released": 13335,
+    "command_seconds_after_release": 6.76,
+    "erased_clone_boot_home_wait_seconds": 184.19,
+    "clone_no_longer_contains_installed_app": true,
+    "original_app_state_retained": true
+  }
+}

@@ -1,0 +1,13 @@
+#!/bin/bash
+# fake flutter: pub get does nothing; assemble copies the prebuilt frameworks into --output (argv logged): the
+# simulator ones for a debug build (Flutter's simulator engine), else the device ones
+here=$(dirname "$(readlink -f "$0")")
+printf '%s\n' "flutter $*" >>"${FAKE_FLUTTER_LOG:-/dev/null}"
+[ "$1" = assemble ] || exit 0
+fw=frameworks
+for a in "$@"; do case $a in --output=*) out=${a#--output=};; -dSplitDebugInfo=*) syms=${a#-dSplitDebugInfo=};; -dBuildMode=debug) fw=frameworks-sim;; esac; done
+mkdir -p "$out" && cp -a "$here/../../$fw/." "$out/"
+mkdir -p "$out/App.framework/flutter_assets" && printf '%s\n' "$@" >"$out/App.framework/flutter_assets/args.txt"
+[ -z "${syms:-}" ] || { mkdir -p "$syms"; echo syms >"$syms/app.ios-arm64.symbols"; }
+command -v xcrun >/dev/null && xcrun --sdk iphoneos --show-sdk-path >/dev/null
+echo "assembled into $out"

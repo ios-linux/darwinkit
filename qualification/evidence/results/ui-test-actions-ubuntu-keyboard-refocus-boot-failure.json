@@ -1,0 +1,22 @@
+{
+  "run": "47309884622",
+  "source_commit": "bf0f351d1a07c2f2d2ecd041cb8e3cfd39c18cfe",
+  "runner": "GitHub-hosted standard Ubuntu x86-64",
+  "x86sim": "0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "boot_variant": "extended-watchdog",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47309884622/artifacts/15828633235",
+  "result": "failed_before_keyboard_test",
+  "bootwatch": {"elapsed_seconds_without_qualifying_lit_frame": 429, "action": "one guest restart", "utc": "2026-12-04T10:00:32Z"},
+  "frame_ring": {
+    "first_observed_utc": "2026-12-04T09:54:18Z",
+    "stalled_sequence": 8902,
+    "same_sequence_first_seen_utc": "2026-12-04T09:57:48Z",
+    "same_sequence_last_seen_utc": "2026-12-04T10:00:26Z",
+    "stalled_frame_dark_fraction": 0.9861626059322034,
+    "first_missing_sample_after_restart_utc": "2026-12-04T10:00:39Z"
+  },
+  "observations": "The ring was present before the restart and carried startup frames. The final dark frame plateaued and the ring disappeared after restart. The job ended before obtaining usable Home or starting the UIKit fixture.",
+  "next_run": "47313263834",
+  "next_boot_variant": "no-watchdog"
+}

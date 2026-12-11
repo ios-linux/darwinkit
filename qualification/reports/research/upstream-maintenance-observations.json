@@ -1,0 +1,422 @@
+{
+  "read_at_utc": "2026-12-05T00:11:50.755343+00:00",
+  "window_start": "2026-09-06T00:00:00Z",
+  "window_end": "2026-12-05T00:00:00Z",
+  "repositories": [
+    {
+      "repository": "xtool-org/xtool",
+      "latest_stable": "1.24.0",
+      "latest_stable_published_at": "2026-10-26T00:18:19Z",
+      "stable_releases": [
+        "1.24.0",
+        "1.23.0",
+        "1.22.2",
+        "1.21.0",
+        "1.20.1",
+        "1.20.0",
+        "1.19.2"
+      ],
+      "prereleases": [
+        "2.0.0-beta.2",
+        "2.0.0-beta.1"
+      ],
+      "default_branch_commit_sample": {
+        "total": 83,
+        "linked_human": 83,
+        "distinct_humans": 17,
+        "largest_human_count": 64
+      },
+      "active_public_workflows": [
+        ".github/workflows/build.yml",
+        ".github/workflows/homebrew.yml",
+        ".github/workflows/integration.yml",
+        "React Native Linux example",
+        ".github/workflows/release.yml",
+        ".github/workflows/swiftlint.yml"
+      ],
+      "issue_sample": {
+        "entries": 8,
+        "responded": 3,
+        "responded_median_hours": 71.09,
+        "evidence": [
+          {
+            "number": 489,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/issues/489"
+          },
+          {
+            "number": 487,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/issues/487"
+          },
+          {
+            "number": 484,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/issues/484"
+          },
+          {
+            "number": 480,
+            "first_non_author_user_seconds": 128022.0,
+            "url": "https://github.com/xtool-org/xtool/issues/480"
+          },
+          {
+            "number": 476,
+            "first_non_author_user_seconds": 255925.0,
+            "url": "https://github.com/xtool-org/xtool/issues/476"
+          },
+          {
+            "number": 463,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/issues/463"
+          },
+          {
+            "number": 457,
+            "first_non_author_user_seconds": 704775.0,
+            "url": "https://github.com/xtool-org/xtool/issues/457"
+          },
+          {
+            "number": 456,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/issues/456"
+          }
+        ]
+      },
+      "pull_request_sample": {
+        "entries": 8,
+        "responded": 3,
+        "responded_median_hours": 15.17,
+        "evidence": [
+          {
+            "number": 492,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/pull/492"
+          },
+          {
+            "number": 491,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/pull/491"
+          },
+          {
+            "number": 490,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/pull/490"
+          },
+          {
+            "number": 488,
+            "first_non_author_user_seconds": 313963.0,
+            "url": "https://github.com/xtool-org/xtool/pull/488"
+          },
+          {
+            "number": 485,
+            "first_non_author_user_seconds": 12173.0,
+            "url": "https://github.com/xtool-org/xtool/pull/485"
+          },
+          {
+            "number": 483,
+            "first_non_author_user_seconds": 54629.0,
+            "url": "https://github.com/xtool-org/xtool/pull/483"
+          },
+          {
+            "number": 482,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/pull/482"
+          },
+          {
+            "number": 481,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/xtool-org/xtool/pull/481"
+          }
+        ]
+      }
+    },
+    {
+      "repository": "x86sim/x86sim",
+      "latest_stable": "v0.11.0",
+      "latest_stable_published_at": "2026-12-04T08:43:11Z",
+      "stable_releases": [
+        "v0.11.0",
+        "v0.10.2",
+        "v0.10.1",
+        "v0.10.0",
+        "v0.9.0",
+        "v0.8.1",
+        "v0.8.0",
+        "v0.7.5",
+        "v0.7.4",
+        "v0.7.3",
+        "v0.7.2",
+        "v0.7.1",
+        "v0.7.0",
+        "v0.6.0",
+        "v0.5.3",
+        "v0.5.2",
+        "v0.5.1",
+        "v0.5.0",
+        "v0.4.0",
+        "v0.3.0",
+        "v0.2.0",
+        "v0.1.1",
+        "v0.1.0"
+      ],
+      "prereleases": [
+        "v0.1.0-pre9",
+        "v0.1.0-pre12",
+        "v0.1.0-pre10",
+        "v0.1.0-pre8",
+        "v0.1.0-pre7",
+        "v0.1.0-pre6",
+        "v0.1.0-pre5",
+        "v0.1.0-pre2",
+        "v0.1.0-pre1"
+      ],
+      "default_branch_commit_sample": {
+        "total": 100,
+        "linked_human": 100,
+        "distinct_humans": 2,
+        "largest_human_count": 98
+      },
+      "active_public_workflows": [
+        "build",
+        "ci-action",
+        "ci",
+        "release"
+      ],
+      "issue_sample": {
+        "entries": 8,
+        "responded": 1,
+        "responded_median_hours": 4.1,
+        "evidence": [
+          {
+            "number": 197,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/issues/197"
+          },
+          {
+            "number": 188,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/issues/188"
+          },
+          {
+            "number": 187,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/issues/187"
+          },
+          {
+            "number": 186,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/issues/186"
+          },
+          {
+            "number": 185,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/issues/185"
+          },
+          {
+            "number": 184,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/issues/184"
+          },
+          {
+            "number": 171,
+            "first_non_author_user_seconds": 14748.0,
+            "url": "https://github.com/x86sim/x86sim/issues/171"
+          },
+          {
+            "number": 166,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/issues/166"
+          }
+        ]
+      },
+      "pull_request_sample": {
+        "entries": 8,
+        "responded": 0,
+        "responded_median_hours": null,
+        "evidence": [
+          {
+            "number": 196,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/pull/196"
+          },
+          {
+            "number": 195,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/pull/195"
+          },
+          {
+            "number": 194,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/pull/194"
+          },
+          {
+            "number": 193,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/pull/193"
+          },
+          {
+            "number": 192,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/pull/192"
+          },
+          {
+            "number": 191,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/pull/191"
+          },
+          {
+            "number": 190,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/pull/190"
+          },
+          {
+            "number": 189,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/x86sim/x86sim/pull/189"
+          }
+        ]
+      }
+    },
+    {
+      "repository": "arxdeus/xcross",
+      "latest_stable": "v2.1.3",
+      "latest_stable_published_at": "2026-11-22T16:06:55Z",
+      "stable_releases": [
+        "v2.1.3",
+        "v2.1.2",
+        "v2.1.1",
+        "v2.1.0",
+        "v2.0.9",
+        "v2.0.8",
+        "v2.0.7",
+        "v2.0.6",
+        "v2.0.5",
+        "v2.0.4",
+        "v2.0.3",
+        "v2.0.2",
+        "v2.0.1",
+        "v2.0.0",
+        "v1.5.1",
+        "v1.5.0",
+        "v1.4.5",
+        "v1.4.4",
+        "v1.4.3",
+        "v1.4.2",
+        "v1.4.1",
+        "v1.4.0"
+      ],
+      "prereleases": [],
+      "default_branch_commit_sample": {
+        "total": 100,
+        "linked_human": 85,
+        "distinct_humans": 8,
+        "largest_human_count": 74
+      },
+      "active_public_workflows": [
+        "AOT run spike",
+        "Architecture",
+        "Integration Tests",
+        "Nix",
+        "Publish xcross to pub.dev",
+        "Release xcross",
+        "Unit Tests",
+        "Warm Darwin SDK cache",
+        "Dependabot Updates",
+        "pages-build-deployment"
+      ],
+      "issue_sample": {
+        "entries": 8,
+        "responded": 2,
+        "responded_median_hours": 15.78,
+        "evidence": [
+          {
+            "number": 191,
+            "first_non_author_user_seconds": 107248.0,
+            "url": "https://github.com/arxdeus/xcross/issues/191"
+          },
+          {
+            "number": 189,
+            "first_non_author_user_seconds": 6384.0,
+            "url": "https://github.com/arxdeus/xcross/issues/189"
+          },
+          {
+            "number": 185,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/issues/185"
+          },
+          {
+            "number": 184,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/issues/184"
+          },
+          {
+            "number": 183,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/issues/183"
+          },
+          {
+            "number": 180,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/issues/180"
+          },
+          {
+            "number": 179,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/issues/179"
+          },
+          {
+            "number": 177,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/issues/177"
+          }
+        ]
+      },
+      "pull_request_sample": {
+        "entries": 8,
+        "responded": 1,
+        "responded_median_hours": 2.77,
+        "evidence": [
+          {
+            "number": 195,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/pull/195"
+          },
+          {
+            "number": 194,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/pull/194"
+          },
+          {
+            "number": 193,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/pull/193"
+          },
+          {
+            "number": 192,
+            "first_non_author_user_seconds": 9977.0,
+            "url": "https://github.com/arxdeus/xcross/pull/192"
+          },
+          {
+            "number": 190,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/pull/190"
+          },
+          {
+            "number": 188,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/pull/188"
+          },
+          {
+            "number": 187,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/pull/187"
+          },
+          {
+            "number": 186,
+            "first_non_author_user_seconds": null,
+            "url": "https://github.com/arxdeus/xcross/pull/186"
+          }
+        ]
+      }
+    }
+  ]
+}

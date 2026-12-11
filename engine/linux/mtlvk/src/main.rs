@@ -1,0 +1,522 @@
+//! mtlvk: the native Linux half of x86Sim's Metal stand-in for the iOS simulator.
+//!
+//! metalhostd (a Darling process running Apple's MTLSimImplementation over our MTLDevice classes) connects
+//! here over a Unix socket and forwards Metal objects and command buffers in the VKMTL protocol
+//! (host/metalhostd/vkmtl_proto.h). mtlvk executes them on Vulkan through metal2vulkan-runtime. Buffer memory is
+//! shared without copying: metalhostd passes the memfd behind each MTLBuffer (Darling syscall 599) and
+//! mtlvk maps it and imports the pages into Vulkan (VK_EXT_external_memory_host).
+//!
+//! Usage: mtlvk [socket path]      (default: var/run/mtlvk.sock, relative to the repo root)
+//!        mtlvk selftest           (memfd import, clear, blits on this GPU; no Darling needed)
+//!        mtlvk selftest-compute [metallib]  (stage 4: kernels of tests/metal/shaders/probe.metallib)
+//!        mtlvk --list-gpus   (every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes; gpus.rs)
+
+mod bufstate;
+mod conn;
+mod gpus;
+mod hang;
+mod memstat;
+mod proto;
+mod udmabuf;
+
+use metal2vulkan_runtime::Device;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixListener;
+
+pub const DEFAULT_SOCKET: &str = "var/run/mtlvk.sock";
+
+extern "C" fn on_usr1(_: libc::c_int) {
+    conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The tests' device: [`open_device_with`] with surface diagnostics off.
+#[cfg(test)]
+pub fn open_device() -> Result<(Device, gpus::Gpu), String> {
+    open_device_with(
+        #[cfg(feature = "surface-diag")]
+        false,
+    )
+}
+
+/// The device mtlvk serves every phone on, among the Vulkan devices above metal2vulkan-runtime's floor:
+/// MTLVK_DEVICE_ID's (a GPU's "<deviceUUID>,<vendor>:<device>", or "cpu" for lavapipe; gpus.rs), else MTLVK_DEVICE=<n>'s
+/// (the n-th, in the loader's order), else a discrete GPU, an integrated one, the first, a CPU device last.
+///
+/// Dropped with the new runtime (metal2vulkan-runtime 0.2, upstream's rewrite): the old runtime's x86Sim RAM 2 options.
+/// - Ray tracing withheld: the new runtime enables only the floor's extensions and those the consumer names
+///   (`DeviceOptions::extensions`); it never asks for VK_KHR_acceleration_structure / ray_query, so NVIDIA's
+///   libnvidia-rtcore stays out without a knob (MTLVK_RAYTRACING is gone).
+/// - METAL2VULKAN_QUEUES=8: the new runtime takes one VkQueue for its work and a second for presenting, not the
+///   family's 16.
+/// - The in-memory memo (MTLVK_MEMO_MB): the new runtime keeps the last 1,024 compiled contents by its own rule, and
+///   its lowerings on disk in `pipeline_cache_dir` (MTLVK_PIPELINE_CACHE, default $XDG_CACHE_HOME/metal2vulkan-rt;
+///   MTLVK_PIPELINE_CACHE_MB caps the lowerings, default the runtime's 128).
+fn disable_timestamps_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
+    match env_val {
+        Some("0") => true,
+        Some("1") => false,
+        _ => gpu_kind == "cpu",
+    }
+}
+
+fn texture_pool_bytes_for(env_val: Option<&str>) -> u64 {
+    env_val.and_then(|v| v.parse::<u64>().ok()).unwrap_or(128).saturating_mul(1 << 20)
+}
+
+fn group_run_nanos_for(_gpu_kind: &str, env_val: Option<&str>) -> u64 {
+    env_val
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0)
+        .saturating_mul(1_000_000)
+}
+
+fn prefer_general_layout_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
+    match env_val {
+        Some("1") => true,
+        Some("0") => false,
+        _ => gpu_kind == "cpu",
+    }
+}
+
+/// Nice value applied to `llvmpipe-*` software-rasterizer worker threads on CPU devices so
+/// unprivileged `darlingserver` and foreground app UI/XPC threads keep scheduling priority over
+/// background tile shading (MTLVK_LLVMPIPE_NICE, default 5 on CPU devices; 0 disables).
+fn llvmpipe_nice_for(gpu_kind: &str, env_val: Option<&str>) -> Option<i32> {
+    match env_val {
+        Some("0") => None,
+        Some(v) => v.parse::<i32>().ok().filter(|&n| (1..=19).contains(&n)),
+        None => (gpu_kind == "cpu").then_some(5),
+    }
+}
+
+/// Default `LP_NUM_THREADS` cap for llvmpipe on small (3–4 vCPU) runners so software-rasterizer
+/// worker threads leave 1 vCPU unpreempted for foreground app, compositor, and darlingserver IPC.
+/// Honors an explicit `LP_NUM_THREADS`; `MTLVK_LP_NUM_THREADS=0` disables auto-capping.
+fn llvmpipe_threads_for(ncpus: usize, lp_env: Option<&str>, mtlvk_env: Option<&str>) -> Option<usize> {
+    if lp_env.is_some() {
+        return None;
+    }
+    match mtlvk_env {
+        Some("0") => None,
+        Some(v) => v.parse::<usize>().ok().filter(|&n| n >= 1),
+        None => (3..=4).contains(&ncpus).then_some(ncpus - 1),
+    }
+}
+
+fn tune_llvmpipe_threads() {
+    let ncpus = std::thread::available_parallelism().map(usize::from).unwrap_or(0);
+    let lp_env = std::env::var("LP_NUM_THREADS").ok();
+    let mtlvk_env = std::env::var("MTLVK_LP_NUM_THREADS").ok();
+    if let Some(n) = llvmpipe_threads_for(ncpus, lp_env.as_deref(), mtlvk_env.as_deref()) {
+        std::env::set_var("LP_NUM_THREADS", n.to_string());
+    }
+}
+
+fn renice_llvmpipe_workers(nice: i32) -> usize {
+    let mut updated = 0usize;
+    let Ok(rd) = std::fs::read_dir("/proc/self/task") else { return 0 };
+    for entry in rd.flatten() {
+        let Ok(tid) = entry.file_name().to_string_lossy().parse::<libc::id_t>() else { continue };
+        let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) else { continue };
+        if comm.trim_end().starts_with("llvmpipe") {
+            // SAFETY: raising a thread's own nice value (1..=19) requires no privileges.
+            if unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, nice) } == 0 {
+                updated += 1;
+            }
+        }
+    }
+    updated
+}
+
+fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Result<(Device, gpus::Gpu), String> {
+    use metal2vulkan_runtime::{DeviceOptions, Instance};
+    gpus::prepare_loader(false);
+    let instance = Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
+    let mut physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
+    let mut all = gpus::describe(instance.raw().1, &physical);
+    for (p, g) in physical.iter().zip(&all) {
+        if let Err(e) = p.check() {
+            eprintln!("mtlvk: a Vulkan device below the runtime's floor: {} ({}): {e:?}", g.name, g.kind);
+        }
+    }
+    let want = gpus::want();
+    let Some((pick, note)) = gpus::pick(&all, &want) else {
+        return Err("no Vulkan device above metal2vulkan-runtime's floor".into());
+    };
+    if let Some(n) = note {
+        eprintln!("mtlvk: {n}");
+    }
+    let gpu = all.swap_remove(pick);
+    eprintln!("mtlvk: GPU {} ({}, {}, {}) id {} [asked: {want}]", gpu.name, gpu.kind, gpu.driver, gpu.pci(), gpu.uuid);
+    let physical = physical.swap_remove(pick);
+    #[cfg(feature = "surface-diag")]
+    let mut o = DeviceOptions::with_surface_diagnostics(surface_diag);
+    #[cfg(not(feature = "surface-diag"))]
+    let mut o = DeviceOptions::default();
+    let dir = std::env::var_os("MTLVK_PIPELINE_CACHE").map(std::path::PathBuf::from).or_else(|| {
+        let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache")))?;
+        Some(base.join("metal2vulkan-rt"))
+    });
+    if dir.as_deref().is_some_and(|d| d.as_os_str() != "0") {
+        o.pipeline_cache_dir = dir;
+    }
+    o.pipeline_cache_cap = std::env::var("MTLVK_PIPELINE_CACHE_MB").ok().and_then(|v| v.parse::<u64>().ok()).map(|mb| mb << 20);
+    o.disable_timestamps = disable_timestamps_for(
+        gpu.kind,
+        std::env::var("MTLVK_TIMESTAMPS").ok().as_deref(),
+    );
+    if o.disable_timestamps {
+        eprintln!("mtlvk: GPU timestamps disabled (MTLVK_TIMESTAMPS=0 or CPU device)");
+    }
+    o.texture_pool_bytes = texture_pool_bytes_for(std::env::var("MTLVK_TEXTURE_POOL_MB").ok().as_deref());
+    if o.texture_pool_bytes > 0 {
+        eprintln!("mtlvk: Private 2D texture pool {} MiB (MTLVK_TEXTURE_POOL_MB)", o.texture_pool_bytes >> 20);
+    }
+    o.group_run_nanos = group_run_nanos_for(
+        gpu.kind,
+        std::env::var("MTLVK_GROUP_RUN_MS").ok().as_deref(),
+    );
+    if o.group_run_nanos > 0 {
+        eprintln!("mtlvk: queue group-run budget {} ms (MTLVK_GROUP_RUN_MS)", o.group_run_nanos / 1_000_000);
+    }
+    o.prefer_general_layout = prefer_general_layout_for(
+        gpu.kind,
+        std::env::var("MTLVK_GENERAL_LAYOUT").ok().as_deref(),
+    );
+    if o.prefer_general_layout {
+        eprintln!("mtlvk: VK_IMAGE_LAYOUT_GENERAL home/transfer layout enabled (MTLVK_GENERAL_LAYOUT or CPU device)");
+    }
+    let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
+    conn::grant_indices(&device)?;
+    Ok((device, gpu))
+}
+
+/// x86Sim RAM 2/8/14: every MTLVK_TRIM_EVERY seconds (default 5; 0 = never), give back what this process holds and
+/// does not use: clean file pages (MTLVK_FILETRIM, memstat::FileTrim) and glibc's free arena pages (malloc_trim, after
+/// a quiet tick and at least every minute).
+///
+/// x86Sim RAM 8: compiled contents (compute kernels and render pipelines, with their VkPipelines) no pipeline state's
+/// creation looked up for MTLVK_PIPELINE_IDLE seconds (default 300; 0 = never) are forgotten from the device's map
+/// (`Device::forget_idle_contents`, x86Sim's addition to the new runtime): the map keeps the last 1,024 for the
+/// device's life otherwise, those of every app that ended among them. Each goes once no live state holds it.
+///
+/// Dropped with the old runtime: Device::trim_idle (spare command pools reset with RELEASE_RESOURCES or destroyed,
+/// spare descriptor pools released). The new runtime records into at most 64 idle pools and keeps one descriptor set
+/// for every pipeline; after a boot and nine apps NVIDIA's command memory (memstat nvctl-small) stayed at 21 MB, where
+/// the old runtime's spares grew it to 126 MB.
+fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
+    let every = std::env::var("MTLVK_TRIM_EVERY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0);
+    if every <= 0.0 {
+        return;
+    }
+    let log = std::env::var_os("MTLVK_MEMSTATS").is_some();
+    let file_trim_mb = std::env::var("MTLVK_FILETRIM").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(8);
+    let pipeline_idle = std::env::var("MTLVK_PIPELINE_IDLE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(300.0);
+    let pipeline_idle = (pipeline_idle > 0.0).then(|| std::time::Duration::from_secs_f64(pipeline_idle));
+    let _ = std::thread::Builder::new().name("trim".into()).spawn(move || {
+        let mut last_malloc_trim = std::time::Instant::now();
+        let mut ft = memstat::FileTrim::new(file_trim_mb << 10);
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs_f64(every));
+            if let Some(nice) = llvmpipe_nice {
+                let _ = renice_llvmpipe_workers(nice);
+            }
+            let mut quiet = false;
+            if let Some(idle) = pipeline_idle {
+                let forgotten = device.forget_idle_contents(idle);
+                if forgotten > 0 {
+                    quiet = true;
+                    if log {
+                        eprintln!("mtlvk trim: {forgotten} idle compiled contents forgotten");
+                    }
+                }
+            }
+            if file_trim_mb > 0 {
+                if let Some((before, after)) = ft.tick(every) {
+                    quiet = true;
+                    if log {
+                        eprintln!("mtlvk trim: file pages {} -> {} MB", before >> 10, after >> 10);
+                    }
+                }
+            }
+            // glibc keeps freed pages of its arenas (an app's pipelines and command logs, gone with it); give back
+            // the whole free pages after a quiet trim and at least every minute.
+            if quiet || last_malloc_trim.elapsed().as_secs() >= 60 {
+                last_malloc_trim = std::time::Instant::now();
+                // SAFETY: plain libc call.
+                let malloc = unsafe { libc::malloc_trim(0) != 0 };
+                if log {
+                    eprintln!("mtlvk trim: malloc_trim {malloc}");
+                }
+            }
+        }
+    });
+}
+
+/// Client connections being served (metalhostd's, one per phone process that renders).
+static CONNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct ConnGuard;
+impl ConnGuard {
+    fn new() -> Self {
+        CONNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ConnGuard
+    }
+}
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        CONNS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Darlingservers (one per running phone) whose environment names `sock` as their phone's mtlvk.
+fn phone_users(sock: &str) -> usize {
+    let want = format!("X86SIM_MTLVK_SOCKET={sock}");
+    // Load 1: also a path naming the same socket through another root (a symlinked var dir), compared resolved
+    let canon = |p: &std::path::Path| -> Option<std::path::PathBuf> { std::fs::canonicalize(p).ok().or_else(|| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?))) };
+    let mine = canon(std::path::Path::new(sock));
+    let same = |kv: &[u8]| kv == want.as_bytes() || kv.strip_prefix(b"X86SIM_MTLVK_SOCKET=").is_some_and(|v| mine.is_some() && canon(std::path::Path::new(std::ffi::OsStr::from_bytes(v))) == mine);
+    let rd = |p: &std::path::Path, f: &str| std::fs::read(p.join(f)).unwrap_or_default();
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|e| rd(&e.path(), "comm") == b"darlingserver\n").filter(|e| rd(&e.path(), "environ").split(|b| *b == 0).any(same)).count()
+}
+
+/// x86Sim RAM 5: an mtlvk lives as long as its phones. Every stop path (launcher GUI, x86sim-aot, the boot's
+/// stop, a phone that crashed or was restarted onto another mtlvk) used to have to find and end it, and a
+/// shared one whose last phone stopped through a path that did not look (or a phone that moved to a new mtlvk) stayed
+/// up for good (~250-600 MB). Now mtlvk ends itself once it has had no client connection and no running phone naming
+/// its socket (a darlingserver's X86SIM_MTLVK_SOCKET) for MTLVK_IDLE_EXIT seconds (default 30; 0 = never; a boot's
+/// darlingserver exists ~1 s after mtlvk, and a restart's new darlingserver names the socket before its old one is
+/// gone or within seconds). The socket is unlinked first, so a boot that looks for it starts a fresh mtlvk.
+fn start_idle_exit(sock: String, #[cfg(feature = "surface-diag")] diag_device: Option<Device>) {
+    let secs = std::env::var("MTLVK_IDLE_EXIT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(30.0);
+    if secs <= 0.0 {
+        return;
+    }
+    let ino = |p: &str| std::fs::metadata(p).ok().map(|m| std::os::unix::fs::MetadataExt::ino(&m));
+    let mine = ino(&sock);
+    let _ = std::thread::Builder::new().name("idle-exit".into()).spawn(move || {
+        let mut idle_since = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if CONNS.load(std::sync::atomic::Ordering::SeqCst) > 0 || phone_users(&sock) > 0 {
+                idle_since = std::time::Instant::now();
+                continue;
+            }
+            if idle_since.elapsed().as_secs_f64() < secs {
+                continue;
+            }
+            // another mtlvk may have taken the path over: leave its socket alone
+            if mine.is_some() && ino(&sock) == mine {
+                let _ = std::fs::remove_file(&sock);
+                // its buffer state too (bufstate.rs): the launcher reads it as this helper's while the file is there
+                let _ = std::fs::remove_file(format!("{sock}.state"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if CONNS.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+                eprintln!("mtlvk: no phone and no connection for {secs} s: exiting (MTLVK_IDLE_EXIT)");
+                #[cfg(feature = "surface-diag")]
+                if let Some(device) = &diag_device {
+                    device.log_surface_diagnostics(true);
+                }
+                std::process::exit(0);
+            }
+        }
+    });
+}
+
+/// x86Sim RAM 8: glibc malloc for a long-lived process whose driver compiles. NVIDIA's compiler takes large
+/// short-lived blocks on the threads that make pipelines, beside the pipelines' small long-lived objects; glibc
+/// raises its mmap threshold to each large block freed (up to 32 MB), so later ones came from the arenas and left
+/// them holed around the long-lived objects (after a gate run: 110 MB free in the arenas, malloc_trim returning
+/// little). A fixed threshold (MTLVK_MMAP_THRESHOLD KiB, default 256; 0 = glibc's dynamic one) keeps large blocks
+/// in their own mappings, returned at free; MTLVK_ARENA_MAX (default 4; 0 = glibc's 8 per core) bounds the arenas
+/// the many short-lived threads (one per off-class compile, the pool's) spread over.
+fn tune_malloc() {
+    let env = |k: &str, d: i32| std::env::var(k).ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(d);
+    let threshold = env("MTLVK_MMAP_THRESHOLD", 256);
+    let arenas = env("MTLVK_ARENA_MAX", 4);
+    // SAFETY: plain libc calls, before any other thread starts.
+    unsafe {
+        if threshold > 0 {
+            libc::mallopt(libc::M_MMAP_THRESHOLD, threshold << 10);
+        }
+        if arenas > 0 {
+            libc::mallopt(libc::M_ARENA_MAX, arenas);
+        }
+    }
+}
+
+/// A selftest's verdict on stdout and as the exit code.
+fn exit_with(what: &str, r: Result<(), String>) -> ! {
+    match r {
+        Ok(()) => {
+            println!("{what}: PASS");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            println!("{what}: FAIL: {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
+fn main() {
+    tune_malloc();
+    tune_llvmpipe_threads();
+    // x86Sim Speed 7: SIGUSR1 -> per-connection object counts on stderr (next request)
+    // SAFETY: the handler only bumps an atomic.
+    unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    let arg = std::env::args().nth(1);
+    if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
+        std::process::exit(match gpus::list() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("mtlvk: {e}");
+                1
+            }
+        });
+    }
+    #[cfg(feature = "surface-diag")]
+    let surface_diag = std::env::var_os("MTLVK_SURFACE_DIAG").is_some_and(|v| v == "1");
+    let device_result = open_device_with(
+        #[cfg(feature = "surface-diag")]
+        surface_diag,
+    );
+    let (device, gpu) = match device_result {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("mtlvk: no Vulkan device: {e}");
+            std::process::exit(1);
+        }
+    };
+    let (name, registry) = conn::device_identity(&device);
+    eprintln!("mtlvk: device {name} (registryID {registry:#x})");
+    if arg.as_deref() == Some("selftest-compute") {
+        let path = std::env::args().nth(2).unwrap_or_else(|| "tests/metal/shaders/probe.metallib".into());
+        let data = std::fs::read(&path).unwrap_or_else(|e| {
+            eprintln!("mtlvk: {path}: {e}");
+            std::process::exit(1);
+        });
+        exit_with("mtlvk selftest-compute", conn::selftest_compute(&device, &data));
+    }
+    if arg.as_deref() == Some("selftest") {
+        exit_with("mtlvk selftest", conn::selftest(&device));
+    }
+    let llvmpipe_nice = llvmpipe_nice_for(gpu.kind, std::env::var("MTLVK_LLVMPIPE_NICE").ok().as_deref());
+    if let Some(nice) = llvmpipe_nice {
+        let n = renice_llvmpipe_workers(nice);
+        eprintln!("mtlvk: llvmpipe worker nice +{nice} enabled ({n} threads reniced at init, MTLVK_LLVMPIPE_NICE)");
+    }
+    hang::start(device.clone());
+    memstat::start(device.clone());
+    start_trim(device.clone(), llvmpipe_nice);
+    let path = arg.unwrap_or_else(|| DEFAULT_SOCKET.to_string());
+    let _ = std::fs::remove_file(&path);
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    gpus::record(&path, &gpu);
+    let listener = UnixListener::bind(&path).unwrap_or_else(|e| {
+        eprintln!("mtlvk: bind {path}: {e}");
+        std::process::exit(1);
+    });
+    eprintln!("mtlvk: listening on {path}");
+    bufstate::init(&path, &name);
+    start_idle_exit(
+        path.clone(),
+        #[cfg(feature = "surface-diag")]
+        surface_diag.then(|| device.clone()),
+    );
+    let is_cpu = gpu.kind == "cpu";
+    for (n, stream) in listener.incoming().enumerate() {
+        match stream {
+            Ok(s) => {
+                let device = device.clone();
+                // counted until the thread ends, a panic included (the guard drops on unwind or if spawn fails)
+                let guard = ConnGuard::new();
+                std::thread::Builder::new()
+                    .name(format!("conn{n}"))
+                    .spawn(move || {
+                        let _g = guard;
+                        conn::serve(
+                            n,
+                            device,
+                            is_cpu,
+                            s,
+                            #[cfg(feature = "surface-diag")]
+                            surface_diag,
+                        )
+                    })
+                    .ok();
+            }
+            Err(e) => eprintln!("mtlvk: accept: {e}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod main_tests {
+    use super::{
+        disable_timestamps_for, group_run_nanos_for, llvmpipe_nice_for, llvmpipe_threads_for,
+        prefer_general_layout_for, texture_pool_bytes_for,
+    };
+
+    #[test]
+    fn disable_timestamps_defaults_on_for_cpu_and_honors_env_override() {
+        assert!(disable_timestamps_for("cpu", None));
+        assert!(!disable_timestamps_for("discrete", None));
+        assert!(!disable_timestamps_for("integrated", None));
+        assert!(!disable_timestamps_for("cpu", Some("1")));
+        assert!(disable_timestamps_for("discrete", Some("0")));
+    }
+
+    #[test]
+    fn texture_pool_bytes_defaults_to_64_mib_and_honors_env_override() {
+        assert_eq!(texture_pool_bytes_for(None), 128 << 20);
+        assert_eq!(texture_pool_bytes_for(Some("0")), 0);
+        assert_eq!(texture_pool_bytes_for(Some("64")), 64 << 20);
+        assert_eq!(texture_pool_bytes_for(Some("bad")), 128 << 20);
+    }
+
+    #[test]
+    fn group_run_nanos_defaults_to_runtime_budget_and_honors_env_override() {
+        assert_eq!(group_run_nanos_for("cpu", None), 0);
+        assert_eq!(group_run_nanos_for("discrete", None), 0);
+        assert_eq!(group_run_nanos_for("integrated", None), 0);
+        assert_eq!(group_run_nanos_for("cpu", Some("0")), 0);
+        assert_eq!(group_run_nanos_for("cpu", Some("48")), 48_000_000);
+        assert_eq!(group_run_nanos_for("discrete", Some("32")), 32_000_000);
+        assert_eq!(group_run_nanos_for("cpu", Some("bad")), 0);
+    }
+
+    #[test]
+    fn prefer_general_layout_defaults_on_for_cpu_and_honors_env_override() {
+        assert!(prefer_general_layout_for("cpu", None));
+        assert!(!prefer_general_layout_for("discrete", None));
+        assert!(!prefer_general_layout_for("integrated", None));
+        assert!(!prefer_general_layout_for("cpu", Some("0")));
+        assert!(prefer_general_layout_for("discrete", Some("1")));
+    }
+
+    #[test]
+    fn llvmpipe_nice_defaults_to_5_on_cpu_and_honors_env_override() {
+        assert_eq!(llvmpipe_nice_for("cpu", None), Some(5));
+        assert_eq!(llvmpipe_nice_for("discrete", None), None);
+        assert_eq!(llvmpipe_nice_for("cpu", Some("0")), None);
+        assert_eq!(llvmpipe_nice_for("cpu", Some("10")), Some(10));
+        assert_eq!(llvmpipe_nice_for("cpu", Some("-5")), None);
+        assert_eq!(llvmpipe_nice_for("cpu", Some("bad")), None);
+    }
+
+    #[test]
+    fn llvmpipe_threads_caps_4vcpu_runners_and_honors_env_overrides() {
+        assert_eq!(llvmpipe_threads_for(4, None, None), Some(3));
+        assert_eq!(llvmpipe_threads_for(3, None, None), Some(2));
+        assert_eq!(llvmpipe_threads_for(2, None, None), None);
+        assert_eq!(llvmpipe_threads_for(8, None, None), None);
+        assert_eq!(llvmpipe_threads_for(4, Some("4"), None), None);
+        assert_eq!(llvmpipe_threads_for(4, None, Some("0")), None);
+        assert_eq!(llvmpipe_threads_for(4, None, Some("2")), Some(2));
+        assert_eq!(llvmpipe_threads_for(8, None, Some("3")), Some(3));
+    }
+}

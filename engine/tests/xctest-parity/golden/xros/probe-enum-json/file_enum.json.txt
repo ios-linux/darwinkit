@@ -1,0 +1,529 @@
+{
+  "errors" : [
+
+  ],
+  "values" : [
+    {
+      "children" : [
+        {
+          "children" : [
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testActivitiesAndAttachments()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testAttachmentsOnFailure()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "ActivityAttachmentTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testAllPass()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testFailureMessages()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testStopsAfterFirstFailure()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testThrows()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testThrowsNSError()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testUncaughtObjCException()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "AssertionTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testAsyncPass()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testAsyncThrows()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testMainActor()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "AsyncTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "attachAndFail()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "attachText()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "Attachments"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "asyncPasses()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "conditionallyOff()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "conditionallyOn()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "currentTest()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "disabled()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "expectFails()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "expectThrows()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "issueRecord()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "named()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "passes()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "requireBool()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "requireFails()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "tagged()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "throwsError()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "withBug()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "withTimeLimit()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "BasicsSuite"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "confirmed()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "neverConfirmed()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "underConfirmed()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "Confirmations"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testEnvironment()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "EnvironmentTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testExpectFailure()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testExpectFailureBlock()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testExpectFailureDisabled()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testExpectFailureMatcher()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testExpectFailureNonStrictNone()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testExpectFailureStrictNone()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testExpectFailureThrown()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "ExpectFailureTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testAsyncFulfillment()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testAsyncFulfillmentTimesOut()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testDarwinNotification()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testEnforceOrder()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testFulfilled()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testFulfillmentCount()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testInvertedFails()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testInvertedPasses()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testKVO()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testNotification()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testOverFulfill()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testPredicate()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testTimesOut()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testTwoTimeOut()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testWaiterResults()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "ExpectationTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testAfterGated()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testCrash()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testFatalError()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testFlaky()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testHang()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "GatedTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testRecordIssue()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testRecordSystemIssue()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testRecordThrownErrorIssue()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "IssueTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "known()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "knownIntermittent()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "knownMatching()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "knownNotRecorded()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "knownThrown()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "KnownIssues"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testA()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testB()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testTeardownBlockFails()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "LifecycleTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testObserved()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testObservedPass()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "ObserverTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "cartesian(s:n:)"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "even(n:)"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "flavors(f:)"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "zipped(s:n:)"
+                }
+              ],
+              "kind" : "class",
+              "name" : "Parameterized"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testMeasureDefault()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testMeasureManual()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testMeasureMetrics()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testMeasureMetricsLegacy()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testSignpostMetric()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "PerformanceTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "insideScope()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "Scoped"
+            },
+            {
+              "children" : [
+                {
+                  "children" : [
+                    {
+                      "kind" : "test",
+                      "name" : "inner()"
+                    }
+                  ],
+                  "kind" : "suite",
+                  "name" : "Nested"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "first()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "second()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "Serialized"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testOne()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testTwo()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "SkipInSetUpTests"
+            },
+            {
+              "children" : [
+                {
+                  "kind" : "test",
+                  "name" : "testSkip()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testSkipAfterFailure()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testSkipIf()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testSkipIfFalse()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testSkipNoMessage()"
+                },
+                {
+                  "kind" : "test",
+                  "name" : "testSkipUnless()"
+                }
+              ],
+              "kind" : "class",
+              "name" : "SkipTests"
+            },
+            {
+              "kind" : "test",
+              "name" : "freeFunction()"
+            },
+            {
+              "kind" : "test",
+              "name" : "freeFunctionFails()"
+            }
+          ],
+          "kind" : "target",
+          "name" : "ProbeTests"
+        }
+      ],
+      "kind" : "plan",
+      "name" : "Probe"
+    }
+  ]
+}

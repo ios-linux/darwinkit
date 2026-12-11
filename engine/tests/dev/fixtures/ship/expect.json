@@ -1,0 +1,252 @@
+{
+ "api-identity": {
+  "notary": [],
+  "rc": 0,
+  "requests": [
+   "POST /v1/certificates",
+   "GET /v1/profiles filter[name]=omarchy-apple-dev com.example.shipprobe C101 filter[profileState]=ACTIVE filter[profileType]=IOS_APP_STORE",
+   "GET /v1/bundleIds filter[identifier]=com.example.shipprobe",
+   "POST /v1/bundleIds",
+   "POST /v1/profiles",
+   "GET /v1/profiles filter[name]=omarchy-apple-dev com.example.shipprobe.ProbeShare C101 filter[profileState]=ACTIVE filter[profileType]=IOS_APP_STORE",
+   "GET /v1/bundleIds filter[identifier]=com.example.shipprobe.ProbeShare",
+   "POST /v1/bundleIds",
+   "POST /v1/profiles"
+  ],
+  "steps": []
+ },
+ "api-provision-dev": {
+  "notary": [],
+  "rc": 0,
+  "requests": [
+   "POST /v1/certificates",
+   "GET /v1/devices filter[platform]=IOS filter[status]=ENABLED limit=200",
+   "GET /v1/profiles filter[profileType]=IOS_APP_DEVELOPMENT limit=200",
+   "GET /v1/bundleIds filter[identifier]=com.example.shipprobe",
+   "POST /v1/bundleIds",
+   "POST /v1/profiles",
+   "GET /v1/profiles filter[profileType]=IOS_APP_DEVELOPMENT limit=200",
+   "GET /v1/bundleIds filter[identifier]=com.example.shipprobe.ProbeShare",
+   "POST /v1/bundleIds",
+   "POST /v1/profiles"
+  ],
+  "steps": []
+ },
+ "api-publish": {
+  "notary": [],
+  "rc": 0,
+  "requests": [
+   "GET /v1/apps filter[bundleId]=com.example.shipprobe",
+   "GET /v1/apps/APP1/appStoreVersions filter[platform]=IOS filter[versionString]=1.2 limit=50",
+   "POST /v1/appStoreVersions",
+   "GET /v1/appStoreVersions/V601/build",
+   "GET /v1/builds filter[app]=APP1 filter[version]=3 limit=10",
+   "PATCH /v1/appStoreVersions/V601",
+   "GET /v1/appStoreVersions/V601/appStoreVersionLocalizations limit=200",
+   "PATCH /v1/appStoreVersionLocalizations/L1",
+   "PATCH /v1/appStoreVersionLocalizations/L2"
+  ],
+  "steps": [
+   "== publish com.example.shipprobe 1.2 (3) =="
+  ]
+ },
+ "api-upload-bad-car": {
+  "notary": [],
+  "rc": 1,
+  "requests": [],
+  "steps": []
+ },
+ "api-upload-no-app": {
+  "notary": [],
+  "rc": 1,
+  "requests": [
+   "GET /v1/apps filter[bundleId]=com.example.shipprobe"
+  ],
+  "steps": []
+ },
+ "ios-device": {
+  "notary": [],
+  "rc": 0,
+  "requests": [],
+  "steps": [
+   "== 1. xtool build",
+   "== 2. Interface Builder and extension file placement",
+   "== 3. App icon catalog",
+   "== 4. Root-level resources",
+   "== 5. Team prefix",
+   "== 6. Placeholder check",
+   "== 7. SDK stamp"
+  ]
+ },
+ "ios-test": {
+  "notary": [],
+  "rc": 0,
+  "requests": [],
+  "steps": [
+   "== 1. xtool build",
+   "== 2. Interface Builder and extension file placement",
+   "== 3. App icon catalog",
+   "== 4. App Store Info.plist keys and frameworks",
+   "== 5. App Intents metadata",
+   "== 6. Distribution identity and signature",
+   "== 7. Package",
+   "== 8. Offline App Store validation"
+  ]
+ },
+ "ios-upload": {
+  "notary": [],
+  "rc": 0,
+  "requests": [
+   "POST /v1/certificates",
+   "GET /v1/profiles filter[name]=omarchy-apple-dev com.example.shipprobe C101 filter[profileState]=ACTIVE filter[profileType]=IOS_APP_STORE",
+   "GET /v1/bundleIds filter[identifier]=com.example.shipprobe",
+   "POST /v1/bundleIds",
+   "POST /v1/profiles",
+   "GET /v1/profiles filter[name]=omarchy-apple-dev com.example.shipprobe.ProbeShare C101 filter[profileState]=ACTIVE filter[profileType]=IOS_APP_STORE",
+   "GET /v1/bundleIds filter[identifier]=com.example.shipprobe.ProbeShare",
+   "POST /v1/bundleIds",
+   "POST /v1/profiles",
+   "GET /v1/apps filter[bundleId]=com.example.shipprobe",
+   "POST /v1/buildUploads",
+   "POST /v1/buildUploadFiles",
+   "PUT /upload/1",
+   "PUT /upload/2",
+   "PATCH /v1/buildUploadFiles/F1",
+   "GET /v1/buildUploads/U501"
+  ],
+  "steps": [
+   "== 1. xtool build",
+   "== 2. Interface Builder and extension file placement",
+   "== 3. App icon catalog",
+   "== 4. App Store Info.plist keys and frameworks",
+   "== 5. App Intents metadata",
+   "== 6. Distribution identity and signature",
+   "== 7. Package",
+   "== 8. Offline App Store validation",
+   "== 9. Upload to App Store Connect"
+  ]
+ },
+ "ios-xcarchive": {
+  "notary": [],
+  "rc": 0,
+  "requests": [],
+  "steps": [
+   "== 1. xtool build",
+   "== 2. Interface Builder and extension file placement",
+   "== 3. App icon catalog",
+   "== 4. App Store Info.plist keys and frameworks",
+   "== 5. App Intents metadata",
+   "== 6. Distribution identity and signature",
+   "== 7. Package",
+   "== 8. Offline App Store validation"
+  ]
+ },
+ "mac-adhoc": {
+  "notary": [],
+  "rc": 0,
+  "requests": [],
+  "steps": [
+   "== 1. Release build (arm64-apple-macosx14.0) ==",
+   "== 2. App bundle ==",
+   "== 3. Nibs ==",
+   "== 4. App icon ==",
+   "== 5. Info.plist ==",
+   "== 6. Extensions ==",
+   "== 7. Sign =="
+  ]
+ },
+ "mac-devid": {
+  "notary": [
+   "sign --for-notarization",
+   "sign --for-notarization"
+  ],
+  "rc": 0,
+  "requests": [],
+  "steps": [
+   "== 1. Release build (arm64-apple-macosx14.0) ==",
+   "== 2. App bundle ==",
+   "== 3. Nibs ==",
+   "== 4. App icon ==",
+   "== 5. Info.plist ==",
+   "== 6. Extensions ==",
+   "== 7. Sign =="
+  ]
+ },
+ "mac-minimal": {
+  "notary": [],
+  "rc": 0,
+  "requests": [],
+  "steps": [
+   "== 1. Release build (arm64-apple-macosx14.0) ==",
+   "== 2. App bundle ==",
+   "== 3. Nibs ==",
+   "== 4. App icon ==",
+   "== 5. Info.plist ==",
+   "== 6. Extensions ==",
+   "== 7. Sign =="
+  ]
+ },
+ "mac-notarize": {
+  "notary": [
+   "sign --for-notarization",
+   "sign --for-notarization",
+   "notary-submit --api-key-file <file> --max-wait-seconds 3600 --staple <dir MacProbe.app>"
+  ],
+  "rc": 0,
+  "requests": [],
+  "steps": [
+   "== 1. Release build (arm64-apple-macosx14.0) ==",
+   "== 2. App bundle ==",
+   "== 3. Nibs ==",
+   "== 4. App icon ==",
+   "== 5. Info.plist ==",
+   "== 6. Extensions ==",
+   "== 7. Sign ==",
+   "== 8. Notarize =="
+  ]
+ },
+ "mac-notarize-rejected": {
+  "notary": [
+   "sign --for-notarization",
+   "sign --for-notarization",
+   "notary-submit --api-key-file <file> --max-wait-seconds 3600 --staple <dir MacProbe.app>"
+  ],
+  "rc": 1,
+  "requests": [],
+  "steps": [
+   "== 1. Release build (arm64-apple-macosx14.0) ==",
+   "== 2. App bundle ==",
+   "== 3. Nibs ==",
+   "== 4. App icon ==",
+   "== 5. Info.plist ==",
+   "== 6. Extensions ==",
+   "== 7. Sign ==",
+   "== 8. Notarize =="
+  ]
+ },
+ "mac-provision": {
+  "notary": [],
+  "rc": 0,
+  "requests": [
+   "GET /v1/bundleIds filter[identifier]=com.example.macprobe limit=200",
+   "POST /v1/bundleIds",
+   "GET /v1/bundleIds/B201/bundleIdCapabilities",
+   "POST /v1/bundleIdCapabilities",
+   "GET /v1/bundleIds/B201/bundleIdCapabilities",
+   "POST /v1/bundleIdCapabilities",
+   "GET /v1/bundleIds/B201/bundleIdCapabilities",
+   "POST /v1/bundleIdCapabilities",
+   "GET /v1/profiles filter[name]=DevID com.example.macprobe CERT1 filter[profileType]=MAC_APP_DIRECT",
+   "GET /v1/bundleIds filter[identifier]=com.example.macprobe limit=200",
+   "POST /v1/profiles",
+   "GET /v1/bundleIds filter[identifier]=com.example.macprobe.share limit=200",
+   "POST /v1/bundleIds",
+   "GET /v1/bundleIds/B202/bundleIdCapabilities",
+   "POST /v1/bundleIdCapabilities",
+   "GET /v1/profiles filter[name]=DevID com.example.macprobe.share CERT1 filter[profileType]=MAC_APP_DIRECT",
+   "GET /v1/bundleIds filter[identifier]=com.example.macprobe.share limit=200",
+   "POST /v1/profiles"
+  ],
+  "steps": []
+ }
+}

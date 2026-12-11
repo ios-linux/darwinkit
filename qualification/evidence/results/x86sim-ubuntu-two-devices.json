@@ -1,0 +1,26 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "logical_cpus": 4,
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "device_model": "iPhone 17 Pro",
+  "running_devices": ["qualification", "qualification-peer"],
+  "peer_load_admission_override": "4x",
+  "startup_watchdog": "disabled",
+  "primary_wait_home_seconds": 340.31,
+  "peer_wait_home_seconds": 468.64,
+  "peer_app_install_seconds": 77.23,
+  "primary_tap_seconds": 1.16,
+  "peer_tap_seconds": 3.06,
+  "same_time_resource_snapshot": {
+    "host_load_one_minute": 19.59,
+    "available_memory_mib_reported_by_x86sim": 9990,
+    "device_slice_memory_current_bytes": 11510910976
+  },
+  "outcome": "Both guests ran the same UIKit fixture. A tap on the first phone left the peer at zero. An independent tap changed the peer to one. Both native accessibility snapshots completed.",
+  "screenshots": [
+    "evidence/screenshots/x86sim-two-device-peer-unchanged.png",
+    "evidence/screenshots/x86sim-two-device-peer-after.png"
+  ],
+  "scope": "The two-device step passed. The subsequent xtool build independently hit an SDK parent-directory permission error."
+}

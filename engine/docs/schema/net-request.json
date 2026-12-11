@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "`x86sim net show ID`, MCP net_request: one request in full. Besides these fields, the record as the app's hook\nwrote it (docs/protocols/NET.md: headers both ways, bodies, timings)",
+  "properties": {
+    "app": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "description": "request or connection",
+      "type": "string"
+    },
+    "pending": {
+      "description": "still in flight",
+      "type": "boolean"
+    },
+    "pid": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "id",
+    "kind",
+    "app",
+    "pid"
+  ],
+  "title": "Request",
+  "type": "object"
+}

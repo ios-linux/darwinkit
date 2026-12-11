@@ -1,0 +1,1705 @@
+name: x86Sim iOS runtime on standard Ubuntu
+on:
+  workflow_call:
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY:
+        required: true
+    inputs:
+      uita_candidate_sha:
+        type: string
+        default: ''
+      lease_contract:
+        type: boolean
+        required: true
+      component_package:
+        type: string
+        default: 'registry'
+      two_devices:
+        type: boolean
+        default: true
+      distributed:
+        type: string
+        default: 'false'
+      ui_latency:
+        type: string
+        default: 'false'
+      peer_network:
+        type: string
+        default: 'false'
+      hybrid_compose:
+        type: string
+        default: 'false'
+      compose_app_jit:
+        type: string
+        default: 'false'
+      swiftpm_tests:
+        type: string
+        default: 'false'
+      xtool_app:
+        type: string
+        default: 'false'
+      boot_experiment:
+        type: string
+        default: 'v0.11.0-no-watchdog'
+  workflow_dispatch:
+    inputs:
+      uita_candidate_sha:
+        description: Reviewed upstream UITA commit matching QUALIFICATION_UITA_CANDIDATE_SHA
+        type: string
+        default: ''
+      component_package:
+        description: Auto uses the encrypted registry on main; true uses a short-lived handoff; false selects the archive path
+        type: choice
+        options: [auto, registry, 'true', 'false']
+        default: auto
+      pretranslate:
+        description: Prepare an AOT image before the device boots
+        type: boolean
+        default: false
+      software_vulkan:
+        description: Exercise Ubuntu Mesa's software Vulkan driver and record guest diagnostics
+        type: boolean
+        default: false
+      early_frame_capture:
+        description: Inspect the guest framebuffer ring during startup
+        type: boolean
+        default: false
+      two_devices:
+        description: Boot a second device and verify independent UIKit state on the same runner
+        type: boolean
+        default: false
+      distributed:
+        description: Coordinate Ubuntu guests using fresh installs, foreground readiness, or one pre-start recovery
+        type: choice
+        options: ['false', 'true', '3', '3-fresh', '3-ready', '3-recover', '4-recover', '6-recover', '8-recover', '12-recover', '12-retry-recover']
+        default: 'false'
+      parallel_ui:
+        description: Run independent authenticated ui-test-actions sessions on two simultaneous guests
+        type: boolean
+        default: false
+      ui_latency:
+        description: Measure UI latency or verify native interactions, recovery, stability, or session control
+        type: choice
+        options: ['false', 'true', 2-matched, 4-cold, 3-colocated, 3-soak-colocated, 4-colocated, 5-colocated, 5-preinstalled-colocated, 6-preinstalled-colocated, repeated-taps, repeated-launches, screenshots, gestures, drag, multitouch, keyboard, accessibility, accessibility-detailed, mcp-native, runtime-download-recovery, install-recovery, app-crash-recovery, guest-crash-recovery, secure-focus, secure-focus-classify, secure-focus-transition, secure-role, location, notifications, biometric, background, recording, soak, soak-30m, session-control, session-recovery, lifecycle-api, private-remote]
+        default: 'false'
+      ui_secure_field:
+        description: Verify that the native client redacts the seeded synthetic SwiftUI secure field
+        type: boolean
+        default: false
+      peer_network:
+        description: Verify TCP, restart recovery, Bonjour, Multipeer, Android or guest-to-guest overlay routing
+        type: choice
+        options: ['false', 'true', reconnect, concurrent, bonjour, multipeer, android, overlay, overlay-macos, overlay-room]
+        default: 'false'
+      peer_staged_boot:
+        description: Cold boot the peer without the primary guest, then restart the primary
+        type: boolean
+        default: false
+      hybrid_compose:
+        description: Exercise the Compose fixture on Ubuntu (true builds on Ubuntu, macos-reference builds with Xcode)
+        type: choice
+        options: ['false', 'true', macos-reference]
+        default: 'false'
+      compose_cinterop:
+        description: Verify a Swift call through the original Kotlin and C interop binding in the hybrid app
+        type: boolean
+        default: false
+      compose_app_jit:
+        description: Select a hybrid Compose guest mode or the macOS resources reference
+        type: choice
+        options: ['false', 'true', interaction, resources, graphics, graphics-swiftui, graphics-uikit, graphics-input, graphics-orientation, hybrid-two-runners]
+        default: 'false'
+      compose_fixture_run:
+        description: Reuse the prior run's synthetic Compose app, Kotlin framework, or framework fixture video
+        type: string
+        default: ''
+      hybrid_xcuitest:
+        description: Run the privately staged XCUITest fixture and platform support on the Ubuntu guest
+        type: boolean
+        default: false
+      swiftpm_tests:
+        description: Run SwiftPM, XCUITest or Kotlin source tests, or build and run an Xcode container
+        type: choice
+        options: ['false', 'true', ios-only-xctest, failure-modes, guarded-selection, parallel-coverage, cancellation, xcuitest-development, xcuitest-attachment, xcuitest-plan, kmp-development, kmp-source-tests, kmp-precompiled, kmp-precompiled-xcode, xcode-project, xcode-workspace, xcode-assets, xcode-interface-builder, xcode-localization, xcode-release-symbols, xcode-network, xcode-extension, xcode-extension-script]
+        default: 'false'
+      kmp_test_fixture_run:
+        description: Run the original synthetic Kotlin Native test executable from the given macOS reference run
+        type: string
+        default: ''
+      xtool_app:
+        description: Run xtool with the SwiftUI, mixed-source, storage, entitlement, or iOS framework fixture
+        type: choice
+        options: ['false', 'true', mixed, storage, storage-entitled, storage-entitled-section, storage-core-data, frameworks, frameworks-audio, frameworks-video, frameworks-metal, frameworks-metal-beta, frameworks-cgtext, frameworks-mapkit, network, network-before-boot, network-websocket, network-udp]
+        default: 'false'
+      warm_restart:
+        description: Time three warm restarts and verify the app container persists
+        type: boolean
+        default: false
+      lifecycle:
+        description: Verify app upgrade, uninstall, reinstall, device clone and clone erase
+        type: boolean
+        default: false
+      clone_erase_only:
+        description: Verify clone and erase directly after the original UIKit fixture writes state
+        type: boolean
+        default: false
+      boot_experiment:
+        description: Compare pinned x86Sim releases, startup settings and the alternate iPad model
+        type: choice
+        options: [stock, no-watchdog, extended-watchdog, signal-bootstrap, v0.11.0-default-watchdog, v0.11.0-extended-watchdog, v0.11.0-no-watchdog, v0.11.0-no-watchdog-one-render-thread, v0.11.0-no-watchdog-bundled-lavapipe, v0.11.0-no-watchdog-software-compositing, v0.11.0-no-watchdog-ipad-mini, v0.11.0-no-watchdog-ios-27-0]
+        default: stock
+      x86sim_oci_override:
+        description: Optional ghcr.io/ios-linux/qualification-x86sim-ci@sha256:<64hex>#<40hex> revision-pinned override
+        type: string
+        default: ''
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: x86sim-runtime-${{ inputs.pretranslate }}-${{ inputs.software_vulkan }}-${{ inputs.boot_experiment }}-${{ inputs.x86sim_oci_override != '' && 'oci' || 'release' }}-${{ inputs.two_devices }}-${{ inputs.distributed }}-${{ inputs.parallel_ui }}-${{ inputs.ui_latency }}-${{ inputs.ui_secure_field }}-${{ inputs.peer_network }}-${{ inputs.peer_staged_boot }}-${{ inputs.hybrid_compose }}-${{ inputs.compose_cinterop }}-${{ inputs.compose_app_jit }}-${{ startsWith(inputs.compose_app_jit, 'graphics') && inputs.compose_fixture_run || 'self' }}-${{ inputs.hybrid_xcuitest }}-${{ inputs.swiftpm_tests }}-${{ inputs.kmp_test_fixture_run }}-${{ inputs.xtool_app }}-${{ inputs.warm_restart }}-${{ inputs.lifecycle }}-${{ inputs.clone_erase_only }}
+  cancel-in-progress: false
+jobs:
+  macos-overlay-peer:
+    if: inputs.peer_network == 'overlay-macos'
+    runs-on: xcode-27
+    timeout-minutes: 38
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      REFERENCE_INFO_PLIST: fixtures/x86sim-uikit/Info.plist
+      REFERENCE_OBJC_SOURCE: fixtures/x86sim-uikit/Main.m
+      REFERENCE_RUNTIME_BUILD: 24B8117
+      REFERENCE_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro
+      PEER_OVERLAY_JOIN: 'true'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - name: Prepare the Apple simulator peer and WireGuard identity
+        timeout-minutes: 6
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          bash scripts/qualification/macos-overlay-peer.sh prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wg-identity-peer-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/macos-overlay-peer/identity
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify four native replies from the Ubuntu simulator
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/macos-reference.sh
+      - name: Remove the temporary macOS transport
+        if: always()
+        run: bash scripts/qualification/macos-overlay-peer.sh cleanup
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-overlay-peer-observations
+          path: ${{ runner.temp }}/reference-evidence
+          retention-days: 14
+  private-controller:
+    if: inputs.ui_latency == 'private-remote'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - name: Prepare the pinned private transport controller
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends wireguard-tools
+          python3 -m venv "$RUNNER_TEMP/private-relay-venv"
+          export PATH="$RUNNER_TEMP/private-relay-venv/bin:$PATH"
+          python3 -m pip --disable-pip-version-check install websockets==15.0.1
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh identity peer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: wg-identity-peer-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/identity/
+          retention-days: 1
+      - name: Verify native iOS access from the separate Ubuntu runner
+        timeout-minutes: 28
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export PATH="$RUNNER_TEMP/private-relay-venv/bin:$PATH"
+          work="$RUNNER_TEMP/transport-proof"
+          for ((attempt=0; attempt<150; attempt++)); do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" \
+              -n "wg-relay-$GITHUB_RUN_ATTEMPT" -D "$work/carrier-ready" 2>/dev/null && break
+            sleep 9
+          done
+          test -s "$work/carrier-ready/origin"
+          (cd .deps/ui-test-actions && bash verification/transports/cross-host.sh link peer)
+          for ((attempt=0; attempt<35; attempt++)); do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" \
+              -n "private-ios-connection-$GITHUB_RUN_ATTEMPT" -D "$work/connection" 2>/dev/null && break
+            sleep 3
+          done
+          test -s "$work/connection/connection.json"
+          ping -n -c 2 -w 15 10.204.0.1
+          PYTHONPATH="$PWD/.deps/ui-test-actions" python3 integrations/ui-test-actions/private-x86sim-client.py \
+            "$work/connection/connection.json" "$work/token" "$RUNNER_TEMP/private-x86sim-observations"
+      - name: Remove remote transport resources
+        if: always()
+        run: |
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh cleanup peer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: private-x86sim-controller-observations
+          path: ${{ runner.temp }}/private-x86sim-observations
+          if-no-files-found: warn
+          retention-days: 14
+  compose-resources-reference:
+    if: inputs.compose_app_jit == 'resources'
+    runs-on: xcode-27
+    timeout-minutes: 24
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      REFERENCE_RUNTIME_BUILD: 24B8117
+      REFERENCE_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro
+      REFERENCE_BUNDLE_ID: org.ioslinuxqualification.compose
+      COMPOSE_RESOURCE_TEST: 'true'
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Build and exercise the matched Compose resource fixture on macOS
+        run: |
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          bash scripts/qualification/macos-compose.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: matched-macos-compose-resource-observations
+          path: |
+            ${{ runner.temp }}/compose-evidence
+            ${{ runner.temp }}/reference-evidence
+          if-no-files-found: error
+  compose-fixture:
+    if: >-
+      inputs.hybrid_compose != 'false' && inputs.compose_fixture_run == '' &&
+      (inputs.hybrid_compose == 'macos-reference' || github.ref == 'refs/heads/main')
+    runs-on: ${{ inputs.hybrid_compose == 'macos-reference' && 'xcode-27' || 'ubuntu-24.04' }}
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      packages: read
+    env:
+      BUILD_PLATFORM: ${{ inputs.hybrid_compose == 'macos-reference' && 'macos-reference' || 'ubuntu' }}
+      REFERENCE_BUNDLE_ID: org.ioslinuxqualification.compose
+      COMPOSE_GRAPHICS_TEST: ${{ startsWith(inputs.compose_app_jit, 'graphics') }}
+      GRAPHICS_INPUT_TRIAL: ${{ inputs.compose_app_jit == 'graphics-input' || inputs.compose_app_jit == 'graphics-orientation' }}
+      GRAPHICS_ROTATION_VIDEO: ${{ inputs.compose_app_jit == 'graphics-orientation' }}
+      COMPOSE_CINTEROP: ${{ inputs.compose_cinterop }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        with:
+          version: 1.4.0
+      - name: Select Linux Swift and LLVM
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        run: |
+          bash scripts/setup/swift-linux.sh
+          bash scripts/setup/darwin-llvm.sh
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends zstd unzip squashfs-tools python3-yaml
+      - name: Provision pinned Option A xtool
+        if: env.BUILD_PLATFORM == 'ubuntu'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+        run: bash integrations/option-a/provision.sh --xtool-only
+      - name: Build the original simulator Compose app on Ubuntu
+        if: env.BUILD_PLATFORM == 'ubuntu' && github.ref == 'refs/heads/main'
+        env:
+          QUALIFICATION_COMPONENT_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/build-compose-graphics-fixture-ubuntu.sh "$RUNNER_TEMP/compose-app"
+      - name: Build the original simulator Compose app using hosted Xcode
+        if: env.BUILD_PLATFORM == 'macos-reference'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+        run: |
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          REFERENCE_EXPORT_DIR="$RUNNER_TEMP/compose-app" bash scripts/qualification/macos-compose.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-compose-simulator-fixture
+          path: ${{ runner.temp }}/compose-app
+          if-no-files-found: error
+          retention-days: 3
+      - name: Record and measure the Apple graphics reference
+        if: env.BUILD_PLATFORM == 'macos-reference' && startsWith(inputs.compose_app_jit, 'graphics')
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+        run: bash scripts/qualification/hosted-graphics.sh macos "$RUNNER_TEMP/graphics" "$RUNNER_TEMP/compose-app"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && env.BUILD_PLATFORM == 'macos-reference' && startsWith(inputs.compose_app_jit, 'graphics')
+        with:
+          name: macos-graphics-observations
+          path: ${{ runner.temp }}/graphics
+          if-no-files-found: warn
+          retention-days: 30
+  runtime:
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    name: ${{ (inputs.distributed != 'false' || inputs.ui_latency == '4-cold' || inputs.peer_network == 'overlay' || inputs.peer_network == 'overlay-room' || inputs.compose_app_jit == 'hybrid-two-runners') && format('runtime (runner {0})', matrix.slot) || 'runtime' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ (inputs.ui_latency == '6-preinstalled-colocated' || inputs.ui_latency == '3-soak-colocated') && 90 || (inputs.swiftpm_tests != 'false' || startsWith(inputs.ui_latency, '5-')) && 75 || 60 }}
+    env:
+      COMPONENT_PACKAGE: ${{ inputs.component_package == 'auto' && (github.ref == 'refs/heads/main' && 'registry' || 'false') || inputs.component_package }}
+      X86SIM_RELEASE: ${{ startsWith(inputs.boot_experiment, 'v0.11.0-') && 'v0.11.0' || 'v0.10.2' }}
+      QUALIFICATION_IOS_BUILD: ${{ inputs.boot_experiment == 'v0.11.0-no-watchdog-ios-27-0' && '24A434' || '24B8117' }}
+      QUALIFICATION_IOS_RUNTIME_DIR: ${{ inputs.boot_experiment == 'v0.11.0-no-watchdog-ios-27-0' && 'ios-27.0-24A434-arm64' || 'ios-27.2-24B8117-arm64' }}
+      FRESH_DISTRIBUTED: ${{ inputs.distributed == '3-fresh' }}
+      WARM_DISTRIBUTED: ${{ inputs.distributed == '3-ready' || endsWith(inputs.distributed, '-recover') }}
+      FANOUT_FIXTURE_STATE: ${{ inputs.distributed == '3-fresh' && 'installed' || (inputs.distributed == '3-ready' || endsWith(inputs.distributed, '-recover')) && 'native-ready' || 'interacted' }}
+      WIREGUARD_ROLE: ${{ (inputs.peer_network == 'overlay' || inputs.peer_network == 'overlay-room') && matrix.slot == 2 && 'peer' || 'host' }}
+      X86SIM_JETSAM_SCENE_SETTLE: '90'
+      X86SIM_JETSAM_LAST: '300'
+      SIMFB_FILE_WRITE: '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: >-
+          ${{ fromJSON(
+            (inputs.peer_network == 'overlay' || inputs.peer_network == 'overlay-room') && '[1,2]' ||
+            inputs.compose_app_jit == 'hybrid-two-runners' && '[1,2]' ||
+            startsWith(inputs.distributed, '12-') && '[1,2,3,4,5,6,7,8,9,10,11,12]' ||
+            inputs.distributed == '8-recover' && '[1,2,3,4,5,6,7,8]' ||
+            inputs.distributed == '6-recover' && '[1,2,3,4,5,6]' ||
+            (inputs.distributed == '4-recover' || inputs.ui_latency == '4-cold') && '[1,2,3,4]' ||
+            startsWith(inputs.distributed, '3') && '[1,2,3]' ||
+            inputs.distributed == 'true' && '[1,2]' ||
+            '[1]') }}
+    steps:
+      - name: Require the reviewed UITA candidate commit on main
+        if: inputs.uita_candidate_sha != ''
+        shell: bash
+        env:
+          UITA_CANDIDATE_SHA: ${{ inputs.uita_candidate_sha }}
+          REVIEWED_SHA: ${{ vars.QUALIFICATION_UITA_CANDIDATE_SHA }}
+          PEER_NETWORK: ${{ inputs.peer_network }}
+          UI_LATENCY: ${{ inputs.ui_latency }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$UITA_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$UITA_CANDIDATE_SHA" != "$REVIEWED_SHA" ]]; then
+            echo '::error::Use main and the exact reviewed UITA commit in QUALIFICATION_UITA_CANDIDATE_SHA.'
+            exit 2
+          fi
+          if [[ "$PEER_NETWORK" != false || "$UI_LATENCY" == private-remote ]]; then
+            echo '::error::The UITA candidate is supported on the Linux runtime and paired-lease paths.'
+            exit 2
+          fi
+      - name: Require the pinned runtime and registry for the iOS-only candidate
+        if: inputs.swiftpm_tests == 'ios-only-xctest'
+        env:
+          HANDOFF: ${{ env.COMPONENT_PACKAGE }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main
+          test "$X86SIM_RELEASE" = v0.11.0
+          test "$QUALIFICATION_IOS_BUILD" = 24B8117
+          test "$HANDOFF" = registry
+      - name: Require the shared Compose fixture for the two-runner test
+        if: inputs.compose_app_jit == 'hybrid-two-runners' && inputs.hybrid_compose == 'false'
+        run: |
+          echo '::error::The two-runner Compose test requires hybrid_compose=true or macos-reference.'
+          exit 2
+      - name: Require main for a fresh Ubuntu Compose fixture
+        if: inputs.hybrid_compose == 'true' && inputs.compose_fixture_run == '' && github.ref != 'refs/heads/main'
+        run: |
+          echo '::error::A fresh Ubuntu Compose fixture requires refs/heads/main. Supply compose_fixture_run to reuse an artifact or select macos-reference.'
+          exit 2
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: env.COMPONENT_PACKAGE == 'registry' && github.ref == 'refs/heads/main'
+        with:
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        if: (env.COMPONENT_PACKAGE == 'registry' && github.ref == 'refs/heads/main') || inputs.x86sim_oci_override != ''
+        with:
+          version: 1.4.0
+      - name: Fetch and verify the signed component package handoff
+        if: env.COMPONENT_PACKAGE != 'false' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          HANDOFF_KIND: ${{ env.COMPONENT_PACKAGE }}
+          PACKAGE_HANDOFF_URL: ${{ secrets.XCODE_SIMULATOR_HANDOFF_URL }}
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          IOS_ONLY_TEST: ${{ inputs.swiftpm_tests == 'ios-only-xctest' }}
+          CANDIDATE_REF: ${{ vars.QUALIFICATION_IOS_TEST_CANDIDATE_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ env.COMPONENT_PACKAGE == 'registry' && secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY || '' }}
+          GH_TOKEN: ${{ env.COMPONENT_PACKAGE == 'registry' && github.token || '' }}
+          HYBRID_XCUITEST: ${{ inputs.hybrid_xcuitest }}
+          STAGE_SDK: ${{ inputs.xtool_app != 'false' || inputs.ui_secure_field || startsWith(inputs.ui_latency, 'secure-') || inputs.swiftpm_tests != 'false' }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/simulator-input"
+          cd "$RUNNER_TEMP/simulator-input"
+          cleanup_input() {
+            if (( $? == 0 )); then
+              rm -f -- artifact.zip inputs.zip.age identity.txt registry.json
+            else
+              rm -rf -- "$RUNNER_TEMP/simulator-input"
+            fi
+          }
+          trap cleanup_input EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          if [[ "$HANDOFF_KIND" == registry ]]; then
+            if [[ "$IOS_ONLY_TEST" == true ]]; then export PACKAGE_REGISTRY_REF="$CANDIDATE_REF"; fi
+            bash "$GITHUB_WORKSPACE/scripts/setup/receive-xcode-registry.sh" "$PWD"
+            unset PACKAGE_AGE_IDENTITY
+          else
+            : "${PACKAGE_HANDOFF_URL:?No short-lived component handoff configured}"
+            curl --silent --show-error --fail --proto '=https' --max-time 120 \
+              --retry 3 --retry-delay 1 --retry-max-time 15 \
+              --output artifact.zip --url "$PACKAGE_HANDOFF_URL"
+          fi
+          unzip -q artifact.zip XcodeSystemResources.pkg package.sha256
+          sha256sum --check package.sha256
+          if [[ "$HYBRID_XCUITEST" == true ]]; then
+            unzip -q artifact.zip XCTestQualification.tar.gz xctest.sha256
+            sha256sum --check xctest.sha256
+            mkdir -m 700 "$RUNNER_TEMP/xctest-input"
+            tar -xzf XCTestQualification.tar.gz -C "$RUNNER_TEMP/xctest-input"
+            if [[ "$HANDOFF_KIND" == registry ]]; then
+              test -s "$RUNNER_TEMP/xctest-input/xcuitest-source.sha256"
+            fi
+          fi
+          if [[ "$STAGE_SDK" == true ]]; then
+            unzip -q artifact.zip xcode-sdk-input.tar.zst sdk.sha256
+            sha256sum --check sdk.sha256
+            if [[ "$IOS_ONLY_TEST" == true ]]; then
+              unzip -p artifact.zip manifest.json | jq -e --arg sdk "$(sha256sum xcode-sdk-input.tar.zst | cut -d' ' -f1)" '
+                .sdk_scope == "ios-only" and .sdk_sha256 == $sdk and .xctrunner_included == true
+                and .xcode_version == "27.2" and .xcode_build == "27B52"' >/dev/null
+              mkdir -p "$RUNNER_TEMP/runtime-evidence"
+              printf 'candidate=%s\n' "$CANDIDATE_REF" > "$RUNNER_TEMP/runtime-evidence/ios-only-sdk.txt"
+              cat sdk.sha256 >> "$RUNNER_TEMP/runtime-evidence/ios-only-sdk.txt"
+            fi
+            sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /mnt/qualification
+            mkdir -m 700 /mnt/qualification/Xcode.app
+            /usr/bin/time -p tar --warning=no-unknown-keyword --zstd -xf xcode-sdk-input.tar.zst -C /mnt/qualification/Xcode.app
+          fi
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: env.COMPONENT_PACKAGE != 'registry'
+        with:
+          persist-credentials: false
+      - name: Record available runner capacity
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          mkdir -p "$evidence"
+          {
+            printf 'commit=%s\nimage=%s\n' "$GITHUB_SHA" "${ImageVersion:-unknown}"
+            date -u '+start=%Y-%m-%dT%H:%M:%SZ'
+            uname -sm
+            df -h / /mnt
+            free -m
+            lscpu
+          } | tee "$evidence/runner.txt"
+      - name: Check out the published action without its release archive symlinks
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: x86sim/x86sim
+          ref: ${{ env.X86SIM_RELEASE == 'v0.11.0' && 'fad3d771930c05f526d7c92d43740f1eb3d3cb24' || '253294d6ad1b5229e86a62ac814f9c9d5d3422de' }}
+          path: .deps/x86sim
+          sparse-checkout: |
+            ci
+            build/sdk
+          persist-credentials: false
+      - name: Configure the ephemeral x86Sim paths
+        shell: bash
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          {
+            echo "X86SIM_DATA=/mnt/x86sim/data"
+            echo "X86SIM_CACHE=/mnt/x86sim/cache"
+            echo "X86SIM_CI_DIR=$RUNNER_TEMP/x86sim-ci"
+            echo "X86SIM_APPLESIM=/mnt/x86sim/data/applesim"
+          } >> "$GITHUB_ENV"
+      - name: Install stable x86Sim using upstream CI setup
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          X86SIM_OCI_OVERRIDE: ${{ inputs.x86sim_oci_override }}
+        run: |
+          source=".deps/x86sim"
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          if [[ -n "$X86SIM_OCI_OVERRIDE" ]]; then
+            if [[ ! "$X86SIM_OCI_OVERRIDE" =~ ^(ghcr[.]io/ios-linux/qualification-x86sim-ci@sha256:[a-f0-9]{64})#([0-9a-f]{40})$ ]]; then
+              echo '::error::x86sim_oci_override must be ghcr.io/ios-linux/qualification-x86sim-ci@sha256:<64hex>#<40hex>.'
+              exit 2
+            fi
+            X86SIM_IMAGE_REF="${BASH_REMATCH[1]}"
+            X86SIM_SOURCE_REF="${BASH_REMATCH[2]}"
+            umask 077
+            stage=$(mktemp -d "$RUNNER_TEMP/x86sim-oci.XXXXXXXX")
+            trap 'rm -rf "$stage"' EXIT
+            printf '%s' "$GH_TOKEN" | oras login --registry-config "$stage/registry.json" \
+              -u "$GITHUB_ACTOR" --password-stdin ghcr.io >/dev/null
+            oras manifest fetch --registry-config "$stage/registry.json" "$X86SIM_IMAGE_REF" |
+              jq -e --arg sha "$X86SIM_SOURCE_REF" '.annotations["org.opencontainers.image.revision"] == $sha' >/dev/null
+            oras pull --registry-config "$stage/registry.json" --output "$stage" "$X86SIM_IMAGE_REF"
+            shopt -s nullglob
+            images=("$stage"/*.AppImage)
+            test "${#images[@]}" = 1
+            test -f "$stage/SHA256SUMS"
+            (
+              cd "$stage"
+              awk -v asset="${images[0]##*/}" '
+                $2 == asset || $2 == "*" asset { print; count++ }
+                END { if (count != 1) exit 1 }
+              ' SHA256SUMS > appimage.sha256
+              sha256sum -c appimage.sha256
+            ) | tee "$evidence/x86sim-release.txt"
+            printf 'release=oci-override\nimage_ref=%s\nsource_commit=%s\n' "$X86SIM_IMAGE_REF" "$X86SIM_SOURCE_REF" \
+              >> "$evidence/x86sim-release.txt"
+            "$source/ci/x86sim-ci.sh" install "${images[0]}"
+          else
+            printf 'release=%s\nsource_commit=%s\n' "$X86SIM_RELEASE" "$(git -C "$source" rev-parse HEAD)" \
+              > "$evidence/x86sim-release.txt"
+            if [[ "$X86SIM_RELEASE" == v0.11.0 ]]; then
+              asset=x86sim-0.11.0-x86_64.AppImage
+              curl -fsSL --retry 3 --max-time 300 \
+                "https://github.com/x86sim/x86sim/releases/download/$X86SIM_RELEASE/$asset" \
+                -o "$RUNNER_TEMP/$asset"
+              (cd "$RUNNER_TEMP" && sha256sum -c "$GITHUB_WORKSPACE/manifests/x86sim-0.11.0.sha256") \
+                | tee -a "$evidence/x86sim-release.txt"
+              "$source/ci/x86sim-ci.sh" install "$RUNNER_TEMP/$asset"
+              rm "$RUNNER_TEMP/$asset"
+            else
+              "$source/ci/x86sim-ci.sh" install "$X86SIM_RELEASE"
+            fi
+          fi
+      - name: Select Swift for the x86Sim development toolchain
+        if: inputs.swiftpm_tests != 'false'
+        run: bash scripts/setup/swift-linux.sh
+      - name: Provision the iOS-only xtool importer
+        if: inputs.swiftpm_tests == 'ios-only-xctest'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+          bash integrations/option-a/provision.sh --xtool-only
+      - name: Install the libimobiledevice dependencies used by x86Sim development setup
+        if: inputs.swiftpm_tests != 'false' && inputs.swiftpm_tests != 'ios-only-xctest'
+        run: bash scripts/setup/x86sim-libimobiledevice.sh
+      - name: Prepare the Swift toolchain and SDK for x86Sim development
+        if: inputs.swiftpm_tests != 'false'
+        id: swiftpm-toolchain
+        timeout-minutes: 30
+        shell: bash
+        env:
+          SDK_SRC: /mnt/qualification
+          IOS_ONLY_TEST: ${{ inputs.swiftpm_tests == 'ios-only-xctest' }}
+        run: |
+          if [[ "$IOS_ONLY_TEST" == true ]]; then
+            export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+            echo "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
+            app="$SDK_SRC/Xcode.app"
+            platforms="$app/Contents/Developer/Platforms"
+            test ! -e "$platforms/MacOSX.platform"
+            agents="$platforms/iPhoneSimulator.platform/Developer/Library/Xcode/Agents"
+            binary=$(python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleExecutable"])' "$agents/XCTRunner.app/Info.plist")
+            test -s "$agents/XCTRunner.app/$binary"
+            xtool sdk install --slim "$app"
+            bundle="$XDG_CONFIG_HOME/swiftpm/swift-sdks/darwin.artifactbundle"
+            test ! -e "$bundle/Xcode.app"
+            for triple in arm64-apple-ios arm64-apple-ios-simulator; do
+              root=$(jq -er --arg t "$triple" '.targetTriples[$t].sdkRootPath' "$bundle/swift-sdk.json")
+              test -s "$bundle/$root/usr/lib/libSystem.tbd"
+            done
+            for framework in XCTest Testing XCTestCore; do
+              test -s "$bundle/$root/System/Library/Frameworks/$framework.framework/$framework"
+            done
+            installed="$bundle/Developer/Platforms"
+            installed_lib="$installed/iPhoneSimulator.platform/Developer/Library"
+            if [[ -f "$agents/xctest" ]]; then
+              install -Dm755 "$agents/xctest" "$installed_lib/Xcode/Agents/xctest"
+              sha256sum "$agents/xctest" >> "$RUNNER_TEMP/runtime-evidence/ios-only-sdk.txt"
+            fi
+            echo "QUALIFICATION_XCTEST_PLATFORMS=$installed" >> "$GITHUB_ENV"
+            printf 'xtool=%s\n' "$XTOOL_REF" >> "$RUNNER_TEMP/runtime-evidence/ios-only-sdk.txt"
+            exit 0
+          fi
+          if [[ "$X86SIM_RELEASE" == v0.11.0 ]]; then
+            test -d "$SDK_SRC/Xcode.app/Contents/Developer"
+            mkdir -p "$HOME/xcode-apple-sdk-src"
+            ln -s "$SDK_SRC/Xcode.app" "$HOME/xcode-apple-sdk-src/Xcode.app"
+          fi
+          export TMPDIR="$RUNNER_TEMP/runtime-sdk-tmp"
+          mkdir -m 700 "$TMPDIR"
+          trap 'rm -rf -- "$TMPDIR"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          /usr/bin/time -p "$X86SIM_CI_DIR/appimage/AppRun" dev setup toolchain --mode full \
+            2>&1 | tee "$RUNNER_TEMP/runtime-evidence/swiftpm-toolchain.log"
+      - name: Verify the runner user namespace for Swift Build
+        if: (startsWith(inputs.swiftpm_tests, 'xcuitest-') || inputs.swiftpm_tests == 'xcode-workspace' || inputs.swiftpm_tests == 'xcode-localization' || inputs.swiftpm_tests == 'xcode-release-symbols') && steps.swiftpm-toolchain.outcome == 'success'
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          {
+            bash scripts/setup/x86sim-userns.sh
+            if ! command -v bwrap >/dev/null; then
+              sudo apt-get -o Acquire::Retries=3 update -qq
+              sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends bubblewrap
+            fi
+            bwrap --version
+            bwrap --unshare-user --ro-bind / / -- /usr/bin/true
+            echo 'bubblewrap_user_namespace=verified'
+          } 2>&1 | tee "$evidence/swift-build-userns.txt"
+      - name: Build the original XCUITest suite on Ubuntu with x86Sim Swift Build
+        if: startsWith(inputs.swiftpm_tests, 'xcuitest-') && steps.swiftpm-toolchain.outcome == 'success'
+        id: xcuitest-development-build
+        timeout-minutes: 18
+        env:
+          XCUI_PLAN_TEST: ${{ inputs.swiftpm_tests == 'xcuitest-plan' }}
+        run: bash scripts/qualification/x86sim-xcuitest-build.sh "$RUNNER_TEMP/runtime-evidence"
+      - name: Build the selected Xcode container with the x86Sim development toolchain
+        if: startsWith(inputs.swiftpm_tests, 'xcode-') && steps.swiftpm-toolchain.outcome == 'success'
+        id: x86sim-project-build
+        env:
+          XCODE_FIXTURE: ${{ startsWith(inputs.swiftpm_tests, 'xcode-extension') && 'share-extension' || inputs.swiftpm_tests == 'xcode-interface-builder' && 'interface-builder' || inputs.swiftpm_tests == 'xcode-localization' && 'localization' || inputs.swiftpm_tests == 'xcode-workspace' && 'swiftui-workspace' || 'swiftui' }}
+          XCODE_INTERFACE_BUILDER: ${{ inputs.swiftpm_tests == 'xcode-interface-builder' }}
+          XCODE_ASSET_CATALOG: ${{ inputs.swiftpm_tests == 'xcode-assets' }}
+          XCODE_NETWORK: ${{ inputs.swiftpm_tests == 'xcode-network' }}
+          XCODE_RELEASE_SYMBOLS: ${{ inputs.swiftpm_tests == 'xcode-release-symbols' }}
+          XCODE_SHARE_EXTENSION: ${{ startsWith(inputs.swiftpm_tests, 'xcode-extension') }}
+          XCODE_SHARE_PORTABLE_EMBED: ${{ inputs.swiftpm_tests == 'xcode-extension-script' }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence/x86sim-project"
+          if [[ "$XCODE_RELEASE_SYMBOLS" == true ]]; then
+            bash scripts/qualification/xcode-release-symbols.sh "$evidence" keep-product
+            exit
+          fi
+          fixture="$PWD/fixtures/$XCODE_FIXTURE"
+          if [[ "$XCODE_NETWORK" == true ]]; then
+            fixture="$RUNNER_TEMP/qualification-network"
+            bash scripts/qualification/prepare-xcode-network-project.sh "$fixture" "$evidence"
+          fi
+          if [[ "$XCODE_SHARE_PORTABLE_EMBED" == true ]]; then
+            fixture="$RUNNER_TEMP/qualification-share"
+            python3 scripts/qualification/prepare-xcode-share-project.py "$fixture" "$evidence"
+          fi
+          if [[ "$XCODE_FIXTURE" == localization ]]; then
+            mkdir -p "$evidence"
+            shasum -a 256 fixtures/localization/{QualificationApp.swift,Localizable.xcstrings,Qualification.xcodeproj/project.pbxproj} |
+              tee "$evidence/localization-source.sha256"
+          fi
+          bash scripts/qualification/x86sim-project-build.sh "$evidence" "$fixture"
+          if [[ "$XCODE_FIXTURE" == localization ]]; then
+            product=$(<"$evidence/app-path.txt")
+            if [[ -s "$product/en.lproj/Localizable.strings" && -s "$product/fr.lproj/Localizable.strings" ]]; then
+              printf 'packaging=build-engine\n' | tee "$evidence/localization-packaging.txt"
+            else
+              printf 'packaging=standalone-xcstringstool\n' | tee "$evidence/localization-packaging.txt"
+              tool="$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/bin/xcstringstool"
+              test -x "$tool"
+              /usr/bin/time -p "$tool" compile --output-directory "$product" "$fixture/Localizable.xcstrings" \
+                2>&1 | tee "$evidence/localization-compiler.log"
+              test -s "$product/en.lproj/Localizable.strings"
+              test -s "$product/fr.lproj/Localizable.strings"
+            fi
+          fi
+          if [[ "$XCODE_INTERFACE_BUILDER" == true ]]; then
+            bash scripts/qualification/check-interface-builder-package.sh "$(<"$evidence/app-path.txt")" "$evidence/built-resources.txt"
+          fi
+          if [[ "$XCODE_SHARE_EXTENSION" == true ]]; then
+            bash scripts/qualification/check-share-extension-package.sh "$(<"$evidence/app-path.txt")" "$evidence"
+          fi
+          if [[ "$XCODE_ASSET_CATALOG" == true ]]; then
+            tool="$HOME/.config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/usr/bin/actool"
+            test -x "$tool"
+            bash scripts/qualification/compile-swiftui-color-catalog.sh "$(<"$evidence/app-path.txt")" "$evidence" "$tool"
+          fi
+      - name: Link the original Compose host with x86Sim development tooling
+        if: startsWith(inputs.swiftpm_tests, 'kmp-') && steps.swiftpm-toolchain.outcome == 'success'
+        id: x86sim-kmp
+        timeout-minutes: 23
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRECOMPILED_FRAMEWORK: ${{ startsWith(inputs.swiftpm_tests, 'kmp-precompiled') }}
+          KMP_PRECOMPILED_XCODE: ${{ inputs.swiftpm_tests == 'kmp-precompiled-xcode' }}
+          COMPOSE_FIXTURE_RUN: ${{ inputs.compose_fixture_run }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence/x86sim-kmp"
+          if [[ "$PRECOMPILED_FRAMEWORK" == true ]]; then
+            : "${COMPOSE_FIXTURE_RUN:?Provide the successful macOS framework producer run}"
+            bash scripts/qualification/x86sim-kmp-build.sh "$evidence" "$COMPOSE_FIXTURE_RUN"
+          else
+            bash scripts/qualification/x86sim-kmp-build.sh "$evidence"
+          fi
+      - name: Compile and link the original Kotlin and Compose test source on Ubuntu
+        if: inputs.swiftpm_tests == 'kmp-source-tests' && steps.x86sim-kmp.outcome == 'success'
+        id: kmp-source-tests
+        timeout-minutes: 18
+        run: bash scripts/qualification/x86sim-kmp-tests-build.sh
+      - name: Extract the signed package with x86Sim
+        if: env.COMPONENT_PACKAGE != 'false'
+        shell: bash
+        run: |
+          sampler="$GITHUB_WORKSPACE/scripts/qualification/observe-runner-resources.py"
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          cd "$RUNNER_TEMP/simulator-input"
+          trap 'rm -rf "$RUNNER_TEMP/simulator-input"' EXIT
+          if [[ "$X86SIM_RELEASE" == v0.11.0 ]]; then
+            python3 "$sampler" "$evidence/package-extraction-resources.csv" /mnt/x86sim \
+              /usr/bin/time -p x86sim ctl xip applesim "$PWD/XcodeSystemResources.pkg" --out "$X86SIM_APPLESIM" \
+              2>&1 | tee "$evidence/package-extraction.txt"
+          else
+            python3 "$sampler" "$evidence/package-extraction-resources.csv" /mnt/x86sim \
+              /usr/bin/time -p env SHELL=/bin/bash "$X86SIM_CI_DIR/appimage/AppRun" shell -c \
+              'exec "$X86SIM_APP/tools/launcher/target/release/x86sim-ctl" xip applesim "$1" --out "$X86SIM_APPLESIM"' \
+              x86sim-package "$PWD/XcodeSystemResources.pkg" 2>&1 | tee "$evidence/package-extraction.txt"
+          fi
+      - name: Supply Xcode simulator components when the archive is available
+        if: env.COMPONENT_PACKAGE == 'false' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          XCODE_XIP_URL: ${{ secrets.XCODE_XIP_URL }}
+        run: |
+          if [[ -z "$XCODE_XIP_URL" ]]; then
+            echo "No authenticated Xcode archive configured."
+            exit 0
+          fi
+          archive=/mnt/x86sim/Xcode.xip
+          export TMPDIR=/mnt/x86sim/xip-sdk-tmp
+          mkdir -m 700 "$TMPDIR"
+          trap 'rm -rf -- "$archive" "$TMPDIR"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 900 --output "$archive" --url "$XCODE_XIP_URL"
+          [[ "$(head -c 4 "$archive")" == 'xar!' ]]
+          /usr/bin/time -p "$X86SIM_CI_DIR/appimage/AppRun" dev setup sdk --xip "$archive"
+      - name: Fetch and unpack the iOS ${{ inputs.boot_experiment == 'v0.11.0-no-watchdog-ios-27-0' && '27.0' || '27.2' }} runtime
+        shell: bash
+        env:
+          RUNTIME_DOWNLOAD_RECOVERY: ${{ inputs.ui_latency == 'runtime-download-recovery' }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          fetch=(bash scripts/qualification/x86sim-fetch-runtime.sh)
+          if [[ "$RUNTIME_DOWNLOAD_RECOVERY" == true ]]; then
+            test "$X86SIM_RELEASE" = v0.11.0
+            fetch=(python3 scripts/qualification/x86sim-runtime-download-recovery.py)
+          fi
+          python3 scripts/qualification/observe-runner-resources.py "$evidence/runtime-fetch-resources.csv" /mnt/x86sim \
+            "${fetch[@]}" "$evidence" "$QUALIFICATION_IOS_BUILD"
+          if [[ "$QUALIFICATION_IOS_BUILD" == 24A434 ]]; then
+            x86sim device runtimes > "$evidence/installed-runtimes.txt"
+          fi
+      - name: Install the Ubuntu Mesa software Vulkan driver
+        if: inputs.software_vulkan
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers vulkan-tools
+          vulkaninfo --summary 2>&1 | tee "$RUNNER_TEMP/runtime-evidence/vulkan.txt"
+      - name: Install the resource fixture screenshot reader
+        if: inputs.swiftpm_tests == 'xcode-interface-builder' || startsWith(inputs.swiftpm_tests, 'xcode-extension')
+        run: |
+          if ! command -v tesseract >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          fi
+      - name: Select Swift for the pre-boot xtool network build
+        if: inputs.xtool_app == 'network-before-boot'
+        run: bash scripts/setup/swift-linux.sh
+      - name: Build the xtool network fixture before guest boot
+        if: inputs.xtool_app == 'network-before-boot'
+        id: xtool-network-build
+        env:
+          TOOL: xtool
+          QUALIFICATION_NETWORK_SOURCE: 'true'
+        run: |
+          bash scripts/qualification/hosted-xcode-sdk-build.sh 2>&1 |
+            tee "$RUNNER_TEMP/runtime-evidence/xtool-build.log"
+      - name: Install the pinned runner distribution's Android emulator dependencies
+        if: inputs.peer_network == 'android'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60 install -y --no-install-recommends libpulse0
+          dpkg-query -W libpulse0 libsndfile1
+      - name: Enable bounded compressed swap for the five- and six-guest trials
+        if: startsWith(inputs.ui_latency, '5-') || inputs.ui_latency == '6-preinstalled-colocated'
+        timeout-minutes: 2
+        run: bash scripts/qualification/x86sim-runner-zram.sh prepare "$RUNNER_TEMP/runtime-evidence"
+      - name: Attempt documented device creation and boot
+        id: sim
+        shell: bash
+        env:
+          PRETRANSLATE: ${{ inputs.pretranslate }}
+          EARLY_FRAME_CAPTURE: ${{ inputs.early_frame_capture }}
+          BOOT_EXPERIMENT: ${{ inputs.boot_experiment }}
+          COLOCATED_DEVICE_COUNT: ${{ (inputs.peer_network == 'concurrent' || inputs.peer_network == 'overlay-room') && '3' || inputs.ui_latency == '6-preinstalled-colocated' && '6' || startsWith(inputs.ui_latency, '5-') && '5' || inputs.ui_latency == '4-colocated' && '4' || startsWith(inputs.ui_latency, '3-') && '3' || '' }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          bash scripts/setup/x86sim-userns.sh
+          "$X86SIM_CI_DIR/appimage/AppRun" aot setup check > "$evidence/setup-check.txt" 2>&1 || true
+          cat "$evidence/setup-check.txt"
+          export X86SIM_NO_AUTO_AOT=1
+          if [[ -n "$COLOCATED_DEVICE_COUNT" ]]; then
+            export X86SIM_TOTAL_MEM_MAX=13G X86SIM_MAX_DEVICES="$COLOCATED_DEVICE_COUNT" X86SIM_MIN_FREE_MEM=5G
+          fi
+          case "$BOOT_EXPERIMENT" in
+            no-watchdog|v0.11.0-no-watchdog*) export A64_BOOTWATCH=0 ;;
+            extended-watchdog|v0.11.0-extended-watchdog) export A64_STALL_NOFRAME=420 ;;
+            signal-bootstrap) export A64_BOOTSTRAP_DONE=1 ;;
+          esac
+          if [[ "$BOOT_EXPERIMENT" == v0.11.0-no-watchdog-one-render-thread ||
+                "$BOOT_EXPERIMENT" == v0.11.0-no-watchdog-bundled-lavapipe ]]; then
+            export LP_NUM_THREADS=1
+            echo 'LP_NUM_THREADS=1' >> "$GITHUB_ENV"
+          fi
+          if [[ "$BOOT_EXPERIMENT" == v0.11.0-no-watchdog-bundled-lavapipe ]]; then
+            bundled_icd=$(find "$X86SIM_CI_DIR/appimage" -type f -path '*/lavapipe/lvp_icd.json' -print -quit)
+            test -n "$bundled_icd"
+            export VK_DRIVER_FILES="$bundled_icd"
+            printf 'VK_DRIVER_FILES=%s\n' "$VK_DRIVER_FILES" >> "$GITHUB_ENV"
+            shasum -a 256 "$bundled_icd" > "$evidence/bundled-lavapipe-icd.txt"
+            vulkaninfo --summary > "$evidence/bundled-vulkan.txt" 2>&1
+            grep -F 'DRIVER_ID_MESA_LLVMPIPE' "$evidence/bundled-vulkan.txt"
+          fi
+          printf '%s\n' "$BOOT_EXPERIMENT" > "$evidence/boot-experiment.txt"
+          if [[ "$PRETRANSLATE" == true ]]; then
+            /usr/bin/time -p timeout 1800 "$X86SIM_CI_DIR/appimage/AppRun" aot update --scope all --budget 2048 --workers 3 \
+              2>&1 | tee "$evidence/pretranslate.txt"
+          fi
+          device=qualification
+          model='iPhone 17 Pro'
+          runtime_options=()
+          if [[ "$QUALIFICATION_IOS_BUILD" == 24A434 ]]; then
+            runtime_options=(--ios "$QUALIFICATION_IOS_BUILD")
+          fi
+          if [[ "$BOOT_EXPERIMENT" == v0.11.0-no-watchdog-ipad-mini ]]; then
+            model='iPad mini (A17 Pro)'
+            x86sim device models | awk '/^iPad mini \(A17 Pro\)|^iPhone 17 Pro +iPhone/' > "$evidence/device-models.txt"
+            grep -E '^iPad mini \(A17 Pro\) +iPad16,2 +1488x2266 @2x$' "$evidence/device-models.txt"
+            grep -E '^iPhone 17 Pro +iPhone18,1 +1206x2622 @3x$' "$evidence/device-models.txt"
+          fi
+          /usr/bin/time -p x86sim device create --model "$model" "${runtime_options[@]}" "$device" 2>&1 | tee "$evidence/create.txt"
+          if [[ "$BOOT_EXPERIMENT" == v0.11.0-no-watchdog-bundled-lavapipe ]]; then
+            x86sim --phone "$device" gpu set cpu | tee "$evidence/selected-gpu.txt"
+          fi
+          x86sim fidelity "$device" fast
+          if [[ "$BOOT_EXPERIMENT" == v0.11.0-no-watchdog-software-compositing ]]; then
+            bash scripts/qualification/x86sim-software-compositing.sh "$device" "$evidence/x86sim-graphics-mode.json"
+          fi
+          /usr/bin/time -p timeout 300 x86sim start "$device" --wait 120 2>&1 | tee "$evidence/boot.txt"
+          home_budget=600
+          if [[ "$EARLY_FRAME_CAPTURE" == true ]]; then
+            if [[ "$BOOT_EXPERIMENT" == stock ]]; then
+              home_budget=250
+            fi
+            FRAME_OBSERVE_SECONDS="$((home_budget - 10))" bash scripts/qualification/x86sim-frame-ring.sh "$device" "$evidence" &
+            observer=$!
+            home_result=0
+            /usr/bin/time -p timeout "$((home_budget + 20))" x86sim --phone "$device" wait home "$home_budget" \
+              2>&1 | tee "$evidence/home.txt" || home_result=$?
+            wait "$observer" || true
+            if [[ -s "$evidence/explicit-home-ready.txt" ]]; then
+              printf 'SIMFB_RING_LINUX=%s\n' "$(cat "$evidence/explicit-home-ready.txt")" >> "$GITHUB_ENV"
+            else
+              test "$home_result" -eq 0
+            fi
+          else
+            /usr/bin/time -p timeout 620 x86sim --phone "$device" wait home "$home_budget" \
+              2>&1 | tee "$evidence/home.txt"
+          fi
+          if [[ "$BOOT_EXPERIMENT" == v0.11.0-no-watchdog-software-compositing ]]; then
+            launcher_log="$X86SIM_CACHE/launcher-boot-device-a64-$device.log"
+            test -s "$launcher_log"
+            if grep -E 'mtlvk up|Metal for: (all|backboardd)' "$launcher_log" > "$evidence/unexpected-metal-startup.txt"; then
+              echo "The guest still started the Metal helper"
+              exit 1
+            fi
+            pgrep -a -x mtlvk > "$evidence/metal-helper-processes.txt" || true
+            test ! -s "$evidence/metal-helper-processes.txt"
+          fi
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+      - name: Verify the booted device and observe a native app
+        shell: bash
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          CLONE_ERASE_ONLY: ${{ inputs.clone_erase_only }}
+          UI_SECURE_FIELD: ${{ inputs.ui_secure_field || startsWith(inputs.ui_latency, 'secure-') }}
+          X86SIM_PROJECT_RUNTIME: ${{ inputs.swiftpm_tests == 'ios-only-xctest' || startsWith(inputs.swiftpm_tests, 'xcode-') || startsWith(inputs.swiftpm_tests, 'kmp-') || inputs.swiftpm_tests == 'cancellation' || startsWith(inputs.swiftpm_tests, 'xcuitest-') || inputs.boot_experiment == 'v0.11.0-no-watchdog-ios-27-0' || startsWith(inputs.compose_app_jit, 'graphics') }}
+          QUALIFICATION_MIXED_SOURCE: ${{ inputs.xtool_app == 'mixed' }}
+          COMPOSE_PIPELINE_BENCHMARK: ${{ inputs.compose_app_jit == 'hybrid-two-runners' }}
+          QUALIFICATION_FRAMEWORKS_SOURCE: ${{ startsWith(inputs.xtool_app, 'frameworks') }}
+          QUALIFICATION_NETWORK_SOURCE: ${{ startsWith(inputs.xtool_app, 'network') }}
+          QUALIFICATION_PEER_WORKLOAD: ${{ inputs.peer_network == 'android' || inputs.peer_network == 'concurrent' || startsWith(inputs.peer_network, 'overlay') }}
+          UI_PERFORMANCE_ONLY: ${{ inputs.ui_latency == 'repeated-taps' || inputs.ui_latency == 'repeated-launches' || inputs.ui_latency == 'screenshots' || inputs.ui_latency == 'mcp-native' || inputs.ui_latency == 'runtime-download-recovery' || inputs.ui_latency == 'install-recovery' || inputs.ui_latency == 'app-crash-recovery' || inputs.ui_latency == 'guest-crash-recovery' || inputs.ui_latency == 'session-recovery' || endsWith(inputs.ui_latency, '-colocated') }}
+          QUALIFICATION_LOCATION: ${{ inputs.ui_latency == 'location' }}
+          QUALIFICATION_NOTIFICATIONS: ${{ inputs.ui_latency == 'notifications' }}
+          QUALIFICATION_BIOMETRIC: ${{ inputs.ui_latency == 'biometric' }}
+          QUALIFICATION_BACKGROUND: ${{ inputs.ui_latency == 'background' }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          test -n "$DEVICE"
+          date -u '+device_ready=%Y-%m-%dT%H:%M:%SZ' | tee "$evidence/ready.txt"
+          {
+            printf 'LP_NUM_THREADS=%s\n' "${LP_NUM_THREADS:-default}"
+            ps -eL -o pid=,comm= | awk '$2 ~ /^llvmpipe/ { counts[$1]++ } END {
+              for (pid in counts) printf "renderer_pid=%s named_threads=%s\n", pid, counts[pid]
+            }'
+          } > "$evidence/mesa-render-threads.txt"
+          if [[ -n "${VK_DRIVER_FILES:-}" ]]; then
+            x86sim --phone "$DEVICE" gpu list --json > "$evidence/x86sim-effective-gpu.json"
+          fi
+          x86sim device list | tee "$evidence/devices.txt"
+          if [[ "$QUALIFICATION_IOS_BUILD" == 24A434 ]]; then
+            grep -E "^iOS +27\.0 +24A434 " "$evidence/installed-runtimes.txt"
+            grep -E "^device-a64-$DEVICE +iPhone 17 Pro +[0-9]+x[0-9]+ +iOS +27\.0 " "$evidence/devices.txt"
+          fi
+          x86sim --phone "$DEVICE" screenshot "$evidence/home.png"
+          if [[ "$CLONE_ERASE_ONLY" == true || "$UI_SECURE_FIELD" == true || "$X86SIM_PROJECT_RUNTIME" == true ||
+                "$QUALIFICATION_MIXED_SOURCE" == true || "$FRESH_DISTRIBUTED" == true || "$WARM_DISTRIBUTED" == true ||
+                "$QUALIFICATION_FRAMEWORKS_SOURCE" == true ||
+                "$QUALIFICATION_NETWORK_SOURCE" == true || "$QUALIFICATION_PEER_WORKLOAD" == true || "$UI_PERFORMANCE_ONLY" == true ||
+                "$QUALIFICATION_LOCATION" == true || "$QUALIFICATION_NOTIFICATIONS" == true ||
+                "$QUALIFICATION_BIOMETRIC" == true || "$QUALIFICATION_BACKGROUND" == true ||
+                "$COMPOSE_PIPELINE_BENCHMARK" == true ]]; then
+            exit 0
+          fi
+          /usr/bin/time -p x86sim --phone "$DEVICE" launch com.apple.Preferences 2>&1 | tee "$evidence/settings-launch.txt"
+          x86sim --phone "$DEVICE" wait app 120 2>&1 | tee "$evidence/settings-ready.txt"
+          x86sim --phone "$DEVICE" screenshot "$evidence/settings.png"
+          x86sim --phone "$DEVICE" snapshot --json | tee "$evidence/settings-accessibility.txt"
+          grep -i 'Settings' "$evidence/settings-accessibility.txt"
+      - name: Build, install, render and interact with a synthetic UIKit app
+        id: uikit
+        if: "!cancelled() && steps.sim.outcome == 'success' && !inputs.ui_secure_field && !startsWith(inputs.ui_latency, 'secure-') && inputs.swiftpm_tests != 'ios-only-xctest' && !startsWith(inputs.swiftpm_tests, 'xcode-') && !startsWith(inputs.swiftpm_tests, 'kmp-') && inputs.swiftpm_tests != 'cancellation' && !startsWith(inputs.swiftpm_tests, 'xcuitest-') && inputs.xtool_app != 'mixed' && !startsWith(inputs.xtool_app, 'frameworks') && !startsWith(inputs.xtool_app, 'network') && inputs.compose_app_jit != 'hybrid-two-runners' && !startsWith(inputs.compose_app_jit, 'graphics')"
+        shell: bash
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          PEER_NETWORK: ${{ inputs.peer_network == 'true' || inputs.peer_network == 'reconnect' || inputs.peer_network == 'concurrent' || inputs.peer_network == 'android' || startsWith(inputs.peer_network, 'overlay') }}
+          PEER_BONJOUR: ${{ inputs.peer_network == 'bonjour' }}
+          PEER_MULTIPEER: ${{ inputs.peer_network == 'multipeer' }}
+          CLONE_ERASE_ONLY: ${{ inputs.clone_erase_only }}
+          QUALIFICATION_INSTALL_RECOVERY: ${{ inputs.ui_latency == 'install-recovery' }}
+          QUALIFICATION_APP_CRASH: ${{ inputs.ui_latency == 'app-crash-recovery' }}
+          UI_TEST_MEASURE_TAPS: ${{ inputs.ui_latency == 'repeated-taps' || inputs.ui_latency == 'session-recovery' }}
+          QUALIFICATION_LOCATION: ${{ inputs.ui_latency == 'location' }}
+          QUALIFICATION_NOTIFICATIONS: ${{ inputs.ui_latency == 'notifications' }}
+          QUALIFICATION_BIOMETRIC: ${{ inputs.ui_latency == 'biometric' }}
+          QUALIFICATION_BACKGROUND: ${{ inputs.ui_latency == 'background' }}
+          QUALIFICATION_IPAD: ${{ inputs.boot_experiment == 'v0.11.0-no-watchdog-ipad-mini' }}
+          UI_TEST_VERIFY_GESTURES: ${{ inputs.ui_latency == 'gestures' }}
+          UI_TEST_VERIFY_DRAG: ${{ inputs.ui_latency == 'drag' }}
+          UI_TEST_VERIFY_MULTITOUCH: ${{ inputs.ui_latency == 'multitouch' }}
+          UI_TEST_VERIFY_KEYBOARD: ${{ inputs.ui_latency == 'keyboard' }}
+          UI_TEST_VERIFY_ACCESSIBILITY: ${{ startsWith(inputs.ui_latency, 'accessibility') }}
+        run: bash scripts/qualification/x86sim-uikit.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Verify intentional UIKit crash detection and same-guest recovery
+        if: "!cancelled() && inputs.ui_latency == 'app-crash-recovery' && steps.uikit.outcome == 'success'"
+        timeout-minutes: 7
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: python3 scripts/qualification/x86sim-app-crash-recovery.py "$DEVICE" "$RUNNER_TEMP/runtime-evidence/app-crash-recovery"
+      - name: Interrupt the selected simulator process and recover the original guest
+        if: "!cancelled() && inputs.ui_latency == 'guest-crash-recovery' && steps.uikit.outcome == 'success'"
+        timeout-minutes: 19
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: python3 scripts/qualification/x86sim-guest-crash-recovery.py "$DEVICE" "$RUNNER_TEMP/runtime-evidence/guest-crash-recovery"
+      - name: Verify UIKit disabled and hidden state, traits and container ancestry
+        if: "!cancelled() && startsWith(inputs.ui_latency, 'accessibility') && steps.uikit.outcome == 'success'"
+        timeout-minutes: 5
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence/accessibility"
+          mkdir -p "$evidence"
+          timeout 30 x86sim --phone "$DEVICE" snapshot --all --json > "$evidence/snapshot.json"
+          timeout 30 x86sim --phone "$DEVICE" ax-inspect id:qualification-disabled --json > "$evidence/disabled.json"
+          bundle=org.ioslinuxqualification.reference
+          jq -e --arg bundle "$bundle" '
+            .front[0] == $bundle and
+            ([.elements[] | select(.app == $bundle and .id == "qualification-disabled" and (.ocr | not))] |
+              length == 1 and .[0].enabled == false and .[0].role == "button") and
+            all(.elements[]; .app != $bundle or .id != "qualification-hidden")
+          ' "$evidence/snapshot.json"
+          jq -e --arg bundle "$bundle" '
+            .app == $bundle and .id == "qualification-disabled" and .enabled == false and (.ocr | not) and
+            (.more.traits_all | index("notEnabled") != null) and
+            any(.more.path[]; contains("#qualification-group"))
+          ' "$evidence/disabled.json"
+      - name: Verify iPad framebuffer size and native counter
+        if: "!cancelled() && inputs.boot_experiment == 'v0.11.0-no-watchdog-ipad-mini' && steps.uikit.outcome == 'success'"
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          grep -E '^device-a64-qualification +iPad mini \(A17 Pro\)' "$evidence/devices.txt"
+          for state in before after; do
+            count=0
+            if [[ "$state" == after ]]; then count=1; fi
+            jq -e --arg count "$count" --arg app org.ioslinuxqualification.reference '
+              .front[0] == $app and any(.elements[]; .app == $app and .label == ("Qualification count: " + $count)
+                and (.ocr | not) and (.offscreen | not) and (.covered | not))
+            ' "$evidence/fixture-$state.json"
+          done
+          python3 - "$evidence" <<'PY' | tee "$evidence/device-frame-dimensions.txt"
+          from pathlib import Path
+          from struct import unpack
+          import sys
+
+          for frame in ("home.png", "fixture-before.png", "fixture-after.png"):
+              with (Path(sys.argv[1]) / frame).open("rb") as image:
+                  header = image.read(24)
+              if header[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR":
+                  raise ValueError(f"{frame} is not a PNG")
+              width, height = unpack(">II", header[16:])
+              print(f"{frame} {width}x{height}")
+              if (width, height) not in {(744, 1133), (1488, 2266)}:
+                  raise ValueError(f"Unexpected framebuffer dimensions for {frame}")
+          PY
+      - name: Verify the x86Sim-built SwiftUI project in the guest
+        if: "!cancelled() && steps.sim.outcome == 'success' && steps.x86sim-project-build.outcome == 'success'"
+        timeout-minutes: 8
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          XCODE_ASSET_CATALOG: ${{ inputs.swiftpm_tests == 'xcode-assets' }}
+          XCODE_INTERFACE_BUILDER: ${{ inputs.swiftpm_tests == 'xcode-interface-builder' }}
+          XCODE_NETWORK: ${{ inputs.swiftpm_tests == 'xcode-network' }}
+          XCODE_SHARE_EXTENSION: ${{ startsWith(inputs.swiftpm_tests, 'xcode-extension') }}
+          XCODE_LOCALIZATION: ${{ inputs.swiftpm_tests == 'xcode-localization' }}
+        run: bash scripts/qualification/x86sim-project-runtime.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence/x86sim-project"
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: "!cancelled() && ((!inputs.clone_erase_only && steps.uikit.outcome == 'success') || ((inputs.ui_secure_field || startsWith(inputs.ui_latency, 'secure-') || inputs.compose_app_jit == 'hybrid-two-runners') && steps.sim.outcome == 'success'))"
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ inputs.uita_candidate_sha || 'eb4aa1116513de6228b23a599782a7a2c2e16f41' }}
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - name: Record the fixture state on the distributed guest
+        id: fanout-ready
+        if: "!cancelled() && inputs.distributed != 'false' && steps.uikit.outcome == 'success'"
+        env:
+          SLOT: ${{ matrix.slot }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runner_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            | jq -er --arg job "runtime (runner $SLOT)" '.jobs[] | select(.name == $job and .runner_id > 0) | .runner_id')
+          runner_hash=$(printf '%s' "$runner_id" | sha256sum | cut -d ' ' -f 1)
+          source_hash=$(sha256sum fixtures/x86sim-uikit/Main.m | cut -d ' ' -f 1)
+          jq -n --argjson slot "$SLOT" --arg runner "$runner_hash" --arg source "$source_hash" \
+            --arg observed "$(date -u +%FT%TZ)" --arg state "$FANOUT_FIXTURE_STATE" \
+            '{slot: $slot, runner_hash: $runner, source_hash: $source, guest_ready_at: $observed,
+              fixture_state: $state}' > "$RUNNER_TEMP/fanout-ready.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        id: fanout-upload
+        if: "!cancelled() && steps.fanout-ready.outcome == 'success'"
+        with:
+          name: x86sim-fanout-ready-${{ matrix.slot }}
+          path: ${{ runner.temp }}/fanout-ready.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Synchronize hosted runners before authenticated interactions
+        id: fanout-barrier
+        if: "!cancelled() && steps.fanout-upload.outcome == 'success'"
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FANOUT_SIZE: ${{ strategy.job-total }}
+          FANOUT_RELEASE_DELAY_SECONDS: ${{ inputs.distributed == '12-retry-recover' && '180' || '100' }}
+        run: |
+          bash scripts/qualification/x86sim-distributed.sh "$RUNNER_TEMP/runtime-evidence" "$FANOUT_SIZE" "$FANOUT_FIXTURE_STATE"
+      - name: Exercise the patched ui-test-actions session against the real guest
+        id: uita
+        if: "!cancelled() && !inputs.clone_erase_only && inputs.peer_network != 'multipeer' && inputs.peer_network != 'android' && inputs.peer_network != 'concurrent' && !startsWith(inputs.peer_network, 'overlay') && inputs.ui_latency != 'location' && inputs.ui_latency != 'notifications' && inputs.ui_latency != 'biometric' && inputs.ui_latency != 'background' && inputs.ui_latency != 'private-remote' && inputs.ui_latency != 'mcp-native' && inputs.ui_latency != 'app-crash-recovery' && inputs.ui_latency != 'guest-crash-recovery' && !endsWith(inputs.ui_latency, '-colocated') && steps.uikit.outcome == 'success' && (inputs.distributed == 'false' || steps.fanout-barrier.outcome == 'success')"
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          UI_TEST_IOS_X86SIM_NATIVE_DETAILS: ${{ inputs.ui_latency == 'accessibility-detailed' && '1' || '0' }}
+          UI_TEST_MEASURE_OBSERVATIONS: ${{ inputs.ui_latency == 'true' || inputs.ui_latency == '4-cold' || inputs.ui_latency == 'repeated-taps' }}
+          UI_TEST_MEASURE_TAPS: ${{ inputs.ui_latency == 'repeated-taps' }}
+          UI_TEST_MEASURE_LAUNCHES: ${{ inputs.ui_latency == 'repeated-launches' }}
+          UI_TEST_MEASURE_SCREENSHOTS: ${{ inputs.ui_latency == 'screenshots' }}
+          UI_TEST_VERIFY_RECORDING: ${{ inputs.ui_latency == 'recording' }}
+          UI_TEST_VERIFY_NATIVE_TAP: ${{ inputs.boot_experiment == 'v0.11.0-no-watchdog-ipad-mini' }}
+          UI_TEST_VERIFY_SOAK: ${{ inputs.ui_latency == 'soak' || inputs.ui_latency == 'soak-30m' }}
+          UI_TEST_SOAK_SECONDS: ${{ inputs.ui_latency == 'soak-30m' && '1800' || '360' }}
+          UI_TEST_VERIFY_SESSION_CONTROL: ${{ inputs.ui_latency == 'session-control' }}
+          UI_TEST_VERIFY_LIFECYCLE_API: ${{ inputs.ui_latency == 'lifecycle-api' }}
+          UI_TEST_VERIFY_GESTURES: ${{ inputs.ui_latency == 'gestures' }}
+          UI_TEST_VERIFY_DRAG: ${{ inputs.ui_latency == 'drag' }}
+          UI_TEST_VERIFY_MULTITOUCH: ${{ inputs.ui_latency == 'multitouch' }}
+          UI_TEST_VERIFY_KEYBOARD: ${{ inputs.ui_latency == 'keyboard' }}
+          UI_TEST_FRESH_INSTALL: ${{ inputs.distributed == '3-fresh' }}
+          UI_TEST_FOREGROUND_READY: ${{ env.WARM_DISTRIBUTED }}
+          UI_TEST_FANOUT_START_UNIX: ${{ steps.fanout-barrier.outputs.start_unix }}
+          UI_TEST_FANOUT_RECOVER: ${{ endsWith(inputs.distributed, '-recover') }}
+          UI_TEST_FANOUT_RECOVERY_ATTEMPTS: ${{ inputs.distributed == '12-retry-recover' && '2' || '1' }}
+          UI_TEST_GUEST_MODE: ${{ inputs.ui_latency == 'session-recovery' && 'session-recovery' || 'real-ios-guest' }}
+        run: |
+          bash integrations/ui-test-actions/x86sim-session.sh "$DEVICE" \
+            "$RUNNER_TEMP/runtime-evidence" "$(command -v x86sim)" "$UI_TEST_GUEST_MODE"
+      - name: Verify native UIKit interaction and PNG capture through x86Sim MCP
+        if: "!cancelled() && inputs.ui_latency == 'mcp-native' && steps.uikit.outcome == 'success'"
+        timeout-minutes: 3
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: python3 scripts/qualification/x86sim-mcp-native.py "$DEVICE" "$RUNNER_TEMP/runtime-evidence/mcp"
+      - name: Verify the disabled native button and hidden child through ui-test-actions
+        if: "!cancelled() && startsWith(inputs.ui_latency, 'accessibility') && steps.uita.outcome == 'success'"
+        run: |
+          jq -e --arg bundle org.ioslinuxqualification.reference '
+            .result.foreground_app == $bundle and
+            ([.result.nodes[] | select(.owner_app == $bundle and .accessibility_id == "qualification-disabled")] |
+              length == 1 and .[0].role == "button" and .[0].enabled == false and .[0].visible == true) and
+            all(.result.nodes[]; .owner_app != $bundle or .accessibility_id != "qualification-hidden")
+          ' "$RUNNER_TEMP/runtime-evidence/uita-ios-before.json"
+      - name: Verify authenticated native accessibility metadata on the original disabled button
+        if: "!cancelled() && inputs.ui_latency == 'accessibility-detailed' && steps.uita.outcome == 'success'"
+        run: |
+          jq -e --arg bundle org.ioslinuxqualification.reference '
+            .result.performance.engine == "x86sim_ax_inspect" and
+            all(.result.nodes[]; .owner_app == $bundle or (has("native") | not)) and
+            ([.result.nodes[] | select(.owner_app == $bundle and .accessibility_id == "qualification-disabled")] |
+              length == 1 and (.[0].native.traits | index("notEnabled") != null) and
+              any(.[0].native.ancestor_path[]; . == {class: "UIView", accessibility_id: "qualification-group"}))
+          ' "$RUNNER_TEMP/runtime-evidence/uita-ios-before.json"
+      - name: Verify two simultaneous iOS devices and isolated native UI state
+        if: "!cancelled() && inputs.peer_network != 'android' && inputs.peer_network != 'concurrent' && !startsWith(inputs.peer_network, 'overlay') && (inputs.two_devices || inputs.parallel_ui || inputs.ui_latency == '2-matched' || inputs.peer_network != 'false') && steps.uikit.outcome == 'success'"
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          BOOT_EXPERIMENT: ${{ inputs.boot_experiment }}
+          LEASE_CONTRACT: ${{ inputs.lease_contract }}
+          PARALLEL_UI: ${{ inputs.parallel_ui || inputs.ui_latency == '2-matched' }}
+          PEER_NETWORK: ${{ inputs.peer_network == 'true' || inputs.peer_network == 'reconnect' }}
+          PEER_BONJOUR: ${{ inputs.peer_network == 'bonjour' }}
+          PEER_MULTIPEER: ${{ inputs.peer_network == 'multipeer' }}
+          PEER_STAGED_BOOT: ${{ inputs.peer_staged_boot }}
+          PEER_RECONNECT: ${{ inputs.peer_network == 'reconnect' }}
+          UI_TEST_MEASURE_OBSERVATIONS: ${{ inputs.ui_latency == 'true' || inputs.ui_latency == '4-cold' || inputs.ui_latency == '2-matched' }}
+          UI_TEST_MATCHED_CONCURRENCY: ${{ inputs.ui_latency == '2-matched' }}
+        run: bash scripts/qualification/x86sim-two-devices.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Require the two-lease receipt
+        if: inputs.lease_contract && !cancelled()
+        run: jq -e '.mode == "guest" and .cross_token_status == [401,401] and .session_mismatch_status == 409 and .expiry_reacquired == true and .sigterm_cleanup == true' "$RUNNER_TEMP/runtime-evidence/leases/leases.json"
+      - name: Verify exact TCP frames from the original Android app to the iOS guest
+        if: "!cancelled() && inputs.peer_network == 'android' && steps.uikit.outcome == 'success'"
+        timeout-minutes: 22
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: bash scripts/qualification/android-peer-evidence.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Qualify isolated UI sessions on one bounded runner
+        id: colocated
+        if: "!cancelled() && (endsWith(inputs.ui_latency, '-colocated') || inputs.peer_network == 'concurrent' || inputs.peer_network == 'overlay-room') && steps.uikit.outcome == 'success'"
+        timeout-minutes: ${{ inputs.ui_latency == '3-soak-colocated' && 70 || inputs.ui_latency == '6-preinstalled-colocated' && 60 || startsWith(inputs.ui_latency, '5-') && 51 || inputs.ui_latency == '4-colocated' && 43 || 35 }}
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          BOOT_EXPERIMENT: ${{ inputs.boot_experiment }}
+          COLOCATED_MODE: ${{ (inputs.peer_network == 'concurrent' || inputs.peer_network == 'overlay-room') && '3-colocated' || inputs.ui_latency }}
+          COLOCATED_PREINSTALLED: ${{ endsWith(inputs.ui_latency, '-preinstalled-colocated') }}
+          COLOCATED_SOAK: ${{ inputs.ui_latency == '3-soak-colocated' }}
+          PEER_CONCURRENT: ${{ inputs.peer_network == 'concurrent' }}
+          COLOCATED_OVERLAY_ROOM: ${{ inputs.peer_network == 'overlay-room' }}
+        run: |
+          test "$BOOT_EXPERIMENT" = v0.11.0-no-watchdog-software-compositing
+          case "$COLOCATED_MODE" in
+            3-colocated) evidence=three-colocated; count=3 ;;
+            3-soak-colocated) evidence=three-colocated-soak; count=3 ;;
+            4-colocated) evidence=four-colocated; count=4 ;;
+            5-colocated) evidence=five-colocated; count=5 ;;
+            5-preinstalled-colocated) evidence=five-preinstalled-colocated; count=5 ;;
+            6-preinstalled-colocated) evidence=six-preinstalled-colocated; count=6 ;;
+            *) exit 2 ;;
+          esac
+          bash scripts/qualification/x86sim-colocated-devices.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence/$evidence" "$count"
+      - name: Verify the x86Sim-built Compose app in its guest
+        if: "!cancelled() && steps.x86sim-kmp.outcome == 'success' && steps.sim.outcome == 'success'"
+        timeout-minutes: 12
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          COMPOSE_REQUIRE_STARTUP_MARKER: 'true'
+          COMPOSE_APP_JIT: 'true'
+          INSTALLED_MACHO_FILE: x86sim-installed-macho.txt
+          COMPOSE_FRAMEWORK_PRODUCER_RUN: ${{ startsWith(inputs.swiftpm_tests, 'kmp-precompiled') && inputs.compose_fixture_run || '' }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence/x86sim-kmp"
+          bash scripts/qualification/x86sim-compose.sh "$DEVICE" "$evidence/runtime" "$(<"$evidence/app-path.txt")"
+      - name: Verify Compose rendering and native interaction on the Ubuntu guest
+        id: hybrid-compose
+        if: "!cancelled() && inputs.hybrid_compose != 'false' && !startsWith(inputs.compose_app_jit, 'graphics') && steps.sim.outcome == 'success'"
+        timeout-minutes: 12
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          GH_TOKEN: ${{ github.token }}
+          COMPOSE_FIXTURE_RUN: ${{ inputs.compose_fixture_run }}
+          COMPOSE_CINTEROP: ${{ inputs.compose_cinterop }}
+          COMPOSE_APP_JIT: ${{ inputs.compose_app_jit != 'false' }}
+          COMPOSE_INTERACTION: ${{ inputs.compose_app_jit == 'interaction' }}
+          COMPOSE_PIPELINE_BENCHMARK: ${{ inputs.compose_app_jit == 'hybrid-two-runners' }}
+        run: bash scripts/qualification/x86sim-compose.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Record and measure the matching graphics workloads on Ubuntu
+        if: "!cancelled() && inputs.hybrid_compose != 'false' && startsWith(inputs.compose_app_jit, 'graphics') && steps.sim.outcome == 'success'"
+        timeout-minutes: 37
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          GH_TOKEN: ${{ github.token }}
+          COMPOSE_FIXTURE_RUN: ${{ inputs.compose_fixture_run }}
+          BOOT_EXPERIMENT: ${{ inputs.boot_experiment }}
+          GRAPHICS_INPUT_TRIAL: ${{ inputs.compose_app_jit == 'graphics-input' || inputs.compose_app_jit == 'graphics-orientation' }}
+          GRAPHICS_ROTATION_VIDEO: ${{ inputs.compose_app_jit == 'graphics-orientation' }}
+          GRAPHICS_MODE: ${{ inputs.compose_app_jit == 'graphics-swiftui' && 'swiftui' || inputs.compose_app_jit == 'graphics-uikit' && 'uikit' || 'all' }}
+        run: bash scripts/qualification/hosted-graphics.sh ubuntu "$RUNNER_TEMP/graphics" "${COMPOSE_FIXTURE_RUN:-$GITHUB_RUN_ID}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && startsWith(inputs.compose_app_jit, 'graphics')
+        with:
+          name: ubuntu-graphics-observations
+          path: ${{ runner.temp }}/graphics
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Verify an independent authenticated Compose session and framebuffer on each Ubuntu runner
+        if: "!cancelled() && inputs.compose_app_jit == 'hybrid-two-runners' && steps.hybrid-compose.outcome == 'success'"
+        timeout-minutes: 8
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          RUNNER_SLOT: ${{ matrix.slot }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence/hybrid-compose-session"
+          mkdir -p "$evidence"
+          runner_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            | jq -er --arg job "runtime (runner $RUNNER_SLOT)" '.jobs[] | select(.name == $job and .runner_id > 0) | .runner_id')
+          runner_hash=$(printf '%s' "$runner_id" | sha256sum | cut -d ' ' -f 1)
+          printf 'runner_slot=%s\nrunner_id_sha256=%s\n' "$RUNNER_SLOT" "$runner_hash" > "$evidence/runner-slot.txt"
+          unset GH_TOKEN
+          bash integrations/ui-test-actions/x86sim-session.sh "$DEVICE" "$evidence" \
+            "$(command -v x86sim)" compose-counter
+      - name: Supply the LLVM tools x86Sim uses to thin XCTest support
+        if: "!cancelled() && (inputs.hybrid_xcuitest || steps.xcuitest-development-build.outcome == 'success' || inputs.swiftpm_tests == 'true' || inputs.swiftpm_tests == 'ios-only-xctest' || inputs.swiftpm_tests == 'failure-modes' || inputs.swiftpm_tests == 'guarded-selection' || inputs.swiftpm_tests == 'parallel-coverage' || inputs.swiftpm_tests == 'cancellation') && steps.sim.outcome == 'success'"
+        id: xctest-llvm
+        shell: bash
+        run: |
+          bin=/usr/lib/llvm-18/bin
+          if [[ ! -x "$bin/llvm-lipo" ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends llvm-18
+          fi
+          "$bin/llvm-lipo" --version
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Verify XCUITest accessibility and injected failure on the Ubuntu guest
+        if: "!cancelled() && (inputs.hybrid_xcuitest || steps.xcuitest-development-build.outcome == 'success') && steps.xctest-llvm.outcome == 'success'"
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          XCUI_ATTACHMENT_TEST: ${{ inputs.swiftpm_tests == 'xcuitest-attachment' }}
+          XCUI_PLAN_TEST: ${{ inputs.swiftpm_tests == 'xcuitest-plan' }}
+        run: bash scripts/qualification/x86sim-xcuitest.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Verify Swift package tests, skips and injected failure on the Ubuntu guest
+        if: "!cancelled() && (inputs.swiftpm_tests == 'true' || inputs.swiftpm_tests == 'ios-only-xctest') && steps.swiftpm-toolchain.outcome == 'success' && steps.xctest-llvm.outcome == 'success'"
+        timeout-minutes: 25
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: bash scripts/qualification/x86sim-swiftpm-tests.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence/swiftpm"
+      - name: Verify SwiftPM crash, timeout and empty-selection reporting
+        if: "!cancelled() && inputs.swiftpm_tests == 'failure-modes' && steps.swiftpm-toolchain.outcome == 'success' && steps.xctest-llvm.outcome == 'success'"
+        timeout-minutes: 16
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: bash scripts/qualification/x86sim-swiftpm-failures.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence/swiftpm-failures"
+      - name: Reject zero executed tests in the patched CI guard
+        if: "!cancelled() && inputs.swiftpm_tests == 'guarded-selection' && steps.swiftpm-toolchain.outcome == 'success' && steps.xctest-llvm.outcome == 'success'"
+        timeout-minutes: 16
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: bash scripts/qualification/x86sim-swiftpm-guarded-selection.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence/swiftpm-guarded"
+      - name: Interrupt a started XCTest and verify same-guest test recovery
+        if: "!cancelled() && inputs.swiftpm_tests == 'cancellation' && steps.swiftpm-toolchain.outcome == 'success' && steps.xctest-llvm.outcome == 'success'"
+        timeout-minutes: 22
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: bash scripts/qualification/x86sim-swiftpm-cancellation.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence/swiftpm-cancellation"
+      - name: Verify parallel XCTest processes, coverage and XCResult generation
+        if: "!cancelled() && inputs.swiftpm_tests == 'parallel-coverage' && steps.swiftpm-toolchain.outcome == 'success' && steps.xctest-llvm.outcome == 'success'"
+        timeout-minutes: 14
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: bash scripts/qualification/x86sim-swiftpm-parallel.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence/swiftpm-parallel"
+      - name: Verify the Ubuntu-built Kotlin and Compose tests in the iOS guest
+        if: "!cancelled() && steps.kmp-source-tests.outcome == 'success' && steps.sim.outcome == 'success'"
+        timeout-minutes: 12
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence/kmp-source-tests"
+          (cd "$RUNNER_TEMP" && sha256sum -c "$evidence/test-executable.sha256")
+          result=0
+          for suite in logic compose-ui; do
+            KMP_TEST_SUITE="$suite" KMP_COMPOSE_INTERACTION_EXPECTED=true \
+              bash scripts/qualification/kmp-native-test.sh "$evidence/$suite" \
+              timeout 150 x86sim --phone "$DEVICE" spawn --timeout 120 "$RUNNER_TEMP/QualificationKotlinTests.kexe" ||
+              result=1
+          done
+          exit "$result"
+      - name: Run the original Kotlin Native tests in the Ubuntu iOS guest
+        if: "!cancelled() && inputs.kmp_test_fixture_run != '' && steps.sim.outcome == 'success'"
+        timeout-minutes: 7
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          FIXTURE_RUN: ${{ inputs.kmp_test_fixture_run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$FIXTURE_RUN" =~ ^[0-9]+$ ]]
+          work=$(mktemp -d "$RUNNER_TEMP/kmp-test.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          gh run download "$FIXTURE_RUN" --repo "$GITHUB_REPOSITORY" --name synthetic-kmp-ios-tests --dir "$work"
+          (cd "$work" && sha256sum -c kmp-test.sha256)
+          suite=logic
+          if [[ -f "$work/test-suite.txt" ]]; then
+            suite=$(<"$work/test-suite.txt")
+          fi
+          compose_interaction=false
+          if [[ -s "$work/test-capabilities.txt" ]] && grep -Fxq compose-interaction "$work/test-capabilities.txt"; then
+            compose_interaction=true
+          fi
+          file="$work/QualificationKotlinTests.kexe"
+          chmod 755 "$file"
+          evidence="$RUNNER_TEMP/runtime-evidence/kmp-tests"
+          mkdir -p "$evidence"
+          printf 'fixture_run=%s\ntest_suite=%s\ncompose_interaction=%s\n' \
+            "$FIXTURE_RUN" "$suite" "$compose_interaction" > "$evidence/provenance.txt"
+          llvm-readobj-18 --file-headers --macho-version-min "$file" | tee "$evidence/macho.txt"
+          grep -Ei 'Platform: (iossimulator|7)([[:space:]]|$)' "$evidence/macho.txt"
+          KMP_TEST_SUITE="$suite" KMP_COMPOSE_INTERACTION_EXPECTED="$compose_interaction" \
+            bash scripts/qualification/kmp-native-test.sh "$evidence" \
+            timeout 150 x86sim --phone "$DEVICE" spawn --timeout 120 "$file"
+      - name: Select Swift for the combined xtool and x86Sim workflow
+        if: "!cancelled() && (inputs.xtool_app != 'false' || inputs.ui_secure_field || startsWith(inputs.ui_latency, 'secure-')) && inputs.xtool_app != 'network-before-boot' && steps.sim.outcome == 'success'"
+        id: xtool-swift
+        run: bash scripts/setup/swift-linux.sh
+      - name: Check out the verified stable Metal fixture for the xtool beta comparison
+        if: "!cancelled() && inputs.xtool_app == 'frameworks-metal-beta' && steps.xtool-swift.outcome == 'success'"
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          ref: fa9648c85296e27190f1ed89470e17c3380f6060
+          path: .deps/original-metal
+          sparse-checkout: fixtures/xtool-probe
+          persist-credentials: false
+      - name: Build with xtool and verify SwiftUI accessibility in x86Sim
+        id: xtool-app-runtime
+        if: "!cancelled() && steps.sim.outcome == 'success' && (steps.xtool-swift.outcome == 'success' || steps.xtool-network-build.outcome == 'success')"
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          UI_SECURE_FIELD: ${{ inputs.ui_secure_field || startsWith(inputs.ui_latency, 'secure-') }}
+          QUALIFICATION_MIXED_SOURCE: ${{ inputs.xtool_app == 'mixed' }}
+          QUALIFICATION_STORAGE_SOURCE: ${{ startsWith(inputs.xtool_app, 'storage') }}
+          QUALIFICATION_CORE_DATA_SOURCE: ${{ inputs.xtool_app == 'storage-core-data' }}
+          QUALIFICATION_KEYCHAIN_ENTITLEMENTS: ${{ startsWith(inputs.xtool_app, 'storage-entitled') }}
+          QUALIFICATION_KEYCHAIN_SECTION: ${{ inputs.xtool_app == 'storage-entitled-section' }}
+          QUALIFICATION_FRAMEWORKS_SOURCE: ${{ startsWith(inputs.xtool_app, 'frameworks') }}
+          QUALIFICATION_HARDWARE_SOURCE: ${{ inputs.xtool_app == 'frameworks-audio' }}
+          QUALIFICATION_VIDEO_ONLY: ${{ inputs.xtool_app == 'frameworks-video' }}
+          QUALIFICATION_METAL_SOURCE: ${{ startsWith(inputs.xtool_app, 'frameworks-metal') }}
+          XTOOL_BETA_RUNTIME: ${{ inputs.xtool_app == 'frameworks-metal-beta' }}
+          QUALIFICATION_CGTEXT_SOURCE: ${{ inputs.xtool_app == 'frameworks-cgtext' }}
+          QUALIFICATION_MAPKIT_SOURCE: ${{ inputs.xtool_app == 'frameworks-mapkit' }}
+          QUALIFICATION_NETWORK_SOURCE: ${{ startsWith(inputs.xtool_app, 'network') }}
+          QUALIFICATION_WEBSOCKET: ${{ inputs.xtool_app == 'network-websocket' }}
+          QUALIFICATION_UDP: ${{ inputs.xtool_app == 'network-udp' }}
+          QUALIFICATION_PREBUILT_NETWORK_APP: ${{ inputs.xtool_app == 'network-before-boot' }}
+          VIDEO_FIXTURE_RUN: ${{ (inputs.xtool_app == 'frameworks' || inputs.xtool_app == 'frameworks-video') && inputs.compose_fixture_run || '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$XTOOL_BETA_RUNTIME" == true ]]; then
+            mv fixtures/xtool-probe "$(mktemp -d "$RUNNER_TEMP/current-xtool.XXXXXX")/"
+            cp -R .deps/original-metal/fixtures/xtool-probe fixtures/
+            manifest="$RUNNER_TEMP/xtool-beta-metal-source.sha256"
+            sha256sum fixtures/xtool-probe/Sources/QualificationProbe/{QualificationApp,MetalQualification}.swift \
+              > "$manifest"
+            printf '638c6a21f023a5c0743450dfce64ef548737f17fd42060e1e37c5bf8367b33e3  %s\n' "$manifest" | sha256sum -c
+          fi
+          if [[ "$QUALIFICATION_VIDEO_ONLY" == true ]]; then
+            test -n "$VIDEO_FIXTURE_RUN"
+          fi
+          if [[ -n "$VIDEO_FIXTURE_RUN" ]]; then
+            [[ "$QUALIFICATION_FRAMEWORKS_SOURCE" == true && "$VIDEO_FIXTURE_RUN" =~ ^[0-9]+$ ]]
+            video="$RUNNER_TEMP/video-fixture"
+            gh run download "$VIDEO_FIXTURE_RUN" --repo "$GITHUB_REPOSITORY" \
+              --name synthetic-qualification-video --dir "$video"
+            (cd "$video" && sha256sum -c video.sha256)
+            export QUALIFICATION_VIDEO_PATH="$video/qualification-video.mp4"
+          fi
+          unset GH_TOKEN
+          bash scripts/qualification/xtool-x86sim.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Verify the seeded secure field through the patched native client
+        if: "!cancelled() && (inputs.ui_secure_field || startsWith(inputs.ui_latency, 'secure-')) && steps.xtool-app-runtime.outcome == 'success'"
+        timeout-minutes: 8
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          UI_TEST_USE_NATIVE_SECURE_ROLE: ${{ startsWith(inputs.ui_latency, 'secure-') }}
+          UI_TEST_VERIFY_NATIVE_SECURE_FOCUS: ${{ startsWith(inputs.ui_latency, 'secure-focus') }}
+          UI_TEST_IOS_X86SIM_SECURE_FOCUS: ${{ (inputs.ui_latency == 'secure-focus-classify' || inputs.ui_latency == 'secure-focus-transition') && '1' || '0' }}
+          UI_TEST_SECURE_FOCUS_CONTROL: ${{ inputs.ui_latency == 'secure-focus-transition' }}
+        run: |
+          bash integrations/ui-test-actions/x86sim-session.sh "$DEVICE" \
+            "$RUNNER_TEMP/runtime-evidence/secure-field" "$(command -v x86sim)" secure-field
+      - name: Verify warm restart timing and original app data persistence
+        if: "!cancelled() && inputs.warm_restart && steps.uikit.outcome == 'success'"
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          BOOT_EXPERIMENT: ${{ inputs.boot_experiment }}
+        run: bash scripts/qualification/x86sim-warm-restart.sh "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Verify app upgrade persistence and clean uninstall and reinstall
+        id: app-lifecycle
+        if: "!cancelled() && inputs.lifecycle && !inputs.clone_erase_only && steps.uikit.outcome == 'success'"
+        timeout-minutes: 8
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          BOOT_EXPERIMENT: ${{ inputs.boot_experiment }}
+        run: bash scripts/qualification/x86sim-lifecycle.sh upgrade "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Verify clone state restoration and isolated erase
+        if: "!cancelled() && (steps.app-lifecycle.outcome == 'success' || (inputs.clone_erase_only && steps.uikit.outcome == 'success'))"
+        timeout-minutes: 34
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          BOOT_EXPERIMENT: ${{ inputs.boot_experiment }}
+        run: bash scripts/qualification/x86sim-lifecycle.sh clone "$DEVICE" "$RUNNER_TEMP/runtime-evidence"
+      - name: Prepare the isolated WireGuard link for x86Sim
+        id: prepare-overlay
+        if: (inputs.ui_latency == 'private-remote' || startsWith(inputs.peer_network, 'overlay')) && steps.uikit.outcome == 'success'
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends wireguard-tools
+          python3 -m venv "$RUNNER_TEMP/private-relay-venv"
+          export PATH="$RUNNER_TEMP/private-relay-venv/bin:$PATH"
+          python3 -m pip --disable-pip-version-check install websockets==15.0.1
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh identity "$WIREGUARD_ROLE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.prepare-overlay.outcome == 'success'
+        with:
+          name: wg-identity-${{ env.WIREGUARD_ROLE }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/identity/
+          retention-days: 1
+      - name: Start the pinned private tunnel carrier
+        id: remote-carrier
+        if: steps.prepare-overlay.outcome == 'success'
+        timeout-minutes: 17
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WAIT_FOR_OVERLAY_PEER: ${{ startsWith(inputs.peer_network, 'overlay') }}
+        run: |
+          export PATH="$RUNNER_TEMP/private-relay-venv/bin:$PATH"
+          if [[ "$WAIT_FOR_OVERLAY_PEER" == true ]]; then
+            prerequisite="wg-identity-peer-$GITHUB_RUN_ATTEMPT"
+            expected=public-key
+            if [[ "$WIREGUARD_ROLE" == peer ]]; then
+              prerequisite="wg-relay-$GITHUB_RUN_ATTEMPT"
+              expected=origin
+            fi
+            observation="$RUNNER_TEMP/overlay-ready"
+            for ((attempt=0; attempt<72; attempt++)); do
+              if gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$prerequisite" -D "$observation" 2>/dev/null; then
+                break
+              fi
+              sleep 10
+            done
+            test -s "$observation/$expected"
+          fi
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh link "$WIREGUARD_ROLE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.remote-carrier.outcome == 'success' && env.WIREGUARD_ROLE == 'host'
+        with:
+          name: wg-relay-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/relay/origin
+          retention-days: 1
+      - name: Start the patched iOS session on private HTTPS
+        id: private-origin
+        if: steps.remote-carrier.outcome == 'success' && inputs.ui_latency == 'private-remote'
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: bash integrations/ui-test-actions/private-x86sim-session.sh start
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.private-origin.outcome == 'success'
+        with:
+          name: private-ios-connection-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/private-x86sim-control/connection.json
+          retention-days: 1
+      - name: Verify the remote action in the native origin guest
+        if: steps.private-origin.outcome == 'success'
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+        run: bash integrations/ui-test-actions/private-x86sim-session.sh finish
+      - name: Bind the original iOS TCP listener only on the private interface
+        id: overlay-listener
+        if: steps.remote-carrier.outcome == 'success' && startsWith(inputs.peer_network, 'overlay') && matrix.slot == 1
+        env:
+          DEVICE: ${{ steps.sim.outputs.device }}
+          OVERLAY_ROOM: ${{ inputs.peer_network == 'overlay-room' }}
+        run: bash scripts/qualification/x86sim-overlay-peers.sh advertise "$DEVICE" 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.overlay-listener.outcome == 'success'
+        with:
+          name: x86sim-overlay-listener-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/runtime-evidence/overlay/ready.json
+          retention-days: 1
+      - name: Verify app-to-app TCP exchanges across two hosted runners
+        if: steps.remote-carrier.outcome == 'success' && startsWith(inputs.peer_network, 'overlay')
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEVICE: ${{ steps.sim.outputs.device }}
+          SLOT: ${{ matrix.slot }}
+          OVERLAY_ROOM: ${{ inputs.peer_network == 'overlay-room' }}
+        run: |
+          mode=join
+          [[ "$SLOT" == 2 ]] || mode=assert-host
+          bash scripts/qualification/x86sim-overlay-peers.sh "$mode" "$DEVICE" "$SLOT"
+      - name: Shut down the private origin and host overlay
+        if: always() && (inputs.ui_latency == 'private-remote' || startsWith(inputs.peer_network, 'overlay'))
+        run: |
+          bash integrations/ui-test-actions/private-x86sim-session.sh cleanup
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh cleanup "$WIREGUARD_ROLE"
+      - name: Collect runtime diagnostics and capacity after the attempt
+        if: always()
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/runtime-evidence"
+          mkdir -p "$evidence"
+          { date -u; df -h / /mnt; free -m; } > "$evidence/finish.txt"
+          sudo journalctl -k -n 300 --no-pager |
+            awk 'tolower($0) ~ /out of memory|oom-kill|segfault|apparmor|killed process/' > "$evidence/kernel-events.txt"
+          if command -v x86sim >/dev/null && x86sim device path qualification >/dev/null 2>&1; then
+            timeout 15 x86sim --phone qualification logs > "$evidence/device-log-index.txt" 2>&1 || true
+            for label in com.apple.SpringBoard com.apple.backboardd com.apple.CoreSimulator.bridge \
+              com.x86sim.iosurfaced com.x86sim.indigohid; do
+              timeout 15 x86sim --phone qualification logs "$label" > "$evidence/$label.txt" 2>&1 || true
+            done
+            device_path=$(x86sim device path qualification)
+            if [[ -f "$device_path/data/Library/Logs/system.log" ]]; then
+              tail -n 120 "$device_path/data/Library/Logs/system.log" > "$evidence/guest-system-log.txt"
+            fi
+            timeout 15 x86sim --phone qualification ps --json > "$evidence/processes.json" 2>&1 || true
+            if [[ -f "$device_path/.stall-restart" ]]; then
+              tail -n 25 "$device_path/.stall-restart" > "$evidence/stall-restart.txt"
+            fi
+            for path in "$X86SIM_CACHE/launcher-boot-device-a64-qualification.log" \
+              "$X86SIM_DATA/var/run-a64-qualification/"{bootwatch.log,lsim.out,launchd.log,mtlvk-watch.log}; do
+              if [[ -f "$path" ]]; then
+                tail -n 500 "$path" > "$evidence/$(basename "$path")"
+              fi
+            done
+            for path in "$X86SIM_CACHE/a64prefix-qualification/private/var/tmp/"com.apple.CoreSimulator.SimDevice.*/launchd.log; do
+              if [[ -f "$path" ]]; then
+                tail -n 500 "$path" > "$evidence/launchd-live.txt"
+                break
+              fi
+            done
+          fi
+      - name: Release the qualification swap device and capture cleanup evidence
+        if: always() && (startsWith(inputs.ui_latency, '5-') || inputs.ui_latency == '6-preinstalled-colocated')
+        timeout-minutes: 4
+        run: |
+          if command -v x86sim >/dev/null; then
+            for device in qualification qualification-{peer,third,fourth,fifth,sixth}; do
+              timeout 16 x86sim stop "$device" || true
+            done
+          fi
+          bash scripts/qualification/x86sim-runner-zram.sh cleanup "$RUNNER_TEMP/runtime-evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ (inputs.distributed != 'false' || inputs.ui_latency == '4-cold' || inputs.peer_network == 'overlay' || inputs.peer_network == 'overlay-room' || inputs.compose_app_jit == 'hybrid-two-runners') && format('x86sim-runtime-observations-{0}', matrix.slot) || 'x86sim-runtime-observations' }}
+          path: ${{ runner.temp }}/runtime-evidence
+          if-no-files-found: error
+          retention-days: 14
+      - name: Shut down the fixture and restore runner settings
+        if: always()
+        shell: bash
+        run: |
+          if command -v x86sim >/dev/null; then
+            x86sim stop qualification || true
+            x86sim stop qualification-peer || true
+            if [[ '${{ endsWith(inputs.ui_latency, '-colocated') || inputs.peer_network == 'concurrent' || inputs.peer_network == 'overlay-room' }}' == true ]]; then
+              x86sim stop qualification-third || true
+            fi
+            if [[ '${{ inputs.ui_latency }}' == 4-colocated ]]; then
+              x86sim stop qualification-fourth || true
+            fi
+            x86sim stop qualification-clone || true
+          fi
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+      - name: Remove private Xcode staging and installed SDKs
+        if: always()
+        shell: bash
+        run: |
+          config="${XDG_CONFIG_HOME:-$HOME/.config}"
+          sudo -n rm -rf --one-file-system -- \
+            /mnt/qualification "$HOME/xcode-apple-sdk-src/Xcode.app" \
+            "$HOME"/.swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$config"/swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$HOME"/.config/swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$config"/xtool "$HOME/.config/xtool" \
+            "${XDG_CACHE_HOME:-$HOME/.cache}/xtool" "$HOME/.cache/xtool" \
+            "$RUNNER_TEMP/simulator-input" "$RUNNER_TEMP/xctest-input" "$RUNNER_TEMP/xcuitest-development" \
+            "$RUNNER_TEMP/runtime-sdk-tmp" "$RUNNER_TEMP/option-a-tools" /mnt/x86sim/Xcode.xip /mnt/x86sim/xip-sdk-tmp
+      - name: Remove private Apple simulator components
+        if: always()
+        shell: bash
+        run: |
+          applesim="${X86SIM_APPLESIM:-/mnt/x86sim/data/applesim}"
+          sudo -n rm -rf --one-file-system -- \
+            "$applesim" "$applesim.old" "${applesim%/*}"/.applesim.* \
+            "${XDG_DATA_HOME:-$HOME/.local/share}/x86sim"/{applesim,applesim.old,.applesim.*,xcrt,devicemodels}
+  overlay-room-verification:
+    if: "!cancelled() && inputs.peer_network == 'overlay-room' && needs.runtime.result == 'success'"
+    needs: runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Verify all six native guests and cross-runner overlap
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            -p 'x86sim-runtime-observations-[12]' -D "$RUNNER_TEMP/overlay-room"
+          python3 scripts/qualification/verify-overlay-room.py "$RUNNER_TEMP/overlay-room" |
+            tee "$RUNNER_TEMP/overlay-room-verification.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: x86sim-overlay-room-verification
+          path: ${{ runner.temp }}/overlay-room-verification.json
+          retention-days: 14
+          if-no-files-found: error

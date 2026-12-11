@@ -1,0 +1,49 @@
+{
+  "$defs": {
+    "Shown": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "properties": {
+            "error": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "A setting's text now, or {\"error\": ...}"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim env show --json`: the device's settings now, each as its command prints it",
+  "properties": {
+    "phone": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "settings": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Shown"
+      },
+      "description": "ui, locale, timezone, status_bar",
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "settings"
+  ],
+  "title": "Settings",
+  "type": "object"
+}

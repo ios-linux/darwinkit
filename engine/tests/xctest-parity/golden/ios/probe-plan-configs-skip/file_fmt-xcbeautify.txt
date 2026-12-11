@@ -1,0 +1,21 @@
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'ProbeLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicProbe' started at <DATE>.
+    ✔ LogicProbe testConfiguration] (<T> seconds)
+    ✖ LogicProbe testFails], XCTAssertEqual failed: ("a") is not equal to ("b") - logic failure
+    ✔ LogicProbe testPasses] (<T> seconds)
+    ✔ LogicProbe testSlowish] (<T> seconds)
+Test Suite 'LogicProbe' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'LogicSecond' started at <DATE>.
+    ✔ LogicSecond testOne] (<T> seconds)
+    ✔ LogicSecond testThree] (<T> seconds)
+    ✔ LogicSecond testTwo] (<T> seconds)
+Test Suite 'LogicSecond' passed at <DATE>.
+Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeLogicTests.xctest' failed at <DATE>.
+Executed 7 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 7 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

@@ -1,0 +1,27 @@
+{
+  "errors" : [
+
+  ],
+  "values" : [
+    {
+      "disabledTests" : [
+
+      ],
+      "enabledTests" : [
+        {
+          "identifier" : "XCTestDemoLogicTests/LogicTests/testDeliberateFailure()"
+        },
+        {
+          "identifier" : "XCTestDemoLogicTests/LogicTests/testNoHostApp()"
+        },
+        {
+          "identifier" : "XCTestDemoLogicTests/LogicTests/testSort()"
+        },
+        {
+          "identifier" : "XCTestDemoLogicTests/LogicTests/testString()"
+        }
+      ],
+      "testPlan" : "XCTestDemo"
+    }
+  ]
+}

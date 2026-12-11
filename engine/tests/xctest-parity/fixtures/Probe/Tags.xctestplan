@@ -1,0 +1,37 @@
+{
+  "configurations": [
+    {
+      "id": "B2B2B2B2-0000-4000-8000-000000000004",
+      "name": "Test Scheme Action",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {},
+  "testTargets": [
+    {
+      "selectedTags": {
+        "tags": [
+          "fast"
+        ]
+      },
+      "target": {
+        "containerPath": "container:Probe.xcodeproj",
+        "identifier": "0000B2000000000000000012",
+        "name": "ProbeTests"
+      }
+    },
+    {
+      "skippedTags": {
+        "tags": [
+          "slow"
+        ]
+      },
+      "target": {
+        "containerPath": "container:Probe.xcodeproj",
+        "identifier": "0000B200000000000000001D",
+        "name": "ProbeLogicTests"
+      }
+    }
+  ],
+  "version": 1
+}

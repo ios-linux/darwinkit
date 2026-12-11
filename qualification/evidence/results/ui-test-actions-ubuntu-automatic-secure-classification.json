@@ -1,0 +1,20 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47440648087",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47440648087/artifacts/15898874001",
+  "qualification": "failed",
+  "runner": "standard Ubuntu 24.04 x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 (24B8117)",
+  "workload": "Original xtool SwiftUI SecureField, authenticated native accessibility snapshot",
+  "seeded_byte_count_in_guest": 20,
+  "backend": "ios_x86sim",
+  "configured_identifier_override": false,
+  "redacted_fields": 0,
+  "app_owned_unclassified_candidates": 1,
+  "synthetic_value_exposed": false,
+  "secure_check_seconds": 99,
+  "job_occupancy_seconds": 930,
+  "step_exit": 1,
+  "scope": "The original synthetic value was absent from the observed responses. Without the configured identifier, the backend did not recognize the app-owned node as a password field.",
+  "workaround": "Configure the stable accessibility identifier for the app's secure control, as verified by UIA-009."
+}

@@ -1,0 +1,52 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47331395394",
+  "artifacts": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47331395394/artifacts/15840976813",
+  "runner": "ubuntu-24.04 standard x64",
+  "runtime": "iOS 27.2",
+  "x86sim": "v0.11.0",
+  "source": "21d75de4330d0ef63feae3eb88c192c0ef5cb4bc",
+  "startup_watchdog_threshold_seconds": 420,
+  "home_wait_seconds": 220.22,
+  "home_frame": {
+    "bright": 0.078,
+    "dark": 0.026,
+    "sat": 28.809,
+    "seq": 5468
+  },
+  "ui_verification": {
+    "execution": "real-ios-guest",
+    "loopback_auth": "verified",
+    "outside_bundle": "denied",
+    "driver": "ios_x86sim",
+    "device": "qualification",
+    "interaction": "Qualification count: 0 -> 1",
+    "excluded_ocr_nodes_in_initial_tree": 0
+  },
+  "timing": {
+    "device": "qualification",
+    "native_ax_backend": "ios_x86sim",
+    "action_to_observation_seconds": 4.525,
+    "screenshot_seconds": 0.2524,
+    "forced_observation_seconds": [
+      0.2281,
+      0.1338,
+      5.1295,
+      4.9608,
+      0.4187,
+      0.1568,
+      0.4807,
+      0.2816,
+      0.2038,
+      0.219,
+      0.208,
+      0.2152,
+      0.15,
+      0.211,
+      0.1857
+    ],
+    "median_forced_observation_seconds": 0.2152,
+    "slowest_forced_observation_seconds": 5.1295,
+    "verified_observations_per_second": 1.138
+  },
+  "prior_default_watchdog_trial": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47328222461"
+}

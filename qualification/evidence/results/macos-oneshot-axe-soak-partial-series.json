@@ -1,0 +1,127 @@
+{
+  "host": "standard macOS ARM64",
+  "sample_target": 60,
+  "completed_observations": 11,
+  "positive_native_observations": 6,
+  "http_504_observations": 5,
+  "host_load_1m_max": 552.39990234375,
+  "median_successful_observation_seconds": 5.505,
+  "max_successful_observation_seconds": 14.027,
+  "terminal_error": "KeyError: result on the 360-second observation. The missing response envelope was not logged.",
+  "samples": [
+    {
+      "scheduled_seconds": 30,
+      "elapsed_seconds": 35.005,
+      "observation_seconds": 4.87,
+      "backend_total_ms": 4841.41,
+      "cli_and_parse_ms": null,
+      "x86sim_reported_ms": null,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": null,
+      "host_swap_free_kib": null,
+      "host_load_1m": 352.88623046875
+    },
+    {
+      "scheduled_seconds": 60,
+      "elapsed_seconds": 65.582,
+      "observation_seconds": 5.572,
+      "backend_total_ms": 5551.99,
+      "cli_and_parse_ms": null,
+      "x86sim_reported_ms": null,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": null,
+      "host_swap_free_kib": null,
+      "host_load_1m": 356.0419921875
+    },
+    {
+      "scheduled_seconds": 90,
+      "elapsed_seconds": 108.152,
+      "observation_seconds": 18.15,
+      "error_status": 504,
+      "error_code": "driver_timeout",
+      "host_load_1m": 349.28466796875
+    },
+    {
+      "scheduled_seconds": 120,
+      "elapsed_seconds": 127.241,
+      "observation_seconds": 7.09,
+      "backend_total_ms": 7048.63,
+      "cli_and_parse_ms": null,
+      "x86sim_reported_ms": null,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": null,
+      "host_swap_free_kib": null,
+      "host_load_1m": 362.14111328125
+    },
+    {
+      "scheduled_seconds": 150,
+      "elapsed_seconds": 155.545,
+      "observation_seconds": 5.438,
+      "backend_total_ms": 5366.11,
+      "cli_and_parse_ms": null,
+      "x86sim_reported_ms": null,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": null,
+      "host_swap_free_kib": null,
+      "host_load_1m": 353.4384765625
+    },
+    {
+      "scheduled_seconds": 180,
+      "elapsed_seconds": 185.052,
+      "observation_seconds": 4.897,
+      "backend_total_ms": 4878.31,
+      "cli_and_parse_ms": null,
+      "x86sim_reported_ms": null,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": null,
+      "host_swap_free_kib": null,
+      "host_load_1m": 338.50146484375
+    },
+    {
+      "scheduled_seconds": 210,
+      "elapsed_seconds": 229.476,
+      "observation_seconds": 18.59,
+      "error_status": 504,
+      "error_code": "driver_timeout",
+      "host_load_1m": 368.93798828125
+    },
+    {
+      "scheduled_seconds": 240,
+      "elapsed_seconds": 254.087,
+      "observation_seconds": 14.027,
+      "backend_total_ms": 13983.51,
+      "cli_and_parse_ms": null,
+      "x86sim_reported_ms": null,
+      "native_count_1_visible": true,
+      "host_memory_available_kib": null,
+      "host_swap_free_kib": null,
+      "host_load_1m": 402.3583984375
+    },
+    {
+      "scheduled_seconds": 270,
+      "elapsed_seconds": 289.825,
+      "observation_seconds": 19.705,
+      "error_status": 504,
+      "error_code": "driver_timeout",
+      "host_load_1m": 427.87548828125
+    },
+    {
+      "scheduled_seconds": 300,
+      "elapsed_seconds": 322.274,
+      "observation_seconds": 21.986,
+      "error_status": 504,
+      "error_code": "driver_timeout",
+      "host_load_1m": 489.41552734375
+    },
+    {
+      "scheduled_seconds": 330,
+      "elapsed_seconds": 351.122,
+      "observation_seconds": 20.709,
+      "error_status": 504,
+      "error_code": "driver_timeout",
+      "host_load_1m": 552.39990234375
+    }
+  ],
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385143637",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47385143637/artifacts/15867158722"
+}

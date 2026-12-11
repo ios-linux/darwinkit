@@ -1,0 +1,12 @@
+{
+  "tool": "x86Sim v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "runtime_downloaded_and_unpacked": true,
+  "setup_check_missing": [
+    "SimulatorHID",
+    "CoreSimulatorBridge"
+  ],
+  "aot_exit": 1,
+  "aot_error": "x86sim-aot: nothing to pre-translate yet",
+  "boot_attempted": false
+}

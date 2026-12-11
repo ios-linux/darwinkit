@@ -1,0 +1,50 @@
+{
+  "$defs": {
+    "Angels": {
+      "description": "An angels folder of a runtime (crate::mksimdevice::angels_dir) and the device it was made for",
+      "properties": {
+        "owner": {
+          "description": "the device folder its plists log to (None: no plist says)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "owner"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim device prune --json`: the LaunchAngels folders of deleted devices",
+  "properties": {
+    "dry_run": {
+      "description": "--dry-run: listed, nothing removed",
+      "type": "boolean"
+    },
+    "removed": {
+      "items": {
+        "$ref": "#/$defs/Angels"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "dry_run",
+    "removed"
+  ],
+  "title": "Pruned",
+  "type": "object"
+}

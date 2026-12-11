@@ -1,0 +1,99 @@
+name: Synthetic private container registry handoff
+on:
+  workflow_dispatch:
+    inputs:
+      macos_reference:
+        description: Exercise the native macOS publisher against the Ubuntu receiver
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  publish:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.macos_reference && 'xcode-27' || 'ubuntu-24.04' }}
+    timeout-minutes: 9
+    permissions:
+      packages: write
+    outputs:
+      digest: ${{ steps.registry.outputs.digest }}
+    steps:
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Publish only a synthetic probe and verify private visibility
+        id: registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          directory=$(mktemp -d "$RUNNER_TEMP/oci.XXXXXX")
+          trap 'rm -rf "$directory"' EXIT
+          umask 077
+          cd "$directory"
+          package="qualification-transfer-probe-$GITHUB_RUN_ID"
+          reference="ghcr.io/$GITHUB_REPOSITORY_OWNER/$package"
+          printf 'Synthetic handoff %s\n' "$GITHUB_RUN_ID" > probe.txt
+          printf '%s' "$GH_TOKEN" | oras login --registry-config "$directory/registry.json" \
+            --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          oras push --registry-config "$directory/registry.json" \
+            --artifact-type application/vnd.ios-linux.qualification.probe.v1 "$reference:probe" probe.txt:text/plain
+          digest=$(oras resolve --registry-config "$directory/registry.json" "$reference:probe")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          visibility=$(gh api "orgs/$GITHUB_REPOSITORY_OWNER/packages/container/$package" --jq .visibility)
+          test "$visibility" = private
+          printf 'registry_visibility=%s\n' "$visibility"
+          printf '{}\n' > anonymous.json
+          if oras manifest fetch --registry-config "$directory/anonymous.json" "$reference@$digest" > anonymous.log 2>&1; then
+            echo 'The synthetic package unexpectedly allowed anonymous access'
+            exit 1
+          fi
+          grep -Ei 'unauthorized|denied|401|403' anonymous.log
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+  receive:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    permissions:
+      packages: read
+    steps:
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Verify the exact synthetic text with a read-only token
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          directory=$(mktemp -d "$RUNNER_TEMP/oci.XXXXXX")
+          trap 'rm -rf "$directory"' EXIT
+          umask 077
+          cd "$directory"
+          reference="ghcr.io/$GITHUB_REPOSITORY_OWNER/qualification-transfer-probe-$GITHUB_RUN_ID@$DIGEST"
+          printf '%s' "$GH_TOKEN" | oras login --registry-config "$directory/registry.json" \
+            --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          oras pull --registry-config "$directory/registry.json" "$reference"
+          cmp probe.txt <(printf 'Synthetic handoff %s\n' "$GITHUB_RUN_ID")
+          sha256sum probe.txt
+
+  cleanup:
+    needs: [publish, receive]
+    if: always() && github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      packages: write
+    steps:
+      - name: Delete this run's synthetic package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          package="orgs/$GITHUB_REPOSITORY_OWNER/packages/container/qualification-transfer-probe-$GITHUB_RUN_ID"
+          if gh api "$package" >/dev/null; then
+            gh api -X DELETE "$package"
+          fi

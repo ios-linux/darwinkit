@@ -1,0 +1,40 @@
+version: 2
+product: Kira
+bundleID: dev.kira.app.uitest
+host:
+  moduleName: "Kira"
+  deploymentTarget: "17.0"
+  marketingVersion: "0.1.0"
+  buildVersion: "1"
+  sources: ["app/ios/Kira/KiraIOSApp.swift"]
+  debugSwiftDefines: ["DEBUG", "UI_TEST"]
+  emitDSYM: true
+  extraLinkerFlags: ["-map", ".option-a/host-link.map"]
+  xcodegenSpecPath: "app/ios/project.yml"
+  xcodegenTarget: "Kira"
+  assetCatalogs: ["app/ios/Kira/Assets.xcassets"]
+  appIcon: "AppIcon"
+  entitlementsPath: "testing/ci/ios-uitest.entitlements"
+frameworks:
+  - producer: "gradle"
+    wrapper: ".option-a/gradle-bridge"
+    root: "."
+    module: ":app:shared"
+    name: "KiraShared"
+    linkage: "static"
+    bundleID: "dev.kira.app.uitest.KiraShared"
+    preLinkTasks:
+      - ":core:database:cinteropSqlite3mc{GradleTarget}"
+      - ":app:shared:compileKotlin{GradleTarget}"
+    preLinkGradleArgs:
+      - "--max-workers=1"
+    linkGradleArgs:
+      - "--max-workers=1"
+      - "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
+      - "-Pkotlin.native.disableCompilerDaemon=true"
+      - "-Pkotlin.native.jvmArgs=-Xmx5g -XX:ErrorFile=.option-a/kirabot-link-%p.log"
+    retryTransientRepoFailures: true
+    composeResourcesTask: ":app:shared:{gradleTarget}AggregateResources"
+    composeResourcesPath: "app/shared/build/kotlin-multiplatform-resources/aggregated-resources/{gradleTarget}"
+resources:
+  - app/ios/Kira/PrivacyInfo.xcprivacy

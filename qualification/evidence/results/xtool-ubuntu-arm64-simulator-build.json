@@ -1,0 +1,21 @@
+{
+  "run": "47304783554",
+  "source_commit": "b417b71216bc3b62dc6fba2f63fa205bbe803383",
+  "runner": "GitHub-hosted ubuntu-24.04-arm",
+  "image": "20261129.199.1",
+  "swift": "6.4.3",
+  "swift_host": "aarch64-unknown-linux-gnu",
+  "xtool": "1.24.0",
+  "xtool_archive_sha256": "4bc0515fed71efb86e82564f358efa0c4c6d76bf1bcfd4c5f256727b53ec59c8",
+  "sdk_input": "Privately staged Xcode 27.2 components",
+  "sdk_install_seconds": 9.75,
+  "build_command_seconds": 44.15,
+  "binary": {
+    "arch": "arm64",
+    "platform": "iOS Simulator",
+    "minimum_os": "17.0",
+    "load_command_sdk": "17.0",
+    "sha256": "cd4f05f5502410bc95869c4d89183baff2119cf47240831fffe6c58f99ae61c8"
+  },
+  "scope": "Native Ubuntu ARM64 build only"
+}

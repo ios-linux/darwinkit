@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47382802244",
+  "artifacts": [],
+  "qualification": "verified",
+  "publish_runner": "Standard GitHub-hosted macOS ARM64 xcode-27",
+  "receive_runner": "Standard GitHub-hosted Ubuntu 24.04 x86-64",
+  "package_visibility": "private",
+  "anonymous_manifest_request_denied": true,
+  "read_only_token_verified_exact_synthetic_payload": true,
+  "cleanup_job_passed": true,
+  "payload": "Original synthetic text only"
+}

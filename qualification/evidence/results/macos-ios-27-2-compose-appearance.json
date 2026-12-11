@@ -1,0 +1,44 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47350471964",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47350471964/artifacts/15850557842",
+  "result": "verified",
+  "host": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2",
+  "states": {
+    "light": {
+      "dark": false,
+      "layout": "portrait",
+      "width_dp": 393.0,
+      "height_dp": 852.0,
+      "top_dp": 61.0,
+      "bottom_dp": 34.0,
+      "left_dp": 0.0,
+      "right_dp": 0.0,
+      "font_scale": 1.0,
+      "title_height_px": 86
+    },
+    "dark": {
+      "dark": true,
+      "layout": "portrait",
+      "width_dp": 393.0,
+      "height_dp": 852.0,
+      "top_dp": 61.0,
+      "bottom_dp": 34.0,
+      "left_dp": 0.0,
+      "right_dp": 0.0,
+      "font_scale": 1.0,
+      "title_height_px": 86
+    },
+    "larger-text": {
+      "dark": true,
+      "layout": "portrait",
+      "width_dp": 393.0,
+      "height_dp": 852.0,
+      "top_dp": 61.0,
+      "bottom_dp": 34.0,
+      "left_dp": 0.0,
+      "right_dp": 0.0,
+      "font_scale": 1.6,
+      "title_height_px": 274
+    }
+  }
+}

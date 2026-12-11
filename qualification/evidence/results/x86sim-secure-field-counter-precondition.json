@@ -1,0 +1,17 @@
+{
+  "run": "47289093381",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "toolchain": "xtool 1.24.0, x86Sim v0.10.2, privately staged Xcode 27.2 inputs",
+  "runtime": "iOS 27.2 (24B8117)",
+  "fixture_build_seconds": 155.14,
+  "install_seconds": 34.09,
+  "launch_command_seconds": 40.41,
+  "native_secure_field_id": "reference-password",
+  "native_reported_role": "textfield",
+  "observed_viewport_points_before_tap": [402, 874],
+  "observed_viewport_points_after_tap": [393, 852],
+  "observed_counter": 0,
+  "tap_assertion": "Timed out after 30 seconds waiting for Count: 1",
+  "authenticated_secure_assertions_executed": false,
+  "next_change": "Run the authenticated redaction check after app startup without requiring another counter interaction."
+}

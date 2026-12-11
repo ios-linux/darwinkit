@@ -1,0 +1,14 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "producer": "GitHub-hosted macOS ARM64 with Xcode 27.2",
+  "producer_run": "47272125747",
+  "runtime": "iOS 27.2 (24B8117)",
+  "graphics": "Mesa llvmpipe",
+  "fixture_install_seconds": 34.40,
+  "fixture_launch_command_seconds": 9.73,
+  "expected_color_matches": 340,
+  "color_samples": 400,
+  "native_accessibility": {"role": "button", "label": "Compose reference 42"},
+  "screenshot": "evidence/screenshots/x86sim-ubuntu-compose-reference-42.png",
+  "interaction": "The run was cancelled after a subsequent guest log command did not return. The screenshot and native tree were preserved. No tap or post-tap frame was recorded."
+}

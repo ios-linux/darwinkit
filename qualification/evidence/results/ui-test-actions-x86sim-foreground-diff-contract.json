@@ -1,0 +1,24 @@
+{
+  "run": "47339170001",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339170001/artifacts/15844320625",
+  "source_commit": "2fb7115",
+  "runner": "standard Ubuntu 24.04",
+  "scope": "synthetic x86Sim CLI boundary",
+  "result": "verified",
+  "foreground_app": "org.ioslinuxqualification.reference",
+  "diff_mode": "diff",
+  "app_delta": {
+    "before": "Qualification count: 0",
+    "after": "Qualification count: 1"
+  },
+  "takeover_http": 423,
+  "settle": {
+    "settled": true,
+    "mode": "normal",
+    "reason": "quiet",
+    "waited_ms": 422.5,
+    "polls": 3,
+    "post_action_changed": false,
+    "ignored_volatile_nodes": []
+  }
+}

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+. "$RIG/stubs/_log"
+case "$1 ${2:-}" in
+"dev build") [ "${S_FAIL:-}" = build ] && exit 4; [ "${S_NOAPP:-}" = 1 ] && exit 0
+  mkdir -p xtool/Demo.app; python3 -c 'import plistlib,sys; plistlib.dump({"CFBundleExecutable": "Demo", "MinimumOSVersion": "17.0", "CFBundleSupportedPlatforms": ["iPhoneOS"]}, open(sys.argv[1], "wb"))' xtool/Demo.app/Info.plist; : >xtool/Demo.app/Demo ;;
+"install "*) [ "${S_FAIL:-}" = xinstall ] && exit 3 ;;
+"devices "*) [ "${S_FAIL:-}" = devices ] && exit 5 ;;
+esac
+exit 0

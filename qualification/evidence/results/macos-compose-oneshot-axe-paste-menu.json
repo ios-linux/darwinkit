@@ -1,0 +1,22 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379317443",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379317443/artifacts/15866815036"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard macOS ARM64, Xcode 27.2, iOS 27.2 and one-shot AXe",
+  "results": {
+    "driver": "ios_axe",
+    "method": "paste-menu",
+    "typed": "Typed: Caf\u00e9 \u03a9 \u4e2d\u6587",
+    "submitted": "Submitted: Caf\u00e9 \u03a9 \u4e2d\u6587"
+  },
+  "paste_menu_selected_using": "Displayed menu OCR coordinates",
+  "paste_menu_coordinates": {
+    "x": 55,
+    "y": 209
+  },
+  "boot_wall_seconds": 89,
+  "install_wall_seconds": 243,
+  "launch_to_marker_wall_seconds": 94
+}

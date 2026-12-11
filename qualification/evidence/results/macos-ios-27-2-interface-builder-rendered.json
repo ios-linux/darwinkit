@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47350803294",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47350803294/artifacts/15850865836",
+  "result": "verified",
+  "host": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2",
+  "build_seconds": 24.77,
+  "installed_resource_sha256_match": true,
+  "labels": [
+    "Storyboard decoded",
+    "XIB decoded"
+  ],
+  "native_role": "AXStaticText",
+  "screenshot": "evidence/screenshots/macos-ios-27-2-interface-builder.png"
+}

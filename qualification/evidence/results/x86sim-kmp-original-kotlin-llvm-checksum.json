@@ -1,0 +1,11 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47356282536",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47356282536/artifacts/15854085137",
+  "result": "failed",
+  "host": "Standard Ubuntu x86-64 with x86Sim v0.11.0 and Xcode 27.2 SDK",
+  "kotlin": "2.2.21",
+  "blocked_archive": "llvm-19-x86_64-linux-essentials-103.tar.gz",
+  "framework_produced": false,
+  "publisher_checksum": "https://download.jetbrains.com/kotlin/native/resources/llvm/19-x86_64-linux/llvm-19-x86_64-linux-essentials-103.tar.gz.sha256",
+  "local_manifest": "manifests/x86sim-kmp-kotlin-2.2.21-linux-x64.sha256"
+}

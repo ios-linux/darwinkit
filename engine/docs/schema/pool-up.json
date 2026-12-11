@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim pool up N --json`: the pool's devices at their home screen",
+  "properties": {
+    "pool": {
+      "type": "string"
+    },
+    "running": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "pool",
+    "running"
+  ],
+  "title": "Up",
+  "type": "object"
+}

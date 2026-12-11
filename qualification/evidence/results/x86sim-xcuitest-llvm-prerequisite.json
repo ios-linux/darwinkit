@@ -1,0 +1,12 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "fixture_revision": "4b71f81218500f6c452766388146cb59a986bbc9",
+  "apple_test_support": "Xcode 27.2 hosted macOS build and private component handoff",
+  "native_uita_step": "passed",
+  "interaction_test_exit": 2,
+  "negative_control_exit": 2,
+  "error": "x86sim test: llvm-lipo is needed to thin libXCTestBundleInject.dylib (install llvm)",
+  "test_body_executed": false
+}

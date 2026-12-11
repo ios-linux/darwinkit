@@ -1,0 +1,59 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47367787772",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47367787772/artifacts/15857304629"
+  ],
+  "qualification": "failed",
+  "configuration": "One standard Ubuntu x86-64 runner and x86Sim v0.11.0 iOS 27.2 guests with Metal disabled",
+  "first_guest_native_counter_verified": true,
+  "second_guest_home_wait_seconds": 234.23,
+  "third_boot_initial_admission": {
+    "schema": 1,
+    "ok": false,
+    "reasons": [
+      "load 16.1, a boot needs it under 16.0 (X86SIM_MAX_LOAD=4x, 4 CPUs)"
+    ]
+  },
+  "host_resources_at_admission": {
+    "schema": 1,
+    "limits": {
+      "max_devices": 3,
+      "count_watches": true,
+      "min_free_mb": 5120,
+      "max_load": 16.0,
+      "total_mem_max": "13G",
+      "device_swap": false,
+      "device_swap_why": "auto: no swap",
+      "settings": {
+        "X86SIM_COUNT_WATCHES": "1",
+        "X86SIM_DEVICE_SWAP": "auto",
+        "X86SIM_MAX_DEVICES": "3",
+        "X86SIM_MAX_LOAD": "4x",
+        "X86SIM_MIN_FREE_MEM": "5G",
+        "X86SIM_TOTAL_MEM_MAX": "13G"
+      }
+    },
+    "usage": {
+      "devices": 2,
+      "running": [
+        "qualification",
+        "qualification-peer"
+      ],
+      "starting": [],
+      "watches": [],
+      "mem_available_mb": 8986,
+      "load1": 16.07,
+      "nproc": 4,
+      "slice": {
+        "memory_current": 11728793600,
+        "memory_max": 13958643712
+      }
+    },
+    "can_boot": false,
+    "reasons": [
+      "load 16.1, a boot needs it under 16.0 (X86SIM_MAX_LOAD=4x, 4 CPUs)"
+    ]
+  },
+  "third_boot_launched": false,
+  "harness_follow_up": "Retain the same guards and let the supported 120-second start admission wait run."
+}

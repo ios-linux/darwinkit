@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Matched Xcode 27.2 build timings</title>
+<style>
+:root{color-scheme:light dark}
+body{margin:0;color:var(--foreground,CanvasText);font:15px/1.45 var(--font-sans,system-ui)}
+h1{font-size:1.2rem;margin:0 0 .25rem} h2{font-size:1rem;margin:.8rem 0 .25rem}
+p{margin:.4rem 0}.note{font-size:.88rem;color:var(--muted-foreground,GrayText)}
+.sample{display:grid;grid-template-columns:4.4rem minmax(0,1fr) 4.6rem;align-items:center;gap:.55rem;margin:.2rem 0;font-size:.86rem}
+.track{height:10px;border-radius:4px;background:var(--secondary,ButtonFace)}
+.track span{display:block;min-width:1px;height:100%;border-radius:4px}
+.linux{background:var(--chart-1,#26768e)} .apple{background:var(--chart-3,#a85a15)}
+.value{font-variant-numeric:tabular-nums;text-align:right}
+</style>
+<main>
+<h1>Matched Xcode 27.2 build timings</h1>
+<p class="note">Original SwiftUI project. Standard GitHub Actions. Build commands only, with one sample per host.</p>
+<section><h2>Clean Debug</h2><div class="sample"><span>Ubuntu</span><div class="track"><span class="linux" style="width:88.4667%"></span></div><span class="value">53.08 s</span></div><div class="sample"><span>macOS</span><div class="track"><span class="apple" style="width:59.3167%"></span></div><span class="value">35.59 s</span></div></section><section><h2>No-change Debug</h2><div class="sample"><span>Ubuntu</span><div class="track"><span class="linux" style="width:0.0167%"></span></div><span class="value">0.01 s</span></div><div class="sample"><span>macOS</span><div class="track"><span class="apple" style="width:5.8667%"></span></div><span class="value">3.52 s</span></div></section><section><h2>Swift edit</h2><div class="sample"><span>Ubuntu</span><div class="track"><span class="linux" style="width:1.4500%"></span></div><span class="value">0.87 s</span></div><div class="sample"><span>macOS</span><div class="track"><span class="apple" style="width:10.2000%"></span></div><span class="value">6.12 s</span></div></section><section><h2>Resource edit</h2><div class="sample"><span>Ubuntu</span><div class="track"><span class="linux" style="width:0.0167%"></span></div><span class="value">0.01 s</span></div><div class="sample"><span>macOS</span><div class="track"><span class="apple" style="width:4.5667%"></span></div><span class="value">2.74 s</span></div></section><section><h2>First Release</h2><div class="sample"><span>Ubuntu</span><div class="track"><span class="linux" style="width:6.9833%"></span></div><span class="value">4.19 s</span></div><div class="sample"><span>macOS</span><div class="track"><span class="apple" style="width:22.0500%"></span></div><span class="value">13.23 s</span></div></section>
+<p class="note">Including toolchain setup, the Ubuntu job took 16 min 9 s and the macOS job took 1 min 29 s. Ubuntu also required a preceding private SDK staging job. <a href="https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357973034">Actions evidence</a></p>
+</main>

@@ -1,0 +1,16 @@
+** TEST BUILD FAILED **
+
+
+The following build commands failed:
+	Building project Nimble for testing with scheme Nimble
+(1 failure)
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> elapsed -- Testing started completed.
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- start
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- end
+Testing failed:
+	The iOS Simulator deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 13.0, but the range of supported deployment target versions is 15.0 to 27.2.x.
+	The iOS Simulator deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 13.0, but the range of supported deployment target versions is 15.0 to 27.2.x.
+	xctest (<PID>) encountered an error (Failed to create a bundle instance representing '<DD>/Build/Products/Debug-iphonesimulator/NimbleTests.xctest'. Check that the bundle exists on disk.)
+
+** TEST EXECUTE FAILED **
+

@@ -1,0 +1,424 @@
+name: Setup Apple SDK & Cross-Compilation Environment on Linux
+description: Provision MacOSX.sdk / iPhoneOS.sdk / iPhoneSimulator.sdk (via xcode-archive, apple-clt, or nosdk) and export standardized Clang, Cargo, Swift, CMake, and pkg-config cross-compilation variables to GITHUB_ENV.
+
+inputs:
+  platform:
+    description: Target Apple platform (macos, ios, ios-simulator, or all)
+    required: false
+    default: all
+  sdk_mode:
+    description: SDK source mode (auto, xcode-archive, apple-clt, nosdk)
+    required: false
+    default: auto
+  accept_apple_clt_license:
+    description: Set to 'true' to opt in to fetching MacOSX.sdk from Apple's public CLT CDN (swcdn.apple.com) under Apple's Xcode & Apple SDKs Agreement
+    required: false
+    default: 'false'
+  xcode_sdk_url:
+    description: Optional URL to owner's private Xcode SDK archive (typically secrets.XCODE_SDK_TAR_ZST_URL)
+    required: false
+    default: ''
+  macos_deployment_target:
+    description: Minimum macOS version (e.g. 14.0, 15.0)
+    required: false
+    default: '15.0'
+  ios_deployment_target:
+    description: Minimum iOS version (e.g. 16.0, 17.0)
+    required: false
+    default: '17.0'
+  isolate_pkg_config:
+    description: Isolate PKG_CONFIG_LIBDIR/PKG_CONFIG_SYSROOT_DIR so Ubuntu host .pc files do not leak into Darwin cross-builds
+    required: false
+    default: 'true'
+  install_swift:
+    description: "sdk_mode apple-clt only: also stage the CLT's Swift runtime/modules and install the matching swift.org Linux swiftc, exporting SWIFTC, SWIFT_RESOURCE_DIR_MACOS, SWIFT_SDK_BUNDLE_MACOS and linkable SWIFT_MACOS_*_FLAGS (~1.4 GB extra download)"
+    required: false
+    default: 'false'
+  swift_version:
+    description: "swift.org release to pair with the CLT (auto = the compiler version recorded in the CLT's swiftinterface files)"
+    required: false
+    default: auto
+  swift_toolchain_sha256:
+    description: Optional SHA-256 pin for the swift.org toolchain archive (default verifies swift.org's PGP signature instead)
+    required: false
+    default: ''
+
+outputs:
+  sdk_mode:
+    description: Effective SDK mode used (xcode-archive, apple-clt, or nosdk)
+    value: ${{ steps.setup.outputs.sdk_mode }}
+  sdkroot:
+    description: Active SDKROOT exported for the requested platform
+    value: ${{ steps.setup.outputs.sdkroot }}
+  macosx_sdkroot:
+    description: Resolved MacOSX.sdk path (if available)
+    value: ${{ steps.setup.outputs.macosx_sdkroot }}
+  iphoneos_sdkroot:
+    description: Resolved iPhoneOS.sdk path (if available)
+    value: ${{ steps.setup.outputs.iphoneos_sdkroot }}
+  iphonesimulator_sdkroot:
+    description: Resolved iPhoneSimulator.sdk path (if available)
+    value: ${{ steps.setup.outputs.iphonesimulator_sdkroot }}
+  swiftc:
+    description: Linux swiftc targeting arm64/x86_64-apple-macosx (install_swift only)
+    value: ${{ steps.setup.outputs.swiftc }}
+  swift_sdk_bundle:
+    description: Swift SDK artifact bundle for swift build --swift-sdk arm64-apple-macosx / x86_64-apple-macosx (install_swift only)
+    value: ${{ steps.setup.outputs.swift_sdk_bundle }}
+
+runs:
+  using: composite
+  steps:
+    - name: Provision Apple SDK & export cross-compilation environment
+      id: setup
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        PLATFORM: ${{ inputs.platform }}
+        REQ_MODE: ${{ inputs.sdk_mode }}
+        ACCEPT_CLT: ${{ inputs.accept_apple_clt_license }}
+        XCODE_SDK_URL: ${{ inputs.xcode_sdk_url }}
+        MACOS_MIN: ${{ inputs.macos_deployment_target }}
+        IOS_MIN: ${{ inputs.ios_deployment_target }}
+        ISOLATE_PKGCFG: ${{ inputs.isolate_pkg_config }}
+        INSTALL_SWIFT: ${{ inputs.install_swift }}
+        SWIFT_VERSION_REQ: ${{ inputs.swift_version }}
+        SWIFT_TOOLCHAIN_SHA256: ${{ inputs.swift_toolchain_sha256 }}
+      run: |
+        set -euo pipefail
+        umask 077
+
+        # Deployment targets are spliced into compiler wrappers, CMake files and GITHUB_ENV lines.
+        version_re='^[0-9]+\.[0-9]+(\.[0-9]+)?$'
+        for pair in "macos_deployment_target=$MACOS_MIN" "ios_deployment_target=$IOS_MIN"; do
+          if [[ ! "${pair#*=}" =~ $version_re ]]; then
+            echo "::error::${pair%%=*} must look like 13.0 or 13.0.1"
+            exit 1
+          fi
+        done
+
+        # Resolve effective SDK mode
+        mode="$REQ_MODE"
+        if [[ "$mode" == "auto" ]]; then
+          if [[ -n "$XCODE_SDK_URL" ]]; then
+            mode="xcode-archive"
+          elif [[ "$PLATFORM" == "macos" && "$ACCEPT_CLT" == "true" ]]; then
+            mode="apple-clt"
+          else
+            mode="nosdk"
+          fi
+        fi
+        echo "Effective Apple SDK mode: $mode (platform=$PLATFORM)"
+        if [[ "$INSTALL_SWIFT" == "true" && "$mode" != "apple-clt" ]]; then
+          echo "::error::install_swift needs sdk_mode=apple-clt (effective mode: $mode). With xcode-archive, use xtool's darwin Swift SDK."
+          exit 1
+        fi
+
+        sdk_base="$RUNNER_TEMP/ios-on-linux-sdks"
+        wrap_bin="$RUNNER_TEMP/ios-on-linux-cross-bin"
+        cmake_dir="$sdk_base/cmake"
+        mkdir -p "$sdk_base" "$wrap_bin" "$cmake_dir"
+
+        MACOSX_SDKROOT=""
+        IPHONEOS_SDKROOT=""
+        IPHONESIMULATOR_SDKROOT=""
+
+        case "$mode" in
+          xcode-archive)
+            if [[ -z "$XCODE_SDK_URL" ]]; then
+              echo "::error::sdk_mode=xcode-archive requires xcode_sdk_url (typically secrets.XCODE_SDK_TAR_ZST_URL)."
+              exit 1
+            fi
+            stage=$(mktemp -d "$sdk_base/xcode-stage.XXXXXX")
+            archive="$stage/sdk-archive"
+            curl -fsSL --retry 2 "$XCODE_SDK_URL" -o "$archive"
+            mkdir -p "$stage/extracted"
+            if zstd -t "$archive" >/dev/null 2>&1; then
+              tar --zstd -xf "$archive" -C "$stage/extracted"
+            elif file "$archive" | grep -qi 'gzip'; then
+              tar -xzf "$archive" -C "$stage/extracted"
+            elif file "$archive" | grep -qi 'xz'; then
+              tar -xJf "$archive" -C "$stage/extracted"
+            else
+              tar -xf "$archive" -C "$stage/extracted"
+            fi
+            rm -f "$archive"
+
+            # Locate Xcode.app root (either top-level Contents/Developer or Xcode.app/Contents/Developer)
+            xcode_app=""
+            if [[ -d "$stage/extracted/Contents/Developer" ]]; then
+              xcode_app="$stage/extracted"
+            else
+              found_dev=$(find "$stage/extracted" -maxdepth 3 -type d -path '*/Contents/Developer' | head -n 1 || true)
+              if [[ -n "$found_dev" ]]; then
+                xcode_app="$(dirname "$(dirname "$found_dev")")"
+              fi
+            fi
+
+            # Install full Darwin Swift SDK via xtool when Swift toolchain + iPhoneOS SDK are present
+            if [[ -n "$xcode_app" ]] && \
+               [[ -d "$xcode_app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" ]] && \
+               [[ -d "$xcode_app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs" ]] && \
+               command -v xtool >/dev/null 2>&1; then
+              export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$sdk_base/xtool-cfg}"
+              mkdir -p "$XDG_CONFIG_HOME"
+              xtool sdk install --slim "$xcode_app"
+              xtool sdk status
+              echo "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
+              bundle="$XDG_CONFIG_HOME/xtool/swift-sdks/darwin.xtoolsdk"
+              if [[ -f "$bundle/swift-sdk.json" ]]; then
+                read_sdk_key() {
+                  python3 -c '
+        import json, os, sys
+        data = json.load(open(sys.argv[1]))
+        entry = data.get("targetTriples", {}).get(sys.argv[2], {})
+        rel = entry.get("sdkRootPath")
+        if rel:
+            p = os.path.join(os.path.dirname(sys.argv[1]), rel)
+            if os.path.isdir(p):
+                print(p)
+        ' "$bundle/swift-sdk.json" "$1"
+                }
+                MACOSX_SDKROOT=$(read_sdk_key "arm64-apple-macosx" || true)
+                IPHONEOS_SDKROOT=$(read_sdk_key "arm64-apple-ios" || true)
+                IPHONESIMULATOR_SDKROOT=$(read_sdk_key "arm64-apple-ios-simulator" || true)
+              fi
+              rm -rf "$stage"
+            else
+              # Direct SDK layout (e.g. macOS-only slim archive or standalone .sdk tree)
+              find_sdk_dir() {
+                local pat=$1
+                find "$stage/extracted" -maxdepth 6 -type d -name "${pat}*.sdk" ! -name "${pat}.sdk" | sort -V | tail -n 1 || true
+              }
+              MACOSX_SDKROOT=$(find_sdk_dir "MacOSX")
+              [[ -n "$MACOSX_SDKROOT" ]] || MACOSX_SDKROOT=$(find "$stage/extracted" -maxdepth 6 -type d -name "MacOSX.sdk" | head -n 1 || true)
+              IPHONEOS_SDKROOT=$(find_sdk_dir "iPhoneOS")
+              IPHONESIMULATOR_SDKROOT=$(find_sdk_dir "iPhoneSimulator")
+            fi
+            ;;
+
+          apple-clt)
+            if [[ "$ACCEPT_CLT" != "true" ]]; then
+              echo "::error::sdk_mode=apple-clt requires accept_apple_clt_license: 'true' to confirm acceptance of Apple's Xcode & Apple SDKs Agreement."
+              exit 1
+            fi
+            MACOSX_SDKROOT="$sdk_base/MacOSX.sdk"
+            swift_args=()
+            if [[ "$INSTALL_SWIFT" == "true" ]]; then
+              swift_args=(--swift-out "$sdk_base/clt-swift")
+            fi
+            python3 "$ACTION_ROOT/scripts/fetch-macos-sdk.py" \
+              --accept-apple-clt-license \
+              --force \
+              --out "$MACOSX_SDKROOT" \
+              "${swift_args[@]}"
+            ;;
+
+          nosdk)
+            nosdk_root="$sdk_base/nosdk-darwin"
+            rm -rf "$nosdk_root"
+            mkdir -p "$nosdk_root"
+            if [[ -n "${X86SIM_APPIMAGE_DIR:-}" && -d "$X86SIM_APPIMAGE_DIR/usr/share/x86sim/payload/tools/dev/nosdk/headers" ]]; then
+              cp -a "$X86SIM_APPIMAGE_DIR/usr/share/x86sim/payload/tools/dev/nosdk/headers/." "$nosdk_root/"
+            fi
+            cp -a "$ACTION_ROOT/sysroot/nosdk-darwin/." "$nosdk_root/"
+            MACOSX_SDKROOT="$nosdk_root"
+            IPHONEOS_SDKROOT="$nosdk_root"
+            IPHONESIMULATOR_SDKROOT="$nosdk_root"
+            echo "::notice::Using zero-download nosdk sysroot ($nosdk_root). See docs/NOSDK_COVERAGE.md; for Security/AppKit/ServiceManagement use sdk_mode=apple-clt (accept_apple_clt_license=true) or xcode-archive."
+            ;;
+
+          *)
+            echo "::error::Unsupported sdk_mode '$mode' (expected auto, xcode-archive, apple-clt, or nosdk)."
+            exit 1
+            ;;
+        esac
+
+        # Pick primary SDKROOT for the requested platform
+        case "$PLATFORM" in
+          macos)         ACTIVE_SDKROOT="$MACOSX_SDKROOT" ;;
+          ios)           ACTIVE_SDKROOT="$IPHONEOS_SDKROOT" ;;
+          ios-simulator) ACTIVE_SDKROOT="$IPHONESIMULATOR_SDKROOT" ;;
+          all)           ACTIVE_SDKROOT="${MACOSX_SDKROOT:-${IPHONESIMULATOR_SDKROOT:-$IPHONEOS_SDKROOT}}" ;;
+          *)
+            echo "::error::Unsupported platform '$PLATFORM' (expected macos, ios, ios-simulator, or all)."
+            exit 1
+            ;;
+        esac
+
+        if [[ -z "$ACTIVE_SDKROOT" || ! -d "$ACTIVE_SDKROOT" ]]; then
+          echo "::error::Requested platform '$PLATFORM' has no resolved SDK root in mode '$mode'."
+          exit 1
+        fi
+
+        # Normalize Xcode 26/27 .tbd sub-architecture tokens (e.g. arm64e.x1-macos) so Ubuntu 24.04 lld-18
+        # can parse Apple TAPI v4 stubs cleanly without "unknown architecture" errors.
+        if [[ "$mode" != "nosdk" ]]; then
+          python3 - "$MACOSX_SDKROOT" "$IPHONEOS_SDKROOT" "$IPHONESIMULATOR_SDKROOT" <<'PY'
+        import os, re, sys
+        pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")
+        pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")
+        pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+\s*\]")
+        patched = 0
+        seen = set()
+        for root in sys.argv[1:]:
+            if not root or not os.path.isdir(root):
+                continue
+            real = os.path.realpath(root)
+            if real in seen:
+                continue
+            seen.add(real)
+            for dirpath, _, filenames in os.walk(real):
+                for fn in filenames:
+                    if not fn.endswith(".tbd"):
+                        continue
+                    fp = os.path.join(dirpath, fn)
+                    if os.path.islink(fp):
+                        continue
+                    try:
+                        raw = open(fp, "r", encoding="utf-8", errors="surrogateescape").read()
+                    except OSError:
+                        continue
+                    if "arm64e." not in raw:
+                        continue
+                    new = pat_tail.sub("", raw)
+                    new = pat_head.sub("", new)
+                    new = pat_sole.sub("[ arm64e-macos ]", new)
+                    if new != raw:
+                        with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out:
+                            out.write(new)
+                        patched += 1
+        print(f"Normalized {patched} Apple .tbd stub(s) for lld-18 TAPI compatibility.")
+        PY
+        fi
+
+        # Create clean clang/lld linker wrappers for macOS Rust/Cargo & C/C++ builds
+        MAC_SYS="${MACOSX_SDKROOT:-$ACTIVE_SDKROOT}"
+        cat > "$wrap_bin/apple-clang-aarch64-darwin" <<EOF
+        #!/usr/bin/env bash
+        exec clang-18 --target=arm64-apple-macos${MACOS_MIN} -isysroot "${MAC_SYS}" -fuse-ld=lld "\$@"
+        EOF
+        cat > "$wrap_bin/apple-clang-x86_64-darwin" <<EOF
+        #!/usr/bin/env bash
+        exec clang-18 --target=x86_64-apple-macos${MACOS_MIN} -isysroot "${MAC_SYS}" -fuse-ld=lld "\$@"
+        EOF
+        chmod 755 "$wrap_bin/apple-clang-aarch64-darwin" "$wrap_bin/apple-clang-x86_64-darwin"
+        echo "$wrap_bin" >> "$GITHUB_PATH"
+
+        # Generate ready-to-use CMake toolchain files
+        write_cmake_tc() {
+          local file=$1 sysname=$2 arch=$3 target=$4 sysroot=$5
+          cat > "$file" <<EOF
+        set(CMAKE_SYSTEM_NAME ${sysname})
+        set(CMAKE_SYSTEM_PROCESSOR ${arch})
+        set(CMAKE_OSX_ARCHITECTURES ${arch})
+        set(CMAKE_OSX_SYSROOT "${sysroot}")
+        set(CMAKE_C_COMPILER clang-18)
+        set(CMAKE_CXX_COMPILER clang++-18)
+        set(CMAKE_C_COMPILER_TARGET ${target})
+        set(CMAKE_CXX_COMPILER_TARGET ${target})
+        set(CMAKE_ASM_COMPILER_TARGET ${target})
+        set(CMAKE_AR llvm-ar-18)
+        set(CMAKE_RANLIB llvm-ranlib-18)
+        set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
+        set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld")
+        set(CMAKE_FIND_ROOT_PATH "${sysroot}")
+        set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+        set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+        set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+        set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+        EOF
+        }
+        write_cmake_tc "$cmake_dir/macos-arm64.cmake" Darwin arm64 "arm64-apple-macos${MACOS_MIN}" "$MAC_SYS"
+        write_cmake_tc "$cmake_dir/macos-x86_64.cmake" Darwin x86_64 "x86_64-apple-macos${MACOS_MIN}" "$MAC_SYS"
+        if [[ -n "$IPHONESIMULATOR_SDKROOT" ]]; then
+          write_cmake_tc "$cmake_dir/ios-sim-arm64.cmake" iOS arm64 "arm64-apple-ios${IOS_MIN}-simulator" "$IPHONESIMULATOR_SDKROOT"
+        fi
+        if [[ -n "$IPHONEOS_SDKROOT" ]]; then
+          write_cmake_tc "$cmake_dir/ios-arm64.cmake" iOS arm64 "arm64-apple-ios${IOS_MIN}" "$IPHONEOS_SDKROOT"
+        fi
+
+        ARM64_SYS_FLAGS="--target=arm64-apple-macos${MACOS_MIN} -isysroot ${MAC_SYS} --sysroot=${MAC_SYS} -mmacosx-version-min=${MACOS_MIN}"
+        X64_SYS_FLAGS="--target=x86_64-apple-macos${MACOS_MIN} -isysroot ${MAC_SYS} --sysroot=${MAC_SYS} -mmacosx-version-min=${MACOS_MIN}"
+        ARM64_RUSTFLAGS="-C link-arg=--target=arm64-apple-macos${MACOS_MIN} -C link-arg=-isysroot -C link-arg=${MAC_SYS} -C link-arg=-fuse-ld=lld"
+        X64_RUSTFLAGS="-C link-arg=--target=x86_64-apple-macos${MACOS_MIN} -C link-arg=-isysroot -C link-arg=${MAC_SYS} -C link-arg=-fuse-ld=lld"
+
+        {
+          echo "APPLE_SDK_MODE=$mode"
+          echo "SDKROOT=$ACTIVE_SDKROOT"
+          echo "MACOSX_SDKROOT=$MACOSX_SDKROOT"
+          echo "IPHONEOS_SDKROOT=$IPHONEOS_SDKROOT"
+          echo "IPHONESIMULATOR_SDKROOT=$IPHONESIMULATOR_SDKROOT"
+          echo "MACOSX_DEPLOYMENT_TARGET=$MACOS_MIN"
+          echo "IPHONEOS_DEPLOYMENT_TARGET=$IOS_MIN"
+
+          echo "CC_aarch64_apple_darwin=clang-18"
+          echo "CXX_aarch64_apple_darwin=clang++-18"
+          echo "AR_aarch64_apple_darwin=llvm-ar-18"
+          echo "CFLAGS_aarch64_apple_darwin=$ARM64_SYS_FLAGS"
+          echo "CXXFLAGS_aarch64_apple_darwin=$ARM64_SYS_FLAGS"
+          echo "OBJCFLAGS_aarch64_apple_darwin=$ARM64_SYS_FLAGS"
+          echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_darwin=$ARM64_SYS_FLAGS"
+          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$wrap_bin/apple-clang-aarch64-darwin"
+          echo "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=$ARM64_RUSTFLAGS"
+
+          echo "CC_x86_64_apple_darwin=clang-18"
+          echo "CXX_x86_64_apple_darwin=clang++-18"
+          echo "AR_x86_64_apple_darwin=llvm-ar-18"
+          echo "CFLAGS_x86_64_apple_darwin=$X64_SYS_FLAGS"
+          echo "CXXFLAGS_x86_64_apple_darwin=$X64_SYS_FLAGS"
+          echo "OBJCFLAGS_x86_64_apple_darwin=$X64_SYS_FLAGS"
+          echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_apple_darwin=$X64_SYS_FLAGS"
+          echo "CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=$wrap_bin/apple-clang-x86_64-darwin"
+          echo "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=$X64_RUSTFLAGS"
+
+          echo "SWIFT_MACOS_ARM64_FLAGS=-target arm64-apple-macos${MACOS_MIN} -sdk ${MAC_SYS}"
+          echo "SWIFT_MACOS_X86_64_FLAGS=-target x86_64-apple-macos${MACOS_MIN} -sdk ${MAC_SYS}"
+          echo "SWIFT_IOS_SIM_FLAGS=-target arm64-apple-ios${IOS_MIN}-simulator -sdk ${IPHONESIMULATOR_SDKROOT:-$ACTIVE_SDKROOT}"
+          echo "SWIFT_IOS_DEVICE_FLAGS=-target arm64-apple-ios${IOS_MIN} -sdk ${IPHONEOS_SDKROOT:-$ACTIVE_SDKROOT}"
+
+          echo "CMAKE_TOOLCHAIN_MACOS_ARM64=$cmake_dir/macos-arm64.cmake"
+          echo "CMAKE_TOOLCHAIN_MACOS_X86_64=$cmake_dir/macos-x86_64.cmake"
+          echo "CMAKE_TOOLCHAIN_IOS_SIM=$cmake_dir/ios-sim-arm64.cmake"
+          echo "CMAKE_TOOLCHAIN_IOS_DEVICE=$cmake_dir/ios-arm64.cmake"
+
+          if [[ "$ISOLATE_PKGCFG" == "true" ]]; then
+            echo "PKG_CONFIG_ALLOW_CROSS=1"
+            echo "PKG_CONFIG_SYSROOT_DIR=$ACTIVE_SDKROOT"
+            echo "PKG_CONFIG_LIBDIR=$ACTIVE_SDKROOT/usr/lib/pkgconfig"
+          fi
+        } >> "$GITHUB_ENV"
+
+        # Linux swiftc for macOS (after .tbd normalization; its env file overrides the SWIFT_MACOS_* flags above).
+        SWIFTC_OUT=""
+        SWIFT_BUNDLE_OUT=""
+        if [[ "$INSTALL_SWIFT" == "true" ]]; then
+          swift_out="$sdk_base/swift-macos"
+          pin_args=()
+          if [[ -n "$SWIFT_TOOLCHAIN_SHA256" ]]; then
+            pin_args=(--sha256 "$SWIFT_TOOLCHAIN_SHA256")
+          fi
+          python3 "$ACTION_ROOT/scripts/setup-macos-swift.py" \
+            --sdk "$MACOSX_SDKROOT" \
+            --clt-swift "$sdk_base/clt-swift" \
+            --out "$swift_out" \
+            --ld64 /usr/bin/ld64.lld-18 \
+            --libtool /usr/bin/llvm-libtool-darwin-18 \
+            --dsymutil /usr/bin/dsymutil-18 \
+            --macos-min "$MACOS_MIN" \
+            --swift-version "$SWIFT_VERSION_REQ" \
+            "${pin_args[@]}"
+          cat "$swift_out/env" >> "$GITHUB_ENV"
+          SWIFTC_OUT=$(sed -n 's/^SWIFTC=//p' "$swift_out/env")
+          SWIFT_BUNDLE_OUT=$(sed -n 's/^SWIFT_SDK_BUNDLE_MACOS=//p' "$swift_out/env")
+        fi
+
+        {
+          echo "sdk_mode=$mode"
+          echo "swiftc=$SWIFTC_OUT"
+          echo "swift_sdk_bundle=$SWIFT_BUNDLE_OUT"
+          echo "sdkroot=$ACTIVE_SDKROOT"
+          echo "macosx_sdkroot=$MACOSX_SDKROOT"
+          echo "iphoneos_sdkroot=$IPHONEOS_SDKROOT"
+          echo "iphonesimulator_sdkroot=$IPHONESIMULATOR_SDKROOT"
+        } >> "$GITHUB_OUTPUT"

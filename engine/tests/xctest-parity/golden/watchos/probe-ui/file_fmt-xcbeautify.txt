@@ -1,0 +1,34 @@
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'ProbeUITests.xctest' started at <DATE>.
+Test Suite 'UIDeviceTests' started at <DATE>.
+    ✔ UIDeviceTests testAccessibilityAudit] (<T> seconds)
+    ✔ UIDeviceTests testScreenshots] (<T> seconds)
+Test Suite 'UIDeviceTests' passed at <DATE>.
+Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'UILaunchTests' started at <DATE>.
+    ◷ UILaunchTests testLaunchPerformance] measured (1.420 s ±2.732% -- Duration (AppLaunch))
+    ✔ UILaunchTests testLaunchPerformance] (<T> seconds)
+    ✖ UILaunchTests testLaunchStateTerminate], XCTAssertEqual failed: ("XCUIApplicationState(rawValue: 4)") is not equal to ("XCUIApplicationState(rawValue: 1)")
+    ✔ UILaunchTests testOtherApps] (<T> seconds)
+    ✔ UILaunchTests testRelaunchKeepsNothing] (<T> seconds)
+Test Suite 'UILaunchTests' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'UIQueryTests' started at <DATE>.
+    ✔ UIQueryTests testDebugDescription] (<T> seconds)
+    ✖ UIQueryTests testMultipleMatchesFails], Failed to get matching snapshot: Find single matching element. Multiple matching elements found for <XCUIElementQuery: <ADDR>>.
+    ✖ UIQueryTests testNoMatchFails], Failed to tap "noSuchButton" Button: No matches found for Elements matching predicate '"noSuchButton" IN identifiers' from input {(
+    ✔ UIQueryTests testQueriesAndProperties] (<T> seconds)
+    ✖ UIQueryTests testWaitFails], XCTAssertTrue failed - element never shows
+    ✔ UIQueryTests testWaits] (<T> seconds)
+Test Suite 'UIQueryTests' failed at <DATE>.
+Executed 6 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'UIWatchTests' started at <DATE>.
+    ✔ UIWatchTests testCrown] (<T> seconds)
+Test Suite 'UIWatchTests' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeUITests.xctest' failed at <DATE>.
+Executed 13 tests, with 4 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 13 tests, with 4 failures (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

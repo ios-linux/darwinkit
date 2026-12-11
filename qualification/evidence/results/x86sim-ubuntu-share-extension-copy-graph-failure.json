@@ -1,0 +1,11 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47341329551",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47341329551/artifacts/15847266799",
+  "result": "failed",
+  "swift_build_failing_phase": "CreateBuildOperation",
+  "xcbuild_failing_phase": "Embed App Extension copy-3.stamp",
+  "ninja_diagnostic": "QualificationShare.appex missing and no known rule to make it",
+  "installed": false,
+  "invoked": false,
+  "workaround": "A shell phase copies the built extension after its target completes."
+}

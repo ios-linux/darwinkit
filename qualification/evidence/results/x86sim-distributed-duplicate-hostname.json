@@ -1,0 +1,12 @@
+{
+  "run": "47286456267",
+  "runner": "Two standard Ubuntu 24.04 x86-64 Actions jobs",
+  "runtime": "iOS 27.2 (24B8117)",
+  "authenticated_sessions": 2,
+  "actions_runner_ids": [1000000250, 1000000251],
+  "guest_ready_utc": ["2026-12-04T07:23:28Z", "2026-12-04T07:24:12Z"],
+  "readiness_skew_seconds": 44,
+  "artifacts_verified": "Both jobs downloaded both readiness markers, and their source hashes matched.",
+  "barrier_failure": "The two runners yielded the same hostname hash. The script rejected the markers before follow-up interaction.",
+  "correction": "Use the unique runner identity reported by GitHub Actions for each matrix job."
+}

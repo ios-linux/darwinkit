@@ -1,0 +1,12 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hosted iOS native pipeline timing</title>
+<style>body{font:1rem/1.6 system-ui;max-width:55rem;margin:4rem auto;padding:0 1.5rem}h1{line-height:1.1}
+h2{font-size:1.12rem;margin-top:2rem}ul{padding:0}li{display:grid;grid-template-columns:8rem 1fr 6rem;
+gap:.8rem;align-items:center;margin:.4rem 0}meter{width:100%;height:1.1rem;accent-color:#126e53}</style>
+<h1>Hosted iOS native pipeline timing</h1><p>Medians from five verified jobs per host. Each chart row has its own scale.
+The Ubuntu jobs include runtime download and SDK receipt. Prior component preparation is recorded separately.
+The Apple cohort had two additional failed jobs during client setup.</p><h2>Queue to assigned job</h2><ul><li><span>Ubuntu x86-64</span><meter min="0" max="4" value="3"></meter><strong>3 s</strong></li><li><span>macOS ARM64</span><meter min="0" max="4" value="4"></meter><strong>4 s</strong></li></ul>
+<h2>Workflow creation to completed job</h2><ul><li><span>Ubuntu x86-64</span><meter min="0" max="811" value="811"></meter><strong>811 s</strong></li><li><span>macOS ARM64</span><meter min="0" max="811" value="388"></meter><strong>388 s</strong></li></ul>
+<h2>Assigned job occupancy</h2><ul><li><span>Ubuntu x86-64</span><meter min="0" max="807" value="807"></meter><strong>807 s</strong></li><li><span>macOS ARM64</span><meter min="0" max="807" value="385"></meter><strong>385 s</strong></li></ul>
+</html>

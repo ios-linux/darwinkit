@@ -1,0 +1,147 @@
+{
+  "$defs": {
+    "MaskUsed": {
+      "properties": {
+        "rect": {
+          "description": "x, y, width, height in pixels",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "type": "array"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "rect"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim compare --json`, MCP screen_compare: the screen (or an image) against a baseline PNG",
+  "properties": {
+    "baseline": {
+      "type": "string"
+    },
+    "changed": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "changed_box": {
+      "description": "x, y, width, height around every changed pixel",
+      "items": {
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "maxItems": 4,
+      "minItems": 4,
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "changed_pct": {
+      "format": "double",
+      "type": "number"
+    },
+    "compared": {
+      "description": "pixels compared (not masked)",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "diff": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "height": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "image": {
+      "type": "string"
+    },
+    "masks": {
+      "items": {
+        "$ref": "#/$defs/MaskUsed"
+      },
+      "type": "array"
+    },
+    "max_delta": {
+      "description": "largest per-channel difference seen in the compared pixels",
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pass": {
+      "type": "boolean"
+    },
+    "phone": {
+      "description": "the device whose screen was compared (none: an image)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "reason": {
+      "description": "why it failed when not for changed pixels (different sizes)",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "recorded": {
+      "description": "no baseline was there: the screen was saved as it (record_missing)",
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "threshold": {
+      "type": "string"
+    },
+    "tolerance": {
+      "format": "uint8",
+      "maximum": 255,
+      "minimum": 0,
+      "type": "integer"
+    },
+    "width": {
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "pass",
+    "baseline",
+    "image",
+    "width",
+    "height",
+    "compared",
+    "changed",
+    "changed_pct",
+    "max_delta",
+    "tolerance",
+    "threshold",
+    "masks"
+  ],
+  "title": "Outcome",
+  "type": "object"
+}

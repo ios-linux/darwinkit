@@ -1,0 +1,95 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362417055",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362417055/artifacts/15858165464",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362417055/artifacts/15857170944",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362417055/artifacts/15857370677",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362417055/artifacts/15858205368",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362417055/artifacts/15857725209",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47362417055/artifacts/15857740838"
+  ],
+  "qualification": "verified",
+  "configuration": "Six standard Ubuntu x86-64 runners, one x86Sim v0.11.0 iOS 27.2 guest each, Metal disabled",
+  "tap_state_overlap_seconds": 0.222894,
+  "interaction_overlap_seconds": 0.333017,
+  "samples": [
+    {
+      "slot": 1,
+      "runner_hash": "8482a690073a11bce79282833e43772ed5e7eb4e25a4fee9c0596ed1cd578ba6",
+      "guest_ready_at": "2026-12-04T15:26:42Z",
+      "source_hash": "a90b8ae26db126cdb03763b03a27e2b8bd6269ff8d17688102422370193b4816",
+      "artifact_id": "15858165464",
+      "post_workload_host_available_mib": 11091,
+      "earliest_start_utc": "2026-12-04T15:33:05+00:00",
+      "started_utc": "2026-12-04T15:33:05.059016+00:00",
+      "finished_utc": "2026-12-04T15:33:05.538105+00:00",
+      "tap_seconds": 0.3,
+      "screenshot_seconds": 0.1783
+    },
+    {
+      "slot": 2,
+      "runner_hash": "60e85a0ae89cde7cacd8a35f021d83b9c89a9c3f3e65625d52bd23a69956a73c",
+      "guest_ready_at": "2026-12-04T15:24:31Z",
+      "source_hash": "a90b8ae26db126cdb03763b03a27e2b8bd6269ff8d17688102422370193b4816",
+      "artifact_id": "15857170944",
+      "post_workload_host_available_mib": 10853,
+      "earliest_start_utc": "2026-12-04T15:33:05+00:00",
+      "started_utc": "2026-12-04T15:33:05.045666+00:00",
+      "finished_utc": "2026-12-04T15:33:05.394789+00:00",
+      "tap_seconds": 0.239,
+      "screenshot_seconds": 0.1093
+    },
+    {
+      "slot": 3,
+      "runner_hash": "b157156446c7ecaa39e06fd02cdea5d58f05c0ee686213c87b9cebb053fef767",
+      "guest_ready_at": "2026-12-04T15:24:46Z",
+      "source_hash": "a90b8ae26db126cdb03763b03a27e2b8bd6269ff8d17688102422370193b4816",
+      "artifact_id": "15857370677",
+      "post_workload_host_available_mib": 10687,
+      "earliest_start_utc": "2026-12-04T15:33:05+00:00",
+      "started_utc": "2026-12-04T15:33:05.045161+00:00",
+      "finished_utc": "2026-12-04T15:33:05.408221+00:00",
+      "tap_seconds": 0.248,
+      "screenshot_seconds": 0.1144
+    },
+    {
+      "slot": 4,
+      "runner_hash": "a52c80ae32b7ecbe09b300a05769542ca802260abaff1698e35acc6c73f91f11",
+      "guest_ready_at": "2026-12-04T15:23:11Z",
+      "source_hash": "a90b8ae26db126cdb03763b03a27e2b8bd6269ff8d17688102422370193b4816",
+      "artifact_id": "15858205368",
+      "post_workload_host_available_mib": 10887,
+      "earliest_start_utc": "2026-12-04T15:33:05+00:00",
+      "started_utc": "2026-12-04T15:33:05.045463+00:00",
+      "finished_utc": "2026-12-04T15:33:05.413161+00:00",
+      "tap_seconds": 0.247,
+      "screenshot_seconds": 0.1199
+    },
+    {
+      "slot": 5,
+      "runner_hash": "cfb1de13e4b9e8eb8005a6c1e1ec017e779867ece6845974fa383475f5f4bdf8",
+      "guest_ready_at": "2026-12-04T15:31:25Z",
+      "source_hash": "a90b8ae26db126cdb03763b03a27e2b8bd6269ff8d17688102422370193b4816",
+      "artifact_id": "15857725209",
+      "post_workload_host_available_mib": 12264,
+      "earliest_start_utc": "2026-12-04T15:33:05+00:00",
+      "started_utc": "2026-12-04T15:33:05.061772+00:00",
+      "finished_utc": "2026-12-04T15:33:05.536483+00:00",
+      "tap_seconds": 0.304,
+      "screenshot_seconds": 0.1704
+    },
+    {
+      "slot": 6,
+      "runner_hash": "6b79c2c995806c1b6edd9716a99ed33e4c2d753c513c49d03192e918a67fdbd7",
+      "guest_ready_at": "2026-12-04T15:24:37Z",
+      "source_hash": "a90b8ae26db126cdb03763b03a27e2b8bd6269ff8d17688102422370193b4816",
+      "artifact_id": "15857740838",
+      "post_workload_host_available_mib": 10847,
+      "earliest_start_utc": "2026-12-04T15:33:05+00:00",
+      "started_utc": "2026-12-04T15:33:05.044823+00:00",
+      "finished_utc": "2026-12-04T15:33:05.410481+00:00",
+      "tap_seconds": 0.246,
+      "screenshot_seconds": 0.1187
+    }
+  ]
+}

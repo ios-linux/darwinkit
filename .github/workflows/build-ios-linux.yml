@@ -1,0 +1,161 @@
+name: Build iOS or macOS App on Linux (ios-linux/xtool)
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_path:
+        description: Path to SwiftPM / xtool app directory
+        type: string
+        default: examples/HelloIOSLinux
+      platform:
+        description: Target Apple platform (ios-simulator, ios, or macos)
+        type: choice
+        options:
+          - ios-simulator
+          - ios
+          - macos
+        default: ios-simulator
+      triple:
+        description: Explicit target triple override (defaults from platform if omitted)
+        type: string
+        default: ''
+      sdk_mode:
+        description: SDK mode (auto, xcode-archive, apple-clt, or nosdk)
+        type: choice
+        options:
+          - auto
+          - xcode-archive
+          - apple-clt
+          - nosdk
+        default: auto
+      accept_apple_clt_license:
+        description: Opt-in for apple-clt MacOSX.sdk download from Apple CDN (macOS only)
+        type: boolean
+        default: false
+      sign_mode:
+        description: Bundle signing mode (adhoc, p12, or none)
+        type: choice
+        options:
+          - adhoc
+          - p12
+          - none
+        default: adhoc
+
+  workflow_call:
+    inputs:
+      app_path:
+        type: string
+        default: examples/HelloIOSLinux
+      platform:
+        type: string
+        default: ios-simulator
+      triple:
+        type: string
+        default: ''
+      sdk_mode:
+        type: string
+        default: auto
+      accept_apple_clt_license:
+        type: boolean
+        default: false
+      sign_mode:
+        type: string
+        default: adhoc
+    secrets:
+      XCODE_SDK_TAR_ZST_URL:
+        description: Pre-signed URL to your authorized Xcode SDK archive (xcode-sdk-slim.tar.zst)
+        required: false
+      APPLE_P12_BASE64:
+        description: Optional base64-encoded Apple signing certificate (.p12) when sign_mode=p12
+        required: false
+      APPLE_P12_PASSWORD:
+        description: Optional password for APPLE_P12_BASE64 when sign_mode=p12
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-apple:
+    name: Cross-build Apple app on Ubuntu 24.04 (${{ inputs.platform }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Checkout ios-on-linux helper actions
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/ios-on-linux
+          ref: main
+          path: .ios-on-linux
+          persist-credentials: false
+
+      - name: Setup public ios-on-linux toolchain (xtool + rcodesign + LLVM 18)
+        uses: ./.ios-on-linux/actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+
+      - name: Setup Apple SDK & cross-compilation environment
+        id: sdk
+        uses: ./.ios-on-linux/actions/setup-apple-sdk
+        with:
+          platform: ${{ inputs.platform }}
+          sdk_mode: ${{ inputs.sdk_mode }}
+          accept_apple_clt_license: ${{ inputs.accept_apple_clt_license }}
+          xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
+
+      - name: Build Apple target with xtool & optionally sign with rcodesign
+        env:
+          APP_PATH: ${{ inputs.app_path }}
+          PLATFORM: ${{ inputs.platform }}
+          TRIPLE_IN: ${{ inputs.triple }}
+          SIGN_MODE: ${{ inputs.sign_mode }}
+          P12_B64: ${{ secrets.APPLE_P12_BASE64 }}
+          P12_PW: ${{ secrets.APPLE_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          export PATH="/usr/share/swift/usr/bin:$PATH"
+          triple="$TRIPLE_IN"
+          if [[ -z "$triple" ]]; then
+            case "$PLATFORM" in
+              ios-simulator) triple="arm64-apple-ios-simulator" ;;
+              ios)           triple="arm64-apple-ios" ;;
+              macos)         triple="arm64-apple-macosx" ;;
+              *) echo "::error::Unknown platform '$PLATFORM'"; exit 1 ;;
+            esac
+          fi
+          (
+            cd "$APP_PATH"
+            TERM=dumb xtool dev build --triple "$triple"
+          )
+
+          app_bundle=$(find "$APP_PATH/xtool" -maxdepth 2 -name '*.app' -type d | head -n 1 || true)
+          test -d "$app_bundle"
+
+          if [[ "$SIGN_MODE" == "adhoc" ]]; then
+            rcodesign sign "$app_bundle"
+          elif [[ "$SIGN_MODE" == "p12" ]]; then
+            p12_dir=$(mktemp -d "$RUNNER_TEMP/ios-p12.XXXXXX")
+            trap 'rm -rf -- "$p12_dir"' EXIT
+            printf '%s' "$P12_B64" | base64 -d > "$p12_dir/cert.p12"
+            chmod 600 "$p12_dir/cert.p12"
+            rcodesign sign --p12-file "$p12_dir/cert.p12" --p12-password "$P12_PW" "$app_bundle"
+          fi
+
+          mkdir -p "$RUNNER_TEMP/apple-build-out"
+          (cd "$(dirname "$app_bundle")" && zip -q -r "$RUNNER_TEMP/apple-build-out/app-bundle.zip" "$(basename "$app_bundle")")
+
+      - name: Clean temporary SDK & signing staging
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP"/ios-p12.*
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ios-app-bundle
+          path: ${{ runner.temp }}/apple-build-out/app-bundle.zip
+          retention-days: 3

@@ -1,0 +1,6 @@
+name: hello_swift
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: HelloSwiftPlugin

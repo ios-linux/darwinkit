@@ -1,0 +1,201 @@
+name: Setup ios-on-linux Toolchain
+description: Install pinned public xtool, x86sim, rcodesign, and Clang/LLVM cross-compilation tools on Ubuntu Linux with SHA-256 verification (zero org-private tokens).
+
+inputs:
+  install_xtool:
+    description: Download and unpack public xtool-x86_64.AppImage release
+    required: false
+    default: 'true'
+  install_x86sim:
+    description: Download and unpack public x86sim Wave L Golden AppImage release
+    required: false
+    default: 'false'
+  install_rcodesign:
+    description: Download and verify pinned rcodesign 0.29.0 Linux binary
+    required: false
+    default: 'true'
+  install_packaging_tools:
+    description: Install hfsprogs (mkfs.hfsplus) and pinned public macos-pkg-tools-v1 (hfsplus, dmg, mkbom, dumpbom) for UDIF .dmg and Installer .pkg packaging
+    required: false
+    default: 'false'
+  pkg_tools_release_url:
+    description: Base URL for public macOS packaging tools release (macos-pkg-tools-x86_64.tar.gz + SHA256SUMS)
+    required: false
+    default: https://github.com/ios-linux/ios-on-linux/releases/download/macos-pkg-tools-v1
+  pkg_tools_sha256:
+    description: Expected SHA-256 digest of macos-pkg-tools-x86_64.tar.gz
+    required: false
+    default: 0e9379c7fc46929180a2c15f7f2cf37eca8b5b2176b730f44107cb7b362ad0aa
+  xtool_release_url:
+    description: Base URL for public xtool release assets (xtool-x86_64.AppImage + SHA256SUMS)
+    required: false
+    default: https://github.com/ios-linux/ios-on-linux/releases/download/xtool-280c93a8c
+  xtool_sha256:
+    description: Expected SHA-256 digest of xtool-x86_64.AppImage
+    required: false
+    default: 1284b002e34b00788b5929f49d836d69dc8c92c39ff02deb9bc387f78a15c7c2
+  x86sim_release_url:
+    description: Base URL for public x86sim release assets
+    required: false
+    default: https://github.com/ios-linux/ios-on-linux/releases/download/v0.11.0-wave-l.3
+  x86sim_appimage_name:
+    description: Filename of x86sim AppImage asset
+    required: false
+    default: x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage
+  x86sim_sha256:
+    description: Expected SHA-256 digest of x86sim AppImage
+    required: false
+    default: f367ba354f276716f21f2559b3674176104b773133eda95317026f0c9803e46b
+
+outputs:
+  bin_dir:
+    description: Directory added to PATH containing xtool, x86sim, rcodesign, and host wrappers
+    value: ${{ steps.install.outputs.bin_dir }}
+  x86sim_appimage_dir:
+    description: Unpacked x86sim AppImage root directory (when install_x86sim=true)
+    value: ${{ steps.install.outputs.x86sim_appimage_dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Linux cross-toolchain packages & pinned public Apple-on-Linux tools
+      id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INSTALL_XTOOL: ${{ inputs.install_xtool }}
+        INSTALL_X86SIM: ${{ inputs.install_x86sim }}
+        INSTALL_RCODESIGN: ${{ inputs.install_rcodesign }}
+        INSTALL_PACKAGING_TOOLS: ${{ inputs.install_packaging_tools }}
+        PKG_TOOLS_RELEASE_URL: ${{ inputs.pkg_tools_release_url }}
+        PKG_TOOLS_SHA256: ${{ inputs.pkg_tools_sha256 }}
+        XTOOL_RELEASE_URL: ${{ inputs.xtool_release_url }}
+        XTOOL_SHA256: ${{ inputs.xtool_sha256 }}
+        X86SIM_RELEASE_URL: ${{ inputs.x86sim_release_url }}
+        X86SIM_APPIMAGE_NAME: ${{ inputs.x86sim_appimage_name }}
+        X86SIM_SHA256: ${{ inputs.x86sim_sha256 }}
+      run: |
+        set -euo pipefail
+        pkgs=(clang-18 lld-18 lld llvm-18 squashfs-tools zstd zip unzip python3-yaml)
+        if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
+          pkgs+=(hfsprogs)
+        fi
+        sudo apt-get -o Acquire::Retries=3 update -qq
+        sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends "${pkgs[@]}"
+
+        tools="$RUNNER_TEMP/ios-on-linux-tools"
+        bin="$tools/bin"
+        mkdir -p "$bin"
+
+        # Stable unversioned aliases for LLVM 18 cross tools
+        ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
+        ln -sf /usr/bin/llvm-ar-18 "$bin/llvm-ar"
+        ln -sf /usr/bin/llvm-ranlib-18 "$bin/llvm-ranlib"
+        ln -sf /usr/bin/ld64.lld-18 "$bin/ld64.lld"
+
+        wrap_host_tool() {
+          local name=$1 target=$2
+          [[ -x "$target" ]] || return 0
+          cat > "$bin/$name" <<EOF
+        #!/usr/bin/env bash
+        if [[ -v IOS_ON_LINUX_HOST_LD_LIBRARY_PATH ]]; then
+          export LD_LIBRARY_PATH="\$IOS_ON_LINUX_HOST_LD_LIBRARY_PATH"
+        fi
+        exec "$target" "\$@"
+        EOF
+          chmod 755 "$bin/$name"
+        }
+
+        if [[ "$INSTALL_XTOOL" == "true" ]]; then
+          xtool_pkg="$tools/xtool-pkg"
+          mkdir -p "$xtool_pkg"
+          curl -fsSL --retry 3 -o "$xtool_pkg/xtool-x86_64.AppImage" "$XTOOL_RELEASE_URL/xtool-x86_64.AppImage"
+          curl -fsSL --retry 3 -o "$xtool_pkg/SHA256SUMS" "$XTOOL_RELEASE_URL/SHA256SUMS"
+          (
+            cd "$xtool_pkg"
+            grep -Ex '[a-f0-9]{64}  xtool-x86_64\.AppImage' SHA256SUMS | sha256sum -c -
+            if [[ -n "$XTOOL_SHA256" ]]; then
+              printf '%s  xtool-x86_64.AppImage\n' "$XTOOL_SHA256" | sha256sum -c -
+            fi
+          )
+          off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$xtool_pkg/xtool-x86_64.AppImage")
+          unsquashfs -offset "$off" -d "$tools/xtool" "$xtool_pkg/xtool-x86_64.AppImage" >/dev/null
+          rm -rf "$xtool_pkg"
+
+          cat > "$bin/xtool" <<EOF
+        #!/usr/bin/env bash
+        export IOS_ON_LINUX_HOST_LD_LIBRARY_PATH="\${LD_LIBRARY_PATH:-}"
+        export LD_LIBRARY_PATH="$tools/xtool/usr/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+        exec "$tools/xtool/usr/bin/xtool" "\$@"
+        EOF
+          chmod 755 "$bin/xtool"
+          # Prevent xtool AppImage's bundled libnghttp2 from breaking child git/curl HTTPS calls
+          wrap_host_tool git /usr/bin/git
+          wrap_host_tool curl /usr/bin/curl
+          echo "XTOOL_BIN=$bin/xtool" >> "$GITHUB_ENV"
+          "$bin/xtool" --version
+        fi
+
+        x86sim_dir=""
+        if [[ "$INSTALL_X86SIM" == "true" ]]; then
+          x86sim_pkg="$tools/x86sim-pkg"
+          x86sim_dir="$tools/x86sim"
+          mkdir -p "$x86sim_pkg"
+          curl -fsSL --retry 3 -o "$x86sim_pkg/$X86SIM_APPIMAGE_NAME" "$X86SIM_RELEASE_URL/$X86SIM_APPIMAGE_NAME"
+          curl -fsSL --retry 3 -o "$x86sim_pkg/SHA256SUMS" "$X86SIM_RELEASE_URL/SHA256SUMS"
+          (
+            cd "$x86sim_pkg"
+            sha256sum --check SHA256SUMS
+            if [[ -n "$X86SIM_SHA256" ]]; then
+              printf '%s  %s\n' "$X86SIM_SHA256" "$X86SIM_APPIMAGE_NAME" | sha256sum -c -
+            fi
+          )
+          off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$x86sim_pkg/$X86SIM_APPIMAGE_NAME")
+          unsquashfs -offset "$off" -d "$x86sim_dir" "$x86sim_pkg/$X86SIM_APPIMAGE_NAME" >/dev/null
+          rm -rf "$x86sim_pkg"
+
+          cat > "$bin/x86sim" <<EOF
+        #!/usr/bin/env bash
+        if [[ -v IOS_ON_LINUX_HOST_LD_LIBRARY_PATH ]]; then
+          export LD_LIBRARY_PATH="\$IOS_ON_LINUX_HOST_LD_LIBRARY_PATH"
+        fi
+        exec "$x86sim_dir/AppRun" x86sim "\$@"
+        EOF
+          chmod 755 "$bin/x86sim"
+          echo "X86SIM_BIN=$bin/x86sim" >> "$GITHUB_ENV"
+          echo "X86SIM_APPIMAGE_DIR=$x86sim_dir" >> "$GITHUB_ENV"
+          "$x86sim_dir/AppRun" version
+        fi
+
+        if [[ "$INSTALL_RCODESIGN" == "true" ]]; then
+          rc_tgz="$tools/rcodesign.tar.gz"
+          curl -fsSL --retry 3 -o "$rc_tgz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          printf 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  %s\n' "$rc_tgz" | sha256sum -c -
+          tar -xzf "$rc_tgz" --strip-components=1 -C "$bin" --wildcards '*/rcodesign'
+          chmod 755 "$bin/rcodesign"
+          rm -f "$rc_tgz"
+          echo "IOS_ON_LINUX_RCODESIGN=$bin/rcodesign" >> "$GITHUB_ENV"
+          "$bin/rcodesign" --version
+        fi
+
+        if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
+          pt_dir="$tools/pkg-tools"
+          mkdir -p "$pt_dir"
+          curl -fsSL --retry 3 -o "$pt_dir/macos-pkg-tools-x86_64.tar.gz" "$PKG_TOOLS_RELEASE_URL/macos-pkg-tools-x86_64.tar.gz"
+          curl -fsSL --retry 3 -o "$pt_dir/SHA256SUMS" "$PKG_TOOLS_RELEASE_URL/SHA256SUMS"
+          (
+            cd "$pt_dir"
+            sha256sum --check SHA256SUMS
+            if [[ -n "$PKG_TOOLS_SHA256" ]]; then
+              printf '%s  macos-pkg-tools-x86_64.tar.gz\n' "$PKG_TOOLS_SHA256" | sha256sum -c -
+            fi
+          )
+          tar -xzf "$pt_dir/macos-pkg-tools-x86_64.tar.gz" --strip-components=1 -C "$bin"
+          chmod 755 "$bin/hfsplus" "$bin/dmg" "$bin/mkbom" "$bin/dumpbom"
+          rm -rf "$pt_dir"
+        fi
+
+        echo "$bin" >> "$GITHUB_PATH"
+        echo "LLVM_LIPO=$bin/llvm-lipo" >> "$GITHUB_ENV"
+        printf 'bin_dir=%s\nx86sim_appimage_dir=%s\n' "$bin" "$x86sim_dir" >> "$GITHUB_OUTPUT"

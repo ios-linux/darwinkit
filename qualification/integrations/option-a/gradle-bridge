@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true ]]
+exec "$XTOOL_NATIVE_TOOL" gradle "$PWD/gradlew" "$@"

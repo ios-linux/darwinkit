@@ -1,0 +1,4 @@
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDERunDestination: Supported platforms for the buildables in the current scheme is empty.
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> elapsed -- Testing started completed.
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- start
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- end

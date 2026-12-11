@@ -1,0 +1,11 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47355522675",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47355522675/artifacts/15851959589",
+  "result": "failed",
+  "host": "Standard Ubuntu x86-64 with x86Sim and macOS ARM64 with AXe",
+  "expected_second_count": 2,
+  "initial_native_transition_verified": true,
+  "macos_supporting_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357470902/artifacts/15853534851",
+  "macos_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47359355414",
+  "ubuntu_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47359397176"
+}

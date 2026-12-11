@@ -1,0 +1,245 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test -scheme Multi -destination "platform=visionOS Simulator,name=xctp-vision" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult
+
+Resolve Package Graph
+
+
+Resolved source packages:
+  Multi: <SRC>
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (6 targets)
+    Target 'Core-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'AlphaTests-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'BetaTests-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'DeltaTests-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'GammaTests-product' in project 'Multi'
+        ➜ Explicit dependency on target 'Core' in project 'Multi'
+    Target 'Core' in project 'Multi' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+<build tasks>
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'All tests' passed at <DATE>.
+	 Executed 0 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+↳     some → 2
+↳     x → 1
+↳     x → 1
+↳     y → 2
+↳     y → 3
+↳   Core.twice(1) → 2
+↳   Point(x: 1, y: Core.twice(1)) → Point(x: 1, y: 2)
+↳   ["b": Core.twice(1)] → ["b": 2]
+↳   [Core.twice(1), 2, 4] → [2, 2, 4]
+↳   v → 2
+↳   x → 0
+↳ Core.twice(1) == 3 → false
+↳ Point(x: 1, y: Core.twice(1)) == Point(x: 1, y: 3) → false
+↳ Target Platform: arm64-apple-xros1.0-simulator
+↳ Testing Library Version: 2403
+↳ ["b": Core.twice(1)] == ["b": 3] → false
+↳ [1, 2, 3] == [Core.twice(1), 2, 4] → false
+↳ v == nil → false
+↳ x > 0 → false
+◇ Suite First started.
+◇ Suite Inner started.
+◇ Suite Second started.
+◇ Suite Values started.
+◇ Test array() started.
+◇ Test case passing 1 argument x → 0 to positive(x:) started.
+◇ Test case passing 1 argument x → 1 to positive(x:) started.
+◇ Test check() started.
+◇ Test check() started.
+◇ Test dictionary() started.
+◇ Test gammaOnly() started.
+◇ Test optional() started.
+◇ Test positive(x:) started.
+◇ Test run started.
+◇ Test same() started.
+◇ Test same() started.
+◇ Test same() started.
+◇ Test shared() started.
+◇ Test structure() started.
+✔ Suite First passed after <T> seconds.
+✔ Suite Inner passed after <T> seconds.
+✔ Test check() passed after <T> seconds.
+✔ Test gammaOnly() passed after <T> seconds.
+✔ Test same() passed after <T> seconds.
+✔ Test same() passed after <T> seconds.
+✔ Test same() passed after <T> seconds.
+✔ Test shared() passed after <T> seconds.
+✘ Suite Second failed after <T> seconds with 1 issue.
+✘ Suite Values failed after <T> seconds with 4 issues.
+✘ Test array() failed after <T> seconds with 1 issue.
+✘ Test array() recorded an issue at GammaTests.swift:32:26: Expectation failed: [1, 2, 3] == [Core.twice(1), 2, 4]
+✘ Test check() failed after <T> seconds with 1 issue.
+✘ Test check() recorded an issue at GammaTests.swift:18:26: Expectation failed: Core.twice(1) == 3
+✘ Test dictionary() failed after <T> seconds with 1 issue.
+✘ Test dictionary() recorded an issue at GammaTests.swift:33:31: Expectation failed: ["b": Core.twice(1)] == ["b": 3]
+✘ Test optional() failed after <T> seconds with 1 issue.
+✘ Test optional() recorded an issue at GammaTests.swift:34:58: Expectation failed: v == nil
+✘ Test positive(x:) recorded an issue with 1 argument x → 0 at GammaTests.swift:7:50: Expectation failed: x > 0
+✘ Test positive(x:) with 2 test cases failed after <T> seconds with 1 issue.
+✘ Test run with 14 tests in 4 suites failed after <T> seconds with 6 issues.
+✘ Test structure() failed after <T> seconds with 1 issue.
+✘ Test structure() recorded an issue at GammaTests.swift:35:30: Expectation failed: Point(x: 1, y: Core.twice(1)) == Point(x: 1, y: 3)
+➜ Test off() skipped: "inner off"
+➜ Test off() skipped: "off on purpose"
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'DeltaTests.xctest' started at <DATE>.
+Test Suite 'DeltaXCTests' started at <DATE>.
+Test Case '-[DeltaTests.DeltaXCTests testExpectFailure]' started.
+XCTExpectFailure: matcher accepted Assertion Failure at DeltaTests.swift:45: XCTAssertEqual failed: ("2") is not equal to ("3")
+DeltaTests.swift:45: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailure]: XCTAssertEqual failed: ("2") is not equal to ("3")Reason: (known bug)
+Test Case '-[DeltaTests.DeltaXCTests testExpectFailure]' passed (<T> seconds).
+Test Case '-[DeltaTests.DeltaXCTests testExpectFailureBlock]' started.
+XCTExpectFailure: matcher accepted Assertion Failure at DeltaTests.swift:50: failed - inside the block
+DeltaTests.swift:50: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailureBlock]: failed - inside the blockReason: (block form)
+Test Case '-[DeltaTests.DeltaXCTests testExpectFailureBlock]' passed (<T> seconds).
+Test Case '-[DeltaTests.DeltaXCTests testExpectFailureNone]' started.
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+XCTExpectFailure: ignoring unmatched expected failure issue
+<SRC>/Tests/DeltaTests/DeltaTests.swift:55: error: -[DeltaTests.DeltaXCTests testExpectFailureNone] : Expected failure 'nothing fails' but none recorded
+Test Case '-[DeltaTests.DeltaXCTests testExpectFailureNone]' failed (<T> seconds).
+Test Case '-[DeltaTests.DeltaXCTests testExpectFailureThrown]' started.
+XCTExpectFailure: matcher accepted Thrown Error at DeltaTests.swift:66: failed: caught error: "Oops()"
+DeltaTests.swift:66: Expected failure in -[DeltaTests.DeltaXCTests testExpectFailureThrown]: failed: caught error: "Oops()"Reason: (thrown on purpose)
+Test Case '-[DeltaTests.DeltaXCTests testExpectFailureThrown]' passed (<T> seconds).
+Test Suite 'DeltaXCTests' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Test Suite 'DeltaTests.xctest' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+↳   Core.twice(1) → 2
+↳   Core.twice(2) → 4
+↳   Core.twice(3) → 6
+↳ Core.twice(1) == 3 → false
+↳ Core.twice(2) == 5 → false
+↳ Core.twice(3) == 7 → false
+↳ Target Platform: arm64-apple-xros1.0-simulator
+↳ Testing Library Version: 2403
+↳ twice is off by one
+━ Test knownIssue() passed after <T> seconds with 1 known issue.
+━ Test knownIssue() recorded a known issue at DeltaTests.swift:9:9: Expectation failed: Core.twice(1) == 3
+━ Test partly() recorded a known issue at DeltaTests.swift:36:13: Expectation failed: Core.twice(2) == 5
+━ Test thrown() passed after <T> seconds with 1 known issue.
+━ Test thrown() recorded a known issue at DeltaTests.swift:29:24: Caught error: Oops()
+◇ Suite Known started.
+◇ Test knownIssue() started.
+◇ Test knownIssueIntermittent() started.
+◇ Test knownIssueNotRecorded() started.
+◇ Test partly() started.
+◇ Test run started.
+◇ Test thrown() started.
+✔ Test knownIssueIntermittent() passed after <T> seconds.
+✘ Suite Known failed after <T> seconds with 3 issues (including 2 known issues).
+✘ Test knownIssueNotRecorded() failed after <T> seconds with 1 issue.
+✘ Test knownIssueNotRecorded() recorded an issue at DeltaTests.swift:14:20: Known issue was not recorded
+✘ Test partly() failed after <T> seconds with 2 issues (including 1 known issue).
+✘ Test partly() recorded an issue at DeltaTests.swift:38:9: Expectation failed: Core.twice(3) == 7
+✘ Test run with 5 tests in 1 suite failed after <T> seconds with 5 issues (including 3 known issues).
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'BetaTests.xctest' started at <DATE>.
+Test Suite 'BetaXCTests' started at <DATE>.
+Test Case '-[BetaTests.BetaXCTests testB1]' started.
+Test Case '-[BetaTests.BetaXCTests testB1]' passed (<T> seconds).
+Test Suite 'BetaXCTests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SharedXCTests' started at <DATE>.
+Test Case '-[BetaTests.SharedXCTests testBetaSide]' started.
+Test Case '-[BetaTests.SharedXCTests testBetaSide]' passed (<T> seconds).
+Test Case '-[BetaTests.SharedXCTests testShared]' started.
+Test Case '-[BetaTests.SharedXCTests testShared]' passed (<T> seconds).
+Test Suite 'SharedXCTests' passed at <DATE>.
+	 Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'BetaTests.xctest' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+↳ Target Platform: arm64-apple-xros1.0-simulator
+↳ Testing Library Version: 2403
+◇ Suite Common started.
+◇ Test betaExtra() started.
+◇ Test betaOnly() started.
+◇ Test run started.
+◇ Test shared() started.
+◇ Test t() started.
+✔ Suite Common passed after <T> seconds.
+✔ Test betaExtra() passed after <T> seconds.
+✔ Test betaOnly() passed after <T> seconds.
+✔ Test run with 4 tests in 1 suite passed after <T> seconds.
+✔ Test shared() passed after <T> seconds.
+✔ Test t() passed after <T> seconds.
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'AlphaTests.xctest' started at <DATE>.
+Test Suite 'AlphaXCTests' started at <DATE>.
+Test Case '-[AlphaTests.AlphaXCTests testA1]' started.
+Test Case '-[AlphaTests.AlphaXCTests testA1]' passed (<T> seconds).
+Test Case '-[AlphaTests.AlphaXCTests testA2]' started.
+Test Case '-[AlphaTests.AlphaXCTests testA2]' passed (<T> seconds).
+Test Suite 'AlphaXCTests' passed at <DATE>.
+	 Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SharedXCTests' started at <DATE>.
+Test Case '-[AlphaTests.SharedXCTests testAlphaSide]' started.
+Test Case '-[AlphaTests.SharedXCTests testAlphaSide]' passed (<T> seconds).
+Test Case '-[AlphaTests.SharedXCTests testShared]' started.
+Test Case '-[AlphaTests.SharedXCTests testShared]' passed (<T> seconds).
+Test Suite 'SharedXCTests' passed at <DATE>.
+	 Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'AlphaTests.xctest' passed at <DATE>.
+	 Executed 4 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' passed at <DATE>.
+	 Executed 4 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+↳ Target Platform: arm64-apple-xros1.0-simulator
+↳ Testing Library Version: 2403
+◇ Suite AlphaSuite started.
+◇ Suite Common started.
+◇ Test alphaOnly() started.
+◇ Test case passing 1 argument x → 1 to labelled(x:) started.
+◇ Test case passing 1 argument x → 2 to labelled(x:) started.
+◇ Test inSuite() started.
+◇ Test labelled(x:) started.
+◇ Test other() started.
+◇ Test run started.
+◇ Test shared() started.
+◇ Test t() started.
+✔ Suite AlphaSuite passed after <T> seconds.
+✔ Suite Common passed after <T> seconds.
+✔ Test alphaOnly() passed after <T> seconds.
+✔ Test inSuite() passed after <T> seconds.
+✔ Test labelled(x:) with 2 test cases passed after <T> seconds.
+✔ Test other() passed after <T> seconds.
+✔ Test run with 6 tests in 2 suites passed after <T> seconds.
+✔ Test shared() passed after <T> seconds.
+✔ Test t() passed after <T> seconds.
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

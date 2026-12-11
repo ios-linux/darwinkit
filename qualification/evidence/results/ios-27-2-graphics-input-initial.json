@@ -1,0 +1,20 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486744637",
+  "source_revision": "e64901fc",
+  "exercised_modes": ["compose", "swiftui", "uikit"],
+  "ubuntu": {
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486744637/artifacts/15918868088",
+    "preflight": "All three failed to observe the red input witness. The selected Compose frame showed the iOS status bar over a dark screen.",
+    "tap_to_visible": null,
+    "rotation_frame": null,
+    "screenshot": "evidence/screenshots/ubuntu-27-2-graphics-input-stale-frame.png"
+  },
+  "macos": {
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486744637/artifacts/15919716361",
+    "preflight": "The Compose and SwiftUI frames reached the red witness. The native accessibility preparation deadline expired on the Compose tap. Screenshot commands timed out during the Compose, SwiftUI and UIKit attempts.",
+    "tap_to_visible": null,
+    "rotation_frame": null,
+    "screenshot": "evidence/screenshots/macos-27-2-graphics-input-unchanged-witness.png"
+  },
+  "interpretation": "The host attempts produced no green input witness and therefore no first-visible timing or rotation result."
+}

@@ -1,0 +1,16 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47443917942",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47443917942/artifacts/15900396081",
+  "qualification": "partial",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "tools": "x86Sim v0.11.0, Kotlin 2.2.21, Compose 1.9.3 and Gradle 8.14.3",
+  "app_build_seconds": 326,
+  "test_klib_task": "compileTestKotlinIosSimulatorArm64",
+  "test_klib_task_outcome": "success",
+  "failed_task": "qualificationIosTestInputs",
+  "error": "No such property: asFile for class: java.io.File",
+  "test_preparation_step_seconds": 13.18,
+  "generated_test_executable": false,
+  "test_cases_executed": 0,
+  "follow_up": "Read both Gradle File providers directly and continue to native linking and guest execution."
+}

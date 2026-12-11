@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=x86Sim
+Comment=Run Apple's iOS simulator on Linux
+Exec=x86sim
+Icon=x86sim
+Categories=Development;Emulator;
+Terminal=false
+StartupWMClass=x86sim

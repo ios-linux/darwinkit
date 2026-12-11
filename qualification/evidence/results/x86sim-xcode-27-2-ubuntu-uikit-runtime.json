@@ -1,0 +1,32 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "runner_image": "20261129.29.1",
+  "logical_cpus": 4,
+  "memory_mib": 15701,
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "component_source": "Xcode 27.2 (27B52) installed on a separate GitHub-hosted macOS ARM64 runner",
+  "graphics": "Mesa llvmpipe",
+  "boot_watchdog": "disabled via A64_BOOTWATCH=0",
+  "runtime_fetch_and_unpack_seconds": 243.76,
+  "wait_home_seconds": 210.19,
+  "job_seconds": 655,
+  "first_observed_frame_seconds": 36,
+  "home_frame_sequence": 6428,
+  "oom_kills_observed": 0,
+  "settings_launch_seconds": 1.36,
+  "fixture": "fixtures/x86sim-uikit/Main.m",
+  "fixture_compile_seconds": 0.32,
+  "fixture_link_seconds": 0.07,
+  "fixture_install_seconds": 15.88,
+  "fixture_launch_seconds": 1.53,
+  "fixture_first_accessible_label_after_wait_start_seconds": 2.537,
+  "native_accessibility_tap_seconds": 1.22,
+  "native_accessibility_change": "Qualification count: 0 -> 1",
+  "screenshots": [
+    "evidence/screenshots/x86sim-linux-ios-27-2-home.png",
+    "evidence/screenshots/x86sim-linux-ios-27-2-uikit-before.png",
+    "evidence/screenshots/x86sim-linux-ios-27-2-uikit-after.png"
+  ]
+}

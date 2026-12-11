@@ -1,0 +1,21 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47476349600",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47476349600/artifacts/15913799923",
+  "qualification": "verified",
+  "host": "Standard GitHub-hosted Ubuntu 24.04 x86-64",
+  "simulator": "x86Sim v0.11.0, iOS 27.2 (24B8117), iPhone 17 Pro",
+  "fault_target": "The original qualification device's launchd_sim process on its own Actions runner",
+  "signal": "SIGKILL",
+  "previous_host_pid": 3589,
+  "replacement_host_pid": 12582,
+  "seconds_to_process_exit": 0.007,
+  "stop_cleanup_seconds": 0.368,
+  "restart_command_seconds": 64.329,
+  "home_wait_seconds": 60.066,
+  "launch_and_native_tap_seconds": 10.245,
+  "same_device_and_app_data_container": true,
+  "preserved_app_state_sha256": "3fb99235cdc42ed41164ffcfa1bfbb5e8772b827459c6f9a37fc5f149ac271e5",
+  "native_count_after_relaunch_and_tap": [0, 1],
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-guest-process-recovered.png",
+  "screenshot_pixels": [804, 1748]
+}

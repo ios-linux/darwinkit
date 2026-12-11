@@ -1,0 +1,13 @@
+{
+  "run": "47285949720",
+  "xcross": "2.1.3",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "app_host": "xcross-generated Objective-C AppDelegate using a legacy UIWindow",
+  "app_install_aot_cache_update": false,
+  "conversion_and_install": "passed",
+  "first_launch_process": "running",
+  "exit_signal": "SIGTRAP on both launches",
+  "guest_error": "Application failed to launch: UIScene life cycle is required for apps built with this SDK.",
+  "render": "The expected Compose frame and native button did not appear."
+}

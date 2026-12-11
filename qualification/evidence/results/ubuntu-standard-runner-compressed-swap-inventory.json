@@ -1,0 +1,26 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47423675819",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47423675819/artifacts/15888078262",
+  "qualification": "verified",
+  "scope": "Read-only inventory before a co-resident simulator trial",
+  "kernel": "7.0.0-1020-azure",
+  "ksm_support_observed": true,
+  "ksm_default_run_value": 0,
+  "ksm_pages_shared_before_workload": 0,
+  "zram_kernel_module_available": true,
+  "zram_loaded": false,
+  "default_active_swap": {
+    "device_type": "file",
+    "bytes": 3221221376,
+    "priority": -1
+  },
+  "user_slice_swap_cap": "max",
+  "x64_host": {
+    "image": "20261129.29.1",
+    "memory_bytes": 16760320000
+  },
+  "arm64_host": {
+    "image": "20261129.199.1",
+    "memory_bytes": 16715857920
+  }
+}

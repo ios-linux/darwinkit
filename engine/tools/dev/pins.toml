@@ -1,0 +1,116 @@
+# The external tools `x86sim dev setup` installs, at these versions (read by core dev/pins.rs, built into x86sim).
+# url: {version}, {commit}, {arch} (the sha256 key: x86_64 / aarch64) and {arch_NAME} (arch_names.NAME[arch]) expand.
+# A section belongs to the module that installs it; add yours.
+
+# x86sim/xtool (omarchy-platforms: tvOS, watchOS, visionOS on xtool main), built from source. sdk_stamp is what this
+# commit writes into the SDKs it builds (darwin-sdk-version.txt): change both together.
+[xtool]
+repo = "https://github.com/x86sim/xtool"
+commit = "0a2b5d077d44daf97789573602e8858d2c0e9024"
+sdk_stamp = "epoch=6,darwinTools=1.2.0-x86sim.1,oam=1.4.1"
+
+# OpenAppleMacros with AppIntents, TipKit, SwiftData, #Preview and #Predicate macros (the SDK's macro plugin server)
+[oam]
+repo = "https://github.com/ios-linux/OpenAppleMacros"
+commit = "4b4d159f1ddbc0dc02c8410dfa1b941adfbb97ad"
+
+[rcodesign]
+version = "0.29.0"
+url = "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F{version}/apple-codesign-{version}-{arch}-unknown-linux-musl.tar.gz"
+sha256 = { x86_64 = "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002", aarch64 = "4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f" }
+
+[ipsw]
+version = "3.1.743"
+url = "https://github.com/blacktop/ipsw/releases/download/v{version}/ipsw_{version}_linux_{arch_go}.tar.gz"
+sha256 = { x86_64 = "56e9ba754781dfeaa3b84f733ad25e63ef8e2683214a321e06b31a0d85f95e4c", aarch64 = "c7976f40d648ede62bc2d8bb80b5e57ab6365d5ba531a917a3515466a753c21e" }
+arch_names = { go = { x86_64 = "x86_64", aarch64 = "arm64" } }
+
+# Swift Build with sweetpad's Linux front end (xcodebuild)
+[sweetpad]
+version = "0.1.29"
+url = "https://github.com/sweetpad-dev/sweetpad/releases/download/cli-v{version}/sweetpad-cli-{version}-linux-{arch_node}.tar.gz"
+sha256 = { x86_64 = "98a79be69c11670fc5ed053e5f6ea8cfbd52d0a0e44666309b9661bfdc3b2b96", aarch64 = "6dcd20f8d021fc52c490b8f5a6da804cf1e696219eed1206d511b0704135ff86" }
+arch_names = { node = { x86_64 = "x64", aarch64 = "arm64" } }
+
+# Homebrew's portable Ruby for CocoaPods (the gems: cocoapods/gems.lock)
+[ruby]
+version = "3.4.6"
+url = "https://github.com/Homebrew/homebrew-portable-ruby/releases/download/{version}/portable-ruby-{version}.{arch_brew}.bottle.tar.gz"
+sha256 = { x86_64 = "40932a3950ccc8bf9d13d98e692e5518427cc66b4f9520956cec349629d25259", aarch64 = "8e99050efd36456f4740f1c5f048b75290dd646554b0c1b153eb831a9ae1e3e8" }
+arch_names = { brew = { x86_64 = "x86_64_linux", aarch64 = "arm64_linux" } }
+
+# built from source with carthage/patches
+[carthage]
+repo = "https://github.com/Carthage/Carthage"
+version = "0.40.0"
+commit = "e33e133a5427129b38bfb1ae18d8f56b29a93204"
+
+[xcodegen]
+repo = "https://github.com/yonaskolb/XcodeGen"
+version = "2.49.0"
+commit = "45ad520d50c26f42b0f4e823e8dd5e18e3ae27c9"
+
+# Tuist's ProjectDescription only, built for Linux
+[tuist]
+repo = "https://github.com/tuist/tuist"
+version = "4.218.5"
+commit = "d6ea260c244b3221900880ccfbd4a5c081c85a31"
+
+# .NET for iOS: the SDK channel (dotnet-install.sh) and the iOS workload of the Darwin SDK's version
+[dotnet]
+version = "10.0"
+url = "https://dot.net/v1/dotnet-install.sh"
+
+# the no-Xcode mode (setup/nosdk.rs): the linker toolset, the Objective-C runtime headers, the iOS update reader, and
+# the open sources its Darwin include tree and Swift overlays are built from
+[sdkfree_toolset]
+version = "v1.1.0"
+url = "https://github.com/xtool-org/darwin-tools-linux-llvm/releases/download/{version}/toolset-{arch}.tar.gz"
+sha256 = { x86_64 = "a5166f2d56ac45707e5ef2f3c20a41a94af8ef0c0456354224dd08656e874188", aarch64 = "a6fc628a1db47ff6f209d32e66aec72eb77112d3f0b1ac1fcf5f6af7f34a9d08" }
+
+[objc4]
+repo = "https://github.com/apple-oss-distributions/objc4"
+commit = "fb265098298302243cd7eeaa1f63f0ba7786dd9a"
+
+[apfs_fuse]
+repo = "https://github.com/sgan81/apfs-fuse"
+commit = "66b86bd525e8cb90f9012543be89b1f092b75cf3"
+
+# apple-oss-distributions/<repo> at these tags; swift53: the last open Foundation / Dispatch overlay
+[oss]
+tags = { Libc = "Libc-1752.100.10", xnu = "xnu-12377.1.9", libpthread = "libpthread-539", libplatform = "libplatform-375.100.10", libclosure = "libclosure-96", libmalloc = "libmalloc-812.100.31", CarbonHeaders = "CarbonHeaders-18.1", AvailabilityVersions = "AvailabilityVersions-157.2", Libm = "Libm-2026", libdispatch = "libdispatch-1542.0.4", CF = "CF-1153.18" }
+
+[swift53]
+repo = "https://github.com/swiftlang/swift"
+version = "swift-5.3-RELEASE"
+
+# Kotlin Multiplatform (dev/build/kmp.rs): the host LLVM and libffi archives Kotlin/Native 2.3 / 2.4 link with,
+# keyed by archive (served by JetBrains on 2026-11-14; the libffi digest is the served archive's, not the server's
+# .sha256, which does not match it). KMP_X64_SUMS, a SHA256SUMS file, for another Kotlin/Native version.
+[kmp_x64]
+sha256 = { "llvm-19-x86_64-linux-essentials-109.tar.gz" = "bf4ea893243ed724ce8c31b9a4a43c51cbd92fdcc66f4f18e5670d1ae5d832c7", "llvm-21-x86_64-linux-essentials-116.tar.gz" = "0b1f290214dd7ec20e2506210967e0ebd735cdefc3a3b4485bbccb439fa78e5b", "libffi-3.2.1-2-linux-x86-64.tar.gz" = "9d817bbca098a2fa0f1d5a8b9e57674c30d100bb4c6aeceff18d8acc5b9f382c" }
+
+# Linux aarch64: an unofficial Kotlin/Native build (JetBrains ships none), its LLVM and libffi, pinned here: the
+# release is mutable, its own SHA256SUMS proves integrity, not provenance. KMP_ARM64_VERSION + KMP_ARM64_SUMS: another.
+[kmp_arm64]
+version = "2.4.21"
+url = "https://github.com/voize-gmbh/kotlin/releases/download/v{version}-linux-arm64"
+sha256 = { "kotlin-native-prebuilt-linux-aarch64-2.4.21.tar.gz" = "e7dfc692c1e0b1d0ad9ada67031a67b0544974ba77220445c21efc7949281ea3", "llvm-21-aarch64-linux-essentials-1.tar.gz" = "35e9a2566bf7cb44de427669d010117e98148ca5ea1a4ffef291218581d376a9", "libffi-3.4.6-1-linux-aarch64.tar.gz" = "ad212a7541b98ed2a4ebb3b510f4cdebf2919b8b0cc9dd5a321558a5f4282b13" }
+
+# Xcode 27.0's personalized Developer Disk Image (`x86sim dev device --lldb` mounts it; DDI_DIR overrides it, e.g. a copy
+# of a Mac's /Library/Developer/DeveloperDiskImages/iOS_DDI)
+[ddi]
+version = "27.0"
+commit = "136b031cf581985c0663847915fd404d6fec2d5f"
+url = "https://raw.githubusercontent.com/DeveloperDiskImages/DeveloperDiskImages/{commit}/PersonalizedImages/iOS_DDI"
+files = { "Restore/BuildManifest.plist" = "05beb4f7a054ea1d53f49b04aaf0a210814e4cfa7d2ba9790b03b01c48ea8a6e", "Restore/022-20190-411.dmg" = "c7cbaf4f8a94d4b4c1fe9aad21b7c74a1848cfd0139c3030a4082b8b0f6af9b3", "Restore/Firmware/022-20190-411.dmg.trustcache" = "04dd84b0affafedf86c7ada177a5c2289a1ad197caf7cfded9ccf1dc0a310eb0" }
+
+# Godot's Linux editor and iOS export template (Godot's release files, checked against the release's SHA512-SUMS);
+# GODOT_VERSION overrides it
+[godot]
+version = "4.7.2"
+
+# NativeScript/ios main 2026-11-25 (runtime 9.1): its metadata generator, built on Linux for NativeScript apps
+[nativescript]
+repo = "https://github.com/NativeScript/ios.git"
+commit = "1947334ef7400d05eba37982ac21c50cda5e1688"

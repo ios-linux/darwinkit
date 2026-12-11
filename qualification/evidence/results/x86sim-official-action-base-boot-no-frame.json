@@ -1,0 +1,24 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47420420420",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47420420420/artifacts/15888618009",
+  "qualification": "partial",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "x86sim": "0.11.0",
+  "x86sim_action_commit": "fad3d771930c05f526d7c92d43740f1eb3d3cb24",
+  "ios_runtime_build": "24B8117",
+  "device_model": "iPhone 17 Pro",
+  "aot": {
+    "scope": "all",
+    "budget_mib": 2048,
+    "translated_code_mb_reported": 1744,
+    "elapsed_seconds": 92
+  },
+  "temporary_device": "ci-prep-3377",
+  "first_boot_reported_at": "2026-12-04T20:44:25.5335611Z",
+  "home_wait_seconds": 900,
+  "home_wait_output": "no frame",
+  "temporary_device_deleted": true,
+  "frame_ring_and_launcher_log_deleted_by_action": true,
+  "saved_states_after_action": [],
+  "official_pool_boot_invoked": false
+}

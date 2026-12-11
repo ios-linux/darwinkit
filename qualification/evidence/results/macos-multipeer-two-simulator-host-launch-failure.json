@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47395898027",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47395898027/artifacts/15876617256",
+  "qualification": "failed",
+  "runtime_build": "24B8117",
+  "primary_boot_seconds": 189,
+  "peer_boot_seconds": 392,
+  "exit_code": 4,
+  "failed_command": "xcrun simctl launch --terminate-running-process org.ioslinuxqualification.reference",
+  "host_screenshot_timeout_seconds": 12,
+  "app_discovery_observed": false
+}

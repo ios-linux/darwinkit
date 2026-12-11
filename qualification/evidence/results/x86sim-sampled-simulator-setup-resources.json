@@ -1,0 +1,37 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379336746",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379336746/artifacts/15865200428"
+  ],
+  "qualification": "failed",
+  "measurement_stage_verdict": "verified",
+  "configuration": "Standard Ubuntu 24.04 x86-64, x86Sim v0.11.0, iOS 27.2 build 24B8117",
+  "measurement_scope": "Runner-wide available memory and filesystem capacity. Samples include runner services.",
+  "stages": {
+    "package-extraction": {
+      "raw_samples": "evidence/results/ubuntu-video-first-package-extraction-resources.csv",
+      "sample_count": 4,
+      "elapsed_seconds": 2.667,
+      "host_available_memory_start_bytes": 15095545856,
+      "host_available_memory_lowest_sample_bytes": 15025635328,
+      "host_available_memory_largest_drop_bytes": 69910528,
+      "data_filesystem_available_start_bytes": 90274734080,
+      "data_filesystem_available_lowest_sample_bytes": 90233790464,
+      "data_filesystem_largest_additional_space_bytes": 40943616,
+      "root_and_data_available_samples_equal": true
+    },
+    "runtime-fetch": {
+      "raw_samples": "evidence/results/ubuntu-video-first-runtime-fetch-resources.csv",
+      "sample_count": 245,
+      "elapsed_seconds": 244.573,
+      "host_available_memory_start_bytes": 15056179200,
+      "host_available_memory_lowest_sample_bytes": 13571850240,
+      "host_available_memory_largest_drop_bytes": 1484328960,
+      "data_filesystem_available_start_bytes": 90608103424,
+      "data_filesystem_available_lowest_sample_bytes": 53330829312,
+      "data_filesystem_largest_additional_space_bytes": 37277274112,
+      "root_and_data_available_samples_equal": false
+    }
+  },
+  "subsequent_failure_result": "evidence/results/ubuntu-video-swift-main-actor-compile.json"
+}

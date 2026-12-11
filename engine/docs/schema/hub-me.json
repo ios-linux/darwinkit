@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "GET /api/me: who the caller is (owner or a link) and what it may do",
+  "properties": {
+    "expires": {
+      "default": null,
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "local": {
+      "default": false,
+      "type": "boolean"
+    },
+    "owner": {
+      "default": false,
+      "type": "boolean"
+    },
+    "phone": {
+      "default": null,
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "role": {
+      "default": "",
+      "description": "what this link may do: control or view",
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "default": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "server": {
+      "default": null,
+      "description": "the server: started (unix seconds), version"
+    }
+  },
+  "required": [
+    "schema",
+    "role",
+    "phone",
+    "expires",
+    "local",
+    "owner",
+    "server"
+  ],
+  "title": "Me",
+  "type": "object"
+}

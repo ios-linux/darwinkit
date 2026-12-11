@@ -1,0 +1,66 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345102369",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345102369/artifacts/15847389511",
+  "result": "failed",
+  "source_commit": "b1c8d47",
+  "gpu": "Bundled Mesa 26.2.5, LLVM 20.1.2 llvmpipe CPU Vulkan",
+  "release_utc": "2026-12-04T13:54:19Z",
+  "runners_ready": 4,
+  "native_interactions_passed": 1,
+  "slots": [
+    {
+      "slot": 1,
+      "ready_at": "2026-12-04T13:52:23Z",
+      "renderer_threads": 1,
+      "kernel_renderer_fault_utc": "13:53:40",
+      "mtlvk_gone_utc": "13:53:56",
+      "mtlvk_restarted_utc": "13:53:57",
+      "verified_native_tap": false,
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345102369/artifacts/15850080550",
+      "guest_app_exit_utc": "13:54:46.420469",
+      "failure": "HTTP 503 backend_failed"
+    },
+    {
+      "slot": 2,
+      "ready_at": "2026-12-04T13:51:38Z",
+      "renderer_threads": 1,
+      "kernel_renderer_fault_utc": "13:53:55",
+      "mtlvk_gone_utc": "13:54:07",
+      "mtlvk_restarted_utc": "13:54:07",
+      "verified_native_tap": false,
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345102369/artifacts/15849336214",
+      "guest_app_exit_utc": "13:54:40.738824",
+      "failure": "HTTP 503 backend_failed"
+    },
+    {
+      "slot": 3,
+      "ready_at": "2026-12-04T13:51:02Z",
+      "renderer_threads": 1,
+      "kernel_renderer_fault_utc": "13:54:16",
+      "mtlvk_gone_utc": "13:54:37",
+      "mtlvk_restarted_utc": "13:54:38",
+      "verified_native_tap": true,
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345102369/artifacts/15847389511",
+      "interval": {
+        "earliest_start_utc": "2026-12-04T13:54:19+00:00",
+        "started_utc": "2026-12-04T13:54:24.763576+00:00",
+        "finished_utc": "2026-12-04T13:54:33.877493+00:00",
+        "tap_seconds": 8.883,
+        "screenshot_seconds": 0.2292
+      }
+    },
+    {
+      "slot": 4,
+      "ready_at": "2026-12-04T13:52:39Z",
+      "renderer_threads": 1,
+      "kernel_renderer_fault_utc": "13:53:05",
+      "mtlvk_gone_utc": "13:53:21",
+      "mtlvk_restarted_utc": "13:53:21",
+      "verified_native_tap": false,
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345102369/artifacts/15849226157",
+      "guest_app_exit_utc": "13:54:07.636774",
+      "failure": "HTTP 503 backend_failed"
+    }
+  ],
+  "software_compositing_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47349282600"
+}

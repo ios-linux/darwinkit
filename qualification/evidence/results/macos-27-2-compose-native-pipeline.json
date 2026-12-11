@@ -1,0 +1,55 @@
+{
+  "native_counter": [
+    42,
+    43
+  ],
+  "pixel_checks": [
+    "before",
+    "after"
+  ],
+  "tap_response_seconds": 2.1179,
+  "tap_to_verified_tree_and_frame_seconds": 4.8484,
+  "forced_observation_seconds": [
+    0.5879,
+    0.8965,
+    0.7584,
+    0.5779,
+    0.9696,
+    0.9513,
+    1.038,
+    0.725,
+    2.1885,
+    0.5272,
+    0.6225,
+    0.6698,
+    0.7803,
+    1.085,
+    0.7123
+  ],
+  "median_forced_observation_seconds": 0.7584,
+  "slowest_forced_observation_seconds": 2.1885,
+  "verified_observations_per_second": 1.146,
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47398785628",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47398785628/artifacts/15876854864",
+  "qualification": "verified",
+  "configuration": {
+    "host": "standard macOS ARM64",
+    "xcode": "27.2 (27B52)",
+    "runtime": "27.2 (24B8117)",
+    "device": "iPhone 17 Pro",
+    "native_driver": "AXe v2.1.1"
+  },
+  "compile_seconds": 277.38,
+  "swift_host_link_seconds": 10.34,
+  "bootstatus_seconds": 76,
+  "install_seconds": 150,
+  "launch_to_marker_seconds": 62,
+  "workflow_creation_to_job_completion_seconds": 1383,
+  "job_occupancy_seconds": 779,
+  "source_manifest_sha256": "3ab06cf2f5ea2479948902ad041f034db08037ad2640757c785b6182031f481b",
+  "pixel_matches": {
+    "before": 339,
+    "after": 337,
+    "out_of": 400
+  }
+}

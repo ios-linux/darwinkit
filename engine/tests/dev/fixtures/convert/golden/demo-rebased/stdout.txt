@@ -1,0 +1,3 @@
+wrote Sources/DemoApp/GeneratedAssetSymbolExtensions.swift (ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES, 9 assets)
+APP_ICON=DemoIcon   # pass to ship.sh
+wrote @ROOT@/proj/omarchy-xtool (Package.swift, xtool.yml, xtool.env, 3 symlinks under Sources/, 1 extensions, app icon, 1 alternate icon dirs)

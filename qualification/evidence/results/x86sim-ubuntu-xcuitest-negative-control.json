@@ -1,0 +1,20 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "producer": "GitHub-hosted macOS ARM64 with Xcode 27.2 and private XCTest support handoff",
+  "interaction_test": {
+    "test_started_utc": "2026-12-04T05:49:51.639Z",
+    "last_operation": "Wait for org.ioslinuxqualification.reference to idle",
+    "external_timeout_seconds": 250,
+    "exit_code": 124
+  },
+  "negative_control": {
+    "test_body_seconds": 0.731,
+    "command_wall_seconds": 65.88,
+    "failed_assertions": 1,
+    "expected_assertion": "QUALIFICATION_EXPECTED_FAILURE",
+    "junit_produced": true,
+    "exit_code": 1
+  }
+}

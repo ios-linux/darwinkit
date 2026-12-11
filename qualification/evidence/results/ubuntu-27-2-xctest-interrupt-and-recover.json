@@ -1,0 +1,21 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410507809",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410507809/artifacts/15884232713",
+  "qualification": "verified",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 build 24B8117",
+  "x86sim": "v0.11.0",
+  "selected_case": "testFixtureExceedsAllowance",
+  "native_case_started": true,
+  "signal_sent": "SIGINT",
+  "interrupted_process_exit_code": -2,
+  "seconds_from_signal_to_cli_exit": 0.003,
+  "recovery_case": "testCounterAdvancesWithXCTest",
+  "recovery_case_seconds": 0.013,
+  "recovery_command_seconds": 8.41,
+  "same_guest_recovery_junit": {
+    "tests": 1,
+    "failures": 0,
+    "skipped": 0
+  }
+}

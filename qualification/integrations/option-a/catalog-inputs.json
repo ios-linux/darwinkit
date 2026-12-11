@@ -1,0 +1,33 @@
+{
+  "kirabot": {
+    "Assets.xcassets/AppIcon.appiconset/Contents.json": "344c09a379a526499f247e1f12fc12c16c350333e6f8af5bf4b6054dfae7cc46",
+    "Assets.xcassets/AppIcon.appiconset/Kira-dark.png": "e10e96a5f5c88351a1f51beb289d24b4824a4c4a96be3e8524494324b4e9cb80",
+    "Assets.xcassets/AppIcon.appiconset/Kira-default.png": "ed3c73242c170cec84e35f1e8f3d7098f8d72b3c5d777ee04f59471728faa0e5",
+    "Assets.xcassets/AppIcon.appiconset/Kira-tinted.png": "8854df4b9fa49d74d25d2dfe394552fb39469debe27b706fb39c6bc4b81d7e59",
+    "Assets.xcassets/Contents.json": "f5fb0e1f3a8142892ed092efb5955c1c2cc537003a89ad7bbdb9dade7fe8985f"
+  },
+  "nativecmpkit": {
+    "Assets.xcassets/AccentColor.colorset/Contents.json": "9af65086fa30b49252fae1a1225731691de794f7775af74d71befeb507d12b7c",
+    "Assets.xcassets/AppIcon.appiconset/Contents.json": "554c06afb2bf81e3af423161e55281ea25575759a2d2d8c63229d4981d89bd0b",
+    "Assets.xcassets/Contents.json": "0fd49ba3c3585c709678e0046a821c3c60685ec7063720d30d3a3448be3a208b",
+    "Preview Content/Preview Assets.xcassets/Contents.json": "0fd49ba3c3585c709678e0046a821c3c60685ec7063720d30d3a3448be3a208b"
+  },
+  "parlor": {
+    "Assets.xcassets/AccentColor.colorset/Contents.json": "9af65086fa30b49252fae1a1225731691de794f7775af74d71befeb507d12b7c",
+    "Assets.xcassets/AppIcon.appiconset/Contents.json": "f39291cde2a934e6e7399e0db8da24c72d6a4cf3f113b438002a15f47722cbb7",
+    "Assets.xcassets/AppIcon.appiconset/ParlorAppIcon.png": "6bdfc367b09566bf55d182ae595ca5222eb1fd800c76a2c107cba5e37f8312b5",
+    "Assets.xcassets/Contents.json": "0fd49ba3c3585c709678e0046a821c3c60685ec7063720d30d3a3448be3a208b",
+    "Preview Content/Preview Assets.xcassets/Contents.json": "0fd49ba3c3585c709678e0046a821c3c60685ec7063720d30d3a3448be3a208b"
+  },
+  "passvault": {
+    "Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png": "10da2da4554b25ef3719e9066712514ea165568dba172cc149b71495dc4db080",
+    "Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png": "70c77bf41832688da564a74a9ff410d1d2e387d310db9da88520f2e1591e0e8d",
+    "Assets.xcassets/AppIcon.appiconset/Contents.json": "a429cd92f0414878ca660fbf4e3955a971e9df8045f175f21f49e29bbfcf9540",
+    "Assets.xcassets/Contents.json": "0fd49ba3c3585c709678e0046a821c3c60685ec7063720d30d3a3448be3a208b",
+    "Assets.xcassets/LaunchBackground.colorset/Contents.json": "242931b01d84b6a93be905f754afa5f7505166624dbcbb93f9cbdd4767b3ace0",
+    "Assets.xcassets/LaunchLogo.imageset/Contents.json": "9d2136485b01e776557c090df2967ff74039f0efeea6fc5921dfcb667db4d6ea",
+    "Assets.xcassets/LaunchLogo.imageset/LaunchLogo-1024-dark.png": "32477c2feb844aa54f1ad6a87c9c7bd909a3d629d173667dd908850f0f24e92a",
+    "Assets.xcassets/LaunchLogo.imageset/LaunchLogo-1024.png": "32477c2feb844aa54f1ad6a87c9c7bd909a3d629d173667dd908850f0f24e92a",
+    "PassVaultLaunchScreen.storyboard": "94ab55149ba55e33995d85febd315589e7da14f1791292ea0eaacad8c3320220"
+  }
+}

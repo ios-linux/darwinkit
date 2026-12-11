@@ -1,0 +1,12 @@
+// Apply before the fixture declares its standard repositories.
+beforeSettings { settings ->
+    settings.pluginManagement.repositories.maven {
+        name = 'GoogleMavenCentral'
+        url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+    }
+    settings.pluginManagement.repositories.gradlePluginPortal()
+    settings.dependencyResolutionManagement.repositories.maven {
+        name = 'GoogleMavenCentral'
+        url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+    }
+}

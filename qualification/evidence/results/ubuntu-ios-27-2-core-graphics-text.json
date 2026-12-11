@@ -1,0 +1,39 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473576886",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473576886/artifacts/15913780706",
+  "qualification": "verified",
+  "host": "Standard GitHub Actions Ubuntu 24.04 x86-64",
+  "toolchain": "xtool 1.24.0 and x86Sim v0.11.0",
+  "runtime": "iOS 27.2 build 24B8117, iPhone 17 Pro",
+  "source_manifest_sha256": "025b8181b169da23c3be9e12f89b1495ef28210f31be85995cd2d597b7862816",
+  "drawing": {
+    "fontName": "Helvetica",
+    "glyphCount": 5,
+    "lineWidth": 76.484375,
+    "bitmapWidth": 192,
+    "status": "passed",
+    "backgroundSample": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "inkPixels": 447,
+    "elapsedMilliseconds": 35.3192500001569,
+    "bitmapHeight": 96,
+    "colorSample": [
+      24,
+      96,
+      224,
+      255
+    ]
+  },
+  "reference": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473520794",
+  "apple_draw_milliseconds": 87.75058333333163,
+  "xtool_build_seconds": 96.16,
+  "home_wait_seconds": 230.23,
+  "install_seconds": 33.09,
+  "launch_to_observation_wall_seconds": 27,
+  "job_occupancy_seconds": 874,
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-core-graphics-text.png"
+}

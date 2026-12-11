@@ -1,0 +1,6 @@
+{
+  "arm64_platform": "iossimulator",
+  "arm64_seconds": 0.72,
+  "x86_64_platform": "iossimulator",
+  "x86_64_seconds": 0.04
+}

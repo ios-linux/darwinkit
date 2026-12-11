@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354601267",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47354601267/artifacts/15851312554"
+  ],
+  "result": "verified",
+  "host": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2",
+  "build_seconds": 33.35,
+  "installed_package_matches": true,
+  "attachment_utf8_bytes": 26,
+  "guest_exact_match": true,
+  "screenshot_ocr": "Extension received synthetic text",
+  "screenshot": "evidence/screenshots/macos-ios-27-2-share-extension.png"
+}

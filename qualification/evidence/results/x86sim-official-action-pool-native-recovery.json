@@ -1,0 +1,62 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47426191877",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47426191877/artifacts/15893135783",
+  "qualification": "verified",
+  "scope": "Pinned composite base preparation with a separate invocation of the pinned pool command after cleanup failed",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "runner_image": "20261129.29.1",
+  "job_occupancy_seconds": 1129,
+  "x86sim_release": "0.11.0",
+  "x86sim_action_commit": "fad3d771930c05f526d7c92d43740f1eb3d3cb24",
+  "ios_runtime_build": "24B8117",
+  "launcher_watchdog": "disabled",
+  "device_model": "iPhone 17 Pro",
+  "aot": {
+    "scope": "all",
+    "budget_mib": 2048,
+    "translated_code_mb_reported": 1744,
+    "elapsed_seconds": 83
+  },
+  "saved_base": {
+    "origin": "composite",
+    "temporary_device": "ci-prep-3136",
+    "id": "ci-base",
+    "home_wait_seconds_from_boot_log": 282.326,
+    "save_seconds": 0.8,
+    "size_mb": 948,
+    "composite_outcome": "failure",
+    "composite_exit": 3,
+    "failure": "The bundled Darling path left a root-owned overlay work directory during device deletion."
+  },
+  "base_frame_samples": {
+    "first_observed_utc": "2026-12-04T21:20:36Z",
+    "first_observed_sequence": 159,
+    "first_observed_dark_fraction": 0.9861626059322034,
+    "last_observer_capture_utc": "2026-12-04T21:24:09Z",
+    "last_observer_sequence": 6838,
+    "home_ready_utc": "2026-12-04T21:24:20.8922723Z",
+    "home_ready_sequence": 6847
+  },
+  "pool": {
+    "name": "ci",
+    "member": "ci-1",
+    "maximum_admission_load_1m": 8,
+    "observed_admission_load_1m": [20.84, 17.72, 14.99, 12.69, 10.81, 9.15, 7.82, 6.77],
+    "clone_seconds": 1.9,
+    "reflink": false,
+    "boot_to_home_seconds": 128.500,
+    "ready": true
+  },
+  "native_fixture": {
+    "bundle": "org.ioslinuxqualification.reference",
+    "source_sha256": "dfa02ba889f22c2ba8880a28cee287c6c1c342f823709fbe4be4b07f93158a60",
+    "executable_sha256": "6549a7077ad7dc6b527145134c3c242c5ee46f199b317ccfdcb10d1926d5701f",
+    "install_seconds": 67.61,
+    "launch_command_seconds": 37.55,
+    "launch_to_app_marker_wall_seconds": 43,
+    "tap_seconds": 1.32,
+    "native_element_identifier": "qualification-count",
+    "native_counter": [0, 1],
+    "screenshots": ["home.png", "fixture-before.png", "fixture-after.png"]
+  }
+}

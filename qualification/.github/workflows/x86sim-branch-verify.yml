@@ -1,0 +1,352 @@
+name: Verify ios-linux/x86sim Feature Branches (Rust Tests & Linux libsimax Cross-Compile)
+
+on:
+  workflow_dispatch:
+    inputs:
+      x86sim_ref:
+        description: Branch or commit SHA of ios-linux/x86sim to test
+        type: string
+        default: main
+      build_simax:
+        description: Cross-compile host/simax/arm64/libsimax.dylib on standard Ubuntu using encrypted SDK handoff
+        type: boolean
+        default: false
+      metal2vulkan_repo:
+        description: Optional GitHub fork for external/metal2vulkan (e.g. ios-linux/metal2vulkan)
+        type: string
+        default: ''
+      metal2vulkan_ref:
+        description: Optional branch or full commit SHA for the metal2vulkan fork
+        type: string
+        default: ''
+      run_lavapipe_surface_test:
+        description: Run the ignored mtlvk surface broker test on Mesa lavapipe
+        type: boolean
+        default: false
+
+  workflow_call:
+    inputs:
+      x86sim_ref:
+        type: string
+        required: true
+      simax_only:
+        type: boolean
+        required: true
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY:
+        required: true
+    outputs:
+      x86sim_sha:
+        value: ${{ jobs.build-simax-linux.outputs.x86sim_sha }}
+
+permissions: {}
+
+jobs:
+  rust-launcher-tests:
+    if: inputs.simax_only != true && github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Rust launcher unit tests (${{ inputs.x86sim_ref }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout ios-linux/x86sim
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: ${{ inputs.x86sim_ref }}
+          persist-credentials: false
+
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Restore Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/launcher/target
+          key: x86sim-branch-cargo-${{ runner.os }}-${{ hashFiles('tools/launcher/Cargo.lock') }}
+          restore-keys: x86sim-branch-cargo-${{ runner.os }}-
+
+      - name: Compile launcher binaries and run unit tests
+        run: |
+          cd tools/launcher
+          cargo test --lib -- --nocapture
+          cargo check --bins
+
+  rust-mtlvk-tests:
+    if: inputs.simax_only != true && github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Rust mtlvk unit tests (${{ inputs.x86sim_ref }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout ios-linux/x86sim
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: ${{ inputs.x86sim_ref }}
+          persist-credentials: false
+
+      - name: Validate the metal2vulkan override
+        if: inputs.metal2vulkan_repo || inputs.metal2vulkan_ref
+        shell: bash
+        env:
+          M2V_REPO: ${{ inputs.metal2vulkan_repo }}
+          M2V_REF: ${{ inputs.metal2vulkan_ref }}
+        run: |
+          if [[ ! "$M2V_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ||
+                ! "$M2V_REF" =~ ^[A-Za-z0-9_./-]{1,128}$ ]]; then
+            echo '::error::Supply both a valid GitHub owner/repository and a metal2vulkan ref.'
+            exit 1
+          fi
+
+      - name: Checkout the metal2vulkan override
+        if: inputs.metal2vulkan_repo && inputs.metal2vulkan_ref
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ${{ inputs.metal2vulkan_repo }}
+          ref: ${{ inputs.metal2vulkan_ref }}
+          path: external/metal2vulkan
+          persist-credentials: false
+
+      - name: Initialize metal2vulkan submodule over HTTPS
+        if: ${{ !inputs.metal2vulkan_repo && !inputs.metal2vulkan_ref }}
+        run: |
+          git config --global url."https://github.com/".insteadOf git@github.com:
+          git submodule update --init --depth 1 external/metal2vulkan
+
+      - name: Install Rust stable
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Restore mtlvk Cargo cache
+        if: ${{ !inputs.metal2vulkan_repo }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            linux/mtlvk/target
+          key: x86sim-mtlvk-cargo-${{ runner.os }}-${{ hashFiles('linux/mtlvk/Cargo.lock') }}
+          restore-keys: x86sim-mtlvk-cargo-${{ runner.os }}-
+
+      - name: Run mtlvk unit tests
+        run: |
+          cd linux/mtlvk
+          cargo test --bin mtlvk -- --nocapture
+
+      - name: Install Mesa lavapipe
+        if: inputs.run_lavapipe_surface_test == true
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+
+      - name: Run the lavapipe surface broker test
+        if: inputs.run_lavapipe_surface_test == true
+        shell: bash
+        working-directory: linux/mtlvk
+        env:
+          LP_NUM_THREADS: '1'
+        run: |
+          shopt -s nullglob
+          icds=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+          if [[ ${#icds[@]} != 1 || ! -r "${icds[0]}" ]]; then
+            echo '::error::Expected one readable Mesa lavapipe ICD manifest.'
+            exit 1
+          fi
+          export VK_DRIVER_FILES="${icds[0]}"
+          export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+
+          test_names=(
+            conn::surface::tests::lavapipe_publishes_initialized_direct_and_staged_planes
+            conn::surface::tests::negotiated_compose_surfaces_are_direct
+            conn::surface::multi_usage::lavapipe_storage_and_format_views_share_broker_pages
+            conn::tests::receive_reuse_preserves_buffer_write_boundaries
+          )
+          listed=$(cargo test --bin mtlvk -- --ignored --exact --list "${test_names[@]}")
+          printf '%s\n' "$listed"
+          if ! grep -Fq "conn::surface::tests::lavapipe_publishes_initialized_direct_and_staged_planes: test" <<< "$listed"; then
+            echo '::error::The selected x86Sim ref does not contain the ignored surface broker test.'
+            exit 1
+          fi
+          cargo test --bin mtlvk -- --ignored --exact --test-threads=1 --nocapture "${test_names[@]}"
+
+  build-simax-linux:
+    if: (inputs.build_simax == true || inputs.simax_only == true) && github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Cross-compile arm64 libsimax.dylib on Ubuntu (${{ inputs.x86sim_ref }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      x86sim_sha: ${{ steps.compile.outputs.x86sim_sha }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout qualification repo
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Checkout ios-linux/x86sim
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: ${{ inputs.x86sim_ref }}
+          path: x86sim-src
+          persist-credentials: false
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Install clang, lld, llvm, and zstd
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang lld llvm zstd unzip
+          if ! command -v ld64.lld >/dev/null 2>&1; then
+            lld_bin=$(command -v lld || command -v lld-18 || find /usr/bin -maxdepth 1 -name 'lld-*' | head -n 1)
+            test -n "$lld_bin"
+            sudo ln -sf "$lld_bin" /usr/local/bin/ld64.lld
+          fi
+          ld64.lld --version
+
+      - name: Decrypt ephemeral private SDK and cross-compile libsimax.dylib on Linux
+        id: compile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+        run: |
+          set -euo pipefail
+          handoff_dir=$(mktemp -d "$RUNNER_TEMP/simax-sdk-handoff.XXXXXX")
+          xcode_dir="$RUNNER_TEMP/simax-xcode-input/Xcode.app"
+          scratch_dir="$RUNNER_TEMP/simax-scratch"
+          trap 'rm -rf "$handoff_dir" "$RUNNER_TEMP/simax-xcode-input" "$scratch_dir"' EXIT
+          umask 077
+
+          bash scripts/setup/receive-xcode-registry.sh "$handoff_dir"
+          mkdir -p "$xcode_dir" "$scratch_dir"
+          unset PACKAGE_AGE_IDENTITY GH_TOKEN
+          (
+            cd "$handoff_dir"
+            unzip -q -o artifact.zip xcode-sdk-input.tar.zst sdk.sha256
+            sha256sum -c sdk.sha256
+            tar --use-compress-program=zstd -xf xcode-sdk-input.tar.zst -C "$xcode_dir"
+          )
+          rm -rf "$handoff_dir"
+
+          sdk_ios="$xcode_dir/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk"
+          test -d "$sdk_ios"
+          # linux-env.sh checks SDK_MAC even though the iOS clang target only uses SDK_IOS.
+          sdk_mac="$scratch_dir/unused-macos-sysroot"
+          mkdir -p "$sdk_mac"
+          x86sim_sha=$(git -C x86sim-src rev-parse HEAD)
+
+          rm -f x86sim-src/host/simax/arm64/libsimax.dylib \
+            x86sim-src/host/iosurfaced/arm64/iosurfaced \
+            x86sim-src/host/simfb/arm64/SimFramebuffer.framework/SimFramebuffer \
+            x86sim-src/host/metalhostd/arm64/metalhostd \
+            x86sim-src/host/simaudio/arm64/libsimaudio.dylib \
+            x86sim-src/host/simshim/arm64/compat/libsimshim.dylib \
+            x86sim-src/host/openurl/arm64/openurl
+          (
+            cd x86sim-src
+            X86SIM_PLATFORM=ios SDK_IOS="$sdk_ios" SDK_MAC="$sdk_mac" \
+              X86SIM_SCRATCH="$scratch_dir" X86SIM_STATE="$scratch_dir/state" \
+              bash build/mac-build-arm64-shims.sh simax iosurfaced simfb metalhostd simaudio simshim openurl
+          )
+          test -s x86sim-src/host/simax/arm64/libsimax.dylib
+          test -x x86sim-src/host/iosurfaced/arm64/iosurfaced
+          test -s x86sim-src/host/simfb/arm64/SimFramebuffer.framework/SimFramebuffer
+          test -x x86sim-src/host/metalhostd/arm64/metalhostd
+          test -s x86sim-src/host/simaudio/arm64/libsimaudio.dylib
+          test -s x86sim-src/host/simshim/arm64/compat/libsimshim.dylib
+          test -x x86sim-src/host/openurl/arm64/openurl
+          if [[ -f x86sim-src/tests/simfb/frame_compare.c ]]; then
+            clang -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+              x86sim-src/tests/simfb/frame_compare.c -o "$scratch_dir/frame_compare"
+            "$scratch_dir/frame_compare"
+          fi
+          if [[ -f x86sim-src/tests/metal/test_vkmtl_send.c ]]; then
+            clang -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+              x86sim-src/tests/metal/test_vkmtl_send.c -o "$scratch_dir/test_vkmtl_send"
+            "$scratch_dir/test_vkmtl_send"
+          fi
+          if [[ -f x86sim-src/tests/iosurfaced/surface_memory.c ]]; then
+            clang -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+              x86sim-src/tests/iosurfaced/surface_memory.c -o "$scratch_dir/surface_memory"
+            "$scratch_dir/surface_memory"
+          fi
+          if [[ -f x86sim-src/host/metalhostd/tests/vkmtl_cmd_test.c ]]; then
+            clang -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined \
+              -I x86sim-src/host/metalhostd \
+              x86sim-src/host/metalhostd/tests/vkmtl_cmd_test.c -o "$scratch_dir/vkmtl_cmd_test"
+            "$scratch_dir/vkmtl_cmd_test"
+          fi
+          mkdir -p "$RUNNER_TEMP/simax-out"
+          cp x86sim-src/host/simax/arm64/libsimax.dylib "$RUNNER_TEMP/simax-out/libsimax.dylib"
+          cp x86sim-src/host/iosurfaced/arm64/iosurfaced "$RUNNER_TEMP/simax-out/iosurfaced"
+          cp x86sim-src/host/simfb/arm64/SimFramebuffer.framework/SimFramebuffer "$RUNNER_TEMP/simax-out/SimFramebuffer"
+          cp x86sim-src/host/metalhostd/arm64/metalhostd "$RUNNER_TEMP/simax-out/metalhostd"
+          cp x86sim-src/host/simaudio/arm64/libsimaudio.dylib "$RUNNER_TEMP/simax-out/libsimaudio.dylib"
+          cp x86sim-src/host/simshim/arm64/compat/libsimshim.dylib "$RUNNER_TEMP/simax-out/libsimshim.dylib"
+          cp x86sim-src/host/openurl/arm64/openurl "$RUNNER_TEMP/simax-out/openurl"
+          (cd "$RUNNER_TEMP/simax-out" && sha256sum libsimax.dylib > libsimax.dylib.sha256 && sha256sum iosurfaced > iosurfaced.sha256 && sha256sum SimFramebuffer > SimFramebuffer.sha256 && sha256sum metalhostd > metalhostd.sha256 && sha256sum libsimaudio.dylib > libsimaudio.dylib.sha256 && sha256sum libsimshim.dylib > libsimshim.dylib.sha256 && sha256sum openurl > openurl.sha256)
+          if [[ -s x86sim-src/host/metalhostd/arm64/libvkmtl.dylib ]]; then
+            cp x86sim-src/host/metalhostd/arm64/libvkmtl.dylib "$RUNNER_TEMP/simax-out/libvkmtl.dylib"
+            (cd "$RUNNER_TEMP/simax-out" && sha256sum libvkmtl.dylib > libvkmtl.dylib.sha256)
+            llvm-objdump --macho --private-headers "$RUNNER_TEMP/simax-out/libvkmtl.dylib" > "$RUNNER_TEMP/simax-out/libvkmtl.dylib-macho-headers.txt"
+            grep -qi "ARM64" "$RUNNER_TEMP/simax-out/libvkmtl.dylib-macho-headers.txt"
+            grep -qi "DYLIB" "$RUNNER_TEMP/simax-out/libvkmtl.dylib-macho-headers.txt"
+            grep -qiE "iossimulator|ios_simulator|ios-simulator|platform 7" "$RUNNER_TEMP/simax-out/libvkmtl.dylib-macho-headers.txt"
+          fi
+          cat "$RUNNER_TEMP/simax-out/libsimax.dylib.sha256" "$RUNNER_TEMP/simax-out/iosurfaced.sha256" "$RUNNER_TEMP/simax-out/SimFramebuffer.sha256" "$RUNNER_TEMP/simax-out/metalhostd.sha256" "$RUNNER_TEMP/simax-out/libsimaudio.dylib.sha256" "$RUNNER_TEMP/simax-out/libsimshim.dylib.sha256" "$RUNNER_TEMP/simax-out/openurl.sha256"
+          printf '%s\n' "$x86sim_sha" > "$RUNNER_TEMP/simax-out/source-revision.txt"
+          printf 'x86sim_sha=%s\n' "$x86sim_sha" >> "$GITHUB_OUTPUT"
+          llvm-objdump --macho --private-headers "$RUNNER_TEMP/simax-out/libsimax.dylib" | tee "$RUNNER_TEMP/simax-out/macho-headers.txt"
+          grep -qi "ARM64" "$RUNNER_TEMP/simax-out/macho-headers.txt"
+          grep -qi "DYLIB" "$RUNNER_TEMP/simax-out/macho-headers.txt"
+          grep -qiE "iossimulator|ios_simulator|ios-simulator|platform 7" "$RUNNER_TEMP/simax-out/macho-headers.txt"
+          for bin in iosurfaced SimFramebuffer metalhostd libsimaudio.dylib libsimshim.dylib openurl; do
+            hdr="$RUNNER_TEMP/simax-out/${bin}-macho-headers.txt"
+            llvm-objdump --macho --private-headers "$RUNNER_TEMP/simax-out/$bin" > "$hdr"
+            grep -qi "ARM64" "$hdr"
+            grep -qiE "iossimulator|ios_simulator|ios-simulator|platform 7" "$hdr"
+          done
+
+      - name: Upload freshly cross-compiled open-source arm64 iOS shims
+        uses: actions/upload-artifact@v4
+        with:
+          name: libsimax-arm64-linux-built
+          path: |
+            ${{ runner.temp }}/simax-out/libsimax.dylib
+            ${{ runner.temp }}/simax-out/libsimax.dylib.sha256
+            ${{ runner.temp }}/simax-out/iosurfaced
+            ${{ runner.temp }}/simax-out/iosurfaced.sha256
+            ${{ runner.temp }}/simax-out/SimFramebuffer
+            ${{ runner.temp }}/simax-out/SimFramebuffer.sha256
+            ${{ runner.temp }}/simax-out/metalhostd
+            ${{ runner.temp }}/simax-out/metalhostd.sha256
+            ${{ runner.temp }}/simax-out/libsimaudio.dylib
+            ${{ runner.temp }}/simax-out/libsimaudio.dylib.sha256
+            ${{ runner.temp }}/simax-out/libsimshim.dylib
+            ${{ runner.temp }}/simax-out/libsimshim.dylib.sha256
+            ${{ runner.temp }}/simax-out/openurl
+            ${{ runner.temp }}/simax-out/openurl.sha256
+            ${{ runner.temp }}/simax-out/macho-headers.txt
+            ${{ runner.temp }}/simax-out/iosurfaced-macho-headers.txt
+            ${{ runner.temp }}/simax-out/SimFramebuffer-macho-headers.txt
+            ${{ runner.temp }}/simax-out/metalhostd-macho-headers.txt
+            ${{ runner.temp }}/simax-out/libsimaudio.dylib-macho-headers.txt
+            ${{ runner.temp }}/simax-out/libsimshim.dylib-macho-headers.txt
+            ${{ runner.temp }}/simax-out/openurl-macho-headers.txt
+            ${{ runner.temp }}/simax-out/libvkmtl.dylib
+            ${{ runner.temp }}/simax-out/libvkmtl.dylib.sha256
+            ${{ runner.temp }}/simax-out/libvkmtl.dylib-macho-headers.txt
+            ${{ runner.temp }}/simax-out/source-revision.txt
+          if-no-files-found: warn
+          retention-days: 14

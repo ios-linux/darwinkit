@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345767248",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345767248/artifacts/15849827732",
+  "result": "verified",
+  "host": "Standard Ubuntu x86-64 with xcross v2.1.3 and iOS 27.2",
+  "archive_minimum_ios": "15.0",
+  "elapsed_seconds": 599.26,
+  "expected_observed_digests": [
+    "ef46db3751d8e999",
+    "44bc2cf5ad770999"
+  ],
+  "original_link_warning_cleared": true,
+  "remaining_warning": "Compose libicu.icudtl_dat.o lists iOS 17.2, above the iOS 15.0 application minimum. ld64.lld also warns that -ios_simulator_version_min is unimplemented."
+}

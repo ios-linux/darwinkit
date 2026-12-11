@@ -1,0 +1,472 @@
+{
+  "$defs": {
+    "Held": {
+      "description": "A device someone holds, as `x86sim limits` shows it",
+      "properties": {
+        "expires_in_ms": {
+          "description": "the time left on its lease (none: no lease)",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "group": {
+          "type": "string"
+        },
+        "holder": {
+          "type": "string"
+        },
+        "parked_why": {
+          "description": "why it is parked: asked (its holder parked it) | lease (its lease ran out) | gone (its holder ended) | pool (a\npool's free member)",
+          "type": "string"
+        },
+        "path": {
+          "description": "the device's folder",
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
+        "pool": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "state": {
+          "description": "held | parked (a waiter may have its room) | kept (never given to a waiter)",
+          "type": "string"
+        }
+      },
+      "required": [
+        "phone",
+        "holder",
+        "group",
+        "priority",
+        "state",
+        "running",
+        "path"
+      ],
+      "type": "object"
+    },
+    "Slice": {
+      "properties": {
+        "memory_current": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memory_max": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "memory_current",
+        "memory_max"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "`x86sim limits --json`: the host-wide limits and their use",
+      "properties": {
+        "can_boot": {
+          "description": "a device may start now",
+          "type": "boolean"
+        },
+        "held": {
+          "description": "the devices someone holds (crate::queue): an agent's session, the hub, a pool",
+          "items": {
+            "$ref": "#/$defs/Held"
+          },
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/$defs/StatusLimits"
+        },
+        "reasons": {
+          "description": "why not",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "schema": {
+          "const": 1,
+          "description": "the layout version of this JSON",
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        },
+        "waiting": {
+          "description": "boots and pool takes waiting for room, in the order they get it",
+          "items": {
+            "$ref": "#/$defs/Waiting"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema",
+        "limits",
+        "usage",
+        "can_boot",
+        "reasons",
+        "held",
+        "waiting"
+      ],
+      "type": "object"
+    },
+    "StatusLimits": {
+      "properties": {
+        "count_watches": {
+          "type": "boolean"
+        },
+        "device_swap": {
+          "type": "boolean"
+        },
+        "device_swap_why": {
+          "type": "string"
+        },
+        "max_devices": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_load": {
+          "format": "double",
+          "type": "number"
+        },
+        "min_free_mb": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "settings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "total_mem_max": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "max_devices",
+        "count_watches",
+        "min_free_mb",
+        "max_load",
+        "total_mem_max",
+        "device_swap",
+        "device_swap_why",
+        "settings"
+      ],
+      "type": "object"
+    },
+    "Summary": {
+      "description": "One device for tools: what the hub shows on a card.",
+      "properties": {
+        "backboardd": {
+          "description": "at home: its backboardd runs (Apple's launchd_sim restarts it at once when it dies); None: not checked",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cpu_pct": {
+          "format": "double",
+          "type": "number"
+        },
+        "gpu_buffers": {
+          "description": "how its guest buffers reach the GPU: \"Shared\", \"Shared (udmabuf)\", \"Copied (why)\" (None: not known)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu_id": {
+          "description": "its id (\"<uuid>,<vendor>:<device>\"), the GPU setting's form",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu_memory_mb": {
+          "description": "the GPU helper it renders through (not in memory_mb: one helper may serve several phones)",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "gpu_name": {
+          "description": "the GPU that helper renders on (\"NVIDIA GeForce RTX 5090 · discrete\", \"CPU (llvmpipe)\")",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpu_shared_by": {
+          "description": "how many running phones share that helper",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "gpu_short": {
+          "description": "that GPU in a word or two (\"RTX 5090\", \"Radeon\", \"CPU\")",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "home": {
+          "type": "boolean"
+        },
+        "hung": {
+          "description": "running, but SpringBoard has not answered for a while: the phone needs a restart",
+          "type": "boolean"
+        },
+        "hung_reason": {
+          "description": "why the last check failed (empty when it answered)",
+          "type": "string"
+        },
+        "id": {
+          "description": "its folder (device-a64-NAME)",
+          "type": "string"
+        },
+        "input": {
+          "description": "at home: its input (health.rs): \"ready\", or what is wrong (\"down: ...\", \"none: ...\"); None: not checked",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "memory_mb": {
+          "format": "double",
+          "type": "number"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "os": {
+          "description": "its OS version",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "processes": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "responsive": {
+          "description": "its SpringBoard answers (crate::liveness): None while not known (booting, or the shell never answered)",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "\"off\" | \"starting\" | \"running\" | \"stopping\", or \"unresponsive\": running, but SpringBoard has not answered for\na while (`hung`; sim_restart)",
+          "type": "string"
+        },
+        "unavailable": {
+          "description": "why the device can't boot on its runtime (Instance::unavailable)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "uptime_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "model",
+        "os",
+        "installed",
+        "state",
+        "home",
+        "memory_mb",
+        "gpu_memory_mb",
+        "gpu_shared_by",
+        "cpu_pct",
+        "processes",
+        "uptime_ms",
+        "path",
+        "responsive",
+        "hung"
+      ],
+      "type": "object"
+    },
+    "Usage": {
+      "properties": {
+        "devices": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "load1": {
+          "format": "double",
+          "type": "number"
+        },
+        "mem_available_mb": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "nproc": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "slice": {
+          "$ref": "#/$defs/Slice",
+          "description": "x86sim.slice's MemoryCurrent / MemoryMax (bytes), from systemd"
+        },
+        "starting": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "watches": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "devices",
+        "running",
+        "starting",
+        "watches",
+        "mem_available_mb",
+        "load1",
+        "nproc",
+        "slice"
+      ],
+      "type": "object"
+    },
+    "Waiting": {
+      "description": "One that waits, as `x86sim limits` shows it",
+      "properties": {
+        "front": {
+          "type": "boolean"
+        },
+        "group": {
+          "type": "string"
+        },
+        "holder": {
+          "type": "string"
+        },
+        "id": {
+          "description": "its ticket (`x86sim limits front|cancel`)",
+          "type": "string"
+        },
+        "phones": {
+          "description": "the devices it waits to boot (none: any free device of `pool`)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "place": {
+          "description": "its place among those waiting for the same thing (1: next)",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pool": {
+          "type": "string"
+        },
+        "priority": {
+          "type": "string"
+        },
+        "waited_ms": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "place",
+        "holder",
+        "group",
+        "priority",
+        "phones",
+        "waited_ms",
+        "front"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim device list --json`, MCP phones_list / sim_status, `x86sim aot sim status --json`: every device",
+  "properties": {
+    "limits": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Status"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "the host limits and their use"
+    },
+    "phones": {
+      "items": {
+        "$ref": "#/$defs/Summary"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phones",
+    "limits"
+  ],
+  "title": "Phones",
+  "type": "object"
+}

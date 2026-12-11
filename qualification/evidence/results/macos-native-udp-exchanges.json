@@ -1,0 +1,29 @@
+{
+  "host": "Standard hosted macOS ARM64 with Xcode 27.2 and iOS 27.2",
+  "client": {
+    "verified": true,
+    "exchanges": [
+      {
+        "seconds": 0.106923667,
+        "bytes": 16
+      },
+      {
+        "seconds": 0.006745042,
+        "bytes": 240
+      },
+      {
+        "seconds": 0.000357166,
+        "bytes": 1200
+      }
+    ]
+  },
+  "server": [
+    "fixture_udp index=0 request_bytes=16 reply_bytes=16",
+    "fixture_udp index=1 request_bytes=240 reply_bytes=240",
+    "fixture_udp index=2 request_bytes=1200 reply_bytes=1200"
+  ],
+  "screenshot": "evidence/screenshots/macos-native-udp-exchanges.png",
+  "qualification_scope": "Apple reference leg of a paired experiment",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47387373707",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47387373707/artifacts/15868887831"
+}

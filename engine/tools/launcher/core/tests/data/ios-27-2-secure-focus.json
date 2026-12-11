@@ -1,0 +1,228 @@
+{
+  "schema": 1,
+  "phone": "dev-secure",
+  "platform": "ios",
+  "screen": [
+    393.0,
+    852.0
+  ],
+  "front": [
+    "org.ioslinuxqualification.capabilities"
+  ],
+  "overlay": false,
+  "elements": [
+    {
+      "ref": "e8",
+      "role": "text",
+      "label": "6:27 PM",
+      "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+      "frame": [
+        54.5,
+        21.5,
+        38.5,
+        21.5
+      ],
+      "app": "com.apple.springboard",
+      "pid": 68,
+      "layer": "status",
+      "window": "SBMainSwitcherWindow",
+      "oid": "302891780",
+      "container": "CapabilitiesProbeApp"
+    },
+    {
+      "ref": "e6",
+      "role": "element",
+      "label": "Cellular",
+      "value": "No signal",
+      "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+      "frame": [
+        290.0,
+        28.0,
+        16.5,
+        10.5
+      ],
+      "app": "com.apple.springboard",
+      "pid": 68,
+      "layer": "status",
+      "window": "SBMainSwitcherWindow",
+      "oid": "30284f880",
+      "container": "CapabilitiesProbeApp"
+    },
+    {
+      "ref": "e7",
+      "role": "icon",
+      "value": "SSID, 3 of 3 Wi-Fi bars",
+      "id": "3 of 3 Wi-Fi bars",
+      "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+      "frame": [
+        315.5,
+        27.5,
+        15.5,
+        11.0
+      ],
+      "app": "com.apple.springboard",
+      "pid": 68,
+      "layer": "status",
+      "window": "SBMainSwitcherWindow",
+      "oid": "30284ee80",
+      "container": "CapabilitiesProbeApp"
+    },
+    {
+      "ref": "e5",
+      "role": "element",
+      "label": "100% battery power",
+      "value": "Not charging",
+      "hint": "Swipe down with three fingers to reveal notifications., Swipe up with three fingers to reveal the control center, Double-tap to scroll to top",
+      "frame": [
+        340.0,
+        27.5,
+        25.0,
+        11.5
+      ],
+      "app": "com.apple.springboard",
+      "pid": 68,
+      "layer": "status",
+      "window": "SBMainSwitcherWindow",
+      "oid": "302846c80",
+      "container": "CapabilitiesProbeApp"
+    },
+    {
+      "ref": "e9",
+      "role": "button",
+      "label": "Secure Fields",
+      "frame": [
+        73.5,
+        77.0,
+        126.5,
+        34.5
+      ],
+      "app": "org.ioslinuxqualification.capabilities",
+      "pid": 3869,
+      "layer": "app",
+      "window": "UIWindow",
+      "oid": "30201fc20"
+    },
+    {
+      "ref": "e10",
+      "role": "button",
+      "label": "Networking",
+      "frame": [
+        208.0,
+        77.0,
+        111.5,
+        34.5
+      ],
+      "app": "org.ioslinuxqualification.capabilities",
+      "pid": 3869,
+      "layer": "app",
+      "window": "UIWindow",
+      "oid": "30200a280"
+    },
+    {
+      "ref": "e11",
+      "role": "securefield",
+      "label": "SwiftUI password",
+      "id": "swiftui-secure",
+      "frame": [
+        16.0,
+        119.5,
+        361.0,
+        34.0
+      ],
+      "focused": true,
+      "app": "org.ioslinuxqualification.capabilities",
+      "pid": 3869,
+      "layer": "app",
+      "window": "UIWindow",
+      "oid": "302b0cd00"
+    },
+    {
+      "ref": "e12",
+      "role": "securefield",
+      "label": "UIKit password",
+      "id": "uikit-secure",
+      "frame": [
+        16.0,
+        163.5,
+        361.0,
+        42.0
+      ],
+      "app": "org.ioslinuxqualification.capabilities",
+      "pid": 3869,
+      "layer": "app",
+      "window": "UIWindow",
+      "oid": "302b0be00"
+    },
+    {
+      "ref": "e13",
+      "role": "textfield",
+      "label": "Plain text",
+      "value": "VisibleProbe2468",
+      "id": "plain-field",
+      "frame": [
+        16.0,
+        215.5,
+        361.0,
+        34.0
+      ],
+      "app": "org.ioslinuxqualification.capabilities",
+      "pid": 3869,
+      "layer": "app",
+      "window": "UIWindow",
+      "oid": "302b14a00"
+    },
+    {
+      "ref": "e14",
+      "role": "button",
+      "label": "Blur / Focus Plain",
+      "id": "blur-secure",
+      "frame": [
+        119.5,
+        259.5,
+        154.5,
+        34.5
+      ],
+      "app": "org.ioslinuxqualification.capabilities",
+      "pid": 3869,
+      "layer": "app",
+      "window": "UIWindow",
+      "oid": "30201fb80"
+    },
+    {
+      "ref": "e15",
+      "role": "text",
+      "label": "FOCUS:swiftui",
+      "id": "focus-status",
+      "frame": [
+        141.3,
+        304.0,
+        110.5,
+        20.5
+      ],
+      "app": "org.ioslinuxqualification.capabilities",
+      "pid": 3869,
+      "layer": "app",
+      "window": "UIWindow",
+      "oid": "3020203a0"
+    },
+    {
+      "ref": "e16",
+      "role": "text",
+      "label": "ENTRY:0:0",
+      "id": "entry-status",
+      "frame": [
+        154.8,
+        334.5,
+        83.5,
+        20.5
+      ],
+      "app": "org.ioslinuxqualification.capabilities",
+      "pid": 3869,
+      "layer": "app",
+      "window": "UIWindow",
+      "oid": "302020120"
+    }
+  ],
+  "ms": 4612,
+  "rev": "827fc7bde1bbb413"
+}

@@ -1,0 +1,93 @@
+{
+  "$defs": {
+    "Binary": {
+      "description": "What one Mach-O file is and what the conversion did to it.",
+      "properties": {
+        "changed": {
+          "type": "boolean"
+        },
+        "dropped_slices": {
+          "description": "slices of a fat file other than arm64 that were dropped (armv7, arm64e, x86_64)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "encrypted": {
+          "description": "FairPlay: cryptid != 0",
+          "type": "boolean"
+        },
+        "entitlements": {
+          "description": "has entitlements in its signature (kept)",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "path inside the bundle",
+          "type": "string"
+        },
+        "platform": {
+          "description": "platform before (LC_BUILD_VERSION / LC_VERSION_MIN_*), 0 = none recorded",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "platform_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "platform",
+        "platform_name",
+        "encrypted",
+        "dropped_slices",
+        "entitlements",
+        "changed"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim devapp convert|inspect --json`: what the input is, and the simulator .app made of it",
+  "properties": {
+    "app": {
+      "description": "the .app to install (the input itself for a simulator .app)",
+      "type": "string"
+    },
+    "binaries": {
+      "items": {
+        "$ref": "#/$defs/Binary"
+      },
+      "type": "array"
+    },
+    "converted": {
+      "description": "a device build was turned into a simulator one",
+      "type": "boolean"
+    },
+    "kind": {
+      "description": "what the input was: \"simulator app\", \"device app\", \"ipa\", \"xcarchive\"",
+      "type": "string"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "app",
+    "kind",
+    "converted",
+    "binaries",
+    "notes"
+  ],
+  "title": "Prepared",
+  "type": "object"
+}

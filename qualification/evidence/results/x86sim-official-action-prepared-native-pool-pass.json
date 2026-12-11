@@ -1,0 +1,64 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47436402420",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47436402420/artifacts/15897170064",
+  "qualification": "verified",
+  "runner": "standard ubuntu-24.04 x86_64, four vCPUs",
+  "runner_image": "20261129.29.1",
+  "x86sim": "v0.11.0",
+  "upstream_action_commit": "fad3d771930c05f526d7c92d43740f1eb3d3cb24",
+  "release_appimage_sha256": "c0858b9ad362ee197874b43ce47317f7f554bc3033ebcc0a30511f664e92dec6",
+  "runtime": "iOS 27.2 (24B8117)",
+  "model": "iPhone 17 Pro",
+  "darling_mode": "system",
+  "apple_input_preparation": "Private Xcode simulator support was prepared by a separate standard macOS ARM64 job.",
+  "base_origin": "same-runner-pinned-cli",
+  "saved_base": "ci-base",
+  "same_runner_preparation_seconds": 538.69,
+  "preparation_and_admission_step_seconds": 618,
+  "one_minute_load_before_action": 6.06,
+  "pool_admission_limit": 8.0,
+  "composite_step_seconds": 213,
+  "composite_outcome": "success",
+  "actions_cache": false,
+  "external_pool_recovery_used": false,
+  "pool": "ci",
+  "device": "ci-1",
+  "pool_member_ready": true,
+  "pool_cloning_seconds": 1.9,
+  "pool_boot_to_home_seconds": 116.5293,
+  "pool_member_memory_mb": 3444.3,
+  "app": {
+    "compiled_on_ubuntu": true,
+    "arch": "arm64",
+    "platform": "iOS Simulator",
+    "installation_seconds": 26.58,
+    "launch_to_marker_seconds": 21,
+    "native_counter": [
+      0,
+      1
+    ],
+    "native_tap_command_seconds": 1.08
+  },
+  "job_occupancy_seconds": 994,
+  "screenshots": [
+    {
+      "file": "home.png",
+      "width": 804,
+      "height": 1748,
+      "sha256": "7f2b1791193db52baf5bf709f8fde891fa0867aed6d7a433a3654a6430f6d8b5"
+    },
+    {
+      "file": "fixture-before.png",
+      "width": 804,
+      "height": 1748,
+      "sha256": "090ea2915d9a995b26974adf05cc836b559fa0e19b0345f045087df54968548b"
+    },
+    {
+      "file": "fixture-after.png",
+      "width": 804,
+      "height": 1748,
+      "sha256": "b9bd0693900f3ce006b40d89e6b4b245f2084720f124e10b4daa89311b15ae57"
+    }
+  ],
+  "scope": "The unchanged official composite completed after the same Ubuntu runner prepared its local base through the pinned CLI. The cold single-step and installed-input failures are separate runs."
+}

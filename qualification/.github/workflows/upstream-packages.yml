@@ -1,0 +1,158 @@
+name: Upstream package integrity
+on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Linux host architecture
+        type: choice
+        options: [x64, arm64]
+        default: x64
+      stable_audit:
+        description: Verify current release metadata, provenance and archives without running binaries
+        type: boolean
+        default: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+  attestations: read
+
+jobs:
+  inspect:
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: ${{ fromJSON(inputs.architecture == 'arm64' && '["xtool","xcross"]' || '["xtool","x86Sim","xcross"]') }}
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 12
+    env:
+      TOOL: ${{ matrix.tool }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Set paths for this runner
+        run: |
+          printf 'WORK=%s/upstream-work\nEVIDENCE=%s/upstream-evidence\n' \
+            "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Verify the release asset and inventory its contents
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STABLE_AUDIT: ${{ inputs.stable_audit }}
+        run: |
+          mkdir -p "$WORK" "$EVIDENCE"
+          row=$(awk -F '\t' -v tool="$TOOL" '$1 == tool { print }' manifests/upstreams.tsv)
+          IFS=$'\t' read -r name repo research release release_commit filename digest arm_asset arm_digest <<< "$row"
+          if [[ "$RUNNER_ARCH" == ARM64 ]]; then
+            filename=$arm_asset
+            digest=$arm_digest
+          fi
+          if [[ "$STABLE_AUDIT" == true && "$TOOL" == x86Sim ]]; then
+            release=v0.11.0
+            release_commit=fad3d771930c05f526d7c92d43740f1eb3d3cb24
+            research=$release_commit
+            read -r digest filename < manifests/x86sim-0.11.0.sha256
+          fi
+          test -n "$filename"
+          test -n "$digest"
+          test "$name" = "$TOOL"
+          asset="$WORK/$filename"
+          url="https://github.com/$repo/releases/download/$release/$filename"
+          {
+            printf 'tool=%s\nsource_commit=%s\nrelease=%s\nrelease_commit=%s\nasset=%s\nsha256=%s\n' \
+              "$name" "$research" "$release" "$release_commit" "$url" "$digest"
+            printf 'commit=%s\nrun=%s\nattempt=%s\nimage=%s\narchitecture=%s\n' \
+              "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "${ImageVersion:-unknown}" "$RUNNER_ARCH"
+          } | tee "$EVIDENCE/provenance.txt"
+          /usr/bin/time -v curl --fail --show-error --silent --location --retry 2 --max-time 180 \
+            --output "$asset" "$url" 2> "$EVIDENCE/download.log"
+          printf '%s  %s\n' "$digest" "$asset" | sha256sum --check
+          stat --printf='download_bytes=%s\n' "$asset" | tee -a "$EVIDENCE/provenance.txt"
+          if [[ "$STABLE_AUDIT" == true ]]; then
+            actual_commit=$(gh api "repos/$repo/commits/$release" --jq .sha)
+            [[ "$actual_commit" == "$release_commit" ]]
+            gh api "repos/$repo/releases/tags/$release" | jq -e \
+              --arg file "$filename" --arg sha "sha256:$digest" --arg commit "$actual_commit" \
+              --argjson size "$(stat -c '%s' "$asset")" \
+              '{tag_name, immutable, prerelease, commit: $commit,
+                asset: (.assets[] | select(.name == $file and .digest == $sha and .size == $size)
+                  | {name, size, digest})}
+                | select(.asset.name == $file and (.prerelease | not))' > "$EVIDENCE/release-metadata.json"
+          fi
+          if [[ "$filename" == *.AppImage ]]; then
+            if command -v unsquashfs >/dev/null; then
+              unsquashfs_bin=$(command -v unsquashfs)
+              dpkg-query -W squashfs-tools > "$EVIDENCE/archive-tool.txt"
+            else
+              (
+                cd "$WORK"
+                apt-get download squashfs-tools
+                dpkg-deb --field squashfs-tools_*.deb Package Version > "$EVIDENCE/archive-tool.txt"
+                dpkg-deb --extract squashfs-tools_*.deb squashfs-tools
+              )
+              unsquashfs_bin="$WORK/squashfs-tools/usr/bin/unsquashfs"
+            fi
+            offset=$(python3 scripts/provenance/appimage-offset.py "$asset")
+            "$unsquashfs_bin" -offset "$offset" -ls "$asset" > "$EVIDENCE/paths.txt"
+            printf 'unsquashfs_bin=%s\noffset=%s\n' "$unsquashfs_bin" "$offset" >> "$GITHUB_ENV"
+          else
+            tar -tzf "$asset" > "$EVIDENCE/paths.txt"
+          fi
+          if grep -Ei '(/|^)([^/]+\.(sdk|simruntime|xip|dmg)|RuntimeRoot|dyld_sim_shared_cache_[^/]+)(/|$)' "$EVIDENCE/paths.txt"; then
+            printf '%s\n' 'Review required for possible SDK or runtime entries.'
+            exit 1
+          fi
+          printf 'asset=%s\nrelease=%s\nrelease_commit=%s\n' \
+            "$asset" "$release" "$release_commit" >> "$GITHUB_ENV"
+      - name: Check the xtool or x86Sim release for an upstream build attestation
+        if: inputs.stable_audit && matrix.tool != 'xcross'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo=$(awk -F '\t' -v tool="$TOOL" '$1 == tool { print $2 }' manifests/upstreams.tsv)
+          status=0
+          gh attestation verify "$asset" --repo "$repo" --source-digest "$release_commit" \
+            --source-ref "refs/tags/$release" --deny-self-hosted-runners \
+            > "$EVIDENCE/attestation.txt" 2>&1 || status=$?
+          printf 'verification_exit=%s\n' "$status" | tee -a "$EVIDENCE/attestation.txt"
+      - name: Verify xcross build attestation
+        if: matrix.tool == 'xcross'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh attestation verify "$asset" --repo arxdeus/xcross \
+            --signer-workflow arxdeus/xcross/.github/workflows/release.yml \
+            --source-digest "$release_commit" --source-ref "refs/tags/$release" \
+            --deny-self-hosted-runners --format json > "$EVIDENCE/attestation.json"
+          jq -e 'type == "array" and length > 0' "$EVIDENCE/attestation.json"
+      - name: Run AppImage CLI help without invoking the AppImage wrapper or setup
+        if: (matrix.tool == 'xtool' || matrix.tool == 'x86Sim') && !inputs.stable_audit
+        run: |
+          dir="$WORK/extracted"
+          mkdir -p "$WORK/home"
+          case "$TOOL" in
+            xtool)
+              bin=usr/bin/xtool
+              "$unsquashfs_bin" -offset "$offset" -d "$dir" "$asset" "$bin" 'usr/lib/*' > "$EVIDENCE/extract.log"
+              env -i PATH=/usr/bin:/bin HOME="$WORK/home" LD_LIBRARY_PATH="$dir/usr/lib" \
+                timeout 30 "$dir/$bin" --help | tee "$EVIDENCE/help.txt"
+              grep -F 'USAGE:' "$EVIDENCE/help.txt"
+              ;;
+            x86Sim)
+              bin=usr/share/x86sim/payload/tools/launcher/target/release/x86sim
+              "$unsquashfs_bin" -offset "$offset" -d "$dir" "$asset" "$bin" > "$EVIDENCE/extract.log"
+              env -i PATH=/usr/bin:/bin HOME="$WORK/home" X86SIM_ROOT="$WORK/home" \
+                timeout 30 "$dir/$bin" help | tee "$EVIDENCE/help.txt"
+              grep -iF x86sim "$EVIDENCE/help.txt"
+              ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: upstream-package-${{ matrix.tool }}
+          path: ${{ runner.temp }}/upstream-evidence
+          if-no-files-found: error
+          retention-days: 14

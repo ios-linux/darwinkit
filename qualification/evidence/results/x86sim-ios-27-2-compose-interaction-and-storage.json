@@ -1,0 +1,41 @@
+{
+  "run": "47308590645",
+  "source_commit": "a1041235d1aecf989625c3d70cff4999e195e987",
+  "runner": "GitHub-hosted standard Ubuntu x86-64",
+  "x86sim": "0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47308590645/artifacts/15830085200",
+  "compose_semantics": {
+    "result": "passed",
+    "reference_run": "47306673054",
+    "identical_test_binary_checksum_verified": true,
+    "binary": {"arch": "arm64", "platform": "iOS Simulator", "minimum_os": "14.0", "load_command_sdk": "26.0"},
+    "positive": {
+      "exit": 0,
+      "tests_passed": 2,
+      "counter_test_ms": 2624,
+      "scroll_dialog_animation_test_ms": 2521
+    },
+    "negative": {"exit": 1, "tests_failed": 1, "diagnostic": "QUALIFICATION_COMPOSE_UI_NEGATIVE"}
+  },
+  "storage": {
+    "result": "partial",
+    "file_round_trip_both_launches": true,
+    "file_present_on_relaunch": true,
+    "user_defaults_before_after": [[0, 1], [1, 2]],
+    "sqlite_rows_before_after": [[0, 1], [1, 2]],
+    "cryptokit_sha256_both_launches": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "keychain": {
+      "result": "failed",
+      "first_launch_insert_status": -34018,
+      "read_status_all_attempts": -34018,
+      "status_name": "errSecMissingEntitlement",
+      "explicit_keychain_access_group_configured": false
+    },
+    "macos_reference_attempt": "47308569172",
+    "macos_reference_attempt_result": "No hosted runner acquired the job",
+    "macos_reference_retry": "47311173957"
+  },
+  "workflow_conclusion": "failure",
+  "workflow_failure": "The storage harness required all checks, including Keychain persistence."
+}

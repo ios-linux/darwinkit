@@ -1,0 +1,19 @@
+{
+  "qualification": "failed",
+  "failure_class": "kotlin-native-ir-lowering",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462567602",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462567602/artifacts/15908633560",
+  "source_revision": "1051f70010cc00e25eb69ab9eda61f72fb5ad42c",
+  "fixture_source_manifest_sha256": "34edcce922ef0c7ecfcbf0cfbf3deb3639ad08d749d85058b57e34f2db3ef850",
+  "matched_apple_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47462234637",
+  "runner": "Standard Ubuntu 24.04 x86-64",
+  "toolchain": "Patched xcross 2.1.3 source build with Kotlin Gradle plugin 2.2.21 and xcross Kotlin/Native 2.2.20 lowerer",
+  "target": "arm64 iOS Simulator with staged SDK 27.2",
+  "material3_klib_compile_passed": true,
+  "gradle_command_wall_seconds_reported": 74,
+  "lowering_error": "No real overrides for FUN FAKE_OVERRIDE name:setNeedsUpdateProperties visibility:public modality:OPEN <> (<this>:platform.UIKit.UIView) returnType:kotlin.Unit",
+  "lowering_command_exit": 2,
+  "app_launched": false,
+  "job_occupancy_seconds": 1132,
+  "scope": "The build included the then-current Compose UIKit switch fixture. The same lowerer error occurred in the earlier switch build with no Material 3 opt-in. The sheet received no Ubuntu runtime verdict in this attempt."
+}

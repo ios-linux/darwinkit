@@ -1,0 +1,15 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "producer": "GitHub-hosted xcode-27 ARM64 with Xcode 27.2",
+  "fixture": "fixtures/compose",
+  "runtime": "iOS 27.2 (24B8117)",
+  "arm64_ios_simulator_binary_verified": true,
+  "fixture_install_seconds": 56.90,
+  "fixture_launch_command_seconds": 10.56,
+  "fixture_process_reported_running": true,
+  "app_readiness_wait_seconds": 120,
+  "last_frame_probe": {"bright": 0.102, "dark": 0.015, "sat": 66.991, "seq": 7375},
+  "failure_stage": "generic app readiness rejects frames with less than 60 percent bright samples",
+  "fixture_screenshot_captured": false,
+  "compose_render_and_native_interaction_verified": false
+}

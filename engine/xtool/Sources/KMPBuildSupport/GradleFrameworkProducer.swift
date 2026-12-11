@@ -1,0 +1,635 @@
+import Foundation
+import PackLib
+import Subprocess
+import SystemPackage
+import XUtils
+
+/// Produces Kotlin Multiplatform / Compose Multiplatform Apple frameworks and
+/// Compose resource bundles via Gradle (or validates prebuilt framework artifacts)
+/// for Option A original-host builds.
+public struct GradleFrameworkProducer: Sendable {
+    public init() {}
+
+    public func produce(
+        config: PackSchema.FrameworkConfig,
+        bundleID: String,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration,
+        workingDirectory: URL
+    ) async throws -> StagedFramework {
+        if config.artifactKind == .swiftExport {
+            return try await produceSwiftExport(
+                config: config,
+                bundleID: bundleID,
+                destination: destination,
+                configuration: configuration,
+                workingDirectory: workingDirectory
+            )
+        }
+        switch config.producer {
+        case .prebuilt:
+            return try validatePrebuilt(
+                config: config,
+                bundleID: bundleID,
+                destination: destination,
+                configuration: configuration,
+                workingDirectory: workingDirectory
+            )
+        case .gradle:
+            return try await produceWithGradle(
+                config: config,
+                bundleID: bundleID,
+                destination: destination,
+                configuration: configuration,
+                workingDirectory: workingDirectory
+            )
+        }
+    }
+
+    public static func defaultLinkTask(
+        module: String,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration
+    ) -> String {
+        let configTitle = configuration == .release ? "Release" : "Debug"
+        let targetTitle = destination.gradleTarget.prefix(1).uppercased()
+            + destination.gradleTarget.dropFirst()
+        let prefix = module.hasPrefix(":") ? module : ":\(module)"
+        return "\(prefix):link\(configTitle)Framework\(targetTitle)"
+    }
+
+    public static func defaultFrameworkOutputURL(
+        projectRoot: URL,
+        module: String,
+        name: String,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration
+    ) -> URL {
+        let moduleRelPath = module
+            .trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            .replacingOccurrences(of: ":", with: "/")
+        let configDir = configuration == .release ? "releaseFramework" : "debugFramework"
+        return projectRoot
+            .appendingPathComponent(moduleRelPath, isDirectory: true)
+            .appendingPathComponent("build/bin/\(destination.gradleTarget)/\(configDir)/\(name).framework", isDirectory: true)
+    }
+
+    /// Expands destination and build-configuration placeholders in `xtool.yml` v2
+    /// framework task names, Gradle arguments, and output/resource paths while leaving
+    /// literal strings untouched.
+    public static func expandTemplate(
+        _ value: String,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration
+    ) -> String {
+        let gradleTarget = destination.gradleTarget
+        let capitalizedTarget = gradleTarget.prefix(1).uppercased() + gradleTarget.dropFirst()
+        let configLower = configuration == .release ? "release" : "debug"
+        let configTitle = configuration == .release ? "Release" : "Debug"
+        return value
+            .replacingOccurrences(of: "{gradleTarget}", with: gradleTarget)
+            .replacingOccurrences(of: "{GradleTarget}", with: capitalizedTarget)
+            .replacingOccurrences(of: "{konanTarget}", with: destination.konanTarget)
+            .replacingOccurrences(of: "{configuration}", with: configLower)
+            .replacingOccurrences(of: "{Configuration}", with: configTitle)
+    }
+
+    private func validatePrebuilt(
+        config: PackSchema.FrameworkConfig,
+        bundleID: String,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration,
+        workingDirectory: URL
+    ) throws -> StagedFramework {
+        let frameworkURL: URL
+        if let path = config.xcframeworkPath {
+            let expanded = Self.expandTemplate(path, destination: destination, configuration: configuration)
+            frameworkURL = try XCFrameworkSlice.resolve(
+                in: resolvePath(expanded, relativeTo: workingDirectory),
+                name: config.name,
+                destination: destination
+            )
+        } else if let path = config.frameworkPath, !path.isEmpty {
+            let expanded = Self.expandTemplate(path, destination: destination, configuration: configuration)
+            frameworkURL = resolvePath(expanded, relativeTo: workingDirectory)
+        } else {
+            throw StringError("Missing prebuilt framework path for '\(config.name)'.")
+        }
+        let detected = try verifyMaterializedFramework(
+            at: frameworkURL,
+            name: config.name,
+            destination: destination,
+            expected: config.linkage
+        )
+        let expandedResPath = config.composeResourcesPath.map {
+            Self.expandTemplate($0, destination: destination, configuration: configuration)
+        }
+        let resourcesURL = try validateComposeResources(expandedResPath, relativeTo: workingDirectory)
+        return StagedFramework(
+            name: config.name,
+            frameworkURL: frameworkURL,
+            bundleID: bundleID,
+            linkage: detected,
+            composeResourcesURL: resourcesURL
+        )
+    }
+
+    private func validateComposeResources(_ rawPath: String?, relativeTo base: URL) throws -> URL? {
+        guard let rawPath, !rawPath.isEmpty else { return nil }
+        let url = resolvePath(rawPath, relativeTo: base)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw StringError("Declared Compose resources path is missing at '\(url.path)'.")
+        }
+        return url
+    }
+
+    private func produceWithGradle(
+        config: PackSchema.FrameworkConfig,
+        bundleID: String,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration,
+        workingDirectory: URL
+    ) async throws -> StagedFramework {
+        let projectRoot = resolvePath(config.root ?? ".", relativeTo: workingDirectory)
+        let wrapperName = config.wrapper ?? "gradlew"
+        let wrapperURL = resolvePath(wrapperName, relativeTo: projectRoot)
+        guard FileManager.default.isExecutableFile(atPath: wrapperURL.path) else {
+            throw StringError("Gradle wrapper is missing or not executable at '\(wrapperURL.path)'.")
+        }
+
+        let invocations = Self.buildInvocationArguments(
+            config: config,
+            destination: destination,
+            configuration: configuration,
+            projectRoot: projectRoot
+        )
+        let retryTransient = config.retryTransientRepoFailures == true
+        for args in invocations {
+            try await Self.runGradleInvocation(
+                wrapperURL: wrapperURL,
+                arguments: args,
+                projectRoot: projectRoot,
+                retryTransient: retryTransient
+            )
+        }
+
+        let module = config.module ?? ""
+        let frameworkURL: URL
+        if let explicitPath = config.frameworkPath, !explicitPath.isEmpty {
+            let expanded = Self.expandTemplate(explicitPath, destination: destination, configuration: configuration)
+            frameworkURL = resolvePath(expanded, relativeTo: projectRoot)
+        } else {
+            frameworkURL = Self.defaultFrameworkOutputURL(
+                projectRoot: projectRoot,
+                module: module,
+                name: config.name,
+                destination: destination,
+                configuration: configuration
+            )
+        }
+
+        // Validate materialized output even when Gradle exited 0 (catches silently skipped targets).
+        let detected = try verifyMaterializedFramework(
+            at: frameworkURL,
+            name: config.name,
+            destination: destination,
+            expected: config.linkage
+        )
+        let expandedResPath = config.composeResourcesPath.map {
+            Self.expandTemplate($0, destination: destination, configuration: configuration)
+        }
+        let resourcesURL = try validateComposeResources(expandedResPath, relativeTo: projectRoot)
+        return StagedFramework(
+            name: config.name,
+            frameworkURL: frameworkURL,
+            bundleID: bundleID,
+            linkage: detected,
+            composeResourcesURL: resourcesURL
+        )
+    }
+
+    /// Builds the ordered list of Gradle CLI argument vectors for a framework build.
+    /// When `config.preLinkTasks` is non-empty, returns two separate `--no-daemon`
+    /// invocations so the compile JVM exits before Kotlin/Native links the framework.
+    public static func buildInvocationArguments(
+        config: PackSchema.FrameworkConfig,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration,
+        projectRoot: URL
+    ) -> [[String]] {
+        let expand: (String) -> String = {
+            Self.expandTemplate($0, destination: destination, configuration: configuration)
+        }
+        let sharedArgs = (config.gradleArgs ?? []).map(expand)
+        var invocations: [[String]] = []
+
+        if let preTasks = config.preLinkTasks?.filter({ !$0.isEmpty }), !preTasks.isEmpty {
+            var preArgs: [String] = ["--no-daemon", "--console=plain"]
+            preArgs.append(contentsOf: preTasks.map(expand))
+            preArgs.append(contentsOf: sharedArgs)
+            if let extraPre = config.preLinkGradleArgs {
+                preArgs.append(contentsOf: extraPre.map(expand))
+            }
+            let defaults = Self.frameworkPropertyDefaults(
+                configuration: configuration,
+                arguments: preArgs,
+                projectRoot: projectRoot
+            )
+            preArgs.insert(contentsOf: defaults, at: 0)
+            invocations.append(preArgs)
+        }
+
+        let module = config.module ?? ""
+        let defaultTask: String
+        if config.artifactKind == .swiftExport {
+            defaultTask = SwiftExportPackager.defaultStaticLibraryTask(
+                module: module,
+                destination: destination,
+                configuration: configuration
+            )
+        } else {
+            defaultTask = Self.defaultLinkTask(
+                module: module,
+                destination: destination,
+                configuration: configuration
+            )
+        }
+        let linkTask = config.gradleTask.map(expand) ?? defaultTask
+        var linkArgs: [String] = ["--no-daemon", "--console=plain", linkTask]
+        if let resTask = config.composeResourcesTask, !resTask.isEmpty {
+            linkArgs.append(expand(resTask))
+        }
+        linkArgs.append(contentsOf: sharedArgs)
+        if let extraLink = config.linkGradleArgs {
+            linkArgs.append(contentsOf: extraLink.map(expand))
+        }
+        let linkDefaults = Self.frameworkPropertyDefaults(
+            configuration: configuration,
+            arguments: linkArgs,
+            projectRoot: projectRoot
+        )
+        linkArgs.insert(contentsOf: linkDefaults, at: 0)
+        invocations.append(linkArgs)
+
+        return invocations
+    }
+
+    static func runGradleInvocation(
+        wrapperURL: URL,
+        arguments: [String],
+        projectRoot: URL,
+        retryTransient: Bool,
+        maxAttempts: Int = 4,
+        baseDelaySeconds: Int = 30
+    ) async throws {
+        if !retryTransient {
+            try await Subprocess.run(
+                .path(FilePath(wrapperURL.path)),
+                arguments: .init(arguments),
+                environment: HostToolEnvironment.child(),
+                workingDirectory: FilePath(projectRoot.path),
+                output: .currentStandardOutput,
+                error: .currentStandardError
+            )
+            .checkSuccess()
+            return
+        }
+
+        let attempts = max(1, maxAttempts)
+        for attempt in 1...attempts {
+            let result = try await Subprocess.run(
+                .path(FilePath(wrapperURL.path)),
+                arguments: .init(arguments),
+                environment: HostToolEnvironment.child(),
+                workingDirectory: FilePath(projectRoot.path),
+                output: .data(limit: .max),
+                error: .data(limit: .max)
+            )
+            if !result.standardOutput.isEmpty {
+                try? FileHandle.standardOutput.write(contentsOf: result.standardOutput)
+            }
+            if !result.standardError.isEmpty {
+                try? FileHandle.standardError.write(contentsOf: result.standardError)
+            }
+            if result.terminationStatus.isSuccess {
+                return
+            }
+            let combined = String(decoding: result.standardOutput, as: UTF8.self)
+                + "\n"
+                + String(decoding: result.standardError, as: UTF8.self)
+            if case .exited(1) = result.terminationStatus,
+               attempt < attempts,
+               Self.isTransientRepositoryFailure(combined) {
+                let delaySeconds = baseDelaySeconds > 0
+                    ? baseDelaySeconds * attempt + Int.random(in: 0..<10)
+                    : 0
+                stderrPrint(
+                    "Gradle repository returned transient HTTP 429/503 or POM failure. " +
+                    "Retrying in \(delaySeconds) seconds (\(attempt)/\(attempts - 1))."
+                )
+                if delaySeconds > 0 {
+                    try await Task.sleep(nanoseconds: UInt64(delaySeconds) * 1_000_000_000)
+                }
+                continue
+            }
+            try result.checkSuccess()
+        }
+    }
+
+    /// Conservatively classifies Gradle failure output: returns `true` only when every
+    /// reported failure leaf in `* What went wrong:` is a transient HTTP 429/503 repository
+    /// GET/HEAD response (or identical-cause summary), a plugin repository resolution failure,
+    /// or a corrupt/truncated remote POM parse error.
+    public static func isTransientRepositoryFailure(_ output: String) -> Bool {
+        var sections = 0
+        var inFailure = false
+        var seen = false
+        var bad = false
+        var responses = 0
+        var transient = false
+        var duplicate = false
+        var previous = ""
+        var previousIndent = 0
+        var pluginRepoFail = false
+        var pomTransient = false
+
+        let sameLineRegex = try! NSRegularExpression(
+            pattern: #"> Could not (?:GET|HEAD) 'https://[^']+'\.? Received status code (?:429|503) from server:"#
+        )
+        let prevGetHeadRegex = try! NSRegularExpression(
+            pattern: #"^Could not (?:GET|HEAD) 'https://[^']+'\.?$"#
+        )
+        let statusRegex = try! NSRegularExpression(
+            pattern: #"> Received status code (?:429|503) from server:"#
+        )
+        let duplicateRegex = try! NSRegularExpression(
+            pattern: #"> There (?:is|are) [0-9]+ more failures? with identical causes?\.$"#
+        )
+        let pluginRepoRegex = try! NSRegularExpression(
+            pattern: #"Plugin Repositories \(could not resolve plugin artifact '[^']+'\)"#
+        )
+
+        func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            return regex.firstMatch(in: text, range: range) != nil
+        }
+
+        for rawLine in output.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : String(rawLine)
+            if line == "* What went wrong:" {
+                sections += 1
+                inFailure = true
+                continue
+            }
+            if line.hasPrefix("* ") {
+                inFailure = false
+                continue
+            }
+            guard inFailure else { continue }
+
+            // Check for indented Gradle failure tree node (`^[ \t]*> `).
+            var idx = line.startIndex
+            var indent = 0
+            while idx < line.endIndex && (line[idx] == " " || line[idx] == "\t") {
+                idx = line.index(after: idx)
+                indent += 1
+            }
+            if idx < line.endIndex, line[idx] == ">" {
+                let afterGT = line.index(after: idx)
+                if afterGT < line.endIndex, line[afterGT] == " " {
+                    if seen && indent <= previousIndent && !transient && !duplicate {
+                        bad = true
+                    }
+                    let sameLine = matches(sameLineRegex, line)
+                    let splitLine = indent > previousIndent
+                        && matches(prevGetHeadRegex, previous)
+                        && matches(statusRegex, line)
+                    transient = sameLine || splitLine
+                    if transient {
+                        responses += 1
+                    }
+                    duplicate = matches(duplicateRegex, line)
+                    previous = String(line[line.index(after: afterGT)...])
+                    previousIndent = indent
+                    seen = true
+                }
+            }
+
+            if matches(pluginRepoRegex, line) {
+                pluginRepoFail = true
+            }
+            if line.contains("> Could not parse POM https://") {
+                pomTransient = true
+            }
+        }
+
+        return sections == 1
+            && ((responses > 0 && !bad && (transient || duplicate))
+                || (pluginRepoFail && !seen)
+                || pomTransient)
+    }
+
+    static func frameworkPropertyDefaults(
+        configuration: BuildConfiguration, arguments: [String], projectRoot: URL
+    ) -> [String] {
+        #if os(Linux)
+        if configuration == .debug { return debugSteppingDefault(arguments: arguments, projectRoot: projectRoot) }
+        #endif
+        return []
+    }
+
+    // -P overrides gradle.properties, environment and system properties. Supply it only as a default.
+    static func debugSteppingDefault(
+        arguments: [String], projectRoot: URL, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        let key = "kotlin.native.binary.enableDebugTransparentStepping"
+        let systemKey = "org.gradle.project." + key
+        let prefixes = [
+            "-P", "-P=", "--project-prop=", "",
+            "-Dorg.gradle.project.", "-D=org.gradle.project.", "--system-prop=org.gradle.project.", "org.gradle.project.",
+        ]
+        if arguments.contains(where: { arg in
+            prefixes.contains { arg == $0 + key || arg.hasPrefix($0 + key + "=") }
+        }) { return [] }
+        if environment["ORG_GRADLE_PROJECT_" + key] != nil { return [] }
+        let jvmOptions = ["GRADLE_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"]
+        if jvmOptions.contains(where: { environment[$0]?.contains(systemKey) == true }) { return [] }
+
+        let dirs = propertyDirectories(arguments: arguments, projectRoot: projectRoot, environment: environment)
+        for dir in dirs {
+            for filename in ["gradle.properties", "local.properties"] {
+                if declaresProperty(key, in: dir.appendingPathComponent(filename)) { return [] }
+            }
+        }
+        return ["-P" + key + "=false"]
+    }
+
+    private static func propertyDirectories(arguments: [String], projectRoot: URL, environment: [String: String]) -> [URL] {
+        var project = projectRoot
+        let defaultHome = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gradle").path
+        var userHome = environment["GRADLE_USER_HOME"] ?? defaultHome
+        for (index, arg) in arguments.enumerated() {
+            func value(short: String, long: String) -> String? {
+                if arg == short || arg == long { return arguments.dropFirst(index + 1).first }
+                if arg.hasPrefix(long + "=") { return String(arg.dropFirst(long.count + 1)) }
+                if arg.hasPrefix(short + "=") { return String(arg.dropFirst(short.count + 1)) }
+                if arg.hasPrefix(short), arg != short { return String(arg.dropFirst(short.count)) }
+                return nil
+            }
+            if let path = value(short: "-g", long: "--gradle-user-home") { userHome = path }
+            if let path = value(short: "-p", long: "--project-dir") {
+                project = URL(fileURLWithPath: path, isDirectory: true, relativeTo: projectRoot).standardizedFileURL
+            }
+        }
+        var dirs = [URL(fileURLWithPath: userHome, isDirectory: true, relativeTo: projectRoot)]
+        if let installation = environment["GRADLE_HOME"] { dirs.append(URL(fileURLWithPath: installation)) }
+        while true {
+            dirs.append(project)
+            let parent = project.deletingLastPathComponent().standardizedFileURL
+            if project.path == "/" || parent.path == project.path { break }
+            if ["settings.gradle", "settings.gradle.kts"].contains(where: {
+                FileManager.default.fileExists(atPath: project.appendingPathComponent($0).path)
+            }) { break }
+            project = parent
+        }
+        return dirs
+    }
+
+    private static func declaresProperty(_ key: String, in file: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        guard let data = try? Data(contentsOf: file) else { return true }
+        let systemKey = "org.gradle.project." + key
+        let lines = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline)
+        return lines.contains { line in
+            let text = line.drop(while: { $0.isWhitespace })
+            if text.hasPrefix("#") || text.hasPrefix("!") { return false }
+            let name = text.prefix { !$0.isWhitespace && $0 != "=" && $0 != ":" }
+            // An escaped Java property name may encode or continue the key. Leave its interpretation to Gradle.
+            if name.contains("\\") { return true }
+            return name == key || name == "systemProp." + systemKey || (name == "org.gradle.jvmargs" && text.contains(systemKey))
+        }
+    }
+
+    private func verifyMaterializedFramework(
+        at frameworkURL: URL,
+        name: String,
+        destination: AppleBuildDestination,
+        expected: PackSchemaBase.FrameworkLinkageMode?
+    ) throws -> DetectedFrameworkLinkage {
+        let fm = FileManager.default
+        guard frameworkURL.dirExists else {
+            throw StringError(
+                "Expected framework '\(name).framework' was not produced at '\(frameworkURL.path)'. " +
+                "Gradle may have skipped the target on this host."
+            )
+        }
+        let detected = try BundleAssembler.detectFrameworkLinkage(
+            at: frameworkURL,
+            name: name,
+            architecture: destination.architecture,
+            expectedIsSimulator: destination.isSimulator
+        )
+        if let expected {
+            switch (expected, detected) {
+            case (.static, .dynamic):
+                throw StringError("Framework '\(name)' declared static linkage but produced a dynamic Mach-O binary.")
+            case (.dynamic, .static):
+                throw StringError("Framework '\(name)' declared dynamic linkage but produced a static archive.")
+            default:
+                break
+            }
+        }
+        let header = frameworkURL.appendingPathComponent("Headers/\(name).h")
+        let modulemap = frameworkURL.appendingPathComponent("Modules/module.modulemap")
+        guard fm.fileExists(atPath: header.path) || fm.fileExists(atPath: modulemap.path) else {
+            throw StringError("Framework '\(name)' at '\(frameworkURL.path)' lacks Headers/\(name).h and Modules/module.modulemap.")
+        }
+        return detected
+    }
+
+    private func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
+        if (raw as NSString).isAbsolutePath {
+            return URL(fileURLWithPath: raw).standardizedFileURL
+        }
+        return URL(fileURLWithPath: raw, relativeTo: base).standardizedFileURL
+    }
+}
+
+extension GradleFrameworkProducer {
+    private func produceSwiftExport(
+        config: PackSchema.FrameworkConfig,
+        bundleID: String,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration,
+        workingDirectory: URL
+    ) async throws -> StagedFramework {
+        let projectRoot = resolvePath(config.root ?? ".", relativeTo: workingDirectory)
+        if config.producer == .gradle {
+            let wrapperName = config.wrapper ?? "gradlew"
+            let wrapperURL = resolvePath(wrapperName, relativeTo: projectRoot)
+            guard FileManager.default.isExecutableFile(atPath: wrapperURL.path) else {
+                throw StringError("Gradle wrapper is missing or not executable at '\(wrapperURL.path)'.")
+            }
+            let invocations = Self.buildInvocationArguments(
+                config: config,
+                destination: destination,
+                configuration: configuration,
+                projectRoot: projectRoot
+            )
+            let retryTransient = config.retryTransientRepoFailures == true
+            for args in invocations {
+                try await Self.runGradleInvocation(
+                    wrapperURL: wrapperURL,
+                    arguments: args,
+                    projectRoot: projectRoot,
+                    retryTransient: retryTransient
+                )
+            }
+        }
+
+        let module = config.module ?? ""
+        let expand: (String) -> String = { Self.expandTemplate($0, destination: destination, configuration: configuration) }
+        let staticLibURL: URL
+        if let explicit = config.staticLibraryPath, !explicit.isEmpty {
+            staticLibURL = resolvePath(expand(explicit), relativeTo: projectRoot)
+        } else {
+            staticLibURL = SwiftExportPackager.defaultStaticLibraryURL(
+                projectRoot: projectRoot,
+                module: module,
+                destination: destination,
+                configuration: configuration
+            )
+        }
+        let modulesDir: URL
+        if let explicit = config.swiftModulesDir, !explicit.isEmpty {
+            modulesDir = resolvePath(expand(explicit), relativeTo: projectRoot)
+        } else {
+            modulesDir = SwiftExportPackager.defaultSwiftModulesDirectory(
+                projectRoot: projectRoot,
+                module: module,
+                destination: destination,
+                configuration: configuration
+            )
+        }
+        let extraHeadersDir = config.cHeadersDir.flatMap { $0.isEmpty ? nil : resolvePath(expand($0), relativeTo: projectRoot) }
+        let stagingDir = workingDirectory.appendingPathComponent(".build/xtool-swift-export", isDirectory: true)
+        let artifacts = try await SwiftExportPackager().package(
+            staticLibraryURL: staticLibURL,
+            swiftModulesDir: modulesDir,
+            extraHeadersDir: extraHeadersDir,
+            destination: destination,
+            configuration: configuration,
+            stagingDir: stagingDir
+        )
+        let expandedResPath = config.composeResourcesPath.map(expand)
+        let resourcesURL = try validateComposeResources(expandedResPath, relativeTo: projectRoot)
+        return StagedFramework(
+            name: config.name,
+            frameworkURL: staticLibURL,
+            bundleID: bundleID,
+            linkage: .static,
+            composeResourcesURL: resourcesURL,
+            swiftExport: artifacts
+        )
+    }
+}

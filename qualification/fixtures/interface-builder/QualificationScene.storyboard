@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="23094" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" initialViewController="qsc-vc-001">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23084"/>
+    </dependencies>
+    <scenes>
+        <scene sceneID="qsc-sc-001">
+            <objects>
+                <viewController id="qsc-vc-001" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="qsc-vw-001">
+                        <rect key="frame" x="0.0" y="0.0" width="360" height="120"/>
+                        <subviews>
+                            <label opaque="NO" text="Storyboard decoded" textAlignment="center" translatesAutoresizingMaskIntoConstraints="NO" id="qsc-lb-001">
+                                <rect key="frame" x="60" y="45" width="240" height="30"/>
+                                <accessibility key="accessibilityConfiguration" identifier="storyboard-decoded"/>
+                                <fontDescription key="fontDescription" type="system" pointSize="22"/>
+                                <color key="textColor" red="0.1" green="0.24" blue="0.45" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                                <nil key="highlightedColor"/>
+                            </label>
+                        </subviews>
+                        <constraints>
+                            <constraint firstItem="qsc-lb-001" firstAttribute="centerX" secondItem="qsc-vw-001" secondAttribute="centerX" id="qsc-cx-001"/>
+                            <constraint firstItem="qsc-lb-001" firstAttribute="centerY" secondItem="qsc-vw-001" secondAttribute="centerY" id="qsc-cy-001"/>
+                        </constraints>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="qsc-fr-001" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>

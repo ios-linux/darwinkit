@@ -1,0 +1,18 @@
+<testsuites name="Selected tests" tests="8" failures="3">
+    <testsuite name="-[ProbeUITests" tests="8" failures="3">
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testTapsAndGestures]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testTyping]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testDebugDescription]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testMultipleMatchesFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:106 - Failed to get matching snapshot: Find single matching element. Multiple matching elements found for &lt;XCUIElementQuery: <ADDR>&gt;." />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testNoMatchFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:100 - Failed to tap &quot;noSuchButton&quot; Button: No matches found for Elements matching predicate &apos;&quot;noSuchButton&quot; IN identifiers&apos; from input {(" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testQueriesAndProperties]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testWaitFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:124 - XCTAssertTrue failed - element never shows" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testWaits]" time="<T>" />
+    </testsuite>
+</testsuites>

@@ -1,0 +1,1 @@
+-Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker x86signin/entitlements.plist

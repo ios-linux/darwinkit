@@ -1,0 +1,25 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357225145",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47357225145/artifacts/15854972101"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu x86-64 with x86Sim v0.11.0 and iOS 27.2",
+  "xcbuild_seconds": 106.4,
+  "install_seconds": 34.09,
+  "payload_utf8_length": 26,
+  "guest_validated_exact_text": true,
+  "extension_executable_sha256": "fb67bc419643d19972e9db49c1da6ddc030acf41e787c281bb22bf038102cc71",
+  "installed_extension_hash_matched": true,
+  "invocation": {
+    "target": "Qualification",
+    "target_source": "tesseract_ocr",
+    "tap_pixels": [
+      310,
+      454
+    ],
+    "result": "Extension received synthetic text",
+    "result_source": "native"
+  },
+  "fixture": "fixtures/share-extension/ShareViewController.swift"
+}

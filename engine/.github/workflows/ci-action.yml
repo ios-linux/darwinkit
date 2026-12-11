@@ -1,0 +1,32 @@
+# The x86Sim GitHub Action (action.yml, ci/cleanup/action.yml, ci/x86sim-ci.sh): lint and the steps that need no
+# device, only when those files change. Booting devices on a hosted runner is not run here (docs/CI.md).
+name: ci-action
+on:
+  pull_request:
+    paths: [action.yml, ci/**, .github/workflows/ci-action.yml]
+  push:
+    branches: [main]
+    paths: [action.yml, ci/**, .github/workflows/ci-action.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        run: shellcheck -x ci/x86sim-ci.sh
+      - name: actionlint
+        run: |
+          bash <(curl -fsSL --max-time 60 https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12 "$RUNNER_TEMP"
+          "$RUNNER_TEMP/actionlint" -color .github/workflows/ci-action.yml
+      - name: the steps that need no device (dry run)
+        env:
+          X86SIM_CI_DRY: "1"
+          X86SIM_CI_DIR: ${{ runner.temp }}/x86sim-ci
+        run: |
+          ci/x86sim-ci.sh cache-keys
+          ci/x86sim-ci.sh boot 2
+          ci/x86sim-ci.sh down
+          ci/x86sim-ci.sh help | head -3

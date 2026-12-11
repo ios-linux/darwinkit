@@ -1,0 +1,10 @@
+<testsuites name="PARALLEL_TESTS" tests="4" failures="1">
+    <testsuite name="LogicTests" tests="4" failures="1">
+        <testcase classname="LogicTests" name="testDeliberateFailure">
+            <failure message="Parallel test failed" />
+        </testcase>
+        <testcase classname="LogicTests" name="testNoHostApp" time="<T>" />
+        <testcase classname="LogicTests" name="testSort" time="<T>" />
+        <testcase classname="LogicTests" name="testString" time="<T>" />
+    </testsuite>
+</testsuites>

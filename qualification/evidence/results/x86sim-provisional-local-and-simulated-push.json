@@ -1,0 +1,34 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47369945746",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47369945746/artifacts/15860117648"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu x86-64 with x86Sim v0.11.0, software compositing and iOS 27.2",
+  "authorization": {
+    "before": 0,
+    "after": 3,
+    "error": "",
+    "granted": true
+  },
+  "local": {
+    "body": "Synthetic local notification",
+    "remote": false,
+    "title": "Qualification local",
+    "trigger": "none",
+    "nonce": "qualification-local-001"
+  },
+  "simulator_push": {
+    "body": "Synthetic simulator push",
+    "remote": true,
+    "title": "Qualification push",
+    "trigger": "UNPushNotificationTrigger",
+    "nonce": "qualification-push-002"
+  },
+  "timings": {
+    "local_from_launch_seconds": 13.9156,
+    "push_from_injection_seconds": 0.1654
+  },
+  "screenshot": "evidence/screenshots/x86sim-simulated-push.png",
+  "scope": "App foreground delivery of the local event and x86Sim-injected remote event."
+}

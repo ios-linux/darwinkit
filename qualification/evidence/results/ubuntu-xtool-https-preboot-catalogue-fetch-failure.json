@@ -1,0 +1,12 @@
+{
+  "run": "47342727050",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47342727050/artifacts/15845832129",
+  "result": "failed",
+  "sdk_handoff_verified": true,
+  "stage": "Apple runtime catalogue connection",
+  "catalogue_host": "gdmf.apple.com",
+  "curl_exit": 7,
+  "catalogue_attempts": 1,
+  "xtool_build_attempted": false,
+  "app_runtime_attempted": false
+}

@@ -1,0 +1,11 @@
+<testsuites name="All tests" tests="3" failures="2">
+    <testsuite name="-[XCTestDemoUITests" tests="3" failures="2">
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testDeliberateUIFailure]">
+            <failure message="<SRC>/XCTestDemoUITests/XCTestDemoUITests.swift:49 - XCTAssertTrue failed - deliberate UI failure" />
+        </testcase>
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testIncrement]" time="<T>" />
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testTypeName]">
+            <failure message="<SRC>/XCTestDemoUITests/XCTestDemoUITests.swift:43 - XCTAssertEqual failed: (&quot;Hello!&quot;) is not equal to (&quot;Hello, Ada!&quot;)" />
+        </testcase>
+    </testsuite>
+</testsuites>

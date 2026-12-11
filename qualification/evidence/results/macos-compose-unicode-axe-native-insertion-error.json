@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47343177775",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47343177775/artifacts/15847179212",
+  "result": "failed",
+  "method": "native",
+  "focus_capture_completed": true,
+  "focus_tree": "reference-evidence/keyboard-focus-tree.json",
+  "http_status": 502,
+  "code": "driver_error",
+  "typed_assertion_reached": false,
+  "return_assertion_reached": false,
+  "clipboard_retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345934283"
+}

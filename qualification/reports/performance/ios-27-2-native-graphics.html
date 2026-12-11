@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iOS 27.2 native graphics timings</title>
+<style>
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #182427;
+  background: #f3f6f6;
+}
+body { margin: 0; }
+main { max-width: 52rem; margin: auto; padding: 2rem 1rem; }
+h1 { margin-top: 0; }
+h2 { font-size: 1.2rem; }
+section {
+  padding: 1.25rem;
+  margin: 1rem 0;
+  border: 1px solid #c7d4d8;
+  border-radius: 0.6rem;
+  background: white;
+}
+.measurement { display: grid; grid-template-columns: minmax(5.6rem, 8rem) 1fr; gap: .65rem; align-items: center; }
+meter { width: 100%; height: 1.25rem; accent-color: #176681; }
+p { line-height: 1.5; }
+a { color: #145f78; }
+</style>
+</head>
+<body>
+<main>
+<h1>iOS 27.2 native graphics timings</h1>
+<p>Each test ran once per host on standard GitHub Actions with identical Swift source and the same iOS 27.2 runtime build. Each chart has its own time scale.</p>
+
+<section aria-labelledby="metal">
+<h2 id="metal">Metal compute and readback</h2>
+<div class="measurement">
+  <label for="metal-ubuntu">Ubuntu</label>
+  <div><meter id="metal-ubuntu" min="0" max="7" value="6.123">6.123 seconds</meter>6.123 seconds</div>
+  <label for="metal-macos">macOS ARM64</label>
+  <div><meter id="metal-macos" min="0" max="7" value="1.968">1.968 seconds</meter>1.968 seconds</div>
+</div>
+<p>The interval includes shader compilation, pipeline setup, command completion, and exact readback of four words. Ubuntu used Mesa llvmpipe. <a href="../../evidence/results/ubuntu-ios-27-2-metal-compute.json">Ubuntu result</a> · <a href="../../evidence/results/macos-arm64-ios-27-2-metal-compute.json">Apple result</a></p>
+</section>
+
+<section aria-labelledby="graphics-text">
+<h2 id="graphics-text">Core Graphics drawing and Core Text shaping</h2>
+<div class="measurement">
+  <label for="cgtext-ubuntu">Ubuntu</label>
+  <div><meter id="cgtext-ubuntu" min="0" max="100" value="35.319">35.319 milliseconds</meter>35.319 milliseconds</div>
+  <label for="cgtext-macos">macOS ARM64</label>
+  <div><meter id="cgtext-macos" min="0" max="100" value="87.751">87.751 milliseconds</meter>87.751 milliseconds</div>
+</div>
+<p>Both runs matched the solid colors, five Helvetica glyphs, line width, and 447 dark pixels. The interval covers the in-app draw and verification. <a href="../../evidence/results/ubuntu-ios-27-2-core-graphics-text.json">Ubuntu result</a> · <a href="../../evidence/results/macos-arm64-ios-27-2-core-graphics-text.json">Apple result</a></p>
+</section>
+</main>
+</body>
+</html>

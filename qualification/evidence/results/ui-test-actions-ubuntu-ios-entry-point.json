@@ -1,0 +1,8 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "tool_revision": "bdb80c8cb288f839b4ca06f45271f320b7fff1f4",
+  "target": "ios",
+  "process_exit_code": 1,
+  "error": "Target must match the operating system of the runner",
+  "stage": "iOS runner operating-system check before backend initialization"
+}

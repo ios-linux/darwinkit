@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>%1$@ of %2$lld</key>
+	<dict>
+		<key>NSStringDeviceSpecificRuleType</key>
+		<dict>
+			<key>applewatch</key>
+			<dict>
+				<key>NSStringLocalizedFormatKey</key>
+				<string>%#@value@</string>
+				<key>value</key>
+				<dict>
+					<key>NSStringFormatSpecTypeKey</key>
+					<string>NSStringPluralRuleType</string>
+					<key>NSStringFormatValueTypeKey</key>
+					<string>d</string>
+					<key>one</key>
+					<string>Tab	quote" back\slash
+new</string>
+					<key>other</key>
+					<string>%d</string>
+					<key>two</key>
+					<string>%3$@ %1$@</string>
+				</dict>
+			</dict>
+			<key>ipad</key>
+			<string>%3$@ %1$@</string>
+		</dict>
+	</dict>
+	<key>%lld items</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%3$#@value@</string>
+		<key>value</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>d</string>
+			<key>few</key>
+			<string>a &amp; b &lt; c &gt; d</string>
+			<key>many</key>
+			<string>%lld files</string>
+			<key>one</key>
+			<string>%(bare) only</string>
+			<key>zero</key>
+			<string>%2$@ has %3$lld</string>
+		</dict>
+	</dict>
+	<key>quote"key</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@items@</string>
+		<key>a</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>d</string>
+			<key>one</key>
+			<string>é ünïcode ’s</string>
+			<key>zero</key>
+			<string>a &amp; b &lt; c &gt; d</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

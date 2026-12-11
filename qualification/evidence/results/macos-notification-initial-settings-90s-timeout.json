@@ -1,0 +1,17 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47378209873",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47378209873/artifacts/15862858633"
+  ],
+  "qualification": "failed",
+  "bundle_signature_verified": true,
+  "boot_seconds": 122,
+  "install_seconds": 76,
+  "app_started": true,
+  "notification_delegate_installed": true,
+  "authorization_wait_seconds": 90,
+  "initial_settings_callback_observed": false,
+  "screenshot_cli_timeout_seconds": 45,
+  "guest_launchctl_and_unified_log_queries": "Timed out individually after 20 seconds",
+  "local_and_push_payloads_tested": false
+}

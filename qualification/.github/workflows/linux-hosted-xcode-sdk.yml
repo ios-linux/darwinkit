@@ -1,0 +1,298 @@
+name: Public Ubuntu build with hosted Xcode SDK inputs
+on:
+  workflow_dispatch:
+    inputs:
+      tool:
+        description: Tool to exercise with the staged SDK
+        type: choice
+        default: all
+        options: [all, xtool, xtool-arm64, xtool-beta, x86sim-dev, uikit-benchmark]
+      xtool_network:
+        description: Build the original HTTPS fixture with xtool before any simulator is started
+        type: boolean
+        default: false
+      x86sim_project:
+        description: Build the original project, workspace, or matched incremental Xcode fixture
+        type: choice
+        options: ['false', 'true', workspace, incremental]
+        default: 'false'
+      sdk_input:
+        description: Use the encrypted store by default or select an existing short-lived SDK handoff
+        type: choice
+        options: [registry, handoff]
+        default: registry
+      include_macos_reference:
+        description: Include the native baseline for the selected workspace, UIKit, or incremental probe
+        type: boolean
+        default: false
+      incremental_reference_only:
+        description: Run the macOS half of the incremental benchmark without SDK staging
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    if: github.ref == 'refs/heads/main' && !inputs.incremental_reference_only
+    runs-on: ${{ matrix.tool == 'xtool-arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ inputs.x86sim_project != 'false' && 60 || 45 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: ${{ fromJSON(inputs.tool == 'all' && '["xtool","x86sim-dev"]' || format('["{0}"]', inputs.tool)) }}
+    env:
+      TOOL: ${{ matrix.tool == 'xtool-arm64' && 'xtool' || matrix.tool }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        if: inputs.sdk_input == 'registry'
+        with:
+          version: 1.4.0
+      - name: Stage the verified SDK input
+        shell: bash
+        env:
+          SDK_INPUT: ${{ inputs.sdk_input }}
+          SDK_HANDOFF_URL: ${{ inputs.sdk_input == 'handoff' && secrets.XCODE_SDK_HANDOFF_URL || '' }}
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ inputs.sdk_input == 'registry' && secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY || '' }}
+          GH_TOKEN: ${{ inputs.sdk_input == 'registry' && github.token || '' }}
+        run: bash scripts/setup/stage-hosted-xcode-sdk.sh
+      - name: Select Swift 6.4.3 for Linux
+        shell: bash
+        run: bash scripts/setup/swift-linux.sh
+      - name: Install build inspection tools if needed on ARM64
+        if: matrix.tool == 'xtool-arm64'
+        shell: bash
+        run: |
+          if ! command -v llvm-readobj-18 >/dev/null || ! command -v unsquashfs >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends llvm-18 squashfs-tools
+          fi
+      - name: Import the installed Xcode SDK and build the selected fixture
+        if: matrix.tool == 'xtool' || matrix.tool == 'xtool-arm64'
+        shell: bash
+        env:
+          QUALIFICATION_NETWORK_SOURCE: ${{ inputs.xtool_network && matrix.tool == 'xtool' }}
+        run: |
+          if [[ "$QUALIFICATION_NETWORK_SOURCE" == true ]]; then
+            evidence="$RUNNER_TEMP/xtool-https-build"
+            mkdir -p "$evidence"
+            sha256sum fixtures/xtool-probe/{Package.swift,Sources/QualificationProbe/NetworkQualification.swift} \
+              > "$evidence/https-source.txt"
+            free -m > "$evidence/before-memory.txt"
+            bash scripts/qualification/hosted-xcode-sdk-build.sh 2>&1 | tee "$evidence/build.log"
+            cp "$RUNNER_TEMP/build-products.txt" "$evidence/macho.txt"
+          else
+            bash scripts/qualification/hosted-xcode-sdk-build.sh
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && matrix.tool == 'xtool' && inputs.xtool_network
+        with:
+          name: xtool-ubuntu-https-build-evidence
+          path: ${{ runner.temp }}/xtool-https-build
+          if-no-files-found: warn
+      - name: Verify the ARM64 host and archive the simulator executable metadata
+        if: matrix.tool == 'xtool-arm64'
+        shell: bash
+        run: |
+          test "${RUNNER_ARCH}" = ARM64 && test "$(uname -m)" = aarch64
+          evidence="$RUNNER_TEMP/xtool-arm64-evidence"
+          mkdir -p "$evidence"
+          cp "$RUNNER_TEMP/build-products.txt" "$evidence/macho.txt"
+          grep -F 'Arch: aarch64' "$evidence/macho.txt"
+          {
+            uname -sm
+            printf 'image=%s\n' "${ImageVersion:-unknown}"
+            swift --version
+            sha256sum fixtures/xtool-probe/Package.swift fixtures/xtool-probe/Sources/QualificationProbe/*.swift
+            sha256sum fixtures/xtool-probe/xtool/QualificationProbe.app/QualificationProbe
+          } | tee "$evidence/provenance.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.tool == 'xtool-arm64' && success()
+        with:
+          name: xtool-ubuntu-arm64-observations
+          path: ${{ runner.temp }}/xtool-arm64-evidence
+          if-no-files-found: error
+      - name: Qualify the xtool beta on the matched Swift package and Xcode project
+        if: matrix.tool == 'xtool-beta'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/xtool-beta-build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && matrix.tool == 'xtool-beta'
+        with:
+          name: xtool-beta-simulator-build-evidence
+          path: ${{ runner.temp }}/xtool-beta-evidence
+          if-no-files-found: warn
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: matrix.tool == 'x86sim-dev'
+        with:
+          repository: x86sim/x86sim
+          ref: ${{ inputs.x86sim_project == 'incremental' && 'fad3d771930c05f526d7c92d43740f1eb3d3cb24' || '253294d6ad1b5229e86a62ac814f9c9d5d3422de' }}
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - name: Install the libimobiledevice stack required by the x86Sim toolchain
+        if: matrix.tool == 'x86sim-dev'
+        shell: bash
+        run: bash scripts/setup/x86sim-libimobiledevice.sh
+      - name: Import the SDK and verify the x86Sim development toolchain
+        if: matrix.tool == 'x86sim-dev'
+        shell: bash
+        id: x86sim-development
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SDK_SRC: /mnt/qualification
+          X86SIM_PROJECT: ${{ inputs.x86sim_project }}
+        run: |
+          export X86SIM_CI_DIR="$RUNNER_TEMP/x86sim-ci"
+          export TMPDIR=/mnt/qualification/dev-sdk-tmp
+          mkdir -m 700 "$TMPDIR"
+          trap 'rm -rf -- "$TMPDIR"' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          if [[ "$X86SIM_PROJECT" == incremental ]]; then
+            asset=x86sim-0.11.0-x86_64.AppImage
+            curl -fsSL --retry 3 --max-time 300 \
+              "https://github.com/x86sim/x86sim/releases/download/v0.11.0/$asset" -o "$RUNNER_TEMP/$asset"
+            (cd "$RUNNER_TEMP" && sha256sum -c "$GITHUB_WORKSPACE/manifests/x86sim-0.11.0.sha256") |
+              tee "$RUNNER_TEMP/x86sim-integrity.txt"
+            .deps/x86sim/ci/x86sim-ci.sh install "$RUNNER_TEMP/$asset"
+            rm "$RUNNER_TEMP/$asset"
+            mkdir -p "$HOME/xcode-apple-sdk-src"
+            ln -s "$SDK_SRC/Xcode.app" "$HOME/xcode-apple-sdk-src/Xcode.app"
+          else
+            .deps/x86sim/ci/x86sim-ci.sh install v0.10.2
+          fi
+          app="$X86SIM_CI_DIR/appimage/AppRun"
+          /usr/bin/time -v "$app" dev setup toolchain --mode full
+          "$app" dev status
+          if [[ "$X86SIM_PROJECT" == false ]]; then
+            /usr/bin/time -v "$app" dev setup verify
+          fi
+      - name: Build the selected Xcode container with x86Sim
+        if: inputs.x86sim_project != 'false' && inputs.x86sim_project != 'incremental' && steps.x86sim-development.outcome == 'success'
+        shell: bash
+        env:
+          X86SIM_PROJECT: ${{ inputs.x86sim_project }}
+        run: |
+          export X86SIM_CI_DIR="$RUNNER_TEMP/x86sim-ci"
+          fixture="$PWD/fixtures/swiftui"
+          if [[ "$X86SIM_PROJECT" == workspace ]]; then
+            fixture="$PWD/fixtures/swiftui-workspace"
+          fi
+          bash scripts/qualification/x86sim-project-build.sh "$RUNNER_TEMP/x86sim-xcode-project" "$fixture"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && inputs.x86sim_project != 'false' && inputs.x86sim_project != 'incremental' && matrix.tool == 'x86sim-dev'
+        with:
+          name: x86sim-xcode-project-observations
+          path: ${{ runner.temp }}/x86sim-xcode-project
+          if-no-files-found: warn
+      - name: Benchmark clean and incremental Xcode project builds with x86Sim
+        if: inputs.x86sim_project == 'incremental' && steps.x86sim-development.outcome == 'success'
+        env:
+          X86SIM_CI_DIR: ${{ runner.temp }}/x86sim-ci
+        run: bash scripts/qualification/benchmark-xcode-container.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && inputs.x86sim_project == 'incremental' && matrix.tool == 'x86sim-dev'
+        with:
+          name: ubuntu-xcode-container-timings
+          path: ${{ runner.temp }}/xcode-container-timings
+          if-no-files-found: warn
+      - name: Benchmark UIKit source compilation and linking on Ubuntu
+        if: matrix.tool == 'uikit-benchmark'
+        shell: bash
+        run: bash scripts/qualification/benchmark-uikit-build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && matrix.tool == 'uikit-benchmark'
+        with:
+          name: ubuntu-uikit-build-timings
+          path: ${{ runner.temp }}/uikit-build-timings
+          if-no-files-found: warn
+      - name: Remove private Xcode staging and installed SDKs
+        if: always()
+        shell: bash
+        run: |
+          config="${XDG_CONFIG_HOME:-$HOME/.config}"
+          sudo -n rm -rf --one-file-system -- \
+            /mnt/qualification "$HOME/xcode-apple-sdk-src/Xcode.app" \
+            "$HOME"/.swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$config"/swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$HOME"/.config/swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$config"/xtool "$HOME/.config/xtool" \
+            "${XDG_CACHE_HOME:-$HOME/.cache}/xtool" "$HOME/.cache/xtool" "$RUNNER_TEMP"/sdk-input.* "$RUNNER_TEMP"/xtool-beta.*
+  macos-workspace-reference:
+    if: github.ref == 'refs/heads/main' && inputs.include_macos_reference && inputs.tool == 'x86sim-dev' && inputs.x86sim_project == 'workspace'
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Build the same workspace for the Apple simulator
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/workspace-reference"
+          build="$RUNNER_TEMP/workspace-build"
+          mkdir -p "$evidence"
+          xcodebuild -version | tee "$evidence/toolchain.txt"
+          /usr/bin/time -p xcodebuild -workspace fixtures/swiftui-workspace/Qualification.xcworkspace \
+            -scheme Qualification -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build \
+            2>&1 | tee "$evidence/build.log"
+          app="$build/Build/Products/Debug-iphonesimulator/Qualification.app"
+          info="$evidence/macho.txt"
+          xcrun vtool -show-build "$app/Qualification" | tee "$info"
+          grep -E 'platform[[:space:]]+IOSSIMULATOR' "$info"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-xcode-workspace-observations
+          path: ${{ runner.temp }}/workspace-reference
+          if-no-files-found: warn
+  macos-reference:
+    if: github.ref == 'refs/heads/main' && inputs.include_macos_reference && inputs.tool == 'uikit-benchmark'
+    runs-on: xcode-27
+    timeout-minutes: 8
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Benchmark the same UIKit source on macOS ARM64
+        shell: bash
+        run: bash scripts/qualification/benchmark-uikit-build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-uikit-build-timings
+          path: ${{ runner.temp }}/uikit-build-timings
+          if-no-files-found: warn
+  macos-incremental-reference:
+    if: github.ref == 'refs/heads/main' && (inputs.include_macos_reference || inputs.incremental_reference_only) && inputs.tool == 'x86sim-dev' && inputs.x86sim_project == 'incremental'
+    runs-on: xcode-27
+    timeout-minutes: 18
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Benchmark the same clean and incremental builds with native Xcode
+        run: bash scripts/qualification/benchmark-xcode-container.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-xcode-container-timings
+          path: ${{ runner.temp }}/xcode-container-timings
+          if-no-files-found: warn

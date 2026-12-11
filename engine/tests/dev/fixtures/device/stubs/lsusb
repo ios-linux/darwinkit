@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+echo "Bus 001 Device 002: ID 1d6b:0002 Linux Foundation 2.0 root hub"
+[ "${S_USB:-1}" = 1 ] && echo "Bus 001 Device 005: ID 05ac:12a8 Apple, Inc. iPhone 5/5C/5S/6/SE/7/8/X/XR"
+exit 0

@@ -1,0 +1,66 @@
+{
+  "sdk-free-objects-ubuntu-24.04": {
+    "provenance": "commit=f6f9c32aad68b7fc5b25fb086d8dcda5b5e4457b\nrun_id=47240243894\nattempt=1\nrunner=ubuntu-24.04\nimage=20261129.29.1\nLinux x86_64\n/usr/bin/clang-18\nUbuntu clang version 18.1.3 (1ubuntu1)\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin\n8ef402d453d1ba4902e4ee0f0f847f6cfa01400c95aa43c24e97818b9c0e3f45  /usr/bin/clang-18\nf546441d1ca120e2502bb277f613d272a609ac4244c8481fda9b1923fac06cc3  fixtures/objective-c/Probe.m\n",
+    "objects": [
+      {
+        "file": "arm64-apple-ios17.0.o",
+        "format": "Mach-O MH_OBJECT",
+        "cpu": 16777228,
+        "platform": 2,
+        "minimum_os_packed": 1114112,
+        "sdk_packed": 0,
+        "sha256": "3374003ea691ffa4c38c91daae4b5a9583fcda01b26843070af5bb42df562197"
+      },
+      {
+        "file": "arm64-apple-ios17.0-simulator.o",
+        "format": "Mach-O MH_OBJECT",
+        "cpu": 16777228,
+        "platform": 7,
+        "minimum_os_packed": 1114112,
+        "sdk_packed": 0,
+        "sha256": "d8662bf726fa59337797d980f03972c9c468974548d62dc149fc761022bac50c"
+      },
+      {
+        "file": "x86_64-apple-ios17.0-simulator.o",
+        "format": "Mach-O MH_OBJECT",
+        "cpu": 16777223,
+        "platform": 7,
+        "minimum_os_packed": 1114112,
+        "sdk_packed": 0,
+        "sha256": "8682426c9e518801e29a3b7f445b25d610eb84c1f446961ff156800cd12649e5"
+      }
+    ]
+  },
+  "sdk-free-objects-ubuntu-24.04-arm": {
+    "provenance": "commit=f6f9c32aad68b7fc5b25fb086d8dcda5b5e4457b\nrun_id=47240243894\nattempt=1\nrunner=ubuntu-24.04-arm\nimage=20261129.199.1\nLinux aarch64\n/usr/bin/clang-18\nUbuntu clang version 18.1.3 (1ubuntu1)\nTarget: aarch64-unknown-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin\n6d99f6207153b8b2063ace5d2a6177debaf6a6b6f31649e03afac07b98ba0b4d  /usr/bin/clang-18\nf546441d1ca120e2502bb277f613d272a609ac4244c8481fda9b1923fac06cc3  fixtures/objective-c/Probe.m\n",
+    "objects": [
+      {
+        "file": "arm64-apple-ios17.0.o",
+        "format": "Mach-O MH_OBJECT",
+        "cpu": 16777228,
+        "platform": 2,
+        "minimum_os_packed": 1114112,
+        "sdk_packed": 0,
+        "sha256": "3374003ea691ffa4c38c91daae4b5a9583fcda01b26843070af5bb42df562197"
+      },
+      {
+        "file": "arm64-apple-ios17.0-simulator.o",
+        "format": "Mach-O MH_OBJECT",
+        "cpu": 16777228,
+        "platform": 7,
+        "minimum_os_packed": 1114112,
+        "sdk_packed": 0,
+        "sha256": "d8662bf726fa59337797d980f03972c9c468974548d62dc149fc761022bac50c"
+      },
+      {
+        "file": "x86_64-apple-ios17.0-simulator.o",
+        "format": "Mach-O MH_OBJECT",
+        "cpu": 16777223,
+        "platform": 7,
+        "minimum_os_packed": 1114112,
+        "sdk_packed": 0,
+        "sha256": "8682426c9e518801e29a3b7f445b25d610eb84c1f446961ff156800cd12649e5"
+      }
+    ]
+  }
+}

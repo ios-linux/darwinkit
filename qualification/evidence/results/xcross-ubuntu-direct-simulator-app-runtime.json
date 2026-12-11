@@ -1,0 +1,32 @@
+{
+  "run": "47316608374",
+  "source_commit": "38c4f7fd4910782f7347c9963d887708beca97e2",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47316608374/artifacts/15833362678",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "xcross": "2.1.3 with the pinned downstream simulator patches",
+  "x86sim": "0.10.2",
+  "sdk_input": "Privately staged Xcode 27.2 simulator SDK and simulator components",
+  "runtime": "iOS 27.2 (24B8117)",
+  "boot_variant": "no-watchdog",
+  "result": "passed",
+  "binary_before_install": {"arch": "arm64", "platform": "iOS Simulator", "minimum_os": "15.0", "sdk": "27.2", "lc_code_signature_present": true},
+  "binary_after_install": {"arch": "arm64", "platform": "iOS Simulator", "minimum_os": "15.0", "sdk": "27.2"},
+  "timing_seconds": {
+    "sdk_install_wall": 27.01,
+    "xcross_compose_setup_wall": 66.86,
+    "xcross_app_build_wall": 588.41,
+    "home_wait_wall": 332.36,
+    "app_install_wall": 22.04,
+    "app_launch_command_wall": 2.76,
+    "animate_tap_command_wall": 1.59
+  },
+  "application": {
+    "startup_marker": "compose-effect-executed",
+    "new_visible_native_rows": [10, 11, 12, 13, 14, 15, 16],
+    "native_dialog_open_and_dismissed": true,
+    "native_animation_completed": true,
+    "initial_and_completed_animation_color_samples": [18, 18],
+    "samples_per_frame": 400,
+    "install_aot_update_skipped": true
+  }
+}

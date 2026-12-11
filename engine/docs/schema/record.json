@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A recording's state (`x86sim record`, MCP sim_record_video action=start|stop|status); MCP sim_record_video secs=N: the\nfinished file (stopped)",
+  "properties": {
+    "bytes": {
+      "description": "its size so far",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "duration_ms": {
+      "description": "how long it has recorded",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "max_ms": {
+      "description": "when it stops by itself",
+      "format": "uint64",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "note": {
+      "type": "string"
+    },
+    "path": {
+      "description": "the .mp4",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "phone": {
+      "type": "string"
+    },
+    "pid": {
+      "description": "the recorder's pid (start)",
+      "format": "uint32",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "recording": {
+      "description": "the recorder is running",
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "stopped": {
+      "description": "it ended: stop's answer",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "recording"
+  ],
+  "title": "Recording",
+  "type": "object"
+}

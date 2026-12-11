@@ -1,0 +1,17 @@
+{
+  "run": "47319586957",
+  "source_commit": "da3fc6a51c27e538f4d67f88c2a19c05d5a6242c",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47319586957/artifacts/15833805404",
+  "runner": "GitHub-hosted standard macOS ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "result": "passed",
+  "build_seconds": 8.21,
+  "boot_wall_seconds": 63,
+  "install_wall_seconds": 55,
+  "launch_to_observation_wall_seconds": 8,
+  "webKit": {"result": "passed", "evaluated_dom_value": "Updated by WebKit 479"},
+  "named_pasteboard": {"result": "passed", "exact_round_trip": true},
+  "audio": {"result": "passed", "playing_position_seconds": 0.172, "simulator_routes": ["Speaker"]},
+  "scope": "WebKit loaded and changed in-memory HTML. The unique app pasteboard round-tripped its payload. Audio evidence covers the simulated playback clock and route."
+}

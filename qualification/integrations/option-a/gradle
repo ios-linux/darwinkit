@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true ]]
+# xtool itself uses AppImage libraries. Its Gradle children run Ubuntu binaries.
+if [[ -n ${OPTION_A_HOST_LD_LIBRARY_PATH:-} ]]; then
+  export LD_LIBRARY_PATH="$OPTION_A_HOST_LD_LIBRARY_PATH"
+else
+  unset LD_LIBRARY_PATH
+fi
+# Match Gradle's failure tree conservatively. Every reported leaf must be a
+# transient HTTP response to a repository GET/HEAD or an identical-cause summary.
+is_transient_repository_failure() {
+  LC_ALL=C awk '
+    /^\* What went wrong:$/ { sections++; in_failure = 1; next }
+    /^\* / { in_failure = 0 }
+    in_failure && /^[[:blank:]]*> / {
+      indent = index($0, ">") - 1
+      if (seen && indent <= previous_indent && !transient && !duplicate) bad = 1
+      same_line_transient = $0 ~ /> Could not (GET|HEAD) \047https:\/\/[^\047]+\047\.? Received status code (429|503) from server:/
+      split_line_transient = indent > previous_indent &&
+        previous ~ /^Could not (GET|HEAD) \047https:\/\/[^\047]+\047\.?$/ &&
+        $0 ~ /> Received status code (429|503) from server:/
+      transient = same_line_transient || split_line_transient
+      if (transient) responses++
+      duplicate = $0 ~ /> There (is|are) [0-9]+ more failures? with identical causes?\.$/
+      previous = substr($0, indent + 3)
+      previous_indent = indent
+      seen = 1
+    }
+    in_failure && /Plugin Repositories \(could not resolve plugin artifact \047[^\047]+\047\)/ {
+      plugin_repo_fail = 1
+    }
+    in_failure && /> Could not parse POM https:\/\// {
+      pom_transient = 1
+    }
+    END { exit !(sections == 1 && ((responses && !bad && (transient || duplicate)) || (plugin_repo_fail && !seen) || pom_transient)) }
+  ' "$1"
+}
+
+retry_dir=$(mktemp -d "${RUNNER_TEMP:?}/option-a-gradle.XXXXXXXX")
+trap 'rm -rf -- "$retry_dir"' EXIT
+run_gradle() {
+  local attempt delay arg has_console=0
+  local -a statuses console_args=()
+  for arg in "$@"; do
+    if [[ $arg == --console || $arg == --console=* ]]; then
+      has_console=1
+      break
+    fi
+  done
+  if (( ! has_console )); then
+    console_args=(--console=plain)
+  fi
+  for attempt in 1 2 3 4; do
+    if "$XTOOL_NATIVE_TOOL" gradle "$PWD/gradlew" "${console_args[@]}" "$@" 2>&1 |
+        tee "$retry_dir/gradle.log"; then
+      return 0
+    else
+      statuses=("${PIPESTATUS[@]}")
+    fi
+    if (( statuses[1] != 0 )); then
+      return "${statuses[1]}"
+    fi
+    if (( statuses[0] != 1 || attempt == 4 )) ||
+        ! is_transient_repository_failure "$retry_dir/gradle.log"; then
+      return "${statuses[0]}"
+    fi
+    delay=$((30 * attempt + RANDOM % 10))
+    printf 'Gradle repository returned HTTP 429/503 for %s. Retrying in %d seconds (%d/3).\n' \
+      "$APP" "$delay" "$attempt" >&2
+    sleep "$delay"
+  done
+}
+
+case "${XTOOL_KONAN_TARGET:-ios_simulator_arm64}" in
+  ios_arm64) GRADLE_TARGET=IosArm64 ;;
+  ios_simulator_arm64) GRADLE_TARGET=IosSimulatorArm64 ;;
+  *) echo "Unsupported XTOOL_KONAN_TARGET: ${XTOOL_KONAN_TARGET:-}" >&2; exit 2 ;;
+esac
+args=()
+compile_tasks=()
+module=""
+case "$APP" in
+  veyra)
+    # Release the single-use compile JVM before the framework link.
+    run_gradle ":composeApp:compileKotlin${GRADLE_TARGET}"
+    # Isolate K/N from the 2 GiB Gradle JVM and retain a fatal-error header on failure.
+    args+=(-Pkotlin.native.disableCompilerDaemon=true
+           "-Pkotlin.native.jvmArgs=-Xmx5g -XX:ErrorFile=$RUNNER_TEMP/veyra-link-%p.log")
+    ;;
+  parlor)
+    module=:composeApp
+    args+=(-Pkotlin.disableSwiftPMImport=true -I "$OPTION_A/parlor/compat.init.gradle")
+    ;;
+  passvault)
+    module=:shared
+    args+=(":core:crypto:cinteropRawSodium${GRADLE_TARGET}")
+    ;;
+  nativecmpkit)
+    module=:sample:common
+    compile_tasks+=(":nativecmpkit-webview:cinteropNskeyvalueobserving${GRADLE_TARGET}")
+    ;;
+  kirabot)
+    module=:app:shared
+    compile_tasks+=(":core:database:cinteropSqlite3mc${GRADLE_TARGET}")
+    ;;
+  compose-fixture)
+    module=:shared
+    ;;
+esac
+if [[ -n $module ]]; then
+  # Release the single-use compile JVM before linking the framework with a separate K/N JVM.
+  run_gradle --max-workers=1 "${args[@]}" "${compile_tasks[@]}" \
+    "${module}:compileKotlin${GRADLE_TARGET}"
+  args+=(--max-workers=1 '-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8'
+         -Pkotlin.native.disableCompilerDaemon=true
+         "-Pkotlin.native.jvmArgs=-Xmx5g -XX:ErrorFile=$RUNNER_TEMP/$APP-link-%p.log")
+fi
+run_gradle "${args[@]}" "$@"

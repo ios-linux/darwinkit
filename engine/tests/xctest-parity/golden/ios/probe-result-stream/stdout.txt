@@ -1,0 +1,41 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:ProbeLogicTests" -resultStreamPath <W>/stream.json
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'ProbeLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicProbe' started at <DATE>.
+Test Case '-[ProbeLogicTests.LogicProbe testConfiguration]' started.
+logic locale en_US language en-US
+logic PROBE_CONFIG=unset PROBE_PLAN=unset
+logic arguments []
+Test Case '-[ProbeLogicTests.LogicProbe testConfiguration]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testFails]' started.
+<SRC>/ProbeLogicTests/LogicProbe.swift:7: error: -[ProbeLogicTests.LogicProbe testFails] : XCTAssertEqual failed: ("a") is not equal to ("b") - logic failure
+Test Case '-[ProbeLogicTests.LogicProbe testFails]' failed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testPasses]' started.
+Test Case '-[ProbeLogicTests.LogicProbe testPasses]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testSlowish]' started.
+Test Case '-[ProbeLogicTests.LogicProbe testSlowish]' passed (<T> seconds).
+Test Suite 'LogicProbe' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'LogicSecond' started at <DATE>.
+Test Case '-[ProbeLogicTests.LogicSecond testOne]' started.
+Test Case '-[ProbeLogicTests.LogicSecond testOne]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicSecond testThree]' started.
+Test Case '-[ProbeLogicTests.LogicSecond testThree]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicSecond testTwo]' started.
+Test Case '-[ProbeLogicTests.LogicSecond testTwo]' passed (<T> seconds).
+Test Suite 'LogicSecond' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeLogicTests.xctest' failed at <DATE>.
+	 Executed 7 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 7 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

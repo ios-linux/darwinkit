@@ -1,0 +1,17 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415294006",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47415294006/artifacts/15885387916",
+  "qualification": "verified",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 build 24B8117",
+  "device": "iPad mini A17 Pro",
+  "framebuffer_pixels": [1488, 2266],
+  "authenticated_capture_pixels": [744, 1133],
+  "direct_cli_native_counts": [0, 1],
+  "authenticated_native_counts": [0, 1],
+  "authenticated_action_source": "x86sim-native-element",
+  "matching_app_bundle": "org.ioslinuxqualification.reference",
+  "screenshot": "evidence/screenshots/x86sim-ipad-mini-a17-pro-authenticated-after.png",
+  "screenshot_sha256": "cdf275d113eeeecac24f2d6da550d2d0b3400954597ac6dfd2410be14ff42dc8",
+  "prior_iphone_authentication": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47410522206/artifacts/15882728652"
+}

@@ -1,0 +1,22 @@
+{
+  "run": "47326308482",
+  "result": "verified",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47326308482/artifacts/15838567294",
+  "source_commit": "138695d61c9aa19473ca2d3163447f3ee97162b6",
+  "x86sim": "0.10.2",
+  "ios": "27.2 (24B8117)",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "sdk": "Xcode 27.2",
+  "workspace": "fixtures/swiftui-workspace/Qualification.xcworkspace",
+  "default_engine": {
+    "stage": "CreateBuildOperation",
+    "underlying_status": 65,
+    "cli_status": 1
+  },
+  "fallback_build_seconds": 54.96,
+  "home_wait_seconds": 220.22,
+  "install_seconds": 29.13,
+  "launch_command_seconds": 8.75,
+  "native_tap_seconds": 1.99,
+  "marker": "swiftui-view-task-executed:x86sim-47326308482-1"
+}

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.XIB" version="3.0" toolsVersion="23094" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES">
+    <device id="retina6_12" orientation="portrait" appearance="light"/>
+    <dependencies>
+        <deployment identifier="iOS"/>
+        <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="23084"/>
+    </dependencies>
+    <objects>
+        <placeholder placeholderIdentifier="IBFilesOwner" id="-1"/>
+        <placeholder placeholderIdentifier="IBFirstResponder" id="-2"/>
+        <view contentMode="scaleToFill" id="qxb-vw-001">
+            <rect key="frame" x="0.0" y="0.0" width="360" height="120"/>
+            <subviews>
+                <label opaque="NO" text="XIB decoded" textAlignment="center" translatesAutoresizingMaskIntoConstraints="NO" id="qxb-lb-001">
+                    <rect key="frame" x="60" y="45" width="240" height="30"/>
+                    <accessibility key="accessibilityConfiguration" identifier="xib-decoded"/>
+                    <fontDescription key="fontDescription" type="system" pointSize="22"/>
+                    <color key="textColor" red="0.1" green="0.24" blue="0.45" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                    <nil key="highlightedColor"/>
+                </label>
+            </subviews>
+            <constraints>
+                <constraint firstItem="qxb-lb-001" firstAttribute="centerX" secondItem="qxb-vw-001" secondAttribute="centerX" id="qxb-cx-001"/>
+                <constraint firstItem="qxb-lb-001" firstAttribute="centerY" secondItem="qxb-vw-001" secondAttribute="centerY" id="qxb-cy-001"/>
+            </constraints>
+        </view>
+    </objects>
+</document>

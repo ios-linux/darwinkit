@@ -1,0 +1,42 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=visionOS Simulator,name=xctp-vision" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:ProbeTests/GatedTests"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> Probe[<PID>:<TID>] [plugin] AddInstanceForFactory: No factory registered for id <CFUUID <ADDR>> <UUID>
+<DATE> Probe[<PID>:<TID>] [connection] nw_socket_copy_info [C1:2] getsockopt TCP_INFO failed [102: Operation not supported on socket]
+<DATE> Probe[<PID>:<TID>] [] nw_socket_copy_info getsockopt TCP_INFO failed [102: Operation not supported on socket]
+<DATE> Probe[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+Test Case '-[ProbeTests.GatedTests testAfterGated]' started.
+Test Case '-[ProbeTests.GatedTests testAfterGated]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testCrash]' started.
+<DATE> Probe[<PID>:<TID>] [plugin] AddInstanceForFactory: No factory registered for id <CFUUID <ADDR>> <UUID>
+<DATE> Probe[<PID>:<TID>] [connection] nw_socket_copy_info [C1:2] getsockopt TCP_INFO failed [102: Operation not supported on socket]
+<DATE> Probe[<PID>:<TID>] [] nw_socket_copy_info getsockopt TCP_INFO failed [102: Operation not supported on socket]
+<DATE> Probe[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+
+<build tasks>
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+Test Case '-[ProbeTests.GatedTests testFatalError]' started.
+Test Case '-[ProbeTests.GatedTests testFatalError]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testFlaky]' started.
+Test Case '-[ProbeTests.GatedTests testFlaky]' passed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testHang]' started.
+Test Case '-[ProbeTests.GatedTests testHang]' passed (<T> seconds).
+Test Suite 'GatedTests' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

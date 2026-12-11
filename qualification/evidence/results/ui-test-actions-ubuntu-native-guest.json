@@ -1,0 +1,22 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "tool_revision": "bdb80c8cb288f839b4ca06f45271f320b7fff1f4",
+  "qualification_revision": "390ce1b",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "driver": "ios_x86sim",
+  "execution": "real-ios-guest",
+  "loopback_auth": "verified",
+  "outside_bundle": "denied",
+  "interaction": "Qualification count: 0 -> 1",
+  "post_tap_snapshot_total_ms": 228.9,
+  "wait_home_seconds": 226.22,
+  "screenshot": "evidence/screenshots/ui-test-actions-x86sim-native-after.png",
+  "two_device_attempt": {
+    "result": "failed at second device admission",
+    "host_load_at_timeout": 9.8,
+    "host_load_limit": 8.0,
+    "logical_cpus": 4,
+    "admission_wait_seconds": 120.35
+  }
+}

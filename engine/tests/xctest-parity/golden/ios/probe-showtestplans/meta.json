@@ -1,0 +1,22 @@
+{
+ "argv": [
+  "xcodebuild",
+  "-project",
+  "Probe.xcodeproj",
+  "-scheme",
+  "Probe",
+  "-showTestPlans"
+ ],
+ "device_type": "iPhone 18 Pro",
+ "env": {},
+ "fixture": "probe",
+ "fixture_hash": "ecffbc69d793",
+ "macos": "27.0 (26A428)",
+ "normalizer": "e86370c473ca",
+ "platform": "ios",
+ "refreshed": "2026-11-30",
+ "runtime": "iOS 27.2 (24B8117)",
+ "scenario": "probe-showtestplans",
+ "xcode": "Xcode 27.2 Build version 27B52",
+ "xcresulttool": "xcresulttool version 25407, schema version: 0.5.0 (legacy commands format version: 3.60)"
+}

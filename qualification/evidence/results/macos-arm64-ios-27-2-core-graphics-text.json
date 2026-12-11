@@ -1,0 +1,37 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473520794",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473520794/artifacts/15913016905",
+  "qualification": "verified",
+  "host": "Standard GitHub Actions macOS ARM64 xcode-27 runner",
+  "toolchain": "Xcode 27.2 build 27B52 and Apple Swift 6.4.2",
+  "runtime": "iOS 27.2 build 24B8117, iPhone 17 Pro",
+  "source_manifest_sha256": "025b8181b169da23c3be9e12f89b1495ef28210f31be85995cd2d597b7862816",
+  "drawing": {
+    "elapsedMilliseconds": 87.75058333333163,
+    "bitmapHeight": 96,
+    "inkPixels": 447,
+    "glyphCount": 5,
+    "bitmapWidth": 192,
+    "backgroundSample": [
+      255,
+      255,
+      255,
+      255
+    ],
+    "fontName": "Helvetica",
+    "lineWidth": 76.484375,
+    "status": "passed",
+    "colorSample": [
+      24,
+      96,
+      224,
+      255
+    ]
+  },
+  "xcode_swift_build_seconds": 10.38,
+  "boot_wall_seconds": 162,
+  "install_wall_seconds": 160,
+  "launch_to_observation_wall_seconds": 9,
+  "job_occupancy_seconds": 464,
+  "screenshot": "evidence/screenshots/macos-arm64-ios-27-2-core-graphics-text.png"
+}

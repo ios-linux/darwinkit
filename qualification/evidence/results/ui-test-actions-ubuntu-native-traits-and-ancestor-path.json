@@ -1,0 +1,38 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47449364212",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47449364212/artifacts/15901813830",
+  "qualification": "verified",
+  "workflow_conclusion": "failure",
+  "host": "Standard Ubuntu 24.04 x86-64 with x86Sim v0.11.0 software compositing",
+  "runtime": "iOS 27.2 build 24B8117",
+  "backend": "Authenticated ui-test-actions ios_x86sim",
+  "opt_in": "UI_TEST_IOS_X86SIM_NATIVE_DETAILS=1",
+  "snapshot_engine": "x86sim_ax_inspect",
+  "snapshot_observation_ms": 5769.12,
+  "allowed_application": "org.ioslinuxqualification.reference",
+  "loopback_authentication_verified": true,
+  "other_bundle_access_denied": true,
+  "nodes_with_native_metadata_outside_allowlist": 0,
+  "hidden_fixture_nodes": 0,
+  "disabled_fixture_nodes": 1,
+  "disabled_node": {
+    "role": "button",
+    "enabled": false,
+    "visible": true,
+    "traits": ["button", "notEnabled"],
+    "ancestor_path": [
+      {"class": "UIWindow"},
+      {"class": "UITransitionView"},
+      {"class": "UIDropShadowView"},
+      {"class": "UIView", "accessibility_id": "qualification-group"}
+    ]
+  },
+  "native_counter_before": 0,
+  "native_counter_after": 1,
+  "independent_failure": {
+    "step": "Verify the booted device and observe a native app",
+    "bundle": "com.apple.Preferences",
+    "diagnostic": "busy: the main thread did not answer in time",
+    "exit": 1
+  }
+}

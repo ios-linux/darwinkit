@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47408878888",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "source": "https://github.com/x86sim/x86sim/tree/fad3d771930c05f526d7c92d43740f1eb3d3cb24",
+  "action_reference": "x86sim/x86sim@fad3d771930c05f526d7c92d43740f1eb3d3cb24",
+  "qualification": "failed",
+  "stage": "Set up job",
+  "missing_archive_path": "cli/x86sim",
+  "symlink_target": "../tools/launcher/target/release/x86sim",
+  "component_receipt_attempted": false,
+  "runtime_fetch_attempted": false,
+  "app_execution_attempted": false
+}

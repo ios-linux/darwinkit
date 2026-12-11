@@ -1,0 +1,124 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47341538823",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47341538823/artifacts/15845792561",
+  "result": "verified",
+  "course": "Native UIKit state through 360 seconds",
+  "boot_experiment": "v0.11.0-no-watchdog-bundled-lavapipe",
+  "driver": "Mesa 26.2.5 (LLVM 20.1.2) llvmpipe CPU Vulkan",
+  "renderer_threads": 1,
+  "sample_count": 12,
+  "end_to_end_median_seconds": 0.0475,
+  "end_to_end_max_seconds": 0.286,
+  "x86sim_reported_max_ms": 46,
+  "native_samples": [
+    {
+      "scheduled_seconds": 30,
+      "elapsed_seconds": 30.286,
+      "observation_seconds": 0.286,
+      "backend_total_ms": 283.94,
+      "cli_and_parse_ms": 283.9,
+      "x86sim_reported_ms": 46,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 60,
+      "elapsed_seconds": 60.051,
+      "observation_seconds": 0.051,
+      "backend_total_ms": 48.8,
+      "cli_and_parse_ms": 48.74,
+      "x86sim_reported_ms": 21,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 90,
+      "elapsed_seconds": 90.075,
+      "observation_seconds": 0.075,
+      "backend_total_ms": 73.26,
+      "cli_and_parse_ms": 73.2,
+      "x86sim_reported_ms": 31,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 120,
+      "elapsed_seconds": 120.049,
+      "observation_seconds": 0.048,
+      "backend_total_ms": 42.72,
+      "cli_and_parse_ms": 42.68,
+      "x86sim_reported_ms": 17,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 150,
+      "elapsed_seconds": 150.051,
+      "observation_seconds": 0.05,
+      "backend_total_ms": 48.24,
+      "cli_and_parse_ms": 48.21,
+      "x86sim_reported_ms": 19,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 180,
+      "elapsed_seconds": 180.046,
+      "observation_seconds": 0.046,
+      "backend_total_ms": 43.94,
+      "cli_and_parse_ms": 43.9,
+      "x86sim_reported_ms": 18,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 210,
+      "elapsed_seconds": 210.047,
+      "observation_seconds": 0.047,
+      "backend_total_ms": 44.67,
+      "cli_and_parse_ms": 44.63,
+      "x86sim_reported_ms": 19,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 240,
+      "elapsed_seconds": 240.054,
+      "observation_seconds": 0.054,
+      "backend_total_ms": 51.57,
+      "cli_and_parse_ms": 51.52,
+      "x86sim_reported_ms": 21,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 270,
+      "elapsed_seconds": 270.047,
+      "observation_seconds": 0.047,
+      "backend_total_ms": 44.84,
+      "cli_and_parse_ms": 44.81,
+      "x86sim_reported_ms": 19,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 300,
+      "elapsed_seconds": 300.044,
+      "observation_seconds": 0.044,
+      "backend_total_ms": 41.77,
+      "cli_and_parse_ms": 41.74,
+      "x86sim_reported_ms": 16,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 330,
+      "elapsed_seconds": 330.046,
+      "observation_seconds": 0.046,
+      "backend_total_ms": 44.22,
+      "cli_and_parse_ms": 44.18,
+      "x86sim_reported_ms": 19,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 360,
+      "elapsed_seconds": 360.044,
+      "observation_seconds": 0.044,
+      "backend_total_ms": 42.75,
+      "cli_and_parse_ms": 42.72,
+      "x86sim_reported_ms": 17,
+      "native_count_1_visible": true
+    }
+  ],
+  "screenshot": "uita-ios-idle-final.png"
+}

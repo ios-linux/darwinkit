@@ -1,0 +1,51 @@
+version: 2
+product: Parlor
+bundleID: me.parlor.ios.debug
+host:
+  moduleName: "Parlor"
+  deploymentTarget: "16.0"
+  marketingVersion: "1.0.0"
+  buildVersion: "1"
+  sources: ["iosApp/iosApp/iOSApp.swift", "iosApp/iosApp/ContentView.swift", "iosApp/iosApp/ComposeContainerViewController.swift"]
+  debugSwiftDefines: ["DEBUG"]
+  emitDSYM: true
+  infoPath: "iosApp/iosApp/Info.plist"
+  infoOverrides:
+    CFBundleDisplayName: "Parlor Debug"
+  assetCatalogs: ["iosApp/iosApp/Assets.xcassets"]
+  appIcon: "AppIcon"
+  stringsFiles:
+    - "iosApp/iosApp/en.lproj/InfoPlist.strings"
+    - "iosApp/iosApp/ar.lproj/InfoPlist.strings"
+  stringsOverrides:
+    CFBundleDisplayName: "Parlor Debug"
+  simulatorEntitlementsOverrides:
+    application-identifier: "PRLR000000.me.parlor.ios.debug"
+    keychain-access-groups:
+      - "PRLR000000.me.parlor.ios.debug"
+frameworks:
+  - producer: "gradle"
+    wrapper: ".option-a/gradle-bridge"
+    root: "."
+    module: ":composeApp"
+    name: "ComposeApp"
+    linkage: "dynamic"
+    bundleID: "me.parlor.ios.debug.ComposeApp"
+    gradleArgs:
+      - "-Pkotlin.disableSwiftPMImport=true"
+      - "-I"
+      - ".option-a/compat.init.gradle"
+    preLinkTasks:
+      - ":composeApp:compileKotlin{GradleTarget}"
+    preLinkGradleArgs:
+      - "--max-workers=1"
+    linkGradleArgs:
+      - "--max-workers=1"
+      - "-Dorg.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8"
+      - "-Pkotlin.native.disableCompilerDaemon=true"
+      - "-Pkotlin.native.jvmArgs=-Xmx5g -XX:ErrorFile=.option-a/parlor-link-%p.log"
+    retryTransientRepoFailures: true
+    composeResourcesTask: ":composeApp:{gradleTarget}AggregateResources"
+    composeResourcesPath: "composeApp/build/kotlin-multiplatform-resources/aggregated-resources/{gradleTarget}"
+resources:
+  - iosApp/iosApp/PrivacyInfo.xcprivacy

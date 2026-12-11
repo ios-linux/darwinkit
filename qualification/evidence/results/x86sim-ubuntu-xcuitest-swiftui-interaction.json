@@ -1,0 +1,19 @@
+{
+  "runner": "ubuntu-24.04 x86-64",
+  "x86sim": "v0.10.2",
+  "runtime": "iOS 27.2 (24B8117)",
+  "fixture_revision": "4b71f81218500f6c452766388146cb59a986bbc9",
+  "producer": "GitHub-hosted macOS ARM64 with Xcode 27.2 and private XCTest support handoff",
+  "interaction": {
+    "test_body_seconds": 27.790,
+    "command_wall_seconds": 57.99,
+    "exit_code": 0,
+    "checks": ["SwiftUI accessibility identifiers", "native counter tap changes state", "secure text entry", "secure value absent from accessibility output"]
+  },
+  "negative_control": {
+    "command_wall_seconds": 159.87,
+    "exit_code": 1,
+    "expected_failure": "QUALIFICATION_EXPECTED_FAILURE"
+  },
+  "junit_cases_verified": 2
+}

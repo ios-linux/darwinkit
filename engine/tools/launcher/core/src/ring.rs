@@ -1,0 +1,459 @@
+//! Reader for host/simfb's shared-memory frame ring (<rundir>/x86sim-<device>-simfb.ring, linked as $SIMFB_RING_LINUX;
+//! layout: docs/protocols/SIMFB.md and host/simfb/simfb.c). Frames are BGRA; `latest` copies the newest slot and checks
+//! its seq afterwards (torn read -> None). `wait` sleeps on the header's seq word with a futex (version-2 rings). The
+//! fallback is the framebuffer.bgra dump ({w, h, stride, seq} u32 + rows) simfb writes every 2 s ([`latest_frame`]).
+use memmap2::{Mmap, MmapMut};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+const HDR: usize = 4096;
+
+pub struct Frame {
+    pub w: u32,
+    pub h: u32,
+    pub stride: u32,
+    pub seq: u64,
+    pub t_ns: u64,
+    pub bgra: Vec<u8>,
+}
+
+impl Frame {
+    /// The frame upright as an RGB PNG. `rot`: the panel's mounting (as hid::unrotate; the viewer's convert turns it
+    /// the same way): 270 = shown a quarter clockwise, 90 = counter-clockwise.
+    pub fn png(&self, rot: u32) -> anyhow::Result<Vec<u8>> {
+        self.png_reduced(rot, 1)
+    }
+
+    /// The frame as an RGB PNG, `div` times smaller (each output pixel the mean of its div x div box; a partial box at
+    /// the right / bottom edge averaged over the pixels it has)
+    pub fn png_reduced(&self, rot: u32, div: u32) -> anyhow::Result<Vec<u8>> {
+        let (ow, oh, rgb) = self.rgb(rot, div);
+        let mut out = Vec::new();
+        {
+            let mut e = png::Encoder::new(&mut out, ow as u32, oh as u32);
+            e.set_color(png::ColorType::Rgb);
+            e.set_depth(png::BitDepth::Eight);
+            e.write_header()?.write_image_data(&rgb)?;
+        }
+        Ok(out)
+    }
+
+    /// (width, height, RGB rows) of the frame turned by `rot` and reduced by `div` (png_reduced)
+    pub fn rgb(&self, rot: u32, div: u32) -> (usize, usize, Vec<u8>) {
+        let (w, h, s) = (self.w as usize, self.h as usize, self.stride as usize);
+        let px = |x: usize, y: usize| {
+            let o = y * s + x * 4;
+            [self.bgra[o + 2], self.bgra[o + 1], self.bgra[o]]
+        };
+        let (ow, oh) = if rot % 180 == 90 { (h, w) } else { (w, h) };
+        let mut rgb = Vec::with_capacity(ow * oh * 3);
+        for yo in 0..oh {
+            for xo in 0..ow {
+                rgb.extend_from_slice(&match rot % 360 {
+                    270 => px(yo, h - 1 - xo),
+                    90 => px(w - 1 - yo, xo),
+                    180 => px(w - 1 - xo, h - 1 - yo),
+                    _ => px(xo, yo),
+                });
+            }
+        }
+        if div <= 1 {
+            return (ow, oh, rgb);
+        }
+        let d = div as usize;
+        let (rw, rh) = (ow.div_ceil(d), oh.div_ceil(d));
+        let mut red = Vec::with_capacity(rw * rh * 3);
+        for by in 0..rh {
+            let ys = by * d..((by + 1) * d).min(oh);
+            for bx in 0..rw {
+                let xs = bx * d..((bx + 1) * d).min(ow);
+                let n = (ys.len() * xs.len()) as u32;
+                let mut sum = [0u32; 3];
+                for y in ys.clone() {
+                    for x in xs.clone() {
+                        let o = (y * ow + x) * 3;
+                        for c in 0..3 {
+                            sum[c] += rgb[o + c] as u32;
+                        }
+                    }
+                }
+                red.extend(sum.map(|c| ((c + n / 2) / n) as u8));
+            }
+        }
+        (rw, rh, red)
+    }
+}
+
+pub struct Ring {
+    pub path: PathBuf,
+    mm: Option<Mmap>,
+    ino: Option<(u64, u64)>,
+    fx: Option<MmapMut>,
+    stamped: Option<Instant>,
+}
+
+/// Load 1: header offset 48, u64: the wall time (CLOCK_REALTIME ns) until which a reader wants frames. Every read
+/// (seq, latest, latest_with: a viewer, a settle, a screenshot) moves it to now + WANT_AHEAD; while it is past, simfb
+/// publishes a changed screen at most once a second (the newest present is held and published then, or at once when a
+/// reader comes back) instead of copying every frame no one looks at (~20% of backboardd's CPU under load).
+const WANT_AT: usize = 48;
+const WANT_AHEAD: Duration = Duration::from_secs(3);
+/// header offset 56, u64: 1 while simfb holds a newer present unpublished; it publishes it within ~100 ms of a stamp,
+/// so a reader that finds it set waits for that frame (at most HELD_WAIT) before reading pixels
+const HELD_AT: usize = 56;
+const HELD_WAIT: Duration = Duration::from_millis(250);
+
+fn u32_at(b: &[u8], o: usize) -> u32 {
+    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+fn u64_at(b: &[u8], o: usize) -> u64 {
+    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+}
+
+impl Ring {
+    pub fn new(path: &Path) -> Ring {
+        Ring { path: path.to_path_buf(), mm: None, ino: None, fx: None, stamped: None }
+    }
+
+    fn open(&mut self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(st) = std::fs::metadata(&self.path) else {
+            self.mm = None;
+            return false;
+        };
+        let key = (st.dev(), st.ino());
+        if let Some(mm) = &self.mm {
+            if self.ino == Some(key) && mm.len() as u64 == st.len() {
+                return true;
+            }
+        }
+        if st.len() < HDR as u64 {
+            return false;
+        }
+        let Ok(f) = std::fs::File::open(&self.path) else { return false };
+        let Ok(mm) = (unsafe { Mmap::map(&f) }) else { return false };
+        self.mm = Some(mm);
+        self.ino = Some(key);
+        self.fx = None;
+        self.stamped = None;
+        true
+    }
+
+    /// Marks frames as wanted for the next WANT_AHEAD (at most every 500 ms: one header store, no syscall but the first
+    /// mapping). An older simfb leaves the word alone (it is padding there).
+    fn stamp(&mut self) {
+        if self.stamped.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) || !self.map_header_rw() {
+            return;
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let until = (now + WANT_AHEAD).as_nanos() as u64;
+        let fx = self.fx.as_mut().unwrap();
+        // SAFETY: an aligned u64 inside the mapped 4 KiB header; simfb only reads it
+        unsafe { (*(fx.as_mut_ptr().add(WANT_AT) as *const std::sync::atomic::AtomicU64)).store(until, std::sync::atomic::Ordering::Relaxed) };
+        self.stamped = Some(Instant::now());
+    }
+
+    /// After a stamp: if simfb holds a newer present, wait for it to be published (stamp first: the hold ends on it).
+    fn take_held(&mut self) {
+        let Some(mm) = self.mm.as_ref() else { return };
+        if u64_at(mm, HELD_AT) == 1 {
+            let seq = u64_at(mm, 32);
+            self.wait(seq, HELD_WAIT);
+        }
+    }
+
+    fn map_header_rw(&mut self) -> bool {
+        if self.fx.is_none() {
+            let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&self.path) else { return false };
+            let Ok(m) = (unsafe { memmap2::MmapOptions::new().len(HDR).map_mut(&f) }) else { return false };
+            self.fx = Some(m);
+        }
+        true
+    }
+
+    /// The mapped ring, if it is one
+    fn header(&mut self) -> Option<&Mmap> {
+        if !self.open() {
+            return None;
+        }
+        self.mm.as_ref().filter(|mm| &mm[..4] == b"SFBR")
+    }
+
+    pub fn seq(&mut self) -> u64 {
+        if self.header().is_none() {
+            return 0;
+        }
+        self.stamp();
+        u64_at(self.mm.as_ref().unwrap(), 32)
+    }
+
+    /// Every slot's record that holds a frame: (seq, time_ns, age_us), in slot order
+    pub fn slots(&mut self) -> Vec<(u64, u64, u32)> {
+        let Some(mm) = self.header() else { return vec![] };
+        let n = (u32_at(mm, 8) as usize).min((HDR - 64) / 32);
+        (0..n).map(|i| 64 + 32 * i).map(|o| (u64_at(mm, o), u64_at(mm, o + 8), u32_at(mm, o + 28))).filter(|s| s.0 != 0).collect()
+    }
+
+    /// simfb's present statistics (header offset 192, u64 each, in STATS order), None without a ring
+    pub fn stats(&mut self) -> Option<[u64; 10]> {
+        let mm = self.header()?;
+        Some(std::array::from_fn(|i| u64_at(mm, 192 + 8 * i)))
+    }
+
+    pub fn size(&mut self) -> Option<(u32, u32)> {
+        let mm = self.header()?;
+        Some((u32_at(mm, 16), u32_at(mm, 20)))
+    }
+
+    pub fn latest(&mut self) -> Option<Frame> {
+        if !self.open() {
+            return None;
+        }
+        self.stamp();
+        self.take_held();
+        let mm = self.mm.as_ref().unwrap();
+        if &mm[..4] != b"SFBR" {
+            return None;
+        }
+        let nslots = u32_at(mm, 8) as usize;
+        let slot_bytes = u32_at(mm, 12) as usize;
+        for _ in 0..4 {
+            let seq = u64_at(mm, 32);
+            let latest = u32_at(mm, 40) as usize;
+            if seq == 0 || latest >= nslots {
+                return None;
+            }
+            let o = 64 + 32 * latest;
+            let sseq = u64_at(mm, o);
+            let t_ns = u64_at(mm, o + 8);
+            let (w, h, stride) = (u32_at(mm, o + 16), u32_at(mm, o + 20), u32_at(mm, o + 24));
+            if sseq == 0 || (stride as usize) * (h as usize) > slot_bytes {
+                continue;
+            }
+            let base = HDR + latest * slot_bytes;
+            let end = base + stride as usize * h as usize;
+            if end > mm.len() {
+                return None;
+            }
+            let bgra = mm[base..end].to_vec();
+            if u64_at(mm, o) == sseq {
+                return Some(Frame { w, h, stride, seq: sseq, t_ns, bgra });
+            }
+        }
+        None
+    }
+
+    /// Share: runs `f` on the newest slot in place, without copying the frame (a Frame whose `bgra` is empty; the pixels
+    /// are the slice), and returns its result if the slot was not rewritten meanwhile (a torn read gives None).
+    pub fn latest_with<R>(&mut self, f: impl FnOnce(&Frame, &[u8]) -> R) -> Option<R> {
+        if !self.open() {
+            return None;
+        }
+        self.stamp();
+        self.take_held();
+        let mm = self.mm.as_ref().unwrap();
+        if &mm[..4] != b"SFBR" {
+            return None;
+        }
+        let nslots = u32_at(mm, 8) as usize;
+        let slot_bytes = u32_at(mm, 12) as usize;
+        let latest = u32_at(mm, 40) as usize;
+        if u64_at(mm, 32) == 0 || latest >= nslots {
+            return None;
+        }
+        let o = 64 + 32 * latest;
+        let sseq = u64_at(mm, o);
+        let (w, h, stride) = (u32_at(mm, o + 16), u32_at(mm, o + 20), u32_at(mm, o + 24));
+        let base = HDR + latest * slot_bytes;
+        let end = base + stride as usize * h as usize;
+        if sseq == 0 || (stride as usize) * (h as usize) > slot_bytes || end > mm.len() || (stride as usize) < w as usize * 4 {
+            return None;
+        }
+        let fr = Frame { w, h, stride, seq: sseq, t_ns: u64_at(mm, o + 8), bgra: Vec::new() };
+        let r = f(&fr, &mm[base..end]);
+        (u64_at(mm, o) == sseq).then_some(r)
+    }
+
+    /// Blocks until seq differs from `seq`, the ring is recreated, or `timeout` passes.
+    pub fn wait(&mut self, seq: u64, timeout: Duration) -> u64 {
+        let end = Instant::now() + timeout;
+        loop {
+            let cur = self.seq();
+            if cur != seq || self.mm.is_none() {
+                return cur;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return cur;
+            }
+            let v2 = self.mm.as_ref().is_some_and(|m| u32_at(m, 4) >= 2);
+            if !v2 || !self.futex_wait(cur, left.min(Duration::from_secs(1))) {
+                std::thread::sleep(left.min(Duration::from_millis(4)));
+            }
+        }
+    }
+
+    fn futex_wait(&mut self, seq: u64, d: Duration) -> bool {
+        if !self.map_header_rw() {
+            return false;
+        }
+        let fx = self.fx.as_mut().unwrap();
+        let addr = unsafe { fx.as_mut_ptr().add(32) } as *mut u32;
+        let ts = libc::timespec { tv_sec: d.as_secs() as libc::time_t, tv_nsec: d.subsec_nanos() as libc::c_long };
+        unsafe {
+            libc::syscall(libc::SYS_futex, addr, 0 as libc::c_int /* FUTEX_WAIT */, (seq & 0xffff_ffff) as u32, &ts as *const libc::timespec, std::ptr::null::<u32>(), 0u32);
+        }
+        true
+    }
+
+    /// The launcher's home test on the newest frame published after `after_unix_s`: not the boot logo (~98% dark)
+    /// and either colourful wallpaper (mean saturation > 25) or enough bright pixels (icons/dock, > 5%).
+    /// `tvos`: the tvOS home is a dim, grey shelf (almost no saturation or bright pixels), told from the black boot
+    /// screen with its white logo by its share of dark pixels alone.
+    pub fn home_frame(&mut self, after_unix_s: f64, tvos: bool) -> bool {
+        let Some(f) = self.latest() else { return false };
+        if (f.t_ns as f64) / 1e9 < after_unix_s {
+            return false;
+        }
+        let (gw, gh) = (118usize, 256usize);
+        let (mut dark, mut bright, mut sat_sum) = (0usize, 0usize, 0f64);
+        for gy in 0..gh {
+            let y = gy * f.h as usize / gh;
+            for gx in 0..gw {
+                let x = gx * f.w as usize / gw;
+                let o = y * f.stride as usize + x * 4;
+                let (b, g, r) = (f.bgra[o] as f64, f.bgra[o + 1] as f64, f.bgra[o + 2] as f64);
+                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                if luma < 30.0 {
+                    dark += 1;
+                }
+                if luma > 200.0 {
+                    bright += 1;
+                }
+                let mx = r.max(g).max(b);
+                let mn = r.min(g).min(b);
+                sat_sum += if mx > 0.0 { (mx - mn) / mx * 255.0 } else { 0.0 };
+            }
+        }
+        let n = (gw * gh) as f64;
+        let dark_f = dark as f64 / n;
+        if tvos {
+            return dark_f < 0.9;
+        }
+        dark_f < 0.98 && (sat_sum / n > 25.0 || bright as f64 / n > 0.05)
+    }
+}
+
+/// The names of [`Ring::stats`]'s values
+pub const STATS: [&str; 10] = ["submits", "superseded", "watchdog", "copied", "ready_at_submit", "wait_ns", "wait_max_ns", "copy_ns", "copy_max_ns", "pid"];
+
+/// The ring a tool reads when not given one: $SIMFB_RING_LINUX, which cli/lib/config.sh
+/// and `x86sim --phone` set to the device's ring, else the main phone's old fixed path
+pub fn default_path() -> PathBuf {
+    std::env::var_os("SIMFB_RING_LINUX").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/dev/shm/x86sim-a64-simfb.ring"))
+}
+
+/// The ring's newest frame, else the old framebuffer.bgra dump ({w, h, stride, seq} u32 +
+/// BGRA rows, which simfb still writes every 2 s) if written in the last 10 s (an old dump is a dead sim's, or another
+/// device's); None if neither. A frame from the dump has t_ns 0.
+pub fn latest_frame(ring: &Path, dump: &Path) -> Option<Frame> {
+    if let Some(f) = Ring::new(ring).latest() {
+        return Some(f);
+    }
+    let age = std::fs::metadata(dump).ok()?.modified().ok()?.elapsed().unwrap_or_default();
+    if age > Duration::from_secs(10) {
+        return None;
+    }
+    parse_dump(&std::fs::read(dump).ok()?)
+}
+
+/// A framebuffer.bgra dump's frame ({w, h, stride, seq} u32 + BGRA rows; the rows as far as the file has them)
+pub fn parse_dump(b: &[u8]) -> Option<Frame> {
+    if b.len() < 16 {
+        return None;
+    }
+    let (w, h, stride, seq) = (u32_at(b, 0), u32_at(b, 4), u32_at(b, 8), u32_at(b, 12));
+    let end = (16 + stride as usize * h as usize).min(b.len());
+    Some(Frame { w, h, stride, seq: seq as u64, t_ns: 0, bgra: b[16..end].to_vec() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Frame;
+
+    /// The header as the module doc and simfb.c lay it out
+    #[test]
+    fn layout_as_documented() {
+        use super::Ring;
+        let t = std::env::temp_dir().join(format!("x86sim-ring-{}", std::process::id()));
+        let (w, h, stride, nslots) = (3u32, 2u32, 16u32, 2u32);
+        let slot = stride * h;
+        let mut b = vec![0u8; 4096 + (slot * nslots) as usize];
+        b[0..4].copy_from_slice(b"SFBR");
+        for (o, v) in [(4usize, 2u32), (8, nslots), (12, slot), (16, w), (20, h), (24, stride)] {
+            b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[32..40].copy_from_slice(&7u64.to_le_bytes()); // seq
+        b[40..44].copy_from_slice(&1u32.to_le_bytes()); // latest slot
+        let o = 64 + 32; // slot 1's record
+        b[o..o + 8].copy_from_slice(&7u64.to_le_bytes());
+        b[o + 8..o + 16].copy_from_slice(&123u64.to_le_bytes());
+        for (k, v) in [(16usize, w), (20, h), (24, stride)] {
+            b[o + k..o + k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let px = 4096 + slot as usize;
+        b[px] = 0xab;
+        std::fs::write(&t, &b).unwrap();
+        let mut r = Ring::new(&t);
+        assert_eq!(r.size(), Some((3, 2)));
+        let f = r.latest().unwrap();
+        assert_eq!((f.w, f.h, f.stride, f.seq, f.t_ns, f.bgra.len(), f.bgra[0]), (3, 2, 16, 7, 123, 32, 0xab));
+        // a reader stamps want_ns (offset 48) about 3 s ahead
+        let want = u64::from_le_bytes(std::fs::read(&t).unwrap()[48..56].try_into().unwrap());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+        assert!(want > now && want < now + 4_000_000_000);
+        std::fs::remove_file(&t).unwrap();
+        let d = super::parse_dump(&[2, 0, 0, 0, 1, 0, 0, 0, 8, 0, 0, 0, 5, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]).unwrap();
+        assert_eq!((d.w, d.h, d.stride, d.seq, d.bgra.len()), (2, 1, 8, 5, 8));
+    }
+
+    fn decode(png: &[u8]) -> (u32, u32, Vec<u8>) {
+        let mut r = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        let mut buf = vec![0; r.output_buffer_size().unwrap()];
+        let info = r.next_frame(&mut buf).unwrap();
+        (info.width, info.height, buf[..info.buffer_size()].to_vec())
+    }
+
+    #[test]
+    fn png_upright_and_rotated() {
+        // 2x1 BGRA, stride 12 (padding): left pixel red, right pixel blue
+        let f = Frame { w: 2, h: 1, stride: 12, seq: 1, t_ns: 0, bgra: vec![0, 0, 255, 255, 255, 0, 0, 255, 9, 9, 9, 9] };
+        assert_eq!(decode(&f.png(0).unwrap()), (2, 1, vec![255, 0, 0, 0, 0, 255]));
+        // 270 (the viewer's convert): framebuffer x runs down the picture
+        assert_eq!(decode(&f.png(270).unwrap()), (1, 2, vec![255, 0, 0, 0, 0, 255]));
+        assert_eq!(decode(&f.png(90).unwrap()), (1, 2, vec![0, 0, 255, 255, 0, 0]));
+        assert_eq!(decode(&f.png(180).unwrap()), (2, 1, vec![0, 0, 255, 255, 0, 0]));
+    }
+
+    #[test]
+    fn reduce_as_pillow() {
+        // 3x1 grey 10, 21, 200 by 2: a full box (10+21 -> (31+1)>>1 = 16) and a partial one (200 alone), size rounded up
+        let f = Frame { w: 3, h: 1, stride: 12, seq: 1, t_ns: 0, bgra: [10u8, 21, 200].iter().flat_map(|&v| [v, v, v, 255]).collect() };
+        assert_eq!(decode(&f.png_reduced(0, 2).unwrap()), (2, 1, vec![16, 16, 16, 200, 200, 200]));
+        // 3x3 box: (sum + 4) * floor(2^32 / 2304 in float32) >> 24
+        let f = Frame {
+            w: 3,
+            h: 3,
+            stride: 12,
+            seq: 1,
+            t_ns: 0,
+            bgra: (0..9)
+                .flat_map(|i| {
+                    let v = [0u8, 255][i % 2];
+                    [v, v, v, 255]
+                })
+                .collect(),
+        };
+        assert_eq!(decode(&f.png_reduced(0, 3).unwrap()), (1, 1, vec![113, 113, 113]));
+    }
+}

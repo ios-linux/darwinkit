@@ -1,0 +1,15 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47373600739",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47373600739/artifacts/15861762378"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64, Xcode 27.2 build 27B52, iPhone 17 Pro, iOS 27.2 build 24B8117",
+  "ad_hoc_signature_verification_passed": true,
+  "boot_seconds": 137,
+  "install_seconds": 88,
+  "simctl_launch_deadline_seconds": 45,
+  "notification_diagnostics_collected": false,
+  "failure_class": "apple-simulator-launch-cli-timeout",
+  "notes": "The launch command timed out before the script reached the phase diagnostics. This attempt has no observed application startup or notification callback."
+}

@@ -1,0 +1,19 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447862892",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447862892/artifacts/15901835906",
+  "qualification": "verified",
+  "host": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2 build 24B8117",
+  "expected_test_exit": 65,
+  "test_case_seconds": 38.602,
+  "test_command_seconds": 99.34,
+  "job_occupancy_seconds": 760,
+  "screenshot": "evidence/screenshots/macos-27-2-xcuitest-failure-attachment.png",
+  "screenshot_observation": {
+    "test": "testFailureScreenshotAttachment",
+    "attachment": "Qualification-failure-screenshot",
+    "bytes": 80366,
+    "width": 1206,
+    "height": 2622,
+    "sha256": "9cd123be973dc423c7707135fb3a86da6b57fc56bee7ee4a7f269333b39fc48d"
+  }
+}

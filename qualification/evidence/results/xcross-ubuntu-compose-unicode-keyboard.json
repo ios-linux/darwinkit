@@ -1,0 +1,18 @@
+{
+  "run": "47339425584",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339425584/artifacts/15846426593",
+  "result": "verified",
+  "source_commit": "2fb71159a23da810744152bd2d68861227c57643",
+  "runner": "standard Ubuntu x86-64",
+  "xcross": "patched v2.1.3",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 (24B8117)",
+  "installed_binary": "arm64 iOS Simulator",
+  "native_input_route": "x86sim type --into",
+  "results": {
+    "typed": "Typed: Café Ω 中文",
+    "return_pressed": "Submitted: Café Ω 中文",
+    "no_focus_rejected": true
+  },
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-compose-unicode-submitted.png"
+}

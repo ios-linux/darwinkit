@@ -1,0 +1,9 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47359742138",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47359742138/artifacts/15854165806",
+  "result": "failed",
+  "host": "Standard macOS ARM64 with Xcode 27.2",
+  "build_started": false,
+  "launch_samples": 0,
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47360345642"
+}

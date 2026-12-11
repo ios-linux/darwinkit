@@ -1,0 +1,6 @@
+name: hello_pod
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: HelloPodPlugin

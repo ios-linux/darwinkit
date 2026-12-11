@@ -1,0 +1,104 @@
+{
+  "qualification": "verified",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47464984305",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47464984305/artifacts/15909621620",
+  "source_revision": "7559071aea22465195507b0a2606248445908d2a",
+  "fixture_source_manifest_sha256": "07ef8a168eb3caf6c09536b30852b520639cd1a3d2ef2af678a69be9856d572e",
+  "runner": "Standard macOS ARM64 with Xcode 27.2 build 27B52",
+  "runtime": "iOS 27.2 build 24B8117",
+  "compose": "1.9.3 with Material 3 version 1.9.0",
+  "automation_backend": "AXe 2.1.1 via authenticated ui-test-actions",
+  "job_occupancy_seconds": 1028,
+  "launch_to_startup_marker_seconds": 176,
+  "samples": [
+    {
+      "stage": "initial",
+      "labels": [
+        "Open Compose sheet",
+        "Sheet choices applied 0, dismissed 0"
+      ],
+      "action_to_native_state_ms": 2327.246,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.0,
+        "lower_background_color_fraction": 1.0,
+        "sha256": "8b10a83923c621f98b9cdba3912e04f0232050b7e4fb44dc51999b8137b9e2bd"
+      }
+    },
+    {
+      "stage": "open",
+      "labels": [
+        "Compose sheet choices",
+        "Apply sample"
+      ],
+      "action_to_native_state_ms": 5186.766,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.6583,
+        "lower_background_color_fraction": 0.0,
+        "sha256": "5f757b4e83950a8f3c252dfc0ddad7f498e4aefaa38d1740298481bb12ee6afc"
+      }
+    },
+    {
+      "stage": "apply",
+      "labels": [
+        "Open Compose sheet",
+        "Sheet choices applied 1, dismissed 0"
+      ],
+      "action_to_native_state_ms": 4973.837,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.0,
+        "lower_background_color_fraction": 1.0,
+        "sha256": "7f32abb3fedad5bdc4e60fc8f4715e10aef2fa67c82f3d91ddf10d2c8093ab43"
+      }
+    },
+    {
+      "stage": "reopen",
+      "labels": [
+        "Compose sheet choices",
+        "Apply sample"
+      ],
+      "action_to_native_state_ms": 5184.028,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.6583,
+        "lower_background_color_fraction": 0.0,
+        "sha256": "40afaff91ca9ac1f6bfa7c9ff218fc05eec59ef054de28cc0e8425b57faf11e8"
+      }
+    },
+    {
+      "stage": "dismiss",
+      "labels": [
+        "Open Compose sheet",
+        "Sheet choices applied 1, dismissed 1"
+      ],
+      "action_to_native_state_ms": 2773.35,
+      "frame": {
+        "size": [
+          393,
+          852
+        ],
+        "lower_panel_color_fraction": 0.0,
+        "lower_background_color_fraction": 1.0,
+        "sha256": "57880da84e355a5ef6a17e7b942f490b701a2893f785940e75e3a3f7c78324b3"
+      }
+    }
+  ],
+  "repository_screenshots": [
+    "evidence/screenshots/macos-27-2-compose-material-sheet-revised-open.png",
+    "evidence/screenshots/macos-27-2-compose-material-sheet-revised-dismissed.png"
+  ]
+}

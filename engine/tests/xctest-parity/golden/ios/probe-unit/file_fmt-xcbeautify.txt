@@ -1,0 +1,204 @@
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'ActivityAttachmentTests' started at <DATE>.
+    ✔ ActivityAttachmentTests testActivitiesAndAttachments] (<T> seconds)
+    ✖ ActivityAttachmentTests testAttachmentsOnFailure], failed - failure inside an activity
+Test Suite 'ActivityAttachmentTests' failed at <DATE>.
+Executed 2 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'AssertionTests' started at <DATE>.
+    ✔ AssertionTests testAllPass] (<T> seconds)
+    ✖ AssertionTests testFailureMessages], XCTAssertTrue failed
+    ✖ AssertionTests testFailureMessages], XCTAssertTrue failed - plain assert with message
+    ✖ AssertionTests testFailureMessages], XCTAssertTrue failed - true expected
+    ✖ AssertionTests testFailureMessages], XCTAssertFalse failed
+    ✖ AssertionTests testFailureMessages], XCTAssertNil failed: "7"
+    ✖ AssertionTests testFailureMessages], XCTAssertNil failed: "seven" - nil expected
+    ✖ AssertionTests testFailureMessages], XCTAssertNotNil failed
+    ✖ AssertionTests testFailureMessages], XCTAssertEqual failed: ("4") is not equal to ("5")
+    ✖ AssertionTests testFailureMessages], XCTAssertEqual failed: ("abc") is not equal to ("abd") - strings
+    ✖ AssertionTests testFailureMessages], XCTAssertEqual failed: ("[1, 2, 3]") is not equal to ("[1, 2, 4]")
+    ✖ AssertionTests testFailureMessages], XCTAssertEqualWithAccuracy failed: ("0.30000000000000004") is not equal to ("0.4") +/- ("0.0001")
+    ✖ AssertionTests testFailureMessages], XCTAssertNotEqual failed: ("3") is equal to ("3")
+    ✖ AssertionTests testFailureMessages], XCTAssertNotEqualWithAccuracy failed: ("1.0") is equal to ("1.05") +/- ("0.1")
+    ✖ AssertionTests testFailureMessages], XCTAssertGreaterThan failed: ("1") is not greater than ("2")
+    ✖ AssertionTests testFailureMessages], XCTAssertGreaterThanOrEqual failed: ("1") is less than ("2")
+    ✖ AssertionTests testFailureMessages], XCTAssertLessThan failed: ("2") is not less than ("1")
+    ✖ AssertionTests testFailureMessages], XCTAssertLessThanOrEqual failed: ("2") is greater than ("1")
+    ✖ AssertionTests testFailureMessages], XCTAssertThrowsError failed: did not throw an error
+    ✖ AssertionTests testFailureMessages], XCTAssertNoThrow failed: threw error "ProbeError(code: 2)"
+    ✖ AssertionTests testFailureMessages], XCTAssertIdentical failed: ("<NSObject: <ADDR>>") is not identical to ("<NSObject: <ADDR>>")
+    ✖ AssertionTests testFailureMessages], XCTAssertNotIdentical failed: ("<NSObject: <ADDR>>") is identical to ("<NSObject: <ADDR>>")
+    ✖ AssertionTests testFailureMessages], failed
+    ✖ AssertionTests testFailureMessages], failed - explicit failure ✓ ünïcödé
+    ✖ AssertionTests testFailureMessages], XCTAssertEqual failed: ("nil") is not equal to ("Optional(1)")
+    ✖ AssertionTests testFailureMessages], XCTUnwrap failed: expected non-nil value of type "String" - unwrap message
+    ✖ AssertionTests testStopsAfterFirstFailure], XCTAssertEqual failed: ("1") is not equal to ("2") - first
+    ✖ AssertionTests testThrows], failed: caught error: "ProbeError(code: 42)"
+    ✖ AssertionTests testThrowsNSError], failed: caught error: "Error Domain=ProbeDomain Code=7 "a described NSError" UserInfo={NSLocalizedDescription=a described NSError}"
+    ✖ AssertionTests testUncaughtObjCException], probe exception reason (NSInvalidArgumentException)
+Test Suite 'AssertionTests' failed at <DATE>.
+Executed 6 tests, with 29 failures (3 unexpected) in <T> (<T>) seconds
+Test Suite 'AsyncTests' started at <DATE>.
+    ✔ AsyncTests testAsyncPass] (<T> seconds)
+    ✖ AsyncTests testAsyncThrows], failed: caught error: "ProbeError(code: 11)"
+    ✔ AsyncTests testMainActor] (<T> seconds)
+Test Suite 'AsyncTests' failed at <DATE>.
+Executed 3 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Test Suite 'EnvironmentTests' started at <DATE>.
+    ✔ EnvironmentTests testEnvironment] (<T> seconds)
+Test Suite 'EnvironmentTests' passed at <DATE>.
+Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ExpectFailureTests' started at <DATE>.
+    ✔ ExpectFailureTests testExpectFailure] (<T> seconds)
+    ✔ ExpectFailureTests testExpectFailureBlock] (<T> seconds)
+    ✖ ExpectFailureTests testExpectFailureDisabled], failed - still a failure
+    ✖ ExpectFailureTests testExpectFailureMatcher], failed - this one is not
+    ✔ ExpectFailureTests testExpectFailureNonStrictNone] (<T> seconds)
+    ✖ ExpectFailureTests testExpectFailureStrictNone], Expected failure 'strict, none happens' but none recorded
+    ✔ ExpectFailureTests testExpectFailureThrown] (<T> seconds)
+Test Suite 'ExpectFailureTests' failed at <DATE>.
+Executed 7 tests, with 3 failures (1 unexpected) in <T> (<T>) seconds
+Test Suite 'ExpectationTests' started at <DATE>.
+    ✖ ExpectationTests testAsyncFulfillmentTimesOut], Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "async never".
+    ✔ ExpectationTests testAsyncFulfillment] (<T> seconds)
+    ✖ ExpectationTests testDarwinNotification], Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "Expect Darwin notification 'com.x86sim.probe.never'".
+    ✖ ExpectationTests testEnforceOrder], Failed due to expectation fulfilled in incorrect order: requires 'A', actually fulfilled 'B'.
+    ✔ ExpectationTests testFulfilled] (<T> seconds)
+    ✖ ExpectationTests testFulfillmentCount], Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "three times".
+    ✖ ExpectationTests testInvertedFails], Fulfilled inverted expectation "inverted but fulfilled".
+    ✔ ExpectationTests testInvertedPasses] (<T> seconds)
+    ✖ ExpectationTests testKVO], Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "Expect value of 'kvoValue' of -[ExpectationTests testKVO] to be '9'".
+    ✖ ExpectationTests testNotification], Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "Expect notification 'ProbeNever' from any object".
+    ✖ ExpectationTests testOverFulfill], API violation - multiple calls made to -[XCTestExpectation fulfill] for over fulfilled. (NSInternalInconsistencyException)
+    ✖ ExpectationTests testOverFulfill], Failed due to unwaited expectation 'over fulfilled'.
+    ✖ ExpectationTests testPredicate], Asynchronous wait failed: Exceeded timeout of 2 seconds, with unfulfilled expectations: "Expect predicate `count == 1` for object (
+    ✖ ExpectationTests testPredicate], Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "Expect predicate `count == 5` for object (
+    ✖ ExpectationTests testTimesOut], Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "never fulfilled".
+    ✖ ExpectationTests testTwoTimeOut], Asynchronous wait failed: Exceeded timeout of <T> seconds, with unfulfilled expectations: "first never", "second never".
+    ✔ ExpectationTests testWaiterResults] (<T> seconds)
+Test Suite 'ExpectationTests' failed at <DATE>.
+Executed 15 tests, with 13 failures (2 unexpected) in <T> (<T>) seconds
+Test Suite 'GatedTests' started at <DATE>.
+    ✔ GatedTests testAfterGated] (<T> seconds)
+    ✔ GatedTests testCrash] (<T> seconds)
+    ✔ GatedTests testFatalError] (<T> seconds)
+    ✔ GatedTests testFlaky] (<T> seconds)
+    ✔ GatedTests testHang] (<T> seconds)
+Test Suite 'GatedTests' passed at <DATE>.
+Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'IssueTests' started at <DATE>.
+    ✖ IssueTests testRecordIssue], custom issue
+    ✖ IssueTests testRecordSystemIssue], a system issue
+    ✖ IssueTests testRecordThrownErrorIssue], recorded as thrown
+Test Suite 'IssueTests' failed at <DATE>.
+Executed 3 tests, with 3 failures (2 unexpected) in <T> (<T>) seconds
+Test Suite 'LifecycleTests' started at <DATE>.
+    ✔ LifecycleTests testA] (<T> seconds)
+    ✔ LifecycleTests testB] (<T> seconds)
+    ✖ LifecycleTests testTeardownBlockFails], failed - failure in a teardown block
+Test Suite 'LifecycleTests' failed at <DATE>.
+Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ObserverTests' started at <DATE>.
+    ✖ ObserverTests testObserved], failed - seen by the observer
+    ✔ ObserverTests testObservedPass] (<T> seconds)
+Test Suite 'ObserverTests' failed at <DATE>.
+Executed 2 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'PerformanceTests' started at <DATE>.
+    ◷ PerformanceTests testMeasureDefault] measured (<T> seconds ±47.128% -- Time)
+    ✔ PerformanceTests testMeasureDefault] (<T> seconds)
+    ◷ PerformanceTests testMeasureManual] measured (0.000 s ±0.641% -- Clock Monotonic Time)
+    ✔ PerformanceTests testMeasureManual] (<T> seconds)
+    ◷ PerformanceTests testMeasureMetrics] measured (0.000 kB ±0.000% -- Disk Logical Writes)
+    ◷ PerformanceTests testMeasureMetrics] measured (0.000 s ±1.603% -- Clock Monotonic Time)
+    ◷ PerformanceTests testMeasureMetrics] measured (0.001 s ±3.373% -- CPU Time)
+    ◷ PerformanceTests testMeasureMetrics] measured (0.000 kB ±0.000% -- Memory Physical)
+    ◷ PerformanceTests testMeasureMetrics] measured (7193.853 kI ±0.502% -- CPU Instructions Retired)
+    ◷ PerformanceTests testMeasureMetrics] measured (46615.024 kB ±0.000% -- Memory Peak Physical)
+    ◷ PerformanceTests testMeasureMetrics] measured (2337.684 kC ±2.493% -- CPU Cycles)
+    ✔ PerformanceTests testMeasureMetrics] (<T> seconds)
+    ◷ PerformanceTests testMeasureMetricsLegacy] measured (<T> seconds ±52.235% -- Time)
+    ✔ PerformanceTests testMeasureMetricsLegacy] (<T> seconds)
+    ✔ PerformanceTests testSignpostMetric] (<T> seconds)
+Test Suite 'PerformanceTests' passed at <DATE>.
+Executed 5 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SkipInSetUpTests' started at <DATE>.
+    ⊘ SkipInSetUpTests testOne] (<T> seconds)
+    ⊘ SkipInSetUpTests testTwo] (<T> seconds)
+Test Suite 'SkipInSetUpTests' passed at <DATE>.
+Executed 2 tests, with 2 tests skipped and 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SkipTests' started at <DATE>.
+    ✖ SkipTests testSkipAfterFailure], failed - failed before skipping
+    ⊘ SkipTests testSkip] (<T> seconds)
+    ⊘ SkipTests testSkipIf] (<T> seconds)
+    ✔ SkipTests testSkipIfFalse] (<T> seconds)
+    ⊘ SkipTests testSkipNoMessage] (<T> seconds)
+    ⊘ SkipTests testSkipUnless] (<T> seconds)
+Test Suite 'SkipTests' failed at <DATE>.
+Executed 6 tests, with 5 tests skipped and 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' failed at <DATE>.
+Executed 60 tests, with 7 tests skipped and 53 failures (9 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 60 tests, with 7 tests skipped and 53 failures (9 unexpected) in <T> (<T>) seconds
+Test run started.
+Suite "Basics" started
+Suite Attachments failed after <T> seconds with 1 issue(s)
+Suite Attachments started
+Suite Confirmations failed after <T> seconds with 2 issue(s)
+    ✖ cartesian(s:n:) with 4 test cases (<T> seconds) 1 issue(s)
+    ✖ even(n:) with 4 test cases (<T> seconds) 2 issue(s)
+    ✖ expectFails() (<T> seconds) 5 issue(s)
+    [!]  Test flavors(f:) recorded an issue with 1 argument(s)
+    ✖ flavors(f:) with 3 test cases (<T> seconds) 1 issue(s)
+    ✖ issueRecord() (<T> seconds) 2 issue(s)
+    ✖ neverConfirmed() (<T> seconds) 1 issue(s)
+    ✖ requireFails() (<T> seconds) 1 issue(s)
+    ✖ underConfirmed() (<T> seconds) 1 issue(s)
+    [!]  Test zipped(s:n:) recorded an issue with 2 argument(s)
+    ✖ zipped(s:n:) with 2 test cases (<T> seconds) 1 issue(s)
+Suite Confirmations started
+Suite KnownIssues started
+Suite Nested passed after <T> seconds
+Suite Nested started
+Suite Parameterized failed after <T> seconds with 5 issue(s)
+Suite Parameterized started
+Suite Scoped passed after <T> seconds
+    ✔ asyncPasses() (<T> seconds)
+    ✔ insideScope() (<T> seconds)
+    ✔ withTimeLimit() (<T> seconds)
+Suite Scoped started
+Suite Serialized passed after <T> seconds
+    ✔ inner() (<T> seconds)
+    ✔ second() (<T> seconds)
+Suite Serialized started
+    ⊘ conditionallyOff() skipped (condition false)
+    ✔ freeFunction() (<T> seconds)
+    [!]  Test expectFails() recorded an issue at SwiftTestingProbe.swift:29:9: Expectation failed: a + b == 6
+    [!]  Test freeFunctionFails() recorded an issue at SwiftTestingProbe.swift:155:34: Expectation failed: ProbeLogic.ratio(1, 0) == 0
+    [!]  Test knownMatching() recorded an issue at SwiftTestingProbe.swift:104:25: Issue recorded
+    [!]  Test knownNotRecorded() recorded an issue at SwiftTestingProbe.swift:99:23: Known issue was not recorded
+    [!]  Test requireBool() recorded an issue at SwiftTestingProbe.swift:44:13: Expectation failed: 1 > 2
+    [!]  Test attachAndFail() recorded an issue at SwiftTestingProbe.swift:149:21: Issue recorded
+    [!]  Test expectFails() recorded an issue at SwiftTestingProbe.swift:30:9: Expectation failed: ProbeLogic.words("a b c").count == 2
+    ✔ conditionallyOn() (<T> seconds)
+    ✔ currentTest() (<T> seconds)
+    ✔ knownIntermittent() (<T> seconds)
+    [!]  Test expectFails() recorded an issue at SwiftTestingProbe.swift:31:9: Expectation failed: Point(x: 1, y: 2) == Point(x: 1, y: 3)
+    [!]  Test expectThrows() recorded an issue at SwiftTestingProbe.swift:50:9: Expectation failed: an error was expected but none was thrown
+    [!]  Test issueRecord() recorded an issue at SwiftTestingProbe.swift:57:21: Issue recorded
+    ✖ knownNotRecorded() (<T> seconds) 1 issue(s)
+    [!]  Test neverConfirmed() recorded an issue at SwiftTestingProbe.swift:119:27: Confirmation was confirmed 1 time, but expected to be confirmed 0 times
+    ✖ requireBool() (<T> seconds) 1 issue(s)
+    [!]  Test throwsError() recorded an issue at SwiftTestingProbe.swift:54:6: Caught error: ProbeError(code: 21)
+    [!]  Test underConfirmed() recorded an issue at SwiftTestingProbe.swift:116:27: Confirmation was confirmed 1 time, but expected to be confirmed 3 times
+    ✔ "A display name" (<T> seconds)
+    ✔ attachText() (<T> seconds)
+    ✔ passes() (<T> seconds)
+    ✔ tagged() (<T> seconds)
+    ✔ withBug() (<T> seconds)
+    ✖ attachAndFail() (<T> seconds) 1 issue(s)
+    [!]  Test expectFails() recorded an issue at SwiftTestingProbe.swift:32:9: Expectation failed: [1, 2, 3].contains(4)
+    [!]  Test expectFails() recorded an issue at SwiftTestingProbe.swift:34:9: Expectation failed: o != nil
+    ✖ freeFunctionFails() (<T> seconds) 1 issue(s)
+    [!]  Test issueRecord() recorded an issue at SwiftTestingProbe.swift:58:21: Caught error: ProbeError(code: 22)
+Test session results: <W>/R.xcresult
+Testing started

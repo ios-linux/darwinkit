@@ -1,0 +1,20 @@
+{
+  "run": "47330430060",
+  "source_commit": "f177d541748556087b22124a3856adcadb4eec90",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47330430060/artifacts/15841885539",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "0.11.0",
+  "result": "verified",
+  "binary_platform_before_and_after_install": "arm64 iOS Simulator",
+  "route": "software-targeted via x86sim type --into and a native AX reference",
+  "native_accessibility_id": "keyboard-input",
+  "native_focus_verified_twice": true,
+  "xcross_app_build_seconds": 491.38,
+  "home_wait_seconds": 222.22,
+  "results": {
+    "typed": "Typed: Synthetic sample",
+    "return_pressed": "Submitted: Synthetic sample",
+    "no_focus_rejected": true
+  },
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-compose-keyboard-submitted.png"
+}

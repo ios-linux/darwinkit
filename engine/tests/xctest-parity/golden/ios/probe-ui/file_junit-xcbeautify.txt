@@ -1,0 +1,58 @@
+<testsuites name="All tests" tests="30" failures="12">
+    <testsuite name="-[ProbeUITests" tests="30" failures="12">
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testAccessibilityAudit]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:313 - Contrast nearly passed" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testAccessibilityAudit]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:313 - Contrast nearly passed" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testAccessibilityAudit]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:313 - Contrast failed" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testAccessibilityAudit]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:313 - Contrast failed" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testAppearanceAndLocation]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testOrientationAndHome]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:294 - XCTAssertEqual failed: (&quot;XCUIApplicationState(rawValue: 4)&quot;) is not equal to (&quot;XCUIApplicationState(rawValue: 3)&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testOrientationAndHome]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:296 - XCTAssertEqual failed: (&quot;XCUIApplicationState(rawValue: 3)&quot;) is not equal to (&quot;XCUIApplicationState(rawValue: 4)&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIDeviceTests testScreenshots]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testActivitiesAroundActions]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:266 - XCTAssertEqual failed: (&quot;Count: 2&quot;) is not equal to (&quot;Count: 3&quot;) - deliberate UI failure in an activity" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testAlertsAndSheets]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testControls]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:164 - Failed to get matching snapshot: No matches found for first query match sequence: `Descendants matching type StaticText` -&gt; `Elements matching predicate &apos;label BEGINSWITH &quot;Steps&quot;&apos;`, given input App element pid <PID>" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testCoordinatesAndDrag]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testNavigation]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testPermissionPrompt]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testPickerWheel]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testPinchAndRotate]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testScrollList]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testTapsAndGestures]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testTyping]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIInteractionTests testWebView]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UILaunchTests testLaunchPerformance]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UILaunchTests testLaunchStateTerminate]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:27 - XCTAssertEqual failed: (&quot;XCUIApplicationState(rawValue: 4)&quot;) is not equal to (&quot;XCUIApplicationState(rawValue: 1)&quot;)" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UILaunchTests testOtherApps]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UILaunchTests testRelaunchKeepsNothing]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testDebugDescription]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testMultipleMatchesFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:106 - Failed to get matching snapshot: Find single matching element. Multiple matching elements found for &lt;XCUIElementQuery: <ADDR>&gt;." />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testNoMatchFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:100 - Failed to tap &quot;noSuchButton&quot; Button: No matches found for Elements matching predicate &apos;&quot;noSuchButton&quot; IN identifiers&apos; from input {(" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testQueriesAndProperties]" time="<T>" />
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testWaitFails]">
+            <failure message="<SRC>/ProbeUITests/UIProbe.swift:124 - XCTAssertTrue failed - element never shows" />
+        </testcase>
+        <testcase classname="-[ProbeUITests" name="UIQueryTests testWaits]" time="<T>" />
+    </testsuite>
+</testsuites>

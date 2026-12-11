@@ -1,0 +1,52 @@
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoTests.xctest' started at <DATE>.
+Test Suite 'CalcTests' started at <DATE>.
+    ✔ CalcTests testAdd] (<T> seconds)
+    ✔ CalcTests testAsyncExpectation] (<T> seconds)
+    ✖ CalcTests testDeliberateFailure], XCTAssertEqual failed: ("4") is not equal to ("5") - deliberate failure
+    ✔ CalcTests testGreeting] (<T> seconds)
+    ⊘ CalcTests testSkipped] (<T> seconds)
+Test Suite 'CalcTests' failed at <DATE>.
+Executed 5 tests, with 1 test skipped and 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'HostTests' started at <DATE>.
+    ✖ HostTests testDeliberateThrow], failed: caught error: "Oops()"
+    ✔ HostTests testRunsInsideHostApp] (<T> seconds)
+Test Suite 'HostTests' failed at <DATE>.
+Executed 2 tests, with 1 failure (1 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoTests.xctest' failed at <DATE>.
+Executed 7 tests, with 1 test skipped and 2 failures (1 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 7 tests, with 1 test skipped and 2 failures (1 unexpected) in <T> (<T>) seconds
+Suite LateSwiftTests started
+Test run started.
+    ✔ completesQuickly() (<T> seconds)
+Suite LateSwiftTests failed after <T> seconds with 1 issue(s)
+    ✖ failsAfterTwentyFiveSeconds() (<T> seconds) 1 issue(s)
+    [!]  Test failsAfterTwentyFiveSeconds() recorded an issue at LateSwiftTests.swift:13:21: Issue recorded
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+    ✖ LogicTests testDeliberateFailure], XCTAssertTrue failed - deliberate logic failure
+    ✔ LogicTests testNoHostApp] (<T> seconds)
+    ✔ LogicTests testSort] (<T> seconds)
+    ✔ LogicTests testString] (<T> seconds)
+Test Suite 'LogicTests' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoUITests.xctest' started at <DATE>.
+Test Suite 'XCTestDemoUITests' started at <DATE>.
+    ✖ XCTestDemoUITests testDeliberateUIFailure], XCTAssertTrue failed - deliberate UI failure
+    ✔ XCTestDemoUITests testIncrement] (<T> seconds)
+    ✖ XCTestDemoUITests testTypeName], Failed to synthesize event: Neither element nor any descendant has keyboard focus. Event dispatch snapshot: TextField, {{2.0, 191.5}, {204.0, 52.5}}, identifier: 'nameField', placeholderValue: 'Name', value: Name
+Test Suite 'XCTestDemoUITests' failed at <DATE>.
+Executed 3 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoUITests.xctest' failed at <DATE>.
+Executed 3 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+Executed 3 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

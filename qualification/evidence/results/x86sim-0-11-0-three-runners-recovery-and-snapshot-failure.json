@@ -1,0 +1,39 @@
+{
+  "run": "47327350380",
+  "result": "partial",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47327350380/artifacts/15837903173",
+  "source_commit": "88313a67f6c195db544dbce30fe49c1c8ce81665",
+  "x86sim": "0.11.0",
+  "ios": "27.2 (24B8117)",
+  "runner": "Three GitHub-hosted standard Ubuntu 24.04 x86-64 jobs",
+  "successful_intervals": [
+    {
+      "earliest_start_utc": "2026-12-04T11:59:18+00:00",
+      "started_utc": "2026-12-04T11:59:18.050924+00:00",
+      "finished_utc": "2026-12-04T11:59:18.402924+00:00",
+      "tap_seconds": 0.243,
+      "screenshot_seconds": 0.1085
+    },
+    {
+      "earliest_start_utc": "2026-12-04T11:59:18+00:00",
+      "started_utc": "2026-12-04T11:59:18.299711+00:00",
+      "finished_utc": "2026-12-04T11:59:21.519632+00:00",
+      "tap_seconds": 2.842,
+      "screenshot_seconds": 0.3771
+    }
+  ],
+  "overlap_seconds": 0.103213,
+  "completed_recovery": {
+    "start_utc": "2026-12-04T11:57:52.316481+00:00",
+    "ready_utc": "2026-12-04T11:57:54.581897+00:00",
+    "recovered_count": 0
+  },
+  "failed_slot": {
+    "slot": 3,
+    "operation": "tree.snapshot",
+    "http_status": 503,
+    "app_state": "installed, not running",
+    "last_exit": "SIGKILL",
+    "last_exit_utc": "2026-12-04T11:58:22.835411+00:00"
+  }
+}

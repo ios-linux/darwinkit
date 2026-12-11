@@ -1,0 +1,50 @@
+{
+  "xcode": {
+    "version": "27.2",
+    "build": "27B52",
+    "runner": "xcode-27 ARM64"
+  },
+  "sdks_reported": {
+    "iphoneos": "27.2",
+    "iphonesimulator": "27.2",
+    "macosx": "27.2"
+  },
+  "anonymous_archive_request": {
+    "runner": "ubuntu-24.04 x86-64",
+    "http_status": 302,
+    "location": "https://developer.apple.com/unauthorized/"
+  },
+  "simulator_package": {
+    "filename": "XcodeSystemResources.pkg",
+    "size_bytes": 152235308,
+    "sha256": "435531105e32242f2603518686161f27f637d521ceaa0f7931afc5cec1ea5db9",
+    "signature": "signed Apple Software",
+    "macos_expand_seconds": 2.43,
+    "iphoneos_items": {
+      "SimulatorHID": 171200,
+      "CoreSimulatorBridge": 397312,
+      "com.apple.CoreSimulator.bridge.plist": 811
+    }
+  },
+  "ubuntu_extractor": {
+    "tool": "x86Sim v0.10.2",
+    "status": "verified",
+    "private_run": "https://github.com/ios-linux/ios-linux-private-ci/actions/runs/47260205094",
+    "coresimulator_version": "1174.21",
+    "files": 192,
+    "wall_seconds": 2.45,
+    "transfer_artifact_deleted": true
+  },
+  "first_private_runtime_attempt": {
+    "runner": "ubuntu-24.04 x86-64",
+    "initial_free_gib": 13,
+    "memory_mib": 7932,
+    "failure_stage": "runtime decryption",
+    "failure": "no space left on device",
+    "wall_seconds": 175.12
+  },
+  "sdk_transfer": {
+    "archive_bytes": 222162634,
+    "private_run": "https://github.com/ios-linux/ios-linux-private-ci/actions/runs/47260519295"
+  }
+}

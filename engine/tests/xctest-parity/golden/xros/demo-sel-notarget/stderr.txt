@@ -1,0 +1,1 @@
+xcodebuild: error: Failed to build project XCTestDemo with scheme XCTestDemo.: Tests in the target “NoSuchTarget” can’t be run because “NoSuchTarget” isn’t a member of the specified test plan or scheme.

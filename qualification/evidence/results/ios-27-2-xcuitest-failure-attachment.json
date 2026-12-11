@@ -1,0 +1,34 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47448114086",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47448114086/artifacts/15902424396",
+  "qualification": "verified",
+  "runtime": "iOS 27.2 build 24B8117 on an iPhone 17 Pro simulator",
+  "identical_source_manifests": true,
+  "source_manifest_sha256": "531640747c1473747049d26160a3de90b33f6a63ad924bc7e9127561e0bba982",
+  "test": "testFailureScreenshotAttachment",
+  "assertion": "QUALIFICATION_SCREENSHOT_EXPECTED_FAILURE",
+  "attachment": "Qualification-failure-screenshot",
+  "ubuntu": {
+    "host": "Standard Ubuntu 24.04 x86-64 with x86Sim v0.11.0 and software compositing",
+    "compiler": "x86Sim Swift Build stand-in for xcodebuild",
+    "build_seconds": 46.27,
+    "test_expected_exit": 1,
+    "test_case_seconds": 20.178,
+    "test_command_seconds": 102.19,
+    "job_occupancy_seconds": 1728,
+    "junit_exact_assertion_verified": true,
+    "xcresult_root_verified": true,
+    "screenshot": "evidence/screenshots/ubuntu-27-2-xcuitest-failure-attachment.png",
+    "attachment_type": "public.png",
+    "attachment_width": 804,
+    "attachment_height": 1748,
+    "attachment_bytes": 45038,
+    "attachment_sha256": "019e0651f9c2b57ce3e084176e174598a12e7c815e2f25f761bf22d6dcecdf0d"
+  },
+  "macos": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447862892",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447862892/artifacts/15901835906",
+    "record": "evidence/results/macos-27-2-xcuitest-failure-attachment.json"
+  },
+  "scope": "Both hosts retained the named native application screenshot after the selected case failed. The Ubuntu PNG came from the x86Sim native result, and its dimensions match the observed guest framebuffer. The Apple result was exported using xcresulttool. This trial did not export the Ubuntu attachment using Apple's xcresulttool or compare pixel parity."
+}

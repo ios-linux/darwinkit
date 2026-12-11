@@ -1,0 +1,13 @@
+{
+  "run": "47292533473",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "native_uikit_state_written": true,
+  "stop_output": "stopped",
+  "clone_attempts_rejected": 20,
+  "clone_rejection": "stop the device first: it is running, starting or stopping (as simctl: Unable to clone in current state: Booted)",
+  "limits_after_retries": { "devices": 0, "running": [], "starting": [], "can_boot": true },
+  "erase_executed": false,
+  "next_change": "Report the process names and states that still identify the stopped fixture device in the pinned lifecycle guard."
+}

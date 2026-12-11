@@ -1,0 +1,16 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:XCTestDemoLogicTests" -parallel-testing-enabled YES
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started
+Test suite 'LogicTests' started on 'Clone 1 of xctp-iphone - xctest (<PID>)'
+Test case 'LogicTests.testDeliberateFailure()' failed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test case 'LogicTests.testNoHostApp()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test case 'LogicTests.testSort()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)
+Test case 'LogicTests.testString()' passed on 'Clone 1 of xctp-iphone - xctest (<PID>)' (<T> seconds)

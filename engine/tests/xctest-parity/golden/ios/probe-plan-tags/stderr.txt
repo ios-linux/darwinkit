@@ -1,0 +1,20 @@
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> elapsed -- Testing started completed.
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- start
+<DATE> xcodebuild[<PID>:<TID>] [MT] IDETestOperationsObserverDebug: <T> sec, +<T> sec -- end
+Failing tests:
+	BasicsSuite.expectThrows()
+	BasicsSuite.expectThrows()
+	BasicsSuite.throwsError()
+	BasicsSuite.requireFails()
+	BasicsSuite.expectFails()
+	BasicsSuite.expectFails()
+	BasicsSuite.expectFails()
+	BasicsSuite.expectFails()
+	BasicsSuite.expectFails()
+	BasicsSuite.requireBool()
+	BasicsSuite.issueRecord()
+	BasicsSuite.issueRecord()
+	LogicProbe.testFails()
+
+** TEST EXECUTE FAILED **
+

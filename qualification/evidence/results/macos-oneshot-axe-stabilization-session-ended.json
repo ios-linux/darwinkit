@@ -1,0 +1,145 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47396319728",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47396319728/artifacts/15873439358",
+  "qualification": "failed",
+  "observed_idle_samples": 0,
+  "failure": "Native stabilization did not complete because the authenticated session ended.",
+  "matched_preflight_samples": 1,
+  "http_504_observations": 6,
+  "max_host_load_1m": 605.6630859375,
+  "samples": [
+    {
+      "matched": true,
+      "elapsed_seconds": 0.928,
+      "observation_seconds": 0.926,
+      "host_load_1m": 377.3349609375,
+      "consecutive": 1
+    },
+    {
+      "matched": false,
+      "error_code": "driver_timeout",
+      "error_status": 504,
+      "elapsed_seconds": 39.337,
+      "observation_seconds": 19.194,
+      "host_load_1m": 359.70849609375,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "driver_timeout",
+      "error_status": 504,
+      "elapsed_seconds": 59.899,
+      "observation_seconds": 19.512,
+      "host_load_1m": 396.0400390625,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "driver_timeout",
+      "error_status": 504,
+      "elapsed_seconds": 82.874,
+      "observation_seconds": 22.008,
+      "host_load_1m": 449.50341796875,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "driver_timeout",
+      "error_status": 504,
+      "elapsed_seconds": 104.561,
+      "observation_seconds": 21.677,
+      "host_load_1m": 495.3896484375,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "driver_timeout",
+      "error_status": 504,
+      "elapsed_seconds": 126.452,
+      "observation_seconds": 21.89,
+      "host_load_1m": 539.8896484375,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "driver_timeout",
+      "error_status": 504,
+      "elapsed_seconds": 150.833,
+      "observation_seconds": 24.381,
+      "host_load_1m": 585.12255859375,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "session_ended",
+      "error_status": 410,
+      "elapsed_seconds": 151.928,
+      "observation_seconds": 0.492,
+      "host_load_1m": 585.12255859375,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "action_outcome_unknown",
+      "error_status": null,
+      "elapsed_seconds": 171.602,
+      "observation_seconds": 0.023,
+      "host_load_1m": 605.6630859375,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "action_outcome_unknown",
+      "error_status": null,
+      "elapsed_seconds": 191.77,
+      "observation_seconds": 0.037,
+      "host_load_1m": 559.47412109375,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "action_outcome_unknown",
+      "error_status": null,
+      "elapsed_seconds": 211.891,
+      "observation_seconds": 0.007,
+      "host_load_1m": 523.49951171875,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "action_outcome_unknown",
+      "error_status": null,
+      "elapsed_seconds": 232.127,
+      "observation_seconds": 0.073,
+      "host_load_1m": 508.779296875,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "action_outcome_unknown",
+      "error_status": null,
+      "elapsed_seconds": 252.269,
+      "observation_seconds": 0.053,
+      "host_load_1m": 538.98828125,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "action_outcome_unknown",
+      "error_status": null,
+      "elapsed_seconds": 272.369,
+      "observation_seconds": 0.036,
+      "host_load_1m": 563.7626953125,
+      "consecutive": 0
+    },
+    {
+      "matched": false,
+      "error_code": "action_outcome_unknown",
+      "error_status": null,
+      "elapsed_seconds": 292.465,
+      "observation_seconds": 0.004,
+      "host_load_1m": 578.28955078125,
+      "consecutive": 0
+    }
+  ]
+}

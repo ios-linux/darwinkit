@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim limits device NAME --json`: a device's own caps (empty: the host-wide default)",
+  "properties": {
+    "limits": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "mem_max, cpu_quota, cpu_weight, io_max, io_iops",
+      "type": "object"
+    },
+    "phone": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "phone",
+    "limits"
+  ],
+  "title": "DeviceLimits",
+  "type": "object"
+}

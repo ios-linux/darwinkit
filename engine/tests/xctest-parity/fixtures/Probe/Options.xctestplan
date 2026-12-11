@@ -1,0 +1,58 @@
+{
+  "configurations": [
+    {
+      "id": "B2B2B2B2-0000-4000-8000-000000000005",
+      "name": "Test Scheme Action",
+      "options": {}
+    }
+  ],
+  "defaultOptions": {
+    "codeCoverage": {
+      "targets": [
+        {
+          "containerPath": "container:Probe.xcodeproj",
+          "identifier": "0000B2000000000000000007",
+          "name": "Probe"
+        }
+      ]
+    },
+    "defaultTestExecutionTimeAllowance": 120,
+    "environmentVariableEntries": [
+      {
+        "key": "PROBE_MODE",
+        "value": "flaky"
+      }
+    ],
+    "maximumTestRepetitions": 2,
+    "testExecutionOrdering": "random",
+    "testRepetitionMode": "retryOnFailure",
+    "testTimeoutsEnabled": true,
+    "uiTestingScreenshotsLifetime": "keepNever",
+    "userAttachmentLifetime": "keepAlways"
+  },
+  "testTargets": [
+    {
+      "skippedTests": [
+        "LogicProbe/testSlowish()"
+      ],
+      "target": {
+        "containerPath": "container:Probe.xcodeproj",
+        "identifier": "0000B200000000000000001D",
+        "name": "ProbeLogicTests"
+      }
+    },
+    {
+      "selectedTests": [
+        "AssertionTests/testAllPass()",
+        "SkipTests",
+        "GatedTests/testFlaky()"
+      ],
+      "target": {
+        "containerPath": "container:Probe.xcodeproj",
+        "identifier": "0000B2000000000000000012",
+        "name": "ProbeTests"
+      }
+    }
+  ],
+  "version": 1
+}

@@ -1,0 +1,12 @@
+{
+  "link-evidence-ubuntu-24.04": [
+    "device-arm64.macho arm64 platform=2 sha256=30b1390ae997f98baa96b1ae9cd857ac4565e231012242fe962dd7704474f45b",
+    "simulator-arm64.macho arm64 platform=7 sha256=428db459dfce90679c0b3f6479ce049debb6150bace38b028374f21e4b9f3e38",
+    "simulator-x86_64.macho x86_64 platform=7 sha256=ca353f748e4788138816283209644c9e7e8c328f1c22ae30454000990e60503b"
+  ],
+  "link-evidence-ubuntu-24.04-arm": [
+    "device-arm64.macho arm64 platform=2 sha256=30b1390ae997f98baa96b1ae9cd857ac4565e231012242fe962dd7704474f45b",
+    "simulator-arm64.macho arm64 platform=7 sha256=428db459dfce90679c0b3f6479ce049debb6150bace38b028374f21e4b9f3e38",
+    "simulator-x86_64.macho x86_64 platform=7 sha256=ca353f748e4788138816283209644c9e7e8c328f1c22ae30454000990e60503b"
+  ]
+}

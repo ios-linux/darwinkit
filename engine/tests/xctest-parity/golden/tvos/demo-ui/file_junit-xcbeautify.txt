@@ -1,0 +1,9 @@
+<testsuites name="All tests" tests="3" failures="1">
+    <testsuite name="-[XCTestDemoUITests" tests="3" failures="1">
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testDeliberateUIFailure]">
+            <failure message="<SRC>/XCTestDemoUITests/XCTestDemoUITests.swift:49 - XCTAssertTrue failed - deliberate UI failure" />
+        </testcase>
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testIncrement]" time="<T>" />
+        <testcase classname="-[XCTestDemoUITests" name="XCTestDemoUITests testTypeName]" time="<T>" />
+    </testsuite>
+</testsuites>

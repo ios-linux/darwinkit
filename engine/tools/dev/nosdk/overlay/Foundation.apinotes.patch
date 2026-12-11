@@ -1,0 +1,37 @@
+--- a/Foundation.apinotes
++++ b/Foundation.apinotes
+@@ -1,5 +1,7 @@
+ Name: Foundation
+ Classes:
++- Name: NSData
++  SwiftBridge: Data
+ - Name: NSArray
+   SwiftBridge: Swift.Array
+   SwiftImportAsNonGeneric: true
+@@ -231,6 +233,26 @@
+ - Name: NSProgressReporting
+   SwiftName: ProgressReporting
+ Tags:
++- Name: NSDataReadingOptions
++  SwiftName: NSData.ReadingOptions
++- Name: NSDataWritingOptions
++  SwiftName: NSData.WritingOptions
++- Name: NSDataSearchOptions
++  SwiftName: NSData.SearchOptions
++- Name: NSDataBase64EncodingOptions
++  SwiftName: NSData.Base64EncodingOptions
++- Name: NSDataBase64DecodingOptions
++  SwiftName: NSData.Base64DecodingOptions
++- Name: NSStringCompareOptions
++  SwiftName: NSString.CompareOptions
++- Name: NSStringEnumerationOptions
++  SwiftName: NSString.EnumerationOptions
++- Name: NSStringEncodingConversionOptions
++  SwiftName: NSString.EncodingConversionOptions
++- Name: NSURLBookmarkCreationOptions
++  SwiftName: NSURL.BookmarkCreationOptions
++- Name: NSURLBookmarkResolutionOptions
++  SwiftName: NSURL.BookmarkResolutionOptions
+ - Name: NSByteCountFormatterCountStyle
+   SwiftName: ByteCountFormatter.CountStyle
+ - Name: NSCalendarUnit

@@ -1,0 +1,57 @@
+name: Ubuntu SDK-free final Mach-O link
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  link:
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Link original C for three iOS targets
+        run: |
+          evidence="$RUNNER_TEMP/link-evidence"
+          mkdir -p "$evidence"
+          exec > >(tee "$evidence/link.log") 2>&1
+          set -x
+          uname -sm
+          printf 'commit=%s\nimage=%s\n' "$GITHUB_SHA" "${ImageVersion:-unknown}"
+          clang-18 --version
+          bash scripts/setup/xtool-linker.sh "$RUNNER_TEMP/xtool-tools"
+          linker="$RUNNER_TEMP/xtool-tools/bin/ld64.lld"
+          result=0
+          "$linker" --version
+          sha256sum "$linker" fixtures/freestanding/Probe.c
+          for variant in device-arm64 simulator-arm64 simulator-x86_64; do
+            case "$variant" in
+              device-arm64) arch=arm64; platform=ios; triple=arm64-apple-ios17.0; code=2 ;;
+              simulator-arm64) arch=arm64; platform=ios-simulator; triple=arm64-apple-ios17.0-simulator; code=7 ;;
+              simulator-x86_64) arch=x86_64; platform=ios-simulator; triple=x86_64-apple-ios17.0-simulator; code=7 ;;
+            esac
+            clang-18 -target "$triple" -nostdinc -ffreestanding -fno-stack-protector \
+              -c fixtures/freestanding/Probe.c -o "$RUNNER_TEMP/probe.o"
+            llvm-nm-18 "$RUNNER_TEMP/probe.o"
+            if ! /usr/bin/time -v "$linker" -arch "$arch" -platform_version "$platform" 17.0 17.0 \
+              -e _main -o "$evidence/$variant.macho" "$RUNNER_TEMP/probe.o"; then
+              result=1
+              continue
+            fi
+            python3 scripts/provenance/verify-freestanding.py "$evidence/$variant.macho" "$arch" "$code"
+          done
+          exit "$result"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: link-evidence-${{ matrix.host }}
+          path: ${{ runner.temp }}/link-evidence
+          if-no-files-found: error

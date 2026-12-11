@@ -1,0 +1,12 @@
+{
+  "run": "47293014333",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "secure_only": true,
+  "simulator_component_handoff": "verified",
+  "xtool_sdk_extraction": "Skipped by the earlier workflow condition",
+  "xtool_build_started": false,
+  "authenticated_secure_assertions_executed": false,
+  "next_change": "Extract the Xcode SDK when either the xtool app or secure-field input is enabled."
+}

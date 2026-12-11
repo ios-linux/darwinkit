@@ -1,0 +1,21 @@
+{
+  "qualification": "partial",
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47468860421",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47468860421/artifacts/15910349622",
+  "runner": "Standard Ubuntu 24.04 x86-64 with x86Sim v0.11.0 and iOS 27.2",
+  "configured_identifier_override": false,
+  "runtime_focus": {
+    "native_app_identity_verified_on_focus_connection": true,
+    "native_before_text_input": false,
+    "native_focused_kind": "securefield",
+    "tap_to_native_focus_ms": 3203.127,
+    "native_value_is_masked": true,
+    "seeded_utf8_byte_count": 20,
+    "authenticated_tree_value_absent": true,
+    "authenticated_password_nodes_after_focus": 1
+  },
+  "failure_class": "native-focus-mapping-changed-during-diagnostic",
+  "terminal_error": "The device or native secure responder changed during the observation",
+  "authenticated_text_rejection_verified": false,
+  "plain_sibling_verified": false
+}

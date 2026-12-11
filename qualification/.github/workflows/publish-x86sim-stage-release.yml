@@ -1,0 +1,63 @@
+name: Stage x86Sim CI AppImage for Public Release Mirror
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: Immutable GHCR x86Sim CI AppImage ref (@sha256:...)
+        type: string
+        required: true
+      stage_tag:
+        description: Temporary staging prerelease tag on ios-linux/ios-linux-qualification
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  stage-release:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Pull GHCR AppImage, verify SHA-256, and upload staging prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_REF: ${{ inputs.image_ref }}
+          STAGE_TAG: ${{ inputs.stage_tag }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/stage-x86sim"
+          mkdir -p "$work"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io || true' EXIT
+          oras pull -o "$work" "$IMAGE_REF"
+          oras logout ghcr.io || true
+          trap - EXIT
+
+          cd "$work"
+          appimage=$(ls -1 x86sim-*.AppImage | head -n 1)
+          test -s "$appimage"
+          sha256sum "$appimage" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          sha=$(awk '{print $1}' SHA256SUMS)
+          echo "APPIMAGE=$appimage"
+          echo "SHA256=$sha"
+          ls -lh "$appimage" SHA256SUMS
+
+          if gh release view "$STAGE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$STAGE_TAG" -R "$GITHUB_REPOSITORY" --clobber "$appimage" SHA256SUMS
+          else
+            gh release create "$STAGE_TAG" -R "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "Staging mirror ${STAGE_TAG}" \
+              --notes "Staging mirror of \`${IMAGE_REF}\` (\`${appimage}\`, SHA-256 \`${sha}\`)." \
+              "$appimage" SHA256SUMS
+          fi

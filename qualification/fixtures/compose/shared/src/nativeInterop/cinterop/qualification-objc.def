@@ -1,0 +1,5 @@
+headers = QualificationArithmetic.h
+headerFilter = QualificationArithmetic.h
+language = Objective-C
+package = qualificationobjc
+staticLibraries = libQualificationArithmetic.a

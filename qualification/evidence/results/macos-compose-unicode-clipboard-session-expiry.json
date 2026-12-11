@@ -1,0 +1,11 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345934283",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345934283/artifacts/15848506701",
+  "result": "failed",
+  "source_commit": "7b53c60",
+  "input_method": "clipboard",
+  "focus_proof": "reference-evidence/keyboard-focus-tree.json",
+  "failure": "The final screenshot request could not reach the loopback session. The finally block masked the preceding action outcome.",
+  "verified_native_typed_or_submitted_label": false,
+  "rerun": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47349258517"
+}

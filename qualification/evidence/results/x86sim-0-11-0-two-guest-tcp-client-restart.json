@@ -1,0 +1,95 @@
+{
+  "run": "47326874816",
+  "result": "verified",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47326874816/artifacts/15838182854",
+  "source_commit": "c1cd307eb49b3383244c78b6bbe0bb376194fb99",
+  "x86sim": "0.11.0",
+  "ios": "27.2 (24B8117)",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "transport": "IPv4 TCP loopback on one host",
+  "server_pid": 2198,
+  "client_processes": [
+    {
+      "pid": 6170,
+      "samples": [
+        {
+          "round": 1,
+          "connect_and_exchange_ms": 3.929041666651756
+        },
+        {
+          "round": 2,
+          "connect_and_exchange_ms": 50.68820833344034
+        },
+        {
+          "round": 3,
+          "connect_and_exchange_ms": 27.832833333377494
+        },
+        {
+          "round": 4,
+          "connect_and_exchange_ms": 3.492875000119966
+        },
+        {
+          "round": 5,
+          "connect_and_exchange_ms": 0.25608333316995413
+        },
+        {
+          "round": 6,
+          "connect_and_exchange_ms": 2.7607083334260096
+        },
+        {
+          "round": 7,
+          "connect_and_exchange_ms": 0.6599999999252759
+        },
+        {
+          "round": 8,
+          "connect_and_exchange_ms": 0.2275416666179808
+        }
+      ]
+    },
+    {
+      "pid": 6595,
+      "samples": [
+        {
+          "round": 9,
+          "connect_and_exchange_ms": 1.450624999961292
+        },
+        {
+          "round": 10,
+          "connect_and_exchange_ms": 10.365125000134867
+        },
+        {
+          "round": 11,
+          "connect_and_exchange_ms": 4.141458333378978
+        },
+        {
+          "round": 12,
+          "connect_and_exchange_ms": 0.6630416664847871
+        },
+        {
+          "round": 13,
+          "connect_and_exchange_ms": 3.5986666666758538
+        },
+        {
+          "round": 14,
+          "connect_and_exchange_ms": 0.21729166655859444
+        },
+        {
+          "round": 15,
+          "connect_and_exchange_ms": 0.6350000001020817
+        },
+        {
+          "round": 16,
+          "connect_and_exchange_ms": 4.583791666846082
+        }
+      ]
+    }
+  ],
+  "elapsed_launch_and_exchange_seconds": 52,
+  "second_home_wait_seconds": 234.22,
+  "primary_resume_home_wait_seconds": 144.23,
+  "median_connect_and_exchange_ms": 3.127,
+  "range_connect_and_exchange_ms": [
+    0.217,
+    50.688
+  ]
+}

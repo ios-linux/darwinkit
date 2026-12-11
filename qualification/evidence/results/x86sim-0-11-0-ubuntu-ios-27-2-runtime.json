@@ -1,0 +1,26 @@
+{
+  "run": "47320753729",
+  "source_commit": "194eef8154825a2c297ca35c97fe369e50ab9365",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47320753729/artifacts/15834316709",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "x86sim": "0.11.0",
+  "x86sim_commit": "fad3d771930c05f526d7c92d43740f1eb3d3cb24",
+  "appimage_sha256": "c0858b9ad362ee197874b43ce47317f7f554bc3033ebcc0a30511f664e92dec6",
+  "appimage_checksum_verified": true,
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "graphics": "Mesa software Vulkan",
+  "boot_variant": "no-watchdog",
+  "home_wait_wall_seconds": 228.23,
+  "result": "passed",
+  "authenticated_client": {
+    "driver": "ios_x86sim",
+    "target_counter": "0 -> 1",
+    "outside_bundle_denied": true,
+    "fresh_observation_count": 15,
+    "median_observation_seconds": 0.1395,
+    "slowest_observation_seconds": 0.2713,
+    "tap_to_state_change_seconds": 2.063,
+    "screenshot_seconds": 0.2018
+  }
+}

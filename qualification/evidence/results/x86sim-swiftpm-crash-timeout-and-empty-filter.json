@@ -1,0 +1,30 @@
+{
+  "run": "47301257962",
+  "source_commit": "d7d67ec3dd22bf7d77cb51d71b16b33eae2eeb03",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "crash": {
+    "case": "testFixtureCrashes",
+    "started_in_runner_log": true,
+    "exit": 1,
+    "execution_seconds": 6.773,
+    "junit_diagnostic": "Crash: xctest at static xctest.main()"
+  },
+  "timeout": {
+    "case": "testFixtureExceedsAllowance",
+    "started_in_runner_log": true,
+    "exit": 1,
+    "execution_seconds": 70.524,
+    "test_body_seconds": 64.161,
+    "junit_diagnostic": "Test exceeded execution time allowance of 1 minute"
+  },
+  "empty_selection": {
+    "exit": 0,
+    "executed_cases": 0,
+    "reported_result": "passed",
+    "runner_diagnostic": "no test matched"
+  },
+  "workflow_outcome": "failure",
+  "harness_limitation": "The original script expected guest stdout markers that the runner did not forward. XCTest start events and structured results verify both selected cases."
+}

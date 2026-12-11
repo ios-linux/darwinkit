@@ -1,0 +1,53 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379798478",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47379798478/artifacts/15865308751"
+  ],
+  "qualification": "verified",
+  "configuration": "One standard Ubuntu 24.04 x86-64 runner with four CPUs, x86Sim v0.11.0 and software compositing",
+  "successful_devices": [
+    "qualification",
+    "qualification-peer",
+    "qualification-third"
+  ],
+  "independent_data_container_paths_verified": true,
+  "per_device_isolated_native_state_verified": true,
+  "third_initial_admission": {
+    "schema": 1,
+    "ok": false,
+    "reasons": [
+      "load 16.9, a boot needs it under 16.0 (X86SIM_MAX_LOAD=4x, 4 CPUs)"
+    ]
+  },
+  "third_start_wait_seconds": 8.47,
+  "second_home_wait_seconds": 232.22,
+  "third_home_wait_seconds": 326.36,
+  "shared_slice_peak_bytes": 13339258880,
+  "shared_slice_swap_bytes_after_boots": 2672865280,
+  "shared_slice_limit_bytes": 13958643712,
+  "native_intervals": {
+    "qualification": {
+      "earliest_start_utc": "2026-12-04T17:10:53+00:00",
+      "started_utc": "2026-12-04T17:10:53.071086+00:00",
+      "finished_utc": "2026-12-04T17:10:53.678285+00:00",
+      "tap_seconds": 0.376,
+      "screenshot_seconds": 0.2301
+    },
+    "qualification-peer": {
+      "earliest_start_utc": "2026-12-04T17:10:53+00:00",
+      "started_utc": "2026-12-04T17:10:53.081242+00:00",
+      "finished_utc": "2026-12-04T17:10:53.760217+00:00",
+      "tap_seconds": 0.376,
+      "screenshot_seconds": 0.3015
+    },
+    "qualification-third": {
+      "earliest_start_utc": "2026-12-04T17:10:53+00:00",
+      "started_utc": "2026-12-04T17:10:53.089820+00:00",
+      "finished_utc": "2026-12-04T17:10:53.734883+00:00",
+      "tap_seconds": 0.377,
+      "screenshot_seconds": 0.267
+    }
+  },
+  "tap_overlap_seconds": 0.357266,
+  "interaction_overlap_seconds": 0.588465
+}

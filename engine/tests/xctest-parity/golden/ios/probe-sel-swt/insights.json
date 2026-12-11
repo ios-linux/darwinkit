@@ -1,0 +1,1 @@
+{"commonFailureInsights":[{"associatedTestIdentifiers":["test://com.apple.xcode/Probe/ProbeTests/Parameterized/even(n:)"],"description":"Expectation failed: n % 2 == 0\nn % 2 → 1","failuresCount":1,"impact":"(100%)"}],"failureDistributionInsights":[],"longestTestRunsInsights":[]}

@@ -1,0 +1,9 @@
+1 tcp 4-then-6 reuse: bind4 ok bind6 ok v6only 0 127.0.0.1->4 ::1->6
+1b tcp after close4: 127.0.0.1->6
+2 tcp 4-then-6 noreuse: bind4 ok bind6 ok
+3 tcp 6-then-4 reuse: bind6 ok bind4 Address already in use
+4 tcp lone 6: bind6 ok v6only 0 127.0.0.1->6
+5 tcp 127-then-6 reuse: bind4 ok bind6 ok
+6 tcp 6-then-6 reuse: bind6 ok bind6 Address already in use v6only 0
+7 udp 4-then-6 reuse: bind4 ok bind6 ok
+8 tcp 4-then-6 v6only=0: bind4 ok bind6 ok v6only 0

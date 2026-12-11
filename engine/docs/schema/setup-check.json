@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "Check": {
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "fix": {
+          "description": "what to do about it (empty when nothing)",
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "level",
+        "detail",
+        "fix"
+      ],
+      "type": "object"
+    },
+    "Level": {
+      "enum": [
+        "ok",
+        "warn",
+        "fail"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim aot setup check --json`: what the first-run setup still needs",
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/Check"
+      },
+      "type": "array"
+    },
+    "data": {
+      "description": "the checkout / data folder",
+      "type": "string"
+    },
+    "needed": {
+      "description": "setup has something to do",
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "version": {
+      "description": "x86Sim's version",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "version",
+    "data",
+    "checks",
+    "needed"
+  ],
+  "title": "Checks",
+  "type": "object"
+}

@@ -1,0 +1,16 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47489548896",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47489548896/artifacts/15920181919",
+  "method": "Native coordinate tap, timed screenshots and matching app witness",
+  "uikit": {
+    "lower_ms": 2097.900667,
+    "upper_ms": 10250.571125,
+    "observations": 1,
+    "landscape_resolution": [2622, 1206],
+    "green_frame": "evidence/screenshots/macos-27-2-graphics-uikit-tap-green.png",
+    "landscape_frame": "evidence/screenshots/macos-27-2-graphics-uikit-landscape.png"
+  },
+  "compose": "Screenshot command timed out after 35 seconds following coordinate tap.",
+  "swiftui": "App-container command timed out after 18 seconds before the input probe.",
+  "scope": "The bounds include native command and screenshot timing. They do not resolve app reaction or transport time separately."
+}

@@ -1,0 +1,36 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47455132333",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47455132333/artifacts/15905162238",
+  "slot_artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47455132333/artifacts/15905159851",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47455132333/artifacts/15905062382"
+  ],
+  "qualification": "verified",
+  "hosting": "Two distinct standard Ubuntu 24.04 x86-64 runners, three devices per runner",
+  "runtime": "x86Sim v0.11.0 software compositing with iOS 27.2 build 24B8117",
+  "fixture_source_sha256": "857325626f5f9464886e53b277e036bbc4febff43f71152c0a13231bdd273eb7",
+  "transport": "TCP over a private WireGuard overlay",
+  "native_screenshots": 6,
+  "app_containers": 6,
+  "hosts": 1,
+  "client_apps": 5,
+  "same_host_client_apps": 2,
+  "cross_runner_client_apps": 3,
+  "exact_round_trips": 15,
+  "accepted_rounds": [4, 1, 10, 13, 7, 5, 2, 8, 14, 11, 6, 3, 9, 15, 12],
+  "host_accept_order_runner_switches": 5,
+  "all_client_windows_overlap_ms": 2004.97,
+  "connect_and_exchange_p50_ms": 39.798,
+  "connect_and_exchange_max_ms": 41.082,
+  "runner_job_occupancy_seconds": [1604, 1604],
+  "verification_job_occupancy_seconds": 17,
+  "total_rounded_public_runner_minutes": 55,
+  "pre_room_resource_snapshot": {
+    "slice_memory_limit_bytes": 13958643712,
+    "slot_slice_peak_bytes": [13424123904, 13647171584],
+    "slot_slice_swap_bytes": [0, 0]
+  },
+  "host_png": "evidence/screenshots/ubuntu-27-2-overlay-room-host.png",
+  "host_png_sha256": "a0092b60b8690d56160133e5da6b98d78a97f1d2da0d4716701abd61ce2b89f6",
+  "scope": "One synchronized app room with exact replies. Host and client screenshots depict the same UIKit reference layout. Per-device isolation is verified by container paths and app-specific round ranges. The test uses routed endpoints on the private overlay."
+}

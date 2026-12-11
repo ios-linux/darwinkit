@@ -1,0 +1,102 @@
+{
+  "$defs": {
+    "Manifest": {
+      "description": "A capture bundle's capture.json",
+      "properties": {
+        "app": {
+          "description": "the app captured (bundle id)",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "errors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "the parts that failed, and why",
+          "type": "object"
+        },
+        "files": {
+          "additionalProperties": true,
+          "description": "what each part wrote (screenshot, accessibility, video, state, app_log, attached:NAME): its file and details",
+          "type": "object"
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "os": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        },
+        "schema": {
+          "const": 1,
+          "default": 1,
+          "description": "the layout version of this JSON",
+          "type": "integer"
+        },
+        "time": {
+          "description": "when (unix seconds)",
+          "format": "double",
+          "type": "number"
+        },
+        "took_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema",
+        "phone",
+        "model",
+        "os",
+        "label",
+        "note",
+        "app",
+        "time",
+        "took_ms",
+        "files",
+        "errors"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim capture --json`, MCP sim_capture: one bundle",
+  "properties": {
+    "capture": {
+      "$ref": "#/$defs/Manifest",
+      "description": "its capture.json"
+    },
+    "dir": {
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "dir",
+    "capture"
+  ],
+  "title": "Capture",
+  "type": "object"
+}

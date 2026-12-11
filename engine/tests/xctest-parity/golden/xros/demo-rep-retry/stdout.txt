@@ -1,0 +1,36 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=visionOS Simulator,name=xctp-vision" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:XCTestDemoLogicTests" -retry-tests-on-failure
+
+<build tasks>
+Writing result bundle at path:
+	<W>/R.xcresult
+
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' started (Iteration 1 of 3).
+<SRC>/XCTestDemoLogicTests/LogicTests.swift:8: error: -[XCTestDemoLogicTests.LogicTests testDeliberateFailure] : XCTAssertTrue failed - deliberate logic failure
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' started (Iteration 2 of 3).
+<SRC>/XCTestDemoLogicTests/LogicTests.swift:8: error: -[XCTestDemoLogicTests.LogicTests testDeliberateFailure] : XCTAssertTrue failed - deliberate logic failure
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' started (Iteration 3 of 3).
+<SRC>/XCTestDemoLogicTests/LogicTests.swift:8: error: -[XCTestDemoLogicTests.LogicTests testDeliberateFailure] : XCTAssertTrue failed - deliberate logic failure
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testNoHostApp]' started (Iteration 1 of 3).
+Test Case '-[XCTestDemoLogicTests.LogicTests testNoHostApp]' passed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testSort]' started (Iteration 1 of 3).
+Test Case '-[XCTestDemoLogicTests.LogicTests testSort]' passed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testString]' started (Iteration 1 of 3).
+Test Case '-[XCTestDemoLogicTests.LogicTests testString]' passed (<T> seconds).
+Test Suite 'LogicTests' failed at <DATE>.
+	 Executed 6 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' failed at <DATE>.
+	 Executed 6 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 6 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

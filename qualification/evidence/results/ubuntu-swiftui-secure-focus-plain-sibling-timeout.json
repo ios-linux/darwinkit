@@ -1,0 +1,22 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47470694947",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47470694947/artifacts/15912716335",
+  "qualification": "partial",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117, software compositing",
+  "identifier_override": false,
+  "secure_focus": {
+    "native_app_identity_verified_on_focus_connection": true,
+    "native_before_text_input": false,
+    "native_focused_kind": "securefield",
+    "tap_to_native_focus_ms": 6094.652,
+    "native_value_is_masked": true,
+    "seeded_utf8_byte_count": 20,
+    "authenticated_tree_value_absent": true,
+    "authenticated_password_nodes_after_focus": 1
+  },
+  "secure_text_insertion": "The verifier reached the later sibling wait only after accepting the expected HTTP 422 element_not_actionable response.",
+  "plain_sibling_action": "point click at the prior visible accessibility bounds",
+  "plain_sibling_focus_verified": false,
+  "failure": "The original plain-text control did not obtain authenticated focus"
+}

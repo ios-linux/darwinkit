@@ -1,0 +1,1008 @@
+{
+ "ios": {
+  "corpus-nimble": {
+   "build": 3,
+   "recent": [
+    2,
+    3,
+    3
+   ]
+  },
+  "corpus-snapshot": {
+   "build": 26,
+   "recent": [
+    441,
+    516,
+    429
+   ]
+  },
+  "corpus-swiftyjson": {
+   "build": 1,
+   "recent": [
+    2,
+    2,
+    2
+   ]
+  },
+  "demo-all": {
+   "recent": [
+    159,
+    102,
+    116
+   ]
+  },
+  "demo-bft-twb": {
+   "build": 5,
+   "recent": [
+    38,
+    36,
+    30
+   ]
+  },
+  "demo-bft-twb-fail": {
+   "build": 5,
+   "recent": [
+    35,
+    32,
+    30
+   ]
+  },
+  "demo-build-fail": {
+   "build": 5,
+   "recent": [
+    7,
+    6,
+    6
+   ]
+  },
+  "demo-coverage": {
+   "recent": [
+    34,
+    37,
+    41
+   ]
+  },
+  "demo-dest-nomatch": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "demo-diag-never": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-enum-json-flat": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-enum-json-hier": {
+   "recent": [
+    60,
+    32,
+    26
+   ]
+  },
+  "demo-enum-text-flat": {
+   "recent": [
+    119,
+    54,
+    53
+   ]
+  },
+  "demo-enum-text-hier": {
+   "recent": [
+    80,
+    53,
+    51
+   ]
+  },
+  "demo-lang": {
+   "recent": [
+    8,
+    8,
+    7
+   ]
+  },
+  "demo-parallel-logic": {
+   "recent": [
+    12,
+    12,
+    13
+   ]
+  },
+  "demo-pass": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-relaunch": {
+   "recent": [
+    13,
+    12,
+    12
+   ]
+  },
+  "demo-rep-fixed": {
+   "recent": [
+    11,
+    10,
+    8
+   ]
+  },
+  "demo-rep-retry": {
+   "recent": [
+    9,
+    9,
+    8
+   ]
+  },
+  "demo-rep-until": {
+   "recent": [
+    11,
+    8,
+    7
+   ]
+  },
+  "demo-sel-forms": {
+   "recent": [
+    48,
+    29,
+    29
+   ]
+  },
+  "demo-sel-notarget": {
+   "recent": [
+    2,
+    1,
+    1
+   ]
+  },
+  "demo-sel-skip-target": {
+   "recent": [
+    11,
+    7,
+    7
+   ]
+  },
+  "demo-showdest": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "demo-test-build": {
+   "build": 6,
+   "recent": [
+    32,
+    38,
+    36
+   ]
+  },
+  "demo-ui": {
+   "recent": [
+    73,
+    68,
+    129
+   ]
+  },
+  "demo-unit": {
+   "recent": [
+    42,
+    44,
+    34
+   ]
+  },
+  "multi-all": {
+   "build": 1,
+   "recent": [
+    40,
+    30,
+    39
+   ]
+  },
+  "multi-sel-swt": {
+   "build": 1,
+   "recent": [
+    35,
+    34,
+    35
+   ]
+  },
+  "multi-swt": {
+   "build": 5,
+   "recent": [
+    35,
+    37,
+    41
+   ]
+  },
+  "probe-crash": {
+   "recent": [
+    36,
+    45,
+    39
+   ]
+  },
+  "probe-early-exit": {
+   "recent": [
+    26,
+    27,
+    25
+   ]
+  },
+  "probe-enum-flat": {
+   "recent": [
+    30,
+    35,
+    30
+   ]
+  },
+  "probe-enum-json": {
+   "recent": [
+    26,
+    31,
+    26
+   ]
+  },
+  "probe-fatal": {
+   "recent": [
+    36,
+    46,
+    38
+   ]
+  },
+  "probe-flaky-relaunch": {
+   "recent": [
+    51,
+    49,
+    46
+   ]
+  },
+  "probe-flaky-retry": {
+   "recent": [
+    102,
+    35,
+    31
+   ]
+  },
+  "probe-hang": {
+   "recent": [
+    164,
+    92,
+    89
+   ]
+  },
+  "probe-logic": {
+   "recent": [
+    8,
+    8,
+    8
+   ]
+  },
+  "probe-parallel-max": {
+   "recent": [
+    12,
+    13,
+    12
+   ]
+  },
+  "probe-perf-diag": {
+   "recent": [
+    28,
+    35,
+    28
+   ]
+  },
+  "probe-plan-configs": {
+   "recent": [
+    12,
+    12,
+    12
+   ]
+  },
+  "probe-plan-configs-only": {
+   "recent": [
+    7,
+    8,
+    7
+   ]
+  },
+  "probe-plan-configs-skip": {
+   "recent": [
+    8,
+    8,
+    7
+   ]
+  },
+  "probe-plan-options": {
+   "recent": [
+    34,
+    36,
+    32
+   ]
+  },
+  "probe-plan-tags": {
+   "recent": [
+    35,
+    38,
+    32
+   ]
+  },
+  "probe-plan-unknown": {
+   "recent": [
+    0,
+    0,
+    0
+   ]
+  },
+  "probe-result-stream": {
+   "recent": [
+    7,
+    9,
+    8
+   ]
+  },
+  "probe-sel-response": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "probe-sel-swt": {
+   "recent": [
+    27,
+    29,
+    26
+   ]
+  },
+  "probe-showtestplans": {
+   "recent": [
+    0,
+    0,
+    0
+   ]
+  },
+  "probe-ui": {
+   "recent": [
+    359,
+    377,
+    368
+   ]
+  },
+  "probe-ui-core": {
+   "recent": [
+    120,
+    133,
+    137
+   ]
+  },
+  "probe-unit": {
+   "recent": [
+    48,
+    41,
+    67
+   ]
+  }
+ },
+ "tvos": {
+  "demo-all": {
+   "recent": [
+    98,
+    85,
+    118
+   ]
+  },
+  "demo-build-fail": {
+   "build": 5,
+   "recent": [
+    5,
+    5,
+    6
+   ]
+  },
+  "demo-coverage": {
+   "recent": [
+    25,
+    22,
+    54
+   ]
+  },
+  "demo-enum-json-flat": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-enum-text-hier": {
+   "recent": [
+    29,
+    41,
+    34
+   ]
+  },
+  "demo-lang": {
+   "recent": [
+    6,
+    6,
+    7
+   ]
+  },
+  "demo-parallel-logic": {
+   "recent": [
+    11,
+    11,
+    11
+   ]
+  },
+  "demo-pass": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-rep-retry": {
+   "recent": [
+    7,
+    7,
+    7
+   ]
+  },
+  "demo-sel-notarget": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "demo-showdest": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "demo-test-build": {
+   "build": 6,
+   "recent": [
+    25,
+    28,
+    28
+   ]
+  },
+  "demo-ui": {
+   "recent": [
+    53,
+    46,
+    64
+   ]
+  },
+  "demo-unit": {
+   "recent": [
+    24,
+    28,
+    27
+   ]
+  },
+  "multi-all": {
+   "build": 1,
+   "recent": [
+    22,
+    31,
+    24
+   ]
+  },
+  "multi-sel-swt": {
+   "build": 1,
+   "recent": [
+    19,
+    22,
+    30
+   ]
+  },
+  "multi-swt": {
+   "build": 5,
+   "recent": [
+    16,
+    30,
+    22
+   ]
+  },
+  "probe-crash": {
+   "recent": [
+    22,
+    26,
+    23
+   ]
+  },
+  "probe-early-exit": {
+   "recent": [
+    14,
+    14,
+    14
+   ]
+  },
+  "probe-enum-json": {
+   "recent": [
+    16,
+    15,
+    15
+   ]
+  },
+  "probe-logic": {
+   "recent": [
+    7,
+    7,
+    7
+   ]
+  },
+  "probe-parallel-max": {
+   "recent": [
+    11,
+    11,
+    11
+   ]
+  },
+  "probe-plan-configs": {
+   "recent": [
+    11,
+    11,
+    11
+   ]
+  },
+  "probe-plan-unknown": {
+   "recent": [
+    0,
+    0,
+    0
+   ]
+  },
+  "probe-result-stream": {
+   "recent": [
+    7,
+    7,
+    7
+   ]
+  },
+  "probe-showtestplans": {
+   "recent": [
+    0,
+    0,
+    0
+   ]
+  },
+  "probe-ui": {
+   "recent": [
+    125,
+    123,
+    188
+   ]
+  },
+  "probe-unit-tv": {
+   "recent": [
+    29,
+    29,
+    58
+   ]
+  }
+ },
+ "watchos": {
+  "demo-all": {
+   "recent": [
+    85,
+    89,
+    186
+   ]
+  },
+  "demo-build-fail": {
+   "build": 5,
+   "recent": [
+    5,
+    6,
+    6
+   ]
+  },
+  "demo-coverage": {
+   "recent": [
+    21,
+    22,
+    50
+   ]
+  },
+  "demo-enum-json-flat": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-enum-text-hier": {
+   "recent": [
+    31,
+    33,
+    38
+   ]
+  },
+  "demo-lang": {
+   "recent": [
+    7,
+    7,
+    6
+   ]
+  },
+  "demo-parallel-logic": {
+   "recent": [
+    11,
+    11,
+    11
+   ]
+  },
+  "demo-pass": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-rep-retry": {
+   "recent": [
+    7,
+    7,
+    7
+   ]
+  },
+  "demo-sel-notarget": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "demo-showdest": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "demo-test-build": {
+   "build": 5,
+   "recent": [
+    33,
+    36,
+    35
+   ]
+  },
+  "demo-ui": {
+   "recent": [
+    53,
+    51,
+    90
+   ]
+  },
+  "demo-unit": {
+   "recent": [
+    28,
+    36,
+    27
+   ]
+  },
+  "multi-all": {
+   "build": 1,
+   "recent": [
+    36,
+    39,
+    39
+   ]
+  },
+  "multi-sel-swt": {
+   "build": 1,
+   "recent": [
+    35,
+    36,
+    36
+   ]
+  },
+  "multi-swt": {
+   "build": 4,
+   "recent": [
+    15,
+    37,
+    22
+   ]
+  },
+  "probe-crash": {
+   "recent": [
+    26,
+    28,
+    32
+   ]
+  },
+  "probe-early-exit": {
+   "recent": [
+    15,
+    17,
+    16
+   ]
+  },
+  "probe-enum-json": {
+   "recent": [
+    16,
+    18,
+    17
+   ]
+  },
+  "probe-logic": {
+   "recent": [
+    6,
+    7,
+    7
+   ]
+  },
+  "probe-parallel-max": {
+   "recent": [
+    11,
+    12,
+    11
+   ]
+  },
+  "probe-plan-configs": {
+   "recent": [
+    11,
+    11,
+    11
+   ]
+  },
+  "probe-plan-unknown": {
+   "recent": [
+    0,
+    0,
+    0
+   ]
+  },
+  "probe-result-stream": {
+   "recent": [
+    7,
+    7,
+    7
+   ]
+  },
+  "probe-showtestplans": {
+   "recent": [
+    0,
+    0,
+    0
+   ]
+  },
+  "probe-ui": {
+   "recent": [
+    150,
+    153,
+    234
+   ]
+  },
+  "probe-unit-tv": {
+   "recent": [
+    28,
+    30,
+    68
+   ]
+  }
+ },
+ "xros": {
+  "demo-all": {
+   "recent": [
+    108,
+    120,
+    120
+   ]
+  },
+  "demo-build-fail": {
+   "build": 6,
+   "recent": [
+    6,
+    7,
+    8
+   ]
+  },
+  "demo-coverage": {
+   "recent": [
+    27,
+    36,
+    35
+   ]
+  },
+  "demo-enum-json-flat": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-enum-text-hier": {
+   "recent": [
+    49,
+    59,
+    65
+   ]
+  },
+  "demo-lang": {
+   "recent": [
+    7,
+    8,
+    7
+   ]
+  },
+  "demo-parallel-logic": {
+   "recent": [
+    12,
+    12,
+    12
+   ]
+  },
+  "demo-pass": {
+   "recent": [
+    6,
+    6,
+    6
+   ]
+  },
+  "demo-rep-retry": {
+   "recent": [
+    7,
+    7,
+    8
+   ]
+  },
+  "demo-sel-notarget": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "demo-showdest": {
+   "recent": [
+    1,
+    1,
+    1
+   ]
+  },
+  "demo-test-build": {
+   "build": 6,
+   "recent": [
+    22,
+    39,
+    32
+   ]
+  },
+  "demo-ui": {
+   "recent": [
+    70,
+    85,
+    78
+   ]
+  },
+  "demo-unit": {
+   "recent": [
+    34,
+    41,
+    43
+   ]
+  },
+  "multi-all": {
+   "build": 1,
+   "recent": [
+    24,
+    39,
+    32
+   ]
+  },
+  "multi-sel-swt": {
+   "build": 1,
+   "recent": [
+    27,
+    27,
+    26
+   ]
+  },
+  "multi-swt": {
+   "build": 5,
+   "recent": [
+    19,
+    18,
+    40
+   ]
+  },
+  "probe-crash": {
+   "recent": [
+    38,
+    43,
+    44
+   ]
+  },
+  "probe-early-exit": {
+   "recent": [
+    21,
+    26,
+    28
+   ]
+  },
+  "probe-enum-json": {
+   "recent": [
+    23,
+    28,
+    30
+   ]
+  },
+  "probe-logic": {
+   "recent": [
+    7,
+    7,
+    7
+   ]
+  },
+  "probe-parallel-max": {
+   "recent": [
+    12,
+    12,
+    13
+   ]
+  },
+  "probe-plan-configs": {
+   "recent": [
+    12,
+    13,
+    12
+   ]
+  },
+  "probe-plan-unknown": {
+   "recent": [
+    0,
+    0,
+    0
+   ]
+  },
+  "probe-result-stream": {
+   "recent": [
+    8,
+    7,
+    10
+   ]
+  },
+  "probe-showtestplans": {
+   "recent": [
+    0,
+    0,
+    0
+   ]
+  },
+  "probe-ui": {
+   "recent": [
+    370,
+    384,
+    392
+   ]
+  },
+  "probe-unit-tv": {
+   "recent": [
+    37,
+    49,
+    43
+   ]
+  }
+ }
+}

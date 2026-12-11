@@ -1,0 +1,58 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:XCTestDemoTests/CalcTests" "-only-testing:XCTestDemoTests/HostTests/testRunsInsideHostApp" "-only-testing:XCTestDemoTests/LateSwiftTests/completesQuickly()" "-only-testing:XCTestDemoLogicTests" "-skip-testing:XCTestDemoTests/CalcTests/testSkipped" "-skip-testing:XCTestDemoLogicTests/LogicTests/testSort"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'XCTestDemoTests.xctest' started at <DATE>.
+Test Suite 'CalcTests' started at <DATE>.
+Test Case '-[XCTestDemoTests.CalcTests testAdd]' started.
+Test Case '-[XCTestDemoTests.CalcTests testAdd]' passed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testAsyncExpectation]' started.
+Test Case '-[XCTestDemoTests.CalcTests testAsyncExpectation]' passed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testDeliberateFailure]' started.
+<SRC>/XCTestDemoTests/XCTestDemoTests.swift:15: error: -[XCTestDemoTests.CalcTests testDeliberateFailure] : XCTAssertEqual failed: ("4") is not equal to ("5") - deliberate failure
+Test Case '-[XCTestDemoTests.CalcTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoTests.CalcTests testGreeting]' started.
+Test Case '-[XCTestDemoTests.CalcTests testGreeting]' passed (<T> seconds).
+Test Suite 'CalcTests' failed at <DATE>.
+	 Executed 4 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'HostTests' started at <DATE>.
+Test Case '-[XCTestDemoTests.HostTests testRunsInsideHostApp]' started.
+Test Case '-[XCTestDemoTests.HostTests testRunsInsideHostApp]' passed (<T> seconds).
+Test Suite 'HostTests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoTests.xctest' failed at <DATE>.
+	 Executed 5 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+	 Executed 5 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+↳ Target Platform: arm64-apple-ios17.0-simulator
+↳ Testing Library Version: 2403
+◇ Suite LateSwiftTests started.
+◇ Test completesQuickly() started.
+◇ Test run started.
+✔ Suite LateSwiftTests passed after <T> seconds.
+✔ Test completesQuickly() passed after <T> seconds.
+✔ Test run with 1 test in 1 suite passed after <T> seconds.
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'XCTestDemoLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicTests' started at <DATE>.
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' started.
+<SRC>/XCTestDemoLogicTests/LogicTests.swift:8: error: -[XCTestDemoLogicTests.LogicTests testDeliberateFailure] : XCTAssertTrue failed - deliberate logic failure
+Test Case '-[XCTestDemoLogicTests.LogicTests testDeliberateFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testNoHostApp]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testNoHostApp]' passed (<T> seconds).
+Test Case '-[XCTestDemoLogicTests.LogicTests testString]' started.
+Test Case '-[XCTestDemoLogicTests.LogicTests testString]' passed (<T> seconds).
+Test Suite 'LogicTests' failed at <DATE>.
+	 Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoLogicTests.xctest' failed at <DATE>.
+	 Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+	 Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

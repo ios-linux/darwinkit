@@ -1,0 +1,59 @@
+name: Qualify xtool v2 SDK and simulator host
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  parity:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    env:
+      APP: parity
+      PHASE: app
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: e11e03e41dfecf069e951119f25bdf472d0e645f
+          sparse-checkout: |
+            ci
+            tools/dev/actool
+          path: .deps/x86sim
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Prepare Linux compilers
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          bash scripts/setup/darwin-llvm.sh
+          sudo apt-get install -y --no-install-recommends squashfs-tools python3-yaml python3-pil nasm libssl-dev libxml2-dev zstd
+          bash scripts/setup/swift-linux.sh
+      - name: Provision cached native tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ghcr.io/ios-linux/qualification-xtool-ci:main
+          X86SIM_IMAGE: ghcr.io/ios-linux/qualification-x86sim-ci:main
+        run: bash integrations/option-a/provision.sh
+      - name: Build and inspect in disposable private storage
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/qualification/xtool-v2-parity.sh
+      - name: Remove private inputs and build outputs
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/xtool-v2-private" "$RUNNER_TEMP/option-a-tools"
+      - name: Upload verified receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: xtool-v2-parity-receipt
+          path: ${{ runner.temp }}/xtool-v2-parity-receipt.json
+          if-no-files-found: error
+          retention-days: 7

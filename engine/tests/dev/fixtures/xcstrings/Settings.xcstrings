@@ -1,0 +1,509 @@
+{
+  "sourceLanguage": "de",
+  "strings": {
+    "back\\slash": {
+      "extractionState": "manual",
+      "comment": "A comment",
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@a@ and %#@b@"
+          },
+          "substitutions": {
+            "items": {
+              "formatSpecifier": "zz",
+              "variations": {
+                "plural": {
+                  "few": {
+                    "stringUnit": {
+                      "value": "a & b < c > d",
+                      "state": "new"
+                    }
+                  },
+                  "zero": {
+                    "stringUnit": {
+                      "value": "%1$(limit)lld left"
+                    }
+                  }
+                }
+              }
+            },
+            "a": {
+              "variations": {
+                "plural": {
+                  "two": {
+                    "stringUnit": {
+                      "value": "",
+                      "state": "translated"
+                    }
+                  },
+                  "many": {
+                    "stringUnit": {
+                      "value": "%5$(x)lld",
+                      "state": "translated"
+                    }
+                  },
+                  "one": {
+                    "stringUnit": {
+                      "value": "%#@items@",
+                      "state": "needs_review"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "variations": {
+            "device": {
+              "iphone": {
+                "stringUnit": {
+                  "value": "%lld files",
+                  "state": "needs_review"
+                }
+              },
+              "applewatch": {
+                "variations": {
+                  "plural": {
+                    "other": {
+                      "stringUnit": {
+                        "value": "%#@a@ and %#@b@",
+                        "state": "new"
+                      }
+                    },
+                    "few": {
+                      "stringUnit": {
+                        "value": "%arg things",
+                        "state": "needs_review"
+                      }
+                    },
+                    "many": {
+                      "stringUnit": {
+                        "value": "a & b < c > d",
+                        "state": "new"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "quote\"key": {
+      "localizations": {
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@items@"
+          },
+          "substitutions": {
+            "count_x": {
+              "formatSpecifier": "d",
+              "variations": {
+                "device": {
+                  "iphone": {
+                    "stringUnit": {
+                      "value": "%#@a@ and %#@b@",
+                      "state": "translated"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "value": "%(name)@ has %(n)lld",
+            "state": "new"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@items@"
+          },
+          "substitutions": {
+            "a": {
+              "argNum": 3,
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "value": "é ünïcode ’s"
+                    }
+                  },
+                  "zero": {
+                    "stringUnit": {
+                      "value": "a & b < c > d",
+                      "state": "translated"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@items@"
+          },
+          "substitutions": {
+            "9lives": {
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "few": {
+                    "stringUnit": {
+                      "value": "%ld %ld",
+                      "state": "translated"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld items": {
+      "comment": "A comment",
+      "localizations": {
+        "pt-BR": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "value": "%(bare) only",
+                  "state": "translated"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "value": "%lld files",
+                  "state": "translated"
+                }
+              },
+              "few": {
+                "stringUnit": {
+                  "value": "a & b < c > d"
+                }
+              },
+              "zero": {
+                "stringUnit": {
+                  "value": "%(name)@ has %(n)lld",
+                  "state": "new"
+                }
+              }
+            }
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "x %#@count_x@"
+          },
+          "substitutions": {
+            "a": {
+              "argNum": 1,
+              "formatSpecifier": "f",
+              "variations": {
+                "plural": {
+                  "many": {
+                    "stringUnit": {
+                      "value": "Hello",
+                      "state": "new"
+                    }
+                  },
+                  "zero": {
+                    "stringUnit": {
+                      "value": "%(name)@ has %(n)lld"
+                    }
+                  },
+                  "two": {
+                    "stringUnit": {
+                      "value": "%lld files",
+                      "state": "translated"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "value": "%(bare) only",
+                      "state": "translated"
+                    }
+                  }
+                }
+              }
+            },
+            "b": {
+              "formatSpecifier": "lu",
+              "variations": {
+                "plural": {
+                  "few": {
+                    "stringUnit": {
+                      "value": "%lld files"
+                    }
+                  },
+                  "one": {
+                    "stringUnit": {
+                      "value": "%(count)lld apples"
+                    }
+                  },
+                  "many": {
+                    "stringUnit": {
+                      "value": "%5$(x)lld",
+                      "state": "translated"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "value": "%hhd/%hu/%lu",
+                      "state": "needs_review"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "few": {
+                "variations": {
+                  "plural": {
+                    "other": {
+                      "stringUnit": {
+                        "value": "%3$@ %1$@"
+                      }
+                    }
+                  }
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "value": "é ünïcode ’s",
+                  "state": "translated"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "value": "%arg things",
+                  "state": "new"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Hello, %@!": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld %#@a@"
+          },
+          "substitutions": {
+            "b": {
+              "argNum": 2,
+              "formatSpecifier": "f",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "value": "%ld %ld",
+                      "state": "needs_review"
+                    }
+                  },
+                  "few": {
+                    "stringUnit": {
+                      "value": "Tab\tquote\" back\\slash\nnew"
+                    }
+                  },
+                  "zero": {
+                    "stringUnit": {
+                      "value": "Tab\tquote\" back\\slash\nnew",
+                      "state": "needs_review"
+                    }
+                  }
+                }
+              }
+            },
+            "a": {
+              "argNum": 3,
+              "formatSpecifier": "f",
+              "variations": {
+                "plural": {
+                  "two": {
+                    "stringUnit": {
+                      "value": "é ünïcode ’s",
+                      "state": "needs_review"
+                    }
+                  },
+                  "zero": {
+                    "stringUnit": {
+                      "value": "%5$(x)lld",
+                      "state": "needs_review"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%#@items@"
+          },
+          "substitutions": {
+            "9lives": {
+              "argNum": 1,
+              "variations": {
+                "plural": {
+                  "other": {
+                    "stringUnit": {
+                      "value": "é ünïcode ’s",
+                      "state": "translated"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%1$@ of %2$lld": {
+      "extractionState": "extracted_with_value",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "value": "%(count)lld apples",
+            "state": "translated"
+          }
+        },
+        "pt-BR": {
+          "variations": {
+            "device": {
+              "ipad": {
+                "stringUnit": {
+                  "value": "%3$@ %1$@"
+                }
+              },
+              "applewatch": {
+                "variations": {
+                  "plural": {
+                    "other": {
+                      "stringUnit": {
+                        "value": "%d"
+                      }
+                    },
+                    "two": {
+                      "stringUnit": {
+                        "value": "%3$@ %1$@",
+                        "state": "new"
+                      }
+                    },
+                    "one": {
+                      "stringUnit": {
+                        "value": "Tab\tquote\" back\\slash\nnew",
+                        "state": "needs_review"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "value": "%(used)lld of %(total)lld"
+          }
+        }
+      }
+    },
+    "100%%": {
+      "localizations": {
+        "pt-BR": {
+          "stringUnit": {
+            "value": "%1$(limit)lld left",
+            "state": "translated"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "value": "é ünïcode ’s",
+                  "state": "translated"
+                }
+              },
+              "two": {
+                "variations": {
+                  "plural": {
+                    "other": {
+                      "stringUnit": {
+                        "value": "%3$@ %1$@"
+                      }
+                    }
+                  }
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "value": "%@ items",
+                  "state": "translated"
+                }
+              }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "few": {
+                "stringUnit": {
+                  "value": "%@ items",
+                  "state": "translated"
+                }
+              },
+              "many": {
+                "stringUnit": {
+                  "value": ""
+                }
+              },
+              "zero": {
+                "variations": {
+                  "plural": {
+                    "other": {
+                      "stringUnit": {
+                        "value": "100%% sure",
+                        "state": "new"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "value": "%1$(limit)lld left",
+            "state": "needs_review"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

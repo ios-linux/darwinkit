@@ -1,0 +1,27 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=visionOS Simulator,name=xctp-vision" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult -enumerate-tests
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [Default] Running tests...
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [assertions] failed to observe with mask <BLSXPCBacklightProxyObserverMask: <ADDR>; didUpdateToState: YES; eventsArray: YES> error:<XPC error received on message reply handler (3:BSServiceConnectionErrorDomain) "The operation couldn’t be completed. XPC error received on message reply handler">
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [plugin] AddInstanceForFactory: No factory registered for id <CFUUID <ADDR>> <UUID>
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [connection] nw_socket_copy_info [C1:2] getsockopt TCP_INFO failed [102: Operation not supported on socket]
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [] nw_socket_copy_info getsockopt TCP_INFO failed [102: Operation not supported on socket]
+objc[<PID>]: Class AXMRUIAccessibilityAssertionService is implemented in both <RUNTIMEROOT>/System/Library/PrivateFrameworks/AccessibilityUIUtilities.framework/AccessibilityUIUtilities (<ADDR>) and <RUNTIMEROOT>/System/Library/PrivateFrameworks/MuseAccessibilityUI.framework/MuseAccessibilityUI (<ADDR>). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [AXCommon] Failed to load auxiliary bundle file://<RUNTIMEROOT>/System/Library/AccessibilityBundles/MuseUIKit: (null)
+    t =      nans Interface orientation changed to Unknown
+<DATE> XCTestDemo[<PID>:<TID>] [assertions] failed to observe with mask <BLSXPCBacklightProxyObserverMask: <ADDR>; didUpdateToState: YES; eventsArray: YES> error:<XPC error received on message reply handler (3:BSServiceConnectionErrorDomain) "The operation couldn’t be completed. XPC error received on message reply handler">
+<DATE> XCTestDemo[<PID>:<TID>] [plugin] AddInstanceForFactory: No factory registered for id <CFUUID <ADDR>> <UUID>
+<DATE> XCTestDemo[<PID>:<TID>] [connection] nw_socket_copy_info [C1:2] getsockopt TCP_INFO failed [102: Operation not supported on socket]
+<DATE> XCTestDemo[<PID>:<TID>] [] nw_socket_copy_info getsockopt TCP_INFO failed [102: Operation not supported on socket]
+<DATE> XCTestDemo[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+** TEST EXECUTE SUCCEEDED **
+
+<build tasks>

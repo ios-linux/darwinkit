@@ -1,0 +1,17 @@
+{
+  "run": "47305268185",
+  "source_commit": "842983b95b09b90f55d3f25f9452ba3ba586fcab",
+  "runner": "Three GitHub-hosted Ubuntu 24.04 x86-64 runners",
+  "runtime": "iOS 27.2 (24B8117)",
+  "distinct_runner_hashes": 3,
+  "matching_fixture_source": true,
+  "readiness_skew_seconds": 279,
+  "native_uikit_before_barrier": "passed on all three guests",
+  "authenticated_transition_count": 0,
+  "lifecycle_errors": [
+    {"slot": 1, "command": "app.terminate", "status": 503, "failure": "CalledProcessError", "elapsed_seconds": 0.166, "state": "installed, not running; last exit SIGKILL"},
+    {"slot": 2, "command": "app.launch", "status": 503, "failure": "TimeoutExpired", "elapsed_seconds": 30.277},
+    {"slot": 3, "command": "app.launch", "status": 503, "failure": "CalledProcessError", "elapsed_seconds": 14.428, "state": "installed, not running; last exit SIGKILL"}
+  ],
+  "scope": "The longer termination budget did not resolve the first workload's restart failure. No SIGKILL source was established."
+}

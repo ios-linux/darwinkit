@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47373390596",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47373390596/artifacts/15862868006"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2 build 24B8117 with AXe serve",
+  "first_failed_action": "pointer.click selector Compose input",
+  "http_status": 504,
+  "error_code": "driver_timeout",
+  "pasteboard_reached": false,
+  "failure_class": "apple-native-focus-driver-timeout"
+}

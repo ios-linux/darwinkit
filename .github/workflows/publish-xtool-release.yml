@@ -1,0 +1,133 @@
+name: Publish Public xtool Linux Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      xtool_ref:
+        description: Commit SHA or tag in ios-linux/xtool to build and publish
+        type: string
+        default: 280c93a8c2d8258a190359c17171e059df085c2b
+      release_tag:
+        description: Public GitHub Release tag to create or update on ios-linux/ios-on-linux
+        type: string
+        default: xtool-280c93a8c
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-xtool:
+    name: Build & publish public xtool-x86_64.AppImage (${{ inputs.release_tag }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/xtool
+          ref: ${{ inputs.xtool_ref }}
+          path: xtool-src
+          persist-credentials: false
+
+      - name: Restore public xtool SwiftPM Git repositories
+        id: swiftpm
+        uses: actions/cache/restore@v4
+        with:
+          path: xtool-src/.build/linux/repositories
+          key: xtool-swiftpm-repos-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtool-src/Package.resolved', 'xtool-src/Package.swift', 'xtool-src/Dockerfile', 'xtool-src/docker-compose.yml') }}
+
+      - name: Build xtool Linux container
+        working-directory: xtool-src
+        run: |
+          mkdir -p .build/linux
+          docker compose build xtool
+
+      - name: Seed public SwiftPM repositories
+        id: seed-swiftpm
+        continue-on-error: true
+        if: steps.swiftpm.outputs.cache-hit != 'true'
+        working-directory: xtool-src
+        run: |
+          docker compose run --rm -e XTL_CI=1 xtool \
+            swift package --only-use-versions-from-resolved-file resolve
+          repositories=.build/linux/repositories
+          [[ -d "$repositories" && ! -L "$repositories" ]]
+          sudo chown -hR "$(id -u):$(id -g)" "$repositories"
+          chmod -R u+rwX "$repositories"
+
+      - name: Save public xtool SwiftPM Git repositories
+        if: steps.seed-swiftpm.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: xtool-src/.build/linux/repositories
+          key: ${{ steps.swiftpm.outputs.cache-primary-key }}
+
+      - name: Build xtool x86_64 AppImage & generate SHA256SUMS
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rev=$(git -C xtool-src rev-parse HEAD)
+          short_rev=$(git -C xtool-src rev-parse --short=12 HEAD)
+          printf 'rev=%s\nshort_rev=%s\n' "$rev" "$short_rev" >> "$GITHUB_OUTPUT"
+
+          curl_home=$(mktemp -d "$RUNNER_TEMP/xtool-curl.XXXXXX")
+          chmod 700 "$curl_home"
+          trap 'rm -rf "$curl_home"' EXIT
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" > "$curl_home/.curlrc"
+          chmod 600 "$curl_home/.curlrc"
+
+          cd xtool-src
+          if [[ -d .build/linux/repositories && ! -L .build/linux/repositories ]]; then
+            sudo chown -hR 0:0 .build/linux/repositories
+          fi
+          docker compose run \
+            -v "$curl_home:/tmp/curl-auth:ro" \
+            -e CURL_HOME=/tmp/curl-auth \
+            -e XTOOL_VERSION="ios-linux-${short_rev}" \
+            -e XTL_CI=1 \
+            --rm xtool Linux/build.sh
+          rm -rf "$curl_home"
+          trap - EXIT
+
+          out="$RUNNER_TEMP/xtool-release"
+          mkdir -p "$out"
+          cp Linux/packages/xtool-x86_64.AppImage "$out/"
+          cd "$out"
+          sha256sum xtool-x86_64.AppImage > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          sha=$(awk '{print $1}' SHA256SUMS)
+          printf 'sha256=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+          ls -lh "$out"
+          cat SHA256SUMS
+
+      - name: Publish public GitHub Release asset on ios-linux/ios-on-linux
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          REV: ${{ steps.build.outputs.rev }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/xtool-release"
+          notes=$(cat <<EOF
+          Public zero-auth Linux x86_64 AppImage release for \`ios-linux/xtool@${REV}\`.
+
+          Built reproducibly on GitHub-hosted \`ubuntu-24.04\` via [\`publish-xtool-release.yml\`](https://github.com/ios-linux/ios-on-linux/actions/runs/${GITHUB_RUN_ID}).
+
+          - **Source Commit:** \`ios-linux/xtool@${REV}\`
+          - **Asset:** \`xtool-x86_64.AppImage\`
+          - **SHA-256:** \`${SHA256}\`
+          - **Public Download URL:** \`https://github.com/ios-linux/ios-on-linux/releases/download/${TAG}/xtool-x86_64.AppImage\`
+          EOF
+          )
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
+              "$out/xtool-x86_64.AppImage" "$out/SHA256SUMS"
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$notes"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "xtool Linux x86_64 AppImage (${TAG})" \
+              --notes "$notes" \
+              "$out/xtool-x86_64.AppImage" "$out/SHA256SUMS"
+          fi

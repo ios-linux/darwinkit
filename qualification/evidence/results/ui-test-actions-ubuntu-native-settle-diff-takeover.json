@@ -1,0 +1,27 @@
+{
+  "run": "47339254951",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47339254951/artifacts/15846125000",
+  "source_commit": "2fb71159a23da810744152bd2d68861227c57643",
+  "result": "verified",
+  "runner": "standard Ubuntu x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 (24B8117)",
+  "foreground_app": "org.ioslinuxqualification.reference",
+  "during_takeover_http": 423,
+  "during_takeover_native_count": 0,
+  "after_release_native_count": 1,
+  "settle": {
+    "settled": true,
+    "mode": "normal",
+    "reason": "quiet",
+    "waited_ms": 13391.6,
+    "polls": 4,
+    "post_action_changed": false,
+    "ignored_volatile_nodes": []
+  },
+  "diff_mode": "diff",
+  "app_counter_delta": {
+    "before": "Qualification count: 0",
+    "after": "Qualification count: 1"
+  }
+}

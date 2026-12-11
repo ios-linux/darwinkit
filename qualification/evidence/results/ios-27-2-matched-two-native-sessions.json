@@ -1,0 +1,416 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47437502013",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47437502013/artifacts/15898915820",
+  "qualification": "verified",
+  "fixture": "Original Objective-C UIKit counter on iPhone 17 Pro, iOS 27.2 build 24B8117",
+  "main_source_sha256": "dfa02ba889f22c2ba8880a28cee287c6c1c342f823709fbe4be4b07f93158a60",
+  "info_plist_sha256": "21ecf2743f3c28d3c360a45fa9b78aeefa873cfd5ab228b2d7357033373307a8",
+  "ui_test_actions_commit": "bdb80c8cb288f839b4ca06f45271f320b7fff1f4",
+  "scope": "One hosted job per platform. Results include different hardware, native backends and readiness workflows. Prior private simulator support preparation is separate from the Ubuntu job.",
+  "ubuntu": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47437502013",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47437502013/artifacts/15898915820",
+    "runner": {
+      "label": "ubuntu-24.04",
+      "arch": "x86-64",
+      "vcpu": 4,
+      "memory_mib": 15701,
+      "cpu": "Intel Xeon 6975P-C",
+      "backend": "x86Sim v0.11.0 with software compositing"
+    },
+    "job_occupancy_seconds": 1305,
+    "native_observation_count": 30,
+    "observation_p50_ms": 46.199999999999996,
+    "observation_p95_nearest_rank_ms": 112.8,
+    "stages": {
+      "peer_cold_home_seconds": 266.24,
+      "primary_warm_home_seconds": 130.18,
+      "peer_install_seconds": 155.64,
+      "png_dimensions": [
+        393,
+        852
+      ]
+    },
+    "png_sha256": [
+      "735040ebcc678ccba1d7eed224e5b746ab5c3d93977751d81077470951987ab8",
+      "735040ebcc678ccba1d7eed224e5b746ab5c3d93977751d81077470951987ab8"
+    ],
+    "backend": "ios_x86sim",
+    "sessions": [
+      {
+        "device": "qualification",
+        "native_ax_backend": "ios_x86sim",
+        "action_to_observation_seconds": 1.251,
+        "screenshot_seconds": 0.0974,
+        "forced_observation_seconds": [
+          0.0949,
+          0.108,
+          0.0515,
+          0.0457,
+          0.0452,
+          0.0449,
+          0.0432,
+          0.0516,
+          0.0459,
+          0.0481,
+          0.0444,
+          0.0472,
+          0.0452,
+          0.0413,
+          0.0383
+        ],
+        "median_forced_observation_seconds": 0.0457,
+        "slowest_forced_observation_seconds": 0.108,
+        "verified_observations_per_second": 18.856,
+        "x86sim_snapshot_stage_ms": [
+          {
+            "api_roundtrip_ms": 94.88,
+            "backend_total_ms": 92.94,
+            "cli_and_parse_ms": 92.88,
+            "x86sim_reported_ms": 41
+          },
+          {
+            "api_roundtrip_ms": 108.04,
+            "backend_total_ms": 106.43,
+            "cli_and_parse_ms": 106.4,
+            "x86sim_reported_ms": 56
+          },
+          {
+            "api_roundtrip_ms": 51.55,
+            "backend_total_ms": 50.43,
+            "cli_and_parse_ms": 50.39,
+            "x86sim_reported_ms": 21
+          },
+          {
+            "api_roundtrip_ms": 45.7,
+            "backend_total_ms": 44.51,
+            "cli_and_parse_ms": 44.48,
+            "x86sim_reported_ms": 20
+          },
+          {
+            "api_roundtrip_ms": 45.15,
+            "backend_total_ms": 43.85,
+            "cli_and_parse_ms": 43.81,
+            "x86sim_reported_ms": 19
+          },
+          {
+            "api_roundtrip_ms": 44.86,
+            "backend_total_ms": 43.46,
+            "cli_and_parse_ms": 43.41,
+            "x86sim_reported_ms": 19
+          },
+          {
+            "api_roundtrip_ms": 43.16,
+            "backend_total_ms": 42.1,
+            "cli_and_parse_ms": 42.07,
+            "x86sim_reported_ms": 18
+          },
+          {
+            "api_roundtrip_ms": 51.62,
+            "backend_total_ms": 50.46,
+            "cli_and_parse_ms": 50.42,
+            "x86sim_reported_ms": 24
+          },
+          {
+            "api_roundtrip_ms": 45.87,
+            "backend_total_ms": 44.72,
+            "cli_and_parse_ms": 44.68,
+            "x86sim_reported_ms": 20
+          },
+          {
+            "api_roundtrip_ms": 48.06,
+            "backend_total_ms": 46.78,
+            "cli_and_parse_ms": 46.75,
+            "x86sim_reported_ms": 22
+          },
+          {
+            "api_roundtrip_ms": 44.41,
+            "backend_total_ms": 43.13,
+            "cli_and_parse_ms": 43.1,
+            "x86sim_reported_ms": 19
+          },
+          {
+            "api_roundtrip_ms": 47.23,
+            "backend_total_ms": 45.98,
+            "cli_and_parse_ms": 45.91,
+            "x86sim_reported_ms": 22
+          },
+          {
+            "api_roundtrip_ms": 45.21,
+            "backend_total_ms": 44.01,
+            "cli_and_parse_ms": 43.98,
+            "x86sim_reported_ms": 20
+          },
+          {
+            "api_roundtrip_ms": 41.27,
+            "backend_total_ms": 40.2,
+            "cli_and_parse_ms": 40.17,
+            "x86sim_reported_ms": 17
+          },
+          {
+            "api_roundtrip_ms": 38.27,
+            "backend_total_ms": 37.23,
+            "cli_and_parse_ms": 37.2,
+            "x86sim_reported_ms": 15
+          }
+        ],
+        "concurrent_batch_started_monotonic_ns": 1293859427399,
+        "concurrent_batch_finished_monotonic_ns": 1294654960437,
+        "before": "Qualification count: 0",
+        "after": "Qualification count: 1",
+        "loaded_tree_lookup": "Exact label scan in the native tree already returned to the client",
+        "loaded_tree_lookup_node_count": 6,
+        "loaded_tree_lookup_samples": 100,
+        "loaded_tree_lookup_p50_ms": 0.000247,
+        "tap_response_seconds": 0.9959,
+        "tap_settle_disabled": true
+      },
+      {
+        "device": "qualification-peer",
+        "native_ax_backend": "ios_x86sim",
+        "action_to_observation_seconds": 0.508,
+        "screenshot_seconds": 0.1603,
+        "forced_observation_seconds": [
+          0.1025,
+          0.1128,
+          0.1286,
+          0.0919,
+          0.0466,
+          0.0486,
+          0.0434,
+          0.0444,
+          0.0443,
+          0.0535,
+          0.046,
+          0.0464,
+          0.0448,
+          0.0478,
+          0.0443
+        ],
+        "median_forced_observation_seconds": 0.0466,
+        "slowest_forced_observation_seconds": 0.1286,
+        "verified_observations_per_second": 15.858,
+        "x86sim_snapshot_stage_ms": [
+          {
+            "api_roundtrip_ms": 102.49,
+            "backend_total_ms": 100.87,
+            "cli_and_parse_ms": 100.82,
+            "x86sim_reported_ms": 49
+          },
+          {
+            "api_roundtrip_ms": 112.83,
+            "backend_total_ms": 109.98,
+            "cli_and_parse_ms": 109.93,
+            "x86sim_reported_ms": 55
+          },
+          {
+            "api_roundtrip_ms": 128.58,
+            "backend_total_ms": 126.28,
+            "cli_and_parse_ms": 126.23,
+            "x86sim_reported_ms": 69
+          },
+          {
+            "api_roundtrip_ms": 91.85,
+            "backend_total_ms": 89.8,
+            "cli_and_parse_ms": 89.75,
+            "x86sim_reported_ms": 35
+          },
+          {
+            "api_roundtrip_ms": 46.56,
+            "backend_total_ms": 45.23,
+            "cli_and_parse_ms": 45.2,
+            "x86sim_reported_ms": 19
+          },
+          {
+            "api_roundtrip_ms": 48.56,
+            "backend_total_ms": 47.31,
+            "cli_and_parse_ms": 47.28,
+            "x86sim_reported_ms": 21
+          },
+          {
+            "api_roundtrip_ms": 43.43,
+            "backend_total_ms": 42.17,
+            "cli_and_parse_ms": 42.15,
+            "x86sim_reported_ms": 18
+          },
+          {
+            "api_roundtrip_ms": 44.41,
+            "backend_total_ms": 43.2,
+            "cli_and_parse_ms": 43.17,
+            "x86sim_reported_ms": 19
+          },
+          {
+            "api_roundtrip_ms": 44.29,
+            "backend_total_ms": 43.05,
+            "cli_and_parse_ms": 43.01,
+            "x86sim_reported_ms": 19
+          },
+          {
+            "api_roundtrip_ms": 53.45,
+            "backend_total_ms": 52.2,
+            "cli_and_parse_ms": 52.16,
+            "x86sim_reported_ms": 26
+          },
+          {
+            "api_roundtrip_ms": 46.0,
+            "backend_total_ms": 44.66,
+            "cli_and_parse_ms": 44.6,
+            "x86sim_reported_ms": 20
+          },
+          {
+            "api_roundtrip_ms": 46.37,
+            "backend_total_ms": 45.13,
+            "cli_and_parse_ms": 45.1,
+            "x86sim_reported_ms": 20
+          },
+          {
+            "api_roundtrip_ms": 44.78,
+            "backend_total_ms": 43.66,
+            "cli_and_parse_ms": 43.62,
+            "x86sim_reported_ms": 19
+          },
+          {
+            "api_roundtrip_ms": 47.76,
+            "backend_total_ms": 46.74,
+            "cli_and_parse_ms": 46.7,
+            "x86sim_reported_ms": 19
+          },
+          {
+            "api_roundtrip_ms": 44.28,
+            "backend_total_ms": 43.24,
+            "cli_and_parse_ms": 43.2,
+            "x86sim_reported_ms": 18
+          }
+        ],
+        "concurrent_batch_started_monotonic_ns": 1293638282490,
+        "concurrent_batch_finished_monotonic_ns": 1294584190071,
+        "before": "Qualification count: 0",
+        "after": "Qualification count: 1",
+        "loaded_tree_lookup": "Exact label scan in the native tree already returned to the client",
+        "loaded_tree_lookup_node_count": 6,
+        "loaded_tree_lookup_samples": 100,
+        "loaded_tree_lookup_p50_ms": 0.000324,
+        "tap_response_seconds": 0.338,
+        "tap_settle_disabled": true
+      }
+    ],
+    "isolated_after_first_tap": true,
+    "distinct_data_containers": true,
+    "observation_overlap_seconds": 0.724762672,
+    "combined_observations_per_second": 29.507869319407988
+  },
+  "macos": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47435081203",
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47435081203/artifacts/15893758958",
+    "runner": {
+      "label": "xcode-27",
+      "arch": "ARM64",
+      "vcpu": 3,
+      "memory_mib": 7168,
+      "backend": "Xcode 27.2 and AXe 2.1.1"
+    },
+    "job_occupancy_seconds": 1140,
+    "native_observation_count": 30,
+    "observation_p50_ms": 830.4499999999999,
+    "observation_p95_nearest_rank_ms": 2310.6,
+    "stages": {
+      "concurrent_bootstatus_seconds": [
+        501,
+        501
+      ],
+      "install_seconds": [
+        90,
+        89
+      ],
+      "png_dimensions": [
+        402,
+        874
+      ]
+    },
+    "png_sha256": [
+      "773ab1daccdbb03df3b6cd7cf304d137e14a25b72ba334ab08ae38ed4871b600",
+      "773ab1daccdbb03df3b6cd7cf304d137e14a25b72ba334ab08ae38ed4871b600"
+    ],
+    "backend": "ios_axe",
+    "sessions": [
+      {
+        "transport": "local",
+        "unauthenticated_status": 401,
+        "native_ax_backend": "ios_axe",
+        "before": "Qualification count: 0",
+        "after": "Qualification count: 1",
+        "tap_response_seconds": 4.7405,
+        "tap_settle_disabled": true,
+        "action_to_observation_seconds": 5.998,
+        "screenshot_seconds": 2.3685,
+        "loaded_tree_lookup": "Exact label scan in the native tree already returned to the client",
+        "loaded_tree_lookup_node_count": 8,
+        "loaded_tree_lookup_samples": 100,
+        "loaded_tree_lookup_p50_ms": 0.001083,
+        "forced_observation_seconds": [
+          2.8625,
+          0.8636,
+          0.5728,
+          1.1235,
+          0.9954,
+          0.6592,
+          0.8526,
+          0.849,
+          1.2286,
+          0.583,
+          0.6438,
+          0.6647,
+          0.6702,
+          0.8792,
+          0.9196
+        ],
+        "median_forced_observation_seconds": 0.8526,
+        "slowest_forced_observation_seconds": 2.8625,
+        "verified_observations_per_second": 1.044,
+        "concurrent_batch_started_monotonic_ns": 1295265641375,
+        "concurrent_batch_finished_monotonic_ns": 1309635762750
+      },
+      {
+        "transport": "local",
+        "unauthenticated_status": 401,
+        "native_ax_backend": "ios_axe",
+        "before": "Qualification count: 0",
+        "after": "Qualification count: 1",
+        "tap_response_seconds": 3.6862,
+        "tap_settle_disabled": true,
+        "action_to_observation_seconds": 6.854,
+        "screenshot_seconds": 1.8892,
+        "loaded_tree_lookup": "Exact label scan in the native tree already returned to the client",
+        "loaded_tree_lookup_node_count": 8,
+        "loaded_tree_lookup_samples": 100,
+        "loaded_tree_lookup_p50_ms": 0.000416,
+        "forced_observation_seconds": [
+          1.1192,
+          0.8086,
+          1.266,
+          0.8119,
+          0.6106,
+          1.4572,
+          0.7575,
+          0.804,
+          1.0166,
+          1.3865,
+          0.7718,
+          0.792,
+          0.7267,
+          0.8084,
+          2.3106
+        ],
+        "median_forced_observation_seconds": 0.8086,
+        "slowest_forced_observation_seconds": 2.3106,
+        "verified_observations_per_second": 0.971,
+        "concurrent_batch_started_monotonic_ns": 1295014372666,
+        "concurrent_batch_finished_monotonic_ns": 1310464120666
+      }
+    ],
+    "isolated_after_first_tap": true,
+    "distinct_data_containers": true,
+    "observation_overlap_seconds": 14.370121375,
+    "combined_observations_per_second": 1.9417792445546684
+  }
+}

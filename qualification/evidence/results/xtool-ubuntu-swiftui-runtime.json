@@ -1,0 +1,19 @@
+{
+  "run": "47281418208",
+  "runner": "ubuntu-24.04 x86-64",
+  "xtool": "1.24.0",
+  "swift": "6.4.3",
+  "imported_xcode_sdk": "27.2",
+  "app_mach_o": {"cpu": "arm64", "platform": "iossimulator", "minimum_os": "17.0", "recorded_sdk": "17.0"},
+  "runtime": "iOS 27.2 (24B8117) through x86Sim v0.10.2",
+  "sdk_import_seconds": 17.42,
+  "build_seconds": 55.32,
+  "install_seconds": 18.57,
+  "launch_command_seconds": 8.52,
+  "native_increment_tap_seconds": 1.09,
+  "assertions": ["SwiftUI startup marker", "Native title and Increment button", "Counter changed from 0 to 1"],
+  "screenshots": [
+    "evidence/screenshots/x86sim-ubuntu-xtool-swiftui-before.png",
+    "evidence/screenshots/x86sim-ubuntu-xtool-swiftui-after.png"
+  ]
+}

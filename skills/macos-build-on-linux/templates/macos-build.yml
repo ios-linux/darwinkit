@@ -1,0 +1,31 @@
+name: Build, Sign & Package macOS App on Ubuntu Linux
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-universal:
+    uses: ios-linux/ios-on-linux/.github/workflows/build-macos-linux.yml@main
+    with:
+      app_name: MyDesktopApp
+      bundle_id: com.example.MyDesktopApp
+      version: 1.0.0
+      project_path: .
+      build_system: rust-cargo          # or 'cmake' / 'custom'
+      binary_name: my-desktop-app
+      targets: universal                # 'universal', 'aarch64-apple-darwin', or 'x86_64-apple-darwin'
+      sdk_mode: apple-clt               # or 'xcode-archive'
+      accept_apple_clt_license: true
+      macos_deployment_target: '15.0'
+      sign_mode: adhoc                  # or 'p12'
+      make_dmg: true
+      make_pkg: true
+    secrets:
+      XCODE_SDK_TAR_ZST_URL: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
+      APPLE_P12_BASE64: ${{ secrets.APPLE_P12_BASE64 }}
+      APPLE_P12_PASSWORD: ${{ secrets.APPLE_P12_PASSWORD }}

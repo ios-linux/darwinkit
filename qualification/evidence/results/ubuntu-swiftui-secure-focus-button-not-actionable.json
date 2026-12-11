@@ -1,0 +1,19 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47475301354",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47475301354/artifacts/15913704663",
+  "qualification": "partial",
+  "host": "Standard Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117, software compositing",
+  "secure_identifier_override": false,
+  "tap_to_secure_focus_ms": 5922.021,
+  "secure_native_kind": "securefield",
+  "secure_value_masked": true,
+  "synthetic_secure_value_exposed": false,
+  "authenticated_secure_nodes": 1,
+  "secure_insertion_http_status": 422,
+  "plain_synthetic_text_preserved": true,
+  "fixture_focus_button": "reference-focus-plain",
+  "fixture_focus_button_error": "HTTP 422 (element_not_actionable)",
+  "plain_focus_verified": false,
+  "plain_insertion_attempted": false
+}

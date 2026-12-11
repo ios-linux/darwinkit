@@ -1,0 +1,48 @@
+{
+  "upstream_repo": "x86sim/x86sim",
+  "upstream_branch": "main",
+  "upstream_sha": "b2f8208fe06d6d3c5c94c0f3711b19564990dcff",
+  "maintained_branch": "main",
+  "maintained_base_sha": "75472c8fca5cb3e078f9d587e7750288ecb6914e",
+  "commits_merged": 2,
+  "latest_upstream_release": "v0.11.0",
+  "recent_upstream_releases": [
+    {
+      "tag": "v0.11.0",
+      "name": "x86Sim v0.11.0",
+      "prerelease": false,
+      "published_at": "2026-12-04T08:43:11Z",
+      "url": "https://github.com/x86sim/x86sim/releases/tag/v0.11.0"
+    },
+    {
+      "tag": "v0.10.2",
+      "name": "x86Sim v0.10.2",
+      "prerelease": false,
+      "published_at": "2026-12-03T19:44:02Z",
+      "url": "https://github.com/x86sim/x86sim/releases/tag/v0.10.2"
+    },
+    {
+      "tag": "v0.10.1",
+      "name": "x86Sim v0.10.1",
+      "prerelease": false,
+      "published_at": "2026-12-03T00:36:49Z",
+      "url": "https://github.com/x86sim/x86sim/releases/tag/v0.10.1"
+    },
+    {
+      "tag": "v0.10.0",
+      "name": "x86Sim v0.10.0",
+      "prerelease": false,
+      "published_at": "2026-12-02T20:30:46Z",
+      "url": "https://github.com/x86sim/x86sim/releases/tag/v0.10.0"
+    },
+    {
+      "tag": "v0.9.0",
+      "name": "x86Sim v0.9.0",
+      "prerelease": false,
+      "published_at": "2026-12-02T08:10:21Z",
+      "url": "https://github.com/x86sim/x86sim/releases/tag/v0.9.0"
+    }
+  ],
+  "synced_at_utc": "2026-12-06T07:56:33.169858+00:00",
+  "status": "pending_review"
+}

@@ -1,0 +1,35 @@
+{
+  "configurations": [
+    {
+      "id": "33B032AA-EED5-479F-A135-088229A15799",
+      "name": "Stable",
+      "options": {
+        "environmentVariableEntries": [
+          { "key": "QUALIFICATION_TEST_CONFIGURATION", "value": "stable" }
+        ]
+      }
+    },
+    {
+      "id": "C72589C2-DAD1-4BD9-AD49-D3D10D044DE6",
+      "name": "Retry",
+      "options": {
+        "environmentVariableEntries": [
+          { "key": "QUALIFICATION_TEST_CONFIGURATION", "value": "retry" }
+        ]
+      }
+    }
+  ],
+  "defaultOptions": {},
+  "testTargets": [
+    {
+      "parallelizable": false,
+      "selectedTests": ["QualificationUITests/testPlanSelectionAndRetry()"],
+      "target": {
+        "containerPath": "container:Qualification.xcodeproj",
+        "identifier": "000000000000000000000003",
+        "name": "QualificationUITests"
+      }
+    }
+  ],
+  "version": 1
+}

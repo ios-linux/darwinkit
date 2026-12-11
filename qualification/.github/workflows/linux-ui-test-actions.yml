@@ -1,0 +1,156 @@
+name: ui-test-actions iOS entry point on Ubuntu
+on:
+  workflow_dispatch:
+    inputs:
+      uita_candidate_sha:
+        description: Reviewed upstream UITA commit matching QUALIFICATION_UITA_CANDIDATE_SHA
+        type: string
+        default: ''
+      real_guests:
+        description: Verify two licensed iOS guests on the same Ubuntu runner (main branch)
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  ios-entry-point:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the reviewed UITA candidate commit on main
+        if: inputs.uita_candidate_sha != ''
+        shell: bash
+        env:
+          UITA_CANDIDATE_SHA: ${{ inputs.uita_candidate_sha }}
+          REVIEWED_SHA: ${{ vars.QUALIFICATION_UITA_CANDIDATE_SHA }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$UITA_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$UITA_CANDIDATE_SHA" != "$REVIEWED_SHA" ]]; then
+            echo '::error::Use main and the exact reviewed UITA commit in QUALIFICATION_UITA_CANDIDATE_SHA.'
+            exit 2
+          fi
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ inputs.uita_candidate_sha || 'eb4aa1116513de6228b23a599782a7a2c2e16f41' }}
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - name: Start the pinned iOS session on standard Ubuntu
+        shell: bash
+        env:
+          UI_TEST_TARGET: ios
+          UI_TEST_TRANSPORT: local
+        run: |
+          evidence="$RUNNER_TEMP/ios-entry-point"
+          mkdir -p "$evidence" "$RUNNER_TEMP/control"
+          uname -sm | tee "$evidence/runner.txt"
+          set +e
+          /usr/bin/time -p timeout 30 python3 .deps/ui-test-actions/session.py "$RUNNER_TEMP/control" \
+            2>&1 | tee "$evidence/session.txt"
+          result=${PIPESTATUS[0]}
+          set -e
+          printf 'exit=%s\n' "$result" | tee "$evidence/exit.txt"
+          test "$result" -eq 1
+          grep -F 'Target must match the operating system of the runner' "$evidence/session.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ui-test-actions-ios-entry-point
+          path: ${{ runner.temp }}/ios-entry-point
+  patched-ios-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Require the reviewed UITA candidate commit on main
+        if: inputs.uita_candidate_sha != ''
+        shell: bash
+        env:
+          UITA_CANDIDATE_SHA: ${{ inputs.uita_candidate_sha }}
+          REVIEWED_SHA: ${{ vars.QUALIFICATION_UITA_CANDIDATE_SHA }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$UITA_CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$UITA_CANDIDATE_SHA" != "$REVIEWED_SHA" ]]; then
+            echo '::error::Use main and the exact reviewed UITA commit in QUALIFICATION_UITA_CANDIDATE_SHA.'
+            exit 2
+          fi
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ inputs.uita_candidate_sha || 'eb4aa1116513de6228b23a599782a7a2c2e16f41' }}
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - name: Check the patch against the exact checked-out upstream source
+        run: |
+          uita_sha=$(git -C .deps/ui-test-actions rev-parse --verify HEAD)
+          scripts/maintenance/check-uita-pin-refresh.sh "$uita_sha"
+      - name: Test a patched authenticated session with a synthetic CLI boundary
+        env:
+          UI_TEST_IOS_SECURE_FIELD_IDS: reference-password
+          UI_TEST_VERIFY_SESSION_CONTROL: 'true'
+          UI_TEST_VERIFY_LIFECYCLE_API: 'true'
+          UI_TEST_VERIFY_X86SIM_UPGRADE: 'true'
+          UI_TEST_IOS_X86SIM_SECURE_FOCUS: '1'
+        run: |
+          bash integrations/ui-test-actions/x86sim-session.sh qualification \
+            "$RUNNER_TEMP/uita-contract" "$PWD/fixtures/ui-test-actions/x86sim-cli-fixture" cli-fixture
+      - name: Verify paired leases and cancellation on loopback
+        run: |
+          bash integrations/ui-test-actions/lease-contract.sh fixture "$RUNNER_TEMP/uita-contract/leases" \
+            "$PWD/fixtures/ui-test-actions/x86sim-cli-fixture" qualification qualification-peer
+          jq -e '.mode == "fixture" and .cross_token_status == [401,401] and .session_mismatch_status == 409 and .expiry_reacquired == true and .sigterm_cleanup == true' \
+            "$RUNNER_TEMP/uita-contract/leases/leases.json"
+      - name: Verify x86Sim rejects a direct public tunnel
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/uita-transport-guard.XXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          cp -a .deps/ui-test-actions "$work/source"
+          git -C "$work/source" apply "$PWD/integrations/ui-test-actions/x86sim-session.patch"
+          mkdir -p "$work/control" "$RUNNER_TEMP/uita-contract"
+          digest=$(printf 'synthetic-transport-guard' | sha256sum | cut -d ' ' -f 1)
+          set +e
+          timeout 20 env UI_TEST_TARGET=ios UI_TEST_TRANSPORT=cloudflare-quick \
+            UI_TEST_TOKEN_SHA256="$digest" \
+            UI_TEST_DURATION=1 UI_TEST_STARTUP_TIMEOUT=20 \
+            UI_TEST_IOS_X86SIM="$PWD/fixtures/ui-test-actions/x86sim-cli-fixture" \
+            python3 "$work/source/session.py" "$work/control" \
+            > "$RUNNER_TEMP/uita-contract/public-transport-rejection.txt" 2>&1
+          status=$?
+          set -e
+          test "$status" -eq 1
+          grep -F 'requires local loopback or authenticated private HTTPS' \
+            "$RUNNER_TEMP/uita-contract/public-transport-rejection.txt"
+          test ! -e "$work/control/connection.json"
+      - name: Check synthetic secure canaries before publishing evidence
+        id: verify-redaction
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/uita-contract"
+          test -d "$evidence"
+          status=0
+          grep -rFq -e fixture-secret-value -e fixture-replacement-canary "$evidence" || status=$?
+          if test "$status" -ne 1; then
+            echo 'Evidence is unreadable or contains a secure canary.'
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.verify-redaction.outcome == 'success'
+        with:
+          name: ui-test-actions-x86sim-contract
+          path: ${{ runner.temp }}/uita-contract
+
+  real-guest-leases:
+    if: inputs.real_guests
+    needs: patched-ios-contract
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    uses: ./.github/workflows/linux-x86sim-runtime.yml
+    with:
+      lease_contract: true
+      uita_candidate_sha: ${{ inputs.uita_candidate_sha }}
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}

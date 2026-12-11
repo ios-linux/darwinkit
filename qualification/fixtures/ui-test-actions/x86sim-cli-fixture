@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Deterministic x86Sim CLI boundary for the hosted contract test."""
+
+import json
+import os
+import plistlib
+from pathlib import Path
+import sys
+
+from PIL import Image
+
+state = Path(os.environ["QUALIFICATION_X86SIM_FIXTURE_STATE"])
+keyboard_state = state.with_name("fake-keyboard")
+keyboard_focus = state.with_name("fake-keyboard-focus")
+process_state = state.with_name("fake-process")
+home_state = state.with_name("fake-home")
+install_state = state.with_name("fake-installed")
+field_value = state.with_name("fake-text-value")
+phone, device, command, *args = sys.argv[1:]
+assert phone == "--phone" and device == os.environ.get("FIXTURE_PHONE", "qualification")
+count = int(state.read_text()) if state.exists() else 0
+app = os.environ.get("FIXTURE_BUNDLE", "org.ioslinuxqualification.reference")
+pid = int(process_state.read_text()) if process_state.exists() else 121
+focused = keyboard_focus.read_text() if keyboard_focus.exists() else ""
+home = home_state.exists()
+secure_value = "fixture-secret-value"
+if command == "snapshot":
+    assert args == ["--json"]
+    gesture = ("Gesture ready", "Gesture swiped", "Gesture long pressed")[max(0, count - 1)]
+    keyboard = keyboard_state.read_text() if keyboard_state.exists() else "Keyboard ready"
+    system = {"ref": "e9", "role": "text", "label": "12:00", "frame": [2, 2, 36, 14],
+              "layer": "status", "app": "com.apple.springboard"}
+    print(json.dumps({
+        "schema": 1, "phone": device, "platform": "ios", "screen": [400, 800],
+        "front": [system["app"] if home else app],
+        "elements": [system] if home else [
+            *([system] if count == 0 else []),
+            {"ref": "e1", "role": "text", "label": f"Qualification count: {min(count, 1)}",
+             "id": "qualification-count", "frame": [20, 20, 240, 30], "app": app},
+            {"ref": "e2", "role": "button", "label": "Increment", "id": "qualification-increment",
+             "frame": [20, 60, 120, 40], "app": app},
+            {"ref": "e3", "role": "securefield", "label": "fixture-secret-value", "value": "fixture-secret-value",
+             "frame": [20, 100, 160, 35], "app": app, "focused": focused == "e3"},
+            {"ref": "e4", "role": "textfield", "label": "fixture-secret-value", "value": "fixture-secret-value",
+             "id": "reference-password", "frame": [20, 140, 160, 35], "app": app, "focused": focused == "e4"},
+            {"ref": "e5", "role": "text", "label": "Pixel-only counter", "ocr": True,
+             "frame": [20, 175, 160, 35], "app": app},
+            {"ref": "e6", "role": "text", "label": gesture, "id": "gesture-surface",
+             "frame": [40, 250, 200, 100], "app": app},
+            {"ref": "e7", "role": "textfield", "label": "Keyboard input", "id": "keyboard-input",
+             "frame": [40, 350, 210, 44], "app": app, "pid": pid, "oid": "77", "focused": focused == "e7",
+             **({"value": field_value.read_text()} if field_value.exists() and field_value.stat().st_size else {})},
+            {"ref": "e8", "role": "text", "label": keyboard, "id": "keyboard-status",
+             "frame": [40, 400, 210, 44], "app": app},
+            *([{"ref": "e10", "role": "textfield", "label": secure_value, "value": secure_value,
+                "id": "unmarked-password", "frame": [40, 460, 210, 44], "app": app, "pid": pid,
+                "oid": "aa", "focused": True}] if focused == "e10" else []),
+            *([system] if count > 0 else []),
+        ],
+    }))
+elif command == "app-state":
+    assert args == [app, "--json"], args
+    print(json.dumps({"schema": 1, "phone": device, "apps": [{
+        "bundle_id": app, "installed": not state.with_name("fake-missing-install").exists(), "running": pid > 0,
+        "processes": [{"pid": pid}] if pid else [],
+    }]}))
+elif command == "screenshot":
+    Image.new("RGB", (800, 1600), (255, 20 + count, 0)).save(args[0])
+elif command == "tap":
+    focus_targets = {"145 372": "e7", "@e7": "e7", "100 118": "e3", "100 158": "e4", "100 482": "e10"}
+    if len(args) == 3 and args[0] in focus_targets and args[1:] == ["--after", "none"]:
+        keyboard_focus.write_text(focus_targets[args[0]])
+    else:
+        assert args == ["@e2", "--after", "none"], args
+        state.write_text(str(count + 1))
+elif command == "swipe":
+    assert args == ["180", "600", "380", "600", "350"], args
+    assert count == 1
+    state.write_text("2")
+elif command == "long-press":
+    assert args == ["140 300", "--ms", "800", "--after", "none"], args
+    assert count == 2
+    state.write_text("3")
+elif command == "text":
+    assert args == ["Synthetic sample"], args
+    assert keyboard_focus.exists()
+    keyboard_state.write_text("Typed: Synthetic sample")
+    keyboard_focus.unlink()
+elif command == "type":
+    assert args[:-1] == ["--into", "@e7", "--clear", "--after", "none"] and focused == "e7"
+    with state.with_name("fake-type-calls").open("a") as calls:
+        calls.write("called\n")
+    entry = args[-1]
+    if entry == "Force backend failure":
+        print(secure_value, file=sys.stderr)
+        sys.exit(7)
+    if entry == "Force focus change":
+        keyboard_focus.write_text("e4")
+    field_value.write_text("Rejected by app" if entry == "Force mismatch" else entry)
+elif command == "key":
+    assert args == ["40"], args
+    assert keyboard_focus.exists()
+    assert keyboard_state.read_text() == "Typed: Synthetic sample"
+    keyboard_state.write_text("Submitted: Synthetic sample")
+elif command == "install":
+    assert args == [str(state.with_name("Reference.app"))]
+    with (Path(args[0]) / "Info.plist").open("rb") as manifest:
+        assert plistlib.load(manifest)["CFBundleIdentifier"] == app
+    install_state.touch()
+    state.with_name("fake-missing-install").unlink(missing_ok=True)
+elif command == "home":
+    assert args == [] and pid > 0 and not home
+    home_state.touch()
+    keyboard_focus.unlink(missing_ok=True)
+elif command == "app":
+    assert args == [app] and pid > 0 and home
+    if state.with_name("fake-change-pid").exists():
+        process_state.write_text(str(pid + 1))
+    home_state.unlink()
+elif command == "launch":
+    assert args == [app]
+    process_state.write_text("248")
+    state.write_text("0")
+    home_state.unlink(missing_ok=True)
+    field_value.unlink(missing_ok=True)
+    keyboard_state.unlink(missing_ok=True)
+    keyboard_focus.unlink(missing_ok=True)
+elif command == "terminate":
+    assert args == [app]
+    process_state.write_text("0")
+else:
+    raise AssertionError(command)

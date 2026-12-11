@@ -1,0 +1,11 @@
+{
+  "run": "47298569570",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "v0.10.2",
+  "backend": "ios_x86sim",
+  "observation": "App-owned native accessibility node, gesture-surface",
+  "authenticated_swipe": {"duration_ms": 350, "resulting_label": "Gesture swiped"},
+  "authenticated_long_press": {"duration_ms": 800, "resulting_label": "Gesture long pressed"},
+  "final_screenshot": "evidence/screenshots/ui-test-actions-ubuntu-gesture-final.png"
+}

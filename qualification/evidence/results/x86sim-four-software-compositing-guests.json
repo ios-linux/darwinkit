@@ -1,0 +1,67 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47353251342",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47353251342/artifacts/15852348343",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47353251342/artifacts/15851988271",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47353251342/artifacts/15851943404",
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47353251342/artifacts/15852012498"
+  ],
+  "result": "partial",
+  "host": "One iOS 27.2 guest per standard Ubuntu x86-64 runner",
+  "slots": [
+    {
+      "slot": 1,
+      "ready_at": "2026-12-04T14:37:18Z",
+      "metal": "0",
+      "metal_helper_observed": false,
+      "llvmpipe_threads_observed": false,
+      "interval": {
+        "earliest_start_utc": "2026-12-04T14:44:00+00:00",
+        "started_utc": "2026-12-04T14:44:00.058853+00:00",
+        "finished_utc": "2026-12-04T14:44:00.480614+00:00",
+        "tap_seconds": 0.279,
+        "screenshot_seconds": 0.1423
+      }
+    },
+    {
+      "slot": 2,
+      "ready_at": "2026-12-04T14:33:41Z",
+      "metal": "0",
+      "metal_helper_observed": false,
+      "llvmpipe_threads_observed": false,
+      "interval": {
+        "earliest_start_utc": "2026-12-04T14:44:00+00:00",
+        "started_utc": "2026-12-04T14:44:00.042571+00:00",
+        "finished_utc": "2026-12-04T14:44:00.410387+00:00",
+        "tap_seconds": 0.249,
+        "screenshot_seconds": 0.1182
+      }
+    },
+    {
+      "slot": 3,
+      "ready_at": "2026-12-04T14:42:20Z",
+      "metal": "0",
+      "metal_helper_observed": false,
+      "llvmpipe_threads_observed": false,
+      "interval": {
+        "earliest_start_utc": "2026-12-04T14:44:00+00:00",
+        "started_utc": "2026-12-04T14:44:00.070249+00:00",
+        "finished_utc": "2026-12-04T14:44:00.543711+00:00",
+        "tap_seconds": 0.305,
+        "screenshot_seconds": 0.1672
+      }
+    },
+    {
+      "slot": 4,
+      "ready_at": "2026-12-04T14:33:16Z",
+      "metal": "0",
+      "metal_helper_observed": false,
+      "llvmpipe_threads_observed": false,
+      "interval": null
+    }
+  ],
+  "three_guest_overlap_seconds": 0.340138,
+  "ready_spread_seconds": 544,
+  "fourth_failure": "Runner 3 did not publish fixture readiness before the 540-second wait expired.",
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-software-compositing-uikit.png"
+}

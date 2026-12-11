@@ -1,0 +1,19 @@
+{
+  "run": "47336794184",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47336794184/artifacts/15842349359",
+  "result": "failed",
+  "takeover_http": 423,
+  "count_held": 0,
+  "released_snapshot_count": 1,
+  "settle": {
+    "settled": true,
+    "mode": "normal",
+    "reason": "quiet",
+    "waited_ms": 594.3,
+    "polls": 3,
+    "post_action_changed": false,
+    "ignored_volatile_nodes": []
+  },
+  "diff_mode": "full_recovery",
+  "incremental_diff_verified": false
+}

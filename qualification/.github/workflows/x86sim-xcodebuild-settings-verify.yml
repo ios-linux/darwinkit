@@ -1,0 +1,185 @@
+name: Verify x86Sim xcodebuild -showBuildSettings SDK Identity (Issue #14)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_ref:
+        description: GHCR x86Sim CI AppImage ref
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+
+permissions: {}
+
+jobs:
+  verify:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Verify xcodebuild -showBuildSettings SDK_NAME/SDK_DIR/SDK_VERSION on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CI_IMAGE: ${{ inputs.image_ref || 'ghcr.io/ios-linux/qualification-x86sim-ci:main' }}
+      X86SIM_CI_DIR: /mnt/x86sim/ci
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: b1fea28165649a4f9828867d76dcc8c1f7f56d8f
+          path: .deps/x86sim
+          sparse-checkout: ci
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Stage the verified Xcode 27.2 SDK input
+        shell: bash
+        env:
+          SDK_INPUT: registry
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/setup/stage-hosted-xcode-sdk.sh
+
+      - name: Select Swift for Linux
+        shell: bash
+        run: bash scripts/setup/swift-linux.sh
+
+      - name: Install xtool and install slim Darwin SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
+          row=$(awk -F '\t' -v OFS='\t' '$1 == "xtool" { print $1, $2, $4, $6, $7 }' manifests/upstreams.tsv)
+          IFS=$'\t' read -r name repo release filename digest <<< "$row"
+          asset="/mnt/x86sim/$filename"
+          mkdir -p /mnt/x86sim/xtool
+          curl -fsSL --retry 2 --max-time 150 "https://github.com/$repo/releases/download/$release/$filename" -o "$asset"
+          printf '%s  %s\n' "$digest" "$asset" | sha256sum --check
+          offset=$(python3 scripts/provenance/appimage-offset.py "$asset")
+          unsquashfs -offset "$offset" -d /mnt/x86sim/xtool "$asset"
+          export LD_LIBRARY_PATH="/mnt/x86sim/xtool/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          /mnt/x86sim/xtool/usr/bin/xtool sdk install --slim /mnt/qualification/Xcode.app
+          /mnt/x86sim/xtool/usr/bin/xtool sdk status
+
+      - name: Pull & install x86Sim CI AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/xcodebuild-verify"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io || true' EXIT
+          digest=$(oras resolve "$CI_IMAGE")
+          pkg="${CI_IMAGE%%[:@]*}@$digest"
+          python3 scripts/qualification/run-capabilities-qualify.py install \
+            --out "$RUNNER_TEMP/xcodebuild-verify" --image "$pkg" \
+            --installer "$PWD/.deps/x86sim/ci/x86sim-ci.sh"
+          oras logout ghcr.io || true
+          trap - EXIT
+          rm -f "$X86SIM_CI_DIR/x86sim.AppImage"
+
+      - name: Setup Swift Build and verify -showBuildSettings (iphonesimulator & iphoneos)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/xcodebuild-verify"
+          x86sim dev setup swiftbuild
+
+          echo "=== iphonesimulator -showBuildSettings ==="
+          x86sim tool xcodebuild \
+            -project fixtures/swiftui/Qualification.xcodeproj \
+            -scheme Qualification \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -showBuildSettings > "$out/sim-text.txt"
+          grep -E '^\s*(SDK_[A-Za-z0-9_]*|SDKROOT|PLATFORM_NAME|EFFECTIVE_PLATFORM_NAME) =' "$out/sim-text.txt"
+
+          echo "=== iphonesimulator -showBuildSettings -json ==="
+          x86sim tool xcodebuild \
+            -project fixtures/swiftui/Qualification.xcodeproj \
+            -scheme Qualification \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -showBuildSettings -json > "$out/sim.json"
+
+          echo "=== iphoneos -showBuildSettings -json ==="
+          x86sim tool xcodebuild \
+            -project fixtures/swiftui/Qualification.xcodeproj \
+            -scheme Qualification \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -showBuildSettings -json > "$out/ios.json"
+
+          python3 - "$out/sim-text.txt" "$out/sim.json" "$out/ios.json" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+
+          sim_text = Path(sys.argv[1]).read_text()
+          sim_json = json.loads(Path(sys.argv[2]).read_text())
+          ios_json = json.loads(Path(sys.argv[3]).read_text())
+
+          assert sim_json, "sim -showBuildSettings -json returned empty list"
+          assert ios_json, "ios -showBuildSettings -json returned empty list"
+
+          sim = sim_json[0]["buildSettings"]
+          ios = ios_json[0]["buildSettings"]
+
+          print("sim SDK settings:", {k: v for k, v in sorted(sim.items()) if k.startswith("SDK") or k in ("PLATFORM_NAME", "EFFECTIVE_PLATFORM_NAME")})
+          print("ios SDK settings:", {k: v for k, v in sorted(ios.items()) if k.startswith("SDK") or k in ("PLATFORM_NAME", "EFFECTIVE_PLATFORM_NAME")})
+
+          # Check iphonesimulator
+          sdkroot = sim["SDKROOT"]
+          assert sdkroot.endswith("iPhoneSimulator27.2.sdk"), f"unexpected SDKROOT: {sdkroot}"
+          assert sim["SDK_DIR"] == sdkroot
+          assert sim["SDK_DIR_iphonesimulator"] == sdkroot
+          assert sim["SDK_DIR_iphonesimulator27_2"] == sdkroot
+          assert sim["SDK_NAME"] == "iphonesimulator27.2"
+          assert sim["SDK_NAMES"] == "iphonesimulator27.2"
+          assert sim["SDK_VERSION"] == "27.2"
+          assert sim["SDK_VERSION_ACTUAL"] == "270200"
+          assert sim["SDK_VERSION_MAJOR"] == "270000"
+          assert sim["SDK_VERSION_MINOR"] == "270200"
+          assert sim.get("SDK_PRODUCT_BUILD_VERSION"), "missing SDK_PRODUCT_BUILD_VERSION"
+
+          # Check text output matches
+          for key in ("SDK_DIR", "SDK_NAME", "SDK_NAMES", "SDK_VERSION", "SDK_VERSION_ACTUAL", "SDK_VERSION_MAJOR", "SDK_VERSION_MINOR", "SDK_PRODUCT_BUILD_VERSION"):
+              expected = f"    {key} = {sim[key]}"
+              assert expected in sim_text, f"missing text line: {expected}"
+
+          # Check iphoneos
+          ios_sdkroot = ios["SDKROOT"]
+          assert ios_sdkroot.endswith("iPhoneOS27.2.sdk"), f"unexpected ios SDKROOT: {ios_sdkroot}"
+          assert ios["SDK_DIR"] == ios_sdkroot
+          assert ios["SDK_DIR_iphoneos"] == ios_sdkroot
+          assert ios["SDK_DIR_iphoneos27_2"] == ios_sdkroot
+          assert ios["SDK_NAME"] == "iphoneos27.2"
+          assert ios["SDK_NAMES"] == "iphoneos27.2"
+          assert ios["SDK_VERSION"] == "27.2"
+          assert ios["SDK_VERSION_ACTUAL"] == "270200"
+          assert ios["SDK_VERSION_MAJOR"] == "270000"
+          assert ios["SDK_VERSION_MINOR"] == "270200"
+          assert ios.get("SDK_PRODUCT_BUILD_VERSION"), "missing ios SDK_PRODUCT_BUILD_VERSION"
+
+          print("ALL SDK IDENTITY ASSERTIONS PASSED")
+          PY
+
+      - name: Remove private Xcode staging and installed SDKs
+        if: always()
+        shell: bash
+        run: |
+          config="${XDG_CONFIG_HOME:-$HOME/.config}"
+          sudo -n rm -rf --one-file-system -- \
+            /mnt/qualification /mnt/x86sim \
+            "$HOME"/.swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$config"/swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$HOME"/.config/swiftpm/swift-sdks/darwin.artifactbundle{,.tmp} \
+            "$config"/xtool "$HOME/.config/xtool" \
+            "${XDG_CACHE_HOME:-$HOME/.cache}/xtool" "$HOME/.cache/xtool" "$RUNNER_TEMP"/sdk-input.*

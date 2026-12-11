@@ -1,0 +1,4 @@
+package = probe.c
+headers = pair.h
+headerFilter = pair.h
+staticLibraries = libpair.a

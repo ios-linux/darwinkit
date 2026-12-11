@@ -1,0 +1,17 @@
+{
+  "transport": "private HTTPS over WireGuard",
+  "separate_standard_hosted_runners": true,
+  "untrusted_certificate": "rejected",
+  "missing_and_wrong_bearer": 401,
+  "verified_native_counter": [
+    0,
+    1
+  ],
+  "tap_response_seconds": 5.4791,
+  "tap_to_verified_native_state_seconds": 9.5511,
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404131830",
+  "controller_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404131830/artifacts/15879128989",
+  "origin_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404131830/artifacts/15881220012",
+  "origin_native_counter": 1,
+  "image": "evidence/screenshots/ui-test-actions-x86sim-private-native-session.png"
+}

@@ -1,0 +1,14 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47371939056",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47371939056/artifacts/15859302724"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2",
+  "app_startup_marker": "uikit-app-started",
+  "notification_delegate_registered": true,
+  "observed_missing_stage": "Completion callback for getNotificationSettingsWithCompletionHandler",
+  "observation_timeout_seconds": 45,
+  "authorization_request_observed": false,
+  "local_and_push_deliveries_exercised": false
+}

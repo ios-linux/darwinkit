@@ -1,0 +1,17 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447197442",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47447197442/artifacts/15901344344",
+  "qualification": "failed",
+  "host": "Standard Ubuntu 24.04 x86-64, four vCPUs",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117 with software compositing",
+  "reinstall_seconds": 8.88,
+  "post_stop_save_guard_refusals": 10,
+  "save_retry_waits": 9,
+  "post_stop_wait_budget_seconds": 45,
+  "original_scope_still_active": true,
+  "sampled_io_full_avg10_percent": 86.54,
+  "peer_restores": 0,
+  "native_peer_tests": 0,
+  "zram_removed": true,
+  "follow_up": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47449369166"
+}

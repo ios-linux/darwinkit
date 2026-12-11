@@ -1,0 +1,17 @@
+{
+  "run": "47303233023",
+  "source_commit": "678beb68b1fd6cf5ea2d9724fa9ab4a1888281cf",
+  "runner": "GitHub-hosted standard macOS ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "driver": "ios_axe",
+  "unauthenticated_http_status": 401,
+  "observed_counter": ["Qualification count: 0", "Qualification count: 1"],
+  "tap_to_native_observation_seconds": 0.826,
+  "screenshot_seconds": 1.234,
+  "observation_seconds": [0.2071, 0.0914, 0.1031, 0.0883, 0.101, 0.088, 0.0971, 0.0741, 0.1025, 0.0933, 0.0787, 0.0625, 0.0883, 0.112, 0.1235],
+  "median_observation_seconds": 0.0933,
+  "slowest_observation_seconds": 0.2071,
+  "observations_per_second": 9.92
+}

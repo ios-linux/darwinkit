@@ -1,0 +1,32 @@
+{
+  "run": "47306071709",
+  "source_commit": "17bbbb237ffc4a5d01d1b49aa37f93ed9510b5",
+  "runner": "GitHub-hosted Ubuntu 24.04 x86-64",
+  "runtime": "iOS 27.2 (24B8117)",
+  "device": "iPhone 17 Pro",
+  "x86sim": "v0.10.2",
+  "boot": "Peer cold boot with the primary stopped, then primary warm restart while peer is active",
+  "host_load1_with_two_guests": 26.26,
+  "sessions_started_concurrently": true,
+  "observation_windows_synchronized": false,
+  "sessions": [
+    {
+      "device": "qualification",
+      "observed_counter": "0 -> 1",
+      "tap_to_native_observation_seconds": 1.528,
+      "screenshot_seconds": 0.4965,
+      "observation_seconds": [0.4825, 0.4809, 0.4147, 0.422, 0.5102, 0.3343, 0.3817, 0.4439, 0.42, 0.2428, 0.2351, 0.1627, 0.189, 0.2737, 0.1725],
+      "median_observation_seconds": 0.3817,
+      "observations_per_second": 2.903
+    },
+    {
+      "device": "qualification-peer",
+      "observed_counter": "0 -> 1",
+      "tap_to_native_observation_seconds": 5.647,
+      "screenshot_seconds": 0.411,
+      "observation_seconds": [0.2743, 0.267, 0.3167, 0.3031, 0.3173, 0.2298, 0.4115, 0.2054, 0.2498, 0.2831, 0.2216, 0.325, 0.3252, 0.3203, 0.1925],
+      "median_observation_seconds": 0.2831,
+      "observations_per_second": 3.535
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47412580034",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47412580034/artifacts/15884692327",
+  "qualification": "failed",
+  "runtime": "iOS 27.2 build 24B8117",
+  "source_manifest_written_before_build": true,
+  "app_size_bytes": 36002185,
+  "app_architecture": "arm64 iOS Simulator SDK 27.2",
+  "home_wait_seconds": 420.41,
+  "install_attempts_seconds": [
+    71.3,
+    12.3
+  ],
+  "install_error_domain": "IXUserPresentableErrorDomain",
+  "install_error_code": 1,
+  "xcross_packaging_warning": "xcross treats the framework as dynamic when isStatic is not a literal",
+  "rejected_executable_load_command": "@rpath/ComposeProbe.framework/ComposeProbe",
+  "prior_accepted_static_product": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47377760209/artifacts/15862599097",
+  "comparison": "The previously installed executable had no dynamic ComposeProbe dependency. The recorded bridge output does not establish the exact installer rejection.",
+  "guest_service_logs_observation": "The captured stdout logs show service setup and JIT cache activity. They provide no installer rejection detail.",
+  "app_launch_attempted": false
+}

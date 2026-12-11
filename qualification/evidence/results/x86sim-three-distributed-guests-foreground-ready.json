@@ -1,0 +1,39 @@
+{
+  "run": "47318384454",
+  "source_commit": "c448780074acdcdf57e7b9356fdc571de2cff6f4",
+  "runner": "Three distinct standard GitHub-hosted Ubuntu 24.04 x86-64 runners",
+  "runtime": "iOS 27.2 (24B8117)",
+  "x86sim": "0.10.2",
+  "result": "partial",
+  "workflow_conclusion": "failure",
+  "device_readiness": "All three verified the same installed fixture, foreground native counter 0, and a startup marker before the barrier.",
+  "readiness_skew_seconds": 430,
+  "common_earliest_start_utc": "2026-12-04T11:00:33Z",
+  "successful_interaction_and_screenshot_overlap_seconds": 0.205944,
+  "runners": [
+    {
+      "slot": 1,
+      "result": "passed",
+      "start_utc": "2026-12-04T11:00:33.044263Z",
+      "end_utc": "2026-12-04T11:00:33.387194Z",
+      "tap_seconds": 0.244,
+      "screenshot_seconds": 0.0989,
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47318384454/artifacts/15833177509"
+    },
+    {
+      "slot": 2,
+      "result": "passed",
+      "start_utc": "2026-12-04T11:00:33.181250Z",
+      "end_utc": "2026-12-04T11:00:35.808049Z",
+      "tap_seconds": 2.054,
+      "screenshot_seconds": 0.5714,
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47318384454/artifacts/15833147547"
+    },
+    {
+      "slot": 3,
+      "result": "failed_before_tap",
+      "diagnostic": "The authenticated native tree never reported the initial counter value after the rendezvous.",
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47318384454/artifacts/15833052848"
+    }
+  ]
+}

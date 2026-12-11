@@ -1,0 +1,9 @@
+{
+  "run": "47297008641",
+  "runner": "GitHub-hosted Ubuntu 24.04",
+  "execution": "Synthetic x86Sim CLI contract",
+  "backend": "ios_x86sim",
+  "excluded_ocr_nodes": 1,
+  "pixel_only_text_returned_as_native": false,
+  "authenticated_tap_transition": "Qualification count: 0 -> 1"
+}

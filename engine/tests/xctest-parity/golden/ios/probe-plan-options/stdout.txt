@@ -1,0 +1,87 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult -testPlan Options
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeLogicTests.xctest' started at <DATE>.
+Test Suite 'LogicSecond' started at <DATE>.
+Test Case '-[ProbeLogicTests.LogicSecond testTwo]' started (Iteration 1 of 2).
+Test Case '-[ProbeLogicTests.LogicSecond testTwo]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicSecond testOne]' started (Iteration 1 of 2).
+Test Case '-[ProbeLogicTests.LogicSecond testOne]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicSecond testThree]' started (Iteration 1 of 2).
+Test Case '-[ProbeLogicTests.LogicSecond testThree]' passed (<T> seconds).
+Test Suite 'LogicSecond' passed at <DATE>.
+	 Executed 3 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'LogicProbe' started at <DATE>.
+Test Case '-[ProbeLogicTests.LogicProbe testConfiguration]' started (Iteration 1 of 2).
+logic locale en_US language en-US
+logic PROBE_CONFIG=unset PROBE_PLAN=unset
+logic arguments []
+Test Case '-[ProbeLogicTests.LogicProbe testConfiguration]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testPasses]' started (Iteration 1 of 2).
+Test Case '-[ProbeLogicTests.LogicProbe testPasses]' passed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testFails]' started (Iteration 1 of 2).
+<SRC>/ProbeLogicTests/LogicProbe.swift:7: error: -[ProbeLogicTests.LogicProbe testFails] : XCTAssertEqual failed: ("a") is not equal to ("b") - logic failure
+Test Case '-[ProbeLogicTests.LogicProbe testFails]' failed (<T> seconds).
+Test Case '-[ProbeLogicTests.LogicProbe testFails]' started (Iteration 2 of 2).
+<SRC>/ProbeLogicTests/LogicProbe.swift:7: error: -[ProbeLogicTests.LogicProbe testFails] : XCTAssertEqual failed: ("a") is not equal to ("b") - logic failure
+Test Case '-[ProbeLogicTests.LogicProbe testFails]' failed (<T> seconds).
+Test Suite 'LogicProbe' failed at <DATE>.
+	 Executed 4 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeLogicTests.xctest' failed at <DATE>.
+	 Executed 7 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+	 Executed 7 tests, with 2 failures (0 unexpected) in <T> (<T>) seconds
+<DATE> Probe[<PID>:<TID>] [XPCErrors] non-launching port is incompatible with service identifier "com.apple.PointerUI.pointeruid.default-service"
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+Test Case '-[ProbeTests.GatedTests testFlaky]' started (Iteration 1 of 2).
+<SRC>/ProbeTests/XCTestAPIProbe.swift:424: error: -[ProbeTests.GatedTests testFlaky] : failed - fails the first time only
+Test Case '-[ProbeTests.GatedTests testFlaky]' failed (<T> seconds).
+Test Case '-[ProbeTests.GatedTests testFlaky]' started (Iteration 2 of 2).
+Test Case '-[ProbeTests.GatedTests testFlaky]' passed (<T> seconds).
+Test Suite 'GatedTests' failed at <DATE>.
+	 Executed 2 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'SkipTests' started at <DATE>.
+Test Case '-[ProbeTests.SkipTests testSkipAfterFailure]' started (Iteration 1 of 2).
+<SRC>/ProbeTests/XCTestAPIProbe.swift:92: error: -[ProbeTests.SkipTests testSkipAfterFailure] : failed - failed before skipping
+<SRC>/ProbeTests/XCTestAPIProbe.swift:93: -[ProbeTests.SkipTests testSkipAfterFailure] : Test skipped - skipped after a failure
+Test Case '-[ProbeTests.SkipTests testSkipAfterFailure]' failed (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipAfterFailure]' started (Iteration 2 of 2).
+<SRC>/ProbeTests/XCTestAPIProbe.swift:92: error: -[ProbeTests.SkipTests testSkipAfterFailure] : failed - failed before skipping
+<SRC>/ProbeTests/XCTestAPIProbe.swift:93: -[ProbeTests.SkipTests testSkipAfterFailure] : Test skipped - skipped after a failure
+Test Case '-[ProbeTests.SkipTests testSkipAfterFailure]' failed (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkip]' started (Iteration 1 of 2).
+<SRC>/ProbeTests/XCTestAPIProbe.swift:86: -[ProbeTests.SkipTests testSkip] : Test skipped - plain skip
+Test Case '-[ProbeTests.SkipTests testSkip]' skipped (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipUnless]' started (Iteration 1 of 2).
+<SRC>/ProbeTests/XCTestAPIProbe.swift:90: -[ProbeTests.SkipTests testSkipUnless] : Test skipped - skip unless
+Test Case '-[ProbeTests.SkipTests testSkipUnless]' skipped (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipIfFalse]' started (Iteration 1 of 2).
+Test Case '-[ProbeTests.SkipTests testSkipIfFalse]' passed (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipIf]' started (Iteration 1 of 2).
+<SRC>/ProbeTests/XCTestAPIProbe.swift:88: -[ProbeTests.SkipTests testSkipIf] : Test skipped - skip if true
+Test Case '-[ProbeTests.SkipTests testSkipIf]' skipped (<T> seconds).
+Test Case '-[ProbeTests.SkipTests testSkipNoMessage]' started (Iteration 1 of 2).
+<SRC>/ProbeTests/XCTestAPIProbe.swift:87: -[ProbeTests.SkipTests testSkipNoMessage] : Test skipped
+Test Case '-[ProbeTests.SkipTests testSkipNoMessage]' skipped (<T> seconds).
+Test Suite 'SkipTests' failed at <DATE>.
+	 Executed 7 tests, with 6 tests skipped and 2 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'AssertionTests' started at <DATE>.
+Test Case '-[ProbeTests.AssertionTests testAllPass]' started (Iteration 1 of 2).
+Test Case '-[ProbeTests.AssertionTests testAllPass]' passed (<T> seconds).
+Test Suite 'AssertionTests' passed at <DATE>.
+	 Executed 1 test, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' failed at <DATE>.
+	 Executed 10 tests, with 6 tests skipped and 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+	 Executed 10 tests, with 6 tests skipped and 3 failures (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

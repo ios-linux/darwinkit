@@ -1,0 +1,33 @@
+{
+  "run": "47324313972",
+  "source_commit": "93a58ac1b0a6563f2c8abfa95a40a5c8e51ecc1a",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47324313972/artifacts/15837643286",
+  "result": "verified",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "x86sim": "0.11.0",
+  "ios": "27.2 (24B8117)",
+  "sdk": "Xcode 27.2 (27B52) privately staged by standard GitHub-hosted macOS ARM64",
+  "staged_sdk_discovery": "Integrated Rust installer read ~/xcode-apple-sdk-src/Xcode.app",
+  "toolchain_setup_seconds": 710.89,
+  "default_engine": {
+    "stage": "CreateBuildOperation",
+    "underlying_xcodebuild_status": 65,
+    "cli_status": 1
+  },
+  "fallback_engine": "xcbuild",
+  "fallback_build_seconds": 52.07,
+  "macho": {
+    "architecture": "arm64",
+    "platform": "iOS Simulator",
+    "minimum_os": "17.0",
+    "sdk": "27.2"
+  },
+  "home_wait_seconds": 232.23,
+  "install_seconds": 27.64,
+  "launch_command_seconds": 7.56,
+  "verified_marker": "swiftui-view-task-executed:x86sim-47324313972-1",
+  "native_count_before": 0,
+  "native_count_after": 1,
+  "tap_command_seconds": 1.87,
+  "screenshot": "evidence/screenshots/x86sim-0-11-0-swiftui-project-after.png"
+}

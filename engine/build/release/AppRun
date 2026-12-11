@@ -1,0 +1,147 @@
+#!/bin/sh
+# x86Sim AppImage entry. The AppImage's own files are read-only and mounted only while this runs, but phones outlive
+# the launcher (systemd-run units, or detached processes without systemd), so the payload is copied once per version into the data dir and everything runs
+# from there:
+#   $XDG_DATA_HOME/x86sim (default ~/.local/share/x86sim): X86SIM_ROOT, laid out like the repo checkout:
+#     cli host linux tools tests -> app/<version>/...   (relative links: they resolve inside Darling's view too)
+#     darling-prefix -> /opt/x86sim/darling             (installed by the setup wizard's privileged step)
+#     runtimes/  var/  x86sim.env                        (user data, kept across versions)
+#   $XDG_CACHE_HOME/x86sim (default ~/.cache/x86sim): X86SIM_SCRATCH (AOT images, logs, per-boot Darling prefixes)
+#   $XDG_DATA_HOME/applications/x86sim.desktop: the app menu entry, on request (install-desktop / uninstall-desktop, or
+#     the setup page); it runs $DATA/x86sim.AppImage, a link to this AppImage re-pointed at every start
+# Usage: x86sim.AppImage [open|aot|mcp|dev|serve|x86sim|shell|setup-helper|install-desktop|uninstall-desktop|version] [args]
+# With no command (the app menu entry) it opens the hub (x86sim serve, started when not running) in an app window.
+set -e
+HERE=$(dirname "$(readlink -f "$0")")
+S=$HERE/usr/share/x86sim
+VER=$(cat "$S/VERSION")
+DATA=${X86SIM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/x86sim}
+CACHE=${X86SIM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/x86sim}
+# Releases up to 0.1.0-pre8 were called x86Code and kept their files in .../x86code: moved over once (same file system,
+# a rename: the runtime download and the pre-translated image come along). Not while a phone of the old version still
+# runs from there: this run uses the old directories and the next start moves them.
+legacy() {
+	old=$(dirname "$2")/x86code
+	if [ -z "$1" ] && [ -d "$old" ] && [ ! -e "$2" ]; then
+		if pgrep -u "$(id -u)" -f "$old/" > /dev/null 2>&1; then echo "$old"; return; fi
+		mv "$old" "$2" 2>/dev/null && { echo "x86sim: moved $old to $2" >&2; echo "$2"; return; }
+		echo "$old"; return
+	fi
+	echo "$2"
+}
+DATA=$(legacy "${X86SIM_DATA:-}" "$DATA")
+CACHE=$(legacy "${X86SIM_CACHE:-}" "$CACHE")
+# the old version's settings used X86CODE_* names
+[ -f "$DATA/x86sim.env" ] && grep -q X86CODE_ "$DATA/x86sim.env" && sed -i 's/X86CODE_/X86SIM_/g' "$DATA/x86sim.env"
+APP=$DATA/app/$VER
+mkdir -p "$DATA/app" "$DATA/runtimes" "$DATA/var" "$CACHE"
+# launchers started together (one x86sim test per phone, #205) set up one at a time: the payload copy and the links
+# below are not safe to run twice at once; the lock is let go before the command runs
+if command -v flock > /dev/null 2>&1; then exec 9> "$DATA/.launch.lock"; flock 9; fi
+# point link $2 at $1: left alone when it already does, else replaced in one rename (ln -sfn unlinks, then creates:
+# a launcher in between failed with "Already exists")
+relink() {
+	[ -L "$2" ] && [ "$(readlink "$2")" = "$1" ] && return 0
+	ln -sfn "$1" "$2.$$" && mv -Tf "$2.$$" "$2"
+}
+if [ ! -f "$APP/.complete" ] || [ -n "${X86SIM_REFRESH_PAYLOAD:-}" ]; then
+	T=$APP.tmp.$$
+	rm -rf "$T"
+	mkdir -p "$T"
+	cp -a "$S/payload/." "$T/"
+	cp -a "$S/bin" "$S/licenses" "$S/VERSION" "$S/DARLING_ID" "$S/install-helper.sh" "$T/"
+	# x86sim inspect's frontend (share/inspect.rs finds it at <app>/webinspector)
+	[ ! -d "$S/webinspector" ] || cp -a "$S/webinspector" "$T/"
+	touch "$T/.complete"
+	rm -rf "$APP"
+	mv "$T" "$APP"
+	# keep this version and the one before (by modification time)
+	ls -1dt "$DATA"/app/*/ 2>/dev/null | tail -n +3 | while read -r d; do rm -rf "$d"; done
+fi
+for d in cli host linux tools tests; do
+	[ -e "$APP/$d" ] || continue
+	if [ -L "$DATA/$d" ] || [ ! -e "$DATA/$d" ]; then relink "app/$VER/$d" "$DATA/$d"; fi
+done
+# Darling: "system" = installed by the setup wizard into /opt/x86sim (bin/darling setuid root, one password prompt);
+# "userns" = no root at all, through an unprivileged user namespace (darling-userns.sh); "nonroot" = no root and no
+# namespaces (darling-nonroot.sh: Darling's DARLING_NONROOT mode, each prefix a copy of the system image).
+# X86SIM_DARLING_MODE picks one; auto: system when this build is installed there, else userns when the kernel allows
+# it, else nonroot in a container (which has a PID namespace of its own: guests see small pids, as XNU's are; on a bare
+# host they would get the host's, up to 4194304), else system (the wizard then asks to install).
+# userns needs all of what darling-userns.sh and darlingserver do there: a user + mount namespace, /opt to bind the
+# tree onto (NixOS has none, #35), and a PID namespace that mounts its own /proc (refused in containers that mask parts
+# of /proc, e.g. podman: "Cannot mount procfs: Operation not permitted", #13). setup.rs userns_blocker() says which.
+DID=$(cat "$S/DARLING_ID")
+mode=${X86SIM_DARLING_MODE:-auto}
+if [ "$mode" = auto ]; then
+	if [ -u /opt/x86sim/darling/bin/darling ] && [ "$(cat /opt/x86sim/darling/.x86sim-complete 2>/dev/null)" = "$DID" ]; then
+		mode=system
+	elif [ -d /opt ] && unshare -r -m true 2>/dev/null && unshare -r -m -p -f --mount-proc true 2>/dev/null; then
+		mode=userns
+	elif [ -e /run/.containerenv ] || [ -e /.dockerenv ]; then
+		mode=nonroot
+	else
+		mode=system
+	fi
+fi
+case $mode in system|userns|nonroot) ;; *) echo "x86sim: X86SIM_DARLING_MODE=$mode: use system, userns or nonroot" >&2; exit 1 ;; esac
+if [ "$mode" = userns ] || [ "$mode" = nonroot ]; then
+	if [ ! -f "$APP/darling/.x86sim-copied" ]; then
+		T=$APP/darling.tmp.$$
+		rm -rf "$T"
+		cp -a "$S/darling" "$T"
+		# bin/darling is setuid in the payload (for the system install); here it must not be: as root in a container
+		# whose AppImage was unpacked by another uid it ran as that uid, and Darling refused a launcher with privileges
+		# but not root ("started with privileges, but not as root", #13)
+		chmod -R u-s,g-s "$T"
+		touch "$T/.x86sim-copied"
+		mv "$T" "$APP/darling"
+	fi
+	U=$APP/darling-$mode
+	mkdir -p "$U/bin"
+	# a running phone's darling reads this script: a new copy goes in by rename, never by rewriting it in place
+	cp "$S/darling-$mode.sh" "$U/bin/darling.$$" && mv -f "$U/bin/darling.$$" "$U/bin/darling"
+	relink ../../darling/bin/darlingserver "$U/bin/darlingserver"
+	relink ../darling/libexec "$U/libexec"
+	echo "$DID" > "$U/.x86sim-complete"
+	: > "$U/.x86sim-$mode"
+	target=app/$VER/darling-$mode
+else
+	target=$(realpath -m --relative-to="$DATA" /opt/x86sim/darling)
+fi
+# relative (as every link here): Darling sees these paths under /Volumes/SystemRoot, where an absolute target would
+# resolve against the container's own root
+if [ -L "$DATA/darling-prefix" ] || [ ! -e "$DATA/darling-prefix" ]; then relink "$target" "$DATA/darling-prefix"; fi
+# the app menu entry (tools/launcher/core/src/desktop.rs) runs $DATA/x86sim.AppImage: follow this AppImage wherever it
+# is now (moved, renamed, a newer version started from elsewhere), when the entry is x86Sim's
+if [ -n "${APPIMAGE:-}" ] && [ -f "$APPIMAGE" ] && [ -L "$DATA/x86sim.AppImage" ] &&
+	grep -qx 'X-X86Sim-Managed=true' "${XDG_DATA_HOME:-$HOME/.local/share}/applications/x86sim.desktop" 2>/dev/null &&
+	[ "$(readlink "$DATA/x86sim.AppImage")" != "$APPIMAGE" ]; then
+	relink "$APPIMAGE" "$DATA/x86sim.AppImage"
+fi
+exec 9>&-
+export X86SIM_DARLING_MODE=$mode
+# NixOS keeps the Vulkan drivers in /run/opengl-driver/share/vulkan/icd.d, which the loader finds only through
+# XDG_DATA_DIRS (#35): without it mtlvk drew on the CPU
+if [ -d /run/opengl-driver/share/vulkan/icd.d ]; then
+	case ":${XDG_DATA_DIRS:-}:" in *:/run/opengl-driver/share:*) ;; *)
+		export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/run/opengl-driver/share" ;; esac
+fi
+export X86SIM_ROOT="$DATA" X86SIM_SCRATCH="$CACHE" X86SIM_APP="$APP" X86SIM_VERSION="$VER"
+export X86SIM_DARLING_ID="$(cat "$APP/DARLING_ID")" X86SIM_DARLING_STAGE="$S/darling"
+# the Darling build tree is not shipped: nothing to heal the prefix from
+export A64_PREFIX_HEAL=0
+# ipsw and 7-Zip for the runtime download (a system copy is used only when the bundled one is missing)
+export PATH="$APP/bin:$PATH"
+B=$APP/tools/launcher/target/release
+cmd=${1:-open}
+case "$cmd" in
+# the hub in an app window (core share/app.rs); "launcher" was the desktop GUI's name, kept for old menu entries
+open | launcher | gui) [ $# -gt 0 ] && shift; exec "$B/x86sim" open "$@" ;;
+aot | mcp | dev | serve) exec "$B/x86sim" "$@" ;;
+x86sim) shift; exec "$B/x86sim" "$@" ;;
+install-desktop | uninstall-desktop) exec "$B/x86sim" serve "$cmd" ;;
+shell) shift; cd "$DATA"; exec "${SHELL:-/bin/sh}" "$@" ;;
+version) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; echo "data $DATA"; echo "cache $CACHE" ;;
+*) exec "$B/x86sim" open "$@" ;;
+esac

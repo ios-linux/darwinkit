@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47368966544",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47368966544/artifacts/15860312514"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64 with AXe and iOS 27.2",
+  "quickpath_onboarding_dismissed": true,
+  "guest_pasteboard_exact": true,
+  "command_v_reported_success": true,
+  "typed_state_matched": false,
+  "framebuffer_observation": "The final image showed a visible Paste button below the still-empty Compose field."
+}

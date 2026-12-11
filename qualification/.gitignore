@@ -1,0 +1,14 @@
+.DS_Store
+.gradle/
+.build/
+**/build/
+*.app/
+*.ipa
+*.xcarchive/
+*.p12
+*.mobileprovision
+*.xip
+*.dmg
+
+__pycache__/
+*.pyc

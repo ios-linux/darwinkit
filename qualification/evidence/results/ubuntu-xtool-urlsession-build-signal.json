@@ -1,0 +1,13 @@
+{
+  "run": "47336118221",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47336118221/artifacts/15841939392",
+  "source_commit": "e0a6e30e0dc91b1fd0ead34c56927208522ec2b4",
+  "result": "failed",
+  "scope": "Ubuntu xtool build for the HTTPS fixture",
+  "sdk_install_exit": 0,
+  "sdk_install_seconds": 60.0,
+  "build_seconds": 38.71,
+  "build_stage": "Pre-planning 1 of 67",
+  "build_error": "signaled(11)",
+  "runtime_exercised": false
+}

@@ -1,0 +1,20 @@
+{
+  "tool": "xtool 1.24.0",
+  "host_swift": "6.4.3",
+  "xcode_build": "27B52",
+  "sdk": "iPhoneSimulator27.2.sdk",
+  "build_triple": "arm64-apple-ios-simulator",
+  "product": "QualificationProbe.app, Mach-O 64-bit arm64 executable",
+  "public_run": {
+    "url": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47261461788/job/144801672746",
+    "sdk_install_wall_seconds": 14.31,
+    "fixture_build_wall_seconds": 85.69,
+    "fixture_build_peak_rss_kib": 1023404
+  },
+  "private_run": {
+    "url": "https://github.com/ios-linux/ios-linux-private-ci/actions/runs/47260519295/job/144798738511",
+    "sdk_install_wall_seconds": 22.18,
+    "fixture_build_wall_seconds": 113.09,
+    "fixture_build_peak_rss_kib": 1023316
+  }
+}

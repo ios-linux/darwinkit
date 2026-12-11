@@ -1,0 +1,74 @@
+name: Measure qualified native iOS pipelines
+on:
+  workflow_dispatch:
+    inputs:
+      ubuntu_compose_run:
+        description: Successful Ubuntu Compose pipeline runs in pair order, separated by commas
+        type: string
+      macos_compose_run:
+        description: Successful Apple Compose pipeline runs in pair order, separated by commas
+        type: string
+      ubuntu_xcuitest_run:
+        description: Successful Ubuntu XCUITest pipeline run for a paired comparison
+        type: string
+      macos_xcuitest_run:
+        description: Successful Apple XCUITest pipeline run for a paired comparison
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Verify the recorded cohorts and calculate hosted job intervals
+        if: inputs.ubuntu_compose_run == '' && inputs.macos_compose_run == '' && inputs.ubuntu_xcuitest_run == '' && inputs.macos_xcuitest_run == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/qualification/report-native-pipeline.py "$RUNNER_TEMP/native-pipeline"
+      - name: Verify the paired Compose workloads and measure their complete job intervals
+        if: inputs.ubuntu_compose_run != '' || inputs.macos_compose_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UBUNTU_COMPOSE_RUN: ${{ inputs.ubuntu_compose_run }}
+          MACOS_COMPOSE_RUN: ${{ inputs.macos_compose_run }}
+        run: |
+          [[ '${{ inputs.ubuntu_xcuitest_run == '' && inputs.macos_xcuitest_run == '' }}' == true ]]
+          run_list='^[1-9][0-9]*(,[1-9][0-9]*){0,4}$'
+          [[ "$UBUNTU_COMPOSE_RUN" =~ $run_list && "$MACOS_COMPOSE_RUN" =~ $run_list ]]
+          IFS=, read -r -a ubuntu <<< "$UBUNTU_COMPOSE_RUN"
+          IFS=, read -r -a macos <<< "$MACOS_COMPOSE_RUN"
+          test "${#ubuntu[@]}" -eq "${#macos[@]}"
+          test "$(printf '%s\n' "${ubuntu[@]}" "${macos[@]}" | sort -u | wc -l)" -eq "$((2 * ${#ubuntu[@]}))"
+          input="$RUNNER_TEMP/compose-input"
+          for pair in "${!ubuntu[@]}"; do
+            gh run download "${ubuntu[$pair]}" -R "$GITHUB_REPOSITORY" -n x86sim-runtime-observations -D "$input/$pair/ubuntu"
+            gh run download "${macos[$pair]}" -R "$GITHUB_REPOSITORY" -n macos-compose-reference -D "$input/$pair/macos"
+          done
+          python3 scripts/qualification/report-native-pipeline.py "$RUNNER_TEMP/native-pipeline" \
+            "$input" "$UBUNTU_COMPOSE_RUN" "$MACOS_COMPOSE_RUN"
+      - name: Verify the paired XCUITest workloads and measure their complete job intervals
+        if: inputs.ubuntu_xcuitest_run != '' || inputs.macos_xcuitest_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UBUNTU_XCUITEST_RUN: ${{ inputs.ubuntu_xcuitest_run }}
+          MACOS_XCUITEST_RUN: ${{ inputs.macos_xcuitest_run }}
+        run: |
+          [[ '${{ inputs.ubuntu_compose_run == '' && inputs.macos_compose_run == '' }}' == true ]]
+          [[ "$UBUNTU_XCUITEST_RUN" =~ ^[1-9][0-9]*$ && "$MACOS_XCUITEST_RUN" =~ ^[1-9][0-9]*$ ]]
+          input="$RUNNER_TEMP/xcuitest-input"
+          gh run download "$UBUNTU_XCUITEST_RUN" -R "$GITHUB_REPOSITORY" -n x86sim-runtime-observations -D "$input/ubuntu"
+          gh run download "$MACOS_XCUITEST_RUN" -R "$GITHUB_REPOSITORY" -n macos-native-accessibility -D "$input/macos"
+          python3 scripts/qualification/report-native-pipeline.py "$RUNNER_TEMP/native-pipeline" \
+            "$input" "$UBUNTU_XCUITEST_RUN" "$MACOS_XCUITEST_RUN" xcuitest
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ inputs.ubuntu_xcuitest_run != '' && 'native-xcuitest-pipeline-report' || inputs.ubuntu_compose_run != '' && 'native-compose-pipeline-report' || 'native-uikit-pipeline-report' }}
+          path: ${{ runner.temp }}/native-pipeline
+          if-no-files-found: error

@@ -1,0 +1,23 @@
+{
+  "run": "47336273427",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47336273427/artifacts/15842247816",
+  "source_commit": "195de1257082bdbca44a742c342f1c53485b2615",
+  "runner": "standard hosted macOS ARM64",
+  "toolchain": "Xcode 27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "binary": "arm64 iOS Simulator Mach-O",
+  "minimum_ios": "17.0",
+  "result": "verified",
+  "linked_symbols": [
+    "_qualificationCppProduct",
+    "_qualificationNativeValue"
+  ],
+  "native_result": 42,
+  "runtime_marker": "swiftui-view-task-executed",
+  "paired_ubuntu_run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47303615775",
+  "timing": {
+    "boot_wall_seconds": 121,
+    "install_wall_seconds": 75,
+    "launch_to_marker_wall_seconds": 78
+  }
+}

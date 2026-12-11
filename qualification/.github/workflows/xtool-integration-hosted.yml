@@ -1,0 +1,109 @@
+name: Hosted xtool Full Integration (Ubuntu x86_64 & ARM64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      xtool_ref:
+        description: Branch, tag, or commit SHA of ios-linux/xtool to qualify
+        type: string
+        default: main
+
+concurrency:
+  group: xtool-integration-hosted-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  xtool-integration:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: xtool Bats integration (${{ matrix.host.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+          - runner: ubuntu-24.04
+            arch: x86_64
+    runs-on: ${{ matrix.host.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout qualification repo
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Checkout ios-linux/xtool
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/xtool
+          ref: ${{ inputs.xtool_ref }}
+          path: xtool-src
+          persist-credentials: false
+
+      - name: Setup ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Decrypt ephemeral private Xcode SDK and run full xtool Bats integration
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          HOST_ARCH: ${{ matrix.host.arch }}
+        run: |
+          set -euo pipefail
+          command -v zstd >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd unzip)
+          handoff_dir=$(mktemp -d "$RUNNER_TEMP/xtool-sdk-handoff.XXXXXX")
+          xcode_dir="$RUNNER_TEMP/xtool-xcode-input/Xcode.app"
+          trap 'rm -rf "$handoff_dir" "$RUNNER_TEMP/xtool-xcode-input"' EXIT
+          umask 077
+
+          bash scripts/setup/receive-xcode-registry.sh "$handoff_dir"
+          mkdir -p "$xcode_dir"
+          (
+            cd "$handoff_dir"
+            unzip -q -o artifact.zip xcode-sdk-input.tar.zst sdk.sha256
+            sha256sum -c sdk.sha256
+            tar --use-compress-program=zstd -xf xcode-sdk-input.tar.zst -C "$xcode_dir"
+          )
+          rm -rf "$handoff_dir"
+
+          # Keep extracted SDK readable by container user inside Docker read-only bind mount,
+          # while remaining strictly under $RUNNER_TEMP outside workspace and Docker build context.
+          chmod -R a+rX "$RUNNER_TEMP/xtool-xcode-input"
+
+          xtool_sha=$(git -C xtool-src rev-parse HEAD)
+          echo "Qualifying ios-linux/xtool@${xtool_sha} on ${HOST_ARCH} ($(uname -m))"
+          mkdir -p "$RUNNER_TEMP/xtool-evidence"
+          (
+            cd xtool-src
+            XTL_TEST_XCODE_APP="$xcode_dir" ./integration-tests/run.sh
+          ) 2>&1 | tee "$RUNNER_TEMP/xtool-evidence/integration-${HOST_ARCH}.log"
+
+          cat > "$RUNNER_TEMP/xtool-evidence/summary-${HOST_ARCH}.json" <<EOF
+          {
+            "repository": "ios-linux/xtool",
+            "commit": "${xtool_sha}",
+            "arch": "${HOST_ARCH}",
+            "runner": "${{ matrix.host.runner }}",
+            "status": "passed",
+            "self_hosted_runner_used": false
+          }
+          EOF
+
+      - name: Upload non-proprietary integration summary and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xtool-hosted-integration-${{ matrix.host.arch }}
+          path: |
+            ${{ runner.temp }}/xtool-evidence/summary-*.json
+            ${{ runner.temp }}/xtool-evidence/integration-*.log
+          if-no-files-found: warn
+          retention-days: 14

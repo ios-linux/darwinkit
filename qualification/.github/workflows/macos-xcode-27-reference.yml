@@ -1,0 +1,288 @@
+name: macOS Xcode 27.2 and iOS 27.2 matched reference
+on:
+  workflow_dispatch:
+    inputs:
+      warm_restart:
+        description: Time three warm restarts and verify app-container persistence
+        type: boolean
+        default: false
+      ui_latency:
+        description: Run the authenticated native UIKit interaction and latency benchmark
+        type: boolean
+        default: false
+      repeated_taps:
+        description: With ui_latency enabled, time five selector and five coordinate taps
+        type: boolean
+        default: false
+      repeated_launches:
+        description: With ui_latency enabled, time five fresh app processes and verify native readiness
+        type: boolean
+        default: false
+      screenshot_timings:
+        description: With ui_latency enabled, compare 15 native captures and separate PNG transfers
+        type: boolean
+        default: false
+      soak:
+        description: Verify the authenticated UIKit state every 30 seconds for 30 minutes
+        type: boolean
+        default: false
+      soak_stabilize:
+        description: With soak enabled, verify native readiness on a settled runner before starting the warm trial
+        type: boolean
+        default: false
+      axe_one_shot:
+        description: Use one AXe process per command for the authenticated native UIKit workload
+        type: boolean
+        default: false
+      location_probe:
+        description: Verify location permission and two matching synthetic coordinates in UIKit
+        type: boolean
+        default: false
+      notification_probe:
+        description: Verify provisional authorization and exact local and injected payloads in UIKit
+        type: boolean
+        default: false
+      biometric_probe:
+        description: Verify an unenrolled Face ID state and a matched simulator LocalAuthentication callback
+        type: boolean
+        default: false
+      background_probe:
+        description: Verify a UIKit background file commit and native same-process foreground resume
+        type: boolean
+        default: false
+      storage:
+        description: Run the SwiftUI iOS storage and persistence fixture
+        type: boolean
+        default: false
+      storage_entitled:
+        description: Embed the simulator fixture's explicit Keychain access group
+        type: boolean
+        default: false
+      storage_core_data:
+        description: Verify Core Data values persist across two app processes
+        type: boolean
+        default: false
+      assets:
+        description: Compile the original SwiftUI color catalogue and read its value on iOS
+        type: boolean
+        default: false
+      frameworks:
+        description: Run the WebKit, pasteboard, and playback fixture
+        type: boolean
+        default: false
+      hardware_inventory:
+        description: Observe camera and motion capabilities on the matched hosted simulator
+        type: boolean
+        default: false
+      video:
+        description: Play and verify two decoded colors from the original synthetic H.264 video
+        type: boolean
+        default: false
+      network:
+        description: Verify an HTTPS response and the default trust failure on the matched simulator
+        type: boolean
+        default: false
+      network_websocket:
+        description: Verify the runner-local TLS WebSocket request and reply after HTTPS
+        type: boolean
+        default: false
+      network_udp:
+        description: Verify three original UDP datagrams of distinct sizes over runner loopback
+        type: boolean
+        default: false
+      mixed:
+        description: Build and run the original Swift, Objective-C and C++ fixture
+        type: boolean
+        default: false
+      share_extension:
+        description: Build and install the original two-target app with a Share extension
+        type: boolean
+        default: false
+      share_extension_ui:
+        description: Invoke the original Share extension through the matched native UI
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+jobs:
+  video-fixture:
+    if: inputs.video
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Encode the original red and green clips
+        shell: bash
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          mkdir "$RUNNER_TEMP/video-fixture"
+          cd "$RUNNER_TEMP/video-fixture"
+          ffmpeg -version > encoder.txt
+          ffmpeg -hide_banner -loglevel error \
+            -f lavfi -i 'color=c=0xf04020:s=160x120:r=15:d=1.5' \
+            -f lavfi -i 'color=c=0x20e040:s=160x120:r=15:d=1.5' \
+            -filter_complex '[0:v][1:v]concat=n=2:v=1:a=0' \
+            -an -c:v libx264 -profile:v baseline -pix_fmt yuv420p -threads 1 -movflags +faststart \
+            qualification-video.mp4
+          ffprobe -v error -show_entries stream=codec_name,pix_fmt,width,height,duration \
+            -of json qualification-video.mp4 | tee video-metadata.json
+          jq -e '.streams | length == 1 and (.[0] |
+            .codec_name == "h264" and .pix_fmt == "yuv420p" and .width == 160 and .height == 120 and
+            (.duration | tonumber) >= 2.9 and (.duration | tonumber) <= 3.2)' video-metadata.json
+          sha256sum qualification-video.mp4 > video.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: synthetic-qualification-video
+          path: ${{ runner.temp }}/video-fixture
+          if-no-files-found: error
+  reference:
+    if: "(!inputs.storage && !inputs.storage_core_data && !inputs.frameworks && !inputs.hardware_inventory && !inputs.video && !inputs.network && !inputs.network_websocket && !inputs.network_udp && !inputs.mixed && !inputs.assets && !inputs.share_extension && !inputs.share_extension_ui) || inputs.warm_restart || inputs.ui_latency || inputs.soak || inputs.assets || inputs.background_probe"
+    runs-on: xcode-27
+    timeout-minutes: ${{ (inputs.soak && inputs.soak_stabilize) && 75 || inputs.soak && 50 || (inputs.warm_restart || inputs.ui_latency) && 30 || 18 }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: inputs.ui_latency || inputs.soak || inputs.background_probe
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: inputs.ui_latency || inputs.soak || inputs.background_probe
+        with:
+          python-version: '3.13.17'
+          architecture: arm64
+      - name: Run the same UIKit source with Apple's SDK and the matched runtime
+        if: '!inputs.assets || inputs.warm_restart || inputs.ui_latency || inputs.soak || inputs.background_probe'
+        shell: bash
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+          REFERENCE_INFO_PLIST: fixtures/x86sim-uikit/Info.plist
+          REFERENCE_OBJC_SOURCE: fixtures/x86sim-uikit/Main.m
+          REFERENCE_MARKER: uikit-app-started
+          REFERENCE_RUNTIME_BUILD: 24B8117
+          REFERENCE_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro
+          REFERENCE_WARM_RESTART: ${{ inputs.warm_restart }}
+          REFERENCE_LOCATION: ${{ inputs.location_probe }}
+          REFERENCE_NOTIFICATIONS: ${{ inputs.notification_probe }}
+          REFERENCE_NOTIFICATION_REQUEST_FIRST: ${{ inputs.notification_probe }}
+          REFERENCE_BIOMETRIC: ${{ inputs.biometric_probe }}
+          REFERENCE_BACKGROUND: ${{ inputs.background_probe }}
+          REFERENCE_RUN_UI_TEST_ACTIONS: ${{ (inputs.ui_latency || inputs.soak) && '1' || '0' }}
+          UI_TEST_FIXTURE: ${{ inputs.background_probe && 'background' || 'uikit' }}
+          UI_TEST_MEASURE_TAPS: ${{ inputs.repeated_taps }}
+          UI_TEST_MEASURE_LAUNCHES: ${{ inputs.repeated_launches }}
+          UI_TEST_MEASURE_SCREENSHOTS: ${{ inputs.screenshot_timings }}
+          UI_TEST_VERIFY_SOAK: ${{ inputs.soak }}
+          UI_TEST_SOAK_STABILIZE: ${{ inputs.soak_stabilize }}
+          UI_TEST_MACOS_STARTUP_TIMEOUT: ${{ (inputs.background_probe || inputs.soak_stabilize) && '180' || '90' }}
+          UI_TEST_AXE_SERVE: ${{ inputs.axe_one_shot && '0' || '1' }}
+          UI_TEST_SESSION_MINUTES: ${{ (inputs.soak && inputs.soak_stabilize) && '58' || inputs.soak && '36' || (inputs.repeated_taps || inputs.repeated_launches || inputs.screenshot_timings) && '8' || '3' }}
+          PIP_ONLY_BINARY: Pillow
+        run: |
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          bash scripts/qualification/macos-reference.sh
+      - name: Compile and load the original SwiftUI color catalogue
+        if: inputs.assets
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+          REFERENCE_ASSET_CATALOG: 'true'
+          REFERENCE_RUNTIME_BUILD: 24B8117
+          REFERENCE_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro
+          REFERENCE_EVIDENCE: ${{ runner.temp }}/reference-assets
+        run: |
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          bash scripts/qualification/macos-reference.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && inputs.assets
+        with:
+          name: macos-xcode-27-color-catalog-observations
+          path: ${{ runner.temp }}/reference-assets
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && (!inputs.assets || inputs.warm_restart || inputs.ui_latency || inputs.soak || inputs.background_probe)
+        with:
+          name: macos-xcode-27-matched
+          path: ${{ runner.temp }}/reference-evidence
+          if-no-files-found: warn
+  storage:
+    needs: video-fixture
+    if: "always() && !cancelled() && (inputs.storage || inputs.storage_core_data || inputs.frameworks || inputs.hardware_inventory || inputs.network || inputs.network_websocket || inputs.network_udp || inputs.mixed || inputs.video) && (!inputs.video || needs['video-fixture'].result == 'success')"
+    runs-on: xcode-27
+    timeout-minutes: 18
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      REFERENCE_SWIFT_SOURCE: fixtures/xtool-probe/Sources/QualificationProbe/QualificationApp.swift
+      REFERENCE_SWIFT_STORAGE: ${{ (inputs.storage || inputs.storage_core_data) && !inputs.frameworks && !inputs.video }}
+      QUALIFICATION_CORE_DATA_SOURCE: ${{ inputs.storage_core_data && !inputs.frameworks && !inputs.video }}
+      REFERENCE_KEYCHAIN_ENTITLEMENTS: ${{ inputs.storage && !inputs.frameworks && !inputs.video && inputs.storage_entitled && 'fixtures/xtool-probe/KeychainSimulator.entitlements' || '' }}
+      REFERENCE_SYSTEM_FRAMEWORKS: ${{ inputs.frameworks || inputs.video || inputs.hardware_inventory }}
+      QUALIFICATION_HARDWARE_SOURCE: ${{ inputs.hardware_inventory }}
+      REFERENCE_NETWORK: ${{ inputs.network || inputs.network_websocket || inputs.network_udp }}
+      QUALIFICATION_WEBSOCKET: ${{ inputs.network_websocket }}
+      QUALIFICATION_UDP: ${{ inputs.network_udp }}
+      REFERENCE_MIXED_SOURCE: ${{ inputs.mixed }}
+      REFERENCE_BUNDLE_ID: org.ioslinuxqualification.xtool
+      REFERENCE_RUNTIME_BUILD: 24B8117
+      REFERENCE_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Verify the generated video input
+        if: inputs.video
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          video="$RUNNER_TEMP/video-fixture"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name synthetic-qualification-video --dir "$video"
+          (cd "$video" && shasum -a 256 -c video.sha256)
+          printf 'QUALIFICATION_VIDEO_PATH=%s\n' "$video/qualification-video.mp4" >> "$GITHUB_ENV"
+      - name: Exercise the selected fixture on the matched Apple simulator
+        run: |
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          bash scripts/qualification/macos-reference.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: ${{ inputs.video && 'macos-xcode-27-video-observations' || inputs.mixed && 'macos-xcode-27-mixed-source-observations' || (inputs.network || inputs.network_websocket || inputs.network_udp) && 'macos-xcode-27-network-observations' || (inputs.frameworks || inputs.hardware_inventory) && 'macos-xcode-27-framework-observations' || 'macos-xcode-27-storage-observations' }}
+          path: ${{ runner.temp }}/reference-evidence
+          if-no-files-found: error
+  share-extension:
+    if: inputs.share_extension || inputs.share_extension_ui
+    runs-on: xcode-27
+    timeout-minutes: 18
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      REFERENCE_SHARE_EXTENSION_UI: ${{ inputs.share_extension_ui }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        if: inputs.share_extension_ui
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        if: inputs.share_extension_ui
+        with:
+          python-version: '3.13.17'
+          architecture: arm64
+      - name: Build and install the Share extension fixture
+        run: bash scripts/qualification/macos-share-extension.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-share-extension-evidence
+          path: ${{ runner.temp }}/share-extension-evidence
+          if-no-files-found: error

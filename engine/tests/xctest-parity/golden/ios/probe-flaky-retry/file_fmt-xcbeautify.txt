@@ -1,0 +1,18 @@
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+    ✔ GatedTests testAfterGated] (<T> seconds)
+    ✔ GatedTests testCrash] (<T> seconds)
+    ✔ GatedTests testFatalError] (<T> seconds)
+    ✖ GatedTests testFlaky], failed - fails the first time only
+    ✔ GatedTests testFlaky] (<T> seconds)
+    ✔ GatedTests testHang] (<T> seconds)
+Test Suite 'GatedTests' failed at <DATE>.
+Executed 6 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' failed at <DATE>.
+Executed 6 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+Executed 6 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Test Execute Succeeded
+Testing started

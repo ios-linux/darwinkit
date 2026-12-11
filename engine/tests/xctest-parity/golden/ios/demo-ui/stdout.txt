@@ -1,0 +1,103 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project XCTestDemo.xcodeproj -scheme XCTestDemo -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:XCTestDemoUITests"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> XCTestDemoUITests-Runner[<PID>:<TID>] [Default] Running tests...
+objc[<PID>]: Class UIAccessibilityLoaderWebShared is implemented in both <RUNTIMEROOT>/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (<ADDR>) and <RUNTIMEROOT>/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (<ADDR>). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =      nans Interface orientation changed to Portrait
+Test Suite 'All tests' started at <DATE>.
+Test Suite 'XCTestDemoUITests.xctest' started at <DATE>.
+Test Suite 'XCTestDemoUITests' started at <DATE>.
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testDeliberateUIFailure]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.XCTestDemo
+    t = <T>     Launch com.x86sim.test.XCTestDemo
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Waiting <T>s for "noSuchButton" Button to exist
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "noSuchButton" Button`
+    t = <T>         Checking existence of `"noSuchButton" Button`
+    t = <T>         Capturing element debug description
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "noSuchButton" Button`
+    t = <T>         Checking existence of `"noSuchButton" Button`
+    t = <T>         Capturing element debug description
+    t = <T>     Checking existence of `"noSuchButton" Button`
+    t = <T> Collecting debug information to assist test failure triage
+    t = <T>     Requesting snapshot of accessibility hierarchy for app with pid <PID>
+<SRC>/XCTestDemoUITests/XCTestDemoUITests.swift:49: error: -[XCTestDemoUITests.XCTestDemoUITests testDeliberateUIFailure] : XCTAssertTrue failed - deliberate UI failure
+    t = <T> Tear Down
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testDeliberateUIFailure]' failed (<T> seconds).
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testIncrement]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.XCTestDemo
+    t = <T>     Launch com.x86sim.test.XCTestDemo
+    t = <T>         Terminate com.x86sim.test.XCTestDemo:<PID>
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Waiting <T>s for "countLabel" StaticText to exist
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "countLabel" StaticText`
+    t = <T>         Checking existence of `"countLabel" StaticText`
+    t = <T> Find the "countLabel" StaticText
+    t = <T> Tap "incrementButton" Button
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "incrementButton" Button
+    t = <T>     Check for interrupting elements affecting "incrementButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Tap "incrementButton" Button
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "incrementButton" Button
+    t = <T>     Check for interrupting elements affecting "incrementButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Find the "countLabel" StaticText
+    t = <T> Tap "resetButton" Button
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "resetButton" Button
+    t = <T>     Check for interrupting elements affecting "resetButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Find the "countLabel" StaticText
+    t = <T> Tear Down
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testIncrement]' passed (<T> seconds).
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testTypeName]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.XCTestDemo
+    t = <T>     Launch com.x86sim.test.XCTestDemo
+    t = <T>         Terminate com.x86sim.test.XCTestDemo:<PID>
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Waiting <T>s for "nameField" TextField to exist
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "nameField" TextField`
+    t = <T>         Checking existence of `"nameField" TextField`
+    t = <T> Tap "nameField" TextField
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "nameField" TextField
+    t = <T>     Check for interrupting elements affecting "nameField" TextField
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Type 'Ada' into "nameField" TextField
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T>     Find the "nameField" TextField
+    t = <T>     Check for interrupting elements affecting "nameField" TextField
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.XCTestDemo to idle
+    t = <T> Find the "greetingLabel" StaticText
+    t = <T> Tear Down
+Test Case '-[XCTestDemoUITests.XCTestDemoUITests testTypeName]' passed (<T> seconds).
+Test Suite 'XCTestDemoUITests' failed at <DATE>.
+	 Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'XCTestDemoUITests.xctest' failed at <DATE>.
+	 Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+Test Suite 'All tests' failed at <DATE>.
+	 Executed 3 tests, with 1 failure (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

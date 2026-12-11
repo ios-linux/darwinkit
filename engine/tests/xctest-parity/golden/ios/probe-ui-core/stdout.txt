@@ -1,0 +1,277 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild test-without-building -project Probe.xcodeproj -scheme Probe -destination "platform=iOS Simulator,name=xctp-iphone" -derivedDataPath <DD> -resultBundlePath <W>/R.xcresult "-only-testing:ProbeUITests/UIQueryTests" "-only-testing:ProbeUITests/UIInteractionTests/testTapsAndGestures" "-only-testing:ProbeUITests/UIInteractionTests/testTyping"
+
+Writing result bundle at path:
+	<W>/R.xcresult
+
+<DATE> ProbeUITests-Runner[<PID>:<TID>] [Default] Running tests...
+objc[<PID>]: Class UIAccessibilityLoaderWebShared is implemented in both <RUNTIMEROOT>/System/Library/AccessibilityBundles/WebCore.axbundle/WebCore (<ADDR>) and <RUNTIMEROOT>/System/Library/AccessibilityBundles/WebKit.axbundle/WebKit (<ADDR>). This may cause spurious casting failures and mysterious crashes. One of the duplicates must be removed or renamed.
+    t =      nans Interface orientation changed to Portrait
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeUITests.xctest' started at <DATE>.
+Test Suite 'UIInteractionTests' started at <DATE>.
+Test Case '-[ProbeUITests.UIInteractionTests testTapsAndGestures]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.Probe
+    t = <T>     Launch com.x86sim.test.Probe
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.Probe to idle
+    t = <T> Tap "addButton" Button
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "addButton" Button
+    t = <T>     Check for interrupting elements affecting "addButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Tap "addButton" Button
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "addButton" Button
+    t = <T>     Check for interrupting elements affecting "addButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Find the "countLabel" StaticText
+    t = <T> Double tap "doubleTapTarget" StaticText
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "doubleTapTarget" StaticText
+    t = <T>     Check for interrupting elements affecting "doubleTapTarget" StaticText
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Press "holdTarget" StaticText for <T> seconds
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "holdTarget" StaticText
+    t = <T>     Check for interrupting elements affecting "holdTarget" StaticText
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Find the "eventLog" StaticText
+    t = <T> Tap "resetButton" Button
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "resetButton" Button
+    t = <T>     Check for interrupting elements affecting "resetButton" Button
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Find the "countLabel" StaticText
+    t = <T> Tear Down
+Test Case '-[ProbeUITests.UIInteractionTests testTapsAndGestures]' passed (<T> seconds).
+Test Case '-[ProbeUITests.UIInteractionTests testTyping]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.Probe
+    t = <T>     Launch com.x86sim.test.Probe
+    t = <T>         Terminate com.x86sim.test.Probe:<PID>
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.Probe to idle
+    t = <T> Tap "nameField" TextField
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "nameField" TextField
+    t = <T>     Check for interrupting elements affecting "nameField" TextField
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Type 'Ada' into "nameField" TextField
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "nameField" TextField
+    t = <T>     Check for interrupting elements affecting "nameField" TextField
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Find the "greetingLabel" StaticText
+    t = <T> Type '' into "nameField" TextField
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "nameField" TextField
+    t = <T>     Check for interrupting elements affecting "nameField" TextField
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Find the "greetingLabel" StaticText
+    t = <T> Tap "passwordField" SecureTextField
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "passwordField" SecureTextField
+    t = <T>     Check for interrupting elements affecting "passwordField" SecureTextField
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Type '<redacted>' into "passwordField" SecureTextField
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T>     Find the "passwordField" SecureTextField
+    t = <T>     Check for interrupting elements affecting "passwordField" SecureTextField
+    t = <T>     Synthesize event
+    t = <T>     Wait for com.x86sim.test.Probe to idle
+    t = <T> Find the "passwordField" SecureTextField
+secure value: Optional(•••••••)
+    t = <T> Tear Down
+Test Case '-[ProbeUITests.UIInteractionTests testTyping]' passed (<T> seconds).
+Test Suite 'UIInteractionTests' passed at <DATE>.
+	 Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'UIQueryTests' started at <DATE>.
+Test Case '-[ProbeUITests.UIQueryTests testDebugDescription]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.Probe
+    t = <T>     Launch com.x86sim.test.Probe
+    t = <T>         Terminate com.x86sim.test.Probe:<PID>
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.Probe to idle
+    t = <T> Waiting <T>s for "addButton" Button to exist
+    t = <T>     Checking `Expect predicate `existsNoRetry == 1` for object "addButton" Button`
+    t = <T>         Checking existence of `"addButton" Button`
+    t = <T> Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T> Find: Descendants matching type Button
+    t = <T> Find: Elements matching predicate '"addButton" IN identifiers'
+    t = <T> Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T> Find: Descendants matching type Button
+    t = <T> Find: Elements matching predicate '"addButton" IN identifiers'
+    t = <T> Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T> Find: Descendants matching type Button
+    t = <T> Requesting snapshot of accessibility hierarchy for app with pid <PID>
+Attributes: Button, <ADDR>, {{123.0, 224.3}, {30.7, 20.3}}, identifier: 'addButton', label: 'Add'
+<build tasks>
+Test Case '-[ProbeUITests.UIQueryTests testDebugDescription]' passed (<T> seconds).
+Test Case '-[ProbeUITests.UIQueryTests testMultipleMatchesFails]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T> Open com.x86sim.test.Probe
+    t = <T>     Launch com.x86sim.test.Probe
+    t = <T>         Terminate com.x86sim.test.Probe:<PID>
+    t = <T>         Setting up automation session
+    t = <T>         Wait for com.x86sim.test.Probe to idle
+    t = <T> Find the Button (Descendants matching type Button)
+    t = <T>     Collecting debug information to assist test failure triage
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>     Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>     Find: Descendants matching type Button
+    t = <T>     Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>     Find: Descendants matching type Button
+    t = <T>     Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>     Requesting snapshot of accessibility hierarchy for app with pid <PID>
+<SRC>/ProbeUITests/UIProbe.swift:106: error: -[ProbeUITests.UIQueryTests testMultipleMatchesFails] : Failed to get matching snapshot: Find single matching element. Multiple matching elements found for <XCUIElementQuery: <ADDR>>.
+<build tasks>
+Test Case '-[ProbeUITests.UIQueryTests testMultipleMatchesFails]' failed (<T> seconds).
+Test Case '-[ProbeUITests.UIQueryTests testNoMatchFails]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T>     Open com.x86sim.test.Probe
+    t = <T>         Launch com.x86sim.test.Probe
+    t = <T>             Terminate com.x86sim.test.Probe:<PID>
+    t = <T>             Setting up automation session
+    t = <T>             Wait for com.x86sim.test.Probe to idle
+    t = <T>     Waiting <T>s for "addButton" Button to exist
+    t = <T>         Checking `Expect predicate `existsNoRetry == 1` for object "addButton" Button`
+    t = <T>             Checking existence of `"addButton" Button`
+    t = <T>     Tap "noSuchButton" Button
+    t = <T>         Wait for com.x86sim.test.Probe to idle
+    t = <T>         Find the "noSuchButton" Button
+    t = <T>             Find the "noSuchButton" Button (retry 1)
+    t = <T>             Find the "noSuchButton" Button (retry 2)
+    t = <T>     Requesting snapshot of accessibility hierarchy for app with pid <PID>
+<SRC>/ProbeUITests/UIProbe.swift:100: error: -[ProbeUITests.UIQueryTests testNoMatchFails] : Failed to tap "noSuchButton" Button: No matches found for Elements matching predicate '"noSuchButton" IN identifiers' from input {(
+    Button, label: 'Controls', Selected,
+    Button, label: 'List',
+    Button, label: 'Alerts',
+    Button, label: 'Web',
+    Button, identifier: 'addButton', label: 'Add',
+    Button, identifier: 'resetButton', label: 'Reset',
+    Button, identifier: 'disabledButton', label: 'Disabled', Disabled,
+    Button, identifier: 'flavorPicker', label: 'Flavor, Vanilla',
+    Button, identifier: 'detailsLink', label: 'Details',
+    Button, identifier: 'stepper-Decrement', label: 'Steps 3, Decrement', value: 3,
+    Button, identifier: 'stepper-Increment', label: 'Steps 3, Increment', value: 3,
+    Button, label: 'Date Picker', value: Jan 15, 2027
+)}
+    t = <T> Tear Down
+Test Case '-[ProbeUITests.UIQueryTests testNoMatchFails]' failed (<T> seconds).
+Test Case '-[ProbeUITests.UIQueryTests testQueriesAndProperties]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T>     Open com.x86sim.test.Probe
+    t = <T>         Launch com.x86sim.test.Probe
+    t = <T>             Terminate com.x86sim.test.Probe:<PID>
+    t = <T>             Setting up automation session
+    t = <T>             Wait for com.x86sim.test.Probe to idle
+    t = <T>     Waiting <T>s for "addButton" Button to exist
+    t = <T>         Checking `Expect predicate `existsNoRetry == 1` for object "addButton" Button`
+    t = <T>             Checking existence of `"addButton" Button`
+    t = <T>     Find the "addButton" Button
+    t = <T>     Find the "addButton" Button
+    t = <T>     Find the "addButton" Button
+    t = <T>     Find the "addButton" Button
+    t = <T>     Find the "addButton" Button
+    t = <T>     Find the "addButton" Button
+add: identifier=addButton label=Add enabled=true hittable=true selected=false type=9
+    t = <T>     Find the "addButton" Button
+add frame (123.0, 224.33333333333334, 30.666666666666657, 20.333333333333314)
+    t = <T>     Find the "disabledButton" Button
+disabled: enabled=false
+    t = <T>     Find the "nameField" TextField
+    t = <T>     Find the "nameField" TextField
+field: placeholder=Name value=Optional(Name)
+    t = <T>     Get number of matches for: Elements matching predicate '"resetButton" IN identifiers'
+buttons matching Reset: 1
+    t = <T>     Get number of matches for: Elements matching predicate 'label BEGINSWITH "Count"'
+predicate match: 1
+    t = <T>     Find the Button (First Match)
+first button label: Controls
+    t = <T>     Checking existence of `StaticText (First Match)`
+descendants exist: true
+    t = <T>     Checking existence of `StaticText (Element at index 0)`
+element(boundBy: 0) exists: true
+    t = <T>     Checking existence of `Other (First Match)`
+containing: true
+    t = <T>     Find the "countLabel" StaticText
+    t = <T> Tear Down
+Test Case '-[ProbeUITests.UIQueryTests testQueriesAndProperties]' passed (<T> seconds).
+Test Case '-[ProbeUITests.UIQueryTests testWaitFails]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T>     Open com.x86sim.test.Probe
+    t = <T>         Launch com.x86sim.test.Probe
+    t = <T>             Terminate com.x86sim.test.Probe:<PID>
+    t = <T>             Setting up automation session
+    t = <T>             Wait for com.x86sim.test.Probe to idle
+    t = <T>     Waiting <T>s for "neverThere" StaticText to exist
+    t = <T>         Checking `Expect predicate `existsNoRetry == 1` for object "neverThere" StaticText`
+    t = <T>             Checking existence of `"neverThere" StaticText`
+    t = <T>             Capturing element debug description
+    t = <T>         Checking existence of `"neverThere" StaticText`
+    t = <T>     Collecting debug information to assist test failure triage
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+<SRC>/ProbeUITests/UIProbe.swift:124: error: -[ProbeUITests.UIQueryTests testWaitFails] : XCTAssertTrue failed - element never shows
+    t = <T> Tear Down
+Test Case '-[ProbeUITests.UIQueryTests testWaitFails]' failed (<T> seconds).
+Test Case '-[ProbeUITests.UIQueryTests testWaits]' started.
+    t = <T> Start Test at <DATE>
+    t = <T> Set Up
+    t = <T>     Open com.x86sim.test.Probe
+    t = <T>         Launch com.x86sim.test.Probe
+    t = <T>             Terminate com.x86sim.test.Probe:<PID>
+    t = <T>             Setting up automation session
+    t = <T>             Wait for com.x86sim.test.Probe to idle
+    t = <T>     Waiting <T>s for "neverThere" Button to exist
+    t = <T>         Checking `Expect predicate `existsNoRetry == 1` for object "neverThere" Button`
+    t = <T>             Checking existence of `"neverThere" Button`
+    t = <T>             Capturing element debug description
+    t = <T>         Checking existence of `"neverThere" Button`
+    t = <T>     Collecting debug information to assist test failure triage
+    t = <T>         Requesting snapshot of accessibility hierarchy for app with pid <PID>
+    t = <T>     Tap "addButton" Button
+    t = <T>         Wait for com.x86sim.test.Probe to idle
+    t = <T>         Find the "addButton" Button
+    t = <T>         Check for interrupting elements affecting "addButton" Button
+    t = <T>         Synthesize event
+    t = <T>         Wait for com.x86sim.test.Probe to idle
+    t = <T>     Checking `Expect predicate `BLOCKPREDICATE(<ADDR>)` for object "countLabel" StaticText`
+    t = <T>         Find the "countLabel" StaticText
+    t = <T>     Checking `Expect predicate `exists == 1` for object "countLabel" StaticText`
+    t = <T>         Checking existence of `"countLabel" StaticText`
+    t = <T>     Waiting <T>s for "neverThere" Button to not exist
+    t = <T>         Checking `Expect predicate `existsNoRetry == 0` for object "neverThere" Button`
+    t = <T>             Checking existence of `"neverThere" Button`
+    t = <T>         Checking existence of `"neverThere" Button`
+    t = <T> Tear Down
+Test Case '-[ProbeUITests.UIQueryTests testWaits]' passed (<T> seconds).
+Test Suite 'UIQueryTests' failed at <DATE>.
+	 Executed 6 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeUITests.xctest' failed at <DATE>.
+	 Executed 8 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' failed at <DATE>.
+	 Executed 8 tests, with 3 failures (0 unexpected) in <T> (<T>) seconds
+
+Test session results, code coverage, and logs:
+	<W>/R.xcresult
+
+Testing started

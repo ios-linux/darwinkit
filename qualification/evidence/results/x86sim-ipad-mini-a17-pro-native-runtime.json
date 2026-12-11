@@ -1,0 +1,31 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406990792",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47406990792/artifacts/15881061271",
+  "runner": "standard GitHub Actions Ubuntu 24.04 x86-64",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 build 24B8117",
+  "model": "iPad mini (A17 Pro)",
+  "model_id": "iPad16,2",
+  "catalog_scale": 2,
+  "iphone_17_pro_catalog_scale": 3,
+  "frame_dimensions_pixels": {
+    "home": [
+      1488,
+      2266
+    ],
+    "fixture-before": [
+      1488,
+      2266
+    ],
+    "fixture-after": [
+      1488,
+      2266
+    ]
+  },
+  "direct_cli_native_counter": [
+    0,
+    1
+  ],
+  "screenshot": "evidence/screenshots/x86sim-ipad-mini-a17-pro-native-after.png",
+  "authenticated_ui_test_actions": "tap did not produce native count one"
+}

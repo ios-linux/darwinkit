@@ -1,0 +1,36 @@
+# The hub's page (x86Sim's only GUI), in Rust: Dioxus compiled to WebAssembly. build/web.sh builds it with cargo,
+# wasm-bindgen-cli and Tailwind's standalone binary (no Node) into ../core/src/share/dist, which x86sim serve embeds.
+# A workspace of its own (with hubapi, the API types the server shares): the host build (tools/launcher) never compiles
+# the page.
+[workspace]
+members = [".", "hubapi", "vendor/dioxus-components/primitives", "vendor/dioxus-components/dioxus-attributes"]
+
+[package]
+name = "x86sim-hub-web"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+dioxus = { version = "=0.7.10", default-features = false, features = ["web", "macro", "html", "signals", "hooks", "launch", "mounted", "router", "document"] }
+x86sim-hubapi = { path = "hubapi" }
+# DioxusLabs' headless components (MIT OR Apache-2.0; not on crates.io), vendored at one commit (vendor/dioxus-components,
+# README.x86sim.md has the changes). Only the ones that run no JavaScript strings through document::eval and set no
+# inline style are used (toggle group, collapsible): the page's CSP allows neither.
+dioxus-primitives = { path = "vendor/dioxus-components/primitives", default-features = false, features = ["web"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlInputElement", "HtmlDialogElement", "HtmlSelectElement", "Location", "History", "Storage", "Headers", "Request", "RequestInit", "Response", "Event", "KeyboardEvent", "DomRect", "Navigator", "Clipboard", "Blob", "BlobPropertyBag", "Url", "HtmlAnchorElement", "File", "FileList", "XmlHttpRequest", "XmlHttpRequestUpload", "ProgressEvent", "MediaQueryList", "DomTokenList", "CustomEvent", "CustomEventInit", "EventTarget", "AddEventListenerOptions", "UrlSearchParams", "DataTransfer", "DragEvent", "HtmlImageElement", "Performance", "RequestCredentials", "HtmlTextAreaElement", "HtmlDocument", "CssStyleDeclaration", "HashChangeEvent", "ClipboardEvent", "HtmlDetailsElement", "WheelEvent", "PointerEvent", "MouseEvent", "Node", "NodeList", "ImageBitmap", "CanvasRenderingContext2d", "ImageData", "MediaQueryListEvent", "Selection"] }
+gloo-timers = { version = "0.3", features = ["futures"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
+debug = false

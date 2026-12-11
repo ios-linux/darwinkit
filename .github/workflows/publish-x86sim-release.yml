@@ -1,0 +1,88 @@
+name: Publish Public x86sim Linux Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_url_base:
+        description: Public base URL hosting the verified AppImage and SHA256SUMS
+        type: string
+        required: true
+      asset_name:
+        description: AppImage filename (e.g. x86sim-0.11.0-278-gb1fea281-x86_64.AppImage)
+        type: string
+        required: true
+      expected_sha256:
+        description: Expected SHA-256 hex digest of the AppImage
+        type: string
+        required: true
+      release_tag:
+        description: Public GitHub Release tag to create or update on ios-linux/ios-on-linux
+        type: string
+        required: true
+      x86sim_sha:
+        description: Source commit SHA in ios-linux/x86sim
+        type: string
+        required: true
+      oci_digest:
+        description: Org-internal GHCR OCI digest (for provenance notes)
+        type: string
+        default: ''
+      summary:
+        description: Short release summary line
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  mirror-and-publish-x86sim:
+    name: Mirror & publish public x86sim AppImage (${{ inputs.release_tag }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download, verify SHA-256, and publish public GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_URL_BASE: ${{ inputs.source_url_base }}
+          ASSET_NAME: ${{ inputs.asset_name }}
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+          TAG: ${{ inputs.release_tag }}
+          X86SIM_SHA: ${{ inputs.x86sim_sha }}
+          OCI_DIGEST: ${{ inputs.oci_digest }}
+          SUMMARY: ${{ inputs.summary }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/x86sim-release"
+          mkdir -p "$out"
+          cd "$out"
+
+          curl -fsSL --retry 3 --max-time 300 "${SOURCE_URL_BASE}/${ASSET_NAME}" -o "$ASSET_NAME"
+          sha256sum "$ASSET_NAME" > SHA256SUMS
+          actual=$(awk '{print $1}' SHA256SUMS)
+          test "$actual" = "$EXPECTED_SHA256"
+          sha256sum --check SHA256SUMS
+          ls -lh "$ASSET_NAME" SHA256SUMS
+
+          notes=$(cat <<EOF
+          Public zero-auth Linux x86_64 AppImage release for \`ios-linux/x86sim@${X86SIM_SHA}\`.
+
+          ${SUMMARY}
+
+          - **Source Commit:** \`ios-linux/x86sim@${X86SIM_SHA}\`
+          - **Asset:** \`${ASSET_NAME}\`
+          - **SHA-256:** \`${EXPECTED_SHA256}\`
+          - **Org OCI Digest:** \`${OCI_DIGEST}\`
+          - **Public Download URL:** \`https://github.com/ios-linux/ios-on-linux/releases/download/${TAG}/${ASSET_NAME}\`
+          EOF
+          )
+
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$ASSET_NAME" SHA256SUMS
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$notes"
+          else
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+              --title "x86sim Linux x86_64 AppImage (${TAG})" \
+              --notes "$notes" \
+              "$ASSET_NAME" SHA256SUMS
+          fi

@@ -1,0 +1,80 @@
+{
+  "$defs": {
+    "Kind": {
+      "enum": [
+        "xtool",
+        "flutter",
+        "godot",
+        "unity",
+        "capacitor",
+        "cordova",
+        "nativescript",
+        "expo",
+        "reactnative",
+        "rust",
+        "bazel",
+        "tuist",
+        "xcodegen",
+        "carthage",
+        "dotnet",
+        "xcodeproj",
+        "swiftpm"
+      ],
+      "type": "string"
+    },
+    "Project": {
+      "description": "`x86sim dev projects --json`: one project",
+      "properties": {
+        "app": {
+          "description": "the last simulator build's .app, if any",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bundle_id": {
+          "type": "string"
+        },
+        "dir": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind",
+          "description": "What x86sim dev builds it as (the first rule that matches wins): xtool (Package.swift + xtool.yml), flutter,\ngodot, unity, capacitor, cordova, nativescript (shell apps and engine exports), expo / reactnative, rust (a\ncargo package), bazel, tuist / xcodegen / carthage, dotnet (a net*-ios .csproj), xcodeproj (an .xcodeproj /\n.xcworkspace), swiftpm (no xtool.yml)"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "dir",
+        "name",
+        "kind",
+        "bundle_id",
+        "app"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim dev projects --json`: the recent app projects",
+  "properties": {
+    "projects": {
+      "items": {
+        "$ref": "#/$defs/Project"
+      },
+      "type": "array"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "projects"
+  ],
+  "title": "Projects",
+  "type": "object"
+}

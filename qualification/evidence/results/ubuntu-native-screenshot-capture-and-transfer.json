@@ -1,0 +1,226 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47374467716",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47374467716/artifacts/15861384682"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu 24.04 x86-64, x86Sim v0.11.0 with Mesa llvmpipe, iPhone 17 Pro, iOS 27.2 (24B8117)",
+  "sessions": 1,
+  "warm_captures": 15,
+  "geometry": {
+    "raw_capture_pixels": [804, 1748],
+    "native_accessibility_viewport": [393, 852],
+    "normalized_client_capture_pixels": [393, 852]
+  },
+  "screenshot_action": {
+    "bind_snapshot": false,
+    "wait_stable_ms": 0
+  },
+  "transport": "authenticated loopback HTTP",
+  "png_validation": [
+    "signature",
+    "viewport",
+    "byte count",
+    "SHA-256"
+  ],
+  "native_state_after_tap": "Qualification count: 1",
+  "summary": {
+    "capture_server_ms": {
+      "p50": 108.5,
+      "p95_nearest_rank": 153.5,
+      "max": 153.5
+    },
+    "capture_roundtrip_ms": {
+      "p50": 109.664,
+      "p95_nearest_rank": 154.526,
+      "max": 154.526
+    },
+    "png_transfer_roundtrip_ms": {
+      "p50": 0.498,
+      "p95_nearest_rank": 0.705,
+      "max": 0.705
+    }
+  },
+  "samples": [
+    {
+      "sample": 1,
+      "capture_server_ms": 128.8,
+      "capture_roundtrip_ms": 130.211,
+      "png_transfer_roundtrip_ms": 0.705,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 2,
+      "capture_server_ms": 126.8,
+      "capture_roundtrip_ms": 127.992,
+      "png_transfer_roundtrip_ms": 0.575,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 3,
+      "capture_server_ms": 132.5,
+      "capture_roundtrip_ms": 133.71,
+      "png_transfer_roundtrip_ms": 0.518,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 4,
+      "capture_server_ms": 128.3,
+      "capture_roundtrip_ms": 129.438,
+      "png_transfer_roundtrip_ms": 0.588,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 5,
+      "capture_server_ms": 138.2,
+      "capture_roundtrip_ms": 139.261,
+      "png_transfer_roundtrip_ms": 0.559,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 6,
+      "capture_server_ms": 137.9,
+      "capture_roundtrip_ms": 139.113,
+      "png_transfer_roundtrip_ms": 0.461,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 7,
+      "capture_server_ms": 153.5,
+      "capture_roundtrip_ms": 154.526,
+      "png_transfer_roundtrip_ms": 0.498,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 8,
+      "capture_server_ms": 96.6,
+      "capture_roundtrip_ms": 97.601,
+      "png_transfer_roundtrip_ms": 0.379,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 9,
+      "capture_server_ms": 95.6,
+      "capture_roundtrip_ms": 96.473,
+      "png_transfer_roundtrip_ms": 0.377,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 10,
+      "capture_server_ms": 99.1,
+      "capture_roundtrip_ms": 100.179,
+      "png_transfer_roundtrip_ms": 0.482,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 11,
+      "capture_server_ms": 88.3,
+      "capture_roundtrip_ms": 89.189,
+      "png_transfer_roundtrip_ms": 0.399,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 12,
+      "capture_server_ms": 108.5,
+      "capture_roundtrip_ms": 109.664,
+      "png_transfer_roundtrip_ms": 0.603,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 13,
+      "capture_server_ms": 106.8,
+      "capture_roundtrip_ms": 108.0,
+      "png_transfer_roundtrip_ms": 0.492,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 14,
+      "capture_server_ms": 94.9,
+      "capture_roundtrip_ms": 95.914,
+      "png_transfer_roundtrip_ms": 0.524,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    },
+    {
+      "sample": 15,
+      "capture_server_ms": 96.0,
+      "capture_roundtrip_ms": 96.842,
+      "png_transfer_roundtrip_ms": 0.389,
+      "png_bytes": 12414,
+      "png_sha256": "6bb811476b5972d36422af90bb571b7f7286526427652a6a30eac9e99ec82380",
+      "viewport": [
+        393,
+        852
+      ]
+    }
+  ]
+}

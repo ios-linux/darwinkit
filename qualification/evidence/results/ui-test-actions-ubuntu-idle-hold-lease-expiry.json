@@ -1,0 +1,87 @@
+{
+  "run": "47331757522",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47331757522/artifacts/15840763155",
+  "x86sim": "0.11.0",
+  "result": "failed",
+  "idle_seconds_required": 360,
+  "last_successful_sample_seconds": 330,
+  "first_failed_sample_seconds": 360,
+  "samples": [
+    {
+      "scheduled_seconds": 30,
+      "elapsed_seconds": 30.052,
+      "observation_seconds": 0.052,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 60,
+      "elapsed_seconds": 60.054,
+      "observation_seconds": 0.054,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 90,
+      "elapsed_seconds": 90.079,
+      "observation_seconds": 0.079,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 120,
+      "elapsed_seconds": 120.046,
+      "observation_seconds": 0.046,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 150,
+      "elapsed_seconds": 150.048,
+      "observation_seconds": 0.048,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 180,
+      "elapsed_seconds": 180.047,
+      "observation_seconds": 0.047,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 210,
+      "elapsed_seconds": 210.049,
+      "observation_seconds": 0.049,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 240,
+      "elapsed_seconds": 240.046,
+      "observation_seconds": 0.046,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 270,
+      "elapsed_seconds": 270.048,
+      "observation_seconds": 0.047,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 300,
+      "elapsed_seconds": 300.046,
+      "observation_seconds": 0.046,
+      "native_count_1_visible": true
+    },
+    {
+      "scheduled_seconds": 330,
+      "elapsed_seconds": 330.047,
+      "observation_seconds": 0.047,
+      "native_count_1_visible": true
+    }
+  ],
+  "observed_error": {
+    "command": "tree.snapshot",
+    "status": null,
+    "code": "action_outcome_unknown",
+    "failure": null,
+    "backend_reason": null,
+    "elapsed_seconds": 0.001
+  },
+  "server_failure": "GitHub hold step stopped renewing its lease",
+  "retry": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47335107383"
+}

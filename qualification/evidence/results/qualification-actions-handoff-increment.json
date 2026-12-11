@@ -1,0 +1,1570 @@
+{
+  "dispatch_cutoff_exclusive": "2026-12-05T04:36:59Z",
+  "api_snapshot": "2026-12-05T06:58:24.742586+00:00",
+  "baseline_census": "reports/consolidated-actions.md",
+  "incremental_runs": 68,
+  "statuses": {
+    "success": 48,
+    "in_progress": 4,
+    "failure": 13,
+    "cancelled": 3
+  },
+  "native_reruns": 0,
+  "allocated_completed_jobs": 65,
+  "added_occupied_minutes": {
+    "Ubuntu x86-64": 289.2,
+    "macOS ARM64": 138.56666666666666
+  },
+  "dispatch_to_first_completed_assigned_job_start_seconds": {
+    "samples": 61,
+    "min": 1.0,
+    "median": 3.0,
+    "p95": 4.0,
+    "max": 292.0,
+    "mean": 7.901639344262295
+  },
+  "dispatch_to_terminal_update_seconds": {
+    "samples": 64,
+    "min": 7.0,
+    "median": 82.5,
+    "p95": 1601.0,
+    "max": 2384.0,
+    "mean": 364.8125
+  },
+  "repository_live_artifacts": 813,
+  "repository_live_artifact_bytes": 1577575531,
+  "repository_cache": {
+    "full_name": "ios-linux/ios-linux-qualification",
+    "active_caches_size_in_bytes": 0,
+    "active_caches_count": 0
+  },
+  "runs": [
+    {
+      "id": 47491490636,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "b715c75f1cdce3d279928a79af979fa0628b3aa7",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:56:26Z",
+      "updated_at": "2026-12-05T06:56:38Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:56:30Z",
+          "completed_at": "2026-12-05T06:56:38Z",
+          "occupancy_seconds": 8.0
+        }
+      ]
+    },
+    {
+      "id": 47491483663,
+      "name": "Analyze hosted iOS graphics evidence",
+      "ref": "main",
+      "head_sha": "b715c75f1cdce3d279928a79af979fa0628b3aa7",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:56:21Z",
+      "updated_at": "2026-12-05T06:58:03Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "analyze",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:56:24Z",
+          "completed_at": "2026-12-05T06:58:02Z",
+          "occupancy_seconds": 98.0
+        }
+      ]
+    },
+    {
+      "id": 47491391714,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "b9932cbaefc1183ddbdb895150ecbedb48eb2c8c",
+      "status": "in_progress",
+      "conclusion": null,
+      "attempt": 1,
+      "created_at": "2026-12-05T06:55:12Z",
+      "updated_at": "2026-12-05T06:55:16Z",
+      "completed_assigned_jobs": []
+    },
+    {
+      "id": 47491367785,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "b9932cbaefc1183ddbdb895150ecbedb48eb2c8c",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:54:56Z",
+      "updated_at": "2026-12-05T06:55:07Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:54:58Z",
+          "completed_at": "2026-12-05T06:55:07Z",
+          "occupancy_seconds": 9.0
+        }
+      ]
+    },
+    {
+      "id": 47491179042,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "90456a19439ddd0f0c45d1ab312b6cdcce75173e",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:52:35Z",
+      "updated_at": "2026-12-05T06:54:04Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:52:39Z",
+          "completed_at": "2026-12-05T06:54:03Z",
+          "occupancy_seconds": 84.0
+        }
+      ]
+    },
+    {
+      "id": 47491166848,
+      "name": "Replay a source-matched Apple graphics scene",
+      "ref": "main",
+      "head_sha": "90456a19439ddd0f0c45d1ab312b6cdcce75173e",
+      "status": "in_progress",
+      "conclusion": null,
+      "attempt": 1,
+      "created_at": "2026-12-05T06:52:26Z",
+      "updated_at": "2026-12-05T06:52:31Z",
+      "completed_assigned_jobs": []
+    },
+    {
+      "id": 47490926832,
+      "name": "Analyze hosted iOS graphics evidence",
+      "ref": "main",
+      "head_sha": "67272f21efe6f262556d9e28143ee4d95bac3837",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:49:36Z",
+      "updated_at": "2026-12-05T06:52:16Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "analyze",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:49:39Z",
+          "completed_at": "2026-12-05T06:52:16Z",
+          "occupancy_seconds": 157.0
+        }
+      ]
+    },
+    {
+      "id": 47490805596,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "67272f21efe6f262556d9e28143ee4d95bac3837",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:48:06Z",
+      "updated_at": "2026-12-05T06:48:13Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:48:07Z",
+          "completed_at": "2026-12-05T06:48:12Z",
+          "occupancy_seconds": 5.0
+        }
+      ]
+    },
+    {
+      "id": 47490767114,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "dcdee8460124a578b60170db7dd9b27074353866",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:47:38Z",
+      "updated_at": "2026-12-05T06:47:47Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:47:41Z",
+          "completed_at": "2026-12-05T06:47:46Z",
+          "occupancy_seconds": 5.0
+        }
+      ]
+    },
+    {
+      "id": 47490702144,
+      "name": "Analyze hosted iOS graphics evidence",
+      "ref": "main",
+      "head_sha": "dcdee8460124a578b60170db7dd9b27074353866",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:46:53Z",
+      "updated_at": "2026-12-05T06:47:31Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "analyze",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:46:56Z",
+          "completed_at": "2026-12-05T06:47:31Z",
+          "occupancy_seconds": 35.0
+        }
+      ]
+    },
+    {
+      "id": 47490594215,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "08fb5f4b128b2736bd8f81db85f03322dfc34693",
+      "status": "in_progress",
+      "conclusion": null,
+      "attempt": 1,
+      "created_at": "2026-12-05T06:45:38Z",
+      "updated_at": "2026-12-05T06:45:42Z",
+      "completed_assigned_jobs": []
+    },
+    {
+      "id": 47490590066,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "08fb5f4b128b2736bd8f81db85f03322dfc34693",
+      "status": "in_progress",
+      "conclusion": null,
+      "attempt": 1,
+      "created_at": "2026-12-05T06:45:35Z",
+      "updated_at": "2026-12-05T06:45:39Z",
+      "completed_assigned_jobs": []
+    },
+    {
+      "id": 47490425010,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "08fb5f4b128b2736bd8f81db85f03322dfc34693",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:43:43Z",
+      "updated_at": "2026-12-05T06:43:51Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:43:45Z",
+          "completed_at": "2026-12-05T06:43:50Z",
+          "occupancy_seconds": 5.0
+        }
+      ]
+    },
+    {
+      "id": 47490396524,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "61e703a62f10f95a882f6fc723a93535ae8c5498",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:43:24Z",
+      "updated_at": "2026-12-05T06:45:00Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:43:28Z",
+          "completed_at": "2026-12-05T06:45:00Z",
+          "occupancy_seconds": 92.0
+        }
+      ]
+    },
+    {
+      "id": 47490188073,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "7894a9eb1d724326e965ee0ae77e707e094ed5c9",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:41:00Z",
+      "updated_at": "2026-12-05T06:41:15Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:41:03Z",
+          "completed_at": "2026-12-05T06:41:14Z",
+          "occupancy_seconds": 11.0
+        }
+      ]
+    },
+    {
+      "id": 47490169028,
+      "name": "Analyze hosted iOS graphics evidence",
+      "ref": "main",
+      "head_sha": "7894a9eb1d724326e965ee0ae77e707e094ed5c9",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:40:46Z",
+      "updated_at": "2026-12-05T06:41:57Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "analyze",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:40:49Z",
+          "completed_at": "2026-12-05T06:41:56Z",
+          "occupancy_seconds": 67.0
+        }
+      ]
+    },
+    {
+      "id": 47490144149,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "7894a9eb1d724326e965ee0ae77e707e094ed5c9",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:40:29Z",
+      "updated_at": "2026-12-05T06:40:42Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:40:31Z",
+          "completed_at": "2026-12-05T06:40:42Z",
+          "occupancy_seconds": 11.0
+        }
+      ]
+    },
+    {
+      "id": 47489998155,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "ed522d29263b05c64b7a3fedbe0b6037aa87a507",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:38:46Z",
+      "updated_at": "2026-12-05T06:38:59Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:38:49Z",
+          "completed_at": "2026-12-05T06:38:58Z",
+          "occupancy_seconds": 9.0
+        }
+      ]
+    },
+    {
+      "id": 47489950368,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "437c4eea1f361b04db22a2bc41df3779cfa5f56e",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:38:13Z",
+      "updated_at": "2026-12-05T06:38:22Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:38:16Z",
+          "completed_at": "2026-12-05T06:38:21Z",
+          "occupancy_seconds": 5.0
+        }
+      ]
+    },
+    {
+      "id": 47489873751,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "437c4eea1f361b04db22a2bc41df3779cfa5f56e",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:37:17Z",
+      "updated_at": "2026-12-05T06:50:07Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:37:20Z",
+          "completed_at": "2026-12-05T06:50:06Z",
+          "occupancy_seconds": 766.0
+        }
+      ]
+    },
+    {
+      "id": 47489870095,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "437c4eea1f361b04db22a2bc41df3779cfa5f56e",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:37:14Z",
+      "updated_at": "2026-12-05T06:53:32Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:37:18Z",
+          "completed_at": "2026-12-05T06:53:32Z",
+          "occupancy_seconds": 974.0
+        }
+      ]
+    },
+    {
+      "id": 47489657058,
+      "name": "Analyze hosted iOS graphics evidence",
+      "ref": "main",
+      "head_sha": "caaf7540db3168ce6c78e14159363c81dc7977ae",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:34:46Z",
+      "updated_at": "2026-12-05T06:36:10Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "analyze",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:34:49Z",
+          "completed_at": "2026-12-05T06:36:09Z",
+          "occupancy_seconds": 80.0
+        }
+      ]
+    },
+    {
+      "id": 47489656916,
+      "name": "Replay a source-matched Apple graphics scene",
+      "ref": "main",
+      "head_sha": "caaf7540db3168ce6c78e14159363c81dc7977ae",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:34:46Z",
+      "updated_at": "2026-12-05T06:47:37Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "apple-graphics (compose)",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:34:50Z",
+          "completed_at": "2026-12-05T06:47:37Z",
+          "occupancy_seconds": 767.0
+        }
+      ]
+    },
+    {
+      "id": 47489652783,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "caaf7540db3168ce6c78e14159363c81dc7977ae",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:34:43Z",
+      "updated_at": "2026-12-05T06:36:07Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:34:47Z",
+          "completed_at": "2026-12-05T06:36:06Z",
+          "occupancy_seconds": 79.0
+        }
+      ]
+    },
+    {
+      "id": 47489548896,
+      "name": "Replay a source-matched Apple graphics scene",
+      "ref": "main",
+      "head_sha": "7874916c25cf57cfff1f6cc034bb8286512d7791",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:33:29Z",
+      "updated_at": "2026-12-05T06:42:48Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "apple-graphics (input)",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:33:34Z",
+          "completed_at": "2026-12-05T06:42:48Z",
+          "occupancy_seconds": 554.0
+        }
+      ]
+    },
+    {
+      "id": 47489381881,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "095d797cc36b5cf8f6e21eabb1e5c6fb315716ad",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:31:34Z",
+      "updated_at": "2026-12-05T06:31:48Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:31:37Z",
+          "completed_at": "2026-12-05T06:31:47Z",
+          "occupancy_seconds": 10.0
+        }
+      ]
+    },
+    {
+      "id": 47489184213,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "9cd7b9a2028afaaf9ef4d6eaf3b6812ec16ca0ef",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:29:27Z",
+      "updated_at": "2026-12-05T06:29:40Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:29:29Z",
+          "completed_at": "2026-12-05T06:29:39Z",
+          "occupancy_seconds": 10.0
+        }
+      ]
+    },
+    {
+      "id": 47489063471,
+      "name": "Analyze hosted iOS graphics evidence",
+      "ref": "main",
+      "head_sha": "0990c874ed4a27f1472ff670dd20d2f3ab83baa3",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:28:00Z",
+      "updated_at": "2026-12-05T06:29:21Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "analyze",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:28:03Z",
+          "completed_at": "2026-12-05T06:29:21Z",
+          "occupancy_seconds": 78.0
+        }
+      ]
+    },
+    {
+      "id": 47488816339,
+      "name": "Replay a source-matched Apple graphics scene",
+      "ref": "main",
+      "head_sha": "59f16324f5363a38c3480aa24642ee6bb1709841",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:25:05Z",
+      "updated_at": "2026-12-05T06:39:51Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "apple-graphics (uikit)",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:25:09Z",
+          "completed_at": "2026-12-05T06:39:45Z",
+          "occupancy_seconds": 876.0
+        },
+        {
+          "name": "apple-graphics (swiftui)",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:25:09Z",
+          "completed_at": "2026-12-05T06:31:54Z",
+          "occupancy_seconds": 405.0
+        },
+        {
+          "name": "apple-graphics (compose)",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:25:09Z",
+          "completed_at": "2026-12-05T06:39:50Z",
+          "occupancy_seconds": 881.0
+        }
+      ]
+    },
+    {
+      "id": 47488784628,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "59f16324f5363a38c3480aa24642ee6bb1709841",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:24:43Z",
+      "updated_at": "2026-12-05T06:24:52Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:24:46Z",
+          "completed_at": "2026-12-05T06:24:52Z",
+          "occupancy_seconds": 6.0
+        }
+      ]
+    },
+    {
+      "id": 47488716232,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "1e9e0748069b3756ca6053ddc44db538a00bfa4f",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:23:55Z",
+      "updated_at": "2026-12-05T06:24:04Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:23:57Z",
+          "completed_at": "2026-12-05T06:24:03Z",
+          "occupancy_seconds": 6.0
+        }
+      ]
+    },
+    {
+      "id": 47488674310,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "5958e458415ca8a4c195b4453df0e3fae3807034",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:23:25Z",
+      "updated_at": "2026-12-05T06:23:33Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:23:28Z",
+          "completed_at": "2026-12-05T06:23:32Z",
+          "occupancy_seconds": 4.0
+        }
+      ]
+    },
+    {
+      "id": 47488626693,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "5958e458415ca8a4c195b4453df0e3fae3807034",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:22:53Z",
+      "updated_at": "2026-12-05T06:23:00Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:22:55Z",
+          "completed_at": "2026-12-05T06:22:59Z",
+          "occupancy_seconds": 4.0
+        }
+      ]
+    },
+    {
+      "id": 47488492266,
+      "name": "Replay a source-matched Apple graphics scene",
+      "ref": "main",
+      "head_sha": "5f5db7aa59d0ae2868d060161bd94c54e962237d",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:21:22Z",
+      "updated_at": "2026-12-05T06:32:37Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "apple-graphics (input)",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:21:26Z",
+          "completed_at": "2026-12-05T06:32:36Z",
+          "occupancy_seconds": 670.0
+        }
+      ]
+    },
+    {
+      "id": 47488378533,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "8b845224358ef68e63700d5d2a653739ff4dca64",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:20:06Z",
+      "updated_at": "2026-12-05T06:34:30Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:20:09Z",
+          "completed_at": "2026-12-05T06:34:30Z",
+          "occupancy_seconds": 861.0
+        }
+      ]
+    },
+    {
+      "id": 47488373734,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "8b845224358ef68e63700d5d2a653739ff4dca64",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:20:03Z",
+      "updated_at": "2026-12-05T06:47:16Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:20:08Z",
+          "completed_at": "2026-12-05T06:47:16Z",
+          "occupancy_seconds": 1628.0
+        }
+      ]
+    },
+    {
+      "id": 47488194920,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "c07c46cd437d0a06b1bd93785f88b125f452052c",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:18:00Z",
+      "updated_at": "2026-12-05T06:44:41Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:18:03Z",
+          "completed_at": "2026-12-05T06:44:40Z",
+          "occupancy_seconds": 1597.0
+        }
+      ]
+    },
+    {
+      "id": 47488191553,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "c07c46cd437d0a06b1bd93785f88b125f452052c",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:17:57Z",
+      "updated_at": "2026-12-05T06:40:34Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:18:00Z",
+          "completed_at": "2026-12-05T06:40:34Z",
+          "occupancy_seconds": 1354.0
+        }
+      ]
+    },
+    {
+      "id": 47488187064,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "c07c46cd437d0a06b1bd93785f88b125f452052c",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:17:54Z",
+      "updated_at": "2026-12-05T06:34:04Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:17:58Z",
+          "completed_at": "2026-12-05T06:34:03Z",
+          "occupancy_seconds": 965.0
+        }
+      ]
+    },
+    {
+      "id": 47488183869,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "c07c46cd437d0a06b1bd93785f88b125f452052c",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:17:52Z",
+      "updated_at": "2026-12-05T06:20:01Z",
+      "completed_assigned_jobs": []
+    },
+    {
+      "id": 47488090117,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "c07c46cd437d0a06b1bd93785f88b125f452052c",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:16:47Z",
+      "updated_at": "2026-12-05T06:16:57Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:16:50Z",
+          "completed_at": "2026-12-05T06:16:57Z",
+          "occupancy_seconds": 7.0
+        }
+      ]
+    },
+    {
+      "id": 47488089997,
+      "name": "Analyze hosted iOS graphics evidence",
+      "ref": "main",
+      "head_sha": "c07c46cd437d0a06b1bd93785f88b125f452052c",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:16:47Z",
+      "updated_at": "2026-12-05T06:17:45Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "analyze",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:16:50Z",
+          "completed_at": "2026-12-05T06:17:44Z",
+          "occupancy_seconds": 54.0
+        }
+      ]
+    },
+    {
+      "id": 47487992763,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "dcaf46a7069215e8642646c3f74632854b572275",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:15:39Z",
+      "updated_at": "2026-12-05T06:17:24Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:15:42Z",
+          "completed_at": "2026-12-05T06:17:23Z",
+          "occupancy_seconds": 101.0
+        }
+      ]
+    },
+    {
+      "id": 47487898540,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "dcaf46a7069215e8642646c3f74632854b572275",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:14:37Z",
+      "updated_at": "2026-12-05T06:16:01Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:14:41Z",
+          "completed_at": "2026-12-05T06:16:00Z",
+          "occupancy_seconds": 79.0
+        }
+      ]
+    },
+    {
+      "id": 47487888287,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "dcaf46a7069215e8642646c3f74632854b572275",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:14:29Z",
+      "updated_at": "2026-12-05T06:14:43Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:14:33Z",
+          "completed_at": "2026-12-05T06:14:42Z",
+          "occupancy_seconds": 9.0
+        }
+      ]
+    },
+    {
+      "id": 47487720180,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "f216dd7f9b1d8c4bd5da573848ff02e34670127a",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:12:31Z",
+      "updated_at": "2026-12-05T06:12:44Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:12:33Z",
+          "completed_at": "2026-12-05T06:12:44Z",
+          "occupancy_seconds": 11.0
+        }
+      ]
+    },
+    {
+      "id": 47487487940,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "d5c0587057ef395253bf426ad73e0c6b474042ac",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:09:54Z",
+      "updated_at": "2026-12-05T06:10:03Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:09:56Z",
+          "completed_at": "2026-12-05T06:10:02Z",
+          "occupancy_seconds": 6.0
+        }
+      ]
+    },
+    {
+      "id": 47487358332,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "0cdbc79eac5db309f511ab68a1e8622ae5c15b29",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:08:20Z",
+      "updated_at": "2026-12-05T06:13:59Z",
+      "completed_assigned_jobs": []
+    },
+    {
+      "id": 47487354528,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "0cdbc79eac5db309f511ab68a1e8622ae5c15b29",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:08:17Z",
+      "updated_at": "2026-12-05T06:13:25Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:13:09Z",
+          "completed_at": "2026-12-05T06:13:24Z",
+          "occupancy_seconds": 15.0
+        }
+      ]
+    },
+    {
+      "id": 47487350979,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "0cdbc79eac5db309f511ab68a1e8622ae5c15b29",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:08:15Z",
+      "updated_at": "2026-12-05T06:13:56Z",
+      "completed_assigned_jobs": []
+    },
+    {
+      "id": 47487176404,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "8486279f0b69b2c3d78c22f914e477600663be62",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:06:12Z",
+      "updated_at": "2026-12-05T06:07:49Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:06:16Z",
+          "completed_at": "2026-12-05T06:07:48Z",
+          "occupancy_seconds": 92.0
+        }
+      ]
+    },
+    {
+      "id": 47486973304,
+      "name": "Analyze hosted iOS graphics evidence",
+      "ref": "main",
+      "head_sha": "8486279f0b69b2c3d78c22f914e477600663be62",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:03:51Z",
+      "updated_at": "2026-12-05T06:04:18Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "encoder-probe",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:03:54Z",
+          "completed_at": "2026-12-05T06:04:18Z",
+          "occupancy_seconds": 24.0
+        }
+      ]
+    },
+    {
+      "id": 47486933900,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "60842ddc5e415a8d36761ee9eab5ebb0179c1235",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:03:24Z",
+      "updated_at": "2026-12-05T06:03:32Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T06:03:27Z",
+          "completed_at": "2026-12-05T06:03:31Z",
+          "occupancy_seconds": 4.0
+        }
+      ]
+    },
+    {
+      "id": 47486744637,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "e64901fcf50b402edc0b0dd51298dc6333b8553c",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T06:01:17Z",
+      "updated_at": "2026-12-05T06:19:15Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "compose-fixture",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:01:21Z",
+          "completed_at": "2026-12-05T06:19:14Z",
+          "occupancy_seconds": 1073.0
+        },
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T06:01:21Z",
+          "completed_at": "2026-12-05T06:17:49Z",
+          "occupancy_seconds": 988.0
+        }
+      ]
+    },
+    {
+      "id": 47486581769,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "57736b2b6b0493e31f5fedfdb9584a19be07bf47",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:59:34Z",
+      "updated_at": "2026-12-05T05:59:41Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:59:36Z",
+          "completed_at": "2026-12-05T05:59:41Z",
+          "occupancy_seconds": 5.0
+        }
+      ]
+    },
+    {
+      "id": 47486553496,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "9ac30e30edb8e9fdb3e0594345f1f4ca6980dfc8",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:59:11Z",
+      "updated_at": "2026-12-05T06:00:31Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:59:14Z",
+          "completed_at": "2026-12-05T06:00:30Z",
+          "occupancy_seconds": 76.0
+        }
+      ]
+    },
+    {
+      "id": 47486381243,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "76286b4b9868e4cf69e1c4e1a8fb630d62ab1ccb",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:56:57Z",
+      "updated_at": "2026-12-05T05:57:09Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:56:59Z",
+          "completed_at": "2026-12-05T05:57:08Z",
+          "occupancy_seconds": 9.0
+        }
+      ]
+    },
+    {
+      "id": 47486179788,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "c28d3d301b4ee5201e42e5830452a41366707773",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:54:25Z",
+      "updated_at": "2026-12-05T05:54:35Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:54:28Z",
+          "completed_at": "2026-12-05T05:54:35Z",
+          "occupancy_seconds": 7.0
+        }
+      ]
+    },
+    {
+      "id": 47486099172,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "ef247b2f4d1bc374abc696d028722ba112e604c4",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:53:24Z",
+      "updated_at": "2026-12-05T06:13:49Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T05:53:28Z",
+          "completed_at": "2026-12-05T06:13:48Z",
+          "occupancy_seconds": 1220.0
+        }
+      ]
+    },
+    {
+      "id": 47486095754,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "ef247b2f4d1bc374abc696d028722ba112e604c4",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:53:22Z",
+      "updated_at": "2026-12-05T06:14:27Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T05:53:25Z",
+          "completed_at": "2026-12-05T06:14:27Z",
+          "occupancy_seconds": 1262.0
+        }
+      ]
+    },
+    {
+      "id": 47486092085,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "ef247b2f4d1bc374abc696d028722ba112e604c4",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:53:19Z",
+      "updated_at": "2026-12-05T06:13:07Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T05:53:23Z",
+          "completed_at": "2026-12-05T06:13:06Z",
+          "occupancy_seconds": 1183.0
+        }
+      ]
+    },
+    {
+      "id": 47486072408,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "ef247b2f4d1bc374abc696d028722ba112e604c4",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:53:04Z",
+      "updated_at": "2026-12-05T06:26:32Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T05:53:07Z",
+          "completed_at": "2026-12-05T06:16:06Z",
+          "occupancy_seconds": 1379.0
+        },
+        {
+          "name": "compose-fixture",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T05:53:08Z",
+          "completed_at": "2026-12-05T06:26:31Z",
+          "occupancy_seconds": 2003.0
+        }
+      ]
+    },
+    {
+      "id": 47485904275,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "31547a7d108c2e75a16ca1e0d1a1cfafc47d525d",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:51:03Z",
+      "updated_at": "2026-12-05T05:52:40Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:51:07Z",
+          "completed_at": "2026-12-05T05:52:40Z",
+          "occupancy_seconds": 93.0
+        }
+      ]
+    },
+    {
+      "id": 47484374923,
+      "name": "Symbolicate an original iOS simulator crash on Ubuntu",
+      "ref": "main",
+      "head_sha": "2d423a581b329f046dbeca295f35b0802891e7e0",
+      "status": "completed",
+      "conclusion": "failure",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:32:46Z",
+      "updated_at": "2026-12-05T05:38:13Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "original-crash",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "failure",
+          "started_at": "2026-12-05T05:32:49Z",
+          "completed_at": "2026-12-05T05:38:12Z",
+          "occupancy_seconds": 323.0
+        }
+      ]
+    },
+    {
+      "id": 47484281371,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "a72fe6a40bdb017644e047e352ee84febc9cfe09",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:31:39Z",
+      "updated_at": "2026-12-05T05:31:53Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "delete",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:31:43Z",
+          "completed_at": "2026-12-05T05:31:52Z",
+          "occupancy_seconds": 9.0
+        }
+      ]
+    },
+    {
+      "id": 47484209936,
+      "name": "x86Sim iOS runtime on standard Ubuntu",
+      "ref": "main",
+      "head_sha": "a72fe6a40bdb017644e047e352ee84febc9cfe09",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:30:54Z",
+      "updated_at": "2026-12-05T06:10:38Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "runtime",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:30:57Z",
+          "completed_at": "2026-12-05T06:10:38Z",
+          "occupancy_seconds": 2381.0
+        }
+      ]
+    },
+    {
+      "id": 47484159956,
+      "name": "Evidence validation",
+      "ref": "main",
+      "head_sha": "a72fe6a40bdb017644e047e352ee84febc9cfe09",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:30:22Z",
+      "updated_at": "2026-12-05T05:30:37Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "validate",
+          "labels": [
+            "ubuntu-24.04"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:30:25Z",
+          "completed_at": "2026-12-05T05:30:36Z",
+          "occupancy_seconds": 11.0
+        }
+      ]
+    },
+    {
+      "id": 47484048354,
+      "name": "Encrypted private Xcode component handoff",
+      "ref": "main",
+      "head_sha": "bc68163b0383f86515d8ca7a7f33a06fef8ccfec",
+      "status": "completed",
+      "conclusion": "success",
+      "attempt": 1,
+      "created_at": "2026-12-05T05:29:02Z",
+      "updated_at": "2026-12-05T05:30:12Z",
+      "completed_assigned_jobs": [
+        {
+          "name": "stage",
+          "labels": [
+            "xcode-27"
+          ],
+          "conclusion": "success",
+          "started_at": "2026-12-05T05:29:06Z",
+          "completed_at": "2026-12-05T05:30:12Z",
+          "occupancy_seconds": 66.0
+        }
+      ]
+    }
+  ]
+}

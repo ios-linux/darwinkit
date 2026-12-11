@@ -1,0 +1,971 @@
+//! simctl's developer commands for a device (`x86sim launch|terminate|get_app_container|listapps|push|location|
+//! privacy|addmedia|log|io|pidof|spawn|appinfo|install_app_data|icloud_sync`), for x86sim ctl and the MCP server.
+//! Requests go to host/openurl in the device (crate::openurl), which does what CoreSimulatorBridge does on a Mac.
+//! The commands that answer as Apple's simctl does fail as it does: its message and exit status ([`sim_error`]).
+use crate::appstate::linux_path;
+use crate::exit::fail;
+use crate::instance::Instance;
+use anyhow::{Context, Result};
+use serde_json::{json, Map, Value};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// Linux's / as seen inside Darling
+pub use crate::rundir::DARLING_VIEW as DVIEW;
+
+/// An error as simctl prints it: "An error was encountered processing the command (domain=D, code=C):", the lines,
+/// then "Underlying error (domain=, code=):" and its lines tab-indented. simctl exits with the code (a CoreSimulator
+/// SimError's 40x less 256: 405 -> 149).
+pub fn sim_error(domain: &str, code: i64, lines: &[&str], underlying: Option<(&str, i64, &[&str])>) -> anyhow::Error {
+    let mut out = vec![format!("An error was encountered processing the command (domain={domain}, code={code}):")];
+    out.extend(lines.iter().map(|l| l.to_string()));
+    if let Some((d, c, ls)) = underlying {
+        out.push(format!("Underlying error (domain={d}, code={c}):"));
+        out.extend(ls.iter().map(|l| format!("\t{l}")));
+    }
+    fail((if code > 255 { code - 256 } else { code }) as i32, out.join("\n"))
+}
+
+/// A device's folder (var/device-a64[-<name>])
+#[derive(Debug, Clone)]
+pub struct Dev {
+    pub dir: PathBuf,
+}
+
+impl Dev {
+    pub fn new(dir: impl Into<PathBuf>) -> Dev {
+        Dev { dir: dir.into() }
+    }
+
+    pub fn of(inst: &Instance) -> Dev {
+        Dev::new(&inst.dir)
+    }
+
+    /// The configured device (crate::devlife::configured_device)
+    pub fn configured() -> Dev {
+        Dev::new(crate::devlife::configured_device())
+    }
+
+    pub fn data(&self) -> PathBuf {
+        self.dir.join("data")
+    }
+
+    /// A value of the device's sim.env (KEY=value lines)
+    pub fn sim_env(&self, key: &str) -> Option<String> {
+        let t = std::fs::read(self.dir.join("sim.env")).ok()?;
+        String::from_utf8_lossy(&t).lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(String::from))
+    }
+
+    pub fn running(&self) -> bool {
+        crate::devlife::running(&self.dir)
+    }
+}
+
+fn proc_pids() -> impl Iterator<Item = u32> {
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse().ok())
+}
+
+/// The pid inside Darling's pid namespace of a Linux process (the last NSpid of its status)
+pub(crate) fn nspid(pid: u32) -> Option<u32> {
+    let st = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    st.lines().find_map(|l| l.strip_prefix("NSpid:"))?.split_whitespace().next_back()?.parse().ok()
+}
+
+/// `n` (up to 32) random lowercase hex digits
+pub fn rand_hex(n: usize) -> String {
+    crate::share::random_token()[..n].to_string()
+}
+
+/// One request to the device's host/openurl and its answer (a JSON object, ok or not)
+pub fn request(dev: &Dev, cmd: &str, kw: Value, timeout: u64) -> Result<Value> {
+    let data = dev.data();
+    crate::openurl::request(&data, cmd, &kw, Duration::from_secs(timeout))
+        .map_err(|e| anyhow::anyhow!("x86sim {cmd}: {e}"))?
+        .with_context(|| format!("x86sim {cmd}: no answer in {timeout} s (is the device booted? see {})", crate::openurl::log(&data).display()))
+}
+
+fn ok(r: &Value) -> bool {
+    r["ok"].as_bool() == Some(true)
+}
+
+/// An answer that is not ok: "x86sim <what>: <its error>"
+pub fn check(r: Value, what: &str) -> Result<Value> {
+    if !ok(&r) {
+        anyhow::bail!("x86sim {what}: {}", r["error"].as_str().map_or_else(|| r.to_string(), String::from));
+    }
+    Ok(r)
+}
+
+/// An answer of Apple's CoreSimulatorBridge (host/openurl bridge.m): its error as simctl prints it ("Simulator device
+/// failed to <verb> <bid>.", the failure reason, the Bridge's error underneath) with simctl's exit status
+pub fn check_bridge(r: Value, verb: &str, bid: Option<&str>) -> Result<Value> {
+    let Some(e) = r.get("nserror").filter(|e| !ok(&r) && e.is_object()) else { return check(r, verb) };
+    let dom = e["error_domain"].as_str().unwrap_or("?");
+    let code = e["error_code"].as_i64().or_else(|| e["error_code"].as_str()?.trim().parse().ok()).unwrap_or(1);
+    let reason: Vec<&str> = e["userInfo"]["NSLocalizedFailureReason"].as_str().filter(|s| !s.is_empty()).into_iter().collect();
+    let first = bid.map_or("Simulator device failed to complete the requested operation.".into(), |b| format!("Simulator device failed to {verb} {b}."));
+    let lines: Vec<&str> = [first.as_str()].into_iter().chain(reason.iter().copied()).collect();
+    let under: Vec<&str> = [e["description"].as_str().unwrap_or("")].into_iter().chain(reason.iter().copied()).collect();
+    Err(sim_error(dom, code, &lines, Some((dom, code, &under))))
+}
+
+/// The installed app's record (Path, CFBundleExecutable, DataContainer, GroupContainers ...)
+pub fn app_info(dev: &Dev, bid: &str) -> Result<Value> {
+    let r = check(request(dev, "container", json!({"bundle": bid}), 60)?, "get_app_container")?;
+    r.get("app").cloned().with_context(|| format!("x86sim get_app_container: no app in the answer: {r}"))
+}
+
+/// Environment for an app whose os_log goes to <data>/var/log/oslog.<executable>.<pid>.log
+pub fn oslog_env(dev: &Dev) -> Map<String, Value> {
+    crate::openurl::oslog_env(&dev.data())
+}
+
+/// simctl: SIMCTL_CHILD_NAME=value in our environment -> NAME=value for the app / program, unless given already
+pub fn simctl_child_env(env: &mut Map<String, Value>) {
+    for (k, v) in std::env::vars() {
+        if let Some(n) = k.strip_prefix("SIMCTL_CHILD_") {
+            env.entry(n).or_insert(json!(v));
+        }
+    }
+}
+
+/// Is a process with this pid in Darling's pid namespace alive
+pub fn app_running(pid: i64) -> bool {
+    proc_pids().any(|d| nspid(d).is_some_and(|p| p as i64 == pid))
+}
+
+/// Darwin pid of the running app, from /proc, or None. The app's process passes through other command lines, all one
+/// pid: "xpcproxy_sim UIKitApplication:<bid>[..]", "arm64host <app path>", then the app's own: each counts. An empty
+/// scan is tried twice more 0.25 s apart (an exec in progress); `wait`: keep looking that long.
+pub fn pidof(dev: &Dev, bid: &str, wait: f64) -> Result<Option<u32>> {
+    let app = app_info(dev, bid)?;
+    let exe = format!("/{}", app["CFBundleExecutable"].as_str().unwrap_or(""));
+    let path = linux_path(app["Path"].as_str().unwrap_or(""));
+    let label = format!(":{bid}[");
+    let is_app = |a: &[String]| {
+        let app_at = |i: usize| a.get(i).is_some_and(|x| x.ends_with(&exe) && x.contains(&path));
+        app_at(0) || (a[0].ends_with("/arm64host") && app_at(1)) || (a.iter().take(2).any(|x| x.ends_with("xpcproxy_sim")) && a.iter().skip(1).take(2).any(|x| x.contains(&label)))
+    };
+    let end = Instant::now() + Duration::from_secs_f64(wait.max(0.0));
+    for tries in 1.. {
+        for d in proc_pids() {
+            let Ok(f) = std::fs::File::open(format!("/proc/{d}/cmdline")) else { continue };
+            let mut b = vec![];
+            let _ = f.take(8192).read_to_end(&mut b);
+            let argv: Vec<String> = b.splitn(4, |c| *c == 0).take(3).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+            if is_app(&argv) {
+                if let Some(p) = nspid(d) {
+                    return Ok(Some(p));
+                }
+            }
+        }
+        if tries >= 3 && Instant::now() >= end {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(if tries < 3 { 250 } else { 500 }));
+    }
+    Ok(None)
+}
+
+/// simctl launch's request
+#[derive(Debug, Clone, Default)]
+pub struct Launch {
+    pub bundle: String,
+    pub args: Vec<String>,
+    pub env: Map<String, Value>,
+    /// the app's stdout / stderr: a path in the device's data dir, or a device path
+    pub stdout: Option<String>,
+    pub stderr: Option<String>,
+    pub wait_for_debugger: bool,
+    pub terminate: bool,
+}
+
+/// Opens an app (simctl launch) and answers its pid. A launch answered without a process looks for one a little
+/// longer; none: an error.
+pub fn launch(dev: &Dev, l: &Launch) -> Result<i64> {
+    let mut kw = json!({"args": l.args, "env": l.env, "bundle": l.bundle});
+    for (k, v) in [("stdout", &l.stdout), ("stderr", &l.stderr)] {
+        if let Some(v) = v {
+            kw[k] = json!(v);
+        }
+    }
+    if l.wait_for_debugger {
+        kw["waitForDebugger"] = json!(true);
+    }
+    if l.terminate {
+        kw["terminate"] = json!(true);
+    }
+    let r = check_bridge(request(dev, "launch", kw, 50)?, "launch", Some(&l.bundle))?;
+    let mut pid = r["pid"].as_f64().map(|p| p as i64).unwrap_or(-1);
+    if r["waiting"].as_bool() == Some(true) {
+        pid = pidof(dev, &l.bundle, 20.0)?.map_or(-1, |p| p as i64);
+    }
+    if pid <= 0 {
+        // FrontBoard answered without a process: look for one a little longer, else this launch failed
+        let b = &l.bundle;
+        pid = pidof(dev, b, 5.0)?.map(|p| p as i64).with_context(|| format!("x86sim launch: {b}: no process started (pid -1); see x86sim app-state {b} / x86sim logs {b}"))?;
+    }
+    Ok(pid)
+}
+
+/// Stops a running app (simctl terminate)
+pub fn terminate(dev: &Dev, bid: &str) -> Result<()> {
+    check_bridge(request(dev, "terminate", json!({"bundle": bid}), 60)?, "terminate", Some(bid)).map(|_| ())
+}
+
+/// get_app_container's lines: app, data, groups (id <tab> path each) or one group's
+pub fn container(dev: &Dev, bid: &str, kind: &str) -> Result<Vec<String>> {
+    let info = app_info(dev, bid)?;
+    let s = |v: &Value| linux_path(v.as_str().unwrap_or(""));
+    let groups = info["GroupContainers"].as_object().cloned().unwrap_or_default();
+    Ok(match kind {
+        "app" => vec![s(&info["Path"])],
+        "data" => vec![s(info.get("DataContainer").with_context(|| format!("x86sim get_app_container: {bid} has no data container"))?)],
+        "groups" => groups.iter().map(|(k, p)| format!("{k}\t{}", s(p))).collect(),
+        g => vec![s(groups.get(g).with_context(|| format!("x86sim get_app_container: no group container {g} for {bid}"))?)],
+    })
+}
+
+/// `x86sim listapps --json`: the installed apps
+#[derive(Debug, serde::Serialize, Default, schemars::JsonSchema)]
+pub struct Apps {
+    pub schema: crate::json::Schema<1>,
+    pub phone: String,
+    /// bundle id -> its record, Apple's keys as simctl listapps gives them (ApplicationType, CFBundleIdentifier,
+    /// CFBundleDisplayName, CFBundleName, Path, GroupContainers ...)
+    pub apps: Map<String, Value>,
+}
+
+/// Installed apps (simctl listapps): bundle id -> its record
+pub fn listapps(dev: &Dev) -> Result<Map<String, Value>> {
+    let r = check(request(dev, "listapps", json!({}), 60)?, "listapps")?;
+    r["apps"].as_object().cloned().with_context(|| format!("x86sim listapps: no apps in the answer: {r}"))
+}
+
+/// listapps's table: bundle id, type, display name, by bundle id
+pub fn listapps_text(apps: &Map<String, Value>) -> String {
+    apps.iter().map(|(b, i)| format!("{b:<50} {:<8} {}\n", i["ApplicationType"].as_str().unwrap_or(""), i["CFBundleDisplayName"].as_str().unwrap_or(""))).collect()
+}
+
+/// A simulated remote notification (simctl push) to the bundle id, else the payload's "Simulator Target Bundle"; the
+/// payload must have an "aps" dictionary. Answers "Notification sent to '<bid>'".
+pub fn push(dev: &Dev, bid: Option<&str>, payload: &Value) -> Result<String> {
+    let bid = bid.filter(|b| !b.is_empty()).or(payload["Simulator Target Bundle"].as_str().filter(|b| !b.is_empty()));
+    let bid = bid.ok_or_else(|| fail(2, "x86sim push: no bundle id (argument or \"Simulator Target Bundle\" in the payload)"))?;
+    if !payload["aps"].is_object() {
+        return Err(fail(2, "x86sim push: the payload has no \"aps\" dictionary"));
+    }
+    check_bridge(request(dev, "push", json!({"bundle": bid, "payload": payload}), 60)?, "push", None)?;
+    Ok(format!("Notification sent to '{bid}'"))
+}
+
+/// simctl location
+#[derive(Debug, Clone, PartialEq)]
+pub enum Location {
+    Clear,
+    Set(f64, f64),
+    /// a built-in scenario by its listed (localized) name
+    Scenario(String),
+    /// waypoints, interpolated by locationd: speed (m/s), distance (m) or interval (s)
+    Route {
+        points: Vec<[f64; 2]>,
+        opts: Vec<(String, f64)>,
+    },
+}
+
+pub const LOCATION_USAGE: &str =
+    "usage: x86sim location set <lat>,<lon> | clear | list | run <scenario> |\n       location start|run [--speed=<m/s>] [--distance=<m>|--interval=<s>] <lat>,<lon> <lat>,<lon>... ('-': stdin)";
+
+/// The built-in scenarios: (name as simctl location list shows it, id)
+pub fn location_scenarios(dev: &Dev) -> Result<Vec<(String, String)>> {
+    let r = check(request(dev, "location", json!({"list": true}), 60)?, "location")?;
+    let name = |d: &Value, k: &str| d[k].as_str().filter(|s| !s.is_empty()).map(String::from);
+    Ok(r["scenarios"].as_array().into_iter().flatten().map(|d| (name(d, "localizedName").or_else(|| name(d, "name")).unwrap_or_default(), name(d, "name").unwrap_or_default())).collect())
+}
+
+/// Sets / clears / moves the simulated location
+pub fn location(dev: &Dev, l: &Location) -> Result<()> {
+    let kw = match l {
+        Location::Clear => json!({"clear": true}),
+        Location::Set(lat, lon) => json!({"lat": lat, "lon": lon}),
+        Location::Scenario(n) => {
+            let id = location_scenarios(dev)?.into_iter().find(|s| &s.0 == n).with_context(|| format!("Could not find scenario '{n}'"))?.1;
+            json!({"scenario": id})
+        }
+        Location::Route { points, opts } => {
+            let mut kw = json!({"points": points});
+            for (k, v) in opts {
+                kw[k] = json!(v);
+            }
+            kw
+        }
+    };
+    check(request(dev, "location", kw, 60)?, "location").map(|_| ())
+}
+
+/// A number argument: "x86sim: <what>: not a number: <v>"
+pub fn float_arg(v: &str, what: &str) -> Result<f64> {
+    v.trim().parse().map_err(|_| anyhow::anyhow!("x86sim: {what}: not a number: {v:?}"))
+}
+
+/// A "<lat>,<lon>" pair
+pub fn latlon(s: &str) -> Result<[f64; 2]> {
+    match s.trim().split(',').map(|x| x.trim().parse::<f64>()).collect::<Vec<_>>()[..] {
+        [Ok(a), Ok(b)] => Ok([a, b]),
+        _ => Err(fail(2, format!("x86sim location: not a <lat>,<lon> pair: {s:?}"))),
+    }
+}
+
+/// `x86sim location ARGS` (as simctl location): set / clear / run a scenario / start or run a route ('-': waypoints
+/// read from `stdin`), or list's table (Some(text) to print)
+pub fn location_cmd(dev: &Dev, a: &[String], stdin: &mut dyn Read) -> Result<Option<String>> {
+    let usage = || fail(2, LOCATION_USAGE);
+    let (act, rest) = a.split_first().map(|(x, r)| (x.as_str(), r)).unwrap_or(("", &[]));
+    match (act, rest) {
+        ("clear", []) => location(dev, &Location::Clear)?,
+        ("set", [p]) => {
+            let [lat, lon] = latlon(p)?;
+            location(dev, &Location::Set(lat, lon))?
+        }
+        ("list", []) => {
+            let names: String = location_scenarios(dev)?.into_iter().map(|(n, _)| format!("\n{n:<20} {n}")).collect();
+            return Ok(Some(format!("{:<20} Description\n{}{names}", "Name", "=".repeat(56))));
+        }
+        // as simctl: a scenario by its listed (localized) name
+        ("run", [n]) if !n.contains(',') && n != "-" => location(dev, &Location::Scenario(n.clone()))?,
+        ("start" | "run", [_, ..]) => {
+            let (mut opts, mut points): (Vec<(String, f64)>, Vec<[f64; 2]>) = (vec![], vec![]);
+            for x in rest {
+                if let Some((k, v)) = x.strip_prefix("--").and_then(|r| r.split_once('=')) {
+                    if !matches!(k, "speed" | "distance" | "interval") {
+                        return Err(usage());
+                    }
+                    let v = float_arg(v, &format!("--{k}"))?;
+                    opts.retain(|o| o.0 != k);
+                    opts.push((k.into(), v));
+                } else if x == "-" {
+                    let mut s = String::new();
+                    stdin.read_to_string(&mut s)?;
+                    points.extend(s.lines().filter(|l| !l.trim().is_empty()).map(latlon).collect::<Result<Vec<_>>>()?);
+                } else {
+                    points.push(latlon(x)?);
+                }
+            }
+            if points.len() < 2 {
+                return Err(fail(2, format!("x86sim location {act}: at least two waypoints")));
+            }
+            location(dev, &Location::Route { points, opts })?
+        }
+        _ => return Err(usage()),
+    }
+    Ok(None)
+}
+
+/// simctl privacy's services
+pub const PRIVACY_SERVICES: &[&str] =
+    &["all", "location", "location-always", "calendar", "contacts", "contacts-limited", "photos", "photos-add", "media-library", "microphone", "motion", "reminders", "siri", "camera", "homekit"];
+
+/// `x86sim privacy grant|revoke|reset SERVICE [BUNDLEID]` (as simctl privacy), its arguments checked
+pub fn privacy_cmd(dev: &Dev, a: &[String]) -> Result<()> {
+    let ok = matches!(a.len(), 2 | 3) && matches!(a[0].as_str(), "grant" | "revoke" | "reset") && PRIVACY_SERVICES.contains(&a[1].as_str()) && (a[0] == "reset" || a.len() == 3);
+    if !ok {
+        return Err(fail(2, format!("usage: x86sim privacy grant|revoke|reset <service> [<bundle id>]\n  services: {}", PRIVACY_SERVICES.join(" "))));
+    }
+    privacy(dev, &a[0], &a[1], a.get(2).map(String::as_str))
+}
+
+/// grant / revoke / reset a service for an app (reset: every app without a bundle id)
+pub fn privacy(dev: &Dev, action: &str, service: &str, bid: Option<&str>) -> Result<()> {
+    let mut q = json!({"action": action, "service": service});
+    if let Some(b) = bid {
+        q["bundle"] = json!(b);
+    }
+    check(request(dev, "privacy", q, 60)?, "privacy").map(|_| ())
+}
+
+/// Images and videos into the Photos library: copied into the device's tmp, added there. Answers how many.
+pub fn addmedia(dev: &Dev, files: &[String]) -> Result<i64> {
+    let d = dev.data().join("tmp/x86sim-media");
+    let _ = std::fs::create_dir_all(&d);
+    let mut rel = vec![];
+    for p in files {
+        anyhow::ensure!(Path::new(p).is_file(), "x86sim addmedia: {p}: no such file");
+        let n = format!("{}-{}", rand_hex(6), Path::new(p).file_name().unwrap_or_default().to_string_lossy());
+        std::fs::copy(p, d.join(&n)).with_context(|| format!("x86sim addmedia: {p}"))?;
+        rel.push(format!("tmp/x86sim-media/{n}"));
+    }
+    let r = check(request(dev, "addmedia", json!({"paths": rel}), 120)?, "addmedia")?;
+    Ok(r["added"].as_f64().unwrap_or(0.0) as i64)
+}
+
+/// Adds a contact to the device's Contacts store via host/openurl (CNContactStore + CNSaveRequest).
+pub fn addcontact(dev: &Dev, given: &str, family: Option<&str>, phone: Option<&str>, email: Option<&str>) -> Result<String> {
+    let mut q = json!({"given": given});
+    if let Some(v) = family.filter(|s| !s.is_empty()) {
+        q["family"] = json!(v);
+    }
+    if let Some(v) = phone.filter(|s| !s.is_empty()) {
+        q["phone"] = json!(v);
+    }
+    if let Some(v) = email.filter(|s| !s.is_empty()) {
+        q["email"] = json!(v);
+    }
+    let r = check(request(dev, "addcontact", q, 60)?, "addcontact")?;
+    Ok(r["identifier"].as_str().unwrap_or("").to_string())
+}
+
+/// (Re)launches an app with its os_log to a file (log stream --app): the launch's answer
+pub fn relaunch_with_oslog(dev: &Dev, bid: &str) -> Result<Value> {
+    check(request(dev, "launch", json!({"bundle": bid, "env": oslog_env(dev), "terminate": true}), 50)?, "launch")
+}
+
+/// Follows the os_log files the diag shim writes (data/var/log/oslog.<prog>.<pid>.log): those written from now on (2 s
+/// back), `proc`'s only when given; each line as "<prog>.<pid>  <line>" to `out`, lines without `matching` left out.
+/// Until `stop()`.
+pub fn log_stream(dev: &Dev, proc_: Option<&str>, matching: Option<&str>, out: &mut dyn FnMut(&str), stop: &dyn Fn() -> bool) {
+    let d = dev.data().join("var/log");
+    let t0 = std::time::SystemTime::now() - Duration::from_secs(2);
+    let mut pos: std::collections::HashMap<PathBuf, u64> = Default::default();
+    let want = format!("oslog.{}", proc_.map(|p| format!("{p}.")).unwrap_or_default());
+    while !stop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let Some(tag) = n.strip_prefix("oslog.").and_then(|t| t.strip_suffix(".log")).filter(|_| n.starts_with(&want)) else { continue };
+            let p = e.path();
+            let Ok(m) = std::fs::metadata(&p) else { continue };
+            let at = *pos.entry(p.clone()).or_insert(if m.modified().is_ok_and(|t| t >= t0) { 0 } else { m.len() });
+            let Ok(mut f) = std::fs::File::open(&p) else { continue };
+            let mut b = vec![];
+            let _ = f.seek(SeekFrom::Start(at)).and_then(|_| f.read_to_end(&mut b));
+            pos.insert(p, at + b.len() as u64);
+            for l in String::from_utf8_lossy(&b).lines().filter(|l| matching.is_none_or(|m| l.contains(m))) {
+                out(&format!("{tag}  {l}"));
+            }
+        }
+        sleep_unless(Duration::from_millis(300), stop);
+    }
+}
+
+/// Sleeps `d`, waking early when `stop()` turns true (checked every 50 ms)
+pub fn sleep_unless(d: Duration, stop: &dyn Fn() -> bool) {
+    let end = Instant::now() + d;
+    while !stop() && Instant::now() < end {
+        std::thread::sleep(end.saturating_duration_since(Instant::now()).min(Duration::from_millis(50)));
+    }
+}
+
+/// The frame ring of this device: $SIMFB_RING_LINUX when set (cli/x86sim sets the named device's), else its sim.env
+/// SIMFB_RING, else the main device's
+pub fn device_ring(dev: &Dev) -> PathBuf {
+    if let Some(r) = std::env::var_os("SIMFB_RING_LINUX").filter(|r| !r.is_empty()) {
+        return PathBuf::from(r);
+    }
+    match dev.sim_env("SIMFB_RING") {
+        Some(p) => PathBuf::from(p.trim().strip_prefix(DVIEW).filter(|r| r.starts_with('/')).unwrap_or(p.trim())),
+        None => PathBuf::from("/dev/shm/x86sim-a64-simfb.ring"),
+    }
+}
+
+/// The newest frame as an RGB PNG at `out` (simctl io screenshot)
+pub fn screenshot(ring: &Path, out: &Path) -> Result<()> {
+    let f = crate::ring::Ring::new(ring).latest().with_context(|| format!("x86sim io screenshot: no frames in {} (is the device booted?)", ring.display()))?;
+    anyhow::ensure!(f.stride as usize >= f.w as usize * 4, "x86sim io screenshot: stride {} < width*4 {}", f.stride, f.w * 4);
+    std::fs::write(out, f.png(0)?).with_context(|| format!("x86sim io screenshot: {}", out.display()))
+}
+
+/// io recordVideo's settings
+#[derive(Debug, Clone)]
+pub struct Record {
+    pub codec: String,
+    pub secs: Option<f64>,
+    pub fps: u32,
+}
+
+impl Default for Record {
+    fn default() -> Record {
+        Record { codec: "h264".into(), secs: None, fps: 60 }
+    }
+}
+
+/// An MP4 from the frame ring (simctl io recordVideo): constant frame rate, the newest frame repeated while nothing
+/// changes; until `stop()` or `secs`. ffmpeg runs in a session of its own and finishes the file after its input
+/// closes, whatever ends the recording. `say`: the progress lines. Answers the frames written.
+pub fn record(ring: &Path, out: &Path, o: &Record, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<u64> {
+    let (sw, hw) = match o.codec.as_str() {
+        "h264" => ("libx264", "h264_nvenc"),
+        "hevc" => ("libx265", "hevc_nvenc"),
+        c => anyhow::bail!("x86sim io recordVideo: codec {c:?}: h264 or hevc"),
+    };
+    let mut r = crate::ring::Ring::new(ring);
+    let f = r.latest().context("x86sim io recordVideo: no frames (is the device booted?)")?;
+    let (w, h, stride) = (f.w, f.h, f.stride);
+    let ffmpeg = |args: &[&str]| std::process::Command::new("ffmpeg").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+    let encoders = ffmpeg(&["-hide_banner", "-encoders"]).context("x86sim io recordVideo: ffmpeg")?;
+    let enc = if String::from_utf8_lossy(&encoders.stdout).contains(hw) { hw } else { sw };
+    let vfr = std::env::var("X86SIM_RECORD_VFR").ok().as_deref() == Some("1");
+    let mut cmd = std::process::Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    if vfr {
+        cmd.args(["-use_wallclock_as_timestamps", "1"]);
+    }
+    cmd.args(["-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{}x{h}", stride / 4)]);
+    if !vfr {
+        cmd.args(["-r", &o.fps.to_string()]);
+    }
+    cmd.args(["-i", "-", "-vf", &format!("crop={}:{}:0:0", w - w % 2, h - h % 2), "-c:v", enc]);
+    if enc == sw {
+        let preset = std::env::var("X86SIM_RECORD_PRESET").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "superfast".into());
+        let threads = std::env::var("X86SIM_RECORD_THREADS").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "2".into());
+        cmd.args(["-preset", &preset, "-threads", &threads]);
+        if enc == "libx264" {
+            cmd.args(["-tune", "zerolatency"]);
+        }
+    }
+    if vfr {
+        cmd.args(["-vsync", "vfr"]);
+    }
+    cmd.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+        .arg(out)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null());
+    use std::os::unix::process::CommandExt;
+    // its own session: a signal to our process group must not end ffmpeg before it wrote the moov atom
+    // SAFETY: setsid is async-signal-safe
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut ff = cmd.spawn().context("x86sim io recordVideo: ffmpeg")?;
+    say(&format!("x86sim: recording {} (Ctrl-C to stop)", out.display()));
+    let mut stdin = ff.stdin.take();
+    let (mut frame, mut seq, mut n) = (f.bgra, f.seq, 0u64);
+    let period = Duration::from_secs_f64(1.0 / o.fps.max(1) as f64);
+    let t0 = Instant::now();
+    let mut next = t0;
+    let mut last_write = t0;
+    let mut wrote_any = false;
+    while !stop() && o.secs.is_none_or(|s| t0.elapsed().as_secs_f64() < s) {
+        let s = r.seq();
+        let changed = s != 0 && s != seq;
+        if changed {
+            if let Some(g) = r.latest().filter(|g| g.stride == stride && g.h == h) {
+                (frame, seq) = (g.bgra, g.seq);
+            }
+        }
+        let should_write = !vfr || !wrote_any || changed || last_write.elapsed() >= Duration::from_secs(1);
+        if should_write {
+            if stdin.as_mut().is_none_or(|i| i.write_all(&frame).is_err()) {
+                break;
+            }
+            n += 1;
+            wrote_any = true;
+            last_write = Instant::now();
+        }
+        next += period;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else {
+            next = now;
+        }
+    }
+    if vfr && wrote_any {
+        if let Some(i) = stdin.as_mut() {
+            let _ = i.write_all(&frame);
+        }
+    }
+    drop(stdin);
+    let _ = ff.wait();
+    let elapsed = t0.elapsed().as_secs_f64();
+    say(&format!("x86sim: wrote {} ({n} frames, {:.1} s)", out.display(), if vfr { elapsed } else { n as f64 / o.fps.max(1) as f64 }));
+    Ok(n)
+}
+
+/// simctl spawn's program in the simulator: a path in its root (a Darling /Volumes/SystemRoot path), or a name looked
+/// up in its PATH; the device path, None when there is none
+pub fn runtime_program(root: &str, prog: &str) -> Option<String> {
+    let host = root.strip_prefix(DVIEW).filter(|r| r.starts_with('/'))?;
+    let cands: Vec<String> = if prog.starts_with('/') { vec![prog.to_string()] } else { ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].iter().map(|d| format!("{d}/{prog}")).collect() };
+    cands.into_iter().find(|c| !format!("{c}/").contains("/../") && Path::new(&format!("{host}{c}")).is_file()).map(|c| format!("{root}{c}"))
+}
+
+/// Runs a program in the device (host/openurl posix_spawns it; path: in the device, or relative to its data dir), its
+/// stdout + stderr passed to `out` as they come. Its wait status; None when it outlived `timeout` (a line on `err`).
+pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
+    let o = format!("tmp/x86sim-spawn-{}.out", rand_hex(8));
+    let r = check(request(dev, "spawn", json!({"path": path, "args": args, "env": env, "stdout": o}), 60)?, "spawn")?;
+    let (outf, exitf) = (dev.data().join(&o), dev.data().join(format!("{o}.exit")));
+    let mut pos = 0u64;
+    let end = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
+    let st = loop {
+        let done = exitf.exists();
+        if let Ok(mut f) = std::fs::File::open(&outf) {
+            let mut b = vec![];
+            let _ = f.seek(SeekFrom::Start(pos)).and_then(|_| f.read_to_end(&mut b));
+            pos += b.len() as u64;
+            if !b.is_empty() {
+                out(&b);
+            }
+        }
+        if done {
+            break Some(std::fs::read_to_string(&exitf).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0));
+        }
+        if Instant::now() > end {
+            err(&format!("x86sim spawn: still running after {} s (pid {})", timeout as i64, r["pid"]));
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let _ = std::fs::remove_file(&outf);
+    let _ = std::fs::remove_file(&exitf);
+    Ok(st)
+}
+
+/// The exit status a wait status gives (a signal: 128 + it); 1 for a program still running
+pub fn spawn_exit(st: Option<i32>) -> i32 {
+    match st {
+        None => 1,
+        Some(s) if s & 0x7f == 0 => (s >> 8) & 0xff,
+        Some(s) => 128 + (s & 0x7f),
+    }
+}
+
+/// simctl spawn: a program file here is copied into the device's tmp and run; otherwise `prog` is the runtime's (a
+/// path in its root, or a name in its PATH, e.g. `spawn log stream`). Its wait status (run_in_device).
+pub fn spawn(dev: &Dev, prog: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
+    if !Path::new(prog).is_file() {
+        let envf = dev.dir.join("sim.env");
+        std::fs::metadata(&envf).with_context(|| format!("x86sim spawn: {}", envf.display()))?;
+        let root = dev.sim_env("SIMULATOR_ROOT").unwrap_or_default();
+        let path = runtime_program(&root, prog).ok_or_else(|| fail(2, format!("x86sim spawn: no {prog} here or in the simulator")))?;
+        return run_in_device(dev, &path, args, env, timeout, out, err);
+    }
+    let rel = format!("tmp/x86sim-spawn-{}-{}", rand_hex(8), Path::new(prog).file_name().unwrap_or_default().to_string_lossy());
+    let local = dev.data().join(&rel);
+    std::fs::copy(prog, &local).with_context(|| format!("x86sim spawn: {prog}"))?;
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755));
+    let r = run_in_device(dev, &rel, args, env, timeout, out, err);
+    let _ = std::fs::remove_file(&local);
+    r
+}
+
+/// simctl's answer for a command that needs the device booted, when it is not: SimError 405, exit 149
+pub fn need_booted(dev: &Dev) -> Result<()> {
+    if crate::devlife::running(&crate::devlife::realpath(&dev.dir)) {
+        return Ok(());
+    }
+    Err(sim_error("com.apple.CoreSimulator.SimError", 405, &["Unable to lookup in current state: Shutdown"], None))
+}
+
+/// A value as Foundation's -[NSDictionary description] prints it (simctl appinfo / listapps / monitor): old-style
+/// plist, keys sorted, 4 spaces per level, a nested container's brace on its key's line after 4 spaces; strings
+/// quoted unless only letters and digits.
+pub fn nsdesc(v: &Value) -> String {
+    nsdesc_at(v, 0)
+}
+
+fn nsdesc_at(v: &Value, level: usize) -> String {
+    let (ind, inner) = ("    ".repeat(level), "    ".repeat(level + 1));
+    let nested = |x: &Value| format!("{}{}", if x.is_object() || x.is_array() { inner.as_str() } else { "" }, nsdesc_at(x, level + 1));
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            format!("{{\n{}{ind}}}", keys.iter().map(|k| format!("{inner}{} = {};\n", nsdesc_str(k), nested(&m[*k]))).collect::<String>())
+        }
+        Value::Array(a) if a.is_empty() => format!("(\n{ind})"),
+        Value::Array(a) => format!("(\n{}\n{ind})", a.iter().map(|e| format!("{inner}{}", nested(e))).collect::<Vec<_>>().join(",\n")),
+        Value::Bool(b) => (*b as u8).to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::Null => nsdesc_str("None"),
+        Value::String(s) => nsdesc_str(s),
+    }
+}
+
+fn nsdesc_str(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return s.to_string();
+    }
+    let body: String = s
+        .chars()
+        .map(|c| match c {
+            '"' => "\\\"".into(),
+            '\\' => "\\\\".into(),
+            '\n' => "\\n".into(),
+            '\t' => "\\t".into(),
+            c if c.is_ascii() => c.to_string(),
+            c => format!("\\U{:04x}", c as u32),
+        })
+        .collect();
+    format!("\"{body}\"")
+}
+
+/// A directory as NSURL writes it: file:// + the percent-encoded path + "/"
+pub fn file_url(path: &str) -> String {
+    const SAFE: &[u8] = b"/-._~!$&'()*+,;=:@";
+    let enc: String = path.trim_end_matches('/').bytes().map(|b| if b.is_ascii_alphanumeric() || SAFE.contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("file://{enc}/")
+}
+
+/// A property list file's top dictionary (XML or binary)
+pub fn plist_dict(p: &Path) -> Option<plist::Dictionary> {
+    plist::Value::from_file(p).ok()?.into_dictionary()
+}
+
+/// The app's English InfoPlist strings (InfoPlist~<device>.strings first, as the bundle loader picks them)
+pub fn bundle_strings(app: &Path, suffix: &str) -> plist::Dictionary {
+    let names = [format!("InfoPlist~{suffix}.strings"), "InfoPlist.strings".to_string()];
+    ["en.lproj", "English.lproj", "Base.lproj"].iter().flat_map(|lp| names.iter().map(move |n| app.join(lp).join(n))).find_map(|p| plist_dict(&p)).unwrap_or_default()
+}
+
+/// simctl appinfo's dictionary for an app, from host/openurl's LSApplicationProxy answer and the bundle's files
+/// (CFBundleName, SBAppTags, App Clip). Paths are this computer's, as get_app_container prints them.
+pub fn appinfo_dict(dev: &Dev, info: &Value) -> Value {
+    let path = linux_path(info["Path"].as_str().unwrap_or(""));
+    let plist = plist_dict(&Path::new(&path).join("Info.plist")).unwrap_or_default();
+    let suffix = dev.sim_env("SIMULATOR_LEGACY_ASSET_SUFFIX").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "iphone".into());
+    let loc = bundle_strings(Path::new(&path), &suffix);
+    let s = |d: &plist::Dictionary, k: &str| d.get(k).and_then(|v| v.as_string()).filter(|v| !v.is_empty()).map(String::from);
+    let kind = info["ApplicationType"].as_str().unwrap_or("");
+    let bid = info["CFBundleIdentifier"].as_str().unwrap_or("");
+    let tags: Vec<&str> = plist.get("SBAppTags").and_then(|t| t.as_array()).into_iter().flatten().filter_map(|t| t.as_string()).collect();
+    let name = s(&loc, "CFBundleName").or_else(|| s(&plist, "CFBundleName")).map(Value::from).or_else(|| info.get("CFBundleExecutable").cloned());
+    let groups: Map<String, Value> = info["GroupContainers"].as_object().into_iter().flatten().map(|(g, p)| (g.clone(), json!(file_url(&linux_path(p.as_str().unwrap_or("")))))).collect();
+    let user = kind == "User";
+    let mut d = json!({
+        "ApplicationType": kind, "Bundle": file_url(&path), "CFBundleIdentifier": bid, "GroupContainers": groups, "Path": path, "SBAppTags": tags,
+        // Apple's values: an app installed by a developer (every User app in a simulator) is removable
+        "IsAppClip": plist.get("NSAppClip").is_some_and(|v| v.as_dictionary().is_some()) as i64,
+        "IsDeveloperApp": user as i64, "IsFirstParty": bid.starts_with("com.apple.") as i64, "IsHidden": tags.contains(&"hidden") as i64, "IsRemovable": user as i64,
+    });
+    for k in ["CFBundleDisplayName", "CFBundleExecutable", "CFBundleShortVersionString", "CFBundleVersion"] {
+        if let Some(v) = info.get(k).filter(|v| !v.is_null()) {
+            d[k] = v.clone();
+        }
+    }
+    if let Some(n) = name.filter(|n| !n.is_null()) {
+        d["CFBundleName"] = n;
+    }
+    if user {
+        d["BundleContainer"] = json!(file_url(&Path::new(&path).parent().unwrap_or(Path::new("/")).to_string_lossy()));
+    }
+    if let Some(dc) = info["DataContainer"].as_str().filter(|s| !s.is_empty()) {
+        d["DataContainer"] = json!(file_url(&linux_path(dc)));
+    }
+    d
+}
+
+/// simctl appinfo <device> <bundle id>: the installed app's information, as Foundation prints a dictionary
+pub fn appinfo(dev: &Dev, bid: &str) -> Result<String> {
+    need_booted(dev)?;
+    let r = request(dev, "container", json!({"bundle": bid}), 60)?;
+    if !ok(&r) {
+        let first = format!("Simulator device failed to lookup application properties for {bid}.");
+        let why = "No application record found for that bundle identifier";
+        return Err(sim_error("NSPOSIXErrorDomain", 3, &[&first, why], Some(("NSPOSIXErrorDomain", 3, &["Application not found", why]))));
+    }
+    Ok(nsdesc(&appinfo_dict(dev, &r["app"])))
+}
+
+/// simctl install_app_data <device> <path.xcappdata>: the app's data container replaced by the package's AppData/ (the
+/// app named by AppDataInfo.plist's CFBundleIdentifier, terminated first when it runs), with Apple's checks and
+/// messages. (On Apple's iOS 27.2 simulator the replacement itself fails: containermanagerd error 55.)
+pub fn install_app_data(dev: &Dev, pkg: &str) -> Result<()> {
+    need_booted(dev)?;
+    let pkg = std::path::absolute(pkg).unwrap_or_else(|_| PathBuf::from(pkg));
+    let (infop, appdata) = (pkg.join("AppDataInfo.plist"), pkg.join("AppData"));
+    let bad = |why: &str, hint: &str, under: &str| {
+        let lines = ["Simulator device failed to install application data container.", why, hint];
+        sim_error("NSPOSIXErrorDomain", 22, &lines, Some(("NSPOSIXErrorDomain", 22, &[under, why])))
+    };
+    if !(infop.is_file() && appdata.is_dir()) {
+        let why = format!(
+            "The data package was not valid. (AppDataInfo.plist exists = {}, AppData exists = {}, AppData is directory = {})",
+            infop.exists() as i32,
+            appdata.exists() as i32,
+            appdata.is_dir() as i32
+        );
+        return Err(bad(&why, "Provide a path to a valid app data package.", "Failed to install the requested app data package"));
+    }
+    let bid = plist_dict(&infop).and_then(|p| p.get("CFBundleIdentifier")?.as_string().map(String::from)).unwrap_or_default();
+    let r = if bid.is_empty() { json!({}) } else { request(dev, "container", json!({"bundle": bid}), 60)? };
+    if !ok(&r) {
+        let why = "The app data package corresponds to an app that isn't currently installed.";
+        return Err(bad(why, "Provide install the app first, then try again.", "Failed to install the requested application data container"));
+    }
+    let Some(dc) = r["app"]["DataContainer"].as_str().filter(|s| !s.is_empty()) else {
+        return Err(sim_error(
+            "com.apple.containermanager",
+            55,
+            &["Simulator device failed to install application data container.", "Could not get the existing data container location for the app."],
+            None,
+        ));
+    };
+    let dc = PathBuf::from(linux_path(dc));
+    if pidof(dev, &bid, 0.0)?.is_some() {
+        let _ = request(dev, "terminate", json!({"bundle": bid}), 60);
+        let end = Instant::now() + Duration::from_secs(10);
+        while pidof(dev, &bid, 0.0)?.is_some() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    let io = |e: std::io::Error| anyhow::anyhow!("x86sim install_app_data: {e}");
+    // containermanagerd's record of the container stays
+    for e in std::fs::read_dir(&dc).map_err(io)?.flatten().filter(|e| e.file_name() != ".com.apple.mobile_container_manager.metadata.plist") {
+        let p = e.path();
+        if p.is_dir() && !p.is_symlink() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }.map_err(io)?;
+    }
+    for e in std::fs::read_dir(&appdata).map_err(io)?.flatten() {
+        copy_tree(&e.path(), &dc.join(e.file_name())).map_err(io)?;
+    }
+    // the layout containermanagerd gives every app container, where the package leaves a folder out
+    for sub in ["Documents", "Library", "Library/Caches", "Library/Preferences", "SystemData", "tmp"] {
+        std::fs::create_dir_all(dc.join(sub)).map_err(io)?;
+    }
+    // cfprefsd keeps the preferences it read: the app's next start must read the package's
+    if std::fs::read_dir(dc.join("Library/Preferences")).map_err(io)?.next().is_some() {
+        restart_cfprefsd(dev);
+    }
+    Ok(())
+}
+
+/// A file, symlink (as a link) or directory copied with its mode and times
+fn copy_tree(s: &Path, t: &Path) -> std::io::Result<()> {
+    let m = std::fs::symlink_metadata(s)?;
+    if m.file_type().is_symlink() {
+        return std::os::unix::fs::symlink(std::fs::read_link(s)?, t);
+    }
+    if m.is_dir() {
+        std::fs::create_dir(t)?;
+        for e in std::fs::read_dir(s)? {
+            let e = e?;
+            copy_tree(&e.path(), &t.join(e.file_name()))?;
+        }
+    } else {
+        std::fs::copy(s, t)?;
+    }
+    std::fs::set_permissions(t, m.permissions())?;
+    std::fs::File::open(t)?.set_times(std::fs::FileTimes::new().set_accessed(m.accessed()?).set_modified(m.modified()?))
+}
+
+/// Ends the device's cfprefsd processes (TERM, by pid; launchd starts them on demand, clients reconnect)
+fn restart_cfprefsd(dev: &Dev) {
+    let mark = format!("{DVIEW}{}/data", crate::devlife::realpath(&dev.dir).display());
+    for p in proc_pids() {
+        let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
+        let cl = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+        let env = std::fs::read(format!("/proc/{p}/environ")).unwrap_or_default();
+        if matches!(comm.trim(), "cfprefsd" | "mldr") && cl.split(|c| *c == 0).next().is_some_and(|a| a.ends_with(b"/cfprefsd")) && env.windows(mark.len()).any(|w| w == mark.as_bytes()) {
+            // SAFETY: plain libc call, by pid
+            unsafe { libc::kill(p as i32, libc::SIGTERM) };
+        }
+    }
+}
+
+/// simctl icloud_sync <device>: a device nobody signed into iCloud answers BRCloudDocsErrorDomain 153, as Apple's
+pub fn icloud_sync(dev: &Dev) -> Result<()> {
+    need_booted(dev)?;
+    let under: &[&str] = &["The operation couldn\u{2019}t be completed. (BRCloudDocsErrorDomain error 153.)"];
+    Err(sim_error("BRCloudDocsErrorDomain", 153, &["Simulator device failed to trigger iCloud sync."], Some(("BRCloudDocsErrorDomain", 153, under))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exit::code;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("simctl-test-{tag}-{}-{}", std::process::id(), rand_hex(6)));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn nsdesc_websheet() {
+        let d = json!({"ApplicationType": "System", "Bundle": "file:///r/iOS%2027.2.simruntime/RuntimeRoot/Applications/WebSheet.app/",
+             "CFBundleDisplayName": "WebSheet", "CFBundleExecutable": "WebSheet", "CFBundleIdentifier": "com.apple.WebSheet",
+             "CFBundleName": "WebSheet", "CFBundleShortVersionString": "1.0", "CFBundleVersion": "1.0", "GroupContainers": {},
+             "IsAppClip": 0, "IsDeveloperApp": 0, "IsFirstParty": 1, "IsHidden": 1, "IsRemovable": 0,
+             "Path": "/r/iOS 27.2.simruntime/RuntimeRoot/Applications/WebSheet.app", "SBAppTags": ["hidden"]});
+        let want = "{\n    ApplicationType = System;\n    Bundle = \"file:///r/iOS%2027.2.simruntime/RuntimeRoot/Applications/WebSheet.app/\";\n    CFBundleDisplayName = WebSheet;\n    CFBundleExecutable = WebSheet;\n    CFBundleIdentifier = \"com.apple.WebSheet\";\n    CFBundleName = WebSheet;\n    CFBundleShortVersionString = \"1.0\";\n    CFBundleVersion = \"1.0\";\n    GroupContainers =     {\n    };\n    IsAppClip = 0;\n    IsDeveloperApp = 0;\n    IsFirstParty = 1;\n    IsHidden = 1;\n    IsRemovable = 0;\n    Path = \"/r/iOS 27.2.simruntime/RuntimeRoot/Applications/WebSheet.app\";\n    SBAppTags =     (\n        hidden\n    );\n}";
+        assert_eq!(nsdesc(&d), want);
+        // Apple's monitor lines: quoted keys with '_', numbers bare; an array of dictionaries
+        assert_eq!(nsdesc(&json!({"new_state": 2, "notification": "device_state"})), "{\n    \"new_state\" = 2;\n    notification = \"device_state\";\n}");
+        assert_eq!(nsdesc(&json!([{"a": 1}])), "(\n        {\n        a = 1;\n    }\n)");
+        assert_eq!(nsdesc(&json!("café \"x\"")), "\"caf\\U00e9 \\\"x\\\"\"");
+        assert_eq!(nsdesc(&json!([])), "(\n)");
+        assert_eq!(nsdesc(&json!(true)), "1");
+        assert_eq!(file_url("/a/iOS 27.2.simruntime/X.app"), "file:///a/iOS%2027.2.simruntime/X.app/");
+        assert_eq!(file_url("/caf\u{e9}"), "file:///caf%C3%A9/");
+    }
+
+    #[test]
+    fn errors() {
+        let e = sim_error("com.apple.CoreSimulator.SimError", 405, &["Unable to lookup in current state: Shutdown"], None);
+        assert_eq!(code(&e), 149);
+        assert_eq!(e.to_string(), "An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=405):\nUnable to lookup in current state: Shutdown");
+        let r = json!({"ok": false, "nserror": {"error_domain": "FBSOpenApplicationServiceErrorDomain", "error_code": 4, "description": "The request to open \"x\" failed.",
+            "userInfo": {"NSLocalizedFailureReason": "why"}}});
+        let e = check_bridge(r, "launch", Some("x")).unwrap_err();
+        assert_eq!(code(&e), 4);
+        assert_eq!(e.to_string(), "An error was encountered processing the command (domain=FBSOpenApplicationServiceErrorDomain, code=4):\nSimulator device failed to launch x.\nwhy\nUnderlying error (domain=FBSOpenApplicationServiceErrorDomain, code=4):\n\tThe request to open \"x\" failed.\n\twhy");
+        assert_eq!(check(json!({"ok": false, "error": "nope"}), "privacy").unwrap_err().to_string(), "x86sim privacy: nope");
+        assert_eq!(latlon(" 37.33, -122.03").unwrap(), [37.33, -122.03]);
+        assert_eq!(code(&latlon("1,2,3").unwrap_err()), 2);
+        assert_eq!((spawn_exit(Some(3 << 8)), spawn_exit(Some(6)), spawn_exit(None)), (3, 134, 1));
+    }
+
+    // spawn's program in the simulator: a name in the runtime's PATH, a path in its root; nothing for a missing one,
+    // a ".." path or a root outside Darling's view
+    #[test]
+    fn spawn_runtime_program() {
+        let r = tmp("spawnrt");
+        for p in ["usr/bin/log", "bin/launchctl", "usr/libexec/testmanagerd"] {
+            std::fs::create_dir_all(r.join(p).parent().unwrap()).unwrap();
+            std::fs::write(r.join(p), "").unwrap();
+        }
+        let rs = r.to_string_lossy().into_owned();
+        let root = format!("{DVIEW}{rs}");
+        assert_eq!(runtime_program(&root, "log"), Some(format!("{root}/usr/bin/log")));
+        assert_eq!(runtime_program(&root, "launchctl"), Some(format!("{root}/bin/launchctl")));
+        assert_eq!(runtime_program(&root, "/usr/libexec/testmanagerd"), Some(format!("{root}/usr/libexec/testmanagerd")));
+        assert_eq!(runtime_program(&root, "testmanagerd"), None);
+        assert_eq!(runtime_program(&root, "/usr/bin/../libexec/testmanagerd"), None);
+        assert_eq!(runtime_program(&rs, "log"), None);
+        std::fs::remove_dir_all(r).unwrap();
+    }
+
+    // appinfo_dict: Apple's keys from host/openurl's answer + the bundle's files (CFBundleName from an XML
+    // InfoPlist~iphone.strings, a binary Info.plist's SBAppTags and NSAppClip, a User app's BundleContainer)
+    #[test]
+    fn appinfo_from_bundle() {
+        let d = tmp("appinfo");
+        std::fs::write(d.join("sim.env"), "SIMULATOR_LEGACY_ASSET_SUFFIX=iphone\n").unwrap();
+        let app = d.join("data/Containers/Bundle/Application/AAAA/Demo.app");
+        std::fs::create_dir_all(app.join("en.lproj")).unwrap();
+        let mut info = plist::Dictionary::new();
+        info.insert("CFBundleName".into(), "Plain".into());
+        info.insert("SBAppTags".into(), plist::Value::Array(vec!["hidden".into()]));
+        info.insert("NSAppClip".into(), plist::Value::Dictionary(plist::Dictionary::new()));
+        plist::Value::Dictionary(info).to_file_binary(app.join("Info.plist")).unwrap();
+        std::fs::write(app.join("en.lproj/InfoPlist~iphone.strings"), "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleName</key><string>Demo Local</string></dict></plist>").unwrap();
+        let dc = d.join("data/Containers/Data/Application/BBBB");
+        let (a, c) = (app.to_string_lossy().into_owned(), dc.to_string_lossy().into_owned());
+        let info = json!({"ApplicationType": "User", "CFBundleIdentifier": "com.example.demo", "CFBundleDisplayName": "Demo",
+            "CFBundleExecutable": "Demo", "CFBundleVersion": "1", "Path": format!("{DVIEW}{a}"),
+            "DataContainer": format!("{DVIEW}{c}"), "GroupContainers": {"group.example": "/Volumes/SystemRoot/g x"}});
+        let r = appinfo_dict(&Dev::new(&d), &info);
+        assert_eq!(r["CFBundleName"], "Demo Local");
+        assert_eq!([&r["IsHidden"], &r["IsAppClip"], &r["IsDeveloperApp"], &r["IsFirstParty"], &r["IsRemovable"]], [&json!(1), &json!(1), &json!(1), &json!(0), &json!(1)]);
+        assert_eq!((r["Path"].as_str(), r["Bundle"].clone()), (Some(a.as_str()), json!(format!("file://{a}/"))));
+        assert_eq!(r["BundleContainer"], format!("file://{}/", app.parent().unwrap().display()));
+        assert_eq!(r["DataContainer"], format!("file://{c}/"));
+        assert_eq!(r["GroupContainers"], json!({"group.example": "file:///g%20x/"}));
+        assert!(r.get("CFBundleShortVersionString").is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}

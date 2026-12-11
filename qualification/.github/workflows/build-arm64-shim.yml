@@ -1,0 +1,112 @@
+name: Build arm64 iOS simulator shims on Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      x86sim_ref:
+        description: Commit SHA or branch in ios-linux/x86sim
+        type: string
+        default: main
+      targets:
+        description: Space-separated build/mac-build-arm64-shims.sh targets (e.g. simshim)
+        type: string
+        default: simshim
+      x86sim_oci_ref:
+        description: x86Sim AppImage OCI ref used to fetch iOS 27.2 runtime
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci@sha256:e5ad82fb4cb9fc2ec5fb0f26abd973b13f8799fe80687cfc8028b07e919a1fec
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-shims:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: read
+    env:
+      X86SIM_DATA: /mnt/x86sim/data
+      X86SIM_CACHE: /mnt/x86sim/cache
+      X86SIM_APPLESIM: /mnt/x86sim/applesim
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: ${{ inputs.x86sim_ref }}
+          path: x86sim-src
+          persist-credentials: false
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Install clang/lld and prepare workspace
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang lld llvm
+          if ! command -v ld64.lld >/dev/null 2>&1; then
+            lld_bin=$(command -v ld64.lld-18 || command -v lld-18 || command -v lld)
+            sudo ln -sf "$lld_bin" /usr/local/bin/ld64.lld
+          fi
+          ld64.lld --version
+          sudo mkdir -p "$X86SIM_DATA" "$X86SIM_CACHE" "$X86SIM_APPLESIM" /mnt/x86sim/scratch
+          sudo chown -R "$USER:$USER" /mnt/x86sim
+          EVIDENCE="$RUNNER_TEMP/shim-build-evidence"
+          mkdir -p "$EVIDENCE"
+          printf 'EVIDENCE=%s\nX86SIM_CI_DIR=%s\n' "$EVIDENCE" "$RUNNER_TEMP/x86sim-ci-bootstrap" >> "$GITHUB_ENV"
+
+      - name: Pull x86Sim AppImage and fetch iOS 27.2 runtime
+        env:
+          OCI_REF: ${{ inputs.x86sim_oci_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          mkdir -p "$RUNNER_TEMP/appimage"
+          oras pull "$OCI_REF" --output "$RUNNER_TEMP/appimage"
+          oras logout ghcr.io
+          trap - EXIT
+          shopt -s nullglob
+          imgs=("$RUNNER_TEMP/appimage/"*x86_64.AppImage)
+          [[ ${#imgs[@]} == 1 ]]
+          bash x86sim-src/ci/x86sim-ci.sh install "${imgs[0]}"
+
+      - name: Fetch iOS 27.2 runtime
+        run: |
+          bash scripts/qualification/x86sim-fetch-runtime.sh "$EVIDENCE" 24B8117
+          test -d "$X86SIM_DATA/runtimes/ios-27.2-24B8117-arm64/RuntimeRoot"
+
+      - name: Build substitute SDKs and compile arm64 simulator shims
+        env:
+          TARGETS: ${{ inputs.targets }}
+        run: |
+          python3 x86sim-src/build/sdk/macos-sdk.py --out x86sim-src/sdks/MacOSX.sdk
+          python3 x86sim-src/build/sdk/sim-sdk.py --platform ios \
+            --runtime "$X86SIM_DATA/runtimes/ios-27.2-24B8117-arm64" \
+            --mac-sdk x86sim-src/sdks/MacOSX.sdk \
+            --out x86sim-src/sdks/iPhoneSimulator.sdk
+          X86SIM_ROOT="$PWD/x86sim-src" X86SIM_SCRATCH="/mnt/x86sim/scratch" \
+            bash x86sim-src/build/mac-build-arm64-shims.sh $TARGETS
+          mkdir -p "$EVIDENCE/out"
+          cp -av x86sim-src/host/simshim/arm64/compat/libsimshim.dylib "$EVIDENCE/out/libsimshim.dylib"
+          file "$EVIDENCE/out/libsimshim.dylib" | tee "$EVIDENCE/out/verify.txt"
+          sha256sum "$EVIDENCE/out/libsimshim.dylib" | tee -a "$EVIDENCE/out/verify.txt"
+          llvm-objdump --macho --dylibs-used "$EVIDENCE/out/libsimshim.dylib" | tee -a "$EVIDENCE/out/verify.txt"
+          llvm-nm -a "$EVIDENCE/out/libsimshim.dylib" | grep -E "iosurf_port_cache|shim_os_log_create|shim_xpc_send_sync" | tee -a "$EVIDENCE/out/verify.txt"
+
+      - name: Upload built arm64 shim artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: arm64-shim-build
+          path: ${{ env.EVIDENCE }}/out
+          if-no-files-found: error
+          retention-days: 7

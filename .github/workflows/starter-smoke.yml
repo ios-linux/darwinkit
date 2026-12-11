@@ -1,0 +1,353 @@
+name: Starter Smoke — iOS & macOS on Linux End-to-End Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts-and-ios-toolchain:
+    name: Contracts, Public xtool + x86sim Releases, iOS Mach-O & SwiftPM Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - name: Setup public xtool, x86sim & rcodesign releases (zero auth / zero org tokens)
+        uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'true'
+          install_rcodesign: 'true'
+
+      - name: Enforce 100% Free Ubuntu Runner Policy & Skill/Doc Contracts
+        run: |
+          python3 scripts/check-free-runner-policy.py
+          python3 scripts/validate-repo-contracts.py
+          bash scripts/install-skills.sh --dest "$RUNNER_TEMP/installed-skills"
+          python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloIOSLinux
+          python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloMacOSLinux
+
+      - name: Verify bundled x86sim runtime components (JIT, mtlvk, lavapipe, darlingserver)
+        run: |
+          root="$X86SIM_APPIMAGE_DIR/usr/share/x86sim"
+          test -x "$root/payload/linux/mtlvk/target/release/mtlvk"
+          test -x "$root/payload/tools/launcher/target/release/x86sim"
+          test -d "$root/payload/linux/mtlvk/target/lavapipe"
+          test -x "$root/darling/bin/darlingserver"
+          test -f "$root/darling/libexec/darling/usr/libexec/darling/libarm64jit.so"
+          xtool --version
+          x86sim --version || "$X86SIM_APPIMAGE_DIR/AppRun" version
+          rcodesign --version
+
+      - name: Crash collection ignores x86sim's bundled fixture reports (ios-on-linux#12)
+        run: |
+          set -euo pipefail
+          collect=skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.sh
+          shellcheck "$collect" skills/ios-build-and-run-on-linux/scripts/run-x86sim-ci.sh
+          t="$RUNNER_TEMP/crash-collect"
+          data="$t/data"
+          mkdir -p "$data/fixtures" "$data/devices/ci-dev/Library/Logs/CrashReporter"
+          # The pinned release's own reports, as they appear under $X86SIM_DATA before an app runs.
+          mapfile -d '' bundled < <(find "$X86SIM_APPIMAGE_DIR" -type f \( -name '*.ips' -o -name '*.crash' \) -print0)
+          echo "x86sim release ships ${#bundled[@]} crash report(s):"
+          for f in "${bundled[@]}"; do echo "  ${f#"$X86SIM_APPIMAGE_DIR"/}"; head -c 300 "$f"; echo; done
+          for f in "${bundled[@]}"; do cp "$f" "$data/fixtures/early-$(basename "$f")"; done
+          printf '%s\n' '{"app_name":"DemoApp","bundleID":"dev.omarchy.demoapp"}' > "$data/fixtures/crash.ips"
+          touch -d '-1 minute' "$data"/fixtures/*
+          touch "$t/marker"
+          # Bundled fixtures copied again after launch must still be ignored (hash guard).
+          for f in "${bundled[@]}"; do cp "$f" "$data/fixtures/late-$(basename "$f")"; done
+
+          # 1. The app did not crash: nothing is collected, even with --fail-on-app-crash.
+          "$collect" --since "$t/marker" --bundle-id org.ioslinux.hello-ios-linux --out "$t/no-crash" \
+            --data "$data" --fail-on-app-crash
+          test "$(tail -n +2 "$t/no-crash/crash-reports/summary.tsv" | wc -l)" -eq 0
+
+          # 2. A real crash of the app (and one of SpringBoard) after launch is collected and classified.
+          printf '%s\n%s\n' '{"app_name":"HelloIOSLinux","bundleID":"org.ioslinux.hello-ios-linux"}' \
+            '{"exception":{"type":"EXC_BAD_ACCESS"}}' > "$data/devices/ci-dev/Library/Logs/CrashReporter/HelloIOSLinux.ips"
+          printf 'Process: SpringBoard\nIdentifier:      com.apple.springboard\n' \
+            > "$data/devices/ci-dev/Library/Logs/CrashReporter/SpringBoard.crash"
+          if "$collect" --since "$t/marker" --bundle-id org.ioslinux.hello-ios-linux --out "$t/crash" \
+            --data "$data" --fail-on-app-crash; then
+            echo "::error::--fail-on-app-crash did not fail on an app crash"; exit 1
+          fi
+          cat "$t/crash/crash-reports/summary.tsv"
+          test "$(grep -c '^app' "$t/crash/crash-reports/summary.tsv")" -eq 1
+          test "$(grep -c '^other' "$t/crash/crash-reports/summary.tsv")" -eq 1
+          if grep -q fixtures "$t/crash/crash-reports/summary.tsv"; then
+            echo "::error::a bundled fixture was collected as a crash report"; exit 1
+          fi
+
+      - name: Verify x86sim plutil & PlistBuddy read OpenStep/.strings files (ios-on-linux#15)
+        run: |
+          set -euo pipefail
+          t="$RUNNER_TEMP/plutil-strings"
+          mkdir -p "$t/bin"
+          printf '/* en.lproj */\n"CFBundleDisplayName" = "Parlor";\n"NSLocalNetworkUsageDescription" = "Parlor uses your local network to host or join nearby game rooms over Wi-Fi.";\n' \
+            > "$t/InfoPlist.strings"
+          python3 - "$t/utf16.strings" <<'PY'
+          import sys
+          from pathlib import Path
+          text = '/* UTF-16LE */\n"CFBundleDisplayName" = "Parlor \\U00e9 \\UD83D\\UDE00";\n'
+          Path(sys.argv[1]).write_bytes(b'\xff\xfe' + text.encode('utf-16-le'))
+          PY
+
+          x86sim tool plutil -lint "$t/InfoPlist.strings"
+          x86sim tool plutil -lint "$t/utf16.strings"
+          x86sim tool plutil -convert binary1 -o "$t/out.strings" "$t/InfoPlist.strings"
+          x86sim tool PlistBuddy -c "Set :CFBundleDisplayName Parlor CI" "$t/out.strings"
+          x86sim tool plutil -convert json -o "$t/utf16.json" "$t/utf16.strings"
+          x86sim tool plutil -convert xml1 -o "$t/out.xml" "$t/InfoPlist.strings"
+          x86sim tool --wrappers "$t/bin"
+          test -x "$t/bin/plutil"
+          test -x "$t/bin/PlistBuddy"
+
+          python3 - "$t/out.strings" "$t/utf16.json" "$t/out.xml" <<'PY'
+          import json, plistlib, sys
+          from pathlib import Path
+
+          raw_bin = Path(sys.argv[1]).read_bytes()
+          assert raw_bin.startswith(b"bplist00"), "converted .strings must be binary1"
+          d = plistlib.loads(raw_bin)
+          assert d["CFBundleDisplayName"] == "Parlor CI"
+          assert "local network" in d["NSLocalNetworkUsageDescription"]
+
+          j = json.loads(Path(sys.argv[2]).read_text())
+          assert j["CFBundleDisplayName"] == "Parlor \u00e9 \U0001f600", j
+
+          x = plistlib.loads(Path(sys.argv[3]).read_bytes())
+          assert x["CFBundleDisplayName"] == "Parlor"
+          print("plutil & PlistBuddy OpenStep/.strings verification PASSED")
+          PY
+
+      - name: Cross-compile HelloBridge.m to ARM64 iOS Simulator & Device Mach-O objects
+        run: |
+          out="$RUNNER_TEMP/macho"
+          mkdir -p "$out"
+          clang-18 -target arm64-apple-ios17.0-simulator -nostdinc -c \
+            examples/HelloIOSLinux/Sources/HelloBridge/HelloBridge.m \
+            -o "$out/HelloBridge-sim-arm64.o"
+          clang-18 -target arm64-apple-ios17.0 -nostdinc -c \
+            examples/HelloIOSLinux/Sources/HelloBridge/HelloBridge.m \
+            -o "$out/HelloBridge-ios-arm64.o"
+          python3 scripts/verify-macho.py \
+            "$out/HelloBridge-sim-arm64.o" \
+            "$out/HelloBridge-ios-arm64.o"
+
+      - name: Validate HelloIOSLinux Info.plist & Asset Catalog metadata
+        run: |
+          python3 - <<'PY'
+          import json, plistlib
+          from pathlib import Path
+
+          info = plistlib.loads(Path("examples/HelloIOSLinux/Resources/Info.plist").read_bytes())
+          assert info["CFBundleIdentifier"] == "org.ioslinux.hello-ios-linux"
+          assert "UIApplicationSceneManifest" in info
+          accent = json.loads(
+              Path("examples/HelloIOSLinux/Resources/Assets.xcassets/AccentColor.colorset/Contents.json").read_text()
+          )
+          assert accent["colors"][0]["color"]["color-space"] == "srgb"
+          print("HelloIOSLinux bundle metadata OK:", info["CFBundleIdentifier"])
+          PY
+
+      - name: Run HelloCore SwiftPM unit tests on Linux
+        run: |
+          export PATH="/usr/share/swift/usr/bin:$PATH"
+          swift --version
+          swift test --package-path examples/HelloIOSLinux --filter HelloCoreTests
+
+  macos-nosdk-smoke:
+    name: macOS Zero-Download nosdk Universal Mach-O Build & Sign (arm64 + x86_64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: nosdk
+          macos_deployment_target: '15.0'
+
+      - name: Cross-compile & link pure C99/POSIX macOS binaries (arm64 & x86_64) without host glibc leakage
+        run: |
+          mkdir -p "$RUNNER_TEMP/nosdk-bin"
+          clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld \
+            examples/HelloMacOSLinux/nosdk_main.c \
+            -o "$RUNNER_TEMP/nosdk-bin/hello-arm64"
+          clang-18 $CFLAGS_x86_64_apple_darwin -fuse-ld=lld \
+            examples/HelloMacOSLinux/nosdk_main.c \
+            -o "$RUNNER_TEMP/nosdk-bin/hello-x86_64"
+          python3 scripts/verify-macho.py \
+            "$RUNNER_TEMP/nosdk-bin/hello-arm64" \
+            "$RUNNER_TEMP/nosdk-bin/hello-x86_64"
+
+      - name: Assemble signed Universal .app in nosdk mode
+        uses: ./actions/package-macos
+        with:
+          app_name: HelloMacOSNoSDK
+          bundle_id: org.ioslinux.hello-macos-nosdk
+          version: 1.0.0
+          arm64_binary: ${{ runner.temp }}/nosdk-bin/hello-arm64
+          x86_64_binary: ${{ runner.temp }}/nosdk-bin/hello-x86_64
+          out_dir: ${{ runner.temp }}/nosdk-dist
+          sign_mode: adhoc
+          make_dmg: 'true'
+          make_pkg: 'true'
+
+  macos-full-frameworks-e2e:
+    name: macOS Rust + Obj-C Frameworks (Security/AppKit/ServiceManagement/libbsm) Universal .app/.dmg/.pkg
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: apple-clt
+          accept_apple_clt_license: 'true'
+          macos_deployment_target: '15.0'
+
+      - name: Cross-compile & link Rust + cc-rs + Obj-C native macOS app for arm64 & x86_64
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          (
+            cd examples/HelloMacOSLinux
+            cargo build --release --target aarch64-apple-darwin
+            cargo build --release --target x86_64-apple-darwin
+          )
+          python3 scripts/verify-macho.py \
+            examples/HelloMacOSLinux/target/aarch64-apple-darwin/release/hello-macos-linux \
+            examples/HelloMacOSLinux/target/x86_64-apple-darwin/release/hello-macos-linux
+
+      - name: Assemble Universal .app, sign with rcodesign & package UDIF .dmg + product .pkg
+        uses: ./actions/package-macos
+        with:
+          app_name: HelloMacOSLinux
+          bundle_id: org.ioslinux.hello-macos-linux
+          version: 1.0.0
+          arm64_binary: examples/HelloMacOSLinux/target/aarch64-apple-darwin/release/hello-macos-linux
+          x86_64_binary: examples/HelloMacOSLinux/target/x86_64-apple-darwin/release/hello-macos-linux
+          out_dir: ${{ runner.temp }}/macos-dist
+          sign_mode: adhoc
+          make_dmg: 'true'
+          make_pkg: 'true'
+          pkg_kind: product
+
+      - name: Verify long app_name (>32 chars), signed UDIF .dmg, signed product .pkg (Bom + Scripts) & notarize-macos key encoding (#4-#8)
+        run: |
+          set -euo pipefail
+          umask 077
+          work=$(mktemp -d "$RUNNER_TEMP/release-contracts.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+
+          # 1. Generate ephemeral self-signed test .p12 certs (Application + Installer) via openssl
+          # OpenSSL 3 on Ubuntu 24.04 defaults to PBES2/AES; -legacy matches macOS Keychain PKCS#12 for rcodesign.
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$work/app.key" -out "$work/app.crt" -days 1 \
+            -subj "/CN=Developer ID Application: Smoke Test (TEST000001)" >/dev/null 2>&1
+          openssl pkcs12 -export -legacy -out "$work/app.p12" \
+            -inkey "$work/app.key" -in "$work/app.crt" -passout pass:testpass
+
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$work/inst.key" -out "$work/inst.crt" -days 1 \
+            -subj "/CN=Developer ID Installer: Smoke Test (TEST000001)" >/dev/null 2>&1
+          openssl pkcs12 -export -legacy -out "$work/inst.p12" \
+            -inkey "$work/inst.key" -in "$work/inst.crt" -passout pass:instpass
+
+          # 2. Sample executable preinstall & postinstall scripts
+          mkdir -p "$work/scripts"
+          printf '#!/bin/sh\nexit 0\n' > "$work/scripts/preinstall"
+          printf '#!/bin/sh\nexit 0\n' > "$work/scripts/postinstall"
+          chmod 755 "$work/scripts/preinstall" "$work/scripts/postinstall"
+
+          # 3. Package 41-char app_name (>32 chars) -> signed UDIF DMG (zero FinderInfo) + signed product PKG (Bom + Scripts + Distribution)
+          long_name="HelloMacOSLinux 0.2.15 Long Name Test App"
+          APPLE_P12_PASSWORD=testpass APPLE_INSTALLER_P12_PASSWORD=instpass \
+            python3 scripts/package-macos-bundle.py \
+              --app-name "$long_name" \
+              --bundle-id org.ioslinux.hello-macos-long \
+              --version 0.2.15 \
+              --min-macos 15.0 \
+              --arm64-bin examples/HelloMacOSLinux/target/aarch64-apple-darwin/release/hello-macos-linux \
+              --x86-64-bin examples/HelloMacOSLinux/target/x86_64-apple-darwin/release/hello-macos-linux \
+              --out-dir "$work/out" \
+              --sign-mode p12 \
+              --p12-path "$work/app.p12" \
+              --make-dmg \
+              --make-pkg \
+              --pkg-kind product \
+              --install-location / \
+              --scripts-dir "$work/scripts" \
+              --installer-p12-path "$work/inst.p12"
+
+          python3 scripts/verify-macos-artifacts.py verify-dmg \
+            "$work/out/${long_name}.dmg" \
+            --app-name "$long_name" \
+            --volume-name "HelloMacOSLinux 0.2.15 Long" \
+            --expect-signed
+
+          python3 scripts/verify-macos-artifacts.py verify-pkg \
+            "$work/out/${long_name}.pkg" \
+            --expect-kind product \
+            --expect-install-location / \
+            --expect-scripts preinstall,postinstall \
+            --expect-signed
+
+          # 4. Verify actions/notarize-macos API key encoding & schema contract with ephemeral EC P-256 .p8
+          openssl ecparam -name prime256v1 -genkey -noout -out "$work/ec.key" >/dev/null 2>&1
+          openssl pkcs8 -topk8 -nocrypt -in "$work/ec.key" -out "$work/AuthKey.p8"
+          chmod 600 "$work/AuthKey.p8"
+          rcodesign encode-app-store-connect-api-key \
+            --output-path "$work/api-key.json" \
+            "00000000-0000-0000-0000-000000000001" \
+            "TESTKEYID1" \
+            "$work/AuthKey.p8" >/dev/null
+          chmod 600 "$work/api-key.json"
+          python3 - "$work/api-key.json" <<'PY'
+          import json, os, stat, sys, yaml
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          assert (os.stat(p).st_mode & 0o777) == 0o600
+          d = json.loads(p.read_text())
+          assert d.get("issuer_id") == "00000000-0000-0000-0000-000000000001"
+          assert d.get("key_id") == "TESTKEYID1"
+          assert "private_key" in d
+          act = yaml.safe_load(Path("actions/notarize-macos/action.yml").read_text())
+          for inp in ("path", "api_key_p8_base64", "api_key_id", "api_issuer_id", "staple", "wait_timeout_minutes"):
+              assert inp in act["inputs"], f"missing input {inp}"
+          for outp in ("submission_id", "status", "stapled"):
+              assert outp in act["outputs"], f"missing output {outp}"
+          print("notarize-macos API key encoding & action schema OK")
+          PY
+
+      - name: Scrub temporary Apple CLT SDK staging
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP"/release-contracts.*

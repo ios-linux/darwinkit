@@ -1,0 +1,26 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47372857069",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47372857069/artifacts/15861401734"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64, Xcode 27.2 build 27B52, iPhone 17 Pro, iOS 27.2 build 24B8117",
+  "compile_seconds": 5.73,
+  "boot_seconds": 206,
+  "install_seconds": 128,
+  "before_enrollment": {
+    "available": false,
+    "biometry_type": 2,
+    "error_domain": "com.apple.LocalAuthentication",
+    "error_code": -7
+  },
+  "after_setting_notification_state": {
+    "available": false,
+    "biometry_type": 2,
+    "error_domain": "com.apple.LocalAuthentication",
+    "error_code": -7
+  },
+  "match_requested": false,
+  "failure_class": "simulator-enrollment-not-posted",
+  "implementation_note": "The harness set the simulated Darwin notification state without posting the notification. The next trial posts it and reads the state back before requiring the native app callback."
+}

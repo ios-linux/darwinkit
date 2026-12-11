@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim account status --json`: the Apple Account sign-in",
+  "properties": {
+    "apple_id": {
+      "type": "string"
+    },
+    "downloads": {
+      "description": "developer downloads: \"ok\", or why not",
+      "type": "string"
+    },
+    "expired": {
+      "description": "Apple ended the sign-in (listDownloads' resultCode 1100): signing in again is the only way back, the password\nis never kept (with the password only while two-factor is still skipped: `trusted_until`)",
+      "type": "boolean"
+    },
+    "keyring": {
+      "description": "a keyring is there to keep the password in",
+      "type": "boolean"
+    },
+    "name": {
+      "type": "string"
+    },
+    "renew": {
+      "description": "what to do when (renewal)",
+      "type": "string"
+    },
+    "renew_error": {
+      "description": "why the last renewal didn't work (\"\" when it did or none ran)",
+      "type": "string"
+    },
+    "renews": {
+      "description": "renewal is on (the password is in the keyring)",
+      "type": "boolean"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "session_ok": {
+      "description": "the session still works with Apple (checked live when asked)",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "signed_in": {
+      "type": "boolean"
+    },
+    "signed_in_on": {
+      "type": "string"
+    },
+    "signing": {
+      "description": "signing (xtool): \"ok: Apple ID, team T, until D\", or why not",
+      "type": "string"
+    },
+    "store": {
+      "description": "\"keyring\" / \"file\"",
+      "type": "string"
+    },
+    "trusted_until": {
+      "description": "two-factor is skipped until (YYYY-MM-DD), \"\" when unknown",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "signed_in",
+    "apple_id",
+    "name",
+    "store",
+    "signed_in_on",
+    "session_ok",
+    "expired",
+    "downloads",
+    "signing",
+    "trusted_until",
+    "renew",
+    "renews",
+    "keyring",
+    "renew_error"
+  ],
+  "title": "Status",
+  "type": "object"
+}

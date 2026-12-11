@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "`x86sim pool ksm --json`: the kernel's same-page merging, which pool devices opt in to",
+  "properties": {
+    "available": {
+      "description": "/sys/kernel/mm/ksm exists",
+      "type": "boolean"
+    },
+    "enable": {
+      "description": "the commands that turn it on (root), scanning at the boot rate",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "idle": {
+      "description": "the commands that slow it to idle_pages (root)",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "idle_pages": {
+      "description": "the pages a scan once the pool's devices are up (X86SIM_KSM_IDLE_SCAN, default 100)",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "pages_to_scan": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "running": {
+      "description": "/sys/kernel/mm/ksm/run == 1",
+      "type": "boolean"
+    },
+    "saved_mb": {
+      "description": "MB saved now (pages_sharing * page size)",
+      "format": "double",
+      "type": "number"
+    },
+    "schema": {
+      "const": 1,
+      "description": "the layout version of this JSON",
+      "type": "integer"
+    },
+    "sleep_millisecs": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "available",
+    "running",
+    "pages_to_scan",
+    "sleep_millisecs",
+    "saved_mb",
+    "enable",
+    "idle_pages",
+    "idle"
+  ],
+  "title": "Ksm",
+  "type": "object"
+}

@@ -1,0 +1,378 @@
+import Foundation
+import XUtils
+import Subprocess
+
+public struct Packer: Sendable {
+    public let buildSettings: BuildSettings
+    public let plan: Plan
+
+    public init(buildSettings: BuildSettings, plan: Plan) {
+        self.plan = plan
+        self.buildSettings = buildSettings
+    }
+
+    private func build() async throws {
+        let xtoolDir = URL(fileURLWithPath: "xtool")
+        let packageDir = xtoolDir.appendingPathComponent(".xtool-tmp")
+        try? FileManager.default.removeItem(at: packageDir)
+        try FileManager.default.createDirectory(at: packageDir, withIntermediateDirectories: true)
+
+        if URL(fileURLWithPath: "Packages").dirExists {
+            try FileManager.default.createSymbolicLink(
+                atPath: packageDir.appendingPathComponent("Packages").path,
+                withDestinationPath: "../../Packages"
+            )
+        }
+
+        let packageSwift = packageDir.appendingPathComponent("Package.swift")
+        let isMacOS = Packer.isMacOS(triple: buildSettings.triple)
+        let contents = """
+        // swift-tools-version: 6.0
+        import PackageDescription
+        let package = Package(
+            name: "\(plan.app.product)-Builder",
+            platforms: [
+                .iOS("\(plan.app.deploymentTarget)"),
+            ],
+            dependencies: [
+                .package(name: "RootPackage", path: "../.."),
+            ],
+            targets: [
+                \(
+                    plan.allProducts.map {
+                        """
+                        .executableTarget(
+                            name: "\($0.targetName)",
+                            dependencies: [
+                                .product(name: "\($0.product)", package: "RootPackage"),
+                            ],
+                            linkerSettings: \($0.linkerSettings(isMacOS: isMacOS))
+                        )
+                        """
+                    }
+                    .joined(separator: ",\n")
+                )
+            ]
+        )\n
+        """
+        try Data(contents.utf8).write(to: packageSwift)
+
+        for product in plan.allProducts {
+            let sources: URL = packageDir.appendingPathComponent("Sources/\(product.targetName)", isDirectory: true)
+            try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
+            try Data().write(to: sources.appendingPathComponent("stub.c", isDirectory: false))
+        }
+
+        let buildConfig = try await buildSettings
+            .withPackagePath(packageDir.path)
+            .swiftPMInvocation(
+                forTool: "build",
+                arguments: [
+                    "--scratch-path", ".build",
+                    // resolving can cause SwiftPM to overwrite the root package deps
+                    // with just the deps needed for the builder package (which is to
+                    // say, any "dev dependencies" of the root package may be removed.)
+                    // fortunately we've already resolved the root package by this point
+                    // in order to dump the plan, so we can skip resolution here to skirt
+                    // the issue.
+                    "--disable-automatic-resolution",
+                ],
+            )
+        try await Subprocess.run(
+            buildConfig,
+            output: .currentStandardOutput,
+            error: .currentStandardError,
+        )
+        .checkSuccess()
+    }
+
+    public func pack() async throws -> URL {
+        try await build()
+
+        let output = try TemporaryDirectory(name: "\(plan.app.product).app")
+
+        let outputURL = output.url
+
+        let binPath: String
+        switch buildSettings.buildSystem {
+        case .swiftPM:
+            binPath = "\(buildSettings.triple)/\(buildSettings.configuration.rawValue)"
+        case .swiftBuild:
+            binPath = Packer.swiftBuildProductsPath(
+                configuration: buildSettings.configuration.swiftBuildValue,
+                triple: buildSettings.triple
+            )
+        }
+        let binDir = URL(
+            fileURLWithPath: ".build/\(binPath)",
+            isDirectory: true
+        )
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for product in plan.allProducts {
+                try pack(
+                    product: product,
+                    binDir: binDir,
+                    outputURL: product.directory(inApp: outputURL),
+                    &group
+                )
+            }
+
+            while !group.isEmpty {
+                do {
+                    try await group.next()
+                } catch is CancellationError {
+                    // continue
+                } catch {
+                    group.cancelAll()
+                    throw error
+                }
+            }
+        }
+
+        let dest = URL(fileURLWithPath: "xtool").appendingPathComponent(outputURL.lastPathComponent)
+        try? FileManager.default.removeItem(at: dest)
+        try output.persist(at: dest)
+        return dest
+    }
+
+    @Sendable private func pack(
+        product: Plan.Product,
+        binDir: URL,
+        outputURL: URL,
+        _ group: inout ThrowingTaskGroup<Void, Error>
+    ) throws {
+        let macOSApp = product.type == .application && Packer.isMacOS(triple: buildSettings.triple)
+        let resourcesPrefix = macOSApp ? "Contents/Resources/" : ""
+        let frameworksPrefix = macOSApp ? "Contents/Frameworks/" : "Frameworks/"
+        let executableDst = macOSApp ? "Contents/MacOS/\(product.product)" : product.product
+        let infoPlistRelPath = macOSApp ? "Contents/Info.plist" : "Info.plist"
+
+        @Sendable func packFileToRoot(srcName: String) async throws {
+            let srcURL = URL(fileURLWithPath: srcName)
+            let destURL = URL(
+                fileURLWithPath: "\(resourcesPrefix)\(srcURL.lastPathComponent)",
+                relativeTo: outputURL
+            )
+            try? FileManager.default.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: srcURL, to: destURL)
+
+            try Task.checkCancellation()
+        }
+
+        @Sendable func packFile(srcName: String, dstName: String? = nil, sign: Bool = false) async throws {
+            let srcURL = URL(fileURLWithPath: srcName, relativeTo: binDir)
+            let dstURL = URL(fileURLWithPath: dstName ?? srcURL.lastPathComponent, relativeTo: outputURL)
+            try? FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: srcURL, to: dstURL)
+
+            try Task.checkCancellation()
+        }
+
+        // Ensure output directory is available
+        try? FileManager.default.createDirectory(at: outputURL, withIntermediateDirectories: true)
+        if macOSApp {
+            try? FileManager.default.createDirectory(
+                at: outputURL.appendingPathComponent("Contents/Resources", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+            try? FileManager.default.createDirectory(
+                at: outputURL.appendingPathComponent("Contents/MacOS", isDirectory: true),
+                withIntermediateDirectories: true
+            )
+        }
+
+        for command in product.resources {
+            group.addTask {
+                switch command {
+                case .bundle(let package, let target):
+                    let bundleName = "\(package)_\(target).bundle"
+                    try await packFile(srcName: bundleName, dstName: "\(resourcesPrefix)\(bundleName)")
+                case .binaryTarget(let name):
+                    let src = URL(fileURLWithPath: "\(name).framework/\(name)", relativeTo: binDir)
+                    let magic = Data("!<arch>\n".utf8)
+                    let thinMagic = Data("!<thin>\n".utf8)
+                    guard let bytes = try? FileHandle(forReadingFrom: src).read(upToCount: magic.count) else {
+                        // if we can't find the binary, it might be a static framework that SwiftPM
+                        // did not copy into the .build directory. we don't need to pack it anyway.
+                        break
+                    }
+                    // if the magic matches one of these it's a static archive; don't embed it.
+                    // https://github.com/apple/llvm-project/blob/e716ff14c46490d2da6b240806c04e2beef01f40/llvm/include/llvm/Object/Archive.h#L33
+                    // swiftlint:disable:previous line_length
+                    if bytes != magic && bytes != thinMagic {
+                        try await packFile(srcName: "\(name).framework", dstName: "\(frameworksPrefix)\(name).framework", sign: true)
+                    }
+                case .library(let name):
+                    try await packFile(srcName: "lib\(name).dylib", dstName: "\(frameworksPrefix)lib\(name).dylib", sign: true)
+                case .root(let source):
+                    try await packFileToRoot(srcName: source)
+                }
+            }
+        }
+        if let iconPath = product.iconPath {
+            group.addTask {
+                try await packFileToRoot(srcName: iconPath)
+            }
+        }
+        group.addTask {
+            try await packFile(srcName: product.targetName, dstName: executableDst)
+        }
+        group.addTask {
+            let info = Packer.normalizeInfoPlist(
+                product.infoPlist,
+                productType: product.type,
+                triple: buildSettings.triple,
+                iconPath: product.iconPath
+            )
+
+            let infoPath = URL(fileURLWithPath: infoPlistRelPath, relativeTo: outputURL)
+            try? FileManager.default.createDirectory(at: infoPath.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let encodedPlist = try PropertyListSerialization.data(
+                fromPropertyList: info,
+                format: .xml,
+                options: 0
+            )
+            try encodedPlist.write(to: infoPath)
+
+            if macOSApp {
+                let pkgInfoPath = outputURL.appendingPathComponent("Contents/PkgInfo")
+                let pkgType = (info["CFBundlePackageType"] as? String) ?? "APPL"
+                try Data("\(pkgType)????".utf8).write(to: pkgInfoPath)
+            }
+        }
+    }
+
+    static func isMacOS(triple: String) -> Bool {
+        cfBundleSupportedPlatforms(for: triple) == ["MacOSX"]
+    }
+
+    static func macOSMinimumSystemVersion(for triple: String) -> String {
+        let components = triple.split(separator: "-").map(String.init)
+        guard let appleIndex = components.firstIndex(of: "apple"),
+              components.indices.contains(appleIndex + 1) else {
+            return "14.0"
+        }
+        let osPart = components[appleIndex + 1]
+        let version = osPart.drop { !$0.isNumber }
+        return version.isEmpty ? "14.0" : String(version)
+    }
+
+    static func normalizeInfoPlist(
+        _ infoPlist: [String: Sendable],
+        productType: Plan.ProductType,
+        triple: String,
+        iconPath: String?
+    ) -> [String: Sendable] {
+        var info = infoPlist
+
+        if productType == .application {
+            let supportedPlatforms = cfBundleSupportedPlatforms(for: triple)
+            if supportedPlatforms == ["MacOSX"] {
+                for iosOnlyKey in [
+                    "MinimumOSVersion",
+                    "UIDeviceFamily",
+                    "UILaunchScreen",
+                    "UISupportedInterfaceOrientations",
+                    "UISupportedInterfaceOrientations~ipad",
+                    "LSRequiresIPhoneOS",
+                    "UIRequiredDeviceCapabilities",
+                ] {
+                    info.removeValue(forKey: iosOnlyKey)
+                }
+                if info["LSMinimumSystemVersion"] == nil {
+                    info["LSMinimumSystemVersion"] = macOSMinimumSystemVersion(for: triple)
+                }
+            } else {
+                info["UIRequiredDeviceCapabilities"] = ["arm64"]
+                info["LSRequiresIPhoneOS"] = true
+            }
+            info["CFBundleSupportedPlatforms"] = supportedPlatforms
+        }
+
+        if let iconPath {
+            let iconName = URL(fileURLWithPath: iconPath).deletingPathExtension().lastPathComponent
+            info["CFBundleIconFile"] = iconName
+        }
+
+        return info
+    }
+
+    static func cfBundleSupportedPlatforms(for triple: String) -> [String] {
+        let components = triple.split(separator: "-").map(String.init)
+        guard let appleIndex = components.firstIndex(of: "apple"),
+              components.indices.contains(appleIndex + 1) else {
+            return ["iPhoneOS"]
+        }
+
+        let os = components[appleIndex + 1].prefix { !$0.isNumber }
+        switch os {
+        case "ios" where components.contains("simulator"):
+            return ["iPhoneSimulator"]
+        case "ios":
+            return ["iPhoneOS"]
+        case "macos", "macosx":
+            return ["MacOSX"]
+        default:
+            return ["iPhoneOS"]
+        }
+    }
+
+    static func swiftBuildProductsPath(configuration: String, triple: String) -> String {
+        let components = triple.split(separator: "-").map(String.init)
+        let isSim = components.contains("simulator")
+        guard let appleIndex = components.firstIndex(of: "apple"),
+              components.indices.contains(appleIndex + 1) else {
+            let platformName = isSim ? "iphonesimulator" : "iphoneos"
+            return "out/Products/\(configuration)-\(platformName)"
+        }
+
+        let os = components[appleIndex + 1].prefix { !$0.isNumber }
+        switch os {
+        case "macos", "macosx":
+            return "out/Products/\(configuration)"
+        case "ios":
+            return "out/Products/\(configuration)-\(isSim ? "iphonesimulator" : "iphoneos")"
+        case "tvos":
+            return "out/Products/\(configuration)-\(isSim ? "appletvsimulator" : "appletvos")"
+        case "watchos":
+            return "out/Products/\(configuration)-\(isSim ? "watchsimulator" : "watchos")"
+        case "xros":
+            return "out/Products/\(configuration)-\(isSim ? "xrsimulator" : "xros")"
+        default:
+            let platformName = isSim ? "iphonesimulator" : "iphoneos"
+            return "out/Products/\(configuration)-\(platformName)"
+        }
+    }
+}
+
+extension Plan.Product {
+    fileprivate func linkerSettings(isMacOS: Bool) -> String {
+        switch self.type {
+        case .application:
+            let rpath = isMacOS ? "@executable_path/../Frameworks" : "@executable_path/Frameworks"
+            return """
+        [
+            .unsafeFlags([
+                "-Xlinker", "-rpath", "-Xlinker", "\(rpath)",
+            ]),
+        ]
+        """
+        case .appExtension:
+            return """
+        [
+            // Link to Foundation framework which implements the _NSExtensionMain entrypoint
+            .linkedFramework("Foundation"),
+            .unsafeFlags([
+                // Set the entry point to Foundation`_NSExtensionMain
+                "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
+                // Include frameworks that the host app may use
+                "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../Frameworks",
+                // ...as well as our own
+                "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
+            ]),
+        ]
+        """
+        }
+    }
+}

@@ -1,0 +1,39 @@
+# Agent Quick-Reference & Operating Manual (`ios-linux/ios-on-linux`)
+
+This repository is the **general-purpose platform and agent operating guide** for building iOS apps, running/testing iOS apps (`x86sim`), and building/signing/packaging macOS Desktop apps on free Linux (`ubuntu-24.04`) GitHub Actions runners.
+
+## 1. Fast Decision Tree for Autonomous Coding Agents
+
+1. **Consumer repo wants to build/sign/package/notarize a macOS Desktop app (`aarch64-apple-darwin` / `x86_64-apple-darwin`) on `ubuntu-24.04`:**
+   - Load [`skills/macos-build-on-linux/SKILL.md`](skills/macos-build-on-linux/SKILL.md).
+   - Use `ios-linux/ios-on-linux/actions/setup-toolchain@main` (`install_packaging_tools: 'true'` for `hfsplus`/`dmg`/`mkbom`/`hfsprogs`) + `actions/setup-apple-sdk@main` (`platform: macos`, `sdk_mode: apple-clt` with `accept_apple_clt_license: 'true'` for zero-secret full `MacOSX.sdk`, OR `sdk_mode: xcode-archive` with `secrets.XCODE_SDK_TAR_ZST_URL`; add `install_swift: 'true'` to `apple-clt` for Swift macOS targets via a Linux `swiftc`) + `actions/package-macos@main` (genuine UDIF `UDZO` `.dmg` with zero `FinderInfo` + component/product `.pkg` with `Bom`/`Scripts`/`Distribution` + Developer ID signing) + `actions/notarize-macos@main` (`rcodesign notary-submit --wait --staple`).
+   - Never rely on `sdk_mode: nosdk` for `AppKit`, `Security`, `ServiceManagement`, `ApplicationServices`, or `libbsm` — check [`docs/nosdk-coverage.json`](docs/nosdk-coverage.json) first!
+2. **Consumer repo wants to build, sign, and/or run an iOS app on `ubuntu-24.04`:**
+   - Load [`skills/ios-build-and-run-on-linux/SKILL.md`](skills/ios-build-and-run-on-linux/SKILL.md).
+   - Use `actions/setup-toolchain@main` (`install_xtool: 'true'`, `install_x86sim: 'true'`) + `actions/setup-apple-sdk@main` (`platform: ios-simulator` or `ios`, `sdk_mode: xcode-archive` with `secrets.XCODE_SDK_TAR_ZST_URL`), or call `.github/workflows/build-ios-linux.yml` and `.github/workflows/run-ios-x86sim.yml`.
+3. **Consumer repo needs initial audit & CI setup:**
+   - Load [`skills/ios-on-linux-setup/SKILL.md`](skills/ios-on-linux-setup/SKILL.md) and run `skills/ios-on-linux-setup/scripts/audit-apple-repo.py`.
+   - Install all skills into any agent workspace with:
+     ```bash
+     ./scripts/install-skills.sh --dest .agents/skills
+     ```
+4. **Contributor working on the `ios-linux/*` core toolchain (Wave M+):**
+   - Read [`docs/OPERATING_RULES.md`](docs/OPERATING_RULES.md), [`docs/CURRENT_STATE_MANIFEST.md`](docs/CURRENT_STATE_MANIFEST.md), and [`docs/NEXT_WAVES_ROADMAP.md`](docs/NEXT_WAVES_ROADMAP.md).
+
+## 2. Hard Non-Negotiable Rules
+
+1. **100% Free GitHub Actions Execution (`ubuntu-24.04`) — Zero Local Builds/Simulators:**
+   - NEVER run local `cargo build`, `swift build`, `cmake`, Docker AppImage builds, or `x86sim` simulator boots on the agent host/Mac.
+   - ALL builds, SDK extractions, AppImage publications, skill validations, and end-to-end verifications MUST execute on standard free GitHub-hosted Ubuntu runners (`ubuntu-24.04` / `ubuntu-24.04-arm`).
+   - NEVER weaken [`scripts/check-free-runner-policy.py`](scripts/check-free-runner-policy.py).
+2. **Strict `ios-linux/*` Organization Isolation:**
+   - ALL forks, PRs, releases, and bug reports stay strictly inside `ios-linux/*` (file all consumer toolchain bug reports ONLY at `https://github.com/ios-linux/ios-on-linux/issues`).
+   - NEVER file issues, comment, or push branches to external upstream repositories such as `xtool-org/xtool`.
+3. **Public Zero-Auth Toolchain Distribution:**
+   - External repositories MUST pull pinned `xtool` (`xtool-280c93a8c`) and `x86sim` (`v0.11.0-wave-l.3`) from public GitHub Releases on `ios-linux/ios-on-linux` with cryptographic `SHA256SUMS` verification — NEVER depend on org-private `ghcr.io/ios-linux/qualification-*-ci` packages in external workflows.
+4. **Honest Evidence & Licensing Hygiene:**
+   - NEVER commit or redistribute proprietary Apple SDK headers, Xcode archives, signing certificates, or private repository credentials.
+   - NEVER claim a macOS-runner build as Linux-runner `ios-on-linux` qualification evidence.
+   - Always scrub temporary SDK extracts and `.p12` signing files in `if: always()`.
+5. **Benchmarking Discipline (Core Toolchain Changes):**
+   - Evaluate `x86sim` performance changes strictly via `150s ABBA` paired benchmarks (`mtlvk-paired-ab.yml`) with `arm_b_direct_vkmtl=backboardd,Qualification` (never `all`), `mtlvk_diag=none`, matched-CPU `B - A` deltas, and a strict `0`-fault gate.

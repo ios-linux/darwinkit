@@ -1,0 +1,82 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388390087",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47388390087/artifacts/15870915608",
+  "qualification": "verified",
+  "clip_sha256": "878b84c378a90c07a4da5a24feeebbcd2be9dff46d9d1ef7213abfb2c363a282",
+  "macos": {
+    "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47377168515",
+    "artifacts": [
+      "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47377168515/artifacts/15861014530"
+    ],
+    "qualification": "verified",
+    "configuration": "Standard macOS ARM64 with Xcode 27.2 and iOS 27.2 build 24B8117",
+    "fixture_artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47377168515/artifacts/15861917233",
+    "fixture_sha256": "878b84c378a90c07a4da5a24feeebbcd2be9dff46d9d1ef7213abfb2c363a282",
+    "fixture_pixels": [
+      160,
+      120
+    ],
+    "fixture_duration_seconds": 3.066667,
+    "decoded_frames": [
+      {
+        "itemSeconds": 0,
+        "rgb": [
+          241,
+          64,
+          32
+        ],
+        "elapsedSeconds": 0.006664749999970354,
+        "color": "red"
+      },
+      {
+        "itemSeconds": 1.551162,
+        "rgb": [
+          31,
+          224,
+          63
+        ],
+        "elapsedSeconds": 1.5648719999999798,
+        "color": "green"
+      }
+    ],
+    "launch_to_observation_wall_seconds": 10,
+    "also_passed": [
+      "audio",
+      "clipboard",
+      "webKit"
+    ],
+    "screenshot": "evidence/screenshots/macos-native-h264-playback.png"
+  },
+  "ubuntu": {
+    "configuration": "xtool plus x86Sim v0.11.0, Ubuntu 24.04 x86-64, runner Mesa limited to one render thread",
+    "fixture": "video-only SwiftUI scene with AVPlayer and AVPlayerItemVideoOutput",
+    "install_seconds": 24.11,
+    "launch_to_observation_wall_seconds": 32,
+    "video": {
+      "status": "passed",
+      "frames": [
+        {
+          "itemSeconds": 0,
+          "color": "red",
+          "elapsedSeconds": 2.3380474166666545,
+          "rgb": [
+            241,
+            64,
+            32
+          ]
+        },
+        {
+          "itemSeconds": 1.558346917,
+          "color": "green",
+          "elapsedSeconds": 4.504671541666653,
+          "rgb": [
+            31,
+            224,
+            63
+          ]
+        }
+      ]
+    },
+    "screenshot": "evidence/screenshots/ubuntu-native-h264-playback.png"
+  }
+}

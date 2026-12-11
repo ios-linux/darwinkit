@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>%lld items</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>x %#@count_x@</string>
+		<key>a</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>f</string>
+			<key>many</key>
+			<string>Hello</string>
+			<key>other</key>
+			<string>%(bare) only</string>
+			<key>two</key>
+			<string>%lld files</string>
+			<key>zero</key>
+			<string>%@ has %lld</string>
+		</dict>
+		<key>b</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>lu</string>
+			<key>few</key>
+			<string>%lld files</string>
+			<key>many</key>
+			<string>%5$lld</string>
+			<key>one</key>
+			<string>%lld apples</string>
+			<key>other</key>
+			<string>%hhd/%hu/%lu</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

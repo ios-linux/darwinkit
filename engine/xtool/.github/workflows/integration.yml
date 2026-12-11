@@ -1,0 +1,39 @@
+name: Integration
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  # Replaces upstream's custom self-hosted `ubuntu-on-macos` runner with standard
+  # GitHub-hosted Ubuntu x86_64 and ARM64 runners for public CI.
+  # Full Xcode-SDK-backed Bats integration (xtool sdk install --slim + device iOS build)
+  # runs via the trusted two-job hosted workflow in ios-linux/ios-linux-qualification
+  # using encrypted ephemeral private GHCR handoff (never exposing Apple SDKs publicly).
+  integration-smoke-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.host.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Run public Linux integration smoke suite (no Apple SDK required)
+        run: |
+          ./integration-tests/run.sh --no-sdk

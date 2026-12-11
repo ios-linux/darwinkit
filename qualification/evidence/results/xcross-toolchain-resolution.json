@@ -1,0 +1,4 @@
+{
+  "build_exit": 1,
+  "observed_output": "Resolving toolchain\u2026\nResolving toolchain\nerror: Missing Darwin SDK. Install with `xcross sdk install <Xcode.xip|Xcode.app>` first.\nMissing ld64.lld. Install LLVM lld with ld64.lld support.\nxcross_exit=1\n"
+}

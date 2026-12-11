@@ -1,0 +1,9 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47360525047",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47360525047/artifacts/15854608155"
+  ],
+  "qualification": "failed",
+  "configuration": "Standard macOS ARM64 with AXe and iOS 27.2",
+  "observation": "The guest pasteboard readback and editable field focus completed. AXe did not expose the Paste item. No native paste was executed."
+}

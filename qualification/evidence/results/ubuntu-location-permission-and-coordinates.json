@@ -1,0 +1,39 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47364018231",
+  "artifacts": [
+    "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47364018231/artifacts/15854874792"
+  ],
+  "qualification": "verified",
+  "configuration": "Standard Ubuntu x86-64 with x86Sim v0.11.0, iOS 27.2 and software compositing",
+  "denied": {
+    "status": 2
+  },
+  "authorized": {
+    "status": 4
+  },
+  "coordinates": [
+    {
+      "requested": [
+        37.42,
+        -122.08
+      ],
+      "observed": {
+        "longitude": -122.08,
+        "latitude": 37.42
+      },
+      "observed_after_seconds": 0.3313
+    },
+    {
+      "requested": [
+        37.43,
+        -122.07
+      ],
+      "observed": {
+        "longitude": -122.07,
+        "latitude": 37.43
+      },
+      "observed_after_seconds": 0.8651
+    }
+  ],
+  "macos_reference_evidence": "evidence/results/macos-location-permission-and-coordinates.json"
+}

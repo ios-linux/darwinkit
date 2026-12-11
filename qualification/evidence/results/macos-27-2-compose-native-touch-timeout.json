@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47492088983",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47492088983/artifacts/15921870218",
+  "same_app_as_input_cohort": true,
+  "input_route": "AXe native touch, 110 ms scheduled contact at the verified portrait marker",
+  "tool_result": "exit 1 after Simulator Accessibility preparation deadline expired after framework loading",
+  "tool_elapsed_ms": 15333.899542,
+  "red_marker_seen": true,
+  "verified_changed_pixel": false,
+  "rotation_video": null,
+  "scope": "The Compose main recording already passed. The separate Apple Compose externally injected input and rotation clip could not be verified."
+}

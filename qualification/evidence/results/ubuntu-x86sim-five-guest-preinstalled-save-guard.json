@@ -1,0 +1,24 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47436179501",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47436179501/artifacts/15895314331",
+  "qualification": "failed",
+  "runner": "standard ubuntu-24.04 x86_64, four vCPUs",
+  "x86sim": "v0.11.0",
+  "runtime": "iOS 27.2 (24B8117)",
+  "first_device": "qualification",
+  "fresh_native_app_reinstallation_seconds": 7.56,
+  "save_seconds_before_rejection": 60.1,
+  "save_exit": 1,
+  "save_rejection": "stop the device first: it is running, starting or stopping (as simctl: Unable to save in current state: Booted)",
+  "primary_reported_running_devices_after_stop": 0,
+  "verified_native_peer_interactions": 0,
+  "next_trial": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47439340063",
+  "zram": {
+    "prepared": true,
+    "capacity_gib": 8,
+    "maximum_resident_gib": 3,
+    "used_kib_before_release": 99944,
+    "active_swap_entries_after_release": 0,
+    "cleanup_verification": "Both the zram sysfs device and its active swap entry were absent."
+  }
+}

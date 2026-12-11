@@ -1,0 +1,28 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345194115",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47345194115/artifacts/15848612589",
+  "result": "verified",
+  "source_commit": "b1c8d47",
+  "developer_tool": "x86Sim v0.11.0 xcbuild",
+  "build_variant": "Keep original targets and replace Xcode Copy Files with a shell phase for directory embedding",
+  "build_wall_seconds": 101.09,
+  "install_wall_seconds": 38.12,
+  "built_package": {
+    "host_id": "org.ioslinuxqualification.reference",
+    "extension_id": "org.ioslinuxqualification.reference.share",
+    "extension_point": "com.apple.share-services",
+    "extension_executable_bytes": 85376,
+    "extension_executable_sha256": "a15ec1c78d3063fa2b45bab7ff8f4fbe66b75ee1d68ea03e5d6c5a1081cf4bb2"
+  },
+  "installed_package": {
+    "host_id": "org.ioslinuxqualification.reference",
+    "extension_id": "org.ioslinuxqualification.reference.share",
+    "extension_point": "com.apple.share-services",
+    "extension_executable_bytes": 85376,
+    "extension_executable_sha256": "a15ec1c78d3063fa2b45bab7ff8f4fbe66b75ee1d68ea03e5d6c5a1081cf4bb2"
+  },
+  "package_metadata_and_hash_matched": true,
+  "host_pid": 4917,
+  "share_sheet_service": "com.apple.SharingUIService",
+  "screenshot": "evidence/screenshots/ubuntu-ios-27-2-share-sheet.png"
+}

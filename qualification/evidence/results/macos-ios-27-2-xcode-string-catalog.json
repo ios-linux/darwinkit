@@ -1,0 +1,24 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47476526234",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47476526234/artifacts/15914540765",
+  "qualification": "verified",
+  "host": "Standard GitHub-hosted macOS ARM64",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117), iPhone 17 Pro",
+  "build_seconds": 30.62,
+  "source_sha256": {
+    "QualificationApp.swift": "9ff910088d2a5ccd83e1c95aa822e1373ead03d789490a8c5a5c053b2862a8d3",
+    "Localizable.xcstrings": "27066517423e744651f9080b557a0fba049fa9de59415c321e19d4a22d9c5a0a",
+    "project.pbxproj": "b83f21e7d32a8d2b64971cc711a685a3ea78b172da461736a70f11630095db6d"
+  },
+  "built_and_installed_sha256": {
+    "en.lproj/Localizable.strings": "4d6a0e487cb6059b99460aa840a7b52a6532154e603d1e5365b757f08c74c05c",
+    "fr.lproj/Localizable.strings": "74a2975a01b0acb2bdae6351febaca6c7f8c044e413e43a886e5ef8b1ca39c49"
+  },
+  "installed_foundation_lookup": {
+    "en": "English catalog ready",
+    "fr": "Catalogue français prêt"
+  },
+  "screenshot": "evidence/screenshots/macos-ios-27-2-xcode-string-catalog.png",
+  "screenshot_pixels": [1206, 2622]
+}

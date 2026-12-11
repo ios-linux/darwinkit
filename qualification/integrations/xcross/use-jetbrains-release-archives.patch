@@ -1,0 +1,47 @@
+--- a/packages/xcross/lib/src/shared/compose/compose_setup_options.dart
++++ b/packages/xcross/lib/src/shared/compose/compose_setup_options.dart
+@@ -4,8 +4,8 @@
+ import 'package:xcross/src/shared/compose/compose_host.dart';
+ 
+ @internal
+-const kotlinNativeMavenBase =
+-    'https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-native-prebuilt';
++const kotlinNativeReleaseBase =
++    'https://github.com/JetBrains/kotlin/releases/download';
+ 
+ @internal
+ final class ComposeSetupOptions<T extends PlatformHostInterface> {
+@@ -66,11 +66,11 @@
+       ),
+       konanCache: p.join(cacheRoot, 'cache'),
+       hostArchiveUrl:
+-          '$kotlinNativeMavenBase/$version/${host.hostArtifact(version)}',
++          '$kotlinNativeReleaseBase/v$version/${host.hostArtifact(version)}',
+       overlayArchiveUrl: host
+           .installationArtifacts(version)
+           .skip(1)
+-          .map((artifact) => '$kotlinNativeMavenBase/$version/$artifact')
++          .map((artifact) => '$kotlinNativeReleaseBase/v$version/$artifact')
+           .firstOrNull,
+       hostArchiveSha256: _sha256ByArtifact[host.hostArtifact(version)],
+       overlayArchiveSha256:
+@@ -105,6 +105,18 @@
+     'kotlin-native-prebuilt-2.4.20-macos-x86_64.tar.gz':
+         'eecb7ecd392c092fca216602d468a49d4a820aaab480109d2c9ee104a9d97de3',
+     'kotlin-native-prebuilt-2.4.20-macos-aarch64.tar.gz':
+         'b70d4fd2855fdb054fc9604beaa7de83c18d786454ae948de72a226e81f07dc8',
++    'kotlin-native-prebuilt-2.4.10-linux-x86_64.tar.gz':
++        'c9e356e8518144f275f1514cfe38b07db949f93e47e054832b8974fff1fd33e0',
++    'kotlin-native-prebuilt-2.4.10-macos-x86_64.tar.gz':
++        '7bfda60c2a4ce859fc85011ea2c3229961b1eb40e9cc0b6b85fee885f23973cb',
++    'kotlin-native-prebuilt-2.4.10-macos-aarch64.tar.gz':
++        '55ded039bb56a69aec9df354a92b42df9e916104e3c53d8d9852d9cc6617ed9d',
++    'kotlin-native-prebuilt-2.4.21-linux-x86_64.tar.gz':
++        '4935d8c8da90a2d2a8ff51da7d2c264c0d6026e1d35a8f169e218d9209965678',
++    'kotlin-native-prebuilt-2.4.21-macos-x86_64.tar.gz':
++        '741799f163ad240f7fe54fae5334490c5a8a8fca9b9e9d39495db497b4f1763c',
++    'kotlin-native-prebuilt-2.4.21-macos-aarch64.tar.gz':
++        'bf4edb526d91e17d0862102f69250525d788e79011f86c2c64362749adf260ae',
+   };
+ 
+

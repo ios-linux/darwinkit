@@ -1,0 +1,207 @@
+name: Qualify original iOS hosts on Ubuntu
+on:
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: JSON array of pinned applications
+        type: string
+        required: true
+        default: '["veyra","parlor","nativecmpkit","passvault","kirabot"]'
+      phase:
+        type: choice
+        description: Build framework, simulator host app, or arm64 iPhoneOS Release IPA
+        options: [framework, app, device-ipa]
+        default: app
+      xtool_image:
+        type: string
+        description: Qualification xtool GHCR tag or digest
+        default: ghcr.io/ios-linux/qualification-xtool-ci:main
+      x86sim_image:
+        type: string
+        description: Qualification x86sim GHCR tag or digest
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+  workflow_call:
+    inputs:
+      apps:
+        description: JSON array of pinned applications
+        type: string
+        required: true
+      phase:
+        description: Build framework or complete original host
+        type: string
+        default: app
+      xtool_image:
+        type: string
+        default: ghcr.io/ios-linux/qualification-xtool-ci:main
+      x86sim_image:
+        type: string
+        default: ghcr.io/ios-linux/qualification-x86sim-ci:main
+    secrets:
+      QUALIFICATION_COMPONENT_AGE_IDENTITY:
+        required: true
+    outputs:
+      producer_sha:
+        description: Qualification workflow revision used to build the selected apps
+        value: ${{ jobs.select.outputs.producer_sha }}
+permissions: {}
+jobs:
+  select:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      apps: ${{ steps.matrix.outputs.apps }}
+      gradle_versions: ${{ steps.matrix.outputs.gradle_versions }}
+      kotlin_versions: ${{ steps.matrix.outputs.kotlin_versions }}
+      producer_sha: ${{ steps.matrix.outputs.producer_sha }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - id: matrix
+        env:
+          APPS: ${{ inputs.apps }}
+          PHASE: ${{ inputs.phase }}
+        run: |
+          set -euo pipefail
+          [[ "$PHASE" == app || "$PHASE" == framework || "$PHASE" == device-ipa ]]
+          apps=$(jq -ce 'select(type=="array" and length>0 and length<=5 and length==(unique|length) and all(.[]; . as $app | ["veyra","parlor","nativecmpkit","passvault","kirabot"] | index($app)!=null))' <<<"$APPS")
+          pins=$(jq -r '.[]' <<<"$apps" | while read -r app; do
+            source "integrations/option-a/$app/pin.env"
+            jq -cn --arg app "$app" --arg gradle "$GRADLE_VERSION" --arg kotlin "$KOTLIN_VERSION" \
+              '{app: $app, gradle: $gradle, kotlin: $kotlin}'
+          done | jq -cs .)
+          printf 'apps=%s\ngradle_versions=%s\nkotlin_versions=%s\nproducer_sha=%s\n' \
+            "$pins" "$(jq -c 'map(.gradle) | unique' <<<"$pins")" \
+            "$(jq -c 'map(.kotlin) | unique' <<<"$pins")" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+  seed-public-tools:
+    needs: select
+    uses: ./.github/workflows/cache-public-tool-inputs.yml
+    permissions:
+      contents: read
+    with:
+      gradle_versions: ${{ needs.select.outputs.gradle_versions }}
+      kotlin_versions: ${{ needs.select.outputs.kotlin_versions }}
+  qualify:
+    needs: [select, seed-public-tools]
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.apps) }}
+    env:
+      APP: ${{ matrix.app }}
+      PHASE: ${{ inputs.phase }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/x86sim
+          ref: e11e03e41dfecf069e951119f25bdf472d0e645f
+          sparse-checkout: |
+            ci
+            tools/dev/actool
+          path: .deps/x86sim
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+      - name: Prepare Linux compilers
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          bash scripts/setup/darwin-llvm.sh
+          sudo apt-get install -y --no-install-recommends squashfs-tools python3-yaml python3-pil nasm libssl-dev libxml2-dev zstd
+          bash scripts/setup/swift-linux.sh
+      - name: Restore the pinned public Gradle distribution
+        id: gradle-archive
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: gradle-${{ matrix.gradle }}
+      - name: Restore public Konan host archives
+        id: konan-host
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: konan-linux-x64
+      - name: Restore the pinned public Kotlin/Native release archives
+        id: kotlin-release
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: kotlin-${{ matrix.kotlin }}
+      - name: Provision cached native tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_IMAGE: ${{ inputs.xtool_image }}
+          X86SIM_IMAGE: ${{ inputs.x86sim_image }}
+        run: bash integrations/option-a/provision.sh
+      - name: Build and inspect in disposable private storage
+        env:
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          GRADLE_INPUTS: ${{ steps.gradle-archive.outputs.directory }}
+          KONAN_HOST_INPUTS: ${{ steps.konan-host.outputs.directory }}
+          KOTLIN_RELEASE_ARCHIVES: ${{ steps.kotlin-release.outputs.directory }}
+        run: bash integrations/option-a/qualify.sh
+      - name: Inspect runner memory after a job failure
+        if: failure()
+        run: |
+          for crash in "$RUNNER_TEMP"/"$APP"-link-*.log; do
+            if [[ -f $crash ]]; then
+              # Avoid command lines, environment variables and full crash dumps.
+              grep -m1 -E '^#  (SIG[A-Z]+|Internal Error|Out of Memory Error)' "$crash" || true
+              grep -A1 -m1 '^# Problematic frame:' "$crash" || true
+            fi
+          done
+          free -h
+          swapon --show
+          df -h "$RUNNER_TEMP"
+          sudo journalctl -k -b --no-pager --grep='Out of memory|oom-kill|Killed process' || true
+      - name: Upload the simulator app handoff
+        if: inputs.phase == 'app'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.app }}-ubuntu-sim-app
+          path: |
+            ${{ runner.temp }}/option-a-export/simulator-app.tar
+            ${{ runner.temp }}/option-a-export/app.sha256
+            ${{ runner.temp }}/option-a-export/build-receipt.json
+            ${{ runner.temp }}/option-a-export/sqlite3mc-link.json
+            ${{ runner.temp }}/option-a-export/kira-cipher-probe
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Upload the arm64 iPhoneOS Release IPA handoff
+        if: inputs.phase == 'device-ipa'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ matrix.app }}-ubuntu-device-ipa
+          path: |
+            ${{ runner.temp }}/option-a-export/device-release.ipa
+            ${{ runner.temp }}/option-a-export/ipa.sha256
+            ${{ runner.temp }}/option-a-export/build-receipt.json
+            ${{ runner.temp }}/option-a-export/dsym-manifest.json
+            ${{ runner.temp }}/option-a-export/sqlite3mc-link.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+      - name: Upload the framework receipt
+        if: inputs.phase == 'framework'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: option-a-${{ matrix.app }}-framework
+          path: ${{ runner.temp }}/option-a-export/receipt.json
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true

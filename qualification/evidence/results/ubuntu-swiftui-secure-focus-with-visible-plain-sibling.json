@@ -1,0 +1,34 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473100040",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47473100040/artifacts/15913059831",
+  "qualification": "partial",
+  "host": "Standard GitHub Actions Ubuntu 24.04 x86-64",
+  "runtime": "x86Sim v0.11.0 and iOS 27.2 build 24B8117 with software compositing",
+  "focused_native_state": {
+    "native_app_identity_verified_on_focus_connection": true,
+    "native_before_text_input": false,
+    "native_focused_kind": "securefield",
+    "tap_to_native_focus_ms": 4743.46,
+    "native_value_is_masked": true,
+    "seeded_utf8_byte_count": 20,
+    "authenticated_tree_value_absent": true,
+    "authenticated_password_nodes_after_focus": 1
+  },
+  "unfocused_initial_state": {
+    "backend": "ios_x86sim",
+    "configured_identifier_override": false,
+    "redacted_fields": 0,
+    "app_owned_unclassified_candidates": 1,
+    "synthetic_value_exposed": false
+  },
+  "functional_checks": {
+    "identifier_override": false,
+    "secure_authenticated_password_nodes": 1,
+    "secure_authenticated_label_value_and_identifier_redacted": true,
+    "secure_text_insertion_exit_status": 422,
+    "plain_synthetic_text_preserved": true,
+    "plain_focus_verified": false,
+    "synthetic_secure_value_exposed": false
+  },
+  "next_action_failure": "The separate element.click request on the plain sibling returned HTTP 422 (element_not_actionable)."
+}

@@ -1,0 +1,42 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344458112",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47344458112/artifacts/15846727570",
+  "result": "verified",
+  "scope": "Synthetic CLI boundary with the pinned v0.11.0 application-state envelope",
+  "versioned_schema_source": "https://github.com/x86sim/x86sim/blob/fad3d771930c05f526d7c92d43740f1eb3d3cb24/docs/schema/app-state.json",
+  "app_state": {
+    "initial": {
+      "id": "org.ioslinuxqualification.reference",
+      "installed": true,
+      "running": true,
+      "process_ids": [
+        121
+      ]
+    },
+    "stopped": {
+      "id": "org.ioslinuxqualification.reference",
+      "installed": true,
+      "running": false,
+      "process_ids": []
+    },
+    "restarted": {
+      "id": "org.ioslinuxqualification.reference",
+      "installed": true,
+      "running": true,
+      "process_ids": [
+        248
+      ]
+    }
+  },
+  "missing_element": {
+    "http": 404,
+    "code": "element_not_found",
+    "wall_seconds": 1.238
+  },
+  "cancelled_wait": {
+    "http": 410,
+    "code": "session_ended",
+    "seconds_after_stop": 0.391
+  },
+  "ledger_state_at_cancel": "running"
+}

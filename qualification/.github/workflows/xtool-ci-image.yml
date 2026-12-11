@@ -1,0 +1,133 @@
+name: Build & publish cached ios-linux/xtool CI AppImage
+
+on:
+  workflow_dispatch:
+    inputs:
+      xtool_ref:
+        description: Branch, tag, or commit SHA of ios-linux/xtool to package
+        type: string
+        default: main
+      tag:
+        description: OCI tag under ghcr.io/ios-linux/qualification-xtool-ci
+        type: string
+        default: main
+
+concurrency:
+  group: xtool-ci-image-${{ inputs.tag || 'main' }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build-appimage:
+    if: github.repository == 'ios-linux/ios-linux-qualification' && github.ref == 'refs/heads/main'
+    name: Build xtool AppImage (${{ inputs.xtool_ref || 'main' }} -> :${{ inputs.tag || 'main' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          repository: ios-linux/xtool
+          ref: ${{ inputs.xtool_ref || 'main' }}
+          path: xtool-src
+          persist-credentials: false
+
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Restore public xtool SwiftPM Git repositories
+        id: swiftpm
+        uses: actions/cache/restore@v4
+        with:
+          path: xtool-src/.build/linux/repositories
+          key: xtool-swiftpm-repos-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtool-src/Package.resolved', 'xtool-src/Package.swift', 'xtool-src/Dockerfile', 'xtool-src/docker-compose.yml') }}
+
+      - name: Build the xtool Linux container
+        working-directory: xtool-src
+        run: |
+          mkdir -p .build/linux
+          docker compose build xtool
+
+      - name: Seed public SwiftPM repositories without packaging credentials
+        id: seed-swiftpm
+        continue-on-error: true
+        if: steps.swiftpm.outputs.cache-hit != 'true'
+        working-directory: xtool-src
+        run: |
+          docker compose run --rm -e XTL_CI=1 xtool \
+            swift package --only-use-versions-from-resolved-file resolve
+          repositories=.build/linux/repositories
+          [[ -d "$repositories" && ! -L "$repositories" ]]
+          sudo chown -hR "$(id -u):$(id -g)" "$repositories"
+          chmod -R u+rwX "$repositories"
+
+      - name: Save public xtool SwiftPM Git repositories
+        if: steps.seed-swiftpm.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: xtool-src/.build/linux/repositories
+          key: ${{ steps.swiftpm.outputs.cache-primary-key }}
+
+      - name: Build xtool x86_64 AppImage
+        id: build
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || 'main' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]
+          start_epoch=$(date +%s)
+          rev=$(git -C xtool-src rev-parse HEAD)
+          short_rev=$(git -C xtool-src rev-parse --short=12 HEAD)
+          printf 'rev=%s\nshort_rev=%s\n' "$rev" "$short_rev" >> "$GITHUB_OUTPUT"
+          curl_home=$(mktemp -d "$RUNNER_TEMP/xtool-curl.XXXXXX")
+          chmod 700 "$curl_home"
+          trap 'rm -rf "$curl_home"' EXIT
+          printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" > "$curl_home/.curlrc"
+          chmod 600 "$curl_home/.curlrc"
+          cd xtool-src
+          if [[ -d .build/linux/repositories && ! -L .build/linux/repositories ]]; then
+            sudo chown -hR 0:0 .build/linux/repositories
+          fi
+          docker compose run \
+            -v "$curl_home:/tmp/curl-auth:ro" \
+            -e CURL_HOME=/tmp/curl-auth \
+            -e XTOOL_VERSION="ios-linux-${short_rev}" \
+            -e XTL_CI=1 \
+            --rm xtool Linux/build.sh
+          rm -rf "$curl_home"
+          trap - EXIT
+          end_epoch=$(date +%s)
+          printf 'build_seconds=%d\n' "$((end_epoch - start_epoch))"
+          test -s Linux/packages/xtool-x86_64.AppImage
+
+      - name: Push checksum-verified AppImage to GHCR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || 'main' }}
+          REV: ${{ steps.build.outputs.rev }}
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d "$RUNNER_TEMP/xtool-oci.XXXXXX")
+          trap 'rm -rf "$out"' EXIT
+          cp xtool-src/Linux/packages/xtool-x86_64.AppImage "$out/"
+          cd "$out"
+          sha256sum xtool-x86_64.AppImage > SHA256SUMS
+          cat SHA256SUMS
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'oras logout ghcr.io || true; rm -rf "$out"' EXIT
+          ref="ghcr.io/ios-linux/qualification-xtool-ci:${TAG}"
+          oras push "$ref" \
+            --artifact-type application/vnd.ios-linux.xtool.appimage.v1 \
+            --annotation "org.opencontainers.image.revision=${REV}" \
+            --annotation "org.opencontainers.image.source=https://github.com/ios-linux/xtool" \
+            xtool-x86_64.AppImage:application/octet-stream \
+            SHA256SUMS:text/plain
+          digest=$(oras resolve "$ref")
+          printf 'published_xtool_ref=ghcr.io/ios-linux/qualification-xtool-ci@%s\n' "$digest"

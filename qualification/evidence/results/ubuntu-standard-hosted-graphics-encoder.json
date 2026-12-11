@@ -1,0 +1,13 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486973304",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47486973304/artifacts/15918123973",
+  "runner": "ubuntu-24.04 x86-64",
+  "ffmpeg_advertised_h264_nvenc": true,
+  "nvenc_exit": 255,
+  "nvenc_error": "Cannot load libcuda.so.1",
+  "cpu_encoder": "libx264",
+  "cpu_codec": "h264",
+  "expected_encoded_frames": 60,
+  "actual_encoded_frames": 60,
+  "scope": "One-second FFmpeg test source. Simulator recording throughput and frame cadence require the guest runs."
+}

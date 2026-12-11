@@ -1,0 +1,21 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47433928548",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47433928548/artifacts/15894092060",
+  "qualification": "failed",
+  "runner": "standard ubuntu-24.04 x86-64, four vCPUs",
+  "x86sim": "v0.11.0",
+  "darling": "system",
+  "runtime": "iOS 27.2, build 24B8117, iPhone 17 Pro",
+  "standalone_preparation_seconds": 524.52,
+  "saved_base": "ci-base",
+  "temporary_paths_deleted": 7,
+  "load_before_composite": 6.25,
+  "composite_admission_cap": 8.0,
+  "composite_version_input": "installed",
+  "composite_exit": 126,
+  "failure": "Too many levels of symbolic links",
+  "source_explanation": "cmd_install uses command -v x86sim from a script defining an x86sim shell function. Its bare x86sim result points the link at itself.",
+  "pool_outputs": false,
+  "native_app_test_executed": false,
+  "next_trial": "Pass the checksummed AppImage to the composite after the same preparation and admission wait."
+}

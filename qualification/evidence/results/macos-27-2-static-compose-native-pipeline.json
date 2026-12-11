@@ -1,0 +1,22 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47419090254",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47419090254/artifacts/15888461174",
+  "qualification": "verified",
+  "host": "standard GitHub Actions macOS ARM64",
+  "runtime": "iOS 27.2 build 24B8117",
+  "xcode_build": "27B52",
+  "fixture_source_manifest_sha256": "4aa707bcda6d7e498a7a5e5ca7ad1262d488005e64672bee4a2a3a6c224f0736",
+  "gradle_framework_seconds": 299.09,
+  "boot_seconds": 134,
+  "install_seconds": 163,
+  "launch_to_startup_marker_seconds": 114,
+  "native_counter": [42, 43],
+  "authenticated_tap_response_seconds": 10.6934,
+  "tap_to_verified_tree_and_frame_seconds": 27.2059,
+  "background_matches_before_of_400": 339,
+  "background_matches_after_of_400": 337,
+  "forced_native_observations": 15,
+  "median_forced_observation_seconds": 1.4806,
+  "slowest_forced_observation_seconds": 11.3789,
+  "hosted_job_occupancy_seconds": 966
+}

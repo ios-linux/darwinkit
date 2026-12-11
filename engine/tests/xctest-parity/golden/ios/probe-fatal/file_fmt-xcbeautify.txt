@@ -1,0 +1,20 @@
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+    ✔ GatedTests testAfterGated] (<T> seconds)
+    ✔ GatedTests testCrash] (<T> seconds)
+[x] <DATE> Probe[<PID>:<TID>] ProbeTests/XCTestAPIProbe.swift:416: Fatal error: probe fatal error
+[x] ProbeTests/XCTestAPIProbe.swift:416: Fatal error: probe fatal error
+Test Suite 'Selected tests' started at <DATE>.
+Test Suite 'ProbeTests.xctest' started at <DATE>.
+Test Suite 'GatedTests' started at <DATE>.
+    ✔ GatedTests testFlaky] (<T> seconds)
+    ✔ GatedTests testHang] (<T> seconds)
+Test Suite 'GatedTests' passed at <DATE>.
+Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'ProbeTests.xctest' passed at <DATE>.
+Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test Suite 'Selected tests' passed at <DATE>.
+Executed 2 tests, with 0 failures (0 unexpected) in <T> (<T>) seconds
+Test session results: <W>/R.xcresult
+Testing started

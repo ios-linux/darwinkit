@@ -1,0 +1,44 @@
+name: Ubuntu Compose rendering and input control
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Build original KMP source and drive the live Compose window
+        shell: bash
+        run: |
+          export COMPOSE_EVIDENCE="$RUNNER_TEMP/compose-control"
+          mkdir -p "$COMPOSE_EVIDENCE"
+          exec > >(tee "$COMPOSE_EVIDENCE/build.log") 2>&1
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          printf 'commit=%s\nimage=%s\n' "$GITHUB_SHA" "${ImageVersion:-unknown}"
+          java -version
+          command -v xvfb-run
+          if ! command -v openbox >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends openbox
+          fi
+          export SKIKO_RENDER_API=SOFTWARE
+          archive="$RUNNER_TEMP/gradle.zip"
+          curl -fsSL --retry 2 --max-time 150 https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -o "$archive"
+          printf '%s  %s\n' bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531 "$archive" | sha256sum -c
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          /usr/bin/time -v xvfb-run -a -s '-screen 0 1024x768x24' \
+            bash -c 'openbox & until xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; do sleep 0.2; done; exec "$@"' _             "$RUNNER_TEMP/gradle-8.14.3/bin/gradle" --project-dir fixtures/compose --no-daemon --max-workers=2 --console=plain :shared:run
+          test -s "$COMPOSE_EVIDENCE/before.png"
+          test -s "$COMPOSE_EVIDENCE/after.png"
+          cat "$COMPOSE_EVIDENCE/interaction.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: compose-desktop-control
+          path: ${{ runner.temp }}/compose-control
+          if-no-files-found: error

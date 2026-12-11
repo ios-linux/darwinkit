@@ -1,0 +1,70 @@
+{
+  "run": "47323464290",
+  "source_commit": "30d23b1db3436d47dea3b68bb05b7102e1d47c8f",
+  "result": "partial",
+  "x86sim": "0.11.0",
+  "ios": "27.2 (24B8117)",
+  "distinct_standard_ubuntu_runners": 3,
+  "ready": [
+    {
+      "slot": 1,
+      "runner_hash": "284711398f126af4550699dbbd6890f55b413c0c8cfb578b2521ecd0cc62be6b",
+      "source_hash": "89c7cc7c2c6207d7097b925577847e7ab1e663e24040330b210b72bc1d1e60c2",
+      "guest_ready_at": "2026-12-04T11:25:43Z",
+      "fixture_state": "native-ready"
+    },
+    {
+      "slot": 2,
+      "runner_hash": "ce92aaa8f1287ff8fc36c9fe46c264d05884fff643d6515b5163950d9aed7408",
+      "source_hash": "89c7cc7c2c6207d7097b925577847e7ab1e663e24040330b210b72bc1d1e60c2",
+      "guest_ready_at": "2026-12-04T11:32:03Z",
+      "fixture_state": "native-ready"
+    },
+    {
+      "slot": 3,
+      "runner_hash": "32b4c4e35302c62226e82bb0c3466b8ca441fee8a537930eaade337c8b886f5b",
+      "source_hash": "89c7cc7c2c6207d7097b925577847e7ab1e663e24040330b210b72bc1d1e60c2",
+      "guest_ready_at": "2026-12-04T11:28:45Z",
+      "fixture_state": "native-ready"
+    }
+  ],
+  "readiness_skew_seconds": 380.0,
+  "common_earliest_action_utc": "2026-12-04T11:33:43+00:00",
+  "passing_intervals": [
+    {
+      "slot": 1,
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47323464290/artifacts/15835179333",
+      "earliest_start_utc": "2026-12-04T11:33:43+00:00",
+      "started_utc": "2026-12-04T11:33:43.047257+00:00",
+      "finished_utc": "2026-12-04T11:33:43.397219+00:00",
+      "tap_seconds": 0.24,
+      "screenshot_seconds": 0.1094
+    },
+    {
+      "slot": 2,
+      "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47323464290/artifacts/15837820364",
+      "earliest_start_utc": "2026-12-04T11:33:43+00:00",
+      "started_utc": "2026-12-04T11:33:45.335619+00:00",
+      "finished_utc": "2026-12-04T11:33:48.707278+00:00",
+      "tap_seconds": 2.873,
+      "screenshot_seconds": 0.4977
+    }
+  ],
+  "passing_interval_overlap_seconds": 0,
+  "passing_interval_start_skew_seconds": 2.288362,
+  "failed_slot": {
+    "slot": 3,
+    "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47323464290/artifacts/15835204409",
+    "registered_foreground_count": 0,
+    "authenticated_preflight_count": 0,
+    "last_exit": "SIGKILL",
+    "last_exit_utc": "2026-12-04T11:32:33.229746+00:00",
+    "seconds_before_earliest_action": 69.770254,
+    "failure_foreground_bundles": [
+      "com.apple.springboard"
+    ],
+    "failure_state": "installed, not running",
+    "kill_sender": null
+  },
+  "recovery_trial": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47327350380"
+}

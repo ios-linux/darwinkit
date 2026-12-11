@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<model type="com.apple.IDECoreDataModeler.DataModel" documentVersion="1.0" lastSavedToolsVersion="22757" systemVersion="23C71" minimumToolsVersion="Automatic" sourceLanguage="Swift" userDefinedModelVersionIdentifier="v2">
+<entity name="E" representedClassName="E" syncable="YES" codeGenerationType="class">
+<attribute name="s" optional="YES" attributeType="String"/>
+<attribute name="n" attributeType="Integer 64" defaultValueString="7" usesScalarValueType="YES"/>
+<attribute name="when" attributeType="Date" defaultDateTimeInterval="631123200" usesScalarValueType="NO"/>
+<attribute name="blob" optional="YES" attributeType="Binary" allowsExternalBinaryDataStorage="YES"/>
+<attribute name="tf" optional="YES" attributeType="Transformable" customClassName="NSData" valueTransformerName="X"/>
+<attribute name="tf2" optional="YES" attributeType="Transformable"/>
+<attribute name="d" attributeType="Decimal" defaultValueString="-12.3400"/>
+<attribute name="d2" attributeType="Decimal" defaultValueString="0"/>
+<attribute name="f" attributeType="Float" defaultValueString="1.5" usesScalarValueType="YES"/>
+<attribute name="db" attributeType="Double" defaultValueString="1e-7"/>
+<attribute name="b" attributeType="Boolean" defaultValueString="YES" usesScalarValueType="YES"/>
+<attribute name="b2" attributeType="Boolean" defaultValueString="NO"/>
+<attribute name="i16" optional="YES" attributeType="Integer 16" defaultValueString="-3" usesScalarValueType="YES"/>
+<attribute name="u" optional="YES" attributeType="UUID" transient="YES"/>
+<attribute name="url" optional="YES" attributeType="URI" elementID="oldURL"/>
+<relationship name="kids" toMany="YES" deletionRule="Cascade" destinationEntity="K" inverseName="parent" inverseEntity="K" ordered="YES"/>
+<relationship name="loose" optional="YES" toMany="YES" deletionRule="Deny" destinationEntity="K"/>
+<userInfo><entry key="a" value="1"/><entry key="b" value="2"/></userInfo>
+<uniquenessConstraints><uniquenessConstraint><constraint value="s"/><constraint value="n"/></uniquenessConstraint></uniquenessConstraints>
+<fetchIndex name="byS"><fetchIndexElement property="s" type="Binary" order="ascending"/></fetchIndex>
+<fetchIndex name="byBoth"><fetchIndexElement property="s" type="Binary" order="descending"/><fetchIndexElement property="n" type="Binary" order="ascending"/></fetchIndex>
+</entity>
+<entity name="K" representedClassName=".K" syncable="YES" parentEntity="E" codeGenerationType="category" isAbstract="YES" versionHashModifier="v2">
+<relationship name="parent" optional="YES" maxCount="1" deletionRule="Nullify" destinationEntity="E" inverseName="kids" inverseEntity="E"/>
+</entity>
+<entity name="M" syncable="YES">
+<attribute name="x" optional="YES" attributeType="String" defaultValueString="it's &quot;q&quot;"/>
+</entity>
+<configuration name="C1"><memberEntity name="E"/><memberEntity name="M"/></configuration>
+<configuration name="C2"><memberEntity name="K"/></configuration>
+<fetchRequest name="q" entity="E" predicateString="s == $S AND n &gt; 1"/>
+<fetchRequest name="q2" entity="E" predicateString="NOT (s != 'a\'b' OR n &lt;= -2.5) AND b == YES AND u == nil"/>
+<fetchRequest name="q3" entity="M" predicateString="x &gt;= 3 OR x &lt; 4 OR x == FALSE"/>
+</model>

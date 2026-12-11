@@ -1,0 +1,17 @@
+{
+  "run": "47330982756",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47330982756/artifacts/15841060223",
+  "result": "verified",
+  "source_commit": "6009f90088623f1d3526e20d691e4d57e6c694ff",
+  "x86sim": "0.11.0",
+  "ios": "27.2 (24B8117)",
+  "runner": "GitHub-hosted standard Ubuntu 24.04 x86-64",
+  "recording": "evidence/screenshots/ui-test-actions-ios-counter-recording.gif",
+  "frames": 6,
+  "bytes": 5577,
+  "partial": false,
+  "download": "/v2/recording",
+  "encoded_distinct_frames": 2,
+  "unauthenticated_download_denied": true,
+  "before_and_after_counter_frames_verified": true
+}

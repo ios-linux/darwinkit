@@ -1,0 +1,80 @@
+name: Ubuntu xtool Apple SDK build
+on:
+  workflow_dispatch:
+    inputs:
+      sdk_input:
+        description: Reuse the encrypted SDK store or explicitly test cold XIP intake on Ubuntu
+        type: choice
+        options: [registry, xip]
+        default: registry
+permissions:
+  contents: read
+  packages: read
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        if: inputs.sdk_input == 'registry'
+        with:
+          version: 1.4.0
+      - name: Stage the verified SDK from the encrypted store
+        if: inputs.sdk_input == 'registry'
+        shell: bash
+        env:
+          SDK_INPUT: registry
+          PACKAGE_REGISTRY_REF: ${{ vars.QUALIFICATION_COMPONENT_REGISTRY_REF }}
+          PACKAGE_AGE_IDENTITY: ${{ secrets.QUALIFICATION_COMPONENT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          evidence="$RUNNER_TEMP/apple-build-evidence"
+          mkdir -p "$evidence"
+          bash scripts/setup/stage-hosted-xcode-sdk.sh 2>&1 | tee "$evidence/sdk-input.txt"
+      - name: Fetch the authorized archive onto the ephemeral runner
+        if: inputs.sdk_input == 'xip'
+        env:
+          XCODE_XIP_URL: ${{ secrets.XCODE_XIP_URL }}
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/apple-build-evidence"
+          mkdir -p "$evidence"
+          if [[ -z "$XCODE_XIP_URL" ]]; then
+            echo 'XCODE_XIP_URL is missing' | tee "$evidence/input.txt"
+            exit 1
+          fi
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /mnt/qualification
+          archive=/mnt/qualification/Xcode.xip
+          trap 'if (( $? != 0 )); then rm -f -- "$archive"; fi' EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          df -h /mnt | tee "$evidence/capacity.txt"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --max-time 900 --output "$archive" --url "$XCODE_XIP_URL"
+          if [[ "$(head -c 4 "$archive")" != 'xar!' ]]; then
+            echo 'Download did not return a XAR/XIP archive. Check the URL and authentication.' >&2
+            exit 1
+          fi
+          stat -c 'archive_bytes=%s' "$archive" | tee "$evidence/archive-size.txt"
+          sha256sum "$archive" | tee "$evidence/archive-sha256.txt"
+      - name: Run the documented build pipeline
+        shell: bash
+        env:
+          SDK_INPUT: ${{ inputs.sdk_input }}
+        run: bash scripts/qualification/linux-apple-sdk-build.sh
+      - name: Remove private Xcode archive and installed SDKs
+        if: always()
+        shell: bash
+        run: |
+          sudo -n rm -rf --one-file-system -- /mnt/qualification
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: apple-build-evidence-xtool
+          path: ${{ runner.temp }}/apple-build-evidence
+          if-no-files-found: error
+          retention-days: 14

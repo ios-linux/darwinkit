@@ -1,0 +1,1 @@
+[{"attachments":[{"configurationName":"Test Scheme Action","deviceId":"<VAR>","deviceName":"xctp-iphone","exportedFileName":"<UUID>.ips","isAssociatedWithFailure":true,"suggestedHumanReadableName":"Crash Log <DATE>.ips","timestamp":"<T>"}],"testIdentifier":"GatedTests/testFatalError()","testIdentifierURL":"test://com.apple.xcode/Probe/ProbeTests/GatedTests/testFatalError"}]

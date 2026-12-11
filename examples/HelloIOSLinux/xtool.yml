@@ -1,0 +1,6 @@
+version: 1
+bundleID: org.ioslinux.hello-ios-linux
+product: HelloIOSLinux
+infoPath: Resources/Info.plist
+resources:
+  - Resources/Assets.xcassets

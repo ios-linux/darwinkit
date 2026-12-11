@@ -1,0 +1,11 @@
+{
+  "run": "47293580533",
+  "runner": "GitHub-hosted macOS ARM64 xcode-27",
+  "xcode": "27.2 (27B52)",
+  "runtime": "iOS 27.2 (24B8117)",
+  "compiler_option": "kotlin.native.binary.sourceInfoType=noop",
+  "binary": { "arch": "arm64", "platform": "iOS Simulator", "sdk": "26.0", "minimum_os": "14.0" },
+  "build_seconds": 221.85,
+  "positive": { "exit": 0, "passed": 2, "command_wall_seconds": 14.07 },
+  "negative": { "exit": 1, "failed": 1, "command_wall_seconds": 2.56 }
+}

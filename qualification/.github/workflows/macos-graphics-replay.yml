@@ -1,0 +1,51 @@
+name: Replay a source-matched Apple graphics scene
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Run ID containing the original synthetic app archive
+        required: true
+        type: string
+      scenes:
+        description: Record all scenes on separate runner jobs or replay one scene
+        required: true
+        type: choice
+        options: [all, compose, swiftui, uikit, input, orientation, orientation-compose]
+        default: all
+permissions:
+  actions: read
+  contents: read
+jobs:
+  apple-graphics:
+    runs-on: xcode-27
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        scene: ${{ fromJSON(inputs.scenes == 'all' && '["compose","swiftui","uikit"]' || format('["{0}"]', inputs.scenes)) }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      GRAPHICS_MODE: ${{ matrix.scene == 'orientation-compose' && 'compose' || matrix.scene }}
+      GRAPHICS_INPUT_TRIAL: ${{ matrix.scene == 'input' || startsWith(matrix.scene, 'orientation') }}
+      GRAPHICS_ROTATION_VIDEO: ${{ startsWith(matrix.scene, 'orientation') }}
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Fetch the original synthetic fixture and run the Apple reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ inputs.source_run }}
+        shell: bash
+        run: |
+          [[ "$SOURCE_RUN" =~ ^[0-9]+$ ]]
+          xcodebuild -version | grep -Fx 'Build version 27B52'
+          gh run download "$SOURCE_RUN" --name synthetic-compose-simulator-fixture --dir "$RUNNER_TEMP/graphics-fixture"
+          bash scripts/qualification/hosted-graphics.sh macos "$RUNNER_TEMP/graphics" "$RUNNER_TEMP/graphics-fixture"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: macos-graphics-observations-${{ matrix.scene }}
+          path: ${{ runner.temp }}/graphics
+          if-no-files-found: warn
+          retention-days: 30

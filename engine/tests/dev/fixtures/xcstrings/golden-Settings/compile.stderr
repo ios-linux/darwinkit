@@ -1,0 +1,5 @@
+xcstrings/Settings.xcstrings: error: Plural case cannot be further varied (de: 100%%|==|plural.zero)
+xcstrings/Settings.xcstrings: error: Plural variation requires referencing the number in the string. To maintain grammatical correctness for strings that do not reference the number of items, use separate top-level strings for one and greater than one. (de: 100%%)
+xcstrings/Settings.xcstrings: error: Plural case cannot be further varied (en: %lld items|==|plural.few)
+xcstrings/Settings.xcstrings: error: Plural case cannot be further varied (en: 100%%|==|plural.two)
+xcstrings/Settings.xcstrings: error: Cannot reference substitution 'count_x' from here because it is not a plain string or plural variation (fr: quote"key)

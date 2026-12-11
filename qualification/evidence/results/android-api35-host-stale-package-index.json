@@ -1,0 +1,12 @@
+{
+  "run": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404111694",
+  "artifact": "https://github.com/ios-linux/ios-linux-qualification/actions/runs/47404111694/artifacts/15880042597",
+  "outcome": "failed",
+  "android_sdk_installed": true,
+  "failing_command": "apt-get install --no-install-recommends libpulse0",
+  "failing_dependency": "libsndfile1 1.2.2-1ubuntu5.24.04.1",
+  "fetch_http_status": 404,
+  "exit_code": 100,
+  "emulator_started": false,
+  "next_attempt": "Refresh Ubuntu package lists before resolving emulator dependencies."
+}
