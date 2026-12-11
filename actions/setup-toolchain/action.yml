@@ -1,13 +1,13 @@
-name: Setup ios-on-linux Toolchain
-description: Install pinned public xtool, x86sim, rcodesign, and Clang/LLVM cross-compilation tools on Ubuntu Linux with SHA-256 verification (zero org-private tokens).
+name: Setup darwinkit Toolchain
+description: Install the pinned public darwinkit AppImage (x86Sim engine + xtool), rcodesign, and Clang/LLVM cross-compilation tools on Ubuntu Linux with SHA-256 verification (zero org-private tokens).
 
 inputs:
   install_xtool:
-    description: Download and unpack public xtool-x86_64.AppImage release
+    description: Put an `xtool` command on PATH (served by the darwinkit AppImage; no second AppImage)
     required: false
     default: 'true'
   install_x86sim:
-    description: Download and unpack public x86sim Wave L Golden AppImage release
+    description: Put an `x86sim` command on PATH and unpack the full darwinkit AppImage (X86SIM_APPIMAGE_DIR)
     required: false
     default: 'false'
   install_rcodesign:
@@ -21,38 +21,50 @@ inputs:
   pkg_tools_release_url:
     description: Base URL for public macOS packaging tools release (macos-pkg-tools-x86_64.tar.gz + SHA256SUMS)
     required: false
-    default: https://github.com/ios-linux/ios-on-linux/releases/download/macos-pkg-tools-v1
+    default: https://github.com/ios-linux/darwinkit/releases/download/macos-pkg-tools-v1
   pkg_tools_sha256:
     description: Expected SHA-256 digest of macos-pkg-tools-x86_64.tar.gz
     required: false
     default: 0e9379c7fc46929180a2c15f7f2cf37eca8b5b2176b730f44107cb7b362ad0aa
+  darwinkit_release_url:
+    description: Base URL of the darwinkit release (the unified AppImage + SHA256SUMS)
+    required: false
+    default: https://github.com/ios-linux/darwinkit/releases/download/__DARWINKIT_TAG__
+  darwinkit_appimage_name:
+    description: File name of the unified darwinkit AppImage (x86Sim engine + xtool)
+    required: false
+    default: __DARWINKIT_APPIMAGE_NAME__
+  darwinkit_sha256:
+    description: Expected SHA-256 digest of the darwinkit AppImage
+    required: false
+    default: __DARWINKIT_APPIMAGE_SHA256__
   xtool_release_url:
-    description: Base URL for public xtool release assets (xtool-x86_64.AppImage + SHA256SUMS)
+    description: Deprecated (ios-on-linux). xtool ships inside the darwinkit AppImage; a value only produces a warning.
     required: false
-    default: https://github.com/ios-linux/ios-on-linux/releases/download/xtool-280c93a8c
+    default: ''
   xtool_sha256:
-    description: Expected SHA-256 digest of xtool-x86_64.AppImage
+    description: Deprecated (ios-on-linux). Use darwinkit_sha256.
     required: false
-    default: 1284b002e34b00788b5929f49d836d69dc8c92c39ff02deb9bc387f78a15c7c2
+    default: ''
   x86sim_release_url:
-    description: Base URL for public x86sim release assets
+    description: Deprecated (ios-on-linux). Use darwinkit_release_url.
     required: false
-    default: https://github.com/ios-linux/ios-on-linux/releases/download/v0.11.0-wave-l.3
+    default: ''
   x86sim_appimage_name:
-    description: Filename of x86sim AppImage asset
+    description: Deprecated (ios-on-linux). Use darwinkit_appimage_name.
     required: false
-    default: x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage
+    default: ''
   x86sim_sha256:
-    description: Expected SHA-256 digest of x86sim AppImage
+    description: Deprecated (ios-on-linux). Use darwinkit_sha256.
     required: false
-    default: f367ba354f276716f21f2559b3674176104b773133eda95317026f0c9803e46b
+    default: ''
 
 outputs:
   bin_dir:
-    description: Directory added to PATH containing xtool, x86sim, rcodesign, and host wrappers
+    description: Directory added to PATH containing xtool, x86sim, rcodesign and the LLVM aliases
     value: ${{ steps.install.outputs.bin_dir }}
   x86sim_appimage_dir:
-    description: Unpacked x86sim AppImage root directory (when install_x86sim=true)
+    description: Unpacked darwinkit AppImage root directory (when install_x86sim=true)
     value: ${{ steps.install.outputs.x86sim_appimage_dir }}
 
 runs:
@@ -69,11 +81,10 @@ runs:
         INSTALL_PACKAGING_TOOLS: ${{ inputs.install_packaging_tools }}
         PKG_TOOLS_RELEASE_URL: ${{ inputs.pkg_tools_release_url }}
         PKG_TOOLS_SHA256: ${{ inputs.pkg_tools_sha256 }}
-        XTOOL_RELEASE_URL: ${{ inputs.xtool_release_url }}
-        XTOOL_SHA256: ${{ inputs.xtool_sha256 }}
-        X86SIM_RELEASE_URL: ${{ inputs.x86sim_release_url }}
-        X86SIM_APPIMAGE_NAME: ${{ inputs.x86sim_appimage_name }}
-        X86SIM_SHA256: ${{ inputs.x86sim_sha256 }}
+        DARWINKIT_RELEASE_URL: ${{ inputs.darwinkit_release_url }}
+        DARWINKIT_APPIMAGE_NAME: ${{ inputs.darwinkit_appimage_name }}
+        DARWINKIT_SHA256: ${{ inputs.darwinkit_sha256 }}
+        LEGACY_INPUTS: ${{ inputs.xtool_release_url }}${{ inputs.xtool_sha256 }}${{ inputs.x86sim_release_url }}${{ inputs.x86sim_appimage_name }}${{ inputs.x86sim_sha256 }}
       run: |
         set -euo pipefail
         pkgs=(clang-18 lld-18 lld llvm-18 squashfs-tools zstd zip unzip python3-yaml)
@@ -83,7 +94,7 @@ runs:
         sudo apt-get -o Acquire::Retries=3 update -qq
         sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends "${pkgs[@]}"
 
-        tools="$RUNNER_TEMP/ios-on-linux-tools"
+        tools="$RUNNER_TEMP/darwinkit-tools"
         bin="$tools/bin"
         mkdir -p "$bin"
 
@@ -93,72 +104,56 @@ runs:
         ln -sf /usr/bin/llvm-ranlib-18 "$bin/llvm-ranlib"
         ln -sf /usr/bin/ld64.lld-18 "$bin/ld64.lld"
 
-        wrap_host_tool() {
-          local name=$1 target=$2
-          [[ -x "$target" ]] || return 0
-          cat > "$bin/$name" <<EOF
-        #!/usr/bin/env bash
-        if [[ -v IOS_ON_LINUX_HOST_LD_LIBRARY_PATH ]]; then
-          export LD_LIBRARY_PATH="\$IOS_ON_LINUX_HOST_LD_LIBRARY_PATH"
+        if [[ -n "$LEGACY_INPUTS" ]]; then
+          echo "::warning::setup-toolchain: xtool_* / x86sim_* inputs are deprecated and ignored; darwinkit ships both in one AppImage (darwinkit_release_url, darwinkit_appimage_name, darwinkit_sha256). See MIGRATION.md."
         fi
-        exec "$target" "\$@"
-        EOF
-          chmod 755 "$bin/$name"
-        }
+
+        dk_dir=""
+        x86sim_dir=""
+        if [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
+          [[ "$DARWINKIT_APPIMAGE_NAME" =~ ^[A-Za-z0-9._+-]+\.AppImage$ ]] || { echo "::error::invalid darwinkit_appimage_name: $DARWINKIT_APPIMAGE_NAME"; exit 1; }
+          [[ "$DARWINKIT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::darwinkit_sha256 must be a 64-digit hex SHA-256 (got: $DARWINKIT_SHA256)"; exit 1; }
+          dk_pkg="$tools/darwinkit-pkg"
+          dk_dir="$tools/darwinkit"
+          mkdir -p "$dk_pkg"
+          curl -fsSL --retry 3 -o "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" "$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME"
+          curl -fsSL --retry 3 -o "$dk_pkg/SHA256SUMS" "$DARWINKIT_RELEASE_URL/SHA256SUMS"
+          (
+            cd "$dk_pkg"
+            # the pinned digest is authoritative; the release's SHA256SUMS must agree with it
+            printf '%s  %s\n' "$DARWINKIT_SHA256" "$DARWINKIT_APPIMAGE_NAME" | sha256sum -c -
+            grep -Fx "$DARWINKIT_SHA256  $DARWINKIT_APPIMAGE_NAME" SHA256SUMS >/dev/null \
+              || { echo "::error::release SHA256SUMS does not list $DARWINKIT_APPIMAGE_NAME with the pinned digest"; exit 1; }
+          )
+          off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME")
+          if [[ "$INSTALL_X86SIM" == "true" ]]; then
+            unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" >/dev/null
+          else
+            # xtool only: its own tree and the entry script, not the simulator payload
+            unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" \
+              AppRun usr/share/x86sim/xtool usr/share/x86sim/VERSION >/dev/null
+          fi
+          rm -rf "$dk_pkg"
+          echo "DARWINKIT_APPIMAGE_DIR=$dk_dir" >> "$GITHUB_ENV"
+        fi
 
         if [[ "$INSTALL_XTOOL" == "true" ]]; then
-          xtool_pkg="$tools/xtool-pkg"
-          mkdir -p "$xtool_pkg"
-          curl -fsSL --retry 3 -o "$xtool_pkg/xtool-x86_64.AppImage" "$XTOOL_RELEASE_URL/xtool-x86_64.AppImage"
-          curl -fsSL --retry 3 -o "$xtool_pkg/SHA256SUMS" "$XTOOL_RELEASE_URL/SHA256SUMS"
-          (
-            cd "$xtool_pkg"
-            grep -Ex '[a-f0-9]{64}  xtool-x86_64\.AppImage' SHA256SUMS | sha256sum -c -
-            if [[ -n "$XTOOL_SHA256" ]]; then
-              printf '%s  xtool-x86_64.AppImage\n' "$XTOOL_SHA256" | sha256sum -c -
-            fi
-          )
-          off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$xtool_pkg/xtool-x86_64.AppImage")
-          unsquashfs -offset "$off" -d "$tools/xtool" "$xtool_pkg/xtool-x86_64.AppImage" >/dev/null
-          rm -rf "$xtool_pkg"
-
+          [[ -x "$dk_dir/usr/share/x86sim/xtool/usr/bin/xtool" ]] || { echo "::error::$DARWINKIT_APPIMAGE_NAME has no xtool"; exit 1; }
+          # xtool runs on its own RUNPATH inside the AppImage tree: LD_LIBRARY_PATH stays the caller's, so the git and
+          # curl it starts keep the host's libnghttp2 (the ios-on-linux shim needed git/curl wrappers for that)
           cat > "$bin/xtool" <<EOF
-        #!/usr/bin/env bash
-        export IOS_ON_LINUX_HOST_LD_LIBRARY_PATH="\${LD_LIBRARY_PATH:-}"
-        export LD_LIBRARY_PATH="$tools/xtool/usr/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
-        exec "$tools/xtool/usr/bin/xtool" "\$@"
+        #!/bin/sh
+        exec "$dk_dir/AppRun" xtool "\$@"
         EOF
           chmod 755 "$bin/xtool"
-          # Prevent xtool AppImage's bundled libnghttp2 from breaking child git/curl HTTPS calls
-          wrap_host_tool git /usr/bin/git
-          wrap_host_tool curl /usr/bin/curl
           echo "XTOOL_BIN=$bin/xtool" >> "$GITHUB_ENV"
           "$bin/xtool" --version
         fi
 
-        x86sim_dir=""
         if [[ "$INSTALL_X86SIM" == "true" ]]; then
-          x86sim_pkg="$tools/x86sim-pkg"
-          x86sim_dir="$tools/x86sim"
-          mkdir -p "$x86sim_pkg"
-          curl -fsSL --retry 3 -o "$x86sim_pkg/$X86SIM_APPIMAGE_NAME" "$X86SIM_RELEASE_URL/$X86SIM_APPIMAGE_NAME"
-          curl -fsSL --retry 3 -o "$x86sim_pkg/SHA256SUMS" "$X86SIM_RELEASE_URL/SHA256SUMS"
-          (
-            cd "$x86sim_pkg"
-            sha256sum --check SHA256SUMS
-            if [[ -n "$X86SIM_SHA256" ]]; then
-              printf '%s  %s\n' "$X86SIM_SHA256" "$X86SIM_APPIMAGE_NAME" | sha256sum -c -
-            fi
-          )
-          off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$x86sim_pkg/$X86SIM_APPIMAGE_NAME")
-          unsquashfs -offset "$off" -d "$x86sim_dir" "$x86sim_pkg/$X86SIM_APPIMAGE_NAME" >/dev/null
-          rm -rf "$x86sim_pkg"
-
+          x86sim_dir="$dk_dir"
           cat > "$bin/x86sim" <<EOF
-        #!/usr/bin/env bash
-        if [[ -v IOS_ON_LINUX_HOST_LD_LIBRARY_PATH ]]; then
-          export LD_LIBRARY_PATH="\$IOS_ON_LINUX_HOST_LD_LIBRARY_PATH"
-        fi
+        #!/bin/sh
         exec "$x86sim_dir/AppRun" x86sim "\$@"
         EOF
           chmod 755 "$bin/x86sim"

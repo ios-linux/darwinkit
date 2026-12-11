@@ -6,7 +6,7 @@
 # `touch MARKER` right before `x86sim --phone NAME launch ID`, then run this after the run.
 # A plain `find "$X86SIM_DATA" -name '*.ips'` is wrong: the x86sim release puts its own test fixtures
 # (DemoApp crash.ips / weird.ips, bundle dev.omarchy.demoapp) in that tree, so every run would look
-# like a crash (ios-linux/ios-on-linux#12). This script copies a report only if it is
+# like a crash (ios-linux/darwinkit#12). This script copies a report only if it is
 #   - a regular *.ips / *.crash file under --data (default $X86SIM_DATA), modified after MARKER, and
 #   - not byte-identical to a report shipped inside the x86sim AppImage ($X86SIM_APPIMAGE_DIR).
 # Each copied report is classified as `app` (its header names --bundle-id) or `other` (another

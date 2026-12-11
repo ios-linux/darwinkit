@@ -85,16 +85,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout ios-on-linux helper actions
+      - name: Checkout darwinkit helper actions
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
-          repository: ios-linux/ios-on-linux
+          repository: ios-linux/darwinkit
           ref: main
-          path: .ios-on-linux
+          path: .darwinkit
           persist-credentials: false
 
-      - name: Setup public ios-on-linux toolchain (xtool + rcodesign + LLVM 18)
-        uses: ./.ios-on-linux/actions/setup-toolchain
+      - name: Setup public darwinkit toolchain (xtool + rcodesign + LLVM 18)
+        uses: ./.darwinkit/actions/setup-toolchain
         with:
           install_xtool: 'true'
           install_x86sim: 'false'
@@ -102,7 +102,7 @@ jobs:
 
       - name: Setup Apple SDK & cross-compilation environment
         id: sdk
-        uses: ./.ios-on-linux/actions/setup-apple-sdk
+        uses: ./.darwinkit/actions/setup-apple-sdk
         with:
           platform: ${{ inputs.platform }}
           sdk_mode: ${{ inputs.sdk_mode }}

@@ -3,7 +3,7 @@
 # Usage:
 #   ./scripts/install-skills.sh --dest .agents/skills
 #   ./scripts/install-skills.sh --dest ~/.codex/skills
-#   curl -fsSL https://raw.githubusercontent.com/ios-linux/ios-on-linux/main/scripts/install-skills.sh | bash -s -- --dest .agents/skills
+#   curl -fsSL https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/install-skills.sh | bash -s -- --dest .agents/skills
 set -euo pipefail
 
 DEST=".agents/skills"
@@ -43,7 +43,7 @@ if [[ -n "$SCRIPT_DIR" && -d "$SCRIPT_DIR/skills/ios-on-linux-setup" ]]; then
 else
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/ios-on-linux-skills.XXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
-  curl -fsSL "https://github.com/ios-linux/ios-on-linux/archive/refs/heads/${REF}.tar.gz" | tar -xz -C "$tmp" --strip-components=1
+  curl -fsSL "https://github.com/ios-linux/darwinkit/archive/refs/heads/${REF}.tar.gz" | tar -xz -C "$tmp" --strip-components=1
   for skill in ios-on-linux-setup macos-build-on-linux ios-build-and-run-on-linux; do
     rm -rf "$DEST/$skill"
     cp -a "$tmp/skills/$skill" "$DEST/$skill"

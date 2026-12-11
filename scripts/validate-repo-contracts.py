@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate ios-on-linux skills, docs, nosdk coverage manifest, and public release contracts."""
+"""Validate darwinkit skills, docs, nosdk coverage manifest, and public release contracts."""
 from __future__ import annotations
 
 import json
@@ -13,7 +13,8 @@ EXPECTED_SKILLS = [
     "macos-build-on-linux",
     "ios-build-and-run-on-linux",
 ]
-REQUIRED_ISSUE_URL = "https://github.com/ios-linux/ios-on-linux/issues"
+REQUIRED_ISSUE_URL = "https://github.com/ios-linux/darwinkit/issues"
+PLACEHOLDERS = ("__XTOOL_APPIMAGE_SHA256__", "__DARWINKIT_TAG__", "__DARWINKIT_APPIMAGE_NAME__", "__DARWINKIT_APPIMAGE_SHA256__")
 
 
 def validate_skills(root: Path) -> list[str]:
@@ -90,11 +91,48 @@ def validate_no_private_ghcr_defaults(root: Path) -> list[str]:
             errors.append(f"{fp}: references org-private qualification-xtool-ci GHCR image")
         if "oras pull" in text:
             errors.append(f"{fp}: uses oras pull against private GHCR instead of public release assets")
-        if "__XTOOL_APPIMAGE_SHA256__" in text:
-            errors.append(f"{fp}: unstamped __XTOOL_APPIMAGE_SHA256__ placeholder")
-    readme = (root / "README.md").read_text(encoding="utf-8")
-    if "__XTOOL_APPIMAGE_SHA256__" in readme:
-        errors.append("README.md: unstamped __XTOOL_APPIMAGE_SHA256__ placeholder")
+        for ph in PLACEHOLDERS:
+            if ph in text:
+                errors.append(f"{fp}: unstamped {ph} placeholder")
+        if "ios-linux/ios-on-linux/releases/download" in text:
+            errors.append(f"{fp}: downloads from the legacy ios-on-linux releases instead of ios-linux/darwinkit")
+    for doc in ("README.md", "AGENTS.md", "MIGRATION.md", "docs/CURRENT_STATE_MANIFEST.md"):
+        fp = root / doc
+        if not fp.is_file():
+            errors.append(f"Missing expected file: {fp}")
+            continue
+        text = fp.read_text(encoding="utf-8")
+        for ph in PLACEHOLDERS:
+            if ph in text:
+                errors.append(f"{doc}: unstamped {ph} placeholder")
+    return errors
+
+
+def validate_release_pin(root: Path) -> list[str]:
+    """The darwinkit pin (tag, AppImage name, SHA-256) must be the same everywhere it is written down."""
+    errors: list[str] = []
+    action = yaml.safe_load((root / "actions" / "setup-toolchain" / "action.yml").read_text(encoding="utf-8"))
+    ins = action.get("inputs", {})
+    url = str(ins.get("darwinkit_release_url", {}).get("default", ""))
+    name = str(ins.get("darwinkit_appimage_name", {}).get("default", ""))
+    sha = str(ins.get("darwinkit_sha256", {}).get("default", ""))
+    m = re.fullmatch(r"https://github\.com/ios-linux/darwinkit/releases/download/(v[0-9][0-9A-Za-z.\-]*)", url)
+    if not m:
+        return [f"setup-toolchain darwinkit_release_url is not a darwinkit release: {url!r}"]
+    tag = m.group(1)
+    if not re.fullmatch(r"darwinkit-[0-9A-Za-z.+\-]+-x86_64\.AppImage", name):
+        errors.append(f"setup-toolchain darwinkit_appimage_name is malformed: {name!r}")
+    if not re.fullmatch(r"[0-9a-f]{64}", sha):
+        errors.append(f"setup-toolchain darwinkit_sha256 is not a SHA-256: {sha!r}")
+        return errors
+    for doc in ("README.md", "AGENTS.md", "MIGRATION.md", "docs/CURRENT_STATE_MANIFEST.md"):
+        fp = root / doc
+        if not fp.is_file():
+            continue
+        text = fp.read_text(encoding="utf-8")
+        for what, val in (("tag", tag), ("AppImage", name), ("SHA-256", sha)):
+            if val not in text:
+                errors.append(f"{doc}: does not state the pinned darwinkit {what} {val}")
     return errors
 
 
@@ -104,6 +142,7 @@ def main() -> int:
     errors.extend(validate_skills(root))
     errors.extend(validate_nosdk_manifest(root))
     errors.extend(validate_no_private_ghcr_defaults(root))
+    errors.extend(validate_release_pin(root))
     if errors:
         for e in errors:
             print(f"CONTRACT ERROR: {e}", file=sys.stderr)

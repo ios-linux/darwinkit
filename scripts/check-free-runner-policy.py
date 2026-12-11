@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Verify that every workflow job in .github/workflows/ uses free GitHub-hosted Ubuntu runners."""
+"""Verify that every workflow job in .github/workflows/ runs on the free GitHub-hosted ubuntu-24.04 runner.
+
+A job either names `runs-on: ubuntu-24.04` (a plain string: no expressions, labels lists or runner groups) or calls a
+reusable workflow of this repository (`uses: ./.github/workflows/<file>.yml`), whose own jobs are checked here too.
+Reusable workflows from other repositories are refused: their runners are not visible to this check.
+Nested `.github/` trees (engine/xtool/.github, qualification/.github) are imported provenance: GitHub never runs them.
+"""
 from pathlib import Path
 import sys
 import yaml
 
-ALLOWED_RUNNERS = {"ubuntu-24.04", "ubuntu-24.04-arm", "ubuntu-latest"}
+ALLOWED_RUNNERS = {"ubuntu-24.04"}
 
 
 def main() -> int:
@@ -14,7 +20,9 @@ def main() -> int:
         return 1
     errors = []
     checked = 0
-    for path in sorted(wf_dir.glob("*.yml")) + sorted(wf_dir.glob("*.yaml")):
+    files = sorted(wf_dir.glob("*.yml")) + sorted(wf_dir.glob("*.yaml"))
+    local = {f"./{p.as_posix()}" for p in files}
+    for path in files:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         jobs = (data or {}).get("jobs") or {}
         if not jobs:
@@ -22,8 +30,18 @@ def main() -> int:
             continue
         for job_id, job in jobs.items():
             checked += 1
+            if not isinstance(job, dict):
+                errors.append(f"{path}: job '{job_id}' is not a mapping")
+                continue
+            uses = job.get("uses")
+            if uses is not None:
+                if "runs-on" in job:
+                    errors.append(f"{path}: job '{job_id}' has both uses and runs-on")
+                elif uses not in local:
+                    errors.append(f"{path}: job '{job_id}' calls {uses!r}, not a reusable workflow of this repository")
+                continue
             runner = job.get("runs-on")
-            if runner not in ALLOWED_RUNNERS:
+            if not isinstance(runner, str) or runner not in ALLOWED_RUNNERS:
                 errors.append(
                     f"{path}: job '{job_id}' uses disallowed runner {runner!r} "
                     f"(allowed: {sorted(ALLOWED_RUNNERS)})"
@@ -32,7 +50,7 @@ def main() -> int:
         for err in errors:
             print(f"POLICY ERROR: {err}", file=sys.stderr)
         return 1
-    print(f"Free-runner policy OK: {checked} jobs verified on {sorted(ALLOWED_RUNNERS)}")
+    print(f"Free-runner policy OK: {checked} jobs verified on {sorted(ALLOWED_RUNNERS)} (or local reusable workflows)")
     return 0
 
 

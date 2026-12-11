@@ -1,0 +1,9 @@
+# Consumers run `uses: ios-linux/darwinkit/actions/<name>@<ref>`: GitHub fetches the ref's `git archive` tarball, which
+# honours export-ignore. The heavy internal trees stay out of it; actions/, scripts/, integrations/kotlin-linux-apple/
+# and skills/ stay in (Starter Smoke checks a standalone extraction of the archive).
+/engine/ export-ignore
+/engine/** export-ignore
+/qualification/ export-ignore
+/qualification/** export-ignore
+/examples/ export-ignore
+/examples/** export-ignore

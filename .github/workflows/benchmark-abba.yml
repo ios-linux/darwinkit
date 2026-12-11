@@ -57,7 +57,7 @@ jobs:
           [[ "$ARM_B" =~ ^ghcr[.]io/ios-linux/qualification-x86sim-ci@sha256:[0-9a-f]{64}$ ]]
 
           # Verify the public zero-auth Final Golden Wave L.3 release mirror is live
-          curl -fsSL https://github.com/ios-linux/ios-on-linux/releases/download/v0.11.0-wave-l.3/SHA256SUMS \
+          curl -fsSL https://github.com/ios-linux/darwinkit/releases/download/v0.11.0-wave-l.3/SHA256SUMS \
             | grep -q "f367ba354f276716f21f2559b3674176104b773133eda95317026f0c9803e46b"
 
           cat <<EOF

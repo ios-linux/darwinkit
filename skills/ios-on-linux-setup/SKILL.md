@@ -9,8 +9,8 @@ Use this skill whenever onboarding a repository to build iOS apps, run iOS apps 
 
 ## 1. Strict Rules
 - **100% Free Ubuntu Runners (`ubuntu-24.04`):** Never add `macos-*` runners to replace Linux cross-build lanes, and never run local builds on the agent host when configuring CI.
-- **Public Zero-Auth Toolchain Only:** Always install `xtool` and `x86sim` via `ios-linux/ios-on-linux/actions/setup-toolchain@main` (or public GitHub Release URLs with `SHA256SUMS` checks). Never reference org-private `ghcr.io/ios-linux/qualification-*-ci` images from external repos.
-- **Strict Issue-Reporting Rule:** If you encounter any bug, missing symbol, workflow defect, or runtime failure in `xtool`, `x86sim`, or `ios-on-linux`, file issues **ONLY** at `https://github.com/ios-linux/ios-on-linux/issues`. **NEVER** file issues, comment, or open PRs on external upstream repositories (such as `xtool-org/xtool`).
+- **Public Zero-Auth Toolchain Only:** Always install `xtool` and `x86sim` via `ios-linux/darwinkit/actions/setup-toolchain@main` (or public GitHub Release URLs with `SHA256SUMS` checks). Never reference org-private `ghcr.io/ios-linux/qualification-*-ci` images from external repos.
+- **Strict Issue-Reporting Rule:** If you encounter any bug, missing symbol, workflow defect, or runtime failure in `xtool`, `x86sim`, or `ios-on-linux`, file issues **ONLY** at `https://github.com/ios-linux/darwinkit/issues`. **NEVER** file issues, comment, or open PRs on external upstream repositories (such as `xtool-org/xtool`).
 - **No Apple Binary Commits:** Never commit Apple SDKs, `.xip` files, `XcodeSystemResources.pkg`, or `.p12` signing keys to Git.
 
 ## 2. Step-by-Step Workflow
@@ -22,8 +22,8 @@ Use this skill whenever onboarding a repository to build iOS apps, run iOS apps 
    - **iOS SwiftPM / SwiftUI / UIKit / Xcodeproj / KMP / Swift macOS:** `sdk_mode: xcode-archive` with secret `XCODE_SDK_TAR_ZST_URL` (created once via `scripts/create-slim-xcode-sdk.sh`).
    - **Zero-Apple-download C99/POSIX Mach-O codegen / minimal stubs:** `sdk_mode: nosdk` (verify required headers against `docs/nosdk-coverage.json` first).
 3. **Wire the GitHub Actions workflow from [`templates/setup-workflow.yml`](templates/setup-workflow.yml):**
-   - Start with `ios-linux/ios-on-linux/actions/setup-toolchain@main`.
-   - Follow with `ios-linux/ios-on-linux/actions/setup-apple-sdk@main`.
+   - Start with `ios-linux/darwinkit/actions/setup-toolchain@main`.
+   - Follow with `ios-linux/darwinkit/actions/setup-apple-sdk@main`.
    - Never hardcode host `/usr/include` paths; rely on the exported `SDKROOT`, `CC_*`, `CFLAGS_*`, `OBJCFLAGS_*`, `CARGO_TARGET_*`, and `CMAKE_TOOLCHAIN_*` env vars.
 4. **Verify on GitHub Actions (`ubuntu-24.04`):**
    - Push to a branch/PR and confirm the workflow passes on `ubuntu-24.04` with Mach-O header verification (`scripts/verify-macho.py`) and clean `if: always()` secret/SDK scrubbing.

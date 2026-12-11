@@ -13,7 +13,7 @@ the matching clang resource directory (builtin headers, libclang_rt.*osx*.a). Ex
 host plugins (Mach-O) and other platforms are skipped. clt-swift.json records the release and
 the Apple Swift compiler version of the SDK's swiftinterface files.
 
-Nothing downloaded by this script is committed to or redistributed by ios-linux/ios-on-linux.
+Nothing downloaded by this script is committed to or redistributed by ios-linux/darwinkit.
 By passing --accept-apple-clt-license, the caller confirms acceptance of Apple's Xcode and
 Apple SDKs Agreement.
 """

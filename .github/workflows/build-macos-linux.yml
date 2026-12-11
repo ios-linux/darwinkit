@@ -189,16 +189,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout ios-on-linux helper actions
+      - name: Checkout darwinkit helper actions
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
-          repository: ios-linux/ios-on-linux
+          repository: ios-linux/darwinkit
           ref: main
-          path: .ios-on-linux
+          path: .darwinkit
           persist-credentials: false
 
-      - name: Setup public ios-on-linux toolchain (LLVM 18 + rcodesign + xorriso)
-        uses: ./.ios-on-linux/actions/setup-toolchain
+      - name: Setup public darwinkit toolchain (LLVM 18 + rcodesign + xorriso)
+        uses: ./.darwinkit/actions/setup-toolchain
         with:
           install_xtool: 'false'
           install_x86sim: 'false'
@@ -206,7 +206,7 @@ jobs:
           install_packaging_tools: 'true'
 
       - name: Setup MacOSX.sdk & export cross-compilation environment
-        uses: ./.ios-on-linux/actions/setup-apple-sdk
+        uses: ./.darwinkit/actions/setup-apple-sdk
         with:
           platform: macos
           sdk_mode: ${{ inputs.sdk_mode }}
@@ -245,7 +245,7 @@ jobs:
               )
               out_bin="$PROJECT_PATH/target/$t/release/$BINARY_NAME"
               test -f "$out_bin"
-              python3 .ios-on-linux/scripts/verify-macho.py "$out_bin"
+              python3 .darwinkit/scripts/verify-macho.py "$out_bin"
               [[ "$t" == "aarch64-apple-darwin" ]] && arm64_bin="$out_bin"
               [[ "$t" == "x86_64-apple-darwin" ]] && x64_bin="$out_bin"
             done
@@ -258,7 +258,7 @@ jobs:
               cmake --build "$bdir" --parallel
               out_bin=$(find "$bdir" -type f -name "$BINARY_NAME" | head -n 1)
               test -f "$out_bin"
-              python3 .ios-on-linux/scripts/verify-macho.py "$out_bin"
+              python3 .darwinkit/scripts/verify-macho.py "$out_bin"
               [[ "$t" == "aarch64-apple-darwin" ]] && arm64_bin="$out_bin"
               [[ "$t" == "x86_64-apple-darwin" ]] && x64_bin="$out_bin"
             done
@@ -279,7 +279,7 @@ jobs:
 
       - name: Assemble, sign & package .app / UDIF .dmg / .pkg
         id: package
-        uses: ./.ios-on-linux/actions/package-macos
+        uses: ./.darwinkit/actions/package-macos
         with:
           app_name: ${{ inputs.app_name }}
           volume_name: ${{ inputs.volume_name }}

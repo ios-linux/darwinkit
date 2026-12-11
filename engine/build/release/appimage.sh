@@ -2,8 +2,7 @@
 # x86Sim release: assemble the AppDir from build/release/build.sh's outputs and the checkout, then pack the AppImage.
 #   OUT        build.sh's output dir (default build/release/out); the AppDir and the AppImage land there
 #   VERSION    release version (default: git describe of the checkout, e.g. v0.1.0-pre1-3-gabc1234)
-#   UPDATE_INFO  AppImage update information (default: GitHub releases of x86sim/x86sim, pre-releases included,
-#              zsync); "none" for no update info
+#   UPDATE_INFO  AppImage update information (default: GitHub releases of ios-linux/darwinkit, zsync); "none" for none
 #   ZSTD_LEVEL squashfs zstd level (default 19, as releases; CI's non-release builds pack faster at a lower one)
 # Nothing from Apple goes in: the payload is `git ls-files` of our own dirs (the committed simulator-side binaries are
 # ours, built from host/ sources) plus build outputs; check_no_apple below refuses a tree with Apple runtime/SDK files.
@@ -14,7 +13,13 @@ X=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=$(cd "${OUT:-$X/build/release/out}" && pwd)
 VERSION=${VERSION:-$(git -C "$X" describe --tags --always --dirty 2>/dev/null || echo 0.0.0-dev)}
 VERSION=${VERSION#v}
-UPDATE_INFO=${UPDATE_INFO:-gh-releases-zsync|x86sim|x86sim|latest-pre|x86sim-*-x86_64.AppImage.zsync}
+UPDATE_INFO=${UPDATE_INFO:-gh-releases-zsync|ios-linux|darwinkit|latest|darwinkit-*-x86_64.AppImage.zsync}
+# APPIMAGE_PREFIX  file name prefix (darwinkit: the unified engine; x86sim for a standalone build)
+APPIMAGE_PREFIX=${APPIMAGE_PREFIX:-darwinkit}
+# XTOOL_APPDIR  an unpacked xtool AppDir (engine/xtool, built by the engine workflow) packed at usr/share/x86sim/xtool
+#               and run by `AppRun xtool`: one AppImage carries both, xtool's private libraries stay off LD_LIBRARY_PATH
+XTOOL_APPDIR=${XTOOL_APPDIR:-}
+XTOOL_VERSION=${XTOOL_VERSION:-}
 ZSTD_LEVEL=${ZSTD_LEVEL:-19}
 DL=$OUT/downloads
 A=$OUT/AppDir
@@ -89,6 +94,23 @@ ln -s 7zz "$S/bin/7z"
 WEBINSPECTOR_DL=$DL "$X/build/webinspector.sh" "$OUT/webinspector"
 cp -a "$OUT/webinspector" "$S/webinspector"
 
+if [ -n "$XTOOL_APPDIR" ]; then
+	echo "== xtool (engine/xtool)"
+	[ -x "$XTOOL_APPDIR/usr/bin/xtool" ] || { echo "appimage: no usr/bin/xtool in $XTOOL_APPDIR" >&2; exit 1; }
+	mkdir -p "$S/xtool"
+	cp -a "$XTOOL_APPDIR/usr" "$S/xtool/"
+	[ -z "$XTOOL_VERSION" ] || echo "$XTOOL_VERSION" > "$S/xtool/VERSION"
+	# x86sim dev / account find xtool on PATH: AppRun puts <app>/bin (a copy of bin/) first and exports DARWINKIT_APPRUN
+	cat > "$S/bin/xtool" <<'SHIM'
+#!/bin/sh
+# darwinkit: the xtool packed in this AppImage (AppRun exports DARWINKIT_APPRUN while the AppImage is mounted)
+[ -n "${DARWINKIT_APPRUN:-}" ] && [ -x "$DARWINKIT_APPRUN" ] || { echo "xtool: run through the darwinkit AppImage" >&2; exit 127; }
+exec "$DARWINKIT_APPRUN" xtool "$@"
+SHIM
+	chmod 755 "$S/bin/xtool"
+	echo "  xtool $(du -sh "$S/xtool" | cut -f1)"
+fi
+
 echo "== licenses"
 mkdir -p "$S/licenses"
 # a submodule's license comes from its checkout, or (CI, where a component restored from its cache leaves its submodules
@@ -109,6 +131,7 @@ cp "$X/LICENSE" "$S/licenses/x86sim-LICENSE"
 cp "$X/tools/dev/LICENSE" "$S/licenses/omarchy-apple-dev-LICENSE"
 cp "$S/webinspector/LICENSE" "$S/licenses/webinspector-LICENSE"
 cp "$P/linux/mtlvk/target/lavapipe/LICENSE" "$S/licenses/lavapipe-LICENSE"
+[ ! -d "$S/xtool" ] || cp "$X/xtool/LICENSE.md" "$S/licenses/xtool-LICENSE.md"
 cp "$X/NOTICE" "$S/NOTICE"
 
 echo "== Apple content check"
@@ -130,7 +153,7 @@ ln -s x86sim.png "$A/.DirIcon"
 echo "== pack"
 fetch https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage appimagetool.AppImage "${APPIMAGETOOL_SHA:-}"
 chmod +x "$DL/appimagetool.AppImage"
-NAME=x86sim-$VERSION-x86_64.AppImage
+NAME=$APPIMAGE_PREFIX-$VERSION-x86_64.AppImage
 rm -f "$OUT/$NAME" "$OUT/$NAME.zsync"
 set -- --comp zstd --mksquashfs-opt -Xcompression-level --mksquashfs-opt "$ZSTD_LEVEL" --no-appstream
 [ "$UPDATE_INFO" = none ] || set -- "$@" -u "$UPDATE_INFO"

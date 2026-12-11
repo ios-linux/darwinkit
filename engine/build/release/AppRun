@@ -9,11 +9,19 @@
 #   $XDG_CACHE_HOME/x86sim (default ~/.cache/x86sim): X86SIM_SCRATCH (AOT images, logs, per-boot Darling prefixes)
 #   $XDG_DATA_HOME/applications/x86sim.desktop: the app menu entry, on request (install-desktop / uninstall-desktop, or
 #     the setup page); it runs $DATA/x86sim.AppImage, a link to this AppImage re-pointed at every start
-# Usage: x86sim.AppImage [open|aot|mcp|dev|serve|x86sim|shell|setup-helper|install-desktop|uninstall-desktop|version] [args]
+# Usage: darwinkit.AppImage [open|aot|mcp|dev|serve|x86sim|xtool|shell|setup-helper|install-desktop|uninstall-desktop|version] [args]
 # With no command (the app menu entry) it opens the hub (x86sim serve, started when not running) in an app window.
 set -e
 HERE=$(dirname "$(readlink -f "$0")")
 S=$HERE/usr/share/x86sim
+# darwinkit: xtool (engine/xtool) rides in the same AppImage. It needs none of the payload or Darling setup below, and
+# runs on its own RUNPATH ($ORIGIN/../lib): LD_LIBRARY_PATH is left as the caller had it, so the git and curl that xtool
+# starts keep the host's libnghttp2 (a bundled copy on LD_LIBRARY_PATH broke their HTTPS).
+if [ "${1:-}" = xtool ]; then
+	shift
+	[ -x "$S/xtool/usr/bin/xtool" ] || { echo "darwinkit: this AppImage has no xtool" >&2; exit 127; }
+	exec "$S/xtool/usr/bin/xtool" "$@"
+fi
 VER=$(cat "$S/VERSION")
 DATA=${X86SIM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/x86sim}
 CACHE=${X86SIM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/x86sim}
@@ -127,6 +135,8 @@ if [ -d /run/opengl-driver/share/vulkan/icd.d ]; then
 	case ":${XDG_DATA_DIRS:-}:" in *:/run/opengl-driver/share:*) ;; *)
 		export XDG_DATA_DIRS="${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:/run/opengl-driver/share" ;; esac
 fi
+# the xtool shim in <app>/bin (appimage.sh) runs this AppRun
+[ ! -x "$S/xtool/usr/bin/xtool" ] || export DARWINKIT_APPRUN="$HERE/AppRun"
 export X86SIM_ROOT="$DATA" X86SIM_SCRATCH="$CACHE" X86SIM_APP="$APP" X86SIM_VERSION="$VER"
 export X86SIM_DARLING_ID="$(cat "$APP/DARLING_ID")" X86SIM_DARLING_STAGE="$S/darling"
 # the Darling build tree is not shipped: nothing to heal the prefix from
@@ -142,6 +152,6 @@ aot | mcp | dev | serve) exec "$B/x86sim" "$@" ;;
 x86sim) shift; exec "$B/x86sim" "$@" ;;
 install-desktop | uninstall-desktop) exec "$B/x86sim" serve "$cmd" ;;
 shell) shift; cd "$DATA"; exec "${SHELL:-/bin/sh}" "$@" ;;
-version) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; echo "data $DATA"; echo "cache $CACHE" ;;
+version) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; [ ! -f "$S/xtool/VERSION" ] || echo "xtool $(cat "$S/xtool/VERSION")"; echo "data $DATA"; echo "cache $CACHE" ;;
 *) exec "$B/x86sim" open "$@" ;;
 esac

@@ -82,7 +82,7 @@ def scan_repo(root: Path) -> dict:
         "detected_ios_frameworks": sorted(ios_fw),
         "recommended_sdk_mode": recommended_mode,
         "reason": reason,
-        "bug_report_url": "https://github.com/ios-linux/ios-on-linux/issues",
+        "bug_report_url": "https://github.com/ios-linux/darwinkit/issues",
     }
 
 

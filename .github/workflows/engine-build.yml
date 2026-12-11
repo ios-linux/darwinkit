@@ -1,9 +1,10 @@
-# x86Sim: build the AppImage (reusable; called by ci.yml and release.yml). Everything is built from source on the
-# runner; nothing from Apple is present or downloaded (the iOS runtime is fetched by each user's own setup wizard).
+# darwinkit engine: build the unified AppImage (x86Sim engine + xtool) from engine/ (reusable; called by engine-ci.yml and
+# release.yml). Everything is built from source on the runner; nothing from Apple is present or downloaded (the iOS
+# runtime is fetched by each user's own setup wizard). Imported from ios-linux/x86sim@1938d6aa55 .github/workflows/build.yml.
 # Each component (Darling + arm64host, arm64jit, mtlvk, launcher, lavapipe) is cached under a key of its own inputs
 # (build/release/ci.sh keys): a run builds only the components whose inputs changed, checks out only their submodules,
 # and frees disk / installs the toolchain only for what it builds. The run's summary lists what was built or cached.
-name: build
+name: engine-build
 on:
   workflow_call:
     inputs:
@@ -24,7 +25,7 @@ on:
         type: boolean
         default: false
       publish-ghcr:
-        description: publish the open-source AppImage + SHA256SUMS to GHCR (ios-linux/x86sim main only)
+        description: publish the open-source AppImage + SHA256SUMS to GHCR (ghcr.io/ios-linux/darwinkit-engine-ci; darwinkit main only)
         type: boolean
         default: false
     outputs:
@@ -36,16 +37,93 @@ on:
         value: ${{ jobs.appimage.outputs.ghcr-ref }}
 
 jobs:
+  xtool:
+    # engine/xtool: the xtool CLI, built in its own Swift container and packed into the same AppImage (AppRun xtool)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.key.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Key
+        id: key
+        run: |
+          tree=$(git rev-parse HEAD:engine/xtool)
+          dock=$(git rev-parse HEAD:engine/xtool/Dockerfile)
+          echo "key=xtool-appdir-v1-${tree}" >> "$GITHUB_OUTPUT"
+          echo "version=darwinkit-${tree:0:12}" >> "$GITHUB_OUTPUT"
+      - name: Cached xtool AppDir
+        id: cache
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@v4
+        with:
+          path: xtool-appdir.tar.zst
+          key: ${{ steps.key.outputs.key }}
+      - name: SwiftPM repositories
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: engine/xtool/.build/linux/repositories
+          key: xtool-swiftpm-repos-v1-${{ hashFiles('engine/xtool/Package.resolved', 'engine/xtool/Package.swift', 'engine/xtool/Dockerfile') }}
+      - name: Build xtool (Swift container, linuxdeploy AppDir)
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: engine/xtool
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTOOL_VERSION: ${{ steps.key.outputs.version }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends squashfs-tools zstd binutils >/dev/null
+          mkdir -p .build/linux
+          if [[ -d .build/linux/repositories && ! -L .build/linux/repositories ]]; then sudo chown -hR 0:0 .build/linux/repositories; fi
+          docker compose build xtool
+          # api.github.com (linuxdeploy's release lookup) with the job token: no anonymous rate limit
+          curl_home=$(mktemp -d "$RUNNER_TEMP/xtool-curl.XXXXXX"); chmod 700 "$curl_home"
+          trap 'rm -rf "$curl_home"' EXIT
+          ( umask 077; printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" > "$curl_home/.curlrc" )
+          docker compose run -v "$curl_home:/tmp/curl-auth:ro" -e CURL_HOME=/tmp/curl-auth -e XTOOL_VERSION -e XTL_CI=1 \
+            --rm xtool Linux/build.sh
+          sudo chown -hR "$(id -u):$(id -g)" .build Linux || true
+          img=Linux/packages/xtool-x86_64.AppImage
+          off=$(python3 ../../scripts/appimage-offset.py "$img")
+          rm -rf "$RUNNER_TEMP/xtool-appdir"
+          unsquashfs -offset "$off" -d "$RUNNER_TEMP/xtool-appdir" "$img" >/dev/null
+          test -x "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool"
+          # xtool must run on its own RUNPATH, never on LD_LIBRARY_PATH (libnghttp2 conflict with the host's git/curl)
+          readelf -d "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool" | grep -E 'R(UN)?PATH' | grep -F '$ORIGIN'
+          env -u LD_LIBRARY_PATH "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool" --version
+          tar -C "$RUNNER_TEMP/xtool-appdir" -cf - . | zstd -T0 -10 -o "$GITHUB_WORKSPACE/xtool-appdir.tar.zst"
+      - name: Save xtool AppDir
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: xtool-appdir.tar.zst
+          key: ${{ steps.key.outputs.key }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xtool-appdir
+          path: xtool-appdir.tar.zst
+          retention-days: 3
+          compression-level: 0
+
   appimage:
+    needs: xtool
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    defaults:
+      run:
+        working-directory: engine
     outputs:
       name: ${{ steps.pack.outputs.name }}
       ghcr-ref: ${{ steps.ghcr.outputs.ref }}
     env:
-      OUT: ${{ github.workspace }}/build/release/out
+      OUT: ${{ github.workspace }}/engine/build/release/out
       CCACHE: "1"
-      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_DIR: ${{ github.workspace }}/engine/.ccache
       CCACHE_MAXSIZE: 3G
       CCACHE_COMPRESS: "1"
     steps:
@@ -65,29 +143,29 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: |
-            build/release/out/destdir
-            build/release/out/parts/darling
+            engine/build/release/out/destdir
+            engine/build/release/out/parts/darling
           key: ${{ steps.keys.outputs.darling }}
       - name: Cached arm64jit
         id: arm64jit
         if: ${{ !inputs.fresh }}
         uses: actions/cache/restore@v4
         with:
-          path: build/release/out/parts/arm64jit
+          path: engine/build/release/out/parts/arm64jit
           key: ${{ steps.keys.outputs.arm64jit }}
       - name: Cached mtlvk
         id: mtlvk
         if: ${{ !inputs.fresh }}
         uses: actions/cache/restore@v4
         with:
-          path: build/release/out/parts/mtlvk
+          path: engine/build/release/out/parts/mtlvk
           key: ${{ steps.keys.outputs.mtlvk }}
       - name: Cached launcher
         id: launcher
         if: ${{ !inputs.fresh }}
         uses: actions/cache/restore@v4
         with:
-          path: build/release/out/parts/launcher
+          path: engine/build/release/out/parts/launcher
           key: ${{ steps.keys.outputs.launcher }}
 
       - name: Cached lavapipe
@@ -95,7 +173,7 @@ jobs:
         if: ${{ !inputs.fresh }}
         uses: actions/cache/restore@v4
         with:
-          path: build/release/out/parts/lavapipe
+          path: engine/build/release/out/parts/lavapipe
           key: ${{ steps.keys.outputs.lavapipe }}
 
       - name: Plan
@@ -168,7 +246,7 @@ jobs:
         if: steps.plan.outputs.cc == 'true'
         uses: actions/cache/restore@v4
         with:
-          path: .ccache
+          path: engine/.ccache
           key: ccache-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}
           restore-keys: ccache-${{ runner.os }}-
 
@@ -179,9 +257,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            build/release/out/cargo-mtlvk
-            build/release/out/cargo-launcher
-          key: cargo-${{ runner.os }}-${{ hashFiles('linux/mtlvk/Cargo.lock', 'tools/launcher/Cargo.lock') }}
+            engine/build/release/out/cargo-mtlvk
+            engine/build/release/out/cargo-launcher
+          key: cargo-${{ runner.os }}-${{ hashFiles('engine/linux/mtlvk/Cargo.lock', 'engine/tools/launcher/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       # Darling first and cached at once: the other components install into its destdir
@@ -197,8 +275,8 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: |
-            build/release/out/destdir
-            build/release/out/parts/darling
+            engine/build/release/out/destdir
+            engine/build/release/out/parts/darling
           key: ${{ steps.keys.outputs.darling }}
 
       - name: Stage cached components (${{ steps.plan.outputs.hits }})
@@ -218,25 +296,25 @@ jobs:
         if: steps.plan.outputs.arm64jit == 'true'
         uses: actions/cache/save@v4
         with:
-          path: build/release/out/parts/arm64jit
+          path: engine/build/release/out/parts/arm64jit
           key: ${{ steps.keys.outputs.arm64jit }}
       - name: Save mtlvk
         if: steps.plan.outputs.mtlvk == 'true'
         uses: actions/cache/save@v4
         with:
-          path: build/release/out/parts/mtlvk
+          path: engine/build/release/out/parts/mtlvk
           key: ${{ steps.keys.outputs.mtlvk }}
       - name: Save launcher
         if: steps.plan.outputs.launcher == 'true'
         uses: actions/cache/save@v4
         with:
-          path: build/release/out/parts/launcher
+          path: engine/build/release/out/parts/launcher
           key: ${{ steps.keys.outputs.launcher }}
       - name: Save lavapipe
         if: steps.plan.outputs.lavapipe == 'true'
         uses: actions/cache/save@v4
         with:
-          path: build/release/out/parts/lavapipe
+          path: engine/build/release/out/parts/lavapipe
           key: ${{ steps.keys.outputs.lavapipe }}
 
       - name: Logs on failure
@@ -247,37 +325,47 @@ jobs:
         if: always() && steps.ccache.outcome == 'success'
         uses: actions/cache/save@v4
         with:
-          path: .ccache
+          path: engine/.ccache
           key: ccache-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}
 
       - name: AppImage downloads (pinned tools, the Web Inspector package)
         if: inputs.pack
         uses: actions/cache@v4
         with:
-          path: build/release/out/downloads
-          key: appimage-dl-${{ hashFiles('build/release/appimage.sh', 'build/webinspector.sh') }}
+          path: engine/build/release/out/downloads
+          key: appimage-dl-${{ hashFiles('engine/build/release/appimage.sh', 'engine/build/webinspector.sh') }}
+
+      - uses: actions/download-artifact@v4
+        if: inputs.pack
+        with:
+          name: xtool-appdir
+          path: ${{ runner.temp }}/xtool-dl
 
       - name: AppImage
         id: pack
         if: inputs.pack
         env:
           ZSTD_LEVEL: ${{ inputs.zstd-level }}
+          VERSION_IN: ${{ inputs.version }}
+          XTOOL_VERSION: ${{ needs.xtool.outputs.version }}
         run: |
           # the Darling build tree is not needed any more: room for the AppDir and squashfs
           rm -rf build/release/out/dbuild/src
-          V="${{ inputs.version }}"
+          mkdir -p "$RUNNER_TEMP/xtool-appdir"
+          zstd -dc "$RUNNER_TEMP/xtool-dl/xtool-appdir.tar.zst" | tar -C "$RUNNER_TEMP/xtool-appdir" -xf -
+          V="$VERSION_IN"
           [ -n "$V" ] || V=$(git describe --tags --always)
-          VERSION=$V build/release/appimage.sh
-          echo "name=x86sim-${V#v}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
+          VERSION=$V XTOOL_APPDIR="$RUNNER_TEMP/xtool-appdir" build/release/appimage.sh
+          echo "name=darwinkit-${V#v}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         if: inputs.pack
         with:
-          name: x86sim-appimage
+          name: darwinkit-appimage
           path: |
-            build/release/out/x86sim-*.AppImage
-            build/release/out/x86sim-*.AppImage.zsync
-            build/release/out/SHA256SUMS
+            engine/build/release/out/darwinkit-*.AppImage
+            engine/build/release/out/darwinkit-*.AppImage.zsync
+            engine/build/release/out/SHA256SUMS
           retention-days: 14
           compression-level: 0
 
@@ -296,7 +384,7 @@ jobs:
         run: |
           OWNER=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          REPO_REF="ghcr.io/${OWNER}/x86sim-ci"
+          REPO_REF="ghcr.io/${OWNER}/darwinkit-engine-ci"
           printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           cd build/release/out
           DIGEST=$(oras push \

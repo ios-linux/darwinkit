@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Public GitHub Release tag on ios-linux/ios-on-linux
+        description: Public GitHub Release tag on ios-linux/darwinkit
         type: string
         default: macos-pkg-tools-v1
 
@@ -84,7 +84,7 @@ jobs:
           sha=$(awk '{print $1}' "$out/SHA256SUMS")
           printf 'sha256=%s\nlibdmg_sha=%s\nbomutils_sha=%s\n' "$sha" "$LIBDMG_SHA" "$BOMUTILS_SHA" >> "$GITHUB_OUTPUT"
 
-      - name: Publish public GitHub Release asset on ios-linux/ios-on-linux
+      - name: Publish public GitHub Release asset on ios-linux/darwinkit
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag }}
@@ -95,7 +95,7 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/pkg-tools-release"
           notes=$(cat <<EOF
-          Public zero-auth Linux x86_64 macOS packaging tools bundle (\`hfsplus\`, \`dmg\`, \`mkbom\`, \`lsbom\`) built reproducibly on \`ubuntu-24.04\` via [\`publish-macos-pkg-tools.yml\`](https://github.com/ios-linux/ios-on-linux/actions/runs/${GITHUB_RUN_ID}).
+          Public zero-auth Linux x86_64 macOS packaging tools bundle (\`hfsplus\`, \`dmg\`, \`mkbom\`, \`lsbom\`) built reproducibly on \`ubuntu-24.04\` via [\`publish-macos-pkg-tools.yml\`](https://github.com/ios-linux/darwinkit/actions/runs/${GITHUB_RUN_ID}).
 
           - **Included Binaries:** \`hfsplus\`, \`dmg\` (\`fanquake/libdmg-hfsplus@${LIBDMG_SHA}\`), \`mkbom\`, \`lsbom\` (\`hogliux/bomutils@${BOMUTILS_SHA}\`)
           - **Asset:** \`macos-pkg-tools-x86_64.tar.gz\`

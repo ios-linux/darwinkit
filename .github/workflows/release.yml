@@ -1,0 +1,83 @@
+# darwinkit release: a tag v<version> (full release) or v<version>-pre<N> (pre-release), or a manual run naming one,
+# builds the unified AppImage (x86Sim engine + xtool, engine/) on ubuntu-24.04 and publishes a GitHub release with the
+# AppImage, its .zsync (AppImageUpdate) and SHA256SUMS. Nothing from Apple is built in or uploaded.
+# Imported from ios-linux/x86sim@1938d6aa55 release.yml.
+name: release
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: release tag to create, e.g. v1.0.0 or v1.0.1-pre1 (made on the selected commit)
+        required: true
+permissions:
+  contents: read
+jobs:
+  build:
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/engine-build.yml
+    with:
+      version: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwinkit-appimage
+          path: dist
+      - name: Check the tag and the files
+        env:
+          T: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          case "$T" in
+            v[0-9]*.[0-9]*-pre[0-9]*) PRE=true; KIND="Pre-release build" ;;
+            v[0-9]*.[0-9]*) case "$T" in *-*) echo "not a release tag (v<version> or v<version>-pre<N>): $T"; exit 1 ;; esac
+              PRE=false; KIND="Release" ;;
+            *) echo "not a release tag (v<version> or v<version>-pre<N>): $T"; exit 1 ;;
+          esac
+          { echo "TAG=$T"; echo "PRE=$PRE"; echo "KIND=$KIND"; } >> "$GITHUB_ENV"
+          ls -la dist
+          (cd dist && sha256sum -c SHA256SUMS)
+          name=$(cd dist && ls darwinkit-*-x86_64.AppImage)
+          echo "APPIMAGE=$name" >> "$GITHUB_ENV"
+          echo "SHA=$(sha256sum "dist/$name" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: darwinkit ${{ env.TAG }}
+          prerelease: ${{ env.PRE == 'true' }}
+          # assets go up while it is a draft, then it is published (next step)
+          draft: true
+          generate_release_notes: true
+          body: |
+            ${{ env.KIND }} of the unified darwinkit engine, built from `engine/` on GitHub-hosted `ubuntu-24.04`.
+
+            - **AppImage:** `${{ env.APPIMAGE }}`
+            - **SHA-256:** `${{ env.SHA }}`
+            - **Contents:** the x86Sim simulator engine and the xtool CLI in one AppImage (`AppRun x86sim …`, `AppRun xtool …`).
+            - **Consumers:** `uses: ios-linux/darwinkit/actions/setup-toolchain@${{ env.TAG }}` installs it with SHA-256 verification. See MIGRATION.md.
+
+            Nothing from Apple is included: each user's own Xcode / simulator runtime is downloaded or staged separately.
+          files: |
+            dist/*.AppImage
+            dist/*.zsync
+            dist/SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$PRE" = true ]; then
+            gh release edit "$TAG" -R "${{ github.repository }}" --draft=false --prerelease
+          else
+            gh release edit "$TAG" -R "${{ github.repository }}" --draft=false --prerelease=false --latest
+          fi

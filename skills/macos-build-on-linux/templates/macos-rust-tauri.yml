@@ -16,13 +16,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ios-linux/ios-on-linux/actions/setup-toolchain@main
+      - uses: ios-linux/darwinkit/actions/setup-toolchain@main
         with:
           install_xtool: 'false'
           install_rcodesign: 'true'
           install_packaging_tools: 'true'
 
-      - uses: ios-linux/ios-on-linux/actions/setup-apple-sdk@main
+      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@main
         with:
           platform: macos
           sdk_mode: apple-clt
@@ -37,7 +37,7 @@ jobs:
 
       - name: Assemble Universal .app, sign with rcodesign & package UDIF .dmg + product .pkg
         id: pkg
-        uses: ios-linux/ios-on-linux/actions/package-macos@main
+        uses: ios-linux/darwinkit/actions/package-macos@main
         with:
           app_name: MyTauriApp
           volume_name: MyTauriApp
@@ -53,7 +53,7 @@ jobs:
           install_location: '/'
 
       # Optional: Notarize & staple with App Store Connect API key (requires sign_mode: p12)
-      # - uses: ios-linux/ios-on-linux/actions/notarize-macos@main
+      # - uses: ios-linux/darwinkit/actions/notarize-macos@main
       #   with:
       #     path: ${{ steps.pkg.outputs.dmg_path }}
       #     api_key_p8_base64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}

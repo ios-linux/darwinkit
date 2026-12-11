@@ -93,12 +93,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Checkout ios-on-linux helper actions
+      - name: Checkout darwinkit helper actions
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
-          repository: ios-linux/ios-on-linux
+          repository: ios-linux/darwinkit
           ref: main
-          path: .ios-on-linux
+          path: .darwinkit
           persist-credentials: false
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
@@ -107,7 +107,7 @@ jobs:
           path: ${{ runner.temp }}/app
 
       - name: Setup public Final Golden x86sim release (zero org-private tokens)
-        uses: ./.ios-on-linux/actions/setup-toolchain
+        uses: ./.darwinkit/actions/setup-toolchain
         with:
           install_xtool: 'false'
           install_x86sim: 'true'
@@ -181,7 +181,7 @@ jobs:
           fi
           collect_args=(--since "$marker" --bundle-id "$BUNDLE_ID" --out "$ev")
           [[ "$FAIL_ON_APP_CRASH" == "1" ]] && collect_args+=(--fail-on-app-crash)
-          .ios-on-linux/skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.sh "${collect_args[@]}"
+          .darwinkit/skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.sh "${collect_args[@]}"
 
       - name: Stop simulator, restore host sysctl & scrub temporary Apple components
         if: always()

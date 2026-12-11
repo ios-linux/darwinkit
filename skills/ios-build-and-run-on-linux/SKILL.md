@@ -9,8 +9,8 @@ Use this skill whenever building an iOS app (`arm64-apple-ios-simulator` or `arm
 
 ## 1. Strict Rules
 - **100% Free Ubuntu Runners (`ubuntu-24.04`):** Execute all iOS cross-builds and `x86sim` simulator runs on `ubuntu-24.04` — zero macOS runners and zero local host builds/simulators.
-- **Public Zero-Auth Toolchain Only:** Pull `xtool` and `x86sim` via `ios-linux/ios-on-linux/actions/setup-toolchain@main` (public GitHub Releases with `SHA256SUMS` verification — never org-private GHCR packages).
-- **Strict Issue-Reporting Rule:** Report all `xtool`, `x86sim`, `mtlvk`, or workflow issues **ONLY** at `https://github.com/ios-linux/ios-on-linux/issues`. **NEVER** file issues on external upstream repositories (such as `xtool-org/xtool`).
+- **Public Zero-Auth Toolchain Only:** Pull `xtool` and `x86sim` via `ios-linux/darwinkit/actions/setup-toolchain@main` (public GitHub Releases with `SHA256SUMS` verification — never org-private GHCR packages).
+- **Strict Issue-Reporting Rule:** Report all `xtool`, `x86sim`, `mtlvk`, or workflow issues **ONLY** at `https://github.com/ios-linux/darwinkit/issues`. **NEVER** file issues on external upstream repositories (such as `xtool-org/xtool`).
 - **Scrub Apple Inputs:** Always wipe temporary `Xcode.app` / `XcodeSystemResources.pkg` / `applesim` directories and `.p12` files in `if: always()`.
 
 ## 2. Step-by-Step Workflow

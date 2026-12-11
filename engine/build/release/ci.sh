@@ -7,7 +7,8 @@
 #   ci.sh stage <comp>     after restoring parts/<comp>: put its outputs where build.sh puts them
 # Components: darling (Darling + arm64host, which links with Darling's build tree; its output is destdir itself),
 # arm64jit, mtlvk, launcher, lavapipe. A key hashes HEAD's git objects for each input path (a tree, a blob or a submodule commit):
-# it ignores uncommitted changes. When a component starts reading a file outside its inputs, add the path below;
+# it ignores uncommitted changes. Paths resolve against this tree (HEAD:./path), so the keys are the same whether
+# x86Sim is its own repository or a subtree (ios-linux/darwinkit engine/). When a component starts reading a file outside its inputs, add the path below;
 # bump KV to drop every cached component at once.
 #   OUT (default build/release/out), as build.sh
 set -e
@@ -35,7 +36,7 @@ keys)
 	for c in $COMPONENTS; do
 		ids=
 		for p in $(inputs "$c"); do
-			id=$(git -C "$X" rev-parse --verify -q "HEAD:$p") || { echo "ci: $c: input $p is not in HEAD" >&2; exit 1; }
+			id=$(git -C "$X" rev-parse --verify -q "HEAD:./$p") || { echo "ci: $c: input $p is not in HEAD" >&2; exit 1; }
 			ids="$ids$p $id
 "
 		done

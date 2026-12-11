@@ -12,7 +12,7 @@ Use this skill whenever building, linking, signing, or packaging macOS Desktop e
 - **Choose the Right SDK Mode First:**
   - Any project using `AppKit`, `Security`, `Security/AuthSession.h`, `ServiceManagement`, `ApplicationServices`, `CommonCrypto`, `libbsm`, `sys/acl.h`, or `sys/xattr.h` **CANNOT** use `nosdk`.
   - Use **`sdk_mode: apple-clt`** with **`accept_apple_clt_license: 'true'`** (zero secrets! Fetches official ~70 MB `MacOSX.sdk` from Apple's public CLT CDN at CI time), **OR** **`sdk_mode: xcode-archive`** with **`secrets.XCODE_SDK_TAR_ZST_URL`**. Swift macOS builds work with either: `apple-clt` + `install_swift: 'true'` (Linux `swiftc` + CLT Swift runtime, ~1.4 GB extra), or `xcode-archive` + xtool.
-- **Strict Issue-Reporting Rule:** Report all toolchain, SDK, linker, or action bugs **ONLY** at `https://github.com/ios-linux/ios-on-linux/issues`. **NEVER** file issues on external upstream repos (`xtool-org/xtool`, etc.).
+- **Strict Issue-Reporting Rule:** Report all toolchain, SDK, linker, or action bugs **ONLY** at `https://github.com/ios-linux/darwinkit/issues`. **NEVER** file issues on external upstream repos (`xtool-org/xtool`, etc.).
 
 ## 2. Step-by-Step Workflow
 
