@@ -53,7 +53,6 @@ jobs:
         id: key
         run: |
           tree=$(git rev-parse HEAD:engine/xtool)
-          dock=$(git rev-parse HEAD:engine/xtool/Dockerfile)
           echo "key=xtool-appdir-v1-${tree}" >> "$GITHUB_OUTPUT"
           echo "version=darwinkit-${tree:0:12}" >> "$GITHUB_OUTPUT"
       - name: Cached xtool AppDir
@@ -94,6 +93,7 @@ jobs:
           unsquashfs -offset "$off" -d "$RUNNER_TEMP/xtool-appdir" "$img" >/dev/null
           test -x "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool"
           # xtool must run on its own RUNPATH, never on LD_LIBRARY_PATH (libnghttp2 conflict with the host's git/curl)
+          # shellcheck disable=SC2016  # the literal string $ORIGIN
           readelf -d "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool" | grep -E 'R(UN)?PATH' | grep -F '$ORIGIN'
           env -u LD_LIBRARY_PATH "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool" --version
           tar -C "$RUNNER_TEMP/xtool-appdir" -cf - . | zstd -T0 -10 -o "$GITHUB_WORKSPACE/xtool-appdir.tar.zst"
@@ -186,7 +186,7 @@ jobs:
           HIT_lavapipe: ${{ steps.lavapipe.outputs.cache-hit }}
           PACK: ${{ inputs.pack }}
         run: |
-          rest= hits= cc= rust= any=
+          rest='' hits='' cc='' rust='' any=''
           { echo "| component | |"; echo "|---|---|"; } >> "$GITHUB_STEP_SUMMARY"
           for c in darling arm64jit mtlvk launcher lavapipe; do
             eval hit=\$HIT_$c

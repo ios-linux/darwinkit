@@ -1,0 +1,44 @@
+# Migrating to `ios-linux/darwinkit`
+
+darwinkit is the unified successor of `ios-linux/ios-on-linux` (actions, reusable workflows, skills), `ios-linux/x86sim`
+(the simulator engine, now `engine/`), `ios-linux/xtool` (now `engine/xtool`, shipped inside the same AppImage) and the
+Kotlin integration of `ios-linux/ios-linux-qualification` (now `integrations/kotlin-linux-apple/`). The directory layout
+of `actions/`, `.github/workflows/`, `scripts/`, `skills/` and `integrations/kotlin-linux-apple/` is unchanged.
+
+## The one-line switch
+
+Replace the repository name in every `uses:` line:
+
+```diff
+-      - uses: ios-linux/ios-on-linux/actions/setup-toolchain@main
++      - uses: ios-linux/darwinkit/actions/setup-toolchain@__DARWINKIT_TAG__
+```
+
+The same swap works for `actions/setup-apple-sdk`, `actions/package-macos`, `actions/notarize-macos` and the reusable
+workflows (`.github/workflows/build-ios-linux.yml`, `build-macos-linux.yml`, `run-ios-x86sim.yml`). For a one-shot
+rewrite of a consumer repository:
+
+```bash
+grep -rl 'ios-linux/ios-on-linux/' .github | xargs sed -i 's#ios-linux/ios-on-linux/#ios-linux/darwinkit/#g'
+```
+
+## What changes underneath
+
+| | ios-on-linux | darwinkit |
+|---|---|---|
+| Release | `xtool-280c93a8c` + `v0.11.0-wave-l.3` (two AppImages) | `__DARWINKIT_TAG__`: one AppImage, `__DARWINKIT_APPIMAGE_NAME__` |
+| SHA-256 | two pins | `__DARWINKIT_APPIMAGE_SHA256__` |
+| `install_xtool: 'true'` | downloads `xtool-x86_64.AppImage`, puts its `usr/lib` on `LD_LIBRARY_PATH`, wraps `git`/`curl` | an `xtool` shim that runs `AppRun xtool` from the darwinkit AppImage; `LD_LIBRARY_PATH` untouched |
+| `install_x86sim: 'true'` | downloads the x86sim AppImage | the same darwinkit AppImage (extracted once for both) |
+| Bug reports | `ios-linux/ios-on-linux/issues` | `ios-linux/darwinkit/issues` |
+
+Inputs that keep working unchanged: `install_xtool`, `install_x86sim`, `install_rcodesign`, `install_packaging_tools`,
+`pkg_tools_release_url`, `pkg_tools_sha256`. Outputs `bin_dir` and `x86sim_appimage_dir` and the environment variables
+`XTOOL_BIN`, `X86SIM_BIN`, `X86SIM_APPIMAGE_DIR` keep their meaning (`X86SIM_APPIMAGE_DIR` is the darwinkit AppImage
+root, laid out as before). New: `DARWINKIT_APPIMAGE_DIR`.
+
+Deprecated inputs `xtool_release_url`, `xtool_sha256`, `x86sim_release_url`, `x86sim_appimage_name`, `x86sim_sha256`
+are accepted and ignored with a warning; pin with `darwinkit_release_url`, `darwinkit_appimage_name` and
+`darwinkit_sha256` instead.
+
+The legacy repositories are left exactly as they are: existing consumers keep working until they switch.

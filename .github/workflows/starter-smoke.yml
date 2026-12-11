@@ -1,4 +1,4 @@
-name: Starter Smoke — iOS & macOS on Linux End-to-End Verification
+name: Starter Smoke — darwinkit iOS & macOS on Linux End-to-End Verification
 
 on:
   push:
@@ -25,6 +25,29 @@ jobs:
           install_xtool: 'true'
           install_x86sim: 'true'
           install_rcodesign: 'true'
+
+      - name: xtool shim is served by the one darwinkit AppImage (no second download, no LD_LIBRARY_PATH)
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/darwinkit-tools"
+          test "$(readlink -f "$(command -v xtool)")" = "$tools/bin/xtool"
+          grep -Fx "exec \"$DARWINKIT_APPIMAGE_DIR/AppRun\" xtool \"\$@\"" "$tools/bin/xtool"
+          test ! -e "$tools/xtool" && test ! -e "$tools/xtool-pkg"
+          test -z "$(find "$tools" -maxdepth 2 -name '*.AppImage' -print -quit)"
+          test -x "$DARWINKIT_APPIMAGE_DIR/usr/share/x86sim/xtool/usr/bin/xtool"
+          readelf -d "$DARWINKIT_APPIMAGE_DIR/usr/share/x86sim/xtool/usr/bin/xtool" | grep -E 'R(UN)?PATH' | grep -F '$ORIGIN'
+          # nothing leaks into later steps' environment, and the host git/curl keep the host libnghttp2
+          if grep -q '^LD_LIBRARY_PATH=' "$GITHUB_ENV"; then echo "::error::setup-toolchain exported LD_LIBRARY_PATH"; exit 1; fi
+          test -z "${LD_LIBRARY_PATH:-}"
+          command -v git | grep -qx /usr/bin/git
+          git ls-remote https://github.com/ios-linux/darwinkit HEAD >/dev/null
+          curl -fsSI https://github.com >/dev/null
+          env -u LD_LIBRARY_PATH xtool --version
+          # the in-AppImage shim the launcher finds on PATH (x86sim dev / account)
+          test -x "$DARWINKIT_APPIMAGE_DIR/usr/share/x86sim/bin/xtool"
+          DARWINKIT_APPRUN="$DARWINKIT_APPIMAGE_DIR/AppRun" "$DARWINKIT_APPIMAGE_DIR/usr/share/x86sim/bin/xtool" --version
+          "$DARWINKIT_APPIMAGE_DIR/AppRun" version | tee "$RUNNER_TEMP/dk-version.txt"
+          grep -q '^xtool ' "$RUNNER_TEMP/dk-version.txt"
 
       - name: Enforce 100% Free Ubuntu Runner Policy & Skill/Doc Contracts
         run: |
@@ -163,6 +186,57 @@ jobs:
           export PATH="/usr/share/swift/usr/bin:$PATH"
           swift --version
           swift test --package-path examples/HelloIOSLinux --filter HelloCoreTests
+
+  archive-export:
+    name: git archive export-ignore — consumer actions work from the standalone tarball
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: "Extract `git archive HEAD` (what `uses: ios-linux/darwinkit/actions/...@ref` downloads)"
+        run: |
+          set -euo pipefail
+          a="$GITHUB_WORKSPACE/.archive"
+          mkdir "$a"
+          git archive --format=tar HEAD | tar -x -C "$a"
+          for heavy in engine qualification examples; do
+            if [ -e "$a/$heavy" ]; then echo "::error::$heavy/ is in the archive (export-ignore broken)"; exit 1; fi
+          done
+          for kept in actions/setup-toolchain/action.yml actions/setup-apple-sdk/action.yml actions/package-macos/action.yml \
+                      actions/notarize-macos/action.yml scripts/appimage-offset.py scripts/fetch-macos-sdk.py \
+                      scripts/setup-macos-swift.py integrations/kotlin-linux-apple/scripts/native-tool \
+                      integrations/kotlin-linux-apple/scripts/prepare.sh skills/ios-on-linux-setup/SKILL.md \
+                      skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.sh sysroot/nosdk-darwin \
+                      .github/workflows/build-ios-linux.yml .github/workflows/run-ios-x86sim.yml; do
+            test -e "$a/$kept" || { echo "::error::$kept missing from the archive"; exit 1; }
+          done
+          echo "archive: $(du -sh "$a" | cut -f1), checkout: $(du -sh --exclude=.git --exclude=.archive . | cut -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          # nothing in the archive may point into the export-ignored trees
+          if grep -rIlE '(\.\./)+(engine|qualification)/' "$a/actions" "$a/scripts" "$a/skills" "$a/integrations"; then
+            echo "::error::archived files reference export-ignored paths"; exit 1
+          fi
+          (cd "$a" && python3 scripts/validate-repo-contracts.py .)
+      - name: setup-toolchain from the archive alone
+        uses: ./.archive/actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+      - name: setup-apple-sdk (nosdk) from the archive alone
+        uses: ./.archive/actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: nosdk
+      - name: Use them
+        run: |
+          set -euo pipefail
+          xtool --version
+          rcodesign --version
+          printf '#include <stdio.h>\nint main(void){puts("darwinkit");return 0;}\n' > "$RUNNER_TEMP/t.c"
+          clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld "$RUNNER_TEMP/t.c" -o "$RUNNER_TEMP/t"
+          python3 .archive/scripts/verify-macho.py "$RUNNER_TEMP/t"
 
   macos-nosdk-smoke:
     name: macOS Zero-Download nosdk Universal Mach-O Build & Sign (arm64 + x86_64)

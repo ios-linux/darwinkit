@@ -1,0 +1,108 @@
+# TEMPORARY (deleted right after the one-time harvest): pack one hosted Xcode's Linux build inputs on a free public
+# macOS runner, age-encrypt them to DARWINKIT_AGE_RECIPIENT and keep them as assets of a DRAFT release of this
+# repository (visible only to collaborators and to GITHUB_TOKEN with contents: write; never published).
+# check-free-runner-policy.py fails while this file exists, by design: steady-state CI is ubuntu-24.04 only.
+name: bootstrap-apple-inputs (temporary)
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: hosted macOS image
+        type: choice
+        options: [macos-26, macos-latest, macos-15]
+        default: macos-26
+      xcode:
+        description: Xcode.app path, or auto (the newest /Applications/Xcode_*.app with an iPhoneOS SDK)
+        type: string
+        default: auto
+      publish:
+        description: pack, encrypt and upload (false = probe only)
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  harvest:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Probe hosted Xcodes and simulator runtimes
+        id: probe
+        env:
+          XCODE_IN: ${{ inputs.xcode }}
+        run: |
+          set -euo pipefail
+          sw_vers; uname -m; df -h /
+          best=
+          for app in /Applications/Xcode*.app; do
+            [[ -L "$app" ]] && continue
+            v=$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version 2>/dev/null | paste -sd' ' -) || continue
+            sdks=$(ls "$app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs" 2>/dev/null | paste -sd, -)
+            sticker=no; [[ ! -d "$app/Contents/Developer/Platforms/iPhoneSimulator.platform/Library/Application Support/MessagesApplicationExtensionStub" ]] || sticker=yes
+            echo "| $app | $v | ${sdks:-none} | stub=$sticker |" | tee -a "$GITHUB_STEP_SUMMARY"
+            [[ -n "$sdks" ]] && best=$app
+          done
+          xcrun simctl list runtimes || true
+          if [[ "$XCODE_IN" == auto ]]; then
+            best=$(for app in /Applications/Xcode_*.app; do [[ -L "$app" || ! -d "$app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs" ]] || echo "$app"; done | sort -V | tail -1)
+          else
+            best=$XCODE_IN
+          fi
+          [[ -d "$best" ]] || { echo "::error::no usable Xcode"; exit 1; }
+          echo "app=$best" >> "$GITHUB_OUTPUT"
+          echo "selected: $best" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Pack, encrypt and verify
+        if: inputs.publish
+        env:
+          APP: ${{ steps.probe.outputs.app }}
+          RECIPIENT: ${{ vars.DARWINKIT_AGE_RECIPIENT }}
+          IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]]
+          w="$RUNNER_TEMP/apple-inputs"
+          bash scripts/apple-inputs/age.sh "$RUNNER_TEMP/age-tools"
+          age="$RUNNER_TEMP/age-tools/age/age"
+          bash scripts/apple-inputs/stage-xcode-input.sh "$w/stage" "$APP" true
+          (cd "$w/stage" && zip -q -0 "$w/artifact.zip" XcodeSystemResources.pkg package.sha256 xcode-sdk-input.tar.zst sdk.sha256 manifest.json)
+          rm -rf "$w/stage/xcode-sdk-input.tar.zst" "$w/stage/XcodeSystemResources.pkg"
+          art_sha=$(shasum -a 256 "$w/artifact.zip" | cut -d' ' -f1)
+          "$age" --encrypt --recipient "$RECIPIENT" --output "$w/inputs.zip.age" "$w/artifact.zip"
+          rm -f "$w/artifact.zip"
+          mkdir "$w/up"
+          split -b 1000m -a 3 -d "$w/inputs.zip.age" "$w/up/inputs.zip.age.part"
+          (cd "$w/up" && shasum -a 256 inputs.zip.age.part* > SHA256SUMS && cat SHA256SUMS)
+          # round trip with the identity the Ubuntu jobs use
+          printf '%s\n' "$IDENTITY" > "$w/id.txt"
+          back=$(cat "$w/up"/inputs.zip.age.part* | "$age" --decrypt --identity "$w/id.txt" | shasum -a 256 | cut -d' ' -f1)
+          rm -f "$w/id.txt" "$w/inputs.zip.age"
+          [[ "$back" == "$art_sha" ]] || { echo "::error::round trip mismatch"; exit 1; }
+          jq --arg a "$art_sha" '. + {artifact_sha256: $a}' "$w/stage/manifest.json" > "$w/up/inputs.json"
+          v=$(jq -r '.xcode_version + "-" + .xcode_build' "$w/up/inputs.json")
+          echo "TAG=apple-inputs-xcode-$v" >> "$GITHUB_ENV"
+          ls -la "$w/up"
+      - name: Upload to a draft release (never published)
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          w="$RUNNER_TEMP/apple-inputs"
+          if gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | grep -q .; then
+            echo "::error::$TAG exists already"; exit 1
+          fi
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "$TAG (private draft: encrypted Apple inputs for CI, never publish)" \
+            --notes "Age-encrypted Xcode inputs for darwinkit's Ubuntu CI (scripts/apple-inputs/receive.sh). Draft on purpose: never publish." \
+            "$w/up"/*
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | {draft, assets: [.assets[].name]}"
+          echo "release tag: $TAG" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove staging
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/apple-inputs" "$RUNNER_TEMP/age-tools"

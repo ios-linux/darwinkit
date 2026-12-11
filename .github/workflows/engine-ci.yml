@@ -110,3 +110,31 @@ jobs:
         run: |
           cd engine/linux/mtlvk
           cargo test --bin mtlvk -- --nocapture
+  xtool-tests:
+    # engine/xtool: build and the Swift test suite in xtool's own Linux container (as ios-linux/xtool's CI ran it),
+    # including the SDK filter (#27), original-host compile arguments (#20/#16), Metal (#15) and Swift Export (#41) units
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: engine/xtool
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: engine/xtool/.build/linux/repositories
+          key: xtool-swiftpm-repos-v1-${{ hashFiles('engine/xtool/Package.resolved', 'engine/xtool/Package.swift', 'engine/xtool/Dockerfile') }}
+      - name: swift build + swift test (xtool container)
+        run: |
+          set -euo pipefail
+          mkdir -p .build/linux
+          if [[ -d .build/linux/repositories ]]; then sudo chown -hR 0:0 .build/linux/repositories; fi
+          docker compose run --build -e XTL_CI=1 --rm xtool bash -c \
+            "swift build --product xtool && .build/debug/xtool --help && swift test 2>&1 | tee .build/swift-test.log"
+          sudo chown -hR "$(id -u):$(id -g)" .build
+          grep -E 'Test Suite .All tests. (passed|failed)|Executed [0-9]+ tests|✔ Test run with' .build/linux/swift-test.log .build/swift-test.log 2>/dev/null | tail -5 || true
