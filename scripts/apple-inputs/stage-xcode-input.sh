@@ -14,6 +14,7 @@ version=$(xcodebuild -version)
 xcode_version=$(sed -n 's/^Xcode //p' <<< "$version")
 xcode_build=$(sed -n 's/^Build version //p' <<< "$version")
 [[ "$xcode_version" =~ ^[0-9]+(\.[0-9]+)*$ && "$xcode_build" =~ ^[0-9A-Za-z]+$ ]]
+mkdir -p "$(dirname "$out")"
 mkdir -m 700 "$out"
 pkg="$app/Contents/Resources/Packages/XcodeSystemResources.pkg"
 pkgutil --check-signature "$pkg" | grep -F 'Status: signed Apple Software'

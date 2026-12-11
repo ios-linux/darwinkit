@@ -225,6 +225,12 @@ jobs:
           if [ "$B_DARLING" = true ]; then
             # Darling's ICU keeps its data archive (icudt78l.dat.xz) in Git LFS: the checkout must run the LFS filter
             git lfs install
+            # Darling's 158 nested submodules name x86sim/* forks that are not public; every pinned commit is in
+            # darlinghq's public repositories (checked for all 158 when darwinkit was assembled) and the checkout is by
+            # the pinned SHA, so the tree is the same. The longest insteadOf wins, so these beat the generic ones above.
+            for from in https://github.com/x86sim/ git@github.com:x86sim/ ssh://git@github.com/x86sim/; do
+              git config --global --add url."https://github.com/darlinghq/".insteadOf "$from"
+            done
             git submodule sync --recursive external/darling
             git submodule update --init --recursive --depth 1 --jobs 8 external/darling
           fi

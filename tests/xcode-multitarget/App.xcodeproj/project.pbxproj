@@ -1,0 +1,373 @@
+// !$*UTF8*$!
+{
+	archiveVersion = "1";
+	classes = {
+	};
+	objectVersion = "77";
+	objects = {
+		"07AA86B7D7DC38BED126F85C" = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+				"2154D6C7A3034070F2DAF543",
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+		};
+		"0A85D3489DCB2266F302F074" = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+		};
+		"1C11362B1FB83CF0C69AF543" = {
+			isa = PBXFileReference;
+			explicitFileType = archive.ar;
+			includeInIndex = "0";
+			path = libCore.a;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		"2126B03CE2E35762E603D8F4" = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D6853492A6825D99915C8E4E,
+				A0878E1C7B7A360A08C6331E,
+			);
+			defaultConfigurationIsVisible = "0";
+			defaultConfigurationName = Debug;
+		};
+		"2154D6C7A3034070F2DAF543" = {
+			isa = PBXBuildFile;
+			fileRef = "1C11362B1FB83CF0C69AF543";
+		};
+		"21B74F8D592805EF8FC0BADE" = {
+			isa = PBXFileReference;
+			explicitFileType = "wrapper.app-extension";
+			includeInIndex = "0";
+			path = Stickers.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		"237FFFF48E34CEC262812DE6" = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+			name = "Stamp build";
+			inputPaths = (
+				"$(SRCROOT)/App/Resources/data.json",
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/build-stamp.txt",
+			);
+			shellPath = /bin/sh;
+			alwaysOutOfDate = "0";
+			shellScript = "set -eu
+printf \"%s %s %s\\n\" \"$TARGET_NAME\" \"$PLATFORM_NAME\" \"$CONFIGURATION\" > \"$SCRIPT_OUTPUT_FILE_0\"
+";
+		};
+		"247619C7A75DC4962EC22B58" = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App/Sources;
+			sourceTree = "<group>";
+		};
+		"293F89EDC624D2A9DA671B4B" = {
+			isa = PBXFileReference;
+			explicitFileType = "archive.metal-library";
+			includeInIndex = "0";
+			path = shaders_metal.metallib;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		"33EA59A89F20EF6B1E795FFF" = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = "5.0";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		"38399E555D07479D056B17C4" = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D257DA8E9BAAE139AAB71A3D;
+			buildPhases = (
+				"0A85D3489DCB2266F302F074",
+				"07AA86B7D7DC38BED126F85C",
+				C86946636D12544C23D3AD67,
+				D710570697FE11D01474DE69,
+				"65ECBE2B666BC7FA8F426822",
+				"237FFFF48E34CEC262812DE6",
+			);
+			buildRules = (
+			);
+			dependencies = (
+				"6E44B173DEC0C8BC0E9FE2A3",
+			);
+			fileSystemSynchronizedGroups = (
+				"247619C7A75DC4962EC22B58",
+				"4C4A68A41A18E399326529B1",
+			);
+			name = MultiApp;
+			productName = MultiApp;
+			productReference = F5EEE7FD3C824099AA6DA9E9;
+			productType = "com.apple.product-type.application";
+		};
+		"4C4A68A41A18E399326529B1" = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App/Resources;
+			sourceTree = "<group>";
+		};
+		"5FA12A992A29EF731CA1C2C8" = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CED37971AA73986CC080AE2B,
+				"33EA59A89F20EF6B1E795FFF",
+			);
+			defaultConfigurationIsVisible = "0";
+			defaultConfigurationName = Debug;
+		};
+		"5FC2490F310B11D1307C2180" = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = "2126B03CE2E35762E603D8F4";
+			buildPhases = (
+				"6BF50C3B2C1236186A8DE1C3",
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				B0CEDFF174FD26E167B48D3F,
+			);
+			name = Stickers;
+			productName = Stickers;
+			productReference = "21B74F8D592805EF8FC0BADE";
+			productType = "com.apple.product-type.app-extension.messages-sticker-pack";
+		};
+		"64BA006FD5397B36D0462254" = {
+			isa = PBXBuildFile;
+			fileRef = "293F89EDC624D2A9DA671B4B";
+		};
+		"65ECBE2B666BC7FA8F426822" = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+				"9591372EBDDF31EBACAAC162",
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+			dstPath = "";
+			dstSubfolderSpec = "13";
+			name = "Embed App Extensions";
+		};
+		"6A79D92C59ABAA990138823F" = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = "1";
+				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/Vendor";
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/Core/include";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LIBRARY_SEARCH_PATHS = "$(BUILT_PRODUCTS_DIR)";
+				MARKETING_VERSION = "1.0";
+				OTHER_LDFLAGS = "-lc++";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.darwinkit.fixture.MultiApp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "App/Sources/MultiApp-Bridging-Header.h";
+			};
+			name = Debug;
+		};
+		"6BF50C3B2C1236186A8DE1C3" = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+		};
+		"6E44B173DEC0C8BC0E9FE2A3" = {
+			isa = PBXTargetDependency;
+			target = "5FC2490F310B11D1307C2180";
+			targetProxy = E218142F633368B3B4A261E7;
+		};
+		"7CEE90D45CC8F3DFFE3701D1" = {
+			isa = PBXGroup;
+			children = (
+				"21B74F8D592805EF8FC0BADE",
+				F5EEE7FD3C824099AA6DA9E9,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		"88AB0E530CA77A17257B9B27" = {
+			isa = PBXGroup;
+			children = (
+				"247619C7A75DC4962EC22B58",
+				"4C4A68A41A18E399326529B1",
+				B0CEDFF174FD26E167B48D3F,
+				"7CEE90D45CC8F3DFFE3701D1",
+			);
+			sourceTree = "<group>";
+		};
+		"9591372EBDDF31EBACAAC162" = {
+			isa = PBXBuildFile;
+			fileRef = "21B74F8D592805EF8FC0BADE";
+			settings = {
+				ATTRIBUTES = (
+					RemoveHeadersOnCopy,
+				);
+			};
+		};
+		A0878E1C7B7A360A08C6331E = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = "1";
+				INFOPLIST_FILE = "App/Stickers-Info.plist";
+				MARKETING_VERSION = "1.0";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.darwinkit.fixture.MultiApp.Stickers;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		A78F27954AC767D8026AFEA1 = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = "1";
+				LastUpgradeCheck = "2600";
+			};
+			buildConfigurationList = "5FA12A992A29EF731CA1C2C8";
+			developmentRegion = en;
+			hasScannedForEncodings = "0";
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = "88AB0E530CA77A17257B9B27";
+			minimizedProjectReferenceProxies = "1";
+			preferredProjectObjectVersion = "77";
+			productRefGroup = "7CEE90D45CC8F3DFFE3701D1";
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				"5FC2490F310B11D1307C2180",
+				"38399E555D07479D056B17C4",
+			);
+		};
+		B0CEDFF174FD26E167B48D3F = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App/Stickers;
+			sourceTree = "<group>";
+		};
+		C86946636D12544C23D3AD67 = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+		};
+		CC758BF8E3CDEF580B9C9248 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = "1";
+				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/Vendor";
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/Core/include";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LIBRARY_SEARCH_PATHS = "$(BUILT_PRODUCTS_DIR)";
+				MARKETING_VERSION = "1.0";
+				OTHER_LDFLAGS = "-lc++";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.darwinkit.fixture.MultiApp;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_OBJC_BRIDGING_HEADER = "App/Sources/MultiApp-Bridging-Header.h";
+			};
+			name = Release;
+		};
+		CED37971AA73986CC080AE2B = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_OPTIMIZATION_LEVEL = "0";
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = "5.0";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		D257DA8E9BAAE139AAB71A3D = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				"6A79D92C59ABAA990138823F",
+				CC758BF8E3CDEF580B9C9248,
+			);
+			defaultConfigurationIsVisible = "0";
+			defaultConfigurationName = Debug;
+		};
+		D6853492A6825D99915C8E4E = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CURRENT_PROJECT_VERSION = "1";
+				INFOPLIST_FILE = "App/Stickers-Info.plist";
+				MARKETING_VERSION = "1.0";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.darwinkit.fixture.MultiApp.Stickers;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		D710570697FE11D01474DE69 = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+				"64BA006FD5397B36D0462254",
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+			dstPath = "";
+			dstSubfolderSpec = "7";
+			name = "Embed Metal library";
+		};
+		E218142F633368B3B4A261E7 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A78F27954AC767D8026AFEA1;
+			proxyType = "1";
+			remoteGlobalIDString = "5FC2490F310B11D1307C2180";
+			remoteInfo = Stickers;
+		};
+		F5EEE7FD3C824099AA6DA9E9 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = "0";
+			path = MultiApp.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+	};
+	rootObject = A78F27954AC767D8026AFEA1;
+}

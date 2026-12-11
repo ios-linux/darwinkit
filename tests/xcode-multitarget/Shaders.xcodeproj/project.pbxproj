@@ -1,0 +1,170 @@
+// !$*UTF8*$!
+{
+	archiveVersion = "1";
+	classes = {
+	};
+	objectVersion = "77";
+	objects = {
+		"0389BB31B04344ABF59E682E" = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = "1";
+				LastUpgradeCheck = "2600";
+			};
+			buildConfigurationList = "6B4E2D2A65B7DA19B70FDF25";
+			developmentRegion = en;
+			hasScannedForEncodings = "0";
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = E2A5233E87F43232301339CC;
+			minimizedProjectReferenceProxies = "1";
+			preferredProjectObjectVersion = "77";
+			productRefGroup = "70662B05D919541560BB3026";
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C27153CC69C360B14A0C3865,
+			);
+		};
+		"56EC3259D4926B4B005E8CF5" = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FC901498AB064FEE1E97F23F,
+				"7817892ED6DDFA1098A24507",
+			);
+			defaultConfigurationIsVisible = "0";
+			defaultConfigurationName = Debug;
+		};
+		"6B4E2D2A65B7DA19B70FDF25" = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				"76874AEE3575715843B836CC",
+				"79CF9466479FA7480CB1DA60",
+			);
+			defaultConfigurationIsVisible = "0";
+			defaultConfigurationName = Debug;
+		};
+		"70662B05D919541560BB3026" = {
+			isa = PBXGroup;
+			children = (
+				"7DC653AA0559051FEC74DB33",
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		"76874AEE3575715843B836CC" = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_OPTIMIZATION_LEVEL = "0";
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = "5.0";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		"7817892ED6DDFA1098A24507" = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		"79CF9466479FA7480CB1DA60" = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = "5.0";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		"7DC653AA0559051FEC74DB33" = {
+			isa = PBXFileReference;
+			explicitFileType = "archive.metal-library";
+			includeInIndex = "0";
+			path = shaders_metal.metallib;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		A5E1F80AFAD6FF03F670D259 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+		};
+		C27153CC69C360B14A0C3865 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = "56EC3259D4926B4B005E8CF5";
+			buildPhases = (
+				A5E1F80AFAD6FF03F670D259,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				F73A5C3843FF8879200D6F6A,
+			);
+			name = shaders_metal;
+			productName = shaders_metal;
+			productReference = "7DC653AA0559051FEC74DB33";
+			productType = "com.apple.product-type.metal-library";
+		};
+		E2A5233E87F43232301339CC = {
+			isa = PBXGroup;
+			children = (
+				F73A5C3843FF8879200D6F6A,
+				"70662B05D919541560BB3026",
+			);
+			sourceTree = "<group>";
+		};
+		F73A5C3843FF8879200D6F6A = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shaders;
+			sourceTree = "<group>";
+		};
+		FC901498AB064FEE1E97F23F = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+	};
+	rootObject = "0389BB31B04344ABF59E682E";
+}

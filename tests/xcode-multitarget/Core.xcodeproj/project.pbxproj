@@ -1,0 +1,178 @@
+// !$*UTF8*$!
+{
+	archiveVersion = "1";
+	classes = {
+	};
+	objectVersion = "77";
+	objects = {
+		"02D43CA5979574728F657E05" = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/Core/include";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		"09AAD0819FC097E617A60A55" = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				"336FF762F5B0CF20A2870806",
+				"02D43CA5979574728F657E05",
+			);
+			defaultConfigurationIsVisible = "0";
+			defaultConfigurationName = Debug;
+		};
+		"1206F2521281DB5AD39F0655" = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+		};
+		"17EDB47503B999E4020926D2" = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = "09AAD0819FC097E617A60A55";
+			buildPhases = (
+				"4776648FC191DEF305E8E552",
+				"1206F2521281DB5AD39F0655",
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				AD034FAEB91073E17C6B56CF,
+			);
+			name = Core;
+			productName = Core;
+			productReference = A79B7E9F156B39C805A4BB0E;
+			productType = "com.apple.product-type.library.static";
+		};
+		"1ED232063961113F2019E622" = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = "1";
+				LastUpgradeCheck = "2600";
+			};
+			buildConfigurationList = "2713B941EA8D2EC7DF9A5B90";
+			developmentRegion = en;
+			hasScannedForEncodings = "0";
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = DC8E234AA15F230CEF851777;
+			minimizedProjectReferenceProxies = "1";
+			preferredProjectObjectVersion = "77";
+			productRefGroup = A6B686126DCD13C35E60C179;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				"17EDB47503B999E4020926D2",
+			);
+		};
+		"2713B941EA8D2EC7DF9A5B90" = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AA00A7DC27F756026CFC2B8C,
+				BE399FECFC268B654D1E3677,
+			);
+			defaultConfigurationIsVisible = "0";
+			defaultConfigurationName = Debug;
+		};
+		"336FF762F5B0CF20A2870806" = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/Core/include";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		"4776648FC191DEF305E8E552" = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = "2147483647";
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = "0";
+		};
+		A6B686126DCD13C35E60C179 = {
+			isa = PBXGroup;
+			children = (
+				A79B7E9F156B39C805A4BB0E,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A79B7E9F156B39C805A4BB0E = {
+			isa = PBXFileReference;
+			explicitFileType = archive.ar;
+			includeInIndex = "0";
+			path = libCore.a;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		AA00A7DC27F756026CFC2B8C = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_OPTIMIZATION_LEVEL = "0";
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = "5.0";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AD034FAEB91073E17C6B56CF = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Core/src;
+			sourceTree = "<group>";
+		};
+		BE399FECFC268B654D1E3677 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				DEVELOPMENT_TEAM = "";
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				IPHONEOS_DEPLOYMENT_TARGET = "17.0";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphonesimulator iphoneos";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = "5.0";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		DC8E234AA15F230CEF851777 = {
+			isa = PBXGroup;
+			children = (
+				AD034FAEB91073E17C6B56CF,
+				A6B686126DCD13C35E60C179,
+			);
+			sourceTree = "<group>";
+		};
+	};
+	rootObject = "1ED232063961113F2019E622";
+}

@@ -201,7 +201,7 @@ jobs:
           a="$GITHUB_WORKSPACE/.archive"
           mkdir "$a"
           git archive --format=tar HEAD | tar -x -C "$a"
-          for heavy in engine qualification examples; do
+          for heavy in engine qualification examples tests; do
             if [ -e "$a/$heavy" ]; then echo "::error::$heavy/ is in the archive (export-ignore broken)"; exit 1; fi
           done
           for kept in actions/setup-toolchain/action.yml actions/setup-apple-sdk/action.yml actions/package-macos/action.yml \
