@@ -243,6 +243,9 @@ public struct PackSchemaBase: Codable, Sendable {
         public var cHeadersDir: String?
         public var gradleTask: String?
         public var gradleArgs: [String]?
+        /// Extra environment for every Gradle invocation of this producer (#41: a patched Kotlin/Native
+        /// backend on Linux, e.g. XTOOL_KONAN_TARGET or KOTLIN_LINUX_APPLE for a bridge wrapper).
+        public var gradleEnv: [String: String]?
         public var preLinkTasks: [String]?
         public var preLinkGradleArgs: [String]?
         public var linkGradleArgs: [String]?
@@ -266,6 +269,7 @@ public struct PackSchemaBase: Codable, Sendable {
             cHeadersDir: String? = nil,
             gradleTask: String? = nil,
             gradleArgs: [String]? = nil,
+            gradleEnv: [String: String]? = nil,
             preLinkTasks: [String]? = nil,
             preLinkGradleArgs: [String]? = nil,
             linkGradleArgs: [String]? = nil,
@@ -288,6 +292,7 @@ public struct PackSchemaBase: Codable, Sendable {
             self.cHeadersDir = cHeadersDir
             self.gradleTask = gradleTask
             self.gradleArgs = gradleArgs
+            self.gradleEnv = gradleEnv
             self.preLinkTasks = preLinkTasks
             self.preLinkGradleArgs = preLinkGradleArgs
             self.linkGradleArgs = linkGradleArgs
@@ -510,7 +515,7 @@ public struct PackSchema: Sendable {
     private static let allowedFrameworkKeys: Set<String> = [
         "producer", "artifactKind", "root", "wrapper", "module", "name", "bundleID", "linkage",
         "xcframeworkPath", "frameworkPath", "staticLibraryPath", "swiftModulesDir", "cHeadersDir",
-        "gradleTask", "gradleArgs", "preLinkTasks", "preLinkGradleArgs", "linkGradleArgs",
+        "gradleTask", "gradleArgs", "gradleEnv", "preLinkTasks", "preLinkGradleArgs", "linkGradleArgs",
         "retryTransientRepoFailures", "composeResourcesTask", "composeResourcesPath",
     ]
 

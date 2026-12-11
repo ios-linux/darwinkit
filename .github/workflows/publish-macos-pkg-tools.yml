@@ -107,7 +107,7 @@ jobs:
               "$out/macos-pkg-tools-x86_64.tar.gz" "$out/SHA256SUMS"
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes "$notes"
           else
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest=false \
               --title "macOS Packaging Tools Linux x86_64 (${TAG})" \
               --notes "$notes" \
               "$out/macos-pkg-tools-x86_64.tar.gz" "$out/SHA256SUMS"

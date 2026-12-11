@@ -27,6 +27,18 @@ public struct SwiftExportPackager: Sendable {
         return "\(prefix):linkSwiftExportBinary\(configTitle)Static\(targetTitle)"
     }
 
+    /// Kotlin 2.5's SwiftPM package task for one destination and configuration, e.g.
+    /// `:shared:iosSimulatorArm64DebugGenerateSPMPackage` (writes `build/SPMPackage/<target>/<Config>`).
+    public static func defaultPackageTask(
+        module: String,
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration
+    ) -> String {
+        let configTitle = configuration == .release ? "Release" : "Debug"
+        let prefix = module.hasPrefix(":") ? module : ":\(module)"
+        return "\(prefix):\(destination.gradleTarget)\(configTitle)GenerateSPMPackage"
+    }
+
     public static func defaultStaticLibraryURL(
         projectRoot: URL,
         module: String,
@@ -54,8 +66,12 @@ public struct SwiftExportPackager: Sendable {
             .trimmingCharacters(in: CharacterSet(charactersIn: ":"))
             .replacingOccurrences(of: ":", with: "/")
         let configTitle = configuration == .release ? "Release" : "Debug"
-        let base = projectRoot
-            .appendingPathComponent(moduleRelPath, isDirectory: true)
+        let moduleRoot = projectRoot.appendingPathComponent(moduleRelPath, isDirectory: true)
+        // The generated SwiftPM package (#41) holds every module's sources and exactly the bridge maps they need
+        let package = moduleRoot
+            .appendingPathComponent("build/SPMPackage/\(destination.gradleTarget)/\(configTitle)", isDirectory: true)
+        if package.dirExists { return package }
+        let base = moduleRoot
             .appendingPathComponent("build/SwiftExport/\(destination.gradleTarget)/\(configTitle)/files", isDirectory: true)
         if base.dirExists { return base }
         return projectRoot
@@ -93,6 +109,8 @@ public struct SwiftExportPackager: Sendable {
         for case let url as URL in enumerator {
             let ext = url.pathExtension.lowercased()
             if ext == "swift" {
+                // a SwiftPM manifest is not module source
+                if url.lastPathComponent == "Package.swift" { continue }
                 let dir = url.deletingLastPathComponent().standardizedFileURL
                 swiftByDir[dir, default: []].append(url.standardizedFileURL)
             } else if url.lastPathComponent == "module.modulemap" {
@@ -126,12 +144,48 @@ public struct SwiftExportPackager: Sendable {
                 headerDirectories: hasMap ? [dir] : []
             )
         }
+        // a dropped duplicate map's directory must not stay a header search path either: Clang would find the
+        // map there by implicit module-map lookup and redefine the module
+        let keptMaps = uniqueModuleMaps(moduleMaps)
+        let droppedDirs = Set(moduleMaps.filter { !keptMaps.contains($0) }.map { $0.deletingLastPathComponent().path })
         return (
             sortModulesTopologically(modules),
-            moduleMaps.sorted(by: { $0.path < $1.path }),
-            headerDirs.sorted(by: { $0.path < $1.path }),
+            keptMaps,
+            headerDirs.filter { !droppedDirs.contains($0.path) }.sorted(by: { $0.path < $1.path }),
             prebuiltDirs.sorted(by: { $0.path < $1.path })
         )
+    }
+
+    /// Kotlin's SwiftPM package ships each Objective-C bridge map twice (`OtherIncludes/<X>/module.modulemap` and
+    /// `Sources/<X>/include/module.modulemap`); passing both redefines the module (#41). Keeps one map per declared
+    /// module set, preferring the target's own `Sources/<X>/include` copy.
+    public static func uniqueModuleMaps(_ maps: [URL]) -> [URL] {
+        func declared(_ url: URL) -> String {
+            guard let text = try? String(contentsOf: url, encoding: .utf8) else { return url.path }
+            var names: [String] = []
+            // top-level declarations only (submodules are indented inside their parent)
+            for line in text.split(separator: "\n") where !(line.first?.isWhitespace ?? true) {
+                var words = line.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "{" })[...]
+                while let first = words.first, first == "framework" || first == "explicit" {
+                    words = words.dropFirst()
+                }
+                if words.first == "module", words.count > 1 {
+                    names.append(String(words[words.startIndex + 1]))
+                }
+            }
+            return names.isEmpty ? url.path : names.sorted().joined(separator: ",")
+        }
+        func rank(_ url: URL) -> Int {
+            let parts = url.pathComponents
+            return parts.contains("Sources") && parts.contains("include") ? 0 : parts.contains("OtherIncludes") ? 2 : 1
+        }
+        var chosen: [String: URL] = [:]
+        for url in maps.sorted(by: { $0.path < $1.path }) {
+            let key = declared(url)
+            if let current = chosen[key], rank(current) <= rank(url) { continue }
+            chosen[key] = url
+        }
+        return chosen.values.sorted(by: { $0.path < $1.path })
     }
 
     /// Orders Swift Export modules so dependencies imported by other modules are compiled first.
@@ -251,7 +305,8 @@ public struct SwiftExportPackager: Sendable {
         headerSearchPaths: [URL],
         moduleMapPaths: [URL],
         outputArchiveURL: URL,
-        outputModuleURL: URL
+        outputModuleURL: URL,
+        packageName: String = "KotlinSwiftExport"
     ) -> [String] {
         var args: [String] = [
             "-sdk", sdkRoot,
@@ -263,6 +318,8 @@ public struct SwiftExportPackager: Sendable {
             "-emit-module",
             "-emit-module-path", outputModuleURL.path,
             "-Xfrontend", "-enable-cross-import-overlays",
+            // the generated sources use `package` access across the exported modules (#41)
+            "-package-name", packageName,
         ]
         if let swiftResourcesPath = destination.swiftResourcesPath {
             args += ["-resource-dir", swiftResourcesPath]

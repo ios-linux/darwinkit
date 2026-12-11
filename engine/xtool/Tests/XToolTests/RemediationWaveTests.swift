@@ -146,6 +146,95 @@ struct RemediationWaveTests {
         #expect(!args.contains("-framework"))
     }
 
+    /// #41: Kotlin 2.5's generated SwiftPM package (build/SPMPackage/<target>/<Config>) is the module source: the
+    /// link invocation also generates it, Package.swift is not a module, each bridge map is passed once (and its
+    /// duplicate's directory is not a header path), modules share one -package-name, and gradleEnv reaches Gradle.
+    @Test func swiftExportUsesGeneratedSPMPackageOnceWithPackageNameAndGradleEnv() throws {
+        let yaml = """
+        version: 2
+        product: PeopleInSpace
+        bundleID: com.surrus.peopleinspace
+        host:
+          sources: [iosApp/App.swift]
+        frameworks:
+          - producer: gradle
+            artifactKind: swiftExport
+            module: ":ios-export"
+            name: Shared
+            wrapper: bridge/gradlew
+            gradleArgs: ["-Pkotlin.disableSwiftPMImport=true"]
+            gradleEnv:
+              XTOOL_KONAN_TARGET: "{konanTarget}"
+              KOTLIN_LINUX_APPLE: /opt/kla
+        """
+        let schema = try PackSchema(yamlData: Data(yaml.utf8))
+        let fw = try #require(schema.frameworks?.first)
+        #expect(fw.gradleEnv == ["XTOOL_KONAN_TARGET": "{konanTarget}", "KOTLIN_LINUX_APPLE": "/opt/kla"])
+        #expect(try GradleFrameworkProducer.gradleEnvironment(fw).count == 2)
+        var bad = fw
+        bad.gradleEnv = ["NOT-A-NAME": "x"]
+        #expect(throws: (any Error).self) { try GradleFrameworkProducer.gradleEnvironment(bad) }
+
+        let destination = try AppleBuildDestination.resolve(triple: "arm64-apple-ios-simulator", minimumOS: "18.0")
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "xtool-spm-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let plan = GradleFrameworkProducer.buildInvocationArguments(
+            config: fw, destination: destination, configuration: .debug, projectRoot: root
+        )
+        let link = try #require(plan.last)
+        let generate = try #require(link.firstIndex(of: ":ios-export:iosSimulatorArm64DebugGenerateSPMPackage"))
+        let linkTask = try #require(link.firstIndex(of: ":ios-export:linkSwiftExportBinaryDebugStaticIosSimulatorArm64"))
+        #expect(generate < linkTask)
+        #expect(link.contains("-Pkotlin.disableSwiftPMImport=true"))
+
+        let package = root.appending(path: "ios-export/build/SPMPackage/iosSimulatorArm64/Debug", directoryHint: .isDirectory)
+        let files: [String: String] = [
+            "Package.swift": "// swift-tools-version: 5.9\nimport PackageDescription\n",
+            "Sources/KotlinRuntimeSupport/KotlinRuntimeSupport.swift": "import KotlinRuntimeSupportBridge\npackage struct R {}\n",
+            "Sources/Shared/Shared.swift": "import KotlinRuntimeSupport\nimport SharedBridge_Shared\npublic struct P {}\n",
+            "Sources/KotlinRuntimeSupportBridge/include/module.modulemap": "module KotlinRuntimeSupportBridge {\n  header \"b.h\"\n}\n",
+            "Sources/KotlinRuntimeSupportBridge/include/b.h": "void b(void);\n",
+            "OtherIncludes/KotlinRuntimeSupportBridge/module.modulemap": "module KotlinRuntimeSupportBridge {\n  header \"b.h\"\n}\n",
+            "OtherIncludes/KotlinRuntimeSupportBridge/b.h": "void b(void);\n",
+            "OtherIncludes/KotlinRuntime/module.modulemap": "module KotlinRuntime {\n  header \"KotlinBase.h\"\n}\n",
+            "OtherIncludes/KotlinRuntime/KotlinBase.h": "void k(void);\n",
+        ]
+        for (path, text) in files {
+            let url = package.appending(path: path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try FileManager.default.createDirectory(
+            at: root.appending(path: "ios-export/build/SwiftExport/iosSimulatorArm64/Debug/files"),
+            withIntermediateDirectories: true
+        )
+        let modulesDir = SwiftExportPackager.defaultSwiftModulesDirectory(
+            projectRoot: root, module: ":ios-export", destination: destination, configuration: .debug
+        )
+        #expect(modulesDir.standardizedFileURL.path == package.standardizedFileURL.path)
+
+        let discovered = try SwiftExportPackager.discoverModules(in: modulesDir)
+        #expect(discovered.modules.map(\.name) == ["KotlinRuntimeSupport", "Shared"])
+        let maps = discovered.moduleMaps.map { $0.path.replacingOccurrences(of: package.standardizedFileURL.path + "/", with: "") }
+        #expect(maps.sorted() == [
+            "OtherIncludes/KotlinRuntime/module.modulemap",
+            "Sources/KotlinRuntimeSupportBridge/include/module.modulemap",
+        ])
+        let headers = discovered.headerDirs.map(\.lastPathComponent)
+        #expect(!discovered.headerDirs.contains { $0.path.hasSuffix("OtherIncludes/KotlinRuntimeSupportBridge") })
+        #expect(headers.contains("include"))
+
+        let shared = try #require(discovered.modules.last)
+        let args = SwiftExportPackager.buildModuleCompileArguments(
+            module: shared, destination: destination, configuration: .debug, sdkRoot: "/sdk",
+            moduleSearchPaths: [], headerSearchPaths: discovered.headerDirs, moduleMapPaths: discovered.moduleMaps,
+            outputArchiveURL: root.appending(path: "libShared.a"), outputModuleURL: root.appending(path: "Shared.swiftmodule")
+        )
+        let name = try #require(args.firstIndex(of: "-package-name"))
+        #expect(args[name + 1] == "KotlinSwiftExport")
+    }
+
     @Test func dmgPackagerWrapsRawImageWithValidUDIFKolyTrailer() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "xtool-dmg-\(UUID().uuidString)", directoryHint: .isDirectory)

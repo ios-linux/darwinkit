@@ -169,7 +169,8 @@ public struct GradleFrameworkProducer: Sendable {
                 wrapperURL: wrapperURL,
                 arguments: args,
                 projectRoot: projectRoot,
-                retryTransient: retryTransient
+                retryTransient: retryTransient,
+                extraEnvironment: try Self.gradleEnvironment(config, destination: destination, configuration: configuration)
             )
         }
 
@@ -255,7 +256,18 @@ public struct GradleFrameworkProducer: Sendable {
             )
         }
         let linkTask = config.gradleTask.map(expand) ?? defaultTask
-        var linkArgs: [String] = ["--no-daemon", "--console=plain", linkTask]
+        var linkArgs: [String] = ["--no-daemon", "--console=plain"]
+        if config.artifactKind == .swiftExport, config.gradleTask == nil {
+            // #41: Swift Export's generated Swift sources and Objective-C bridge module maps come from the SwiftPM
+            // package task; request it with the static link in one invocation (the graph Kotlin's Xcode
+            // integration would run), since nothing else schedules it on a host without xcodebuild.
+            linkArgs.append(SwiftExportPackager.defaultPackageTask(
+                module: module,
+                destination: destination,
+                configuration: configuration
+            ))
+        }
+        linkArgs.append(linkTask)
         if let resTask = config.composeResourcesTask, !resTask.isEmpty {
             linkArgs.append(expand(resTask))
         }
@@ -274,11 +286,30 @@ public struct GradleFrameworkProducer: Sendable {
         return invocations
     }
 
+    /// The producer's `gradleEnv` (#41) as Subprocess environment updates. Keys must be valid variable names.
+    /// Values take the same `{konanTarget}` / `{Configuration}` placeholders as task names when a destination is given.
+    static func gradleEnvironment(
+        _ config: PackSchema.FrameworkConfig,
+        destination: AppleBuildDestination? = nil,
+        configuration: BuildConfiguration = .debug
+    ) throws -> [Environment.Key: String?] {
+        var result: [Environment.Key: String?] = [:]
+        for (name, value) in (config.gradleEnv ?? [:]).sorted(by: { $0.key < $1.key }) {
+            guard name.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil,
+                  let key = Environment.Key(rawValue: name) else {
+                throw StringError("Invalid gradleEnv variable name '\(name)' for framework '\(config.name)'.")
+            }
+            result[key] = destination.map { Self.expandTemplate(value, destination: $0, configuration: configuration) } ?? value
+        }
+        return result
+    }
+
     static func runGradleInvocation(
         wrapperURL: URL,
         arguments: [String],
         projectRoot: URL,
         retryTransient: Bool,
+        extraEnvironment: [Environment.Key: String?] = [:],
         maxAttempts: Int = 4,
         baseDelaySeconds: Int = 30
     ) async throws {
@@ -286,7 +317,7 @@ public struct GradleFrameworkProducer: Sendable {
             try await Subprocess.run(
                 .path(FilePath(wrapperURL.path)),
                 arguments: .init(arguments),
-                environment: HostToolEnvironment.child(),
+                environment: HostToolEnvironment.child().updating(extraEnvironment),
                 workingDirectory: FilePath(projectRoot.path),
                 output: .currentStandardOutput,
                 error: .currentStandardError
@@ -300,7 +331,7 @@ public struct GradleFrameworkProducer: Sendable {
             let result = try await Subprocess.run(
                 .path(FilePath(wrapperURL.path)),
                 arguments: .init(arguments),
-                environment: HostToolEnvironment.child(),
+                environment: HostToolEnvironment.child().updating(extraEnvironment),
                 workingDirectory: FilePath(projectRoot.path),
                 output: .data(limit: .max),
                 error: .data(limit: .max)
@@ -582,7 +613,8 @@ extension GradleFrameworkProducer {
                     wrapperURL: wrapperURL,
                     arguments: args,
                     projectRoot: projectRoot,
-                    retryTransient: retryTransient
+                    retryTransient: retryTransient,
+                    extraEnvironment: try Self.gradleEnvironment(config, destination: destination, configuration: configuration)
                 )
             }
         }

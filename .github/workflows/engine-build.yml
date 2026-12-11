@@ -231,6 +231,16 @@ jobs:
             for from in https://github.com/x86sim/ git@github.com:x86sim/ ssh://git@github.com/x86sim/; do
               git config --global --add url."https://github.com/darlinghq/".insteadOf "$from"
             done
+            # five second-level forks have no darlinghq copy: their pinned commits are in the original projects
+            while read -r fork origin; do
+              git config --global --add url."https://github.com/$origin".insteadOf "https://github.com/x86sim/$fork"
+            done <<'EOF'
+          ctest-bvdberg.git bvdberg/ctest.git
+          mruby.git mruby/mruby.git
+          neverbleed.git h2o/neverbleed.git
+          googletest.git google/googletest.git
+          linenoise.git antirez/linenoise.git
+          EOF
             git submodule sync --recursive external/darling
             git submodule update --init --recursive --depth 1 --jobs 8 external/darling
           fi
