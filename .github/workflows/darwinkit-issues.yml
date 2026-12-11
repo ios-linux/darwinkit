@@ -1,0 +1,192 @@
+# darwinkit: CI verification of the xtool issues imported with engine/xtool (docs/XTOOL_ISSUES.md).
+#   xtool-sdk        #27 slim SDK keeps Platforms/*/Library/Application Support (MessagesApplicationExtensionStub)
+#                    #20 xtool.yml v2 original host: ObjC header search / extraObjCFlags, bridging PCH sees -F frameworks
+#   xcode-workspace  #16 multi-project .xcworkspace (C/C++ static library, ObjC/ObjC++, bridging header, resources,
+#                    script phase, metal-library target, sticker-pack extension) built by x86sim's xcodebuild
+#                    #15 Metal shaders (app phase + metal-library target) through the MetalToolchain in Darling
+#                    #27 the sticker pack's stub copied from the slim SDK
+#   metal            #15 metal / metallib from the command line (x86sim tool --wrappers)
+# Uses the private Apple inputs (draft release, age-encrypted): trusted events on main only, never pull_request;
+# umask 077; no Apple file is uploaded; scripts/apple-inputs/cleanup.sh removes everything in `if: always()`.
+name: darwinkit-issues
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tests/xtool-original-host/**"
+      - "tests/xcode-multitarget/**"
+      - "tests/check_bundle.py"
+      - "scripts/apple-inputs/**"
+      - ".github/actions/darwinkit-engine/**"
+      - ".github/workflows/darwinkit-issues.yml"
+  workflow_dispatch:
+    inputs:
+      engine_run:
+        description: engine-ci / release run id on main whose AppImage to test (default the pinned release)
+        type: string
+        default: ''
+concurrency:
+  group: darwinkit-issues-${{ github.ref }}
+  cancel-in-progress: false
+permissions: {}
+env:
+  XCODE_APP: /mnt/darwinkit/Xcode.app
+jobs:
+  xtool-sdk:
+    name: "xtool #27 slim SDK + #20 original host"
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write   # draft-release Apple inputs are readable only with contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: engine
+        uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+      - name: Stage Xcode inputs (private, decrypted on the runner)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: Swift for Linux matching the SDK
+        run: bash scripts/apple-inputs/swift-linux.sh
+      - name: "xtool sdk install --slim (#27)"
+        run: |
+          set -euo pipefail
+          umask 077
+          xtool sdk install --slim "$XCODE_APP"
+          bundle=$(find "$HOME/.config/swiftpm" "$HOME/.swiftpm" -maxdepth 2 -type d -name darwin.artifactbundle 2>/dev/null | head -1)
+          [[ -d "$bundle" ]] || { echo "::error::no darwin.artifactbundle after xtool sdk install"; exit 1; }
+          echo "DARWIN_SDK_BUNDLE=$bundle" >> "$GITHUB_ENV"
+          stub="$bundle/Developer/Platforms/iPhoneSimulator.platform/Library/Application Support/MessagesApplicationExtensionStub/MessagesApplicationExtensionStub"
+          test -f "$stub" || { echo "::error::#27 slim SDK has no MessagesApplicationExtensionStub"; exit 1; }
+          python3 scripts/verify-macho.py "$stub" || file "$stub"
+          head -c 4 "$stub" | od -An -tx1 | grep -Eq 'cf fa ed fe|ca fe ba be' || { echo "::error::#27 stub is not Mach-O"; exit 1; }
+          echo "PASS #27 MessagesApplicationExtensionStub kept by the slim SDK"
+      - name: "Original host build (#20)"
+        working-directory: tests/xtool-original-host
+        run: |
+          set -euo pipefail
+          sdk=$(find "$DARWIN_SDK_BUNDLE/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator*.sdk' | sort | tail -1)
+          ld="$DARWIN_SDK_BUNDLE/toolset/bin/ld64.lld"
+          [[ -x "$ld" ]] || ld=$(command -v ld64.lld-18 || echo /usr/lib/llvm-18/bin/ld64.lld)
+          bash build-vendor.sh "$sdk" "$ld"
+          xtool dev build --triple arm64-apple-ios-simulator 2>&1 | tee "$RUNNER_TEMP/original-host.log"
+          app=$(find . -type d -name OriginalHost.app -not -path './build/*' | head -1)
+          [[ -n "$app" ]] || { echo "::error::#20 no OriginalHost.app"; exit 1; }
+          python3 ../check_bundle.py original-host "$app"
+      - name: Remove Apple inputs
+        if: always()
+        run: bash scripts/apple-inputs/cleanup.sh
+
+  xcode-workspace:
+    name: "xtool #16 workspace, #15 Metal, #27 sticker pack (xcodebuild)"
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+      - name: Stage Xcode inputs (private, decrypted on the runner)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: Swift for Linux matching the SDK
+        run: bash scripts/apple-inputs/swift-linux.sh
+      - name: SDK, Swift Build and the Metal toolchain
+        run: |
+          set -euo pipefail
+          umask 077
+          xtool sdk install --slim "$XCODE_APP"
+          bundle=$(find "$HOME/.config/swiftpm" "$HOME/.swiftpm" -maxdepth 2 -type d -name darwin.artifactbundle 2>/dev/null | head -1)
+          [[ -d "$bundle" ]]
+          echo "DARWIN_SDK_BUNDLE=$bundle" >> "$GITHUB_ENV"
+          export DARWIN_SDK_BUNDLE=$bundle
+          # Darling (the Metal compiler runs in it) without root: Ubuntu restricts unprivileged user namespaces
+          sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          x86sim dev setup swiftbuild
+          x86sim dev setup metal
+          mkdir -p "$RUNNER_TEMP/xcbin"
+          x86sim tool --wrappers "$RUNNER_TEMP/xcbin"
+          echo "$RUNNER_TEMP/xcbin" >> "$GITHUB_PATH"
+      - name: "xcodebuild -workspace Multi.xcworkspace -scheme MultiApp (#16 #15 #27 #20)"
+        run: |
+          set -euo pipefail
+          dd=/mnt/darwinkit/dd
+          xcodebuild -workspace tests/xcode-multitarget/Multi.xcworkspace -scheme MultiApp -sdk iphonesimulator \
+            -configuration Debug -arch arm64 -derivedDataPath "$dd" build CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee "$RUNNER_TEMP/xcodebuild.log"
+          app=$(find "$dd/Build/Products" -type d -name MultiApp.app | head -1)
+          [[ -n "$app" ]] || { echo "::error::no MultiApp.app"; exit 1; }
+          python3 tests/check_bundle.py xcode-multitarget "$app"
+      - name: Build log (no Apple files)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Remove Apple inputs
+        if: always()
+        run: bash scripts/apple-inputs/cleanup.sh
+
+  metal:
+    name: "xtool #15 metal / metallib command line"
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+      - name: Stage Xcode inputs (private, decrypted on the runner)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: Swift for Linux matching the SDK
+        run: bash scripts/apple-inputs/swift-linux.sh
+      - name: "metal -c / metallib (#15)"
+        run: |
+          set -euo pipefail
+          umask 077
+          xtool sdk install --slim "$XCODE_APP"
+          sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
+          x86sim dev setup metal
+          bin="$RUNNER_TEMP/xcbin" && mkdir -p "$bin" && x86sim tool --wrappers "$bin"
+          out="$RUNNER_TEMP/metal" && mkdir -p "$out"
+          for src in tests/xcode-multitarget/App/Sources/Shaders.metal tests/xcode-multitarget/Shaders/Library.metal; do
+            n=$(basename "$src" .metal)
+            "$bin/xcrun" -sdk iphonesimulator metal -c -target air64-apple-ios17.0-simulator "$src" -o "$out/$n.air"
+            "$bin/xcrun" -sdk iphonesimulator metallib "$out/$n.air" -o "$out/$n.metallib"
+          done
+          python3 tests/check_bundle.py metallib "$out"/*.metallib
+      - name: Remove Apple inputs
+        if: always()
+        run: bash scripts/apple-inputs/cleanup.sh

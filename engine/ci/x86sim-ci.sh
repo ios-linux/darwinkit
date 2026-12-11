@@ -27,7 +27,7 @@
 # commands that change something instead of running them (a check of the script on a machine without phones).
 set -euo pipefail
 
-REPO=x86sim/x86sim
+REPO=${X86SIM_CI_REPO:-ios-linux/darwinkit}
 CI_DIR=${X86SIM_CI_DIR:-${RUNNER_TEMP:-$HOME/.cache}/x86sim-ci}
 RUNTIME=${X86SIM_CI_RUNTIME:-24B8117}
 MODEL=${X86SIM_CI_MODEL:-iPhone 17 Pro}

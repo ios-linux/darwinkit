@@ -1,0 +1,99 @@
+name: darwinkit engine (internal CI)
+description: >-
+  Install one darwinkit AppImage (x86Sim engine + xtool) for darwinkit's own suites: the AppImage of an engine-ci /
+  release run of this repository's main branch (engine_run), else the release pinned in actions/setup-toolchain, else
+  (before the first stamped release) the newest successful engine-ci run on main. Unpacked by engine/ci/x86sim-ci.sh
+  (no FUSE); x86sim and xtool on PATH; xtool runs on its own RUNPATH, never LD_LIBRARY_PATH.
+inputs:
+  engine_run:
+    description: Actions run id of this repository whose darwinkit-appimage artifact to use (main, push / dispatch only)
+    required: false
+    default: ''
+  ci_dir:
+    description: Where the AppImage is unpacked (X86SIM_CI_DIR)
+    required: false
+    default: /mnt/darwinkit/engine
+  github_token:
+    description: Token with actions:read (artifact download)
+    required: true
+outputs:
+  appimage_name:
+    description: File name of the installed AppImage
+    value: ${{ steps.fetch.outputs.name }}
+  appimage_sha256:
+    description: SHA-256 of the installed AppImage
+    value: ${{ steps.fetch.outputs.sha256 }}
+  source:
+    description: run:<id> or release:<tag>
+    value: ${{ steps.fetch.outputs.source }}
+runs:
+  using: composite
+  steps:
+    - id: fetch
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        ENGINE_RUN: ${{ inputs.engine_run }}
+        CI_DIR: ${{ inputs.ci_dir }}
+        ACTION_ROOT: ${{ github.action_path }}/../../..
+      run: |
+        set -euo pipefail
+        sudo apt-get -o Acquire::Retries=3 update -qq
+        sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends squashfs-tools zstd unzip jq >/dev/null
+        root=$(dirname "$CI_DIR")
+        sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0755 "$root"
+        dl=$(mktemp -d "$root/appimage-dl.XXXXXX")
+        trusted_run() {  # only runs of this repository's main branch (never a pull request's artifact)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" --jq \
+            '(.head_branch == "main") and (.head_repository.full_name == .repository.full_name)
+             and (.event == "push" or .event == "workflow_dispatch" or .event == "schedule")
+             and (.path == ".github/workflows/engine-ci.yml" or .path == ".github/workflows/release.yml")' | grep -qx true
+        }
+        from_run() {
+          [[ "$1" =~ ^[0-9]+$ ]] || { echo "::error::engine_run must be a run id"; exit 1; }
+          trusted_run "$1" || { echo "::error::run $1 is not an engine-ci/release run of $GITHUB_REPOSITORY main"; exit 1; }
+          gh run download "$1" -R "$GITHUB_REPOSITORY" -n darwinkit-appimage -D "$dl"
+          source="run:$1"
+        }
+        url=$(python3 - "$ACTION_ROOT/actions/setup-toolchain/action.yml" <<'PY'
+        import sys, yaml
+        i = yaml.safe_load(open(sys.argv[1]))["inputs"]
+        print(i["darwinkit_release_url"]["default"], i["darwinkit_appimage_name"]["default"], i["darwinkit_sha256"]["default"])
+        PY
+        )
+        read -r rel_url rel_name rel_sha <<< "$url"
+        if [[ -n "$ENGINE_RUN" ]]; then
+          from_run "$ENGINE_RUN"
+        elif [[ "$rel_sha" =~ ^[0-9a-f]{64}$ ]]; then
+          curl -fsSL --retry 3 -o "$dl/$rel_name" "$rel_url/$rel_name"
+          printf '%s  %s\n' "$rel_sha" "$dl/$rel_name" | sha256sum -c -
+          source="release:${rel_url##*/}"
+        else
+          run=$(gh run list -R "$GITHUB_REPOSITORY" -w engine-ci.yml -b main -s success -L 20 --json databaseId,event \
+            --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0].databaseId // empty')
+          [[ -n "$run" ]] || { echo "::error::no pinned release yet and no successful engine-ci run on main"; exit 1; }
+          echo "::notice::no stamped darwinkit release pin yet: using engine-ci run $run"
+          from_run "$run"
+        fi
+        mapfile -t imgs < <(find "$dl" -maxdepth 1 -name '*.AppImage' -type f)
+        [[ ${#imgs[@]} -eq 1 ]] || { echo "::error::expected one AppImage, found ${#imgs[@]}"; exit 1; }
+        img=${imgs[0]}
+        sha=$(sha256sum "$img" | cut -d' ' -f1)
+        if [[ -f "$dl/SHA256SUMS" ]]; then grep -Fx "$sha  $(basename "$img")" "$dl/SHA256SUMS" >/dev/null; fi
+        echo "darwinkit AppImage: $(basename "$img") $sha ($source)" | tee -a "$GITHUB_STEP_SUMMARY"
+        X86SIM_CI_DIR="$CI_DIR" bash "$ACTION_ROOT/engine/ci/x86sim-ci.sh" install "$img"
+        rm -rf "$dl"
+        app="$CI_DIR/appimage/AppRun"
+        test -x "$app"
+        test -x "$CI_DIR/appimage/usr/share/x86sim/xtool/usr/bin/xtool"
+        printf '#!/bin/sh\nexec "%s" xtool "$@"\n' "$app" > "$CI_DIR/bin/xtool"
+        chmod 755 "$CI_DIR/bin/xtool"
+        {
+          echo "X86SIM_CI_DIR=$CI_DIR"
+          echo "X86SIM_APPIMAGE_DIR=$CI_DIR/appimage"
+          echo "DARWINKIT_APPIMAGE_DIR=$CI_DIR/appimage"
+        } >> "$GITHUB_ENV"
+        echo "$CI_DIR/bin" >> "$GITHUB_PATH"
+        env -u LD_LIBRARY_PATH "$CI_DIR/bin/xtool" --version
+        "$CI_DIR/bin/x86sim" version
+        printf 'name=%s\nsha256=%s\nsource=%s\n' "$(basename "$img")" "$sha" "$source" >> "$GITHUB_OUTPUT"

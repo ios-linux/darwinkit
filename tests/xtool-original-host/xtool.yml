@@ -1,0 +1,25 @@
+# darwinkit fixture (xtool #20): xtool.yml v2 original host with an Objective-C pass that needs project header search
+# (App/Include, App/Crypto) and a Swift bridging header whose precompiled header imports a prebuilt framework found
+# only through the frameworks: entry (-F / -Xcc -F). Vendor.framework is built by the CI job from Vendor/.
+version: 2
+product: OriginalHost
+bundleID: dev.darwinkit.fixture.originalhost
+host:
+  moduleName: OriginalHost
+  deploymentTarget: "17.0"
+  infoPath: Info.plist
+  sources:
+    - App/Main.swift
+    - App/Crypto/Bridge.m
+  bridgingHeader: App/OriginalHost-Bridging-Header.h
+  headerSearchPaths:
+    - App/Include
+    - App/Crypto
+  extraObjCFlags:
+    - "-DDARWINKIT_OBJC=1"
+  linkedFrameworks: [UIKit, Foundation]
+frameworks:
+  - producer: prebuilt
+    name: Vendor
+    frameworkPath: build/Vendor.framework
+    linkage: dynamic

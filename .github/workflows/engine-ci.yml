@@ -24,7 +24,9 @@ on:
 concurrency:
   # another label being added must not cancel a running build: its (skipped) run gets a group of its own
   group: engine-ci-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'appimage' && format('-{0}', github.run_id) || '' }}
-  cancel-in-progress: true
+  # on main a newer push waits for the running build (a cold Darling build is hours; its component caches are saved
+  # only when it finishes); pull requests still cancel their superseded runs
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions: {}
 jobs:
   build:
