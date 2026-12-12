@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.2 — read-only Xcode 27 SDK stubs (darwinkit #6)
+
+- **One AppImage** `darwinkit-1.0.2-x86_64.AppImage` (SHA-256 `822af60b1feae23c4eef6790b6ab3fb21340e7d84bc36cb6eb88c4fd447c3c02`), built from `engine/` on `ubuntu-24.04`
+  (release run [49005526709](https://github.com/ios-linux/darwinkit/actions/runs/49005526709)). Its engine and xtool are the same source as v1.0.1. The AppImage is rebuilt so that
+  the release, its tag and the actions' pin carry one version.
+- **darwinkit #6:** `setup-apple-sdk` makes each `.tbd` stub writable before it strips the `arm64e.x*` tokens that
+  lld-18 rejects. Xcode installs its SDK files read-only, and both an Xcode archive and xtool's slim copy keep the
+  mode, so the rewrite failed with `PermissionError` on Xcode 27 SDKs (the first to carry such tokens). This applies
+  on the direct-layout path and inside xtool's `darwin.artifactbundle`. Verified by `verify-build-ios-linux`
+  (job *xcode-archives*).
+- Pins, reusable-workflow `darwinkit_ref` defaults and the docs' `uses:` examples move to `@v1.0.2`.
+
 ## v1.0.1 — fixes from the v1.0.0 review and ios-on-linux #16 / #17
 
 - **One AppImage** `darwinkit-1.0.1-x86_64.AppImage` (SHA-256 `4800b432c395f44a826f5f2864220ff3e768dd9bb699163dc1a9bd0ba07cfe9e`), built from `engine/` on
