@@ -131,7 +131,7 @@ static struct screen* screen_by_id(unsigned id) {
 	return NULL;
 }
 
-static void read_displays(void) {
+static void read_display_caps(void) {
 	nscreens = 1;
 	screens[0] = (struct screen){ .id = 1, .target = IND_TGT_TOUCH, .builtin = 1 };
 	snprintf(screens[0].uid, sizeof screens[0].uid, "x86Sim-main-display");
@@ -171,48 +171,73 @@ static void read_displays(void) {
 }
 
 // Which createDigitizer message this SimulatorHID takes: Xcode 27's has ...withDisplayUID:isBuiltIn: (the built-in byte
-// at 0x44, the UID after it), Xcode 26's only ...withDisplayUID: (the UID at 0x44). Read once from the framework
-// backboardd runs (X86SIM_APPLE_SIMHID under the hinge bundle, else SIMULATOR_HID_SYSTEM_MANAGER); unreadable: 27's.
+// at 0x44, the UID after it), Xcode 26's only ...withDisplayUID: (the UID at 0x44). Read once, at start, from the
+// framework backboardd runs (X86SIM_APPLE_SIMHID under the hinge bundle, else SIMULATOR_HID_SYSTEM_MANAGER);
+// unreadable: 27's.
+static int simhid_legacy = 0;
 static int simhid_legacy_digitizer(void) {
-	static int legacy = -1;
-	if (legacy >= 0) return legacy;
-	legacy = 0;
+	int legacy = 0;
 	const char* fw = getenv("X86SIM_APPLE_SIMHID");
 	if (!fw || !*fw) fw = getenv("SIMULATOR_HID_SYSTEM_MANAGER");
 	if (!fw || !*fw) return legacy;
-	char path[1100];
+	char dir[1024];
 	size_t fl = strlen(fw);
-	if (fl > 10 && !strcmp(fw + fl - 10, ".framework")) snprintf(path, sizeof path, "%s/SimulatorHID", fw);
-	else snprintf(path, sizeof path, "%s", fw);
+	if (fl >= sizeof dir) { slog("SimulatorHID path too long (digitizers as Xcode 27's)"); return legacy; }
+	memcpy(dir, fw, fl + 1);
+	while (fl > 1 && dir[fl - 1] == '/') dir[--fl] = 0;
+	char path[1100];
+	if (fl > 10 && !strcmp(dir + fl - 10, ".framework")) snprintf(path, sizeof path, "%s/SimulatorHID", dir);
+	else snprintf(path, sizeof path, "%s", dir);
 	int fd = open(path, O_RDONLY);
 	if (fd < 0) { slog("SimulatorHID %s: errno %d (digitizers as Xcode 27's)", path, errno); return legacy; }
 	off_t size = lseek(fd, 0, SEEK_END);
-	char* buf = size > 0 && size < (64 << 20) ? malloc((size_t)size) : NULL;
-	ssize_t got = buf ? pread(fd, buf, (size_t)size, 0) : -1;
-	close(fd);
-	if (got > 0) {
-		static const char k27[] = "withDisplayUID:isBuiltIn:", k26[] = "createDigitizerForTargetID:withDisplayUID:";
-		int has27 = memmem(buf, (size_t)got, k27, sizeof k27 - 1) != NULL;
-		int has26 = memmem(buf, (size_t)got, k26, sizeof k26 - 1) != NULL;
-		legacy = has26 && !has27;
-		slog("SimulatorHID takes %s digitizers", legacy ? "Xcode 26's (UID at 0x44)" : "Xcode 27's (built in at 0x44)");
+	if (size <= 0 || size >= (64 << 20)) {
+		slog("SimulatorHID %s: size %lld not read (digitizers as Xcode 27's)", path, (long long)size);
+		close(fd);
+		return legacy;
 	}
+	char* buf = malloc((size_t)size);
+	size_t got = 0;
+	while (buf && got < (size_t)size) {
+		ssize_t n = pread(fd, buf + got, (size_t)size - got, (off_t)got);
+		if (n < 0 && errno == EINTR) continue;
+		if (n <= 0) break;
+		got += (size_t)n;
+	}
+	close(fd);
+	if (!buf || got != (size_t)size) {
+		slog("SimulatorHID %s: read %zu of %lld bytes (digitizers as Xcode 27's)", path, got, (long long)size);
+		free(buf);
+		return legacy;
+	}
+	static const char k27[] = "withDisplayUID:isBuiltIn:", k26[] = "createDigitizerForTargetID:withDisplayUID:";
+	int has27 = memmem(buf, got, k27, sizeof k27 - 1) != NULL;
+	int has26 = memmem(buf, got, k26, sizeof k26 - 1) != NULL;
+	legacy = has26 && !has27;
+	slog("SimulatorHID takes %s digitizers", legacy ? "Xcode 26's (UID at 0x44)" : "Xcode 27's (built in at 0x44)");
 	free(buf);
 	return legacy;
+}
+
+// The displays, their touch targets resolved before any thread starts (a restart that takes the parked port creates
+// no digitizers, so the targets must not depend on create_digitizers). Xcode 26's SimulatorHID files a digitizer
+// only under its own target (no built-in alias 0x32: its 0x32 is a main-screen service of its own, not tied to this
+// display), and SimulatorKit 26's IndigoHIDTargetForScreen names a screen 0x40000000 | id: the main display's
+// touches go there too.
+static void read_displays(void) {
+	read_display_caps();
+	simhid_legacy = simhid_legacy_digitizer();
+	if (simhid_legacy)
+		for (int i = 0; i < nscreens; i++) screens[i].target = 0x40000000u | screens[i].id;
 }
 
 static void create_digitizers(mach_port_t p) {
 	// an Apple TV has no touchscreen: Apple's host creates none there (checked in Xcode 27.2's tvOS simulator; its
 	// watchOS and visionOS simulators get the main display's, an iPhone's also a second, external one)
 	if (platform == P_TV) return;
-	int legacy = simhid_legacy_digitizer();
 	for (int i = 0; i < nscreens; i++) {
 		struct screen* s = &screens[i];
-		// Xcode 26's SimulatorHID files a digitizer only under its own target (no built-in alias 0x32: its 0x32 is a
-		// main-screen service of its own, not tied to this display), and SimulatorKit 26's IndigoHIDTargetForScreen
-		// names a screen 0x40000000 | id: the main display's touches go there too
-		if (legacy) s->target = 0x40000000u | s->id;
-		send_to(p, ind_create_digitizer(0x40000000u | s->id, s->builtin, s->uid, legacy));
+		send_to(p, ind_create_digitizer(0x40000000u | s->id, s->builtin, s->uid, simhid_legacy));
 		slog("touchscreen of display %u (%s): target 0x%x%s", s->id, s->uid, s->target, s->builtin ? ", built in" : "");
 	}
 }
