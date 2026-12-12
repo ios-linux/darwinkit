@@ -25,28 +25,79 @@ def check(name, ok, detail=""):
     return ok
 
 
-def macho(path):
-    """(cputype, filetype, [platforms]) of a thin 64-bit Mach-O, else None."""
+def _arm64_slice(data):
+    """The thin 64-bit Mach-O inside data: itself, or the arm64 slice of a fat file (lipo -extract keeps the fat header)."""
+    if len(data) >= 8 and struct.unpack_from(">I", data)[0] in (0xCAFEBABE, 0xCAFEBABF):
+        fat64 = struct.unpack_from(">I", data)[0] == 0xCAFEBABF
+        (n,) = struct.unpack_from(">I", data, 4)
+        off = 8
+        for _ in range(min(n, 32)):
+            if fat64:
+                cpu, _, start, size, _, _ = struct.unpack_from(">iiQQII", data, off)
+                off += 32
+            else:
+                cpu, _, start, size, _ = struct.unpack_from(">iiIII", data, off)
+                off += 20
+            if cpu == 0x0100000C:
+                return data[start:start + size]
+        return b""
+    return data
+
+
+def _load(path):
     try:
-        data = Path(path).read_bytes()
-    except OSError:
+        data = _arm64_slice(Path(path).read_bytes())
+    except (OSError, struct.error):
         return None
     if len(data) < 32 or struct.unpack_from("<I", data)[0] != 0xFEEDFACF:
         return None
-    _, cpu, _, ftype, ncmds, _ = struct.unpack_from("<6I", data)
-    off, plats = 32, []
+    return data
+
+
+def _commands(data):
+    _, _, _, _, ncmds, _ = struct.unpack_from("<6I", data)
+    off = 32
     for _ in range(ncmds):
         cmd, size = struct.unpack_from("<II", data, off)
-        if cmd == 0x32:  # LC_BUILD_VERSION
-            plats.append(struct.unpack_from("<I", data, off + 8)[0])
+        yield cmd, off
         off += size
+
+
+def macho(path):
+    """(cputype, filetype, [platforms]) of a 64-bit Mach-O (thin, or the arm64 slice of a fat file), else None."""
+    data = _load(path)
+    if data is None:
+        return None
+    _, cpu, _, ftype, _, _ = struct.unpack_from("<6I", data)
+    plats = [struct.unpack_from("<I", data, off + 8)[0] for cmd, off in _commands(data) if cmd == 0x32]  # LC_BUILD_VERSION
     return cpu, ftype, plats
+
+
+def objc_classnames(path):
+    """Strings of the __TEXT,__objc_classname section (class names the binary defines or references)."""
+    data = _load(path)
+    if data is None:
+        return set()
+    names = set()
+    for cmd, off in _commands(data):
+        if cmd != 0x19:  # LC_SEGMENT_64
+            continue
+        nsects = struct.unpack_from("<I", data, off + 64)[0]
+        for i in range(nsects):
+            so = off + 72 + i * 80
+            sect = data[so:so + 16].rstrip(b"\0").decode(errors="replace")
+            seg = data[so + 16:so + 32].rstrip(b"\0").decode(errors="replace")
+            size, foff = struct.unpack_from("<Q", data, so + 40)[0], struct.unpack_from("<I", data, so + 48)[0]
+            if seg == "__TEXT" and sect == "__objc_classname":
+                names.update(x.decode(errors="replace") for x in data[foff:foff + size].split(b"\0") if x)
+    return names
 
 
 def symbols(path):
     for nm in ("llvm-nm-18", "llvm-nm", "nm"):
         try:
-            out = subprocess.run([nm, "-g", str(path)], capture_output=True, text=True, check=True).stdout
+            # every defined symbol: ld64.lld -dead_strip may demote ObjC class symbols of an executable to local
+            out = subprocess.run([nm, "--defined-only", str(path)], capture_output=True, text=True, check=True).stdout
             return {line.split()[-1] for line in out.splitlines() if line.split()}
         except (OSError, subprocess.CalledProcessError):
             continue
@@ -81,10 +132,17 @@ def multitarget(app):
     # Debug builds of Xcode 16+ put the code in <name>.debug.dylib next to a small stub executable (ENABLE_DEBUG_DYLIB)
     syms = symbols(exe).union(*(symbols(d) for d in app.glob("*.debug.dylib")))
     for sym, why in (("_corelib_sum", "#16 C++ static library from Core.xcodeproj linked"),
-                     ("_corelib_scale", "#16 C file of the static library linked"),
-                     ("_OBJC_CLASS_$_Legacy", "#20 Objective-C class (header search + framework search) compiled"),
-                     ("_OBJC_CLASS_$_Bridge", "#16 Objective-C++ class compiled")):
+                     ("_corelib_scale", "#16 C file of the static library linked")):
         check(why, sym in syms or any(s.endswith(sym) for s in syms), sym)
+    # an ObjC class compiled into the app has its _OBJC_CLASS_$_ symbol defined (global or local) and its name in
+    # __objc_classname (written only for the class_ro_t of classes this image defines, not for referenced ones)
+    binaries = [exe, *app.glob("*.debug.dylib")]
+    for cls, why in (("Legacy", "#20 Objective-C class (header search + framework search) compiled"),
+                     ("Bridge", "#16 Objective-C++ class compiled")):
+        sym = f"_OBJC_CLASS_$_{cls}"
+        named = any(cls in objc_classnames(b) for b in binaries)
+        check(why, sym in syms or any(s.endswith(sym) for s in syms) or named,
+              f"{sym} defined={sym in syms} classname={named}")
     metallib("#15 app Metal phase", app / "default.metallib")
     metallib("#15/#16 metal-library target embedded", app / "shaders_metal.metallib")
     check("#16 resource data.json", (app / "data.json").is_file())
@@ -99,7 +157,10 @@ def multitarget(app):
           == "com.apple.message-payload-provider", str(ai.get("NSExtension")))
     stub = appex / ai.get("CFBundleExecutable", "Stickers")
     sim_executable("#27 sticker pack executable (copied MessagesApplicationExtensionStub)", stub)
-    check("#27 sticker assets compiled", (appex / "Assets.car").is_file() or any(appex.glob("*.car")))
+    # actool --include-sticker-content writes "<pack>.stickerpack/{Info.plist,images}" (plus Assets.car for icons)
+    packs = [p for p in appex.glob("*.stickerpack") if (p / "Info.plist").is_file() and any(p.glob("*.png"))]
+    check("#27 sticker assets compiled", bool(packs) or (appex / "Assets.car").is_file(),
+          ", ".join(sorted(x.name for x in appex.iterdir())) if appex.is_dir() else "missing")
 
 
 def original_host(app):
