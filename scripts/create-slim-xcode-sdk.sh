@@ -46,22 +46,35 @@ trap 'rm -rf -- "$STAGE_DIR"' EXIT
 
 if [[ "$MACOS_ONLY" == "1" ]]; then
   # Accept either Xcode.app, CommandLineTools, or a direct MacOSX*.sdk directory
+  # In Xcode and the CLT, MacOSX<ver>.sdk is a symlink to MacOSX.sdk (the real folder): both are looked at
+  find_mac_sdk() {
+    local dir=$1 found
+    found=$(find "$dir" -maxdepth 1 \( -type d -o -type l \) -name 'MacOSX*.sdk' ! -name 'MacOSX.sdk' | sort -V | tail -n 1)
+    if [[ -n "$found" && -d "$found" ]]; then echo "$found"; elif [[ -d "$dir/MacOSX.sdk" ]]; then echo "$dir/MacOSX.sdk"; fi
+  }
   MAC_SDK=""
   if [[ -f "$SRC_PATH/SDKSettings.json" && -d "$SRC_PATH/System/Library/Frameworks" ]]; then
     MAC_SDK="$SRC_PATH"
   elif [[ -d "$SRC_PATH/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs" ]]; then
-    MAC_SDK=$(find "$SRC_PATH/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs" -maxdepth 1 -type d -name 'MacOSX*.sdk' ! -name 'MacOSX.sdk' | sort -V | tail -n 1)
+    MAC_SDK=$(find_mac_sdk "$SRC_PATH/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs")
   elif [[ -d "$SRC_PATH/SDKs" ]]; then
-    MAC_SDK=$(find "$SRC_PATH/SDKs" -maxdepth 1 -type d -name 'MacOSX*.sdk' ! -name 'MacOSX.sdk' | sort -V | tail -n 1)
+    MAC_SDK=$(find_mac_sdk "$SRC_PATH/SDKs")
   fi
   if [[ -z "$MAC_SDK" || ! -d "$MAC_SDK" ]]; then
     echo "Error: Could not locate MacOSX*.sdk inside '$SRC_PATH'." >&2
     exit 1
   fi
   SDK_NAME=$(basename "$MAC_SDK")
+  if [[ ! "$SDK_NAME" =~ ^MacOSX[0-9][0-9.]*\.sdk$ ]]; then
+    # MacOSX.sdk (or a bare .sdk folder): its version from SDKSettings.json names it
+    ver=$(sed -n 's/.*"Version"[[:space:]]*:[[:space:]]*"\([0-9][0-9.]*\)".*/\1/p' "$MAC_SDK/SDKSettings.json" | head -n 1)
+    [[ -n "$ver" ]] || { echo "Error: no Version in $MAC_SDK/SDKSettings.json" >&2; exit 1; }
+    SDK_NAME="MacOSX$ver.sdk"
+  fi
   echo "Staging macOS-only slim SDK ($SDK_NAME)..."
-  mkdir -p "$STAGE_DIR/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"
-  cp -a "$MAC_SDK" "$STAGE_DIR/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/$SDK_NAME"
+  mkdir -p "$STAGE_DIR/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/$SDK_NAME"
+  # "$MAC_SDK/." copies the SDK's contents through a MacOSX<ver>.sdk symlink (its inner links stay links)
+  cp -a "$MAC_SDK/." "$STAGE_DIR/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/$SDK_NAME/"
   ln -s "$SDK_NAME" "$STAGE_DIR/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
   # Sanity-check core macOS frameworks and link stubs
   for req in \

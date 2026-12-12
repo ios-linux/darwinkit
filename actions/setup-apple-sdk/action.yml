@@ -223,12 +223,15 @@ runs:
             else
               # Direct SDK layout (e.g. macOS-only slim archive or standalone .sdk tree). In an Xcode.app-rooted
               # archive the SDK is 7 levels down (Contents/Developer/Platforms/X.platform/Developer/SDKs/X<ver>.sdk)
+              # Xcode's X<ver>.sdk is a symlink to X.sdk (the real folder); a slim archive has the real X<ver>.sdk
               find_sdk_dir() {
-                local pat=$1
-                find "$search_root" -maxdepth 8 -type d -name "${pat}*.sdk" ! -name "${pat}.sdk" | sort -V | tail -n 1 || true
+                local pat=$1 found
+                found=$(find "$search_root" -maxdepth 8 \( -type d -o -type l \) -name "${pat}[0-9]*.sdk" | sort -V | tail -n 1 || true)
+                [[ -n "$found" && -d "$found" ]] || found=$(find "$search_root" -maxdepth 8 \( -type d -o -type l \) -name "${pat}.sdk" | head -n 1 || true)
+                [[ -n "$found" && -d "$found" ]] && echo "$found"
+                return 0
               }
               MACOSX_SDKROOT=$(find_sdk_dir "MacOSX")
-              [[ -n "$MACOSX_SDKROOT" ]] || MACOSX_SDKROOT=$(find "$search_root" -maxdepth 8 -type d -name "MacOSX.sdk" | head -n 1 || true)
               IPHONEOS_SDKROOT=$(find_sdk_dir "iPhoneOS")
               IPHONESIMULATOR_SDKROOT=$(find_sdk_dir "iPhoneSimulator")
             fi
