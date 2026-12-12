@@ -11,6 +11,10 @@ on:
         description: space-separated targets of engine/build/mac-build-arm64-shims.sh (each built on its own)
         type: string
         default: openurl
+      platforms:
+        description: space-separated X86SIM_PLATFORM values (ios tvos watchos xros) to build each target for
+        type: string
+        default: ios
 permissions: {}
 env:
   XCODE_APP: /mnt/darwinkit/Xcode.app
@@ -45,26 +49,36 @@ jobs:
           mkdir -p engine/sdks
           ln -sfn "$ios" engine/sdks/iPhoneSimulator.sdk
           ln -sfn "$mac" engine/sdks/MacOSX.sdk
-          watch=$(find "$dev/WatchSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'WatchSimulator*.sdk' 2>/dev/null | sort -V | tail -1 || true)
-          [[ -z "$watch" ]] || ln -sfn "$watch" engine/sdks/WatchSimulator.sdk
+          others=
+          for p in WatchSimulator AppleTVSimulator XRSimulator; do
+            sdk=$(find "$dev/$p.platform/Developer/SDKs" -maxdepth 1 -name "$p*.sdk" 2>/dev/null | sort -V | tail -1 || true)
+            [[ -z "$sdk" ]] || { ln -sfn "$sdk" "engine/sdks/$p.sdk"; others+=" $(basename "$sdk")"; }
+          done
           mkdir -p "$RUNNER_TEMP/x86sim-scratch"
           echo "X86SIM_SCRATCH=$RUNNER_TEMP/x86sim-scratch" >> "$GITHUB_ENV"
-          echo "SDKs: $(basename "$ios") $(basename "$mac") ${watch:+$(basename "$watch")}" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "SDKs: $(basename "$ios") $(basename "$mac")$others" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Build
         env:
           SHIMS: ${{ inputs.shims }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
           read -ra targets <<< "$SHIMS"
+          read -ra platforms <<< "$PLATFORMS"
           for t in "${targets[@]}"; do
             [[ "$t" =~ ^[a-z0-9]+$ ]] || { echo "::error::bad shim name '$t'"; exit 1; }
           done
+          for p in "${platforms[@]}"; do
+            [[ "$p" =~ ^(ios|tvos|watchos|xros)$ ]] || { echo "::error::bad platform '$p'"; exit 1; }
+          done
           clang --version | head -1; ld64.lld --version | head -1
           failed=()
-          for t in "${targets[@]}"; do
-            echo "::group::$t"
-            bash engine/build/mac-build-arm64-shims.sh "$t" || failed+=("$t")
-            echo "::endgroup::"
+          for p in "${platforms[@]}"; do
+            for t in "${targets[@]}"; do
+              echo "::group::$t ($p)"
+              X86SIM_PLATFORM=$p bash engine/build/mac-build-arm64-shims.sh "$t" || failed+=("$t/$p")
+              echo "::endgroup::"
+            done
           done
           if (( ${#failed[@]} )); then
             echo "::warning::not built (committed files left as they were): ${failed[*]}"

@@ -136,15 +136,20 @@ static inline uint8_t* ind_service(uint32_t op, uint32_t target) {
 // A display's touchscreen (SimulatorHID's createDigitizerForTargetID:withDisplayUID:isBuiltIn:): service op 1,
 // target at 0x40, built in at 0x44, the display's UID (NUL-terminated, under 64 bytes) from 0x45. Sent by the host for
 // each display once SimulatorHID has registered (Apple's: the main display as target 0x32, built in).
-static inline uint8_t* ind_create_digitizer(uint32_t target, int builtin, const char* uid) {
+// Xcode 26's SimulatorHID (CoreSimulator 1051) has createDigitizerForTargetID:withDisplayUID: only: no built-in byte,
+// the UID from 0x44 (its service handler strnlen()s 0x44 up to 64 bytes). `legacy` writes that layout; the 27 one there
+// would name the display "\x01<uid>", a display SimFramebuffer does not have, and no touch would reach the screen.
+static inline uint8_t* ind_create_digitizer(uint32_t target, int builtin, const char* uid, int legacy) {
 	uint8_t* m = ind_new(1);
 	if (!m) return NULL;
 	ind_u32(m, 0x20, IND_T_SERVICE);
 	ind_u32(m, 0x30, 1); ind_u32(m, 0x40, target);
-	ind_u8(m, 0x44, builtin ? 1 : 0);
+	size_t at = 0x45;
+	if (legacy) at = 0x44;
+	else ind_u8(m, 0x44, builtin ? 1 : 0);
 	size_t n = strlen(uid);
 	if (n > 63) n = 63;
-	memcpy(m + 0x45, uid, n);
+	memcpy(m + at, uid, n);
 	return m;
 }
 

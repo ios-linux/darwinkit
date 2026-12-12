@@ -170,13 +170,44 @@ static void read_displays(void) {
 	CFRelease(caps);
 }
 
+// Which createDigitizer message this SimulatorHID takes: Xcode 27's has ...withDisplayUID:isBuiltIn: (the built-in byte
+// at 0x44, the UID after it), Xcode 26's only ...withDisplayUID: (the UID at 0x44). Read once from the framework
+// backboardd runs (X86SIM_APPLE_SIMHID under the hinge bundle, else SIMULATOR_HID_SYSTEM_MANAGER); unreadable: 27's.
+static int simhid_legacy_digitizer(void) {
+	static int legacy = -1;
+	if (legacy >= 0) return legacy;
+	legacy = 0;
+	const char* fw = getenv("X86SIM_APPLE_SIMHID");
+	if (!fw || !*fw) fw = getenv("SIMULATOR_HID_SYSTEM_MANAGER");
+	if (!fw || !*fw) return legacy;
+	char path[1100];
+	size_t fl = strlen(fw);
+	if (fl > 10 && !strcmp(fw + fl - 10, ".framework")) snprintf(path, sizeof path, "%s/SimulatorHID", fw);
+	else snprintf(path, sizeof path, "%s", fw);
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) { slog("SimulatorHID %s: errno %d (digitizers as Xcode 27's)", path, errno); return legacy; }
+	off_t size = lseek(fd, 0, SEEK_END);
+	char* buf = size > 0 && size < (64 << 20) ? malloc((size_t)size) : NULL;
+	ssize_t got = buf ? pread(fd, buf, (size_t)size, 0) : -1;
+	close(fd);
+	if (got > 0) {
+		static const char k27[] = "withDisplayUID:isBuiltIn:", k26[] = "createDigitizerForTargetID:withDisplayUID:";
+		int has27 = memmem(buf, (size_t)got, k27, sizeof k27 - 1) != NULL;
+		int has26 = memmem(buf, (size_t)got, k26, sizeof k26 - 1) != NULL;
+		legacy = has26 && !has27;
+		slog("SimulatorHID takes %s digitizers", legacy ? "Xcode 26's (UID at 0x44)" : "Xcode 27's (built in at 0x44)");
+	}
+	free(buf);
+	return legacy;
+}
+
 static void create_digitizers(mach_port_t p) {
 	// an Apple TV has no touchscreen: Apple's host creates none there (checked in Xcode 27.2's tvOS simulator; its
 	// watchOS and visionOS simulators get the main display's, an iPhone's also a second, external one)
 	if (platform == P_TV) return;
 	for (int i = 0; i < nscreens; i++) {
 		struct screen* s = &screens[i];
-		send_to(p, ind_create_digitizer(0x40000000u | s->id, s->builtin, s->uid));
+		send_to(p, ind_create_digitizer(0x40000000u | s->id, s->builtin, s->uid, simhid_legacy_digitizer()));
 		slog("touchscreen of display %u (%s): target 0x%x%s", s->id, s->uid, s->target, s->builtin ? ", built in" : "");
 	}
 }
