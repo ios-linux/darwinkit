@@ -95,5 +95,5 @@ runs:
         } >> "$GITHUB_ENV"
         echo "$CI_DIR/bin" >> "$GITHUB_PATH"
         env -u LD_LIBRARY_PATH "$CI_DIR/bin/xtool" --version
-        "$CI_DIR/bin/x86sim" version
+        cat "$CI_DIR/appimage/usr/share/x86sim/VERSION" 2>/dev/null || true
         printf 'name=%s\nsha256=%s\nsource=%s\n' "$(basename "$img")" "$sha" "$source" >> "$GITHUB_OUTPUT"

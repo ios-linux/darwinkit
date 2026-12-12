@@ -370,7 +370,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/xtool-appdir"
           zstd -dc "$RUNNER_TEMP/xtool-dl/xtool-appdir.tar.zst" | tar -C "$RUNNER_TEMP/xtool-appdir" -xf -
           V="$VERSION_IN"
-          [ -n "$V" ] || V=$(git describe --tags --always)
+          [ -n "$V" ] || V=$(git describe --tags --match 'v[0-9]*' --always)  # release tags only (not macos-pkg-tools-v1 / apple-inputs-*)
           VERSION=$V XTOOL_APPDIR="$RUNNER_TEMP/xtool-appdir" build/release/appimage.sh
           echo "name=darwinkit-${V#v}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
 
