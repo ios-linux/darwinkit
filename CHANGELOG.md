@@ -14,4 +14,7 @@ First release of `ios-linux/darwinkit`, assembled from source snapshots (no lega
 - **Archive-friendly layout:** `engine/`, `qualification/` and `examples/` are `export-ignore`; Starter Smoke runs the
   actions from a standalone `git archive` extraction.
 - **Free-runner policy:** every job runs on `ubuntu-24.04` (`scripts/check-free-runner-policy.py`).
+- **Xcode 26.6 simulator parts:** the phones run CoreSimulatorBridge and SimulatorHID from Xcode 26.6 (17F113) with the
+  iOS 27.2 runtime. `openurl` speaks Xcode 26's Bridge MIG table, and `indigohid` detects Xcode 26's SimulatorHID and
+  uses its touchscreen message and touch target. The capabilities suite passes in all four modes.
 - **ios-linux/xtool issues:** see [docs/XTOOL_ISSUES.md](docs/XTOOL_ISSUES.md) for each resolution and its CI run.
