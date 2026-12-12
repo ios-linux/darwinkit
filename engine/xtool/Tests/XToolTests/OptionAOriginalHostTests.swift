@@ -139,6 +139,16 @@ import Yams
     #if os(macOS)
     #expect(GradleFrameworkProducer.frameworkPropertyDefaults(configuration: .debug, arguments: [], projectRoot: root).isEmpty)
     #endif
+    #if os(Linux)
+    // #41: Swift Export turns Kotlin's SwiftPM import (xcodebuild) off unless the build says otherwise
+    let spm = "-Pkotlin.disableSwiftPMImport=true"
+    #expect(GradleFrameworkProducer.frameworkPropertyDefaults(
+        configuration: .release, arguments: [], projectRoot: root, swiftExport: true) == [spm])
+    #expect(GradleFrameworkProducer.frameworkPropertyDefaults(
+        configuration: .release, arguments: ["-Pkotlin.disableSwiftPMImport=false"], projectRoot: root, swiftExport: true).isEmpty)
+    #expect(!GradleFrameworkProducer.frameworkPropertyDefaults(
+        configuration: .release, arguments: [], projectRoot: root).contains(spm))
+    #endif
     let home = root.appending(path: "custom-home", directoryHint: .isDirectory)
     try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     try Data(prop.utf8).write(to: home.appending(path: "gradle.properties"))

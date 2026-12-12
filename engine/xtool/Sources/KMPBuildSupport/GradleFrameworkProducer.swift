@@ -234,7 +234,8 @@ public struct GradleFrameworkProducer: Sendable {
             let defaults = Self.frameworkPropertyDefaults(
                 configuration: configuration,
                 arguments: preArgs,
-                projectRoot: projectRoot
+                projectRoot: projectRoot,
+                swiftExport: config.artifactKind == .swiftExport
             )
             preArgs.insert(contentsOf: defaults, at: 0)
             invocations.append(preArgs)
@@ -278,7 +279,8 @@ public struct GradleFrameworkProducer: Sendable {
         let linkDefaults = Self.frameworkPropertyDefaults(
             configuration: configuration,
             arguments: linkArgs,
-            projectRoot: projectRoot
+            projectRoot: projectRoot,
+            swiftExport: config.artifactKind == .swiftExport
         )
         linkArgs.insert(contentsOf: linkDefaults, at: 0)
         invocations.append(linkArgs)
@@ -485,19 +487,35 @@ public struct GradleFrameworkProducer: Sendable {
     }
 
     static func frameworkPropertyDefaults(
-        configuration: BuildConfiguration, arguments: [String], projectRoot: URL
+        configuration: BuildConfiguration, arguments: [String], projectRoot: URL, swiftExport: Bool = false
     ) -> [String] {
+        var defaults: [String] = []
         #if os(Linux)
-        if configuration == .debug { return debugSteppingDefault(arguments: arguments, projectRoot: projectRoot) }
+        if configuration == .debug { defaults += debugSteppingDefault(arguments: arguments, projectRoot: projectRoot) }
+        // #41: Kotlin's SwiftPM import resolves the project's Swift packages with xcodebuild, which this host does not
+        // have; its tasks are skipped, and the Swift Export link then reads their missing
+        // build/kotlin/swiftImportLdDump/<sdk>/<arch>.ld. Off by default here, as `kotlin.disableSwiftPMImport` turns it off.
+        if swiftExport {
+            defaults += propertyDefault(
+                "kotlin.disableSwiftPMImport", value: "true", arguments: arguments, projectRoot: projectRoot)
+        }
         #endif
-        return []
+        return defaults
     }
 
-    // -P overrides gradle.properties, environment and system properties. Supply it only as a default.
     static func debugSteppingDefault(
         arguments: [String], projectRoot: URL, environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String] {
-        let key = "kotlin.native.binary.enableDebugTransparentStepping"
+        propertyDefault(
+            "kotlin.native.binary.enableDebugTransparentStepping", value: "false",
+            arguments: arguments, projectRoot: projectRoot, environment: environment)
+    }
+
+    // -P overrides gradle.properties, environment and system properties. Supply it only as a default.
+    static func propertyDefault(
+        _ key: String, value: String, arguments: [String], projectRoot: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
         let systemKey = "org.gradle.project." + key
         let prefixes = [
             "-P", "-P=", "--project-prop=", "",
@@ -516,7 +534,7 @@ public struct GradleFrameworkProducer: Sendable {
                 if declaresProperty(key, in: dir.appendingPathComponent(filename)) { return [] }
             }
         }
-        return ["-P" + key + "=false"]
+        return ["-P" + key + "=" + value]
     }
 
     private static func propertyDirectories(arguments: [String], projectRoot: URL, environment: [String: String]) -> [URL] {
