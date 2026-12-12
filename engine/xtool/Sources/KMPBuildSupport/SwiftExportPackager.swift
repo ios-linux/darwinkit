@@ -364,7 +364,9 @@ public struct SwiftExportPackager: Sendable {
         if let swiftResourcesPath = destination.swiftResourcesPath {
             args += ["-resource-dir", swiftResourcesPath]
         }
-        args += configuration == .release ? ["-O"] : ["-Onone", "-g"]
+        // -g to the frontend only: the objects keep their DWARF, and the driver plans no dSYM for the archive
+        // (its dsymutil step found no tool on Linux: "unableToFind(tool: dsymutil)")
+        args += configuration == .release ? ["-O"] : ["-Onone", "-Xfrontend", "-g"]
         for dir in moduleSearchPaths {
             args += ["-I", dir.path]
         }

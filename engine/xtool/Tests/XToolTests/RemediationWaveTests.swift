@@ -261,6 +261,10 @@ struct RemediationWaveTests {
         )
         let name = try #require(args.firstIndex(of: "-package-name"))
         #expect(args[name + 1] == "KotlinSwiftExport")
+        // debug info for the frontend only: a driver-level -g would plan a dSYM (dsymutil) for the static archive
+        #expect(args.filter { $0 == "-g" }.count == 1)
+        let frontendG = try #require(args.firstIndex(of: "-g"))
+        #expect(args[frontendG - 1] == "-Xfrontend")
     }
 
     @Test func dmgPackagerWrapsRawImageWithValidUDIFKolyTrailer() throws {

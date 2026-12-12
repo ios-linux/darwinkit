@@ -479,17 +479,21 @@ jobs:
         env:
           MODE: ${{ matrix.mode }}
         run: |
-          if [[ "$MODE" != local ]]; then
-            diag="$EVIDENCE/diagnostics"
-            mkdir -p "$diag"
-            for f in "$X86SIM_CACHE"/launcher-boot-*.log "$X86SIM_DATA"/var/run-a64-*/mdnsresponder.log "$X86SIM_DATA"/var/run-a64-*/mtlvk*.log; do
-              if [[ -f "$f" ]]; then
-                base=$(basename "$f")
-                parent=$(basename "$(dirname "$f")")
-                tail -n 300 "$f" > "$diag/${parent}-${base}" || true
-              fi
-            done
-          fi
+          diag="$EVIDENCE/diagnostics"
+          mkdir -p "$diag"
+          for f in "$X86SIM_CACHE"/launcher-boot-*.log "$X86SIM_DATA"/var/run-a64-*/mdnsresponder.log "$X86SIM_DATA"/var/run-a64-*/mtlvk*.log; do
+            if [[ -f "$f" ]]; then
+              base=$(basename "$f")
+              parent=$(basename "$(dirname "$f")")
+              tail -n 300 "$f" > "$diag/${parent}-${base}" || true
+            fi
+          done
+          # input path (x86sim tap -> indigohid -> Apple's SimulatorHID in backboardd); key / typing lines are left
+          # out (the secure-field cases type canaries that secure-log-scan checks never leave the guest)
+          while IFS= read -r -d '' f; do
+            dev=$(echo "$f" | sed -n 's#.*/device-a64-\([^/]*\)/.*#\1#p')
+            grep -aviE 'key|type|text|char' "$f" | tail -n 400 > "$diag/${dev:-x}-$(basename "$f")" || true
+          done < <(find "$X86SIM_DATA"/var -maxdepth 6 \( -name 'x86sim-indigohid.log' -o -name 'backboardd*.log' -o -name 'x86sim-simhid*.log' \) -print0 2>/dev/null)
           if command -v x86sim >/dev/null; then
             for device in dev-secure dev-a dev-b; do
               if x86sim device path "$device" >/dev/null 2>&1; then
