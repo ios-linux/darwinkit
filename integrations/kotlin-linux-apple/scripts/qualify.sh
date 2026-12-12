@@ -159,7 +159,8 @@ grep -F "$rejection" slice.log || {
   exit 1
 }
 # A receipt is emitted only after all applicable controls have passed.
-python3 - "$platform" "$framework" "$out" "$dynamic" "$arch" "$otherTriple" <<'PY'
+sdk_version=$(python3 "$base/scripts/sdk.py" "$SDKROOT" "$XTOOL_KONAN_TARGET")
+QUALIFY_SDK_VERSION=$sdk_version python3 - "$platform" "$framework" "$out" "$dynamic" "$arch" "$otherTriple" <<'PY'
 import hashlib, json, os, sys
 from pathlib import Path
 platform, framework, out, dynamic, arch, other = sys.argv[1:]
@@ -172,7 +173,7 @@ runtime = {"ios_simulator_arm64": "standalone and Gradle framework returned 27",
            "ios_arm64": "physical device pending",
            "ios_x64": "not executed: x86sim runs arm64 simulator binaries; qualified at link and Mach-O level"}[target]
 receipt = {"version": os.environ["KOTLIN_VERSION"], "target": target, "arch": arch,
-           "platform": int(platform), "sdk": "27.2", "minimumOS": "17.0",
+           "platform": int(platform), "sdk": os.environ["QUALIFY_SDK_VERSION"], "minimumOS": "17.0",
            "sha256": {p.name:digest(p) for p in paths},
            "negativeControls": ["SDK/target mismatch", "missing binding", f"wrong-slice archive preflight ({other})"],
            "runtime": runtime}

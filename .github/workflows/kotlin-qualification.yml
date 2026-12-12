@@ -1,0 +1,270 @@
+# darwinkit: Kotlin/Native Apple qualification on Ubuntu 24.04 (ported from qualification/.github/workflows/
+# linux-cinterop-qualify.yml). Each Kotlin version x Konan target runs integrations/kotlin-linux-apple's cinterop,
+# Gradle framework and negative controls against the staged Xcode SDK; simulator cells also run the binaries on an
+# x86Sim phone. Kotlin 2.5.0-Beta2 on ios_simulator_arm64 adds the xtool #41 cell: a Swift Export module consumed by an
+# xtool.yml v2 Swift host (tests/kotlin-swift-export) through xtool's gradle producer.
+# Apple inputs: the private draft-release store (scripts/apple-inputs), trusted events on main only; the x86Sim engine
+# and xtool: one darwinkit AppImage (.github/actions/darwinkit-engine). No GHCR, no registry staging.
+name: kotlin-qualification
+on:
+  push:
+    branches: [main]
+    paths:
+      - "integrations/kotlin-linux-apple/**"
+      - "tests/kotlin-swift-export/**"
+      - ".github/actions/public-tool-inputs/**"
+      - ".github/workflows/kotlin-qualification.yml"
+  workflow_dispatch:
+    inputs:
+      kotlin_versions:
+        description: JSON array of Kotlin versions to qualify
+        type: string
+        default: '["2.4.10","2.4.21","2.5.0-Beta2"]'
+      targets:
+        description: JSON array of Konan targets to qualify
+        type: string
+        default: '["ios_arm64","ios_simulator_arm64","ios_x64"]'
+      engine_run:
+        description: engine-ci / release run id on main whose AppImage to use (default the pinned release)
+        type: string
+        default: ''
+      ios_build:
+        description: iOS simulator runtime build for the simulator cells
+        type: string
+        default: 24B8117
+concurrency:
+  group: kotlin-qualification-${{ github.ref }}
+  cancel-in-progress: false
+permissions: {}
+env:
+  KOTLIN_VERSIONS: ${{ inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]' }}
+  GRADLE_VERSION: 9.6.1
+jobs:
+  seed-public-tools:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    name: Seed public tool inputs (${{ matrix.bundle }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        bundle: [gradle-9.6.1, konan-linux-x64, kotlin-2.4.10, kotlin-2.4.21, kotlin-2.5.0-Beta2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: ${{ matrix.bundle }}
+          publish: 'true'
+
+  build-utils:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    name: Patched native-utils overlay (Kotlin ${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the versioned Kotlin native-utils class overlay
+        env:
+          KOTLIN_VERSION: ${{ matrix.version }}
+          XTOOL_WORK: ${{ runner.temp }}/patch
+        run: integrations/kotlin-linux-apple/scripts/build-fast.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-apple-utils-${{ matrix.version }}
+          path: ${{ runner.temp }}/patch/patched-utils.jar
+          if-no-files-found: error
+          retention-days: 14
+
+  qualify:
+    needs: [build-utils, seed-public-tools]
+    if: ${{ !cancelled() && needs.build-utils.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' }}
+    name: Kotlin ${{ matrix.version }} ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    permissions:
+      contents: write   # draft-release Apple inputs are readable only with contents: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]') }}
+        target: ${{ fromJSON(inputs.targets || '["ios_arm64","ios_simulator_arm64","ios_x64"]') }}
+    env:
+      KOTLIN_VERSION: ${{ matrix.version }}
+      XTOOL_KONAN_TARGET: ${{ matrix.target }}
+      SIM_CELL: ${{ matrix.target == 'ios_simulator_arm64' }}
+      SWIFT_EXPORT_CELL: ${{ matrix.target == 'ios_simulator_arm64' && startsWith(matrix.version, '2.5.') }}
+      IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
+      XCODE_APP: /mnt/darwinkit/Xcode.app
+      X86SIM_DATA: /mnt/darwinkit/x86sim/data
+      X86SIM_CACHE: /mnt/darwinkit/x86sim/cache
+      X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore the pinned public Gradle distribution
+        id: gradle-archive
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: gradle-9.6.1
+      - name: Restore public Konan host archives
+        id: konan-host
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: konan-linux-x64
+      - name: Restore the pinned public Kotlin/Native release archives
+        id: kotlin-release
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: kotlin-${{ matrix.version }}
+      - name: Ubuntu LLVM 20, private Gradle and Konan storage
+        env:
+          GRADLE_INPUTS: ${{ steps.gradle-archive.outputs.directory }}
+          KONAN_HOST_INPUTS: ${{ steps.konan-host.outputs.directory }}
+        run: |
+          set -euo pipefail
+          echo "EVIDENCE=$RUNNER_TEMP/kotlin-evidence" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/kotlin-evidence"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so=$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)
+            test -n "$so"
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          dir=$(mktemp -d "$RUNNER_TEMP/xtool-cinterop.XXXXXX")
+          unzip -q "$GRADLE_INPUTS/gradle-$GRADLE_VERSION-bin.zip" -d "$dir"
+          test -x "$dir/gradle-$GRADLE_VERSION/bin/gradle"
+          mkdir -p "$dir/konan-data/dependencies/cache"
+          cp -- "$KONAN_HOST_INPUTS/"*.tar.gz "$dir/konan-data/dependencies/cache/"
+          {
+            echo "XTOOL_WORK=$dir"
+            echo "GRADLE_USER_HOME=$dir/gradle-home"
+            echo "KONAN_DATA_DIR=$dir/konan-data"
+            echo "LLVM_HOME=/usr/lib/llvm-20"
+            echo "GRADLE_BIN=$dir/gradle-$GRADLE_VERSION/bin/gradle"
+          } >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-apple-utils-${{ matrix.version }}
+          path: ${{ env.XTOOL_WORK }}
+      - name: darwinkit engine (x86Sim + xtool; simulator cells)
+        if: env.SIM_CELL == 'true'
+        uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+      - name: Stage Xcode inputs (private, decrypted on the runner)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: ${{ env.SIM_CELL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          bash scripts/apple-inputs/stage-xcode.sh
+          if [[ "$SIM_CELL" == true ]]; then
+            pkg=/mnt/darwinkit/inputs/XcodeSystemResources.pkg   # stage-xcode.sh's DARWINKIT_INPUTS_DIR
+            x86sim ctl xip applesim "$pkg" --out "$X86SIM_APPLESIM"
+            rm -f -- "$pkg"
+          fi
+      - name: Linux Apple toolchain view
+        run: |
+          set -euo pipefail
+          umask 077
+          dev="$XCODE_APP/Contents/Developer"
+          if [[ "$XTOOL_KONAN_TARGET" == ios_arm64 ]]; then plat=iPhoneOS; else plat=iPhoneSimulator; fi
+          sdk=$(find "$dev/Platforms/$plat.platform/Developer/SDKs" -maxdepth 1 -name "${plat}[0-9]*.sdk" | sort -V | tail -1)
+          [[ -d "$sdk" ]] || { echo "::error::no $plat SDK in the staged Xcode"; exit 1; }
+          echo "SDKROOT=$sdk" >> "$GITHUB_ENV"
+          tc=/mnt/darwinkit/tc
+          bash qualification/scripts/setup/xtool-linker.sh "$tc/darwin-toolset"
+          LD64_LLD="$tc/darwin-toolset/bin/ld64.lld" bash integrations/kotlin-linux-apple/scripts/toolchain.sh \
+            "$tc/apple" "$LLVM_HOME" "$dev/Toolchains/XcodeDefault.xctoolchain/usr"
+          {
+            echo "APPLE_TOOLCHAIN=$tc/apple"
+            echo "LD64_LLD=$tc/darwin-toolset/bin/ld64.lld"
+          } >> "$GITHUB_ENV"
+          echo "SDK $(basename "$sdk") for $XTOOL_KONAN_TARGET" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Boot an x86Sim phone (simulator cells)
+        if: env.SIM_CELL == 'true'
+        run: |
+          set -euo pipefail
+          bash qualification/scripts/setup/x86sim-userns.sh
+          bash qualification/scripts/qualification/x86sim-fetch-runtime.sh "$EVIDENCE" "$IOS_BUILD"
+          x86sim device create --model 'iPhone 17 Pro' --ios "$IOS_BUILD" cinterop-dev
+          x86sim fidelity cinterop-dev fast
+          timeout 300 x86sim start cinterop-dev --wait 120
+          timeout 620 x86sim --phone cinterop-dev wait home 600
+          echo "X86SIM_DEVICE=cinterop-dev" >> "$GITHUB_ENV"
+      - name: cinterop, Gradle frameworks and negative controls
+        env:
+          KOTLIN_RELEASE_ARCHIVES: ${{ steps.kotlin-release.outputs.directory }}
+        run: |
+          set -euo pipefail
+          base=integrations/kotlin-linux-apple/scripts
+          "$base/prepare.sh" 2>&1 | tee "$EVIDENCE/prepare.log"
+          "$base/qualify.sh" 2>&1 | tee "$EVIDENCE/qualify.log"
+          cp "$XTOOL_WORK/receipt.json" "$EVIDENCE/receipt.json"
+          cat "$EVIDENCE/receipt.json"
+      - name: Swift for Linux matching the SDK (xtool #41 cell)
+        if: env.SWIFT_EXPORT_CELL == 'true'
+        run: bash scripts/apple-inputs/swift-linux.sh
+      - name: "Swift Export host through xtool (xtool #41)"
+        if: env.SWIFT_EXPORT_CELL == 'true'
+        working-directory: tests/kotlin-swift-export
+        run: |
+          set -euo pipefail
+          umask 077
+          xtool sdk install --slim "$XCODE_APP"
+          xtool dev build --triple arm64-apple-ios-simulator 2>&1 | tee "$EVIDENCE/swift-export.log"
+          app=$(find . -type d -name SwiftExportHost.app -not -path './shared/*' | head -1)
+          [[ -n "$app" ]] || { echo "::error::#41 no SwiftExportHost.app"; exit 1; }
+          python3 ../check_bundle.py swift-export "$app" | tee -a "$EVIDENCE/swift-export.log"
+          grep -F 'GenerateSPMPackage' "$EVIDENCE/swift-export.log" >/dev/null \
+            || echo "::warning::the SwiftPM package task did not appear in the Gradle log"
+      - name: Stop the phone, restore runner settings
+        if: always()
+        run: |
+          if [[ "$SIM_CELL" == true ]] && command -v x86sim >/dev/null; then
+            timeout 30 x86sim stop cinterop-dev >/dev/null 2>&1 || true
+          fi
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+      - name: Remove Apple inputs and private toolchain views
+        if: always()
+        run: |
+          bash scripts/apple-inputs/cleanup.sh
+          sudo -n rm -rf --one-file-system -- "$RUNNER_TEMP"/xtool-cinterop.* tests/kotlin-swift-export/.build \
+            tests/kotlin-swift-export/shared/build 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kotlin-${{ matrix.version }}-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/kotlin-evidence/receipt.json
+            ${{ runner.temp }}/kotlin-evidence/prepare.log
+            ${{ runner.temp }}/kotlin-evidence/qualify.log
+            ${{ runner.temp }}/kotlin-evidence/swift-export.log
+          if-no-files-found: warn
+          retention-days: 14

@@ -3,6 +3,7 @@
 
   check_bundle.py xcode-multitarget APP     the Multi.xcworkspace MultiApp build (xtool #15, #16, #20, #27)
   check_bundle.py original-host APP         the xtool.yml v2 original host (xtool #20)
+  check_bundle.py swift-export APP          the Kotlin Swift Export host (xtool #41)
   check_bundle.py metallib FILE...          Apple metallib containers (xtool #15)
 
 Prints one PASS/FAIL line per check; exit status 1 when any check failed.
@@ -113,6 +114,18 @@ def original_host(app):
     sim_executable("#20 embedded prebuilt framework", app / "Frameworks/Vendor.framework/Vendor", filetype=6)
 
 
+def swift_export(app):
+    app = Path(app)
+    i = info(app)
+    check("#41 Info.plist bundle id", i.get("CFBundleIdentifier") == "dev.darwinkit.fixture.swiftexport", str(i.get("CFBundleIdentifier")))
+    exe = app / i.get("CFBundleExecutable", "SwiftExportHost")
+    sim_executable("#41 Swift host", exe)
+    out = subprocess.run(["llvm-nm-18", "--defined-only", str(exe)], capture_output=True, text=True).stdout
+    check("#41 Kotlin code linked (Kotlin/Native runtime + exported Greeter)",
+          "Kotlin" in out and "Greeter" in out, f"{len(out.splitlines())} defined symbols")
+    check("#41 Swift Export bridge called from Swift (Shared module symbols)", "Shared" in out)
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -121,6 +134,8 @@ def main():
         multitarget(args[0])
     elif kind == "original-host":
         original_host(args[0])
+    elif kind == "swift-export":
+        swift_export(args[0])
     elif kind == "metallib":
         for a in args:
             metallib("#15", a)

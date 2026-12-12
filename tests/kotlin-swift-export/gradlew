@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# The fixture's Gradle "wrapper" for xtool's gradle producer: the pinned Gradle (GRADLE_BIN) through the
+# kotlin-linux-apple native-tool (patched Kotlin/Native in $XTOOL_WORK/kn, repos.init.gradle, the Linux Apple toolchain).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+exec env XTOOL_FIXTURE_CENTRAL_MIRROR=1 "$here/../../integrations/kotlin-linux-apple/scripts/native-tool" gradle \
+  "${GRADLE_BIN:?GRADLE_BIN (the pinned Gradle) required}" -p "$here" -Dorg.gradle.jvmargs=-Xmx2g \
+  -Pkotlin.native.disableCompilerDaemon=true -Pkotlin.native.jvmArgs=-Xmx4g "$@"

@@ -1,0 +1,17 @@
+version: 2
+product: SwiftExportHost
+bundleID: dev.darwinkit.fixture.swiftexport
+host:
+  moduleName: SwiftExportHost
+  deploymentTarget: "17.0"
+  infoPath: Info.plist
+  sources: [App/Main.swift]
+  linkedFrameworks: [UIKit, Foundation]
+frameworks:
+  - producer: gradle
+    artifactKind: swiftExport
+    name: Shared
+    module: shared
+    wrapper: gradlew
+    gradleEnv:
+      XTOOL_KONAN_TARGET: "{konanTarget}"

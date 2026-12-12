@@ -1,0 +1,47 @@
+name: Restore verified public tool inputs
+description: Materialize one checksum-pinned bundle of public downloads (integrations/kotlin-linux-apple/public-tool-inputs)
+inputs:
+  bundle:
+    description: Name of a checksum-pinned public archive bundle
+    required: true
+  publish:
+    description: Save misses from the public-input producer workflow only
+    default: 'false'
+outputs:
+  directory:
+    description: Directory containing the verified original downloads
+    value: ${{ steps.bundle.outputs.directory }}
+runs:
+  using: composite
+  steps:
+    - id: bundle
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.bundle }}
+      run: |
+        set -euo pipefail
+        [[ "$BUNDLE" =~ ^[a-z0-9][a-z0-9.-]*$ ]]
+        manifest="integrations/kotlin-linux-apple/public-tool-inputs/$BUNDLE.sha256"
+        test -s "$manifest"
+        digest=$(sha256sum "$manifest" | cut -d' ' -f1)
+        printf 'directory=%s/public-tool-inputs/%s\n' "$RUNNER_TEMP" "$BUNDLE" >> "$GITHUB_OUTPUT"
+        printf 'key=public-tool-inputs-v2-%s-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$BUNDLE" "$digest" >> "$GITHUB_OUTPUT"
+    - name: Restore public download bundle
+      id: restore
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.bundle.outputs.directory }}
+        key: ${{ steps.bundle.outputs.key }}
+        lookup-only: ${{ inputs.publish == 'true' }}
+    - name: Verify public downloads and fetch misses
+      if: inputs.publish != 'true' || steps.restore.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        BUNDLE: ${{ inputs.bundle }}
+      run: python3 qualification/scripts/setup/public-tool-inputs.py "$BUNDLE"
+    - name: Save verified public download bundle
+      if: inputs.publish == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.bundle.outputs.directory }}
+        key: ${{ steps.bundle.outputs.key }}

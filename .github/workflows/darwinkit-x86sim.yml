@@ -1,0 +1,519 @@
+# darwinkit: x86Sim verification suites (ported from qualification/.github/workflows/x86sim-boot-memory-verify.yml,
+# x86sim-xcodebuild-settings-verify.yml and x86sim-capabilities-qualify.yml) against one darwinkit AppImage
+# (.github/actions/darwinkit-engine) and the private Apple inputs (draft-release store, scripts/apple-inputs).
+#   boot-memory           #13 cold boot: pre-overlay AnonPages < 2 GB, native dyld-cache XPC extraction (no ipsw)
+#   xcodebuild-settings   #14 SDK identity in xcodebuild -showBuildSettings (text / -json, iphonesimulator / iphoneos)
+#   capabilities          the merged capabilities (local, same-host, WireGuard host/peer) on a fixture built by xtool
+# Trusted events on main only (never pull_request); umask 077; Apple files are never uploaded.
+name: darwinkit-x86sim
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tests/xcodebuild_settings.py"
+      - ".github/workflows/darwinkit-x86sim.yml"
+  workflow_dispatch:
+    inputs:
+      engine_run:
+        description: engine-ci / release run id on main whose AppImage to use (default the pinned release)
+        type: string
+        default: ''
+      ios_build:
+        description: iOS simulator runtime build
+        type: string
+        default: 24B8117
+      minimum_recording_fps:
+        description: Minimum wall-clock encoded FPS for the 30 FPS workload (0 reports only)
+        type: string
+        default: '0'
+concurrency:
+  group: darwinkit-x86sim-${{ github.ref }}
+  cancel-in-progress: false
+permissions: {}
+env:
+  QUALIFICATION_IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
+  XCODE_APP: /mnt/darwinkit/Xcode.app
+jobs:
+  boot-memory:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    name: "x86sim #13 cold boot memory & native XPC extraction"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write   # draft-release Apple inputs are readable only with contents: write
+      actions: read
+    env:
+      X86SIM_DATA: /mnt/darwinkit/x86sim/data
+      X86SIM_CACHE: /mnt/darwinkit/x86sim/cache
+      X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      LP_NUM_THREADS: '1'
+      EVIDENCE: /mnt/darwinkit-evidence/boot-memory
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Runner dependencies
+        run: |
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit-evidence
+          mkdir -p "$EVIDENCE"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends iproute2 mesa-vulkan-drivers unzip >/dev/null
+          bash qualification/scripts/setup/x86sim-userns.sh
+          free -m
+          nproc
+      - id: engine
+        uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+      - name: Stage Apple simulator inputs (private) and fetch the iOS runtime
+        timeout-minutes: 35
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$EVIDENCE"
+          bash scripts/apple-inputs/stage-xcode.sh > "$EVIDENCE/apple-input.log" 2>&1
+          x86sim ctl xip applesim /mnt/darwinkit/inputs/XcodeSystemResources.pkg --out "$X86SIM_APPLESIM" >> "$EVIDENCE/apple-input.log" 2>&1
+          rm -f /mnt/darwinkit/inputs/XcodeSystemResources.pkg
+          bash qualification/scripts/qualification/x86sim-fetch-runtime.sh "$EVIDENCE" "$QUALIFICATION_IOS_BUILD"
+      - name: Run cold x86sim start with 1s memory & top-RSS sampler
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$EVIDENCE"
+          x86sim device create --model "iPhone 17 Pro" --ios "$QUALIFICATION_IOS_BUILD" ci-dev
+          x86sim fidelity ci-dev 1x
+
+          (
+            while true; do
+              ts=$(date -u +%H:%M:%S.%2N)
+              mem=$(awk '
+                /^MemAvailable:/ {avail=int($2/1024)}
+                /^AnonPages:/    {anon=int($2/1024)}
+                /^Shmem:/        {shmem=int($2/1024)}
+                /^Cached:/       {cached=int($2/1024)}
+                /^SwapTotal:/    {st=int($2/1024)}
+                /^SwapFree:/     {sf=int($2/1024)}
+                END {printf "avail=%dM anon=%dM shmem=%dM cached=%dM swap=%dM", avail, anon, shmem, cached, st-sf}
+              ' /proc/meminfo)
+              top=$(ps -eo comm=,rss= --sort=-rss | head -n 4 | awk '{printf "%s%s:%dM", (NR>1?",":""), $1, int($2/1024)}')
+              printf '%s [mem] %s load=%s top=%s\n' "$ts" "$mem" "$(cut -d' ' -f1-3 /proc/loadavg)" "$top" | tee -a "$out/mem-trace.log"
+              sleep 1
+            done
+          ) &
+          mon_pid=$!
+          (sudo dmesg -w --time-format iso 2>&1 | grep --line-buffered -E 'overlayfs|oom|Killed process' | sed -u 's/^/[kmsg] /' | tee -a "$out/kmsg.log") &
+          kmsg_pid=$!
+          cleanup() {
+            kill "$mon_pid" "$kmsg_pid" 2>/dev/null || true
+            x86sim --phone ci-dev stop >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          echo "=== starting ci-dev at $(date -u +%H:%M:%S.%2N) ==="
+          timeout 300 x86sim start ci-dev --wait 120
+          timeout 900 x86sim --phone ci-dev wait home 900
+          echo "=== home reached at $(date -u +%H:%M:%S.%2N) ==="
+
+          kill "$mon_pid" "$kmsg_pid" 2>/dev/null || true
+          wait "$mon_pid" "$kmsg_pid" 2>/dev/null || true
+
+          echo "=== boot.log XPC extraction lines ==="
+          boot_log=$(find "$X86SIM_CACHE" "$X86SIM_DATA" -maxdepth 3 -name '*boot*ci-dev*.log' 2>/dev/null | head -n 1 || true)
+          test -n "$boot_log"
+          cp "$boot_log" "$out/boot.log"
+          grep -E 'extracted |extracting |falling back to ipsw|XPC frameworks|mtlvk up' "$boot_log" || true
+
+          # Assert native extraction ran for Metal and never fell back to ipsw
+          grep -Fq 'extracted /System/Library/Frameworks/Metal.framework/Metal from the dyld cache' "$boot_log"
+          if grep -Fq 'falling back to ipsw' "$boot_log"; then
+            echo "::error::Native dyld cache extraction unexpectedly fell back to ipsw"
+            exit 1
+          fi
+          if grep -Fq 'ipsw:' "$out/mem-trace.log"; then
+            echo "::error::ipsw process observed during x86sim start"
+            exit 1
+          fi
+
+          # Compute pre-overlay and overall peak anon memory during boot
+          python3 - "$out/mem-trace.log" "$out/kmsg.log" <<'PY'
+          import re, sys
+          mem_lines = open(sys.argv[1]).read().splitlines()
+          kmsg_lines = open(sys.argv[2]).read().splitlines()
+          overlay_ts = None
+          for l in kmsg_lines:
+              m = re.search(r'T(\d\d:\d\d:\d\d)', l)
+              if 'overlayfs' in l and m:
+                  overlay_ts = m.group(1)
+                  break
+          pre_anon, all_anon, min_avail, max_swap = [], [], [], []
+          for l in mem_lines:
+              tm = re.match(r'^(\d\d:\d\d:\d\d)', l)
+              am = re.search(r'anon=(\d+)M', l)
+              vm = re.search(r'avail=(\d+)M', l)
+              sm = re.search(r'swap=(\d+)M', l)
+              if not (tm and am and vm and sm):
+                  continue
+              t, a, v, s = tm.group(1), int(am.group(1)), int(vm.group(1)), int(sm.group(1))
+              all_anon.append(a)
+              min_avail.append(v)
+              max_swap.append(s)
+              if overlay_ts is None or t <= overlay_ts:
+                  pre_anon.append(a)
+          print(f"overlay_ts={overlay_ts}")
+          print(f"pre_overlay_peak_anon_mb={max(pre_anon) if pre_anon else -1}")
+          print(f"overall_peak_anon_mb={max(all_anon) if all_anon else -1}")
+          print(f"min_avail_mb={min(min_avail) if min_avail else -1}")
+          print(f"max_swap_mb={max(max_swap) if max_swap else -1}")
+          assert pre_anon and max(pre_anon) < 2048, f"Pre-overlay AnonPages exceeded 2048 MB: {max(pre_anon)} MB"
+          PY
+      - name: Remove Apple inputs, simulator components and installed SDKs
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
+          bash scripts/apple-inputs/cleanup.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x86sim-boot-memory
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: warn
+          retention-days: 14
+
+  xcodebuild-settings:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    name: "x86sim #14 xcodebuild -showBuildSettings SDK identity"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+    env:
+      EVIDENCE: /mnt/darwinkit-evidence/xcodebuild-settings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: engine
+        uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+      - name: Stage Xcode inputs (private)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: Swift for Linux matching the SDK
+        run: bash scripts/apple-inputs/swift-linux.sh
+      - name: Slim Darwin SDK and Swift Build
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit-evidence
+          mkdir -p "$EVIDENCE"
+          xtool sdk install --slim "$XCODE_APP"
+          xtool sdk status
+          x86sim dev setup swiftbuild
+      - name: "-showBuildSettings (iphonesimulator & iphoneos)"
+        run: |
+          set -euo pipefail
+          out="$EVIDENCE"
+          proj=qualification/fixtures/swiftui/Qualification.xcodeproj
+          x86sim tool xcodebuild -project "$proj" -scheme Qualification -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -showBuildSettings > "$out/sim-text.txt"
+          grep -E '^\s*(SDK_[A-Za-z0-9_]*|SDKROOT|PLATFORM_NAME|EFFECTIVE_PLATFORM_NAME) =' "$out/sim-text.txt"
+          x86sim tool xcodebuild -project "$proj" -scheme Qualification -configuration Debug -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -showBuildSettings -json > "$out/sim.json"
+          x86sim tool xcodebuild -project "$proj" -scheme Qualification -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' -showBuildSettings -json > "$out/ios.json"
+          dev="$XCODE_APP/Contents/Developer/Platforms"
+          sim_sdk=$(find "$dev/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)
+          ios_sdk=$(find "$dev/iPhoneOS.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneOS[0-9]*.sdk' | sort -V | tail -1)
+          python3 tests/xcodebuild_settings.py "$out/sim-text.txt" "$out/sim.json" "$out/ios.json" "$sim_sdk" "$ios_sdk"
+      - name: Remove Apple inputs, simulator components and installed SDKs
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
+          bash scripts/apple-inputs/cleanup.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x86sim-xcodebuild-settings
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: warn
+          retention-days: 14
+
+  capabilities-fixture:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    name: Capabilities fixture (xtool on Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: engine
+        uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+      - name: Stage Xcode inputs (private)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: Swift for Linux matching the SDK
+        run: bash scripts/apple-inputs/swift-linux.sh
+      - name: Build CapabilitiesProbeApp.app with the darwinkit xtool
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/capabilities-fixture"
+          mkdir -p "$out"
+          start=$(date +%s)
+          xtool sdk install --slim "$XCODE_APP"
+          pkg=$(mktemp -d /mnt/darwinkit/capabilities.XXXXXX)
+          cp -R qualification/fixtures/capabilities/. "$pkg/"
+          (cd "$pkg" && TERM=dumb xtool dev build --triple arm64-apple-ios-simulator)
+          app="$pkg/xtool/CapabilitiesProbeApp.app"
+          test -x "$app/CapabilitiesProbeApp"
+          llvm-readobj-18 --file-headers --macho-version-min "$app/CapabilitiesProbeApp" | tee "$out/fixture-macho.txt"
+          grep -Eq '^Format: Mach-O arm64[[:space:]]*$' "$out/fixture-macho.txt"
+          grep -Eiq '^[[:space:]]*Platform:[[:space:]]*(iossimulator|ios simulator|7)[[:space:]]*$' "$out/fixture-macho.txt"
+          python3 - "$app/Info.plist" <<'PY'
+          import plistlib, sys
+          info = plistlib.load(open(sys.argv[1], "rb"))
+          assert info["CFBundleIdentifier"] == "org.ioslinuxqualification.capabilities", info
+          assert info["CFBundleExecutable"] == "CapabilitiesProbeApp", info
+          assert "_x86sim-mc._tcp" in info.get("NSBonjourServices", []), info
+          assert "iPhoneSimulator" in info.get("CFBundleSupportedPlatforms", []), info
+          PY
+          (cd "$pkg/xtool" && zip -q -r "$out/capabilities-fixture.zip" CapabilitiesProbeApp.app)
+          printf 'ubuntu_fixture_build_seconds=%d\n' "$(( $(date +%s) - start ))" | tee "$out/build-timing.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: capabilities-fixture-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/capabilities-fixture/capabilities-fixture.zip
+            ${{ runner.temp }}/capabilities-fixture/fixture-macho.txt
+            ${{ runner.temp }}/capabilities-fixture/build-timing.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Remove Apple inputs, simulator components and installed SDKs
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
+          bash scripts/apple-inputs/cleanup.sh
+
+  capabilities:
+    needs: capabilities-fixture
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    name: Capabilities (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - mode: local
+            wireguard: false
+          - mode: same-host
+            wireguard: false
+          - mode: wg-host
+            wireguard: true
+            role: host
+          - mode: wg-peer
+            wireguard: true
+            role: peer
+    env:
+      WIREGUARD_ROLE: ${{ matrix.role }}
+      UI_TEST_IOS_SECURE_FIELD_IDS: ''
+      X86SIM_DATA: /mnt/darwinkit/x86sim/data
+      X86SIM_CACHE: /mnt/darwinkit/x86sim/cache
+      X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      EVIDENCE: /mnt/darwinkit-evidence/capabilities
+      QUAL_HARNESS: qualification/scripts/qualification/run-capabilities-qualify.py
+      A64_DROP: com.apple.PosterBoard
+    steps:
+      - name: Limit llvmpipe workers for same-host qualification
+        if: matrix.mode == 'same-host'
+        run: echo 'LP_NUM_THREADS=1' >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.wireguard
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
+          path: .deps/ui-test-actions
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: capabilities-fixture-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fixture
+      - name: Host dependencies and paths
+        run: |
+          test "$(uname -m)" = x86_64
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit-evidence
+          mkdir -p "$EVIDENCE"
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            ffmpeg iproute2 mesa-vulkan-drivers wireguard-tools >/dev/null
+          bash qualification/scripts/setup/x86sim-userns.sh
+          unzip -q "$RUNNER_TEMP/fixture/capabilities-fixture.zip" -d "$RUNNER_TEMP/fixture"
+          test -x "$RUNNER_TEMP/fixture/CapabilitiesProbeApp.app/CapabilitiesProbeApp"
+          { uname -sm; df -h /mnt; free -m; nproc; } > "$EVIDENCE/runner.txt"
+      - name: Prepare the pinned WireGuard relay identity
+        id: wireguard-identity
+        if: matrix.wireguard
+        run: |
+          python3 -m venv "$RUNNER_TEMP/private-relay-venv"
+          "$RUNNER_TEMP/private-relay-venv/bin/python" -m pip --disable-pip-version-check install websockets==15.0.1
+          cd .deps/ui-test-actions
+          bash verification/transports/cross-host.sh identity "$WIREGUARD_ROLE"
+      - uses: actions/upload-artifact@v4
+        if: steps.wireguard-identity.outcome == 'success'
+        with:
+          name: wg-identity-${{ env.WIREGUARD_ROLE }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/identity/
+          if-no-files-found: error
+          retention-days: 1
+      - name: Configure the private WireGuard carrier
+        id: wireguard-link
+        if: steps.wireguard-identity.outcome == 'success'
+        timeout-minutes: 22
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          other=host
+          [[ "$WIREGUARD_ROLE" != host ]] || other=peer
+          peer_artifact="wg-identity-${other}-${GITHUB_RUN_ATTEMPT}"
+          for ((second=0; second<600; second+=5)); do
+            if gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts?name=${peer_artifact}&per_page=10" \
+                --jq '.artifacts[] | select(.expired == false) | .id' | grep -q .; then
+              break
+            fi
+            sleep 5
+          done
+          export PATH="$RUNNER_TEMP/private-relay-venv/bin:$PATH"
+          cd .deps/ui-test-actions
+          if bash verification/transports/cross-host.sh link "$WIREGUARD_ROLE"; then
+            exit 0
+          fi
+          work="$RUNNER_TEMP/transport-proof"
+          [[ "$WIREGUARD_ROLE" == host && ! -s "$work/relay/origin" ]]
+          grep -Fq 'tunnel.ConnectorUnavailable:' "$work/relay.log"
+          # Keep the configured WireGuard interface and its original public identity.
+          sleep 5
+          python verification/transports/wireguard-relay.py host "$work/relay" > "$work/relay.log" 2>&1 &
+          relay_pid=$!
+          echo "$relay_pid" > "$work/relay.pid"
+          for ((second=0; second<150; second++)); do
+            [[ -s "$work/relay/origin" ]] && exit 0
+            kill -0 "$relay_pid" || break
+            sleep 1
+          done
+          exit 1
+      - uses: actions/upload-artifact@v4
+        if: steps.wireguard-link.outcome == 'success' && matrix.role == 'host'
+        with:
+          name: wg-relay-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/transport-proof/relay/origin
+          if-no-files-found: error
+          retention-days: 1
+      - id: engine
+        uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+      - name: Stage Apple simulator inputs (private) and fetch the iOS runtime
+        timeout-minutes: 35
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$EVIDENCE"
+          bash scripts/apple-inputs/stage-xcode.sh > "$EVIDENCE/apple-input.log" 2>&1
+          x86sim ctl xip applesim /mnt/darwinkit/inputs/XcodeSystemResources.pkg --out "$X86SIM_APPLESIM" >> "$EVIDENCE/apple-input.log" 2>&1
+          rm -f /mnt/darwinkit/inputs/XcodeSystemResources.pkg
+          bash qualification/scripts/qualification/x86sim-fetch-runtime.sh "$EVIDENCE" "$QUALIFICATION_IOS_BUILD"
+      - name: Verify the merged capabilities
+        timeout-minutes: 34
+        env:
+          MODE: ${{ matrix.mode }}
+          MIN_FPS: ${{ inputs.minimum_recording_fps || '0' }}
+          IMAGE: darwinkit:${{ steps.engine.outputs.appimage_sha256 }}
+        run: |
+          # netconfig readback must use the guest-local dynamic store.
+          unset X86SIM_HOST_STORE SIMCTL_CHILD_X86SIM_HOST_STORE
+          python3 "$QUAL_HARNESS" "$MODE" --out "$EVIDENCE" --app "$RUNNER_TEMP/fixture/CapabilitiesProbeApp.app" \
+            --image "$IMAGE" --min-fps "$MIN_FPS"
+      - name: Stop guests and remove temporary host settings
+        if: always()
+        timeout-minutes: 3
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          if [[ "$MODE" != local ]]; then
+            diag="$EVIDENCE/diagnostics"
+            mkdir -p "$diag"
+            for f in "$X86SIM_CACHE"/launcher-boot-*.log "$X86SIM_DATA"/var/run-a64-*/mdnsresponder.log "$X86SIM_DATA"/var/run-a64-*/mtlvk*.log; do
+              if [[ -f "$f" ]]; then
+                base=$(basename "$f")
+                parent=$(basename "$(dirname "$f")")
+                tail -n 300 "$f" > "$diag/${parent}-${base}" || true
+              fi
+            done
+          fi
+          if command -v x86sim >/dev/null; then
+            for device in dev-secure dev-a dev-b; do
+              if x86sim device path "$device" >/dev/null 2>&1; then
+                timeout 18 x86sim stop "$device" >/dev/null 2>&1 || true
+              fi
+            done
+          fi
+          if [[ -n "$WIREGUARD_ROLE" && -f .deps/ui-test-actions/verification/transports/cross-host.sh ]]; then
+            sudo -n ip link del en9 2>/dev/null || true
+            sudo -n ip link del ui-mc 2>/dev/null || true
+            (cd .deps/ui-test-actions && bash verification/transports/cross-host.sh cleanup "$WIREGUARD_ROLE")
+          fi
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          fi
+      - name: Remove Apple inputs, simulator components and installed SDKs
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
+          bash scripts/apple-inputs/cleanup.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: x86sim-capabilities-${{ matrix.mode }}-${{ github.run_attempt }}
+          path: ${{ env.EVIDENCE }}
+          if-no-files-found: warn
+          retention-days: 14
