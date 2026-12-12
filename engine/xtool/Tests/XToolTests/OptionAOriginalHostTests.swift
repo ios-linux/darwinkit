@@ -971,6 +971,10 @@ import Yams
         .filter { $0 == "-Xcc" && $1.0 == "-I" && $1.1.0 == "-Xcc" && $1.1.1 == "/work/App" }
         .count
     #expect(xccI1 == 1)
+    // Debug info for the frontend only: a driver-level -g would plan a dSYM (dsymutil) job for the linked host.
+    #expect(swiftArgs.filter { $0 == "-g" }.count == 1)
+    let frontendG = try #require(swiftArgs.firstIndex(of: "-g"))
+    #expect(swiftArgs[frontendG - 1] == "-Xfrontend")
 
     let objcArgs = OriginalHostCompiler.buildObjCCompileArguments(
         for: URL(fileURLWithPath: "/work/App/Crypto/Bridge.m"),

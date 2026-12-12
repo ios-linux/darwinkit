@@ -99,7 +99,10 @@ public struct OriginalHostCompiler: Sendable {
         if let swiftResourcesPath = request.destination.swiftResourcesPath {
             args += ["-resource-dir", swiftResourcesPath]
         }
-        args += request.configuration == .release ? ["-O"] : ["-Onone", "-g"]
+        // Debug info goes to the frontend only: the objects keep their DWARF and the driver plans no dSYM job for the
+        // linked executable (dsymutil is not on Linux runners: "unableToFind(tool: dsymutil)"); release dSYMs are made
+        // separately by ReleaseSymbols from symbolObjectsDirectory.
+        args += request.configuration == .release ? ["-O"] : ["-Onone", "-Xfrontend", "-g"]
         if let bridgingHeader = request.bridgingHeader {
             args += ["-import-objc-header", bridgingHeader.path]
         }
