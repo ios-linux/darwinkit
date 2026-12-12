@@ -31,9 +31,13 @@ x86sim translator qa set --program SpringBoard CODECACHE_MB=1024   # translator 
 Each device renders on its own GPU setting (auto by default; `cpu` = no GPU, lavapipe), applied at its next start.
 Devices on the same GPU share one GPU helper (mtlvk); `phones_list` says which GPU a running one renders on (`gpu_name`).
 
-`device delete` leaves the Darling overlay's root-owned work folder (`a64prefix-qa.workdir`) and prints the `pkexec rm`
-that removes it; `--privileged` runs it (a password dialog for the person at the desktop). The default device is never
-deleted.
+`device delete` also removes the Darling overlay's work folder (`a64prefix-qa.workdir`): through the setuid launcher, or
+in no-root (userns) mode as the user, or with `sudo -n` where sudo needs no password (CI runners). Only when none of those
+can, it is left and the command that removes it is printed; `--privileged` runs it through pkexec (a password dialog for
+the person at the desktop). The default device is never deleted.
+
+Bonjour: apps on one phone find each other; `X86SIM_MDNS_WIRE=1` (or `_type._tcp,...`) also bridges the phone's Bonjour
+to the host's LAN (wire mDNS), so real peers such as an Android device's NSD find it and it finds them.
 
 Or take a booted one from a pool (someone ran `x86sim pool up N`):
 

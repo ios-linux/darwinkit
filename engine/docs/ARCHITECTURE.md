@@ -365,7 +365,11 @@ The simulator resolves names through the host's mDNSResponder socket (`/var/run/
 `x86sim ctl mdnsresponder` (core `services/mdns.rs`, real DNS through its own stub resolver, `services/dns.rs`) implements the dnssd_ipc protocol on Linux at
 `$ST/mDNSResponder` (one server per boot, started by the boot), linked into the container's `/var/run`
 (`X86SIM_MDNS=0`: none). Bonjour works on the device itself: services registered through it are found by Browse and
-Resolve, so apps on one device can advertise and connect; there is no multicast DNS on the host's network.
+Resolve, so apps on one device can advertise and connect. Other phones join through `x86sim ctl mdnsbroker`
+(`X86SIM_MDNS_BROKER`), and the host's network through the opt-in wire bridge (`X86SIM_MDNS_WIRE=1` for every type the
+phone browses or registers, or a list such as `_parlor._tcp,_other._udp`; `services/mdns/wire.rs`): multicast DNS on
+224.0.0.251:5353 (IPv4, the default route's interface, shared with avahi-daemon) in both directions, so real LAN peers
+(an Android device's NSD, avahi) find the phone's services and the phone finds theirs.
 Network state (what a Mac's configd publishes) comes from core `mksimdevice.rs` (the Linux default-route
 interface as Setup:/State: keys), loaded by `host/netconfig` into a second `configd_sim` registered as
 `com.apple.SystemConfiguration.configd` (`com.x86sim.host-configd`), which the simulator's configd_sim mirrors. Sockets

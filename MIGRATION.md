@@ -42,3 +42,14 @@ are accepted and ignored with a warning; pin with `darwinkit_release_url`, `darw
 `darwinkit_sha256` instead.
 
 The legacy repositories are left exactly as they are: existing consumers keep working until they switch.
+
+## Workarounds you can drop
+
+- **`x86sim device delete` exiting 3 on runners** ([ios-on-linux#16](https://github.com/ios-linux/ios-on-linux/issues/16)):
+  delete now removes the overlay work folder itself: as the user in no-root mode, or with `sudo -n` where sudo needs
+  no password. A step that runs `sudo -n rm -rf --one-file-system -- "$X86SIM_CACHE/a64prefix-<name>.workdir"` after
+  the delete is no longer needed, and `device delete --stop` exits 0.
+- **iOS lanes limited to single-device Bonjour rows** ([ios-on-linux#17](https://github.com/ios-linux/ios-on-linux/issues/17)):
+  set `X86SIM_MDNS_WIRE=1` (or the service types, e.g. `X86SIM_MDNS_WIRE=_parlor._tcp`) in the environment of
+  `x86sim start`. The phone's Bonjour then reaches the runner's network (multicast DNS, IPv4), and LAN peers such as an
+  Android device's NSD on the same network can discover it and be discovered by it.

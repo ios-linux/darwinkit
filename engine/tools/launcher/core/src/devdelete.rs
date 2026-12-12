@@ -2,9 +2,12 @@
 //! instance::delete removes (the device folder, its own Darling prefix, state dir, frame ring, boot log) plus the
 //! prefix's overlay work folder next to it (`a64prefix-<name>.workdir`). The kernel's overlayfs leaves a root-owned
 //! `private/work` folder in there that the user cannot remove: the setuid launcher removes it (`darling
-//! remove-workdir`, which refuses while the prefix's container runs). A Darling installed before that command goes
-//! through pkexec, the privileged helper the launcher's setup uses, only when asked (`privileged`: a password
-//! dialog on the user's desktop), else it is reported with the command that removes it.
+//! remove-workdir`, which refuses while the prefix's container runs). Without a setuid launcher (the AppImage's
+//! no-root userns mode on CI runners, ios-linux/ios-on-linux#16): the folder is the user's own but mode 000 when
+//! the user namespace mapped root to the user (made writable and removed), else `sudo -n` removes it where sudo
+//! needs no password (a hosted runner), never prompting. Otherwise pkexec, the privileged helper the launcher's setup
+//! uses, only when asked (`privileged`: a password dialog on the user's desktop), else it is reported with the
+//! command that removes it.
 use crate::aot::scratch;
 use crate::instance::{self, Instance, Phase};
 use anyhow::{bail, Context, Result};
@@ -99,18 +102,60 @@ fn launcher_remove_workdir(w: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Removes the work folder: as the user, then as root through the launcher, else (an older Darling, only
-/// `privileged`) through pkexec
+/// Makes the user's own folders under `p` (overlayfs leaves its work folder mode 000, owned by whoever root was in
+/// the user namespace that mounted it: the user, in userns mode) readable and writable, so they can be removed.
+/// Symlinks are not followed; folders of other owners are left as they are.
+fn make_own_writable(p: &Path) {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    // SAFETY: geteuid has no preconditions
+    let me = unsafe { libc::geteuid() };
+    let Ok(m) = p.symlink_metadata() else { return };
+    if !m.is_dir() || m.file_type().is_symlink() || m.uid() != me {
+        return;
+    }
+    if m.permissions().mode() & 0o700 != 0o700 {
+        let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(m.permissions().mode() | 0o700));
+    }
+    for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+        make_own_writable(&e.path());
+    }
+}
+
+/// Whether sudo runs without asking for a password (a hosted CI runner): `sudo -n true`, never a prompt
+fn sudo_without_password() -> bool {
+    Command::new("sudo").args(["-n", "true"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+}
+
+/// Removes the work folder: as the user (its own mode-000 folders made writable first), then as root through the
+/// setuid launcher, else through `sudo -n` where that needs no password, else (only `privileged`) through pkexec
 fn remove_workdir(w: &Path, privileged: bool) -> Result<()> {
     if std::fs::remove_dir_all(w).is_ok() || w.symlink_metadata().is_err() {
         return Ok(());
     }
     anyhow::ensure!(safe_workdir(w), "refusing to remove {} as root: not a prefix work folder in {}", w.display(), scratch().display());
+    make_own_writable(w);
+    if std::fs::remove_dir_all(w).is_ok() || w.symlink_metadata().is_err() {
+        return Ok(());
+    }
     if launcher_removes_workdirs() {
         return launcher_remove_workdir(w);
     }
+    if sudo_without_password() {
+        let out = Command::new("sudo").args(["-n", "rm", "-rf", "--one-file-system", "--"]).arg(w).stdin(Stdio::null()).output().context("sudo -n rm")?;
+        if out.status.success() && w.symlink_metadata().is_err() {
+            return Ok(());
+        }
+        if !privileged {
+            bail!("sudo -n rm -rf --one-file-system -- {} failed: {}", w.display(), String::from_utf8_lossy(&out.stderr).trim());
+        }
+    }
     if !privileged {
-        bail!("{} holds a root-owned folder (overlayfs's work dir) and the installed Darling predates `darling remove-workdir`: reinstall Darling, or remove it with `pkexec rm -rf --one-file-system -- {}` (or pass privileged / --privileged)", w.display(), w.display());
+        let why = if crate::setup::userns() || crate::setup::nonroot() {
+            "Darling runs without root here (user namespace), so nothing of its own can remove it"
+        } else {
+            "the installed Darling predates `darling remove-workdir` (reinstall Darling)"
+        };
+        bail!("{} holds a root-owned folder (overlayfs's work dir) and {why}: remove it with `sudo rm -rf --one-file-system -- {}` (or pass privileged / --privileged for pkexec)", w.display(), w.display());
     }
     let out = Command::new("pkexec").args(["rm", "-rf", "--one-file-system", "--"]).arg(w).stdin(Stdio::null()).output().context("pkexec")?;
     match out.status.code() {
@@ -262,6 +307,25 @@ impl Deleted {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_mode_000_overlay_work_folders_are_removed_without_root() {
+        use std::os::unix::fs::PermissionsExt;
+        // overlayfs's work/work as userns mode leaves it: the user's own, mode 000, with something inside
+        let w = std::env::temp_dir().join(format!("x86sim-devdelete-{}.workdir", std::process::id()));
+        let work = w.join("private/work/work");
+        std::fs::create_dir_all(work.join("inner")).unwrap();
+        std::fs::write(work.join("inner/f"), b"x").unwrap();
+        std::fs::set_permissions(work.join("inner"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // SAFETY: geteuid has no preconditions
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(std::fs::remove_dir_all(&w).is_err(), "a mode-000 folder cannot be emptied as it is");
+        }
+        make_own_writable(&w);
+        std::fs::remove_dir_all(&w).unwrap();
+        assert!(w.symlink_metadata().is_err());
+    }
 
     #[test]
     fn only_prefix_work_folders_go_as_root() {

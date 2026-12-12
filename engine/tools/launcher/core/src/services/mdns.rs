@@ -6,7 +6,10 @@
 //! empty control path). Replies: header with the reply op, then flags, interface, error and the operation's fields.
 //! Answered: GetAddrInfo and QueryRecord (real DNS, services::dns; /etc/hosts as a fallback), GetProperty, GetPID, and
 //! Bonjour on the device itself plus optional cross-device / cross-runner discovery via `x86sim ctl mdnsbroker` when
-//! `X86SIM_MDNS_BROKER` is set. Every request is logged at debug (X86SIM_LOG=x86sim_core::services::mdns=debug).
+//! `X86SIM_MDNS_BROKER` is set, and optionally the host's network (wire mDNS, `X86SIM_MDNS_WIRE`: mdns/wire.rs).
+//! Every request is logged at debug (X86SIM_LOG=x86sim_core::services::mdns=debug).
+mod wire;
+
 use super::dns::{self, Lookup, Record};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -1756,6 +1759,9 @@ pub fn run(path: &Path) -> std::io::Result<()> {
     let l = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
     let srv = Server::new(ifindex, BrokerConfig::from_env());
+    if let Some(types) = wire::WireTypes::from_env() {
+        wire::start(&srv, types);
+    }
     debug!("listening on {} default interface {ifindex}", path.display());
     for c in l.incoming() {
         let Ok(c) = c else { continue };

@@ -175,6 +175,20 @@ jobs:
           print(f"max_swap_mb={max(max_swap) if max_swap else -1}")
           assert pre_anon and max(pre_anon) < 2048, f"Pre-overlay AnonPages exceeded 2048 MB: {max(pre_anon)} MB"
           PY
+      - name: "ios-on-linux #16: device delete --stop removes everything (exit 0, no overlay work folder left)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          find "$X86SIM_CACHE" -maxdepth 3 -path '*a64prefix-ci-dev*.workdir*' -printf '%M %u %p\n' 2>&1 | tee "$EVIDENCE/workdir-before-delete.txt" || true
+          rc=0
+          timeout 180 x86sim device delete ci-dev --stop --json > "$EVIDENCE/device-delete.json" || rc=$?
+          cat "$EVIDENCE/device-delete.json"
+          [[ $rc == 0 ]] || { echo "::error::x86sim device delete exited $rc"; exit 1; }
+          python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); sys.exit("left: %s" % d["left"] if d.get("left") else 0)' "$EVIDENCE/device-delete.json"
+          if compgen -G "$X86SIM_CACHE/a64prefix-ci-dev*.workdir" > /dev/null; then
+            echo "::error::the overlay work folder is still there"; exit 1
+          fi
+          echo "PASS ios-on-linux #16: device delete exit 0, nothing left"
       - name: Remove Apple inputs, simulator components and installed SDKs
         if: always()
         run: |
