@@ -195,10 +195,15 @@ struct RemediationWaveTests {
             let fake = bin.appending(path: "llvm-libtool-darwin-18")
             try Data("#!/bin/sh\n".utf8).write(to: fake)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+            let fakeDsym = bin.appending(path: "llvm-dsymutil-18")
+            try Data("#!/bin/sh\n".utf8).write(to: fakeDsym)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeDsym.path)
             let tools = try #require(try SwiftExportPackager.librarianToolsDirectory(
                 destination: destination, stagingDir: root.appending(path: "stage"), environment: ["PATH": bin.path]))
             let target = try FileManager.default.destinationOfSymbolicLink(atPath: tools.appending(path: "libtool").path)
             #expect(URL(fileURLWithPath: target).lastPathComponent == "llvm-libtool-darwin-18")
+            let dsym = try FileManager.default.destinationOfSymbolicLink(atPath: tools.appending(path: "dsymutil").path)
+            #expect(URL(fileURLWithPath: dsym).lastPathComponent == "llvm-dsymutil-18")
             #expect(try SwiftExportPackager.librarianToolsDirectory(
                 destination: destination, stagingDir: root.appending(path: "stage2"), environment: ["PATH": ""]) == nil)
         }

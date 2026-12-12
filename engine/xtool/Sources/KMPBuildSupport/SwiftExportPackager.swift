@@ -298,7 +298,8 @@ public struct SwiftExportPackager: Sendable {
 
     /// `swiftc -emit-library -static` for an Apple target archives with Apple's `libtool`. The darwin SDK toolset
     /// ships it as `llvm-lib` (renamed for swift-build), and Linux has it as `llvm-libtool-darwin`: a directory with a
-    /// `libtool` link to the first one found, for `-tools-directory` (nil when neither is there; swiftc then looks itself).
+    /// `libtool` link to the first one found (and a `dsymutil` link for -g), for `-tools-directory` (nil when no
+    /// librarian is there; swiftc then looks itself).
     static func librarianToolsDirectory(
         destination: AppleBuildDestination,
         stagingDir: URL,
@@ -317,12 +318,21 @@ public struct SwiftExportPackager: Sendable {
         guard let tool = candidates.first(where: { fm.isExecutableFile(atPath: $0.path) }) else { return nil }
         let dir = stagingDir.appendingPathComponent("tools", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let link = dir.appendingPathComponent("libtool")
-        if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil || fm.fileExists(atPath: link.path) {
-            try fm.removeItem(at: link)
-        }
-        try fm.createSymbolicLink(at: link, withDestinationURL: tool.resolvingSymlinksInPath())
+        try link(dir.appendingPathComponent("libtool"), to: tool)
+        // a debug (-g) library also gets a dSYM: dsymutil from the toolset, else llvm-dsymutil on PATH
+        let toolset = destination.toolsetBinPath.map { [URL(fileURLWithPath: $0).appendingPathComponent("dsymutil")] } ?? []
+        let dsymutil = (toolset + ["dsymutil", "llvm-dsymutil"].flatMap { name in path.map { $0.appendingPathComponent(name) } }
+            + (14...30).reversed().flatMap { v in path.map { $0.appendingPathComponent("llvm-dsymutil-\(v)") } })
+            .first { fm.isExecutableFile(atPath: $0.path) }
+        if let dsymutil { try link(dir.appendingPathComponent("dsymutil"), to: dsymutil) }
         return dir
+
+        func link(_ link: URL, to target: URL) throws {
+            if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil || fm.fileExists(atPath: link.path) {
+                try fm.removeItem(at: link)
+            }
+            try fm.createSymbolicLink(at: link, withDestinationURL: target.resolvingSymlinksInPath())
+        }
     }
 
     // swiftlint:disable:next function_parameter_count
