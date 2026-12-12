@@ -188,6 +188,20 @@ struct RemediationWaveTests {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "xtool-spm-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
+        if destination.toolsetBinPath == nil {
+            // swiftc -emit-library -static archives with `libtool`: a link to llvm-libtool-darwin found on PATH
+            let bin = root.appending(path: "bin", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+            let fake = bin.appending(path: "llvm-libtool-darwin-18")
+            try Data("#!/bin/sh\n".utf8).write(to: fake)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+            let tools = try #require(try SwiftExportPackager.librarianToolsDirectory(
+                destination: destination, stagingDir: root.appending(path: "stage"), environment: ["PATH": bin.path]))
+            let target = try FileManager.default.destinationOfSymbolicLink(atPath: tools.appending(path: "libtool").path)
+            #expect(URL(fileURLWithPath: target).lastPathComponent == "llvm-libtool-darwin-18")
+            #expect(try SwiftExportPackager.librarianToolsDirectory(
+                destination: destination, stagingDir: root.appending(path: "stage2"), environment: ["PATH": ""]) == nil)
+        }
         let plan = GradleFrameworkProducer.buildInvocationArguments(
             config: fw, destination: destination, configuration: .debug, projectRoot: root
         )

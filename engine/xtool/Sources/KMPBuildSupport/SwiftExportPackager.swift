@@ -262,6 +262,7 @@ public struct SwiftExportPackager: Sendable {
             moduleSearchPaths.append(outDir)
 
             let swiftc = try await BuildSettings.swiftcURL()
+            let toolsDir = try Self.librarianToolsDirectory(destination: destination, stagingDir: outDir)
             for mod in discovered.modules {
                 let archiveURL = outDir.appendingPathComponent("lib\(mod.name).a")
                 let moduleURL = outDir.appendingPathComponent("\(mod.name).swiftmodule")
@@ -278,7 +279,7 @@ public struct SwiftExportPackager: Sendable {
                 )
                 try await Subprocess.run(
                     .path(swiftc),
-                    arguments: .init(args),
+                    arguments: .init(args + (toolsDir.map { ["-tools-directory", $0.path] } ?? [])),
                     environment: HostToolEnvironment.child(),
                     output: .currentStandardOutput,
                     error: .currentStandardError
@@ -293,6 +294,35 @@ public struct SwiftExportPackager: Sendable {
             moduleMapPaths: discovered.moduleMaps,
             headerSearchPaths: discovered.headerDirs
         )
+    }
+
+    /// `swiftc -emit-library -static` for an Apple target archives with Apple's `libtool`. The darwin SDK toolset
+    /// ships it as `llvm-lib` (renamed for swift-build), and Linux has it as `llvm-libtool-darwin`: a directory with a
+    /// `libtool` link to the first one found, for `-tools-directory` (nil when neither is there; swiftc then looks itself).
+    static func librarianToolsDirectory(
+        destination: AppleBuildDestination,
+        stagingDir: URL,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> URL? {
+        let fm = FileManager.default
+        var candidates: [URL] = []
+        if let bin = destination.toolsetBinPath {
+            let dir = URL(fileURLWithPath: bin)
+            candidates += ["llvm-lib", "libtool", "llvm-libtool-darwin"].map { dir.appendingPathComponent($0) }
+        }
+        let path = (environment["PATH"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        for name in ["llvm-libtool-darwin"] + (14...30).reversed().map({ "llvm-libtool-darwin-\($0)" }) {
+            candidates += path.map { $0.appendingPathComponent(name) }
+        }
+        guard let tool = candidates.first(where: { fm.isExecutableFile(atPath: $0.path) }) else { return nil }
+        let dir = stagingDir.appendingPathComponent("tools", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let link = dir.appendingPathComponent("libtool")
+        if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil || fm.fileExists(atPath: link.path) {
+            try fm.removeItem(at: link)
+        }
+        try fm.createSymbolicLink(at: link, withDestinationURL: tool.resolvingSymlinksInPath())
+        return dir
     }
 
     // swiftlint:disable:next function_parameter_count
