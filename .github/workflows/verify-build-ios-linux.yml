@@ -203,7 +203,14 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/apple-linux/config"
           echo "XDG_CONFIG_HOME=$RUNNER_TEMP/apple-linux/config" >> "$GITHUB_ENV"
-          if command -v swiftc; then echo "::error::swiftc is on PATH already: #5's fallback would go untested"; exit 1; fi
+          # the reporter's job had no swiftc on PATH; this image links one into /usr/local/bin: hidden for this job
+          # (an ephemeral runner) so that setup-apple-sdk's fallback to /usr/share/swift/usr/bin is what gets tested
+          if found=$(command -v swiftc); then
+            [[ "$found" == /usr/local/bin/swiftc ]] || { echo "::error::swiftc at $found: not the image's link"; exit 1; }
+            sudo mv /usr/local/bin/swiftc /usr/local/bin/swiftc.hidden-by-darwinkit
+          fi
+          if command -v swiftc; then echo "::error::swiftc is still on PATH: #5's fallback would go untested"; exit 1; fi
+          [[ -x /usr/share/swift/usr/bin/swiftc ]] || { echo "::error::the image has no /usr/share/swift/usr/bin/swiftc"; exit 1; }
           [[ -n "${DARWINKIT_REF:-}" && "$DARWINKIT_REF" == *"#sha256="* ]] || { echo "::error::#4 setup-toolchain exported no DARWINKIT_REF"; exit 1; }
           echo "DARWINKIT_REF=$DARWINKIT_REF"
       - id: all
@@ -230,4 +237,5 @@ jobs:
         if: always()
         run: |
           rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP/apple-linux" "$RUNNER_TEMP/hi" "$RUNNER_TEMP/hi.c"
+          if [[ -e /usr/local/bin/swiftc.hidden-by-darwinkit ]]; then sudo mv /usr/local/bin/swiftc.hidden-by-darwinkit /usr/local/bin/swiftc; fi
           bash scripts/apple-inputs/cleanup.sh
