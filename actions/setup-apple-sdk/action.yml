@@ -21,7 +21,8 @@ inputs:
   xcode_app:
     description: >-
       Optional path to an Xcode.app (or an Xcode SDK subset with Contents/Developer) already unpacked on the runner;
-      used instead of downloading xcode_sdk_url (sdk_mode auto then means xcode-archive)
+      used instead of downloading xcode_sdk_url (sdk_mode auto then means xcode-archive). Without xtool its SDKs are
+      used in place, and their .tbd files get the lld-18 normalization there
     required: false
     default: ''
   macos_deployment_target:
@@ -295,7 +296,7 @@ runs:
         # can parse Apple TAPI v4 stubs cleanly without "unknown architecture" errors.
         if [[ "$mode" != "nosdk" ]]; then
           python3 - "$MACOSX_SDKROOT" "$IPHONEOS_SDKROOT" "$IPHONESIMULATOR_SDKROOT" <<'PY'
-        import os, re, sys
+        import os, re, stat, sys
         pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")
         pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")
         pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+\s*\]")
@@ -325,6 +326,10 @@ runs:
                     new = pat_head.sub("", new)
                     new = pat_sole.sub("[ arm64e-macos ]", new)
                     if new != raw:
+                        # Xcode's SDK files are read-only, and xtool's copy / the archive keep the mode (darwinkit#6)
+                        mode = os.stat(fp).st_mode
+                        if not mode & stat.S_IWUSR:
+                            os.chmod(fp, stat.S_IMODE(mode) | stat.S_IWUSR)
                         with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out:
                             out.write(new)
                         patched += 1

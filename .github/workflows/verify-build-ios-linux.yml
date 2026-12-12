@@ -6,7 +6,8 @@
 #   xcode-archives  setup-apple-sdk's xcode_sdk_url path with archives made by scripts/create-slim-xcode-sdk.sh
 #                (served as file:// URLs): darwinkit#3 the --macos-only archive's MacOSX<ver>.sdk, 7 levels down, is
 #                found without xtool and links a C program; darwinkit#5 the full archive goes through xtool sdk install
-#                (caller's XDG_CONFIG_HOME, no swiftc on PATH) and all three SDK roots resolve from darwin.artifactbundle
+#                (caller's XDG_CONFIG_HOME, no swiftc on PATH) and all three SDK roots resolve from darwin.artifactbundle;
+#                darwinkit#6 read-only .tbd files with an arm64e.x1 token are normalized on both paths
 # The private inputs are used only on trusted events on main, never pull_request; umask 077; no Apple file and no
 # built app is uploaded; scripts/apple-inputs/cleanup.sh removes everything in `if: always()`.
 name: verify-build-ios-linux
@@ -164,6 +165,22 @@ jobs:
           DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
           GH_TOKEN: ${{ github.token }}
         run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: "#6: read-only SDK files with an arm64e.x1 token (as an Xcode 27 SDK has)"
+        run: |
+          set -euo pipefail
+          # Xcode 26.5's .tbd files carry no arm64e.x* token, so normalization never rewrote one: give one stub the
+          # token Xcode 27's have, and make the SDKs' files read-only as Xcode installs them
+          sdks="$XCODE_APP/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs"
+          tbd=$(grep -rl --include='*.tbd' 'arm64e-macos' "$sdks"/MacOSX.sdk/usr/lib 2>/dev/null | head -n 1 || true)
+          [[ -n "$tbd" ]] || tbd=$(grep -rl --include='*.tbd' 'arm64e-macos' -- "$sdks" | head -n 1)
+          [[ -n "$tbd" ]] || { echo "::error::no .tbd with arm64e-macos"; exit 1; }
+          sed -i '0,/arm64e-macos/s//arm64e-macos, arm64e.x1-macos/' "$tbd"
+          grep -q 'arm64e\.x1-macos' "$tbd"
+          rel=${tbd#"$sdks"/*.sdk/}
+          echo "TBD_REL=$rel" >> "$GITHUB_ENV"
+          find "$XCODE_APP/Contents/Developer/Platforms" -type f -name '*.tbd' -exec chmod a-w {} +
+          [[ ! -w "$tbd" ]]
+          echo "token in $rel (read-only)"
       - name: Slim archives (create-slim-xcode-sdk.sh, on the runner's disk)
         run: |
           set -euo pipefail
@@ -189,6 +206,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$ROOT" == */Developer/SDKs/MacOSX*.sdk && -f "$ROOT/usr/lib/libSystem.tbd" ]] || { echo "::error::#3 MACOSX_SDKROOT '$ROOT'"; exit 1; }
+          [[ -f "$ROOT/$TBD_REL" ]] || { echo "::error::#6 no $TBD_REL in $ROOT"; exit 1; }
+          if grep -q 'arm64e\.x1' "$ROOT/$TBD_REL"; then echo "::error::#6 $TBD_REL still has arm64e.x1 (direct layout)"; exit 1; fi
+          echo "PASS #6 direct layout: read-only $TBD_REL normalized"
           printf '#include <stdio.h>\nint main(void) { puts("hi"); return 0; }\n' > "$RUNNER_TEMP/hi.c"
           apple-clang-aarch64-darwin "$RUNNER_TEMP/hi.c" -o "$RUNNER_TEMP/hi"
           python3 scripts/verify-macho.py "$RUNNER_TEMP/hi"
@@ -231,6 +251,9 @@ jobs:
             [[ -n "$r" && -d "$r" && "$r" == "$bundle"/* ]] || { echo "::error::#5 SDK root '$r' is not in $bundle"; exit 1; }
           done
           echo "PASS #5: $(basename "$MAC") $(basename "$IOS") $(basename "$SIM")"
+          [[ -f "$MAC/$TBD_REL" ]] || { echo "::error::#6 no $TBD_REL in $MAC"; exit 1; }
+          if grep -q 'arm64e\.x1' "$MAC/$TBD_REL"; then echo "::error::#6 $TBD_REL still has arm64e.x1 (xtool bundle)"; exit 1; fi
+          echo "PASS #6 xtool bundle: read-only $TBD_REL normalized"
       - name: "#4: option-a check_bundle takes DARWINKIT_REF"
         run: CHECK_BUNDLE_SELFTEST=tool_refs python3 qualification/integrations/option-a/check_bundle.py
       - name: Remove Apple inputs and archives
