@@ -177,6 +177,17 @@ runs:
                [[ -d "$xcode_app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" ]] && \
                [[ -d "$xcode_app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs" ]] && \
                command -v xtool >/dev/null 2>&1; then
+              # xtool sdk install runs swiftc (its metadata step): the runner image's Swift when none is on PATH
+              if ! command -v swiftc >/dev/null 2>&1; then
+                if [[ -x /usr/share/swift/usr/bin/swiftc ]]; then
+                  export PATH="/usr/share/swift/usr/bin:$PATH"
+                  echo "/usr/share/swift/usr/bin" >> "$GITHUB_PATH"
+                  echo "::notice::swiftc was not on PATH: using the runner image's Swift ($(swiftc --version 2>&1 | head -1))"
+                else
+                  echo "::error::xtool sdk install needs swiftc on PATH (a swift.org Linux toolchain, e.g. the version that built your Xcode's SDK); none was found"
+                  exit 1
+                fi
+              fi
               export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$sdk_base/xtool-cfg}"
               mkdir -p "$XDG_CONFIG_HOME"
               xtool sdk install --slim "$xcode_app"
@@ -210,13 +221,14 @@ runs:
               fi
               [[ -z "$stage" ]] || rm -rf -- "$stage"
             else
-              # Direct SDK layout (e.g. macOS-only slim archive or standalone .sdk tree)
+              # Direct SDK layout (e.g. macOS-only slim archive or standalone .sdk tree). In an Xcode.app-rooted
+              # archive the SDK is 7 levels down (Contents/Developer/Platforms/X.platform/Developer/SDKs/X<ver>.sdk)
               find_sdk_dir() {
                 local pat=$1
-                find "$search_root" -maxdepth 6 -type d -name "${pat}*.sdk" ! -name "${pat}.sdk" | sort -V | tail -n 1 || true
+                find "$search_root" -maxdepth 8 -type d -name "${pat}*.sdk" ! -name "${pat}.sdk" | sort -V | tail -n 1 || true
               }
               MACOSX_SDKROOT=$(find_sdk_dir "MacOSX")
-              [[ -n "$MACOSX_SDKROOT" ]] || MACOSX_SDKROOT=$(find "$search_root" -maxdepth 6 -type d -name "MacOSX.sdk" | head -n 1 || true)
+              [[ -n "$MACOSX_SDKROOT" ]] || MACOSX_SDKROOT=$(find "$search_root" -maxdepth 8 -type d -name "MacOSX.sdk" | head -n 1 || true)
               IPHONEOS_SDKROOT=$(find_sdk_dir "iPhoneOS")
               IPHONESIMULATOR_SDKROOT=$(find_sdk_dir "iPhoneSimulator")
             fi

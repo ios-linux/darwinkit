@@ -46,7 +46,8 @@ All Linux toolchain binaries are published as **public GitHub Release assets wit
 | **Composite Action: Apple SDK** | [`actions/setup-apple-sdk`](actions/setup-apple-sdk/action.yml) | Provisions `xcode-archive`, `apple-clt`, or `nosdk` and exports all Clang, Cargo, Swift, CMake, and `pkg-config` cross variables to `$GITHUB_ENV`. |
 | **Composite Action: macOS Packager** | [`actions/package-macos`](actions/package-macos/action.yml) | Builds universal Mach-O (`llvm-lipo`), assembles `.app`, signs via `rcodesign`, creates genuine UDIF `UDZO` `.dmg` (zero `FinderInfo`) and component/product `.pkg` (`Bom`, `Scripts`, `Distribution`, Developer ID Installer signing), and verifies all binary contracts. |
 | **Composite Action: macOS Notarizer** | [`actions/notarize-macos`](actions/notarize-macos/action.yml) | Submits signed `.app` (auto-zipped), UDIF `.dmg`, or `.pkg` to Apple Notary Service via `rcodesign notary-submit --wait --staple` with an App Store Connect API key, prints `notary-log` on rejection, and scrubs keys `if: always()`. |
-| **Reusable Workflow: iOS Build** | [`.github/workflows/build-ios-linux.yml`](.github/workflows/build-ios-linux.yml) | Cross-builds & signs iOS Simulator or Device `.app` on `ubuntu-24.04`. |
+| **Composite Action: xtool Build** | [`actions/xtool-build-app`](actions/xtool-build-app/action.yml) | `xtool dev build` of an app directory, rcodesign signing (ad hoc or `.p12`) and `app-bundle.zip`; stops at once with a clear error when no Darwin Swift SDK is installed. |
+| **Reusable Workflow: iOS Build** | [`.github/workflows/build-ios-linux.yml`](.github/workflows/build-ios-linux.yml) | Cross-builds & signs iOS Simulator or Device `.app` on `ubuntu-24.04`. Needs an Xcode SDK (`XCODE_SDK_TAR_ZST_URL`): xtool builds against the Darwin Swift SDK made from Xcode. Verified by [`verify-build-ios-linux.yml`](.github/workflows/verify-build-ios-linux.yml). |
 | **Reusable Workflow: macOS Build** | [`.github/workflows/build-macos-linux.yml`](.github/workflows/build-macos-linux.yml) | Cross-builds, signs, and packages macOS `.app` + `.dmg` + `.pkg` (`aarch64`, `x86_64`, or `universal`) on `ubuntu-24.04`. |
 | **Reusable Workflow: iOS Run** | [`.github/workflows/run-ios-x86sim.yml`](.github/workflows/run-ios-x86sim.yml) | Boots iOS Simulator in `x86sim`, installs/launches `.app`, captures stdout/stderr/`os_log`/crash reports/screenshots. |
 | **Agent Skills** | [`skills/`](skills/) | Drop-in `SKILL.md` skills for Codex, Claude Code, Gemini, T3, and Cursor. |
@@ -60,15 +61,19 @@ All Linux toolchain binaries are published as **public GitHub Release assets wit
 ```yaml
 jobs:
   build-ios:
-    uses: ios-linux/darwinkit/.github/workflows/build-ios-linux.yml@main
+    uses: ios-linux/darwinkit/.github/workflows/build-ios-linux.yml@v1.0.1
     with:
       app_path: examples/HelloIOSLinux
       platform: ios-simulator   # or 'ios' for arm64-apple-ios device builds
-      sdk_mode: xcode-archive
+      sdk_mode: xcode-archive   # required: xtool needs Xcode's SDK (without it the job stops with a clear error)
       sign_mode: adhoc          # or 'p12' with APPLE_P12_BASE64 / APPLE_P12_PASSWORD
     secrets:
       XCODE_SDK_TAR_ZST_URL: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
 ```
+
+xtool needs a Linux `swiftc` (`xtool sdk install` and `xtool dev build` run it). When none is on `PATH`,
+`setup-apple-sdk` uses the `ubuntu-24.04` image's Swift (`/usr/share/swift/usr/bin`). Put a swift.org toolchain that
+matches your Xcode's Swift on `PATH` before it to use that one instead.
 
 ### Option B: Compose Directly in Any Job (SwiftPM, Xcodeproj, KMP, Flutter/RN, C/Obj-C/Rust)
 
@@ -79,13 +84,13 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
-      - uses: ios-linux/darwinkit/actions/setup-toolchain@main
+      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.0.1
         with:
           install_xtool: 'true'
           install_x86sim: 'false'   # set 'true' if using x86sim tool xcodebuild
           install_rcodesign: 'true'
 
-      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@main
+      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@v1.0.1
         with:
           platform: ios-simulator   # or 'ios' / 'all'
           sdk_mode: xcode-archive
@@ -126,7 +131,7 @@ jobs:
 jobs:
   run-ios:
     needs: build-ios
-    uses: ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@main
+    uses: ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@v1.0.1
     with:
       app_artifact_name: ios-app-bundle
       bundle_id: org.ioslinux.hello-ios-linux
@@ -197,7 +202,7 @@ Supports **`aarch64-apple-darwin` (Apple Silicon)**, **`x86_64-apple-darwin` (In
 ```yaml
 jobs:
   build-macos:
-    uses: ios-linux/darwinkit/.github/workflows/build-macos-linux.yml@main
+    uses: ios-linux/darwinkit/.github/workflows/build-macos-linux.yml@v1.0.1
     with:
       app_name: HelloMacOSLinux
       bundle_id: org.ioslinux.hello-macos-linux
@@ -223,13 +228,13 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
-      - uses: ios-linux/darwinkit/actions/setup-toolchain@main
+      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.0.1
         with:
           install_xtool: 'false'        # set 'true' if building Swift with xcode-archive
           install_rcodesign: 'true'
           install_packaging_tools: 'true'
 
-      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@main
+      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@v1.0.1
         with:
           platform: macos
           sdk_mode: apple-clt           # or 'xcode-archive' with xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
@@ -255,7 +260,7 @@ jobs:
 
       - name: Assemble Universal .app, sign with rcodesign, package UDIF .dmg & product .pkg
         id: pkg
-        uses: ios-linux/darwinkit/actions/package-macos@main
+        uses: ios-linux/darwinkit/actions/package-macos@v1.0.1
         with:
           app_name: MyDesktopApp
           volume_name: MyDesktopApp     # optional; defaults to app_name[:27]
@@ -276,7 +281,7 @@ jobs:
           installer_p12_password: ${{ secrets.APPLE_INSTALLER_P12_PASSWORD }}
 
       - name: Notarize & staple UDIF .dmg on Linux (zero macOS runners!)
-        uses: ios-linux/darwinkit/actions/notarize-macos@main
+        uses: ios-linux/darwinkit/actions/notarize-macos@v1.0.1
         with:
           path: ${{ steps.pkg.outputs.dmg_path }}   # supports .app, UDIF .dmg, or .pkg
           api_key_p8_base64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
@@ -341,7 +346,7 @@ jobs:
 4. **Signing & Notarization Secrets (Developer ID via `rcodesign`):**
    - `APPLE_P12_BASE64` / `APPLE_P12_PASSWORD`: Developer ID Application `.p12` (signs `.app` and UDIF `.dmg`).
    - `APPLE_INSTALLER_P12_BASE64` / `APPLE_INSTALLER_P12_PASSWORD`: Developer ID Installer `.p12` (signs flat component and product `.pkg`).
-   - `ASC_API_KEY_P8_BASE64`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`: App Store Connect API key for `actions/notarize-macos@main`.
+   - `ASC_API_KEY_P8_BASE64`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`: App Store Connect API key for `actions/notarize-macos@v1.0.1`.
    - Always scrub temporary `.p12`, `.p8`, `.json`, and SDK staging directories in `if: always()`.
 
 ---
@@ -369,7 +374,7 @@ curl -fsSL https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/in
 |---|---|---|
 | `/usr/include/stdint.h:26:10: fatal error: 'bits/libc-header-start.h' file not found` | Clang fell back to Ubuntu host glibc `/usr/include` because `-isysroot` / `--sysroot` was missing or lacked `stdint.h`. | Run `actions/setup-apple-sdk` (always passes both `-isysroot "$SDKROOT" --sysroot="$SDKROOT"` and includes `stdint.h` even in `nosdk` mode). |
 | `fatal error: 'Security/Security.h' file not found` (or `AppKit/AppKit.h`, `ServiceManagement/ServiceManagement.h`) | Using `sdk_mode: nosdk`, which intentionally excludes proprietary macOS frameworks. | Switch to `sdk_mode: apple-clt` + `accept_apple_clt_license: 'true'` (zero secrets!) or `sdk_mode: xcode-archive` (`XCODE_SDK_TAR_ZST_URL`). Check [`docs/nosdk-coverage.json`](docs/nosdk-coverage.json). |
-| `ld64.lld: error: could not load TAPI file ... unknown architecture arm64e.x1-macos` | Xcode 26/27 `.tbd` files include `arm64e.x1-*` sub-arch tokens unknown to Ubuntu 24.04 `lld-18`. | Use `actions/setup-apple-sdk@main`, which automatically normalizes `arm64e.x*` tokens in staged `.tbd` stubs for `lld-18`. |
+| `ld64.lld: error: could not load TAPI file ... unknown architecture arm64e.x1-macos` | Xcode 26/27 `.tbd` files include `arm64e.x1-*` sub-arch tokens unknown to Ubuntu 24.04 `lld-18`. | Use `actions/setup-apple-sdk@v1.0.1`, which automatically normalizes `arm64e.x*` tokens in staged `.tbd` stubs for `lld-18`. |
 | `ld64.lld: error: unable to find library -lSystem` or `-lbsm` / `-framework Security` | Missing Darwin `.tbd` link stubs in sysroot, or Cargo linker not forwarding `-isysroot` + `-fuse-ld=lld`. | Use `actions/setup-apple-sdk` (exports `CARGO_TARGET_*_LINKER` wrapper with `-isysroot "$MACOSX_SDKROOT" -fuse-ld=lld` and `AR_*=llvm-ar-18`). |
 | `error: 'ARC' / '@autoreleasepool' undeclared` in `.m` build | Objective-C ARC flag omitted in `cc-rs` / Clang. | Pass `-fobjc-arc` (`cc::Build::new().flag("-fobjc-arc")`). |
 | `ghcr.io/ios-linux/qualification-xtool-ci: not found` | Legacy private org GHCR package reference used from an external repository. | Use `actions/setup-toolchain@v1.0.0`, or the public release asset `https://github.com/ios-linux/darwinkit/releases/download/v1.0.0/darwinkit-1.0.0-x86_64.AppImage` (`AppRun xtool …`). |

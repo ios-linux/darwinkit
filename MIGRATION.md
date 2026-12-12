@@ -35,7 +35,10 @@ grep -rl 'ios-linux/ios-on-linux/' .github | xargs sed -i 's#ios-linux/ios-on-li
 Inputs that keep working unchanged: `install_xtool`, `install_x86sim`, `install_rcodesign`, `install_packaging_tools`,
 `pkg_tools_release_url`, `pkg_tools_sha256`. Outputs `bin_dir` and `x86sim_appimage_dir` and the environment variables
 `XTOOL_BIN`, `X86SIM_BIN`, `X86SIM_APPIMAGE_DIR` keep their meaning (`X86SIM_APPIMAGE_DIR` is the darwinkit AppImage
-root, laid out as before). New: `DARWINKIT_APPIMAGE_DIR`.
+root, laid out as before). New: `DARWINKIT_APPIMAGE_DIR`, and `DARWINKIT_REF`
+(`<release url>/<AppImage>#sha256=<digest>`), the single pin that replaces ios-on-linux's `XTOOL_REF` and `SIM_REF`
+in receipts and cache keys (option-a's `check_bundle.py` and `qualify.sh` take it,
+[darwinkit#4](https://github.com/ios-linux/darwinkit/issues/4)).
 
 Deprecated inputs `xtool_release_url`, `xtool_sha256`, `x86sim_release_url`, `x86sim_appimage_name`, `x86sim_sha256`
 are accepted and ignored with a warning; pin with `darwinkit_release_url`, `darwinkit_appimage_name` and
@@ -53,3 +56,13 @@ The legacy repositories are left exactly as they are: existing consumers keep wo
   set `X86SIM_MDNS_WIRE=1` (or the service types, e.g. `X86SIM_MDNS_WIRE=_parlor._tcp`) in the environment of
   `x86sim start`. The phone's Bonjour then reaches the runner's network (multicast DNS, IPv4), and LAN peers such as an
   Android device's NSD on the same network can discover it and be discovered by it.
+- **Exporting `XTOOL_REF` and `SIM_REF` for option-a's bundle check** ([darwinkit#4](https://github.com/ios-linux/darwinkit/issues/4)):
+  `actions/setup-toolchain` exports `DARWINKIT_REF`, which `check_bundle.py` records (as `darwinkit`, and for `xtool`
+  and `x86sim`, both of which come from that AppImage).
+- **Symlinking `xtool/swift-sdks/darwin.xtoolsdk` before `setup-apple-sdk`** ([darwinkit#5](https://github.com/ios-linux/darwinkit/issues/5)):
+  `setup-apple-sdk` reads `swift-sdk.json` from `swiftpm/swift-sdks/darwin.artifactbundle`, where xtool installs it.
+  It puts the runner image's Swift on `PATH` when `swiftc` is missing (`xtool sdk install` needs it). A matching
+  swift.org toolchain on `PATH` before it is used as it is.
+- **Repacking `MacOSX<ver>.sdk` at the top of a macOS-only archive** ([darwinkit#3](https://github.com/ios-linux/darwinkit/issues/3)):
+  `setup-apple-sdk` finds SDKs 7 levels down an Xcode.app-rooted archive, as `scripts/create-slim-xcode-sdk.sh
+  --macos-only` writes them.

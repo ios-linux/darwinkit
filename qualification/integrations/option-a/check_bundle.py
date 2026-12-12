@@ -376,6 +376,34 @@ def _verify_bundle(
     return provenance
 
 
+def tool_refs(env):
+    """The pinned tools for the receipt: darwinkit's single AppImage (DARWINKIT_REF, exported by
+    actions/setup-toolchain) holds both xtool and x86sim; ios-on-linux's XTOOL_REF / SIM_REF still win when set."""
+    darwinkit = env.get("DARWINKIT_REF", "")
+    xtool = env.get("XTOOL_REF") or darwinkit
+    x86sim = env.get("SIM_REF") or darwinkit
+    if not xtool or not x86sim:
+        sys.exit("check_bundle: set DARWINKIT_REF (actions/setup-toolchain exports it: <release url>/<AppImage>"
+                 "#sha256=<digest>), or the legacy XTOOL_REF and SIM_REF")
+    refs = dict(xtool=xtool, x86sim=x86sim)
+    if darwinkit:
+        refs["darwinkit"] = darwinkit
+    return refs
+
+
+if os.environ.get("CHECK_BUNDLE_SELFTEST") == "tool_refs":
+    ref = "https://github.com/ios-linux/darwinkit/releases/download/v1/darwinkit.AppImage#sha256=" + "0" * 64
+    assert tool_refs({"DARWINKIT_REF": ref}) == dict(xtool=ref, x86sim=ref, darwinkit=ref)
+    assert tool_refs({"XTOOL_REF": "x", "SIM_REF": "s"}) == dict(xtool="x", x86sim="s")
+    assert tool_refs({"DARWINKIT_REF": ref, "XTOOL_REF": "x"}) == dict(xtool="x", x86sim=ref, darwinkit=ref)
+    try:
+        tool_refs({})
+        raise AssertionError("no refs accepted")
+    except SystemExit:
+        pass
+    print("check_bundle tool_refs: OK")
+    sys.exit(0)
+
 app = os.environ["APP"]
 phase = os.environ["PHASE"]
 is_device = phase == "device-ipa"
@@ -391,7 +419,7 @@ receipt = dict(app=app, phase=phase, commit=subprocess.check_output(
     ["git", "rev-parse", "HEAD"], text=True).strip(),
     target="arm64-apple-ios" if is_device else "arm64-apple-ios-simulator",
     frameworkSHA256=digest(built / fw["name"]),
-    xtool=os.environ["XTOOL_REF"], x86sim=os.environ["SIM_REF"])
+    **tool_refs(os.environ))
 if phase in ("app", "device-ipa"):
     receipt.update(check_app(app, spec, fw, built, result, phase=phase))
     receipt_name = "build-receipt.json"

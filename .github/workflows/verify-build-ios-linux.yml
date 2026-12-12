@@ -3,6 +3,10 @@
 #                Xcode.xip path on stdin: runs 48986061737 / 48986065693)
 #   xcode-sdk    with Xcode (the private Apple inputs, unpacked on the runner and given to setup-apple-sdk as
 #                xcode_app), examples/HelloIOSLinux builds for ios-simulator and ios and is ad-hoc signed
+#   xcode-archives  setup-apple-sdk's xcode_sdk_url path with archives made by scripts/create-slim-xcode-sdk.sh
+#                (served as file:// URLs): darwinkit#3 the --macos-only archive's MacOSX<ver>.sdk, 7 levels down, is
+#                found without xtool and links a C program; darwinkit#5 the full archive goes through xtool sdk install
+#                (caller's XDG_CONFIG_HOME, no swiftc on PATH) and all three SDK roots resolve from darwin.artifactbundle
 # The private inputs are used only on trusted events on main, never pull_request; umask 077; no Apple file and no
 # built app is uploaded; scripts/apple-inputs/cleanup.sh removes everything in `if: always()`.
 name: verify-build-ios-linux
@@ -11,6 +15,8 @@ on:
     branches: [main]
     paths:
       - "actions/setup-apple-sdk/**"
+      - "actions/setup-toolchain/**"
+      - "scripts/create-slim-xcode-sdk.sh"
       - "actions/xtool-build-app/**"
       - "examples/HelloIOSLinux/**"
       - ".github/workflows/build-ios-linux.yml"
@@ -139,4 +145,89 @@ jobs:
         if: always()
         run: |
           rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP/apple-build-out" "$RUNNER_TEMP"/ios-p12.* examples/HelloIOSLinux/xtool examples/HelloIOSLinux/.build
+          bash scripts/apple-inputs/cleanup.sh
+
+  xcode-archives:
+    name: "setup-apple-sdk xcode_sdk_url: macOS-only (#3) and full archive through xtool (#5)"
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write   # draft-release Apple inputs are readable only with contents: write
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - name: Stage Xcode inputs (private, decrypted on the runner)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: Slim archives (create-slim-xcode-sdk.sh, on the runner's disk)
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p /mnt/darwinkit/tmp
+          TMPDIR=/mnt/darwinkit/tmp bash scripts/create-slim-xcode-sdk.sh --macos-only "$XCODE_APP" /mnt/darwinkit/macosx-sdk-slim.tar.zst >/dev/null
+          TMPDIR=/mnt/darwinkit/tmp bash scripts/create-slim-xcode-sdk.sh "$XCODE_APP" /mnt/darwinkit/xcode-sdk-slim.tar.zst >/dev/null
+          du -h /mnt/darwinkit/macosx-sdk-slim.tar.zst /mnt/darwinkit/xcode-sdk-slim.tar.zst
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'false'
+      - id: mac
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: xcode-archive
+          xcode_sdk_url: file:///mnt/darwinkit/macosx-sdk-slim.tar.zst
+      - name: "#3: MacOSX<ver>.sdk found 7 levels down; a C program links against it"
+        env:
+          ROOT: ${{ steps.mac.outputs.macosx_sdkroot }}
+        run: |
+          set -euo pipefail
+          [[ "$ROOT" == */Developer/SDKs/MacOSX*.sdk && -f "$ROOT/usr/lib/libSystem.tbd" ]] || { echo "::error::#3 MACOSX_SDKROOT '$ROOT'"; exit 1; }
+          printf '#include <stdio.h>\nint main(void) { puts("hi"); return 0; }\n' > "$RUNNER_TEMP/hi.c"
+          apple-clang-aarch64-darwin "$RUNNER_TEMP/hi.c" -o "$RUNNER_TEMP/hi"
+          python3 scripts/verify-macho.py "$RUNNER_TEMP/hi"
+          echo "PASS #3 ($(basename "$ROOT"))"
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'false'
+      - name: "#5: caller's XDG_CONFIG_HOME, no swiftc on PATH"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/apple-linux/config"
+          echo "XDG_CONFIG_HOME=$RUNNER_TEMP/apple-linux/config" >> "$GITHUB_ENV"
+          if command -v swiftc; then echo "::error::swiftc is on PATH already: #5's fallback would go untested"; exit 1; fi
+          [[ -n "${DARWINKIT_REF:-}" && "$DARWINKIT_REF" == *"#sha256="* ]] || { echo "::error::#4 setup-toolchain exported no DARWINKIT_REF"; exit 1; }
+          echo "DARWINKIT_REF=$DARWINKIT_REF"
+      - id: all
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: all
+          sdk_mode: xcode-archive
+          xcode_sdk_url: file:///mnt/darwinkit/xcode-sdk-slim.tar.zst
+      - name: "#5: all three SDK roots from darwin.artifactbundle"
+        env:
+          MAC: ${{ steps.all.outputs.macosx_sdkroot }}
+          IOS: ${{ steps.all.outputs.iphoneos_sdkroot }}
+          SIM: ${{ steps.all.outputs.iphonesimulator_sdkroot }}
+        run: |
+          set -euo pipefail
+          bundle="$XDG_CONFIG_HOME/swiftpm/swift-sdks/darwin.artifactbundle"
+          for r in "$MAC" "$IOS" "$SIM"; do
+            [[ -n "$r" && -d "$r" && "$r" == "$bundle"/* ]] || { echo "::error::#5 SDK root '$r' is not in $bundle"; exit 1; }
+          done
+          echo "PASS #5: $(basename "$MAC") $(basename "$IOS") $(basename "$SIM")"
+      - name: "#4: option-a check_bundle takes DARWINKIT_REF"
+        run: CHECK_BUNDLE_SELFTEST=tool_refs python3 qualification/integrations/option-a/check_bundle.py
+      - name: Remove Apple inputs and archives
+        if: always()
+        run: |
+          rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP/apple-linux" "$RUNNER_TEMP/hi" "$RUNNER_TEMP/hi.c"
           bash scripts/apple-inputs/cleanup.sh

@@ -137,6 +137,8 @@ runs:
           fi
           rm -rf "$dk_pkg"
           echo "DARWINKIT_APPIMAGE_DIR=$dk_dir" >> "$GITHUB_ENV"
+          # the single pin, for receipts and cache keys (it replaces ios-on-linux's XTOOL_REF and SIM_REF)
+          echo "DARWINKIT_REF=$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME#sha256=$DARWINKIT_SHA256" >> "$GITHUB_ENV"
         fi
 
         if [[ "$INSTALL_XTOOL" == "true" ]]; then

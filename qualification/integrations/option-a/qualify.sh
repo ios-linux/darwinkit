@@ -71,7 +71,7 @@ export SDKROOT
 SDKROOT=$(realpath -e "$bundle/$sdk")
 [[ $SDKROOT == "$root/"* ]]
 export XTOOL_INPUT_DIGEST
-XTOOL_INPUT_DIGEST=$( { printf '%s\n' "$PACKAGE_REGISTRY_REF" "$XTOOL_REF" "$SIM_REF"; sha256sum "$LLVM_HOME/bin/clang"; } | sha256sum | cut -d' ' -f1)
+XTOOL_INPUT_DIGEST=$( { printf '%s\n' "$PACKAGE_REGISTRY_REF" "${XTOOL_REF:-${DARWINKIT_REF:?set DARWINKIT_REF (setup-toolchain) or XTOOL_REF}}" "${SIM_REF:-${DARWINKIT_REF:?set DARWINKIT_REF (setup-toolchain) or SIM_REF}}"; sha256sum "$LLVM_HOME/bin/clang"; } | sha256sum | cut -d' ' -f1)
 git init -q "$root/app"
 cd "$root/app"
 git fetch --quiet --depth=1 "https://github.com/$SOURCE_REPOSITORY.git" "$SOURCE_COMMIT"
