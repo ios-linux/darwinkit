@@ -1,0 +1,84 @@
+# darwinkit: rebuild the committed arm64 simulator-side shims of the engine (engine/host/<name>/arm64*/) on ubuntu-24.04
+# with engine/build/mac-build-arm64-shims.sh (Linux clang + ld64.lld against the staged Xcode SDKs, docs/LINUX-BUILD.md).
+# The built files are x86Sim's own code; they come back as the guest-shims artifact, to be reviewed and committed.
+# Uses the private Apple inputs (draft release, age-encrypted): trusted events on main only, never pull_request;
+# umask 077; no Apple file is uploaded; scripts/apple-inputs/cleanup.sh removes everything in `if: always()`.
+name: build-guest-shims
+on:
+  workflow_dispatch:
+    inputs:
+      shims:
+        description: space-separated targets of engine/build/mac-build-arm64-shims.sh
+        type: string
+        default: openurl
+permissions: {}
+env:
+  XCODE_APP: /mnt/darwinkit/Xcode.app
+jobs:
+  build:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write   # draft-release Apple inputs are readable only with contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Stage Xcode inputs (private, decrypted on the runner)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: Linux clang + ld64.lld, SDKs for engine/build
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends clang-18 lld-18 llvm-18 >/dev/null
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+          dev="$XCODE_APP/Contents/Developer/Platforms"
+          ios=$(find "$dev/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator*.sdk' | sort -V | tail -1)
+          mac=$(find "$dev/MacOSX.platform/Developer/SDKs" -maxdepth 1 -name 'MacOSX*.sdk' | sort -V | tail -1)
+          [[ -d "$ios" && -d "$mac" ]] || { echo "::error::staged Xcode has no iPhoneSimulator / MacOSX SDK"; exit 1; }
+          mkdir -p engine/sdks
+          ln -sfn "$ios" engine/sdks/iPhoneSimulator.sdk
+          ln -sfn "$mac" engine/sdks/MacOSX.sdk
+          watch=$(find "$dev/WatchSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'WatchSimulator*.sdk' 2>/dev/null | sort -V | tail -1 || true)
+          [[ -z "$watch" ]] || ln -sfn "$watch" engine/sdks/WatchSimulator.sdk
+          mkdir -p "$RUNNER_TEMP/x86sim-scratch"
+          echo "X86SIM_SCRATCH=$RUNNER_TEMP/x86sim-scratch" >> "$GITHUB_ENV"
+          echo "SDKs: $(basename "$ios") $(basename "$mac") ${watch:+$(basename "$watch")}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        env:
+          SHIMS: ${{ inputs.shims }}
+        run: |
+          set -euo pipefail
+          read -ra targets <<< "$SHIMS"
+          for t in "${targets[@]}"; do
+            [[ "$t" =~ ^[a-z0-9]+$ ]] || { echo "::error::bad shim name '$t'"; exit 1; }
+          done
+          clang --version | head -1; ld64.lld --version | head -1
+          bash engine/build/mac-build-arm64-shims.sh "${targets[@]}"
+          git status --short engine/host engine/tests | tee "$RUNNER_TEMP/changed.txt"
+          mkdir -p "$RUNNER_TEMP/guest-shims"
+          git diff --name-only engine/host engine/tests | while read -r f; do
+            llvm-objdump-18 --macho --private-header "$f" | sed -n '1,6p'
+            llvm-nm-18 --defined-only "$f" | wc -l
+            sha256sum "$f" | tee -a "$GITHUB_STEP_SUMMARY"
+            mkdir -p "$RUNNER_TEMP/guest-shims/$(dirname "$f")"
+            cp "$f" "$RUNNER_TEMP/guest-shims/$f"
+          done
+          [[ -n "$(ls -A "$RUNNER_TEMP/guest-shims")" ]] || { echo "::error::no shim changed"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-shims
+          path: ${{ runner.temp }}/guest-shims
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove Apple inputs
+        if: always()
+        run: |
+          rm -rf engine/sdks
+          bash scripts/apple-inputs/cleanup.sh
