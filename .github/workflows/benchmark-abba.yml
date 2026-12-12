@@ -1,16 +1,20 @@
 name: Benchmark — Paired 150s ABBA x86sim Graphics Harness Template
 
+# Validates a paired ABBA benchmark request against darwinkit's own engine builds (no GHCR, no legacy release
+# mirrors): each arm is a darwinkit release tag (vX.Y.Z, its SHA256SUMS verified) or an engine-ci / release run id on
+# main (its darwinkit-appimage artifact). Prints the canonical parameters for the paired harness
+# (qualification/.github/workflows/mtlvk-paired-ab.yml is the reference implementation).
 on:
   workflow_dispatch:
     inputs:
-      arm_a_ref:
-        description: Immutable Arm A baseline OCI ref (PR #74 x86sim@1190fd96)
+      arm_a:
+        description: Arm A baseline — darwinkit release tag (vX.Y.Z) or engine-ci run id on main (default the pinned release)
         type: string
-        default: ghcr.io/ios-linux/qualification-x86sim-ci@sha256:1457bbb9549608591e9bab14ad0a50cd7ab6f71f4e298c954d9ebb99b742afaf
-      arm_b_ref:
-        description: Candidate Arm B OCI ref (defaults to Final Golden Wave L OCI)
+        default: ''
+      arm_b:
+        description: Arm B candidate — darwinkit release tag (vX.Y.Z) or engine-ci run id on main
         type: string
-        default: ghcr.io/ios-linux/qualification-x86sim-ci@sha256:e5ad82fb4cb9fc2ec5fb0f26abd973b13f8799fe80687cfc8028b07e919a1fec
+        required: true
       fidelity:
         description: Simulator fidelity (fast = 2x Retina 804x1748, 1x = 402x874 Fast CI)
         type: choice
@@ -32,43 +36,57 @@ permissions:
 
 jobs:
   validate-and-dispatch-guide:
-    name: Validate ABBA Inputs & Verify Public Golden Release Mirror
+    name: Validate ABBA inputs and resolve both darwinkit AppImages
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Validate canonical 150s ABBA parameters & verify public release SHA256SUMS
+      - name: Validate canonical 150s ABBA parameters and resolve the arms
         env:
-          ARM_A: ${{ inputs.arm_a_ref }}
-          ARM_B: ${{ inputs.arm_b_ref }}
+          ARM_A: ${{ inputs.arm_a }}
+          ARM_B: ${{ inputs.arm_b }}
           DIRECT: ${{ inputs.arm_b_direct_vkmtl }}
           DURATION: ${{ inputs.duration_sec }}
           FIDELITY: ${{ inputs.fidelity }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ "$DIRECT" == "all" ]]; then
             echo "::error::arm_b_direct_vkmtl=all is forbidden; use backboardd,Qualification."
             exit 1
           fi
-          [[ "$ARM_A" =~ ^ghcr[.]io/ios-linux/qualification-x86sim-ci@sha256:[0-9a-f]{64}$ ]]
-          [[ "$ARM_B" =~ ^ghcr[.]io/ios-linux/qualification-x86sim-ci@sha256:[0-9a-f]{64}$ ]]
-
-          # Verify the public zero-auth Final Golden Wave L.3 release mirror is live
-          curl -fsSL https://github.com/ios-linux/darwinkit/releases/download/v0.11.0-wave-l.3/SHA256SUMS \
-            | grep -q "f367ba354f276716f21f2559b3674176104b773133eda95317026f0c9803e46b"
-
-          cat <<EOF
-          ABBA inputs validated!
-          To execute the full paired 150s ABBA ComposeGraphicsProbe benchmark on ios-linux/ios-linux-qualification:
-            gh workflow run -R ios-linux/ios-linux-qualification mtlvk-paired-ab.yml \\
-              -f arm_a_ref="$ARM_A" \\
-              -f arm_b_ref="$ARM_B" \\
-              -f fidelity="$FIDELITY" \\
-              -f duration_sec="$DURATION" \\
-              -f order=ABBA \\
-              -f arm_b_direct_vkmtl="$DIRECT" \\
-              -f mtlvk_diag=none
+          [[ "$DURATION" =~ ^[0-9]+$ ]] || { echo "::error::duration_sec must be an integer"; exit 1; }
+          if [[ -z "$ARM_A" ]]; then
+            ARM_A=$(python3 -c 'import yaml; print(yaml.safe_load(open("actions/setup-toolchain/action.yml"))["inputs"]["darwinkit_release_url"]["default"].rsplit("/", 1)[1])')
+          fi
+          resolve() {  # prints "<AppImage name> <sha256>" for a release tag or a trusted engine run
+            local arm=$1
+            if [[ "$arm" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre[0-9]+)?$ ]]; then
+              curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/download/$arm/SHA256SUMS" \
+                | awk '$2 ~ /^darwinkit-.*-x86_64\.AppImage$/ {print $2, $1}'
+            elif [[ "$arm" =~ ^[0-9]+$ ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$arm" --jq \
+                'select(.head_branch == "main" and .conclusion == "success" and (.path == ".github/workflows/engine-ci.yml" or .path == ".github/workflows/release.yml")) | .id' | grep -qx "$arm" \
+                || { echo "::error::run $arm is not a successful engine-ci/release run on main" >&2; return 1; }
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$arm/artifacts" \
+                --jq '.artifacts[] | select(.name == "darwinkit-appimage" and .expired == false) | "run-artifact \(.digest // "unknown")"'
+            else
+              echo "::error::arm must be vX.Y.Z or a run id: $arm" >&2; return 1
+            fi
+          }
+          a=$(resolve "$ARM_A"); b=$(resolve "${ARM_B:?}")
+          [[ -n "$a" && -n "$b" ]] || { echo "::error::an arm did not resolve to a darwinkit AppImage"; exit 1; }
+          cat <<EOF | tee -a "$GITHUB_STEP_SUMMARY"
+          ABBA inputs validated.
+            Arm A: $ARM_A ($a)
+            Arm B: $ARM_B ($b)
+            fidelity=$FIDELITY duration_sec=$DURATION order=ABBA arm_b_direct_vkmtl=$DIRECT mtlvk_diag=none
+          Run both arms with the paired harness (reference: qualification/.github/workflows/mtlvk-paired-ab.yml) on
+          matched CPUs and report B - A deltas with a strict 0-fault gate.
           EOF

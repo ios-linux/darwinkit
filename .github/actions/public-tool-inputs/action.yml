@@ -20,7 +20,7 @@ runs:
         BUNDLE: ${{ inputs.bundle }}
       run: |
         set -euo pipefail
-        [[ "$BUNDLE" =~ ^[a-z0-9][a-z0-9.-]*$ ]]
+        [[ "$BUNDLE" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]  # Kotlin pre-releases are mixed case (kotlin-2.5.0-Beta2)
         manifest="integrations/kotlin-linux-apple/public-tool-inputs/$BUNDLE.sha256"
         test -s "$manifest"
         digest=$(sha256sum "$manifest" | cut -d' ' -f1)
