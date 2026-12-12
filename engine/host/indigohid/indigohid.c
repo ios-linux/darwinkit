@@ -205,9 +205,14 @@ static void create_digitizers(mach_port_t p) {
 	// an Apple TV has no touchscreen: Apple's host creates none there (checked in Xcode 27.2's tvOS simulator; its
 	// watchOS and visionOS simulators get the main display's, an iPhone's also a second, external one)
 	if (platform == P_TV) return;
+	int legacy = simhid_legacy_digitizer();
 	for (int i = 0; i < nscreens; i++) {
 		struct screen* s = &screens[i];
-		send_to(p, ind_create_digitizer(0x40000000u | s->id, s->builtin, s->uid, simhid_legacy_digitizer()));
+		// Xcode 26's SimulatorHID files a digitizer only under its own target (no built-in alias 0x32: its 0x32 is a
+		// main-screen service of its own, not tied to this display), and SimulatorKit 26's IndigoHIDTargetForScreen
+		// names a screen 0x40000000 | id: the main display's touches go there too
+		if (legacy) s->target = 0x40000000u | s->id;
+		send_to(p, ind_create_digitizer(0x40000000u | s->id, s->builtin, s->uid, legacy));
 		slog("touchscreen of display %u (%s): target 0x%x%s", s->id, s->uid, s->target, s->builtin ? ", built in" : "");
 	}
 }
