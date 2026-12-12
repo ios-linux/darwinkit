@@ -62,7 +62,7 @@ jobs:
           set -euo pipefail
           umask 077
           xtool sdk install --slim "$XCODE_APP"
-          bundle=$(find "$HOME/.config/swiftpm" "$HOME/.swiftpm" -maxdepth 2 -type d -name darwin.artifactbundle 2>/dev/null | head -1)
+          bundle=$(find "$HOME/.config/swiftpm" "$HOME/.swiftpm" -maxdepth 2 -type d -name darwin.artifactbundle 2>/dev/null | head -1 || true)
           [[ -d "$bundle" ]] || { echo "::error::no darwin.artifactbundle after xtool sdk install"; exit 1; }
           echo "DARWIN_SDK_BUNDLE=$bundle" >> "$GITHUB_ENV"
           stub="$bundle/Developer/Platforms/iPhoneSimulator.platform/Library/Application Support/MessagesApplicationExtensionStub/MessagesApplicationExtensionStub"
@@ -115,10 +115,15 @@ jobs:
           set -euo pipefail
           umask 077
           xtool sdk install --slim "$XCODE_APP"
-          bundle=$(find "$HOME/.config/swiftpm" "$HOME/.swiftpm" -maxdepth 2 -type d -name darwin.artifactbundle 2>/dev/null | head -1)
+          bundle=$(find "$HOME/.config/swiftpm" "$HOME/.swiftpm" -maxdepth 2 -type d -name darwin.artifactbundle 2>/dev/null | head -1 || true)
           [[ -d "$bundle" ]]
           echo "DARWIN_SDK_BUNDLE=$bundle" >> "$GITHUB_ENV"
           export DARWIN_SDK_BUNDLE=$bundle
+          # x86sim's Metal setup thins Apple's universal compiler with llvm-lipo and links its shim with clang/ld64.lld
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends llvm-18 clang-18 lld-18 >/dev/null
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           # Darling (the Metal compiler runs in it) without root: Ubuntu restricts unprivileged user namespaces
           sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           x86sim dev setup swiftbuild
@@ -177,6 +182,11 @@ jobs:
           set -euo pipefail
           umask 077
           xtool sdk install --slim "$XCODE_APP"
+          # x86sim's Metal setup thins Apple's universal compiler with llvm-lipo and links its shim with clang/ld64.lld
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends llvm-18 clang-18 lld-18 >/dev/null
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           x86sim dev setup metal
           bin="$RUNNER_TEMP/xcbin" && mkdir -p "$bin" && x86sim tool --wrappers "$bin"
