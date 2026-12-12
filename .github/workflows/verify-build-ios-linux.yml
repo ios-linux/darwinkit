@@ -1,0 +1,142 @@
+# darwinkit: CI verification of the public build-ios-linux.yml path (setup-toolchain -> setup-apple-sdk -> xtool-build-app).
+#   no-sdk       without an Xcode SDK, xtool-build-app fails at once with a clear error (it used to wait for an
+#                Xcode.xip path on stdin: runs 48986061737 / 48986065693)
+#   xcode-sdk    with Xcode (the private Apple inputs, unpacked on the runner and given to setup-apple-sdk as
+#                xcode_app), examples/HelloIOSLinux builds for ios-simulator and ios and is ad-hoc signed
+# The private inputs are used only on trusted events on main, never pull_request; umask 077; no Apple file and no
+# built app is uploaded; scripts/apple-inputs/cleanup.sh removes everything in `if: always()`.
+name: verify-build-ios-linux
+on:
+  push:
+    branches: [main]
+    paths:
+      - "actions/setup-apple-sdk/**"
+      - "actions/xtool-build-app/**"
+      - "examples/HelloIOSLinux/**"
+      - ".github/workflows/build-ios-linux.yml"
+      - ".github/workflows/verify-build-ios-linux.yml"
+  workflow_dispatch:
+concurrency:
+  group: verify-build-ios-linux-${{ github.ref }}
+  cancel-in-progress: false
+permissions: {}
+env:
+  XCODE_APP: /mnt/darwinkit/Xcode.app
+jobs:
+  no-sdk:
+    name: "No Xcode SDK: fails fast with a clear error"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+      - id: sdk
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: ios-simulator
+          sdk_mode: auto
+      - id: build
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./actions/xtool-build-app
+        with:
+          platform: ios-simulator
+      - name: The build stopped with the SDK error (no prompt, no hang)
+        env:
+          OUTCOME: ${{ steps.build.outcome }}
+          MODE: ${{ steps.sdk.outputs.sdk_mode }}
+        run: |
+          set -euo pipefail
+          [[ "$MODE" == nosdk ]] || { echo "::error::expected sdk_mode nosdk without an SDK, got $MODE"; exit 1; }
+          [[ "$OUTCOME" == failure ]] || { echo "::error::xtool-build-app did not fail without an SDK ($OUTCOME)"; exit 1; }
+          [[ ! -e "$RUNNER_TEMP/apple-build-out/app-bundle.zip" ]]
+          echo "PASS: no SDK -> clear failure"
+
+  xcode-sdk:
+    name: "Xcode SDK: HelloIOSLinux (${{ matrix.platform }})"
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write   # draft-release Apple inputs are readable only with contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios-simulator, ios]
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+      - name: Stage Xcode inputs (private, decrypted on the runner)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: umask 077 && bash scripts/apple-inputs/stage-xcode.sh
+      - name: Swift for Linux matching the SDK
+        run: bash scripts/apple-inputs/swift-linux.sh
+      - id: sdk
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: ${{ matrix.platform }}
+          xcode_app: ${{ env.XCODE_APP }}
+      - name: setup-apple-sdk resolved the SDK through xtool
+        env:
+          MODE: ${{ steps.sdk.outputs.sdk_mode }}
+          ROOT: ${{ steps.sdk.outputs.sdkroot }}
+        run: |
+          set -euo pipefail
+          [[ "$MODE" == xcode-archive ]] || { echo "::error::sdk_mode $MODE"; exit 1; }
+          [[ -d "$ROOT" && "$ROOT" == *swift-sdks/darwin.artifactbundle/* ]] || { echo "::error::sdkroot $ROOT is not in the Darwin Swift SDK"; exit 1; }
+      - id: build
+        uses: ./actions/xtool-build-app
+        with:
+          platform: ${{ matrix.platform }}
+          out_dir: ${{ runner.temp }}/apple-build-out
+      - name: The app is an arm64 Mach-O for ${{ matrix.platform }}, signed
+        env:
+          APP: ${{ steps.build.outputs.app_bundle }}
+          ZIP: ${{ steps.build.outputs.zip }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          exe=$(plutil -extract CFBundleExecutable raw -o - "$APP/Info.plist" 2>/dev/null || python3 -c 'import plistlib,sys; print(plistlib.load(open(sys.argv[1],"rb"))["CFBundleExecutable"])' "$APP/Info.plist")
+          bin="$APP/$exe"
+          python3 scripts/verify-macho.py "$bin"
+          want=7   # LC_BUILD_VERSION platform: 7 iOS simulator, 2 iOS
+          [[ "$PLATFORM" == ios ]] && want=2
+          python3 - "$bin" "$want" <<'PY'
+          import struct, sys
+          data = open(sys.argv[1], "rb").read()
+          magic, cputype, _, _, ncmds, _, _, _ = struct.unpack_from("<IiiIIIII", data, 0)
+          assert magic == 0xFEEDFACF and cputype == 0x0100000C, "not an arm64 Mach-O"
+          off, plat = 32, None
+          for _ in range(ncmds):
+              cmd, size = struct.unpack_from("<II", data, off)
+              if cmd == 0x32:  # LC_BUILD_VERSION
+                  plat = struct.unpack_from("<I", data, off + 8)[0]
+              off += size
+          assert plat == int(sys.argv[2]), f"LC_BUILD_VERSION platform {plat}, want {sys.argv[2]}"
+          print(f"arm64 Mach-O, platform {plat}")
+          PY
+          [[ -f "$APP/_CodeSignature/CodeResources" ]] || { echo "::error::no _CodeSignature in $APP"; exit 1; }
+          unzip -l "$ZIP" | grep -q "_CodeSignature/CodeResources"
+          echo "PASS: build-ios-linux path, $PLATFORM"
+      - name: Remove Apple inputs and build output
+        if: always()
+        run: |
+          rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP/apple-build-out" "$RUNNER_TEMP"/ios-p12.* examples/HelloIOSLinux/xtool examples/HelloIOSLinux/.build
+          bash scripts/apple-inputs/cleanup.sh

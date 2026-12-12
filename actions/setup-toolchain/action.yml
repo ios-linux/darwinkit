@@ -126,6 +126,8 @@ runs:
               || { echo "::error::release SHA256SUMS does not list $DARWINKIT_APPIMAGE_NAME with the pinned digest"; exit 1; }
           )
           off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME")
+          # a second setup-toolchain step in the same job (unsquashfs refuses an existing destination)
+          rm -rf -- "$dk_dir"
           if [[ "$INSTALL_X86SIM" == "true" ]]; then
             unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" >/dev/null
           else

@@ -19,7 +19,8 @@ Use this skill whenever onboarding a repository to build iOS apps, run iOS apps 
    Run [`scripts/audit-apple-repo.py`](scripts/audit-apple-repo.py) against the repository root to detect Apple targets, frameworks (`AppKit`, `Security`, `ServiceManagement`, `SwiftUI`, `UIKit`, `libbsm`), build systems (SwiftPM, `xtool.yml`, `.xcodeproj`/`.xcworkspace`, Rust/Cargo/Tauri, CMake, KMP, Flutter/RN), and the required SDK mode.
 2. **Choose the SDK mode using [`references/sdk-decision-tree.md`](references/sdk-decision-tree.md):**
    - **macOS Desktop C/Obj-C/Rust/Tauri/CMake (zero secrets):** `platform: macos`, `sdk_mode: apple-clt`, `accept_apple_clt_license: 'true'`.
-   - **iOS SwiftPM / SwiftUI / UIKit / Xcodeproj / KMP / Swift macOS:** `sdk_mode: xcode-archive` with secret `XCODE_SDK_TAR_ZST_URL` (created once via `scripts/create-slim-xcode-sdk.sh`).
+   - **Swift for macOS (SwiftPM, AppKit/Foundation; zero secrets):** `platform: macos`, `sdk_mode: apple-clt`, `accept_apple_clt_license: 'true'`, and `install_swift: 'true'` in `setup-apple-sdk` (see `skills/macos-build-on-linux`); `xcode-archive` also works.
+   - **iOS SwiftPM / SwiftUI / UIKit / Xcodeproj / KMP:** `sdk_mode: xcode-archive` with secret `XCODE_SDK_TAR_ZST_URL` (created once via `scripts/create-slim-xcode-sdk.sh`).
    - **Zero-Apple-download C99/POSIX Mach-O codegen / minimal stubs:** `sdk_mode: nosdk` (verify required headers against `docs/nosdk-coverage.json` first).
 3. **Wire the GitHub Actions workflow from [`templates/setup-workflow.yml`](templates/setup-workflow.yml):**
    - Start with `ios-linux/darwinkit/actions/setup-toolchain@main`.

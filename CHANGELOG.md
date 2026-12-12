@@ -11,7 +11,7 @@ First release of `ios-linux/darwinkit`, assembled from source snapshots (no lega
   `ubuntu-24.04`: the x86Sim engine and the xtool CLI (`AppRun xtool`). `actions/setup-toolchain` serves
   `install_xtool: 'true'` from it, with no second download and no `LD_LIBRARY_PATH` change (the libnghttp2 conflict that
   needed git/curl wrappers is gone). See [MIGRATION.md](MIGRATION.md).
-- **Archive-friendly layout:** `engine/`, `qualification/` and `examples/` are `export-ignore`; Starter Smoke runs the
+- **Archive-friendly layout:** `engine/`, `qualification/`, `examples/` and `tests/` are `export-ignore`; Starter Smoke runs the
   actions from a standalone `git archive` extraction.
 - **Free-runner policy:** every job runs on `ubuntu-24.04` (`scripts/check-free-runner-policy.py`).
 - **Xcode 26.6 simulator parts:** the phones run CoreSimulatorBridge and SimulatorHID from Xcode 26.6 (17F113) with the

@@ -59,12 +59,19 @@ def scan_repo(root: Path) -> dict:
                 if re.search(rf"\b{re.escape(fw)}\b", text):
                     ios_fw.add(fw)
 
-    needs_swift_or_ios = bool(ios_fw or (stack & {"swiftpm", "xtool", "xcode", "gradle-kmp", "flutter"}))
+    needs_ios = bool(ios_fw or (stack & {"xtool", "xcode", "gradle-kmp", "flutter"}))
+    macos_swift = "swiftpm" in stack and not needs_ios
     needs_macos_frameworks = bool(macos_fw)
 
-    if needs_swift_or_ios:
+    if needs_ios:
         recommended_mode = "xcode-archive"
-        reason = "Swift / iOS / Xcode / KMP targets require XCODE_SDK_TAR_ZST_URL with xtool sdk install --slim."
+        reason = "iOS / Xcode / KMP targets require XCODE_SDK_TAR_ZST_URL with xtool sdk install --slim."
+    elif macos_swift:
+        recommended_mode = "apple-clt + install_swift (or xcode-archive)"
+        reason = (
+            "Swift for macOS (SwiftPM without iOS frameworks): sdk_mode=apple-clt with accept_apple_clt_license=true "
+            "and install_swift='true' in setup-apple-sdk needs no secret; XCODE_SDK_TAR_ZST_URL also works."
+        )
     elif needs_macos_frameworks:
         recommended_mode = "apple-clt (or xcode-archive)"
         reason = (

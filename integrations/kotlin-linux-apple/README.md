@@ -1,6 +1,17 @@
-# Linux Apple cinterop qualification candidate
+# Linux Apple cinterop for Kotlin/Native (darwinkit)
 
-Use the two-file release source build first. Both Git refs and the relevant KGP, compiler loader, indexer entry point and platform sources were inspected through the GitHub contents API. The two patch files apply to JetBrains/kotlin commits 890ac1d94fdb80eb85f0eeb5be5e4352df987b2f (2.4.20) and 9180ce6a7a7d3627f88b424717583f28ddca052d (2.4.21). The inspected inputs and their SHA-256 digests are in inspection/. Preserve their Apache-2.0 notices and the upstream distribution licenses. This is an implementation draft. No CI receipt exists from this work.
+**Status in darwinkit:** qualified on free `ubuntu-24.04` runners by
+[`.github/workflows/kotlin-qualification.yml`](../../.github/workflows/kotlin-qualification.yml). It covers Kotlin 2.4.10, 2.4.21 and
+2.5.0-Beta2 × `ios_arm64`, `ios_simulator_arm64` and `ios_x64`, all green in
+[run 48973247885](https://github.com/ios-linux/darwinkit/actions/runs/48973247885). The 2.5.0-Beta2 `ios_simulator_arm64` cell
+also builds the Swift Export fixture (`tests/kotlin-swift-export`, xtool issue #41) with `xtool dev build`. Patches ship
+for 2.4.10, 2.4.20, 2.4.21 and 2.5.0-Beta2 (`kotlin-<version>.patch`). The rest of this document is the original design
+note: where it names `linux-cinterop-qualify.yml` or a protected `xtool-apple` runner, the darwinkit equivalent is
+`kotlin-qualification.yml` on `ubuntu-24.04`, with the Apple inputs staged from the private encrypted store.
+
+The patch files apply to the matching JetBrains/kotlin release commits, for example 890ac1d94fdb80eb85f0eeb5be5e4352df987b2f
+(2.4.20) and 9180ce6a7a7d3627f88b424717583f28ddca052d (2.4.21). The pinned public inputs and their SHA-256 digests are in
+`release-maven.sha256` and `public-tool-inputs/`. Preserve their Apache-2.0 notices and the upstream distribution licenses.
 
 ## Why the patch belongs in native-utils
 
@@ -44,4 +55,7 @@ For Swift-dependent production inputs resolve each selected SDK import stub and 
 
 ## Acceptance state
 
-The patch and workflow are ready for integration review and dispatch after the private runner inputs are mapped. The Linux compiler/JNI/LLVM combination, KGP class-loader selection, emitted Kotlin bridge names, linker compatibility, return values and actual device deployment still require CI evidence. A successful dispatch must show both framework and CLI runtime markers for each simulator version. The source inspection does not establish that any of the three apps now passes Section 2.
+In darwinkit the patch, the Linux compiler/JNI/LLVM combination, KGP class-loader selection, the linker and the Mach-O
+checks are exercised by `kotlin-qualification.yml` for every supported version and destination (see the status above).
+The production-app rows (NativeCmpKit, PassVault, KiraBot) are integration guidance: their own CI has to show their
+runtime gates.

@@ -96,13 +96,18 @@ def objc_classnames(path):
 def symbols(path, flag="--defined-only"):
     """Defined symbols (local ones too: ld64.lld -dead_strip may demote ObjC class symbols of an executable),
     or with flag="--undefined-only" the symbols the binary imports from its dylibs/frameworks."""
-    for nm in ("llvm-nm-18", "llvm-nm", "nm"):
+    out = nm_output(path, flag)
+    return {line.split()[-1] for line in out.splitlines() if line.split()}
+
+
+def nm_output(path, flag="--defined-only"):
+    """llvm-nm's output for path: the first of llvm-nm-18/-20, llvm-nm, nm that runs ("" when none does)."""
+    for nm in ("llvm-nm-18", "llvm-nm-20", "llvm-nm", "nm"):
         try:
-            out = subprocess.run([nm, flag, str(path)], capture_output=True, text=True, check=True).stdout
-            return {line.split()[-1] for line in out.splitlines() if line.split()}
+            return subprocess.run([nm, flag, str(path)], capture_output=True, text=True, check=True).stdout
         except (OSError, subprocess.CalledProcessError):
             continue
-    return set()
+    return ""
 
 
 def sim_executable(name, path, filetype=2):
@@ -183,7 +188,7 @@ def swift_export(app):
     check("#41 Info.plist bundle id", i.get("CFBundleIdentifier") == "dev.darwinkit.fixture.swiftexport", str(i.get("CFBundleIdentifier")))
     exe = app / i.get("CFBundleExecutable", "SwiftExportHost")
     sim_executable("#41 Swift host", exe)
-    out = subprocess.run(["llvm-nm-18", "--defined-only", str(exe)], capture_output=True, text=True).stdout
+    out = nm_output(exe)
     check("#41 Kotlin code linked (Kotlin/Native runtime + exported Greeter)",
           "Kotlin" in out and "Greeter" in out, f"{len(out.splitlines())} defined symbols")
     check("#41 Swift Export bridge called from Swift (Shared module symbols)", "Shared" in out)

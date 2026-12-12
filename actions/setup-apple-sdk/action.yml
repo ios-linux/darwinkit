@@ -18,6 +18,12 @@ inputs:
     description: Optional URL to owner's private Xcode SDK archive (typically secrets.XCODE_SDK_TAR_ZST_URL)
     required: false
     default: ''
+  xcode_app:
+    description: >-
+      Optional path to an Xcode.app (or an Xcode SDK subset with Contents/Developer) already unpacked on the runner;
+      used instead of downloading xcode_sdk_url (sdk_mode auto then means xcode-archive)
+    required: false
+    default: ''
   macos_deployment_target:
     description: Minimum macOS version (e.g. 14.0, 15.0)
     required: false
@@ -78,6 +84,7 @@ runs:
         REQ_MODE: ${{ inputs.sdk_mode }}
         ACCEPT_CLT: ${{ inputs.accept_apple_clt_license }}
         XCODE_SDK_URL: ${{ inputs.xcode_sdk_url }}
+        XCODE_APP_IN: ${{ inputs.xcode_app }}
         MACOS_MIN: ${{ inputs.macos_deployment_target }}
         IOS_MIN: ${{ inputs.ios_deployment_target }}
         ISOLATE_PKGCFG: ${{ inputs.isolate_pkg_config }}
@@ -100,7 +107,7 @@ runs:
         # Resolve effective SDK mode
         mode="$REQ_MODE"
         if [[ "$mode" == "auto" ]]; then
-          if [[ -n "$XCODE_SDK_URL" ]]; then
+          if [[ -n "$XCODE_SDK_URL" || -n "$XCODE_APP_IN" ]]; then
             mode="xcode-archive"
           elif [[ "$PLATFORM" == "macos" && "$ACCEPT_CLT" == "true" ]]; then
             mode="apple-clt"
@@ -125,10 +132,19 @@ runs:
 
         case "$mode" in
           xcode-archive)
-            if [[ -z "$XCODE_SDK_URL" ]]; then
-              echo "::error::sdk_mode=xcode-archive requires xcode_sdk_url (typically secrets.XCODE_SDK_TAR_ZST_URL)."
+            stage=
+            xcode_app=""
+            if [[ -n "$XCODE_APP_IN" ]]; then
+              if [[ ! -d "$XCODE_APP_IN/Contents/Developer" ]]; then
+                echo "::error::xcode_app '$XCODE_APP_IN' has no Contents/Developer"
+                exit 1
+              fi
+              xcode_app=$(cd "$XCODE_APP_IN" && pwd -P)
+              search_root=$xcode_app
+            elif [[ -z "$XCODE_SDK_URL" ]]; then
+              echo "::error::sdk_mode=xcode-archive requires xcode_sdk_url (typically secrets.XCODE_SDK_TAR_ZST_URL) or xcode_app."
               exit 1
-            fi
+            else
             stage=$(mktemp -d "$sdk_base/xcode-stage.XXXXXX")
             archive="$stage/sdk-archive"
             curl -fsSL --retry 2 "$XCODE_SDK_URL" -o "$archive"
@@ -145,7 +161,7 @@ runs:
             rm -f "$archive"
 
             # Locate Xcode.app root (either top-level Contents/Developer or Xcode.app/Contents/Developer)
-            xcode_app=""
+            search_root="$stage/extracted"
             if [[ -d "$stage/extracted/Contents/Developer" ]]; then
               xcode_app="$stage/extracted"
             else
@@ -153,6 +169,7 @@ runs:
               if [[ -n "$found_dev" ]]; then
                 xcode_app="$(dirname "$(dirname "$found_dev")")"
               fi
+            fi
             fi
 
             # Install full Darwin Swift SDK via xtool when Swift toolchain + iPhoneOS SDK are present
@@ -165,7 +182,15 @@ runs:
               xtool sdk install --slim "$xcode_app"
               xtool sdk status
               echo "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
-              bundle="$XDG_CONFIG_HOME/xtool/swift-sdks/darwin.xtoolsdk"
+              # where xtool installs it (PackLib DarwinSDK: $XDG_CONFIG_HOME/swiftpm/swift-sdks, else ~/.swiftpm)
+              bundle=
+              for b in "$XDG_CONFIG_HOME/swiftpm/swift-sdks/darwin.artifactbundle" "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle"; do
+                if [[ -f "$b/swift-sdk.json" ]]; then bundle=$b; break; fi
+              done
+              if [[ -z "$bundle" ]]; then
+                echo "::error::xtool sdk install finished but no darwin.artifactbundle/swift-sdk.json was found under $XDG_CONFIG_HOME/swiftpm/swift-sdks or ~/.swiftpm/swift-sdks"
+                exit 1
+              fi
               if [[ -f "$bundle/swift-sdk.json" ]]; then
                 read_sdk_key() {
                   python3 -c '
@@ -183,15 +208,15 @@ runs:
                 IPHONEOS_SDKROOT=$(read_sdk_key "arm64-apple-ios" || true)
                 IPHONESIMULATOR_SDKROOT=$(read_sdk_key "arm64-apple-ios-simulator" || true)
               fi
-              rm -rf "$stage"
+              [[ -z "$stage" ]] || rm -rf -- "$stage"
             else
               # Direct SDK layout (e.g. macOS-only slim archive or standalone .sdk tree)
               find_sdk_dir() {
                 local pat=$1
-                find "$stage/extracted" -maxdepth 6 -type d -name "${pat}*.sdk" ! -name "${pat}.sdk" | sort -V | tail -n 1 || true
+                find "$search_root" -maxdepth 6 -type d -name "${pat}*.sdk" ! -name "${pat}.sdk" | sort -V | tail -n 1 || true
               }
               MACOSX_SDKROOT=$(find_sdk_dir "MacOSX")
-              [[ -n "$MACOSX_SDKROOT" ]] || MACOSX_SDKROOT=$(find "$stage/extracted" -maxdepth 6 -type d -name "MacOSX.sdk" | head -n 1 || true)
+              [[ -n "$MACOSX_SDKROOT" ]] || MACOSX_SDKROOT=$(find "$search_root" -maxdepth 6 -type d -name "MacOSX.sdk" | head -n 1 || true)
               IPHONEOS_SDKROOT=$(find_sdk_dir "iPhoneOS")
               IPHONESIMULATOR_SDKROOT=$(find_sdk_dir "iPhoneSimulator")
             fi

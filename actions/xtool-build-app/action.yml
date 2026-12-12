@@ -1,0 +1,120 @@
+name: Build an xtool app on Linux (and optionally sign it)
+description: >-
+  Runs `xtool dev build` for an app directory with the Darwin Swift SDK that setup-apple-sdk (sdk_mode xcode-archive)
+  or `xtool sdk install` installed, signs the .app with rcodesign (adhoc or a .p12) and zips it. Fails at once, with a
+  clear error, when no Darwin Swift SDK is installed (xtool would otherwise ask for an Xcode.xip on stdin).
+
+inputs:
+  app_path:
+    description: Path to the SwiftPM / xtool app directory
+    required: false
+    default: examples/HelloIOSLinux
+  platform:
+    description: ios-simulator, ios or macos (picks the default triple)
+    required: false
+    default: ios-simulator
+  triple:
+    description: Explicit target triple (defaults from platform)
+    required: false
+    default: ''
+  sign_mode:
+    description: adhoc, p12 or none
+    required: false
+    default: adhoc
+  p12_base64:
+    description: base64 .p12 when sign_mode=p12
+    required: false
+    default: ''
+  p12_password:
+    description: password of p12_base64
+    required: false
+    default: ''
+  out_dir:
+    description: Where app-bundle.zip is written (default $RUNNER_TEMP/apple-build-out)
+    required: false
+    default: ''
+
+outputs:
+  app_bundle:
+    description: Path of the built .app
+    value: ${{ steps.build.outputs.app_bundle }}
+  zip:
+    description: Path of app-bundle.zip
+    value: ${{ steps.build.outputs.zip }}
+
+runs:
+  using: composite
+  steps:
+    - name: xtool dev build, sign and zip
+      id: build
+      shell: bash
+      env:
+        APP_PATH: ${{ inputs.app_path }}
+        PLATFORM: ${{ inputs.platform }}
+        TRIPLE_IN: ${{ inputs.triple }}
+        SIGN_MODE: ${{ inputs.sign_mode }}
+        P12_B64: ${{ inputs.p12_base64 }}
+        P12_PW: ${{ inputs.p12_password }}
+        OUT_DIR_IN: ${{ inputs.out_dir }}
+      run: |
+        set -euo pipefail
+        # the runner image's Swift, unless a matching toolchain is already on PATH
+        if ! command -v swift >/dev/null && [[ -x /usr/share/swift/usr/bin/swift ]]; then
+          export PATH="/usr/share/swift/usr/bin:$PATH"
+        fi
+        triple="$TRIPLE_IN"
+        if [[ -z "$triple" ]]; then
+          case "$PLATFORM" in
+            ios-simulator) triple="arm64-apple-ios-simulator" ;;
+            ios)           triple="arm64-apple-ios" ;;
+            macos)         triple="arm64-apple-macosx" ;;
+            *) echo "::error::Unknown platform '$PLATFORM' (expected ios-simulator, ios or macos)"; exit 1 ;;
+          esac
+        fi
+        case "$SIGN_MODE" in adhoc|p12|none) ;; *) echo "::error::Unknown sign_mode '$SIGN_MODE'"; exit 1 ;; esac
+        command -v xtool >/dev/null || { echo "::error::xtool is not on PATH (setup-toolchain install_xtool: 'true')"; exit 1; }
+
+        # xtool dev build needs the Darwin Swift SDK (PackLib: $XDG_CONFIG_HOME/swiftpm/swift-sdks, else ~/.swiftpm).
+        bundle=
+        for b in "${XDG_CONFIG_HOME:-$HOME/.config}/swiftpm/swift-sdks/darwin.artifactbundle" "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle"; do
+          if [[ -f "$b/swift-sdk.json" ]]; then bundle=$b; break; fi
+        done
+        if [[ -z "$bundle" ]]; then
+          echo "::error::xtool dev build needs the Darwin Swift SDK, and none is installed (effective SDK mode: ${APPLE_SDK_MODE:-unknown})." \
+            "Give setup-apple-sdk an Xcode SDK archive (secrets.XCODE_SDK_TAR_ZST_URL, sdk_mode xcode-archive) or an unpacked Xcode (xcode_app)." \
+            "For macOS command-line Swift without Xcode use swift-macos-linux.yml (sdk_mode apple-clt, install_swift)."
+          exit 1
+        fi
+        echo "Darwin Swift SDK: $bundle"
+
+        (
+          cd "$APP_PATH"
+          TERM=dumb xtool dev build --triple "$triple" </dev/null
+        )
+
+        app_bundle=$(find "$APP_PATH/xtool" -maxdepth 2 -name '*.app' -type d | head -n 1 || true)
+        [[ -n "$app_bundle" && -d "$app_bundle" ]] || { echo "::error::xtool dev build made no .app under $APP_PATH/xtool"; exit 1; }
+
+        if [[ "$SIGN_MODE" == "adhoc" ]]; then
+          rcodesign sign "$app_bundle"
+        elif [[ "$SIGN_MODE" == "p12" ]]; then
+          [[ -n "$P12_B64" ]] || { echo "::error::sign_mode=p12 needs p12_base64"; exit 1; }
+          p12_dir=$(mktemp -d "$RUNNER_TEMP/ios-p12.XXXXXX")
+          trap 'rm -rf -- "$p12_dir"' EXIT
+          (
+            umask 077
+            printf '%s' "$P12_B64" | base64 -d > "$p12_dir/cert.p12"
+            printf '%s' "$P12_PW" > "$p12_dir/password"
+          )
+          rcodesign sign --p12-file "$p12_dir/cert.p12" --p12-password-file "$p12_dir/password" "$app_bundle"
+        fi
+
+        out_dir=${OUT_DIR_IN:-$RUNNER_TEMP/apple-build-out}
+        mkdir -p "$out_dir"
+        out_dir=$(cd "$out_dir" && pwd -P)
+        rm -f -- "$out_dir/app-bundle.zip"
+        (cd "$(dirname "$app_bundle")" && zip -q -r "$out_dir/app-bundle.zip" "$(basename "$app_bundle")")
+        {
+          echo "app_bundle=$app_bundle"
+          echo "zip=$out_dir/app-bundle.zip"
+        } >> "$GITHUB_OUTPUT"

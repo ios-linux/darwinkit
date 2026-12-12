@@ -36,7 +36,8 @@
 | `ios-linux/xtool` | `main` | `280c93a8c2d8258a190359c17171e059df085c2b` | Linux cross-platform Xcode/SwiftPM/KMP iOS builder & signer |
 | `ios-linux/OpenAppleMacros` | `main` (`v1.5.0-x86sim.4`) | `638a945` | Native Linux SwiftSyntax macro plugins (`AppIntentsMacros`, `TipKitMacros`, `SwiftDataMacros`) |
 | `ios-linux/ios-linux-qualification` | `main` | `0a67ed45ea536fd80c0bf8cb2f3969916c195fb9` | Qualification workflows, paired ABBA benchmark harness, sign-off suites, & RCA archive |
-| `ios-linux/ios-on-linux` | `main` | *(this repo)* | Turnkey starter workflows, verified sample app, & AI agent cold-start handoff |
+| `ios-linux/darwinkit` | `main` | *(this repo)* | Unified monorepo: engine (x86Sim + xtool) AppImage, composite actions, skills, Kotlin integration, qualification |
+| `ios-linux/ios-on-linux` | `main` (frozen) | `bf589e022a` | Legacy starter workflows; superseded by `ios-linux/darwinkit` (see MIGRATION.md) |
 
 ---
 

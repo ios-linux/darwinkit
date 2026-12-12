@@ -41,6 +41,12 @@ on:
 
   workflow_call:
     inputs:
+      darwinkit_ref:
+        description: >-
+          ref of ios-linux/darwinkit whose helper actions this workflow runs (defaults to the release this workflow file
+          was stamped with; a run inside ios-linux/darwinkit itself uses its own commit)
+        type: string
+        default: v1.0.1
       app_artifact_name:
         type: string
         default: ios-app-bundle
@@ -97,7 +103,7 @@ jobs:
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           repository: ios-linux/darwinkit
-          ref: main
+          ref: ${{ github.repository == 'ios-linux/darwinkit' && github.sha || inputs.darwinkit_ref || 'v1.0.1' }}
           path: .darwinkit
           persist-credentials: false
 

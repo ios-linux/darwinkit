@@ -17,8 +17,8 @@ All Linux toolchain binaries are published as **public GitHub Release assets wit
 | Tool | Public Release Tag | Asset & Download URL | Pinned SHA-256 | Source Revision |
 |---|---|---|---|---|
 | **`darwinkit`** *(unified AppImage: x86Sim engine + xtool CLI; what `actions/setup-toolchain` installs)* | [`v1.0.0`](https://github.com/ios-linux/darwinkit/releases/tag/v1.0.0) | [`darwinkit-1.0.0-x86_64.AppImage`](https://github.com/ios-linux/darwinkit/releases/download/v1.0.0/darwinkit-1.0.0-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/v1.0.0/SHA256SUMS) | `6fc6c09bea136e83e173c6b023022d83d59daad218a48d52130853ddb22e6131` | `engine/` of this repository |
-| **`xtool`** *(iOS/macOS cross-builder & SDK installer)* | [`xtool-280c93a8c`](https://github.com/ios-linux/darwinkit/releases/tag/xtool-280c93a8c) | [`xtool-x86_64.AppImage`](https://github.com/ios-linux/darwinkit/releases/download/xtool-280c93a8c/xtool-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/xtool-280c93a8c/SHA256SUMS) | `1284b002e34b00788b5929f49d836d69dc8c92c39ff02deb9bc387f78a15c7c2` | `ios-linux/xtool@280c93a8c2` |
-| **`x86sim`** *(ARM64 iOS Simulator on Linux, Wave L.3 Golden)* | [`v0.11.0-wave-l.3`](https://github.com/ios-linux/darwinkit/releases/tag/v0.11.0-wave-l.3) | [`x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage`](https://github.com/ios-linux/darwinkit/releases/download/v0.11.0-wave-l.3/x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/v0.11.0-wave-l.3/SHA256SUMS) | `f367ba354f276716f21f2559b3674176104b773133eda95317026f0c9803e46b` | `ios-linux/x86sim@1938d6aa55` *(kCodegen `0x5f`)* |
+| **`xtool`** *(legacy standalone AppImage, superseded by `darwinkit` v1.0.0; published on the frozen `ios-linux/ios-on-linux`)* | [`xtool-280c93a8c`](https://github.com/ios-linux/ios-on-linux/releases/tag/xtool-280c93a8c) | [`xtool-x86_64.AppImage`](https://github.com/ios-linux/ios-on-linux/releases/download/xtool-280c93a8c/xtool-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/ios-on-linux/releases/download/xtool-280c93a8c/SHA256SUMS) | `1284b002e34b00788b5929f49d836d69dc8c92c39ff02deb9bc387f78a15c7c2` | `ios-linux/xtool@280c93a8c2` |
+| **`x86sim`** *(legacy standalone AppImage, superseded by `darwinkit` v1.0.0; published on the frozen `ios-linux/ios-on-linux`)* | [`v0.11.0-wave-l.3`](https://github.com/ios-linux/ios-on-linux/releases/tag/v0.11.0-wave-l.3) | [`x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage`](https://github.com/ios-linux/ios-on-linux/releases/download/v0.11.0-wave-l.3/x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/ios-on-linux/releases/download/v0.11.0-wave-l.3/SHA256SUMS) | `f367ba354f276716f21f2559b3674176104b773133eda95317026f0c9803e46b` | `ios-linux/x86sim@1938d6aa55` *(kCodegen `0x5f`)* |
 | **`rcodesign`** *(Mach-O / `.app` / `.dmg` / `.pkg` signer & notarizer)* | `apple-codesign/0.29.0` | `apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz` | `dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002` | `0.29.0` |
 | **`macos-pkg-tools`** *(HFS+ UDIF `UDZO` & `Bom`: `hfsplus`, `dmg`, `mkbom`, `dumpbom`)* | [`macos-pkg-tools-v1`](https://github.com/ios-linux/darwinkit/releases/tag/macos-pkg-tools-v1) | [`macos-pkg-tools-x86_64.tar.gz`](https://github.com/ios-linux/darwinkit/releases/download/macos-pkg-tools-v1/macos-pkg-tools-x86_64.tar.gz) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/macos-pkg-tools-v1/SHA256SUMS) | `2243e9de48ef5c12e7b467323529878be1a6498766830a60d98dab389129d407` | `libdmg-hfsplus@3e5fd3fb` + `bomutils@c247002e` |
 
@@ -35,7 +35,7 @@ All Linux toolchain binaries are published as **public GitHub Release assets wit
 | **macOS Universal (`llvm-lipo`), `.app`, `rcodesign`, `.dmg`, `.pkg`** | **Supported** | **Supported** | **Supported** |
 | **macOS Swift (`swiftc` / SwiftPM)** | Not covered | **Supported** with `install_swift: 'true'` *(CLT Swift runtime/modules + matching swift.org Linux `swiftc`, ~1.4 GB extra; AppKit/Foundation, `@Observable`; no `#Predicate`/`#Expression`/`#Preview`)* | **Supported** (`xtool sdk install --slim`) |
 | **iOS ARM64 C/Obj-C Mach-O Codegen** | **Supported** (`.o` / minimal stubs) | N/A (`MacOSX.sdk` only) | **Supported** (full `.app` / `.ipa`) |
-| **iOS SwiftPM / SwiftUI / UIKit / Xcodeproj / KMP / Flutter / RN Build** | Not covered | N/A | **Supported** (`xtool` / `x86sim dev xcodebuild`) |
+| **iOS SwiftPM / SwiftUI / UIKit / Xcodeproj / KMP / Flutter / RN Build** | Not covered | N/A | **Supported** (`xtool` / `x86sim tool xcodebuild`) |
 | **iOS Headless Simulator Boot, Run, Test & Screenshot (`x86sim`)** | N/A *(needs `XCODE_SYSTEM_RESOURCES_PKG_URL`)* | N/A | **Supported** (with `XCODE_SYSTEM_RESOURCES_PKG_URL`) |
 
 ### Reusable Building Blocks in This Repo
@@ -82,7 +82,7 @@ jobs:
       - uses: ios-linux/darwinkit/actions/setup-toolchain@main
         with:
           install_xtool: 'true'
-          install_x86sim: 'false'   # set 'true' if using x86sim dev xcodebuild
+          install_x86sim: 'false'   # set 'true' if using x86sim tool xcodebuild
           install_rcodesign: 'true'
 
       - uses: ios-linux/darwinkit/actions/setup-apple-sdk@main
@@ -97,7 +97,7 @@ jobs:
           (cd MyApp && TERM=dumb xtool dev build --triple arm64-apple-ios-simulator)
 
           # 2) Xcode .xcodeproj / .xcworkspace (with install_x86sim: 'true'):
-          # x86sim dev xcodebuild -workspace App.xcworkspace -scheme App -sdk iphonesimulator build
+          # x86sim dev setup swiftbuild && x86sim tool xcodebuild -workspace App.xcworkspace -scheme App -sdk iphonesimulator build
 
           # 3) Kotlin / Compose Multiplatform (iosSimulatorArm64 / iosArm64 / iosX64):
           # One XTOOL_KONAN_TARGET per invocation; iosX64 (Intel simulator) is link/Mach-O only, not executed by x86sim.
@@ -114,7 +114,7 @@ jobs:
           # rcodesign sign --p12-file cert.p12 --p12-password "$APPLE_P12_PASSWORD" MyApp/xtool/*.app
 ```
 
-**Flutter & React Native notes:** Build the Dart/AOT or Metro JS bundle on Ubuntu (`flutter` / `node`), then compile and link the iOS Runner shell (`.xcodeproj` or SwiftPM host) using `xtool` or `x86sim dev xcodebuild` with `XCODE_SDK_TAR_ZST_URL`.
+**Flutter & React Native notes:** Build the Dart/AOT or Metro JS bundle on Ubuntu (`flutter` / `node`), then compile and link the iOS Runner shell (`.xcodeproj` or SwiftPM host) using `xtool` or `x86sim tool xcodebuild` with `XCODE_SDK_TAR_ZST_URL`.
 
 ---
 
@@ -372,8 +372,8 @@ curl -fsSL https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/in
 | `ld64.lld: error: could not load TAPI file ... unknown architecture arm64e.x1-macos` | Xcode 26/27 `.tbd` files include `arm64e.x1-*` sub-arch tokens unknown to Ubuntu 24.04 `lld-18`. | Use `actions/setup-apple-sdk@main`, which automatically normalizes `arm64e.x*` tokens in staged `.tbd` stubs for `lld-18`. |
 | `ld64.lld: error: unable to find library -lSystem` or `-lbsm` / `-framework Security` | Missing Darwin `.tbd` link stubs in sysroot, or Cargo linker not forwarding `-isysroot` + `-fuse-ld=lld`. | Use `actions/setup-apple-sdk` (exports `CARGO_TARGET_*_LINKER` wrapper with `-isysroot "$MACOSX_SDKROOT" -fuse-ld=lld` and `AR_*=llvm-ar-18`). |
 | `error: 'ARC' / '@autoreleasepool' undeclared` in `.m` build | Objective-C ARC flag omitted in `cc-rs` / Clang. | Pass `-fobjc-arc` (`cc::Build::new().flag("-fobjc-arc")`). |
-| `ghcr.io/ios-linux/qualification-xtool-ci: not found` | Legacy private org GHCR package reference used from an external repository. | Use `actions/setup-toolchain@main` or the public release URL `https://github.com/ios-linux/darwinkit/releases/download/xtool-280c93a8c/xtool-x86_64.AppImage`. |
-| `git` or `curl` fails with TLS/HTTP2 symbol error inside `xtool` steps | `xtool` AppImage's bundled `libnghttp2` in `LD_LIBRARY_PATH` leaked into child host `git`/`curl`. | Use `actions/setup-toolchain@main`, which automatically installs clean host `LD_LIBRARY_PATH` wrappers for `git` and `curl`. |
+| `ghcr.io/ios-linux/qualification-xtool-ci: not found` | Legacy private org GHCR package reference used from an external repository. | Use `actions/setup-toolchain@v1.0.0`, or the public release asset `https://github.com/ios-linux/darwinkit/releases/download/v1.0.0/darwinkit-1.0.0-x86_64.AppImage` (`AppRun xtool …`). |
+| `git` or `curl` fails with TLS/HTTP2 symbol error inside `xtool` steps | The legacy standalone `xtool` AppImage put its bundled `libnghttp2` in `LD_LIBRARY_PATH`, which leaked into child host `git`/`curl`. | Use darwinkit's `actions/setup-toolchain`: its `xtool` runs from the unified AppImage through its `$ORIGIN` RUNPATH and leaves `LD_LIBRARY_PATH` untouched, so no wrappers are needed. |
 | `x86sim` fails to start on `ubuntu-24.04` (`Operation not permitted` / userns) | Ubuntu 24.04 AppArmor restricts unprivileged user namespaces by default. | Run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` before `x86sim start` (and restore in `if: always()`). |
 | `x86sim wait home` times out or app exits with `SIGKILL` | Default boot watchdog fired during cold JIT boot or `LP_NUM_THREADS` oversubscribed 4-vCPU runner. | Export `A64_BOOTWATCH=0 X86SIM_NO_AUTO_AOT=1 X86SIM_APP_AOT=0 A64_DROP=com.apple.PosterBoard`; keep default Lavapipe threads (`LP_NUM_THREADS=1` for multi-device). |
 

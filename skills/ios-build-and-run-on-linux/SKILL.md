@@ -16,11 +16,11 @@ Use this skill whenever building an iOS app (`arm64-apple-ios-simulator` or `arm
 ## 2. Step-by-Step Workflow
 
 ### A. Build & Sign iOS App on Ubuntu 24.04
-1. Install `xtool` + `rcodesign` (and `x86sim` if using `x86sim dev xcodebuild` or running tests) via `actions/setup-toolchain@main`.
+1. Install `xtool` + `rcodesign` (and `x86sim` if using `x86sim tool xcodebuild` or running tests) via `actions/setup-toolchain@main`.
 2. Provision the slim Xcode SDK (`actions/setup-apple-sdk@main`, `platform: ios-simulator` or `ios`, `sdk_mode: xcode-archive`, `xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}`).
 3. Build for your stack:
    - **SwiftPM / `xtool.yml`:** `TERM=dumb xtool dev build --triple arm64-apple-ios-simulator` (or `arm64-apple-ios`).
-   - **Xcode `.xcodeproj` / `.xcworkspace`:** `x86sim dev xcodebuild -workspace App.xcworkspace -scheme App -sdk iphonesimulator build`.
+   - **Xcode `.xcodeproj` / `.xcworkspace`:** `x86sim dev setup swiftbuild` once, then `x86sim tool xcodebuild -workspace App.xcworkspace -scheme App -sdk iphonesimulator build`.
    - **KMP / Compose Multiplatform:** Build `iosSimulatorArm64` / `iosArm64` / `iosX64` framework via `kotlin-linux-apple` (set `XTOOL_KONAN_TARGET` to one of `ios_simulator_arm64`, `ios_arm64`, `ios_x64` per invocation; `ios_x64` uses the iPhoneSimulator SDK and is verified at link/Mach-O level only, since x86sim executes arm64 simulator binaries), then link/package via `xtool` (`export XTOOL_CASE_INSENSITIVE_SOURCESETS=1` if source sets mix case).
 4. Sign with `rcodesign sign MyApp.app` (ad-hoc) or `rcodesign sign --p12-file cert.p12 --p12-password "$APPLE_P12_PASSWORD" MyApp.app`.
 

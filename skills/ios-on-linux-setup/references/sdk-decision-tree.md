@@ -2,8 +2,9 @@
 
 Evaluate in order from top to bottom:
 
-1. **Does the project build Swift code (`*.swift`, `Package.swift`, `xtool.yml`, `.xcodeproj`, `.xcworkspace`, KMP/CMP iOS) or any iOS `.app`/`.ipa`?**
+1. **Does the project build iOS code (`xtool.yml`, an iOS `Package.swift` / `.xcodeproj` / `.xcworkspace`, UIKit/SwiftUI for iOS, KMP/CMP iOS) or any iOS `.app`/`.ipa`?**
    - **YES → Use `sdk_mode: xcode-archive`** with `secrets.XCODE_SDK_TAR_ZST_URL`.
+   - Swift for **macOS only** (SwiftPM, AppKit/Foundation) needs no secret: `sdk_mode: apple-clt` + `accept_apple_clt_license: 'true'` with `install_swift: 'true'` in `setup-apple-sdk` (step 2), or `xcode-archive`.
    - Generate the archive once from an authorized `Xcode.app`:
      ```bash
      ./scripts/create-slim-xcode-sdk.sh /Applications/Xcode.app ./xcode-sdk-slim.tar.zst

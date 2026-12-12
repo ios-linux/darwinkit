@@ -43,6 +43,12 @@ on:
 
   workflow_call:
     inputs:
+      darwinkit_ref:
+        description: >-
+          ref of ios-linux/darwinkit whose helper actions this workflow runs (defaults to the release this workflow file
+          was stamped with; a run inside ios-linux/darwinkit itself uses its own commit)
+        type: string
+        default: v1.0.1
       app_path:
         type: string
         default: examples/HelloIOSLinux
@@ -89,7 +95,7 @@ jobs:
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           repository: ios-linux/darwinkit
-          ref: main
+          ref: ${{ github.repository == 'ios-linux/darwinkit' && github.sha || inputs.darwinkit_ref || 'v1.0.1' }}
           path: .darwinkit
           persist-credentials: false
 
@@ -110,45 +116,14 @@ jobs:
           xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
 
       - name: Build Apple target with xtool & optionally sign with rcodesign
-        env:
-          APP_PATH: ${{ inputs.app_path }}
-          PLATFORM: ${{ inputs.platform }}
-          TRIPLE_IN: ${{ inputs.triple }}
-          SIGN_MODE: ${{ inputs.sign_mode }}
-          P12_B64: ${{ secrets.APPLE_P12_BASE64 }}
-          P12_PW: ${{ secrets.APPLE_P12_PASSWORD }}
-        run: |
-          set -euo pipefail
-          export PATH="/usr/share/swift/usr/bin:$PATH"
-          triple="$TRIPLE_IN"
-          if [[ -z "$triple" ]]; then
-            case "$PLATFORM" in
-              ios-simulator) triple="arm64-apple-ios-simulator" ;;
-              ios)           triple="arm64-apple-ios" ;;
-              macos)         triple="arm64-apple-macosx" ;;
-              *) echo "::error::Unknown platform '$PLATFORM'"; exit 1 ;;
-            esac
-          fi
-          (
-            cd "$APP_PATH"
-            TERM=dumb xtool dev build --triple "$triple"
-          )
-
-          app_bundle=$(find "$APP_PATH/xtool" -maxdepth 2 -name '*.app' -type d | head -n 1 || true)
-          test -d "$app_bundle"
-
-          if [[ "$SIGN_MODE" == "adhoc" ]]; then
-            rcodesign sign "$app_bundle"
-          elif [[ "$SIGN_MODE" == "p12" ]]; then
-            p12_dir=$(mktemp -d "$RUNNER_TEMP/ios-p12.XXXXXX")
-            trap 'rm -rf -- "$p12_dir"' EXIT
-            printf '%s' "$P12_B64" | base64 -d > "$p12_dir/cert.p12"
-            chmod 600 "$p12_dir/cert.p12"
-            rcodesign sign --p12-file "$p12_dir/cert.p12" --p12-password "$P12_PW" "$app_bundle"
-          fi
-
-          mkdir -p "$RUNNER_TEMP/apple-build-out"
-          (cd "$(dirname "$app_bundle")" && zip -q -r "$RUNNER_TEMP/apple-build-out/app-bundle.zip" "$(basename "$app_bundle")")
+        uses: ./.darwinkit/actions/xtool-build-app
+        with:
+          app_path: ${{ inputs.app_path }}
+          platform: ${{ inputs.platform }}
+          triple: ${{ inputs.triple }}
+          sign_mode: ${{ inputs.sign_mode }}
+          p12_base64: ${{ secrets.APPLE_P12_BASE64 }}
+          p12_password: ${{ secrets.APPLE_P12_PASSWORD }}
 
       - name: Clean temporary SDK & signing staging
         if: always()
