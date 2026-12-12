@@ -9,6 +9,7 @@
 
 | Artifact | Full OCI Reference / Value | Notes |
 |---|---|---|
+| **Public unified `darwinkit` Release** | `https://github.com/ios-linux/darwinkit/releases/tag/v1.0.0` | `darwinkit-1.0.0-x86_64.AppImage` (`SHA-256: 6fc6c09bea136e83e173c6b023022d83d59daad218a48d52130853ddb22e6131`): x86Sim engine + xtool built from `engine/` on `ubuntu-24.04`; pinned by `actions/setup-toolchain` |
 | **Final Golden `x86sim` OCI** | `ghcr.io/ios-linux/qualification-x86sim-ci@sha256:1fc9eeb9c36081adb191e9e7a7c3e3df074e0e00a87d2578eb0e470536606481` | `ios-linux/x86sim@1938d6aa55` (Wave L.3, `x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage`, `kCodegenVersion=0x5f`, fixes #13 boot memory spike, #14 `-showBuildSettings` SDK identity, & #15 OpenStep/`.strings` in `plutil`/`PlistBuddy`) |
 | **Public `x86sim` Release Mirror** | `https://github.com/ios-linux/ios-on-linux/releases/tag/v0.11.0-wave-l.3` | Bit-identical Wave L.3 AppImage (`SHA-256: f367ba354f276716f21f2559b3674176104b773133eda95317026f0c9803e46b`, zero auth) |
 | **Wave L `x86sim` OCI** | `ghcr.io/ios-linux/qualification-x86sim-ci@sha256:e5ad82fb4cb9fc2ec5fb0f26abd973b13f8799fe80687cfc8028b07e919a1fec` | `x86sim@93913fcabd`, `darling@765b4147ca`, `darlingserver@188d2c7fd2`, `kCodegenVersion=0x5f` |
