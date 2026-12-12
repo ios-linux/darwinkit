@@ -17,24 +17,25 @@ swift build --package-path .. -c release --product xtool
 bin="$(swift build --package-path .. -c release --show-bin-path)"
 strip "${bin}/xtool"
 
-curr_git_info="$(curl -fsSL https://api.github.com/repos/linuxdeploy/linuxdeploy/git/refs/tags/continuous)"
+# linuxdeploy, a tagged release pinned by SHA-256 (not the moving "continuous" tag)
+linuxdeploy_tag="1-alpha-20251107-1"
 curr_arch="$(uname -m)"
+case "$curr_arch" in
+    x86_64) linuxdeploy_sha="c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d" ;;
+    aarch64) linuxdeploy_sha="620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff" ;;
+    *) echo "[error] no linuxdeploy pin for $curr_arch" >&2; exit 1 ;;
+esac
 
-if [[ -f staging/linuxdeploy/git.json ]]; then
-    if ! cmp -s staging/linuxdeploy/git.json <(echo "$curr_git_info"); then
-        echo "[info] Updating linuxdeploy"
-        rm -rf staging/linuxdeploy/linuxdeploy.AppImage
-    fi
-else
-    echo "[info] Downloading linuxdeploy"
-    rm -rf staging/linuxdeploy/linuxdeploy.AppImage
-fi
-
-if [[ ! -f staging/linuxdeploy/linuxdeploy.AppImage ]]; then
-    curl -fsSL "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${curr_arch}.AppImage" \
-        -o staging/linuxdeploy/linuxdeploy.AppImage
+if [[ ! -f staging/linuxdeploy/tag ]] || [[ "$(cat staging/linuxdeploy/tag)" != "$linuxdeploy_tag" ]] \
+    || ! echo "$linuxdeploy_sha  staging/linuxdeploy/linuxdeploy.AppImage" | sha256sum --check --status -; then
+    echo "[info] Downloading linuxdeploy $linuxdeploy_tag"
+    rm -f staging/linuxdeploy/linuxdeploy.AppImage staging/linuxdeploy/git.json
+    curl -fsSL --retry 3 "https://github.com/linuxdeploy/linuxdeploy/releases/download/${linuxdeploy_tag}/linuxdeploy-${curr_arch}.AppImage" \
+        -o staging/linuxdeploy/linuxdeploy.AppImage.part
+    echo "$linuxdeploy_sha  staging/linuxdeploy/linuxdeploy.AppImage.part" | sha256sum --check --quiet -
+    mv staging/linuxdeploy/linuxdeploy.AppImage.part staging/linuxdeploy/linuxdeploy.AppImage
     chmod +x staging/linuxdeploy/linuxdeploy.AppImage
-    echo "$curr_git_info" > staging/linuxdeploy/git.json
+    echo "$linuxdeploy_tag" > staging/linuxdeploy/tag
 fi
 
 mkdir -p staging/tmp/AppDir/usr/bin

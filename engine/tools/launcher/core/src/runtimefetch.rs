@@ -113,10 +113,25 @@ fn apple_ca(dir: &Path) -> Result<PathBuf> {
     Ok(pem)
 }
 
+/// A new folder only this user can open in the temp dir (never one that is already there: another user's could be)
+fn private_temp_dir(prefix: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = std::env::temp_dir();
+    for i in 0..16u32 {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+        let p = base.join(format!("{prefix}-{}-{nanos:x}{i}", std::process::id()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&p) {
+            Ok(()) => return Ok(p),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| p.display().to_string()),
+        }
+    }
+    bail!("no private folder in {}", base.display())
+}
+
 /// gdmf's answer to an asset query (its JWT's payload)
 pub fn gdmf(body: &serde_json::Value) -> Result<serde_json::Value> {
-    let tmp = std::env::temp_dir().join(format!("x86sim-gdmf-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp)?;
+    let tmp = private_temp_dir("x86sim-gdmf")?;
     let r = apple_ca(&tmp).and_then(|ca| curl(&["--cacert", &ca.to_string_lossy(), "-H", "Content-Type: application/json", "-X", "POST", "--data", &body.to_string(), GDMF]));
     let _ = std::fs::remove_dir_all(&tmp);
     let jwt = String::from_utf8(r?)?;
@@ -179,13 +194,14 @@ fn link_target(path: &str, target: &str) -> PathBuf {
 }
 
 fn link_ok(out: &Path, path: &str, target: &str) -> bool {
-    std::fs::read_link(out.join(path)).is_ok_and(|t| t == link_target(path, target))
+    crate::safepath::join(out, path).is_ok_and(|p| std::fs::read_link(p).is_ok_and(|t| t == link_target(path, target)))
 }
 
 /// 7-Zip skips links to links and writes others empty or absolute: each of the image's links is made again
 fn fix_links(links: &[(String, String)], out: &Path) -> Result<()> {
     for (path, target) in links.iter().filter(|(p, t)| !link_ok(out, p, t)) {
-        let full = out.join(path);
+        // the listing's path is the image's: relative, below `out`, through no link
+        let full = crate::safepath::join(out, path)?;
         match full.symlink_metadata() {
             Ok(m) if m.is_dir() => continue,
             Ok(_) => std::fs::remove_file(&full)?,
@@ -261,10 +277,15 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
     files_named(&dst.join("bundle"), "dmg", &mut dmgs);
     let dmg = dmgs.into_iter().max_by_key(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).with_context(|| format!("no disk image in {}", out.display()))?;
     let extracted = dst.join("extracted");
-    let _ = Command::new("7z").args(["x", "-snld", "-y"]).arg(format!("-o{}", extracted.display())).arg(&dmg).stdout(Stdio::null()).status();
+    // 7-Zip exits 1 (warnings) or 2 on an Apple image whose links and HFS+ metadata it can't take; what counts is
+    // the RuntimeRoot it unpacked (checked below, the links after it). Its status is reported, never dropped.
+    let st = Command::new("7z").args(["x", "-snld", "-y"]).arg(format!("-o{}", extracted.display())).arg(&dmg).stdout(Stdio::null()).status().context("7z (p7zip-full)")?;
+    if !st.success() {
+        eprintln!("runtime-fetch: 7z x exited {st}; checking what it unpacked");
+    }
     let rr = Path::new("extracted/Library/Developer/CoreSimulator/Profiles/Runtimes").join(format!("{name} {version}.simruntime")).join("Contents/Resources/RuntimeRoot");
     if !dst.join(&rr).is_dir() {
-        bail!("no {} after unpacking", rr.display());
+        bail!("no {} after unpacking (7z x exited {st})", rr.display());
     }
     // 7z writes some links as empty files and others as absolute host paths missing RuntimeRoot (lsd then registered no
     // apps): every link is made again from the image's listing, then checked

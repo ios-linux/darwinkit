@@ -1107,3 +1107,13 @@ import Yams
     #expect(linkArgs.contains(objcObj.path))
     #expect(linkArgs.contains("/work/out/MixedHostApp"))
 }
+
+@Test func originalHostDebugFlagDetectionIgnoresPassThroughValuesAndLinkDropsDriverG() {
+    // -Xfrontend -g / -Xcc -g are values, not the driver's -g
+    #expect(!OriginalHostCompiler.hasDriverDebugInfoFlag(["-Onone", "-Xfrontend", "-g", "-Xcc", "-g"]))
+    #expect(OriginalHostCompiler.hasDriverDebugInfoFlag(["-O", "-g"]))
+    #expect(OriginalHostCompiler.hasDriverDebugInfoFlag(["-gline-tables-only"]))
+    // the link step keeps pass-through values and drops the driver's debug flags (no dsymutil step on Linux)
+    #expect(OriginalHostCompiler.removingDriverDebugInfoFlags(["-g", "-Xfrontend", "-g", "-DX", "-gline-tables-only", "-Xlinker"])
+        == ["-Xfrontend", "-g", "-DX", "-Xlinker"])
+}

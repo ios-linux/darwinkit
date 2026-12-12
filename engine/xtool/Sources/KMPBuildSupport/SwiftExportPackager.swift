@@ -319,11 +319,8 @@ public struct SwiftExportPackager: Sendable {
         let dir = stagingDir.appendingPathComponent("tools", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         try link(dir.appendingPathComponent("libtool"), to: tool)
-        // a debug (-g) library also gets a dSYM: dsymutil from the toolset, else llvm-dsymutil on PATH
-        let toolset = destination.toolsetBinPath.map { [URL(fileURLWithPath: $0).appendingPathComponent("dsymutil")] } ?? []
-        let dsymutil = (toolset + ["dsymutil", "llvm-dsymutil"].flatMap { name in path.map { $0.appendingPathComponent(name) } }
-            + (14...30).reversed().flatMap { v in path.map { $0.appendingPathComponent("llvm-dsymutil-\(v)") } })
-            .first { fm.isExecutableFile(atPath: $0.path) }
+        // a debug (-g) library also gets a dSYM: dsymutil from the toolset, else dsymutil[-N] / llvm-dsymutil[-N] on PATH
+        let dsymutil = ReleaseSymbols.tool(for: destination, environment: environment)
         if let dsymutil { try link(dir.appendingPathComponent("dsymutil"), to: dsymutil) }
         return dir
 

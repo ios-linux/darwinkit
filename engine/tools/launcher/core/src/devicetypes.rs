@@ -146,6 +146,11 @@ fn number(v: Option<&Value>) -> f64 {
 }
 
 /// JSON with one-space indents and non-ASCII escaped (  in "Apple TV"), as the committed files are
+/// A model identifier that can name a file: letters, digits and `,._-`, not starting with a dot
+fn model_name_ok(m: &str) -> bool {
+    !m.is_empty() && m.len() <= 64 && !m.starts_with('.') && m.chars().all(|c| c.is_ascii_alphanumeric() || ",._-".contains(c))
+}
+
 fn write_json(p: &Path, v: &impl Serialize, newline: bool) -> Result<()> {
     let mut b = vec![];
     v.serialize(&mut serde_json::Serializer::with_formatter(&mut b, serde_json::ser::PrettyFormatter::with_indent(b" ")))?;
@@ -229,6 +234,10 @@ pub fn extract(src: &Path, out: &Path, lib: &Path, rtver: &str, include_unsuppor
         let c = caps.get("capabilities").and_then(Value::as_dictionary).with_context(|| format!("{b}: no capabilities"))?;
         let sd = c.get("ScreenDimensionsCapability").and_then(Value::as_dictionary).with_context(|| format!("{b}: no ScreenDimensionsCapability"))?;
         let model = d.str("modelIdentifier").with_context(|| format!("{b}: no modelIdentifier"))?.to_string();
+        // it names a file: Apple's are like iPhone18,3 or RealityDevice14,1
+        if !model_name_ok(&model) {
+            bail!("{b}: modelIdentifier {model:?} is not a model name");
+        }
         let js = format!("devicetype-{}.json", model.to_lowercase());
         let tv = c.get("ArtworkTraits").and_then(Value::as_dictionary).and_then(|a| a.get("ArtworkDeviceIdiom")).and_then(Value::as_string) == Some("tv");
         // tvOS lays out 1920x1080 points: a 3840x2160 Apple TV's scale is 2 (MobileGestalt's main-screen-scale says 1,
@@ -303,5 +312,14 @@ mod tests {
     fn versions_compare_as_lists() {
         assert!(ver("27.2") > ver("27"));
         assert!(ver("9.0") < ver("27.0"));
+    }
+
+    #[test]
+    fn model_identifiers_that_are_not_file_names_are_refused() {
+        assert!(super::model_name_ok("iPhone18,3"));
+        assert!(super::model_name_ok("RealityDevice14,1"));
+        for bad in ["", "../x", "a/b", ".hidden", "iPhone 18"] {
+            assert!(!super::model_name_ok(bad), "{bad}");
+        }
     }
 }

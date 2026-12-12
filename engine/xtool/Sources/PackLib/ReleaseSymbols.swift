@@ -3,12 +3,29 @@ import Subprocess
 import XUtils
 
 package enum ReleaseSymbols {
-    package static func tool(for destination: AppleBuildDestination) -> URL? {
-        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        let directories = [destination.toolsetBinPath].compactMap { $0 } + path.split(separator: ":").map(String.init)
-        return directories.lazy.map {
-            URL(fileURLWithPath: $0).appendingPathComponent("dsymutil")
-        }.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    /// dsymutil's names on PATH: unversioned, then LLVM's versioned ones newest first (Ubuntu's llvm-N packages install
+    /// `dsymutil-N`, apt.llvm.org's also `llvm-dsymutil-N`; ubuntu-24.04 runners have only `dsymutil-18` and the like).
+    package static let dsymutilNames: [String] = ["dsymutil", "llvm-dsymutil"]
+        + (14...30).reversed().flatMap { ["dsymutil-\($0)", "llvm-dsymutil-\($0)"] }
+
+    /// The darwin SDK toolset's `dsymutil`, else the first of `dsymutilNames` found on PATH (name by name).
+    package static func tool(
+        for destination: AppleBuildDestination,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
+        let fm = FileManager.default
+        if let bin = destination.toolsetBinPath {
+            let toolset = URL(fileURLWithPath: bin).appendingPathComponent("dsymutil")
+            if fm.isExecutableFile(atPath: toolset.path) { return toolset }
+        }
+        let path = (environment["PATH"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        for name in dsymutilNames {
+            if let found = path.lazy.map({ $0.appendingPathComponent(name) })
+                .first(where: { fm.isExecutableFile(atPath: $0.path) }) {
+                return found
+            }
+        }
+        return nil
     }
 
     package static func publish(for executable: URL, bundle: URL, tool: URL?) async throws {

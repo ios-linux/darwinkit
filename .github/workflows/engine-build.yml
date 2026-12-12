@@ -72,7 +72,6 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: engine/xtool
         env:
-          GH_TOKEN: ${{ github.token }}
           XTOOL_VERSION: ${{ steps.key.outputs.version }}
         run: |
           set -euo pipefail
@@ -80,12 +79,9 @@ jobs:
           mkdir -p .build/linux
           if [[ -d .build/linux/repositories && ! -L .build/linux/repositories ]]; then sudo chown -hR 0:0 .build/linux/repositories; fi
           docker compose build xtool
-          # api.github.com (linuxdeploy's release lookup) with the job token: no anonymous rate limit
-          curl_home=$(mktemp -d "$RUNNER_TEMP/xtool-curl.XXXXXX"); chmod 700 "$curl_home"
-          trap 'rm -rf "$curl_home"' EXIT
-          ( umask 077; printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" > "$curl_home/.curlrc" )
-          docker compose run -v "$curl_home:/tmp/curl-auth:ro" -e CURL_HOME=/tmp/curl-auth -e XTOOL_VERSION -e XTL_CI=1 \
-            --rm xtool Linux/build.sh
+          # linuxdeploy is a pinned release checked by SHA-256 (Linux/build.sh): no api.github.com lookup, no token in
+          # the container
+          docker compose run -e XTOOL_VERSION -e XTL_CI=1 --rm xtool Linux/build.sh
           sudo chown -hR "$(id -u):$(id -g)" .build Linux || true
           img=Linux/packages/xtool-x86_64.AppImage
           off=$(python3 ../../scripts/appimage-offset.py "$img")

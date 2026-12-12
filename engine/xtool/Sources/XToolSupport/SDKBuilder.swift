@@ -1,4 +1,5 @@
 import XCLIUtils
+import Crypto
 import Foundation
 import Dependencies
 import libunxip
@@ -83,6 +84,14 @@ struct SDKBuilder {
     static let darwinToolsVersion = "1.1.0"
     // tag from https://github.com/ios-linux/OpenAppleMacros
     static let oamVersion = "1.5.0-x86sim.4"
+
+    /// SHA-256 of each pinned release asset above (update with the versions): a download that differs is refused
+    static let tarballSHA256: [String: String] = [
+        "toolset-x86_64.tar.gz": "a5166f2d56ac45707e5ef2f3c20a41a94af8ef0c0456354224dd08656e874188",
+        "toolset-aarch64.tar.gz": "a6fc628a1db47ff6f209d32e66aec72eb77112d3f0b1ac1fcf5f6af7f34a9d08",
+        "OpenAppleMacrosServer-x86_64.tar.gz": "34c2f809d47bdcb149eecd6c91c764e7a85858943c30b686b52180d36660fb16",
+        "OpenAppleMacrosServer-aarch64.tar.gz": "86952dcd94a181f92005db5af445a48005c55afab40388efcb9e465a2164a91f",
+    ]
 
     static var currentSDKVersion: String {
         """
@@ -235,6 +244,9 @@ struct SDKBuilder {
             return
         }
 
+        guard let expectedSHA256 = Self.tarballSHA256[url.lastPathComponent] else {
+            throw Console.Error("No SHA-256 pinned for \(url.lastPathComponent)")
+        }
         @Dependency(\.httpClient) var httpClient
         let (response, body) = try await httpClient.send(HTTPRequest(url: url))
         guard response.status == 200, let body else {
@@ -245,30 +257,44 @@ struct SDKBuilder {
         case .unknown: nil
         }
 
-        defer { d.out.print() }
+        // downloaded next to the destination and checked before anything is unpacked
+        let archive = directory.deletingLastPathComponent()
+            .appendingPathComponent(".\(directory.lastPathComponent)-\(UUID().uuidString).tar.gz")
+        guard FileManager.default.createFile(atPath: archive.path, contents: nil) else {
+            throw Console.Error("Could not create \(archive.path)")
+        }
+        defer { try? FileManager.default.removeItem(at: archive) }
+        let handle = try FileHandle(forWritingTo: archive)
+        var hasher = SHA256()
+        var totalWritten: Int64 = 0
+        do {
+            defer { d.out.print() }
+            for try await chunk in body {
+                let bytes = Array(chunk)
+                hasher.update(data: bytes)
+                try handle.write(contentsOf: bytes)
+                totalWritten += Int64(bytes.count)
+                guard let length else { continue }
+                let progress = Int(Double(totalWritten) / Double(length) * 100)
+                d.out.print("\r[Downloading \(displayName)] \(progress)%", terminator: "", flush: true)
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            throw error
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        guard digest == expectedSHA256 else {
+            throw Console.Error("\(url.lastPathComponent): SHA-256 \(digest), expected \(expectedSHA256)")
+        }
+
         try await Subprocess.run(
             .name("tar"),
-            arguments: ["xzf", "-"],
+            arguments: ["xzf", archive.path],
             workingDirectory: FilePath(directory),
-            input: .inputWriter,
             output: .discarded,
             error: .discarded,
-        ) { execution in
-            var totalWritten: Int64 = 0
-            for try await chunk in body {
-                var remaining = chunk
-                while !remaining.isEmpty {
-                    let written = try await execution.standardInputWriter.write(Array(remaining))
-                    remaining = remaining.dropFirst(written)
-                    totalWritten += Int64(written)
-
-                    guard let length else { continue }
-                    let progress = Int(Double(totalWritten) / Double(length) * 100)
-                    d.out.print("\r[Downloading \(displayName)] \(progress)%", terminator: "", flush: true)
-                }
-            }
-            try await execution.standardInputWriter.finish()
-        }
+        )
         .checkSuccess()
     }
 
@@ -693,8 +719,11 @@ struct SDKBuilder {
 
         let libSystem = root.appending(path: "usr/lib/libSystem.tbd")
         let resolvedLibSystem = libSystem.resolvingSymlinksInPath()
+        let resolvedRoot = root.resolvingSymlinksInPath().path
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: resolvedLibSystem.path, isDirectory: &isDir),
+        // a libSystem.tbd link out of the SDK is not this SDK's payload
+        guard resolvedLibSystem.path.hasPrefix(resolvedRoot + "/"),
+              FileManager.default.fileExists(atPath: resolvedLibSystem.path, isDirectory: &isDir),
               !isDir.boolValue,
               (try? resolvedLibSystem.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
               let payload = try? Data(contentsOf: resolvedLibSystem),

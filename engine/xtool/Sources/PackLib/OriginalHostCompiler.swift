@@ -247,7 +247,7 @@ public struct OriginalHostCompiler: Sendable {
             }
         }
         compileArgs += request.extraSwiftFlags
-        if forceDebugInfo && !compileArgs.contains("-g") {
+        if forceDebugInfo && !hasDriverDebugInfoFlag(compileArgs) {
             compileArgs.append("-g")
         }
         compileArgs += ["-whole-module-optimization", "-emit-object"]
@@ -268,9 +268,55 @@ public struct OriginalHostCompiler: Sendable {
             linkArgs += ["-resource-dir", swiftResourcesPath]
         }
         linkArgs += frameworkAndLinkerFlags(for: request, sdkRoot: sdkRoot)
-        linkArgs += request.extraSwiftFlags + request.extraLinkerFlags.flatMap { ["-Xlinker", $0] }
+        // a driver -g here would plan a dsymutil step after the link (no dsymutil on Linux runners:
+        // "unableToFind(tool: dsymutil)"); the objects already carry their debug info, and release dSYMs are made
+        // by ReleaseSymbols from the linked executable
+        linkArgs += removingDriverDebugInfoFlags(request.extraSwiftFlags)
+        linkArgs += request.extraLinkerFlags.flatMap { ["-Xlinker", $0] }
         linkArgs += objects.map(\.path) + ["-o", request.outputExecutableURL.path]
         return linkArgs
+    }
+
+    /// swiftc options whose next argument is a value passed through (never a driver flag of its own).
+    static let passThroughOptions: Set<String> = [
+        "-Xfrontend", "-Xcc", "-Xlinker", "-Xclang-linker", "-Xllvm", "-Xswiftc",
+    ]
+
+    /// Driver flags that ask for debug info (and so, when linking, a dsymutil step).
+    static func isDriverDebugInfoFlag(_ arg: String) -> Bool {
+        arg == "-g" || arg == "-gline-tables-only" || arg == "-gdwarf-types"
+    }
+
+    /// Whether `args` already asks the driver for debug info, not counting values of -Xfrontend / -Xcc / ...
+    static func hasDriverDebugInfoFlag(_ args: [String]) -> Bool {
+        var index = 0
+        while index < args.count {
+            if passThroughOptions.contains(args[index]) {
+                index += 2
+                continue
+            }
+            if isDriverDebugInfoFlag(args[index]) { return true }
+            index += 1
+        }
+        return false
+    }
+
+    /// `args` without driver debug-info flags; values of -Xfrontend / -Xcc / ... are kept as they are.
+    static func removingDriverDebugInfoFlags(_ args: [String]) -> [String] {
+        var out: [String] = []
+        var index = 0
+        while index < args.count {
+            let arg = args[index]
+            if passThroughOptions.contains(arg) {
+                out.append(arg)
+                if index + 1 < args.count { out.append(args[index + 1]) }
+                index += 2
+                continue
+            }
+            if !isDriverDebugInfoFlag(arg) { out.append(arg) }
+            index += 1
+        }
+        return out
     }
 
     public static func buildClangLinkArguments(

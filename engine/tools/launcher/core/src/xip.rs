@@ -49,7 +49,9 @@ fn member<'a>(mut r: impl Read + 'a, names: &[&'static str]) -> Result<(&'static
     ensure!(&h[..4] == b"xar!", "not a .xip / .pkg (xar) archive");
     let hsize = u16::from_be_bytes([h[4], h[5]]) as u64;
     skip(&mut r, hsize.saturating_sub(28))?;
-    let mut toc = vec![0u8; u64::from_be_bytes(h[8..16].try_into()?) as usize];
+    let toc_len = u64::from_be_bytes(h[8..16].try_into()?);
+    ensure!(toc_len <= 64 << 20, "the table of contents ({toc_len} bytes) is too large");
+    let mut toc = vec![0u8; toc_len as usize];
     r.read_exact(&mut toc)?;
     let mut xml = String::new();
     flate2::read::ZlibDecoder::new(&toc[..]).read_to_string(&mut xml).context("the table of contents doesn't decompress")?;
@@ -214,12 +216,12 @@ pub fn siri_ssu(xip: &Path, dest: &Path) -> Result<bool> {
     walk(xip, &mut |e, r| {
         let Some(rel) = e.name.strip_prefix(DIR).filter(|r| r.is_empty() || r.starts_with('/')) else { return Ok(true) };
         found = true;
-        let to = dest.join(rel.trim_start_matches('/'));
+        let to = crate::safepath::join(dest, rel.trim_start_matches('/'))?;
         match e.mode & 0o170000 {
             0o040000 => std::fs::create_dir_all(&to)?,
             0o100000 => {
-                std::fs::create_dir_all(to.parent().unwrap())?;
-                std::io::copy(r, &mut std::fs::File::create(&to)?)?;
+                crate::safepath::create_parent(&to)?;
+                std::io::copy(r, &mut crate::safepath::create_file(&to)?)?;
             }
             _ => {}
         }

@@ -632,12 +632,13 @@ extension BundleAssembler {
         return true
     }
 
-    private static func verifyNoEscapingSymlinks(inside target: URL, allowedRoot: URL) throws {
+    static func verifyNoEscapingSymlinks(inside target: URL, allowedRoot: URL) throws {
         let fm = FileManager.default
         let rootPath = allowedRoot.resolvingSymlinksInPath().path
         let checkURL: (URL) throws -> Void = { candidate in
             let resolved = candidate.resolvingSymlinksInPath().path
-            guard resolved == rootPath || resolved.hasPrefix(rootPath + "/") else {
+            guard isInside(resolved, root: rootPath),
+                  try symlinkChainStaysInside(candidate, root: rootPath) else {
                 throw StringError("Staged symlink '\(candidate.lastPathComponent)' escapes bundle root.")
             }
         }
@@ -652,6 +653,31 @@ extension BundleAssembler {
                 }
             }
         }
+    }
+
+    private static func isInside(_ path: String, root: String) -> Bool {
+        path == root || path.hasPrefix(root + "/")
+    }
+
+    /// Follows `url`'s symlink chain by hand: `resolvingSymlinksInPath` leaves a dangling link (or one whose target
+    /// is made later) as it is, inside the root, even when it points out of it. Each hop's target is taken
+    /// lexically against its folder (itself resolved) and must stay inside `root`; a chain of 40 hops is a loop.
+    static func symlinkChainStaysInside(_ url: URL, root: String) throws -> Bool {
+        let fm = FileManager.default
+        var current = url
+        for _ in 0..<40 {
+            guard (try? current.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true else {
+                return true
+            }
+            let destination = try fm.destinationOfSymbolicLink(atPath: current.path)
+            let folder = current.deletingLastPathComponent().resolvingSymlinksInPath()
+            let next = (destination.hasPrefix("/")
+                ? URL(fileURLWithPath: destination)
+                : folder.appendingPathComponent(destination)).standardizedFileURL
+            guard isInside(next.path, root: root) else { return false }
+            current = next
+        }
+        return false
     }
 
     public static func validateRelativeDestination(_ path: String) throws -> String {

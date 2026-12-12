@@ -98,6 +98,7 @@ pub mod repath;
 pub mod rtdelete;
 pub mod runtimefetch;
 pub mod rundir;
+pub mod safepath;
 pub mod saved;
 /// x86sim test: XCTest / XCUITest / Swift Testing runs in a device, as xcodebuild test-without-building; the .xcresult
 pub mod xctest;

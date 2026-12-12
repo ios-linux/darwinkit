@@ -206,6 +206,20 @@ struct RemediationWaveTests {
             #expect(URL(fileURLWithPath: dsym).lastPathComponent == "llvm-dsymutil-18")
             #expect(try SwiftExportPackager.librarianToolsDirectory(
                 destination: destination, stagingDir: root.appending(path: "stage2"), environment: ["PATH": ""]) == nil)
+            // ubuntu-24.04's llvm-18 package installs only `dsymutil-18`: found too, by both lookups
+            let ubuntu = root.appending(path: "ubuntu-bin", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: ubuntu, withIntermediateDirectories: true)
+            for name in ["llvm-libtool-darwin-18", "dsymutil-18"] {
+                let file = ubuntu.appending(path: name)
+                try Data("#!/bin/sh\n".utf8).write(to: file)
+                try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+            }
+            #expect(ReleaseSymbols.tool(for: destination, environment: ["PATH": ubuntu.path])?.lastPathComponent == "dsymutil-18")
+            #expect(ReleaseSymbols.tool(for: destination, environment: ["PATH": ""]) == nil)
+            let ubuntuTools = try #require(try SwiftExportPackager.librarianToolsDirectory(
+                destination: destination, stagingDir: root.appending(path: "stage3"), environment: ["PATH": ubuntu.path]))
+            let ubuntuDsym = try FileManager.default.destinationOfSymbolicLink(atPath: ubuntuTools.appending(path: "dsymutil").path)
+            #expect(URL(fileURLWithPath: ubuntuDsym).lastPathComponent == "dsymutil-18")
         }
         let plan = GradleFrameworkProducer.buildInvocationArguments(
             config: fw, destination: destination, configuration: .debug, projectRoot: root
@@ -347,6 +361,35 @@ struct RemediationWaveTests {
 
     @Test func sdkBuilderPinsForkedOpenAppleMacrosVersion() {
         #expect(SDKBuilder.oamVersion == "1.5.0-x86sim.4")
+        // every tarball SDKBuilder downloads has a SHA-256 pin
+        for arch in ["x86_64", "aarch64"] {
+            for name in ["toolset-\(arch).tar.gz", "OpenAppleMacrosServer-\(arch).tar.gz"] {
+                let pin = SDKBuilder.tarballSHA256[name]
+                #expect(pin?.count == 64 && pin?.allSatisfy(\.isHexDigit) == true, "\(name)")
+            }
+        }
+    }
+
+    @Test func bundleSymlinkChecksFollowDanglingLinksByHand() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "xtool-dangling-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appending(path: "App.app", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let rootPath = app.resolvingSymlinksInPath().path
+        // a dangling link out of the bundle: resolvingSymlinksInPath alone leaves it looking inside
+        let out = app.appending(path: "out")
+        try FileManager.default.createSymbolicLink(atPath: out.path, withDestinationPath: "/nonexistent-\(UUID().uuidString)/x")
+        #expect(try !BundleAssembler.symlinkChainStaysInside(out, root: rootPath))
+        let up = app.appending(path: "up")
+        try FileManager.default.createSymbolicLink(atPath: up.path, withDestinationPath: "../missing")
+        #expect(try !BundleAssembler.symlinkChainStaysInside(up, root: rootPath))
+        let inside = app.appending(path: "in")
+        try FileManager.default.createSymbolicLink(atPath: inside.path, withDestinationPath: "later/file")
+        #expect(try BundleAssembler.symlinkChainStaysInside(inside, root: rootPath))
+        #expect(throws: (any Error).self) {
+            try BundleAssembler.verifyNoEscapingSymlinks(inside: app, allowedRoot: app)
+        }
     }
 
     @Test func signCommandVerifiesAdHocMachOAndDMGSignatures() throws {

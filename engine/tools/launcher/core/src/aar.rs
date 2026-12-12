@@ -8,7 +8,7 @@
 //! 'M' metadata.
 use anyhow::{bail, Context, Result};
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::Path;
 
 pub struct Entry {
     pub typ: u8,
@@ -76,6 +76,9 @@ fn entry(r: &mut dyn Read) -> Result<Option<Entry>> {
     Ok(Some(e))
 }
 
+/// The largest pbzx chunk taken, stored or unpacked (Apple's are 16 MiB)
+const MAX_PBZX_CHUNK: u64 = 64 << 20;
+
 /// A pbzx stream (magic, u64 BE chunk size, then chunks: u64 BE size, u64 BE stored size, xz data or the raw bytes
 /// when it is not xz) read forward
 pub(crate) struct Pbzx<R: Read> {
@@ -104,11 +107,17 @@ impl<R: Read> Read for Pbzx<R> {
             }
             self.r.read_exact(&mut hd[1..])?;
             let (size, stored) = (u64::from_be_bytes(hd[..8].try_into().unwrap_or_default()), u64::from_be_bytes(hd[8..].try_into().unwrap_or_default()));
+            if size > MAX_PBZX_CHUNK || stored > MAX_PBZX_CHUNK {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("pbzx chunk of {size} / {stored} bytes is too large")));
+            }
             let mut chunk = vec![0u8; stored as usize];
             self.r.read_exact(&mut chunk)?;
             self.buf = if chunk.starts_with(b"\xfd7zXZ\0") {
                 let mut d = Vec::with_capacity(size as usize);
-                liblzma::read::XzDecoder::new(&chunk[..]).read_to_end(&mut d)?;
+                liblzma::read::XzDecoder::new(&chunk[..]).take(size + 1).read_to_end(&mut d)?;
+                if d.len() as u64 != size {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("pbzx chunk unpacks to {} bytes, not {size}", d.len())));
+                }
                 d
             } else {
                 chunk
@@ -141,13 +150,12 @@ pub fn walk(r: &mut dyn Read, out: Option<&Path>, seen: &mut dyn FnMut(&Entry), 
                 walk(&mut Pbzx::new(&mut blob)?, out, seen, wrote)?;
                 std::io::copy(&mut blob, &mut std::io::sink())?;
             } else if let (Some(out), b'F', "DAT") = (out, e.typ, key.as_str()) {
-                let rel = Path::new(&e.path);
-                if rel.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir)) {
-                    bail!("unsafe path {:?}", e.path);
+                let dst = crate::safepath::join(out, &e.path)?;
+                if dst == out {
+                    bail!("a file entry without a path");
                 }
-                let dst = out.join(rel);
-                std::fs::create_dir_all(dst.parent().unwrap_or(out))?;
-                let n = std::io::copy(&mut blob, &mut std::fs::File::create(&dst)?)?;
+                crate::safepath::create_parent(&dst)?;
+                let n = std::io::copy(&mut blob, &mut crate::safepath::create_file(&dst)?)?;
                 if n != *size {
                     bail!("truncated archive");
                 }
@@ -157,7 +165,7 @@ pub fn walk(r: &mut dyn Read, out: Option<&Path>, seen: &mut dyn FnMut(&Entry), 
             }
         }
         if let (Some(out), b'D', false) = (out, e.typ, e.path.is_empty()) {
-            std::fs::create_dir_all(out.join(&e.path))?;
+            std::fs::create_dir_all(crate::safepath::join(out, &e.path)?)?;
         }
     }
     Ok(())

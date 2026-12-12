@@ -1,7 +1,7 @@
 //! Apple's own simulator parts the phones run (SimulatorHID, CoreSimulatorBridge, ...): taken from the user's
 //! Xcode.xip (`extract`, read as a stream by xip.rs) into `$XDG_DATA_HOME/x86sim/applesim` (X86SIM_APPLESIM
 //! overrides), never committed or shipped. The boot checks them (`problem`).
-use anyhow::{bail, Result};
+use anyhow::{bail, ensure, Result};
 use serde::Serialize;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
@@ -137,18 +137,19 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
             if rel == "version.plist" {
                 version = Some(plist::from_bytes(&crate::xip::read_all(r)?)?);
             } else if rel.starts_with("Platforms/") {
-                let p = root.join(rel);
+                let p = crate::safepath::join(root, rel)?;
                 match e.mode & 0o170000 {
                     0o040000 => std::fs::create_dir_all(&p)?,
                     0o120000 => {
-                        std::fs::create_dir_all(p.parent().unwrap_or(root))?;
+                        crate::safepath::create_parent(&p)?;
                         if std::fs::symlink_metadata(&p).is_err() {
+                            ensure!(e.size <= 4096, "link {rel} has a {}-byte target", e.size);
                             std::os::unix::fs::symlink(std::ffi::OsString::from_vec(crate::xip::read_all(r)?), &p)?;
                         }
                     }
                     0o100000 => {
-                        std::fs::create_dir_all(p.parent().unwrap_or(root))?;
-                        std::io::copy(r, &mut std::fs::File::create(&p)?)?;
+                        crate::safepath::create_parent(&p)?;
+                        std::io::copy(r, &mut crate::safepath::create_file(&p)?)?;
                         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(e.mode & 0o777))?;
                         files += 1;
                     }

@@ -151,7 +151,10 @@ cp "$X/build/release/x86sim.desktop" "$A/usr/share/applications/"
 ln -s x86sim.png "$A/.DirIcon"
 
 echo "== pack"
-fetch https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage appimagetool.AppImage "${APPIMAGETOOL_SHA:-}"
+# appimagetool 1.9.1, pinned by hash (APPIMAGETOOL_URL / APPIMAGETOOL_SHA override both together)
+fetch "${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage}" \
+	appimagetool-1.9.1.AppImage "${APPIMAGETOOL_SHA:-ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0}"
+cp "$DL/appimagetool-1.9.1.AppImage" "$DL/appimagetool.AppImage"
 chmod +x "$DL/appimagetool.AppImage"
 NAME=$APPIMAGE_PREFIX-$VERSION-x86_64.AppImage
 rm -f "$OUT/$NAME" "$OUT/$NAME.zsync"
