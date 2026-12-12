@@ -94,34 +94,37 @@ else
     echo "Error: '$SRC_PATH' does not look like a full Xcode.app (missing Contents/Developer/Platforms or Swift toolchain resources)." >&2
     exit 1
   fi
-  echo "Staging unified slim SDK (iPhoneOS + iPhoneSimulator + MacOSX + Swift resources)..."
-  mkdir -p "$STAGE_DIR/Contents/Developer/Platforms" \
-           "$STAGE_DIR/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib"
-  cp -a "$DEV/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift" \
-        "$STAGE_DIR/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift"
-  if [[ -d "$DEV/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift_static" ]]; then
-    cp -a "$DEV/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift_static" \
-          "$STAGE_DIR/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift_static"
+  echo "Staging unified slim SDK (iPhoneOS + iPhoneSimulator + MacOSX [+ watchOS] + Swift/clang resources)..."
+  # The same subset as `xtool sdk install --slim` keeps (engine/xtool SDKBuilder's SDKEntry.wanted): the toolchain's
+  # swift, swift_static and clang resources (usr/lib/swift/clang links into usr/lib/clang: xtool replaces its
+  # include/ with the host Swift's headers), and per platform its Info.plist, Library/Application Support (#27's
+  # MessagesApplicationExtensionStub), and Developer/{SDKs, Library/Frameworks, Library/PrivateFrameworks,
+  # Library/Xcode/Agents, usr/lib}.
+  copy_if() {  # <relative path under Contents/Developer>
+    local rel=$1
+    [[ -e "$DEV/$rel" || -L "$DEV/$rel" ]] || return 0
+    mkdir -p "$(dirname "$STAGE_DIR/Contents/Developer/$rel")"
+    cp -a "$DEV/$rel" "$STAGE_DIR/Contents/Developer/$rel"
+  }
+  for lib in swift swift_static clang; do
+    copy_if "Toolchains/XcodeDefault.xctoolchain/usr/lib/$lib"
+  done
+  if [[ ! -e "$STAGE_DIR/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/clang/include" ]]; then
+    echo "Error: the staged usr/lib/swift/clang/include does not resolve (no usr/lib/clang in '$SRC_PATH'?)" >&2
+    exit 1
   fi
-  for plat in iPhoneOS iPhoneSimulator MacOSX; do
-    pdir="$DEV/Platforms/${plat}.platform"
-    if [[ ! -d "$pdir/Developer/SDKs" ]]; then
-      echo "Error: missing platform SDKs at $pdir/Developer/SDKs" >&2
-      exit 1
+  for plat in iPhoneOS iPhoneSimulator MacOSX WatchOS WatchSimulator; do
+    pdir="Platforms/${plat}.platform"
+    if [[ ! -d "$DEV/$pdir/Developer/SDKs" ]]; then
+      case "$plat" in
+        Watch*) continue ;;
+        *) echo "Error: missing platform SDKs at $DEV/$pdir/Developer/SDKs" >&2; exit 1 ;;
+      esac
     fi
-    mkdir -p "$STAGE_DIR/Contents/Developer/Platforms/${plat}.platform/Developer"
-    if [[ -f "$pdir/Info.plist" ]]; then
-      cp -a "$pdir/Info.plist" "$STAGE_DIR/Contents/Developer/Platforms/${plat}.platform/Info.plist"
-    fi
-    cp -a "$pdir/Developer/SDKs" "$STAGE_DIR/Contents/Developer/Platforms/${plat}.platform/Developer/SDKs"
-    if [[ -d "$pdir/Developer/usr/lib" ]]; then
-      mkdir -p "$STAGE_DIR/Contents/Developer/Platforms/${plat}.platform/Developer/usr"
-      cp -a "$pdir/Developer/usr/lib" "$STAGE_DIR/Contents/Developer/Platforms/${plat}.platform/Developer/usr/lib"
-    fi
-    if [[ -d "$pdir/Developer/Library/Frameworks" ]]; then
-      mkdir -p "$STAGE_DIR/Contents/Developer/Platforms/${plat}.platform/Developer/Library"
-      cp -a "$pdir/Developer/Library/Frameworks" "$STAGE_DIR/Contents/Developer/Platforms/${plat}.platform/Developer/Library/Frameworks"
-    fi
+    for rel in Info.plist "Library/Application Support" Developer/SDKs Developer/Library/Frameworks \
+      Developer/Library/PrivateFrameworks Developer/Library/Xcode/Agents Developer/usr/lib; do
+      copy_if "$pdir/$rel"
+    done
   done
 fi
 
