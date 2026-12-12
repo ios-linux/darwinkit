@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       shims:
-        description: space-separated targets of engine/build/mac-build-arm64-shims.sh
+        description: space-separated targets of engine/build/mac-build-arm64-shims.sh (each built on its own)
         type: string
         default: openurl
 permissions: {}
@@ -60,7 +60,16 @@ jobs:
             [[ "$t" =~ ^[a-z0-9]+$ ]] || { echo "::error::bad shim name '$t'"; exit 1; }
           done
           clang --version | head -1; ld64.lld --version | head -1
-          bash engine/build/mac-build-arm64-shims.sh "${targets[@]}"
+          failed=()
+          for t in "${targets[@]}"; do
+            echo "::group::$t"
+            bash engine/build/mac-build-arm64-shims.sh "$t" || failed+=("$t")
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            echo "::warning::not built (committed files left as they were): ${failed[*]}"
+            echo "not built: ${failed[*]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
           git status --short engine/host engine/tests | tee "$RUNNER_TEMP/changed.txt"
           mkdir -p "$RUNNER_TEMP/guest-shims"
           git diff --name-only engine/host engine/tests | while read -r f; do
