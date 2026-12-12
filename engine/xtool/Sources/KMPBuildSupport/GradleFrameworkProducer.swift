@@ -304,6 +304,30 @@ public struct GradleFrameworkProducer: Sendable {
         return result
     }
 
+    /// The variables of an Xcode build phase that Kotlin's Xcode integration reads (XcodeEnvironment): without
+    /// CONFIGURATION, SDK_NAME + ARCHS and TARGET_BUILD_DIR + FRAMEWORKS_FOLDER_PATH, Kotlin 2.5 registers none of
+    /// Swift Export's per-target tasks (`Cannot locate tasks that match ':shared:iosSimulatorArm64DebugGenerateSPMPackage'`).
+    static func swiftExportXcodeEnvironment(
+        destination: AppleBuildDestination,
+        configuration: BuildConfiguration,
+        buildDirectory: URL
+    ) -> [String: String] {
+        let configTitle = configuration == .release ? "Release" : "Debug"
+        let products = buildDirectory.appendingPathComponent("\(configTitle)-\(destination.platform.toolchainPlatformDir)", isDirectory: true)
+        return [
+            "CONFIGURATION": configTitle,
+            "SDK_NAME": destination.platform.toolchainPlatformDir,
+            "PLATFORM_NAME": destination.platform.toolchainPlatformDir,
+            "ARCHS": destination.architecture,
+            "BUILT_PRODUCTS_DIR": products.path,
+            "TARGET_BUILD_DIR": products.path,
+            "FRAMEWORKS_FOLDER_PATH": "Frameworks",
+            "DEPLOYMENT_TARGET_SETTING_NAME": "IPHONEOS_DEPLOYMENT_TARGET",
+            "IPHONEOS_DEPLOYMENT_TARGET": destination.minimumOS,
+            "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
+        ]
+    }
+
     static func runGradleInvocation(
         wrapperURL: URL,
         arguments: [String],
@@ -608,13 +632,24 @@ extension GradleFrameworkProducer {
                 projectRoot: projectRoot
             )
             let retryTransient = config.retryTransientRepoFailures == true
+            // Kotlin 2.5 registers <target><Config>GenerateSPMPackage and the Swift Export binary only for the
+            // destination Xcode's environment names (#41); the producer's gradleEnv overrides these defaults.
+            var environment: [Environment.Key: String?] = [:]
+            for (name, value) in Self.swiftExportXcodeEnvironment(
+                destination: destination,
+                configuration: configuration,
+                buildDirectory: workingDirectory.appendingPathComponent(".build/xtool-swift-export/xcode", isDirectory: true)
+            ) {
+                if let key = Environment.Key(rawValue: name) { environment[key] = value }
+            }
+            environment.merge(try Self.gradleEnvironment(config, destination: destination, configuration: configuration)) { _, user in user }
             for args in invocations {
                 try await Self.runGradleInvocation(
                     wrapperURL: wrapperURL,
                     arguments: args,
                     projectRoot: projectRoot,
                     retryTransient: retryTransient,
-                    extraEnvironment: try Self.gradleEnvironment(config, destination: destination, configuration: configuration)
+                    extraEnvironment: environment
                 )
             }
         }

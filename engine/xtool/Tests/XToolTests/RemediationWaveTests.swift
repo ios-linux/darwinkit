@@ -176,6 +176,15 @@ struct RemediationWaveTests {
         #expect(throws: (any Error).self) { try GradleFrameworkProducer.gradleEnvironment(bad) }
 
         let destination = try AppleBuildDestination.resolve(triple: "arm64-apple-ios-simulator", minimumOS: "18.0")
+        // Kotlin 2.5 registers the per-target Swift Export tasks only under an Xcode build phase's variables
+        let xcodeEnv = GradleFrameworkProducer.swiftExportXcodeEnvironment(
+            destination: destination, configuration: .debug, buildDirectory: URL(fileURLWithPath: "/w/.build/x"))
+        #expect(xcodeEnv["CONFIGURATION"] == "Debug")
+        #expect(xcodeEnv["SDK_NAME"] == "iphonesimulator")
+        #expect(xcodeEnv["ARCHS"] == "arm64")
+        #expect(xcodeEnv["TARGET_BUILD_DIR"] == "/w/.build/x/Debug-iphonesimulator")
+        #expect(xcodeEnv["FRAMEWORKS_FOLDER_PATH"] == "Frameworks")
+        #expect(xcodeEnv["IPHONEOS_DEPLOYMENT_TARGET"] == "18.0")
         let root = FileManager.default.temporaryDirectory
             .appending(path: "xtool-spm-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }

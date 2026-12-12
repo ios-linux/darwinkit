@@ -93,11 +93,12 @@ def objc_classnames(path):
     return names
 
 
-def symbols(path):
+def symbols(path, flag="--defined-only"):
+    """Defined symbols (local ones too: ld64.lld -dead_strip may demote ObjC class symbols of an executable),
+    or with flag="--undefined-only" the symbols the binary imports from its dylibs/frameworks."""
     for nm in ("llvm-nm-18", "llvm-nm", "nm"):
         try:
-            # every defined symbol: ld64.lld -dead_strip may demote ObjC class symbols of an executable to local
-            out = subprocess.run([nm, "--defined-only", str(path)], capture_output=True, text=True, check=True).stdout
+            out = subprocess.run([nm, flag, str(path)], capture_output=True, text=True, check=True).stdout
             return {line.split()[-1] for line in out.splitlines() if line.split()}
         except (OSError, subprocess.CalledProcessError):
             continue
@@ -171,7 +172,8 @@ def original_host(app):
     sim_executable("#20 host", exe)
     syms = symbols(exe)
     check("#20 Objective-C pass compiled with header search", any(s.endswith("_OBJC_CLASS_$_DKBridge") for s in syms))
-    check("#20 Swift + bridging PCH linked against the prebuilt framework", "_vendor_answer" in syms)
+    # vendor_answer lives in the embedded Vendor.framework: the host imports it (undefined, bound by dyld)
+    check("#20 Swift + bridging PCH linked against the prebuilt framework", "_vendor_answer" in symbols(exe, "--undefined-only"))
     sim_executable("#20 embedded prebuilt framework", app / "Frameworks/Vendor.framework/Vendor", filetype=6)
 
 

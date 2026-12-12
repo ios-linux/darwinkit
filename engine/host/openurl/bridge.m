@@ -9,6 +9,12 @@
 // NSKeyedArchiver secure archive, CoreSimulatorUtilities' sim_securelyArchivedDataWithRootObject:), then NDR, then the
 // strings (0x800 bytes each, zero filled), then the ints and the OOL's count. A reply: a plain error (0x24: RetCode at
 // 0x20) or complex with N OOL descriptors (archives), NDR, ints, and the descriptors' counts. Reply id = request + 100.
+//
+// Xcode 26's Bridge (CoreSimulator 1051.55, Xcode 26.6) has the same routines without four of Xcode 27's: no
+// install_app_with_info (1004), send_signal, app_icon, set_dynamic_island_suppressed (1048-1050), so every routine from
+// uninstall_app on is one id lower (1005-1047 -> 1004-1046), and get_ca_debug_option / is_os_feature_enabled answer a
+// 32-bit value (reply 0x28). bridgeTable() tells them apart once per process (from the MIG tables' argument counts and
+// reply sizes; a request the other table's routine does not take is refused by MIG's size check, MIG_BAD_ARGUMENTS).
 #include <mach/mach.h>
 #include <TargetConditionals.h>
 
@@ -104,11 +110,33 @@ static NSSet* archiveClasses(void) {
 		NSDate.class, NSURL.class, NSSet.class, NSNull.class, nil];
 }
 
+static NSDictionary* bridgeCall(NSDictionary* q);
+
+// 27: Xcode 27's routine ids (the table above); 26: Xcode 26's (one lower from 1005, four routines missing); 0: not
+// known yet. darwin_notification_get_state ("s" -> q) is 1009 in Xcode 27; in Xcode 26, 1009 is icloud_sync, which
+// takes no arguments, so MIG refuses the probe's size there (MIG_BAD_ARGUMENTS) before running anything.
+static int bridgeTable(void) {
+	static int table;
+	if (table) return table;
+	NSDictionary* r = bridgeCall(@{ @"routine": @"darwin_notification_get_state", @"strings": @[ @"com.apple.x86sim.bridge-probe" ],
+		@"raw_id": @1009, @"timeout": @15 });
+	// an answer settles it (whatever the notification's state); no answer (the Bridge not up yet) asks again next time
+	if ([r[@"ok"] boolValue]) table = [r[@"kr"] intValue] == -304 /* MIG_BAD_ARGUMENTS */ ? 26 : 27;
+	return table ?: 27;
+}
+
 static NSDictionary* bridgeCall(NSDictionary* q) {
 	const struct routine* r = NULL;
 	for (size_t i = 0; i < sizeof routines / sizeof routines[0]; i++)
 		if ([q[@"routine"] isEqual:@(routines[i].name)]) r = &routines[i];
 	if (!r) return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"no routine %@", q[@"routine"]] };
+	int msgid = r->id;
+	if (q[@"raw_id"]) msgid = [q[@"raw_id"] intValue];
+	else if (bridgeTable() == 26) {
+		if (r->id == 1004 || r->id >= 1048)
+			return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"this CoreSimulatorBridge (Xcode 26) has no %s", r->name] };
+		if (r->id >= 1005) msgid = r->id - 1;
+	}
 	mach_port_t port = MACH_PORT_NULL;
 	kern_return_t kr = bootstrap_look_up(bootstrap_port, "com.apple.CoreSimulator.host_support", &port);
 	if (kr) return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"no CoreSimulatorBridge (look up: %d)", kr] };
@@ -156,7 +184,7 @@ static NSDictionary* bridgeCall(NSDictionary* q) {
 	h->msgh_size = (mach_msg_size_t)size;
 	h->msgh_remote_port = port;
 	h->msgh_local_port = reply;
-	h->msgh_id = r->id;
+	h->msgh_id = msgid;
 	const int timeout_ms = q[@"timeout"] ? [q[@"timeout"] intValue] * 1000 : 120000;
 	kr = br_mach_msg(h, MACH_SEND_MSG | MACH_RCV_MSG | MACH_RCV_TIMEOUT, (mach_msg_size_t)size, (mach_msg_size_t)cap, reply, timeout_ms, MACH_PORT_NULL);
 	if (kr != MACH_MSG_SUCCESS) {
@@ -172,7 +200,9 @@ static NSDictionary* bridgeCall(NSDictionary* q) {
 	out[@"reply_id"] = @(rh->msgh_id);
 	if (!(rh->msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
 		out[@"kr"] = @(*(int32_t*)(p + 0x20));
+		// a u64 after RetCode (Xcode 27), or a 32-bit value (Xcode 26's get_ca_debug_option / is_os_feature_enabled)
 		if (strchr(r->out, 'q') && rh->msgh_size >= 0x2c) out[@"ints"] = @[ @(*(uint64_t*)(p + 0x24)) ];
+		else if (strchr(r->out, 'q') && rh->msgh_size >= 0x28) out[@"ints"] = @[ @(*(uint32_t*)(p + 0x24)) ];
 		free(m);
 		return out;
 	}
