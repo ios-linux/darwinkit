@@ -11,7 +11,7 @@ Replace the repository name in every `uses:` line:
 
 ```diff
 -      - uses: ios-linux/ios-on-linux/actions/setup-toolchain@main
-+      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.0.0
++      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.0.1
 ```
 
 The same swap works for `actions/setup-apple-sdk`, `actions/package-macos`, `actions/notarize-macos` and the reusable
@@ -26,8 +26,8 @@ grep -rl 'ios-linux/ios-on-linux/' .github | xargs sed -i 's#ios-linux/ios-on-li
 
 | | ios-on-linux | darwinkit |
 |---|---|---|
-| Release | `xtool-280c93a8c` + `v0.11.0-wave-l.3` (two AppImages) | `v1.0.0`: one AppImage, `darwinkit-1.0.0-x86_64.AppImage` |
-| SHA-256 | two pins | `6fc6c09bea136e83e173c6b023022d83d59daad218a48d52130853ddb22e6131` |
+| Release | `xtool-280c93a8c` + `v0.11.0-wave-l.3` (two AppImages) | `v1.0.1`: one AppImage, `darwinkit-1.0.1-x86_64.AppImage` |
+| SHA-256 | two pins | `4800b432c395f44a826f5f2864220ff3e768dd9bb699163dc1a9bd0ba07cfe9e` |
 | `install_xtool: 'true'` | downloads `xtool-x86_64.AppImage`, puts its `usr/lib` on `LD_LIBRARY_PATH`, wraps `git`/`curl` | an `xtool` shim that runs `AppRun xtool` from the darwinkit AppImage; `LD_LIBRARY_PATH` untouched |
 | `install_x86sim: 'true'` | downloads the x86sim AppImage | the same darwinkit AppImage (extracted once for both) |
 | Bug reports | `ios-linux/ios-on-linux/issues` | `ios-linux/darwinkit/issues` |

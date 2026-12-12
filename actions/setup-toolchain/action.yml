@@ -29,15 +29,15 @@ inputs:
   darwinkit_release_url:
     description: Base URL of the darwinkit release (the unified AppImage + SHA256SUMS)
     required: false
-    default: https://github.com/ios-linux/darwinkit/releases/download/v1.0.0
+    default: https://github.com/ios-linux/darwinkit/releases/download/v1.0.1
   darwinkit_appimage_name:
     description: File name of the unified darwinkit AppImage (x86Sim engine + xtool)
     required: false
-    default: darwinkit-1.0.0-x86_64.AppImage
+    default: darwinkit-1.0.1-x86_64.AppImage
   darwinkit_sha256:
     description: Expected SHA-256 digest of the darwinkit AppImage
     required: false
-    default: 6fc6c09bea136e83e173c6b023022d83d59daad218a48d52130853ddb22e6131
+    default: 4800b432c395f44a826f5f2864220ff3e768dd9bb699163dc1a9bd0ba07cfe9e
   xtool_release_url:
     description: Deprecated (ios-on-linux). xtool ships inside the darwinkit AppImage; a value only produces a warning.
     required: false

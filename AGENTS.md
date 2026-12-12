@@ -30,7 +30,7 @@ This repository is the **general-purpose platform and agent operating guide** fo
    - ALL forks, PRs, releases, and bug reports stay strictly inside `ios-linux/*` (file all consumer toolchain bug reports ONLY at `https://github.com/ios-linux/darwinkit/issues`).
    - NEVER file issues, comment, or push branches to external upstream repositories such as `xtool-org/xtool`.
 3. **Public Zero-Auth Toolchain Distribution:**
-   - External repositories MUST pull the pinned unified darwinkit AppImage (`v1.0.0`, `darwinkit-1.0.0-x86_64.AppImage`, SHA-256 `6fc6c09bea136e83e173c6b023022d83d59daad218a48d52130853ddb22e6131`) from public GitHub Releases on `ios-linux/darwinkit` with cryptographic `SHA256SUMS` verification (the legacy standalone `xtool-280c93a8c` / `v0.11.0-wave-l.3` AppImages exist only on the frozen `ios-linux/ios-on-linux` and are superseded) — NEVER depend on org-private `ghcr.io/ios-linux/qualification-*-ci` packages in external workflows.
+   - External repositories MUST pull the pinned unified darwinkit AppImage (`v1.0.1`, `darwinkit-1.0.1-x86_64.AppImage`, SHA-256 `4800b432c395f44a826f5f2864220ff3e768dd9bb699163dc1a9bd0ba07cfe9e`) from public GitHub Releases on `ios-linux/darwinkit` with cryptographic `SHA256SUMS` verification (the legacy standalone `xtool-280c93a8c` / `v0.11.0-wave-l.3` AppImages exist only on the frozen `ios-linux/ios-on-linux` and are superseded) — NEVER depend on org-private `ghcr.io/ios-linux/qualification-*-ci` packages in external workflows.
 4. **Honest Evidence & Licensing Hygiene:**
    - NEVER commit or redistribute proprietary Apple SDK headers, Xcode archives, signing certificates, or private repository credentials.
    - NEVER claim a macOS-runner build as Linux-runner `ios-on-linux` qualification evidence.

@@ -1,5 +1,50 @@
 # Changelog
 
+## v1.0.1 — fixes from the v1.0.0 review and ios-on-linux #16 / #17
+
+- **One AppImage** `darwinkit-1.0.1-x86_64.AppImage` (SHA-256 `4800b432c395f44a826f5f2864220ff3e768dd9bb699163dc1a9bd0ba07cfe9e`), built from `engine/` on
+  `ubuntu-24.04` (release runs [48998515726](https://github.com/ios-linux/darwinkit/actions/runs/48998515726) build, [48999211743](https://github.com/ios-linux/darwinkit/actions/runs/48999211743) draft). `actions/setup-toolchain` pins it.
+- **ios-on-linux #16:** `x86sim device delete NAME --stop` removes the overlay work folder in the AppImage's no-root
+  (user namespace) mode, and says what to run when it cannot. **#17:** an opt-in multicast DNS bridge
+  (`X86SIM_MDNS_WIRE`) shows the phones' Bonjour services on the LAN and the LAN's in the phones. See
+  [docs/XTOOL_ISSUES.md](docs/XTOOL_ISSUES.md) and [MIGRATION.md](MIGRATION.md).
+- **darwinkit issues #3–#5:**
+  - `setup-apple-sdk` finds SDKs 7 levels down an Xcode.app-rooted archive, and Xcode's versioned SDK symlinks.
+  - `scripts/create-slim-xcode-sdk.sh --macos-only` reads a real Xcode (its `MacOSX<ver>.sdk` is a symlink).
+  - Its full archive keeps what `xtool sdk install --slim` needs (`usr/lib/clang`, Application Support,
+    PrivateFrameworks, Agents, watchOS); without `usr/lib/clang`, xtool failed at `[Finalizing SDKs]`.
+  - `setup-toolchain` exports `DARWINKIT_REF`, which option-a's `check_bundle.py` / `qualify.sh` take in place of
+    `XTOOL_REF` / `SIM_REF`.
+  - `xtool sdk install` gets the runner image's `swiftc` when none is on `PATH`.
+- **Simulator input:** `indigohid` works out SimulatorHID's Xcode 26 digitizer layout and touch targets at start, so
+  a restarted `indigohid` that takes over the parked port routes touches correctly too. It reads the framework fully
+  and logs why it falls back. `openurl` for watchOS is rebuilt with the Xcode 26 MIG table.
+- **Archive and download hardening:**
+  - Members of Xcode.xip, Apple Archives and runtime images are written only below the extraction root and never
+    through a symlink.
+  - pbzx chunks and xar tables of contents are capped at 64 MiB.
+  - The gdmf temp folder is private, and 7-Zip's exit status is reported.
+  - xtool checks the SHA-256 of its toolset and OpenAppleMacros tarballs before unpacking them.
+  - appimagetool (1.9.1) and linuxdeploy (1-alpha-20251107-1) are pinned by SHA-256, and the job token no longer
+    goes into the xtool build container.
+- **xtool:**
+  - `dsymutil-N` (Ubuntu's LLVM package names) is found for release dSYMs and Swift Export debug archives.
+  - The bundle symlink check follows dangling links by hand.
+  - The original-host link step drops driver `-g`, so the driver plans no `dsymutil` step on Linux.
+- **Actions and workflows:**
+  - `setup-apple-sdk` finds xtool's `darwin.artifactbundle` where xtool installs it, and takes an unpacked Xcode
+    (`xcode_app`).
+  - New `actions/xtool-build-app` (the build step of `build-ios-linux.yml`). Without a Darwin Swift SDK it stops at
+    once with a clear error, instead of waiting for an Xcode.xip path on stdin.
+  - The reusable workflows check out their darwinkit helpers at a pinned ref (`darwinkit_ref`), not `main`.
+  - `.p12` passwords go through a file.
+  - `verify-build-ios-linux.yml` checks the iOS build path end to end.
+- **Docs:**
+  - `x86sim tool xcodebuild` replaces a command that does not exist.
+  - The legacy release links point at the frozen ios-on-linux.
+  - The examples pin `@v1.0.1`.
+  - The setup skill sends macOS Swift to `apple-clt` + `install_swift`.
+
 ## v1.0.0 — unified release
 
 First release of `ios-linux/darwinkit`, assembled from source snapshots (no legacy history) of
