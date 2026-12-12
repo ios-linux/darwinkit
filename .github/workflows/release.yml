@@ -17,10 +17,17 @@ on:
           actions/ and docs first; then publish it on the pinning commit: gh release edit TAG --target SHA --draft=false)
         type: boolean
         default: true
+      build_run:
+        description: >-
+          reuse the AppImage of an earlier release run of this repository's main branch (its darwinkit-appimage
+          artifact, built for this same tag) instead of building again
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
   build:
+    if: github.event_name == 'push' || inputs.build_run == ''
     permissions:
       contents: read
       packages: write
@@ -30,15 +37,30 @@ jobs:
 
   publish:
     needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.build_run != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
     steps:
+      - name: Check a reused build run
+        if: needs.build.result == 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]] || { echo "::error::build_run must be a run id"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq \
+            '(.path == ".github/workflows/release.yml") and (.head_branch == "main") and (.head_repository.full_name == .repository.full_name)' \
+            | grep -qx true || { echo "::error::run $BUILD_RUN is not a release run of $GITHUB_REPOSITORY main"; exit 1; }
       - uses: actions/download-artifact@v4
         with:
           name: darwinkit-appimage
           path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Check the tag and the files
         env:
           T: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
@@ -54,30 +76,35 @@ jobs:
           ls -la dist
           (cd dist && sha256sum -c SHA256SUMS)
           name=$(cd dist && ls darwinkit-*-x86_64.AppImage)
+          [[ "$name" == "darwinkit-${T#v}-x86_64.AppImage" ]] || { echo "::error::$name was not built for $T"; exit 1; }
           echo "APPIMAGE=$name" >> "$GITHUB_ENV"
           echo "SHA=$(sha256sum "dist/$name" | cut -d' ' -f1)" >> "$GITHUB_ENV"
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.TAG }}
-          target_commitish: ${{ github.sha }}
-          name: darwinkit ${{ env.TAG }}
-          prerelease: ${{ env.PRE == 'true' }}
-          # assets go up while it is a draft, then it is published (next step)
-          draft: true
-          generate_release_notes: true
-          body: |
-            ${{ env.KIND }} of the unified darwinkit engine, built from `engine/` on GitHub-hosted `ubuntu-24.04`.
-
-            - **AppImage:** `${{ env.APPIMAGE }}`
-            - **SHA-256:** `${{ env.SHA }}`
-            - **Contents:** the x86Sim simulator engine and the xtool CLI in one AppImage (`AppRun x86sim …`, `AppRun xtool …`).
-            - **Consumers:** `uses: ios-linux/darwinkit/actions/setup-toolchain@${{ env.TAG }}` installs it with SHA-256 verification. See MIGRATION.md.
-
-            Nothing from Apple is included: each user's own Xcode / simulator runtime is downloaded or staged separately.
-          files: |
-            dist/*.AppImage
-            dist/*.zsync
-            dist/SHA256SUMS
+      - name: Draft release with the assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          {
+            echo "$KIND of the unified darwinkit engine, built from \`engine/\` on GitHub-hosted \`ubuntu-24.04\`."
+            echo
+            echo "- **AppImage:** \`$APPIMAGE\`"
+            echo "- **SHA-256:** \`$SHA\`"
+            echo "- **Contents:** the x86Sim simulator engine and the xtool CLI in one AppImage (\`AppRun x86sim …\`, \`AppRun xtool …\`; the \`xtool\` shim comes from \`actions/setup-toolchain\`)."
+            echo "- **Consumers:** \`uses: ios-linux/darwinkit/actions/setup-toolchain@$TAG\` installs it with SHA-256 verification. See MIGRATION.md."
+            echo
+            echo "Nothing from Apple is included: each user's own Xcode / simulator runtime is downloaded or staged separately."
+          } > "$RUNNER_TEMP/notes.md"
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber dist/*.AppImage dist/*.zsync dist/SHA256SUMS
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            pre=()
+            if [ "$PRE" = true ]; then pre=(--prerelease); fi
+            # assets go up while it is a draft, then it is published (next step)
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" "${pre[@]}" \
+              --title "darwinkit $TAG" --notes-file "$RUNNER_TEMP/notes.md" \
+              dist/*.AppImage dist/*.zsync dist/SHA256SUMS
+          fi
       - name: Publish the release
         if: github.event_name == 'push' || inputs.publish
         env:
