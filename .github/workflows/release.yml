@@ -11,6 +11,12 @@ on:
       tag:
         description: release tag to create, e.g. v1.0.0 or v1.0.1-pre1 (made on the selected commit)
         required: true
+      publish:
+        description: >-
+          publish the release (false = leave the draft with its assets, so the AppImage's SHA-256 can be pinned in
+          actions/ and docs first; then publish it on the pinning commit: gh release edit TAG --target SHA --draft=false)
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -73,6 +79,7 @@ jobs:
             dist/*.zsync
             dist/SHA256SUMS
       - name: Publish the release
+        if: github.event_name == 'push' || inputs.publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

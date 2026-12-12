@@ -25,7 +25,7 @@ inputs:
   pkg_tools_sha256:
     description: Expected SHA-256 digest of macos-pkg-tools-x86_64.tar.gz
     required: false
-    default: 0e9379c7fc46929180a2c15f7f2cf37eca8b5b2176b730f44107cb7b362ad0aa
+    default: 2243e9de48ef5c12e7b467323529878be1a6498766830a60d98dab389129d407
   darwinkit_release_url:
     description: Base URL of the darwinkit release (the unified AppImage + SHA256SUMS)
     required: false
