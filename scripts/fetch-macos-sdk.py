@@ -198,46 +198,81 @@ def _validate_rel_parts(rel: str) -> list[str] | None:
 
 
 def _materialize_windows_symlinks(root: str, pending: list[tuple[str, str]]) -> None:
-    """Resolve deferred symlinks on Windows (native symlink when allowed, else junction/copy fallback)."""
+    """Resolve deferred symlinks on Windows (deepest-first multi-pass so chained framework symlinks
+    like `Foundation.framework/Versions/Current -> C` exist before `Foundation.framework/Headers ->
+    Versions/Current/Headers`, ensuring NTFS creates directory symlinks instead of file symlinks)."""
     import subprocess
     real_root = os.path.realpath(root)
-    for out_path, target in pending:
-        # Resolve target relative to symlink's parent and verify containment inside root
-        parent_dir = os.path.dirname(out_path)
-        win_target = target.replace("/", "\\")
-        resolved = os.path.normpath(os.path.join(parent_dir, win_target))
-        is_dir = os.path.isdir(_win_long(resolved))
-        long_out = _win_long(out_path)
-        if os.path.lexists(long_out):
-            replace_path(long_out)
-        try:
-            os.symlink(win_target, long_out, target_is_directory=is_dir)
-            continue
-        except OSError as exc:
-            # WinError 1314: client lacks SeCreateSymbolicLinkPrivilege (non-Developer-Mode user PC)
-            if getattr(exc, "winerror", None) != 1314:
-                raise
-        # Unprivileged fallback: verify target stays inside extraction root before junction/copy
-        norm_resolved = os.path.realpath(resolved)
-        try:
-            common = os.path.commonpath([real_root, norm_resolved])
-        except ValueError:
-            common = ""
-        if common != real_root:
-            continue
-        if is_dir:
-            res = subprocess.run(
-                ["cmd", "/c", "mklink", "/J", out_path, resolved],
-                capture_output=True,
-                text=True,
-            )
-            if res.returncode != 0:
-                shutil.copytree(_win_long(resolved), long_out, symlinks=False, dirs_exist_ok=True)
-        elif os.path.isfile(_win_long(resolved)):
+
+    # Sort deepest paths first so inner symlinks (e.g. Versions/Current) are materialized before outer ones
+    remaining = sorted(pending, key=lambda item: (item[0].count(os.sep), item[0]), reverse=True)
+
+    for pass_idx in range(4):
+        if not remaining:
+            break
+        deferred: list[tuple[str, str]] = []
+        progress = False
+        for out_path, target in remaining:
+            parent_dir = os.path.dirname(out_path)
+            win_target = target.replace("/", "\\")
+            resolved = os.path.normpath(os.path.join(parent_dir, win_target))
+            long_resolved = _win_long(resolved)
+            target_exists = os.path.lexists(long_resolved)
+            # Defer unresolved targets on earlier passes so chained symlinks resolve first
+            if not target_exists and pass_idx < 3:
+                deferred.append((out_path, target))
+                continue
+            is_dir = os.path.isdir(long_resolved)
+            long_out = _win_long(out_path)
+            if os.path.lexists(long_out):
+                replace_path(long_out)
             try:
-                os.link(_win_long(resolved), long_out)
-            except OSError:
-                shutil.copy2(_win_long(resolved), long_out)
+                os.symlink(win_target, long_out, target_is_directory=is_dir)
+                progress = True
+                continue
+            except OSError as exc:
+                # WinError 1314: client lacks SeCreateSymbolicLinkPrivilege (non-Developer-Mode user PC)
+                if getattr(exc, "winerror", None) != 1314:
+                    raise
+            # Unprivileged fallback: verify target stays inside extraction root before junction/copy
+            norm_resolved = os.path.realpath(resolved)
+            try:
+                common = os.path.commonpath([real_root, norm_resolved])
+            except ValueError:
+                common = ""
+            if common != real_root:
+                continue
+            if is_dir:
+                res = subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", out_path, resolved],
+                    capture_output=True,
+                    text=True,
+                )
+                if res.returncode != 0:
+                    shutil.copytree(long_resolved, long_out, symlinks=False, dirs_exist_ok=True)
+                progress = True
+            elif os.path.isfile(long_resolved):
+                try:
+                    os.link(long_resolved, long_out)
+                except OSError:
+                    shutil.copy2(long_resolved, long_out)
+                progress = True
+        if not progress and pass_idx < 3:
+            # No further targets became resolvable; materialize any remaining dangling links on final pass
+            remaining = deferred
+            if remaining:
+                for out_path, target in remaining:
+                    win_target = target.replace("/", "\\")
+                    long_out = _win_long(out_path)
+                    if os.path.lexists(long_out):
+                        replace_path(long_out)
+                    try:
+                        os.symlink(win_target, long_out, target_is_directory=False)
+                    except OSError as exc:
+                        if getattr(exc, "winerror", None) != 1314:
+                            raise
+            break
+        remaining = deferred
 
 
 def write_entry(dest_parent: str, rel: str, mode: int, nlink: int, key: tuple[int, int], payload: bytes,

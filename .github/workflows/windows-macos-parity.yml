@@ -229,7 +229,8 @@ jobs:
           mkdir -p "$work/bomroot/Applications"
           cp -a "$app" "$work/bomroot/Applications/"
           ./engine/tools/pkgtools/target/release/darwinkit-pkgtools mkbom -u 0 -g 0 "$work/bomroot" "$work/Bom"
-          dumpbom "$work/Bom" | head -n 20
+          dumpbom "$work/Bom" > "$work/dumpbom.txt"
+          head -n 40 "$work/dumpbom.txt"
 
       - name: Linux nosdk non-regression check via composite actions
         uses: ./actions/setup-apple-sdk

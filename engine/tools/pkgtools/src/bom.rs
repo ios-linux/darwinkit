@@ -69,8 +69,9 @@ impl BomStore {
             out.extend_from_slice(&addr.to_be_bytes());
             out.extend_from_slice(&len.to_be_bytes());
         }
-        // BOMFreeList: 0 free entries (1 x u32)
+        // BOMFreeList: 0 free entries + 2 reserved zero BOMPointer slots (matches bomutils/Apple mkbom)
         out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&[0u8; 16]);
         let index_length = (out.len() as u32) - index_offset;
 
         // Vars table
@@ -262,6 +263,9 @@ pub fn create_bom(root_dir: &Path, out_bom: &Path, uid: u32, gid: u32) -> Result
             info2.extend_from_slice(&link_len.to_be_bytes());
             info2.extend_from_slice(target);
             info2.push(0u8);
+        } else {
+            // Fixed 31-byte BOMPathInfo2 header always includes linkNameLength (0 for non-symlinks)
+            info2.extend_from_slice(&0u32.to_be_bytes());
         }
         let info2_idx = store.add_block(info2);
 
