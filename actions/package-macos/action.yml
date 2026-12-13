@@ -104,18 +104,19 @@ inputs:
 outputs:
   app_bundle:
     description: Path to the assembled/signed .app bundle
-    value: ${{ steps.pkg.outputs.app_bundle }}
+    value: ${{ steps.pkg.outputs.app_bundle || steps.pkg_win.outputs.app_bundle }}
   dmg_path:
     description: Path to the created UDIF .dmg (if make_dmg=true)
-    value: ${{ steps.pkg.outputs.dmg_path }}
+    value: ${{ steps.pkg.outputs.dmg_path || steps.pkg_win.outputs.dmg_path }}
   pkg_path:
     description: Path to the created .pkg (if make_pkg=true)
-    value: ${{ steps.pkg.outputs.pkg_path }}
+    value: ${{ steps.pkg.outputs.pkg_path || steps.pkg_win.outputs.pkg_path }}
 
 runs:
   using: composite
   steps:
     - name: Assemble, sign & package macOS .app / UDIF .dmg / .pkg on Linux
+      if: runner.os == 'Linux'
       id: pkg
       shell: bash
       env:
@@ -224,6 +225,130 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
     - name: Scrub temporary signing certificates
-      if: always()
+      if: always() && runner.os == 'Linux'
       shell: bash
       run: rm -rf -- "$RUNNER_TEMP"/p12.*
+
+    - name: Assemble, sign & package macOS .app / UDIF .dmg / .pkg on Windows
+      if: runner.os == 'Windows'
+      id: pkg_win
+      shell: pwsh
+      env:
+        ACTION_ROOT: ${{ github.action_path }}\..\..
+        APP_NAME: ${{ inputs.app_name }}
+        VOLUME_NAME: ${{ inputs.volume_name }}
+        BUNDLE_ID: ${{ inputs.bundle_id }}
+        VERSION: ${{ inputs.version }}
+        MIN_MACOS: ${{ inputs.min_macos }}
+        ARM64_BIN: ${{ inputs.arm64_binary }}
+        X64_BIN: ${{ inputs.x86_64_binary }}
+        APP_BUNDLE_IN: ${{ inputs.app_bundle }}
+        INFO_PLIST: ${{ inputs.info_plist }}
+        RESOURCES: ${{ inputs.resources }}
+        OUT_DIR: ${{ inputs.out_dir }}
+        SIGN_MODE: ${{ inputs.sign_mode }}
+        P12_B64: ${{ inputs.p12_base64 }}
+        APPLE_P12_PASSWORD: ${{ inputs.p12_password }}
+        ENTITLEMENTS: ${{ inputs.entitlements }}
+        MAKE_DMG: ${{ inputs.make_dmg }}
+        MAKE_PKG: ${{ inputs.make_pkg }}
+        PKG_KIND: ${{ inputs.pkg_kind }}
+        INSTALL_LOCATION: ${{ inputs.install_location }}
+        RELOCATABLE: ${{ inputs.relocatable }}
+        PKG_AUTH: ${{ inputs.pkg_auth }}
+        SCRIPTS_DIR: ${{ inputs.scripts_dir }}
+        DISTRIBUTION_XML: ${{ inputs.distribution_xml }}
+        INST_P12_B64: ${{ inputs.installer_p12_base64 }}
+        APPLE_INSTALLER_P12_PASSWORD: ${{ inputs.installer_p12_password }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $actionRoot = (Resolve-Path $env:ACTION_ROOT).Path
+        $pyArgs = @(
+          (Join-Path $actionRoot 'scripts\package-macos-bundle.py'),
+          '--app-name', $env:APP_NAME,
+          '--bundle-id', $env:BUNDLE_ID,
+          '--version', $env:VERSION,
+          '--min-macos', $env:MIN_MACOS,
+          '--out-dir', $env:OUT_DIR,
+          '--sign-mode', $env:SIGN_MODE,
+          '--pkg-kind', $env:PKG_KIND,
+          '--install-location', $env:INSTALL_LOCATION,
+          '--pkg-auth', $env:PKG_AUTH
+        )
+        if ($env:VOLUME_NAME) { $pyArgs += @('--volume-name', $env:VOLUME_NAME) }
+        if ($env:ARM64_BIN) { $pyArgs += @('--arm64-bin', $env:ARM64_BIN) }
+        if ($env:X64_BIN) { $pyArgs += @('--x86-64-bin', $env:X64_BIN) }
+        if ($env:APP_BUNDLE_IN) { $pyArgs += @('--app-bundle', $env:APP_BUNDLE_IN) }
+        if ($env:INFO_PLIST) { $pyArgs += @('--info-plist', $env:INFO_PLIST) }
+        if ($env:RESOURCES) { $pyArgs += @('--resources', $env:RESOURCES) }
+        if ($env:ENTITLEMENTS) { $pyArgs += @('--entitlements', $env:ENTITLEMENTS) }
+        if ($env:MAKE_DMG -eq 'true') { $pyArgs += '--make-dmg' }
+        if ($env:MAKE_PKG -eq 'true') { $pyArgs += '--make-pkg' }
+        if ($env:RELOCATABLE -eq 'true') { $pyArgs += '--relocatable' }
+        if ($env:SCRIPTS_DIR) { $pyArgs += @('--scripts-dir', $env:SCRIPTS_DIR) }
+        if ($env:DISTRIBUTION_XML) { $pyArgs += @('--distribution-xml', $env:DISTRIBUTION_XML) }
+
+        $p12Tmp = $null
+        try {
+          if ($env:SIGN_MODE -eq 'p12' -or -not [string]::IsNullOrWhiteSpace($env:INST_P12_B64)) {
+            $p12Tmp = Join-Path $env:RUNNER_TEMP ("p12." + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Force -Path $p12Tmp | Out-Null
+            & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $p12Tmp
+            if ($LASTEXITCODE -ne 0) { throw "Failed to lock p12 temp directory ACL" }
+          }
+          if ($env:SIGN_MODE -eq 'p12') {
+            if ([string]::IsNullOrWhiteSpace($env:P12_B64)) { throw "sign_mode=p12 requires p12_base64 input" }
+            $appP12 = Join-Path $p12Tmp 'app.p12'
+            [IO.File]::WriteAllBytes($appP12, [Convert]::FromBase64String($env:P12_B64))
+            & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $appP12
+            $pyArgs += @('--p12-path', $appP12, '--p12-password-env', 'APPLE_P12_PASSWORD')
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:INST_P12_B64)) {
+            $instP12 = Join-Path $p12Tmp 'installer.p12'
+            [IO.File]::WriteAllBytes($instP12, [Convert]::FromBase64String($env:INST_P12_B64))
+            & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $instP12
+            $pyArgs += @('--installer-p12-path', $instP12, '--installer-p12-password-env', 'APPLE_INSTALLER_P12_PASSWORD')
+          }
+
+          $outLines = & python @pyArgs
+          if ($LASTEXITCODE -ne 0) { throw "package-macos-bundle.py failed with exit code $LASTEXITCODE" }
+          $outLines | ForEach-Object { Write-Host $_ }
+
+          $appOut = ''; $dmgOut = ''; $pkgOut = ''
+          foreach ($ln in $outLines) {
+            if ($ln -like 'APP_BUNDLE=*') { $appOut = $ln.Substring(11) }
+            elseif ($ln -like 'DMG_PATH=*') { $dmgOut = $ln.Substring(9) }
+            elseif ($ln -like 'PKG_PATH=*') { $pkgOut = $ln.Substring(9) }
+          }
+
+          $exe = Join-Path $appOut "Contents\MacOS\$($env:APP_NAME)"
+          if (Test-Path $exe) {
+            & python (Join-Path $actionRoot 'scripts\verify-macho.py') $exe
+            if ($LASTEXITCODE -ne 0) { throw "verify-macho.py failed" }
+          }
+          if ($dmgOut -and (Test-Path $dmgOut)) {
+            $dv = @((Join-Path $actionRoot 'scripts\verify-macos-artifacts.py'), 'verify-dmg', $dmgOut, '--app-name', $env:APP_NAME)
+            if ($env:SIGN_MODE -eq 'p12') { $dv += '--expect-signed' }
+            & python @dv
+            if ($LASTEXITCODE -ne 0) { throw "verify-dmg failed" }
+          }
+          if ($pkgOut -and (Test-Path $pkgOut)) {
+            $pv = @((Join-Path $actionRoot 'scripts\verify-macos-artifacts.py'), 'verify-pkg', $pkgOut, '--expect-kind', $env:PKG_KIND, '--expect-install-location', $env:INSTALL_LOCATION)
+            if (-not [string]::IsNullOrWhiteSpace($env:INST_P12_B64)) { $pv += '--expect-signed' }
+            & python @pv
+            if ($LASTEXITCODE -ne 0) { throw "verify-pkg failed" }
+          }
+
+          Add-Content -Path $env:GITHUB_OUTPUT -Value @(
+            "app_bundle=$appOut"
+            "dmg_path=$dmgOut"
+            "pkg_path=$pkgOut"
+          )
+        } finally {
+          if ($p12Tmp -and (Test-Path $p12Tmp)) { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p12Tmp }
+        }
+
+    - name: Scrub temporary signing certificates (Windows)
+      if: always() && runner.os == 'Windows'
+      shell: pwsh
+      run: Get-ChildItem -Path $env:RUNNER_TEMP -Filter 'p12.*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

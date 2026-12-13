@@ -53,30 +53,31 @@ inputs:
 outputs:
   sdk_mode:
     description: Effective SDK mode used (xcode-archive, apple-clt, or nosdk)
-    value: ${{ steps.setup.outputs.sdk_mode }}
+    value: ${{ steps.setup.outputs.sdk_mode || steps.setup_win.outputs.sdk_mode }}
   sdkroot:
     description: Active SDKROOT exported for the requested platform
-    value: ${{ steps.setup.outputs.sdkroot }}
+    value: ${{ steps.setup.outputs.sdkroot || steps.setup_win.outputs.sdkroot }}
   macosx_sdkroot:
     description: Resolved MacOSX.sdk path (if available)
-    value: ${{ steps.setup.outputs.macosx_sdkroot }}
+    value: ${{ steps.setup.outputs.macosx_sdkroot || steps.setup_win.outputs.macosx_sdkroot }}
   iphoneos_sdkroot:
     description: Resolved iPhoneOS.sdk path (if available)
-    value: ${{ steps.setup.outputs.iphoneos_sdkroot }}
+    value: ${{ steps.setup.outputs.iphoneos_sdkroot || steps.setup_win.outputs.iphoneos_sdkroot }}
   iphonesimulator_sdkroot:
     description: Resolved iPhoneSimulator.sdk path (if available)
-    value: ${{ steps.setup.outputs.iphonesimulator_sdkroot }}
+    value: ${{ steps.setup.outputs.iphonesimulator_sdkroot || steps.setup_win.outputs.iphonesimulator_sdkroot }}
   swiftc:
-    description: Linux swiftc targeting arm64/x86_64-apple-macosx (install_swift only)
-    value: ${{ steps.setup.outputs.swiftc }}
+    description: Host swiftc targeting arm64/x86_64-apple-macosx (install_swift only)
+    value: ${{ steps.setup.outputs.swiftc || steps.setup_win.outputs.swiftc }}
   swift_sdk_bundle:
     description: Swift SDK artifact bundle for swift build --swift-sdk arm64-apple-macosx / x86_64-apple-macosx (install_swift only)
-    value: ${{ steps.setup.outputs.swift_sdk_bundle }}
+    value: ${{ steps.setup.outputs.swift_sdk_bundle || steps.setup_win.outputs.swift_sdk_bundle }}
 
 runs:
   using: composite
   steps:
     - name: Provision Apple SDK & export cross-compilation environment
+      if: runner.os == 'Linux'
       id: setup
       shell: bash
       env:
@@ -467,3 +468,292 @@ runs:
           echo "iphoneos_sdkroot=$IPHONEOS_SDKROOT"
           echo "iphonesimulator_sdkroot=$IPHONESIMULATOR_SDKROOT"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Provision Apple SDK & export cross-compilation environment (Windows)
+      if: runner.os == 'Windows'
+      id: setup_win
+      shell: pwsh
+      env:
+        ACTION_ROOT: ${{ github.action_path }}\..\..
+        PLATFORM: ${{ inputs.platform }}
+        REQ_MODE: ${{ inputs.sdk_mode }}
+        ACCEPT_CLT: ${{ inputs.accept_apple_clt_license }}
+        XCODE_SDK_URL: ${{ inputs.xcode_sdk_url }}
+        XCODE_APP_IN: ${{ inputs.xcode_app }}
+        MACOS_MIN: ${{ inputs.macos_deployment_target }}
+        IOS_MIN: ${{ inputs.ios_deployment_target }}
+        ISOLATE_PKGCFG: ${{ inputs.isolate_pkg_config }}
+        INSTALL_SWIFT: ${{ inputs.install_swift }}
+        SWIFT_VERSION_REQ: ${{ inputs.swift_version }}
+        SWIFT_TOOLCHAIN_SHA256: ${{ inputs.swift_toolchain_sha256 }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $actionRoot = (Resolve-Path $env:ACTION_ROOT).Path
+        $verRe = '^[0-9]+\.[0-9]+(\.[0-9]+)?$'
+        if ($env:MACOS_MIN -notmatch $verRe) { throw "macos_deployment_target must look like 13.0 or 15.0" }
+        if ($env:IOS_MIN -notmatch $verRe) { throw "ios_deployment_target must look like 16.0 or 17.0" }
+
+        $mode = $env:REQ_MODE
+        if ($mode -eq 'auto') {
+          if (-not [string]::IsNullOrWhiteSpace($env:XCODE_SDK_URL) -or -not [string]::IsNullOrWhiteSpace($env:XCODE_APP_IN)) {
+            $mode = 'xcode-archive'
+          } elseif ($env:PLATFORM -eq 'macos' -and $env:ACCEPT_CLT -eq 'true') {
+            $mode = 'apple-clt'
+          } else {
+            $mode = 'nosdk'
+          }
+        }
+        Write-Host "Effective Apple SDK mode (Windows): $mode (platform=$($env:PLATFORM))"
+        if ($env:INSTALL_SWIFT -eq 'true' -and $mode -ne 'apple-clt') {
+          throw "install_swift needs sdk_mode=apple-clt (effective mode: $mode)"
+        }
+
+        $sdkBase = Join-Path $env:RUNNER_TEMP 'ios-on-linux-sdks'
+        $cmakeDir = Join-Path $sdkBase 'cmake'
+        New-Item -ItemType Directory -Force -Path $sdkBase, $cmakeDir | Out-Null
+
+        $MACOSX_SDKROOT = ''
+        $IPHONEOS_SDKROOT = ''
+        $IPHONESIMULATOR_SDKROOT = ''
+
+        switch ($mode) {
+          'xcode-archive' {
+            $searchRoot = ''
+            if (-not [string]::IsNullOrWhiteSpace($env:XCODE_APP_IN)) {
+              if (-not (Test-Path (Join-Path $env:XCODE_APP_IN 'Contents\Developer'))) {
+                throw "xcode_app '$($env:XCODE_APP_IN)' has no Contents\Developer"
+              }
+              $searchRoot = (Resolve-Path $env:XCODE_APP_IN).Path
+            } elseif (-not [string]::IsNullOrWhiteSpace($env:XCODE_SDK_URL)) {
+              $stage = Join-Path $sdkBase ("xcode-stage-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+              $extracted = Join-Path $stage 'extracted'
+              New-Item -ItemType Directory -Force -Path $extracted | Out-Null
+              $archive = Join-Path $stage 'sdk-archive'
+              & curl.exe -fsSL --retry 2 $env:XCODE_SDK_URL -o $archive
+              if ($LASTEXITCODE -ne 0) { throw "Failed to download xcode_sdk_url" }
+              & tar.exe -xf $archive -C $extracted
+              if ($LASTEXITCODE -ne 0) { throw "Failed to extract xcode_sdk_url" }
+              Remove-Item -Force -ErrorAction SilentlyContinue $archive
+              $searchRoot = $extracted
+            } else {
+              throw "sdk_mode=xcode-archive requires xcode_sdk_url or xcode_app"
+            }
+            function Find-SdkDir([string]$Pat) {
+              $verMatches = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue | Sort-Object Name
+              if ($verMatches) { return ($verMatches | Select-Object -Last 1).FullName }
+              $plain = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($plain) { return $plain.FullName }
+              return ''
+            }
+            $MACOSX_SDKROOT = Find-SdkDir 'MacOSX'
+            $IPHONEOS_SDKROOT = Find-SdkDir 'iPhoneOS'
+            $IPHONESIMULATOR_SDKROOT = Find-SdkDir 'iPhoneSimulator'
+          }
+          'apple-clt' {
+            if ($env:ACCEPT_CLT -ne 'true') {
+              throw "sdk_mode=apple-clt requires accept_apple_clt_license: 'true'"
+            }
+            $MACOSX_SDKROOT = Join-Path $sdkBase 'MacOSX.sdk'
+            $fetchArgs = @(
+              (Join-Path $actionRoot 'scripts\fetch-macos-sdk.py'),
+              '--accept-apple-clt-license', '--force', '--out', $MACOSX_SDKROOT
+            )
+            if ($env:INSTALL_SWIFT -eq 'true') {
+              $fetchArgs += @('--swift-out', (Join-Path $sdkBase 'clt-swift'))
+            }
+            & python @fetchArgs
+            if ($LASTEXITCODE -ne 0) { throw "fetch-macos-sdk.py failed" }
+          }
+          'nosdk' {
+            $nosdkRoot = Join-Path $sdkBase 'nosdk-darwin'
+            if (Test-Path $nosdkRoot) { Remove-Item -Recurse -Force $nosdkRoot }
+            Copy-Item -Recurse -Force (Join-Path $actionRoot 'sysroot\nosdk-darwin') $nosdkRoot
+            $MACOSX_SDKROOT = $nosdkRoot
+            $IPHONEOS_SDKROOT = $nosdkRoot
+            $IPHONESIMULATOR_SDKROOT = $nosdkRoot
+          }
+          default {
+            throw "Unsupported sdk_mode '$mode'"
+          }
+        }
+
+        $ACTIVE_SDKROOT = switch ($env:PLATFORM) {
+          'macos' { $MACOSX_SDKROOT }
+          'ios' { $IPHONEOS_SDKROOT }
+          'ios-simulator' { $IPHONESIMULATOR_SDKROOT }
+          'all' {
+            if ($MACOSX_SDKROOT) { $MACOSX_SDKROOT }
+            elseif ($IPHONESIMULATOR_SDKROOT) { $IPHONESIMULATOR_SDKROOT }
+            else { $IPHONEOS_SDKROOT }
+          }
+          default { throw "Unsupported platform '$($env:PLATFORM)'" }
+        }
+        if ([string]::IsNullOrWhiteSpace($ACTIVE_SDKROOT) -or -not (Test-Path $ACTIVE_SDKROOT)) {
+          throw "Requested platform '$($env:PLATFORM)' has no resolved SDK root in mode '$mode'"
+        }
+
+        # Normalize Xcode 26/27 .tbd sub-architecture tokens (arm64e.x1-macos) for LLD compatibility
+        if ($mode -ne 'nosdk') {
+          $normPy = @(
+            'import os, re, stat, sys'
+            'pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")'
+            'pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")'
+            'pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+\s*\]")'
+            'patched = 0'
+            'seen = set()'
+            'for root in sys.argv[1:]:'
+            '    if not root or not os.path.isdir(root): continue'
+            '    real = os.path.realpath(root)'
+            '    if real in seen: continue'
+            '    seen.add(real)'
+            '    for dp, _, fns in os.walk(real):'
+            '        for fn in fns:'
+            '            if not fn.endswith(".tbd"): continue'
+            '            fp = os.path.join(dp, fn)'
+            '            if os.path.islink(fp): continue'
+            '            try: raw = open(fp, "r", encoding="utf-8", errors="surrogateescape").read()'
+            '            except OSError: continue'
+            '            if "arm64e." not in raw: continue'
+            '            new = pat_sole.sub("[ arm64e-macos ]", pat_head.sub("", pat_tail.sub("", raw)))'
+            '            if new != raw:'
+            '                os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)'
+            '                with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out: out.write(new)'
+            '                patched += 1'
+            'print(f"Normalized {patched} Apple .tbd stub(s) for lld TAPI compatibility.")'
+          ) -join "`n"
+          & python -c $normPy $MACOSX_SDKROOT $IPHONEOS_SDKROOT $IPHONESIMULATOR_SDKROOT
+          if ($LASTEXITCODE -ne 0) { throw "tbd normalization failed" }
+        }
+
+        $macSys = if ($MACOSX_SDKROOT) { $MACOSX_SDKROOT } else { $ACTIVE_SDKROOT }
+        $macSysFwd = $macSys.Replace('\', '/')
+        $activeFwd = $ACTIVE_SDKROOT.Replace('\', '/')
+
+        $clangCmd = Get-Command 'clang.exe' -ErrorAction SilentlyContinue
+        $clangExe = if ($clangCmd) { $clangCmd.Source } else { 'C:\Program Files\LLVM\bin\clang.exe' }
+
+        function Write-CmakeTc([string]$File, [string]$SysName, [string]$Arch, [string]$Target, [string]$Sysroot) {
+          $sr = $Sysroot.Replace('\', '/')
+          $content = @(
+            "set(CMAKE_SYSTEM_NAME $SysName)"
+            "set(CMAKE_SYSTEM_PROCESSOR $Arch)"
+            "set(CMAKE_OSX_ARCHITECTURES $Arch)"
+            "set(CMAKE_OSX_SYSROOT `"$sr`")"
+            "set(CMAKE_C_COMPILER clang)"
+            "set(CMAKE_CXX_COMPILER clang++)"
+            "set(CMAKE_C_COMPILER_TARGET $Target)"
+            "set(CMAKE_CXX_COMPILER_TARGET $Target)"
+            "set(CMAKE_ASM_COMPILER_TARGET $Target)"
+            "set(CMAKE_AR llvm-ar)"
+            "set(CMAKE_RANLIB llvm-ranlib)"
+            "set(CMAKE_EXE_LINKER_FLAGS_INIT `"-fuse-ld=lld`")"
+            "set(CMAKE_SHARED_LINKER_FLAGS_INIT `"-fuse-ld=lld`")"
+            "set(CMAKE_FIND_ROOT_PATH `"$sr`")"
+            "set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)"
+            "set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)"
+            "set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)"
+            "set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)"
+          ) -join "`n"
+          Set-Content -Encoding UTF8 -Path $File -Value $content
+        }
+
+        Write-CmakeTc (Join-Path $cmakeDir 'macos-arm64.cmake') 'Darwin' 'arm64' "arm64-apple-macos$($env:MACOS_MIN)" $macSys
+        Write-CmakeTc (Join-Path $cmakeDir 'macos-x86_64.cmake') 'Darwin' 'x86_64' "x86_64-apple-macos$($env:MACOS_MIN)" $macSys
+        if ($IPHONESIMULATOR_SDKROOT) {
+          Write-CmakeTc (Join-Path $cmakeDir 'ios-sim-arm64.cmake') 'iOS' 'arm64' "arm64-apple-ios$($env:IOS_MIN)-simulator" $IPHONESIMULATOR_SDKROOT
+        }
+        if ($IPHONEOS_SDKROOT) {
+          Write-CmakeTc (Join-Path $cmakeDir 'ios-arm64.cmake') 'iOS' 'arm64' "arm64-apple-ios$($env:IOS_MIN)" $IPHONEOS_SDKROOT
+        }
+
+        $arm64SysFlags = "--target=arm64-apple-macos$($env:MACOS_MIN) -isysroot $macSysFwd --sysroot=$macSysFwd -mmacosx-version-min=$($env:MACOS_MIN)"
+        $x64SysFlags = "--target=x86_64-apple-macos$($env:MACOS_MIN) -isysroot $macSysFwd --sysroot=$macSysFwd -mmacosx-version-min=$($env:MACOS_MIN)"
+        $arm64RustFlags = "-C link-arg=--target=arm64-apple-macos$($env:MACOS_MIN) -C link-arg=-isysroot -C link-arg=$macSysFwd -C link-arg=-fuse-ld=lld"
+        $x64RustFlags = "-C link-arg=--target=x86_64-apple-macos$($env:MACOS_MIN) -C link-arg=-isysroot -C link-arg=$macSysFwd -C link-arg=-fuse-ld=lld"
+
+        $envLines = @(
+          "APPLE_SDK_MODE=$mode"
+          "SDKROOT=$ACTIVE_SDKROOT"
+          "MACOSX_SDKROOT=$MACOSX_SDKROOT"
+          "IPHONEOS_SDKROOT=$IPHONEOS_SDKROOT"
+          "IPHONESIMULATOR_SDKROOT=$IPHONESIMULATOR_SDKROOT"
+          "MACOSX_DEPLOYMENT_TARGET=$($env:MACOS_MIN)"
+          "IPHONEOS_DEPLOYMENT_TARGET=$($env:IOS_MIN)"
+          "CC_aarch64_apple_darwin=clang"
+          "CXX_aarch64_apple_darwin=clang++"
+          "AR_aarch64_apple_darwin=llvm-ar"
+          "CFLAGS_aarch64_apple_darwin=$arm64SysFlags"
+          "CXXFLAGS_aarch64_apple_darwin=$arm64SysFlags"
+          "OBJCFLAGS_aarch64_apple_darwin=$arm64SysFlags"
+          "BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_darwin=$arm64SysFlags"
+          "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$clangExe"
+          "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=$arm64RustFlags"
+          "CC_x86_64_apple_darwin=clang"
+          "CXX_x86_64_apple_darwin=clang++"
+          "AR_x86_64_apple_darwin=llvm-ar"
+          "CFLAGS_x86_64_apple_darwin=$x64SysFlags"
+          "CXXFLAGS_x86_64_apple_darwin=$x64SysFlags"
+          "OBJCFLAGS_x86_64_apple_darwin=$x64SysFlags"
+          "BINDGEN_EXTRA_CLANG_ARGS_x86_64_apple_darwin=$x64SysFlags"
+          "CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=$clangExe"
+          "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=$x64RustFlags"
+          "SWIFT_MACOS_ARM64_FLAGS=-target arm64-apple-macos$($env:MACOS_MIN) -sdk $macSysFwd"
+          "SWIFT_MACOS_X86_64_FLAGS=-target x86_64-apple-macos$($env:MACOS_MIN) -sdk $macSysFwd"
+          "CMAKE_TOOLCHAIN_MACOS_ARM64=$(Join-Path $cmakeDir 'macos-arm64.cmake')"
+          "CMAKE_TOOLCHAIN_MACOS_X86_64=$(Join-Path $cmakeDir 'macos-x86_64.cmake')"
+          "CMAKE_TOOLCHAIN_IOS_SIM=$(Join-Path $cmakeDir 'ios-sim-arm64.cmake')"
+          "CMAKE_TOOLCHAIN_IOS_DEVICE=$(Join-Path $cmakeDir 'ios-arm64.cmake')"
+        )
+        if ($env:ISOLATE_PKGCFG -eq 'true') {
+          $envLines += @(
+            "PKG_CONFIG_ALLOW_CROSS=1"
+            "PKG_CONFIG_SYSROOT_DIR=$ACTIVE_SDKROOT"
+            "PKG_CONFIG_LIBDIR=$(Join-Path $ACTIVE_SDKROOT 'usr\lib\pkgconfig')"
+          )
+        }
+        Add-Content -Path $env:GITHUB_ENV -Value $envLines
+
+        $SWIFTC_OUT = ''
+        $SWIFT_BUNDLE_OUT = ''
+        if ($env:INSTALL_SWIFT -eq 'true') {
+          $swiftOut = Join-Path $sdkBase 'swift-macos'
+          $swArgs = @(
+            (Join-Path $actionRoot 'scripts\setup-macos-swift.py'),
+            '--sdk', $MACOSX_SDKROOT,
+            '--clt-swift', (Join-Path $sdkBase 'clt-swift'),
+            '--out', $swiftOut,
+            '--ld64', 'ld64.lld',
+            '--libtool', 'libtool',
+            '--dsymutil', 'dsymutil',
+            '--macos-min', $env:MACOS_MIN,
+            '--swift-version', $env:SWIFT_VERSION_REQ
+          )
+          if (-not [string]::IsNullOrWhiteSpace($env:SWIFT_TOOLCHAIN_SHA256)) {
+            $swArgs += @('--sha256', $env:SWIFT_TOOLCHAIN_SHA256)
+          }
+          & python @swArgs
+          if ($LASTEXITCODE -ne 0) { throw "setup-macos-swift.py failed on Windows" }
+          $swEnvLines = Get-Content (Join-Path $swiftOut 'env')
+          Add-Content -Path $env:GITHUB_ENV -Value $swEnvLines
+          foreach ($ln in $swEnvLines) {
+            if ($ln -like 'SWIFTC=*') { $SWIFTC_OUT = $ln.Substring(7) }
+            elseif ($ln -like 'SWIFT_SDK_BUNDLE_MACOS=*') { $SWIFT_BUNDLE_OUT = $ln.Substring(23) }
+            elseif ($ln -like 'SWIFT_RUNTIME_BIN_DIR=*') {
+              $rtDir = $ln.Substring(22)
+              if ($rtDir) { Add-Content -Path $env:GITHUB_PATH -Value $rtDir }
+            }
+          }
+          if ($SWIFTC_OUT) {
+            Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $SWIFTC_OUT)
+          }
+        }
+
+        Add-Content -Path $env:GITHUB_OUTPUT -Value @(
+          "sdk_mode=$mode"
+          "swiftc=$SWIFTC_OUT"
+          "swift_sdk_bundle=$SWIFT_BUNDLE_OUT"
+          "sdkroot=$ACTIVE_SDKROOT"
+          "macosx_sdkroot=$MACOSX_SDKROOT"
+          "iphoneos_sdkroot=$IPHONEOS_SDKROOT"
+          "iphonesimulator_sdkroot=$IPHONESIMULATOR_SDKROOT"
+        )

@@ -118,3 +118,8 @@ runs:
           echo "app_bundle=$app_bundle"
           echo "zip=$out_dir/app-bundle.zip"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Scrub temporary iOS signing certificates
+      if: always() && runner.os == 'Linux'
+      shell: bash
+      run: rm -rf -- "$RUNNER_TEMP"/ios-p12.*

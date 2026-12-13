@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Cross-platform Apple Xcode SDK subset staging for Linux & Windows CI runners."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(SCRIPTS_DIR))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from receive import receive_inputs  # noqa: E402
+from win_acl import lock_owner_only  # noqa: E402
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fp:
+        for chunk in iter(lambda: fp.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_sha_file(sha_path: Path, expected_name: str, target_file: Path) -> None:
+    text = sha_path.read_text(encoding="utf-8").strip()
+    m = re.fullmatch(rf"([0-9a-f]{{64}})  (?:\./)?{re.escape(expected_name)}", text)
+    if not m:
+        sys.exit(f"stage-xcode.py: malformed {sha_path.name}: {text!r}")
+    actual = sha256_file(target_file)
+    if actual != m.group(1):
+        sys.exit(f"stage-xcode.py: SHA-256 mismatch for {expected_name}: got {actual}, expected {m.group(1)}")
+
+
+def default_xcode_app() -> Path:
+    if os.name == "nt":
+        if Path("D:\\").exists():
+            return Path(r"D:\dk\Xcode.app")
+        base = os.environ.get("RUNNER_TEMP") or os.environ.get("TEMP") or r"C:\Temp"
+        return Path(base) / "darwinkit" / "Xcode.app"
+    return Path("/mnt/darwinkit/Xcode.app")
+
+
+def main() -> int:
+    xcode_app = Path(os.environ.get("XCODE_APP") or str(default_xcode_app()))
+    root = xcode_app.parent
+    root.mkdir(parents=True, exist_ok=True)
+    lock_owner_only(root)
+
+    inputs = root / "inputs"
+    receive_inputs(inputs)
+
+    artifact_zip = inputs / "artifact.zip"
+    with zipfile.ZipFile(artifact_zip) as zf:
+        zf.extractall(inputs)
+    artifact_zip.unlink(missing_ok=True)
+
+    sdk_tar = inputs / "xcode-sdk-input.tar.zst"
+    sys_pkg = inputs / "XcodeSystemResources.pkg"
+    verify_sha_file(inputs / "sdk.sha256", "xcode-sdk-input.tar.zst", sdk_tar)
+    verify_sha_file(inputs / "package.sha256", "XcodeSystemResources.pkg", sys_pkg)
+
+    xcode_app.mkdir(parents=True, exist_ok=True)
+    lock_owner_only(xcode_app)
+
+    if os.name == "nt":
+        # Windows 11/Server 2025 bsdtar (C:\Windows\System32\tar.exe) supports --zstd natively;
+        # fall back to 7z/zstd if needed.
+        tar_exe = shutil.which("tar.exe") or shutil.which("tar") or "tar.exe"
+        res = subprocess.run([tar_exe, "--zstd", "-xf", str(sdk_tar), "-C", str(xcode_app)])
+        if res.returncode != 0:
+            sys.exit(f"stage-xcode.py: tar --zstd extraction failed with exit code {res.returncode}")
+    else:
+        subprocess.run(
+            ["tar", "--warning=no-unknown-keyword", "--zstd", "-xf", str(sdk_tar), "-C", str(xcode_app)],
+            check=True,
+        )
+    sdk_tar.unlink(missing_ok=True)
+
+    if os.environ.get("KEEP_SYSTEM_RESOURCES", "false").lower() != "true":
+        sys_pkg.unlink(missing_ok=True)
+
+    gh_env = os.environ.get("GITHUB_ENV")
+    if gh_env:
+        with open(gh_env, "a", encoding="utf-8") as fp:
+            fp.write(f"XCODE_APP={xcode_app}\n")
+            fp.write(f"DARWINKIT_INPUTS_DIR={inputs}\n")
+
+    manifest = json.loads((inputs / "manifest.json").read_text(encoding="utf-8"))
+    print(json.dumps(manifest, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

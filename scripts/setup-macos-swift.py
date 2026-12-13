@@ -246,34 +246,167 @@ def install_toolchain(version: str, dest: str, archive: str | None, pinned: str,
     return f"{url} ({provenance})"
 
 
+def _posix_path(p: str) -> str:
+    return p.replace("\\", "/") if os.name == "nt" else p
+
+
+def _link_or_junction_dir(target: str, link_path: str) -> None:
+    if os.name != "nt":
+        os.symlink(target, link_path)
+        return
+    try:
+        os.symlink(target, link_path, target_is_directory=True)
+        return
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+    res = subprocess.run(["cmd", "/c", "mklink", "/J", link_path, target], capture_output=True, text=True)
+    if res.returncode != 0:
+        shutil.copytree(target, link_path, symlinks=False, dirs_exist_ok=True)
+
+
+def _find_windows_swift_install(version: str) -> tuple[str, str] | None:
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    roots = [
+        os.path.join(local_app, "Programs", "Swift") if local_app else "",
+        r"C:\Program Files\Swift",
+        r"C:\Library\Developer",
+    ]
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        tc = os.path.join(root, "Toolchains", f"{version}+Asserts")
+        if os.path.isfile(os.path.join(tc, "usr", "bin", "swiftc.exe")):
+            rt = os.path.join(root, "Runtimes", version, "usr", "bin")
+            return tc, (rt if os.path.isdir(rt) else "")
+    return None
+
+
+def verify_windows_installer(installer_path: str, pinned: str) -> str:
+    actual = sha256(installer_path)
+    if pinned:
+        if actual != pinned.lower():
+            die(f"{os.path.basename(installer_path)} SHA-256 {actual} does not match pinned {pinned}")
+        return f"sha256 {actual} (pinned)"
+    ps = shutil.which("pwsh") or shutil.which("powershell")
+    if not ps:
+        die("PowerShell is required to verify Windows Swift Authenticode signature (or pass --sha256)")
+    cmd = [
+        ps,
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        (
+            "$s = Get-AuthenticodeSignature -FilePath $env:DK_VERIFY_FILE; "
+            "$out = @{ Status = [string]$s.Status; Subject = [string]$s.SignerCertificate.Subject; "
+            "Thumbprint = [string]$s.SignerCertificate.Thumbprint }; "
+            "$out | ConvertTo-Json -Compress"
+        ),
+    ]
+    env = dict(os.environ)
+    env["DK_VERIFY_FILE"] = installer_path
+    res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    if res.returncode != 0:
+        die(f"Authenticode check failed: {res.stderr}")
+    info = json.loads(res.stdout.strip())
+    if info.get("Status") != "Valid" or "O=Apple Inc." not in info.get("Subject", ""):
+        die(
+            f"Windows Swift installer Authenticode check failed: status={info.get('Status')!r} "
+            f"subject={info.get('Subject')!r}"
+        )
+    return f"Authenticode Valid ({info.get('Thumbprint')}), sha256 {actual}"
+
+
+def install_windows_toolchain(version: str, out: str, archive: str | None, pinned: str) -> tuple[str, str, str]:
+    existing = _find_windows_swift_install(version)
+    if existing and not archive:
+        tc, rt = existing
+        return tc, rt, f"pre-installed ({tc})"
+    name = f"swift-{version}-RELEASE"
+    url = f"https://download.swift.org/swift-{version}-release/windows10/{name}/{name}-windows10.exe"
+    with tempfile.TemporaryDirectory(dir=out, prefix=".swift-win.") as tmp:
+        if archive:
+            local = archive
+        else:
+            local = os.path.join(tmp, f"{name}-windows10.exe")
+            print(f"setup-macos-swift: downloading {url}", file=sys.stderr)
+            try:
+                download(url, local)
+            except OSError as error:
+                die(f"no swift.org Windows toolchain for Swift {version} at {url} ({error})")
+        provenance = verify_windows_installer(local, pinned)
+        print(f"setup-macos-swift: installing Swift {version} for Windows (/quiet /norestart)...", file=sys.stderr)
+        res = subprocess.run([local, "/quiet", "/norestart"])
+        if res.returncode not in (0, 3010):
+            die(f"Swift Windows installer exited {res.returncode}")
+    installed = _find_windows_swift_install(version)
+    if not installed:
+        die(f"Swift {version} installer completed but Toolchains\\{version}+Asserts\\usr\\bin\\swiftc.exe was not found")
+    tc, rt = installed
+    return tc, rt, f"{url} ({provenance})"
+
+
 def write_bundle(out: str, sdk: str, resource: str, toolchain: str, ld64: str, libtool: str, version: str) -> str:
     bundle = os.path.join(out, "darwin-clt.artifactbundle")
     if os.path.lexists(bundle):
         shutil.rmtree(bundle)
     variant = os.path.join(bundle, "darwin-clt")
     os.makedirs(variant)
-    os.symlink(sdk, os.path.join(variant, "MacOSX.sdk"))
-    os.symlink(resource, os.path.join(variant, "swift-resources"))
-    with open(os.path.join(bundle, "info.json"), "w") as fp:
+    _link_or_junction_dir(sdk, os.path.join(variant, "MacOSX.sdk"))
+    _link_or_junction_dir(resource, os.path.join(variant, "swift-resources"))
+    with open(os.path.join(bundle, "info.json"), "w", encoding="utf-8") as fp:
         json.dump({"schemaVersion": "1.0", "artifacts": {"darwin-clt": {
             "type": "swiftSDK", "version": version, "variants": [{"path": "darwin-clt"}]}}}, fp, indent=2)
-    with open(os.path.join(variant, "swift-sdk.json"), "w") as fp:
+    with open(os.path.join(variant, "swift-sdk.json"), "w", encoding="utf-8") as fp:
         json.dump({"schemaVersion": "4.0", "targetTriples": {t: {
             "sdkRootPath": "MacOSX.sdk", "swiftResourcesPath": "swift-resources",
             "swiftStaticResourcesPath": "swift-resources", "toolsetPaths": ["toolset.json"]} for t in TRIPLES}},
             fp, indent=2)
-    with open(os.path.join(variant, "toolset.json"), "w") as fp:
-        json.dump({"schemaVersion": "1.0", "rootPath": os.path.join(toolchain, "usr/bin"),
-                   "swiftCompiler": {"extraCLIOptions": link_flags(sdk, ld64)},
+    sdk_p = _posix_path(sdk)
+    ld64_p = _posix_path(ld64)
+    libtool_p = _posix_path(libtool)
+    root_bin = _posix_path(os.path.join(toolchain, "usr", "bin"))
+    with open(os.path.join(variant, "toolset.json"), "w", encoding="utf-8") as fp:
+        json.dump({"schemaVersion": "1.0", "rootPath": root_bin,
+                   "swiftCompiler": {"extraCLIOptions": link_flags(sdk_p, ld64_p)},
                    # SwiftPM archives Darwin static libraries with a Darwin libtool.
-                   "librarian": {"path": libtool},
-                   "cCompiler": {"extraCLIOptions": ["-isysroot", sdk]},
-                   "cxxCompiler": {"extraCLIOptions": ["-isysroot", sdk]}}, fp, indent=2)
+                   "librarian": {"path": libtool_p},
+                   "cCompiler": {"extraCLIOptions": ["-isysroot", sdk_p]},
+                   "cxxCompiler": {"extraCLIOptions": ["-isysroot", sdk_p]}}, fp, indent=2)
     return bundle
 
 
-def write_build_wrapper(out: str, toolchain: str, tools: str) -> str:
-    """`swift-build-macos <triple> [swift build args]`: SwiftPM against the bundle, with the two Linux-host fixes."""
+def write_build_wrapper(out: str, toolchain: str, tools: str, runtime_bin: str = "") -> str:
+    """`swift-build-macos <triple> [swift build args]`: SwiftPM against the bundle."""
+    if os.name == "nt":
+        cmd_path = os.path.join(out, "swift-build-macos.cmd")
+        swift_exe = os.path.join(toolchain, "usr", "bin", "swift.exe")
+        tc_bin = os.path.join(toolchain, "usr", "bin")
+        extra_path = f"{tools};{tc_bin}" + (f";{runtime_bin}" if runtime_bin else "")
+        with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as fp:
+            fp.write(
+                "@echo off\n"
+                "setlocal\n"
+                f"set \"PATH={extra_path};%PATH%\"\n"
+                "set \"SDKROOT=\"\n"
+                "set \"TRIPLE=%~1\"\n"
+                "if \"%TRIPLE%\"==\"\" (\n"
+                "  echo usage: swift-build-macos ^<arm64-apple-macosx^|x86_64-apple-macosx^> [swift build args...] 1>&2\n"
+                "  exit /b 2\n"
+                ")\n"
+                "shift\n"
+                "set \"REST=\"\n"
+                ":argloop\n"
+                "if \"%~1\"==\"\" goto run\n"
+                "set \"REST=%REST% %1\"\n"
+                "shift\n"
+                "goto argloop\n"
+                ":run\n"
+                f"\"{swift_exe}\" build --build-system native --swift-sdks-path \"{out}\" --swift-sdk \"%TRIPLE%\"%REST%\n"
+                "exit /b %ERRORLEVEL%\n"
+            )
+        return cmd_path
+
     path = os.path.join(out, "swift-build-macos")
     with open(path, "w") as fp:
         fp.write(f"""#!/usr/bin/env bash
@@ -352,51 +485,88 @@ def main() -> int:
     sdk = os.path.realpath(args.sdk)
     clt = os.path.realpath(args.clt_swift)
     resource = os.path.join(clt, "swift")
-    ld64 = shutil.which(args.ld64) or die(f"{args.ld64} not found")
-    libtool = shutil.which(args.libtool) or die(f"{args.libtool} not found")
-    dsymutil = shutil.which(args.dsymutil) or die(f"{args.dsymutil} not found")
-    with open(os.path.join(clt, "clt-swift.json")) as fp:
+    with open(os.path.join(clt, "clt-swift.json"), encoding="utf-8") as fp:
         meta = json.load(fp)
-    for required in (os.path.join(sdk, "SDKSettings.json"), os.path.join(sdk, "usr/lib/swift/shims"),
-                     os.path.join(resource, "macosx"), os.path.join(resource, "clang/include")):
+    for required in (os.path.join(sdk, "SDKSettings.json"), os.path.join(sdk, "usr", "lib", "swift", "shims"),
+                     os.path.join(resource, "macosx"), os.path.join(resource, "clang", "include")):
         if not os.path.exists(required):
             die(f"missing {required}")
     version = meta["swift_version"] if args.swift_version == "auto" else args.swift_version
     out = os.path.realpath(args.out)
     os.makedirs(out, exist_ok=True)
-    toolchain = os.path.join(out, "toolchain")
-    allowed = {fpr.upper() for fpr in (args.key_fingerprint or RELEASE_KEYS)}
-    source = install_toolchain(version, toolchain, args.archive, args.sha256, os.path.realpath(args.keys), allowed)
-    swiftc = os.path.join(toolchain, "usr/bin/swiftc")
-    banner = subprocess.run([swiftc, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    tools = os.path.join(out, "bin")
+    os.makedirs(tools, exist_ok=True)
+    runtime_bin = ""
+
+    if os.name == "nt":
+        toolchain, runtime_bin, source = install_windows_toolchain(version, out, args.archive, args.sha256)
+        tc_bin = os.path.join(toolchain, "usr", "bin")
+        swiftc = os.path.join(tc_bin, "swiftc.exe")
+        # Prefer Swift's own space-free ld64.lld.exe and dsymutil.exe; fall back to explicit args
+        ld64_src = os.path.join(tc_bin, "ld64.lld.exe")
+        if not os.path.isfile(ld64_src):
+            ld64_src = shutil.which(args.ld64) or die(f"{args.ld64} not found")
+        dsym_src = os.path.join(tc_bin, "dsymutil.exe")
+        if not os.path.isfile(dsym_src):
+            dsym_src = shutil.which(args.dsymutil) or die(f"{args.dsymutil} not found")
+        libtool_src = (
+            shutil.which(args.libtool)
+            or shutil.which("libtool.exe")
+            or shutil.which("darwinkit-pkgtools.exe")
+            or die(f"{args.libtool} / darwinkit-pkgtools.exe not found (install packaging tools)")
+        )
+        # Stage space-free copies in <out>/bin so SWIFT_MACOS_*_FLAGS and SwiftPM toolset have no spaces
+        ld64 = os.path.join(tools, "ld64.lld.exe")
+        libtool_link = os.path.join(tools, "libtool.exe")
+        dsym_link = os.path.join(tools, "dsymutil.exe")
+        for src_f, dst_f in ((ld64_src, ld64), (libtool_src, libtool_link), (dsym_src, dsym_link)):
+            if os.path.lexists(dst_f):
+                os.unlink(dst_f)
+            shutil.copy2(src_f, dst_f)
+    else:
+        ld64 = shutil.which(args.ld64) or die(f"{args.ld64} not found")
+        libtool = shutil.which(args.libtool) or die(f"{args.libtool} not found")
+        dsymutil = shutil.which(args.dsymutil) or die(f"{args.dsymutil} not found")
+        toolchain = os.path.join(out, "toolchain")
+        allowed = {fpr.upper() for fpr in (args.key_fingerprint or RELEASE_KEYS)}
+        source = install_toolchain(version, toolchain, args.archive, args.sha256, os.path.realpath(args.keys), allowed)
+        swiftc = os.path.join(toolchain, "usr/bin/swiftc")
+        # SwiftPM passes Darwin libtool arguments (-static -o out @filelist) only when the librarian's
+        # basename is `libtool`; anything else gets ar-style `crs`, which llvm-libtool-darwin rejects.
+        libtool_link = os.path.join(tools, "libtool")
+        # Release builds for Darwin also run dsymutil; SwiftPM finds it on PATH (the wrapper prepends tools).
+        for name, target in (("libtool", libtool), ("dsymutil", dsymutil)):
+            link = os.path.join(tools, name)
+            if os.path.lexists(link):
+                os.unlink(link)
+            os.symlink(target, link)
+        ld64 = write_ld64_wrapper(tools, ld64)
+
+    swiftc_env = dict(os.environ)
+    if os.name == "nt" and runtime_bin:
+        swiftc_env["PATH"] = f"{runtime_bin};{os.path.join(toolchain, 'usr', 'bin')};{swiftc_env.get('PATH', '')}"
+    banner = subprocess.run([swiftc, "--version"], capture_output=True, text=True, check=True, env=swiftc_env).stdout.strip()
     if f"Swift version {version}" not in banner:
         die(f"{swiftc} reports {banner!r}, expected Swift {version}")
     if version != meta["swift_version"]:
         print(f"setup-macos-swift: warning: Swift {version} differs from the CLT's {meta['swift_version']} "
               f"({meta['swiftlang']}); SDK swiftinterface files may not build", file=sys.stderr)
-    # SwiftPM passes Darwin libtool arguments (-static -o out @filelist) only when the librarian's
-    # basename is `libtool`; anything else gets ar-style `crs`, which llvm-libtool-darwin rejects.
-    tools = os.path.join(out, "bin")
-    os.makedirs(tools, exist_ok=True)
-    libtool_link = os.path.join(tools, "libtool")
-    # Release builds for Darwin also run dsymutil; SwiftPM finds it on PATH (the wrapper prepends tools).
-    for name, target in (("libtool", libtool), ("dsymutil", dsymutil)):
-        link = os.path.join(tools, name)
-        if os.path.lexists(link):
-            os.unlink(link)
-        os.symlink(target, link)
-    ld64 = write_ld64_wrapper(tools, ld64)
+
     bundle = write_bundle(out, sdk, resource, toolchain, ld64, libtool_link, version)
-    build_wrapper = write_build_wrapper(out, toolchain, tools)
-    for path in (sdk, resource, ld64):
+    build_wrapper = write_build_wrapper(out, toolchain, tools, runtime_bin=runtime_bin)
+    sdk_p = _posix_path(sdk)
+    resource_p = _posix_path(resource)
+    ld64_p = _posix_path(ld64)
+    for path in (sdk_p, resource_p, ld64_p):
         # The FLAGS values are space-separated for `swiftc $SWIFT_MACOS_ARM64_FLAGS`; a path with
         # whitespace would split into separate arguments.
         if re.search(r"\s", path):
             die(f"{path} contains whitespace; use a work directory without spaces")
-    common = ["-sdk", sdk, "-resource-dir", resource, *link_flags(sdk, ld64)]
+    common = ["-sdk", sdk_p, "-resource-dir", resource_p, *link_flags(sdk_p, ld64_p)]
     env = {
         "SWIFTC": swiftc,
         "SWIFT_TOOLCHAIN_DIR": toolchain,
+        "SWIFT_RUNTIME_BIN_DIR": runtime_bin,
         "SWIFT_VERSION_MACOS": version,
         "SWIFT_RESOURCE_DIR_MACOS": resource,
         "SWIFT_SDK_BUNDLE_MACOS": bundle,
@@ -405,8 +575,10 @@ def main() -> int:
         "SWIFT_MACOS_ARM64_FLAGS": " ".join(["-target", f"arm64-apple-macos{args.macos_min}", *common]),
         "SWIFT_MACOS_X86_64_FLAGS": " ".join(["-target", f"x86_64-apple-macos{args.macos_min}", *common]),
     }
-    with open(os.path.join(out, "env"), "w") as fp:
+    with open(os.path.join(out, "env"), "w", encoding="utf-8") as fp:
         for key, value in env.items():
+            if not value and key == "SWIFT_RUNTIME_BIN_DIR":
+                continue
             if "\n" in value or "\r" in value:
                 die(f"{key} contains a line break; refusing to write it to the env file")
             fp.write(f"{key}={value}\n")

@@ -153,18 +153,92 @@ class PbzxReader(io.RawIOBase):
         return count
 
 
+def _win_long(path: str) -> str:
+    """Prefix absolute Windows paths with \\\\?\\ to avoid MAX_PATH (260-char) failures."""
+    if os.name != "nt":
+        return path
+    ap = os.path.abspath(path)
+    if ap.startswith("\\\\?\\"):
+        return ap
+    if ap.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + ap[2:]
+    return "\\\\?\\" + ap
+
+
+_WIN_RESERVED_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+})
+
+
+def _validate_rel_parts(rel: str) -> list[str]:
+    if rel.startswith("/") or "\\" in rel or "\0" in rel:
+        sys.exit(f"fetch-macos-sdk: refusing unsafe cpio entry path: {rel!r}")
+    parts = [part for part in rel.split("/") if part not in ("", ".")]
+    for part in parts:
+        if part == ".." or ":" in part:
+            sys.exit(f"fetch-macos-sdk: refusing cpio entry outside the extraction root: {rel!r}")
+        if os.name == "nt":
+            stem = part.split(".", 1)[0].upper()
+            if stem in _WIN_RESERVED_NAMES:
+                sys.exit(f"fetch-macos-sdk: refusing Windows reserved device name in cpio entry: {rel!r}")
+    return parts
+
+
+def _materialize_windows_symlinks(root: str, pending: list[tuple[str, str]]) -> None:
+    """Resolve deferred symlinks on Windows (native symlink when allowed, else junction/copy fallback)."""
+    import subprocess
+    real_root = os.path.realpath(root)
+    for out_path, target in pending:
+        # Resolve target relative to symlink's parent and verify containment inside root
+        parent_dir = os.path.dirname(out_path)
+        win_target = target.replace("/", "\\")
+        resolved = os.path.normpath(os.path.join(parent_dir, win_target))
+        is_dir = os.path.isdir(_win_long(resolved))
+        long_out = _win_long(out_path)
+        if os.path.lexists(long_out):
+            replace_path(long_out)
+        try:
+            os.symlink(win_target, long_out, target_is_directory=is_dir)
+            continue
+        except OSError as exc:
+            # WinError 1314: client lacks SeCreateSymbolicLinkPrivilege (non-Developer-Mode user PC)
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+        # Unprivileged fallback: verify target stays inside extraction root before junction/copy
+        norm_resolved = os.path.realpath(resolved)
+        try:
+            common = os.path.commonpath([real_root, norm_resolved])
+        except ValueError:
+            common = ""
+        if common != real_root:
+            continue
+        if is_dir:
+            res = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", out_path, resolved],
+                capture_output=True,
+                text=True,
+            )
+            if res.returncode != 0:
+                shutil.copytree(_win_long(resolved), long_out, symlinks=False, dirs_exist_ok=True)
+        elif os.path.isfile(_win_long(resolved)):
+            try:
+                os.link(_win_long(resolved), long_out)
+            except OSError:
+                shutil.copy2(_win_long(resolved), long_out)
+
+
 def write_entry(dest_parent: str, rel: str, mode: int, nlink: int, key: tuple[int, int], payload: bytes,
-                hardlinks: dict[tuple[int, int], str], skipped: set[tuple[int, int]]) -> None:
+                hardlinks: dict[tuple[int, int], str], skipped: set[tuple[int, int]],
+                pending_symlinks: list[tuple[str, str]] | None = None) -> None:
     """Write one cpio entry under dest_parent, never outside it.
 
     rel must be a plain relative path (no absolute path, no `..`), and no directory on the way may
     be a symlink, so a planted link cannot redirect later entries. Symlink *entries* are created
     as-is (the SDK has relative ones such as MacOSX.sdk -> MacOSX27.2.sdk) but are never written
     through."""
-    parts = rel.split("/")
-    if rel.startswith("/") or ".." in parts or "\0" in rel:
-        sys.exit(f"fetch-macos-sdk: refusing cpio entry outside the extraction root: {rel!r}")
-    parts = [part for part in parts if part not in ("", ".")]
+    parts = _validate_rel_parts(rel)
     if not parts:
         return
     root = os.path.realpath(dest_parent)
@@ -172,31 +246,40 @@ def write_entry(dest_parent: str, rel: str, mode: int, nlink: int, key: tuple[in
     parent = root
     for part in parts[:-1]:
         parent = os.path.join(parent, part)
-        if os.path.islink(parent):
+        if os.path.islink(_win_long(parent)):
             sys.exit(f"fetch-macos-sdk: refusing to write {rel!r} through the symlink {parent}")
     kind = mode & 0o170000
+    long_out = _win_long(out_path)
     if kind == 0o040000:
-        if os.path.islink(out_path):
+        if os.path.islink(long_out):
             sys.exit(f"fetch-macos-sdk: directory entry {rel!r} is already a symlink")
-        os.makedirs(out_path, exist_ok=True)
+        os.makedirs(long_out, exist_ok=True)
         return
-    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    os.makedirs(_win_long(os.path.dirname(out_path)), exist_ok=True)
     if kind == 0o120000:
-        if os.path.lexists(out_path):
-            os.unlink(out_path)
-        os.symlink(payload.decode("utf-8", errors="surrogateescape"), out_path)
+        target = payload.decode("utf-8", errors="surrogateescape")
+        if os.name == "nt" and pending_symlinks is not None:
+            pending_symlinks.append((out_path, target))
+        else:
+            if os.path.lexists(long_out):
+                os.unlink(long_out)
+            os.symlink(target, long_out)
     elif kind == 0o100000:
-        if os.path.lexists(out_path):
-            os.unlink(out_path)
+        if os.path.lexists(long_out):
+            os.unlink(long_out)
         if nlink > 1 and not payload:
             if key in hardlinks:
-                os.link(hardlinks[key], out_path)
+                try:
+                    os.link(_win_long(hardlinks[key]), long_out)
+                except OSError:
+                    shutil.copy2(_win_long(hardlinks[key]), long_out)
                 return
             if key in skipped:
                 sys.exit(f"fetch-macos-sdk: {rel!r} is a hard link to an entry outside the selection")
-        with open(out_path, "wb") as out_fp:
+        with open(long_out, "wb") as out_fp:
             out_fp.write(payload)
-        os.chmod(out_path, (mode & 0o777) | 0o200)
+        if os.name != "nt":
+            os.chmod(long_out, (mode & 0o777) | 0o200)
         if nlink > 1:
             hardlinks[key] = out_path
 
@@ -220,6 +303,7 @@ def extract_tree(stream, dest_parent: str, select) -> None:
 
     hardlinks: dict[tuple[int, int], str] = {}
     skipped: set[tuple[int, int]] = set()
+    pending_symlinks: list[tuple[str, str]] = []
     while True:
         hdr = read_exact(76)
         if hdr[:6] != b"070707":
@@ -239,7 +323,12 @@ def extract_tree(stream, dest_parent: str, select) -> None:
                 skipped.add((dev, ino))
             skip(filesize)
             continue
-        write_entry(dest_parent, rel, mode, nlink, (dev, ino), read_exact(filesize), hardlinks, skipped)
+        write_entry(
+            dest_parent, rel, mode, nlink, (dev, ino), read_exact(filesize),
+            hardlinks, skipped, pending_symlinks,
+        )
+    if os.name == "nt" and pending_symlinks:
+        _materialize_windows_symlinks(dest_parent, pending_symlinks)
 
 
 # Swift pieces of CommandLineTools/usr/lib that a Linux swiftc needs as its macOS -resource-dir.
@@ -309,6 +398,7 @@ def extract_sdk_tree(stream, dest_parent: str) -> list[str]:
     sdk_names: set[str] = set()
     hardlinks: dict[tuple[int, int], str] = {}
     skipped: set[tuple[int, int]] = set()
+    pending_symlinks: list[tuple[str, str]] = []
     while True:
         hdr = read_exact(76)
         if hdr[:6] != b"070707":
@@ -330,7 +420,9 @@ def extract_sdk_tree(stream, dest_parent: str) -> list[str]:
                 skipped.add((dev, ino))
             continue
         sdk_names.add(rel.split("/", 1)[0])
-        write_entry(dest_parent, rel, mode, nlink, (dev, ino), payload, hardlinks, skipped)
+        write_entry(dest_parent, rel, mode, nlink, (dev, ino), payload, hardlinks, skipped, pending_symlinks)
+    if os.name == "nt" and pending_symlinks:
+        _materialize_windows_symlinks(dest_parent, pending_symlinks)
     return sorted(sdk_names)
 
 
