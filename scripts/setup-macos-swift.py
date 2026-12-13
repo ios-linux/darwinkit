@@ -502,10 +502,15 @@ def main() -> int:
         toolchain, runtime_bin, source = install_windows_toolchain(version, out, args.archive, args.sha256)
         tc_bin = os.path.join(toolchain, "usr", "bin")
         swiftc = os.path.join(tc_bin, "swiftc.exe")
-        # Prefer Swift's own space-free ld64.lld.exe and dsymutil.exe; fall back to explicit args
-        ld64_src = os.path.join(tc_bin, "ld64.lld.exe")
-        if not os.path.isfile(ld64_src):
-            ld64_src = shutil.which(args.ld64) or die(f"{args.ld64} not found")
+        # IMPORTANT: swift.org's own ld64.lld.exe disables Mach-O linking ("does not support linking
+        # for platform macOS"). Always use LLVM's ld64.lld.exe (e.g. C:\Program Files\LLVM\bin\ld64.lld.exe),
+        # copying it into space-free <out>/bin/ld64.lld.exe. For dsymutil.exe, Swift's own binary works cleanly.
+        ld64_src = shutil.which(args.ld64)
+        if not ld64_src or os.path.normcase(os.path.dirname(ld64_src)) == os.path.normcase(tc_bin):
+            llvm_cand = r"C:\Program Files\LLVM\bin\ld64.lld.exe"
+            ld64_src = llvm_cand if os.path.isfile(llvm_cand) else ld64_src
+        if not ld64_src or not os.path.isfile(ld64_src):
+            die(f"{args.ld64} not found (install LLVM with Mach-O ld64.lld.exe)")
         dsym_src = os.path.join(tc_bin, "dsymutil.exe")
         if not os.path.isfile(dsym_src):
             dsym_src = shutil.which(args.dsymutil) or die(f"{args.dsymutil} not found")

@@ -195,7 +195,7 @@ fn encode_bom_paths_node(is_leaf: bool, fwd: u32, bwd: u32, pairs: &[(u32, u32)]
     buf
 }
 
-fn add_empty_tree(store: &mut BomStore, var_name: &str) {
+fn add_empty_tree_block(store: &mut BomStore) -> u32 {
     let leaf = store.add_block(encode_bom_paths_node(true, 0, 0, &[]));
     let mut tree = Vec::with_capacity(21);
     tree.extend_from_slice(b"tree");
@@ -204,8 +204,24 @@ fn add_empty_tree(store: &mut BomStore, var_name: &str) {
     tree.extend_from_slice(&4096u32.to_be_bytes());
     tree.extend_from_slice(&0u32.to_be_bytes());
     tree.push(0u8);
-    let tid = store.add_block(tree);
+    store.add_block(tree)
+}
+
+fn add_empty_tree(store: &mut BomStore, var_name: &str) {
+    let tid = add_empty_tree_block(store);
     store.add_var(var_name, tid);
+}
+
+fn add_empty_vindex(store: &mut BomStore) {
+    let tree_idx = add_empty_tree_block(store);
+    // BOMVIndex: unknown0(u32=1), indexToVTree(u32), unknown2(u32=0), unknown3(u8=0)
+    let mut vindex = Vec::with_capacity(13);
+    vindex.extend_from_slice(&1u32.to_be_bytes());
+    vindex.extend_from_slice(&tree_idx.to_be_bytes());
+    vindex.extend_from_slice(&0u32.to_be_bytes());
+    vindex.push(0u8);
+    let vid = store.add_block(vindex);
+    store.add_var("VIndex", vid);
 }
 
 /// Write a BOMStore v1 archive for `root_dir` to `out_bom` with normalized `uid`/`gid`.
@@ -330,7 +346,7 @@ pub fn create_bom(root_dir: &Path, out_bom: &Path, uid: u32, gid: u32) -> Result
     store.add_var("Paths", paths_tree_idx);
 
     add_empty_tree(&mut store, "HLIndex");
-    add_empty_tree(&mut store, "VIndex");
+    add_empty_vindex(&mut store);
     add_empty_tree(&mut store, "Size64");
 
     // BomInfo block
