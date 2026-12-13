@@ -14,13 +14,22 @@ package enum ReleaseSymbols {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {
         let fm = FileManager.default
+        #if os(Windows)
+        let ext = ".exe"
+        let sep: Character = ";"
+        let pathVal = environment.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        #else
+        let ext = ""
+        let sep: Character = ":"
+        let pathVal = environment["PATH"] ?? ""
+        #endif
         if let bin = destination.toolsetBinPath {
-            let toolset = URL(fileURLWithPath: bin).appendingPathComponent("dsymutil")
+            let toolset = URL(fileURLWithPath: bin).appendingPathComponent("dsymutil\(ext)")
             if fm.isExecutableFile(atPath: toolset.path) { return toolset }
         }
-        let path = (environment["PATH"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        let path = pathVal.split(separator: sep).map { URL(fileURLWithPath: String($0)) }
         for name in dsymutilNames {
-            if let found = path.lazy.map({ $0.appendingPathComponent(name) })
+            if let found = path.lazy.map({ $0.appendingPathComponent("\(name)\(ext)") })
                 .first(where: { fm.isExecutableFile(atPath: $0.path) }) {
                 return found
             }

@@ -482,7 +482,8 @@ struct SignCommand: AsyncParsableCommand {
             }
         }
         #if os(Windows)
-        let dirs = (environment["PATH"] ?? "").split(separator: ";").map(String.init)
+        let pathVal = environment.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        let dirs = pathVal.split(separator: ";").map(String.init)
         for dir in dirs where !dir.isEmpty {
             for name in ["rcodesign.exe", "rcodesign"] {
                 let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path

@@ -451,7 +451,7 @@ struct SDKBuilder {
             }
         }
         var dirs = extraDirs
-        if let pathEnv = environment["PATH"] {
+        if let pathEnv = environment.first(where: { $0.key.caseInsensitiveCompare("PATH") == .orderedSame })?.value {
             dirs.append(contentsOf: pathEnv.split(separator: ";").map(String.init))
         }
         for dir in dirs where !dir.isEmpty {
@@ -1269,7 +1269,7 @@ struct SDKBuilder {
             }
         }
         var searchDirs: [String] = []
-        if let pathEnv = environment["PATH"] {
+        if let pathEnv = environment.first(where: { $0.key.caseInsensitiveCompare("PATH") == .orderedSame })?.value {
             searchDirs.append(contentsOf: pathEnv.split(separator: ":").map(String.init))
         }
         if let home = environment["HOME"], !home.isEmpty {

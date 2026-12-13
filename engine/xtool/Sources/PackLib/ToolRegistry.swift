@@ -34,7 +34,9 @@ package enum ToolRegistry {
                     return url
                 }
             }
-            let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+            let envPath = ProcessInfo.processInfo.environment.first {
+                $0.key.caseInsensitiveCompare("PATH") == .orderedSame
+            }?.value ?? ""
             let fm = FileManager.default
             for dir in envPath.split(separator: ";").map(String.init) where !dir.isEmpty {
                 for name in names {

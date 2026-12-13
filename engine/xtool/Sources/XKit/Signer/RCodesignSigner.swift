@@ -91,7 +91,8 @@ public actor RCodesignSigner: Signer {
             }
         }
         let sep: Character = ";"
-        let dirs = (env["PATH"] ?? "").split(separator: sep).map(String.init)
+        let pathVal = env.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        let dirs = pathVal.split(separator: sep).map(String.init)
         for dir in dirs where !dir.isEmpty {
             for name in ["rcodesign.exe", "rcodesign"] {
                 let cand = URL(fileURLWithPath: dir).appendingPathComponent(name).path
