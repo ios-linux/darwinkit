@@ -392,7 +392,8 @@ pub fn ensure_posix_root(x86sim_exe: &Path) -> Result<PosixRoot> {
 
     let fstab_path = etc_dir.join("fstab");
     let fstab = format!(
-        "{} /usr/libexec ntfs binary,noacl 0 0\n",
+        "none / cygdrive binary,posix=0,noacl,user 0 0\n\
+         {} /usr/libexec ntfs binary,noacl 0 0\n",
         escape_fstab_path(&libexec_dir)
     );
     if std::fs::read_to_string(&fstab_path).ok().as_deref() != Some(fstab.as_str()) {
