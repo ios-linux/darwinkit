@@ -149,7 +149,7 @@ jobs:
           try {
             & swift package resolve
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & python scripts/patch-windows-checkouts.py .build/checkouts
+            & python scripts/patch-windows-checkouts.py .build
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & swift build -c release --product xtool -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

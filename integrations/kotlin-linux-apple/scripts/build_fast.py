@@ -101,12 +101,9 @@ def apply_unified_patch_strict(root: Path, patch_file: Path) -> None:
             old_count = int(m.group(2)) if m.group(2) is not None else 1
             new_count = int(m.group(4)) if m.group(4) is not None else 1
             i += 1
-            target_pos = max(0, old_start - 1)
-            if target_pos < src_idx:
-                raise ValueError(f"Overlapping hunk in {patch_file} for {target_rel}")
-            out_lines.extend(src_lines[src_idx:target_pos])
-            src_idx = target_pos
 
+            hunk_old = []
+            hunk_new = []
             seen_old = 0
             seen_new = 0
             while i < len(lines) and (seen_old < old_count or seen_new < new_count):
@@ -119,31 +116,43 @@ def apply_unified_patch_strict(root: Path, patch_file: Path) -> None:
                 else:
                     tag, body = hline[0], hline[1:]
                 if tag == " ":
-                    if src_idx >= len(src_lines) or src_lines[src_idx] != body:
-                        actual = src_lines[src_idx] if src_idx < len(src_lines) else "<EOF>"
-                        raise ValueError(
-                            f"Context mismatch in {patch_file} ({target_rel}:{src_idx + 1}): "
-                            f"expected {body!r}, got {actual!r}"
-                        )
-                    out_lines.append(src_lines[src_idx])
-                    src_idx += 1
+                    hunk_old.append(body)
+                    hunk_new.append(body)
                     seen_old += 1
                     seen_new += 1
                 elif tag == "-":
-                    if src_idx >= len(src_lines) or src_lines[src_idx] != body:
-                        actual = src_lines[src_idx] if src_idx < len(src_lines) else "<EOF>"
-                        raise ValueError(
-                            f"Deletion mismatch in {patch_file} ({target_rel}:{src_idx + 1}): "
-                            f"expected {body!r}, got {actual!r}"
-                        )
-                    src_idx += 1
+                    hunk_old.append(body)
                     seen_old += 1
                 elif tag == "+":
-                    out_lines.append(body)
+                    hunk_new.append(body)
                     seen_new += 1
                 else:
                     raise ValueError(f"Unexpected diff tag {tag!r} in {patch_file} line {i + 1}")
                 i += 1
+
+            # Strict zero-fuzz matching (all context + deletion lines must match verbatim),
+            # allowing line-number offset just like `patch --batch --fuzz=0 -p1`.
+            hint = max(src_idx, old_start - 1)
+            n_old = len(hunk_old)
+            match_pos = None
+            max_delta = max(len(src_lines) - hint, hint - src_idx) + 1
+            for delta in range(max_delta):
+                for cand in (hint + delta, hint - delta) if delta > 0 else (hint,):
+                    if cand < src_idx or cand + n_old > len(src_lines):
+                        continue
+                    if src_lines[cand : cand + n_old] == hunk_old:
+                        match_pos = cand
+                        break
+                if match_pos is not None:
+                    break
+            if match_pos is None:
+                raise ValueError(
+                    f"Zero-fuzz hunk match failed in {patch_file} ({target_rel} near line {old_start}): "
+                    f"expected {hunk_old[0]!r}"
+                )
+            out_lines.extend(src_lines[src_idx:match_pos])
+            out_lines.extend(hunk_new)
+            src_idx = match_pos + n_old
         out_lines.extend(src_lines[src_idx:])
         patched_text = ending.join(out_lines) + (ending if had_trailing_nl else "")
         target_path.write_text(patched_text, encoding="utf-8", newline="")
