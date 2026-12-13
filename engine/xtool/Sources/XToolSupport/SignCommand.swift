@@ -475,10 +475,23 @@ struct SignCommand: AsyncParsableCommand {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String? {
         let fm = FileManager.default
-        if let explicit = environment["XTOOL_RCODESIGN"], !explicit.isEmpty,
-           fm.isExecutableFile(atPath: explicit) {
-            return explicit
+        for key in ["XTOOL_RCODESIGN", "IOS_ON_LINUX_RCODESIGN"] {
+            if let explicit = environment[key], !explicit.isEmpty,
+               fm.isExecutableFile(atPath: explicit) {
+                return explicit
+            }
         }
+        #if os(Windows)
+        let dirs = (environment["PATH"] ?? "").split(separator: ";").map(String.init)
+        for dir in dirs where !dir.isEmpty {
+            for name in ["rcodesign.exe", "rcodesign"] {
+                let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path
+                if fm.fileExists(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        #else
         var dirs = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
         if let home = environment["HOME"], !home.isEmpty {
             dirs.append("\(home)/.local/bin")
@@ -490,11 +503,14 @@ struct SignCommand: AsyncParsableCommand {
                 return candidate
             }
         }
+        #endif
         return nil
     }
 
     private static func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
-        if raw.hasPrefix("/") {
+        let chars = Array(raw)
+        let isWinAbs = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
+        if raw.hasPrefix("/") || raw.hasPrefix("\\") || isWinAbs {
             return URL(fileURLWithPath: raw).standardizedFileURL
         }
         return base.appendingPathComponent(raw).standardizedFileURL

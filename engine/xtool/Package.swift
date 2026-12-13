@@ -141,7 +141,11 @@ let package = Package(
                     package: "SwiftyMobileDevice",
                     condition: .when(platforms: [.linux, .macOS])
                 ),
-                .product(name: "RCodesign", package: "swift-rcodesign"),
+                .product(
+                    name: "RCodesign",
+                    package: "swift-rcodesign",
+                    condition: .when(platforms: [.linux, .macOS])
+                ),
                 .product(name: "ProtoCodable", package: "xtool-core"),
                 .product(name: "Superutils", package: "xtool-core"),
                 .product(name: "Crypto", package: "swift-crypto"),

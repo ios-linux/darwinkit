@@ -170,6 +170,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:XTOOL_VERSION = '1.0.2-windows'
+          & swift.exe package --package-path engine/xtool --scratch-path D:\dk-w2\xtool-build resolve
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Patch xtool-core's two `#if !os(Linux) && !os(Android)` guards for Windows without modifying upstream repo.
+          $ext = 'D:\dk-w2\xtool-build\checkouts\xtool-core\Sources\Superutils\SharedExtensions.swift'
+          if (Test-Path $ext) {
+            $txt = Get-Content -Raw -Encoding UTF8 $ext
+            $patched = $txt.Replace('#if !os(Linux) && !os(Android)', '#if !os(Linux) && !os(Android) && !os(Windows)')
+            if ($patched -ne $txt) {
+              [System.IO.File]::WriteAllText($ext, $patched, [System.Text.UTF8Encoding]::new($false))
+              Write-Host "Patched xtool-core SharedExtensions.swift for Windows"
+            }
+          }
           & swift.exe build --package-path engine/xtool -c release --product xtool --scratch-path D:\dk-w2\xtool-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $xtool = 'D:\dk-w2\xtool-build\release\xtool.exe'

@@ -23,7 +23,7 @@ pub(crate) use gen::py_json;
 pub mod path;
 mod project;
 mod settings;
-mod steps;
+pub(crate) mod steps;
 mod xcconfig;
 
 use crate::dev::pbxproj::str as pbxproj_str;
