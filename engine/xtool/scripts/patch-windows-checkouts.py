@@ -268,40 +268,54 @@ def patch_combine_schedulers(checkouts: Path) -> None:
 def patch_swift_issue_reporting(checkouts: Path) -> None:
     """Materialize git directory symlinks (e.g. Symbolic Links/IssueReportingPackageSupport) on Windows.
 
-    Git on Windows without core.symlinks=true checks out symlinks as plain text files containing
-    the relative POSIX target path, causing SwiftPM to miss `_Test.swift` inside that directory.
-    Copying the target directory works on every Windows 10/11 PC even without Developer Mode.
+    On Windows, git either checks out directory symlinks as plain text stubs (without Developer Mode)
+    OR as file-typed NTFS symlinks pointing to a directory (causing WinError 5 on os.stat / SwiftPM).
+    Using os.lstat + os.readlink and copying the target directory works on every Windows 10/11 PC.
     """
     repo = checkouts / "swift-issue-reporting"
     if not repo.is_dir():
         return
+    repo_resolved = repo.resolve()
     for sym_dir in repo.rglob("Symbolic Links"):
         if not sym_dir.is_dir():
             continue
         for entry in list(sym_dir.iterdir()):
-            if entry.is_file() and not entry.is_symlink() and entry.stat().st_size < 512:
-                raw = entry.read_text(encoding="utf-8", errors="ignore").strip()
-                if not raw or "\n" in raw:
+            raw = None
+            if os.path.islink(entry):
+                raw = os.readlink(entry).strip()
+            else:
+                try:
+                    lst = os.lstat(entry)
+                except OSError:
                     continue
-                target = (entry.parent / raw).resolve()
-                if not str(target).startswith(str(repo.resolve())):
-                    continue
-                if target.is_dir():
-                    try:
-                        os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
-                    except OSError:
-                        pass
-                    entry.unlink()
-                    shutil.copytree(target, entry)
-                    print(f"[patch-windows-checkouts] Materialized dir symlink {entry} -> {target}")
-                elif target.is_file():
-                    try:
-                        os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
-                    except OSError:
-                        pass
-                    entry.unlink()
-                    shutil.copy2(target, entry)
-                    print(f"[patch-windows-checkouts] Materialized file symlink {entry} -> {target}")
+                if stat.S_ISREG(lst.st_mode) and lst.st_size < 512:
+                    txt = entry.read_text(encoding="utf-8", errors="ignore").strip()
+                    if txt and "\n" not in txt:
+                        raw = txt
+            if not raw:
+                continue
+            target = (entry.parent / raw.replace("\\", "/")).resolve()
+            if not str(target).startswith(str(repo_resolved)):
+                continue
+            if target.is_dir():
+                try:
+                    os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
+                try:
+                    os.unlink(entry)
+                except OSError:
+                    os.rmdir(entry)
+                shutil.copytree(target, entry)
+                print(f"[patch-windows-checkouts] Materialized dir symlink {entry} -> {target}")
+            elif target.is_file():
+                try:
+                    os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
+                except OSError:
+                    pass
+                os.unlink(entry)
+                shutil.copy2(target, entry)
+                print(f"[patch-windows-checkouts] Materialized file symlink {entry} -> {target}")
 
 
 def main() -> int:
