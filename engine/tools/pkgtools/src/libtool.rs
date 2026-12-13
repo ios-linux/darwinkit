@@ -57,8 +57,16 @@ fn expand_response_files(args: &[String]) -> Result<Vec<String>> {
                     if c == q {
                         in_quote = None;
                     } else if c == '\\' && q == '"' {
-                        if let Some(n) = chars.next() {
-                            cur.push(n);
+                        match chars.peek().copied() {
+                            Some('"') => {
+                                chars.next();
+                                cur.push('"');
+                            }
+                            Some('\\') => {
+                                chars.next();
+                                cur.push('\\');
+                            }
+                            _ => cur.push('\\'),
                         }
                     } else {
                         cur.push(c);
@@ -83,20 +91,59 @@ fn expand_response_files(args: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
-pub fn run_libtool(raw_args: &[String]) -> Result<()> {
-    let args = expand_response_files(raw_args)?;
+fn is_ar_op_flag(s: &str) -> bool {
+    let stripped = s.strip_prefix('-').unwrap_or(s);
+    !stripped.is_empty()
+        && stripped.bytes().any(|b| matches!(b, b'r' | b'c' | b'q'))
+        && stripped
+            .bytes()
+            .all(|b| matches!(b, b'r' | b'c' | b's' | b'u' | b'v' | b'q' | b'S' | b'D' | b'T'))
+}
+
+fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>, bool)> {
     let mut output: Option<PathBuf> = None;
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut i = 0;
 
+    // Support POSIX/GNU `ar` invocation style used by SwiftPM native build system:
+    //   `libtool crs <out.a> <obj1> ...` or `libtool rcsD <out.a> @LinkFileList`
+    if args.len() >= 2 && is_ar_op_flag(&args[0]) && !args.iter().any(|a| a == "-o" || a == "-static") {
+        output = Some(PathBuf::from(&args[1]));
+        for p in &args[2..] {
+            if !p.starts_with('-') {
+                inputs.push(PathBuf::from(p));
+            }
+        }
+        return Ok((output, inputs, false));
+    }
+
     while i < args.len() {
-        match args[i].as_str() {
+        let cur = args[i].as_str();
+        if let Some(val) = cur
+            .strip_prefix("/OUT:")
+            .or_else(|| cur.strip_prefix("/out:"))
+            .or_else(|| cur.strip_prefix("-out:"))
+            .or_else(|| cur.strip_prefix("-OUT:"))
+        {
+            output = Some(PathBuf::from(val));
+            i += 1;
+            continue;
+        }
+        if cur.starts_with('/') && !Path::new(cur).exists() {
+            // Ignore benign MSVC lib.exe flags like /NOLOGO, /MACHINE:ARM64
+            i += 1;
+            continue;
+        }
+        match cur {
             "-static" | "-D" | "-no_warning_for_no_symbols" | "-c" | "-s" => {}
             "-o" => {
                 i += 1;
                 output = Some(PathBuf::from(
                     args.get(i).context("libtool: -o requires a path")?,
                 ));
+            }
+            s if s.starts_with("-o") && s.len() > 2 => {
+                output = Some(PathBuf::from(&s[2..]));
             }
             "-filelist" => {
                 i += 1;
@@ -114,8 +161,7 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
                 i += 1; // skip value
             }
             "-V" | "--version" => {
-                println!("darwinkit-pkgtools libtool (llvm-ar --format=darwin wrapper)");
-                return Ok(());
+                return Ok((None, Vec::new(), true));
             }
             flag if flag.starts_with('-') => {
                 // Ignore benign Apple libtool flags like -L...
@@ -124,8 +170,18 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
         }
         i += 1;
     }
+    Ok((output, inputs, false))
+}
 
-    let out = output.context("libtool: missing -o <output>")?;
+pub fn run_libtool(raw_args: &[String]) -> Result<()> {
+    let args = expand_response_files(raw_args)?;
+    let (output, inputs, show_version) = parse_libtool_args(&args)?;
+    if show_version {
+        println!("darwinkit-pkgtools libtool (llvm-ar --format=darwin wrapper)");
+        return Ok(());
+    }
+
+    let out = output.with_context(|| format!("libtool: missing -o <output> (argv={args:?})"))?;
     if out.exists() {
         let _ = fs::remove_file(&out);
     }
@@ -196,4 +252,58 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_darwin_ar_and_msvc_styles() {
+        let (o1, i1, _) = parse_libtool_args(&[
+            "-static".into(),
+            "-o".into(),
+            "out.a".into(),
+            "a.o".into(),
+            "b.o".into(),
+        ])
+        .unwrap();
+        assert_eq!(o1, Some(PathBuf::from("out.a")));
+        assert_eq!(i1, vec![PathBuf::from("a.o"), PathBuf::from("b.o")]);
+
+        let (o2, i2, _) = parse_libtool_args(&[
+            "crs".into(),
+            "libCounterModel.a".into(),
+            r"D:\a\build\Counter.swift.o".into(),
+        ])
+        .unwrap();
+        assert_eq!(o2, Some(PathBuf::from("libCounterModel.a")));
+        assert_eq!(i2, vec![PathBuf::from(r"D:\a\build\Counter.swift.o")]);
+
+        let (o3, i3, _) = parse_libtool_args(&[
+            "/NOLOGO".into(),
+            "/OUT:libFoo.a".into(),
+            "foo.o".into(),
+        ])
+        .unwrap();
+        assert_eq!(o3, Some(PathBuf::from("libFoo.a")));
+        assert_eq!(i3, vec![PathBuf::from("foo.o")]);
+    }
+
+    #[test]
+    fn response_file_preserves_windows_backslashes_in_quotes() {
+        let dir = env::temp_dir().join(format!("dk-libtool-rsp-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let rsp = dir.join("Objects.LinkFileList");
+        fs::write(&rsp, "\"D:\\a\\work\\Counter.swift.o\"\r\n\"D:\\a\\work\\Other File.o\"\r\n").unwrap();
+        let expanded = expand_response_files(&[format!("@{}", rsp.display())]).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(
+            expanded,
+            vec![
+                r"D:\a\work\Counter.swift.o".to_string(),
+                r"D:\a\work\Other File.o".to_string(),
+            ]
+        );
+    }
 }
