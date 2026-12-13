@@ -61,7 +61,15 @@ jobs:
           XTOOL_WORK: ${{ runner.temp }}/patch-sh
         run: |
           mkdir -p "$XTOOL_WORK"
-          integrations/kotlin-linux-apple/scripts/build-fast.sh
+          if ! integrations/kotlin-linux-apple/scripts/build-fast.sh; then
+            echo "=== HostManager.kt.rej ==="
+            cat "$XTOOL_WORK/src/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt.rej" || true
+            echo "=== HostManager.kt 70..85 ==="
+            nl -ba "$XTOOL_WORK/src/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt" | sed -n '70,85p' || true
+            echo "=== patch head -25 (cat -A) ==="
+            head -25 "integrations/kotlin-linux-apple/kotlin-$KOTLIN_VERSION.patch" | cat -A || true
+            exit 1
+          fi
           test -s "$XTOOL_WORK/patched-utils.jar"
 
       - uses: actions/upload-artifact@v4
@@ -132,37 +140,31 @@ jobs:
           "SDKROOT=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "WINDOWS_SDKROOT=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Cache SwiftPM build artifacts for xtool.exe
-        uses: actions/cache@v4
+      - name: Restore warm SwiftPM build cache (actool + xtool)
+        uses: actions/cache/restore@v4
         with:
           path: |
-            engine\xtool\.build
-          key: w2-swift-win-642-${{ hashFiles('engine/xtool/Package.*', 'engine/xtool/Sources/**', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+            D:\dk-w2\actool-build
+            D:\dk-w2\xtool-build
+          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
           restore-keys: |
+            w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-
             w2-swift-win-642-
 
       - name: Build xtool.exe & actool.exe
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Push-Location engine/xtool
-          try {
-            & swift package resolve
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & python scripts/patch-windows-checkouts.py .build
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & swift build -c release --product xtool -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
-          Push-Location engine/tools/dev/actool
-          try {
-            & swift build -c release -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally {
-            Pop-Location
-          }
+          New-Item -ItemType Directory -Force -Path D:\dk-w2 | Out-Null
+          & swift.exe build --package-path engine/tools/dev/actool -c release --scratch-path D:\dk-w2\actool-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:XTOOL_VERSION = '1.0.2-windows'
+          & swift.exe package --package-path engine/xtool --scratch-path D:\dk-w2\xtool-build resolve
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python engine/xtool/scripts/patch-windows-checkouts.py D:\dk-w2\xtool-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & swift.exe build --package-path engine/xtool -c release --product xtool --scratch-path D:\dk-w2\xtool-build -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage Windows tool bundle
         shell: pwsh
@@ -171,10 +173,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path D:\w3-tools | Out-Null
           Copy-Item engine/tools/shim/target/release/darwinkit-shim.exe D:\w3-tools\
           Copy-Item engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe D:\w3-tools\
-          $xtoolExe = Get-ChildItem -Recurse -Path engine/xtool/.build -Filter xtool.exe | Where-Object { $_.FullName -match 'release' } | Select-Object -First 1
-          $actoolExe = Get-ChildItem -Recurse -Path engine/tools/dev/actool/.build -Filter actool.exe | Where-Object { $_.FullName -match 'release' } | Select-Object -First 1
-          Copy-Item $xtoolExe.FullName D:\w3-tools\xtool.exe
-          Copy-Item $actoolExe.FullName D:\w3-tools\actool.exe
+          Copy-Item D:\dk-w2\xtool-build\release\xtool.exe D:\w3-tools\xtool.exe
+          Copy-Item D:\dk-w2\actool-build\release\actool.exe D:\w3-tools\actool.exe
 
       - uses: actions/upload-artifact@v4
         with:
