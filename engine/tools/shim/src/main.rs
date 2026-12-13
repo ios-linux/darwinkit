@@ -270,7 +270,21 @@ fn infer_platform_version(base_dir: &Path, tokens: &[String]) -> Option<(String,
         .as_ref()
         .map(|p| p.to_string_lossy().to_lowercase())
         .unwrap_or_else(|| tokens.join(" ").to_lowercase());
-    let (platform, plat_dir, min_ver) = if hint.contains("iphonesimulator") {
+    let (platform, plat_dir, default_min) = if tokens.iter().any(|s| s == "-ios_simulator_version_min") {
+        ("ios-simulator", "iPhoneSimulator", "17.0")
+    } else if tokens.iter().any(|s| s == "-ios_version_min" || s == "-iphoneos_version_min") {
+        ("ios", "iPhoneOS", "17.0")
+    } else if tokens.iter().any(|s| s == "-macos_version_min" || s == "-macosx_version_min") {
+        ("macos", "MacOSX", "13.0")
+    } else if tokens.iter().any(|s| s == "-watchos_simulator_version_min") {
+        ("watchos-simulator", "WatchSimulator", "10.0")
+    } else if tokens.iter().any(|s| s == "-watchos_version_min") {
+        ("watchos", "WatchOS", "10.0")
+    } else if tokens.iter().any(|s| s == "-tvos_simulator_version_min") {
+        ("tvos-simulator", "AppleTVSimulator", "17.0")
+    } else if tokens.iter().any(|s| s == "-tvos_version_min") {
+        ("tvos", "AppleTVOS", "17.0")
+    } else if hint.contains("iphonesimulator") {
         ("ios-simulator", "iPhoneSimulator", "17.0")
     } else if hint.contains("iphoneos") {
         ("ios", "iPhoneOS", "17.0")
@@ -287,6 +301,11 @@ fn infer_platform_version(base_dir: &Path, tokens: &[String]) -> Option<(String,
     } else {
         return None;
     };
+    let min_ver = tokens
+        .windows(2)
+        .find(|w| w[0].ends_with("_version_min"))
+        .map(|w| w[1].as_str())
+        .unwrap_or(default_min);
     let sdk_ver = if let Some(sdk) = sdk_path.as_deref() {
         read_sdk_version(sdk, min_ver)
     } else if let Some(bundle_root) = base_dir.parent().and_then(|p| p.parent()) {
@@ -369,9 +388,8 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
                 base_dir.join("orig").join("ld64.lld")
             }
         });
-    let has_platform = tokens
-        .iter()
-        .any(|s| s == "-platform_version" || s.ends_with("_version_min"));
+    // LLVM lld/MachO requires -platform_version and ignores legacy *_version_min flags.
+    let has_platform = tokens.iter().any(|s| s == "-platform_version");
     if !has_platform {
         if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(base_dir, &tokens) {
             let mut augmented: Vec<OsString> = Vec::with_capacity(user_args.len() + 4);
