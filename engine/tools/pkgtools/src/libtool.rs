@@ -5,8 +5,9 @@
 
 use std::env;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 
@@ -209,13 +210,15 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
             ));
             let _ = fs::remove_dir_all(&td);
             fs::create_dir_all(&td)?;
-            let status = Command::new(&llvm_ar)
+            let out_x = Command::new(&llvm_ar)
                 .arg("x")
                 .arg(fs::canonicalize(inp).unwrap_or_else(|_| inp.clone()))
                 .current_dir(&td)
-                .status()
+                .stdin(Stdio::null())
+                .output()
                 .context("libtool: spawning llvm-ar x")?;
-            if !status.success() {
+            if !out_x.status.success() {
+                let _ = std::io::stderr().write_all(&out_x.stderr);
                 let _ = fs::remove_dir_all(&td);
                 bail!("libtool: llvm-ar x failed on {}", inp.display());
             }
@@ -231,24 +234,28 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
         }
     }
 
-    let status = Command::new(&llvm_ar)
+    let res = Command::new(&llvm_ar)
         .arg("--format=darwin")
         .arg("rcsD")
         .arg(&out)
         .args(&final_objs)
-        .status()
+        .stdin(Stdio::null())
+        .output()
         .with_context(|| format!("libtool: spawning {}", llvm_ar.display()))?;
+
+    let _ = std::io::stdout().write_all(&res.stdout);
+    let _ = std::io::stderr().write_all(&res.stderr);
 
     for td in temp_extract_dirs {
         let _ = fs::remove_dir_all(td);
     }
 
-    if !status.success() {
+    if !res.status.success() {
         bail!(
             "libtool: {} --format=darwin rcsD {} exited with {}",
             llvm_ar.display(),
             Path::display(&out),
-            status
+            res.status
         );
     }
     Ok(())
