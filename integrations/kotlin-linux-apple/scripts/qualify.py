@@ -54,6 +54,20 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _quote_win_bat_arg(arg: str) -> str:
+    if not arg or any(ch in arg for ch in ' \t=;,&|^()%<>'):
+        escaped = arg.replace('"', '\\"')
+        return f'"{escaped}"'
+    return arg
+
+
+def _run_bat_safe(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    if os.name == "nt" and cmd[0].lower().endswith((".bat", ".cmd")):
+        cmdline = " ".join(_quote_win_bat_arg(a) for a in cmd)
+        return subprocess.run(cmdline, **kwargs)
+    return subprocess.run(cmd, **kwargs)
+
+
 def run_tool(base: Path, args: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(base / "scripts/native_tool.py"), *args], **kwargs)
 
@@ -145,17 +159,28 @@ def main() -> None:
         for f in ci_flags:
             ci_opts += ["-compiler-option", f]
 
+        cinterop_env = os.environ.copy()
+        cinterop_extra = []
+        if is_win:
+            # Windows run_konan.bat splits unquoted '=' and checks raw -J prefix; pass via JAVA_OPTS.
+            existing_java_opts = cinterop_env.get("JAVA_OPTS", "").strip()
+            prop = f"-Dkotlin.internal.native.test.nativeHome={str(work / 'kn').replace(os.sep, '/')}"
+            cinterop_env["JAVA_OPTS"] = f"{existing_java_opts} {prop}".strip()
+        else:
+            cinterop_extra.append(f"-J-Dkotlin.internal.native.test.nativeHome={work / 'kn'}")
+
         run_tool(
             base,
             [
                 "cinterop",
-                f"-J-Dkotlin.internal.native.test.nativeHome={work / 'kn'}",
+                *cinterop_extra,
                 "-def", str(src / f"{binding}.def"),
                 "-compiler-option", f"-I{src}",
                 *ci_opts,
                 "-libraryPath", str(out),
                 "-o", str(work / "standalone" / binding),
             ],
+            env=cinterop_env,
             check=True,
         )
 
@@ -183,7 +208,7 @@ def main() -> None:
         encoding="utf-8",
     )
     konanc = str(work / "kn/bin" / ("konanc.bat" if is_win else "konanc"))
-    subprocess.run(
+    _run_bat_safe(
         [
             konanc,
             "-target", target,

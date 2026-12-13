@@ -6,6 +6,21 @@ import subprocess
 import sys
 
 
+def _quote_win_bat_arg(arg: str) -> str:
+    # cmd.exe treats =, ;, , as argument delimiters in .bat files unless quoted.
+    if not arg or any(ch in arg for ch in ' \t=;,&|^()%<>'):
+        escaped = arg.replace('"', '\\"')
+        return f'"{escaped}"'
+    return arg
+
+
+def _run_cmd(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess:
+    if os.name == "nt" and cmd[0].lower().endswith((".bat", ".cmd")):
+        cmdline = " ".join(_quote_win_bat_arg(a) for a in cmd)
+        return subprocess.run(cmdline, env=env)
+    return subprocess.run(cmd, env=env)
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         sys.exit("Usage: native_tool.py <clang-c|clang|cinterop|gradle> [args...]")
@@ -84,7 +99,7 @@ def main() -> None:
     else:
         sys.exit(f"Unknown native_tool subcommand: {tool}")
 
-    res = subprocess.run(cmd, env=env)
+    res = _run_cmd(cmd, env=env)
     sys.exit(res.returncode)
 
 
