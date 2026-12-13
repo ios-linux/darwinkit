@@ -1,7 +1,6 @@
 //! Cross-platform POSIX mode synthesis & Mach-O / script detection for macOS bundles.
 
-use std::fs::{self, Metadata};
-use std::io::Read;
+use std::fs::Metadata;
 use std::path::Path;
 
 /// Detect whether a regular file should be marked executable (0o755) inside a macOS
@@ -45,6 +44,7 @@ pub fn synthesize_dir_mode(meta: &Metadata) -> u16 {
 
 #[cfg(not(unix))]
 fn should_be_executable_on_windows(path: &Path, rel_posix: &str) -> bool {
+    use std::io::Read;
     let norm = rel_posix.trim_start_matches("./").trim_start_matches('/');
     // Files directly under Contents/MacOS/ or top-level installer Scripts (preinstall/postinstall)
     if norm.contains("/Contents/MacOS/") || norm.starts_with("Contents/MacOS/") {
@@ -60,7 +60,7 @@ fn should_be_executable_on_windows(path: &Path, rel_posix: &str) -> bool {
         return true;
     }
     // Inspect first 4 bytes for Mach-O magics or `#!` shebang
-    if let Ok(mut f) = fs::File::open(path) {
+    if let Ok(mut f) = std::fs::File::open(path) {
         let mut magic = [0u8; 4];
         if let Ok(n) = f.read(&mut magic) {
             if n >= 2 && magic[0] == b'#' && magic[1] == b'!' {

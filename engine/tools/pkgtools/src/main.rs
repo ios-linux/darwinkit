@@ -128,7 +128,7 @@ fn dispatch() -> Result<()> {
             );
             Ok(())
         }
-        other => bail!("unknown subcommand {other!r} (expected dmg, mkbom, lipo, or libtool)"),
+        other => bail!("unknown subcommand {other:?} (expected dmg, mkbom, lipo, or libtool)"),
     }
 }
 
