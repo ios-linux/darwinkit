@@ -203,6 +203,8 @@ jobs:
   e2e-ios-build-windows:
     name: Windows E2E — xtool sdk install --slim, HelloIOSLinux & xcodebuild/xcbuild + posix-root
     runs-on: windows-2025
+    permissions:
+      contents: write
     needs:
       - build-rust-devtools-windows
       - build-swift-tools-windows
