@@ -99,6 +99,26 @@ def main() -> None:
                 if src is None and name == "libtool" and pkgtools and Path(pkgtools).is_file():
                     src = Path(pkgtools).resolve()
                     extra_args = ["libtool"]
+                elif src is None and name == "dsymutil":
+                    # Check llvm-dsymutil, PATH, and Swift for Windows toolchain before noop fallback.
+                    src = _find_exe(llvm_bin, "llvm-dsymutil")
+                    if src is None:
+                        w = shutil.which("dsymutil") or shutil.which("llvm-dsymutil")
+                        if w:
+                            src = Path(w).resolve()
+                    if src is None:
+                        local_app = os.environ.get("LOCALAPPDATA", "")
+                        if local_app:
+                            swift_tc = Path(local_app) / "Programs/Swift/Toolchains"
+                            if swift_tc.is_dir():
+                                for cand in sorted(swift_tc.glob("*/usr/bin/dsymutil.exe"), reverse=True):
+                                    if cand.is_file():
+                                        src = cand.resolve()
+                                        break
+                    if src is None:
+                        # Write a clean PE64 noop shim when dsymutil is not installed alongside LLVM.
+                        _write_win_shim(dest_bin, name, shim_src, shim_src, mode="noop")
+                        continue
                 elif src is None:
                     w = shutil.which(llvm_name)
                     if w:
