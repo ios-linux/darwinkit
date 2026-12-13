@@ -265,7 +265,7 @@ def _link_or_junction_dir(target: str, link_path: str) -> None:
         shutil.copytree(target, link_path, symlinks=False, dirs_exist_ok=True)
 
 
-def _find_windows_swift_install(version: str) -> tuple[str, str] | None:
+def _find_windows_swift_install(version: str) -> tuple[str, str, str] | None:
     local_app = os.environ.get("LOCALAPPDATA", "")
     roots = [
         os.path.join(local_app, "Programs", "Swift") if local_app else "",
@@ -278,7 +278,8 @@ def _find_windows_swift_install(version: str) -> tuple[str, str] | None:
         tc = os.path.join(root, "Toolchains", f"{version}+Asserts")
         if os.path.isfile(os.path.join(tc, "usr", "bin", "swiftc.exe")):
             rt = os.path.join(root, "Runtimes", version, "usr", "bin")
-            return tc, (rt if os.path.isdir(rt) else "")
+            win_sdk = os.path.join(root, "Platforms", version, "Windows.platform", "Developer", "SDKs", "Windows.sdk")
+            return tc, (rt if os.path.isdir(rt) else ""), (win_sdk if os.path.isdir(win_sdk) else "")
     return None
 
 
@@ -317,11 +318,11 @@ def verify_windows_installer(installer_path: str, pinned: str) -> str:
     return f"Authenticode Valid ({info.get('Thumbprint')}), sha256 {actual}"
 
 
-def install_windows_toolchain(version: str, out: str, archive: str | None, pinned: str) -> tuple[str, str, str]:
+def install_windows_toolchain(version: str, out: str, archive: str | None, pinned: str) -> tuple[str, str, str, str]:
     existing = _find_windows_swift_install(version)
     if existing and not archive:
-        tc, rt = existing
-        return tc, rt, f"pre-installed ({tc})"
+        tc, rt, win_sdk = existing
+        return tc, rt, win_sdk, f"pre-installed ({tc})"
     name = f"swift-{version}-RELEASE"
     url = f"https://download.swift.org/swift-{version}-release/windows10/{name}/{name}-windows10.exe"
     with tempfile.TemporaryDirectory(dir=out, prefix=".swift-win.") as tmp:
@@ -342,8 +343,8 @@ def install_windows_toolchain(version: str, out: str, archive: str | None, pinne
     installed = _find_windows_swift_install(version)
     if not installed:
         die(f"Swift {version} installer completed but Toolchains\\{version}+Asserts\\usr\\bin\\swiftc.exe was not found")
-    tc, rt = installed
-    return tc, rt, f"{url} ({provenance})"
+    tc, rt, win_sdk = installed
+    return tc, rt, win_sdk, f"{url} ({provenance})"
 
 
 def write_bundle(out: str, sdk: str, resource: str, toolchain: str, ld64: str, libtool: str, version: str) -> str:
@@ -376,19 +377,20 @@ def write_bundle(out: str, sdk: str, resource: str, toolchain: str, ld64: str, l
     return bundle
 
 
-def write_build_wrapper(out: str, toolchain: str, tools: str, runtime_bin: str = "") -> str:
+def write_build_wrapper(out: str, toolchain: str, tools: str, runtime_bin: str = "", win_sdk: str = "") -> str:
     """`swift-build-macos <triple> [swift build args]`: SwiftPM against the bundle."""
     if os.name == "nt":
         cmd_path = os.path.join(out, "swift-build-macos.cmd")
         swift_exe = os.path.join(toolchain, "usr", "bin", "swift.exe")
         tc_bin = os.path.join(toolchain, "usr", "bin")
         extra_path = f"{tools};{tc_bin}" + (f";{runtime_bin}" if runtime_bin else "")
+        sdkroot_line = f'set "SDKROOT={win_sdk}"\n' if win_sdk else 'set "SDKROOT="\n'
         with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as fp:
             fp.write(
                 "@echo off\n"
                 "setlocal\n"
                 f"set \"PATH={extra_path};%PATH%\"\n"
-                "set \"SDKROOT=\"\n"
+                f"{sdkroot_line}"
                 "set \"TRIPLE=%~1\"\n"
                 "if \"%TRIPLE%\"==\"\" (\n"
                 "  echo usage: swift-build-macos ^<arm64-apple-macosx^|x86_64-apple-macosx^> [swift build args...] 1>&2\n"
@@ -497,9 +499,10 @@ def main() -> int:
     tools = os.path.join(out, "bin")
     os.makedirs(tools, exist_ok=True)
     runtime_bin = ""
+    win_sdk = ""
 
     if os.name == "nt":
-        toolchain, runtime_bin, source = install_windows_toolchain(version, out, args.archive, args.sha256)
+        toolchain, runtime_bin, win_sdk, source = install_windows_toolchain(version, out, args.archive, args.sha256)
         tc_bin = os.path.join(toolchain, "usr", "bin")
         swiftc = os.path.join(tc_bin, "swiftc.exe")
         # IMPORTANT: swift.org's own ld64.lld.exe disables Mach-O linking ("does not support linking
@@ -558,7 +561,7 @@ def main() -> int:
               f"({meta['swiftlang']}); SDK swiftinterface files may not build", file=sys.stderr)
 
     bundle = write_bundle(out, sdk, resource, toolchain, ld64, libtool_link, version)
-    build_wrapper = write_build_wrapper(out, toolchain, tools, runtime_bin=runtime_bin)
+    build_wrapper = write_build_wrapper(out, toolchain, tools, runtime_bin=runtime_bin, win_sdk=win_sdk)
     sdk_p = _posix_path(sdk)
     resource_p = _posix_path(resource)
     ld64_p = _posix_path(ld64)
