@@ -38,11 +38,31 @@ pub fn create_udif_dmg(
         }
     }
 
+    let total_sectors = (hfs_bytes.len() as u64) / 512;
+
     DmgBuilder::new()
         .compression(CompressionMethod::Zlib)
         .add_partition("Apple_HFS", hfs_bytes)
         .build(out_dmg)
         .with_context(|| format!("building UDIF UDZO DMG at {}", out_dmg.display()))?;
+
+    // Ensure koly.sector_count (offset 492..500 of the 512-byte koly trailer) is populated for macOS hdiutil.
+    let mut dmg_bytes = fs::read(out_dmg)?;
+    if dmg_bytes.len() >= 512 {
+        let koly_start = dmg_bytes.len() - 512;
+        if &dmg_bytes[koly_start..koly_start + 4] == b"koly" {
+            let cur_sectors = u64::from_be_bytes(
+                dmg_bytes[koly_start + 492..koly_start + 500]
+                    .try_into()
+                    .unwrap(),
+            );
+            if cur_sectors == 0 && total_sectors > 0 {
+                dmg_bytes[koly_start + 492..koly_start + 500]
+                    .copy_from_slice(&total_sectors.to_be_bytes());
+                fs::write(out_dmg, dmg_bytes)?;
+            }
+        }
+    }
 
     Ok(())
 }

@@ -172,14 +172,25 @@ _WIN_RESERVED_NAMES = frozenset({
 })
 
 
-def _validate_rel_parts(rel: str) -> list[str]:
+def _validate_rel_parts(rel: str) -> list[str] | None:
     if rel.startswith("/") or "\\" in rel or "\0" in rel:
         sys.exit(f"fetch-macos-sdk: refusing unsafe cpio entry path: {rel!r}")
     parts = [part for part in rel.split("/") if part not in ("", ".")]
-    for part in parts:
-        if part == ".." or ":" in part:
+    for idx, part in enumerate(parts):
+        if part == "..":
             sys.exit(f"fetch-macos-sdk: refusing cpio entry outside the extraction root: {rel!r}")
+        if ":" in part:
+            # On Windows, macOS SDK manpages contain Perl module names like APR::Base64.3pm which are
+            # illegal NTFS filenames (colon = ADS) and unused by any compiler/linker; skip manpages safely,
+            # while still refusing drive-letter roots or any non-manpage colon path.
+            if os.name == "nt" and idx > 0 and "man" in parts[:idx]:
+                return None
+            sys.exit(f"fetch-macos-sdk: refusing cpio entry with colon/ADS: {rel!r}")
         if os.name == "nt":
+            if any(ch in part for ch in ('*', '?', '"', '<', '>', '|')):
+                if "man" in parts[:idx]:
+                    return None
+                sys.exit(f"fetch-macos-sdk: refusing Windows-illegal filename in cpio entry: {rel!r}")
             stem = part.split(".", 1)[0].upper()
             if stem in _WIN_RESERVED_NAMES:
                 sys.exit(f"fetch-macos-sdk: refusing Windows reserved device name in cpio entry: {rel!r}")

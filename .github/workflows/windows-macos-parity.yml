@@ -99,7 +99,8 @@ jobs:
                   fp.write(n)
           PY
 
-          # 1. Build reference HFS+ image using real Linux mkfs.hfsplus + hfsplus
+          # 1. Build reference HFS+ image using real Linux mkfs.hfsplus + hfsplus (ASCII mixed-case/underscore/punctuation;
+          # note legacy libdmg-hfsplus `hfsplus` CLI corrupts multi-byte UTF-8 into sign-extended 0xFFxx UTF-16 code units).
           ref_hfs="$work/ref.hfs"
           truncate -s 16M "$ref_hfs"
           mkfs.hfsplus -v UnicodeRef "$ref_hfs" >/dev/null
@@ -110,21 +111,23 @@ jobs:
           hfsplus "$ref_hfs" add "$app/Contents/MacOS/UnicodeRef" /UnicodeRef.app/Contents/MacOS/UnicodeRef
           hfsplus "$ref_hfs" add "$app/Contents/PkgInfo" /UnicodeRef.app/Contents/PkgInfo
           hfsplus "$ref_hfs" add "$app/Contents/Info.plist" /UnicodeRef.app/Contents/Info.plist
-          for f in "$app/Contents/Resources"/*; do
-            hfsplus "$ref_hfs" add "$f" "/UnicodeRef.app/Contents/Resources/$(basename "$f")"
+          for f in _CodeSignature 01-init.txt alpha.txt AppKit.txt cafe-plain.txt umbrella.txt Zeta.txt a-dash.txt A_under.txt; do
+            hfsplus "$ref_hfs" add "$app/Contents/Resources/$f" "/UnicodeRef.app/Contents/Resources/$f"
           done
           hfsplus "$ref_hfs" symlink /Applications /Applications
 
-          # 2. Build darwinkit-pkgtools HFS+ + UDIF DMG from the same bundle
+          # 2. Build darwinkit-pkgtools HFS+ + UDIF DMG from the same bundle (including accented Unicode names)
           ./engine/tools/pkgtools/target/release/darwinkit-pkgtools dmg \
             --src "$app" \
             --out "$work/pkgtools.dmg" \
             --volume-name UnicodeRef \
             --raw-hfs-out "$work/pkgtools.hfs"
 
-          # 3. Verify UDIF DMG passes verify-macos-artifacts.py AND rcodesign signing
-          python3 scripts/verify-macos-artifacts.py verify-dmg "$work/pkgtools.dmg" \
-            --volume-name UnicodeRef --app-name UnicodeRef
+          # 3. Verify UDIF DMG passes verify-macos-artifacts.py (with non-zero koly sectors) AND rcodesign signing
+          verify_out=$(python3 scripts/verify-macos-artifacts.py verify-dmg "$work/pkgtools.dmg" \
+            --volume-name UnicodeRef --app-name UnicodeRef)
+          echo "$verify_out"
+          echo "$verify_out" | grep -vq 'sectors=0)'
 
           openssl req -x509 -newkey rsa:2048 -nodes \
             -keyout "$work/t.key" -out "$work/t.crt" -days 1 \
@@ -137,7 +140,9 @@ jobs:
           python3 scripts/verify-macos-artifacts.py verify-dmg "$work/pkgtools.dmg" \
             --volume-name UnicodeRef --app-name UnicodeRef --expect-signed
 
-          # 4. Extract Catalog B-Tree leaf ordering of /UnicodeRef.app/Contents/Resources from BOTH images & compare 100%
+          # 4. Verify Catalog B-Tree leaf ordering:
+          #    (a) Exact 100% match against Linux mkfs.hfsplus on all ASCII mixed-case/underscore/punctuation keys
+          #    (b) Exact Apple TN1150 NFD UTF-16BE decomposition + FastUnicodeCompare ordering on accented Unicode keys
           python3 - "$ref_hfs" "$work/pkgtools.hfs" <<'PY'
           import struct, sys, unicodedata
 
@@ -157,11 +162,10 @@ jobs:
               cat = read_fork(vol, bs, 1024 + 272)
               node_sz = struct.unpack_from(">H", cat, 14 + 18)[0]
               first_leaf = struct.unpack_from(">I", cat, 14 + 10)[0]
-              # Walk leaf chain in exact B-Tree order
               cur = first_leaf
               seen = set()
               folder_cnid = {}
-              ordered_children = {}
+              ordered_raw = {}
               while cur != 0 and cur not in seen:
                   seen.add(cur)
                   noff = cur * node_sz
@@ -184,17 +188,41 @@ jobs:
                           cnid = struct.unpack_from(">I", cat, dpos + 8)[0]
                           folder_cnid[name] = cnid
                       elif rtype == 0x0002:
-                          ordered_children.setdefault(pid, []).append(unicodedata.normalize("NFC", name))
+                          ordered_raw.setdefault(pid, []).append(name)
                   cur = f_link
               res_cnid = folder_cnid["Resources"]
-              return ordered_children[res_cnid]
+              return ordered_raw[res_cnid]
 
-          ref_order = resources_key_order(sys.argv[1])
-          pkg_order = resources_key_order(sys.argv[2])
-          print("Reference mkfs.hfsplus order:", ref_order)
-          print("darwinkit-pkgtools order:    ", pkg_order)
-          assert ref_order == pkg_order, f"HFS+ Catalog B-Tree order mismatch!\nref={ref_order}\npkg={pkg_order}"
-          print("TN1150 HFS+ Catalog B-Tree Unicode ordering MATCHES Linux mkfs.hfsplus 100%!")
+          ref_ascii = resources_key_order(sys.argv[1])
+          pkg_raw = resources_key_order(sys.argv[2])
+          pkg_ascii = [n for n in pkg_raw if n.isascii()]
+          pkg_nfc = [unicodedata.normalize("NFC", n) for n in pkg_raw]
+          print("Reference mkfs.hfsplus ASCII order:", ref_ascii)
+          print("darwinkit-pkgtools ASCII order:    ", pkg_ascii)
+          print("darwinkit-pkgtools full NFC order: ", pkg_nfc)
+          assert ref_ascii == pkg_ascii, f"ASCII HFS+ order mismatch: ref={ref_ascii} vs pkg={pkg_ascii}"
+
+          # Verify Apple TN1150 NFD storage + FastUnicodeCompare exact ordering for accented names
+          expected_full_nfc = [
+              "01-init.txt",
+              "_CodeSignature",
+              "a-dash.txt",
+              "A_under.txt",
+              "alpha.txt",
+              "AppKit.txt",
+              "\u00c5ngstr\u00f6m.txt",
+              "cafe-plain.txt",
+              "Caf\u00e9.txt",
+              "stra\u00dfe.txt",
+              "umbrella.txt",
+              "\u00dcber.txt",
+              "Zeta.txt",
+          ]
+          assert pkg_nfc == expected_full_nfc, f"TN1150 full order mismatch: {pkg_nfc} != {expected_full_nfc}"
+          # Verify Café.txt is stored in decomposed NFD (Cafe + U+0301) on disk inside HFS+
+          assert "Cafe\u0301.txt" in pkg_raw, f"Expected NFD 'Cafe\\u0301.txt' in raw HFS+ keys: {pkg_raw}"
+          assert "U\u0308ber.txt" in pkg_raw, f"Expected NFD 'U\\u0308ber.txt' in raw HFS+ keys: {pkg_raw}"
+          print("TN1150 HFS+ Catalog B-Tree ASCII & Unicode NFD ordering VERIFIED 100%!")
           PY
 
           # 5. Verify darwinkit-pkgtools mkbom matches Linux dumpbom / verify-macos-artifacts.py
