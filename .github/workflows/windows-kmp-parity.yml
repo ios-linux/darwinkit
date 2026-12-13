@@ -279,8 +279,12 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dev = "$env:XCODE_APP\Contents\Developer"
           $plat = if ($env:XTOOL_KONAN_TARGET -eq 'ios_arm64') { 'iPhoneOS' } else { 'iPhoneSimulator' }
-          $sdks = Get-ChildItem -Directory "$dev\Platforms\$plat.platform\Developer\SDKs" -Filter "${plat}[0-9]*.sdk" | Sort-Object Name
-          if (-not $sdks) { throw "No $plat SDK found under $dev" }
+          $sdkDir = "$dev\Platforms\$plat.platform\Developer\SDKs"
+          $sdks = @(Get-ChildItem -Directory $sdkDir | Where-Object { $_.Name -match "^${plat}[0-9].*\.sdk$" } | Sort-Object Name)
+          if ($sdks.Count -eq 0) {
+            $sdks = @(Get-ChildItem -Directory $sdkDir | Where-Object { $_.Name -eq "${plat}.sdk" })
+          }
+          if ($sdks.Count -eq 0) { throw "No $plat SDK found under $sdkDir" }
           $sdk = $sdks[-1].FullName
           "SDKROOT=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $tc = 'D:\dk-kmp\tc\apple'
