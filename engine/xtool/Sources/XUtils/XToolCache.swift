@@ -6,7 +6,12 @@ package enum XToolCache {
         if let tmpdir = env["XTL_TMPDIR"], !tmpdir.isEmpty {
             return URL(fileURLWithPath: tmpdir).appendingPathComponent("sh.xtool")
         }
-        #if os(Linux)
+        #if os(Windows)
+        if let local = env["LOCALAPPDATA"], !local.isEmpty {
+            return URL(fileURLWithPath: local).appendingPathComponent("darwinkit/cache/xtool")
+        }
+        return URL.cachesDirectory.appending(component: "sh.xtool")
+        #elseif os(Linux)
         let xdgCache: URL
         if let xdgCachePath = env["XDG_CACHE_HOME"],
            (xdgCachePath as NSString).isAbsolutePath {
