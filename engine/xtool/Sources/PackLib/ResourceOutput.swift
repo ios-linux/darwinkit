@@ -2,11 +2,98 @@ import Foundation
 import XUtils
 #if canImport(Darwin)
 import Darwin
+#elseif os(Windows)
+import WinSDK
 #else
 import Glibc
 #endif
 
 package enum ResourceOutput {
+    #if os(Windows)
+    private static func widePath(_ path: String) -> [WCHAR] {
+        Array(path.utf16) + [0]
+    }
+
+    private static func attributes(_ url: URL) throws -> DWORD {
+        let attrs = widePath(url.path).withUnsafeBufferPointer { GetFileAttributesW($0.baseAddress) }
+        guard attrs != INVALID_FILE_ATTRIBUTES else {
+            throw StringError("Cannot inspect required output at \(url.path).")
+        }
+        return attrs
+    }
+
+    package static func requireFile(_ url: URL) throws {
+        let attrs = try attributes(url)
+        guard (attrs & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) == 0,
+              (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) == 0 else {
+            throw StringError("Expected a nonempty regular file at \(url.path).")
+        }
+        let fsAttrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let size = (fsAttrs[.size] as? NSNumber)?.int64Value ?? 0
+        guard size > 0 else {
+            throw StringError("Expected a nonempty regular file at \(url.path).")
+        }
+    }
+
+    package static func readRegularFile(_ url: URL) throws -> Data {
+        let handle = widePath(url.path).withUnsafeBufferPointer {
+            CreateFileW(
+                $0.baseAddress,
+                DWORD(GENERIC_READ),
+                DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                nil,
+                DWORD(OPEN_EXISTING),
+                DWORD(FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT),
+                nil
+            )
+        }
+        guard handle != nil && handle != INVALID_HANDLE_VALUE else {
+            throw StringError("Cannot open required regular file at \(url.path).")
+        }
+        defer { _ = CloseHandle(handle) }
+        var info = BY_HANDLE_FILE_INFORMATION()
+        guard GetFileInformationByHandle(handle, &info),
+              (info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) == 0,
+              (info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY)) == 0 else {
+            throw StringError("Expected a nonempty regular file at \(url.path).")
+        }
+        let size = (UInt64(info.nFileSizeHigh) << 32) | UInt64(info.nFileSizeLow)
+        guard size > 0, size <= UInt64(Int.max) else {
+            throw StringError("Expected a nonempty regular file at \(url.path).")
+        }
+        var data = Data(count: Int(size))
+        var totalRead: Int = 0
+        try data.withUnsafeMutableBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            while totalRead < Int(size) {
+                var chunkRead: DWORD = 0
+                let toRead = DWORD(min(Int(size) - totalRead, Int(DWORD.max)))
+                guard ReadFile(handle, base.advanced(by: totalRead), toRead, &chunkRead, nil) else {
+                    throw StringError("Failed to read regular file at \(url.path).")
+                }
+                if chunkRead == 0 { break }
+                totalRead += Int(chunkRead)
+            }
+        }
+        guard totalRead == Int(size), !data.isEmpty else {
+            throw StringError("Failed to read regular file at \(url.path).")
+        }
+        return data
+    }
+
+    package static func requireDirectory(_ url: URL) throws {
+        let attrs = try attributes(url)
+        guard (attrs & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) == 0,
+              (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0 else {
+            throw StringError("Expected a directory at \(url.path).")
+        }
+    }
+
+    private static func isDirectory(_ url: URL) throws -> Bool {
+        let attrs = try attributes(url)
+        return (attrs & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) == 0 && (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0
+    }
+    #else
     private static func metadata(_ url: URL) throws -> stat {
         var result = stat()
         guard lstat(url.path, &result) == 0 else {
@@ -47,6 +134,11 @@ package enum ResourceOutput {
         }
     }
 
+    private static func isDirectory(_ url: URL) throws -> Bool {
+        try metadata(url).st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR)
+    }
+    #endif
+
     package static func children(_ url: URL) throws -> [URL] {
         try requireDirectory(url)
         return try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
@@ -59,7 +151,7 @@ package enum ResourceOutput {
         var pending = try children(url)
         var hasNib = false
         while let child = pending.popLast() {
-            if try metadata(child).st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR) {
+            if try isDirectory(child) {
                 pending += try children(child)
             } else {
                 try requireFile(child)

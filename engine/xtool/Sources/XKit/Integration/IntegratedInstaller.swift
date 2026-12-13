@@ -1,3 +1,4 @@
+#if !os(Windows)
 import Foundation
 import SwiftyMobileDevice
 import ConcurrencyExtras
@@ -323,5 +324,7 @@ public actor IntegratedInstaller {
     }
 
 }
+
+#endif
 
 #endif

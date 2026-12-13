@@ -164,8 +164,7 @@ impl Build {
             .map(|e| e.path().join(path::basename(p)))
             .collect();
         hits.sort();
-        use std::os::unix::fs::PermissionsExt;
-        hits.into_iter().find(|c| c.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)).map_or(p.to_string(), |c| c.to_string_lossy().into_owned())
+        hits.into_iter().find(|c| crate::platform::is_executable(c)).map_or(p.to_string(), |c| c.to_string_lossy().into_owned())
     }
 
     pub(super) fn swift_flags(&self, s: &Settings, hmaps: &[String], objc_module: Option<&str>) -> Vec<String> {

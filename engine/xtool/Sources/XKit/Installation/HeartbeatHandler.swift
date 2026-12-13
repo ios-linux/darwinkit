@@ -1,3 +1,4 @@
+#if !os(Windows)
 //
 //  HeartbeatHandler.swift
 //  XKit
@@ -111,3 +112,5 @@ public actor HeartbeatHandler {
         Task { await task?.cancel() }
     }
 }
+
+#endif

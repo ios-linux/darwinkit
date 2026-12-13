@@ -19,27 +19,40 @@
 //! XCODEBUILD_ENGINE=xcbuild (and a Swift package directory's non-test builds) use the CocoaPods builder (xcbuild).
 pub mod archive;
 pub mod args;
+#[cfg(unix)]
 pub mod buildlog;
+#[cfg(unix)]
 mod console;
+#[cfg(unix)]
 mod destinations;
 pub mod helpers;
+#[cfg(unix)]
 mod package;
 pub mod sweetpad;
+#[cfg(unix)]
 pub mod xctestrun;
 
+#[cfg(unix)]
 use crate::dev::xcbuild::path::{normpath, relpath};
 use crate::exit::fail;
 use anyhow::Result;
-use args::{invocation, sim_platform, Args, Kind};
+#[cfg(unix)]
+use args::{invocation, sim_platform, Kind};
+use args::Args;
 use serde_json::Value as J;
+#[cfg(unix)]
 use std::cell::OnceCell;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use xctestrun::Plan;
 
-pub use crate::services::now;
+pub fn now() -> f64 {
+    crate::platform::now_secs()
+}
 pub use archive::sdks;
+#[cfg(unix)]
 pub use xctestrun::plist_xml;
 
 /// A line on stdout, flushed (xcodebuild's lines and the test run's interleave)
@@ -72,7 +85,18 @@ pub fn die<T>(msg: &str, code: i32) -> Result<T> {
 }
 
 /// Python's str() of a JSON value (settings, scheme names)
+#[cfg(unix)]
 pub use crate::xctest::py_str;
+
+#[cfg(not(unix))]
+pub fn py_str(v: &J) -> String {
+    match v {
+        J::Null => "None".into(),
+        J::Bool(b) => if *b { "True" } else { "False" }.into(),
+        J::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
 
 /// JSON as Python's json.dumps(v, indent=N) writes it (non-ASCII escaped, ", " / ": ")
 pub fn py_json<T: serde::Serialize>(v: &T, indent: usize) -> String {
@@ -120,6 +144,7 @@ pub struct LastBuild {
 }
 
 /// One xcodebuild run
+#[cfg(unix)]
 pub struct Ctx {
     pub a: Args,
     plan: OnceCell<Plan>,
@@ -133,6 +158,15 @@ pub struct Ctx {
     pub temp_events: Vec<PathBuf>,
 }
 
+#[cfg(not(unix))]
+pub struct Ctx {
+    pub a: Args,
+    pub last: LastBuild,
+    pub last_diags: String,
+    pub held: Option<Vec<String>>,
+    pub temp_events: Vec<PathBuf>,
+}
+
 impl Drop for Ctx {
     fn drop(&mut self) {
         self.temp_events.iter().for_each(|e| drop(std::fs::remove_file(e)));
@@ -140,17 +174,25 @@ impl Drop for Ctx {
 }
 
 impl Ctx {
+    #[cfg(unix)]
     pub fn new(a: Args) -> Ctx {
         let notes = std::env::var("X86SIM_XCODEBUILD_NOTES").ok().filter(|n| !n.is_empty());
         Ctx { a, plan: OnceCell::new(), last: Default::default(), last_diags: String::new(), held: None, xcb: crate::xctest::Xcodebuild { notes, ..Default::default() }, temp_events: vec![] }
     }
 
+    #[cfg(not(unix))]
+    pub fn new(a: Args) -> Ctx {
+        Ctx { a, last: Default::default(), last_diags: String::new(), held: None, temp_events: vec![] }
+    }
+
     /// The run's test plan (read once: sweetpad's build sees the file without the options it refuses)
+    #[cfg(unix)]
     pub fn plan(&self) -> &Plan {
         self.plan.get_or_init(|| Plan::load(&self.a))
     }
 
     /// -enableCodeCoverage YES / NO, else what the test plan or the scheme says (xcodebuild test follows them)
+    #[cfg(unix)]
     pub fn coverage_on(&self) -> bool {
         if let Some(v) = self.a.opts.get("-enableCodeCoverage") {
             return matches!(v.to_uppercase().as_str(), "YES" | "TRUE" | "1");
@@ -159,6 +201,7 @@ impl Ctx {
     }
 
     /// The same run for another test plan of the scheme (its own plan read, nothing printed)
+    #[cfg(unix)]
     fn for_plan(&self, plan: &str) -> Ctx {
         let mut a = self.a.clone();
         a.opts.insert("-testPlan".into(), plan.into());
@@ -199,6 +242,25 @@ fn main(argv: Vec<String>) -> Result<i32> {
     }
     let container = a.container()?;
     let package = container.is_none() && Path::new("Package.swift").exists();
+    #[cfg(not(unix))]
+    {
+        if a.flag("-list") {
+            return sweetpad::list_project(&Ctx::new(a));
+        }
+        if a.flag("-showBuildSettings") {
+            return sweetpad::show_build_settings(&Ctx::new(a));
+        }
+        if a.flag("-resolvePackageDependencies") {
+            out("resolved source packages");
+            return Ok(0);
+        }
+        if container.is_none() && !package {
+            return die("the directory does not contain an Xcode project, workspace or package", 66);
+        }
+        return crate::dev::xcbuild::run(argv.into_iter().map(OsString::from).collect());
+    }
+    #[cfg(unix)]
+    {
     let xcbuild = std::env::var("XCODEBUILD_ENGINE").is_ok_and(|e| e == "xcbuild");
     if package && a.has_action(&["test", "test-without-building", "build-for-testing"]) && !xcbuild {
         // a package's tests (xcodebuild test -scheme <Package>)
@@ -291,10 +353,12 @@ fn main(argv: Vec<String>) -> Result<i32> {
         }
     }
     Ok(0)
+    }
 }
 
 /// xcodebuild's "Build settings from command line:" (Xcode 27.2): each KEY=VALUE argument and -sdk's SDKROOT (an SDK
 /// named without its version gets it: iphonesimulator27.2), by name
+#[cfg(unix)]
 fn command_line_settings(a: &Args) -> Vec<(String, String)> {
     let mut m: std::collections::BTreeMap<String, String> = args::settings_map(&a.settings).into_iter().collect();
     if let Some(sdk) = a.opt("-sdk") {
@@ -319,6 +383,7 @@ fn repetition_note(a: &Args) -> Option<String> {
 /// build-for-testing (the .xctestrun), then the tests on an x86Sim device. chain: build-for-testing
 /// test-without-building on one command line (Xcode 27.2: the build its own action, its bundle line and verdict, then
 /// the run into the same bundle, which runs even when the build failed)
+#[cfg(unix)]
 fn test(x: &mut Ctx, run: bool, mut build: bool, chain: bool) -> Result<i32> {
     let mut xctestrun = x.a.opt("-xctestrun").map(PathBuf::from);
     let mut rb = x.a.opt("-resultBundlePath").map(|r| r.trim_end_matches('/').to_string()).filter(|r| !r.is_empty());
@@ -464,11 +529,13 @@ fn test(x: &mut Ctx, run: bool, mut build: bool, chain: bool) -> Result<i32> {
     r
 }
 
+#[cfg(unix)]
 fn write_other_platform(x: &Ctx, plan: Option<&str>) -> Result<Option<PathBuf>> {
     xctestrun::write_other_platform(&x.a, plan, &|t| sweetpad::settings(x, t))
 }
 
 /// The test engine (core xctest/) in this process, as `x86sim [DEVICE] test ARGV` ran it: its exit status
+#[cfg(unix)]
 pub fn xctest_run(device: Option<&str>, mut argv: Vec<String>, ctx: &crate::xctest::Xcodebuild) -> i32 {
     // (what `x86sim test` did before it: config.sh's settings, the device named first)
     crate::config::apply();
@@ -486,6 +553,7 @@ pub fn xctest_run(device: Option<&str>, mut argv: Vec<String>, ctx: &crate::xcte
 
 /// The tests on the devices with xcodebuild's test options (source: --xctestrun F, --spm DIR, --test-bundle B...),
 /// the engine's status as xcodebuild's
+#[cfg(unix)]
 fn run_tests(x: &Ctx, phones: &[String], source: Vec<String>, build: bool, build_log: Option<&Path>, rb: Option<String>, xctestrun: Option<&Path>) -> Result<i32> {
     let a = &x.a;
     let mut cmd = source;
@@ -594,6 +662,7 @@ fn run_tests(x: &Ctx, phones: &[String], source: Vec<String>, build: bool, build
 }
 
 /// The .xctestrun build-for-testing wrote into the products dir (sweetpad does not always name it)
+#[cfg(unix)]
 fn newest_xctestrun(a: &Args) -> Option<PathBuf> {
     let roots: Vec<PathBuf> = match a.opt("-derivedDataPath") {
         Some(d) => vec![d.into()],
@@ -621,12 +690,14 @@ fn newest_xctestrun(a: &Args) -> Option<PathBuf> {
     pool.into_iter().max_by(|p, q| mtime(p).total_cmp(&mtime(q)))
 }
 
+#[cfg(unix)]
 fn mtime(p: &Path) -> f64 {
     p.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// Xcode's .xctestrun files in place of Swift Build's: one per test plan of the scheme (-testPlan: that one only), as
 /// Xcode's build-for-testing writes them, and the derived data's info.plist (WorkspacePath). Returns the run's.
+#[cfg(unix)]
 fn xcode_xctestruns(x: &Ctx, xctestrun: Option<PathBuf>) -> Result<Option<PathBuf>> {
     let a = &x.a;
     let sdk = a.sdk();
@@ -722,6 +793,7 @@ fn xcode_xctestruns(x: &Ctx, xctestrun: Option<PathBuf>) -> Result<Option<PathBu
 }
 
 /// Swift Build's .xctestrun of another test plan of the scheme (the build itself is done: nothing rebuilds)
+#[cfg(unix)]
 fn plan_xctestrun(x: &Ctx, plan: &str) -> Result<Option<PathBuf>> {
     let mut b = x.for_plan(plan);
     let (ok, data) = {
@@ -741,6 +813,7 @@ fn plan_xctestrun(x: &Ctx, plan: &str) -> Result<Option<PathBuf>> {
 }
 
 /// {product name: (the target's GUID, its Swift sources)} (pbxproj, Swift Build's SwiftFileLists)
+#[cfg(unix)]
 fn target_sources(a: &Args, products_root: &Path) -> std::collections::HashMap<String, xctestrun::Sources> {
     use regex_lite::Regex;
     use std::sync::LazyLock;

@@ -1032,14 +1032,33 @@ fn short_class(e: &Entity) -> String {
 }
 
 fn header(fname: &str) -> String {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
+    #[cfg(unix)]
+    let (mon, mday, year2) = {
+        let t = unsafe { libc::time(std::ptr::null_mut()) };
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        unsafe { libc::localtime_r(&t, &mut tm) };
+        (tm.tm_mon + 1, tm.tm_mday, tm.tm_year % 100)
+    };
+    #[cfg(not(unix))]
+    let (mon, mday, year2) = {
+        // Howard Hinnant civil-from-days UTC calculation (zero libc dependency on Windows)
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let z = secs.div_euclid(86_400) + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = (yoe as i64) + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = (doy - (153 * mp + 2) / 5 + 1) as i32;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 } as i32;
+        let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
+        (m, d, year % 100)
+    };
     format!(
-        "//\n//  {fname}\n//  \n//\n//  Created by {FULL_NAME} on {}/{}/{:02}.\n//\n//  This file was automatically generated and should not be edited.\n//\n\n",
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_year % 100
+        "//\n//  {fname}\n//  \n//\n//  Created by {FULL_NAME} on {mon}/{mday}/{year2:02}.\n//\n//  This file was automatically generated and should not be edited.\n//\n\n",
     )
 }
 

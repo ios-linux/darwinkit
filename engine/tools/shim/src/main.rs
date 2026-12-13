@@ -1,0 +1,410 @@
+//! Tiny zero-dependency native executable trampoline (`darwinkit-shim.exe`).
+//!
+//! Replaces `#!/bin/sh` wrapper scripts on Windows where `CreateProcessW` cannot
+//! execute shebangs directly and `.cmd` wrappers corrupt quoting. Also provides
+//! private DLL isolation (`bin\xtool.exe` -> `..\xtool\xtool.exe`) so host tools
+//! on `PATH` never load private Swift/OpenSSL DLLs.
+//!
+//! Lookup order when invoked as `<dir>\<stem>.exe`:
+//! 1. If `<dir>\<stem>.shim` exists, parse UTF-8 key=value lines:
+//!    - `mode=passthrough|ld64_lld|bitcode_strip` (default: `passthrough`)
+//!    - `target=<abs or dir-relative executable path>`
+//!    - `arg=<prefix argument>` (repeatable)
+//!    - `env=<KEY>=<VALUE>` (repeatable)
+//! 2. Otherwise, if invoked directly as `darwinkit-shim --write <dest> ...`,
+//!    copies itself to `<dest>` and writes the matching `<stem>.shim` sidecar.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Mode {
+    Passthrough,
+    Ld64Lld,
+    BitcodeStrip,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShimConfig {
+    mode: Mode,
+    target: Option<String>,
+    args: Vec<String>,
+    envs: Vec<(String, String)>,
+}
+
+impl Default for ShimConfig {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Passthrough,
+            target: None,
+            args: Vec::new(),
+            envs: Vec::new(),
+        }
+    }
+}
+
+fn parse_shim_config(text: &str) -> Result<ShimConfig, String> {
+    let mut cfg = ShimConfig::default();
+    for raw in text.lines() {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!("malformed shim config line: {line}"));
+        };
+        match k.trim() {
+            "mode" => {
+                cfg.mode = match v.trim() {
+                    "passthrough" => Mode::Passthrough,
+                    "ld64_lld" => Mode::Ld64Lld,
+                    "bitcode_strip" => Mode::BitcodeStrip,
+                    other => return Err(format!("unknown shim mode: {other}")),
+                };
+            }
+            "target" => cfg.target = Some(v.to_string()),
+            "arg" => cfg.args.push(v.to_string()),
+            "env" => {
+                if let Some((ek, ev)) = v.split_once('=') {
+                    cfg.envs.push((ek.to_string(), ev.to_string()));
+                } else {
+                    return Err(format!("malformed env entry in shim config: {v}"));
+                }
+            }
+            other => return Err(format!("unknown shim config key: {other}")),
+        }
+    }
+    Ok(cfg)
+}
+
+fn resolve_target(base_dir: &Path, raw: &str) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        p
+    } else {
+        base_dir.join(p)
+    }
+}
+
+fn sidecar_path(exe_path: &Path) -> PathBuf {
+    let stem = exe_path
+        .file_stem()
+        .unwrap_or_else(|| exe_path.as_os_str());
+    let mut name = stem.to_os_string();
+    name.push(".shim");
+    exe_path.with_file_name(name)
+}
+
+fn run_child(target: &Path, prefix_args: &[String], user_args: &[OsString], envs: &[(String, String)]) -> ExitCode {
+    let build_cmd = || {
+        let mut cmd = Command::new(target);
+        cmd.args(prefix_args);
+        cmd.args(user_args);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        cmd
+    };
+    match build_cmd().status() {
+        Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
+        Err(e) if cfg!(windows) && e.raw_os_error() == Some(6) => {
+            // llbuild / ninja on Windows can pass an invalid/closed STD_INPUT_HANDLE (ERROR_INVALID_HANDLE = 6).
+            match build_cmd().stdin(Stdio::null()).output() {
+                Ok(out) => {
+                    let _ = std::io::stdout().write_all(&out.stdout);
+                    let _ = std::io::stderr().write_all(&out.stderr);
+                    ExitCode::from(out.status.code().unwrap_or(1).clamp(0, 255) as u8)
+                }
+                Err(e2) => {
+                    eprintln!("darwinkit-shim: failed to exec {}: {e2}", target.display());
+                    ExitCode::from(127)
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("darwinkit-shim: failed to exec {}: {e}", target.display());
+            ExitCode::from(127)
+        }
+    }
+}
+
+fn find_arg_value(args: &[OsString], flag: &str) -> Option<OsString> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == flag {
+            return it.next().cloned();
+        }
+    }
+    None
+}
+
+fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> ExitCode {
+    let relocatable = user_args.iter().any(|a| a == "-r");
+    if relocatable {
+        let filelist = find_arg_value(user_args, "-filelist");
+        let output = find_arg_value(user_args, "-o");
+        let dep_info = find_arg_value(user_args, "-dependency_info");
+        let (Some(filelist), Some(output)) = (filelist, output) else {
+            eprintln!("darwinkit-shim (ld64.lld -r): missing -filelist or -o");
+            return ExitCode::from(2);
+        };
+        let lib_candidates = [
+            base_dir.join("llvm-lib.exe"),
+            base_dir.join("llvm-lib"),
+            base_dir.join("libtool.exe"),
+            base_dir.join("libtool"),
+        ];
+        let Some(librarian) = lib_candidates.into_iter().find(|p| p.is_file()) else {
+            eprintln!(
+                "darwinkit-shim (ld64.lld -r): could not find llvm-lib/libtool in {}",
+                base_dir.display()
+            );
+            return ExitCode::from(127);
+        };
+        let mut cmd = Command::new(&librarian);
+        cmd.arg("-static").arg("-filelist").arg(&filelist);
+        if let Some(d) = dep_info {
+            cmd.arg("-dependency_info").arg(d);
+        }
+        cmd.arg("-o").arg(&output);
+        for (k, v) in &cfg.envs {
+            cmd.env(k, v);
+        }
+        return match cmd.status() {
+            Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
+            Err(e) => {
+                eprintln!("darwinkit-shim: failed to exec {}: {e}", librarian.display());
+                ExitCode::from(127)
+            }
+        };
+    }
+
+    let target = cfg
+        .target
+        .as_deref()
+        .map(|t| resolve_target(base_dir, t))
+        .unwrap_or_else(|| {
+            let exe = base_dir.join("orig").join("ld64.lld.exe");
+            if exe.is_file() {
+                exe
+            } else {
+                base_dir.join("orig").join("ld64.lld")
+            }
+        });
+    run_child(&target, &cfg.args, user_args, &cfg.envs)
+}
+
+fn run_bitcode_strip(user_args: &[OsString]) -> ExitCode {
+    let mut input: Option<OsString> = None;
+    let mut output: Option<OsString> = None;
+    let mut i = 0;
+    while i < user_args.len() {
+        let s = user_args[i].to_string_lossy();
+        if s == "-o" {
+            if let Some(v) = user_args.get(i + 1) {
+                output = Some(v.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if s.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if input.is_none() {
+            input = Some(user_args[i].clone());
+        }
+        i += 1;
+    }
+    let (Some(inp), Some(out)) = (input, output) else {
+        eprintln!("bitcode_strip: expected <input> -o <output>");
+        return ExitCode::from(2);
+    };
+    let out_path = PathBuf::from(&out);
+    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Err(e) = fs::create_dir_all(parent) {
+            eprintln!("bitcode_strip: mkdir {}: {e}", parent.display());
+            return ExitCode::from(1);
+        }
+    }
+    if let Err(e) = fs::copy(&inp, &out_path) {
+        eprintln!(
+            "bitcode_strip: copy {} -> {}: {e}",
+            Path::new(&inp).display(),
+            out_path.display()
+        );
+        return ExitCode::from(1);
+    }
+    ExitCode::from(0)
+}
+
+fn write_shim_command(self_exe: &Path, args: &[OsString]) -> ExitCode {
+    let mut dest: Option<PathBuf> = None;
+    let mut mode = String::from("passthrough");
+    let mut target: Option<String> = None;
+    let mut extra_args: Vec<String> = Vec::new();
+    let mut extra_envs: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].to_string_lossy();
+        match a.as_ref() {
+            "--write" => {
+                dest = args.get(i + 1).map(PathBuf::from);
+                i += 2;
+            }
+            "--mode" => {
+                if let Some(v) = args.get(i + 1) {
+                    mode = v.to_string_lossy().into_owned();
+                }
+                i += 2;
+            }
+            "--target" => {
+                target = args.get(i + 1).map(|v| v.to_string_lossy().into_owned());
+                i += 2;
+            }
+            "--arg" => {
+                if let Some(v) = args.get(i + 1) {
+                    extra_args.push(v.to_string_lossy().into_owned());
+                }
+                i += 2;
+            }
+            "--env" => {
+                if let Some(v) = args.get(i + 1) {
+                    extra_envs.push(v.to_string_lossy().into_owned());
+                }
+                i += 2;
+            }
+            other => {
+                eprintln!("darwinkit-shim: unexpected argument {other}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(dest) = dest else {
+        eprintln!("usage: darwinkit-shim --write <dest> [--mode passthrough|ld64_lld|bitcode_strip] [--target <path>] [--arg <v>]... [--env <K=V>]...");
+        return ExitCode::from(2);
+    };
+    if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Err(e) = fs::create_dir_all(parent) {
+            eprintln!("darwinkit-shim: mkdir {}: {e}", parent.display());
+            return ExitCode::from(1);
+        }
+    }
+    let mut body = format!("mode={mode}\n");
+    if let Some(t) = target {
+        body.push_str(&format!("target={t}\n"));
+    }
+    for a in extra_args {
+        body.push_str(&format!("arg={a}\n"));
+    }
+    for e in extra_envs {
+        body.push_str(&format!("env={e}\n"));
+    }
+    let sidecar = sidecar_path(&dest);
+    if let Err(e) = fs::write(&sidecar, body.as_bytes()) {
+        eprintln!("darwinkit-shim: write {}: {e}", sidecar.display());
+        return ExitCode::from(1);
+    }
+    if dest != self_exe {
+        if let Err(e) = fs::copy(self_exe, &dest) {
+            eprintln!("darwinkit-shim: copy {} -> {}: {e}", self_exe.display(), dest.display());
+            return ExitCode::from(1);
+        }
+    }
+    ExitCode::from(0)
+}
+
+fn main() -> ExitCode {
+    let exe_path = match env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("darwinkit-shim: current_exe failed: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let user_args: Vec<OsString> = env::args_os().skip(1).collect();
+    let sidecar = sidecar_path(&exe_path);
+
+    if sidecar.is_file() {
+        let text = match fs::read_to_string(&sidecar) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("darwinkit-shim: reading {}: {e}", sidecar.display());
+                return ExitCode::from(1);
+            }
+        };
+        let cfg = match parse_shim_config(&text) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("darwinkit-shim: {}: {e}", sidecar.display());
+                return ExitCode::from(1);
+            }
+        };
+        let base_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
+        return match cfg.mode {
+            Mode::BitcodeStrip => run_bitcode_strip(&user_args),
+            Mode::Ld64Lld => run_ld64_lld(base_dir, &cfg, &user_args),
+            Mode::Passthrough => {
+                let Some(ref raw_target) = cfg.target else {
+                    eprintln!("darwinkit-shim: {} missing target=", sidecar.display());
+                    return ExitCode::from(2);
+                };
+                let target = resolve_target(base_dir, raw_target);
+                run_child(&target, &cfg.args, &user_args, &cfg.envs)
+            }
+        };
+    }
+
+    if user_args.first().is_some_and(|a| a == "--write") {
+        return write_shim_command(&exe_path, &user_args);
+    }
+    if user_args.first().is_some_and(|a| a == "--version" || a == "-V") {
+        println!("darwinkit-shim {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::from(0);
+    }
+    eprintln!(
+        "darwinkit-shim: no sidecar config at {} (or pass --write <dest> ...)",
+        sidecar.display()
+    );
+    ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_shim_config_and_crlf() {
+        let txt = "# comment\r\nmode=passthrough\r\ntarget=..\\xtool\\xtool.exe\r\narg=dev\r\narg=build\r\nenv=FOO=bar=baz\r\n";
+        let cfg = parse_shim_config(txt).unwrap();
+        assert_eq!(cfg.mode, Mode::Passthrough);
+        assert_eq!(cfg.target.as_deref(), Some("..\\xtool\\xtool.exe"));
+        assert_eq!(cfg.args, vec!["dev", "build"]);
+        assert_eq!(cfg.envs, vec![("FOO".to_string(), "bar=baz".to_string())]);
+    }
+
+    #[test]
+    fn bitcode_strip_copies_input_to_output() {
+        let dir = env::temp_dir().join(format!("darwinkit-shim-bs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("in.dylib");
+        let dst = dir.join("sub/out.dylib");
+        fs::write(&src, b"\xcf\xfa\xed\xfehello").unwrap();
+        let args = vec![
+            src.as_os_str().to_os_string(),
+            OsString::from("-r"),
+            OsString::from("-o"),
+            dst.as_os_str().to_os_string(),
+        ];
+        assert_eq!(run_bitcode_strip(&args), ExitCode::from(0));
+        assert_eq!(fs::read(&dst).unwrap(), b"\xcf\xfa\xed\xfehello");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

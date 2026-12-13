@@ -1,0 +1,426 @@
+//! Windows NT platform helpers (x86_64 and aarch64).
+//!
+//! Includes Win32 file locking, PE64 executable lookup, symlink/junction/copy
+//! materialization for non-Developer-Mode workstations, and the Fix #3 MSYS2
+//! shadow `posix-root` manager for unmodified Xcode `/bin/sh` Run Script phases.
+
+use anyhow::{bail, Context, Result};
+use std::fs::File;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub const EXE_SUFFIX: &str = ".exe";
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+
+pub fn ignore_sigpipe() {}
+
+pub fn name_process(_name: &str) {}
+
+pub fn current_tid() -> u64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentThreadId() -> u32;
+    }
+    // SAFETY: plain Win32 thread ID query.
+    unsafe { GetCurrentThreadId() as u64 }
+}
+
+/// Spawns `cmd` synchronously and returns its exit code (Windows equivalent of `exec`).
+pub fn exec_replace(cmd: &mut Command) -> Result<i32> {
+    let status = cmd
+        .status()
+        .with_context(|| format!("{}", cmd.get_program().to_string_lossy()))?;
+    Ok(status.code().unwrap_or(1))
+}
+
+pub fn is_executable(path: &Path) -> bool {
+    if path.is_file() {
+        return true;
+    }
+    if path.extension().is_none() {
+        for ext in ["exe", "cmd", "bat", "com"] {
+            if path.with_extension(ext).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn set_executable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Creates a symlink on Windows (directory or file), falling back to a hardlink or
+/// copy if unprivileged symlink creation fails (non-Developer-Mode Windows 10/11 PCs).
+pub fn symlink_auto(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let is_dir = if src.is_absolute() {
+        src.is_dir()
+    } else {
+        dst.parent().map(|p| p.join(src).is_dir()).unwrap_or(false)
+    };
+    let res = if is_dir {
+        std::os::windows::fs::symlink_dir(src, dst)
+    } else {
+        std::os::windows::fs::symlink_file(src, dst)
+    };
+    if res.is_ok() {
+        return Ok(());
+    }
+    let resolved = if src.is_absolute() {
+        src.to_path_buf()
+    } else {
+        dst.parent().unwrap_or_else(|| Path::new(".")).join(src)
+    };
+    if is_dir {
+        copy_dir_recursive(&resolved, dst)
+    } else {
+        std::fs::hard_link(&resolved, dst).or_else(|_| std::fs::copy(&resolved, dst).map(|_| ()))
+    }
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)?.flatten() {
+        let s = entry.path();
+        let d = dst.join(entry.file_name());
+        if s.is_dir() {
+            copy_dir_recursive(&s, &d)?;
+        } else {
+            std::fs::copy(&s, &d)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn home_dir() -> PathBuf {
+    for var in ["USERPROFILE", "HOME"] {
+        if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            return PathBuf::from(v);
+        }
+    }
+    PathBuf::from("C:\\")
+}
+
+pub fn xdg_dir(var: &str, fallback_rel: &str) -> PathBuf {
+    if let Some(v) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+        return PathBuf::from(v);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        let base = PathBuf::from(local).join("darwinkit");
+        match var {
+            "XDG_DATA_HOME" => return base.join("data"),
+            "XDG_CACHE_HOME" => return base.join("cache"),
+            "XDG_CONFIG_HOME" => {
+                // Match SwiftPM's default ~/.config/swiftpm when already populated.
+                let legacy = home_dir().join(".config");
+                if legacy.join("swiftpm/swift-sdks").is_dir() {
+                    return legacy;
+                }
+                return base.join("config");
+            }
+            _ => {}
+        }
+    }
+    home_dir().join(fallback_rel)
+}
+
+pub fn lock_file_exclusive(file: &File, nonblocking: bool) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x0000_0002;
+    const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x0000_0001;
+    const ERROR_LOCK_VIOLATION: i32 = 33;
+
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: *mut std::ffi::c_void,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LockFileEx(
+            h_file: *mut std::ffi::c_void,
+            dw_flags: u32,
+            dw_reserved: u32,
+            n_bytes_low: u32,
+            n_bytes_high: u32,
+            lp_overlapped: *mut Overlapped,
+        ) -> i32;
+    }
+    let mut ov = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        event: std::ptr::null_mut(),
+    };
+    let flags = if nonblocking {
+        LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY
+    } else {
+        LOCKFILE_EXCLUSIVE_LOCK
+    };
+    let ok = unsafe { LockFileEx(file.as_raw_handle(), flags, 0, 1, 0, &mut ov) };
+    if ok != 0 {
+        return Ok(true);
+    }
+    let err = std::io::Error::last_os_error();
+    if nonblocking && err.raw_os_error() == Some(ERROR_LOCK_VIOLATION) {
+        return Ok(false);
+    }
+    Err(err)
+}
+
+pub fn unlock_file(file: &File) {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    struct Overlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: *mut std::ffi::c_void,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn UnlockFileEx(
+            h_file: *mut std::ffi::c_void,
+            dw_reserved: u32,
+            n_bytes_low: u32,
+            n_bytes_high: u32,
+            lp_overlapped: *mut Overlapped,
+        ) -> i32;
+    }
+    let mut ov = Overlapped {
+        internal: 0,
+        internal_high: 0,
+        offset: 0,
+        offset_high: 0,
+        event: std::ptr::null_mut(),
+    };
+    unsafe {
+        UnlockFileEx(file.as_raw_handle(), 0, 1, 0, &mut ov);
+    }
+}
+
+pub fn find_on_path(name: &str) -> Option<PathBuf> {
+    let probe = |candidate: PathBuf| -> Option<PathBuf> {
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if candidate.extension().is_none() {
+            for ext in ["exe", "cmd", "bat", "com"] {
+                let with_ext = candidate.with_extension(ext);
+                if with_ext.is_file() {
+                    return Some(with_ext);
+                }
+            }
+        }
+        None
+    };
+    if name.contains('/') || name.contains('\\') || name.contains(':') {
+        return probe(PathBuf::from(name));
+    }
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+        if let Some(found) = probe(dir.join(name)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+pub fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+}
+
+/// Locates `darwinkit-shim.exe` next to the current `x86sim.exe` or via `DARWINKIT_SHIM_EXE`.
+pub fn find_shim_exe() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("DARWINKIT_SHIM_EXE").filter(|v| !v.is_empty()) {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    if let Ok(cur) = std::env::current_exe() {
+        let sib = cur.with_file_name("darwinkit-shim.exe");
+        if sib.is_file() {
+            return Some(sib);
+        }
+    }
+    find_on_path("darwinkit-shim.exe")
+}
+
+/// Writes a PE64 tool shim `<dir>\<file>.exe` + `<dir>\<file>.shim` invoking `<x86sim> tool <tool_name>`.
+/// Falls back to a `.cmd` wrapper only when `darwinkit-shim.exe` is unavailable (e.g., unit tests).
+pub fn write_pe_tool_shim(dir: &Path, file: &str, x86sim_exe: &Path, tool_name: &str) -> Result<bool> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    let sidecar = dir.join(format!("{stem}.shim"));
+    let body = format!(
+        "mode=passthrough\ntarget={}\narg=tool\narg={tool_name}\n",
+        x86sim_exe.display()
+    );
+    if let Some(shim_src) = find_shim_exe() {
+        let exe_dst = dir.join(format!("{stem}.exe"));
+        let sidecar_same = std::fs::read_to_string(&sidecar).is_ok_and(|s| s == body);
+        if sidecar_same && exe_dst.is_file() {
+            return Ok(false);
+        }
+        std::fs::write(&sidecar, &body).with_context(|| format!("writing {}", sidecar.display()))?;
+        std::fs::copy(&shim_src, &exe_dst)
+            .with_context(|| format!("copying {} -> {}", shim_src.display(), exe_dst.display()))?;
+        return Ok(true);
+    }
+    // Unit-test / dev fallback when darwinkit-shim.exe isn't staged next to the test binary.
+    let cmd_dst = dir.join(format!("{stem}.cmd"));
+    let cmd_body = format!("@echo off\r\n\"{}\" tool {tool_name} %*\r\n", x86sim_exe.display());
+    if std::fs::read_to_string(&cmd_dst).is_ok_and(|s| s == cmd_body) {
+        return Ok(false);
+    }
+    std::fs::write(&cmd_dst, &cmd_body).with_context(|| format!("writing {}", cmd_dst.display()))?;
+    Ok(true)
+}
+
+/// Fix #3: Per-user shadow MSYS2 `posix-root` providing real `/bin/sh`, `/usr/bin/plutil`,
+/// and `/usr/libexec/PlistBuddy` without ever modifying `C:\Program Files\Git`.
+#[derive(Debug, Clone)]
+pub struct PosixRoot {
+    pub root: PathBuf,
+    pub bash_exe: PathBuf,
+    pub usr_bin: PathBuf,
+    pub libexec_dir: PathBuf,
+}
+
+fn find_git_usr_bin() -> Option<PathBuf> {
+    if let Some(env_dir) = std::env::var_os("DARWINKIT_GIT_USR_BIN").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(env_dir);
+        if p.join("msys-2.0.dll").is_file() && p.join("bash.exe").is_file() {
+            return Some(p);
+        }
+    }
+    let candidates = [
+        PathBuf::from(r"C:\Program Files\Git\usr\bin"),
+        PathBuf::from(r"C:\Program Files (x86)\Git\usr\bin"),
+        xdg_dir("XDG_DATA_HOME", ".local/share").join("toolchains/git/usr/bin"),
+    ];
+    for c in candidates {
+        if c.join("msys-2.0.dll").is_file() && c.join("bash.exe").is_file() {
+            return Some(c);
+        }
+    }
+    if let Some(git) = find_on_path("git.exe") {
+        // Usually <GitRoot>\cmd\git.exe or <GitRoot>\mingw64\bin\git.exe -> <GitRoot>\usr\bin
+        for anc in git.ancestors().skip(1).take(3) {
+            let ub = anc.join("usr/bin");
+            if ub.join("msys-2.0.dll").is_file() && ub.join("bash.exe").is_file() {
+                return Some(ub);
+            }
+        }
+    }
+    None
+}
+
+fn escape_fstab_path(p: &Path) -> String {
+    p.to_string_lossy()
+        .replace('\\', "/")
+        .replace(' ', "\\040")
+}
+
+/// Ensures the user-local MSYS2 shadow root exists and exposes real `/usr/bin/plutil`
+/// and `/usr/libexec/PlistBuddy` (mounted via `etc/fstab`).
+pub fn ensure_posix_root(x86sim_exe: &Path) -> Result<PosixRoot> {
+    let Some(git_usr_bin) = find_git_usr_bin() else {
+        bail!("Git for Windows (msys-2.0.dll + bash.exe) was not found; install Git for Windows or run `darwinkit setup --ios`");
+    };
+    let root = xdg_dir("XDG_DATA_HOME", ".local/share").join("posix-root");
+    let usr_bin = root.join("usr").join("bin");
+    let etc_dir = root.join("etc");
+    let tmp_dir = root.join("tmp");
+    let libexec_dir = root.join("shims-libexec");
+    std::fs::create_dir_all(&usr_bin)?;
+    std::fs::create_dir_all(&etc_dir)?;
+    std::fs::create_dir_all(&tmp_dir)?;
+    std::fs::create_dir_all(&libexec_dir)?;
+
+    // Anchor a single msys-2.0.dll copy inside posix-root\usr\bin so msys-2.0.dll
+    // resolves `/` to `posix-root` and reads `posix-root\etc\fstab`.
+    let dst_dll = usr_bin.join("msys-2.0.dll");
+    let src_dll = git_usr_bin.join("msys-2.0.dll");
+    let need_dll = match (std::fs::metadata(&src_dll), std::fs::metadata(&dst_dll)) {
+        (Ok(sm), Ok(dm)) => sm.len() != dm.len(),
+        _ => true,
+    };
+    if need_dll {
+        std::fs::copy(&src_dll, &dst_dll)
+            .with_context(|| format!("copying {} -> {}", src_dll.display(), dst_dll.display()))?;
+    }
+
+    // Populate Git's usr/bin utilities (sed, awk, grep, coreutils, bash, sh, DLLs) via
+    // symlink (with hardlink/copy fallback) so every child in the tree shares the same msys-2.0.dll.
+    let marker = root.join(".git-usr-bin-source");
+    let src_tag = git_usr_bin.to_string_lossy().into_owned();
+    let need_populate = std::fs::read_to_string(&marker).ok().as_deref() != Some(src_tag.as_str())
+        || !usr_bin.join("bash.exe").exists();
+    if need_populate {
+        for entry in std::fs::read_dir(&git_usr_bin)?.flatten() {
+            let name = entry.file_name();
+            let lower = name.to_string_lossy().to_ascii_lowercase();
+            if lower == "msys-2.0.dll" || lower == "plutil.exe" || lower == "plutil" {
+                continue;
+            }
+            let src = entry.path();
+            if !src.is_file() {
+                continue;
+            }
+            let dst = usr_bin.join(&name);
+            if dst.symlink_metadata().is_ok() {
+                continue;
+            }
+            let _ = symlink_auto(&src, &dst);
+        }
+        let _ = std::fs::write(&marker, src_tag.as_bytes());
+    }
+
+    // Write native PE64 shims for /usr/bin/{plutil,xcrun,xcodebuild,xcode-select} and /usr/libexec/PlistBuddy.
+    for tool in ["plutil", "xcrun", "xcodebuild", "xcode-select", "ditto"] {
+        write_pe_tool_shim(&usr_bin, tool, x86sim_exe, tool)?;
+    }
+    write_pe_tool_shim(&libexec_dir, "PlistBuddy", x86sim_exe, "PlistBuddy")?;
+
+    let fstab_path = etc_dir.join("fstab");
+    let fstab = format!(
+        "{} /usr/libexec ntfs binary,noacl 0 0\n",
+        escape_fstab_path(&libexec_dir)
+    );
+    if std::fs::read_to_string(&fstab_path).ok().as_deref() != Some(fstab.as_str()) {
+        std::fs::write(&fstab_path, fstab.as_bytes())?;
+    }
+
+    Ok(PosixRoot {
+        root,
+        bash_exe: usr_bin.join("bash.exe"),
+        usr_bin,
+        libexec_dir,
+    })
+}
+
+/// Converts a Windows path (`D:\foo\bar`) to an MSYS2 POSIX path (`/d/foo/bar`)
+/// for sourcing inside MSYS2 bash.
+pub fn to_msys_path(p: &str) -> String {
+    let s = p.replace('\\', "/");
+    let bytes = s.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = s[2..].trim_start_matches('/');
+        if rest.is_empty() {
+            format!("/{drive}")
+        } else {
+            format!("/{drive}/{rest}")
+        }
+    } else {
+        s
+    }
+}

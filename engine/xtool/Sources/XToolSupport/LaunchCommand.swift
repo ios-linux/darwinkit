@@ -2,7 +2,9 @@ import XCLIUtils
 import XUtils
 import Foundation
 import XKit
+#if canImport(SwiftyMobileDevice)
 import SwiftyMobileDevice
+#endif
 import ArgumentParser
 
 struct LaunchCommand: AsyncParsableCommand {
@@ -25,6 +27,9 @@ struct LaunchCommand: AsyncParsableCommand {
     ) var args: [String] = []
 
     func run() async throws {
+        #if os(Windows)
+        throw Console.Error("Direct USB device launch requires the optional Windows libimobiledevice plugin.")
+        #else
         let client = try await connectionOptions.client()
 
         let installProxy = try InstallationProxyClient(device: client.device, label: "xtool-inst")
@@ -45,5 +50,6 @@ struct LaunchCommand: AsyncParsableCommand {
             throw Console.Error("Launch failed (!qLaunchSuccess)")
         }
         try debugserver.send(command: "D", arguments: [])
+        #endif
     }
 }

@@ -1,7 +1,9 @@
 import XUtils
 import Foundation
 import XKit
+#if canImport(SwiftyMobileDevice)
 import SwiftyMobileDevice
+#endif
 import ArgumentParser
 
 struct UninstallCommand: AsyncParsableCommand {
@@ -17,6 +19,9 @@ struct UninstallCommand: AsyncParsableCommand {
     ) var bundleID: String
 
     func run() async throws {
+        #if os(Windows)
+        throw StringError("Direct USB device uninstall requires the optional Windows libimobiledevice plugin.")
+        #else
         let client = try await connectionOptions.client()
         let installProxy = try InstallationProxyClient(device: client.device, label: "xtool-inst")
         do {
@@ -29,5 +34,6 @@ struct UninstallCommand: AsyncParsableCommand {
             return
         }
         d.out.print("Success!")
+        #endif
     }
 }

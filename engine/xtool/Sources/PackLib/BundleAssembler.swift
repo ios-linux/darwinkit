@@ -142,6 +142,7 @@ public struct BundleAssembler: Sendable {
             return path.count > prefix.count && path.starts(with: prefix)
         }
         guard !relative.isEmpty, !relative.hasPrefix("/"),
+              !relative.hasPrefix("\\"), !relative.contains("\\"), !relative.contains(":"),
               !relative.split(separator: "/").contains("..") else {
             throw StringError("Expected a relative processed resource directory.")
         }
@@ -655,8 +656,22 @@ extension BundleAssembler {
         }
     }
 
+    private static func isAbsoluteLinkDestination(_ destination: String) -> Bool {
+        if destination.hasPrefix("/") || destination.hasPrefix("\\") {
+            return true
+        }
+        let chars = Array(destination)
+        return chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
+    }
+
     private static func isInside(_ path: String, root: String) -> Bool {
-        path == root || path.hasPrefix(root + "/")
+        #if os(Windows)
+        let normPath = path.replacingOccurrences(of: "\\", with: "/").lowercased()
+        let normRoot = root.replacingOccurrences(of: "\\", with: "/").lowercased()
+        return normPath == normRoot || normPath.hasPrefix(normRoot + "/")
+        #else
+        return path == root || path.hasPrefix(root + "/")
+        #endif
     }
 
     /// Follows `url`'s symlink chain by hand: `resolvingSymlinksInPath` leaves a dangling link (or one whose target
@@ -671,7 +686,7 @@ extension BundleAssembler {
             }
             let destination = try fm.destinationOfSymbolicLink(atPath: current.path)
             let folder = current.deletingLastPathComponent().resolvingSymlinksInPath()
-            let next = (destination.hasPrefix("/")
+            let next = (isAbsoluteLinkDestination(destination)
                 ? URL(fileURLWithPath: destination)
                 : folder.appendingPathComponent(destination)).standardizedFileURL
             guard isInside(next.path, root: root) else { return false }
@@ -681,6 +696,9 @@ extension BundleAssembler {
     }
 
     public static func validateRelativeDestination(_ path: String) throws -> String {
+        guard !path.contains("\\"), !path.contains(":") else {
+            throw StringError("Resource destination '\(path)' contains forbidden Windows path syntax.")
+        }
         let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else {
             throw StringError("Resource destination path must not be empty.")

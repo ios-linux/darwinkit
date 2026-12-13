@@ -6,31 +6,47 @@ import Subprocess
 import XUtils
 
 extension ZIPCompressor: DependencyKey {
-    // TODO: Use `powershell Compress-Archive` and `powershell Expand-Archive` on Windows
-
     public static let liveValue = ZIPCompressor(
         compress: { dir, progress in
             progress(nil)
 
             let dest = dir.deletingLastPathComponent().appendingPathComponent("app.ipa")
 
+            #if os(Windows)
+            try await Subprocess.run(
+                .name("tar.exe"),
+                arguments: ["-a", "-c", "-f", dest.path, dir.lastPathComponent],
+                workingDirectory: FilePath(dir.deletingLastPathComponent()),
+                output: .discarded,
+            ).checkSuccess()
+            #else
             try await Subprocess.run(
                 .name("zip"),
                 arguments: ["-yqru0", dest.path, dir.lastPathComponent],
                 workingDirectory: FilePath(dir.deletingLastPathComponent()),
                 output: .discarded,
             ).checkSuccess()
+            #endif
 
             return dest
         },
         decompress: { ipa, directory, progress in
             progress(nil)
 
+            #if os(Windows)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try await Subprocess.run(
+                .name("tar.exe"),
+                arguments: ["-x", "-f", ipa.path, "-C", directory.path],
+                output: .discarded,
+            ).checkSuccess()
+            #else
             try await Subprocess.run(
                 .name("unzip"),
                 arguments: ["-q", ipa.path, "-d", directory.path],
                 output: .discarded,
             ).checkSuccess()
+            #endif
         }
     )
 }

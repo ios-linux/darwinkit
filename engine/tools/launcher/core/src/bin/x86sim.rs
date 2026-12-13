@@ -4,23 +4,59 @@
 //! engine (core xctest/), the hub (serve). `x86sim ctl|aot|mcp` are the tools that were programs of their own; they
 //! run as those did. make and repos.sh are exec'd.
 #![recursion_limit = "512"]
+#[cfg(unix)]
 #[path = "ax_parts/mod.rs"]
 mod ax;
+#[cfg(unix)]
 #[path = "ctl_parts/mod.rs"]
 mod ctl;
+#[cfg(unix)]
 #[path = "mcp_parts/mod.rs"]
 mod mcp;
+#[cfg(unix)]
 mod x86sim_parts;
 
+#[cfg(unix)]
 use anyhow::{bail, Context, Result};
+#[cfg(unix)]
 use clap::Parser;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
-use std::process::{Command, ExitCode};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::ExitCode;
+#[cfg(unix)]
 use x86sim_core::{aot, config, devlife, exit, instance};
+#[cfg(unix)]
 use x86sim_parts::{account, aot as aot_cmd, dev, devapp, pool, serve};
 
+#[cfg(unix)]
 const HELP: &str = include_str!("x86sim_parts/help.txt");
 
+#[cfg(not(unix))]
+fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "tool") {
+        return x86sim_core::dev::tools::main(std::env::args_os().skip(2).collect());
+    }
+    let first = std::env::args().nth(1).unwrap_or_default();
+    match first.as_str() {
+        "" | "help" | "-h" | "--help" => {
+            println!("x86sim (Windows native devtools) — usage: x86sim tool <NAME> [ARGS]");
+            println!("Available tools: xcodebuild, xcbuild, xcrun, xcode-select, plutil, PlistBuddy, ibtool, momc, xcstringstool, ditto, strip, lipo, exutil");
+            ExitCode::from(0)
+        }
+        "-V" | "--version" | "version" => {
+            println!("x86sim {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::from(0)
+        }
+        other => {
+            eprintln!("x86sim: command '{other}' requires the Windows simulator backend (Wave W4) or use `x86sim tool <NAME>`");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(unix)]
 /// x86sim [--phone NAME] COMMAND [ARGS]
 #[derive(Parser)]
 #[command(name = "x86sim", disable_help_flag = true, disable_version_flag = true, args_override_self = true)]
@@ -40,6 +76,7 @@ const SIMTOUCH: &[&str] = &["pinch", "pan2", "home", "lock", "crown", "openurl",
 // the agent commands, in points (ax)
 const AX: &[&str] = &["snapshot", "snap", "find", "long-press", "scroll", "scroll-to", "wait-for", "press", "fill", "drag", "set-value", "expect", "app-state", "audio-state", "audio-interrupt", "remote-command", "ps", "type", "keyboard", "gpu", "translator", "capture", "compare", "documents", "docs", "net", "record"];
 
+#[cfg(unix)]
 fn main() -> ExitCode {
     // `x86sim tool NAME`: programs other programs run by name (xcrun runs thousands of times a build): before anything
     if std::env::args_os().nth(1).is_some_and(|a| a == "tool") {
@@ -94,6 +131,7 @@ fn main() -> ExitCode {
 }
 
 /// The device named on the command line ("booted": the configured one)
+#[cfg(unix)]
 fn pick(key: &str) -> Option<instance::Instance> {
     if key == "booted" {
         return Some(instance::load(&devlife::configured_device()));
@@ -103,6 +141,7 @@ fn pick(key: &str) -> Option<instance::Instance> {
 
 /// The commands that follow act on `i`; its frame ring too unless the caller chose one (io screenshot / recordVideo
 /// read another phone's)
+#[cfg(unix)]
 fn use_device(i: &instance::Instance, keep_ring: bool) {
     std::env::set_var("X86SIM_DEVICE", &i.dir);
     if !keep_ring {
@@ -136,11 +175,13 @@ fn leading(c: &str, a: &[String]) -> bool {
     }
 }
 
+#[cfg(unix)]
 enum Done {
     Code(i32),
     Exit(ExitCode),
 }
 
+#[cfg(unix)]
 fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> {
     let ctl = |tool: fn(Vec<String>) -> Result<i32>, args: Vec<String>| Ok(Done::Code(exit::report(tool(args))));
     let with = |first: &str, mut rest: Vec<String>| {
@@ -266,12 +307,14 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
 }
 
 /// Replaces this process with `c`
+#[cfg(unix)]
 fn exec(mut c: Command) -> Result<Done> {
     let e = c.exec();
     Err(e).with_context(|| format!("x86sim: {}", c.get_program().to_string_lossy()))
 }
 
 /// Names this process x86sim-TOOL (its comm: what ps shows and what finds a boot's services, a hub or an AOT run)
+#[cfg(unix)]
 fn name_process(tool: &str) {
     let name = std::ffi::CString::new(format!("x86sim-{tool}")).unwrap_or_default();
     // SAFETY: plain libc call with a NUL-terminated name (the kernel keeps its first 15 bytes)
@@ -279,6 +322,7 @@ fn name_process(tool: &str) {
 }
 
 /// start [--wait S] [--passkit] / stop / restart [--passkit] the device (core sim.rs; a boot obeys the host limits)
+#[cfg(unix)]
 fn sim(c: &str, a: &[String], picked: bool) -> Result<Done> {
     let dev = devlife::configured_device();
     let mut wait = 0;
@@ -304,6 +348,7 @@ fn sim(c: &str, a: &[String], picked: bool) -> Result<Done> {
 }
 
 /// The device's newest frame as PNG (device pixels, DIV times smaller); prints the file
+#[cfg(unix)]
 fn screenshot(a: &[String], ring_given: bool) -> Result<Done> {
     let stamp = || x86sim_core::capture::local_time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())).replace(['-', ':'], "").replace(' ', "-");
     let out = a.first().cloned().unwrap_or_else(|| format!("./x86sim-{}.png", stamp()));
@@ -321,6 +366,7 @@ fn screenshot(a: &[String], ring_given: bool) -> Result<Done> {
 }
 
 /// logs [LABEL]: the device's job logs, or one followed; logs BUNDLEID: an app's os_log and its last crash
+#[cfg(unix)]
 fn logs(a: Vec<String>) -> Result<Done> {
     let d = devlife::configured_device().join("data/var/log");
     let Some(first) = a.first() else {

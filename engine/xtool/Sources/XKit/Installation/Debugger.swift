@@ -1,3 +1,4 @@
+#if !os(Windows)
 //
 //  Debugger.swift
 //  XKit
@@ -33,3 +34,5 @@ public actor Debugger {
     }
 
 }
+
+#endif

@@ -1,7 +1,9 @@
 import XUtils
 import Foundation
 import XKit
+#if canImport(SwiftyMobileDevice)
 import SwiftyMobileDevice
+#endif
 import ArgumentParser
 
 struct InstallCommand: AsyncParsableCommand {

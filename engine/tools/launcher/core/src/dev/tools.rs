@@ -39,6 +39,7 @@ pub struct Tool {
 
 /// Every tool. Add one line per tool; its module owns the rest.
 pub const TOOLS: &[Tool] = &[
+    #[cfg(unix)]
     Tool { name: "pod", places: &[Place::Dir(super::setup::pods::bin_dir)], run: super::setup::pods::run },
     Tool { name: "xcbuild", places: &[], run: super::xcbuild::run },
     Tool { name: "intentbuilderc", places: &[], run: super::intentbuilder::run },
@@ -47,7 +48,10 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "ditto", places: &[Place::Shims("cocoapods")], run: super::shims::ditto },
     Tool { name: "command", places: &[Place::Shims("cocoapods")], run: super::shims::command },
     Tool { name: "codesign@cocoapods", places: &[Place::Shims("cocoapods")], run: super::shims::codesign },
+    #[cfg(unix)]
     Tool { name: "codesign@flutter", places: &[Place::Shims("flutter"), Place::Dir(super::nosdk::shims_dir)], run: super::shims::codesign_flutter },
+    #[cfg(not(unix))]
+    Tool { name: "codesign@flutter", places: &[Place::Shims("flutter")], run: super::shims::codesign_flutter },
     Tool { name: "xcodebuild@flutter", places: &[Place::Shims("flutter")], run: super::shims::xcodebuild_flutter },
     Tool { name: "strip", places: &[Place::Shims("flutter")], run: super::shims::strip },
     Tool { name: "install_name_tool", places: &[Place::Shims("flutter")], run: super::shims::install_name_tool },
@@ -57,21 +61,35 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "lipo", places: &[Place::Shims("flutter"), Place::Shims("carthage")], run: super::shims::lipo },
     Tool { name: "otool", places: &[Place::Shims("flutter")], run: super::shims::otool },
     // the no-Xcode mode: its build commands (wrappers under the sysroot's home, nosdk::write_wrappers) and its shims
+    #[cfg(unix)]
     Tool { name: "nosdk", places: &[], run: super::nosdk::run },
+    #[cfg(unix)]
     Tool { name: "clang-darwin", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::clang_darwin },
+    #[cfg(unix)]
     Tool { name: "xcrun@nosdk", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::xcrun },
+    #[cfg(unix)]
     Tool { name: "xcodebuild@nosdk", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::xcodebuild },
+    #[cfg(unix)]
     Tool { name: "lipo@nosdk", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::lipo },
+    #[cfg(unix)]
     Tool { name: "otool@nosdk", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::otool },
+    #[cfg(unix)]
     Tool { name: "install_name_tool@nosdk", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::install_name_tool },
+    #[cfg(unix)]
     Tool { name: "strip@nosdk", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::strip },
+    #[cfg(unix)]
     Tool { name: "dsymutil@nosdk", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::dsymutil },
+    #[cfg(unix)]
     Tool { name: "ld@nosdk", places: &[Place::Dir(super::nosdk::shims_dir)], run: super::nosdk::shims::ld },
     // cargo's linker and cc-rs's compiler for the two iOS targets (build/rust.rs)
+    #[cfg(unix)]
     Tool { name: "aarch64-apple-ios-sim-cc", places: &[Place::Shims("rust")], run: super::build::rust::cc_sim },
+    #[cfg(unix)]
     Tool { name: "aarch64-apple-ios-cc", places: &[Place::Shims("rust")], run: super::build::rust::cc_device },
     // the Mac tools the .NET iOS workload's tasks run (build/dotnet.rs)
+    #[cfg(unix)]
     Tool { name: "codesign", places: &[Place::Shims("dotnet")], run: super::build::dotnet::codesign },
+    #[cfg(unix)]
     Tool { name: "derq", places: &[Place::Shims("dotnet")], run: super::build::dotnet::derq },
     Tool { name: "xcodebuild", places: &[Place::Bin, Place::SdkDeveloper], run: xb::run },
     Tool { name: "xcode-select", places: &[Place::Bin, Place::SdkDeveloper], run: xb::helpers::xcode_select_main },
@@ -79,7 +97,9 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "xcrun", places: &[Place::Bin, Place::Shims("flutter"), Place::Shims("rust")], run: super::xcrun::run },
     Tool { name: "xcrun@carthage", places: &[Place::Shims("carthage")], run: super::xcrun::run_carthage },
     Tool { name: "xcrun@dotnet", places: &[Place::Shims("dotnet")], run: super::xcrun::run_dotnet },
+    #[cfg(unix)]
     Tool { name: "swbuild-events", places: &[Place::Shims("swiftbuild")], run: xb::helpers::swbuild_events_main },
+    #[cfg(unix)]
     Tool { name: "xcode-provisioning", places: &[Place::Shims("swiftbuild")], run: xb::helpers::provisioning_main },
     Tool { name: "ld@swiftbuild", places: &[Place::Shims("swiftbuild-bin")], run: xb::helpers::ld_main },
     Tool { name: "codesign@lines", places: &[Place::Shims("apple-tool-lines")], run: xb::helpers::codesign_lines },
@@ -89,15 +109,22 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "exutil", places: &[Place::Shims("apple-tool-lines"), Place::SdkDeveloper, Place::SdkPlatforms, Place::Bin], run: xb::helpers::exutil_main },
     // the Xcode-project kinds' tools (build/): Carthage and Tuist as the build runs them, NativeScript's CLI for iOS,
     // Unity's libtool (its wrapper written into the exported project)
+    #[cfg(unix)]
     Tool { name: "carthage", places: &[], run: super::build::gen::carthage_main },
+    #[cfg(unix)]
     Tool { name: "tuist", places: &[], run: super::build::tuist::main },
+    #[cfg(unix)]
     Tool { name: "ns", places: &[Place::Shims("nativescript")], run: super::build::shells::ns_main },
+    #[cfg(unix)]
     Tool { name: "libtool", places: &[], run: super::build::shells::libtool },
     Tool { name: "ibtool", places: &[Place::SdkPlatforms], run: super::ib::run },
     Tool { name: "momc", places: &[Place::SdkPlatforms], run: super::momc::run },
     Tool { name: "xcstringstool", places: &[Place::SdkPlatforms], run: super::xcstrings::run },
+    #[cfg(unix)]
     Tool { name: "metal", places: &[Place::Bin, Place::SdkDeveloper, Place::SdkPlatforms], run: super::metal::run_metal },
+    #[cfg(unix)]
     Tool { name: "metallib", places: &[Place::Bin, Place::SdkDeveloper, Place::SdkPlatforms], run: super::metal::run_metallib },
+    #[cfg(unix)]
     Tool { name: "darwin-exec", places: &[Place::Bin], run: super::darwin_exec::run },
 ];
 
@@ -146,8 +173,7 @@ pub fn ready(p: Place) -> Result<PathBuf> {
 
 /// `x86sim tool NAME ARGS` (from main, before anything else)
 pub fn main(mut args: Vec<OsString>) -> ExitCode {
-    // SAFETY: before any thread; `xcrun ... | head` ends quietly
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    crate::platform::ignore_sigpipe();
     if args.is_empty() {
         eprintln!("usage: x86sim tool NAME [ARGS]: {}", TOOLS.iter().map(|t| t.name).collect::<Vec<_>>().join(", "));
         return ExitCode::from(2);
@@ -167,11 +193,7 @@ pub fn main(mut args: Vec<OsString>) -> ExitCode {
         eprintln!("x86sim tool: no tool {}", name.to_string_lossy());
         return ExitCode::from(2);
     };
-    // ps / pgrep see the tool's name
-    if let Ok(n) = std::ffi::CString::new(file_name(t.name)) {
-        // SAFETY: plain libc call with a NUL-terminated name
-        unsafe { libc::prctl(libc::PR_SET_NAME, n.as_ptr()) };
-    }
+    crate::platform::name_process(file_name(t.name));
     // an error prints as "NAME: why" (an exit::Exit keeps its status)
     ExitCode::from(crate::exit::report((t.run)(args).map_err(|e| e.context(file_name(t.name)))).clamp(0, 255) as u8)
 }
@@ -196,11 +218,11 @@ pub fn dirs(p: Place) -> Vec<PathBuf> {
 /// The x86sim the wrappers run: the install's stable path (X86SIM_ROOT's build, which an AppImage keeps across
 /// versions), else this binary
 pub fn exe() -> PathBuf {
-    let p = crate::aot::repo_root().join("tools/launcher/target/release/x86sim");
+    let p = crate::dev::repo_root_dir().join(format!("tools/launcher/target/release/x86sim{}", crate::platform::EXE_SUFFIX));
     if p.is_file() {
         p
     } else {
-        crate::aot::bin()
+        crate::dev::current_bin()
     }
 }
 
@@ -210,12 +232,18 @@ pub fn wrapper(name: &str) -> String {
 
 /// Writes one wrapper (only when its text changed); returns whether it did
 pub fn write_wrapper(dir: &Path, name: &str) -> Result<bool> {
-    write_file(dir, file_name(name), &wrapper(name))
+    #[cfg(unix)]
+    {
+        write_file(dir, file_name(name), &wrapper(name))
+    }
+    #[cfg(windows)]
+    {
+        crate::platform::write_pe_tool_shim(dir, file_name(name), &exe(), name)
+    }
 }
 
 /// Writes an executable DIR/FILE with TEXT (only when its text changed); returns whether it did
 pub fn write_file(dir: &Path, file: &str, text: &str) -> Result<bool> {
-    use std::os::unix::fs::PermissionsExt;
     let p = dir.join(file);
     if std::fs::read_to_string(&p).is_ok_and(|s| s == text) {
         return Ok(false);
@@ -223,8 +251,9 @@ pub fn write_file(dir: &Path, file: &str, text: &str) -> Result<bool> {
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let tmp = dir.join(format!(".{file}.tmp"));
     std::fs::write(&tmp, text)?;
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    crate::platform::set_executable(&tmp)?;
     // a link or another file there (an older install's) is replaced
+    let _ = std::fs::remove_file(&p);
     std::fs::rename(&tmp, &p).with_context(|| format!("writing {}", p.display()))?;
     Ok(true)
 }
@@ -246,6 +275,7 @@ fn targets() -> Vec<(bool, PathBuf, String, String)> {
             v.extend(dirs(pl).into_iter().filter(|_| keep).map(|d| (req, d, file_name(t.name).to_string(), wrapper(t.name))));
         }
     }
+    #[cfg(unix)]
     if super::nosdk::home().is_dir() {
         v.extend(super::nosdk::WRAPPERS.iter().map(|(f, cmd)| {
             let p = super::nosdk::home().join(f);
@@ -285,7 +315,7 @@ mod tests {
     #[test]
     fn wrapper_is_one_exec() {
         let w = wrapper("xcrun");
-        assert!(w.starts_with("#!/bin/sh\nexec \"/"));
+        assert!(w.starts_with("#!/bin/sh\nexec \""));
         assert!(w.ends_with("\" tool xcrun \"$@\"\n"));
         assert_eq!(w.lines().count(), 2);
     }
@@ -301,10 +331,14 @@ mod tests {
     #[test]
     fn write_once() {
         let d = std::env::temp_dir().join(format!("x86sim-tools-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
         assert!(write_wrapper(&d, "momc").unwrap());
         assert!(!write_wrapper(&d, "momc").unwrap());
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(d.join("momc")).unwrap().permissions().mode() & 0o777, 0o755);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(d.join("momc")).unwrap().permissions().mode() & 0o777, 0o755);
+        }
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

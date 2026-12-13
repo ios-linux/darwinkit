@@ -1,4 +1,8 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+import ucrt
+#endif
 
 #if canImport(System)
 import System
@@ -32,6 +36,11 @@ extension FileDescriptor {
     package func writeAllWaiting(_ bytes: UnsafeRawBufferPointer) throws {
         var offset = 0
         while offset < bytes.count {
+            #if os(Windows)
+            let count = try write(UnsafeRawBufferPointer(rebasing: bytes[offset...]))
+            guard count > 0 else { throw Errno.ioError }
+            offset += count
+            #else
             do {
                 // Swift System retries EINTR; retain the offset when a write is partial.
                 let count = try write(UnsafeRawBufferPointer(rebasing: bytes[offset...]))
@@ -52,6 +61,7 @@ extension FileDescriptor {
                 }
                 // Retry write to report terminal errors (including POLLERR/POLLNVAL).
             }
+            #endif
         }
     }
 
@@ -59,15 +69,36 @@ extension FileDescriptor {
         case shared
         case exclusive
 
+        #if !os(Windows)
         fileprivate var raw: CInt {
             switch self {
             case .shared: LOCK_SH
             case .exclusive: LOCK_EX
             }
         }
+        #endif
     }
 
     public func tryLock(mode: LockMode) throws -> Bool {
+        #if os(Windows)
+        let rawHandle = _get_osfhandle(rawValue)
+        guard rawHandle != -1, let handle = HANDLE(bitPattern: rawHandle) else {
+            throw Errno.badFileDescriptor
+        }
+        var overlapped = OVERLAPPED()
+        var flags: DWORD = DWORD(LOCKFILE_FAIL_IMMEDIATELY)
+        if mode == .exclusive {
+            flags |= DWORD(LOCKFILE_EXCLUSIVE_LOCK)
+        }
+        if LockFileEx(handle, flags, 0, 1, 0, &overlapped) {
+            return true
+        }
+        let err = GetLastError()
+        if err == DWORD(ERROR_LOCK_VIOLATION) {
+            return false
+        }
+        throw Errno.ioError
+        #else
         if flock(rawValue, mode.raw | LOCK_NB) == 0 {
             return true
         }
@@ -76,5 +107,6 @@ extension FileDescriptor {
             return false
         }
         throw Errno(rawValue: err)
+        #endif
     }
 }

@@ -13,10 +13,14 @@ use crate::macho::{le32, Fat, LoadCommands, MH_MAGIC_64};
 use anyhow::{Context, Result};
 use plist::Value;
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::io::{BufRead, Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+#[cfg(unix)]
+use std::process::Stdio;
+use std::process::Command;
 
 fn shim(dir: &'static str, name: &str) -> Result<PathBuf> {
     let d = &tools::dirs(Place::Shims(dir))[0];
@@ -54,13 +58,23 @@ pub(crate) fn resolve_patched_actool() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    let built = crate::dev::setup::sdk::actool_bin();
-    if built.is_file() {
-        return Some(built);
+    #[cfg(unix)]
+    {
+        let built = crate::dev::setup::sdk::actool_bin();
+        if built.is_file() {
+            return Some(built);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(p) = crate::platform::find_on_path("actool") {
+            return Some(p);
+        }
     }
     None
 }
 
+#[cfg(unix)]
 /// Formats a self-contained POSIX shell wrapper that execs `patched_actool` by absolute path so
 /// `env -i` invocations (e.g. Swift Build's `actool --print-asset-tag-combinations`) work without `HOME`/`ACTOOL_BIN`.
 fn actool_exec_wrapper_bytes(patched_actool: &Path) -> Vec<u8> {
@@ -70,6 +84,7 @@ fn actool_exec_wrapper_bytes(patched_actool: &Path) -> Vec<u8> {
 
 /// Atomically replaces any cached `.../SweetPad/Tools/<hash>/actool` symlink with a self-contained wrapper
 /// invoking our patched `actool` by absolute path so Swift Build uses it even under `env -i` (#55).
+#[cfg(unix)]
 fn replace_sweetpad_cached_actool(dir: &Path, patched_actool: &Path) -> bool {
     let target = dir.join("actool");
     if std::fs::symlink_metadata(&target).is_err() {
@@ -90,8 +105,10 @@ fn replace_sweetpad_cached_actool(dir: &Path, patched_actool: &Path) -> bool {
 }
 
 /// Marker header written into `SweetPad/Tools/<hash>/strip` wrappers so replacement is idempotent.
+#[cfg(unix)]
 const STRIP_WRAPPER_MARKER: &str = "#!/bin/sh\n# x86sim-strip-wrapper\n";
 
+#[cfg(unix)]
 /// Formats a self-contained POSIX shell wrapper around SweetPad's cached `strip` that falls back to leaving
 /// Mach-O binaries unstripped when `llvm-strip` rejects newer Apple load commands such as `LC_ATOM_INFO` (`cmd=0x36`).
 fn strip_exec_wrapper_bytes(orig_strip: &Path) -> Vec<u8> {
@@ -150,6 +167,7 @@ exit \"$rc\"\n"
 /// Atomically wraps any cached `.../SweetPad/Tools/<hash>/strip` symlink so `llvm-strip` failures on newer
 /// Apple Mach-O load commands (e.g. `LC_ATOM_INFO`, `cmd=0x36` in Xcode 15+ prebuilt xcframeworks) fall back
 /// cleanly to copying/leaving the valid unstripped Mach-O binary.
+#[cfg(unix)]
 fn replace_sweetpad_cached_strip(dir: &Path) -> bool {
     let target = dir.join("strip");
     let Ok(meta) = std::fs::symlink_metadata(&target) else {
@@ -194,6 +212,7 @@ fn replace_sweetpad_cached_strip(dir: &Path) -> bool {
 }
 
 /// Extracts the `.../SweetPad/Tools/<hash>` directory from any path inside it.
+#[cfg(unix)]
 fn sweetpad_tools_hash_dir(p: &Path) -> Option<PathBuf> {
     let s = p.to_string_lossy();
     let idx = s.find("SweetPad/Tools/")?;
@@ -212,11 +231,10 @@ pub(crate) fn actool_wrapper_path() -> Option<PathBuf> {
 
 /// x86Sim's own variables that change from run to run and that Swift Build and its tools do not read: Swift Build
 /// keys its build description by its environment too, so they would make every build a new description
+#[cfg(unix)]
 const PER_RUN: [&str; 4] = ["X86SIM_SWBUILD_EVENTS", "X86SIM_SWBUILD_REAL", "X86SIM_XCODEBUILD_NOTES", "XCODEBUILD_SWBUILD_EVENTS"];
 
-/// `x86sim tool swbuild-events` (sweetpad's SWEETPAD_SWBUILD): Swift Build's swbuild, its length-prefixed JSON message
-/// stream passed through unchanged, each message also written with the time it arrived ("_t") as one JSON line to
-/// $X86SIM_SWBUILD_EVENTS. X86SIM_SWBUILD_CONTINUE_AFTER_ERRORS=1: the build request's continueBuildingAfterErrors set
+#[cfg(unix)]
 pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
     if args.first().is_some_and(|a| a == "--record") {
@@ -354,6 +372,7 @@ fn xcode_answer(inp: &plist::Dictionary, mut ans: plist::Dictionary) -> plist::D
 /// `x86sim tool xcode-provisioning` (sweetpad's SWEETPAD_PROVISIONING while the stand-in builds): sweetpad's
 /// provisioning tool ($X86SIM_PROVISIONING_REAL) answers, this adjusts it to Xcode's. $X86SIM_PROVISIONING_LOG: each
 /// call's arguments, input and both answers as one JSON line
+#[cfg(unix)]
 pub fn provisioning_main(argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
     let Some(real) = env("X86SIM_PROVISIONING_REAL") else {
@@ -409,8 +428,17 @@ pub fn ld_main(argv: Vec<OsString>) -> Result<i32> {
     ];
     let darwin = |a: &str| matches!(a, "-arch" | "-platform_version" | "-dylib" | "-syslibroot" | "-dynamic") || PLATFORM.iter().any(|p| p.0 == a);
     if !args.iter().any(|a| darwin(a)) {
-        let e = Command::new("/usr/bin/ld").arg0("ld").args(&args).exec();
-        anyhow::bail!("/usr/bin/ld: {e}");
+        #[cfg(unix)]
+        {
+            let e = Command::new("/usr/bin/ld").arg0("ld").args(&args).exec();
+            anyhow::bail!("/usr/bin/ld: {e}");
+        }
+        #[cfg(not(unix))]
+        {
+            let mut cmd = Command::new("ld");
+            cmd.args(&args);
+            return crate::platform::exec_replace(&mut cmd);
+        }
     }
     let mut out = vec![];
     let mut have_pv = args.iter().any(|a| a == "-platform_version");
@@ -438,9 +466,18 @@ pub fn ld_main(argv: Vec<OsString>) -> Result<i32> {
         i += 1;
     }
     let bundle = env("DARWIN_SDK_BUNDLE").or_else(|| env("SWEETPAD_DARWIN_SDK")).map(PathBuf::from).unwrap_or_else(|| crate::dev::home().join(".config/swiftpm/swift-sdks/darwin.artifactbundle"));
-    let lld = bundle.join("toolset/bin/ld64.lld");
-    let e = Command::new(&lld).arg0("ld64.lld").args(&out).exec();
-    anyhow::bail!("{}: {e}", lld.display())
+    let lld = bundle.join(format!("toolset/bin/ld64.lld{}", crate::platform::EXE_SUFFIX));
+    #[cfg(unix)]
+    {
+        let e = Command::new(&lld).arg0("ld64.lld").args(&out).exec();
+        anyhow::bail!("{}: {e}", lld.display())
+    }
+    #[cfg(not(unix))]
+    {
+        let mut cmd = Command::new(&lld);
+        cmd.args(&out);
+        crate::platform::exec_replace(&mut cmd)
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ Apple's tool lines
@@ -458,10 +495,12 @@ fn real_tool(name: &str, here: &Path) -> Option<PathBuf> {
 }
 
 fn log_line(tool: &str, msg: &str) {
-    let now = crate::services::now();
-    // SAFETY: plain syscall
-    let tid = unsafe { libc::syscall(libc::SYS_gettid) };
+    let now = crate::platform::now_secs();
+    let tid = crate::platform::current_tid();
+    #[cfg(unix)]
     eprintln!("{} {tool}[{}:{tid}] {msg}", crate::xctest::local_ms(now), std::process::id());
+    #[cfg(not(unix))]
+    eprintln!("{now:.3} {tool}[{}:{tid}] {msg}", std::process::id());
 }
 
 /// The Mach-O a code path names: the file, or a bundle's main executable
@@ -589,8 +628,9 @@ pub fn actool_lines(argv: Vec<OsString>) -> Result<i32> {
         eprintln!("actool: no actool found on PATH or in Darwin SDK");
         return Ok(127);
     };
-    let e = Command::new(&exe).args(&argv).exec();
-    anyhow::bail!("{}: {e}", exe.display())
+    let mut cmd = Command::new(&exe);
+    cmd.args(&argv);
+    crate::platform::exec_replace(&mut cmd)
 }
 
 pub fn metadata_lines(a: Vec<OsString>) -> Result<i32> {
@@ -662,7 +702,8 @@ pub fn xcode_select_main(argv: Vec<OsString>) -> Result<i32> {
             std::fs::create_dir_all(d.join("usr/bin"))?;
             for (src, dst) in [(b.join("Developer/Platforms"), d.join("Platforms")), (b.join("Developer/Toolchains"), d.join("Toolchains"))] {
                 let _ = std::fs::remove_file(&dst);
-                std::os::unix::fs::symlink(src, dst)?;
+                let _ = std::fs::remove_dir_all(&dst);
+                crate::platform::symlink_auto(&src, &dst)?;
             }
             for t in ["xcodebuild", "xcode-select"] {
                 tools::write_wrapper(&d.join("usr/bin"), t)?;
@@ -700,8 +741,12 @@ pub fn fastlane_main(argv: Vec<OsString>) -> Result<i32> {
         return Ok(127);
     };
     let new_path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))?;
-    let e = Command::new(&fl).args(&argv).env("RUBYOPT", opt).env("PATH", new_path).env("FASTLANE_SKIP_UPDATE_CHECK", env("FASTLANE_SKIP_UPDATE_CHECK").unwrap_or("1".into())).exec();
-    anyhow::bail!("{}: {e}", fl.display())
+    let mut cmd = Command::new(&fl);
+    cmd.args(&argv)
+        .env("RUBYOPT", opt)
+        .env("PATH", new_path)
+        .env("FASTLANE_SKIP_UPDATE_CHECK", env("FASTLANE_SKIP_UPDATE_CHECK").unwrap_or("1".into()));
+    crate::platform::exec_replace(&mut cmd)
 }
 
 #[cfg(test)]
@@ -740,6 +785,7 @@ mod tests {
         assert_eq!(val, Value::Dictionary(plist::Dictionary::new()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn replaces_sweetpad_cached_actool_symlink_atomically() {
         let dir = std::env::temp_dir().join(format!("x86sim-actool-cache-test-{}", std::process::id()));
@@ -761,6 +807,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn replaces_sweetpad_cached_strip_and_falls_back_on_unsupported_load_command() {
         use std::os::unix::fs::PermissionsExt;

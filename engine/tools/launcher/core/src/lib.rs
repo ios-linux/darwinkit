@@ -10,110 +10,185 @@ pub fn hex(b: &[u8]) -> String {
     })
 }
 
+pub mod platform;
 pub mod aar;
-pub mod account;
-pub mod aot;
-pub mod ax;
-/// cancelling a call under way (MCP notifications/cancelled)
-pub mod cancel;
-pub mod axact;
-/// Accessibility Inspector: properties, element at a point, accessibility actions; the audit
-pub mod axaudit;
-pub mod axinspect;
-pub mod boot;
-pub mod bootwatch;
-// ---- captures: a device's screen, last seconds, snapshot and logs in one folder (x86sim capture, sim_capture) ----
-pub mod capture;
-pub mod appcache;
-pub mod apps;
-pub mod appstate;
-pub mod desktop;
-/// Xcode's 3D device models (the iPhone Duo's), read from the user's own Xcode.xip
 pub mod applesim;
-pub mod devicemodel;
-pub mod devicetypes;
-/// x86sim debug: LLDB on an app in a phone (the stub in libarm64jit; the MCP session through lldb-dap)
-pub mod debug;
 pub mod dev;
-pub mod devlife;
-/// simctl's device settings and lifecycle (ui, status_bar, pasteboard, locale, erase, clone, app logs): x86sim ctl devctl
-pub mod devctl;
-pub mod devices;
-pub mod devapp;
-pub mod devdelete;
-pub mod discover;
 pub mod dyldcache;
 /// a command's failure with its exit status (x86sim ctl)
 pub mod exit;
+pub mod macho;
+pub mod safepath;
+pub mod xip;
+
+#[cfg(unix)]
+pub mod account;
+#[cfg(unix)]
+pub mod aot;
+#[cfg(unix)]
+pub mod ax;
+/// cancelling a call under way (MCP notifications/cancelled)
+#[cfg(unix)]
+pub mod cancel;
+#[cfg(unix)]
+pub mod axact;
+/// Accessibility Inspector: properties, element at a point, accessibility actions; the audit
+#[cfg(unix)]
+pub mod axaudit;
+#[cfg(unix)]
+pub mod axinspect;
+#[cfg(unix)]
+pub mod boot;
+#[cfg(unix)]
+pub mod bootwatch;
+// ---- captures: a device's screen, last seconds, snapshot and logs in one folder (x86sim capture, sim_capture) ----
+#[cfg(unix)]
+pub mod capture;
+#[cfg(unix)]
+pub mod appcache;
+#[cfg(unix)]
+pub mod apps;
+#[cfg(unix)]
+pub mod appstate;
+#[cfg(unix)]
+pub mod desktop;
+#[cfg(unix)]
+pub mod devicemodel;
+#[cfg(unix)]
+pub mod devicetypes;
+/// x86sim debug: LLDB on an app in a phone (the stub in libarm64jit; the MCP session through lldb-dap)
+#[cfg(unix)]
+pub mod debug;
+#[cfg(unix)]
+pub mod devlife;
+/// simctl's device settings and lifecycle (ui, status_bar, pasteboard, locale, erase, clone, app logs): x86sim ctl devctl
+#[cfg(unix)]
+pub mod devctl;
+#[cfg(unix)]
+pub mod devices;
+#[cfg(unix)]
+pub mod devapp;
+#[cfg(unix)]
+pub mod devdelete;
+#[cfg(unix)]
+pub mod discover;
+#[cfg(unix)]
 pub mod features;
+#[cfg(unix)]
 pub mod framecheck;
+#[cfg(unix)]
 pub mod gpu;
+#[cfg(unix)]
 pub mod health;
+#[cfg(unix)]
 pub mod hid;
+#[cfg(unix)]
 pub mod host;
+#[cfg(unix)]
 pub mod hostcheck;
 /// Screen compare: a device's screen or a PNG against a baseline, with tolerance, threshold and masks
+#[cfg(unix)]
 pub mod compare;
 /// the configuration cli/lib/config.sh settles
+#[cfg(unix)]
 pub mod config;
+#[cfg(unix)]
 pub mod hot;
+#[cfg(unix)]
 pub mod instance;
+#[cfg(unix)]
 pub mod jitconf;
+#[cfg(unix)]
 pub mod json;
+#[cfg(unix)]
 pub mod limits;
 /// SpringBoard liveness: a phone whose shell stopped answering is "hung"
+#[cfg(unix)]
 pub mod liveness;
+#[cfg(unix)]
 pub mod documents;
+#[cfg(unix)]
 pub mod key;
+#[cfg(unix)]
 pub mod keymap;
 /// simctl diagnose's archive
+#[cfg(unix)]
 pub mod diagnose;
+#[cfg(unix)]
 pub mod log;
+#[cfg(unix)]
 pub mod logs;
 /// Watch / iPhone pairs (simctl pair): together boots, pending changes, a new watch for a phone
+#[cfg(unix)]
 pub mod pairs;
 /// The AOT placement table of a device's apps (placeapp, mkplacement)
+#[cfg(unix)]
 pub mod placement;
+#[cfg(unix)]
 pub mod pool;
+#[cfg(unix)]
 pub mod queue;
+#[cfg(unix)]
 pub mod procs;
 /// Permission prompts answered from the screen's text (x86sim dismiss)
+#[cfg(unix)]
 pub mod prompts;
+#[cfg(unix)]
 pub mod profile;
+#[cfg(unix)]
 pub mod record;
-pub mod macho;
 /// Screenshots that point at elements: marks (outlines with refs), one element cropped
+#[cfg(unix)]
 pub mod marks;
+#[cfg(unix)]
 pub mod mksimdevice;
 /// Network capture of native apps (host/simnet): records, capture on / off, mocks
+#[cfg(unix)]
 pub mod net;
 /// Text in pixels: OCR of frames (snapshot ocr=true, views with no elements)
+#[cfg(unix)]
 pub mod ocr;
 /// host/openurl's queue: URLs to open, requests and their answers (simctl / devctl), os_log files
+#[cfg(unix)]
 pub mod openurl;
+#[cfg(unix)]
 pub mod ring;
 /// Web Inspector: Safari and WKWebView pages over webinspectord (RWI)
+#[cfg(unix)]
 pub mod rwi;
+#[cfg(unix)]
 pub mod repath;
+#[cfg(unix)]
 pub mod rtdelete;
+#[cfg(unix)]
 pub mod runtimefetch;
+#[cfg(unix)]
 pub mod rundir;
-pub mod safepath;
+#[cfg(unix)]
 pub mod saved;
 /// x86sim test: XCTest / XCUITest / Swift Testing runs in a device, as xcodebuild test-without-building; the .xcresult
+#[cfg(unix)]
 pub mod xctest;
 /// the services a phone's boot starts (jetsam, simaudio, mdnsresponder, fmrelay, prefetch): x86sim ctl <tool>
+#[cfg(unix)]
 pub mod services;
+#[cfg(unix)]
 pub mod setup;
+#[cfg(unix)]
 pub mod simenv;
 /// Share: phones in a browser (x86sim serve)
+#[cfg(unix)]
 pub mod share;
+#[cfg(unix)]
 pub mod sim;
 /// simctl's developer commands for a device (x86sim ctl simctl): host/openurl requests, apps, the screen, spawn
+#[cfg(unix)]
 pub mod simctl;
 /// the Swift toolchain's lldb set up for x86sim debug
+#[cfg(unix)]
 pub mod swiftlldb;
 /// simctl getenv / logverbose / upgrade / monitor / darwinup for a device (x86sim ctl simdevice)
+#[cfg(unix)]
 pub mod simdevice;
+#[cfg(unix)]
 pub mod update;
-pub mod xip;

@@ -39,9 +39,26 @@ fn nescs<S: AsRef<str>>(ps: &[S]) -> String {
     ps.iter().map(|p| nesc(p.as_ref())).collect::<Vec<_>>().join(" ")
 }
 
-/// A shell word in a ninja variable
+/// A shell word in a ninja variable (POSIX single-quoting)
 fn nquote(p: &str) -> String {
     path::quote(p).replace('$', "$$")
+}
+
+/// A command argument in a ninja rule line (POSIX single-quoting on Unix; double-quoting for Win32 CreateProcessW)
+fn nquote_cmd(p: &str) -> String {
+    #[cfg(windows)]
+    {
+        let escaped = p.replace('$', "$$");
+        if escaped.is_empty() || escaped.contains([' ', '\t', '"', '&', '|', '<', '>', '^']) {
+            format!("\"{}\"", escaped.replace('"', "\\\""))
+        } else {
+            escaped
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        nquote(p)
+    }
 }
 
 /// Writes a file when its bytes differ (ninja then sees no change)
@@ -201,7 +218,7 @@ impl Gen {
     /// `build OUTS: step FILE REST` and the step file as $file
     fn build_step(&mut self, outs: &str, st: &str, rest: &str, desc: String) {
         self.lines.push(format!("build {outs}: step {}{rest}", nesc(st)));
-        self.lines.push(format!("  file = {}", nquote(st)));
+        self.lines.push(format!("  file = {}", nquote_cmd(st)));
         self.lines.push(format!("  desc = {desc}"));
     }
 
@@ -226,12 +243,31 @@ impl Gen {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         let mut path = b.shims.clone();
         path.push(b.tc.clone());
-        path.push(std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()));
+        #[cfg(unix)]
+        {
+            path.push(std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()));
+            env.insert("PATH".into(), path.join(":"));
+        }
+        #[cfg(windows)]
+        {
+            // MSYS2 bash expects colon-separated POSIX paths (/c/..., /d/...) in exported PATH.
+            let mut msys_entries: Vec<String> = path.iter().map(|p| crate::platform::to_msys_path(p)).collect();
+            for existing in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+                let s = existing.to_string_lossy();
+                if !s.is_empty() {
+                    msys_entries.push(crate::platform::to_msys_path(&s));
+                }
+            }
+            env.insert("PATH".into(), msys_entries.join(":"));
+        }
         let assets = crate::dev::assets().join("cocoapods");
-        let node = format!("--require \"{}\"", assets.join("node-linux.js").display());
-        env.insert("PATH".into(), path.join(":"));
-        env.insert("NODE_OPTIONS".into(), var("NODE_OPTIONS").map_or(node.clone(), |o| format!("{node} {o}")));
-        env.insert("RUBYOPT".into(), format!("-r{}", assets.join("linux.rb").display()));
+        if assets.join("node-linux.js").is_file() {
+            let node = format!("--require \"{}\"", assets.join("node-linux.js").display());
+            env.insert("NODE_OPTIONS".into(), var("NODE_OPTIONS").map_or(node.clone(), |o| format!("{node} {o}")));
+        }
+        if assets.join("linux.rb").is_file() {
+            env.insert("RUBYOPT".into(), format!("-r{}", assets.join("linux.rb").display()));
+        }
         env.insert("DARWIN_SDK_BUNDLE".into(), b.bundle.clone());
         env.insert("LANG".into(), std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".into()));
         for k in ["TERM", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
@@ -591,12 +627,28 @@ impl Gen {
         for &t in order {
             self.target(b, t)?;
         }
-        let me = std::env::current_exe()?.to_string_lossy().into_owned();
+        let me_raw = std::env::current_exe()?.to_string_lossy().into_owned();
+        #[cfg(windows)]
+        let me = me_raw.replace('\\', "/");
+        #[cfg(not(windows))]
+        let me = me_raw;
+        #[cfg(unix)]
+        let (cc_cmd, step_cmd, stamp_cmd) = (
+            format!("{} $flags -MMD -MF $obj.d -c $src -o $obj", path::quote(&b.clang)),
+            format!("{} $file", path::quote_all(&[me.as_str(), "tool", "xcbuild", "step"])),
+            "touch $out".to_string(),
+        );
+        #[cfg(windows)]
+        let (cc_cmd, step_cmd, stamp_cmd) = (
+            format!("{} $flags -MMD -MF $obj.d -c $src -o $obj", nquote_cmd(&b.clang)),
+            format!("{} tool xcbuild step $file", nquote_cmd(&me)),
+            format!("{} tool xcbuild touch $out", nquote_cmd(&me)),
+        );
         let head = [
             "ninja_required_version = 1.7".to_string(),
-            format!("rule cc\n  command = {} $flags -MMD -MF $obj.d -c $src -o $obj\n  depfile = $out.d\n  deps = gcc\n  description = CC $desc", path::quote(&b.clang)),
-            format!("rule step\n  command = {} $file\n  description = $desc", path::quote_all(&[me.as_str(), "tool", "xcbuild", "step"])),
-            "rule stamp\n  command = touch $out\n  description = stamp".into(),
+            format!("rule cc\n  command = {cc_cmd}\n  depfile = $out.d\n  deps = gcc\n  description = CC $desc"),
+            format!("rule step\n  command = {step_cmd}\n  description = $desc"),
+            format!("rule stamp\n  command = {stamp_cmd}\n  description = stamp"),
             format!("build {}: phony", nesc(&path::join(&self.out, "always"))),
         ];
         let text = head.into_iter().chain(self.lines.drain(..)).collect::<Vec<_>>().join("\n") + "\n";

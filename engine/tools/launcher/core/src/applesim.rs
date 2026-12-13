@@ -3,7 +3,9 @@
 //! overrides), never committed or shipped. The boot checks them (`problem`).
 use anyhow::{bail, ensure, Result};
 use serde::Serialize;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -23,7 +25,7 @@ pub fn dir() -> PathBuf {
     if let Some(d) = std::env::var_os("X86SIM_APPLESIM") {
         return PathBuf::from(d);
     }
-    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".local/share"));
+    let data = crate::platform::xdg_dir("XDG_DATA_HOME", ".local/share");
     data.join("x86sim/applesim")
 }
 
@@ -98,7 +100,10 @@ pub fn extract_into(src: &Path, out: &Path, members: &[(String, PathBuf)], say: 
     std::fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(".applesim.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
+    #[cfg(unix)]
     std::fs::DirBuilder::new().mode(0o700).create(&tmp)?;
+    #[cfg(not(unix))]
+    std::fs::create_dir(&tmp)?;
     let r = take(src, &tmp, members, say).and_then(|stamp| {
         if let Some(why) = problem_in(&tmp, None) {
             bail!("{}: {why}", src.display());
@@ -144,12 +149,20 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
                         crate::safepath::create_parent(&p)?;
                         if std::fs::symlink_metadata(&p).is_err() {
                             ensure!(e.size <= 4096, "link {rel} has a {}-byte target", e.size);
-                            std::os::unix::fs::symlink(std::ffi::OsString::from_vec(crate::xip::read_all(r)?), &p)?;
+                            let raw_target = crate::xip::read_all(r)?;
+                            #[cfg(unix)]
+                            std::os::unix::fs::symlink(std::ffi::OsString::from_vec(raw_target), &p)?;
+                            #[cfg(not(unix))]
+                            {
+                                let target_str = String::from_utf8_lossy(&raw_target).into_owned();
+                                let _ = crate::platform::symlink_auto(Path::new(&target_str), &p);
+                            }
                         }
                     }
                     0o100000 => {
                         crate::safepath::create_parent(&p)?;
                         std::io::copy(r, &mut crate::safepath::create_file(&p)?)?;
+                        #[cfg(unix)]
                         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(e.mode & 0o777))?;
                         files += 1;
                     }
@@ -186,7 +199,17 @@ fn take(src: &Path, root: &Path, members: &[(String, PathBuf)], say: &mut dyn Fn
         build: get(&xcode, "ProductBuildVersion"),
         source: std::path::absolute(src)?,
         source_size: meta.len(),
-        source_mtime: meta.mtime(),
+        source_mtime: {
+            #[cfg(unix)]
+            { meta.mtime() }
+            #[cfg(not(unix))]
+            {
+                meta.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs() as i64)
+            }
+        },
         files,
         patched: vec![],
     };
@@ -226,8 +249,11 @@ mod tests {
         assert!(line.contains("CoreSimulator 1174.21, 16 files"), "{line}");
         assert_eq!(problem_in(&out, None), None);
         let hid = out.join("Platforms/iphoneos").join(REQUIRED[0]);
-        assert_eq!(std::fs::metadata(&hid).unwrap().permissions().mode() & 0o777, 0o755);
-        assert_eq!(std::fs::read_link(out.join("Platforms/xros/Library/Current")).unwrap(), Path::new("Frameworks"));
+        #[cfg(unix)]
+        {
+            assert_eq!(std::fs::metadata(&hid).unwrap().permissions().mode() & 0o777, 0o755);
+            assert_eq!(std::fs::read_link(out.join("Platforms/xros/Library/Current")).unwrap(), Path::new("Frameworks"));
+        }
         assert!(!out.join("Library").exists());
         assert_eq!(std::fs::read(d.join("m/tool")).unwrap(), b"tool");
         assert_eq!(std::fs::read(d.join("m/version.plist")).unwrap(), xc);

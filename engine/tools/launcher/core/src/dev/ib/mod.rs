@@ -1181,6 +1181,7 @@ pub(crate) fn replace_unsupported_sweetpad_view(xml: &str, tag: &str) -> String 
 /// Retries a failed sweetpad xib/storyboard compile after stripping top-level `<barButtonItem>` objects,
 /// unresolved bar/nav/sub-element connection sources & destinations, and unsupported color spaces (e.g.
 /// `displayP3`), then re-injects real `UIBarButtonItem` / `UINavigationItem` objects into the output nib.
+#[cfg(unix)]
 fn retry_sweetpad_without_top_level_bar_button_items(real: &Path, argv: &[String], initial_err: &str) -> Option<i32> {
     use std::os::unix::process::CommandExt;
     let (in_idx, out_path) = if let Some(pos) = argv.iter().position(|a| a == "--compile") {
@@ -1369,6 +1370,12 @@ fn retry_sweetpad_without_top_level_bar_button_items(real: &Path, argv: &[String
 }
 
 /// What sweetpad's ibtool makes of a refused compile, when Swift Build is installed (not in strict mode)
+#[cfg(not(unix))]
+fn fallback(_argv: &[String], _err: &str) -> Option<i32> {
+    None
+}
+
+#[cfg(unix)]
 fn fallback(argv: &[String], err: &str) -> Option<i32> {
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     if std::env::var("X86SIM_IBTOOL_STRICT").as_deref() == Ok("1") {

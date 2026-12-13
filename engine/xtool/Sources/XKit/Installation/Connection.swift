@@ -1,3 +1,4 @@
+#if !os(Windows)
 //
 //  Connection.swift
 //  XKit
@@ -184,3 +185,5 @@ private actor WeakPool<Key: Hashable & SendableMetatype, Value: AnyObject & Send
 public protocol ConnectionLookupHandler: Hashable, Sendable {
     func createHandle() throws -> AnyObject
 }
+
+#endif

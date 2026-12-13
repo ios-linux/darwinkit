@@ -1,16 +1,25 @@
 //! Swift Build through sweetpad's Linux CLI: its environment, the build settings the command line adds, the ndjson
 //! build stream (Xcode's lines held back for the log, diagnostics kept), the retries the stand-in makes, `settings
 //! show`, `scheme list`.
+#[cfg(unix)]
 use super::args::Args;
+#[cfg(unix)]
 use super::{die, helpers, py_json, say, Ctx};
-use anyhow::{Context, Result};
+#[cfg(not(unix))]
+use super::{die, py_json, say, Ctx};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::Result;
 use indexmap::IndexMap;
 use regex_lite::Regex;
 use serde_json::{json, Value as J};
 use std::collections::HashSet;
+#[cfg(unix)]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::sync::LazyLock;
 
 /// The Darwin SDK bundle: $SWEETPAD_DARWIN_SDK / $DARWIN_SDK_BUNDLE, else SwiftPM's (x86sim dev setup sdk)
@@ -25,6 +34,7 @@ pub fn sdk_bundle() -> Result<PathBuf> {
     die("no Darwin SDK bundle (x86sim dev setup sdk registers it in SwiftPM's swift-sdks)", 65)
 }
 
+#[cfg(unix)]
 pub fn sweetpad() -> Result<PathBuf> {
     match crate::dev::setup::swiftbuild::sweetpad().or_else(|| crate::dev::which("sweetpad")) {
         Some(p) => Ok(p),
@@ -34,6 +44,7 @@ pub fn sweetpad() -> Result<PathBuf> {
 
 /// sweetpad's environment: the SDK bundle, non-interactive, the stand-in's ld and the CocoaPods shims first on PATH,
 /// TMPDIR off /tmp
+#[cfg(unix)]
 pub fn build_env() -> Result<Vec<(String, String)>> {
     let b = sdk_bundle()?.display().to_string();
     let mut env = vec![("SWEETPAD_DARWIN_SDK".to_string(), b.clone()), ("DARWIN_SDK_BUNDLE".into(), b), ("SWEETPAD_NONINTERACTIVE".into(), "1".into())];
@@ -51,10 +62,12 @@ pub fn build_env() -> Result<Vec<(String, String)>> {
     Ok(env)
 }
 
+#[cfg(unix)]
 pub fn tmpdir(env: &[(String, String)]) -> PathBuf {
     env.iter().find(|(k, _)| k == "TMPDIR").map(|(_, v)| v.into()).or_else(|| std::env::var_os("TMPDIR").map(PathBuf::from)).unwrap_or_else(|| "/tmp".into())
 }
 
+#[cfg(unix)]
 const SANITIZERS: [(&str, &str, &str, &str); 3] = [
     ("-enableAddressSanitizer", "ENABLE_ADDRESS_SANITIZER", "asan", "AddressSanitizer"),
     ("-enableThreadSanitizer", "ENABLE_THREAD_SANITIZER", "tsan", "ThreadSanitizer"),
@@ -64,6 +77,7 @@ const SANITIZERS: [(&str, &str, &str, &str); 3] = [
 /// A clang for Swift Build's sanitizer builds: the toolchain's, with a resource directory that also has the Darwin
 /// SDK's clang runtimes (Swift Build looks for a sanitizer's library next to the clang it runs, which on Linux has
 /// none). (clang, the runtimes' dir)
+#[cfg(unix)]
 fn sanitizer_clang() -> Result<Option<(PathBuf, PathBuf)>> {
     let real = Some(PathBuf::from("/usr/lib/swift/usr/bin/clang")).filter(|p| p.is_file()).or_else(|| crate::dev::which("clang"));
     let darwin = sdk_bundle()?.join("Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/clang/lib/darwin");
@@ -105,6 +119,7 @@ fn sanitizer_clang() -> Result<Option<(PathBuf, PathBuf)>> {
 /// Xcode's sanitizer options as build settings. UndefinedBehaviorSanitizer runs as on a Mac (its runtime from the
 /// Darwin SDK, linked and copied into the products); Address- and ThreadSanitizer start but their shadow memory does
 /// not map under x86Sim's translator yet: refused here
+#[cfg(unix)]
 fn sanitizer_settings(a: &Args, out: &[String]) -> Result<Vec<String>> {
     let mut on: Vec<&(&str, &str, &str, &str)> = SANITIZERS.iter().filter(|s| a.opt(s.0).is_some_and(|v| v.to_uppercase() == "YES")).collect();
     for s in &SANITIZERS {
@@ -136,6 +151,7 @@ fn sanitizer_settings(a: &Args, out: &[String]) -> Result<Vec<String>> {
 }
 
 /// The build settings and options the command line gives Swift Build
+#[cfg(unix)]
 pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
     let a = &x.a;
     let mut out = a.settings.clone();
@@ -202,6 +218,7 @@ pub struct Run {
 }
 
 /// `sweetpad -o ndjson CMD`: Swift Build's lines shown as they come (or held for the log), diagnostics kept
+#[cfg(unix)]
 pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<Run> {
     let a = x.a.clone();
     let mut full: Vec<String> = vec!["-o".into(), "ndjson".into()];
@@ -330,6 +347,7 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
 }
 
 /// KEY=MIN for a deployment-target error, when no target of the project sets KEY above MIN
+#[cfg(unix)]
 fn deployment_retry(x: &Ctx, diags: &str) -> Option<Vec<String>> {
     static ERR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"deployment target '([A-Z_]+)' is set to ([\d.]+), but the range of supported deployment target versions is ([\d.]+) to").unwrap());
     let fixes: std::collections::BTreeMap<String, String> = ERR.captures_iter(diags).map(|m| (m[1].to_string(), m[3].to_string())).collect();
@@ -356,6 +374,7 @@ fn deployment_retry(x: &Ctx, diags: &str) -> Option<Vec<String>> {
 /// A build with the stand-in's retries: deployment targets the SDK no longer supports (not for test actions, as
 /// Xcode; XCODEBUILD_STRICT), App Intents metadata the Linux processor refuses, package Clang modules' module maps
 /// for transitive importers. (ok, sweetpad's result data)
+#[cfg(unix)]
 pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) -> Result<(bool, J)> {
     let mut extra: Vec<String> = vec![];
     for _ in 0..3 {
@@ -441,6 +460,7 @@ pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) 
     Ok((false, json!({})))
 }
 
+#[cfg(unix)]
 fn extract_missing_framework_headers(diags: &str) -> Vec<(String, String)> {
     static MISSING_HDR: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"error: '([A-Za-z0-9_.-]+)/([^']+)' file not found").unwrap());
@@ -455,6 +475,7 @@ fn extract_missing_framework_headers(diags: &str) -> Vec<(String, String)> {
     out
 }
 
+#[cfg(unix)]
 fn create_case_framework_aliases(derived_data: &Path, missing: &[(String, String)]) -> Option<(PathBuf, Vec<String>)> {
     if missing.is_empty() {
         return None;
@@ -516,6 +537,7 @@ fn create_case_framework_aliases(derived_data: &Path, missing: &[(String, String
     }
 }
 
+#[cfg(unix)]
 fn case_framework_retry(x: &Ctx, diags: &str) -> Option<(PathBuf, Vec<String>)> {
     let missing = extract_missing_framework_headers(diags);
     if missing.is_empty() {
@@ -531,6 +553,7 @@ fn case_framework_retry(x: &Ctx, diags: &str) -> Option<(PathBuf, Vec<String>)> 
 }
 
 /// `sweetpad settings show` (JSON): the targets' resolved settings, or sweetpad's output when it gave none
+#[cfg(unix)]
 fn settings_show(x: &Ctx, target: Option<&str>) -> Result<std::result::Result<Vec<J>, String>> {
     let a = &x.a;
     let mut full: Vec<String> = vec!["-o".into(), "json".into(), "settings".into(), "show".into()];
@@ -555,6 +578,7 @@ fn settings_show(x: &Ctx, target: Option<&str>) -> Result<std::result::Result<Ve
     }
 }
 
+#[cfg(unix)]
 fn target_name(t: &J) -> String {
     ["target", "name"].iter().find_map(|k| t[*k].as_str().filter(|s| !s.is_empty())).or(t["settings"]["TARGET_NAME"].as_str()).unwrap_or("").to_string()
 }
@@ -735,6 +759,7 @@ pub(crate) fn fill_sdk_settings(st: &mut IndexMap<String, J>) {
 }
 
 /// Resolved build settings: {target name: settings} for the scheme, or for one target
+#[cfg(unix)]
 pub fn settings(x: &Ctx, target: Option<&str>) -> IndexMap<String, IndexMap<String, J>> {
     let Ok(Ok(ts)) = settings_show(x, target) else { return IndexMap::new() };
     ts.iter()
@@ -747,6 +772,7 @@ pub fn settings(x: &Ctx, target: Option<&str>) -> IndexMap<String, IndexMap<Stri
 }
 
 /// -showBuildSettings [-json]
+#[cfg(unix)]
 pub fn show_build_settings(x: &Ctx) -> Result<i32> {
     let a = &x.a;
     let targets = match settings_show(x, a.opt("-target"))? {
@@ -803,15 +829,90 @@ pub fn show_build_settings(x: &Ctx) -> Result<i32> {
     Ok(0)
 }
 
+#[cfg(not(unix))]
+pub fn show_build_settings(x: &Ctx) -> Result<i32> {
+    let a = &x.a;
+    let mut xc_args: Vec<String> = Vec::new();
+    for (k, v) in &a.opts {
+        if matches!(k.as_str(), "-workspace" | "-project" | "-scheme" | "-target" | "-configuration" | "-sdk" | "-derivedDataPath") {
+            xc_args.push(k.clone());
+            xc_args.push(v.clone());
+        }
+    }
+    for d in &a.destinations {
+        xc_args.push("-destination".into());
+        xc_args.push(d.clone());
+    }
+    xc_args.extend(a.settings.iter().cloned());
+    xc_args.push("-showBuildSettings".into());
+    // Resolve via our native xcbuild engine and enrich with fill_sdk_settings.
+    let out_cmd = std::process::Command::new(crate::dev::current_bin())
+        .args(["tool", "xcbuild"])
+        .args(&xc_args)
+        .output()?;
+    if !out_cmd.status.success() {
+        eprint!("{}", String::from_utf8_lossy(&out_cmd.stderr));
+        return Ok(65);
+    }
+    let mut st: IndexMap<String, J> = IndexMap::new();
+    for line in String::from_utf8_lossy(&out_cmd.stdout).lines() {
+        if let Some((k, v)) = line.trim().split_once(" = ") {
+            st.insert(k.trim().to_string(), J::String(v.trim().to_string()));
+        }
+    }
+    let action = a.actions.first().map(String::as_str).unwrap_or("build");
+    st.insert("ACTION".into(), action.into());
+    fill_sdk_settings(&mut st);
+    let target = st
+        .get("TARGET_NAME")
+        .and_then(J::as_str)
+        .map(String::from)
+        .or_else(|| a.opt("-target").or_else(|| a.scheme()).map(String::from))
+        .unwrap_or_else(|| "Target".into());
+    if a.flag("-json") {
+        #[derive(serde::Serialize)]
+        struct Row<'a> {
+            action: &'a str,
+            target: &'a str,
+            #[serde(rename = "buildSettings")]
+            build_settings: &'a IndexMap<String, J>,
+        }
+        let rows = vec![Row { action, target: &target, build_settings: &st }];
+        super::out(&py_json(&rows, 2));
+    } else {
+        super::out(&format!("Build settings for action {action} and target {target}:"));
+        let mut keys: Vec<&String> = st.keys().collect();
+        keys.sort();
+        for k in keys {
+            super::out(&format!("    {k} = {}", super::py_str(&st[k])));
+        }
+        super::out("");
+    }
+    Ok(0)
+}
+
 /// -list [-json]: the schemes (sweetpad scheme list), and a project's targets and configurations (its pbxproj)
 pub fn list_project(x: &Ctx) -> Result<i32> {
     let a = &x.a;
     let Some((kind, path)) = a.container()? else { return die("the directory does not contain an Xcode project or workspace", 66) };
-    let o = Command::new(sweetpad()?).args(["-o", "json", "scheme", "list", kind.opt(), &path]).envs(build_env()?).stdin(Stdio::null()).output()?;
-    let text = String::from_utf8_lossy(&o.stdout);
-    let schemes: Vec<String> = match serde_json::from_str::<J>(&text) {
-        Ok(j) => j["data"]["schemes"].as_array().into_iter().flatten().map(|s| s.get("name").and_then(J::as_str).map(String::from).unwrap_or_else(|| super::py_str(s))).collect(),
-        Err(_) => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
+    #[cfg(unix)]
+    let schemes: Vec<String> = {
+        let o = Command::new(sweetpad()?).args(["-o", "json", "scheme", "list", kind.opt(), &path]).envs(build_env()?).stdin(Stdio::null()).output()?;
+        let text = String::from_utf8_lossy(&o.stdout);
+        match serde_json::from_str::<J>(&text) {
+            Ok(j) => j["data"]["schemes"].as_array().into_iter().flatten().map(|s| s.get("name").and_then(J::as_str).map(String::from).unwrap_or_else(|| super::py_str(s))).collect(),
+            Err(_) => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
+        }
+    };
+    #[cfg(not(unix))]
+    let schemes: Vec<String> = {
+        let mut found: Vec<String> = super::args::glob(Path::new(&path).join("xcshareddata/xcschemes/*.xcscheme"))
+            .into_iter()
+            .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .collect();
+        found.sort();
+        found.dedup();
+        found
     };
     let name = super::args::stem(&path);
     let (mut targets, mut configs) = (vec![], vec![]);
@@ -1174,6 +1275,7 @@ fn stage_missing_package_product_dependencies(project_files: &[PathBuf], watch_s
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn case_framework_aliases_symlinks_mismatched_case_outside_products() {
         let diag = "NCEndToEndEncryption.m:12:9: error: 'openssl/provider.h' file not found";

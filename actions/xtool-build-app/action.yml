@@ -37,16 +37,17 @@ inputs:
 outputs:
   app_bundle:
     description: Path of the built .app
-    value: ${{ steps.build.outputs.app_bundle }}
+    value: ${{ runner.os == 'Windows' && steps.build_win.outputs.app_bundle || steps.build.outputs.app_bundle }}
   zip:
     description: Path of app-bundle.zip
-    value: ${{ steps.build.outputs.zip }}
+    value: ${{ runner.os == 'Windows' && steps.build_win.outputs.zip || steps.build.outputs.zip }}
 
 runs:
   using: composite
   steps:
     - name: xtool dev build, sign and zip
       id: build
+      if: runner.os == 'Linux'
       shell: bash
       env:
         APP_PATH: ${{ inputs.app_path }}
@@ -123,3 +124,103 @@ runs:
       if: always() && runner.os == 'Linux'
       shell: bash
       run: rm -rf -- "$RUNNER_TEMP"/ios-p12.*
+
+    - name: xtool dev build, sign and zip (Windows)
+      id: build_win
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        APP_PATH: ${{ inputs.app_path }}
+        PLATFORM: ${{ inputs.platform }}
+        TRIPLE_IN: ${{ inputs.triple }}
+        SIGN_MODE: ${{ inputs.sign_mode }}
+        P12_B64: ${{ inputs.p12_base64 }}
+        P12_PW: ${{ inputs.p12_password }}
+        OUT_DIR_IN: ${{ inputs.out_dir }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $triple = $env:TRIPLE_IN
+        if (-not $triple) {
+          switch ($env:PLATFORM) {
+            'ios-simulator' { $triple = 'arm64-apple-ios-simulator' }
+            'ios'           { $triple = 'arm64-apple-ios' }
+            'macos'         { $triple = 'arm64-apple-macosx' }
+            default         { throw "Unknown platform '$($env:PLATFORM)' (expected ios-simulator, ios or macos)" }
+          }
+        }
+        if ($env:SIGN_MODE -notin @('adhoc', 'p12', 'none')) {
+          throw "Unknown sign_mode '$($env:SIGN_MODE)'"
+        }
+        $xtool = Get-Command xtool.exe -ErrorAction SilentlyContinue
+        if (-not $xtool) { $xtool = Get-Command xtool -ErrorAction SilentlyContinue }
+        if (-not $xtool) { throw "xtool.exe is not on PATH" }
+
+        $candidates = @()
+        if ($env:XDG_CONFIG_HOME) {
+          $candidates += (Join-Path $env:XDG_CONFIG_HOME 'swiftpm\swift-sdks\darwin.artifactbundle')
+        }
+        $candidates += (Join-Path $env:USERPROFILE '.config\swiftpm\swift-sdks\darwin.artifactbundle')
+        $candidates += (Join-Path $env:USERPROFILE '.swiftpm\swift-sdks\darwin.artifactbundle')
+        $bundle = $candidates | Where-Object { Test-Path (Join-Path $_ 'swift-sdk.json') } | Select-Object -First 1
+        if (-not $bundle) {
+          throw "xtool dev build needs the Darwin Swift SDK, and none is installed."
+        }
+        Write-Host "Darwin Swift SDK: $bundle"
+
+        Push-Location $env:APP_PATH
+        try {
+          $env:TERM = 'dumb'
+          & $xtool.Source dev build --triple $triple
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally {
+          Pop-Location
+        }
+
+        $xtoolDir = Join-Path $env:APP_PATH 'xtool'
+        $appBundle = Get-ChildItem -Path $xtoolDir -Directory -Recurse -Depth 2 -Filter '*.app' | Select-Object -First 1
+        if (-not $appBundle) {
+          throw "xtool dev build made no .app under $xtoolDir"
+        }
+        $appPath = $appBundle.FullName
+
+        if ($env:SIGN_MODE -eq 'adhoc') {
+          & rcodesign.exe sign $appPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } elseif ($env:SIGN_MODE -eq 'p12') {
+          if (-not $env:P12_B64) { throw "sign_mode=p12 needs p12_base64" }
+          $p12Dir = Join-Path $env:RUNNER_TEMP ("ios-p12-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Force -Path $p12Dir | Out-Null
+          $winAcl = Join-Path (Split-Path (Split-Path $env:ACTION_PATH -Parent) -Parent) 'scripts\win_acl.py'
+          & python -c "import sys, pathlib; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent)); import win_acl; win_acl.lock_owner_only(sys.argv[2])" $winAcl $p12Dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p12File = Join-Path $p12Dir 'cert.p12'
+          $pwFile = Join-Path $p12Dir 'password'
+          [System.IO.File]::WriteAllBytes($p12File, [System.Convert]::FromBase64String($env:P12_B64))
+          [System.IO.File]::WriteAllText($pwFile, $env:P12_PW, [System.Text.UTF8Encoding]::new($false))
+          & python -c "import sys, pathlib; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent)); import win_acl; win_acl.lock_owner_only(sys.argv[2]); win_acl.lock_owner_only(sys.argv[3])" $winAcl $p12File $pwFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          try {
+            & rcodesign.exe sign --p12-file $p12File --p12-password-file $pwFile $appPath
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $p12Dir
+          }
+        }
+
+        $outDir = if ($env:OUT_DIR_IN) { $env:OUT_DIR_IN } else { Join-Path $env:RUNNER_TEMP 'apple-build-out' }
+        New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+        $outDir = (Resolve-Path $outDir).Path
+        $zipPath = Join-Path $outDir 'app-bundle.zip'
+        if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
+        & tar.exe -a -c -f $zipPath -C (Split-Path $appPath -Parent) (Split-Path $appPath -Leaf)
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        "app_bundle=$appPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "zip=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+    - name: Scrub temporary iOS signing certificates (Windows)
+      if: always() && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        Get-ChildItem -Path $env:RUNNER_TEMP -Directory -Filter 'ios-p12-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

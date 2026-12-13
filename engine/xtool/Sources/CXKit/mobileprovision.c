@@ -8,9 +8,82 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "mobileprovision.h"
+
+#ifdef _WIN32
+
+struct mobileprovision {
+    unsigned char *raw;
+    size_t raw_len;
+    size_t plist_off;
+    size_t plist_len;
+};
+
+static const unsigned char *find_bytes(
+    const unsigned char *haystack,
+    size_t haystack_len,
+    const char *needle
+) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0 || haystack_len < nlen) return NULL;
+    for (size_t i = 0; i <= haystack_len - nlen; i++) {
+        if (memcmp(haystack + i, needle, nlen) == 0) {
+            return haystack + i;
+        }
+    }
+    return NULL;
+}
+
+mobileprovision_t mobileprovision_create_from_data(const void *data, size_t len) {
+    if (!data || len == 0) return NULL;
+    const unsigned char *bytes = (const unsigned char *)data;
+    const unsigned char *start = find_bytes(bytes, len, "<?xml");
+    if (!start) start = find_bytes(bytes, len, "<plist");
+    if (!start) return NULL;
+    const unsigned char *end_tag = find_bytes(start, len - (size_t)(start - bytes), "</plist>");
+    if (!end_tag) return NULL;
+    size_t plist_off = (size_t)(start - bytes);
+    size_t plist_len = (size_t)(end_tag - start) + strlen("</plist>");
+
+    mobileprovision_t profile = (mobileprovision_t)malloc(sizeof(struct mobileprovision));
+    if (!profile) return NULL;
+    profile->raw = (unsigned char *)malloc(len);
+    if (!profile->raw) {
+        free(profile);
+        return NULL;
+    }
+    memcpy(profile->raw, bytes, len);
+    profile->raw_len = len;
+    profile->plist_off = plist_off;
+    profile->plist_len = plist_len;
+    return profile;
+}
+
+void mobileprovision_free(mobileprovision_t profile) {
+    if (!profile) return;
+    free(profile->raw);
+    free(profile);
+}
+
+void *mobileprovision_copy_data(mobileprovision_t profile, size_t *len) {
+    if (!profile) return NULL;
+    void *ret = malloc(profile->raw_len);
+    if (!ret) return NULL;
+    memcpy(ret, profile->raw, profile->raw_len);
+    if (len) *len = profile->raw_len;
+    return ret;
+}
+
+const void *mobileprovision_get_digest(mobileprovision_t profile, size_t *len) {
+    if (!profile) return NULL;
+    if (len) *len = profile->plist_len;
+    return profile->raw + profile->plist_off;
+}
+
+#else
+
 #include <openssl/pkcs7.h>
 #include <openssl/bio.h>
-#include "mobileprovision.h"
 
 struct mobileprovision {
     PKCS7 *raw;
@@ -66,3 +139,5 @@ const void *mobileprovision_get_digest(mobileprovision_t profile, size_t *len) {
     if (len) *len = digest_len;
     return data;
 }
+
+#endif

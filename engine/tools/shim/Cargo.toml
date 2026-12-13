@@ -1,0 +1,16 @@
+[package]
+name = "darwinkit-shim"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Tiny zero-dependency PE64/ELF executable trampoline for darwinkit Windows tool shims and private DLL isolation"
+
+[[bin]]
+name = "darwinkit-shim"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

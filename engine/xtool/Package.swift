@@ -90,7 +90,11 @@ let package = Package(
         .target(
             name: "CXKit",
             dependencies: [
-                .product(name: "OpenSSL", package: "xtool-core")
+                .product(
+                    name: "OpenSSL",
+                    package: "xtool-core",
+                    condition: .when(platforms: [.linux, .macOS])
+                )
             ],
             cSettings: cSettings + [
                 .define("XTOOL_HAS_UNCOMMITTED_CHANGES", to: hasUncommittedChanges ? "1" : "0"),
@@ -119,7 +123,7 @@ let package = Package(
                 .product(
                     name: "Subprocess",
                     package: "swift-subprocess",
-                    condition: .when(platforms: [.linux, .macOS])
+                    condition: .when(platforms: [.linux, .macOS, .windows])
                 ),
             ],
             swiftSettings: swiftSettings,
@@ -132,7 +136,11 @@ let package = Package(
                 "XUtils",
                 .product(name: "ConcurrencyExtras", package: "swift-concurrency-extras"),
                 .product(name: "Dependencies", package: "swift-dependencies"),
-                .product(name: "SwiftyMobileDevice", package: "SwiftyMobileDevice"),
+                .product(
+                    name: "SwiftyMobileDevice",
+                    package: "SwiftyMobileDevice",
+                    condition: .when(platforms: [.linux, .macOS])
+                ),
                 .product(name: "RCodesign", package: "swift-rcodesign"),
                 .product(name: "ProtoCodable", package: "xtool-core"),
                 .product(name: "Superutils", package: "xtool-core"),
@@ -142,7 +150,11 @@ let package = Package(
                 .product(name: "BigInt", package: "BigInt"),
                 .product(name: "HTTPTypes", package: "swift-http-types"),
                 .product(name: "HTTPTypesFoundation", package: "swift-http-types"),
-                .product(name: "OpenAPIURLSession", package: "swift-openapi-urlsession"),
+                .product(
+                    name: "OpenAPIURLSession",
+                    package: "swift-openapi-urlsession",
+                    condition: .when(platforms: [.macOS, .iOS])
+                ),
                 .product(
                     name: "OpenAPIAsyncHTTPClient",
                     package: "swift-openapi-async-http-client",
@@ -195,7 +207,7 @@ let package = Package(
                 .product(
                     name: "Subprocess",
                     package: "swift-subprocess",
-                    condition: .when(platforms: [.linux, .macOS])
+                    condition: .when(platforms: [.linux, .macOS, .windows])
                 ),
             ],
             swiftSettings: swiftSettings,
@@ -203,7 +215,11 @@ let package = Package(
         .target(
             name: "XToolSupport",
             dependencies: [
-                "SwiftyMobileDevice",
+                .product(
+                    name: "SwiftyMobileDevice",
+                    package: "SwiftyMobileDevice",
+                    condition: .when(platforms: [.linux, .macOS])
+                ),
                 "XKit",
                 "XCLIUtils",
                 "PackLib",
@@ -211,7 +227,11 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "SystemPackage", package: "swift-system"),
                 .product(name: "Dependencies", package: "swift-dependencies"),
-                .product(name: "libunxip", package: "unxip"),
+                .product(
+                    name: "libunxip",
+                    package: "unxip",
+                    condition: .when(platforms: [.linux, .macOS])
+                ),
             ],
             cSettings: cSettings,
             swiftSettings: swiftSettings,
@@ -238,7 +258,11 @@ let package = Package(
         .executableTarget(
             name: "xtool",
             dependencies: [
-                "SwiftyMobileDevice",
+                .product(
+                    name: "SwiftyMobileDevice",
+                    package: "SwiftyMobileDevice",
+                    condition: .when(platforms: [.linux, .macOS])
+                ),
                 "XKit",
                 "XToolSupport",
             ],
