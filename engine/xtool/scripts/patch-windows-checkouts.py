@@ -11,6 +11,7 @@ Run after `swift package resolve` with `--scratch-path <dir>`.
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import sys
 from pathlib import Path
@@ -264,6 +265,45 @@ def patch_combine_schedulers(checkouts: Path) -> None:
     print(f"[patch-windows-checkouts] Patched {target}")
 
 
+def patch_swift_issue_reporting(checkouts: Path) -> None:
+    """Materialize git directory symlinks (e.g. Symbolic Links/IssueReportingPackageSupport) on Windows.
+
+    Git on Windows without core.symlinks=true checks out symlinks as plain text files containing
+    the relative POSIX target path, causing SwiftPM to miss `_Test.swift` inside that directory.
+    Copying the target directory works on every Windows 10/11 PC even without Developer Mode.
+    """
+    repo = checkouts / "swift-issue-reporting"
+    if not repo.is_dir():
+        return
+    for sym_dir in repo.rglob("Symbolic Links"):
+        if not sym_dir.is_dir():
+            continue
+        for entry in list(sym_dir.iterdir()):
+            if entry.is_file() and not entry.is_symlink() and entry.stat().st_size < 512:
+                raw = entry.read_text(encoding="utf-8", errors="ignore").strip()
+                if not raw or "\n" in raw:
+                    continue
+                target = (entry.parent / raw).resolve()
+                if not str(target).startswith(str(repo.resolve())):
+                    continue
+                if target.is_dir():
+                    try:
+                        os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
+                    except OSError:
+                        pass
+                    entry.unlink()
+                    shutil.copytree(target, entry)
+                    print(f"[patch-windows-checkouts] Materialized dir symlink {entry} -> {target}")
+                elif target.is_file():
+                    try:
+                        os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
+                    except OSError:
+                        pass
+                    entry.unlink()
+                    shutil.copy2(target, entry)
+                    print(f"[patch-windows-checkouts] Materialized file symlink {entry} -> {target}")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: patch-windows-checkouts.py <swiftpm-scratch-dir>", file=sys.stderr)
@@ -275,6 +315,7 @@ def main() -> int:
     patch_pathkit(checkouts)
     patch_xcodeproj(checkouts)
     patch_combine_schedulers(checkouts)
+    patch_swift_issue_reporting(checkouts)
     return 0
 
 
