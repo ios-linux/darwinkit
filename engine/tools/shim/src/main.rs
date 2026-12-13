@@ -147,6 +147,64 @@ fn find_arg_value(args: &[OsString], flag: &str) -> Option<OsString> {
     None
 }
 
+fn infer_platform_version(user_args: &[OsString]) -> Option<(String, String, String)> {
+    // Scan args for an Apple .sdk path (from -syslibroot, -L, -F, etc.) to infer
+    // (platform, min_os_version, sdk_version) when Windows swift-driver omits -platform_version.
+    let mut sdk_path: Option<PathBuf> = None;
+    for a in user_args {
+        let s = a.to_string_lossy();
+        let trimmed = s
+            .strip_prefix("-L")
+            .or_else(|| s.strip_prefix("-F"))
+            .unwrap_or(&s);
+        if let Some(idx) = trimmed.find(".sdk") {
+            let candidate = PathBuf::from(&trimmed[..idx + 4]);
+            if candidate.is_dir() {
+                sdk_path = Some(candidate);
+                break;
+            }
+        }
+    }
+    let sdk = sdk_path?;
+    let sdk_str = sdk.to_string_lossy().to_lowercase();
+    let (platform, min_ver) = if sdk_str.contains("iphonesimulator") {
+        ("ios-simulator", "17.0")
+    } else if sdk_str.contains("iphoneos") {
+        ("ios", "17.0")
+    } else if sdk_str.contains("macosx") {
+        ("macos", "13.0")
+    } else if sdk_str.contains("watchsimulator") {
+        ("watchos-simulator", "10.0")
+    } else if sdk_str.contains("watchos") {
+        ("watchos", "10.0")
+    } else if sdk_str.contains("appletvsimulator") {
+        ("tvos-simulator", "17.0")
+    } else if sdk_str.contains("appletvos") {
+        ("tvos", "17.0")
+    } else {
+        return None;
+    };
+    let mut sdk_ver = min_ver.to_string();
+    let settings = sdk.join("SDKSettings.json");
+    if let Ok(text) = fs::read_to_string(&settings) {
+        if let Some(pos) = text.find("\"Version\"") {
+            let rest = &text[pos + 9..];
+            if let Some(colon) = rest.find(':') {
+                let after = rest[colon + 1..].trim_start();
+                if let Some(q) = after.strip_prefix('"') {
+                    if let Some(end) = q.find('"') {
+                        let v = &q[..end];
+                        if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                            sdk_ver = v.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some((platform.to_string(), min_ver.to_string(), sdk_ver))
+}
+
 fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> ExitCode {
     let relocatable = user_args.iter().any(|a| a == "-r");
     if relocatable {
@@ -196,6 +254,22 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
                 base_dir.join("orig").join("ld64.lld")
             }
         });
+    let has_platform = user_args.iter().any(|a| {
+        let s = a.to_string_lossy();
+        s == "-platform_version"
+            || s.ends_with("_version_min")
+    });
+    if !has_platform {
+        if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(user_args) {
+            let mut augmented: Vec<OsString> = Vec::with_capacity(user_args.len() + 4);
+            augmented.push(OsString::from("-platform_version"));
+            augmented.push(OsString::from(plat));
+            augmented.push(OsString::from(min_ver));
+            augmented.push(OsString::from(sdk_ver));
+            augmented.extend(user_args.iter().cloned());
+            return run_child(&target, &cfg.args, &augmented, &cfg.envs);
+        }
+    }
     run_child(&target, &cfg.args, user_args, &cfg.envs)
 }
 

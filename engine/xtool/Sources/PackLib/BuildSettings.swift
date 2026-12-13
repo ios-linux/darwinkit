@@ -86,6 +86,30 @@ public struct BuildSettings: Sendable {
                 "--toolset", toolsetSWBPath,
             ]
             #if os(Windows)
+            let sdkPlatformName: String = if triple.contains("-ios") && triple.contains("simulator") {
+                "iPhoneSimulator"
+            } else if triple.contains("-ios") {
+                "iPhoneOS"
+            } else if triple.contains("-macos") {
+                "MacOSX"
+            } else if triple.contains("-watchos") && triple.contains("simulator") {
+                "WatchSimulator"
+            } else if triple.contains("-watchos") {
+                "WatchOS"
+            } else {
+                "iPhoneSimulator"
+            }
+            let sdksDir = darwinSDK.bundle.appendingPathComponent("Developer/Platforms/\(sdkPlatformName).platform/Developer/SDKs")
+            let resolvedSDKURL: URL? = (try? FileManager.default.contentsOfDirectory(at: sdksDir, includingPropertiesForKeys: nil))?
+                .first { $0.lastPathComponent.hasPrefix(sdkPlatformName) && $0.pathExtension == "sdk" }
+            if let resolvedSDKURL {
+                let sdkStr = (resolvedSDKURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? resolvedSDKURL.path)
+                    .replacingOccurrences(of: "\\", with: "/")
+                self.sdkOptions += [
+                    "-Xswiftc", "-Xclang-linker", "-Xswiftc", "-isysroot",
+                    "-Xswiftc", "-Xclang-linker", "-Xswiftc", sdkStr,
+                ]
+            }
             self.sdkOptions += [
                 "-Xswiftc", "-Xclang-linker", "-Xswiftc", "--ld-path=\(toolsetBinPath)\\ld64.lld.exe",
             ]
