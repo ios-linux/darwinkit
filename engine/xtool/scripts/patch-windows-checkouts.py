@@ -230,6 +230,40 @@ def patch_xcodeproj(checkouts: Path) -> None:
     print(f"[patch-windows-checkouts] Patched {target}")
 
 
+def patch_combine_schedulers(checkouts: Path) -> None:
+    target = checkouts / "combine-schedulers" / "Sources" / "CombineSchedulers" / "Internal" / "Lock.swift"
+    if not target.is_file():
+        return
+    txt = target.read_text(encoding="utf-8").replace("\r\n", "\n")
+    if "/* DARWINKIT_WINDOWS_PATCH */" in txt:
+        return
+    old = "#else\n  import Foundation\n  #if canImport(CoreFoundation)"
+    new = (
+        "/* DARWINKIT_WINDOWS_PATCH */\n"
+        "#elseif os(Windows)\n"
+        "  import Foundation\n"
+        "\n"
+        "  final class os_unfair_lock_s: @unchecked Sendable {\n"
+        "    private let _lock = NSLock()\n"
+        "    init() {}\n"
+        "    func lock() { _lock.lock() }\n"
+        "    func tryLock() -> Bool { _lock.try() }\n"
+        "    func unlock() { _lock.unlock() }\n"
+        "    func cleanupLock() {}\n"
+        "  }\n"
+        "\n"
+        "  typealias Lock = os_unfair_lock_s\n"
+        "#else\n"
+        "  import Foundation\n"
+        "  #if canImport(CoreFoundation)"
+    )
+    if old not in txt:
+        raise RuntimeError(f"Expected #else pthread block not found in {target}")
+    txt = txt.replace(old, new, 1)
+    _write_text_rw(target, txt)
+    print(f"[patch-windows-checkouts] Patched {target}")
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: patch-windows-checkouts.py <swiftpm-scratch-dir>", file=sys.stderr)
@@ -240,6 +274,7 @@ def main() -> int:
     patch_xtool_core(checkouts)
     patch_pathkit(checkouts)
     patch_xcodeproj(checkouts)
+    patch_combine_schedulers(checkouts)
     return 0
 
 

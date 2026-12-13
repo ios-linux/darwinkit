@@ -144,13 +144,15 @@ jobs:
           "WINDOWS_SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & (Join-Path $tcBin 'swift.exe') --version
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: swift-cache
         with:
           path: |
             D:\dk-w2\actool-build
             D:\dk-w2\xtool-build
-          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved') }}
+          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
           restore-keys: |
+            w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-
             w2-swift-win-642-
 
       - name: Build actool.exe (release)
@@ -180,6 +182,15 @@ jobs:
           if (-not (Test-Path $xtool)) { throw "xtool.exe not found at $xtool" }
           & $xtool --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.swift-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: |
+            D:\dk-w2\actool-build
+            D:\dk-w2\xtool-build
+          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
 
       - uses: actions/upload-artifact@v4
         with:
