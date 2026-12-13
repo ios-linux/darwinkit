@@ -1,0 +1,407 @@
+# Wave W0 empirical runner & toolchain probe on GitHub-hosted windows-2025.
+# Strictly diagnostic (read-only against secrets; zero Apple binary redistribution or artifact uploads).
+name: windows-probe
+
+on:
+  push:
+    branches: [feat/windows-support]
+    paths:
+      - ".github/workflows/windows-probe.yml"
+      - "docs/WINDOWS_ARCHITECTURE.md"
+      - "scripts/check-free-runner-policy.py"
+      - "scripts/validate-repo-contracts.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-policy-check:
+    name: Policy & fail-closed contract checks (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify free-runner policy (Linux + windows-2025)
+        run: python3 scripts/check-free-runner-policy.py
+      - name: Verify repo contracts (feature branch mode)
+        run: python3 scripts/validate-repo-contracts.py
+      - name: Verify fail-closed main guard detects feat/windows-support
+        run: |
+          set +e
+          out=$(GITHUB_REF=refs/heads/main python3 scripts/validate-repo-contracts.py 2>&1)
+          rc=$?
+          set -e
+          echo "$out"
+          if [[ "$rc" -eq 0 ]]; then
+            echo "::error::Expected validate-repo-contracts.py to fail closed when GITHUB_REF=refs/heads/main"
+            exit 1
+          fi
+          echo "$out" | grep -F "feat/windows-support" >/dev/null
+          echo "Fail-closed main guard verified OK."
+
+  runner-probe:
+    name: Windows 2025 empirical runner, WHPX, WSL2, NTFS & POSIX probe
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Hardware, OS, drives, compression & Defender state
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          $cs = Get-CimInstance Win32_ComputerSystem
+          $cpu = Get-CimInstance Win32_Processor
+          Write-Host "OS: $($os.Caption) $($os.Version) Build $($os.BuildNumber)"
+          Write-Host "CPU: $($cpu.Name) Cores=$($cpu.NumberOfCores) Logical=$($cpu.NumberOfLogicalProcessors)"
+          Write-Host "RAM_GB: $([math]::Round($cs.TotalPhysicalMemory / 1GB, 2)) HypervisorPresent=$($cs.HypervisorPresent)"
+          Get-Volume | Where-Object DriveLetter | Format-Table DriveLetter, FileSystem, FileSystemLabel, @{N='SizeGB';E={[math]::Round($_.Size/1GB,2)}}, @{N='FreeGB';E={[math]::Round($_.SizeRemaining/1GB,2)}}
+          foreach ($drv in @('C:\', 'D:\')) {
+            if (Test-Path $drv) {
+              $item = Get-Item $drv
+              Write-Host "Drive $drv Attributes=$($item.Attributes)"
+            }
+          }
+          $devMode = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue
+          Write-Host "DeveloperMode: AllowDevelopmentWithoutDevLicense=$($devMode.AllowDevelopmentWithoutDevLicense)"
+
+      - name: Probe WHPX (WinHvPlatform.dll WHvGetCapability) & Hyper-V features
+        shell: pwsh
+        run: |
+          $dll = "$env:SystemRoot\System32\WinHvPlatform.dll"
+          Write-Host "WinHvPlatform.dll exists: $(Test-Path $dll)"
+          if (Test-Path $dll) {
+            $csCode = @(
+              'using System;'
+              'using System.Runtime.InteropServices;'
+              'public static class WhpProbe {'
+              '  [DllImport("WinHvPlatform.dll")]'
+              '  public static extern int WHvGetCapability(uint capabilityCode, out ulong capabilityBuffer, uint capabilityBufferSizeInBytes, out uint writtenSizeInBytes);'
+              '}'
+            ) -join "`n"
+            Add-Type -TypeDefinition $csCode
+            [uint64]$val = 0
+            [uint32]$written = 0
+            $hr = [WhpProbe]::WHvGetCapability(0, [ref]$val, 8, [ref]$written)
+            Write-Host ("WHvGetCapability(HypervisorPresent): hr=0x{0:X8} val={1} written={2}" -f $hr, $val, $written)
+          }
+          Get-WindowsFeature -Name Hyper-V, Containers -ErrorAction SilentlyContinue | Format-Table Name, InstallState
+          Get-WindowsOptionalFeature -Online -ErrorAction SilentlyContinue | Where-Object { $_.FeatureName -match 'Hypervisor|VirtualMachine|Linux|Containers' } | Format-Table FeatureName, State
+
+      - name: Probe WSL2 zero-reboot readiness (direct C:\Program Files\WSL\wsl.exe)
+        shell: pwsh
+        run: |
+          $candidates = @(
+            'C:\Program Files\WSL\wsl.exe',
+            'C:\Windows\System32\wsl.exe'
+          )
+          $wsl = $null
+          foreach ($c in $candidates) {
+            Write-Host "Candidate ${c}: exists=$(Test-Path $c)"
+            if (-not $wsl -and (Test-Path $c)) { $wsl = $c }
+          }
+          if (-not $wsl) {
+            Write-Host "WSL_STATUS=NOT_INSTALLED"
+            exit 0
+          }
+          function Run-WslBounded([string[]]$WslArgs, [int]$TimeoutSec = 30) {
+            $psi = [System.Diagnostics.ProcessStartInfo]::new($wsl)
+            foreach ($a in $WslArgs) { $psi.ArgumentList.Add($a) }
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.UseShellExecute = $false
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $outTask = $p.StandardOutput.ReadToEndAsync()
+            $errTask = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+              try { $p.Kill($true) } catch {}
+              return @{ TimedOut = $true; ExitCode = -1; Out = ""; Err = "TIMEOUT after ${TimeoutSec}s" }
+            }
+            return @{ TimedOut = $false; ExitCode = $p.ExitCode; Out = $outTask.Result; Err = $errTask.Result }
+          }
+          foreach ($cmd in @(@('--version'), @('--status'), @('--list', '--verbose'))) {
+            Write-Host "--- wsl $($cmd -join ' ') ---"
+            $r = Run-WslBounded $cmd 20
+            Write-Host "ExitCode=$($r.ExitCode) TimedOut=$($r.TimedOut)"
+            if ($r.Out) { Write-Host $r.Out }
+            if ($r.Err) { Write-Host "STDERR: $($r.Err)" }
+          }
+
+          # Test importing a tiny Alpine minirootfs into D:\dk-probe (or C:\dk-probe) without rebooting
+          $probeBase = if (Test-Path 'D:\') { 'D:\dk-probe' } else { 'C:\dk-probe' }
+          New-Item -ItemType Directory -Force -Path $probeBase | Out-Null
+          & compact.exe /U $probeBase | Out-Null
+          $rootfsTar = Join-Path $probeBase 'alpine-minirootfs.tar.gz'
+          $alpineUrl = 'https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz'
+          $alpineSha = '526e5316047148f824227b6401549986d605d5f90868b6708531995314548448'
+          Write-Host "Downloading Alpine minirootfs for WSL2 import probe..."
+          & curl.exe -fsSL --retry 3 -o $rootfsTar $alpineUrl
+          $actualSha = (Get-FileHash -Algorithm SHA256 $rootfsTar).Hash.ToLower()
+          Write-Host "Alpine SHA256=$actualSha"
+          $distroDir = Join-Path $probeBase 'wsl-distro'
+          New-Item -ItemType Directory -Force -Path $distroDir | Out-Null
+          $t0 = Get-Date
+          $imp = Run-WslBounded @('--import', 'darwinkit-probe', $distroDir, $rootfsTar, '--version', '2') 60
+          $dt = ((Get-Date) - $t0).TotalMilliseconds
+          Write-Host "wsl --import ExitCode=$($imp.ExitCode) TimedOut=$($imp.TimedOut) ElapsedMs=$([math]::Round($dt, 1))"
+          if ($imp.Out) { Write-Host $imp.Out }
+          if ($imp.Err) { Write-Host "STDERR: $($imp.Err)" }
+          if ($imp.ExitCode -eq 0) {
+            $t1 = Get-Date
+            $run = Run-WslBounded @('-d', 'darwinkit-probe', '--', '/bin/sh', '-c', 'uname -a; grep -E "overlay|tmpfs" /proc/filesystems; head -n 5 /proc/meminfo; unshare -r -m true && echo USERNS_OK || echo USERNS_FAIL') 45
+            $dtBoot = ((Get-Date) - $t1).TotalMilliseconds
+            Write-Host "wsl run ExitCode=$($run.ExitCode) TimedOut=$($run.TimedOut) ColdBootMs=$([math]::Round($dtBoot, 1))"
+            Write-Host $run.Out
+            if ($run.Err) { Write-Host "STDERR: $($run.Err)" }
+            $null = Run-WslBounded @('--terminate', 'darwinkit-probe') 20
+            $null = Run-WslBounded @('--unregister', 'darwinkit-probe') 20
+          }
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $probeBase
+
+      - name: Probe NTFS symlinks, junctions, case-sensitivity, Win32 AF_UNIX & MSYS2 shadow-root fstab
+        shell: pwsh
+        run: |
+          $base = if (Test-Path 'D:\') { 'D:\dk-fs' } else { 'C:\dk-fs' }
+          New-Item -ItemType Directory -Force -Path $base | Out-Null
+          try {
+            # 1. File & Dir Symlinks
+            $tgtFile = Join-Path $base 'target.txt'
+            Set-Content -Path $tgtFile -Value 'ok'
+            $tgtDir = Join-Path $base 'target-dir'
+            New-Item -ItemType Directory -Force -Path $tgtDir | Out-Null
+            try {
+              New-Item -ItemType SymbolicLink -Path (Join-Path $base 'link-file.txt') -Target $tgtFile -ErrorAction Stop | Out-Null
+              New-Item -ItemType SymbolicLink -Path (Join-Path $base 'link-dir') -Target $tgtDir -ErrorAction Stop | Out-Null
+              Write-Host "SYMLINK_TEST=OK"
+            } catch {
+              Write-Host "SYMLINK_TEST=FAIL ($($_.Exception.Message))"
+            }
+
+            # 2. NTFS Directory Junction
+            try {
+              New-Item -ItemType Junction -Path (Join-Path $base 'junc-dir') -Target $tgtDir -ErrorAction Stop | Out-Null
+              Write-Host "JUNCTION_TEST=OK"
+            } catch {
+              Write-Host "JUNCTION_TEST=FAIL ($($_.Exception.Message))"
+            }
+
+            # 3. Per-directory NTFS Case Sensitivity
+            $csDir = Join-Path $base 'cs'
+            New-Item -ItemType Directory -Force -Path $csDir | Out-Null
+            & fsutil.exe file setCaseSensitiveInfo $csDir enable
+            $csRc = $LASTEXITCODE
+            & fsutil.exe file queryCaseSensitiveInfo $csDir
+            if ($csRc -eq 0) {
+              Set-Content -Path (Join-Path $csDir 'Signal.h') -Value 'upper'
+              Set-Content -Path (Join-Path $csDir 'signal.h') -Value 'lower'
+              $cnt = (Get-ChildItem $csDir).Count
+              Write-Host "CASE_SENSITIVE_TEST=OK (files=$cnt)"
+            } else {
+              Write-Host "CASE_SENSITIVE_TEST=FAIL (rc=$csRc)"
+            }
+
+            # 4. Python Win32 AF_UNIX + sun_path limit + os.path.exists vs stat.S_ISSOCK
+            $pyAfUnix = @(
+              'import os, socket, stat, sys, threading'
+              'sock_path = sys.argv[1]'
+              'assert len(sock_path.encode()) < 108, len(sock_path)'
+              'srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)'
+              'srv.bind(sock_path)'
+              'srv.listen(1)'
+              'exists = os.path.exists(sock_path)'
+              'try:'
+              '    is_sock = stat.S_ISSOCK(os.lstat(sock_path).st_mode)'
+              'except Exception as e:'
+              '    is_sock = f"ERR:{e}"'
+              'def accept_one():'
+              '    c, _ = srv.accept()'
+              '    c.sendall(b"pong")'
+              '    c.close()'
+              't = threading.Thread(target=accept_one)'
+              't.start()'
+              'cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)'
+              'cli.connect(sock_path)'
+              'data = cli.recv(16)'
+              'cli.close()'
+              't.join()'
+              'srv.close()'
+              'print(f"AF_UNIX_TEST=OK data={data!r} exists={exists} is_sock={is_sock}")'
+            ) -join "`n"
+            & python -c $pyAfUnix (Join-Path $base 's.sock')
+
+            # 5. Shadow MSYS2/Git-Bash root + etc/fstab /usr/libexec & /usr/bin real filesystem probe
+            $gitUsrBin = 'C:\Program Files\Git\usr\bin'
+            $shadow = Join-Path $base 'posix-root'
+            $shadowBin = Join-Path $shadow 'usr\bin'
+            $shadowEtc = Join-Path $shadow 'etc'
+            $shimsLibexec = Join-Path $base 'shims-libexec'
+            New-Item -ItemType Directory -Force -Path $shadowBin, $shadowEtc, $shimsLibexec | Out-Null
+            foreach ($f in @('msys-2.0.dll', 'msys-intl-8.dll', 'msys-iconv-2.dll', 'msys-readline8.dll', 'msys-ncursesw6.dll', 'msys-gcc_s-seh-1.dll', 'sh.exe', 'bash.exe')) {
+              $src = Join-Path $gitUsrBin $f
+              if (Test-Path $src) { Copy-Item $src (Join-Path $shadowBin $f) }
+            }
+            # Put real PE executables as /usr/libexec/PlistBuddy.exe and /usr/bin/plutil.exe
+            Copy-Item "$env:SystemRoot\System32\whoami.exe" (Join-Path $shimsLibexec 'PlistBuddy.exe')
+            Copy-Item "$env:SystemRoot\System32\whoami.exe" (Join-Path $shadowBin 'plutil.exe')
+            $fstabDir = $shimsLibexec.Replace('\', '/')
+            $gitBinFwd = $gitUsrBin.Replace('\', '/')
+            Set-Content -NoNewline -Encoding ASCII -Path (Join-Path $shadowEtc 'fstab') -Value "$fstabDir /usr/libexec ntfs binary,noacl,posix=0 0 0`n$gitBinFwd /usr/local/gitbin ntfs binary,noacl,posix=0 0 0`n"
+            $shExe = Join-Path $shadowBin 'sh.exe'
+            $env:MSYS2_ARG_CONV_EXCL = '*'
+            & $shExe -c 'export PATH="/usr/bin:/usr/local/gitbin:$PATH"; [ -x /usr/libexec/PlistBuddy ] && [ -x /usr/bin/plutil ] && /usr/libexec/PlistBuddy && /usr/bin/plutil && sed --version | head -n 1 && echo FSTAB_SHIM_OK'
+            Write-Host "FSTAB_SHIM_RC=$LASTEXITCODE"
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $base
+          }
+
+      - name: Probe pre-installed toolchains, LLVM, Vulkan & shells
+        shell: pwsh
+        run: |
+          $tools = @(
+            'clang', 'clang++', 'ld64.lld', 'lld', 'llvm-lipo', 'llvm-ar', 'llvm-ranlib',
+            'llvm-libtool-darwin', 'llvm-strip', 'llvm-install-name-tool', 'dsymutil', 'llvm-otool',
+            'rustc', 'cargo', 'cmake', 'ninja', 'python', 'java', 'git', 'curl.exe', 'tar.exe', '7z'
+          )
+          foreach ($t in $tools) {
+            $cmd = Get-Command $t -ErrorAction SilentlyContinue
+            if ($cmd) {
+              Write-Host ("TOOL {0,-24} = {1}" -f $t, $cmd.Source)
+            } else {
+              Write-Host ("TOOL {0,-24} = MISSING" -f $t)
+            }
+          }
+          foreach ($extra in @('C:\Program Files\LLVM\bin', 'C:\msys64\usr\bin', 'C:\Program Files\Git\usr\bin')) {
+            if (Test-Path $extra) {
+              $found = Get-ChildItem $extra -Filter '*lld*' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name
+              Write-Host "DIR $extra exists; lld matches: $($found -join ', ')"
+            }
+          }
+          clang --version
+          rustc --version
+          cargo --version
+          Write-Host "vulkan-1.dll exists: $(Test-Path "$env:SystemRoot\System32\vulkan-1.dll")"
+          Get-ItemProperty -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -ErrorAction SilentlyContinue | Format-List
+
+  swift-swb-probe:
+    name: Probe official Swift for Windows & SWBBuildService.exe (Fix #5)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check pre-installed Swift & download/verify official Swift 6.4.x for Windows
+        shell: pwsh
+        run: |
+          Write-Host "Pre-installed swift: $(Get-Command swift -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)"
+          $winget = Get-Command winget -ErrorAction SilentlyContinue
+          Write-Host "winget available: $([bool]$winget)"
+          $url = $null
+          $ver = $null
+          foreach ($cand in @('6.4.2', '6.4.1', '6.4.0', '6.3.1', '6.3.0', '6.2.4', '6.2.3')) {
+            $u = "https://download.swift.org/swift-$cand-release/windows10/swift-$cand-RELEASE/swift-$cand-RELEASE-windows10.exe"
+            & curl.exe -fsIL $u *> $null
+            if ($LASTEXITCODE -eq 0) {
+              $url = $u
+              $ver = $cand
+              break
+            }
+          }
+          if (-not $url) { Write-Error "Could not locate a Swift 6.x Windows installer URL"; exit 1 }
+          Write-Host "Selected Swift Windows installer: $ver ($url)"
+          $tmp = Join-Path $env:RUNNER_TEMP 'swift-probe'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          $exe = Join-Path $tmp "swift-$ver-windows10.exe"
+          & curl.exe -fsSL --retry 3 -o $exe $url
+          $sha = (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower()
+          Write-Host "INSTALLER_SHA256=$sha"
+          $sig = Get-AuthenticodeSignature -FilePath $exe
+          Write-Host "AUTHENTICODE Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject) Thumbprint=$($sig.SignerCertificate.Thumbprint) NotAfter=$($sig.SignerCertificate.NotAfter)"
+          $instProc = Start-Process -FilePath $exe -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          Write-Host "Installer ExitCode=$($instProc.ExitCode)"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+
+          $swiftRoots = @(
+            "$env:LOCALAPPDATA\Programs\Swift",
+            'C:\Program Files\Swift',
+            'C:\Library\Developer'
+          ) | Where-Object { Test-Path $_ }
+          Write-Host "Swift roots found: $($swiftRoots -join '; ')"
+          foreach ($r in $swiftRoots) {
+            Write-Host "=== Key binaries under $r ==="
+            Get-ChildItem -Path $r -Recurse -File -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match '(?i)^(swift|swiftc|swbuild|SWBBuildService|clang|lld|ld64|libtool|dsymutil|SwiftBuild|SWB).*\.(exe|dll)$' } |
+              Select-Object -First 80 -ExpandProperty FullName
+          }
+          $swiftExe = Get-ChildItem -Path $swiftRoots -Recurse -Filter 'swift.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if ($swiftExe) {
+            & $swiftExe --version
+            & $swiftExe build --help | Select-String -Pattern 'build-system|swift-sdk|triple'
+          }
+          $swbExe = Get-ChildItem -Path $swiftRoots -Recurse -Filter 'SWBBuildService.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if ($swbExe) {
+            Write-Host "FOUND SWBBuildService.exe: $swbExe"
+            & $swbExe --help 2>&1 | Select-Object -First 30
+          }
+          $swbuildCli = Get-ChildItem -Path $swiftRoots -Recurse -Filter 'swbuild.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if ($swbuildCli) {
+            Write-Host "FOUND swbuild.exe: $swbuildCli"
+            & $swbuildCli --help 2>&1 | Select-Object -First 30
+          }
+
+  secret-access-probe:
+    name: Verify draft-release Apple inputs & age.exe access on feat/windows-support
+    if: >-
+      github.repository == 'ios-linux/darwinkit' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support')
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+      DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check secret presence & read-only draft-release metadata (zero decryption, zero upload)
+        shell: pwsh
+        run: |
+          $hasTag = -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_APPLE_INPUTS)
+          $hasKey = -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_AGE_IDENTITY)
+          Write-Host "DARWINKIT_APPLE_INPUTS configured: $hasTag"
+          Write-Host "DARWINKIT_AGE_IDENTITY configured: $hasKey"
+          if (-not $hasTag -or -not $hasKey) {
+            Write-Error "Missing DARWINKIT_APPLE_INPUTS variable or DARWINKIT_AGE_IDENTITY secret on $($env:GITHUB_REF)"
+            exit 1
+          }
+          if ($env:DARWINKIT_APPLE_INPUTS -notmatch '^apple-inputs-[0-9A-Za-z._-]+$') {
+            Write-Error "Unexpected DARWINKIT_APPLE_INPUTS tag pattern"
+            exit 1
+          }
+          $rels = gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" | ConvertFrom-Json
+          $rel = $rels | Where-Object { $_.tag_name -eq $env:DARWINKIT_APPLE_INPUTS } | Select-Object -First 1
+          if (-not $rel) {
+            Write-Error "Draft release not found (contents: write check failed)"
+            exit 1
+          }
+          if ($rel.draft -ne $true) {
+            Write-Error "Refusing non-draft Apple inputs release"
+            exit 1
+          }
+          Write-Host "Draft release verified: draft=$($rel.draft), assets=$($rel.assets.Count)"
+          # Verify official Windows age.exe download + SHA-256 works cleanly on windows-2025
+          $tmp = Join-Path $env:RUNNER_TEMP 'age-probe'
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          try {
+            $zipPath = Join-Path $tmp 'age.zip'
+            & curl.exe -fsSL --retry 3 -o $zipPath 'https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip'
+            $sha = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
+            Write-Host "age-v1.4.0-windows-amd64.zip SHA256=$sha"
+            Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
+            & (Join-Path $tmp 'age\age.exe') --version
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
+          }

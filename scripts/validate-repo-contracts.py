@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -136,13 +137,43 @@ def validate_release_pin(root: Path) -> list[str]:
     return errors
 
 
+DEV_BRANCH_GUARD_TOKENS = ("feat/windows-support",)
+
+
+def validate_no_dev_branch_guards_on_main(root: Path, strict_main: bool = False) -> list[str]:
+    """Fail closed if temporary development-branch workflow guards ever target or land on main."""
+    ref = os.environ.get("GITHUB_REF", "")
+    base_ref = os.environ.get("GITHUB_BASE_REF", "")
+    if not (strict_main or ref == "refs/heads/main" or base_ref == "main"):
+        return []
+    errors: list[str] = []
+    for sub in (".github/workflows", ".github/actions", "actions"):
+        base = root / sub
+        if not base.is_dir():
+            continue
+        for fp in sorted(base.rglob("*.yml")) + sorted(base.rglob("*.yaml")):
+            text = fp.read_text(encoding="utf-8", errors="replace")
+            for tok in DEV_BRANCH_GUARD_TOKENS:
+                if tok in text:
+                    errors.append(
+                        f"{fp}: temporary development-branch reference {tok!r} is forbidden on main / PRs targeting main"
+                    )
+    return errors
+
+
 def main() -> int:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
+    argv = sys.argv[1:]
+    strict_main = False
+    if "--strict-main-guards" in argv:
+        strict_main = True
+        argv = [a for a in argv if a != "--strict-main-guards"]
+    root = Path(argv[0]) if argv else Path(".")
     errors = []
     errors.extend(validate_skills(root))
     errors.extend(validate_nosdk_manifest(root))
     errors.extend(validate_no_private_ghcr_defaults(root))
     errors.extend(validate_release_pin(root))
+    errors.extend(validate_no_dev_branch_guards_on_main(root, strict_main=strict_main))
     if errors:
         for e in errors:
             print(f"CONTRACT ERROR: {e}", file=sys.stderr)
