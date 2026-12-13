@@ -49,7 +49,21 @@ package struct TemporaryDirectory: ~Copyable {
     }
 
     package consuming func persist(at location: URL) throws {
+        #if os(Windows)
+        let fm = FileManager.default
+        do {
+            try fm.moveItem(at: url, to: location)
+        } catch {
+            // Cross-volume directory moves (e.g. C:\ -> D:\) fail in Win32 MoveFileExW;
+            // fall back to copy + delete.
+            if fm.fileExists(atPath: location.path) {
+                try? fm.removeItem(at: location)
+            }
+            try fm.copyItem(at: url, to: location)
+        }
+        #else
         try FileManager.default.moveItem(at: url, to: location)
+        #endif
         _delete()
         // we do this after moving, so that if the move fails we clean up
         shouldDelete = false
