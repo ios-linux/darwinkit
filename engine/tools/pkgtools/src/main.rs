@@ -106,7 +106,7 @@ fn dispatch() -> Result<()> {
     // Multi-call argv[0] dispatch so llvm-lipo.exe / libtool.exe / mkbom.exe can be direct copies/links
     match argv0.as_str() {
         "lipo" | "llvm-lipo" => return lipo::run_lipo(&all_args[1..]),
-        "libtool" | "llvm-libtool-darwin" => return libtool::run_libtool(&all_args[1..]),
+        "libtool" | "llvm-libtool-darwin" | "llvm-lib" => return libtool::run_libtool(&all_args[1..]),
         "mkbom" => return run_mkbom_cmd(&all_args[1..]),
         _ => {}
     }
