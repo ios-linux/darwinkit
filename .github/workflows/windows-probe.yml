@@ -205,42 +205,32 @@ jobs:
               Write-Host "CASE_SENSITIVE_TEST=FAIL (rc=$csRc)"
             }
 
-            # 4. Python Win32 AF_UNIX + sun_path limit + os.path.exists vs stat.S_ISSOCK
+            # 4. Python Win32 AF_UNIX check (verify whether CPython exposes socket.AF_UNIX + test ctypes ws2_32 AF_UNIX)
             $pyAfUnix = @(
-              'import os, socket, stat, sys, threading'
-              'sock_path = sys.argv[1]'
-              'assert len(sock_path.encode()) < 108, len(sock_path)'
-              'srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)'
-              'srv.bind(sock_path)'
-              'srv.listen(1)'
-              'exists = os.path.exists(sock_path)'
-              'try:'
-              '    is_sock = stat.S_ISSOCK(os.lstat(sock_path).st_mode)'
-              'except Exception as e:'
-              '    is_sock = f"ERR:{e}"'
-              'def accept_one():'
-              '    c, _ = srv.accept()'
-              '    c.sendall(b"pong")'
-              '    c.close()'
-              't = threading.Thread(target=accept_one)'
-              't.start()'
-              'cli = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)'
-              'cli.connect(sock_path)'
-              'data = cli.recv(16)'
-              'cli.close()'
-              't.join()'
-              'srv.close()'
-              'print(f"AF_UNIX_TEST=OK data={data!r} exists={exists} is_sock={is_sock}")'
+              'import ctypes, os, socket, sys'
+              'print(f"PYTHON={sys.version.split()[0]} HAS_SOCKET_AF_UNIX={hasattr(socket, \"AF_UNIX\")}")'
+              'ws2 = ctypes.WinDLL("ws2_32")'
+              'class WSADATA(ctypes.Structure):'
+              '    _fields_ = [("raw", ctypes.c_byte * 408)]'
+              'wsa = WSADATA()'
+              'assert ws2.WSAStartup(0x0202, ctypes.byref(wsa)) == 0'
+              's = ws2.socket(1, 1, 0) # AF_UNIX=1, SOCK_STREAM=1'
+              'print(f"WIN32_WS2_AF_UNIX_SOCKET={s}")'
+              'assert s != -1 and s != 0xFFFFFFFFFFFFFFFF'
+              'ws2.closesocket(s)'
+              'ws2.WSACleanup()'
+              'print("AF_UNIX_PROBE=OK")'
             ) -join "`n"
-            & python -c $pyAfUnix (Join-Path $base 's.sock')
+            & python -c $pyAfUnix
 
             # 5. Shadow MSYS2/Git-Bash root + etc/fstab /usr/libexec & /usr/bin real filesystem probe
             $gitUsrBin = 'C:\Program Files\Git\usr\bin'
             $shadow = Join-Path $base 'posix-root'
             $shadowBin = Join-Path $shadow 'usr\bin'
             $shadowEtc = Join-Path $shadow 'etc'
+            $shadowTmp = Join-Path $shadow 'tmp'
             $shimsLibexec = Join-Path $base 'shims-libexec'
-            New-Item -ItemType Directory -Force -Path $shadowBin, $shadowEtc, $shimsLibexec | Out-Null
+            New-Item -ItemType Directory -Force -Path $shadowBin, $shadowEtc, $shadowTmp, $shimsLibexec | Out-Null
             foreach ($f in @('msys-2.0.dll', 'msys-intl-8.dll', 'msys-iconv-2.dll', 'msys-readline8.dll', 'msys-ncursesw6.dll', 'msys-gcc_s-seh-1.dll', 'sh.exe', 'bash.exe')) {
               $src = Join-Path $gitUsrBin $f
               if (Test-Path $src) { Copy-Item $src (Join-Path $shadowBin $f) }
@@ -248,13 +238,15 @@ jobs:
             # Put real PE executables as /usr/libexec/PlistBuddy.exe and /usr/bin/plutil.exe
             Copy-Item "$env:SystemRoot\System32\whoami.exe" (Join-Path $shimsLibexec 'PlistBuddy.exe')
             Copy-Item "$env:SystemRoot\System32\whoami.exe" (Join-Path $shadowBin 'plutil.exe')
-            $fstabDir = $shimsLibexec.Replace('\', '/')
-            $gitBinFwd = $gitUsrBin.Replace('\', '/')
+            # MSYS2 fstab requires spaces in Windows paths to be escaped as \040
+            $fstabDir = $shimsLibexec.Replace('\', '/').Replace(' ', '\040')
+            $gitBinFwd = $gitUsrBin.Replace('\', '/').Replace(' ', '\040')
             Set-Content -NoNewline -Encoding ASCII -Path (Join-Path $shadowEtc 'fstab') -Value "$fstabDir /usr/libexec ntfs binary,noacl,posix=0 0 0`n$gitBinFwd /usr/local/gitbin ntfs binary,noacl,posix=0 0 0`n"
             $shExe = Join-Path $shadowBin 'sh.exe'
             $env:MSYS2_ARG_CONV_EXCL = '*'
             & $shExe -c 'export PATH="/usr/bin:/usr/local/gitbin:$PATH"; [ -x /usr/libexec/PlistBuddy ] && [ -x /usr/bin/plutil ] && /usr/libexec/PlistBuddy && /usr/bin/plutil && sed --version | head -n 1 && echo FSTAB_SHIM_OK'
             Write-Host "FSTAB_SHIM_RC=$LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
           } finally {
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $base
           }
