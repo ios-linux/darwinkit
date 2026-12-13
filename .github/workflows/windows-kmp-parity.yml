@@ -62,12 +62,10 @@ jobs:
         run: |
           mkdir -p "$XTOOL_WORK"
           if ! integrations/kotlin-linux-apple/scripts/build-fast.sh; then
-            echo "=== HostManager.kt.rej ==="
-            cat "$XTOOL_WORK/src/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt.rej" || true
-            echo "=== HostManager.kt 70..85 ==="
-            nl -ba "$XTOOL_WORK/src/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt" | sed -n '70,85p' || true
-            echo "=== patch head -25 (cat -A) ==="
-            head -25 "integrations/kotlin-linux-apple/kotlin-$KOTLIN_VERSION.patch" | cat -A || true
+            echo "=== patch --verbose --dry-run ==="
+            (cd "$XTOOL_WORK/src" && patch --verbose --dry-run --batch --fuzz=0 -p1 < "$GITHUB_WORKSPACE/integrations/kotlin-linux-apple/kotlin-$KOTLIN_VERSION.patch") || true
+            echo "=== HostManager.kt 70..85 (cat -A) ==="
+            sed -n '70,85p' "$XTOOL_WORK/src/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt" | cat -A || true
             exit 1
           fi
           test -s "$XTOOL_WORK/patched-utils.jar"

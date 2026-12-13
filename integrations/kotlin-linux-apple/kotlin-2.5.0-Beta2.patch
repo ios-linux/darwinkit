@@ -1,6 +1,6 @@
 --- a/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt
 +++ b/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt
-@@ -74,7 +74,17 @@
+@@ -74,8 +74,18 @@
      )
  
      val enabledByHost: Map<KonanTarget, Set<KonanTarget>> = mapOf(
@@ -20,6 +20,7 @@
 +        },
          MACOS_ARM64 to commonTargets + appleTargets
      )
+ 
 --- a/native/utils/src/org/jetbrains/kotlin/konan/target/Apple.kt
 +++ b/native/utils/src/org/jetbrains/kotlin/konan/target/Apple.kt
 @@ -39,27 +39,36 @@
