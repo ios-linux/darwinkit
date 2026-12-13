@@ -138,7 +138,7 @@ public actor RCodesignSigner: Signer {
             let entFile = tmpDir.appendingPathComponent("entitlements-\(idx).plist")
             try entry.value.write(to: entFile)
             let argVal = entry.key.isEmpty ? entFile.path : "\(entry.key):\(entFile.path)"
-            args.append(contentsOf: ["--entitlements-xml-file", argVal])
+            args.append(contentsOf: ["--entitlements-xml-path", argVal])
         }
         args.append(app.path)
 

@@ -20,7 +20,7 @@ struct UninstallCommand: AsyncParsableCommand {
 
     func run() async throws {
         #if os(Windows)
-        throw StringError("Direct USB device uninstall requires the optional Windows libimobiledevice plugin.")
+        throw IntegratedInstaller.Error.unsupportedOnWindows
         #else
         let client = try await connectionOptions.client()
         let installProxy = try InstallationProxyClient(device: client.device, label: "xtool-inst")

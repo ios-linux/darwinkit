@@ -27,9 +27,7 @@ public struct ClientDevice: Sendable {
     public let deviceName: String
 
     public static func search(mode: SearchMode = .all) async throws -> AsyncStream<[ClientDevice]> {
-        throw StringError(
-            "Direct USB device communication is disabled in native Windows xtool builds (optional libimobiledevice plugin not loaded). Use `xtool dev build` and `x86sim` for simulator workflows."
-        )
+        throw IntegratedInstaller.Error.unsupportedOnWindows
     }
 }
 
