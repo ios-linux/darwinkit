@@ -147,12 +147,40 @@ fn find_arg_value(args: &[OsString], flag: &str) -> Option<OsString> {
     None
 }
 
+fn read_rsp_text(path: &str) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return Some(String::from_utf16_lossy(&u16s));
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return Some(String::from_utf16_lossy(&u16s));
+    }
+    // Heuristic for BOM-less UTF-16LE (common in Windows LLVM response files)
+    if bytes.len() >= 4 && bytes.len() % 2 == 0 && bytes[1] == 0 && bytes[3] == 0 {
+        let u16s: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return Some(String::from_utf16_lossy(&u16s));
+    }
+    let s = String::from_utf8_lossy(&bytes);
+    Some(s.strip_prefix('\u{FEFF}').unwrap_or(&s).to_string())
+}
+
 fn collect_effective_tokens(user_args: &[OsString]) -> Vec<String> {
     let mut out = Vec::with_capacity(user_args.len());
     for a in user_args {
         let s = a.to_string_lossy().into_owned();
         if let Some(rsp) = s.strip_prefix('@') {
-            if let Ok(content) = fs::read_to_string(rsp) {
+            if let Some(content) = read_rsp_text(rsp) {
                 let mut cur = String::new();
                 let mut in_quote: Option<char> = None;
                 let mut chars = content.chars().peekable();
@@ -196,8 +224,29 @@ fn collect_effective_tokens(user_args: &[OsString]) -> Vec<String> {
     out
 }
 
-fn infer_platform_version(tokens: &[String]) -> Option<(String, String, String)> {
-    // Scan args (including expanded @rsp files) for an Apple .sdk path (from -syslibroot, -L, -F, etc.)
+fn read_sdk_version(sdk: &Path, fallback: &str) -> String {
+    let settings = sdk.join("SDKSettings.json");
+    if let Ok(text) = fs::read_to_string(&settings) {
+        if let Some(pos) = text.find("\"Version\"") {
+            let rest = &text[pos + 9..];
+            if let Some(colon) = rest.find(':') {
+                let after = rest[colon + 1..].trim_start();
+                if let Some(q) = after.strip_prefix('"') {
+                    if let Some(end) = q.find('"') {
+                        let v = &q[..end];
+                        if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                            return v.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+fn infer_platform_version(base_dir: &Path, tokens: &[String]) -> Option<(String, String, String)> {
+    // Scan args (including expanded @rsp files) for an Apple .sdk path or platform hint
     // to infer (platform, min_os_version, sdk_version) when Windows swift-driver omits -platform_version.
     let mut sdk_path: Option<PathBuf> = None;
     for s in tokens {
@@ -217,43 +266,50 @@ fn infer_platform_version(tokens: &[String]) -> Option<(String, String, String)>
             }
         }
     }
-    let sdk = sdk_path?;
-    let sdk_str = sdk.to_string_lossy().to_lowercase();
-    let (platform, min_ver) = if sdk_str.contains("iphonesimulator") {
-        ("ios-simulator", "17.0")
-    } else if sdk_str.contains("iphoneos") {
-        ("ios", "17.0")
-    } else if sdk_str.contains("macosx") {
-        ("macos", "13.0")
-    } else if sdk_str.contains("watchsimulator") {
-        ("watchos-simulator", "10.0")
-    } else if sdk_str.contains("watchos") {
-        ("watchos", "10.0")
-    } else if sdk_str.contains("appletvsimulator") {
-        ("tvos-simulator", "17.0")
-    } else if sdk_str.contains("appletvos") {
-        ("tvos", "17.0")
+    let hint = sdk_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| tokens.join(" ").to_lowercase());
+    let (platform, plat_dir, min_ver) = if hint.contains("iphonesimulator") {
+        ("ios-simulator", "iPhoneSimulator", "17.0")
+    } else if hint.contains("iphoneos") {
+        ("ios", "iPhoneOS", "17.0")
+    } else if hint.contains("macosx") {
+        ("macos", "MacOSX", "13.0")
+    } else if hint.contains("watchsimulator") {
+        ("watchos-simulator", "WatchSimulator", "10.0")
+    } else if hint.contains("watchos") {
+        ("watchos", "WatchOS", "10.0")
+    } else if hint.contains("appletvsimulator") {
+        ("tvos-simulator", "AppleTVSimulator", "17.0")
+    } else if hint.contains("appletvos") {
+        ("tvos", "AppleTVOS", "17.0")
     } else {
         return None;
     };
-    let mut sdk_ver = min_ver.to_string();
-    let settings = sdk.join("SDKSettings.json");
-    if let Ok(text) = fs::read_to_string(&settings) {
-        if let Some(pos) = text.find("\"Version\"") {
-            let rest = &text[pos + 9..];
-            if let Some(colon) = rest.find(':') {
-                let after = rest[colon + 1..].trim_start();
-                if let Some(q) = after.strip_prefix('"') {
-                    if let Some(end) = q.find('"') {
-                        let v = &q[..end];
-                        if !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.') {
-                            sdk_ver = v.to_string();
-                        }
-                    }
-                }
-            }
-        }
-    }
+    let sdk_ver = if let Some(sdk) = sdk_path.as_deref() {
+        read_sdk_version(sdk, min_ver)
+    } else if let Some(bundle_root) = base_dir.parent().and_then(|p| p.parent()) {
+        let sdks_dir = bundle_root
+            .join("Developer")
+            .join("Platforms")
+            .join(format!("{plat_dir}.platform"))
+            .join("Developer")
+            .join("SDKs");
+        let found = fs::read_dir(&sdks_dir)
+            .ok()
+            .and_then(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.path())
+                    .find(|p| p.extension().is_some_and(|e| e == "sdk") && p.join("SDKSettings.json").is_file())
+            });
+        found
+            .as_deref()
+            .map(|p| read_sdk_version(p, min_ver))
+            .unwrap_or_else(|| min_ver.to_string())
+    } else {
+        min_ver.to_string()
+    };
     Some((platform.to_string(), min_ver.to_string(), sdk_ver))
 }
 
@@ -317,7 +373,7 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
         .iter()
         .any(|s| s == "-platform_version" || s.ends_with("_version_min"));
     if !has_platform {
-        if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(&tokens) {
+        if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(base_dir, &tokens) {
             let mut augmented: Vec<OsString> = Vec::with_capacity(user_args.len() + 4);
             augmented.push(OsString::from("-platform_version"));
             augmented.push(OsString::from(plat));
@@ -327,7 +383,17 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
             return run_child(&target, &cfg.args, &augmented, &cfg.envs);
         }
     }
-    run_child(&target, &cfg.args, user_args, &cfg.envs)
+    let code = run_child(&target, &cfg.args, user_args, &cfg.envs);
+    if code != ExitCode::SUCCESS {
+        eprintln!(
+            "darwinkit-shim (ld64_lld): target={} exited non-zero (has_platform={}, raw_args={}, tokens={})",
+            target.display(),
+            has_platform,
+            user_args.len(),
+            tokens.len()
+        );
+    }
+    code
 }
 
 fn run_clang_darwin(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> ExitCode {
