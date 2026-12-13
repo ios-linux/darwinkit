@@ -97,9 +97,9 @@ public struct BuildSettings: Sendable {
             let pathVal = ProcessInfo.processInfo.environment["PATH"] ?? ""
             #endif
             self.sdkEnvironment.merge([
-                "XCODE_EXTRA_PLATFORM_FOLDERS": extraPlatformsPath,
+                Environment.Key(rawValue: "XCODE_EXTRA_PLATFORM_FOLDERS")!: extraPlatformsPath,
                 // SWB looks for dsymutil in the PATH. Other stuff (lld, libtool) is handled by toolset-swb.json.
-                pathKey: "\(toolsetBinPath)\(pathSep)\(pathVal)",
+                (Environment.Key(rawValue: pathKey) ?? "PATH"): "\(toolsetBinPath)\(pathSep)\(pathVal)",
             ]) { $1 }
             #endif
         }
