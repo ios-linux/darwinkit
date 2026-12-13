@@ -255,11 +255,40 @@ pub fn run(file: &Path) -> Result<i32> {
             }
             args.extend(["-wmo", "-c", "-o", &obj, "-emit-module", "-emit-module-path", &module, "-emit-objc-header", "-emit-objc-header-path", &header].map(String::from));
             args.extend(files);
-            let rsp = format!("{obj}.rsp");
-            std::fs::write(&rsp, args.iter().map(|a| path::quote(a)).collect::<Vec<_>>().join("\n"))?;
-            let rc = run_cmd(Command::new(&swiftc).arg(format!("@{rsp}")))?;
+            let total_len: usize = args.iter().map(|a| a.len() + 3).sum();
+            let rc = if cfg!(windows) && total_len < 24_000 {
+                // Pass directly on Windows to avoid swift-driver @rsp quoting/encoding quirks on small invocations.
+                let mut cmd = Command::new(&swiftc);
+                cmd.args(&args).env_remove("SDKROOT");
+                run_cmd(&mut cmd)?
+            } else {
+                let rsp = format!("{obj}.rsp");
+                #[cfg(windows)]
+                let rsp_body = args
+                    .iter()
+                    .map(|a| {
+                        if a.is_empty() || a.contains([' ', '\t', '"', '\'']) {
+                            format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
+                        } else {
+                            a.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                #[cfg(not(windows))]
+                let rsp_body = args.iter().map(|a| path::quote(a)).collect::<Vec<_>>().join("\n");
+                std::fs::write(&rsp, rsp_body)?;
+                let mut cmd = Command::new(&swiftc);
+                cmd.arg(format!("@{rsp}"));
+                #[cfg(windows)]
+                cmd.env_remove("SDKROOT");
+                run_cmd(&mut cmd)?
+            };
             if rc != 0 {
                 return Ok(rc);
+            }
+            if !Path::new(&obj).is_file() {
+                bail!("swiftc exited 0 without producing expected object file: {obj} (compiler={swiftc})");
             }
             if install_header && !public_headers.is_empty() {
                 mkdirs(&public_headers)?;
@@ -270,7 +299,21 @@ pub fn run(file: &Path) -> Result<i32> {
             mkdirs(path::dirname(&out))?;
             let _ = std::fs::remove_file(&out);
             let rsp = format!("{out}.rsp");
-            std::fs::write(&rsp, objs.iter().map(|o| path::quote(o)).collect::<Vec<_>>().join("\n"))?;
+            #[cfg(windows)]
+            let rsp_body = objs
+                .iter()
+                .map(|o| {
+                    if o.is_empty() || o.contains([' ', '\t', '"', '\'']) {
+                        format!("\"{}\"", o.replace('\\', "\\\\").replace('"', "\\\""))
+                    } else {
+                        o.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            #[cfg(not(windows))]
+            let rsp_body = objs.iter().map(|o| path::quote(o)).collect::<Vec<_>>().join("\n");
+            std::fs::write(&rsp, rsp_body)?;
             return run_cmd(Command::new(&ar).args(["crs", "--format=darwin", &out, &format!("@{rsp}")]));
         }
         Step::Link { clang, flags, objs, libs, out, filelist } => {
@@ -289,7 +332,11 @@ pub fn run(file: &Path) -> Result<i32> {
                 }
             }
             args.extend(["-o".into(), out]);
-            return run_cmd(Command::new(&clang).args(args));
+            let mut cmd = Command::new(&clang);
+            cmd.args(args);
+            #[cfg(windows)]
+            cmd.env_remove("SDKROOT");
+            return run_cmd(&mut cmd);
         }
         Step::Resources { files, dest, stamp, sdk, platform_dir, appicon, accent, min, family, partial, ibtool_tmp } => {
             resources(&files, &dest, &sdk, &platform_dir, &appicon, &accent, &min, &family, &partial, &ibtool_tmp)?;

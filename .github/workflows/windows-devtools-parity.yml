@@ -357,7 +357,7 @@ jobs:
                   print("Hello from Windows xcbuild")
               }
           }
-          '@ | Set-Content -Encoding utf8 "$projDir\WinApp\main.swift"
+          '@ | Set-Content -Encoding utf8 "$projDir\WinApp\App.swift"
 
           @'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -378,7 +378,7 @@ jobs:
             objectVersion = 56;
             objects = {
               A001 = { isa = PBXBuildFile; fileRef = F001; };
-              F001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WinApp/main.swift; sourceTree = "<group>"; };
+              F001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WinApp/App.swift; sourceTree = "<group>"; };
               F002 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WinApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
               G001 = { isa = PBXGroup; children = (F001, F002); sourceTree = "<group>"; };
               PH01 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A001); runOnlyForDeploymentPostprocessing = 0; };

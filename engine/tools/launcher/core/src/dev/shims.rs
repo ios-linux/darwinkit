@@ -77,7 +77,19 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
 /// The Swift toolchain's bin dir (where `swift` on PATH really is)
 pub fn toolchain() -> PathBuf {
     let swift = on_path("swift").unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "swift.exe" } else { "/usr/bin/swift" }));
-    std::fs::canonicalize(&swift).unwrap_or(swift).parent().map(Path::to_path_buf).unwrap_or_default()
+    let resolved = std::fs::canonicalize(&swift).unwrap_or(swift);
+    #[cfg(windows)]
+    let resolved = {
+        let s = resolved.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{stripped}"))
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            PathBuf::from(stripped)
+        } else {
+            resolved
+        }
+    };
+    resolved.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 // ------------------------------------------------------------------------------------------------ CocoaPods'
