@@ -55,7 +55,7 @@ gradle.beforeProject { p ->
     }
     p.plugins.withId('org.jetbrains.kotlin.multiplatform') { plugin ->
         def selected = System.getenv('XTOOL_KONAN_TARGET')
-        def sdk = new File(System.getenv('SDKROOT'))
+        def sdk = new File(System.getenv('XTOOL_APPLE_SDKROOT') ?: System.getenv('SDKROOT'))
         def flags = ['-iframework', new File(sdk,'System/Library/Frameworks').path]
         def sub = new File(sdk,'System/Library/SubFrameworks')
         if (sub.isDirectory()) flags.addAll(['-iframework', sub.path])

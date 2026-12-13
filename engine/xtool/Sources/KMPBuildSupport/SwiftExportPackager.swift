@@ -338,7 +338,16 @@ public struct SwiftExportPackager: Sendable {
                 try fm.removeItem(at: link)
             }
             #if os(Windows)
-            try fm.copyItem(at: target.resolvingSymlinksInPath(), to: link)
+            let resolved = target.resolvingSymlinksInPath()
+            try fm.copyItem(at: resolved, to: link)
+            let srcShim = resolved.deletingPathExtension().appendingPathExtension("shim")
+            if fm.fileExists(atPath: srcShim.path) {
+                let dstShim = link.deletingPathExtension().appendingPathExtension("shim")
+                if fm.fileExists(atPath: dstShim.path) {
+                    try fm.removeItem(at: dstShim)
+                }
+                try fm.copyItem(at: srcShim, to: dstShim)
+            }
             #else
             try fm.createSymbolicLink(at: link, withDestinationURL: target.resolvingSymlinksInPath())
             #endif

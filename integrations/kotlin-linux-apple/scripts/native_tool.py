@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Cross-platform native-tool wrapper (clang-c, clang, cinterop, gradle) for Linux and Windows."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def main() -> None:
+    if len(sys.argv) < 2:
+        sys.exit("Usage: native_tool.py <clang-c|clang|cinterop|gradle> [args...]")
+    base = Path(__file__).resolve().parent.parent
+    sdkroot = Path(os.environ.get("XTOOL_APPLE_SDKROOT") or os.environ["SDKROOT"]).resolve()
+    target = os.environ["XTOOL_KONAN_TARGET"]
+    apple_tc = Path(os.environ["APPLE_TOOLCHAIN"]).resolve()
+    llvm_home = Path(os.environ["LLVM_HOME"]).resolve()
+    work = Path(os.environ["XTOOL_WORK"]).resolve()
+    ios_min = os.environ.get("IOS_MIN", "17.0")
+    is_win = os.name == "nt"
+
+    subprocess.run(
+        [sys.executable, str(base / "scripts/sdk.py"), str(sdkroot), target],
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+
+    triples = {
+        "ios_arm64": f"arm64-apple-ios{ios_min}",
+        "ios_simulator_arm64": f"arm64-apple-ios{ios_min}-simulator",
+        "ios_x64": f"x86_64-apple-ios{ios_min}-simulator",
+    }
+    if target not in triples:
+        sys.exit(f"Unsupported XTOOL_KONAN_TARGET: {target}")
+    triple = triples[target]
+
+    clang_res = apple_tc / "lib/swift/clang"
+    if not (clang_res / "include/float.h").is_file():
+        sys.exit(f"Missing Clang resource dir headers at {clang_res}")
+
+    env = os.environ.copy()
+    env["CLANG_RESOURCE_DIR"] = str(clang_res)
+    flags = [
+        "-target", triple,
+        "-isysroot", str(sdkroot),
+        "-iframework", str(sdkroot / "System/Library/Frameworks"),
+    ]
+    sub_fw = sdkroot / "System/Library/SubFrameworks"
+    if sub_fw.is_dir():
+        flags += ["-iframework", str(sub_fw)]
+
+    tool = sys.argv[1]
+    rest = sys.argv[2:]
+    clang_exe = str(llvm_home / "bin" / ("clang.exe" if is_win else "clang"))
+
+    if tool == "clang-c":
+        cmd = [clang_exe, *flags, *rest]
+    elif tool == "clang":
+        cmd = [clang_exe, "-resource-dir", str(clang_res), *flags, *rest]
+    elif tool == "cinterop":
+        cinterop_bin = str(work / "kn/bin" / ("cinterop.bat" if is_win else "cinterop"))
+        opts = []
+        for f in flags:
+            opts += ["-compiler-option", f]
+        cmd = [cinterop_bin, "-target", target, *opts, *rest]
+    elif tool == "gradle":
+        if not rest:
+            sys.exit("native_tool.py gradle requires <wrapper> [args...]")
+        wrapper = rest[0]
+        gradle_args = rest[1:]
+        # Case-insensitive PATH update on Windows so child Gradle/Konan inherits APPLE_TOOLCHAIN/bin first.
+        path_key = next((k for k in env if k.lower() == "path"), "PATH")
+        env[path_key] = f"{apple_tc / 'bin'}{os.pathsep}{env.get(path_key, '')}"
+        cmd = [
+            wrapper,
+            "--no-daemon",
+            "--no-configuration-cache",
+            "--no-build-cache",
+            "-I", str(base / "scripts/repos.init.gradle"),
+            f"-Pkotlin.native.home={work / 'kn'}",
+            "-Pkotlin.native.cacheKind=none",
+            "-Pkotlin.native.binary.enableDebugTransparentStepping=false",
+            *gradle_args,
+        ]
+    else:
+        sys.exit(f"Unknown native_tool subcommand: {tool}")
+
+    res = subprocess.run(cmd, env=env)
+    sys.exit(res.returncode)
+
+
+if __name__ == "__main__":
+    main()

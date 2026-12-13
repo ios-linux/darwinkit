@@ -1,17 +1,23 @@
 --- a/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt
 +++ b/native/utils/src/org/jetbrains/kotlin/konan/target/HostManager.kt
-@@ -76,7 +76,12 @@
+@@ -76,7 +76,17 @@
      )
  
      val enabledByHost: Map<KonanTarget, Set<KonanTarget>> = mapOf(
 -        LINUX_X64 to commonTargets,
+-        MINGW_X64 to commonTargets,
 +        LINUX_X64 to when (System.getenv("XTOOL_KONAN_TARGET")) {
 +            "ios_arm64" -> commonTargets + IOS_ARM64
 +            "ios_simulator_arm64" -> commonTargets + IOS_SIMULATOR_ARM64
 +            "ios_x64" -> commonTargets + IOS_X64
 +            else -> commonTargets
 +        },
-         MINGW_X64 to commonTargets,
++        MINGW_X64 to when (System.getenv("XTOOL_KONAN_TARGET")) {
++            "ios_arm64" -> commonTargets + IOS_ARM64
++            "ios_simulator_arm64" -> commonTargets + IOS_SIMULATOR_ARM64
++            "ios_x64" -> commonTargets + IOS_X64
++            else -> commonTargets
++        },
          MACOS_X64 to commonTargets + appleTargets,
          MACOS_ARM64 to commonTargets + appleTargets
 --- a/native/utils/src/org/jetbrains/kotlin/konan/target/Apple.kt
@@ -46,7 +52,7 @@
                  ) else emptyList()
  
 +    private val usesXtool: Boolean
-+        get() = HostManager.host == KonanTarget.LINUX_X64 &&
++        get() = (HostManager.host == KonanTarget.LINUX_X64 || HostManager.host == KonanTarget.MINGW_X64) &&
 +                target.name == System.getenv("XTOOL_KONAN_TARGET") &&
 +                (target == KonanTarget.IOS_ARM64 || target == KonanTarget.IOS_SIMULATOR_ARM64 ||
 +                 target == KonanTarget.IOS_X64)

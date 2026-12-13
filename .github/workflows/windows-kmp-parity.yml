@@ -1,0 +1,453 @@
+# Wave W3 — Windows Host Kotlin Multiplatform (mingw_x64) 3x3 + Kotlin 2.5 Swift Export Parity
+# Executes strictly on free GitHub-hosted windows-2025 + ubuntu-24.04 runners.
+name: Wave W3 — Windows KMP (mingw_x64) & Swift Export Parity
+
+on:
+  push:
+    branches: [feat/windows-support]
+    paths:
+      - 'integrations/kotlin-linux-apple/**'
+      - 'tests/kotlin-swift-export/**'
+      - 'engine/xtool/Sources/KMPBuildSupport/**'
+      - '.github/actions/public-tool-inputs/**'
+      - '.github/workflows/windows-kmp-parity.yml'
+  workflow_dispatch:
+    inputs:
+      kotlin_versions:
+        description: JSON array of Kotlin versions to qualify
+        type: string
+        default: '["2.4.10","2.4.21","2.5.0-Beta2"]'
+      targets:
+        description: JSON array of Konan targets to qualify
+        type: string
+        default: '["ios_arm64","ios_simulator_arm64","ios_x64"]'
+
+concurrency:
+  group: windows-kmp-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GRADLE_VERSION: 9.6.1
+
+jobs:
+  build-utils:
+    if: github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support')
+    name: Build shared patched-utils.jar (Kotlin ${{ matrix.version }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build patched-utils.jar via cross-platform build_fast.py
+        env:
+          KOTLIN_VERSION: ${{ matrix.version }}
+          XTOOL_WORK: ${{ runner.temp }}/patch-py
+        run: |
+          mkdir -p "$XTOOL_WORK"
+          python3 integrations/kotlin-linux-apple/scripts/build_fast.py
+
+      - name: Verify Linux build-fast.sh --fuzz=0 non-regression
+        env:
+          KOTLIN_VERSION: ${{ matrix.version }}
+          XTOOL_WORK: ${{ runner.temp }}/patch-sh
+        run: |
+          mkdir -p "$XTOOL_WORK"
+          integrations/kotlin-linux-apple/scripts/build-fast.sh
+          test -s "$XTOOL_WORK/patched-utils.jar"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kmp-patched-utils-${{ matrix.version }}
+          path: ${{ runner.temp }}/patch-py/patched-utils.jar
+          if-no-files-found: error
+          retention-days: 7
+
+  build-win-tools:
+    if: github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support')
+    name: Build Windows shim, pkgtools & xtool.exe (for KMP + Swift Export)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust & sccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\tools\shim\target
+            engine\tools\pkgtools\target
+          key: w3-rust-tools-${{ runner.os }}-${{ hashFiles('engine/tools/shim/Cargo.*', 'engine/tools/pkgtools/Cargo.*') }}
+          restore-keys: |
+            w3-rust-tools-${{ runner.os }}-
+            w2-rust-${{ runner.os }}-
+
+      - name: Build darwinkit-shim.exe & darwinkit-pkgtools.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Restore cached Swift 6.4.2 installer
+        id: swift-cache
+        uses: actions/cache@v4
+        with:
+          path: D:\swift-installer
+          key: swift-win-installer-6.4.2
+
+      - name: Install official Swift 6.4.2 for Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\swift-installer | Out-Null
+          $installer = 'D:\swift-installer\swift-6.4.2-RELEASE-windows10.exe'
+          if (-not (Test-Path $installer)) {
+            & curl.exe -fsSL --retry 5 -o $installer 'https://download.swift.org/swift-6.4.2-release/windows10/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-windows10.exe'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $sig = Get-AuthenticodeSignature $installer
+          if ($sig.Status -ne 'Valid') { throw "Invalid Swift installer Authenticode signature: $($sig.Status)" }
+          $p = Start-Process -FilePath $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
+          $swiftBin = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Toolchains\6.4.2+Asserts\usr\bin'
+          $swiftRuntime = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Runtimes\6.4.2\usr\bin'
+          $sdkRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Platforms\6.4.2\Windows.platform\Developer\SDKs\Windows.sdk'
+          "$swiftBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "$swiftRuntime" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "SDKROOT=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "WINDOWS_SDKROOT=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Cache SwiftPM build artifacts for xtool.exe
+        uses: actions/cache@v4
+        with:
+          path: |
+            engine\xtool\.build
+          key: w2-swift-win-642-${{ hashFiles('engine/xtool/Package.*', 'engine/xtool/Sources/**', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          restore-keys: |
+            w2-swift-win-642-
+
+      - name: Build xtool.exe & actool.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location engine/xtool
+          try {
+            & swift package resolve
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & python scripts/patch-windows-checkouts.py .build/checkouts
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & swift build -c release --product xtool -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          Push-Location engine/tools/dev/actool
+          try {
+            & swift build -c release -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Stage Windows tool bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\w3-tools | Out-Null
+          Copy-Item engine/tools/shim/target/release/darwinkit-shim.exe D:\w3-tools\
+          Copy-Item engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe D:\w3-tools\
+          $xtoolExe = Get-ChildItem -Recurse -Path engine/xtool/.build -Filter xtool.exe | Where-Object { $_.FullName -match 'release' } | Select-Object -First 1
+          $actoolExe = Get-ChildItem -Recurse -Path engine/tools/dev/actool/.build -Filter actool.exe | Where-Object { $_.FullName -match 'release' } | Select-Object -First 1
+          Copy-Item $xtoolExe.FullName D:\w3-tools\xtool.exe
+          Copy-Item $actoolExe.FullName D:\w3-tools\actool.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w3-win-tools
+          path: D:\w3-tools\*
+          if-no-files-found: error
+          retention-days: 7
+
+  qualify-windows:
+    needs: [build-utils, build-win-tools]
+    if: ${{ !cancelled() && needs.build-utils.result == 'success' && needs.build-win-tools.result == 'success' && github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    name: Windows KMP ${{ matrix.version }} ${{ matrix.target }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: write   # read-only GET of private draft-release Apple inputs
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]') }}
+        target: ${{ fromJSON(inputs.targets || '["ios_arm64","ios_simulator_arm64","ios_x64"]') }}
+    env:
+      KOTLIN_VERSION: ${{ matrix.version }}
+      XTOOL_KONAN_TARGET: ${{ matrix.target }}
+      SWIFT_EXPORT_CELL: ${{ matrix.target == 'ios_simulator_arm64' && startsWith(matrix.version, '2.5.') }}
+      XCODE_APP: D:\dk\Xcode.app
+      DARWINKIT_INPUTS_DIR: D:\dk\inputs
+      XTOOL_WORK: D:\dk-kmp\work
+      GRADLE_USER_HOME: D:\dk-kmp\gradle-home
+      KONAN_DATA_DIR: D:\dk-kmp\konan-data
+      LLVM_HOME: C:\Program Files\LLVM
+      XDG_CONFIG_HOME: D:\dk-kmp\config
+      XDG_DATA_HOME: D:\dk-kmp\data
+      XDG_CACHE_HOME: D:\dk-kmp\cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kmp-patched-utils-${{ matrix.version }}
+          path: D:\dk-kmp\work
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: w3-win-tools
+          path: D:\dk-kmp\bin
+
+      - name: Restore pinned public Gradle distribution
+        id: gradle-archive
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: gradle-9.6.1
+
+      - name: Restore pinned Windows + macOS Kotlin/Native release archives
+        id: kotlin-release
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: kotlin-${{ matrix.version }}-windows
+
+      - name: Cache Konan Windows host dependencies (LLVM essentials, libffi, mingw)
+        uses: actions/cache@v4
+        with:
+          path: D:\dk-kmp\konan-data\dependencies
+          key: w3-konan-deps-win-${{ matrix.version }}-v1
+          restore-keys: |
+            w3-konan-deps-win-${{ matrix.version }}-
+            w3-konan-deps-win-
+
+      - name: Setup Gradle & Windows toolchain environment
+        shell: pwsh
+        env:
+          GRADLE_INPUTS: ${{ steps.gradle-archive.outputs.directory }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\dk-kmp\work, D:\dk-kmp\gradle, D:\dk-kmp\config, D:\dk-kmp\data, D:\dk-kmp\cache | Out-Null
+          Expand-Archive -Path "$env:GRADLE_INPUTS\gradle-$env:GRADLE_VERSION-bin.zip" -DestinationPath D:\dk-kmp\gradle -Force
+          $gradleBat = "D:\dk-kmp\gradle\gradle-$env:GRADLE_VERSION\bin\gradle.bat"
+          if (-not (Test-Path $gradleBat)) { throw "Missing $gradleBat" }
+          "GRADLE_BIN=$gradleBat" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "DARWINKIT_SHIM_EXE=D:\dk-kmp\bin\darwinkit-shim.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "DARWINKIT_PKGTOOLS_EXE=D:\dk-kmp\bin\darwinkit-pkgtools.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "XTOOL_ACTOOL=D:\dk-kmp\bin\actool.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "DARWINKIT_LLVM_BIN=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "D:\dk-kmp\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Stage Apple Xcode SDK via read-only darwinkit-apple-inputs (D:\ SSD)
+        shell: pwsh
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python scripts/apple-inputs/stage-xcode.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Construct Windows Apple toolchain view
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dev = "$env:XCODE_APP\Contents\Developer"
+          $plat = if ($env:XTOOL_KONAN_TARGET -eq 'ios_arm64') { 'iPhoneOS' } else { 'iPhoneSimulator' }
+          $sdks = Get-ChildItem -Directory "$dev\Platforms\$plat.platform\Developer\SDKs" -Filter "${plat}[0-9]*.sdk" | Sort-Object Name
+          if (-not $sdks) { throw "No $plat SDK found under $dev" }
+          $sdk = $sdks[-1].FullName
+          "SDKROOT=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $tc = 'D:\dk-kmp\tc\apple'
+          & python integrations/kotlin-linux-apple/scripts/toolchain.py $tc $env:LLVM_HOME "$dev\Toolchains\XcodeDefault.xctoolchain\usr"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "APPLE_TOOLCHAIN=$tc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "SDK $(Split-Path -Leaf $sdk) for $env:XTOOL_KONAN_TARGET"
+
+      - name: Prepare patched Kotlin/Native (mingw_x64) & run qualification + negative controls
+        shell: pwsh
+        env:
+          KOTLIN_RELEASE_ARCHIVES: ${{ steps.kotlin-release.outputs.directory }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & python integrations/kotlin-linux-apple/scripts/prepare.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python integrations/kotlin-linux-apple/scripts/qualify.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Restore cached Swift 6.4.2 installer (Swift Export cell)
+        if: env.SWIFT_EXPORT_CELL == 'true'
+        uses: actions/cache@v4
+        with:
+          path: D:\swift-installer
+          key: swift-win-installer-6.4.2
+
+      - name: Install Swift 6.4.2 & rcodesign for native Windows Swift Export cell
+        if: env.SWIFT_EXPORT_CELL == 'true'
+        uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+
+      - name: Install Swift 6.4.2 & run Kotlin 2.5 Swift Export host via native Windows xtool.exe
+        if: env.SWIFT_EXPORT_CELL == 'true'
+        shell: pwsh
+        working-directory: tests/kotlin-swift-export
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\swift-installer | Out-Null
+          $installer = 'D:\swift-installer\swift-6.4.2-RELEASE-windows10.exe'
+          if (-not (Test-Path $installer)) {
+            & curl.exe -fsSL --retry 5 -o $installer 'https://download.swift.org/swift-6.4.2-release/windows10/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-windows10.exe'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $sig = Get-AuthenticodeSignature $installer
+          if ($sig.Status -ne 'Valid') { throw "Invalid Swift installer signature: $($sig.Status)" }
+          $p = Start-Process -FilePath $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
+
+          $swiftBin = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Toolchains\6.4.2+Asserts\usr\bin'
+          $swiftRuntime = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Runtimes\6.4.2\usr\bin'
+          $env:Path = "D:\dk-kmp\bin;$swiftBin;$swiftRuntime;C:\Program Files\LLVM\bin;$env:Path"
+          $env:XTOOL_APPLE_SDKROOT = $env:SDKROOT
+          $env:SDKROOT = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Platforms\6.4.2\Windows.platform\Developer\SDKs\Windows.sdk'
+          $env:WINDOWS_SDKROOT = $env:SDKROOT
+
+          & D:\dk-kmp\bin\xtool.exe sdk install --slim $env:XCODE_APP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & D:\dk-kmp\bin\xtool.exe dev build --triple arm64-apple-ios-simulator
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $app = Get-ChildItem -Recurse -Directory -Filter 'SwiftExportHost.app' | Where-Object { $_.FullName -notmatch '\\shared\\' } | Select-Object -First 1
+          if (-not $app) { throw "SwiftExportHost.app was not produced" }
+          & python ..\check_bundle.py swift-export $app.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Native Windows Kotlin 2.5 Swift Export VERIFIED: $($app.FullName)"
+
+      - name: Always scrub temporary Apple SDK & KMP staging
+        if: always()
+        shell: pwsh
+        run: |
+          & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-kmp\tc D:\dk-kmp\config D:\dk-kmp\work
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-kmp\tc, D:\dk-kmp\config, D:\dk-kmp\work, tests\kotlin-swift-export\.build, tests\kotlin-swift-export\shared\build
+
+  linux-kmp-non-regression:
+    needs: [build-utils]
+    if: ${{ !cancelled() && needs.build-utils.result == 'success' && github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    name: Linux KMP non-regression (2.5.0-Beta2 ios_arm64 on ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      actions: read
+    env:
+      KOTLIN_VERSION: 2.5.0-Beta2
+      XTOOL_KONAN_TARGET: ios_arm64
+      XCODE_APP: /mnt/darwinkit/Xcode.app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: gradle-archive
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: gradle-9.6.1
+
+      - id: konan-host
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: konan-linux-x64
+
+      - id: kotlin-release
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: kotlin-2.5.0-Beta2
+
+      - name: Setup Ubuntu LLVM 20, Gradle & Konan dirs
+        env:
+          GRADLE_INPUTS: ${{ steps.gradle-archive.outputs.directory }}
+          KONAN_HOST_INPUTS: ${{ steps.konan-host.outputs.directory }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so=$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+          dir=$(mktemp -d "$RUNNER_TEMP/xtool-cinterop.XXXXXX")
+          unzip -q "$GRADLE_INPUTS/gradle-$GRADLE_VERSION-bin.zip" -d "$dir"
+          mkdir -p "$dir/konan-data/dependencies/cache"
+          cp -- "$KONAN_HOST_INPUTS/"*.tar.gz "$dir/konan-data/dependencies/cache/"
+          {
+            echo "XTOOL_WORK=$dir"
+            echo "GRADLE_USER_HOME=$dir/gradle-home"
+            echo "KONAN_DATA_DIR=$dir/konan-data"
+            echo "LLVM_HOME=/usr/lib/llvm-20"
+            echo "GRADLE_BIN=$dir/gradle-$GRADLE_VERSION/bin/gradle"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kmp-patched-utils-2.5.0-Beta2
+          path: ${{ env.XTOOL_WORK }}
+
+      - name: Stage Apple Xcode SDK & run Linux prepare.sh + qualify.sh
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KOTLIN_RELEASE_ARCHIVES: ${{ steps.kotlin-release.outputs.directory }}
+        run: |
+          set -euo pipefail
+          umask 077
+          bash scripts/apple-inputs/stage-xcode.sh
+          dev="$XCODE_APP/Contents/Developer"
+          sdk=$(find "$dev/Platforms/iPhoneOS.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneOS[0-9]*.sdk' | sort -V | tail -1)
+          tc=/mnt/darwinkit/tc
+          bash qualification/scripts/setup/xtool-linker.sh "$tc/darwin-toolset"
+          LD64_LLD="$tc/darwin-toolset/bin/ld64.lld" bash integrations/kotlin-linux-apple/scripts/toolchain.sh \
+            "$tc/apple" "$LLVM_HOME" "$dev/Toolchains/XcodeDefault.xctoolchain/usr"
+          export SDKROOT="$sdk"
+          export APPLE_TOOLCHAIN="$tc/apple"
+          export LD64_LLD="$tc/darwin-toolset/bin/ld64.lld"
+          integrations/kotlin-linux-apple/scripts/prepare.sh
+          integrations/kotlin-linux-apple/scripts/qualify.sh
+          python3 scripts/check-free-runner-policy.py
+          python3 scripts/validate-repo-contracts.py
+
+      - name: Always scrub temporary Apple inputs
+        if: always()
+        run: |
+          bash scripts/apple-inputs/cleanup.sh
+          sudo -n rm -rf --one-file-system -- "$RUNNER_TEMP"/xtool-cinterop.* 2>/dev/null || true
