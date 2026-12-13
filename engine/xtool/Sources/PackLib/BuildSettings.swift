@@ -71,8 +71,19 @@ public struct BuildSettings: Sendable {
             #if !os(macOS)
             let darwinSDK = try DarwinSDK.current()
                 .orThrow(StringError("No Darwin SDK configured. Please run `xtool setup`."))
+            let bundlePath = darwinSDK.bundle.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? darwinSDK.bundle.path
+            let toolsetBinPath = darwinSDK.bundle.appendingPathComponent("toolset/bin")
+                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? darwinSDK.bundle.appendingPathComponent("toolset/bin").path
+            let toolsetSWBPath = darwinSDK.bundle.appendingPathComponent("toolset-swb.json")
+                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? "\(bundlePath)/toolset-swb.json"
+            let extraPlatformsPath = darwinSDK.bundle.appendingPathComponent("Developer/Platforms")
+                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? "\(bundlePath)/Developer/Platforms"
             self.sdkOptions += [
-                "--toolset", "\(darwinSDK.bundle.path)/toolset-swb.json",
+                "--toolset", toolsetSWBPath,
             ]
             #if os(Windows)
             let pathSep = ";"
@@ -80,9 +91,9 @@ public struct BuildSettings: Sendable {
             let pathSep = ":"
             #endif
             self.sdkEnvironment.merge([
-                "XCODE_EXTRA_PLATFORM_FOLDERS": "\(darwinSDK.bundle.path)/Developer/Platforms",
+                "XCODE_EXTRA_PLATFORM_FOLDERS": extraPlatformsPath,
                 // SWB looks for dsymutil in the PATH. Other stuff (lld, libtool) is handled by toolset-swb.json.
-                "PATH": "\(darwinSDK.bundle.appendingPathComponent("toolset/bin").path)\(pathSep)\(ProcessInfo.processInfo.environment["PATH"] ?? "")",
+                "PATH": "\(toolsetBinPath)\(pathSep)\(ProcessInfo.processInfo.environment["PATH"] ?? "")",
             ]) { $1 }
             #endif
         }
@@ -188,15 +199,14 @@ public struct BuildSettings: Sendable {
         let executable: Executable
         let baseArguments: [String]
         if let customBinDir = Self.customBinDir {
+            #if os(Windows)
+            executable = .path(customBinDir.appending("swift-\(tool).exe"))
+            #else
             executable = .path(customBinDir.appending("swift-\(tool)"))
+            #endif
             baseArguments = []
         } else {
-            #if os(macOS)
-            // xcrun/libxcrun (via the /usr/bin/swift trampoline) is very trigger-happy
-            // to add SDKROOT=.../MacOSX.sdk to our invocations. We avoid this by
-            // 1) invoking the real swift executable (located with `xcrun -f`) and
-            // 2) explicitly removing SDKROOT from the env, as it may be inherited
-            // through a parent process (e.g. `swift run xtool`).
+            #if os(macOS) || os(Windows)
             executable = .path(try await Self.swiftURL())
             #else
             executable = .name("swift")
