@@ -9,6 +9,7 @@ on:
       - 'integrations/kotlin-linux-apple/**'
       - 'tests/kotlin-swift-export/**'
       - 'engine/xtool/Sources/KMPBuildSupport/**'
+      - 'engine/xtool/Sources/PackLib/OriginalHostCompiler.swift'
       - '.github/actions/public-tool-inputs/**'
       - '.github/workflows/windows-kmp-parity.yml'
   workflow_dispatch:
