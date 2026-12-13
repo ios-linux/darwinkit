@@ -576,6 +576,12 @@ struct SDKBuilder {
                 target: nil,
                 shimSource: shimSrc
             )
+            try Self.writeWindowsPEShim(
+                at: binDir.appendingPathComponent("codesign.exe"),
+                mode: "noop",
+                target: nil,
+                shimSource: shimSrc
+            )
         } else {
             // Direct copy fallback if darwinkit-shim.exe is absent (e.g., standalone unit tests).
             try fm.copyItem(at: origLD64, to: binDir.appendingPathComponent("ld64.lld.exe"))
@@ -1459,10 +1465,22 @@ struct SDKBuilder {
         var defaultProperties = (plist["DefaultProperties"] as? [String: Any]) ?? [:]
         defaultProperties["SWIFT_RESOURCE_DIR"] = "$(PLATFORM_DIR)/../../Toolchains/XcodeDefault.xctoolchain/usr/lib/swift"
         defaultProperties["CLANG_RESOURCE_DIR"] = "$(SWIFT_RESOURCE_DIR)/clang"
+        #if os(Windows)
+        // On Windows, Swift's toolchain bin dir contains a stub ld64.lld.exe without iOS Mach-O
+        // support, and clang searches its own directory before PATH for -fuse-ld=lld. Use
+        // ALTERNATE_LINKER_PATH (--ld-path=...) so SwiftBuild invokes our Mach-O ld64.lld.exe shim
+        // directly, and point CODESIGN/LIBTOOL to our native PE64 shims.
+        defaultProperties["ALTERNATE_LINKER_PATH"] = "$(PLATFORM_DIR)/../../../toolset/bin/ld64.lld.exe"
+        defaultProperties["CODESIGN"] = "$(PLATFORM_DIR)/../../../toolset/bin/codesign.exe"
+        defaultProperties["LIBTOOL"] = "$(PLATFORM_DIR)/../../../toolset/bin/llvm-lib.exe"
+        defaultProperties["AR"] = "$(PLATFORM_DIR)/../../../toolset/bin/llvm-lib.exe"
+        defaultProperties["CODE_SIGNING_ALLOWED"] = "NO"
+        #else
         defaultProperties["ALTERNATE_LINKER"] = "lld"
         // stub out codesign as /bin/true (SwiftBuild often emits CodeSign tasks, e.g. when
         // building for sim). we sign post-build.
         defaultProperties["CODESIGN"] = "true"
+        #endif
         // Bitcode was removed in Xcode 14+; disabling strip in both CopyFiles and
         // SwiftStdLibTool (`CopySwiftLibs`) avoids failing on Linux SwiftPM `.xctest`
         // bundles with `Passed --strip-bitcode without --strip-bitcode-tool` (#25).

@@ -27,6 +27,7 @@ enum Mode {
     Ld64Lld,
     ClangDarwin,
     BitcodeStrip,
+    Noop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +67,7 @@ fn parse_shim_config(text: &str) -> Result<ShimConfig, String> {
                     "ld64_lld" => Mode::Ld64Lld,
                     "clang_darwin" => Mode::ClangDarwin,
                     "bitcode_strip" => Mode::BitcodeStrip,
+                    "noop" => Mode::Noop,
                     other => return Err(format!("unknown shim mode: {other}")),
                 };
             }
@@ -372,6 +374,7 @@ fn main() -> ExitCode {
         };
         let base_dir = exe_path.parent().unwrap_or_else(|| Path::new("."));
         return match cfg.mode {
+            Mode::Noop => ExitCode::from(0),
             Mode::BitcodeStrip => run_bitcode_strip(&user_args),
             Mode::Ld64Lld => run_ld64_lld(base_dir, &cfg, &user_args),
             Mode::ClangDarwin => run_clang_darwin(base_dir, &cfg, &user_args),
