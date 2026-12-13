@@ -176,7 +176,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python engine/xtool/scripts/patch-windows-checkouts.py D:\dk-w2\xtool-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & swift.exe build --package-path engine/xtool -c release --product xtool --scratch-path D:\dk-w2\xtool-build
+          & swift.exe build --package-path engine/xtool -c release --product xtool --scratch-path D:\dk-w2\xtool-build -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $xtool = 'D:\dk-w2\xtool-build\release\xtool.exe'
           if (-not (Test-Path $xtool)) { throw "xtool.exe not found at $xtool" }
