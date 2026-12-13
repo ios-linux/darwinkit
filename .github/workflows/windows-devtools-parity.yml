@@ -382,6 +382,7 @@ jobs:
               F002 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WinApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
               G001 = { isa = PBXGroup; children = (F001, F002); sourceTree = "<group>"; };
               PH01 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A001); runOnlyForDeploymentPostprocessing = 0; };
+              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
               PH02 = {
                 isa = PBXShellScriptBuildPhase;
                 buildActionMask = 2147483647;
@@ -408,7 +409,7 @@ jobs:
               T001 = {
                 isa = PBXNativeTarget;
                 buildConfigurationList = CL01;
-                buildPhases = (PH01, PH02);
+                buildPhases = (PH01, PH03, PH02);
                 buildRules = ();
                 dependencies = ();
                 name = WinApp;

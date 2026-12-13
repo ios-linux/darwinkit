@@ -162,7 +162,11 @@ pub fn run(file: &Path) -> Result<i32> {
         }
         Step::Script { script, script_path, shell, env, cwd, inputs, outputs, input_lists, output_lists, stamp, name } => {
             mkdirs(path::dirname(&script_path))?;
-            std::fs::write(&script_path, script)?;
+            #[cfg(windows)]
+            let script_body = script.replace("\r\n", "\n");
+            #[cfg(not(windows))]
+            let script_body = script;
+            std::fs::write(&script_path, script_body)?;
             let mut lines = vec![];
             let mut list = |what: &str, xs: &[String]| {
                 for (i, x) in xs.iter().enumerate() {
@@ -203,7 +207,7 @@ pub fn run(file: &Path) -> Result<i32> {
                     shell
                 };
                 let cmd = format!(
-                    "export PATH=\"/usr/bin:$PATH\"\n. {}\n{}\nexec {} {}\n",
+                    ". {}\nexport PATH=\"/usr/bin:$PATH\"\n{}\nexec {} {}\n",
                     path::quote(&env_msys),
                     lines.join("\n"),
                     path::quote(&inner_shell),

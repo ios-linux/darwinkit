@@ -251,7 +251,10 @@ impl Gen {
         #[cfg(windows)]
         {
             // MSYS2 bash expects colon-separated POSIX paths (/c/..., /d/...) in exported PATH.
+            // Keep `/usr/bin` ahead of Windows PATH so POSIX coreutils (sed, mkdir, dirname, find)
+            // and our `/usr/bin/plutil` shim resolve cleanly inside Xcode Run Script phases.
             let mut msys_entries: Vec<String> = path.iter().map(|p| crate::platform::to_msys_path(p)).collect();
+            msys_entries.push("/usr/bin".to_string());
             for existing in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
                 let s = existing.to_string_lossy();
                 if !s.is_empty() {

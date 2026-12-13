@@ -337,38 +337,53 @@ pub fn ensure_posix_root(x86sim_exe: &Path) -> Result<PosixRoot> {
     };
     let root = xdg_dir("XDG_DATA_HOME", ".local/share").join("posix-root");
     let usr_bin = root.join("usr").join("bin");
+    let usr_libexec_mnt = root.join("usr").join("libexec");
     let etc_dir = root.join("etc");
     let tmp_dir = root.join("tmp");
     let libexec_dir = root.join("shims-libexec");
     std::fs::create_dir_all(&usr_bin)?;
+    std::fs::create_dir_all(&usr_libexec_mnt)?;
     std::fs::create_dir_all(&etc_dir)?;
     std::fs::create_dir_all(&tmp_dir)?;
     std::fs::create_dir_all(&libexec_dir)?;
 
-    // Anchor a single msys-2.0.dll copy inside posix-root\usr\bin so msys-2.0.dll
-    // resolves `/` to `posix-root` and reads `posix-root\etc\fstab`.
-    let dst_dll = usr_bin.join("msys-2.0.dll");
-    let src_dll = git_usr_bin.join("msys-2.0.dll");
-    let need_dll = match (std::fs::metadata(&src_dll), std::fs::metadata(&dst_dll)) {
-        (Ok(sm), Ok(dm)) => sm.len() != dm.len(),
-        _ => true,
+    // Copy msys-2.0.dll, immediate MSYS runtime DLLs, bash.exe, and sh.exe physically
+    // into posix-root\usr\bin so Windows never resolves a symlink back to C:\Program Files\Git\usr\bin
+    // (which would load Git's msys-2.0.dll instead of ours and trigger cygheap mismatch / exit 127).
+    let copy_if_stale = |src: &Path, dst: &Path| -> Result<()> {
+        let need = match (std::fs::metadata(src), std::fs::symlink_metadata(dst)) {
+            (Ok(sm), Ok(dm)) => dm.file_type().is_symlink() || sm.len() != dm.len(),
+            _ => true,
+        };
+        if need {
+            let _ = std::fs::remove_file(dst);
+            std::fs::copy(src, dst)
+                .with_context(|| format!("copying {} -> {}", src.display(), dst.display()))?;
+        }
+        Ok(())
     };
-    if need_dll {
-        std::fs::copy(&src_dll, &dst_dll)
-            .with_context(|| format!("copying {} -> {}", src_dll.display(), dst_dll.display()))?;
+    copy_if_stale(&git_usr_bin.join("msys-2.0.dll"), &usr_bin.join("msys-2.0.dll"))?;
+    for core_name in ["bash.exe", "sh.exe"] {
+        let src = git_usr_bin.join(core_name);
+        if src.is_file() {
+            copy_if_stale(&src, &usr_bin.join(core_name))?;
+        }
     }
 
-    // Populate Git's usr/bin utilities (sed, awk, grep, coreutils, bash, sh, DLLs) via
-    // symlink (with hardlink/copy fallback) so every child in the tree shares the same msys-2.0.dll.
-    let marker = root.join(".git-usr-bin-source");
+    // Populate Git's usr/bin utilities (sed, awk, grep, coreutils, DLLs) via
+    // local copy for msys-*.dll and symlink (with hardlink/copy fallback) for utilities.
+    let marker = root.join(".git-usr-bin-source-v2");
     let src_tag = git_usr_bin.to_string_lossy().into_owned();
     let need_populate = std::fs::read_to_string(&marker).ok().as_deref() != Some(src_tag.as_str())
-        || !usr_bin.join("bash.exe").exists();
+        || !usr_bin.join("sed.exe").exists();
     if need_populate {
         for entry in std::fs::read_dir(&git_usr_bin)?.flatten() {
             let name = entry.file_name();
             let lower = name.to_string_lossy().to_ascii_lowercase();
-            if lower == "msys-2.0.dll" || lower == "plutil.exe" || lower == "plutil" {
+            if matches!(
+                lower.as_str(),
+                "msys-2.0.dll" | "bash.exe" | "sh.exe" | "plutil.exe" | "plutil"
+            ) {
                 continue;
             }
             let src = entry.path();
@@ -376,6 +391,10 @@ pub fn ensure_posix_root(x86sim_exe: &Path) -> Result<PosixRoot> {
                 continue;
             }
             let dst = usr_bin.join(&name);
+            if lower.ends_with(".dll") {
+                let _ = copy_if_stale(&src, &dst);
+                continue;
+            }
             if dst.symlink_metadata().is_ok() {
                 continue;
             }
