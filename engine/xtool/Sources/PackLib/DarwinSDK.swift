@@ -195,9 +195,16 @@ public struct DarwinSDK {
         var swiftCompiler = (toolset["swiftCompiler"] as? [String: Any]) ?? [:]
         var extraOptions = (swiftCompiler["extraCLIOptions"] as? [String]) ?? []
 
-        let installedSDKPath = installedBundle
+        let rawInstalledSDKPath = installedBundle
             .appendingPathComponent(sdkRootRel, isDirectory: true)
-            .standardizedFileURL.path
+            .standardizedFileURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+            ?? installedBundle.appendingPathComponent(sdkRootRel, isDirectory: true).standardizedFileURL.path
+        let installedSDKPath: String
+        #if os(Windows)
+        installedSDKPath = rawInstalledSDKPath.replacingOccurrences(of: "\\", with: "/")
+        #else
+        installedSDKPath = rawInstalledSDKPath
+        #endif
         if !hasClangLinkerFlag("-isysroot", in: extraOptions) {
             extraOptions += ["-Xclang-linker", "-isysroot", "-Xclang-linker", installedSDKPath]
         }

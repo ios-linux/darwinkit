@@ -47,6 +47,75 @@ def default_xcode_app() -> Path:
     return Path("/mnt/darwinkit/Xcode.app")
 
 
+def fix_windows_symlinks(root: Path) -> None:
+    """Repair file-typed NTFS symlinks pointing to directories created by bsdtar forward references.
+
+    bsdtar extracts tar entries sequentially; when a POSIX symlink appears before its target
+    directory is extracted, Windows creates a file-typed symlink, which later raises WinError 5
+    (ACCESS_DENIED) when opened as a directory by Swift/Python. Two passes handle chained links
+    (e.g. Headers -> Versions/Current/Headers where Current -> A).
+    """
+    if os.name != "nt":
+        return
+    fixed = 0
+    for _pass in range(2):
+        links: list[Path] = []
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dp = Path(dirpath)
+            for name in list(dirnames) + list(filenames):
+                p = dp / name
+                if os.path.islink(p):
+                    links.append(p)
+        changed_this_pass = 0
+        for link in links:
+            try:
+                raw_target = os.readlink(link)
+            except OSError:
+                continue
+            target_norm = raw_target.replace("\\", "/")
+            resolved = (link.parent / target_norm)
+            try:
+                is_dir = resolved.exists() and resolved.is_dir()
+            except OSError:
+                is_dir = False
+            if not is_dir:
+                continue
+            # Check if link is already usable as a directory (no WinError 5 on os.stat)
+            try:
+                st = os.stat(link)
+                import stat as _stat
+                if _stat.S_ISDIR(st.st_mode):
+                    continue
+            except OSError:
+                pass
+            try:
+                os.unlink(link)
+            except OSError:
+                try:
+                    os.rmdir(link)
+                except OSError:
+                    continue
+            win_target = target_norm.replace("/", "\\")
+            try:
+                os.symlink(win_target, link, target_is_directory=True)
+                fixed += 1
+                changed_this_pass += 1
+            except OSError:
+                # Non-Developer-Mode fallback: NTFS directory junction (requires absolute target)
+                subprocess.run(
+                    ["cmd", "/c", "mklink", "/J", str(link), str(resolved.resolve())],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+                fixed += 1
+                changed_this_pass += 1
+        if changed_this_pass == 0:
+            break
+    if fixed:
+        print(f"stage-xcode.py: repaired {fixed} Windows directory symlinks in {root}", file=sys.stderr)
+
+
 def main() -> int:
     xcode_app = Path(os.environ.get("XCODE_APP") or str(default_xcode_app()))
     root = xcode_app.parent
@@ -76,6 +145,7 @@ def main() -> int:
         res = subprocess.run([tar_exe, "--zstd", "-xf", str(sdk_tar), "-C", str(xcode_app)])
         if res.returncode != 0:
             sys.exit(f"stage-xcode.py: tar --zstd extraction failed with exit code {res.returncode}")
+        fix_windows_symlinks(xcode_app)
     else:
         subprocess.run(
             ["tar", "--warning=no-unknown-keyword", "--zstd", "-xf", str(sdk_tar), "-C", str(xcode_app)],

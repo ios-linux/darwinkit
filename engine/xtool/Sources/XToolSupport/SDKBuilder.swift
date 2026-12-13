@@ -1,6 +1,9 @@
 import XCLIUtils
 import Crypto
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 import Dependencies
 #if canImport(libunxip)
 import libunxip
@@ -651,6 +654,71 @@ struct SDKBuilder {
         }
     }
 
+    private static func normalizeWinPath(_ raw: String) -> String {
+        var s = raw
+        if s.count >= 3 && s.first == "/" {
+            let idx1 = s.index(after: s.startIndex)
+            let idx2 = s.index(after: idx1)
+            if s[idx2] == ":" {
+                s = String(s[idx1...])
+            }
+        }
+        return s.replacingOccurrences(of: "/", with: "\\")
+    }
+
+    private static func createSafeSymlink(at linkPath: String, target: String, isDirectory: Bool) throws {
+        #if os(Windows)
+        let fm = FileManager.default
+        let winLink = Self.normalizeWinPath(linkPath)
+        let winTarget = target.replacingOccurrences(of: "/", with: "\\")
+        let parentDir = URL(fileURLWithPath: winLink).deletingLastPathComponent()
+        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        var flags: DWORD = DWORD(SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)
+        if isDirectory {
+            flags |= DWORD(SYMBOLIC_LINK_FLAG_DIRECTORY)
+        }
+        let ok = winLink.withCString(encodedAs: UTF16.self) { lPtr in
+            winTarget.withCString(encodedAs: UTF16.self) { tPtr in
+                CreateSymbolicLinkW(lPtr, tPtr, flags) != 0
+            }
+        }
+        if ok { return }
+        // Non-Developer-Mode fallback: copy file or create NTFS directory junction when target exists.
+        let resolved = parentDir.appendingPathComponent(target.replacingOccurrences(of: "\\", with: "/")).standardizedFileURL
+        let resolvedWin = Self.normalizeWinPath(resolved.path)
+        if isDirectory && fm.fileExists(atPath: resolved.path) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "C:\\Windows\\System32\\cmd.exe")
+            p.arguments = ["/c", "mklink", "/J", winLink, resolvedWin]
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            try p.run()
+            p.waitUntilExit()
+            if p.terminationStatus == 0 { return }
+        } else if !isDirectory && fm.fileExists(atPath: resolved.path) {
+            try fm.copyItem(at: resolved, to: URL(fileURLWithPath: winLink))
+            return
+        }
+        throw Console.Error("Failed to create Windows symlink \(winLink) -> \(winTarget) (Win32 error \(GetLastError()))")
+        #else
+        try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: target)
+        #endif
+    }
+
+    #if os(Windows)
+    private static func isWindowsReparsePoint(_ url: URL) -> Bool {
+        let winPath = url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? Self.normalizeWinPath(url.path)
+        let attrs = winPath.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) != 0
+    }
+
+    private static func isWindowsDirectory(_ url: URL) -> Bool {
+        let winPath = url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? Self.normalizeWinPath(url.path)
+        let attrs = winPath.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0
+    }
+    #endif
+
     private static let expectedXcodeChildren = ["Info.plist", "version.plist", "Developer"]
 
     // swiftlint:disable:next cyclomatic_complexity function_body_length
@@ -736,11 +804,14 @@ struct SDKBuilder {
 
         var toDoDirs: [String] = ["Contents/Developer"]
         var count = 0
+        #if os(Windows)
+        var pendingSymlinks: [(src: URL, dst: URL, target: String)] = []
+        #endif
         while let next = toDoDirs.popLast() {
             try Task.checkCancellation()
 
             let url = appDir.appendingPathComponent(next)
-            let contents = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey])
+            let contents = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
             for child in contents {
                 let path = "\(next)/\(child.lastPathComponent)"
                 guard Self.isWanted(path[...]) else { continue }
@@ -761,9 +832,21 @@ struct SDKBuilder {
                 guard !insideDeveloper.isEmpty else { continue }
                 let dest = dev.appendingPathComponent(String(insideDeveloper))
 
-                if try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                #if os(Windows)
+                if Self.isWindowsReparsePoint(child) {
+                    if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: child.path) {
+                        pendingSymlinks.append((src: child, dst: dest, target: target))
+                        continue
+                    }
+                }
+                let childIsDir = Self.isWindowsDirectory(child)
+                #else
+                let childIsDir = (try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+                #endif
+
+                if childIsDir {
                     toDoDirs.append(path)
-                    try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
+                    try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
                 } else if mode.usesHardLinks {
                     // Installed SDKs retain Xcode.app developer dir, so avoid storing their developer files twice.
                     try FileManager.default.linkItem(at: child, to: dest)
@@ -773,6 +856,30 @@ struct SDKBuilder {
                 }
             }
         }
+
+        #if os(Windows)
+        // Create deferred symlinks in two passes after all real directories exist so Windows
+        // directory symlinks receive SYMBOLIC_LINK_FLAG_DIRECTORY cleanly (including chained links
+        // such as Headers -> Versions/Current/Headers where Current -> A).
+        var remaining = pendingSymlinks
+        for pass in 0..<2 {
+            var nextPass: [(src: URL, dst: URL, target: String)] = []
+            for item in remaining {
+                let normTarget = item.target.replacingOccurrences(of: "\\", with: "/")
+                let resolvedInDest = item.dst.deletingLastPathComponent().appendingPathComponent(normTarget)
+                let resolvedInSrc = item.src.deletingLastPathComponent().appendingPathComponent(normTarget)
+                let destExists = FileManager.default.fileExists(atPath: resolvedInDest.path)
+                if pass == 0 && !destExists {
+                    nextPass.append(item)
+                    continue
+                }
+                let isDir = Self.isWindowsDirectory(resolvedInDest) || Self.isWindowsDirectory(resolvedInSrc)
+                try Self.createSafeSymlink(at: item.dst.path, target: normTarget, isDirectory: isDir)
+            }
+            remaining = nextPass
+            if remaining.isEmpty { break }
+        }
+        #endif
 
         if wanted != nil {
             // otherwise the last log might say 99%
@@ -992,10 +1099,7 @@ struct SDKBuilder {
             if isWatch && !FileManager.default.fileExists(atPath: absTarget) { continue }
             guard !FileManager.default.fileExists(atPath: linkPath) &&
                 (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil else { continue }
-            try FileManager.default.createSymbolicLink(
-                atPath: linkPath,
-                withDestinationPath: "\(lib)/\(relTarget)"
-            )
+            try Self.createSafeSymlink(at: linkPath, target: "\(lib)/\(relTarget)", isDirectory: true)
         }
 
         // Symlink additional Developer/Library/Frameworks (such as Swift Testing cross-import
@@ -1006,10 +1110,7 @@ struct SDKBuilder {
                 let linkPath = "\(fwk)/\(entry)"
                 if !FileManager.default.fileExists(atPath: linkPath) &&
                     (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil {
-                    try FileManager.default.createSymbolicLink(
-                        atPath: linkPath,
-                        withDestinationPath: "\(lib)/Frameworks/\(entry)"
-                    )
+                    try Self.createSafeSymlink(at: linkPath, target: "\(lib)/Frameworks/\(entry)", isDirectory: true)
                 }
             }
         }
@@ -1019,10 +1120,7 @@ struct SDKBuilder {
                 let linkPath = "\(fwk)/\(entry)"
                 if !FileManager.default.fileExists(atPath: linkPath) &&
                     (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil {
-                    try FileManager.default.createSymbolicLink(
-                        atPath: linkPath,
-                        withDestinationPath: "\(lib)/PrivateFrameworks/\(entry)"
-                    )
+                    try Self.createSafeSymlink(at: linkPath, target: "\(lib)/PrivateFrameworks/\(entry)", isDirectory: true)
                 }
             }
         }
