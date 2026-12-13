@@ -147,21 +147,73 @@ fn find_arg_value(args: &[OsString], flag: &str) -> Option<OsString> {
     None
 }
 
-fn infer_platform_version(user_args: &[OsString]) -> Option<(String, String, String)> {
-    // Scan args for an Apple .sdk path (from -syslibroot, -L, -F, etc.) to infer
-    // (platform, min_os_version, sdk_version) when Windows swift-driver omits -platform_version.
-    let mut sdk_path: Option<PathBuf> = None;
+fn collect_effective_tokens(user_args: &[OsString]) -> Vec<String> {
+    let mut out = Vec::with_capacity(user_args.len());
     for a in user_args {
-        let s = a.to_string_lossy();
+        let s = a.to_string_lossy().into_owned();
+        if let Some(rsp) = s.strip_prefix('@') {
+            if let Ok(content) = fs::read_to_string(rsp) {
+                let mut cur = String::new();
+                let mut in_quote: Option<char> = None;
+                let mut chars = content.chars().peekable();
+                while let Some(c) = chars.next() {
+                    if let Some(q) = in_quote {
+                        if c == q {
+                            in_quote = None;
+                        } else if c == '\\' && q == '"' {
+                            match chars.peek().copied() {
+                                Some('"') => {
+                                    chars.next();
+                                    cur.push('"');
+                                }
+                                Some('\\') => {
+                                    chars.next();
+                                    cur.push('\\');
+                                }
+                                _ => cur.push('\\'),
+                            }
+                        } else {
+                            cur.push(c);
+                        }
+                    } else if c == '"' || c == '\'' {
+                        in_quote = Some(c);
+                    } else if c.is_whitespace() {
+                        if !cur.is_empty() {
+                            out.push(std::mem::take(&mut cur));
+                        }
+                    } else {
+                        cur.push(c);
+                    }
+                }
+                if !cur.is_empty() {
+                    out.push(cur);
+                }
+                continue;
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+fn infer_platform_version(tokens: &[String]) -> Option<(String, String, String)> {
+    // Scan args (including expanded @rsp files) for an Apple .sdk path (from -syslibroot, -L, -F, etc.)
+    // to infer (platform, min_os_version, sdk_version) when Windows swift-driver omits -platform_version.
+    let mut sdk_path: Option<PathBuf> = None;
+    for s in tokens {
         let trimmed = s
             .strip_prefix("-L")
             .or_else(|| s.strip_prefix("-F"))
-            .unwrap_or(&s);
-        if let Some(idx) = trimmed.find(".sdk") {
+            .unwrap_or(s);
+        let lower = trimmed.to_lowercase();
+        if let Some(idx) = lower.find(".sdk") {
             let candidate = PathBuf::from(&trimmed[..idx + 4]);
             if candidate.is_dir() {
                 sdk_path = Some(candidate);
                 break;
+            }
+            if sdk_path.is_none() {
+                sdk_path = Some(candidate);
             }
         }
     }
@@ -206,11 +258,18 @@ fn infer_platform_version(user_args: &[OsString]) -> Option<(String, String, Str
 }
 
 fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> ExitCode {
-    let relocatable = user_args.iter().any(|a| a == "-r");
+    let tokens = collect_effective_tokens(user_args);
+    let relocatable = tokens.iter().any(|a| a == "-r");
     if relocatable {
-        let filelist = find_arg_value(user_args, "-filelist");
-        let output = find_arg_value(user_args, "-o");
-        let dep_info = find_arg_value(user_args, "-dependency_info");
+        let find_tok = |flag: &str| -> Option<OsString> {
+            tokens
+                .windows(2)
+                .find(|w| w[0] == flag)
+                .map(|w| OsString::from(&w[1]))
+        };
+        let filelist = find_arg_value(user_args, "-filelist").or_else(|| find_tok("-filelist"));
+        let output = find_arg_value(user_args, "-o").or_else(|| find_tok("-o"));
+        let dep_info = find_arg_value(user_args, "-dependency_info").or_else(|| find_tok("-dependency_info"));
         let (Some(filelist), Some(output)) = (filelist, output) else {
             eprintln!("darwinkit-shim (ld64.lld -r): missing -filelist or -o");
             return ExitCode::from(2);
@@ -254,13 +313,11 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
                 base_dir.join("orig").join("ld64.lld")
             }
         });
-    let has_platform = user_args.iter().any(|a| {
-        let s = a.to_string_lossy();
-        s == "-platform_version"
-            || s.ends_with("_version_min")
-    });
+    let has_platform = tokens
+        .iter()
+        .any(|s| s == "-platform_version" || s.ends_with("_version_min"));
     if !has_platform {
-        if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(user_args) {
+        if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(&tokens) {
             let mut augmented: Vec<OsString> = Vec::with_capacity(user_args.len() + 4);
             augmented.push(OsString::from("-platform_version"));
             augmented.push(OsString::from(plat));
