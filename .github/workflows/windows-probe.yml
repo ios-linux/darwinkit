@@ -90,8 +90,6 @@ jobs:
             $hr = [WhpProbe]::WHvGetCapability(0, [ref]$val, 8, [ref]$written)
             Write-Host ("WHvGetCapability(HypervisorPresent): hr=0x{0:X8} val={1} written={2}" -f $hr, $val, $written)
           }
-          Get-WindowsFeature -Name Hyper-V, Containers -ErrorAction SilentlyContinue | Format-Table Name, InstallState
-          Get-WindowsOptionalFeature -Online -ErrorAction SilentlyContinue | Where-Object { $_.FeatureName -match 'Hypervisor|VirtualMachine|Linux|Containers' } | Format-Table FeatureName, State
 
       - name: Probe WSL2 zero-reboot readiness (direct C:\Program Files\WSL\wsl.exe)
         shell: pwsh
@@ -207,23 +205,27 @@ jobs:
 
             # 4. Python Win32 AF_UNIX check (verify whether CPython exposes socket.AF_UNIX + test ctypes ws2_32 AF_UNIX)
             $pyAfUnix = @(
-              'import ctypes, os, socket, sys'
-              'print(f"PYTHON={sys.version.split()[0]} HAS_SOCKET_AF_UNIX={hasattr(socket, \"AF_UNIX\")}")'
+              'import ctypes, socket, sys'
+              "print('PYTHON=' + sys.version.split()[0] + ' HAS_SOCKET_AF_UNIX=' + str(hasattr(socket, 'AF_UNIX')))"
               'ws2 = ctypes.WinDLL("ws2_32")'
               'class WSADATA(ctypes.Structure):'
               '    _fields_ = [("raw", ctypes.c_byte * 408)]'
               'wsa = WSADATA()'
               'assert ws2.WSAStartup(0x0202, ctypes.byref(wsa)) == 0'
-              's = ws2.socket(1, 1, 0) # AF_UNIX=1, SOCK_STREAM=1'
-              'print(f"WIN32_WS2_AF_UNIX_SOCKET={s}")'
+              's = ws2.socket(1, 1, 0)'
+              "print('WIN32_WS2_AF_UNIX_SOCKET=' + str(s))"
               'assert s != -1 and s != 0xFFFFFFFFFFFFFFFF'
               'ws2.closesocket(s)'
               'ws2.WSACleanup()'
               'print("AF_UNIX_PROBE=OK")'
             ) -join "`n"
             & python -c $pyAfUnix
+            if ($LASTEXITCODE -ne 0) { exit 1 }
 
             # 5. Shadow MSYS2/Git-Bash root + etc/fstab /usr/libexec & /usr/bin real filesystem probe
+            # All MSYS2 exes in one process tree must load the SAME msys-2.0.dll instance;
+            # staging symlinks (or copies) of Git\usr\bin\*.exe + *.dll into posix-root\usr\bin keeps one msys-2.0.dll
+            # anchored at posix-root so `/` resolves to posix-root and etc/fstab mounts /usr/libexec cleanly.
             $gitUsrBin = 'C:\Program Files\Git\usr\bin'
             $shadow = Join-Path $base 'posix-root'
             $shadowBin = Join-Path $shadow 'usr\bin'
@@ -231,20 +233,21 @@ jobs:
             $shadowTmp = Join-Path $shadow 'tmp'
             $shimsLibexec = Join-Path $base 'shims-libexec'
             New-Item -ItemType Directory -Force -Path $shadowBin, $shadowEtc, $shadowTmp, $shimsLibexec | Out-Null
-            foreach ($f in @('msys-2.0.dll', 'msys-intl-8.dll', 'msys-iconv-2.dll', 'msys-readline8.dll', 'msys-ncursesw6.dll', 'msys-gcc_s-seh-1.dll', 'sh.exe', 'bash.exe')) {
-              $src = Join-Path $gitUsrBin $f
-              if (Test-Path $src) { Copy-Item $src (Join-Path $shadowBin $f) }
+            # Copy msys-2.0.dll so it is anchored in $shadowBin; symlink all other files from Git\usr\bin
+            Copy-Item (Join-Path $gitUsrBin 'msys-2.0.dll') (Join-Path $shadowBin 'msys-2.0.dll')
+            foreach ($item in (Get-ChildItem -Path $gitUsrBin -File)) {
+              if ($item.Name -ieq 'msys-2.0.dll') { continue }
+              $dst = Join-Path $shadowBin $item.Name
+              New-Item -ItemType SymbolicLink -Path $dst -Target $item.FullName | Out-Null
             }
             # Put real PE executables as /usr/libexec/PlistBuddy.exe and /usr/bin/plutil.exe
             Copy-Item "$env:SystemRoot\System32\whoami.exe" (Join-Path $shimsLibexec 'PlistBuddy.exe')
             Copy-Item "$env:SystemRoot\System32\whoami.exe" (Join-Path $shadowBin 'plutil.exe')
-            # MSYS2 fstab requires spaces in Windows paths to be escaped as \040
             $fstabDir = $shimsLibexec.Replace('\', '/').Replace(' ', '\040')
-            $gitBinFwd = $gitUsrBin.Replace('\', '/').Replace(' ', '\040')
-            Set-Content -NoNewline -Encoding ASCII -Path (Join-Path $shadowEtc 'fstab') -Value "$fstabDir /usr/libexec ntfs binary,noacl,posix=0 0 0`n$gitBinFwd /usr/local/gitbin ntfs binary,noacl,posix=0 0 0`n"
+            Set-Content -NoNewline -Encoding ASCII -Path (Join-Path $shadowEtc 'fstab') -Value "$fstabDir /usr/libexec ntfs binary,noacl,posix=0 0 0`n"
             $shExe = Join-Path $shadowBin 'sh.exe'
             $env:MSYS2_ARG_CONV_EXCL = '*'
-            & $shExe -c 'export PATH="/usr/bin:/usr/local/gitbin:$PATH"; [ -x /usr/libexec/PlistBuddy ] && [ -x /usr/bin/plutil ] && /usr/libexec/PlistBuddy && /usr/bin/plutil && sed --version | head -n 1 && echo FSTAB_SHIM_OK'
+            & $shExe -c 'export PATH="/usr/bin:$PATH"; [ -x /usr/libexec/PlistBuddy ] && [ -x /usr/bin/plutil ] && /usr/libexec/PlistBuddy && /usr/bin/plutil && sed --version | head -n 1 && echo FSTAB_SHIM_OK' 2>&1
             Write-Host "FSTAB_SHIM_RC=$LASTEXITCODE"
             if ($LASTEXITCODE -ne 0) { exit 1 }
           } finally {
