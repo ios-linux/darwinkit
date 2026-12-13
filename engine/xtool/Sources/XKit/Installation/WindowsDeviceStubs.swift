@@ -70,5 +70,9 @@ public actor IntegratedInstaller {
     ) async throws {
         throw Error.unsupportedOnWindows
     }
+
+    public func signInPlace(app: URL) async throws {
+        throw Error.unsupportedOnWindows
+    }
 }
 #endif

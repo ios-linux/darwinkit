@@ -608,8 +608,8 @@ struct SDKBuilder {
     private func installMacros(in output: URL) async throws {
         #if os(Windows)
         // Upstream OpenAppleMacrosServer releases are Linux ELF binaries; skip unless a Windows override is supplied.
-        let pluginsDir = output.appendingPathComponent("OpenAppleMacrosPlugins")
-        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
+        let winPluginsDir = output.appendingPathComponent("OpenAppleMacrosPlugins")
+        try FileManager.default.createDirectory(at: winPluginsDir, withIntermediateDirectories: true)
         guard ProcessInfo.processInfo.environment["XTL_OAM_TARBALL"] != nil else {
             return
         }
@@ -640,7 +640,7 @@ struct SDKBuilder {
         try FileManager.default.removeItem(at: macrosDir)
 
         let pluginsDir = output.appendingPathComponent("OpenAppleMacrosPlugins")
-        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
         // create a lib*.so file for each macro 'library' that we support.
         // the files are stubs (empty) because we just need them to convince swiftc that
         // yes we can handle said modules. the actual logic lives in the OpenAppleMacros
