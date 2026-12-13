@@ -1235,7 +1235,7 @@ mod tests {
             assert_eq!(undated(std::fs::read_to_string(gen.join(f)).unwrap()), undated(std::fs::read_to_string(golden.join("gen").join(f)).unwrap()), "{f}");
         }
         let (_, models, _) = load_input(src.to_str().unwrap()).ok().unwrap();
-        let notes = std::fs::read_to_string(fixtures().join("compile.stderr")).unwrap();
+        let notes = std::fs::read_to_string(fixtures().join("compile.stderr")).unwrap().replace("\r\n", "\n");
         for m in &models {
             assert!(notes.contains(&format!("Model {} version checksum: {}\n", m.name, checksum(m).ok().unwrap())), "{}", m.name);
         }

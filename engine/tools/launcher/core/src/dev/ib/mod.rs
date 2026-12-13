@@ -386,7 +386,7 @@ pub fn link_storyboards(out: &str, sources: &[String]) -> std::io::Result<()> {
     for src in sources {
         let parent = absolute(src).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let dest_dir = if parent.ends_with(".lproj") { Path::new(out).join(parent) } else { PathBuf::from(out) };
-        let base = if src.ends_with('/') { "" } else { src.rsplit('/').next().unwrap_or("") };
+        let base = if src.ends_with('/') || src.ends_with('\\') { "" } else { src.rsplit(['/', '\\']).next().unwrap_or("") };
         std::fs::create_dir_all(&dest_dir)?;
         copy_tree(Path::new(src), &dest_dir.join(base))?;
     }

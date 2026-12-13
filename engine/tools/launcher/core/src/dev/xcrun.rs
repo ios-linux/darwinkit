@@ -112,8 +112,13 @@ fn platform_of(sdk: &str) -> Option<(&'static str, &'static str)> {
     PLATFORMS.iter().find(|p| sdk.starts_with(p.0)).map(|p| (p.1, p.2))
 }
 
+fn join_slash(base: &Path, rel: &str) -> PathBuf {
+    let b = base.to_string_lossy().replace('\\', "/");
+    PathBuf::from(format!("{}/{}", b.trim_end_matches('/'), rel.trim_start_matches('/')))
+}
+
 fn sdk_path(bundle: &Path, plat: &str) -> PathBuf {
-    bundle.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs/{plat}.sdk"))
+    join_slash(bundle, &format!("Developer/Platforms/{plat}.platform/Developer/SDKs/{plat}.sdk"))
 }
 
 fn exec_do(d: Do) -> Result<i32> {
@@ -189,7 +194,7 @@ fn general(args: &[String], l: &dyn Look) -> Do {
     let path_of = |sdk: &str| sdk_path(&bundle, platform_of(sdk).map_or("iPhoneOS", |p| p.0));
     // inside a build (Xcode sets SDKROOT to the SDK's path or name) xcrun follows it
     let mut sdk = match l.env("SDKROOT") {
-        Some(r) if r.starts_with('/') => {
+        Some(r) if r.starts_with('/') || r.contains('/') || r.contains('\\') => {
             let b = Path::new(&r).file_name().map(|f| f.to_string_lossy().trim_end_matches(".sdk").to_lowercase()).unwrap_or_default();
             b.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string()
         }
@@ -359,14 +364,14 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
                 }
             }
             "--show-sdk-path" => return Do::Out(sdk_path(&b, plat(&sdk)).display().to_string(), 0),
-            "--show-sdk-platform-path" => return Do::Out(b.join(format!("Developer/Platforms/{}.platform", plat(&sdk))).display().to_string(), 0),
+            "--show-sdk-platform-path" => return Do::Out(join_slash(&b, &format!("Developer/Platforms/{}.platform", plat(&sdk))).display().to_string(), 0),
             "--show-sdk-version" => return version(plat(&sdk)),
             _ => break,
         }
     }
     let Some((tool, rest)) = args.get(i..).unwrap_or_default().split_first() else { return Do::Err("usage: xcrun [-sdk SDK] tool [args]".into(), 64) };
-    let dev = b.join("Developer/Platforms/iPhoneOS.platform/Developer/usr/bin");
-    let toolset = b.join("toolset/bin");
+    let dev = join_slash(&b, "Developer/Platforms/iPhoneOS.platform/Developer/usr/bin");
+    let toolset = join_slash(&b, "toolset/bin");
     match tool.as_str() {
         "actool" | "ibtool" => {
             // Xcode's ibtool takes the SDK's path; ours knows the platform from --target-device
@@ -380,9 +385,9 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
                 }
             }
             if a.iter().any(|x| x == "xml1") {
-                Do::Xml1(dev.join(tool), a)
+                Do::Xml1(join_slash(&dev, tool), a)
             } else {
-                Do::Exec(dev.join(tool), a)
+                Do::Exec(join_slash(&dev, tool), a)
             }
         }
         "clang" | "clang++" | "cc" | "c++" => {
@@ -413,14 +418,14 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
                 out.splice(0..0, ["-target".to_string(), format!("{}-apple-{os}{ver}{env}", arch.as_deref().unwrap_or("arm64"))]);
             }
             let cc = if matches!(tool.as_str(), "clang++" | "c++") { "clang++" } else { "clang" };
-            let mut a = vec!["-fuse-ld=lld".to_string(), format!("--ld-path={}", toolset.join("ld64.lld").display()), "-Wno-unused-command-line-argument".into()];
+            let mut a = vec!["-fuse-ld=lld".to_string(), format!("--ld-path={}", join_slash(&toolset, "ld64.lld").display()), "-Wno-unused-command-line-argument".into()];
             a.extend(out);
             Do::Exec(cc.into(), a)
         }
         "install_name_tool" | "lipo" | "strip" | "otool" | "nm" | "objdump" | "size" => Do::Exec(format!("llvm-{}", tool.replace('_', "-")).into(), rest.to_vec()),
         "libtool" => Do::Exec("llvm-libtool-darwin".into(), rest.to_vec()),
-        "dsymutil" => Do::Exec(toolset.join("dsymutil"), rest.to_vec()),
-        "ld" => Do::Exec(toolset.join("ld64.lld"), rest.to_vec()),
+        "dsymutil" => Do::Exec(join_slash(&toolset, "dsymutil"), rest.to_vec()),
+        "ld" => Do::Exec(join_slash(&toolset, "ld64.lld"), rest.to_vec()),
         "codesign" | "derq" => Do::Tool(if tool == "derq" { "derq" } else { "codesign" }, rest.to_vec()),
         "mdimport" => Do::Status(0),
         "simctl" if rest.first().is_some_and(|r| r == "list") => {
@@ -439,7 +444,7 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
             }
         }
         "simctl" => Do::Err(format!("xcrun (linux): simctl {}: use x86sim (install, launch)", rest.join(" ")), 72),
-        "momc" | "xcstringstool" => Do::Exec(dev.join(tool), rest.to_vec()),
+        "momc" | "xcstringstool" => Do::Exec(join_slash(&dev, tool), rest.to_vec()),
         t => Do::Err(format!("xcrun (linux): no {t}"), 72),
     }
 }

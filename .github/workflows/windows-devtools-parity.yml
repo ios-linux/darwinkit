@@ -178,6 +178,7 @@ jobs:
             $txt = Get-Content -Raw -Encoding UTF8 $ext
             $patched = $txt.Replace('#if !os(Linux) && !os(Android)', '#if !os(Linux) && !os(Android) && !os(Windows)')
             if ($patched -ne $txt) {
+              (Get-Item $ext).IsReadOnly = $false
               [System.IO.File]::WriteAllText($ext, $patched, [System.Text.UTF8Encoding]::new($false))
               Write-Host "Patched xtool-core SharedExtensions.swift for Windows"
             }

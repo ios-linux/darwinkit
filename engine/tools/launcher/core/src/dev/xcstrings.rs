@@ -790,7 +790,14 @@ mod tests {
                 if e.path().is_dir() {
                     stack.push(e.path());
                 } else {
-                    out.insert(e.path().strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap());
+                    let rel = e.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                let mut bytes = std::fs::read(e.path()).unwrap();
+                if cfg!(windows) && !bytes.starts_with(b"bplist") && !bytes.starts_with(&[0xFF, 0xFE]) && !bytes.starts_with(&[0xFE, 0xFF]) {
+                    if let Ok(s) = std::str::from_utf8(&bytes) {
+                        bytes = s.replace("\r\n", "\n").into_bytes();
+                    }
+                }
+                out.insert(rel, bytes);
                 }
             }
         }
@@ -817,7 +824,7 @@ mod tests {
             let mut diags = vec![];
             compile_tables(&read_json(s).ok().unwrap(), &[], &mut diags).ok().unwrap();
             let text: String = diags.iter().map(|(k, m)| format!("xcstrings/{name}.xcstrings: {k}: {m}\n")).collect();
-            assert_eq!(text, std::fs::read_to_string(golden.join("compile.stderr")).unwrap(), "{name}");
+            assert_eq!(text, std::fs::read_to_string(golden.join("compile.stderr")).unwrap().replace("\r\n", "\n"), "{name}");
         }
         let _ = std::fs::remove_dir_all(&out);
     }
