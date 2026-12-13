@@ -218,12 +218,26 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: w2-rust-devtools-windows-x86_64
-          path: D:\dk-w2\bin
+          path: D:\dk-w2\dl-rust
 
       - uses: actions/download-artifact@v4
         with:
           name: w2-swift-tools-windows-x86_64
-          path: D:\dk-w2\bin
+          path: D:\dk-w2\dl-swift
+
+      - name: Stage flat Windows tool bin directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\dk-w2\bin | Out-Null
+          Get-ChildItem -Path D:\dk-w2\dl-rust, D:\dk-w2\dl-swift -Recurse -Filter '*.exe' | ForEach-Object {
+            Copy-Item -Force $_.FullName (Join-Path 'D:\dk-w2\bin' $_.Name)
+          }
+          foreach ($tool in @('x86sim.exe', 'darwinkit-shim.exe', 'darwinkit-pkgtools.exe', 'actool.exe', 'xtool.exe')) {
+            $p = Join-Path 'D:\dk-w2\bin' $tool
+            if (-not (Test-Path $p)) { throw "Missing required Windows binary: $p" }
+          }
+          Get-ChildItem D:\dk-w2\bin | Format-Table Name, Length -AutoSize
 
       - uses: ./actions/setup-toolchain
         with:
@@ -282,10 +296,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $xcodeApp = Get-ChildItem -Path D:\dk-w2\xcode-stage -Directory -Filter '*.app' | Select-Object -First 1
-          if (-not $xcodeApp) { $xcodeApp = Get-Item D:\dk-w2\xcode-stage }
-          Write-Host "Installing slim Darwin SDK from $($xcodeApp.FullName)"
-          & D:\dk-w2\bin\xtool.exe sdk install --slim $xcodeApp.FullName
+          $xcodePath = $env:XCODE_APP
+          if (-not $xcodePath -or -not (Test-Path $xcodePath)) {
+            $xcodeApp = Get-ChildItem -Path D:\dk-w2\xcode-stage -Directory -Filter '*.app' | Select-Object -First 1
+            $xcodePath = if ($xcodeApp) { $xcodeApp.FullName } else { 'D:\dk-w2\xcode-stage' }
+          }
+          Write-Host "Installing slim Darwin SDK from $xcodePath"
+          & D:\dk-w2\bin\xtool.exe sdk install --slim $xcodePath
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $bundle = 'D:\dk-w2\config\swiftpm\swift-sdks\darwin.artifactbundle'
           if (-not (Test-Path (Join-Path $bundle 'swift-sdk.json'))) {
@@ -437,8 +454,8 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          & python scripts/apple-inputs/cleanup.py D:\dk-w2\xcode-stage D:\dk-w2\config D:\dk-w2\dd D:\dk-w2\hello-out
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk-w2\xcode-stage, D:\dk-w2\config, D:\dk-w2\dd, D:\dk-w2\hello-out
+          & python scripts/apple-inputs/cleanup.py D:\dk-w2\xcode-stage D:\dk-w2\config D:\dk-w2\dd D:\dk-w2\hello-out D:\dk
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk-w2\xcode-stage, D:\dk-w2\config, D:\dk-w2\dd, D:\dk-w2\hello-out, D:\dk
 
   linux-non-regression:
     name: Linux non-regression — launcher core, shim & policy checks (ubuntu-24.04)
