@@ -25,6 +25,7 @@ use std::process::{Command, ExitCode, Stdio};
 enum Mode {
     Passthrough,
     Ld64Lld,
+    ClangDarwin,
     BitcodeStrip,
 }
 
@@ -63,6 +64,7 @@ fn parse_shim_config(text: &str) -> Result<ShimConfig, String> {
                 cfg.mode = match v.trim() {
                     "passthrough" => Mode::Passthrough,
                     "ld64_lld" => Mode::Ld64Lld,
+                    "clang_darwin" => Mode::ClangDarwin,
                     "bitcode_strip" => Mode::BitcodeStrip,
                     other => return Err(format!("unknown shim mode: {other}")),
                 };
@@ -166,22 +168,18 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
             );
             return ExitCode::from(127);
         };
-        let mut cmd = Command::new(&librarian);
-        cmd.arg("-static").arg("-filelist").arg(&filelist);
+        let mut lib_args: Vec<OsString> = vec![
+            OsString::from("-static"),
+            OsString::from("-filelist"),
+            filelist,
+        ];
         if let Some(d) = dep_info {
-            cmd.arg("-dependency_info").arg(d);
+            lib_args.push(OsString::from("-dependency_info"));
+            lib_args.push(d);
         }
-        cmd.arg("-o").arg(&output);
-        for (k, v) in &cfg.envs {
-            cmd.env(k, v);
-        }
-        return match cmd.status() {
-            Ok(s) => ExitCode::from(s.code().unwrap_or(1).clamp(0, 255) as u8),
-            Err(e) => {
-                eprintln!("darwinkit-shim: failed to exec {}: {e}", librarian.display());
-                ExitCode::from(127)
-            }
-        };
+        lib_args.push(OsString::from("-o"));
+        lib_args.push(output);
+        return run_child(&librarian, &[], &lib_args, &cfg.envs);
     }
 
     let target = cfg
@@ -197,6 +195,32 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
             }
         });
     run_child(&target, &cfg.args, user_args, &cfg.envs)
+}
+
+fn run_clang_darwin(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> ExitCode {
+    let Some(ref raw_target) = cfg.target else {
+        eprintln!("darwinkit-shim (clang_darwin): missing target=");
+        return ExitCode::from(2);
+    };
+    let target = resolve_target(base_dir, raw_target);
+    let ld_exe = {
+        let exe = base_dir.join("ld64.lld.exe");
+        if exe.is_file() {
+            exe
+        } else {
+            base_dir.join("ld64.lld")
+        }
+    };
+    let ld_path_arg = format!("--ld-path={}", ld_exe.display());
+    let mut rewritten: Vec<OsString> = Vec::with_capacity(user_args.len() + 1);
+    for a in user_args {
+        if a == "-fuse-ld=lld" {
+            rewritten.push(OsString::from(&ld_path_arg));
+        } else {
+            rewritten.push(a.clone());
+        }
+    }
+    run_child(&target, &cfg.args, &rewritten, &cfg.envs)
 }
 
 fn run_bitcode_strip(user_args: &[OsString]) -> ExitCode {
@@ -350,6 +374,7 @@ fn main() -> ExitCode {
         return match cfg.mode {
             Mode::BitcodeStrip => run_bitcode_strip(&user_args),
             Mode::Ld64Lld => run_ld64_lld(base_dir, &cfg, &user_args),
+            Mode::ClangDarwin => run_clang_darwin(base_dir, &cfg, &user_args),
             Mode::Passthrough => {
                 let Some(ref raw_target) = cfg.target else {
                     eprintln!("darwinkit-shim: {} missing target=", sidecar.display());

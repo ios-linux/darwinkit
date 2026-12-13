@@ -101,9 +101,10 @@ fn is_ar_op_flag(s: &str) -> bool {
             .all(|b| matches!(b, b'r' | b'c' | b's' | b'u' | b'v' | b'q' | b'S' | b'D' | b'T'))
 }
 
-fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>, bool)> {
+fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>, Option<PathBuf>, bool)> {
     let mut output: Option<PathBuf> = None;
     let mut inputs: Vec<PathBuf> = Vec::new();
+    let mut dep_info: Option<PathBuf> = None;
     let mut i = 0;
 
     // Support POSIX/GNU `ar` invocation style used by SwiftPM native build system:
@@ -115,7 +116,7 @@ fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>,
                 inputs.push(PathBuf::from(p));
             }
         }
-        return Ok((output, inputs, false));
+        return Ok((output, inputs, None, false));
     }
 
     while i < args.len() {
@@ -158,11 +159,17 @@ fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>,
                     }
                 }
             }
-            "-arch_only" | "-syslibroot" | "-dependency_info" => {
+            "-dependency_info" => {
+                i += 1;
+                if let Some(p) = args.get(i) {
+                    dep_info = Some(PathBuf::from(p));
+                }
+            }
+            "-arch_only" | "-syslibroot" => {
                 i += 1; // skip value
             }
             "-V" | "--version" => {
-                return Ok((None, Vec::new(), true));
+                return Ok((None, Vec::new(), None, true));
             }
             flag if flag.starts_with('-') => {
                 // Ignore benign Apple libtool flags like -L...
@@ -171,12 +178,32 @@ fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>,
         }
         i += 1;
     }
-    Ok((output, inputs, false))
+    Ok((output, inputs, dep_info, false))
+}
+
+fn write_darwin_dependency_info(dep_path: &Path, inputs: &[PathBuf], output: &Path) -> Result<()> {
+    if let Some(parent) = dep_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let mut buf = Vec::new();
+    // Apple ld64 dependency_info format: opcode (u8) + NUL-terminated UTF-8 path.
+    // 0x00 = version, 0x10 = input file, 0x40 = output file.
+    buf.push(0x00);
+    buf.extend_from_slice(b"darwinkit-libtool\0");
+    for inp in inputs {
+        buf.push(0x10);
+        buf.extend_from_slice(inp.to_string_lossy().as_bytes());
+        buf.push(0x00);
+    }
+    buf.push(0x40);
+    buf.extend_from_slice(output.to_string_lossy().as_bytes());
+    buf.push(0x00);
+    fs::write(dep_path, buf).with_context(|| format!("libtool: writing {}", dep_path.display()))
 }
 
 pub fn run_libtool(raw_args: &[String]) -> Result<()> {
     let args = expand_response_files(raw_args)?;
-    let (output, inputs, show_version) = parse_libtool_args(&args)?;
+    let (output, inputs, dep_info, show_version) = parse_libtool_args(&args)?;
     if show_version {
         println!("darwinkit-pkgtools libtool (llvm-ar --format=darwin wrapper)");
         return Ok(());
@@ -258,6 +285,9 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
             res.status
         );
     }
+    if let Some(dep_path) = dep_info {
+        write_darwin_dependency_info(&dep_path, &inputs, &out)?;
+    }
     Ok(())
 }
 
@@ -267,7 +297,7 @@ mod tests {
 
     #[test]
     fn parses_darwin_ar_and_msvc_styles() {
-        let (o1, i1, _) = parse_libtool_args(&[
+        let (o1, i1, _, _) = parse_libtool_args(&[
             "-static".into(),
             "-o".into(),
             "out.a".into(),
@@ -278,7 +308,7 @@ mod tests {
         assert_eq!(o1, Some(PathBuf::from("out.a")));
         assert_eq!(i1, vec![PathBuf::from("a.o"), PathBuf::from("b.o")]);
 
-        let (o2, i2, _) = parse_libtool_args(&[
+        let (o2, i2, _, _) = parse_libtool_args(&[
             "crs".into(),
             "libCounterModel.a".into(),
             r"D:\a\build\Counter.swift.o".into(),
@@ -287,7 +317,7 @@ mod tests {
         assert_eq!(o2, Some(PathBuf::from("libCounterModel.a")));
         assert_eq!(i2, vec![PathBuf::from(r"D:\a\build\Counter.swift.o")]);
 
-        let (o3, i3, _) = parse_libtool_args(&[
+        let (o3, i3, _, _) = parse_libtool_args(&[
             "/NOLOGO".into(),
             "/OUT:libFoo.a".into(),
             "foo.o".into(),

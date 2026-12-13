@@ -86,6 +86,11 @@ public struct BuildSettings: Sendable {
                 "--toolset", toolsetSWBPath,
             ]
             #if os(Windows)
+            self.sdkOptions += [
+                "-Xswiftc", "-Xclang-linker", "-Xswiftc", "--ld-path=\(toolsetBinPath)\\ld64.lld.exe",
+            ]
+            #endif
+            #if os(Windows)
             let pathSep = ";"
             let hostEnv = ProcessInfo.processInfo.environment
             let pathEntry = hostEnv.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }

@@ -148,15 +148,25 @@ struct SDKBuilder {
         #if os(Windows)
         let linkerBin = "ld64.lld.exe"
         let librarianBin = "llvm-lib.exe"
+        let ccBlock = """
+            "cCompiler": {
+                "path": "clang-darwin.exe"
+            },
+            "cxxCompiler": {
+                "path": "clang-darwin.exe"
+            },
+        """
         #else
         let linkerBin = "ld64.lld"
         let librarianBin = "llvm-lib"
+        let ccBlock = ""
         #endif
 
         try """
         {
             "schemaVersion": "1.0",
             "rootPath": "toolset/bin",
+            \(ccBlock)
             "linker": {
                 "path": "\(linkerBin)"
             },
@@ -183,6 +193,7 @@ struct SDKBuilder {
         {
             "schemaVersion": "1.0",
             "rootPath": "toolset/bin",
+            \(ccBlock)
             "linker": {
                 "path": "\(linkerBin)"
             },
@@ -541,6 +552,7 @@ struct SDKBuilder {
         }
 
         let shimSrc = Self.findWindowsFile(names: ["darwinkit-shim.exe"], envVars: ["DARWINKIT_SHIM_EXE"], environment: env)
+        let clangSrc = Self.findWindowsFile(names: ["clang.exe"], envVars: ["DARWINKIT_CLANG"], extraDirs: llvmDirs, environment: env)
         if shimSrc != nil {
             try Self.writeWindowsPEShim(
                 at: binDir.appendingPathComponent("ld64.lld.exe"),
@@ -548,6 +560,16 @@ struct SDKBuilder {
                 target: #"orig\ld64.lld.exe"#,
                 shimSource: shimSrc
             )
+            if let clangSrc {
+                let clangPath = clangSrc.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                    ?? Self.normalizeWinPath(clangSrc.path)
+                try Self.writeWindowsPEShim(
+                    at: binDir.appendingPathComponent("clang-darwin.exe"),
+                    mode: "clang_darwin",
+                    target: clangPath,
+                    shimSource: shimSrc
+                )
+            }
             try Self.writeWindowsPEShim(
                 at: binDir.appendingPathComponent("bitcode_strip.exe"),
                 mode: "bitcode_strip",
