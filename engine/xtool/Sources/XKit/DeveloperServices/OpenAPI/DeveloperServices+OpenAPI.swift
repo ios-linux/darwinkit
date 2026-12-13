@@ -2,7 +2,9 @@ import Foundation
 import DeveloperAPI
 import HTTPTypes
 import OpenAPIRuntime
+#if canImport(OpenAPIURLSession)
 import OpenAPIURLSession
+#endif
 import Dependencies
 
 extension DeveloperAPIClient {

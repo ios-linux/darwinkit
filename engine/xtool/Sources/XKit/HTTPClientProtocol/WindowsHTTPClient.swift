@@ -11,7 +11,7 @@ extension HTTPClientDependencyKey: DependencyKey {
     public static let liveValue: HTTPClientProtocol = WindowsHTTPClient()
 }
 
-private struct WindowsHTTPClient: HTTPClientProtocol, ClientTransport {
+private struct WindowsHTTPClient: HTTPClientProtocol, ClientTransport, @unchecked Sendable {
     private let session: URLSession
 
     init() {
