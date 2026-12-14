@@ -331,11 +331,35 @@ jobs:
             & $wsl -d darwinkit-runtime -u darwinkit -- sh -c 'ps aux; cat /var/lib/darwinkit/cache/launcher-boot-device-a64-ci-dev.log 2>/dev/null || true; cat /var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log 2>/dev/null || true'
             exit $startRc
           }
-          & $x86sim --phone ci-dev wait home 300
+          & $x86sim --phone ci-dev wait home 240
           $waitRc = $LASTEXITCODE
           if ($waitRc -ne 0) {
-            Write-Host "=== x86sim wait home failed (rc=$waitRc), dumping guest boot/mtlvk/proc logs ==="
-            & $wsl -d darwinkit-runtime -u darwinkit -- sh -c 'free -m; ps aux; echo "=== boot.log ==="; cat /var/lib/darwinkit/cache/launcher-boot-device-a64-ci-dev.log 2>/dev/null || true; echo "=== mtlvk.log ==="; cat /var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log 2>/dev/null || true; echo "=== launchd.log ==="; tail -n 80 /var/lib/darwinkit/data/var/run-a64-ci-dev/launchd.log 2>/dev/null || true'
+            Write-Host "=== x86sim wait home failed (rc=$waitRc), dumping guest boot/mtlvk/job/thread diagnostics ==="
+            & $wsl -d darwinkit-runtime -u darwinkit -- bash -c '
+              free -m; df -h / /tmp /dev/shm 2>/dev/null || true
+              echo "max_map_count=$(cat /proc/sys/vm/max_map_count 2>/dev/null) nofile=$(ulimit -n) hard=$(ulimit -Hn)"
+              ls -la /tmp/x86sim-1000 /dev/shm 2>/dev/null || true
+              echo "=== sim.env ==="; cat /var/lib/darwinkit/data/var/device-a64-ci-dev/sim.env 2>/dev/null || true
+              echo "=== data/var/log files ==="; ls -la /var/lib/darwinkit/data/var/device-a64-ci-dev/data/var/log/ 2>/dev/null || true
+              for f in /var/lib/darwinkit/data/var/device-a64-ci-dev/data/var/log/*; do
+                [ -s "$f" ] || continue
+                case "$(basename "$f")" in
+                  *backboard*|*SpringBoard*|*metal*|*iosurface*|*indigo*|*simfb*|*CoreSimulator*|*Poster*)
+                    echo "=== LOG $(basename "$f") ==="; tail -n 40 "$f" 2>/dev/null || true ;;
+                esac
+              done
+              echo "=== mtlvk.log ==="; cat /var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log 2>/dev/null || true
+              echo "=== wchan/syscall for backboardd, SpringBoard, metalhostd, mtlvk ==="
+              for pat in backboardd SpringBoard metalhostd mtlvk; do
+                for pid in $(pgrep -f "$pat" 2>/dev/null | head -n 2); do
+                  echo "--- $pat pid=$pid ---"
+                  for t in /proc/$pid/task/*; do
+                    [ -d "$t" ] || continue
+                    printf "  tid=%s comm=%s wchan=%s sc=%s\n" "$(basename "$t")" "$(cat "$t/comm" 2>/dev/null)" "$(cat "$t/wchan" 2>/dev/null)" "$(cut -d" " -f1-3 "$t/syscall" 2>/dev/null)"
+                  done
+                done
+              done
+            '
             exit $waitRc
           }
           $elapsed = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
