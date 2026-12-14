@@ -20,7 +20,7 @@ mkdir -p "$ROOTFS"
 
 echo "== Creating minimal Ubuntu 24.04 base rootfs via debootstrap"
 sudo debootstrap --variant=minbase --components=main,universe \
-  --include=ca-certificates,curl,iproute2,libvulkan1,mesa-vulkan-drivers,libssl3t64,libzstd1,libstdc++6,libgcc-s1,libglib2.0-0t64,libexpat1,libxml2,libsqlite3-0,liblzma5,zlib1g,libelf1t64,libdrm2,libx11-6,libxcb1,libxext6,libudev1,libegl1,libegl-mesa0,libgbm1,libgl1,libglx-mesa0,libgl1-mesa-dri,libgles2,libdbus-1-3,libbsd0,libcap2,libcairo2,libfontconfig1,libfreetype6,libxrandr2,libxcursor1,libxi6,libxkbfile1,libxrender1,libxfixes3,libpulse0,tzdata,clang,lld,llvm,python3,socat,unzip,xz-utils,zstd,procps,psmisc,util-linux,findutils,coreutils,grep,sed,gawk,bash \
+  --include=ca-certificates,curl,iproute2,libvulkan1,libssl3t64,libzstd1,libstdc++6,libgcc-s1,libglib2.0-0t64,libexpat1,libxml2,libsqlite3-0,liblzma5,zlib1g,libelf1t64,libdrm2,libx11-6,libxcb1,libxext6,libudev1,libegl1,libegl-mesa0,libgbm1,libgl1,libglx-mesa0,libgl1-mesa-dri,libgles2,libdbus-1-3,libbsd0,libcap2,libcairo2,libfontconfig1,libfreetype6,libxrandr2,libxcursor1,libxi6,libxkbfile1,libxrender1,libxfixes3,libpulse0,tzdata,clang,lld,llvm,python3,socat,unzip,xz-utils,zstd,procps,psmisc,util-linux,findutils,coreutils,grep,sed,gawk,bash \
   noble "$ROOTFS" http://archive.ubuntu.com/ubuntu
 
 echo "== Unpacking open-source darwinkit AppImage into /opt/darwinkit"
@@ -95,6 +95,18 @@ missing_ldd=$(sudo chroot "$ROOTFS" /bin/bash -c '
 if [[ -n "$missing_ldd" ]]; then
   echo "::error::simrootfs has unresolved ELF shared libraries:" >&2
   echo "$missing_ldd" >&2
+  exit 1
+fi
+
+# Verify no stock Ubuntu system Lavapipe ICD shadows our bundled Wave L Mesa 26.2.5+ LLVM-20 Lavapipe.
+if ls "$ROOTFS"/usr/share/vulkan/icd.d/lvp_icd* >/dev/null 2>&1; then
+  echo "::error::simrootfs must not ship stock Ubuntu lvp_icd* (would shadow bundled Wave L Mesa 26.2.5 Lavapipe)" >&2
+  exit 1
+fi
+gpu_json=$(sudo chroot "$ROOTFS" /opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk --list-gpus 2>&1 || true)
+echo "== simrootfs bundled mtlvk --list-gpus: $gpu_json"
+if ! echo "$gpu_json" | grep -q 'Mesa 26\.'; then
+  echo "::error::simrootfs mtlvk did not select bundled Wave L Mesa 26.x Lavapipe: $gpu_json" >&2
   exit 1
 fi
 

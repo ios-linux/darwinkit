@@ -275,7 +275,7 @@ jobs:
 
   windows-150s-perf-parity:
     needs: [linux-mtlvk-nonregression, build-and-test-win-mtlvk, stage-simrootfs]
-    if: ${{ !cancelled() && needs.linux-mtlvk-nonregression.result == 'success' && needs.build-and-test-win-mtlvk.result == 'success' && needs.stage-simrootfs.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.linux-mtlvk-nonregression.result == 'success' && needs.build-and-test-win-mtlvk.result == 'success' && needs.stage-simrootfs.result == 'success' && github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Windows 150s Perf Parity — 1x & 2x Cadence, Zero Faults & Zero Swap (windows-2025)
     runs-on: windows-2025
     timeout-minutes: 90
@@ -291,7 +291,6 @@ jobs:
       A64_DROP: 'com.apple.PosterBoard'
       X86SIM_DIRECT_VKMTL: 'backboardd,Qualification'
       MTLVK_DIAG: 'none'
-      LP_NUM_THREADS: '1'
       X86SIM_DARLING_MODE: 'userns'
     steps:
       - uses: actions/checkout@v4

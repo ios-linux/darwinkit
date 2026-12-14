@@ -95,6 +95,50 @@ def read_meminfo_mb() -> tuple[int, int]:
     return anon_kb // 1024, max(0, swap_total - swap_free) // 1024
 
 
+def read_cpu_info() -> dict[str, object]:
+    model = "unknown"
+    avx2 = False
+    avx512f = False
+    logical = os.cpu_count() or 0
+    try:
+        with open("/proc/cpuinfo", "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("model name") and model == "unknown":
+                    model = line.split(":", 1)[1].strip()
+                elif line.startswith("flags"):
+                    fl = set(line.split(":", 1)[1].split())
+                    avx2 = "avx2" in fl
+                    avx512f = "avx512f" in fl
+                    break
+    except OSError:
+        pass
+    return {"model": model, "logical_cpus": logical, "avx2": avx2, "avx512f": avx512f}
+
+
+def read_mtlvk_driver_info(dev: str) -> dict[str, object]:
+    run_dir = f"/var/lib/darwinkit/data/var/run-a64-{dev}"
+    gpu_line = ""
+    driver = ""
+    for fn in ("mtlvk.gpu", "mtlvk-cpu.gpu"):
+        p = os.path.join(run_dir, fn)
+        if os.path.isfile(p):
+            try:
+                gpu_line = open(p, "r", encoding="utf-8", errors="replace").read().strip()
+                break
+            except OSError:
+                pass
+    log_path = os.path.join(run_dir, "mtlvk.log")
+    if os.path.isfile(log_path):
+        try:
+            for line in open(log_path, "r", encoding="utf-8", errors="replace"):
+                if "Mesa " in line or "llvmpipe" in line or "LP_NUM_THREADS" in line:
+                    driver = line.strip()
+                    break
+        except OSError:
+            pass
+    return {"gpu_file": gpu_line, "mtlvk_log_driver": driver}
+
+
 def count_mtlvk_faults(dev: str) -> int:
     """Count fatal Vulkan/mtlvk faults in the device's mtlvk.log."""
     log_path = f"/var/lib/darwinkit/data/var/run-a64-{dev}/mtlvk.log"
@@ -119,6 +163,10 @@ def main() -> int:
     secs = int(os.environ.get("BENCH_SECS", "150"))
     dev = os.environ.get("BENCH_DEV", "bench-1x")
     mode = os.environ.get("BENCH_MODE", "1x")
+
+    cpu_info = read_cpu_info()
+    drv_info = read_mtlvk_driver_info(dev)
+    print(f"Guest CPU: {json.dumps(cpu_info)} | mtlvk: {json.dumps(drv_info)}", flush=True)
 
     ring = find_ring(dev)
     if not ring:
@@ -251,6 +299,8 @@ def main() -> int:
         "peak_anon_mb": peak_anon_mb,
         "swap_used_mb": peak_swap_mb,
         "faults": faults,
+        "cpu": cpu_info,
+        "mtlvk": drv_info,
     }
     print("BENCH_RESULT:" + json.dumps(summary), flush=True)
     if total_frames < secs:

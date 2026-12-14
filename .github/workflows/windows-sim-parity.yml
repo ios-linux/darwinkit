@@ -187,7 +187,6 @@ jobs:
       X86SIM_APP_AOT: '0'
       A64_BOOTWATCH: '0'
       A64_DROP: com.apple.PosterBoard
-      LP_NUM_THREADS: '1'
       X86SIM_DARLING_MODE: 'userns'
     steps:
       - uses: actions/checkout@v4
