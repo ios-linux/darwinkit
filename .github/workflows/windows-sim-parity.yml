@@ -187,6 +187,8 @@ jobs:
       A64_BOOTWATCH: '0'
       LP_NUM_THREADS: '1'
       X86SIM_DARLING_MODE: 'userns'
+      X86SIM_OS_LOG: 'on'
+      X86SIM_NODT: 'all,-com.apple.backboardd,-com.apple.lsd,-com.apple.SpringBoard,-com.apple.runningboardd'
     steps:
       - uses: actions/checkout@v4
         with:

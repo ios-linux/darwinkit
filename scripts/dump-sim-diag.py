@@ -48,7 +48,17 @@ def main() -> int:
     for p in sorted(glob.glob("/var/lib/darwinkit/cache/userns-*.log")):
         dump_file(os.path.basename(p), p, 2500)
     for p in sorted(glob.glob(f"{prefix}/private/var/tmp/com.apple.CoreSimulator.SimDevice.*/launchd.log")):
-        dump_file("launchd.log", p, 6000)
+        dump_file("launchd.log", p, 4000)
+        try:
+            lines = open(p, "r", errors="replace").read().splitlines()
+            interesting = [
+                ln for ln in lines
+                if any(k in ln for k in ("backboardd", "SpringBoard", "lsd", "runningboardd", "Error", "exited", "crash", "abort", "failed lookup", "Indigo"))
+            ]
+            print(f"\n--- launchd.log filtered ({len(interesting)} lines, last 80) ---")
+            print("\n".join(interesting[-80:]))
+        except OSError:
+            pass
     for p in sorted(glob.glob(f"{prefix}/private/var/run/x86sim-unsupported.log")):
         dump_file("x86sim-unsupported.log", p, 2000)
 
@@ -61,6 +71,7 @@ def main() -> int:
             sz = -1
         print(f"  {sz:8d}  {os.path.basename(p)}")
 
+    priority = ("com.apple.backboardd.log", "com.apple.SpringBoard.log", "com.apple.lsd.log", "com.apple.runningboardd.log")
     for p in all_logs:
         try:
             if not os.path.isfile(p) or os.path.getsize(p) == 0:
@@ -69,8 +80,9 @@ def main() -> int:
         except OSError:
             continue
         bn = os.path.basename(p)
+        limit = 12000 if bn in priority else 800
         print(f"\n--- {bn} ({len(data)} bytes) ---")
-        print(data[-1500:])
+        print(data[-limit:])
 
     print("\n=== DIAGNOSTIC REPORTS (.ips) ===")
     ips = sorted(glob.glob(f"{dev_dir}/data/Library/Logs/DiagnosticReports/*"))
