@@ -11,6 +11,7 @@ import json
 import mmap
 import os
 import re
+import shutil
 import statistics
 import struct
 import subprocess
@@ -35,11 +36,16 @@ def _is_valid_ring(path: str) -> bool:
     return False
 
 
-def find_ring(dev: str) -> str:
-    """Locate the device's SFBR simfb.ring in O(1) without ever walking /var/lib/darwinkit."""
-    candidates: list[str] = []
+def _data_root() -> str:
+    return os.environ.get("X86SIM_DATA", "/var/lib/darwinkit/data").rstrip("/")
 
-    sim_env = f"/var/lib/darwinkit/data/var/device-a64-{dev}/sim.env"
+
+def find_ring(dev: str) -> str:
+    """Locate the device's SFBR simfb.ring in O(1) without ever walking X86SIM_DATA."""
+    candidates: list[str] = []
+    data_root = _data_root()
+
+    sim_env = f"{data_root}/var/device-a64-{dev}/sim.env"
     if os.path.isfile(sim_env):
         try:
             with open(sim_env, "r", encoding="utf-8", errors="replace") as f:
@@ -62,7 +68,7 @@ def find_ring(dev: str) -> str:
         f"/run/user/*/x86sim-a64-{dev}-simfb.ring",
         f"/run/user/*/x86sim-{dev}-simfb.ring",
         f"/tmp/x86sim-*/x86sim-{dev}-simfb.ring",
-        f"/var/lib/darwinkit/data/var/run-a64-{dev}/*simfb*.ring",
+        f"{data_root}/var/run-a64-{dev}/*simfb*.ring",
         "/tmp/x86sim-*/*simfb*.ring",
         "/dev/shm/*simfb*.ring",
         "/run/user/*/*simfb*.ring",
@@ -116,7 +122,7 @@ def read_cpu_info() -> dict[str, object]:
 
 
 def read_mtlvk_driver_info(dev: str) -> dict[str, object]:
-    run_dir = f"/var/lib/darwinkit/data/var/run-a64-{dev}"
+    run_dir = f"{_data_root()}/var/run-a64-{dev}"
     gpu_line = ""
     log_head: list[str] = []
     for pat in (f"{run_dir}/mtlvk*.gpu", f"{run_dir}/mtlvk*.sock.gpu"):
@@ -142,7 +148,7 @@ def read_mtlvk_driver_info(dev: str) -> dict[str, object]:
 
 def count_mtlvk_faults(dev: str) -> int:
     """Count fatal Vulkan/mtlvk faults in the device's mtlvk.log."""
-    log_path = f"/var/lib/darwinkit/data/var/run-a64-{dev}/mtlvk.log"
+    log_path = f"{_data_root()}/var/run-a64-{dev}/mtlvk.log"
     if not os.path.isfile(log_path):
         return 0
     fault_re = re.compile(
@@ -184,8 +190,9 @@ def main() -> int:
             y_mid = str(int(h * 0.50))
 
             # Positional args required by `x86sim ctl simtouch swipe x1 y1 x2 y2 [ms]` (device pixels).
-            swipe_ltr = ["/usr/local/bin/x86sim", "--phone", dev, "swipe", x_right, y_mid, x_left, y_mid, "350"]
-            swipe_rtl = ["/usr/local/bin/x86sim", "--phone", dev, "swipe", x_left, y_mid, x_right, y_mid, "350"]
+            x86sim_bin = os.environ.get("X86SIM_BIN") or shutil.which("x86sim") or "/usr/local/bin/x86sim"
+            swipe_ltr = [x86sim_bin, "--phone", dev, "swipe", x_right, y_mid, x_left, y_mid, "350"]
+            swipe_rtl = [x86sim_bin, "--phone", dev, "swipe", x_left, y_mid, x_right, y_mid, "350"]
 
             # Pre-flight verify one synchronous swipe so CLI or HID socket errors fail fast and loudly.
             probe = subprocess.run(swipe_ltr, capture_output=True, text=True, timeout=15)
@@ -304,6 +311,10 @@ def main() -> int:
         "mtlvk": drv_info,
     }
     print("BENCH_RESULT:" + json.dumps(summary), flush=True)
+    json_out = os.environ.get("BENCH_JSON_OUT")
+    if json_out:
+        with open(json_out, "w", encoding="utf-8") as fp:
+            json.dump(summary, fp, indent=2)
     if total_frames < secs:
         print(
             f"ERROR: active animation cadence too low ({total_frames} frames in {elapsed:.1f}s = {hz:.2f} Hz; "

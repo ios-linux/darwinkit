@@ -1,0 +1,2229 @@
+# Comprehensive Dual-OS (ubuntu-24.04 vs. windows-2025) End-to-End Feature Benchmark & Download-Size Audit.
+# Strictly workflow_dispatch; executes 100% on free GitHub-hosted Linux & Windows runners (zero macos-*).
+# Never uploads proprietary Apple SDKs, runtimes, or signing keys; uploads JSON timing/size receipts only.
+name: Dual-OS E2E Benchmark & Download-Size Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      ios_build:
+        description: Apple iOS Simulator runtime build ID
+        type: string
+        default: '24B8117'
+      sim_bench_secs:
+        description: Active SIMFB cadence measurement window in seconds per fidelity mode
+        type: string
+        default: '60'
+      kotlin_version:
+        description: Kotlin version for KMP 3-target + Swift Export benchmark
+        type: string
+        default: '2.5.0-Beta2'
+
+permissions: {}
+
+env:
+  IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
+  SIM_BENCH_SECS: ${{ inputs.sim_bench_secs || '60' }}
+  KOTLIN_VERSION: ${{ inputs.kotlin_version || '2.5.0-Beta2' }}
+  GRADLE_VERSION: '9.6.1'
+  DARWINKIT_VERSION: '1.1.0'
+
+jobs:
+  # ============================================================================
+  # JOB 1: Internet Download-Size Probe (Part C compressed bytes)
+  # ============================================================================
+  download-size-probe:
+    name: Download-Size Audit Probe (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Probe exact compressed download sizes for Linux & Windows PC stacks
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/bench-download-sizes.json"
+          REC="python3 scripts/bench_recorder.py"
+
+          # 1. Public v1.1.0 darwinkit release assets & auxiliary tools
+          $REC head --out "$OUT" --key dl_linux_appimage --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.0/darwinkit-1.1.0-x86_64.AppImage"
+          $REC head --out "$OUT" --key dl_win_bundle_zip --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.0/darwinkit-1.1.0-windows-x86_64.zip"
+          $REC head --out "$OUT" --key dl_win_simrootfs_zst --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.0/darwinkit-simrootfs-1.1.0-x86_64.tar.zst"
+          $REC head --out "$OUT" --key dl_linux_rcodesign --url "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+          $REC head --out "$OUT" --key dl_win_rcodesign --url "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip"
+          $REC head --out "$OUT" --key dl_linux_pkg_tools --url "https://github.com/ios-linux/darwinkit/releases/download/macos-pkg-tools-v1/macos-pkg-tools-x86_64.tar.gz"
+
+          # 2. Official Swift toolchains (Linux Ubuntu 24.04 & Windows 10/11)
+          $REC head --out "$OUT" --key dl_swift_linux_632 --url "https://download.swift.org/swift-6.3.2-release/ubuntu2404/swift-6.3.2-RELEASE/swift-6.3.2-RELEASE-ubuntu24.04.tar.gz"
+          $REC head --out "$OUT" --key dl_swift_win_642 --url "https://download.swift.org/swift-6.4.2-release/windows10/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-windows10.exe"
+
+          # 3. Latest official Windows LLVM & PortableGit GitHub Release asset sizes
+          python3 - "$OUT" <<'PY'
+          import json, subprocess, sys, urllib.request
+          out = sys.argv[1]
+          def rec(sec, k, v):
+              subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", out, "--section", sec, "--key", k, "--value", str(v)], check=True)
+          def gh_latest(repo):
+              req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest", headers={"User-Agent": "darwinkit-bench/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  return json.loads(r.read())
+          try:
+              llvm = gh_latest("llvm/llvm-project")
+              for a in llvm.get("assets", []):
+                  if a["name"].endswith("-win64.exe") and a["name"].startswith("LLVM-"):
+                      rec("sizes_bytes", "dl_win_llvm_installer", a["size"])
+                      rec("metrics", "dl_win_llvm_name", a["name"])
+                      break
+          except Exception as e:
+              rec("metrics", "dl_win_llvm_err", str(e))
+          try:
+              git = gh_latest("git-for-windows/git")
+              for a in git.get("assets", []):
+                  if a["name"].startswith("PortableGit-") and a["name"].endswith("-64-bit.7z.exe"):
+                      rec("sizes_bytes", "dl_win_portable_git", a["size"])
+                      rec("metrics", "dl_win_portable_git_name", a["name"])
+                      break
+          except Exception as e:
+              rec("metrics", "dl_win_portable_git_err", str(e))
+          PY
+
+          # 4. Exact Apple CLT catalog package sizes (CLTools_macOSNMOS_SDK.pkg & CLTools_Executables*.pkg)
+          python3 - "$OUT" <<'PY'
+          import importlib.util, subprocess, sys
+          out = sys.argv[1]
+          spec = importlib.util.spec_from_file_location("fetch_macos_sdk", "scripts/fetch-macos-sdk.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          rels = mod.list_releases(mod.DEFAULT_CATALOG)
+          latest = rels[-1]
+          _date, pid, sdk_url, sdk_size, pkgs = latest
+          def rec(sec, k, v):
+              subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", out, "--section", sec, "--key", k, "--value", str(v)], check=True)
+          rec("metrics", "apple_clt_product_id", pid)
+          rec("sizes_bytes", "dl_apple_clt_sdk_pkg", sdk_size)
+          for ename in mod.EXECUTABLES_PKGS:
+              if ename in pkgs:
+                  rec("sizes_bytes", "dl_apple_clt_executables_pkg", pkgs[ename][1])
+                  rec("metrics", "apple_clt_executables_pkg_name", ename)
+                  break
+          PY
+
+          # 5. Exact Ubuntu 24.04 apt package download + installed sizes (LLVM-18 base vs LLVM-20 KMP)
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          python3 - "$OUT" <<'PY'
+          import re, subprocess, sys
+          out = sys.argv[1]
+          def measure_apt(key, pkgs):
+              p = subprocess.run(["apt-get", "-s", "--print-uris", "install", "--no-install-recommends", *pkgs], capture_output=True, text=True, check=True)
+              dl = 0
+              for line in p.stdout.splitlines():
+                  m = re.match(r"^'[^']+'\s+\S+\s+(\d+)\s+", line)
+                  if m:
+                      dl += int(m.group(1))
+              # Estimate installed size from apt-get -s summary
+              p2 = subprocess.run(["apt-get", "-s", "install", "--no-install-recommends", *pkgs], capture_output=True, text=True, check=True)
+              inst_bytes = 0
+              m2 = re.search(r"After this operation,\s+([\d.,]+)\s+(kB|MB|GB|B)", p2.stdout)
+              if m2:
+                  num = float(m2.group(1).replace(",", ""))
+                  mult = {"B": 1, "kB": 1000, "MB": 1_000_000, "GB": 1_000_000_000}[m2.group(2)]
+                  inst_bytes = int(num * mult)
+              subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", out, "--section", "sizes_bytes", "--key", f"dl_apt_{key}", "--value", str(dl)], check=True)
+              subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", out, "--section", "sizes_bytes", "--key", f"disk_apt_{key}", "--value", str(inst_bytes)], check=True)
+          measure_apt("linux_llvm18_base", ["clang-18", "lld-18", "lld", "llvm-18", "squashfs-tools", "zstd", "zip", "unzip"])
+          measure_apt("linux_hfsprogs", ["hfsprogs"])
+          measure_apt("linux_llvm20_kmp", ["clang-20", "llvm-20", "lld-20", "libclang-20-dev"])
+          PY
+
+          # 6. Kotlin/Native, Gradle & Konan Linux host archive sizes from pinned manifests
+          python3 - "$OUT" "$KOTLIN_VERSION" <<'PY'
+          import subprocess, sys, pathlib
+          out, kver = sys.argv[1], sys.argv[2]
+          def probe_manifest(bundle):
+              mf = pathlib.Path(f"integrations/kotlin-linux-apple/public-tool-inputs/{bundle}.sha256")
+              if not mf.is_file():
+                  return
+              for line in mf.read_text().splitlines():
+                  line = line.strip()
+                  if not line or line.startswith("#"):
+                      continue
+                  parts = line.split()
+                  if len(parts) >= 3:
+                      fname, url = parts[1], parts[2]
+                      safe = f"dl_pti_{bundle}_{fname}".replace(".", "_").replace("-", "_")
+                      subprocess.run(["python3", "scripts/bench_recorder.py", "head", "--out", out, "--key", safe, "--url", url], check=False)
+          for b in ("gradle-9.6.1", "konan-linux-x64", f"kotlin-{kver}", f"kotlin-{kver}-windows"):
+              probe_manifest(b)
+          PY
+
+          cat "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-download-sizes
+          path: ${{ runner.temp }}/bench-download-sizes.json
+          retention-days: 7
+
+  # ============================================================================
+  # JOB 2: Linux Domains 1, 2, 3, 4 (Base + macOS nosdk + apple-clt Swift + Signing/DMG/PKG)
+  # ============================================================================
+  linux-macos-suite:
+    name: Linux Domains 1-4 — Base, nosdk, apple-clt Swift, Signing/DMG/PKG (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Domain 1 — Base Linux AppImage install & diagnostics (Cold + Warm)
+        id: d1
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/bench-linux-macos.json"
+          REC="python3 scripts/bench_recorder.py"
+          echo "BENCH_OUT=$OUT" >> "$GITHUB_ENV"
+
+          # Measure apt install time
+          $REC run --out "$OUT" --key d1_apt_llvm18_hfsprogs_cold_s -- \
+            bash -c "sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends clang-18 lld-18 lld llvm-18 squashfs-tools zstd zip unzip python3-yaml hfsprogs >/dev/null"
+
+          # Measure public v1.1.0 AppImage download + unsquashfs + rcodesign + macos-pkg-tools
+          TDIR="$RUNNER_TEMP/dk-d1"
+          mkdir -p "$TDIR/bin" "$TDIR/pkg"
+          $REC run --out "$OUT" --key d1_appimage_download_cold_s -- \
+            curl -fsSL --retry 3 -o "$TDIR/pkg/darwinkit-1.1.0-x86_64.AppImage" \
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.1.0/darwinkit-1.1.0-x86_64.AppImage"
+          $REC dirsize --out "$OUT" --key linux_appimage_compressed --path "$TDIR/pkg/darwinkit-1.1.0-x86_64.AppImage"
+
+          OFF=$(python3 scripts/appimage-offset.py "$TDIR/pkg/darwinkit-1.1.0-x86_64.AppImage")
+          $REC run --out "$OUT" --key d1_appimage_unsquash_cold_s -- \
+            unsquashfs -offset "$OFF" -d "$TDIR/darwinkit" "$TDIR/pkg/darwinkit-1.1.0-x86_64.AppImage"
+          $REC dirsize --out "$OUT" --key linux_appimage_unpacked --path "$TDIR/darwinkit"
+          rm -rf "$TDIR/pkg"
+
+          $REC run --out "$OUT" --key d1_version_cold_s -- "$TDIR/darwinkit/AppRun" version
+          $REC run --out "$OUT" --key d1_version_warm_s -- "$TDIR/darwinkit/AppRun" version
+          # x86sim check --json (diagnostics; may exit non-zero when no iOS runtime is installed yet, so record timing)
+          python3 - "$OUT" "$TDIR/darwinkit/AppRun" <<'PY'
+          import subprocess, sys, time
+          out, apprun = sys.argv[1], sys.argv[2]
+          for label in ("d1_doctor_cold_s", "d1_doctor_warm_s"):
+              t0 = time.perf_counter()
+              p = subprocess.run([apprun, "x86sim", "check", "--json", "--no-aot"], capture_output=True, text=True)
+              el = round(time.perf_counter() - t0, 3)
+              subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", out, "--section", "timings_s", "--key", label, "--value", str(el)], check=True)
+              print(f"{label}={el}s rc={p.returncode}")
+          PY
+          $REC record --out "$OUT" --section domains --key d1_base_install --value "PASS"
+          rm -rf "$TDIR"
+
+      - name: Setup standard Linux toolchain via actions/setup-toolchain
+        uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - name: Domain 2 — Setup macOS nosdk
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: nosdk
+          macos_deployment_target: '15.0'
+
+      - name: Domain 2 — Universal C99 + Obj-C + Rust nosdk build + lipo + verify-macho (Cold + Warm)
+        run: |
+          set -euo pipefail
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+          $REC dirsize --out "$OUT" --key linux_nosdk_unpacked --path "$RUNNER_TEMP/ios-on-linux-sdks"
+
+          W="$RUNNER_TEMP/bench-nosdk"
+          mkdir -p "$W/bin" "$W/rust-nosdk/src"
+          cat > "$W/objc_probe.m" <<'OBJC'
+          #include <stdio.h>
+          #include <objc/runtime.h>
+          int main(void) {
+              printf("objc_nosdk_ok=%p\n", (void*)objc_getClass);
+              return 0;
+          }
+          OBJC
+
+          # Cold C99 + Obj-C + lipo
+          $REC run --out "$OUT" --key d2_nosdk_c_objc_cold_s -- bash -c "
+            set -euo pipefail
+            clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o '$W/bin/c-arm64'
+            clang-18 $CFLAGS_x86_64_apple_darwin -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o '$W/bin/c-x64'
+            llvm-lipo -create '$W/bin/c-arm64' '$W/bin/c-x64' -output '$W/bin/c-uni'
+            clang-18 $CFLAGS_aarch64_apple_darwin -x objective-c -fuse-ld=lld -lobjc '$W/objc_probe.m' -o '$W/bin/objc-arm64'
+            clang-18 $CFLAGS_x86_64_apple_darwin -x objective-c -fuse-ld=lld -lobjc '$W/objc_probe.m' -o '$W/bin/objc-x64'
+            llvm-lipo -create '$W/bin/objc-arm64' '$W/bin/objc-x64' -output '$W/bin/objc-uni'
+            python3 scripts/verify-macho.py '$W/bin/c-arm64' '$W/bin/c-x64' '$W/bin/objc-arm64' '$W/bin/objc-x64'
+          "
+
+          # Warm C99 + Obj-C + lipo
+          $REC run --out "$OUT" --key d2_nosdk_c_objc_warm_s -- bash -c "
+            set -euo pipefail
+            clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o '$W/bin/c-arm64'
+            clang-18 $CFLAGS_x86_64_apple_darwin -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o '$W/bin/c-x64'
+            llvm-lipo -create '$W/bin/c-arm64' '$W/bin/c-x64' -output '$W/bin/c-uni'
+            clang-18 $CFLAGS_aarch64_apple_darwin -x objective-c -fuse-ld=lld -lobjc '$W/objc_probe.m' -o '$W/bin/objc-arm64'
+            clang-18 $CFLAGS_x86_64_apple_darwin -x objective-c -fuse-ld=lld -lobjc '$W/objc_probe.m' -o '$W/bin/objc-x64'
+            llvm-lipo -create '$W/bin/objc-arm64' '$W/bin/objc-x64' -output '$W/bin/objc-uni'
+            python3 scripts/verify-macho.py '$W/bin/c-arm64' '$W/bin/c-x64' '$W/bin/objc-arm64' '$W/bin/objc-x64'
+          "
+
+          # Pure Rust universal macOS binary under nosdk (Cold + Warm)
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cat > "$W/rust-nosdk/Cargo.toml" <<'TOML'
+          [package]
+          name = "nosdk-rust-bench"
+          version = "0.1.0"
+          edition = "2021"
+          TOML
+          cat > "$W/rust-nosdk/src/main.rs" <<'RS'
+          fn main() { println!("nosdk-rust-universal-ok"); }
+          RS
+          $REC run --out "$OUT" --key d2_nosdk_rust_cold_s -- bash -c "
+            set -euo pipefail
+            cd '$W/rust-nosdk'
+            cargo build --release --target aarch64-apple-darwin
+            cargo build --release --target x86_64-apple-darwin
+            llvm-lipo -create target/aarch64-apple-darwin/release/nosdk-rust-bench target/x86_64-apple-darwin/release/nosdk-rust-bench -output '$W/bin/rust-uni'
+            python3 '$GITHUB_WORKSPACE/scripts/verify-macho.py' target/aarch64-apple-darwin/release/nosdk-rust-bench target/x86_64-apple-darwin/release/nosdk-rust-bench
+          "
+          printf '\n// warm touch\n' >> "$W/rust-nosdk/src/main.rs"
+          $REC run --out "$OUT" --key d2_nosdk_rust_warm_s -- bash -c "
+            set -euo pipefail
+            cd '$W/rust-nosdk'
+            cargo build --release --target aarch64-apple-darwin
+            cargo build --release --target x86_64-apple-darwin
+            llvm-lipo -create target/aarch64-apple-darwin/release/nosdk-rust-bench target/x86_64-apple-darwin/release/nosdk-rust-bench -output '$W/bin/rust-uni'
+          "
+          $REC record --out "$OUT" --section domains --key d2_macos_nosdk --value "PASS"
+          rm -rf "$W"
+
+      - name: Domain 3 — Time Apple CLT SDK + Official Swift Provisioning (Cold)
+        id: d3_t0
+        run: echo "T0=$(python3 -c 'import time; print(time.perf_counter())')" >> "$GITHUB_ENV"
+
+      - id: sdk_clt_swift
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: apple-clt
+          accept_apple_clt_license: 'true'
+          macos_deployment_target: '13.0'
+          install_swift: 'true'
+
+      - name: Domain 3 — Record CLT+Swift sizes & run universal SwiftPM (@Observable) build (Cold + Warm)
+        run: |
+          set -euo pipefail
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+          python3 - "$OUT" "$T0" <<'PY'
+          import subprocess, sys, time
+          el = round(time.perf_counter() - float(sys.argv[2]), 3)
+          subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", sys.argv[1], "--section", "timings_s", "--key", "d3_clt_plus_swift_setup_cold_s", "--value", str(el)], check=True)
+          PY
+
+          $REC dirsize --out "$OUT" --key linux_apple_clt_sdk_unpacked --path "$MACOSX_SDKROOT"
+          SWIFT_ROOT="$(dirname "$(dirname "$(dirname "$SWIFTC")")")"
+          $REC dirsize --out "$OUT" --key linux_swift_toolchain_unpacked --path "$SWIFT_ROOT"
+          $REC dirsize --out "$OUT" --key linux_swift_sdk_bundle_unpacked --path "$SWIFT_SDK_BUNDLE_MACOS"
+          $REC record --out "$OUT" --section metrics --key linux_clt_swift_version --value "$("$SWIFTC" --version | head -n 1)"
+
+          # Single-file swiftc universal + lipo (Cold + Warm)
+          SW_OUT="$RUNNER_TEMP/swift-macos-bench"
+          mkdir -p "$SW_OUT"
+          SRC="examples/HelloSwiftMacOS/Sources/HelloSwiftMacOS/main.swift"
+          $REC run --out "$OUT" --key d3_swiftc_single_uni_cold_s -- bash -c "
+            set -euo pipefail
+            \"$SWIFTC\" $SWIFT_MACOS_ARM64_FLAGS -O '$SRC' -o '$SW_OUT/app-arm64'
+            \"$SWIFTC\" $SWIFT_MACOS_X86_64_FLAGS -O '$SRC' -o '$SW_OUT/app-x64'
+            llvm-lipo -create '$SW_OUT/app-arm64' '$SW_OUT/app-x64' -output '$SW_OUT/app-uni'
+            python3 scripts/check-swift-macos-binary.py '$SW_OUT/app-uni' --arch arm64 --arch x86_64 --minos 13.0
+          "
+          $REC run --out "$OUT" --key d3_swiftc_single_uni_warm_s -- bash -c "
+            set -euo pipefail
+            \"$SWIFTC\" $SWIFT_MACOS_ARM64_FLAGS -O '$SRC' -o '$SW_OUT/app-arm64'
+            \"$SWIFTC\" $SWIFT_MACOS_X86_64_FLAGS -O '$SRC' -o '$SW_OUT/app-x64'
+            llvm-lipo -create '$SW_OUT/app-arm64' '$SW_OUT/app-x64' -output '$SW_OUT/app-uni'
+          "
+
+          # SwiftPM universal @Observable + CounterModel (Cold + Warm)
+          rm -rf examples/HelloSwiftMacOS/.build
+          $REC run --out "$OUT" --key d3_swiftpm_uni_cold_s -- bash -c "
+            set -euo pipefail
+            for triple in arm64-apple-macosx x86_64-apple-macosx; do
+              arch=\${triple%%-*}
+              \"$SWIFT_BUILD_MACOS\" \"\$triple\" --package-path examples/HelloSwiftMacOS -c release
+              \"$SWIFT_BUILD_MACOS\" \"\$triple\" --package-path examples/HelloSwiftMacOS -c release --product CounterModel
+              python3 scripts/check-swift-macos-binary.py \"examples/HelloSwiftMacOS/.build/\$triple/release/HelloSwiftMacOS\" --arch \"\$arch\" --minos 14.0
+            done
+          "
+          # Warm SwiftPM rebuild after touching source file
+          printf '\n// warm bench touch\n' >> "$SRC"
+          $REC run --out "$OUT" --key d3_swiftpm_uni_warm_s -- bash -c "
+            set -euo pipefail
+            for triple in arm64-apple-macosx x86_64-apple-macosx; do
+              \"$SWIFT_BUILD_MACOS\" \"\$triple\" --package-path examples/HelloSwiftMacOS -c release
+            done
+          "
+          git checkout -- "$SRC"
+          $REC record --out "$OUT" --section domains --key d3_apple_clt_swift --value "PASS"
+          rm -rf "$SW_OUT" examples/HelloSwiftMacOS/.build
+
+      - name: Domain 4 — Rust+Obj-C Frameworks + p12 Signing + UDZO DMG + Signed PKG + Notarize Preflight (Cold + Warm)
+        run: |
+          set -euo pipefail
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+
+          # Cross-compile Rust + cc-rs + Obj-C HelloMacOSLinux (Cold + Warm)
+          $REC run --out "$OUT" --key d4_rust_objc_macos_cold_s -- bash -c "
+            set -euo pipefail
+            cd examples/HelloMacOSLinux
+            cargo build --release --target aarch64-apple-darwin
+            cargo build --release --target x86_64-apple-darwin
+            python3 '$GITHUB_WORKSPACE/scripts/verify-macho.py' target/aarch64-apple-darwin/release/hello-macos-linux target/x86_64-apple-darwin/release/hello-macos-linux
+          "
+          printf '\n// warm touch\n' >> examples/HelloMacOSLinux/src/main.rs
+          $REC run --out "$OUT" --key d4_rust_objc_macos_warm_s -- bash -c "
+            set -euo pipefail
+            cd examples/HelloMacOSLinux
+            cargo build --release --target aarch64-apple-darwin
+            cargo build --release --target x86_64-apple-darwin
+          "
+          git checkout -- examples/HelloMacOSLinux/src/main.rs
+
+          # Ephemeral .p12 certs, signing, HFS+ UDZO DMG, signed product PKG (Bom+Scripts), verify & notarize preflight
+          W=$(mktemp -d "$RUNNER_TEMP/d4-pkg.XXXXXX")
+          trap 'rm -rf -- "$W"' EXIT
+          chmod 700 "$W"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/app.key" -out "$W/app.crt" -days 1 -subj "/CN=Developer ID Application: Bench (BENCH00001)" >/dev/null 2>&1
+          openssl pkcs12 -export -legacy -out "$W/app.p12" -inkey "$W/app.key" -in "$W/app.crt" -passout pass:testpass
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$W/inst.key" -out "$W/inst.crt" -days 1 -subj "/CN=Developer ID Installer: Bench (BENCH00001)" >/dev/null 2>&1
+          openssl pkcs12 -export -legacy -out "$W/inst.p12" -inkey "$W/inst.key" -in "$W/inst.crt" -passout pass:instpass
+          mkdir -p "$W/scripts"
+          printf '#!/bin/sh\nexit 0\n' > "$W/scripts/preinstall"
+          printf '#!/bin/sh\nexit 0\n' > "$W/scripts/postinstall"
+          chmod 755 "$W/scripts/preinstall" "$W/scripts/postinstall"
+
+          export APPLE_P12_PASSWORD=testpass
+          export APPLE_INSTALLER_P12_PASSWORD=instpass
+
+          for pass in cold warm; do
+            rm -rf "$W/out-$pass"
+            $REC run --out "$OUT" --key "d4_sign_dmg_pkg_${pass}_s" -- \
+              python3 scripts/package-macos-bundle.py \
+                --app-name HelloMacOSLinux \
+                --bundle-id org.ioslinux.hello-macos-linux \
+                --version 1.1.0 \
+                --min-macos 13.0 \
+                --arm64-bin examples/HelloMacOSLinux/target/aarch64-apple-darwin/release/hello-macos-linux \
+                --x86-64-bin examples/HelloMacOSLinux/target/x86_64-apple-darwin/release/hello-macos-linux \
+                --out-dir "$W/out-$pass" \
+                --sign-mode p12 \
+                --p12-path "$W/app.p12" \
+                --make-dmg \
+                --make-pkg \
+                --pkg-kind product \
+                --install-location / \
+                --scripts-dir "$W/scripts" \
+                --installer-p12-path "$W/inst.p12"
+          done
+
+          $REC run --out "$OUT" --key d4_verify_artifacts_s -- bash -c "
+            set -euo pipefail
+            python3 scripts/verify-macos-artifacts.py verify-dmg '$W/out-cold/HelloMacOSLinux.dmg' --app-name HelloMacOSLinux --volume-name HelloMacOSLinux --expect-signed
+            python3 scripts/verify-macos-artifacts.py verify-pkg '$W/out-cold/HelloMacOSLinux.pkg' --expect-kind product --expect-install-location / --expect-scripts preinstall,postinstall --expect-signed
+          "
+
+          # Notarization preflight (API key JSON encoding)
+          openssl ecparam -name prime256v1 -genkey -noout -out "$W/ec.key" 2>/dev/null
+          openssl pkcs8 -topk8 -nocrypt -in "$W/ec.key" -out "$W/AuthKey.p8"
+          $REC run --out "$OUT" --key d4_notarize_preflight_s -- \
+            rcodesign encode-app-store-connect-api-key --output-path "$W/api-key.json" "00000000-0000-0000-0000-000000000001" "BENCHKEY01" "$W/AuthKey.p8"
+
+          # Record host memory snapshot
+          python3 - "$OUT" <<'PY'
+          import subprocess, sys
+          m = {}
+          for l in open("/proc/meminfo"):
+              p = l.split()
+              if p[0] in ("AnonPages:", "SwapTotal:", "SwapFree:"):
+                  m[p[0][:-1]] = int(p[1]) // 1024
+          subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", sys.argv[1], "--section", "metrics", "--key", "anon_mb", "--value", str(m.get("AnonPages", 0))], check=True)
+          subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", sys.argv[1], "--section", "metrics", "--key", "swap_mb", "--value", str(max(0, m.get("SwapTotal", 0) - m.get("SwapFree", 0)))], check=True)
+          PY
+          $REC record --out "$OUT" --section domains --key d4_signing_dmg_pkg --value "PASS"
+          cat "$OUT"
+
+      - name: Scrub temporary SDK staging
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP"/d4-pkg.*
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-linux-macos
+          path: ${{ runner.temp }}/bench-linux-macos.json
+          retention-days: 7
+
+  # ============================================================================
+  # JOB 3: Windows Domains 1, 2, 3, 4 (Base + macOS nosdk + apple-clt Swift + Signing/DMG/PKG)
+  # ============================================================================
+  windows-macos-suite:
+    name: Windows Domains 1-4 — Base, nosdk, apple-clt Swift, Signing/DMG/PKG (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Domain 1 — Base Windows install.ps1 + version + doctor (Cold + Warm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'bench-windows-macos.json'
+          "BENCH_OUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          # Record host pre-installed LLVM & Git for Windows unpacked sizes for Part C
+          if (Test-Path 'C:\Program Files\LLVM') {
+            & python scripts/bench_recorder.py dirsize --out $out --key win_llvm_unpacked --path 'C:\Program Files\LLVM'
+          }
+          if (Test-Path 'C:\Program Files\Git') {
+            & python scripts/bench_recorder.py dirsize --out $out --key win_git_unpacked --path 'C:\Program Files\Git'
+          }
+
+          $instDir = 'D:\dk-bench-d1'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $instDir
+          & python scripts/bench_recorder.py run --out $out --key d1_install_ps1_cold_s -- `
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 1.1.0 -InstallDir $instDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & python scripts/bench_recorder.py dirsize --out $out --key win_bundle_unpacked --path $instDir
+          $dk = Join-Path $instDir 'bin\darwinkit.exe'
+          & python scripts/bench_recorder.py run --out $out --key d1_version_cold_s -- $dk --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d1_version_warm_s -- $dk --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d1_doctor_cold_s -- $dk doctor --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d1_doctor_warm_s -- $dk doctor --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py record --out $out --section domains --key d1_base_install --value PASS
+
+      - name: Setup standard Windows toolchain via actions/setup-toolchain (v1.1.0 public release)
+        uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - name: Domain 2 — Setup macOS nosdk on Windows
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: nosdk
+          macos_deployment_target: '15.0'
+
+      - name: Domain 2 — Universal C99 + Obj-C + Rust nosdk build + lipo + verify-macho (Cold + Warm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          & python scripts/bench_recorder.py dirsize --out $out --key win_nosdk_unpacked --path (Join-Path $env:RUNNER_TEMP 'ios-on-linux-sdks')
+
+          $w = 'D:\dk-bench-nosdk'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $w
+          New-Item -ItemType Directory -Force -Path "$w\bin", "$w\rust-nosdk\src" | Out-Null
+          @'
+          #include <stdio.h>
+          #include <objc/runtime.h>
+          int main(void) {
+              printf("objc_nosdk_ok=%p\n", (void*)objc_getClass);
+              return 0;
+          }
+          '@ | Set-Content -Encoding ascii "$w\objc_probe.m"
+
+          foreach ($pass in @('cold', 'warm')) {
+            $t0 = Get-Date
+            $armFlags = $env:CFLAGS_aarch64_apple_darwin -split '\s+'
+            $x64Flags = $env:CFLAGS_x86_64_apple_darwin -split '\s+'
+            & clang @armFlags -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o "$w\bin\c-arm64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & clang @x64Flags -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o "$w\bin\c-x64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & llvm-lipo.exe -create "$w\bin\c-arm64" "$w\bin\c-x64" -output "$w\bin\c-uni"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & clang @armFlags -x objective-c -fuse-ld=lld -lobjc "$w\objc_probe.m" -o "$w\bin\objc-arm64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & clang @x64Flags -x objective-c -fuse-ld=lld -lobjc "$w\objc_probe.m" -o "$w\bin\objc-x64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & llvm-lipo.exe -create "$w\bin\objc-arm64" "$w\bin\objc-x64" -output "$w\bin\objc-uni"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & python scripts/verify-macho.py "$w\bin\c-arm64" "$w\bin\c-x64" "$w\bin\objc-arm64" "$w\bin\objc-x64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key "d2_nosdk_c_objc_${pass}_s" --value "$el"
+          }
+
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          [package]
+          name = "nosdk-rust-bench"
+          version = "0.1.0"
+          edition = "2021"
+          '@ | Set-Content -Encoding ascii "$w\rust-nosdk\Cargo.toml"
+          'fn main() { println!("nosdk-rust-universal-ok"); }' | Set-Content -Encoding ascii "$w\rust-nosdk\src\main.rs"
+
+          foreach ($pass in @('cold', 'warm')) {
+            if ($pass -eq 'warm') { Add-Content -Path "$w\rust-nosdk\src\main.rs" -Value "`n// warm touch" }
+            $t0 = Get-Date
+            Push-Location "$w\rust-nosdk"
+            try {
+              cargo build --release --target aarch64-apple-darwin
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              cargo build --release --target x86_64-apple-darwin
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & llvm-lipo.exe -create target\aarch64-apple-darwin\release\nosdk-rust-bench target\x86_64-apple-darwin\release\nosdk-rust-bench -output "$w\bin\rust-uni"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally { Pop-Location }
+            if ($pass -eq 'cold') {
+              & python scripts/verify-macho.py "$w\rust-nosdk\target\aarch64-apple-darwin\release\nosdk-rust-bench" "$w\rust-nosdk\target\x86_64-apple-darwin\release\nosdk-rust-bench"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key "d2_nosdk_rust_${pass}_s" --value "$el"
+          }
+          & python scripts/bench_recorder.py record --out $out --section domains --key d2_macos_nosdk --value PASS
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $w
+
+      - name: Domain 3 — Start timer for Apple CLT + Official Swift setup
+        shell: pwsh
+        run: |
+          $t0 = & python -c "import time; print(time.perf_counter())"
+          "T0=$t0" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - id: sdk_clt_swift_win
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: apple-clt
+          accept_apple_clt_license: 'true'
+          macos_deployment_target: '13.0'
+          install_swift: 'true'
+
+      - name: Domain 3 — Record CLT+Swift sizes & run universal SwiftPM (@Observable) build (Cold + Warm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          $elSetup = & python -c "import sys, time; print(round(time.perf_counter() - float(sys.argv[1]), 3))" $env:T0
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d3_clt_plus_swift_setup_cold_s --value "$elSetup"
+          & python scripts/bench_recorder.py dirsize --out $out --key win_apple_clt_sdk_unpacked --path $env:MACOSX_SDKROOT
+          $swiftProg = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          if (Test-Path $swiftProg) {
+            & python scripts/bench_recorder.py dirsize --out $out --key win_swift_toolchain_unpacked --path $swiftProg
+          }
+          if ($env:SWIFT_SDK_BUNDLE_MACOS -and (Test-Path $env:SWIFT_SDK_BUNDLE_MACOS)) {
+            & python scripts/bench_recorder.py dirsize --out $out --key win_swift_sdk_bundle_unpacked --path $env:SWIFT_SDK_BUNDLE_MACOS
+          }
+          $swVer = (& $env:SWIFTC --version | Select-Object -First 1)
+          & python scripts/bench_recorder.py record --out $out --section metrics --key win_clt_swift_version --value "$swVer"
+
+          $swOut = 'D:\dk-bench-swift-macos'
+          New-Item -ItemType Directory -Force -Path $swOut | Out-Null
+          $src = 'examples\HelloSwiftMacOS\Sources\HelloSwiftMacOS\main.swift'
+          $armFlags = $env:SWIFT_MACOS_ARM64_FLAGS -split '\s+'
+          $x64Flags = $env:SWIFT_MACOS_X86_64_FLAGS -split '\s+'
+          foreach ($pass in @('cold', 'warm')) {
+            $t0 = Get-Date
+            & $env:SWIFTC @armFlags -O $src -o "$swOut\app-arm64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $env:SWIFTC @x64Flags -O $src -o "$swOut\app-x64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & llvm-lipo.exe -create "$swOut\app-arm64" "$swOut\app-x64" -output "$swOut\app-uni"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($pass -eq 'cold') {
+              & python scripts/check-swift-macos-binary.py "$swOut\app-uni" --arch arm64 --arch x86_64 --minos 13.0
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key "d3_swiftc_single_uni_${pass}_s" --value "$el"
+          }
+
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'examples\HelloSwiftMacOS\.build'
+          $t0 = Get-Date
+          foreach ($triple in @('arm64-apple-macosx', 'x86_64-apple-macosx')) {
+            $arch = $triple.Split('-')[0]
+            & $env:SWIFT_BUILD_MACOS $triple --package-path examples\HelloSwiftMacOS -c release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $env:SWIFT_BUILD_MACOS $triple --package-path examples\HelloSwiftMacOS -c release --product CounterModel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & python scripts/check-swift-macos-binary.py "examples\HelloSwiftMacOS\.build\$triple\release\HelloSwiftMacOS" --arch $arch --minos 14.0
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $elCold = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d3_swiftpm_uni_cold_s --value "$elCold"
+
+          Add-Content -Path $src -Value "`n// warm bench touch"
+          $t0 = Get-Date
+          foreach ($triple in @('arm64-apple-macosx', 'x86_64-apple-macosx')) {
+            & $env:SWIFT_BUILD_MACOS $triple --package-path examples\HelloSwiftMacOS -c release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $elWarm = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d3_swiftpm_uni_warm_s --value "$elWarm"
+          git checkout -- $src
+          & python scripts/bench_recorder.py record --out $out --section domains --key d3_apple_clt_swift --value PASS
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $swOut, 'examples\HelloSwiftMacOS\.build'
+
+      - name: Domain 4 — Rust+Obj-C Frameworks + p12 Signing + UDZO DMG + Signed PKG + Notarize Preflight (Cold + Warm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+
+          foreach ($pass in @('cold', 'warm')) {
+            if ($pass -eq 'warm') { Add-Content -Path 'examples\HelloMacOSLinux\src\main.rs' -Value "`n// warm touch" }
+            $t0 = Get-Date
+            Push-Location examples\HelloMacOSLinux
+            try {
+              cargo build --release --target aarch64-apple-darwin
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              cargo build --release --target x86_64-apple-darwin
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally { Pop-Location }
+            if ($pass -eq 'cold') {
+              & python scripts/verify-macho.py examples\HelloMacOSLinux\target\aarch64-apple-darwin\release\hello-macos-linux examples\HelloMacOSLinux\target\x86_64-apple-darwin\release\hello-macos-linux
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key "d4_rust_objc_macos_${pass}_s" --value "$el"
+          }
+          git checkout -- examples\HelloMacOSLinux\src\main.rs
+
+          $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
+          if (-not (Test-Path $openssl)) { $openssl = (Get-Command openssl).Source }
+          $w = 'D:\dk-bench-d4'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $w
+          New-Item -ItemType Directory -Force -Path "$w\scripts" | Out-Null
+          try {
+            & python -c "import sys; sys.path.insert(0, 'scripts'); import win_acl; win_acl.lock_owner_only(sys.argv[1])" $w
+            & $openssl req -x509 -newkey rsa:2048 -nodes -keyout "$w\app.key" -out "$w\app.crt" -days 1 -subj "/CN=Developer ID Application: Bench (BENCH00001)" 2>$null
+            & $openssl pkcs12 -export -legacy -out "$w\app.p12" -inkey "$w\app.key" -in "$w\app.crt" -passout pass:testpass
+            & $openssl req -x509 -newkey rsa:2048 -nodes -keyout "$w\inst.key" -out "$w\inst.crt" -days 1 -subj "/CN=Developer ID Installer: Bench (BENCH00001)" 2>$null
+            & $openssl pkcs12 -export -legacy -out "$w\inst.p12" -inkey "$w\inst.key" -in "$w\inst.crt" -passout pass:instpass
+            Set-Content -NoNewline -Encoding ASCII -Path "$w\scripts\preinstall" -Value "#!/bin/sh`nexit 0`n"
+            Set-Content -NoNewline -Encoding ASCII -Path "$w\scripts\postinstall" -Value "#!/bin/sh`nexit 0`n"
+            $env:APPLE_P12_PASSWORD = 'testpass'
+            $env:APPLE_INSTALLER_P12_PASSWORD = 'instpass'
+
+            foreach ($pass in @('cold', 'warm')) {
+              & python scripts/bench_recorder.py run --out $out --key "d4_sign_dmg_pkg_${pass}_s" -- `
+                python scripts/package-macos-bundle.py `
+                  --app-name HelloMacOSLinux `
+                  --bundle-id org.ioslinux.hello-macos-linux `
+                  --version 1.1.0 `
+                  --min-macos 13.0 `
+                  --arm64-bin examples\HelloMacOSLinux\target\aarch64-apple-darwin\release\hello-macos-linux `
+                  --x86-64-bin examples\HelloMacOSLinux\target\x86_64-apple-darwin\release\hello-macos-linux `
+                  --out-dir "$w\out-$pass" `
+                  --sign-mode p12 `
+                  --p12-path "$w\app.p12" `
+                  --make-dmg `
+                  --make-pkg `
+                  --pkg-kind product `
+                  --install-location / `
+                  --scripts-dir "$w\scripts" `
+                  --installer-p12-path "$w\inst.p12"
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+
+            $t0 = Get-Date
+            & python scripts/verify-macos-artifacts.py verify-dmg "$w\out-cold\HelloMacOSLinux.dmg" --app-name HelloMacOSLinux --volume-name HelloMacOSLinux --expect-signed
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & python scripts/verify-macos-artifacts.py verify-pkg "$w\out-cold\HelloMacOSLinux.pkg" --expect-kind product --expect-install-location / --expect-scripts preinstall,postinstall --expect-signed
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $elVer = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key d4_verify_artifacts_s --value "$elVer"
+
+            & $openssl ecparam -name prime256v1 -genkey -noout -out "$w\ec.key" 2>$null
+            & $openssl pkcs8 -topk8 -nocrypt -in "$w\ec.key" -out "$w\AuthKey.p8"
+            & python scripts/bench_recorder.py run --out $out --key d4_notarize_preflight_s -- `
+              rcodesign.exe encode-app-store-connect-api-key --output-path "$w\api-key.json" "00000000-0000-0000-0000-000000000001" "BENCHKEY01" "$w\AuthKey.p8"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $os = Get-CimInstance Win32_OperatingSystem
+            $usedMb = [math]::Round(($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1024, 0)
+            & python scripts/bench_recorder.py record --out $out --section metrics --key host_used_ram_mb --value "$usedMb"
+            & python scripts/bench_recorder.py record --out $out --section domains --key d4_signing_dmg_pkg --value PASS
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $w
+          }
+          Get-Content $out
+
+      - name: Scrub temporary SDK staging
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'ios-on-linux-sdks'), 'D:\dk-bench-d1', 'D:\dk-bench-d4'
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-windows-macos
+          path: ${{ runner.temp }}/bench-windows-macos.json
+          retention-days: 7
+
+  # ============================================================================
+  # JOB 4: Linux Domains 5, 6, 7 (iOS Slim SDK + SwiftPM iOS Build + Xcode/actool/ibtool/momc/xcstrings/metal)
+  # ============================================================================
+  linux-ios-build-suite:
+    name: Linux Domains 5-7 — iOS Slim SDK, xtool Build, xcodebuild & Resource Tools (ubuntu-24.04)
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: /mnt/darwinkit/Xcode.app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'true'
+          install_rcodesign: 'true'
+
+      - name: Stage Apple Xcode SDK & measure compressed + unpacked sizes
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          OUT="$RUNNER_TEMP/bench-linux-ios-build.json"
+          echo "BENCH_OUT=$OUT" >> "$GITHUB_ENV"
+          REC="python3 scripts/bench_recorder.py"
+
+          # Receive & measure encrypted/compressed sizes before stage-xcode deletes archives
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /mnt/darwinkit
+          inputs="/mnt/darwinkit/inputs"
+          $REC run --out "$OUT" --key d5_xcode_inputs_download_decrypt_s -- bash scripts/apple-inputs/receive.sh "$inputs"
+          cd "$inputs"
+          unzip -q artifact.zip
+          rm -f artifact.zip
+          $REC dirsize --out "$OUT" --key xcode_sdk_tar_zst_compressed --path "$inputs/xcode-sdk-input.tar.zst"
+          $REC dirsize --out "$OUT" --key xcode_system_resources_pkg --path "$inputs/XcodeSystemResources.pkg"
+          grep -Ex '[0-9a-f]{64}  (\./)?xcode-sdk-input.tar.zst' sdk.sha256 | sha256sum --check -
+          grep -Ex '[0-9a-f]{64}  (\./)?XcodeSystemResources.pkg' package.sha256 | sha256sum --check -
+          mkdir -p "$XCODE_APP"
+          $REC run --out "$OUT" --key d5_xcode_sdk_unpack_s -- tar --warning=no-unknown-keyword --zstd -xf xcode-sdk-input.tar.zst -C "$XCODE_APP"
+          rm -f xcode-sdk-input.tar.zst XcodeSystemResources.pkg
+          $REC dirsize --out "$OUT" --key linux_xcode_app_unpacked --path "$XCODE_APP"
+
+      - name: Install matching Linux Swift & measure unpacked size
+        run: |
+          set -euo pipefail
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+          $REC run --out "$OUT" --key d5_swift_linux_install_cold_s -- bash scripts/apple-inputs/swift-linux.sh
+          SW_DIR="$(dirname "$(dirname "$(command -v swiftc)")")"
+          $REC dirsize --out "$OUT" --key linux_swift_ios_unpacked --path "$SW_DIR"
+          $REC record --out "$OUT" --section metrics --key linux_ios_swift_version --value "$(swiftc --version | head -n 1)"
+
+      - name: Domain 5 — xtool sdk install --slim (Cold + Warm)
+        run: |
+          set -euo pipefail
+          umask 077
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/dk-xdg-cfg"
+          echo "XDG_CONFIG_HOME=$XDG_CONFIG_HOME" >> "$GITHUB_ENV"
+          mkdir -p "$XDG_CONFIG_HOME"
+
+          $REC run --out "$OUT" --key d5_xtool_sdk_slim_cold_s -- xtool sdk install --slim "$XCODE_APP"
+          $REC run --out "$OUT" --key d5_xtool_sdk_status_warm_s -- xtool sdk status
+          BUNDLE="$XDG_CONFIG_HOME/swiftpm/swift-sdks/darwin.artifactbundle"
+          test -f "$BUNDLE/swift-sdk.json"
+          $REC dirsize --out "$OUT" --key linux_darwin_artifactbundle_unpacked --path "$BUNDLE"
+          $REC record --out "$OUT" --section domains --key d5_ios_slim_sdk --value "PASS"
+
+      - name: Domain 6 — SwiftPM iOS Device (.ipa) & Simulator (.app) builds + dSYM (Cold + Warm)
+        run: |
+          set -euo pipefail
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+          mkdir -p "$RUNNER_TEMP/d6-out"
+
+          # iOS Device (arm64-apple-ios) Cold + Warm + rcodesign + .ipa + dsymutil
+          rm -rf examples/HelloIOSLinux/.build examples/HelloIOSLinux/xtool
+          $REC run --out "$OUT" --key d6_xtool_ios_device_cold_s -- bash -c "cd examples/HelloIOSLinux && TERM=dumb xtool dev build --triple arm64-apple-ios </dev/null"
+          DEV_APP="examples/HelloIOSLinux/xtool/HelloIOSLinux.app"
+          test -x "$DEV_APP/HelloIOSLinux"
+          $REC run --out "$OUT" --key d6_ios_device_sign_ipa_dsym_s -- bash -c "
+            set -euo pipefail
+            rcodesign sign '$DEV_APP'
+            python3 scripts/verify-macho.py '$DEV_APP/HelloIOSLinux'
+            x86sim tool plutil -lint '$DEV_APP/Info.plist'
+            mkdir -p '$RUNNER_TEMP/d6-out/Payload'
+            cp -a '$DEV_APP' '$RUNNER_TEMP/d6-out/Payload/'
+            (cd '$RUNNER_TEMP/d6-out' && zip -q -r HelloIOSLinux.ipa Payload)
+            DSYM_BIN=\$(command -v dsymutil-18 || command -v dsymutil || command -v llvm-dsymutil || true)
+            if [[ -n \"\$DSYM_BIN\" ]]; then
+              \"\$DSYM_BIN\" '$DEV_APP/HelloIOSLinux' -o '$RUNNER_TEMP/d6-out/HelloIOSLinux.device.dSYM'
+            else
+              x86sim tool dsymutil '$DEV_APP/HelloIOSLinux' -o '$RUNNER_TEMP/d6-out/HelloIOSLinux.device.dSYM'
+            fi
+            test -d '$RUNNER_TEMP/d6-out/HelloIOSLinux.device.dSYM'
+          "
+          printf '\n// warm device touch\n' >> examples/HelloIOSLinux/Sources/HelloIOSLinux/HelloIOSLinuxApp.swift
+          $REC run --out "$OUT" --key d6_xtool_ios_device_warm_s -- bash -c "cd examples/HelloIOSLinux && TERM=dumb xtool dev build --triple arm64-apple-ios </dev/null"
+          git checkout -- examples/HelloIOSLinux/Sources/HelloIOSLinux/HelloIOSLinuxApp.swift
+
+          # iOS Simulator (arm64-apple-ios-simulator) Cold + Warm + rcodesign + dsymutil
+          rm -rf examples/HelloIOSLinux/.build examples/HelloIOSLinux/xtool
+          $REC run --out "$OUT" --key d6_xtool_ios_sim_cold_s -- bash -c "cd examples/HelloIOSLinux && TERM=dumb xtool dev build --triple arm64-apple-ios-simulator </dev/null"
+          SIM_APP="examples/HelloIOSLinux/xtool/HelloIOSLinux.app"
+          test -x "$SIM_APP/HelloIOSLinux"
+          rcodesign sign "$SIM_APP"
+          python3 scripts/verify-macho.py "$SIM_APP/HelloIOSLinux"
+          x86sim tool plutil -lint "$SIM_APP/Info.plist"
+          (cd examples/HelloIOSLinux/xtool && zip -q -r "$RUNNER_TEMP/d6-out/HelloIOSLinux-sim-linux.zip" HelloIOSLinux.app)
+
+          printf '\n// warm sim touch\n' >> examples/HelloIOSLinux/Sources/HelloIOSLinux/HelloIOSLinuxApp.swift
+          $REC run --out "$OUT" --key d6_xtool_ios_sim_warm_s -- bash -c "cd examples/HelloIOSLinux && TERM=dumb xtool dev build --triple arm64-apple-ios-simulator </dev/null"
+          git checkout -- examples/HelloIOSLinux/Sources/HelloIOSLinux/HelloIOSLinuxApp.swift
+          $REC record --out "$OUT" --section domains --key d6_swiftpm_ios_build --value "PASS"
+
+      - name: Domain 7 — Full xcodebuild (.xcodeproj/.xcworkspace + Run Script) & actool/ibtool/momc/xcstrings/metal (Cold + Warm)
+        run: |
+          set -euo pipefail
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+          W="$RUNNER_TEMP/d7-work"
+          mkdir -p "$W"
+
+          # 7a. x86sim dev setup swiftbuild (Cold + Warm)
+          $REC run --out "$OUT" --key d7_setup_swiftbuild_cold_s -- x86sim dev setup swiftbuild
+          $REC run --out "$OUT" --key d7_setup_swiftbuild_warm_s -- x86sim dev setup swiftbuild
+
+          # 7b. -showBuildSettings (text & -json, iphonesimulator & iphoneos)
+          PROJ="qualification/fixtures/swiftui/Qualification.xcodeproj"
+          $REC run --out "$OUT" --key d7_showbuildsettings_cold_s -- bash -c "
+            set -euo pipefail
+            x86sim tool xcodebuild -project '$PROJ' -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings > '$W/sim-text.txt'
+            x86sim tool xcodebuild -project '$PROJ' -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json > '$W/sim.json'
+            x86sim tool xcodebuild -project '$PROJ' -scheme Qualification -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -showBuildSettings -json > '$W/ios.json'
+            dev='$XCODE_APP/Contents/Developer/Platforms'
+            sim_sdk=\$(find \"\$dev/iPhoneSimulator.platform/Developer/SDKs\" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)
+            ios_sdk=\$(find \"\$dev/iPhoneOS.platform/Developer/SDKs\" -maxdepth 1 -name 'iPhoneOS[0-9]*.sdk' | sort -V | tail -1)
+            python3 tests/xcodebuild_settings.py '$W/sim-text.txt' '$W/sim.json' '$W/ios.json' \"\$sim_sdk\" \"\$ios_sdk\"
+          "
+          $REC run --out "$OUT" --key d7_showbuildsettings_warm_s -- \
+            x86sim tool xcodebuild -project "$PROJ" -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json
+
+          # 7c. Multi-target .xcodeproj + /bin/sh Run Script phase (plutil + PlistBuddy) + .xcworkspace build (Cold + Warm)
+          mkdir -p "$W/MultiProj/MultiProj.xcodeproj" "$W/MultiProj/App" "$W/MultiProj/Core"
+          cat > "$W/MultiProj/Core/Core.swift" <<'SW'
+          public enum CoreInfo { public static let tag = "core-ok" }
+          SW
+          cat > "$W/MultiProj/App/App.swift" <<'SW'
+          import Foundation
+          import Core
+          @main struct MultiAppMain { static func main() { print(CoreInfo.tag) } }
+          SW
+          cat > "$W/MultiProj/App/Info.plist" <<'PL'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+            <key>CFBundleIdentifier</key><string>org.ioslinux.benchmulti</string>
+            <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+          </dict></plist>
+          PL
+          cat > "$W/MultiProj/MultiProj.xcodeproj/project.pbxproj" <<'PBX'
+          // !$*UTF8*$!
+          {
+            archiveVersion = 1; objectVersion = 56;
+            objects = {
+              A001 = { isa = PBXBuildFile; fileRef = F001; };
+              A002 = { isa = PBXBuildFile; fileRef = F003; };
+              A003 = { isa = PBXBuildFile; fileRef = F004; };
+              F001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/App.swift; sourceTree = "<group>"; };
+              F002 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BenchMulti.app; sourceTree = BUILT_PRODUCTS_DIR; };
+              F003 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/Core.swift; sourceTree = "<group>"; };
+              F004 = { isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+              G001 = { isa = PBXGroup; children = (F001, F002, F003, F004); sourceTree = "<group>"; };
+              PH01 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A001); runOnlyForDeploymentPostprocessing = 0; };
+              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A003); runOnlyForDeploymentPostprocessing = 0; };
+              PH04 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A002); runOnlyForDeploymentPostprocessing = 0; };
+              PH02 = {
+                isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; files = (); inputPaths = (); outputPaths = ();
+                name = "Inject Build Stamp via PlistBuddy and plutil"; runOnlyForDeploymentPostprocessing = 0;
+                shellPath = /bin/sh;
+                shellScript = "set -eu\nOUT_PLIST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/RunScriptStamp.plist\"\nmkdir -p \"$(dirname \"$OUT_PLIST\")\"\nPlistBuddy -c \"Add :BenchRunScript string ok\" \"$OUT_PLIST\" || PlistBuddy -c \"Set :BenchRunScript ok\" \"$OUT_PLIST\"\nVAL=$(plutil -extract BenchRunScript raw \"$OUT_PLIST\")\n[ \"$VAL\" = \"ok\" ]\n";
+              };
+              C001 = { isa = XCBuildConfiguration; buildSettings = { INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = org.ioslinux.benchmulti; PRODUCT_NAME = BenchMulti; SWIFT_VERSION = 5.0; }; name = Debug; };
+              C002 = { isa = XCBuildConfiguration; buildSettings = { IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_NAME = Core; SWIFT_VERSION = 5.0; }; name = Debug; };
+              CL01 = { isa = XCConfigurationList; buildConfigurations = (C001); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+              CL02 = { isa = XCConfigurationList; buildConfigurations = (C002); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+              D001 = { isa = PBXTargetDependency; target = T002; };
+              T002 = { isa = PBXNativeTarget; buildConfigurationList = CL02; buildPhases = (PH04); buildRules = (); dependencies = (); name = Core; productName = Core; productReference = F004; productType = "com.apple.product-type.library.static"; };
+              T001 = { isa = PBXNativeTarget; buildConfigurationList = CL01; buildPhases = (PH01, PH03, PH02); buildRules = (); dependencies = (D001); name = BenchMulti; productName = BenchMulti; productReference = F002; productType = "com.apple.product-type.application"; };
+              P001 = { isa = PBXProject; buildConfigurationList = CL01; compatibilityVersion = "Xcode 14.0"; mainGroup = G001; targets = (T002, T001); };
+            };
+            rootObject = P001;
+          }
+          PBX
+          # Add x86sim plutil/PlistBuddy shims onto PATH for the Run Script phase on Linux
+          mkdir -p "$W/shims"
+          printf '#!/bin/sh\nexec x86sim tool plutil "$@"\n' > "$W/shims/plutil"
+          printf '#!/bin/sh\nexec x86sim tool PlistBuddy "$@"\n' > "$W/shims/PlistBuddy"
+          chmod 755 "$W/shims/plutil" "$W/shims/PlistBuddy"
+          export PATH="$W/shims:$PATH"
+
+          $REC run --out "$OUT" --key d7_xcodeproj_multitarget_cold_s -- bash -c "cd '$W/MultiProj' && x86sim tool xcodebuild -project MultiProj.xcodeproj -target BenchMulti -sdk iphonesimulator -derivedDataPath '$W/dd-multi' build"
+          test -f "$W/dd-multi/Build/Products/Debug-iphonesimulator/BenchMulti.app/RunScriptStamp.plist"
+          python3 scripts/verify-macho.py "$W/dd-multi/Build/Products/Debug-iphonesimulator/BenchMulti.app/BenchMulti"
+
+          $REC run --out "$OUT" --key d7_xcodeproj_multitarget_warm_s -- bash -c "cd '$W/MultiProj' && x86sim tool xcodebuild -project MultiProj.xcodeproj -target BenchMulti -sdk iphonesimulator -derivedDataPath '$W/dd-multi' build"
+
+          # Real .xcworkspace build (qualification/fixtures/swiftui-workspace) Cold + Warm
+          $REC run --out "$OUT" --key d7_xcworkspace_cold_s -- \
+            x86sim tool xcodebuild -workspace qualification/fixtures/swiftui-workspace/Qualification.xcworkspace -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$W/dd-ws" build
+          $REC run --out "$OUT" --key d7_xcworkspace_warm_s -- \
+            x86sim tool xcodebuild -workspace qualification/fixtures/swiftui-workspace/Qualification.xcworkspace -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$W/dd-ws" build
+
+          # 7d. actool (Assets.car) Cold + Warm
+          ACTOOL_BIN=$(find "$DARWINKIT_APPIMAGE_DIR" -name actool -type f -executable | head -n 1 || true)
+          test -x "$ACTOOL_BIN"
+          for pass in cold warm; do
+            mkdir -p "$W/actool-$pass"
+            $REC run --out "$OUT" --key "d7_actool_${pass}_s" -- \
+              "$ACTOOL_BIN" --platform iphonesimulator --minimum-deployment-target 17.0 --compile "$W/actool-$pass" examples/HelloIOSLinux/Resources/Assets.xcassets
+            test -f "$W/actool-$pass/Assets.car"
+          done
+
+          # 7e. ibtool (Storyboard + XIB) Cold + Warm
+          for pass in cold warm; do
+            mkdir -p "$W/ib-$pass"
+            $REC run --out "$OUT" --key "d7_ibtool_${pass}_s" -- bash -c "
+              set -euo pipefail
+              x86sim tool ibtool --minimum-deployment-target 17.0 --module Qualification --compile '$W/ib-$pass/QualificationScene.storyboardc' qualification/fixtures/interface-builder/QualificationScene.storyboard
+              x86sim tool ibtool --minimum-deployment-target 17.0 --module Qualification --compile '$W/ib-$pass/QualificationBadge.nib' qualification/fixtures/interface-builder/QualificationBadge.xib
+            "
+            test -d "$W/ib-$pass/QualificationScene.storyboardc"
+            test -f "$W/ib-$pass/QualificationBadge.nib"
+          done
+
+          # 7f. momc (CoreData .xcdatamodeld -> .momd + Swift generate) Cold + Warm
+          SIM_SDK=$(find "$XCODE_APP/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)
+          for pass in cold warm; do
+            mkdir -p "$W/momc-$pass/gen"
+            $REC run --out "$OUT" --key "d7_momc_${pass}_s" -- bash -c "
+              set -euo pipefail
+              x86sim tool momc --sdkroot='$SIM_SDK' --iphoneos-deployment-target=17.0 engine/tests/dev/fixtures/momc/Model.xcdatamodeld '$W/momc-$pass/Model.momd'
+              x86sim tool momc --sdkroot='$SIM_SDK' --iphoneos-deployment-target=17.0 --action generate --module BenchModel --swift-version 5.0 engine/tests/dev/fixtures/momc/Model.xcdatamodeld '$W/momc-$pass/gen'
+            "
+            test -d "$W/momc-$pass/Model.momd"
+          done
+
+          # 7g. xcstringstool (.xcstrings compile + generate-symbols) Cold + Warm
+          for pass in cold warm; do
+            mkdir -p "$W/xcs-$pass/out" "$W/xcs-$pass/sym"
+            $REC run --out "$OUT" --key "d7_xcstrings_${pass}_s" -- bash -c "
+              set -euo pipefail
+              x86sim tool xcstringstool compile --output-directory '$W/xcs-$pass/out' engine/tests/dev/fixtures/xcstrings/Localizable.xcstrings
+              x86sim tool xcstringstool generate-symbols --output-directory '$W/xcs-$pass/sym' --language swift engine/tests/dev/fixtures/xcstrings/Localizable.xcstrings
+            "
+          done
+
+          # 7h. Metal (.metal -> .air -> .metallib) Cold + Warm
+          cat > "$W/probe.metal" <<'MTL'
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void dk_bench_probe(device float *out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+              out[id] = float(id) * 2.0f + 1.0f;
+          }
+          MTL
+          $REC run --out "$OUT" --key d7_setup_metal_cold_s -- x86sim dev setup metal
+          for pass in cold warm; do
+            $REC run --out "$OUT" --key "d7_metal_metallib_${pass}_s" -- bash -c "
+              set -euo pipefail
+              x86sim tool metal -sdk iphonesimulator -c -target air64-apple-ios17.0-simulator '$W/probe.metal' -o '$W/probe-$pass.air'
+              x86sim tool metallib '$W/probe-$pass.air' -o '$W/probe-$pass.metallib'
+              python3 tests/check_bundle.py metallib '$W/probe-$pass.metallib'
+            "
+          done
+
+          $REC record --out "$OUT" --section domains --key d7_xcodebuild_resources_metal --value "PASS"
+          cat "$OUT"
+
+      - name: Always scrub temporary Apple SDK & staging
+        if: always()
+        run: |
+          bash scripts/apple-inputs/cleanup.sh
+          rm -rf -- "$RUNNER_TEMP/dk-xdg-cfg" "$RUNNER_TEMP/d7-work" examples/HelloIOSLinux/.build examples/HelloIOSLinux/xtool
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-linux-ios-build
+          path: |
+            ${{ runner.temp }}/bench-linux-ios-build.json
+            ${{ runner.temp }}/d6-out/HelloIOSLinux-sim-linux.zip
+          retention-days: 7
+
+  # ============================================================================
+  # JOB 5: Windows Domains 5, 6, 7-native (iOS Slim SDK + SwiftPM iOS Build + Xcode/actool/ibtool/momc/xcstrings)
+  # ============================================================================
+  windows-ios-build-suite:
+    name: Windows Domains 5-7 — iOS Slim SDK, xtool Build, xcodebuild & Resource Tools (windows-2025)
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 55
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: D:\dk\Xcode.app
+      XDG_CONFIG_HOME: D:\dk-d5\config
+      XDG_DATA_HOME: D:\dk-d5\data
+      XDG_CACHE_HOME: D:\dk-d5\cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - name: Install official Swift 6.4.2 for Windows & measure time + sizes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'bench-windows-ios-build.json'
+          "BENCH_OUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $ver = '6.4.2'
+          $sha = '8fe5d31ca1153dfe6be3a76de0b93347fd42a27599671e9f9ade23a3648e7184'
+          $swiftRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $tcBin = Join-Path $swiftRoot "Toolchains\$ver+Asserts\usr\bin"
+          $rtBin = Join-Path $swiftRoot "Runtimes\$ver\usr\bin"
+          if (-not (Test-Path (Join-Path $tcBin 'swift.exe'))) {
+            $url = "https://download.swift.org/swift-$ver-release/windows10/swift-$ver-RELEASE/swift-$ver-RELEASE-windows10.exe"
+            $inst = Join-Path $env:RUNNER_TEMP "swift-$ver-windows10.exe"
+            & python scripts/bench_recorder.py run --out $out --key d5_swift_win_download_cold_s -- curl.exe -fsSL --retry 3 -o $inst $url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $actual = (Get-FileHash -Algorithm SHA256 $inst).Hash.ToLowerInvariant()
+            if ($actual -ne $sha) { throw "Swift installer SHA-256 mismatch: $actual != $sha" }
+            & python scripts/bench_recorder.py dirsize --out $out --key win_swift_installer_compressed --path $inst
+            $t0 = Get-Date
+            $p = Start-Process -FilePath $inst -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key d5_swift_win_install_cold_s --value "$el"
+            Remove-Item -Force -ErrorAction SilentlyContinue $inst
+          }
+          & python scripts/bench_recorder.py dirsize --out $out --key win_swift_ios_unpacked --path $swiftRoot
+          $winSdk = Join-Path $swiftRoot "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.sdk"
+          "$tcBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$rtBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WINDOWS_SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $sv = (& (Join-Path $tcBin 'swiftc.exe') --version | Select-Object -First 1)
+          & python scripts/bench_recorder.py record --out $out --section metrics --key win_ios_swift_version --value "$sv"
+          $dkBin = Join-Path $env:DARWINKIT_HOME 'bin'
+          "DARWINKIT_SHIM_EXE=$dkBin\darwinkit-shim.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DARWINKIT_PKGTOOLS_EXE=$dkBin\darwinkit-pkgtools.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XTOOL_ACTOOL=$dkBin\actool.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "X86SIM_BIN=$dkBin\x86sim.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DARWINKIT_LLVM_BIN=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Stage Apple Xcode SDK via stage-xcode.py & measure sizes
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          & python scripts/bench_recorder.py run --out $out --key d5_xcode_stage_unpack_symlink_s -- python scripts/apple-inputs/stage-xcode.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py dirsize --out $out --key win_xcode_app_unpacked --path $env:XCODE_APP
+
+      - name: Domain 5 — xtool.exe sdk install --slim (Cold + Warm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          New-Item -ItemType Directory -Force -Path D:\dk-d5\config, D:\dk-d5\data, D:\dk-d5\cache | Out-Null
+          & python scripts/bench_recorder.py run --out $out --key d5_xtool_sdk_slim_cold_s -- xtool.exe sdk install --slim $env:XCODE_APP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d5_xtool_sdk_status_warm_s -- xtool.exe sdk status
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = 'D:\dk-d5\config\swiftpm\swift-sdks\darwin.artifactbundle'
+          if (-not (Test-Path (Join-Path $bundle 'swift-sdk.json'))) { throw "swift-sdk.json missing in $bundle" }
+          & python scripts/bench_recorder.py dirsize --out $out --key win_darwin_artifactbundle_unpacked --path $bundle
+          "DARWIN_SDK_BUNDLE=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & python scripts/bench_recorder.py record --out $out --section domains --key d5_ios_slim_sdk --value PASS
+
+      - name: Domain 6 — SwiftPM iOS Device (.ipa) & Simulator (.app) builds + dSYM (Cold + Warm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          New-Item -ItemType Directory -Force -Path 'D:\dk-d6-out' | Out-Null
+          $env:TERM = 'dumb'
+
+          # iOS Device (arm64-apple-ios) Cold + Warm + rcodesign + .ipa + dsymutil
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'examples\HelloIOSLinux\.build', 'examples\HelloIOSLinux\xtool'
+          Push-Location examples\HelloIOSLinux
+          try {
+            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d6_xtool_ios_device_cold_s -- xtool.exe dev build --triple arm64-apple-ios
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+
+          $devApp = 'examples\HelloIOSLinux\xtool\HelloIOSLinux.app'
+          if (-not (Test-Path (Join-Path $devApp 'HelloIOSLinux'))) { throw "Missing device executable" }
+          $t0 = Get-Date
+          & rcodesign.exe sign $devApp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/verify-macho.py (Join-Path $devApp 'HelloIOSLinux')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe tool plutil -lint (Join-Path $devApp 'Info.plist')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force -Path 'D:\dk-d6-out\Payload' | Out-Null
+          Copy-Item -Recurse -Force $devApp 'D:\dk-d6-out\Payload\HelloIOSLinux.app'
+          & tar.exe -a -c -f 'D:\dk-d6-out\HelloIOSLinux.ipa' -C 'D:\dk-d6-out' Payload
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dsym = Get-Command dsymutil.exe -ErrorAction SilentlyContinue
+          if ($dsym) {
+            & $dsym.Source (Join-Path $devApp 'HelloIOSLinux') -o 'D:\dk-d6-out\HelloIOSLinux.device.dSYM'
+          } else {
+            & x86sim.exe tool dsymutil (Join-Path $devApp 'HelloIOSLinux') -o 'D:\dk-d6-out\HelloIOSLinux.device.dSYM'
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $elPost = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d6_ios_device_sign_ipa_dsym_s --value "$elPost"
+
+          Add-Content -Path 'examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift' -Value "`n// warm device touch"
+          Push-Location examples\HelloIOSLinux
+          try {
+            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d6_xtool_ios_device_warm_s -- xtool.exe dev build --triple arm64-apple-ios
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          git checkout -- examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift
+
+          # iOS Simulator (arm64-apple-ios-simulator) Cold + Warm + rcodesign + zip for windows-sim-suite
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'examples\HelloIOSLinux\.build', 'examples\HelloIOSLinux\xtool'
+          Push-Location examples\HelloIOSLinux
+          try {
+            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d6_xtool_ios_sim_cold_s -- xtool.exe dev build --triple arm64-apple-ios-simulator
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          $simApp = 'examples\HelloIOSLinux\xtool\HelloIOSLinux.app'
+          & rcodesign.exe sign $simApp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/verify-macho.py (Join-Path $simApp 'HelloIOSLinux')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe tool plutil -lint (Join-Path $simApp 'Info.plist')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & tar.exe -a -c -f 'D:\dk-d6-out\HelloIOSLinux-sim-windows.zip' -C 'examples\HelloIOSLinux\xtool' HelloIOSLinux.app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Add-Content -Path 'examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift' -Value "`n// warm sim touch"
+          Push-Location examples\HelloIOSLinux
+          try {
+            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d6_xtool_ios_sim_warm_s -- xtool.exe dev build --triple arm64-apple-ios-simulator
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          git checkout -- examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift
+          & python scripts/bench_recorder.py record --out $out --section domains --key d6_swiftpm_ios_build --value PASS
+
+      - name: Domain 7 — Native Windows xcodebuild (.xcodeproj/.xcworkspace + /bin/sh Run Script) & actool/ibtool/momc/xcstrings (Cold + Warm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          $w = 'D:\dk-d7-work'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $w
+          New-Item -ItemType Directory -Force -Path $w | Out-Null
+
+          # 7b. -showBuildSettings (iphonesimulator & iphoneos)
+          $proj = 'qualification\fixtures\swiftui\Qualification.xcodeproj'
+          $t0 = Get-Date
+          & x86sim.exe tool xcodebuild -project $proj -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings > "$w\sim-text.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe tool xcodebuild -project $proj -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json > "$w\sim.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe tool xcodebuild -project $proj -scheme Qualification -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -showBuildSettings -json > "$w\ios.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $elSbs = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d7_showbuildsettings_cold_s --value "$elSbs"
+
+          & python scripts/bench_recorder.py run --out $out --key d7_showbuildsettings_warm_s -- `
+            x86sim.exe tool xcodebuild -project $proj -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 7c. Multi-target .xcodeproj + unmodified /bin/sh Run Script (/usr/libexec/PlistBuddy & /usr/bin/plutil via posix-root)
+          New-Item -ItemType Directory -Force -Path "$w\MultiProj\MultiProj.xcodeproj", "$w\MultiProj\App", "$w\MultiProj\Core" | Out-Null
+          'public enum CoreInfo { public static let tag = "core-ok" }' | Set-Content -Encoding utf8 "$w\MultiProj\Core\Core.swift"
+          @'
+          import Foundation
+          import Core
+          @main struct MultiAppMain { static func main() { print(CoreInfo.tag) } }
+          '@ | Set-Content -Encoding utf8 "$w\MultiProj\App\App.swift"
+          @'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+            <key>CFBundleIdentifier</key><string>org.ioslinux.benchmulti</string>
+            <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+          </dict></plist>
+          '@ | Set-Content -Encoding utf8 "$w\MultiProj\App\Info.plist"
+          @'
+          // !$*UTF8*$!
+          {
+            archiveVersion = 1; objectVersion = 56;
+            objects = {
+              A001 = { isa = PBXBuildFile; fileRef = F001; };
+              A002 = { isa = PBXBuildFile; fileRef = F003; };
+              A003 = { isa = PBXBuildFile; fileRef = F004; };
+              F001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/App.swift; sourceTree = "<group>"; };
+              F002 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BenchMulti.app; sourceTree = BUILT_PRODUCTS_DIR; };
+              F003 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/Core.swift; sourceTree = "<group>"; };
+              F004 = { isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
+              G001 = { isa = PBXGroup; children = (F001, F002, F003, F004); sourceTree = "<group>"; };
+              PH01 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A001); runOnlyForDeploymentPostprocessing = 0; };
+              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A003); runOnlyForDeploymentPostprocessing = 0; };
+              PH04 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A002); runOnlyForDeploymentPostprocessing = 0; };
+              PH02 = {
+                isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; files = (); inputPaths = (); outputPaths = ();
+                name = "Inject Build Stamp via PlistBuddy and plutil"; runOnlyForDeploymentPostprocessing = 0;
+                shellPath = /bin/sh;
+                shellScript = "set -eu\n[ -x /usr/libexec/PlistBuddy ]\n[ -x /usr/bin/plutil ]\nOUT_PLIST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/RunScriptStamp.plist\"\nmkdir -p \"$(dirname \"$OUT_PLIST\")\"\n/usr/libexec/PlistBuddy -c \"Add :BenchRunScript string ok\" \"$OUT_PLIST\" || /usr/libexec/PlistBuddy -c \"Set :BenchRunScript ok\" \"$OUT_PLIST\"\nVAL=$(/usr/bin/plutil -extract BenchRunScript raw \"$OUT_PLIST\")\n[ \"$VAL\" = \"ok\" ]\n";
+              };
+              C001 = { isa = XCBuildConfiguration; buildSettings = { INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = org.ioslinux.benchmulti; PRODUCT_NAME = BenchMulti; SWIFT_VERSION = 5.0; }; name = Debug; };
+              C002 = { isa = XCBuildConfiguration; buildSettings = { IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_NAME = Core; SWIFT_VERSION = 5.0; }; name = Debug; };
+              CL01 = { isa = XCConfigurationList; buildConfigurations = (C001); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+              CL02 = { isa = XCConfigurationList; buildConfigurations = (C002); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+              D001 = { isa = PBXTargetDependency; target = T002; };
+              T002 = { isa = PBXNativeTarget; buildConfigurationList = CL02; buildPhases = (PH04); buildRules = (); dependencies = (); name = Core; productName = Core; productReference = F004; productType = "com.apple.product-type.library.static"; };
+              T001 = { isa = PBXNativeTarget; buildConfigurationList = CL01; buildPhases = (PH01, PH03, PH02); buildRules = (); dependencies = (D001); name = BenchMulti; productName = BenchMulti; productReference = F002; productType = "com.apple.product-type.application"; };
+              P001 = { isa = PBXProject; buildConfigurationList = CL01; compatibilityVersion = "Xcode 14.0"; mainGroup = G001; targets = (T002, T001); };
+            };
+            rootObject = P001;
+          }
+          '@ | Set-Content -Encoding utf8 "$w\MultiProj\MultiProj.xcodeproj\project.pbxproj"
+
+          Push-Location "$w\MultiProj"
+          try {
+            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d7_xcodeproj_multitarget_cold_s -- `
+              x86sim.exe tool xcodebuild -project MultiProj.xcodeproj -target BenchMulti -sdk iphonesimulator -derivedDataPath "$w\dd-multi" build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d7_xcodeproj_multitarget_warm_s -- `
+              x86sim.exe tool xcodebuild -project MultiProj.xcodeproj -target BenchMulti -sdk iphonesimulator -derivedDataPath "$w\dd-multi" build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          if (-not (Test-Path "$w\dd-multi\Build\Products\Debug-iphonesimulator\BenchMulti.app\RunScriptStamp.plist")) {
+            throw "RunScriptStamp.plist missing"
+          }
+          & python scripts/verify-macho.py "$w\dd-multi\Build\Products\Debug-iphonesimulator\BenchMulti.app\BenchMulti"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Real .xcworkspace build (qualification/fixtures/swiftui-workspace) Cold + Warm
+          & python scripts/bench_recorder.py run --out $out --key d7_xcworkspace_cold_s -- `
+            x86sim.exe tool xcodebuild -workspace qualification\fixtures\swiftui-workspace\Qualification.xcworkspace -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$w\dd-ws" build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d7_xcworkspace_warm_s -- `
+            x86sim.exe tool xcodebuild -workspace qualification\fixtures\swiftui-workspace\Qualification.xcworkspace -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$w\dd-ws" build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 7d. actool.exe (Assets.car) Cold + Warm
+          foreach ($pass in @('cold', 'warm')) {
+            New-Item -ItemType Directory -Force -Path "$w\actool-$pass" | Out-Null
+            & python scripts/bench_recorder.py run --out $out --key "d7_actool_${pass}_s" -- `
+              actool.exe --platform iphonesimulator --minimum-deployment-target 17.0 --compile "$w\actool-$pass" examples\HelloIOSLinux\Resources\Assets.xcassets
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path "$w\actool-$pass\Assets.car")) { throw "Assets.car missing" }
+          }
+
+          # 7e. ibtool (Storyboard + XIB) Cold + Warm
+          foreach ($pass in @('cold', 'warm')) {
+            New-Item -ItemType Directory -Force -Path "$w\ib-$pass" | Out-Null
+            $t0 = Get-Date
+            & x86sim.exe tool ibtool --minimum-deployment-target 17.0 --module Qualification --compile "$w\ib-$pass\QualificationScene.storyboardc" qualification\fixtures\interface-builder\QualificationScene.storyboard
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & x86sim.exe tool ibtool --minimum-deployment-target 17.0 --module Qualification --compile "$w\ib-$pass\QualificationBadge.nib" qualification\fixtures\interface-builder\QualificationBadge.xib
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key "d7_ibtool_${pass}_s" --value "$el"
+          }
+
+          # 7f. momc (CoreData .xcdatamodeld -> .momd + Swift generate) Cold + Warm
+          $simSdk = (Get-ChildItem -Directory "$env:XCODE_APP\Contents\Developer\Platforms\iPhoneSimulator.platform\Developer\SDKs" | Where-Object { $_.Name -match '^iPhoneSimulator[0-9].*\.sdk$' } | Sort-Object Name | Select-Object -Last 1).FullName
+          foreach ($pass in @('cold', 'warm')) {
+            New-Item -ItemType Directory -Force -Path "$w\momc-$pass\gen" | Out-Null
+            $t0 = Get-Date
+            & x86sim.exe tool momc "--sdkroot=$simSdk" --iphoneos-deployment-target=17.0 engine\tests\dev\fixtures\momc\Model.xcdatamodeld "$w\momc-$pass\Model.momd"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & x86sim.exe tool momc "--sdkroot=$simSdk" --iphoneos-deployment-target=17.0 --action generate --module BenchModel --swift-version 5.0 engine\tests\dev\fixtures\momc\Model.xcdatamodeld "$w\momc-$pass\gen"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key "d7_momc_${pass}_s" --value "$el"
+          }
+
+          # 7g. xcstringstool (.xcstrings compile + generate-symbols) Cold + Warm
+          foreach ($pass in @('cold', 'warm')) {
+            New-Item -ItemType Directory -Force -Path "$w\xcs-$pass\out", "$w\xcs-$pass\sym" | Out-Null
+            $t0 = Get-Date
+            & x86sim.exe tool xcstringstool compile --output-directory "$w\xcs-$pass\out" engine\tests\dev\fixtures\xcstrings\Localizable.xcstrings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & x86sim.exe tool xcstringstool generate-symbols --output-directory "$w\xcs-$pass\sym" --language swift engine\tests\dev\fixtures\xcstrings\Localizable.xcstrings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key "d7_xcstrings_${pass}_s" --value "$el"
+          }
+
+          & python scripts/bench_recorder.py record --out $out --section domains --key d7_xcodebuild_resources --value PASS
+          Get-Content $out
+
+      - name: Always scrub temporary Apple SDK & staging
+        if: always()
+        shell: pwsh
+        run: |
+          & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-d5 D:\dk-d7-work
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-d5, D:\dk-d7-work, examples\HelloIOSLinux\.build, examples\HelloIOSLinux\xtool
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-windows-ios-build
+          path: |
+            ${{ runner.temp }}/bench-windows-ios-build.json
+            D:\dk-d6-out\HelloIOSLinux-sim-windows.zip
+          retention-days: 7
+
+  # ============================================================================
+  # JOB 6: Linux Domains 8 & 9 (KMP 3 Targets + Kotlin 2.5+ Swift Export)
+  # ============================================================================
+  linux-kmp-suite:
+    name: Linux Domains 8-9 — KMP (3 Targets) & Kotlin 2.5+ Swift Export (ubuntu-24.04)
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: /mnt/darwinkit/Xcode.app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+
+      - id: gradle-archive
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: gradle-9.6.1
+
+      - id: konan-host
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: konan-linux-x64
+
+      - id: kotlin-release
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: kotlin-${{ env.KOTLIN_VERSION }}
+
+      - name: Setup LLVM 20, patched-utils.jar, Gradle, Konan & Xcode SDK
+        env:
+          GRADLE_INPUTS: ${{ steps.gradle-archive.outputs.directory }}
+          KONAN_HOST_INPUTS: ${{ steps.konan-host.outputs.directory }}
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          OUT="$RUNNER_TEMP/bench-linux-kmp.json"
+          echo "BENCH_OUT=$OUT" >> "$GITHUB_ENV"
+          REC="python3 scripts/bench_recorder.py"
+
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends clang-20 llvm-20 lld-20 libclang-20-dev zstd unzip zip >/dev/null
+          if [[ ! -e /usr/lib/llvm-20/lib/libclang.so ]]; then
+            so=$(find /usr/lib/llvm-20/lib /usr/lib/x86_64-linux-gnu -maxdepth 1 -name 'libclang-20.so*' -o -name 'libclang.so*' | head -1)
+            sudo ln -sf "$so" /usr/lib/llvm-20/lib/libclang.so
+          fi
+
+          dir="$RUNNER_TEMP/kmp-bench"
+          mkdir -p "$dir/konan-data/dependencies/cache" "$dir/patch"
+          unzip -q "$GRADLE_INPUTS/gradle-$GRADLE_VERSION-bin.zip" -d "$dir"
+          cp -- "$KONAN_HOST_INPUTS/"*.tar.gz "$dir/konan-data/dependencies/cache/"
+
+          $REC dirsize --out "$OUT" --key linux_gradle_unpacked --path "$dir/gradle-$GRADLE_VERSION"
+          $REC dirsize --out "$OUT" --key linux_konan_host_archives_compressed --path "$KONAN_HOST_INPUTS"
+          $REC dirsize --out "$OUT" --key linux_kotlin_release_archives_compressed --path "${{ steps.kotlin-release.outputs.directory }}"
+
+          $REC run --out "$OUT" --key d8_build_patched_utils_s -- env KOTLIN_VERSION="$KOTLIN_VERSION" XTOOL_WORK="$dir/patch" bash integrations/kotlin-linux-apple/scripts/build-fast.sh
+          cp "$dir/patch/patched-utils.jar" "$dir/patched-utils.jar"
+
+          bash scripts/apple-inputs/stage-xcode.sh
+          bash scripts/apple-inputs/swift-linux.sh
+
+          {
+            echo "XTOOL_WORK=$dir"
+            echo "GRADLE_USER_HOME=$dir/gradle-home"
+            echo "KONAN_DATA_DIR=$dir/konan-data"
+            echo "LLVM_HOME=/usr/lib/llvm-20"
+            echo "GRADLE_BIN=$dir/gradle-$GRADLE_VERSION/bin/gradle"
+          } >> "$GITHUB_ENV"
+
+      - name: Domain 8 — KMP cinterop, konanc & Gradle frameworks across ios_arm64, ios_simulator_arm64, ios_x64 (Cold + Warm)
+        env:
+          KOTLIN_RELEASE_ARCHIVES: ${{ steps.kotlin-release.outputs.directory }}
+        run: |
+          set -euo pipefail
+          umask 077
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+          dev="$XCODE_APP/Contents/Developer"
+          tc=/mnt/darwinkit/tc
+          bash qualification/scripts/setup/xtool-linker.sh "$tc/darwin-toolset"
+          LD64_LLD="$tc/darwin-toolset/bin/ld64.lld" bash integrations/kotlin-linux-apple/scripts/toolchain.sh \
+            "$tc/apple" "$LLVM_HOME" "$dev/Toolchains/XcodeDefault.xctoolchain/usr"
+          export APPLE_TOOLCHAIN="$tc/apple"
+          export LD64_LLD="$tc/darwin-toolset/bin/ld64.lld"
+          echo "APPLE_TOOLCHAIN=$APPLE_TOOLCHAIN" >> "$GITHUB_ENV"
+          echo "LD64_LLD=$LD64_LLD" >> "$GITHUB_ENV"
+
+          # Prepare patched Kotlin/Native once (Cold)
+          sim_sdk=$(find "$dev/Platforms/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)
+          ios_sdk=$(find "$dev/Platforms/iPhoneOS.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneOS[0-9]*.sdk' | sort -V | tail -1)
+          export SDKROOT="$sim_sdk"
+          export XTOOL_KONAN_TARGET="ios_simulator_arm64"
+          $REC run --out "$OUT" --key d8_kmp_prepare_cold_s -- bash integrations/kotlin-linux-apple/scripts/prepare.sh
+
+          for tgt in ios_arm64 ios_simulator_arm64 ios_x64; do
+            export XTOOL_KONAN_TARGET="$tgt"
+            if [[ "$tgt" == "ios_arm64" ]]; then export SDKROOT="$ios_sdk"; else export SDKROOT="$sim_sdk"; fi
+            $REC run --out "$OUT" --key "d8_kmp_${tgt}_cold_s" -- bash integrations/kotlin-linux-apple/scripts/qualify.sh
+          done
+
+          # Warm rerun on ios_simulator_arm64 (Konan + Gradle caches warm)
+          export XTOOL_KONAN_TARGET="ios_simulator_arm64"
+          export SDKROOT="$sim_sdk"
+          $REC run --out "$OUT" --key d8_kmp_ios_simulator_arm64_warm_s -- bash integrations/kotlin-linux-apple/scripts/qualify.sh
+
+          $REC dirsize --out "$OUT" --key linux_konan_data_unpacked --path "$KONAN_DATA_DIR"
+          $REC dirsize --out "$OUT" --key linux_gradle_home_unpacked --path "$GRADLE_USER_HOME"
+          $REC record --out "$OUT" --section domains --key d8_kmp_3_targets --value "PASS"
+
+      - name: Domain 9 — Kotlin 2.5+ Swift Export (MergedLibraries/libShared.a + xtool SwiftPM host, Cold + Warm)
+        working-directory: tests/kotlin-swift-export
+        run: |
+          set -euo pipefail
+          umask 077
+          OUT="$BENCH_OUT"
+          REC="python3 ../../scripts/bench_recorder.py"
+          dev="$XCODE_APP/Contents/Developer"
+          sim_sdk=$(find "$dev/Platforms/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)
+          export SDKROOT="$sim_sdk"
+          export XTOOL_KONAN_TARGET="ios_simulator_arm64"
+
+          xtool sdk install --slim "$XCODE_APP"
+          $REC run --out "$OUT" --key d9_swift_export_cold_s -- bash -c "TERM=dumb xtool dev build --triple arm64-apple-ios-simulator </dev/null"
+          app=$(find . -type d -name SwiftExportHost.app -not -path './shared/*' | head -1)
+          test -n "$app"
+          python3 ../check_bundle.py swift-export "$app"
+          test -f "$(find shared/build -name 'libShared.a' | head -n 1)"
+
+          # Warm rebuild (Konan/Gradle/SwiftPM caches hot)
+          $REC run --out "$OUT" --key d9_swift_export_warm_s -- bash -c "TERM=dumb xtool dev build --triple arm64-apple-ios-simulator </dev/null"
+          $REC record --out "$OUT" --section domains --key d9_kotlin_swift_export --value "PASS"
+          cat "$OUT"
+
+      - name: Always scrub Apple inputs & KMP staging
+        if: always()
+        run: |
+          bash scripts/apple-inputs/cleanup.sh
+          sudo -n rm -rf --one-file-system -- "$RUNNER_TEMP/kmp-bench" tests/kotlin-swift-export/.build tests/kotlin-swift-export/shared/build 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-linux-kmp
+          path: ${{ runner.temp }}/bench-linux-kmp.json
+          retention-days: 7
+
+  # ============================================================================
+  # JOB 7: Windows Domains 8 & 9 (KMP mingw_x64 3 Targets + Kotlin 2.5+ Swift Export)
+  # ============================================================================
+  windows-kmp-suite:
+    name: Windows Domains 8-9 — KMP (3 Targets) & Kotlin 2.5+ Swift Export (windows-2025)
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    runs-on: windows-2025
+    timeout-minutes: 85
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: D:\dk\Xcode.app
+      DARWINKIT_INPUTS_DIR: D:\dk\inputs
+      XTOOL_WORK: D:\dk-kmp\work
+      GRADLE_USER_HOME: D:\dk-kmp\gradle-home
+      KONAN_DATA_DIR: D:\dk-kmp\konan-data
+      LLVM_HOME: C:\Program Files\LLVM
+      XDG_CONFIG_HOME: D:\dk-kmp\config
+      XDG_DATA_HOME: D:\dk-kmp\data
+      XDG_CACHE_HOME: D:\dk-kmp\cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - id: gradle-archive
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: gradle-9.6.1
+
+      - id: kotlin-release
+        uses: ./.github/actions/public-tool-inputs
+        with:
+          bundle: kotlin-${{ env.KOTLIN_VERSION }}-windows
+
+      - name: Setup Gradle, patched-utils.jar, Swift 6.4.2 & Apple Xcode SDK
+        shell: pwsh
+        env:
+          GRADLE_INPUTS: ${{ steps.gradle-archive.outputs.directory }}
+          KOTLIN_RELEASE_ARCHIVES: ${{ steps.kotlin-release.outputs.directory }}
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'bench-windows-kmp.json'
+          "BENCH_OUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          New-Item -ItemType Directory -Force -Path D:\dk-kmp\work, D:\dk-kmp\gradle, D:\dk-kmp\config, D:\dk-kmp\data, D:\dk-kmp\cache | Out-Null
+          Expand-Archive -Path "$env:GRADLE_INPUTS\gradle-$env:GRADLE_VERSION-bin.zip" -DestinationPath D:\dk-kmp\gradle -Force
+          $gradleBat = "D:\dk-kmp\gradle\gradle-$env:GRADLE_VERSION\bin\gradle.bat"
+          "GRADLE_BIN=$gradleBat" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $dkBin = Join-Path $env:DARWINKIT_HOME 'bin'
+          "DARWINKIT_SHIM_EXE=$dkBin\darwinkit-shim.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DARWINKIT_PKGTOOLS_EXE=$dkBin\darwinkit-pkgtools.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XTOOL_ACTOOL=$dkBin\actool.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DARWINKIT_LLVM_BIN=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          & python scripts/bench_recorder.py dirsize --out $out --key win_gradle_unpacked --path "D:\dk-kmp\gradle\gradle-$env:GRADLE_VERSION"
+          & python scripts/bench_recorder.py dirsize --out $out --key win_kotlin_release_archives_compressed --path $env:KOTLIN_RELEASE_ARCHIVES
+
+          # Build patched-utils.jar cross-platform via build_fast.py
+          & python scripts/bench_recorder.py run --out $out --key d8_build_patched_utils_s -- python integrations/kotlin-linux-apple/scripts/build_fast.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path 'D:\dk-kmp\work\patched-utils.jar')) { throw "patched-utils.jar missing" }
+
+          & python scripts/apple-inputs/stage-xcode.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $tc = 'D:\dk-kmp\tc\apple'
+          & python integrations/kotlin-linux-apple/scripts/toolchain.py $tc $env:LLVM_HOME "$env:XCODE_APP\Contents\Developer\Toolchains\XcodeDefault.xctoolchain\usr"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "APPLE_TOOLCHAIN=$tc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Domain 8 — Windows KMP (mingw_x64) 3 Targets (Cold + Warm)
+        shell: pwsh
+        env:
+          KOTLIN_RELEASE_ARCHIVES: ${{ steps.kotlin-release.outputs.directory }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          $dev = "$env:XCODE_APP\Contents\Developer"
+          $simSdk = (Get-ChildItem -Directory "$dev\Platforms\iPhoneSimulator.platform\Developer\SDKs" | Where-Object { $_.Name -match '^iPhoneSimulator[0-9].*\.sdk$' } | Sort-Object Name | Select-Object -Last 1).FullName
+          $iosSdk = (Get-ChildItem -Directory "$dev\Platforms\iPhoneOS.platform\Developer\SDKs" | Where-Object { $_.Name -match '^iPhoneOS[0-9].*\.sdk$' } | Sort-Object Name | Select-Object -Last 1).FullName
+
+          $env:XTOOL_KONAN_TARGET = 'ios_simulator_arm64'
+          $env:SDKROOT = $simSdk
+          & python scripts/bench_recorder.py run --out $out --key d8_kmp_prepare_cold_s -- python integrations/kotlin-linux-apple/scripts/prepare.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          foreach ($tgt in @('ios_arm64', 'ios_simulator_arm64', 'ios_x64')) {
+            $env:XTOOL_KONAN_TARGET = $tgt
+            $env:SDKROOT = if ($tgt -eq 'ios_arm64') { $iosSdk } else { $simSdk }
+            & python scripts/bench_recorder.py run --out $out --key "d8_kmp_${tgt}_cold_s" -- python integrations/kotlin-linux-apple/scripts/qualify.py
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $env:XTOOL_KONAN_TARGET = 'ios_simulator_arm64'
+          $env:SDKROOT = $simSdk
+          & python scripts/bench_recorder.py run --out $out --key d8_kmp_ios_simulator_arm64_warm_s -- python integrations/kotlin-linux-apple/scripts/qualify.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & python scripts/bench_recorder.py dirsize --out $out --key win_konan_data_unpacked --path $env:KONAN_DATA_DIR
+          if (Test-Path "$env:KONAN_DATA_DIR\dependencies\cache") {
+            & python scripts/bench_recorder.py dirsize --out $out --key win_konan_host_archives_compressed --path "$env:KONAN_DATA_DIR\dependencies\cache"
+          }
+          & python scripts/bench_recorder.py dirsize --out $out --key win_gradle_home_unpacked --path $env:GRADLE_USER_HOME
+          & python scripts/bench_recorder.py record --out $out --section domains --key d8_kmp_3_targets --value PASS
+
+      - name: Domain 9 — Windows Kotlin 2.5+ Swift Export (MergedLibraries/libShared.a + xtool.exe host, Cold + Warm)
+        shell: pwsh
+        working-directory: tests/kotlin-swift-export
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          $dev = "$env:XCODE_APP\Contents\Developer"
+          $simSdk = (Get-ChildItem -Directory "$dev\Platforms\iPhoneSimulator.platform\Developer\SDKs" | Where-Object { $_.Name -match '^iPhoneSimulator[0-9].*\.sdk$' } | Sort-Object Name | Select-Object -Last 1).FullName
+
+          # Install Swift 6.4.2 for Windows
+          $ver = '6.4.2'
+          $sha = '8fe5d31ca1153dfe6be3a76de0b93347fd42a27599671e9f9ade23a3648e7184'
+          $swiftRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $tcBin = Join-Path $swiftRoot "Toolchains\$ver+Asserts\usr\bin"
+          $rtBin = Join-Path $swiftRoot "Runtimes\$ver\usr\bin"
+          if (-not (Test-Path (Join-Path $tcBin 'swift.exe'))) {
+            $inst = Join-Path $env:RUNNER_TEMP "swift-$ver-windows10.exe"
+            & curl.exe -fsSL --retry 5 -o $inst "https://download.swift.org/swift-$ver-release/windows10/swift-$ver-RELEASE/swift-$ver-RELEASE-windows10.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $actual = (Get-FileHash -Algorithm SHA256 $inst).Hash.ToLowerInvariant()
+            if ($actual -ne $sha) { throw "Swift installer SHA-256 mismatch" }
+            $p = Start-Process -FilePath $inst -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+            Remove-Item -Force -ErrorAction SilentlyContinue $inst
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
+          }
+
+          $env:Path = "$tcBin;$rtBin;$env:Path"
+          $env:XTOOL_APPLE_SDKROOT = $simSdk
+          $env:SDKROOT = Join-Path $swiftRoot "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.sdk"
+          $env:WINDOWS_SDKROOT = $env:SDKROOT
+          $env:XTOOL_KONAN_TARGET = 'ios_simulator_arm64'
+          $env:TERM = 'dumb'
+
+          & xtool.exe sdk install --slim $env:XCODE_APP
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & python ..\..\scripts\bench_recorder.py run --out $out --key d9_swift_export_cold_s -- xtool.exe dev build --triple arm64-apple-ios-simulator
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $app = Get-ChildItem -Recurse -Directory -Filter 'SwiftExportHost.app' | Where-Object { $_.FullName -notmatch '\\shared\\' } | Select-Object -First 1
+          if (-not $app) { throw "SwiftExportHost.app missing" }
+          & python ..\check_bundle.py swift-export $app.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $libShared = Get-ChildItem -Recurse -File 'shared\build' -Filter 'libShared.a' | Select-Object -First 1
+          if (-not $libShared) { throw "MergedLibraries/libShared.a missing" }
+
+          & python ..\..\scripts\bench_recorder.py run --out $out --key d9_swift_export_warm_s -- xtool.exe dev build --triple arm64-apple-ios-simulator
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & python ..\..\scripts\bench_recorder.py record --out $out --section domains --key d9_kotlin_swift_export --value PASS
+          Get-Content $out
+
+      - name: Always scrub Apple inputs & KMP staging
+        if: always()
+        shell: pwsh
+        run: |
+          & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-kmp\tc D:\dk-kmp\config D:\dk-kmp\work
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-kmp, tests\kotlin-swift-export\.build, tests\kotlin-swift-export\shared\build
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-windows-kmp
+          path: ${{ runner.temp }}/bench-windows-kmp.json
+          retention-days: 7
+
+  # ============================================================================
+  # JOB 8: Linux Domain 10 (ARM64 iOS Simulator, Cold/Warm Boot, App Launch, ui-test-actions, FPS, Crash, Delete)
+  # ============================================================================
+  linux-sim-suite:
+    name: Linux Domain 10 — ARM64 x86sim Cold/Warm Boot, UI Actions, FPS & Delete (ubuntu-24.04)
+    needs: [linux-ios-build-suite]
+    if: ${{ !cancelled() && needs.linux-ios-build-suite.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: /mnt/darwinkit/Xcode.app
+      X86SIM_DATA: /mnt/darwinkit/x86sim/data
+      X86SIM_CACHE: /mnt/darwinkit/x86sim/cache
+      X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
+      X86SIM_DIRECT_VKMTL: backboardd,Qualification
+      MTLVK_DIAG: none
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench-linux-ios-build
+          path: ${{ runner.temp }}/dl-app
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'true'
+          install_rcodesign: 'false'
+
+      - name: Prepare runner, stage applesim & fetch iOS Simulator runtime
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          OUT="$RUNNER_TEMP/bench-linux-sim.json"
+          echo "BENCH_OUT=$OUT" >> "$GITHUB_ENV"
+          REC="python3 scripts/bench_recorder.py"
+
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends iproute2 libvulkan1 unzip >/dev/null
+          bash qualification/scripts/setup/x86sim-userns.sh
+
+          # Register bundled Wave L Mesa 26.2.5 Lavapipe ICD for Linux parity with simrootfs
+          LVP_SO=$(find "$DARWINKIT_APPIMAGE_DIR" -name 'libvulkan_lvp.so' -type f | head -n 1 || true)
+          if [[ -n "$LVP_SO" ]]; then
+            sudo mkdir -p /etc/vulkan/icd.d
+            printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"1.4.304"}}\n' "$LVP_SO" | sudo tee /etc/vulkan/icd.d/lvp_icd.darwinkit.json >/dev/null
+          fi
+
+          bash scripts/apple-inputs/stage-xcode.sh
+          $REC run --out "$OUT" --key d10_applesim_unpack_s -- x86sim ctl xip applesim /mnt/darwinkit/inputs/XcodeSystemResources.pkg --out "$X86SIM_APPLESIM"
+          rm -f /mnt/darwinkit/inputs/XcodeSystemResources.pkg
+          $REC dirsize --out "$OUT" --key linux_applesim_unpacked --path "$X86SIM_APPLESIM"
+
+          RT_URL=$(x86sim runtime url "$IOS_BUILD" | head -n 1)
+          $REC head --out "$OUT" --key dl_ios_simulator_runtime_dmg --url "$RT_URL"
+          $REC run --out "$OUT" --key d10_runtime_fetch_unpack_cold_s -- x86sim runtime fetch "$IOS_BUILD"
+          $REC dirsize --out "$OUT" --key linux_ios_runtime_unpacked --path "$X86SIM_DATA/runtimes"
+
+      - name: Domain 10 — Cold Boot, Warm Boot, App Launch, ui-test-actions, 1x/2x FPS, Crash Collect & Delete
+        run: |
+          set -euo pipefail
+          OUT="$BENCH_OUT"
+          REC="python3 scripts/bench_recorder.py"
+          EV="$RUNNER_TEMP/sim-ev"
+          mkdir -p "$EV"
+
+          x86sim device create --model "iPhone 17 Pro" --ios "$IOS_BUILD" bench-dev
+          x86sim fidelity bench-dev 1x
+
+          # 1. Cold Boot #1 with 1s memory sampler
+          (
+            while true; do
+              awk '/^AnonPages:/ {a=int($2/1024)} /^SwapTotal:/ {st=int($2/1024)} /^SwapFree:/ {sf=int($2/1024)} END {printf "%d %d\n", a, st-sf}' /proc/meminfo >> "$EV/cold-mem.txt"
+              sleep 1
+            done
+          ) &
+          MEM_PID=$!
+          T0=$(python3 -c 'import time; print(time.perf_counter())')
+          timeout 300 x86sim start bench-dev --wait 120
+          T_START=$(python3 -c "import time; print(round(time.perf_counter() - $T0, 3))")
+          timeout 600 x86sim --phone bench-dev wait home 600
+          T_HOME=$(python3 -c "import time; print(round(time.perf_counter() - $T0, 3))")
+          kill "$MEM_PID" 2>/dev/null || true
+          wait "$MEM_PID" 2>/dev/null || true
+
+          $REC record --out "$OUT" --section timings_s --key d10_cold_boot_daemon_s --value "$T_START"
+          $REC record --out "$OUT" --section timings_s --key d10_cold_boot_home_s --value "$T_HOME"
+
+          python3 - "$OUT" "$EV/cold-mem.txt" <<'PY'
+          import subprocess, sys
+          lines = [tuple(map(int, l.split())) for l in open(sys.argv[2]).read().splitlines() if l.strip()]
+          peak_a = max((a for a, _ in lines), default=0)
+          peak_s = max((s for _, s in lines), default=0)
+          subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", sys.argv[1], "--section", "metrics", "--key", "cold_boot_peak_anon_mb", "--value", str(peak_a)], check=True)
+          subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", sys.argv[1], "--section", "metrics", "--key", "cold_boot_peak_swap_mb", "--value", str(peak_s)], check=True)
+          PY
+
+          # Verify native dyldcache XPC extraction (no ipsw fallback)
+          BOOT_LOG=$(find "$X86SIM_CACHE" "$X86SIM_DATA" -maxdepth 3 -name '*boot*bench-dev*.log' 2>/dev/null | head -n 1 || true)
+          grep -Fq 'extracted /System/Library/Frameworks/Metal.framework/Metal from the dyld cache' "$BOOT_LOG"
+          ! grep -Fq 'falling back to ipsw' "$BOOT_LOG"
+          $REC record --out "$OUT" --section metrics --key dyldcache_native_xpc_ok --value "true"
+
+          # 2. Warm Boot #2 (stop -> start + wait home)
+          $REC run --out "$OUT" --key d10_stop_s -- x86sim stop bench-dev
+          T1=$(python3 -c 'import time; print(time.perf_counter())')
+          timeout 300 x86sim start bench-dev --wait 120
+          T_WSTART=$(python3 -c "import time; print(round(time.perf_counter() - $T1, 3))")
+          timeout 600 x86sim --phone bench-dev wait home 600
+          T_WHOME=$(python3 -c "import time; print(round(time.perf_counter() - $T1, 3))")
+          $REC record --out "$OUT" --section timings_s --key d10_warm_boot_daemon_s --value "$T_WSTART"
+          $REC record --out "$OUT" --section timings_s --key d10_warm_boot_home_s --value "$T_WHOME"
+
+          # 3. Install & Launch HelloIOSLinux.app
+          unzip -q "$RUNNER_TEMP/dl-app/HelloIOSLinux-sim-linux.zip" -d "$EV/app"
+          MARKER="$EV/launch.marker"
+          touch "$MARKER"
+          $REC run --out "$OUT" --key d10_app_install_s -- x86sim --phone bench-dev install "$EV/app/HelloIOSLinux.app"
+          $REC run --out "$OUT" --key d10_app_launch_s -- x86sim --phone bench-dev launch org.ioslinux.hello-ios-linux
+          sleep 2
+          x86sim --phone bench-dev ps | head -n 20
+
+          # 4. ui-test-actions operations (tree.snapshot, tap, swipe, type, clipboard, PNG screenshot)
+          $REC run --out "$OUT" --key d10_uia_snapshot_s -- bash -c "x86sim --phone bench-dev snapshot | head -n 25"
+          $REC run --out "$OUT" --key d10_uia_tap_s -- x86sim --phone bench-dev tap 200 400
+          $REC run --out "$OUT" --key d10_uia_swipe_s -- x86sim --phone bench-dev swipe 350 400 50 400 300
+          $REC run --out "$OUT" --key d10_uia_type_s -- x86sim --phone bench-dev type "HelloDarwinKit"
+          $REC run --out "$OUT" --key d10_uia_clipboard_s -- bash -c "
+            set -euo pipefail
+            x86sim --phone bench-dev pbcopy 'DARWINKIT_CLIP_OK_110'
+            GOT=\$(x86sim --phone bench-dev pbpaste)
+            echo \"pbpaste=\$GOT\"
+            [[ \"\$GOT\" == *DARWINKIT_CLIP_OK_110* ]]
+          "
+          $REC run --out "$OUT" --key d10_uia_screenshot_s -- x86sim --phone bench-dev screenshot "$EV/app.png"
+          python3 - "$EV/app.png" <<'PY'
+          import sys
+          b = open(sys.argv[1], "rb").read()
+          assert len(b) > 1024 and b[:4] == b"\x89PNG", f"Invalid PNG: {len(b)} bytes"
+          print(f"Verified PNG screenshot: {len(b)} bytes")
+          PY
+
+          # Return to SpringBoard home for standardized 1x & fast (2x) FPS cadence comparison
+          x86sim --phone bench-dev home || true
+          sleep 1
+
+          # 5. Sustained FPS Cadence (1x)
+          BENCH_SECS="$SIM_BENCH_SECS" BENCH_DEV="bench-dev" BENCH_MODE="1x" BENCH_JSON_OUT="$EV/fps-1x.json" \
+            python3 scripts/bench-windows-simfb.py
+          $REC record --out "$OUT" --section metrics --key fps_1x --value "$(cat "$EV/fps-1x.json")"
+
+          # 6. Sustained FPS Cadence (fast / 2x)
+          x86sim stop bench-dev
+          x86sim fidelity bench-dev fast
+          timeout 300 x86sim start bench-dev --wait 120
+          timeout 600 x86sim --phone bench-dev wait home 600
+          BENCH_SECS="$SIM_BENCH_SECS" BENCH_DEV="bench-dev" BENCH_MODE="fast" BENCH_JSON_OUT="$EV/fps-fast.json" \
+            python3 scripts/bench-windows-simfb.py
+          $REC record --out "$OUT" --section metrics --key fps_fast --value "$(cat "$EV/fps-fast.json")"
+
+          # 7. Crash collection & device delete (#16)
+          $REC run --out "$OUT" --key d10_crash_collect_s -- \
+            python3 skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py --since "$MARKER" --bundle-id org.ioslinux.hello-ios-linux --out "$EV/crashes" --fail-on-app-crash
+          $REC run --out "$OUT" --key d10_device_delete_s -- x86sim device delete bench-dev --stop --json
+          if compgen -G "$X86SIM_CACHE/a64prefix-bench-dev*.workdir" >/dev/null; then
+            echo "::error::overlay workdir left behind after device delete"; exit 1
+          fi
+
+          $REC record --out "$OUT" --section domains --key d10_ios_simulator_e2e --value "PASS"
+          cat "$OUT"
+
+      - name: Restore userns & scrub Apple inputs
+        if: always()
+        run: |
+          x86sim stop bench-dev >/dev/null 2>&1 || true
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
+          bash scripts/apple-inputs/cleanup.sh
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-linux-sim
+          path: ${{ runner.temp }}/bench-linux-sim.json
+          retention-days: 7
+
+  # ============================================================================
+  # JOB 9: Windows Domain 10 + Domain 7 Metal (SimBackend, Cold/Warm Boot, App Launch, UI Actions, FPS, Metal, Delete)
+  # ============================================================================
+  windows-sim-suite:
+    name: Windows Domain 10 + Metal — SimBackend Cold/Warm Boot, UI Actions, FPS, Metal & Delete (windows-2025)
+    needs: [windows-ios-build-suite]
+    if: ${{ !cancelled() && needs.windows-ios-build-suite.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' }}
+    runs-on: windows-2025
+    timeout-minutes: 80
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: D:\dk\Xcode.app
+      DARWINKIT_INPUTS_DIR: D:\dk\inputs
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
+      X86SIM_DIRECT_VKMTL: backboardd,Qualification
+      MTLVK_DIAG: none
+      X86SIM_DARLING_MODE: userns
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bench-windows-ios-build
+          path: D:\dk-sim-dl
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'true'
+          install_rcodesign: 'false'
+
+      - name: Import public v1.1.0 darwinkit-simrootfs, stage applesim & fetch iOS runtime
+        shell: pwsh
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+          DARWINKIT_CI_TUNE_WSLCONFIG: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = Join-Path $env:RUNNER_TEMP 'bench-windows-sim.json'
+          "BENCH_OUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $rootfs = $env:DARWINKIT_SIMROOTFS_PATH
+          if (-not $rootfs -or -not (Test-Path $rootfs)) { throw "DARWINKIT_SIMROOTFS_PATH missing" }
+          & python scripts/bench_recorder.py dirsize --out $out --key win_simrootfs_compressed --path $rootfs
+
+          & python scripts/bench_recorder.py run --out $out --key d10_simrootfs_import_cold_s -- x86sim.exe sim-backend import $rootfs D:\dk\wsl-runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Measure initial imported WSL2 ext4.vhdx disk footprint
+          & python scripts/bench_recorder.py dirsize --out $out --key win_simrootfs_vhdx_initial --path D:\dk\wsl-runtime
+
+          $wsl = 'C:\Program Files\WSL\wsl.exe'
+          & $wsl -d darwinkit-runtime -u root -- sysctl -q -w vm.max_map_count=1048576
+
+          & python scripts/apple-inputs/stage-xcode.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & python scripts/bench_recorder.py run --out $out --key d10_applesim_unpack_s -- x86sim.exe ctl xip applesim D:\dk\inputs\XcodeSystemResources.pkg --out /var/lib/darwinkit/data/applesim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Force -ErrorAction SilentlyContinue D:\dk\inputs\XcodeSystemResources.pkg
+
+          & python scripts/bench_recorder.py run --out $out --key d10_runtime_fetch_unpack_cold_s -- x86sim.exe runtime fetch $env:IOS_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $rtBytes = (& $wsl -d darwinkit-runtime -u darwinkit -- du -sb /var/lib/darwinkit/data/runtimes | Select-Object -First 1).Split()[0]
+          $asBytes = (& $wsl -d darwinkit-runtime -u darwinkit -- du -sb /var/lib/darwinkit/data/applesim | Select-Object -First 1).Split()[0]
+          & python scripts/bench_recorder.py record --out $out --section sizes_bytes --key win_ios_runtime_unpacked --value "$rtBytes"
+          & python scripts/bench_recorder.py record --out $out --section sizes_bytes --key win_applesim_unpacked --value "$asBytes"
+          & python scripts/bench_recorder.py dirsize --out $out --key win_simrootfs_vhdx_with_runtime --path D:\dk\wsl-runtime
+
+      - name: Domain 10 — Cold Boot, Warm Boot, App Launch, ui-test-actions, 1x/2x FPS, Crash Collect & Delete
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          $wsl = 'C:\Program Files\WSL\wsl.exe'
+          $ev = 'D:\dk-sim-ev'
+          New-Item -ItemType Directory -Force -Path $ev | Out-Null
+
+          & x86sim.exe device create --model 'iPhone 17 Pro' --ios $env:IOS_BUILD bench-dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe fidelity bench-dev 1x
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # 1. Cold Boot #1
+          $t0 = Get-Date
+          & x86sim.exe start bench-dev --wait 120
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tStart = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+          & x86sim.exe --phone bench-dev wait home 600
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tHome = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d10_cold_boot_daemon_s --value "$tStart"
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d10_cold_boot_home_s --value "$tHome"
+
+          # Verify guest memory, zero swap & native dyldcache XPC extraction
+          $helperWin = (Resolve-Path 'scripts/w4-guest-checks.py').Path -replace '\\', '/'
+          $helperGuest = "/mnt/$($helperWin.Substring(0,1).ToLowerInvariant())" + $helperWin.Substring(2)
+          & $wsl -d darwinkit-runtime -u darwinkit -- python3 $helperGuest post-boot bench-dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py record --out $out --section metrics --key dyldcache_native_xpc_ok --value true
+
+          $anonLine = (& $wsl -d darwinkit-runtime -u darwinkit -- awk '/^AnonPages:/ {print int($2/1024)}' /proc/meminfo | Select-Object -First 1).Trim()
+          & python scripts/bench_recorder.py record --out $out --section metrics --key cold_boot_post_anon_mb --value "$anonLine"
+
+          # 2. Warm Boot #2 (stop -> start + wait home)
+          & python scripts/bench_recorder.py run --out $out --key d10_stop_s -- x86sim.exe stop bench-dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $t1 = Get-Date
+          & x86sim.exe start bench-dev --wait 120
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tWStart = [math]::Round(((Get-Date) - $t1).TotalSeconds, 3)
+          & x86sim.exe --phone bench-dev wait home 600
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tWHome = [math]::Round(((Get-Date) - $t1).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d10_warm_boot_daemon_s --value "$tWStart"
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d10_warm_boot_home_s --value "$tWHome"
+
+          # 3. Install & Launch HelloIOSLinux.app (built natively on Windows in Job 5)
+          New-Item -ItemType Directory -Force -Path "$ev\app" | Out-Null
+          & tar.exe -xf 'D:\dk-sim-dl\HelloIOSLinux-sim-windows.zip' -C "$ev\app"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $marker = "$ev\launch.marker"
+          New-Item -ItemType File -Force -Path $marker | Out-Null
+          & python scripts/bench_recorder.py run --out $out --key d10_app_install_s -- x86sim.exe --phone bench-dev install "$ev\app\HelloIOSLinux.app"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d10_app_launch_s -- x86sim.exe --phone bench-dev launch org.ioslinux.hello-ios-linux
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Start-Sleep -Seconds 2
+          & x86sim.exe --phone bench-dev ps | Select-Object -First 20
+
+          # 4. ui-test-actions operations (tree.snapshot, tap, swipe, type, clipboard, PNG screenshot)
+          & python scripts/bench_recorder.py run --out $out --key d10_uia_snapshot_s -- x86sim.exe --phone bench-dev snapshot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d10_uia_tap_s -- x86sim.exe --phone bench-dev tap 200 400
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d10_uia_swipe_s -- x86sim.exe --phone bench-dev swipe 350 400 50 400 300
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d10_uia_type_s -- x86sim.exe --phone bench-dev type "HelloDarwinKit"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $tClip = Get-Date
+          & x86sim.exe --phone bench-dev pbcopy 'DARWINKIT_CLIP_OK_110'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $gotClip = (& x86sim.exe --phone bench-dev pbpaste) -join "`n"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($gotClip -notmatch 'DARWINKIT_CLIP_OK_110') { throw "pbpaste mismatch: $gotClip" }
+          $elClip = [math]::Round(((Get-Date) - $tClip).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d10_uia_clipboard_s --value "$elClip"
+
+          & python scripts/bench_recorder.py run --out $out --key d10_uia_screenshot_s -- x86sim.exe --phone bench-dev screenshot "$ev\app.png"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pngBytes = [System.IO.File]::ReadAllBytes("$ev\app.png")
+          if ($pngBytes.Length -lt 1024 -or $pngBytes[0] -ne 0x89 -or $pngBytes[1] -ne 0x50 -or $pngBytes[2] -ne 0x4E -or $pngBytes[3] -ne 0x47) {
+            throw "Invalid PNG screenshot ($($pngBytes.Length) bytes)"
+          }
+
+          & x86sim.exe --phone bench-dev home
+          Start-Sleep -Seconds 1
+
+          # 5. Sustained FPS Cadence (1x & fast / 2x)
+          $benchWin = (Resolve-Path 'scripts/bench-windows-simfb.py').Path -replace '\\', '/'
+          $benchGuest = "/mnt/$($benchWin.Substring(0,1).ToLowerInvariant())" + $benchWin.Substring(2)
+
+          & $wsl -d darwinkit-runtime -u darwinkit -- env BENCH_SECS=$env:SIM_BENCH_SECS BENCH_DEV=bench-dev BENCH_MODE=1x BENCH_JSON_OUT=/mnt/d/dk-sim-ev/fps-1x.json python3 $benchGuest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py record --out $out --section metrics --key fps_1x --value (Get-Content -Raw 'D:\dk-sim-ev\fps-1x.json')
+
+          & x86sim.exe stop bench-dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe fidelity bench-dev fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe start bench-dev --wait 120
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe --phone bench-dev wait home 600
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $wsl -d darwinkit-runtime -u darwinkit -- env BENCH_SECS=$env:SIM_BENCH_SECS BENCH_DEV=bench-dev BENCH_MODE=fast BENCH_JSON_OUT=/mnt/d/dk-sim-ev/fps-fast.json python3 $benchGuest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py record --out $out --section metrics --key fps_fast --value (Get-Content -Raw 'D:\dk-sim-ev\fps-fast.json')
+
+          # 6. Crash collection & device delete (#16)
+          & python scripts/bench_recorder.py run --out $out --key d10_crash_collect_s -- `
+            python skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py --since $marker --bundle-id org.ioslinux.hello-ios-linux --out "$ev\crashes" --fail-on-app-crash
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py run --out $out --key d10_device_delete_s -- x86sim.exe device delete bench-dev --stop
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/bench_recorder.py record --out $out --section domains --key d10_ios_simulator_e2e --value PASS
+
+      - name: Domain 7 (Metal on Windows) — .metal -> .air -> .metallib (Cold + Warm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = $env:BENCH_OUT
+          $wsl = 'C:\Program Files\WSL\wsl.exe'
+          New-Item -ItemType Directory -Force -Path D:\dk-metal | Out-Null
+          @'
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void dk_bench_probe(device float *out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+              out[id] = float(id) * 2.0f + 1.0f;
+          }
+          '@ | Set-Content -Encoding ascii D:\dk-metal\probe.metal
+
+          $helperWin = (Resolve-Path 'scripts/w4-guest-checks.py').Path -replace '\\', '/'
+          $helperGuest = "/mnt/$($helperWin.Substring(0,1).ToLowerInvariant())" + $helperWin.Substring(2)
+          & $wsl -d darwinkit-runtime -u darwinkit -- python3 $helperGuest link-metal-sdks /mnt/d/dk/Xcode.app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & python scripts/bench_recorder.py run --out $out --key d7_setup_metal_cold_s -- x86sim.exe dev setup metal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($pass in @('cold', 'warm')) {
+            $t0 = Get-Date
+            & x86sim.exe tool metal -sdk iphonesimulator -c -target air64-apple-ios17.0-simulator D:\dk-metal\probe.metal -o "D:\dk-metal\probe-$pass.air"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & x86sim.exe tool metallib "D:\dk-metal\probe-$pass.air" -o "D:\dk-metal\probe-$pass.metallib"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & python tests/check_bundle.py metallib "D:\dk-metal\probe-$pass.metallib"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key "d7_metal_metallib_${pass}_s" --value "$el"
+          }
+          & python scripts/bench_recorder.py record --out $out --section domains --key d7_metal_windows --value PASS
+          Get-Content $out
+
+      - name: Always terminate isolated darwinkit-runtime & scrub Apple inputs
+        if: always()
+        shell: pwsh
+        run: |
+          & x86sim.exe sim-backend terminate 2>$null
+          & 'C:\Program Files\WSL\wsl.exe' --unregister darwinkit-runtime 2>$null
+          & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-sim-ev D:\dk-metal D:\dk-sim-dl
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-sim-ev, D:\dk-metal, D:\dk-sim-dl
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-windows-sim
+          path: ${{ runner.temp }}/bench-windows-sim.json
+          retention-days: 7
