@@ -5,7 +5,7 @@ name: Wave W6 — Windows Split Bundle, Workstation UX & ARM64 Build Check
 
 on:
   push:
-    branches: [feat/windows-support]
+    branches: [main]
     paths:
       - 'engine/build/release/win-bundle.py'
       - 'engine/linux/mtlvk/**'

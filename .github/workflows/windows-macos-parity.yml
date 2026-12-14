@@ -4,7 +4,7 @@ name: windows-macos-parity
 
 on:
   push:
-    branches: [feat/windows-support]
+    branches: [main]
     paths:
       - "engine/tools/pkgtools/**"
       - "scripts/win_acl.py"

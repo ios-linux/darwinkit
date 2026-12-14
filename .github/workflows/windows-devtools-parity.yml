@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - feat/windows-support
+      - main
     paths:
       - 'engine/tools/shim/**'
       - 'engine/tools/pkgtools/**'
@@ -214,7 +214,7 @@ jobs:
       - build-swift-tools-windows
     if: >-
       github.repository == 'ios-linux/darwinkit' &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support')
+      github.ref == 'refs/heads/main'
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4

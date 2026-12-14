@@ -4,7 +4,7 @@ name: Wave W4 — Windows SimBackend, Kernel 6.12+, simrootfs & x86sim E2E
 
 on:
   push:
-    branches: [feat/windows-support]
+    branches: [main]
     paths:
       - 'engine/linux/arm64jit/**'
       - 'engine/build/release/build-kernel.sh'
@@ -13,7 +13,6 @@ on:
       - 'engine/tools/launcher/core/src/bin/x86sim.rs'
       - 'engine/tools/launcher/core/src/dev/tools.rs'
       - 'scripts/win_af_unix.py'
-      - 'skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py'
       - 'scripts/w4-guest-checks.py'
       - 'skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py'
       - '.github/workflows/windows-sim-parity.yml'
@@ -174,7 +173,7 @@ jobs:
 
   e2e-windows-x86sim:
     needs: [build-kernel-and-simrootfs, build-win-x86sim]
-    if: ${{ !cancelled() && needs.build-kernel-and-simrootfs.result == 'success' && needs.build-win-x86sim.result == 'success' && github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.build-kernel-and-simrootfs.result == 'success' && needs.build-win-x86sim.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Windows E2E — SimBackend, Cold Boot #13, AF_UNIX Bridge, Metal & Crash Collect (windows-2025)
     runs-on: windows-2025
     timeout-minutes: 75

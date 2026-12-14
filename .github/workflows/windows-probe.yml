@@ -4,7 +4,7 @@ name: windows-probe
 
 on:
   push:
-    branches: [feat/windows-support]
+    branches: [main]
     paths:
       - ".github/workflows/windows-probe.yml"
       - "docs/WINDOWS_ARCHITECTURE.md"
@@ -26,20 +26,25 @@ jobs:
           persist-credentials: false
       - name: Verify free-runner policy (Linux + windows-2025)
         run: python3 scripts/check-free-runner-policy.py
-      - name: Verify repo contracts (feature branch mode)
-        run: python3 scripts/validate-repo-contracts.py
-      - name: Verify fail-closed main guard detects feat/windows-support
+      - name: Verify repo contracts (strict main guards)
+        run: python3 scripts/validate-repo-contracts.py --strict-main-guards
+      - name: Verify fail-closed main guard catches synthetic dev-branch token
         run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          cp -a .github actions docs skills sysroot README.md AGENTS.md MIGRATION.md "$tmp/"
+          tok="feat/windows-""support"
+          printf 'on:\n  push:\n    branches: [%s]\n' "$tok" > "$tmp/.github/workflows/synthetic-guard-test.yml"
           set +e
-          out=$(GITHUB_REF=refs/heads/main python3 scripts/validate-repo-contracts.py 2>&1)
+          out=$(python3 scripts/validate-repo-contracts.py --strict-main-guards "$tmp" 2>&1)
           rc=$?
           set -e
           echo "$out"
           if [[ "$rc" -eq 0 ]]; then
-            echo "::error::Expected validate-repo-contracts.py to fail closed when GITHUB_REF=refs/heads/main"
+            echo "::error::Expected validate-repo-contracts.py --strict-main-guards to fail closed on synthetic dev-branch token"
             exit 1
           fi
-          echo "$out" | grep -F "feat/windows-support" >/dev/null
+          echo "$out" | grep -F "$tok" >/dev/null
           echo "Fail-closed main guard verified OK."
 
   runner-probe:
@@ -353,11 +358,11 @@ jobs:
           }
 
   secret-access-probe:
-    name: Verify draft-release Apple inputs & age.exe access on feat/windows-support
+    name: Verify draft-release Apple inputs & age.exe access on main
     if: >-
       github.repository == 'ios-linux/darwinkit' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support')
+      github.ref == 'refs/heads/main'
     runs-on: windows-2025
     timeout-minutes: 10
     permissions:

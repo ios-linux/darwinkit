@@ -4,7 +4,7 @@ name: Wave W3 — Windows KMP (mingw_x64) & Swift Export Parity
 
 on:
   push:
-    branches: [feat/windows-support]
+    branches: [main]
     paths:
       - 'integrations/kotlin-linux-apple/**'
       - 'tests/kotlin-swift-export/**'
@@ -35,7 +35,7 @@ env:
 
 jobs:
   build-utils:
-    if: github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support')
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
     name: Build shared patched-utils.jar (Kotlin ${{ matrix.version }})
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -79,7 +79,7 @@ jobs:
           retention-days: 7
 
   build-win-tools:
-    if: github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support')
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
     name: Build Windows shim, pkgtools & xtool.exe (for KMP + Swift Export)
     runs-on: windows-2025
     timeout-minutes: 60
@@ -184,7 +184,7 @@ jobs:
 
   qualify-windows:
     needs: [build-utils, build-win-tools]
-    if: ${{ !cancelled() && needs.build-utils.result == 'success' && needs.build-win-tools.result == 'success' && github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.build-utils.result == 'success' && needs.build-win-tools.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Windows KMP ${{ matrix.version }} ${{ matrix.target }}
     runs-on: windows-2025
     timeout-minutes: 90
@@ -364,7 +364,7 @@ jobs:
 
   linux-kmp-non-regression:
     needs: [build-utils]
-    if: ${{ !cancelled() && needs.build-utils.result == 'success' && github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.build-utils.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Linux KMP non-regression (2.5.0-Beta2 ios_arm64 on ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
