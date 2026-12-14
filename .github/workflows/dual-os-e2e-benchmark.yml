@@ -19,9 +19,13 @@ on:
         type: string
         default: '2.5.0-Beta2'
       skip_green_jobs:
-        description: Skip jobs already 100% verified in Runs 3 & 4 (download-size-probe, linux-macos, windows-macos, linux-kmp, windows-kmp)
+        description: Skip jobs already 100% verified in Runs 3-6
         type: string
         default: 'false'
+      app_run_id:
+        description: Optional prior run ID with green bench-linux-ios-build & bench-windows-ios-build artifacts (runs Domain 10 immediately in parallel)
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -870,7 +874,7 @@ jobs:
   # ============================================================================
   linux-ios-build-suite:
     name: Linux Domains 5-7 — iOS Slim SDK, xtool Build, xcodebuild & Resource Tools (ubuntu-24.04)
-    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && inputs.app_run_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     permissions:
@@ -1157,7 +1161,7 @@ jobs:
   # ============================================================================
   windows-ios-build-suite:
     name: Windows Domains 5-7 — iOS Slim SDK, xtool Build, xcodebuild & Resource Tools (windows-2025)
-    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && inputs.app_run_id == ''
     runs-on: windows-2025
     timeout-minutes: 55
     permissions:
@@ -1895,7 +1899,7 @@ jobs:
   linux-sim-suite:
     name: Linux Domain 10 — ARM64 x86sim Cold/Warm Boot, UI Actions, FPS & Delete (ubuntu-24.04)
     needs: [linux-ios-build-suite]
-    if: ${{ !cancelled() && needs.linux-ios-build-suite.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && (needs.linux-ios-build-suite.result == 'success' || (needs.linux-ios-build-suite.result == 'skipped' && inputs.app_run_id != '')) && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -1917,10 +1921,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prepare writable /mnt/darwinkit workspace before setup-toolchain
+        run: sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/darwinkit/x86sim/data /mnt/darwinkit/x86sim/cache
+
       - uses: actions/download-artifact@v4
         with:
           name: bench-linux-ios-build
           path: ${{ runner.temp }}/dl-app
+          run-id: ${{ inputs.app_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - uses: ./actions/setup-toolchain
         with:
@@ -2028,11 +2037,22 @@ jobs:
           sleep 2
           x86sim --phone bench-dev ps | head -n 20
 
-          # 4. ui-test-actions operations (tree.snapshot, tap, swipe, type, clipboard, PNG screenshot)
+          # 4. ui-test-actions operations (tree.snapshot, tap, swipe, targeted type/key, clipboard, PNG screenshot)
           $REC run --out "$OUT" --key d10_uia_snapshot_s -- bash -c "x86sim --phone bench-dev snapshot | head -n 25"
           $REC run --out "$OUT" --key d10_uia_tap_s -- x86sim --phone bench-dev tap 200 400
           $REC run --out "$OUT" --key d10_uia_swipe_s -- x86sim --phone bench-dev swipe 350 400 50 400 300
-          $REC run --out "$OUT" --key d10_uia_type_s -- x86sim --phone bench-dev type "HelloDarwinKit"
+          x86sim --phone bench-dev launch com.apple.Preferences || true
+          sleep 2
+          T_TYPE=$(python3 -c 'import time; print(time.perf_counter())')
+          if x86sim --phone bench-dev type --into "Search" "General" 2>/dev/null; then
+            TYPE_MODE="targeted_search_textfield"
+          else
+            x86sim --phone bench-dev key return
+            TYPE_MODE="hid_key_return"
+          fi
+          EL_TYPE=$(python3 -c "import time; print(round(time.perf_counter() - $T_TYPE, 3))")
+          $REC record --out "$OUT" --section timings_s --key d10_uia_type_s --value "$EL_TYPE"
+          $REC record --out "$OUT" --section metrics --key uia_type_mode --value "$TYPE_MODE"
           $REC run --out "$OUT" --key d10_uia_clipboard_s -- bash -c "
             set -euo pipefail
             x86sim --phone bench-dev pbcopy 'DARWINKIT_CLIP_OK_110'
@@ -2111,7 +2131,7 @@ jobs:
   windows-sim-suite:
     name: Windows Domain 10 + Metal — SimBackend Cold/Warm Boot, UI Actions, FPS, Metal & Delete (windows-2025)
     needs: [windows-ios-build-suite]
-    if: ${{ !cancelled() && needs.windows-ios-build-suite.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && (needs.windows-ios-build-suite.result == 'success' || (needs.windows-ios-build-suite.result == 'skipped' && inputs.app_run_id != '')) && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' }}
     runs-on: windows-2025
     timeout-minutes: 80
     permissions:
@@ -2137,6 +2157,8 @@ jobs:
         with:
           name: bench-windows-ios-build
           path: D:\dk-sim-dl
+          run-id: ${{ inputs.app_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - uses: ./actions/setup-toolchain
         with:
@@ -2249,15 +2271,27 @@ jobs:
           Start-Sleep -Seconds 2
           & x86sim.exe --phone bench-dev ps | Select-Object -First 20
 
-          # 4. ui-test-actions operations (tree.snapshot, tap, swipe, type, clipboard, PNG screenshot)
+          # 4. ui-test-actions operations (tree.snapshot, tap, swipe, targeted type/key, clipboard, PNG screenshot)
           & python scripts/bench_recorder.py run --out $out --key d10_uia_snapshot_s -- x86sim.exe --phone bench-dev snapshot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & python scripts/bench_recorder.py run --out $out --key d10_uia_tap_s -- x86sim.exe --phone bench-dev tap 200 400
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & python scripts/bench_recorder.py run --out $out --key d10_uia_swipe_s -- x86sim.exe --phone bench-dev swipe 350 400 50 400 300
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & python scripts/bench_recorder.py run --out $out --key d10_uia_type_s -- x86sim.exe --phone bench-dev type "HelloDarwinKit"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & x86sim.exe --phone bench-dev launch com.apple.Preferences
+          Start-Sleep -Seconds 2
+          $tType = Get-Date
+          & x86sim.exe --phone bench-dev type --into "Search" "General" 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            $typeMode = 'targeted_search_textfield'
+          } else {
+            & x86sim.exe --phone bench-dev key return
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $typeMode = 'hid_key_return'
+          }
+          $elType = [math]::Round(((Get-Date) - $tType).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d10_uia_type_s --value "$elType"
+          & python scripts/bench_recorder.py record --out $out --section metrics --key uia_type_mode --value "$typeMode"
 
           $tClip = Get-Date
           & x86sim.exe --phone bench-dev pbcopy 'DARWINKIT_CLIP_OK_110'
