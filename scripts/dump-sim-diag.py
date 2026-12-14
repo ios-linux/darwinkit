@@ -2,10 +2,13 @@
 """Dump comprehensive x86sim guest daemon logs, boot logs, launchd logs, ps, and thread state on boot stall."""
 from __future__ import annotations
 
+import ctypes
 import glob
 import os
+import signal
 import subprocess
 import sys
+import time
 
 
 def dump_file(label: str, path: str, tail: int = 2500) -> None:
@@ -89,21 +92,34 @@ def main() -> int:
     for p in ips[:20]:
         print("  ", p)
 
-    print("\n=== THREAD WCHAN / SYSCALL ===")
-    for pat in ("launchd_sim", "simhost", "runningboardd", "lsd", "containermanagerd", "cfprefsd", "backboardd", "SpringBoard", "darlingserver"):
+    # Trigger arm64host's on_abrt handler on the exact blocked thread (wchan=__skb_wait_for_more_packets)
+    # of backboardd, SpringBoard, lsd, and runningboardd to capture symbolicated ARM64 guest backtraces!
+    print("\n=== TRIGGERING SIGABRT GUEST BACKTRACES ON BLOCKED THREADS ===")
+    libc = ctypes.CDLL("libc.so.6")
+    SYS_tgkill = 234
+    for pat in ("backboardd", "SpringBoard", "lsd", "runningboardd"):
         res = subprocess.run(["pgrep", "-f", pat], capture_output=True, text=True)
-        for pid in res.stdout.split()[:2]:
-            print(f"--- {pat} pid={pid} ---")
+        for pid_s in res.stdout.split()[:1]:
+            pid = int(pid_s)
+            target_tid = pid
             for t in sorted(glob.glob(f"/proc/{pid}/task/*")):
-                if not os.path.isdir(t):
-                    continue
                 try:
-                    comm = open(f"{t}/comm").read().strip()
-                    wchan = open(f"{t}/wchan").read().strip()
-                    sc = " ".join(open(f"{t}/syscall").read().split()[:3])
-                    print(f"  tid={os.path.basename(t)} comm={comm} wchan={wchan} sc={sc}")
+                    wc = open(f"{t}/wchan").read().strip()
+                    if "skb_wait" in wc:
+                        target_tid = int(os.path.basename(t))
+                        break
                 except OSError:
                     pass
+            print(f"Sending tgkill({pid}, {target_tid}, SIGABRT) to {pat}")
+            libc.syscall(SYS_tgkill, pid, target_tid, signal.SIGABRT)
+    time.sleep(2.0)
+
+    for p in sorted(glob.glob("/var/lib/darwinkit/cache/abrt-*.txt")):
+        dump_file(os.path.basename(p), p, 2000)
+    for bn in ("com.apple.backboardd.log", "com.apple.SpringBoard.log", "com.apple.lsd.log", "com.apple.runningboardd.log"):
+        p = os.path.join(logdir, bn)
+        if os.path.isfile(p):
+            dump_file(f"POST-ABRT {bn}", p, 6000)
     return 0
 
 
