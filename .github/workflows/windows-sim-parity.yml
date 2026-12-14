@@ -243,16 +243,26 @@ jobs:
           $winSock = 'D:\dk\s\echo.sock'
           if ($winSock.Length -ge 80) { throw "Socket path too long: $winSock" }
 
-          # Start a one-shot guest AF_UNIX echo server inside darwinkit-runtime
+          # Start a guest AF_UNIX echo server inside darwinkit-runtime using a guest script file
+          # (avoids PowerShell Start-Process space-splitting and inherited stdout pipe holds).
+          & $wsl -d darwinkit-runtime -u root -- sh -c 'printf "#!/bin/sh\nrm -f /tmp/dk-echo.sock\nexec socat UNIX-LISTEN:/tmp/dk-echo.sock,fork EXEC:cat\n" >/tmp/dk-echo.sh && chmod +x /tmp/dk-echo.sh'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $guestProc = Start-Process -FilePath $wsl -ArgumentList @(
-            '-d', 'darwinkit-runtime', '-u', 'root', '--',
-            'bash', '-c', 'rm -f /tmp/dk-echo.sock && exec socat UNIX-LISTEN:/tmp/dk-echo.sock,fork EXEC:"cat"'
-          ) -PassThru -NoNewWindow
-          Start-Sleep -Seconds 2
+            '-d', 'darwinkit-runtime', '-u', 'root', '--', '/tmp/dk-echo.sh'
+          ) -PassThru -NoNewWindow -RedirectStandardOutput 'D:\dk\s\guest.out' -RedirectStandardError 'D:\dk\s\guest.err'
+
+          for ($i = 0; $i -lt 20; $i++) {
+            & $wsl -d darwinkit-runtime -u root -- test -S /tmp/dk-echo.sock
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          & $wsl -d darwinkit-runtime -u root -- test -S /tmp/dk-echo.sock
+          if ($LASTEXITCODE -ne 0) { throw "Guest /tmp/dk-echo.sock did not appear" }
 
           $bridgeProc = Start-Process -FilePath $x86sim -ArgumentList @(
             'sim-backend', 'bridge', '/tmp/dk-echo.sock', $winSock
-          ) -PassThru -NoNewWindow
+          ) -PassThru -NoNewWindow -RedirectStandardOutput 'D:\dk\s\bridge.out' -RedirectStandardError 'D:\dk\s\bridge.err'
           Start-Sleep -Seconds 2
 
           try {
@@ -265,6 +275,7 @@ jobs:
           } finally {
             Stop-Process -Id $bridgeProc.Id -Force -ErrorAction SilentlyContinue
             Stop-Process -Id $guestProc.Id -Force -ErrorAction SilentlyContinue
+            & $wsl -d darwinkit-runtime -u root -- pkill -f dk-echo.sock 2>$null
           }
 
       - name: Stage Apple simulator inputs (read-only draft release) & fetch iOS runtime on native ext4

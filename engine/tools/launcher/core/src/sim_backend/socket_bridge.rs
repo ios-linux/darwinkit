@@ -13,6 +13,7 @@ const AF_UNIX: i32 = 1;
 const SOCK_STREAM: i32 = 1;
 const INVALID_SOCKET: usize = usize::MAX;
 const SOCKET_ERROR: i32 = -1;
+const SD_SEND: i32 = 1;
 const MAX_WIN_AF_UNIX_PATH: usize = 80;
 
 #[repr(C)]
@@ -42,6 +43,7 @@ extern "system" {
     fn connect(s: usize, name: *const SockAddrUn, namelen: i32) -> i32;
     fn recv(s: usize, buf: *mut u8, len: i32, flags: i32) -> i32;
     fn send(s: usize, buf: *const u8, len: i32, flags: i32) -> i32;
+    fn shutdown(s: usize, how: i32) -> i32;
     fn closesocket(s: usize) -> i32;
     fn WSAGetLastError() -> i32;
 }
@@ -265,6 +267,8 @@ fn pump_client_to_wsl(client: WinAfUnixStream, wsl: &Path, distro: &str, guest_s
                 slice = &slice[sent as usize..];
             }
         }
+        // Signal EOF to the Win32 AF_UNIX client when the guest stream closes so clients never deadlock.
+        unsafe { shutdown(client_fd, SD_SEND) };
     });
 
     // Pump Win32 AF_UNIX client -> guest stdin

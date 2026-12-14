@@ -14,6 +14,9 @@ import sys
 
 AF_UNIX_WIN = 1
 SOCK_STREAM_WIN = 1
+SOL_SOCKET_WIN = 0xFFFF
+SO_RCVTIMEO_WIN = 0x1006
+SO_SNDTIMEO_WIN = 0x1005
 INVALID_SOCKET = ctypes.c_size_t(-1).value
 SOCKET_ERROR = -1
 
@@ -57,6 +60,8 @@ def _ws2():
     ws2.send.restype = ctypes.c_int
     ws2.recv.argtypes = [ctypes.c_size_t, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
     ws2.recv.restype = ctypes.c_int
+    ws2.setsockopt.argtypes = [ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+    ws2.setsockopt.restype = ctypes.c_int
     ws2.closesocket.argtypes = [ctypes.c_size_t]
     ws2.closesocket.restype = ctypes.c_int
     ws2.WSAGetLastError.argtypes = []
@@ -83,6 +88,12 @@ class WinAfUnixSocket:
             err = self._ws2.WSAGetLastError()
             self.close()
             raise OSError(f"ws2_32.connect({path!r}) failed: WSA error {err}")
+        self.settimeout(30.0)
+
+    def settimeout(self, seconds: float) -> None:
+        ms = wintypes.DWORD(max(1, int(seconds * 1000)))
+        self._ws2.setsockopt(self._fd, SOL_SOCKET_WIN, SO_RCVTIMEO_WIN, ctypes.byref(ms), ctypes.sizeof(ms))
+        self._ws2.setsockopt(self._fd, SOL_SOCKET_WIN, SO_SNDTIMEO_WIN, ctypes.byref(ms), ctypes.sizeof(ms))
 
     def sendall(self, data: bytes) -> None:
         view = memoryview(data)
