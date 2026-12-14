@@ -197,7 +197,7 @@ jobs:
       - name: Restore optional cached standalone openvmm.exe for WHPX detection check
         uses: actions/cache/restore@v4
         with:
-          path: D:\dk-w4\bin
+          path: D:\dk-openvmm\out
           key: w4-openvmm-v1-win-x86_64
 
       - name: Import darwinkit-simrootfs, verify zero .wslconfig mutation & probe guest kernel
@@ -207,12 +207,16 @@ jobs:
           $wslCfg = Join-Path $env:USERPROFILE '.wslconfig'
           $hadWslCfg = Test-Path $wslCfg
           $x86sim = 'D:\dk-w4\bin\x86sim.exe'
-          $env:DARWINKIT_KERNEL_BZIMAGE = 'D:\dk-w4\dist\darwinkit-bzImage'
-          if (Test-Path 'D:\dk-w4\bin\openvmm.exe') {
-            $env:DARWINKIT_OPENVMM_EXE = 'D:\dk-w4\bin\openvmm.exe'
+          $bzImage = (Get-ChildItem -Recurse -File D:\dk-w4\dist -Filter 'darwinkit-bzImage' | Select-Object -First 1).FullName
+          $rootfs = (Get-ChildItem -Recurse -File D:\dk-w4\dist -Filter 'darwinkit-simrootfs-*.tar.zst' | Select-Object -First 1).FullName
+          if (-not $bzImage) { throw "darwinkit-bzImage not found under D:\dk-w4\dist" }
+          if (-not $rootfs) { throw "darwinkit-simrootfs archive not found under D:\dk-w4\dist" }
+          $env:DARWINKIT_KERNEL_BZIMAGE = $bzImage
+          if (Test-Path 'D:\dk-openvmm\out\openvmm.exe') {
+            $env:DARWINKIT_OPENVMM_EXE = 'D:\dk-openvmm\out\openvmm.exe'
           }
 
-          & $x86sim sim-backend import D:\dk-w4\dist\darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst D:\dk\wsl-runtime
+          & $x86sim sim-backend import $rootfs D:\dk\wsl-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Verify Fix #2: .wslconfig must never be touched unless DARWINKIT_CI_TUNE_WSLCONFIG=1
