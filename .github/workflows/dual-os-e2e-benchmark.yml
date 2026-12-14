@@ -1067,8 +1067,10 @@ jobs:
           $REC run --out "$OUT" --key d7_xcworkspace_warm_s -- \
             x86sim tool xcodebuild -workspace qualification/fixtures/swiftui-workspace/Qualification.xcworkspace -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$W/dd-ws" build
 
-          # 7d. actool (Assets.car) Cold + Warm
-          ACTOOL_BIN=$(find "$DARWINKIT_APPIMAGE_DIR" -name actool -type f -executable | head -n 1 || true)
+          # 7d. actool (Assets.car) Cold + Warm (Linux AppImage ships actool Swift source; build once then benchmark compile)
+          $REC run --out "$OUT" --key d7_actool_build_linux_s -- \
+            swift build --package-path engine/tools/dev/actool -c release --product actool --scratch-path "$W/actool-build"
+          ACTOOL_BIN="$W/actool-build/release/actool"
           test -x "$ACTOOL_BIN"
           for pass in cold warm; do
             mkdir -p "$W/actool-$pass"
@@ -2053,7 +2055,14 @@ jobs:
           # 5. Sustained FPS Cadence (1x)
           BENCH_SECS="$SIM_BENCH_SECS" BENCH_DEV="bench-dev" BENCH_MODE="1x" BENCH_JSON_OUT="$EV/fps-1x.json" \
             python3 scripts/bench-windows-simfb.py
-          $REC record --out "$OUT" --section metrics --key fps_1x --value "$(cat "$EV/fps-1x.json")"
+          python3 - "$OUT" "$EV/fps-1x.json" "fps_1x" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          d = json.loads(p.read_text(encoding="utf-8"))
+          d.setdefault("metrics", {})[sys.argv[3]] = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          p.write_text(json.dumps(d, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          print(f"[BENCH:metrics] {sys.argv[3]} = {json.dumps(d['metrics'][sys.argv[3]])}")
+          PY
 
           # 6. Sustained FPS Cadence (fast / 2x)
           x86sim stop bench-dev
@@ -2062,7 +2071,14 @@ jobs:
           timeout 600 x86sim --phone bench-dev wait home 600
           BENCH_SECS="$SIM_BENCH_SECS" BENCH_DEV="bench-dev" BENCH_MODE="fast" BENCH_JSON_OUT="$EV/fps-fast.json" \
             python3 scripts/bench-windows-simfb.py
-          $REC record --out "$OUT" --section metrics --key fps_fast --value "$(cat "$EV/fps-fast.json")"
+          python3 - "$OUT" "$EV/fps-fast.json" "fps_fast" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          d = json.loads(p.read_text(encoding="utf-8"))
+          d.setdefault("metrics", {})[sys.argv[3]] = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+          p.write_text(json.dumps(d, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          print(f"[BENCH:metrics] {sys.argv[3]} = {json.dumps(d['metrics'][sys.argv[3]])}")
+          PY
 
           # 7. Crash collection & device delete (#16)
           $REC run --out "$OUT" --key d10_crash_collect_s -- \
@@ -2111,6 +2127,7 @@ jobs:
       X86SIM_DIRECT_VKMTL: backboardd,Qualification
       MTLVK_DIAG: none
       X86SIM_DARLING_MODE: userns
+      WSLENV: X86SIM_DIRECT_VKMTL/u:MTLVK_DIAG/u:X86SIM_NO_AUTO_AOT/u:X86SIM_APP_AOT/u:A64_BOOTWATCH/u:A64_DROP/u
     steps:
       - uses: actions/checkout@v4
         with:
@@ -2201,7 +2218,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & python scripts/bench_recorder.py record --out $out --section metrics --key dyldcache_native_xpc_ok --value true
 
-          $anonLine = (& $wsl -d darwinkit-runtime -u darwinkit -- awk '/^AnonPages:/ {print int($2/1024)}' /proc/meminfo | Select-Object -First 1).Trim()
+          $anonLine = (& $wsl -d darwinkit-runtime -u darwinkit -- python3 -c "print(next(int(l.split()[1])//1024 for l in open('/proc/meminfo') if l.startswith('AnonPages:')))" | Select-Object -First 1).Trim()
           & python scripts/bench_recorder.py record --out $out --section metrics --key cold_boot_post_anon_mb --value "$anonLine"
 
           # 2. Warm Boot #2 (stop -> start + wait home)
@@ -2267,7 +2284,8 @@ jobs:
 
           & $wsl -d darwinkit-runtime -u darwinkit -- env BENCH_SECS=$env:SIM_BENCH_SECS BENCH_DEV=bench-dev BENCH_MODE=1x BENCH_JSON_OUT=/mnt/d/dk-sim-ev/fps-1x.json python3 $benchGuest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & python scripts/bench_recorder.py record --out $out --section metrics --key fps_1x --value (Get-Content -Raw 'D:\dk-sim-ev\fps-1x.json')
+          & python -c "import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); d=json.loads(p.read_text(encoding='utf-8')); v=json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8')); d.setdefault('metrics',{})[sys.argv[3]]=v; p.write_text(json.dumps(d,indent=2,sort_keys=True)+'\n',encoding='utf-8'); print(f'[BENCH:metrics] {sys.argv[3]} = {json.dumps(v)}')" $out 'D:\dk-sim-ev\fps-1x.json' fps_1x
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & x86sim.exe stop bench-dev
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -2279,7 +2297,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $wsl -d darwinkit-runtime -u darwinkit -- env BENCH_SECS=$env:SIM_BENCH_SECS BENCH_DEV=bench-dev BENCH_MODE=fast BENCH_JSON_OUT=/mnt/d/dk-sim-ev/fps-fast.json python3 $benchGuest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & python scripts/bench_recorder.py record --out $out --section metrics --key fps_fast --value (Get-Content -Raw 'D:\dk-sim-ev\fps-fast.json')
+          & python -c "import json,pathlib,sys; p=pathlib.Path(sys.argv[1]); d=json.loads(p.read_text(encoding='utf-8')); v=json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8')); d.setdefault('metrics',{})[sys.argv[3]]=v; p.write_text(json.dumps(d,indent=2,sort_keys=True)+'\n',encoding='utf-8'); print(f'[BENCH:metrics] {sys.argv[3]} = {json.dumps(v)}')" $out 'D:\dk-sim-ev\fps-fast.json' fps_fast
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # 6. Crash collection & device delete (#16)
           & python scripts/bench_recorder.py run --out $out --key d10_crash_collect_s -- `
