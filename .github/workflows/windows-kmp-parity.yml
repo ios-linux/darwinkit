@@ -110,26 +110,17 @@ jobs:
           cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Restore cached Swift 6.4.2 installer
-        id: swift-cache
-        uses: actions/cache@v4
-        with:
-          path: D:\swift-installer
-          key: swift-win-installer-6.4.2
-
       - name: Install official Swift 6.4.2 for Windows
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path D:\swift-installer | Out-Null
-          $installer = 'D:\swift-installer\swift-6.4.2-RELEASE-windows10.exe'
-          if (-not (Test-Path $installer)) {
-            & curl.exe -fsSL --retry 5 -o $installer 'https://download.swift.org/swift-6.4.2-release/windows10/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-windows10.exe'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.2-RELEASE-windows10.exe'
+          & curl.exe -fsSL --retry 5 -o $installer 'https://download.swift.org/swift-6.4.2-release/windows10/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-windows10.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-AuthenticodeSignature $installer
           if ($sig.Status -ne 'Valid') { throw "Invalid Swift installer Authenticode signature: $($sig.Status)" }
           $p = Start-Process -FilePath $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+          Remove-Item -Force -ErrorAction SilentlyContinue $installer
           if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
           $swiftBin = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Toolchains\6.4.2+Asserts\usr\bin'
           $swiftRuntime = Join-Path $env:LOCALAPPDATA 'Programs\Swift\Runtimes\6.4.2\usr\bin'
@@ -145,10 +136,8 @@ jobs:
           path: |
             D:\dk-w2\actool-build
             D:\dk-w2\xtool-build
-          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
-          restore-keys: |
-            w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-
-            w2-swift-win-642-
+          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          restore-keys: swift-win-642-
 
       - name: Build xtool.exe & actool.exe
         shell: pwsh
@@ -305,13 +294,6 @@ jobs:
           & python integrations/kotlin-linux-apple/scripts/qualify.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Restore cached Swift 6.4.2 installer (Swift Export cell)
-        if: env.SWIFT_EXPORT_CELL == 'true'
-        uses: actions/cache@v4
-        with:
-          path: D:\swift-installer
-          key: swift-win-installer-6.4.2
-
       - name: Install Swift 6.4.2 & rcodesign for native Windows Swift Export cell
         if: env.SWIFT_EXPORT_CELL == 'true'
         uses: ./actions/setup-toolchain
@@ -325,12 +307,9 @@ jobs:
         working-directory: tests/kotlin-swift-export
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path D:\swift-installer | Out-Null
-          $installer = 'D:\swift-installer\swift-6.4.2-RELEASE-windows10.exe'
-          if (-not (Test-Path $installer)) {
-            & curl.exe -fsSL --retry 5 -o $installer 'https://download.swift.org/swift-6.4.2-release/windows10/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-windows10.exe'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.2-RELEASE-windows10.exe'
+          & curl.exe -fsSL --retry 5 -o $installer 'https://download.swift.org/swift-6.4.2-release/windows10/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-windows10.exe'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $sig = Get-AuthenticodeSignature $installer
           if ($sig.Status -ne 'Valid') { throw "Invalid Swift installer signature: $($sig.Status)" }
           $p = Start-Process -FilePath $installer -ArgumentList '/quiet', '/norestart' -Wait -PassThru

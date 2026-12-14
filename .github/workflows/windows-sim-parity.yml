@@ -143,9 +143,8 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             engine\tools\launcher\target
-          key: w4-rust-x86sim-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/launcher/core/Cargo.toml') }}
-          restore-keys: |
-            w4-rust-x86sim-${{ runner.os }}-
+          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: win-rust-cargo-
             w2-rust-${{ runner.os }}-
 
       - name: Run x86sim-core Windows unit tests (including Win32 AF_UNIX echo & path translation)

@@ -308,8 +308,8 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             engine\tools\launcher\target
-          key: w4-rust-x86sim-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/launcher/core/Cargo.toml') }}
-          restore-keys: w4-rust-x86sim-${{ runner.os }}-
+          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: win-rust-cargo-
 
       - name: Build x86sim.exe & verify Win32 desktop plumbing unit tests (GetExtendedTcpTable + audio)
         shell: pwsh

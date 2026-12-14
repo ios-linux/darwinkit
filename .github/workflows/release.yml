@@ -68,11 +68,8 @@ jobs:
             engine\tools\shim\target
             engine\tools\launcher\target
             engine\linux\mtlvk\target
-          key: rel-rust-win-x64-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
-          restore-keys: |
-            rel-rust-win-x64-
-            w6-rust-x64-bundle-
-            w4-rust-x86sim-Windows-
+          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: win-rust-cargo-
 
       - name: Restore optional cached standalone openvmm.exe
         uses: actions/cache/restore@v4
@@ -128,11 +125,8 @@ jobs:
           path: |
             D:\dk-rel\actool-build
             D:\dk-rel\xtool-build
-          key: rel-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
-          restore-keys: |
-            rel-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-
-            rel-swift-win-642-
-            w2-swift-win-642-
+          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          restore-keys: swift-win-642-
 
       - name: Build native Windows actool.exe & xtool.exe (release)
         shell: pwsh
@@ -178,7 +172,7 @@ jobs:
           path: |
             D:\dk-rel\actool-build
             D:\dk-rel\xtool-build
-          key: rel-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
+          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
 
       - name: Assemble & smoke-test darwinkit-<version>-windows-x86_64.zip (DLL-isolated & zero-Apple audited)
         shell: pwsh

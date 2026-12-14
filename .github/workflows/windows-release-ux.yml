@@ -99,10 +99,8 @@ jobs:
             engine\tools\shim\target
             engine\tools\launcher\target
             engine\linux\mtlvk\target
-          key: w6-rust-x64-bundle-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
-          restore-keys: |
-            w6-rust-x64-bundle-
-            w4-rust-x86sim-Windows-
+          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: win-rust-cargo-
 
       - name: Restore optional cached standalone openvmm.exe
         uses: actions/cache/restore@v4
@@ -205,6 +203,33 @@ jobs:
             if ($savedGhActions) { $env:GITHUB_ACTIONS = $savedGhActions }
             if ($savedRunnerTemp) { $env:RUNNER_TEMP = $savedRunnerTemp }
           }
+
+      - name: Verify live public v1.1.0 release via actions/setup-toolchain & install.ps1 (zero-auth SHA-256)
+        uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'true'
+          install_x86sim: 'true'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - name: Smoke-test live v1.1.0 Windows tools installed by actions/setup-toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & darwinkit.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & xtool.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & actool.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & darwinkit-pkgtools.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & rcodesign.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path $env:DARWINKIT_SIMROOTFS_PATH)) {
+            throw "DARWINKIT_SIMROOTFS_PATH missing: $($env:DARWINKIT_SIMROOTFS_PATH)"
+          }
+          Write-Host "Live public v1.1.0 Windows release verified via actions/setup-toolchain (simrootfs=$((Get-Item $env:DARWINKIT_SIMROOTFS_PATH).Length) bytes)!"
 
       - uses: actions/upload-artifact@v4
         with:

@@ -43,9 +43,8 @@ jobs:
             engine\tools\shim\target
             engine\tools\pkgtools\target
             engine\tools\launcher\target
-          key: w2-rust-win-${{ hashFiles('engine/tools/shim/Cargo.toml', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/launcher/Cargo.toml', 'engine/tools/launcher/core/Cargo.toml') }}
-          restore-keys: |
-            w2-rust-win-
+          key: win-rust-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: win-rust-cargo-
 
       - name: Build & test darwinkit-shim.exe
         shell: pwsh
@@ -154,10 +153,8 @@ jobs:
           path: |
             D:\dk-w2\actool-build
             D:\dk-w2\xtool-build
-          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
-          restore-keys: |
-            w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-
-            w2-swift-win-642-
+          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          restore-keys: swift-win-642-
 
       - name: Build actool.exe (release)
         shell: pwsh
@@ -194,7 +191,7 @@ jobs:
           path: |
             D:\dk-w2\actool-build
             D:\dk-w2\xtool-build
-          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
+          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
 
       - uses: actions/upload-artifact@v4
         with:

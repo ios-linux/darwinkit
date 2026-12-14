@@ -142,6 +142,41 @@ jobs:
             engine/build/release/out/destdir
             engine/build/release/out/parts/darling
           key: ${{ steps.keys.outputs.darling }}
+
+      - name: Setup ORAS for Darling GHCR fallback or seed
+        if: ${{ (!inputs.fresh && steps.darling.outputs.cache-hit != 'true') || (github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main') }}
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Restore Darling + arm64host from immutable GHCR OCI cache
+        id: darling_ghcr
+        if: ${{ !inputs.fresh && steps.darling.outputs.cache-hit != 'true' }}
+        env:
+          DARLING_KEY: ${{ steps.keys.outputs.darling }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OWNER=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          REF="ghcr.io/${OWNER}/darwinkit-darling-cache:${DARLING_KEY}"
+          tmp="$RUNNER_TEMP/darling-ghcr"
+          rm -rf "$tmp" && mkdir -p "$tmp"
+          if ! oras pull "$REF" -o "$tmp" >/dev/null 2>&1; then
+            if [ -n "${GH_TOKEN:-}" ]; then
+              printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1 || true
+              oras pull "$REF" -o "$tmp" >/dev/null 2>&1 || { oras logout ghcr.io >/dev/null 2>&1 || true; echo "hit=false" >> "$GITHUB_OUTPUT"; exit 0; }
+              oras logout ghcr.io >/dev/null 2>&1 || true
+            else
+              echo "hit=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          (cd "$tmp" && sha256sum -c darling-cache.sha256)
+          mkdir -p "$OUT"
+          zstd -dc "$tmp/darling-cache.tar.zst" | tar -C "$OUT" -xf -
+          rm -rf "$tmp"
+          echo "Restored ${DARLING_KEY} from immutable GHCR cache (${REF})!"
+          echo "hit=true" >> "$GITHUB_OUTPUT"
       - name: Cached arm64jit
         id: arm64jit
         if: ${{ !inputs.fresh }}
@@ -175,7 +210,7 @@ jobs:
       - name: Plan
         id: plan
         env:
-          HIT_darling: ${{ steps.darling.outputs.cache-hit }}
+          HIT_darling: ${{ steps.darling.outputs.cache-hit == 'true' || steps.darling_ghcr.outputs.hit == 'true' }}
           HIT_arm64jit: ${{ steps.arm64jit.outputs.cache-hit }}
           HIT_mtlvk: ${{ steps.mtlvk.outputs.cache-hit }}
           HIT_launcher: ${{ steps.launcher.outputs.cache-hit }}
@@ -290,6 +325,38 @@ jobs:
             engine/build/release/out/destdir
             engine/build/release/out/parts/darling
           key: ${{ steps.keys.outputs.darling }}
+
+      - name: Seed immutable GHCR Darling OCI cache (main only, zero-Apple checked)
+        if: ${{ github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && steps.darling_ghcr.outputs.hit != 'true' }}
+        env:
+          DARLING_KEY: ${{ steps.keys.outputs.darling }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OWNER=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          REF="ghcr.io/${OWNER}/darwinkit-darling-cache:${DARLING_KEY}"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null
+          trap 'oras logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          if oras manifest fetch "$REF" >/dev/null 2>&1; then
+            echo "GHCR Darling cache already seeded: ${REF}"
+            exit 0
+          fi
+          echo "== Zero-Apple contamination audit before pushing Darling cache to GHCR"
+          bad=$(find "$OUT/destdir" "$OUT/parts/darling" \( -name 'dyld_sim_shared_cache_*' -o -name '*.simruntime' -o -name 'iPhoneSimulator.sdk' -o -name 'MacOSX.sdk' \
+            -o -name 'GeoServicesData' -o -name 'RuntimeRoot' -o -path '*/CoreSimulator/Profiles/*' \) -print | head -5 || true)
+          [ -z "$bad" ] || { echo "::error::darling-cache: refusing GHCR push, Apple content found: $bad" >&2; exit 1; }
+          tmp="$RUNNER_TEMP/darling-ghcr-push"
+          rm -rf "$tmp" && mkdir -p "$tmp"
+          tar --numeric-owner -C "$OUT" -cf - destdir parts/darling | zstd -T0 -9 -o "$tmp/darling-cache.tar.zst"
+          (cd "$tmp" && sha256sum darling-cache.tar.zst > darling-cache.sha256)
+          ls -lh "$tmp/darling-cache.tar.zst"
+          (cd "$tmp" && oras push "$REF" \
+            --annotation "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            "darling-cache.tar.zst:application/zstd" \
+            "darling-cache.sha256:text/plain")
+          rm -rf "$tmp"
+          echo "Seeded immutable GHCR Darling cache: ${REF}"
 
       - name: Stage cached components (${{ steps.plan.outputs.hits }})
         if: steps.plan.outputs.hits != ''
