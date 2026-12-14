@@ -74,19 +74,17 @@ for req_lib in libEGL.so.1 libGL.so.1 libgbm.so.1 libudev.so.1 libvulkan.so.1 li
   fi
 done
 missing_ldd=$(sudo chroot "$ROOTFS" /bin/bash -c '
-  bins=(
-    /opt/darwinkit/usr/share/x86sim/darling/bin/darling
-    /opt/darwinkit/usr/share/x86sim/darling/bin/darlingserver
-    /opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk
-    /opt/darwinkit/usr/share/x86sim/payload/tools/launcher/target/release/x86sim
-  )
-  while IFS= read -r so; do bins+=("$so"); done < <(
+  {
+    printf "%s\n" \
+      /opt/darwinkit/usr/share/x86sim/darling/bin/darling \
+      /opt/darwinkit/usr/share/x86sim/darling/bin/darlingserver \
+      /opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk \
+      /opt/darwinkit/usr/share/x86sim/payload/tools/launcher/target/release/x86sim
     find /opt/darwinkit/usr/share/x86sim/darling/libexec/darling/usr/libexec/darling \
          /opt/darwinkit/usr/share/x86sim/darling/lib \
          /opt/darwinkit/usr/share/x86sim/darling/lib64 \
          -maxdepth 3 -type f -name "*.so*" 2>/dev/null || true
-  )
-  for bin in "${bins[@]}"; do
+  } | while IFS= read -r bin; do
     if [[ -f "$bin" ]]; then
       ldd "$bin" 2>&1 | grep "not found" | sed "s|^|$bin: |" || true
     fi
@@ -103,7 +101,14 @@ if ls "$ROOTFS"/usr/share/vulkan/icd.d/lvp_icd* >/dev/null 2>&1; then
   echo "::error::simrootfs must not ship stock Ubuntu lvp_icd* (would shadow bundled Wave L Mesa 26.2.5 Lavapipe)" >&2
   exit 1
 fi
-gpu_json=$(sudo chroot "$ROOTFS" /opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk --list-gpus 2>&1 || true)
+lvp_ver="$ROOTFS/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/lavapipe/VERSION"
+test -f "$lvp_ver" || { echo "::error::bundled lavapipe VERSION missing at $lvp_ver" >&2; exit 1; }
+echo "== simrootfs bundled lavapipe VERSION: $(cat "$lvp_ver")"
+# Mount /proc briefly so std::env::current_exe() (/proc/self/exe) inside mtlvk resolves bundled_dir() cleanly.
+sudo mkdir -p "$ROOTFS/proc"
+sudo mount -t proc proc "$ROOTFS/proc"
+gpu_json=$(sudo chroot --userspec=1000:1000 "$ROOTFS" /opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk --list-gpus 2>&1 || true)
+sudo umount "$ROOTFS/proc"
 echo "== simrootfs bundled mtlvk --list-gpus: $gpu_json"
 if ! echo "$gpu_json" | grep -q 'Mesa 26\.'; then
   echo "::error::simrootfs mtlvk did not select bundled Wave L Mesa 26.x Lavapipe: $gpu_json" >&2
