@@ -20,6 +20,8 @@ import time
 
 WANT_AT = 48
 SEQ_AT = 32
+WIDTH_AT = 16
+HEIGHT_AT = 20
 HDR_LEN = 4096
 
 
@@ -37,7 +39,6 @@ def find_ring(dev: str) -> str:
     """Locate the device's SFBR simfb.ring in O(1) without ever walking /var/lib/darwinkit."""
     candidates: list[str] = []
 
-    # 1. Exact path recorded by the launcher in sim.env (SIMFB_RING_LINUX or SIMFB_RING).
     sim_env = f"/var/lib/darwinkit/data/var/device-a64-{dev}/sim.env"
     if os.path.isfile(sim_env):
         try:
@@ -54,7 +55,6 @@ def find_ring(dev: str) -> str:
         except OSError:
             pass
 
-    # 2. Fast direct paths (shallow globs only — NEVER recursive over /var/lib/darwinkit).
     shallow_patterns = [
         f"/tmp/x86sim-*/x86sim-a64-{dev}-simfb.ring",
         f"/tmp/x86sim-a64-{dev}-simfb.ring",
@@ -100,7 +100,10 @@ def count_mtlvk_faults(dev: str) -> int:
     log_path = f"/var/lib/darwinkit/data/var/run-a64-{dev}/mtlvk.log"
     if not os.path.isfile(log_path):
         return 0
-    fault_re = re.compile(r"\b(?:VK_ERROR_DEVICE_LOST|fatal|panic|SIGSEGV|SIGABRT|segfault|page fault|gpu fault)\b", re.IGNORECASE)
+    fault_re = re.compile(
+        r"\b(?:VK_ERROR_DEVICE_LOST|fatal|panic|SIGSEGV|SIGABRT|segfault|page fault|gpu fault)\b",
+        re.IGNORECASE,
+    )
     faults = 0
     try:
         with open(log_path, "r", encoding="utf-8", errors="replace") as f:
@@ -122,22 +125,49 @@ def main() -> int:
         print(f"ERROR: valid SFBR simfb.ring not found for {dev}", file=sys.stderr, flush=True)
         return 1
 
-    print(f"Sampling ring={ring} for {secs}s (mode={mode})", flush=True)
-    t_start = time.monotonic()
-    t_end = t_start + secs
-    last_seq = None
-    stamps: list[tuple[float, int]] = []
-    t_act = 0.0
-    t_mem = 0.0
-    t_stamp = 0.0
-    step_idx = 0
-    peak_anon_mb = 0
-    peak_swap_mb = 0
-    children: list[subprocess.Popen[bytes]] = []
-
     with open(ring, "r+b") as f:
         mm = mmap.mmap(f.fileno(), HDR_LEN, access=mmap.ACCESS_WRITE)
         try:
+            w = struct.unpack_from("<I", mm, WIDTH_AT)[0] or 1206
+            h = struct.unpack_from("<I", mm, HEIGHT_AT)[0] or 2622
+            x_right = str(int(w * 0.85))
+            x_left = str(int(w * 0.15))
+            y_mid = str(int(h * 0.50))
+
+            # Positional args required by `x86sim ctl simtouch swipe x1 y1 x2 y2 [ms]` (device pixels).
+            swipe_ltr = ["/usr/local/bin/x86sim", "--phone", dev, "swipe", x_right, y_mid, x_left, y_mid, "350"]
+            swipe_rtl = ["/usr/local/bin/x86sim", "--phone", dev, "swipe", x_left, y_mid, x_right, y_mid, "350"]
+
+            # Pre-flight verify one synchronous swipe so CLI or HID socket errors fail fast and loudly.
+            probe = subprocess.run(swipe_ltr, capture_output=True, text=True, timeout=15)
+            if probe.returncode != 0:
+                print(
+                    f"ERROR: initial swipe command failed (rc={probe.returncode}): "
+                    f"cmd={swipe_ltr} stdout={probe.stdout!r} stderr={probe.stderr!r}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                return 1
+
+            print(
+                f"Sampling ring={ring} ({w}x{h} px) for {secs}s (mode={mode}, swipe={x_right},{y_mid}<->{x_left},{y_mid} 350ms)",
+                flush=True,
+            )
+
+            t_start = time.monotonic()
+            t_end = t_start + secs
+            last_seq = None
+            stamps: list[tuple[float, int]] = []
+            t_act = 0.0
+            t_mem = 0.0
+            t_stamp = 0.0
+            step_idx = 1
+            swipes_ok = 1
+            swipes_err = 0
+            peak_anon_mb = 0
+            peak_swap_mb = 0
+            children: list[subprocess.Popen[bytes]] = []
+
             while time.monotonic() < t_end:
                 now = time.monotonic()
                 # Stamp header offset 48 (WANT_AT) every 400ms so simfb publishes every frame without 1Hz idle throttling.
@@ -146,17 +176,23 @@ def main() -> int:
                     until_ns = time.time_ns() + 3_000_000_000
                     struct.pack_into("<Q", mm, WANT_AT, until_ns)
 
-                # Reap finished swipe subprocesses so no zombies accumulate.
+                # Reap finished swipe subprocesses and track success/failure counts.
                 if children:
-                    children = [p for p in children if p.poll() is None]
+                    still_running: list[subprocess.Popen[bytes]] = []
+                    for p in children:
+                        rc = p.poll()
+                        if rc is None:
+                            still_running.append(p)
+                        elif rc == 0:
+                            swipes_ok += 1
+                        else:
+                            swipes_err += 1
+                    children = still_running
 
-                # Drive continuous back-and-forth swipes every 450ms (380ms gesture) so SpringBoard renders continuously.
-                if now - t_act >= 0.45 and len(children) < 2:
+                # Drive continuous back-and-forth swipes across SpringBoard pages every 420ms (350ms gesture).
+                if now - t_act >= 0.42 and len(children) < 2:
                     t_act = now
-                    if step_idx % 2 == 0:
-                        cmd = ["/usr/local/bin/x86sim", "--phone", dev, "swipe", "340", "430", "60", "430", "--ms", "380"]
-                    else:
-                        cmd = ["/usr/local/bin/x86sim", "--phone", dev, "swipe", "60", "430", "340", "430", "--ms", "380"]
+                    cmd = swipe_ltr if step_idx % 2 == 0 else swipe_rtl
                     step_idx += 1
                     children.append(
                         subprocess.Popen(
@@ -181,9 +217,14 @@ def main() -> int:
             mm.close()
             for p in children:
                 try:
-                    p.wait(timeout=3)
+                    rc = p.wait(timeout=3)
+                    if rc == 0:
+                        swipes_ok += 1
+                    else:
+                        swipes_err += 1
                 except subprocess.TimeoutExpired:
                     p.kill()
+                    swipes_err += 1
 
     elapsed = max(time.monotonic() - t_start, 1.0)
     total_frames = sum(d for _, d in stamps)
@@ -205,13 +246,20 @@ def main() -> int:
         "p50_ms": round(p50, 2),
         "p95_ms": round(p95, 2),
         "p99_ms": round(p99, 2),
+        "swipes_ok": swipes_ok,
+        "swipes_err": swipes_err,
         "peak_anon_mb": peak_anon_mb,
         "swap_used_mb": peak_swap_mb,
         "faults": faults,
     }
     print("BENCH_RESULT:" + json.dumps(summary), flush=True)
-    if total_frames == 0:
-        print("ERROR: zero SIMFB frames observed during benchmark window", file=sys.stderr, flush=True)
+    if total_frames < secs:
+        print(
+            f"ERROR: active animation cadence too low ({total_frames} frames in {elapsed:.1f}s = {hz:.2f} Hz; "
+            f"swipes_ok={swipes_ok}, swipes_err={swipes_err})",
+            file=sys.stderr,
+            flush=True,
+        )
         return 1
     if peak_swap_mb > 0:
         print(f"ERROR: Swap used ({peak_swap_mb} MB) > 0", file=sys.stderr, flush=True)
