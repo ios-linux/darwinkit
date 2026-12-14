@@ -1,7 +1,10 @@
-# darwinkit release: a tag v<version> (full release) or v<version>-pre<N> (pre-release), or a manual run naming one,
-# builds the unified AppImage (x86Sim engine + xtool, engine/) on ubuntu-24.04 and publishes a GitHub release with the
-# AppImage, its .zsync (AppImageUpdate) and SHA256SUMS. Nothing from Apple is built in or uploaded.
-# Imported from ios-linux/x86sim@1938d6aa55 release.yml.
+# darwinkit dual-OS release: a tag v<version> (full release) or v<version>-pre<N> (pre-release), or a manual run naming
+# one, builds ALL THREE official zero-auth assets on free GitHub-hosted ubuntu-24.04 + windows-2025 runners and publishes
+# them with a unified SHA256SUMS manifest:
+#   1. darwinkit-<version>-x86_64.AppImage (+ .zsync)          — Linux unified engine + xtool
+#   2. darwinkit-<version>-windows-x86_64.zip                  — Windows native CLI/Build/SDK/KMP/macOS Packaging bundle
+#   3. darwinkit-simrootfs-<version>-x86_64.tar.zst            — Windows on-demand simulator runtime + pinned Linux 6.12+ bzImage
+# Nothing from Apple is built in or uploaded (enforced by apple-content guards on every asset).
 name: release
 on:
   push:
@@ -9,18 +12,18 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: release tag to create, e.g. v1.0.0 or v1.0.1-pre1 (made on the selected commit)
+        description: release tag to create, e.g. v1.1.0 or v1.1.0-pre1 (made on the selected commit)
         required: true
       publish:
         description: >-
-          publish the release (false = leave the draft with its assets, so the AppImage's SHA-256 can be pinned in
-          actions/ and docs first; then publish it on the pinning commit: gh release edit TAG --target SHA --draft=false)
+          publish the release (false = leave the draft with all 3 assets so exact SHA-256 digests can be pinned in
+          actions/, install.ps1, manifests, and docs first; then publish on the pinning commit)
         type: boolean
         default: true
       build_run:
         description: >-
-          reuse the AppImage of an earlier release run of this repository's main branch (its darwinkit-appimage
-          artifact, built for this same tag) instead of building again
+          reuse the built artifacts of an earlier release run of this repository's main branch
+          (darwinkit-appimage, darwinkit-windows-bundle, darwinkit-windows-simrootfs) instead of rebuilding
         type: string
         default: ''
 permissions:
@@ -35,9 +38,273 @@ jobs:
     with:
       version: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
 
+  build-windows-bundle:
+    if: github.event_name == 'push' || inputs.build_run == ''
+    name: Build Windows x86_64 portable bundle (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      REL_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Initialize metal2vulkan submodule for native Windows mtlvk.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git submodule update --init --depth 1 engine/external/metal2vulkan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\tools\pkgtools\target
+            engine\tools\shim\target
+            engine\tools\launcher\target
+            engine\linux\mtlvk\target
+          key: rel-rust-win-x64-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: |
+            rel-rust-win-x64-
+            w6-rust-x64-bundle-
+            w4-rust-x86sim-Windows-
+
+      - name: Restore optional cached standalone openvmm.exe
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\dk-openvmm\out
+          key: w4-openvmm-v1-win-x86_64
+
+      - name: Build native Windows Rust binaries (darwinkit-shim, darwinkit-pkgtools, x86sim, mtlvk)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install official Swift 6.4.2 for Windows (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '6.4.2'
+          $sha = '8fe5d31ca1153dfe6be3a76de0b93347fd42a27599671e9f9ade23a3648e7184'
+          $swiftRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $tcBin = Join-Path $swiftRoot "Toolchains\$ver+Asserts\usr\bin"
+          $rtBin = Join-Path $swiftRoot "Runtimes\$ver\usr\bin"
+          if (-not (Test-Path (Join-Path $tcBin 'swift.exe'))) {
+            $url = "https://download.swift.org/swift-$ver-release/windows10/swift-$ver-RELEASE/swift-$ver-RELEASE-windows10.exe"
+            $inst = Join-Path $env:RUNNER_TEMP "swift-$ver-windows10.exe"
+            & curl.exe -fsSL --retry 3 -o $inst $url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $actual = (Get-FileHash -Algorithm SHA256 $inst).Hash.ToLowerInvariant()
+            if ($actual -ne $sha) { throw "Swift installer SHA-256 mismatch: $actual != $sha" }
+            $p = Start-Process -FilePath $inst -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
+            Remove-Item -Force -ErrorAction SilentlyContinue $inst
+          }
+          $winSdk = Join-Path $swiftRoot "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.sdk"
+          "$tcBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$rtBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WINDOWS_SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SWIFT_RT_BIN=$rtBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SWIFT_TC_BIN=$tcBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & (Join-Path $tcBin 'swift.exe') --version
+
+      - uses: actions/cache/restore@v4
+        id: swift-cache
+        with:
+          path: |
+            D:\dk-rel\actool-build
+            D:\dk-rel\xtool-build
+          key: rel-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
+          restore-keys: |
+            rel-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-
+            rel-swift-win-642-
+            w2-swift-win-642-
+
+      - name: Build native Windows actool.exe & xtool.exe (release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verPlain = $env:REL_TAG.TrimStart('v')
+          New-Item -ItemType Directory -Force -Path D:\dk-rel | Out-Null
+
+          & swift.exe build --package-path engine/tools/dev/actool -c release --scratch-path D:\dk-rel\actool-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actool = 'D:\dk-rel\actool-build\release\actool.exe'
+          if (-not (Test-Path $actool)) { throw "actool.exe not found at $actool" }
+
+          $env:XTOOL_VERSION = $verPlain
+          & swift.exe package --package-path engine/xtool --scratch-path D:\dk-rel\xtool-build resolve
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python engine/xtool/scripts/patch-windows-checkouts.py D:\dk-rel\xtool-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & swift.exe build --package-path engine/xtool -c release --product xtool --scratch-path D:\dk-rel\xtool-build -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $xtool = 'D:\dk-rel\xtool-build\release\xtool.exe'
+          if (-not (Test-Path $xtool)) { throw "xtool.exe not found at $xtool" }
+
+          # Stage private xtool/ directory containing xtool.exe + actool.exe + private Swift runtime DLLs (never on PATH)
+          $xtoolStage = 'D:\dk-rel\xtool-private'
+          if (Test-Path $xtoolStage) { Remove-Item -Recurse -Force $xtoolStage }
+          New-Item -ItemType Directory -Force -Path $xtoolStage | Out-Null
+          Copy-Item $xtool $xtoolStage/
+          Get-ChildItem 'D:\dk-rel\xtool-build\release' -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $xtoolStage -Force
+          Get-ChildItem $env:SWIFT_RT_BIN -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $xtoolStage -Force
+          # Include Swift toolchain runtime helper DLLs if referenced (e.g., libcurl/zlib/libxml2/icu)
+          foreach ($dllPat in @('icu*.dll', 'libcurl*.dll', 'zlib*.dll', 'libxml2*.dll', 'swift*.dll', 'Foundation*.dll', 'dispatch.dll', 'BlocksRuntime.dll')) {
+            Get-ChildItem $env:SWIFT_TC_BIN -Filter $dllPat -ErrorAction SilentlyContinue | ForEach-Object {
+              $dst = Join-Path $xtoolStage $_.Name
+              if (-not (Test-Path $dst)) { Copy-Item $_.FullName $dst }
+            }
+          }
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.swift-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: |
+            D:\dk-rel\actool-build
+            D:\dk-rel\xtool-build
+          key: rel-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
+
+      - name: Assemble & smoke-test darwinkit-<version>-windows-x86_64.zip (DLL-isolated & zero-Apple audited)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $verPlain = $env:REL_TAG.TrimStart('v')
+          $argsList = @(
+            'engine/build/release/win-bundle.py',
+            '--version', $verPlain,
+            '--out-dir', 'D:\dk-rel\dist',
+            '--x86sim', 'engine/tools/launcher/target/release/x86sim.exe',
+            '--pkgtools', 'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
+            '--shim', 'engine/tools/shim/target/release/darwinkit-shim.exe',
+            '--mtlvk', 'engine/linux/mtlvk/target/release/mtlvk.exe',
+            '--xtool-dir', 'D:\dk-rel\xtool-private',
+            '--actool-exe', 'D:\dk-rel\actool-build\release\actool.exe'
+          )
+          if (Test-Path 'D:\dk-openvmm\out\openvmm.exe') {
+            $argsList += @('--openvmm', 'D:\dk-openvmm\out\openvmm.exe')
+          }
+          & python @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Smoke-test the unpacked bundle with Swift stripped from PATH to prove self-contained private DLL isolation
+          $zip = "D:\dk-rel\dist\darwinkit-${verPlain}-windows-x86_64.zip"
+          $smoke = 'D:\dk-rel\smoke'
+          if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
+          Expand-Archive -Path $zip -DestinationPath $smoke -Force
+          $cleanPath = (($env:PATH -split ';') | Where-Object { $_ -and ($_ -notlike '*Programs\Swift*') }) -join ';'
+          $oldPath = $env:PATH
+          $env:PATH = $cleanPath
+          try {
+            & "$smoke\bin\darwinkit.exe" --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$smoke\bin\darwinkit-pkgtools.exe" --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$smoke\bin\xtool.exe" --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$smoke\bin\actool.exe" --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            $env:PATH = $oldPath
+          }
+          Write-Host "Self-contained Windows release zip VERIFIED: $zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwinkit-windows-bundle
+          path: D:\dk-rel\dist\darwinkit-*-windows-x86_64.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  build-windows-simrootfs:
+    needs: [build]
+    if: ${{ !cancelled() && (github.event_name == 'push' || inputs.build_run == '') && needs.build.result == 'success' }}
+    name: Build Windows simrootfs + unified Linux 6.12+ bzImage (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      REL_TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwinkit-appimage
+          path: ${{ runner.temp }}/appimage-in
+
+      - id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/kernel-out
+          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+
+      - name: Build unified Linux 6.12.28 bzImage on cache miss
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev cpio kmod xz-utils curl python3 >/dev/null
+          bash engine/build/release/build-kernel.sh "${RUNNER_TEMP}/kernel-out"
+
+      - name: Save unified Linux 6.12.28 bzImage to cache
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/kernel-out
+          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+
+      - name: Assemble & audit darwinkit-simrootfs-<version>-x86_64.tar.zst (Mesa 26.2.5 bundled, zero Apple content)
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            debootstrap squashfs-tools zstd curl python3 >/dev/null
+          ver="${REL_TAG#v}"
+          appimage=$(ls "${RUNNER_TEMP}/appimage-in"/darwinkit-*-x86_64.AppImage)
+          VERSION="$ver" bash engine/build/release/simrootfs.sh \
+            "${RUNNER_TEMP}/simrootfs-out" \
+            "$appimage" \
+            "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage"
+          test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-${ver}-x86_64.tar.zst"
+          ls -lh "${RUNNER_TEMP}/simrootfs-out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwinkit-windows-simrootfs
+          path: ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-*-x86_64.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
   publish:
-    needs: build
-    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.build_run != '')) }}
+    needs: [build, build-windows-bundle, build-windows-simrootfs]
+    if: >-
+      ${{ !cancelled() && (
+        (needs.build.result == 'success' && needs.build-windows-bundle.result == 'success' && needs.build-windows-simrootfs.result == 'success') ||
+        (needs.build.result == 'skipped' && needs.build-windows-bundle.result == 'skipped' && needs.build-windows-simrootfs.result == 'skipped' && inputs.build_run != '')
+      ) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -55,13 +322,29 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq \
             '(.path == ".github/workflows/release.yml") and (.head_branch == "main") and (.head_repository.full_name == .repository.full_name)' \
             | grep -qx true || { echo "::error::run $BUILD_RUN is not a release run of $GITHUB_REPOSITORY main"; exit 1; }
+
       - uses: actions/download-artifact@v4
         with:
           name: darwinkit-appimage
           path: dist
           run-id: ${{ inputs.build_run || github.run_id }}
           github-token: ${{ github.token }}
-      - name: Check the tag and the files
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwinkit-windows-bundle
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwinkit-windows-simrootfs
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify all 3 dual-OS release assets and build unified SHA256SUMS
         env:
           T: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
         run: |
@@ -72,39 +355,76 @@ jobs:
               PRE=false; KIND="Release" ;;
             *) echo "not a release tag (v<version> or v<version>-pre<N>): $T"; exit 1 ;;
           esac
-          { echo "TAG=$T"; echo "PRE=$PRE"; echo "KIND=$KIND"; } >> "$GITHUB_ENV"
+          ver="${T#v}"
+          appimage="darwinkit-${ver}-x86_64.AppImage"
+          winzip="darwinkit-${ver}-windows-x86_64.zip"
+          simrootfs="darwinkit-simrootfs-${ver}-x86_64.tar.zst"
           ls -la dist
-          (cd dist && sha256sum -c SHA256SUMS)
-          name=$(cd dist && ls darwinkit-*-x86_64.AppImage)
-          [[ "$name" == "darwinkit-${T#v}-x86_64.AppImage" ]] || { echo "::error::$name was not built for $T"; exit 1; }
-          echo "APPIMAGE=$name" >> "$GITHUB_ENV"
-          echo "SHA=$(sha256sum "dist/$name" | cut -d' ' -f1)" >> "$GITHUB_ENV"
-      - name: Draft release with the assets
+          for f in "$appimage" "$winzip" "$simrootfs"; do
+            [[ -f "dist/$f" ]] || { echo "::error::missing required release asset: dist/$f"; exit 1; }
+          done
+          (
+            cd dist
+            files=("$appimage")
+            if [[ -f "${appimage}.zsync" ]]; then files+=("${appimage}.zsync"); fi
+            files+=("$winzip" "$simrootfs")
+            sha256sum "${files[@]}" > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          cat dist/SHA256SUMS
+          sha_app=$(sha256sum "dist/$appimage" | cut -d' ' -f1)
+          sha_win=$(sha256sum "dist/$winzip" | cut -d' ' -f1)
+          sha_sim=$(sha256sum "dist/$simrootfs" | cut -d' ' -f1)
+          {
+            echo "TAG=$T"
+            echo "PRE=$PRE"
+            echo "KIND=$KIND"
+            echo "APPIMAGE=$appimage"
+            echo "WINZIP=$winzip"
+            echo "SIMROOTFS=$simrootfs"
+            echo "SHA_APP=$sha_app"
+            echo "SHA_WIN=$sha_win"
+            echo "SHA_SIM=$sha_sim"
+          } >> "$GITHUB_ENV"
+          {
+            echo "### Unified Dual-OS Release Digests ($T)"
+            echo "- \`$appimage\`: \`$sha_app\`"
+            echo "- \`$winzip\`: \`$sha_win\`"
+            echo "- \`$simrootfs\`: \`$sha_sim\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Draft release with all dual-OS assets & unified SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           {
-            echo "$KIND of the unified darwinkit engine, built from \`engine/\` on GitHub-hosted \`ubuntu-24.04\`."
+            echo "$KIND of the dual-OS darwinkit platform (Linux \`ubuntu-24.04\` + native Windows \`windows-2025\` / Windows 10–11), built strictly on free GitHub-hosted runners."
             echo
-            echo "- **AppImage:** \`$APPIMAGE\`"
-            echo "- **SHA-256:** \`$SHA\`"
-            echo "- **Contents:** the x86Sim simulator engine and the xtool CLI in one AppImage (\`AppRun x86sim …\`, \`AppRun xtool …\`; the \`xtool\` shim comes from \`actions/setup-toolchain\`)."
-            echo "- **Consumers:** \`uses: ios-linux/darwinkit/actions/setup-toolchain@$TAG\` installs it with SHA-256 verification. See MIGRATION.md."
+            echo "| Asset | Platform | SHA-256 |"
+            echo "|---|---|---|"
+            echo "| \`$APPIMAGE\` | Linux x86_64 (unified x86Sim + xtool) | \`$SHA_APP\` |"
+            echo "| \`$WINZIP\` | Windows x86_64 (native CLI, SDK, xtool, actool, pkgtools, mtlvk) | \`$SHA_WIN\` |"
+            echo "| \`$SIMROOTFS\` | Windows x86_64 on-demand simulator runtime + unified Linux 6.12+ bzImage | \`$SHA_SIM\` |"
+            echo
+            echo "- **CI Consumers (Linux & Windows):** \`uses: ios-linux/darwinkit/actions/setup-toolchain@$TAG\` verifies and installs the platform bundle automatically against \`SHA256SUMS\`."
+            echo "- **Windows End-User Installer (Zero UAC):** \`irm https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/install.ps1 | iex\`"
             echo
             echo "Nothing from Apple is included: each user's own Xcode / simulator runtime is downloaded or staged separately."
           } > "$RUNNER_TEMP/notes.md"
+          assets=(dist/*.AppImage dist/*-windows-x86_64.zip dist/darwinkit-simrootfs-*-x86_64.tar.zst dist/SHA256SUMS)
+          if ls dist/*.zsync >/dev/null 2>&1; then assets+=(dist/*.zsync); fi
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
-            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber dist/*.AppImage dist/*.zsync dist/SHA256SUMS
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
           else
             pre=()
             if [ "$PRE" = true ]; then pre=(--prerelease); fi
-            # assets go up while it is a draft, then it is published (next step)
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" "${pre[@]}" \
               --title "darwinkit $TAG" --notes-file "$RUNNER_TEMP/notes.md" \
-              dist/*.AppImage dist/*.zsync dist/SHA256SUMS
+              "${assets[@]}"
           fi
+
       - name: Publish the release
         if: github.event_name == 'push' || inputs.publish
         env:

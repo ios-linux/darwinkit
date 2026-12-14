@@ -155,6 +155,7 @@ def main() -> int:
     ap.add_argument("--bzimage", type=Path)
     ap.add_argument("--xtool-dir", type=Path)
     ap.add_argument("--actool-dir", type=Path)
+    ap.add_argument("--actool-exe", type=Path, help="Optional actool.exe placed beside xtool.exe in xtool/ to share private Swift runtime DLLs")
     ap.add_argument("--lavapipe-dir", type=Path)
     ap.add_argument("--simrootfs", type=Path, help="Optional companion simrootfs archive to include in SHA256SUMS")
     args = ap.parse_args()
@@ -191,7 +192,11 @@ def main() -> int:
         if args.xtool_dir and args.xtool_dir.is_dir():
             copy_tree(args.xtool_dir, stage / "xtool")
             write_pe_shim(args.shim, bin_dir, "xtool", r"..\xtool\xtool.exe")
-        if args.actool_dir and args.actool_dir.is_dir():
+        if args.actool_exe and args.actool_exe.is_file():
+            (stage / "xtool").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(args.actool_exe, stage / "xtool" / "actool.exe")
+            write_pe_shim(args.shim, bin_dir, "actool", r"..\xtool\actool.exe")
+        elif args.actool_dir and args.actool_dir.is_dir():
             copy_tree(args.actool_dir, stage / "actool")
             write_pe_shim(args.shim, bin_dir, "actool", r"..\actool\actool.exe")
         if args.lavapipe_dir and args.lavapipe_dir.is_dir():

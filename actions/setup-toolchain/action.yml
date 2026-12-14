@@ -42,6 +42,22 @@ inputs:
     description: Expected SHA-256 digest of the darwinkit AppImage
     required: false
     default: 822af60b1feae23c4eef6790b6ab3fb21340e7d84bc36cb6eb88c4fd447c3c02
+  darwinkit_windows_zip_name:
+    description: File name of the native Windows portable bundle zip
+    required: false
+    default: darwinkit-1.0.2-windows-x86_64.zip
+  darwinkit_windows_sha256:
+    description: Expected SHA-256 digest of the native Windows portable bundle zip (empty on legacy Linux-only tags)
+    required: false
+    default: ''
+  darwinkit_simrootfs_name:
+    description: File name of the Windows on-demand simulator runtime rootfs archive
+    required: false
+    default: darwinkit-simrootfs-1.0.2-x86_64.tar.zst
+  darwinkit_simrootfs_sha256:
+    description: Expected SHA-256 digest of the Windows on-demand simulator runtime rootfs archive
+    required: false
+    default: ''
   xtool_release_url:
     description: Deprecated (ios-on-linux). xtool ships inside the darwinkit AppImage; a value only produces a warning.
     required: false
@@ -215,6 +231,11 @@ runs:
         INSTALL_RCODESIGN: ${{ inputs.install_rcodesign }}
         INSTALL_PACKAGING_TOOLS: ${{ inputs.install_packaging_tools }}
         PKG_TOOLS_LOCAL_BIN: ${{ inputs.pkg_tools_local_bin }}
+        DARWINKIT_RELEASE_URL: ${{ inputs.darwinkit_release_url }}
+        DARWINKIT_WINDOWS_ZIP_NAME: ${{ inputs.darwinkit_windows_zip_name }}
+        DARWINKIT_WINDOWS_SHA256: ${{ inputs.darwinkit_windows_sha256 }}
+        DARWINKIT_SIMROOTFS_NAME: ${{ inputs.darwinkit_simrootfs_name }}
+        DARWINKIT_SIMROOTFS_SHA256: ${{ inputs.darwinkit_simrootfs_sha256 }}
       run: |
         $ErrorActionPreference = 'Stop'
         $tools = Join-Path $env:RUNNER_TEMP 'darwinkit-tools'
@@ -226,6 +247,84 @@ runs:
         if ((Test-Path $llvmBin) -and ($env:PATH -notlike "*$llvmBin*")) {
           $env:PATH = "$llvmBin;$env:PATH"
           Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+        }
+
+        $dkWinDir = ''
+        $wantWinBundle = ($env:INSTALL_XTOOL -eq 'true') -or ($env:INSTALL_X86SIM -eq 'true') -or ($env:INSTALL_PACKAGING_TOOLS -eq 'true')
+        if ($wantWinBundle -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_WINDOWS_SHA256)) {
+          if ($env:DARWINKIT_WINDOWS_ZIP_NAME -notmatch '^[A-Za-z0-9._+-]+\.zip$') {
+            throw "Invalid darwinkit_windows_zip_name: $($env:DARWINKIT_WINDOWS_ZIP_NAME)"
+          }
+          if ($env:DARWINKIT_WINDOWS_SHA256 -notmatch '^[0-9a-f]{64}$') {
+            throw "darwinkit_windows_sha256 must be a 64-digit hex SHA-256 (got: $($env:DARWINKIT_WINDOWS_SHA256))"
+          }
+          $dkPkg = Join-Path $tools 'darwinkit-win-pkg'
+          $dkWinDir = Join-Path $tools 'darwinkit-win'
+          if (Test-Path $dkPkg) { Remove-Item -Recurse -Force $dkPkg }
+          if (Test-Path $dkWinDir) { Remove-Item -Recurse -Force $dkWinDir }
+          New-Item -ItemType Directory -Force -Path $dkPkg | Out-Null
+          $zipPath = Join-Path $dkPkg $env:DARWINKIT_WINDOWS_ZIP_NAME
+          $sumsPath = Join-Path $dkPkg 'SHA256SUMS'
+          & curl.exe -fsSL --retry 3 -o $zipPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_WINDOWS_ZIP_NAME)"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download $($env:DARWINKIT_WINDOWS_ZIP_NAME)" }
+          & curl.exe -fsSL --retry 3 -o $sumsPath "$($env:DARWINKIT_RELEASE_URL)/SHA256SUMS"
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download SHA256SUMS" }
+          $actual = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+          if ($actual -ne $env:DARWINKIT_WINDOWS_SHA256) {
+            throw "Windows bundle SHA-256 mismatch: expected $($env:DARWINKIT_WINDOWS_SHA256), got $actual"
+          }
+          $expectedLine = "$($env:DARWINKIT_WINDOWS_SHA256)  $($env:DARWINKIT_WINDOWS_ZIP_NAME)"
+          $sumsLines = Get-Content -Path $sumsPath
+          if ($sumsLines -notcontains $expectedLine) {
+            throw "Release SHA256SUMS does not list $($env:DARWINKIT_WINDOWS_ZIP_NAME) with pinned digest"
+          }
+          Expand-Archive -Path $zipPath -DestinationPath $dkWinDir -Force
+          Remove-Item -Recurse -Force $dkPkg
+          $winBundleBin = Join-Path $dkWinDir 'bin'
+          if (Test-Path $winBundleBin) {
+            Add-Content -Path $env:GITHUB_PATH -Value $winBundleBin
+            $env:PATH = "$winBundleBin;$env:PATH"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_HOME=$dkWinDir"
+          Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_REF=$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_WINDOWS_ZIP_NAME)#sha256=$($env:DARWINKIT_WINDOWS_SHA256)"
+          if (($env:INSTALL_XTOOL -eq 'true') -and (Test-Path (Join-Path $winBundleBin 'xtool.exe'))) {
+            $xt = Join-Path $winBundleBin 'xtool.exe'
+            Add-Content -Path $env:GITHUB_ENV -Value "XTOOL_BIN=$xt"
+            & $xt --version
+            if ($LASTEXITCODE -ne 0) { throw "xtool.exe --version failed" }
+          }
+          if (($env:INSTALL_X86SIM -eq 'true') -and (Test-Path (Join-Path $winBundleBin 'x86sim.exe'))) {
+            $xs = Join-Path $winBundleBin 'x86sim.exe'
+            Add-Content -Path $env:GITHUB_ENV -Value "X86SIM_BIN=$xs"
+            & $xs --version
+            if ($LASTEXITCODE -ne 0) { throw "x86sim.exe --version failed" }
+          }
+          if (($env:INSTALL_X86SIM -eq 'true') -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_SIMROOTFS_SHA256)) {
+            if ($env:DARWINKIT_SIMROOTFS_NAME -notmatch '^[A-Za-z0-9._+-]+\.tar\.zst$') {
+              throw "Invalid darwinkit_simrootfs_name: $($env:DARWINKIT_SIMROOTFS_NAME)"
+            }
+            if ($env:DARWINKIT_SIMROOTFS_SHA256 -notmatch '^[0-9a-f]{64}$') {
+              throw "darwinkit_simrootfs_sha256 must be a 64-digit hex SHA-256"
+            }
+            $simDir = Join-Path $tools 'darwinkit-simrootfs'
+            New-Item -ItemType Directory -Force -Path $simDir | Out-Null
+            $simPath = Join-Path $simDir $env:DARWINKIT_SIMROOTFS_NAME
+            $simSums = Join-Path $simDir 'SHA256SUMS'
+            & curl.exe -fsSL --retry 3 -o $simPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_SIMROOTFS_NAME)"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $($env:DARWINKIT_SIMROOTFS_NAME)" }
+            & curl.exe -fsSL --retry 3 -o $simSums "$($env:DARWINKIT_RELEASE_URL)/SHA256SUMS"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download SHA256SUMS for simrootfs" }
+            $simActual = (Get-FileHash -Algorithm SHA256 $simPath).Hash.ToLowerInvariant()
+            if ($simActual -ne $env:DARWINKIT_SIMROOTFS_SHA256) {
+              throw "simrootfs SHA-256 mismatch: expected $($env:DARWINKIT_SIMROOTFS_SHA256), got $simActual"
+            }
+            $simExpectedLine = "$($env:DARWINKIT_SIMROOTFS_SHA256)  $($env:DARWINKIT_SIMROOTFS_NAME)"
+            if ((Get-Content -Path $simSums) -notcontains $simExpectedLine) {
+              throw "Release SHA256SUMS does not list $($env:DARWINKIT_SIMROOTFS_NAME) with pinned digest"
+            }
+            Remove-Item -Force -ErrorAction SilentlyContinue $simSums
+            Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_SIMROOTFS_PATH=$simPath"
+          }
         }
 
         if ($env:INSTALL_RCODESIGN -eq 'true') {
@@ -283,4 +382,4 @@ runs:
           Add-Content -Path $env:GITHUB_ENV -Value "LLVM_LIPO=$lipoExe"
         }
         Add-Content -Path $env:GITHUB_OUTPUT -Value "bin_dir=$bin"
-        Add-Content -Path $env:GITHUB_OUTPUT -Value "x86sim_appimage_dir="
+        Add-Content -Path $env:GITHUB_OUTPUT -Value "x86sim_appimage_dir=$dkWinDir"

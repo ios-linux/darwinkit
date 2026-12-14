@@ -134,6 +134,29 @@ def validate_release_pin(root: Path) -> list[str]:
         for what, val in (("tag", tag), ("AppImage", name), ("SHA-256", sha)):
             if val not in text:
                 errors.append(f"{doc}: does not state the pinned darwinkit {what} {val}")
+    win_name = str(ins.get("darwinkit_windows_zip_name", {}).get("default", ""))
+    win_sha = str(ins.get("darwinkit_windows_sha256", {}).get("default", ""))
+    sim_name = str(ins.get("darwinkit_simrootfs_name", {}).get("default", ""))
+    sim_sha = str(ins.get("darwinkit_simrootfs_sha256", {}).get("default", ""))
+    if win_sha:
+        if not re.fullmatch(r"darwinkit-[0-9A-Za-z.+\-]+-windows-x86_64\.zip", win_name):
+            errors.append(f"setup-toolchain darwinkit_windows_zip_name is malformed: {win_name!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", win_sha):
+            errors.append(f"setup-toolchain darwinkit_windows_sha256 is not a SHA-256: {win_sha!r}")
+        else:
+            for mf in ("scripts/install.ps1", "packaging/winget/ios-linux.darwinkit.yaml", "packaging/scoop/darwinkit.json"):
+                mfp = root / mf
+                if mfp.is_file():
+                    mtext = mfp.read_text(encoding="utf-8")
+                    if tag.lstrip("v") not in mtext:
+                        errors.append(f"{mf}: does not reference pinned version {tag.lstrip('v')}")
+                    if mf.startswith("packaging/") and win_sha not in mtext:
+                        errors.append(f"{mf}: does not state pinned Windows zip SHA-256 {win_sha}")
+    if sim_sha:
+        if not re.fullmatch(r"darwinkit-simrootfs-[0-9A-Za-z.+\-]+-x86_64\.tar\.zst", sim_name):
+            errors.append(f"setup-toolchain darwinkit_simrootfs_name is malformed: {sim_name!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", sim_sha):
+            errors.append(f"setup-toolchain darwinkit_simrootfs_sha256 is not a SHA-256: {sim_sha!r}")
     return errors
 
 

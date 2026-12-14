@@ -288,6 +288,11 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
     let want_ios = all || args.iter().any(|a| a == "--ios");
     let want_kmp = all || args.iter().any(|a| a == "--kmp");
     let want_sim = all || args.iter().any(|a| a == "--simulator");
+    let download_sim = args.iter().any(|a| a == "--download");
+    let version_override = args
+        .windows(2)
+        .find(|w| w[0] == "--version")
+        .map(|w| w[1].trim_start_matches('v').to_string());
 
     let home = darwinkit_home();
     let tc_dir = home.join("toolchains");
@@ -338,8 +343,46 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
             whpx::find_openvmm().is_some(),
             installed
         );
-        if !installed {
-            println!("          To install simulator rootfs: x86sim sim-backend import <darwinkit-simrootfs.tar.zst>");
+        let ver = version_override
+            .or_else(|| {
+                std::fs::read_to_string(home.join("VERSION"))
+                    .ok()
+                    .map(|s| s.trim().trim_start_matches('v').to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| "1.1.0".to_string());
+        let asset = format!("darwinkit-simrootfs-{ver}-x86_64.tar.zst");
+        let base_url = format!("https://github.com/ios-linux/darwinkit/releases/download/v{ver}");
+        if download_sim && !installed {
+            let dl_dir = home.join("downloads");
+            std::fs::create_dir_all(&dl_dir)?;
+            let sums_path = dl_dir.join(format!("SHA256SUMS-v{ver}"));
+            let archive_path = dl_dir.join(&asset);
+            println!("  [sim]   downloading {base_url}/SHA256SUMS ...");
+            let st1 = Command::new("curl.exe")
+                .args(["-fsSL", "--retry", "3", "-o"])
+                .arg(&sums_path)
+                .arg(format!("{base_url}/SHA256SUMS"))
+                .status()
+                .context("spawning curl.exe for SHA256SUMS")?;
+            anyhow::ensure!(st1.success(), "failed to download {base_url}/SHA256SUMS");
+            println!("  [sim]   downloading {base_url}/{asset} ...");
+            let st2 = Command::new("curl.exe")
+                .args(["-fsSL", "--retry", "3", "-o"])
+                .arg(&archive_path)
+                .arg(format!("{base_url}/{asset}"))
+                .status()
+                .context("spawning curl.exe for simrootfs")?;
+            anyhow::ensure!(st2.success(), "failed to download {base_url}/{asset}");
+            verify_zip_sha256(&archive_path, &sums_path)?;
+            println!("  [sim]   SHA-256 verified; importing into isolated darwinkit-runtime...");
+            wsl2::import_rootfs(&archive_path, &wsl2::default_install_dir())?;
+            let _ = std::fs::remove_file(&archive_path);
+            let _ = std::fs::remove_file(&sums_path);
+            println!("  [sim]   darwinkit-runtime imported and ready.");
+        } else if !installed {
+            println!("          To download & import automatically: darwinkit setup --simulator --download");
+            println!("          Or manually: x86sim sim-backend import <{asset}> (from {base_url}/{asset})");
         }
     }
     println!("darwinkit setup: OK");
@@ -347,9 +390,10 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
 }
 
 fn verify_zip_sha256(zip_path: &Path, sums_path: &Path) -> Result<()> {
+    use std::io::Read;
     let fname = zip_path
         .file_name()
-        .context("invalid zip path")?
+        .context("invalid archive path")?
         .to_string_lossy();
     let content = std::fs::read_to_string(sums_path)
         .with_context(|| format!("reading {}", sums_path.display()))?;
@@ -366,8 +410,18 @@ fn verify_zip_sha256(zip_path: &Path, sums_path: &Path) -> Result<()> {
     let Some(expected) = expected else {
         bail!("SHA256SUMS missing entry for {fname}");
     };
-    let bytes = std::fs::read(zip_path)?;
-    let actual = format!("{:x}", Sha256::digest(&bytes));
+    let mut file = std::fs::File::open(zip_path)
+        .with_context(|| format!("opening {}", zip_path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual = format!("{:x}", hasher.finalize());
     if actual != expected {
         bail!("SHA-256 mismatch for {fname}: expected {expected}, got {actual}");
     }
