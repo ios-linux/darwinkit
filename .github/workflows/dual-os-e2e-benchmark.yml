@@ -19,7 +19,7 @@ on:
         type: string
         default: '2.5.0-Beta2'
       skip_green_jobs:
-        description: Skip jobs already 100% verified in run 49356295622 (linux-macos, linux-kmp, windows-kmp)
+        description: Skip jobs already 100% verified in Runs 3 & 4 (download-size-probe, linux-macos, windows-macos, linux-kmp, windows-kmp)
         type: string
         default: 'false'
 
@@ -38,6 +38,7 @@ jobs:
   # ============================================================================
   download-size-probe:
     name: Download-Size Audit Probe (ubuntu-24.04)
+    if: inputs.skip_green_jobs != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -534,6 +535,7 @@ jobs:
   # ============================================================================
   windows-macos-suite:
     name: Windows Domains 1-4 — Base, nosdk, apple-clt Swift, Signing/DMG/PKG (windows-2025)
+    if: inputs.skip_green_jobs != 'true'
     runs-on: windows-2025
     timeout-minutes: 55
     permissions:
@@ -1048,6 +1050,9 @@ jobs:
           open(p, "w", encoding="utf-8").write(txt)
           PY
 
+          # Use documented XCODEBUILD_ENGINE=xcbuild (matches Windows xcbuild & qualification/STATUS.md for Xcode 26.5/27.2 SDK)
+          export XCODEBUILD_ENGINE=xcbuild
+
           $REC run --out "$OUT" --key d7_xcodeproj_runscript_cold_s -- \
             x86sim tool xcodebuild -project "$W/BenchProj/Qualification.xcodeproj" -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$W/dd-multi" build
           test -f "$W/dd-multi/Build/Products/Debug-iphonesimulator/Qualification.app/RunScriptStamp.plist"
@@ -1090,7 +1095,7 @@ jobs:
             mkdir -p "$W/momc-$pass/gen"
             $REC run --out "$OUT" --key "d7_momc_${pass}_s" -- bash -c "
               set -euo pipefail
-              x86sim tool momc --sdkroot='$SIM_SDK' --iphoneos-deployment-target=17.0 engine/tests/dev/fixtures/momc/Model.xcdatamodeld '$W/momc-$pass/Model.momd'
+              x86sim tool momc --sdkroot='$SIM_SDK' --iphoneos-deployment-target=17.0 engine/tests/dev/fixtures/momc/Model.xcdatamodeld '$W/momc-$pass'
               x86sim tool momc --sdkroot='$SIM_SDK' --iphoneos-deployment-target=17.0 --action generate --module BenchModel --swift-version 5.0 engine/tests/dev/fixtures/momc/Model.xcdatamodeld '$W/momc-$pass/gen'
             "
             test -d "$W/momc-$pass/Model.momd"
@@ -1107,6 +1112,8 @@ jobs:
           done
 
           # 7h. Metal (.metal -> .air -> .metallib) Cold + Warm
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           cat > "$W/probe.metal" <<'MTL'
           #include <metal_stdlib>
           using namespace metal;
@@ -1130,6 +1137,7 @@ jobs:
       - name: Always scrub temporary Apple SDK & staging
         if: always()
         run: |
+          sudo -n sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=1 || true
           bash scripts/apple-inputs/cleanup.sh
           rm -rf -- "$RUNNER_TEMP/dk-xdg-cfg" "$RUNNER_TEMP/d7-work" examples/HelloIOSLinux/.build examples/HelloIOSLinux/xtool
 
@@ -1481,8 +1489,9 @@ jobs:
           foreach ($pass in @('cold', 'warm')) {
             New-Item -ItemType Directory -Force -Path "$w\momc-$pass\gen" | Out-Null
             $t0 = Get-Date
-            & x86sim.exe tool momc "--sdkroot=$simSdk" --iphoneos-deployment-target=17.0 engine\tests\dev\fixtures\momc\Model.xcdatamodeld "$w\momc-$pass\Model.momd"
+            & x86sim.exe tool momc "--sdkroot=$simSdk" --iphoneos-deployment-target=17.0 engine\tests\dev\fixtures\momc\Model.xcdatamodeld "$w\momc-$pass"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if (-not (Test-Path "$w\momc-$pass\Model.momd")) { throw "Model.momd missing" }
             & x86sim.exe tool momc "--sdkroot=$simSdk" --iphoneos-deployment-target=17.0 --action generate --module BenchModel --swift-version 5.0 engine\tests\dev\fixtures\momc\Model.xcdatamodeld "$w\momc-$pass\gen"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
