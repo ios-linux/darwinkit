@@ -416,7 +416,7 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
         let mut entry = archive.by_index(idx)?;
         let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
             let _ = std::fs::remove_dir_all(&stage);
-            bail!("unsafe path inside update archive: {}", entry.name());
+            bail!("unsafe path inside update archive: {:?}", entry.name());
         };
         let dst = stage.join(&rel);
         if entry.is_dir() {
