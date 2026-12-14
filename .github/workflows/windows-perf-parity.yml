@@ -289,6 +289,7 @@ jobs:
       A64_BOOTWATCH: '0'
       X86SIM_DIRECT_VKMTL: 'backboardd,Qualification'
       MTLVK_DIAG: 'none'
+      X86SIM_DARLING_MODE: 'userns'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -335,6 +336,7 @@ jobs:
           }
           & $x86sim sim-backend import $rootfs D:\dk\wsl-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $wsl -d darwinkit-runtime -u root -- sysctl -q -w vm.max_map_count=1048576
 
           & python scripts/apple-inputs/stage-xcode.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -355,7 +357,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $x86sim start $dev --wait 120
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $x86sim --phone $dev wait home 300
+            & $x86sim --phone $dev wait home 360
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             # Drive continuous UI animation while sampling SIMFB ring & guest memory for $secs

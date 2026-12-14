@@ -44,18 +44,11 @@ if ! grep -q '^darwinkit:' "$ROOTFS/etc/shadow" 2>/dev/null; then
 fi
 sudo chown -R 1000:1000 "$ROOTFS/var/lib/darwinkit" "$ROOTFS/home/darwinkit"
 
-# Install Darling into /opt/x86sim/darling inside the guest rootfs (matching AppRun's system-mode stamp).
-# CRITICAL: chown 0:0 BEFORE chmod 4755 so /opt/x86sim/darling/bin/darling is setuid root (uid 0),
-# never setuid runner (uid 1001), which Darling rejects as non-root privileged execution.
-if [[ -d "$ROOTFS/opt/darwinkit/usr/share/x86sim/darling" ]]; then
-  sudo cp -a "$ROOTFS/opt/darwinkit/usr/share/x86sim/darling" "$ROOTFS/opt/x86sim/darling"
-  sudo chown -R 0:0 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
-  sudo chmod 4755 "$ROOTFS/opt/x86sim/darling/bin/darling" 2>/dev/null || true
-  if [[ -f "$ROOTFS/opt/darwinkit/usr/share/x86sim/DARLING_ID" ]]; then
-    sudo cp "$ROOTFS/opt/darwinkit/usr/share/x86sim/DARLING_ID" "$ROOTFS/opt/x86sim/darling/.x86sim-complete"
-    sudo chown 0:0 "$ROOTFS/opt/x86sim/darling/.x86sim-complete"
-  fi
-fi
+# Ensure /opt/darwinkit is owned by root:root with zero setuid/setgid bits so AppRun uses
+# unprivileged `userns` mode (identical to ubuntu-24.04 CI; avoids setuid PR_SET_DUMPABLE=0
+# blocking darlingserver OOL Mach IPC / process_vm_readv on WSL2).
+sudo chown -R 0:0 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
+sudo chmod -R u-s,g-s "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" 2>/dev/null || true
 
 # Optionally embed our unified Linux 6.12+ bzImage inside /boot/darwinkit-bzImage
 if [[ -n "$BZIMAGE" && -f "$BZIMAGE" ]]; then
@@ -93,6 +86,7 @@ export X86SIM_CACHE="${X86SIM_CACHE:-/var/lib/darwinkit/cache}"
 export X86SIM_SCRATCH="${X86SIM_SCRATCH:-/var/lib/darwinkit/scratch}"
 export X86SIM_APPLESIM="${X86SIM_APPLESIM:-/var/lib/darwinkit/data/applesim}"
 export X86SIM_APPIMAGE_DIR="/opt/darwinkit"
+export X86SIM_DARLING_MODE="${X86SIM_DARLING_MODE:-userns}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-/var/lib/darwinkit/xdg-data}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/var/lib/darwinkit/xdg-cache}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/var/lib/darwinkit/xdg-config}"
