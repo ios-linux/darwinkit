@@ -44,11 +44,11 @@ if ! grep -q '^darwinkit:' "$ROOTFS/etc/shadow" 2>/dev/null; then
 fi
 sudo chown -R 1000:1000 "$ROOTFS/var/lib/darwinkit" "$ROOTFS/home/darwinkit"
 
-# Ensure /opt/darwinkit is owned by root:root with zero setuid/setgid bits so AppRun uses
+# Ensure /opt/darwinkit is readable by uid 1000 (darwinkit) with zero setuid/setgid bits so AppRun uses
 # unprivileged `userns` mode (identical to ubuntu-24.04 CI; avoids setuid PR_SET_DUMPABLE=0
-# blocking darlingserver OOL Mach IPC / process_vm_readv on WSL2).
-sudo chown -R 0:0 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
-sudo chmod -R u-s,g-s "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" 2>/dev/null || true
+# blocking darlingserver OOL Mach IPC / process_vm_readv on WSL2, and allows `cp -a` of 0700 cups backends).
+sudo chown -R 1000:1000 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
+sudo chmod -R u-s,g-s,a+rX "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" 2>/dev/null || true
 
 # Optionally embed our unified Linux 6.12+ bzImage inside /boot/darwinkit-bzImage
 if [[ -n "$BZIMAGE" && -f "$BZIMAGE" ]]; then
