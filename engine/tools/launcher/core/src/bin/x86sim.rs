@@ -42,8 +42,9 @@ fn main() -> ExitCode {
     let first = args.first().map(String::as_str).unwrap_or("");
     match first {
         "" | "help" | "-h" | "--help" => {
-            println!("x86sim {} (Windows native CLI + SimBackend)", env!("CARGO_PKG_VERSION"));
-            println!("Usage: x86sim tool <NAME> [ARGS]");
+            println!("x86sim / darwinkit {} (Windows native CLI + SimBackend)", env!("CARGO_PKG_VERSION"));
+            println!("Usage: darwinkit <doctor|setup|self-update|uninstall|open> [ARGS]");
+            println!("       x86sim tool <NAME> [ARGS]");
             println!("       x86sim sim-backend <status|import|terminate|kernel-probe|bridge> [ARGS]");
             println!("       x86sim [--phone NAME] <device|start|stop|wait|install|launch|spawn|screenshot|snapshot|tap|type|openurl|logs|ps|fidelity|runtime|ctl|dev> [ARGS]");
             ExitCode::from(0)

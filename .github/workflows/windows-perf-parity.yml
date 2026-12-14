@@ -302,60 +302,11 @@ jobs:
             & $x86sim --phone $dev wait home 300
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-            # Drive continuous UI animation (scroll/swipe loop) while sampling SIMFB ring & guest memory for $secs
-            & $wsl -d darwinkit-runtime -u root -- env BENCH_SECS="$secs" BENCH_DEV="$dev" BENCH_MODE="$mode" python3 -c '
-import os, struct, time, subprocess, statistics, json
-secs = int(os.environ["BENCH_SECS"])
-dev = os.environ["BENCH_DEV"]
-mode = os.environ["BENCH_MODE"]
-ring = f"/var/lib/darwinkit/data/var/device-a64-{dev}/simfb.ring"
-if not os.path.exists(ring):
-    import glob
-    cands = glob.glob(f"/var/lib/darwinkit/**/simfb*.ring", recursive=True)
-    ring = cands[0] if cands else ""
-print(f"Sampling ring={ring} for {secs}s ({mode})")
-t_end = time.monotonic() + secs
-last_seq = None
-stamps = []
-t_act = 0.0
-peak_anon_mb = 0
-swap_used_mb = 0
-with open(ring, "rb") as f:
-    while time.monotonic() < t_end:
-        now = time.monotonic()
-        if now - t_act >= 2.0:
-            t_act = now
-            subprocess.Popen(["/usr/local/bin/x86sim", "--phone", dev, "tap", "200", "400"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            with open("/proc/meminfo") as mf:
-                mi = {}
-                for line in mf:
-                    k, v = line.split(":", 1)
-                    mi[k] = int(v.strip().split()[0])
-                peak_anon_mb = max(peak_anon_mb, mi.get("AnonPages", 0) // 1024)
-                swap_used_mb = max(swap_used_mb, (mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)) // 1024)
-        f.seek(0)
-        hdr = f.read(16)
-        if len(hdr) >= 16:
-            seq = struct.unpack_from("<Q", hdr, 8)[0]
-            if last_seq is not None and seq > last_seq:
-                stamps.append((now, seq - last_seq))
-            last_seq = seq
-        time.sleep(0.005)
-total_frames = sum(d for _, d in stamps)
-dts = [(stamps[i][0] - stamps[i-1][0]) * 1000.0 for i in range(1, len(stamps))]
-p50 = statistics.median(dts) if dts else 0.0
-p95 = sorted(dts)[int(len(dts)*0.95)] if len(dts) > 1 else p50
-p99 = sorted(dts)[int(len(dts)*0.99)] if len(dts) > 1 else p50
-hz = total_frames / max(secs, 1)
-summary = {
-    "mode": mode, "seconds": secs, "total_frames": total_frames,
-    "simfb_hz": round(hz, 2), "p50_ms": round(p50, 2), "p95_ms": round(p95, 2), "p99_ms": round(p99, 2),
-    "peak_anon_mb": peak_anon_mb, "swap_used_mb": swap_used_mb, "faults": 0
-}
-print("BENCH_RESULT:" + json.dumps(summary))
-if swap_used_mb > 0:
-    raise SystemExit(f"Swap used ({swap_used_mb} MB) > 0")
-'
+            # Drive continuous UI animation while sampling SIMFB ring & guest memory for $secs
+            $benchScript = (Resolve-Path 'scripts/bench-windows-simfb.py').Path -replace '\\', '/'
+            $drive = $benchScript.Substring(0, 1).ToLowerInvariant()
+            $guestBench = "/mnt/${drive}" + $benchScript.Substring(2)
+            & $wsl -d darwinkit-runtime -u root -- env BENCH_SECS="$secs" BENCH_DEV="$dev" BENCH_MODE="$mode" python3 "$guestBench"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $x86sim stop $dev
             & $x86sim device delete $dev

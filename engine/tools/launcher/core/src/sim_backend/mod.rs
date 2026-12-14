@@ -9,6 +9,8 @@ pub mod socket_bridge;
 #[cfg(windows)]
 pub mod whpx;
 #[cfg(windows)]
+pub mod workstation;
+#[cfg(windows)]
 pub mod wsl2;
 
 use anyhow::Result;
@@ -103,6 +105,18 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
     if let Some(first) = args.first().map(String::as_str) {
         if first == "sim-backend" {
             return handle_backend_command(&args[1..]);
+        }
+        if first == "doctor" {
+            return workstation::run_doctor(&args[1..]);
+        }
+        if first == "setup" {
+            return workstation::run_setup(&args[1..]);
+        }
+        if first == "self-update" {
+            return workstation::run_self_update(&args[1..]);
+        }
+        if first == "uninstall" {
+            return workstation::run_uninstall(&args[1..]);
         }
         if first == "open" {
             let port = args
