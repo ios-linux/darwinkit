@@ -26,6 +26,33 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+
+function Get-Sha256Hex {
+    param([string]$FilePath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [System.IO.File]::OpenRead($FilePath)
+        try {
+            $hashBytes = $sha.ComputeHash($stream)
+        } finally {
+            $stream.Dispose()
+        }
+    } finally {
+        $sha.Dispose()
+    }
+    return ([System.BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+}
+
+function Download-FileFast {
+    param([string]$Uri, [string]$OutFile)
+    $curl = Get-Command 'curl.exe' -ErrorAction SilentlyContinue
+    if ($curl) {
+        & $curl.Source -fsSL --retry 3 -o $OutFile $Uri
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $OutFile)) { return }
+    }
+    Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile
+}
 
 function Verify-Sha256 {
     param([string]$FilePath, [string]$SumsFile)
@@ -43,7 +70,7 @@ function Verify-Sha256 {
     if (-not $expected) {
         throw "SHA256SUMS does not contain an entry for '$fileName'"
     }
-    $actual = (Get-FileHash -Path $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = Get-Sha256Hex -FilePath $FilePath
     if ($actual -ne $expected) {
         throw "SHA-256 mismatch for ${fileName}: expected $expected, got $actual"
     }
@@ -67,8 +94,8 @@ try {
         $zipPath = Join-Path $tmpDir $zipName
         $sumsPath = Join-Path $tmpDir 'SHA256SUMS'
         Write-Host "Downloading $zipName ($Version)..."
-        Invoke-WebRequest -UseBasicParsing -Uri "${baseUrl}/SHA256SUMS" -OutFile $sumsPath
-        Invoke-WebRequest -UseBasicParsing -Uri "${baseUrl}/${zipName}" -OutFile $zipPath
+        Download-FileFast -Uri "${baseUrl}/SHA256SUMS" -OutFile $sumsPath
+        Download-FileFast -Uri "${baseUrl}/${zipName}" -OutFile $zipPath
         Verify-Sha256 -FilePath $zipPath -SumsFile $sumsPath
     }
 

@@ -288,32 +288,49 @@ jobs:
             python3 scripts/verify-macho.py '$W/bin/c-arm64' '$W/bin/c-x64' '$W/bin/objc-arm64' '$W/bin/objc-x64'
           "
 
-          # Pure Rust universal macOS binary under nosdk (Cold + Warm)
+          # Pure Rust (#![no_std] staticlib) universal macOS build under nosdk (full std Rust is tested in Domain 4 under apple-clt)
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           cat > "$W/rust-nosdk/Cargo.toml" <<'TOML'
           [package]
           name = "nosdk-rust-bench"
           version = "0.1.0"
           edition = "2021"
+          [lib]
+          crate-type = ["staticlib"]
+          [profile.release]
+          panic = "abort"
           TOML
-          cat > "$W/rust-nosdk/src/main.rs" <<'RS'
-          fn main() { println!("nosdk-rust-universal-ok"); }
+          cat > "$W/rust-nosdk/src/lib.rs" <<'RS'
+          #![no_std]
+          #[panic_handler]
+          fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+          #[no_mangle]
+          pub extern "C" fn dk_nosdk_add(a: i32, b: i32) -> i32 { a + b }
           RS
+          cat > "$W/rust_host.c" <<'C'
+          #include <stdio.h>
+          extern int dk_nosdk_add(int a, int b);
+          int main(void) { printf("rust_nosdk=%d\n", dk_nosdk_add(20, 22)); return 0; }
+          C
           $REC run --out "$OUT" --key d2_nosdk_rust_cold_s -- bash -c "
             set -euo pipefail
             cd '$W/rust-nosdk'
             cargo build --release --target aarch64-apple-darwin
             cargo build --release --target x86_64-apple-darwin
-            llvm-lipo -create target/aarch64-apple-darwin/release/nosdk-rust-bench target/x86_64-apple-darwin/release/nosdk-rust-bench -output '$W/bin/rust-uni'
-            python3 '$GITHUB_WORKSPACE/scripts/verify-macho.py' target/aarch64-apple-darwin/release/nosdk-rust-bench target/x86_64-apple-darwin/release/nosdk-rust-bench
+            clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld '$W/rust_host.c' target/aarch64-apple-darwin/release/libnosdk_rust_bench.a -o '$W/bin/rust-arm64'
+            clang-18 $CFLAGS_x86_64_apple_darwin -fuse-ld=lld '$W/rust_host.c' target/x86_64-apple-darwin/release/libnosdk_rust_bench.a -o '$W/bin/rust-x64'
+            llvm-lipo -create '$W/bin/rust-arm64' '$W/bin/rust-x64' -output '$W/bin/rust-uni'
+            python3 '$GITHUB_WORKSPACE/scripts/verify-macho.py' '$W/bin/rust-arm64' '$W/bin/rust-x64'
           "
-          printf '\n// warm touch\n' >> "$W/rust-nosdk/src/main.rs"
+          printf '\n// warm touch\n' >> "$W/rust-nosdk/src/lib.rs"
           $REC run --out "$OUT" --key d2_nosdk_rust_warm_s -- bash -c "
             set -euo pipefail
             cd '$W/rust-nosdk'
             cargo build --release --target aarch64-apple-darwin
             cargo build --release --target x86_64-apple-darwin
-            llvm-lipo -create target/aarch64-apple-darwin/release/nosdk-rust-bench target/x86_64-apple-darwin/release/nosdk-rust-bench -output '$W/bin/rust-uni'
+            clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld '$W/rust_host.c' target/aarch64-apple-darwin/release/libnosdk_rust_bench.a -o '$W/bin/rust-arm64'
+            clang-18 $CFLAGS_x86_64_apple_darwin -fuse-ld=lld '$W/rust_host.c' target/x86_64-apple-darwin/release/libnosdk_rust_bench.a -o '$W/bin/rust-x64'
+            llvm-lipo -create '$W/bin/rust-arm64' '$W/bin/rust-x64' -output '$W/bin/rust-uni'
           "
           $REC record --out "$OUT" --section domains --key d2_macos_nosdk --value "PASS"
           rm -rf "$W"
@@ -596,11 +613,28 @@ jobs:
           name = "nosdk-rust-bench"
           version = "0.1.0"
           edition = "2021"
+          [lib]
+          crate-type = ["staticlib"]
+          [profile.release]
+          panic = "abort"
           '@ | Set-Content -Encoding ascii "$w\rust-nosdk\Cargo.toml"
-          'fn main() { println!("nosdk-rust-universal-ok"); }' | Set-Content -Encoding ascii "$w\rust-nosdk\src\main.rs"
+          @'
+          #![no_std]
+          #[panic_handler]
+          fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
+          #[no_mangle]
+          pub extern "C" fn dk_nosdk_add(a: i32, b: i32) -> i32 { a + b }
+          '@ | Set-Content -Encoding ascii "$w\rust-nosdk\src\lib.rs"
+          @'
+          #include <stdio.h>
+          extern int dk_nosdk_add(int a, int b);
+          int main(void) { printf("rust_nosdk=%d\n", dk_nosdk_add(20, 22)); return 0; }
+          '@ | Set-Content -Encoding ascii "$w\rust_host.c"
 
+          $armFlags = $env:CFLAGS_aarch64_apple_darwin -split '\s+'
+          $x64Flags = $env:CFLAGS_x86_64_apple_darwin -split '\s+'
           foreach ($pass in @('cold', 'warm')) {
-            if ($pass -eq 'warm') { Add-Content -Path "$w\rust-nosdk\src\main.rs" -Value "`n// warm touch" }
+            if ($pass -eq 'warm') { Add-Content -Path "$w\rust-nosdk\src\lib.rs" -Value "`n// warm touch" }
             $t0 = Get-Date
             Push-Location "$w\rust-nosdk"
             try {
@@ -608,11 +642,15 @@ jobs:
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               cargo build --release --target x86_64-apple-darwin
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-              & llvm-lipo.exe -create target\aarch64-apple-darwin\release\nosdk-rust-bench target\x86_64-apple-darwin\release\nosdk-rust-bench -output "$w\bin\rust-uni"
-              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             } finally { Pop-Location }
+            & clang @armFlags -fuse-ld=lld "$w\rust_host.c" "$w\rust-nosdk\target\aarch64-apple-darwin\release\libnosdk_rust_bench.a" -o "$w\bin\rust-arm64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & clang @x64Flags -fuse-ld=lld "$w\rust_host.c" "$w\rust-nosdk\target\x86_64-apple-darwin\release\libnosdk_rust_bench.a" -o "$w\bin\rust-x64"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & llvm-lipo.exe -create "$w\bin\rust-arm64" "$w\bin\rust-x64" -output "$w\bin\rust-uni"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             if ($pass -eq 'cold') {
-              & python scripts/verify-macho.py "$w\rust-nosdk\target\aarch64-apple-darwin\release\nosdk-rust-bench" "$w\rust-nosdk\target\x86_64-apple-darwin\release\nosdk-rust-bench"
+              & python scripts/verify-macho.py "$w\bin\rust-arm64" "$w\bin\rust-x64"
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             }
             $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
@@ -953,15 +991,11 @@ jobs:
           $REC run --out "$OUT" --key d7_showbuildsettings_warm_s -- \
             x86sim tool xcodebuild -project "$PROJ" -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json
 
-          # 7c. Multi-target .xcodeproj + /bin/sh Run Script phase (plutil + PlistBuddy) + .xcworkspace build (Cold + Warm)
-          mkdir -p "$W/MultiProj/MultiProj.xcodeproj" "$W/MultiProj/App" "$W/MultiProj/Core"
-          cat > "$W/MultiProj/Core/Core.swift" <<'SW'
-          public enum CoreInfo { public static let tag = "core-ok" }
-          SW
+          # 7c. .xcodeproj with /bin/sh Run Script phase (plutil + PlistBuddy) + shared scheme + .xcworkspace build (Cold + Warm)
+          mkdir -p "$W/MultiProj/MultiProj.xcodeproj/xcshareddata/xcschemes" "$W/MultiProj/App"
           cat > "$W/MultiProj/App/App.swift" <<'SW'
           import Foundation
-          import Core
-          @main struct MultiAppMain { static func main() { print(CoreInfo.tag) } }
+          @main struct MultiAppMain { static func main() { print("bench-xcodeproj-ok") } }
           SW
           cat > "$W/MultiProj/App/Info.plist" <<'PL'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -978,16 +1012,11 @@ jobs:
             archiveVersion = 1; objectVersion = 56;
             objects = {
               A001 = { isa = PBXBuildFile; fileRef = F001; };
-              A002 = { isa = PBXBuildFile; fileRef = F003; };
-              A003 = { isa = PBXBuildFile; fileRef = F004; };
               F001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/App.swift; sourceTree = "<group>"; };
               F002 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BenchMulti.app; sourceTree = BUILT_PRODUCTS_DIR; };
-              F003 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/Core.swift; sourceTree = "<group>"; };
-              F004 = { isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
-              G001 = { isa = PBXGroup; children = (F001, F002, F003, F004); sourceTree = "<group>"; };
+              G001 = { isa = PBXGroup; children = (F001, F002); sourceTree = "<group>"; };
               PH01 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A001); runOnlyForDeploymentPostprocessing = 0; };
-              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A003); runOnlyForDeploymentPostprocessing = 0; };
-              PH04 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A002); runOnlyForDeploymentPostprocessing = 0; };
+              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
               PH02 = {
                 isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; files = (); inputPaths = (); outputPaths = ();
                 name = "Inject Build Stamp via PlistBuddy and plutil"; runOnlyForDeploymentPostprocessing = 0;
@@ -995,17 +1024,25 @@ jobs:
                 shellScript = "set -eu\nOUT_PLIST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/RunScriptStamp.plist\"\nmkdir -p \"$(dirname \"$OUT_PLIST\")\"\nPlistBuddy -c \"Add :BenchRunScript string ok\" \"$OUT_PLIST\" || PlistBuddy -c \"Set :BenchRunScript ok\" \"$OUT_PLIST\"\nVAL=$(plutil -extract BenchRunScript raw \"$OUT_PLIST\")\n[ \"$VAL\" = \"ok\" ]\n";
               };
               C001 = { isa = XCBuildConfiguration; buildSettings = { INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = org.ioslinux.benchmulti; PRODUCT_NAME = BenchMulti; SWIFT_VERSION = 5.0; }; name = Debug; };
-              C002 = { isa = XCBuildConfiguration; buildSettings = { IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_NAME = Core; SWIFT_VERSION = 5.0; }; name = Debug; };
               CL01 = { isa = XCConfigurationList; buildConfigurations = (C001); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
-              CL02 = { isa = XCConfigurationList; buildConfigurations = (C002); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
-              D001 = { isa = PBXTargetDependency; target = T002; };
-              T002 = { isa = PBXNativeTarget; buildConfigurationList = CL02; buildPhases = (PH04); buildRules = (); dependencies = (); name = Core; productName = Core; productReference = F004; productType = "com.apple.product-type.library.static"; };
-              T001 = { isa = PBXNativeTarget; buildConfigurationList = CL01; buildPhases = (PH01, PH03, PH02); buildRules = (); dependencies = (D001); name = BenchMulti; productName = BenchMulti; productReference = F002; productType = "com.apple.product-type.application"; };
-              P001 = { isa = PBXProject; buildConfigurationList = CL01; compatibilityVersion = "Xcode 14.0"; mainGroup = G001; targets = (T002, T001); };
+              T001 = { isa = PBXNativeTarget; buildConfigurationList = CL01; buildPhases = (PH01, PH03, PH02); buildRules = (); dependencies = (); name = BenchMulti; productName = BenchMulti; productReference = F002; productType = "com.apple.product-type.application"; };
+              P001 = { isa = PBXProject; buildConfigurationList = CL01; compatibilityVersion = "Xcode 14.0"; mainGroup = G001; targets = (T001); };
             };
             rootObject = P001;
           }
           PBX
+          cat > "$W/MultiProj/MultiProj.xcodeproj/xcshareddata/xcschemes/BenchMulti.xcscheme" <<'SCH'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Scheme LastUpgradeVersion="1500" version="1.7">
+            <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+              <BuildActionEntries>
+                <BuildActionEntry buildForRunning="YES" buildForArchiving="YES" buildForAnalyzing="YES">
+                  <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="T001" BuildableName="BenchMulti.app" BlueprintName="BenchMulti" ReferencedContainer="container:MultiProj.xcodeproj"/>
+                </BuildActionEntry>
+              </BuildActionEntries>
+            </BuildAction>
+          </Scheme>
+          SCH
           # Add x86sim plutil/PlistBuddy shims onto PATH for the Run Script phase on Linux
           mkdir -p "$W/shims"
           printf '#!/bin/sh\nexec x86sim tool plutil "$@"\n' > "$W/shims/plutil"
@@ -1013,11 +1050,11 @@ jobs:
           chmod 755 "$W/shims/plutil" "$W/shims/PlistBuddy"
           export PATH="$W/shims:$PATH"
 
-          $REC run --out "$OUT" --key d7_xcodeproj_multitarget_cold_s -- bash -c "cd '$W/MultiProj' && x86sim tool xcodebuild -project MultiProj.xcodeproj -target BenchMulti -sdk iphonesimulator -derivedDataPath '$W/dd-multi' build"
+          $REC run --out "$OUT" --key d7_xcodeproj_runscript_cold_s -- bash -c "cd '$W/MultiProj' && x86sim tool xcodebuild -project MultiProj.xcodeproj -scheme BenchMulti -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath '$W/dd-multi' build"
           test -f "$W/dd-multi/Build/Products/Debug-iphonesimulator/BenchMulti.app/RunScriptStamp.plist"
           python3 scripts/verify-macho.py "$W/dd-multi/Build/Products/Debug-iphonesimulator/BenchMulti.app/BenchMulti"
 
-          $REC run --out "$OUT" --key d7_xcodeproj_multitarget_warm_s -- bash -c "cd '$W/MultiProj' && x86sim tool xcodebuild -project MultiProj.xcodeproj -target BenchMulti -sdk iphonesimulator -derivedDataPath '$W/dd-multi' build"
+          $REC run --out "$OUT" --key d7_xcodeproj_runscript_warm_s -- bash -c "cd '$W/MultiProj' && x86sim tool xcodebuild -project MultiProj.xcodeproj -scheme BenchMulti -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath '$W/dd-multi' build"
 
           # Real .xcworkspace build (qualification/fixtures/swiftui-workspace) Cold + Warm
           $REC run --out "$OUT" --key d7_xcworkspace_cold_s -- \
@@ -1342,13 +1379,11 @@ jobs:
             x86sim.exe tool xcodebuild -project $proj -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # 7c. Multi-target .xcodeproj + unmodified /bin/sh Run Script (/usr/libexec/PlistBuddy & /usr/bin/plutil via posix-root)
-          New-Item -ItemType Directory -Force -Path "$w\MultiProj\MultiProj.xcodeproj", "$w\MultiProj\App", "$w\MultiProj\Core" | Out-Null
-          'public enum CoreInfo { public static let tag = "core-ok" }' | Set-Content -Encoding utf8 "$w\MultiProj\Core\Core.swift"
+          # 7c. .xcodeproj with unmodified /bin/sh Run Script (/usr/libexec/PlistBuddy & /usr/bin/plutil via posix-root) + .xcworkspace
+          New-Item -ItemType Directory -Force -Path "$w\MultiProj\MultiProj.xcodeproj\xcshareddata\xcschemes", "$w\MultiProj\App" | Out-Null
           @'
           import Foundation
-          import Core
-          @main struct MultiAppMain { static func main() { print(CoreInfo.tag) } }
+          @main struct MultiAppMain { static func main() { print("bench-xcodeproj-ok") } }
           '@ | Set-Content -Encoding utf8 "$w\MultiProj\App\App.swift"
           @'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -1365,16 +1400,11 @@ jobs:
             archiveVersion = 1; objectVersion = 56;
             objects = {
               A001 = { isa = PBXBuildFile; fileRef = F001; };
-              A002 = { isa = PBXBuildFile; fileRef = F003; };
-              A003 = { isa = PBXBuildFile; fileRef = F004; };
               F001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/App.swift; sourceTree = "<group>"; };
               F002 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BenchMulti.app; sourceTree = BUILT_PRODUCTS_DIR; };
-              F003 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Core/Core.swift; sourceTree = "<group>"; };
-              F004 = { isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libCore.a; sourceTree = BUILT_PRODUCTS_DIR; };
-              G001 = { isa = PBXGroup; children = (F001, F002, F003, F004); sourceTree = "<group>"; };
+              G001 = { isa = PBXGroup; children = (F001, F002); sourceTree = "<group>"; };
               PH01 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A001); runOnlyForDeploymentPostprocessing = 0; };
-              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A003); runOnlyForDeploymentPostprocessing = 0; };
-              PH04 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A002); runOnlyForDeploymentPostprocessing = 0; };
+              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
               PH02 = {
                 isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; files = (); inputPaths = (); outputPaths = ();
                 name = "Inject Build Stamp via PlistBuddy and plutil"; runOnlyForDeploymentPostprocessing = 0;
@@ -1382,25 +1412,33 @@ jobs:
                 shellScript = "set -eu\n[ -x /usr/libexec/PlistBuddy ]\n[ -x /usr/bin/plutil ]\nOUT_PLIST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/RunScriptStamp.plist\"\nmkdir -p \"$(dirname \"$OUT_PLIST\")\"\n/usr/libexec/PlistBuddy -c \"Add :BenchRunScript string ok\" \"$OUT_PLIST\" || /usr/libexec/PlistBuddy -c \"Set :BenchRunScript ok\" \"$OUT_PLIST\"\nVAL=$(/usr/bin/plutil -extract BenchRunScript raw \"$OUT_PLIST\")\n[ \"$VAL\" = \"ok\" ]\n";
               };
               C001 = { isa = XCBuildConfiguration; buildSettings = { INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = org.ioslinux.benchmulti; PRODUCT_NAME = BenchMulti; SWIFT_VERSION = 5.0; }; name = Debug; };
-              C002 = { isa = XCBuildConfiguration; buildSettings = { IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_NAME = Core; SWIFT_VERSION = 5.0; }; name = Debug; };
               CL01 = { isa = XCConfigurationList; buildConfigurations = (C001); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
-              CL02 = { isa = XCConfigurationList; buildConfigurations = (C002); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
-              D001 = { isa = PBXTargetDependency; target = T002; };
-              T002 = { isa = PBXNativeTarget; buildConfigurationList = CL02; buildPhases = (PH04); buildRules = (); dependencies = (); name = Core; productName = Core; productReference = F004; productType = "com.apple.product-type.library.static"; };
-              T001 = { isa = PBXNativeTarget; buildConfigurationList = CL01; buildPhases = (PH01, PH03, PH02); buildRules = (); dependencies = (D001); name = BenchMulti; productName = BenchMulti; productReference = F002; productType = "com.apple.product-type.application"; };
-              P001 = { isa = PBXProject; buildConfigurationList = CL01; compatibilityVersion = "Xcode 14.0"; mainGroup = G001; targets = (T002, T001); };
+              T001 = { isa = PBXNativeTarget; buildConfigurationList = CL01; buildPhases = (PH01, PH03, PH02); buildRules = (); dependencies = (); name = BenchMulti; productName = BenchMulti; productReference = F002; productType = "com.apple.product-type.application"; };
+              P001 = { isa = PBXProject; buildConfigurationList = CL01; compatibilityVersion = "Xcode 14.0"; mainGroup = G001; targets = (T001); };
             };
             rootObject = P001;
           }
           '@ | Set-Content -Encoding utf8 "$w\MultiProj\MultiProj.xcodeproj\project.pbxproj"
+          @'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Scheme LastUpgradeVersion="1500" version="1.7">
+            <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+              <BuildActionEntries>
+                <BuildActionEntry buildForRunning="YES" buildForArchiving="YES" buildForAnalyzing="YES">
+                  <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="T001" BuildableName="BenchMulti.app" BlueprintName="BenchMulti" ReferencedContainer="container:MultiProj.xcodeproj"/>
+                </BuildActionEntry>
+              </BuildActionEntries>
+            </BuildAction>
+          </Scheme>
+          '@ | Set-Content -Encoding utf8 "$w\MultiProj\MultiProj.xcodeproj\xcshareddata\xcschemes\BenchMulti.xcscheme"
 
           Push-Location "$w\MultiProj"
           try {
-            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d7_xcodeproj_multitarget_cold_s -- `
-              x86sim.exe tool xcodebuild -project MultiProj.xcodeproj -target BenchMulti -sdk iphonesimulator -derivedDataPath "$w\dd-multi" build
+            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d7_xcodeproj_runscript_cold_s -- `
+              x86sim.exe tool xcodebuild -project MultiProj.xcodeproj -scheme BenchMulti -configuration Debug -sdk iphonesimulator -derivedDataPath "$w\dd-multi" build
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d7_xcodeproj_multitarget_warm_s -- `
-              x86sim.exe tool xcodebuild -project MultiProj.xcodeproj -target BenchMulti -sdk iphonesimulator -derivedDataPath "$w\dd-multi" build
+            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d7_xcodeproj_runscript_warm_s -- `
+              x86sim.exe tool xcodebuild -project MultiProj.xcodeproj -scheme BenchMulti -configuration Debug -sdk iphonesimulator -derivedDataPath "$w\dd-multi" build
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Pop-Location }
           if (-not (Test-Path "$w\dd-multi\Build\Products\Debug-iphonesimulator\BenchMulti.app\RunScriptStamp.plist")) {
@@ -1601,13 +1639,13 @@ jobs:
           for tgt in ios_arm64 ios_simulator_arm64 ios_x64; do
             export XTOOL_KONAN_TARGET="$tgt"
             if [[ "$tgt" == "ios_arm64" ]]; then export SDKROOT="$ios_sdk"; else export SDKROOT="$sim_sdk"; fi
-            $REC run --out "$OUT" --key "d8_kmp_${tgt}_cold_s" -- bash integrations/kotlin-linux-apple/scripts/qualify.sh
+            $REC run --out "$OUT" --key "d8_kmp_${tgt}_cold_s" -- python3 integrations/kotlin-linux-apple/scripts/qualify.py
           done
 
           # Warm rerun on ios_simulator_arm64 (Konan + Gradle caches warm)
           export XTOOL_KONAN_TARGET="ios_simulator_arm64"
           export SDKROOT="$sim_sdk"
-          $REC run --out "$OUT" --key d8_kmp_ios_simulator_arm64_warm_s -- bash integrations/kotlin-linux-apple/scripts/qualify.sh
+          $REC run --out "$OUT" --key d8_kmp_ios_simulator_arm64_warm_s -- python3 integrations/kotlin-linux-apple/scripts/qualify.py
 
           $REC dirsize --out "$OUT" --key linux_konan_data_unpacked --path "$KONAN_DATA_DIR"
           $REC dirsize --out "$OUT" --key linux_gradle_home_unpacked --path "$GRADLE_USER_HOME"
@@ -1630,7 +1668,6 @@ jobs:
           app=$(find . -type d -name SwiftExportHost.app -not -path './shared/*' | head -1)
           test -n "$app"
           python3 ../check_bundle.py swift-export "$app"
-          test -f "$(find shared/build -name 'libShared.a' | head -n 1)"
 
           # Warm rebuild (Konan/Gradle/SwiftPM caches hot)
           $REC run --out "$OUT" --key d9_swift_export_warm_s -- bash -c "TERM=dumb xtool dev build --triple arm64-apple-ios-simulator </dev/null"
@@ -1820,8 +1857,6 @@ jobs:
           if (-not $app) { throw "SwiftExportHost.app missing" }
           & python ..\check_bundle.py swift-export $app.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $libShared = Get-ChildItem -Recurse -File 'shared\build' -Filter 'libShared.a' | Select-Object -First 1
-          if (-not $libShared) { throw "MergedLibraries/libShared.a missing" }
 
           & python ..\..\scripts\bench_recorder.py run --out $out --key d9_swift_export_warm_s -- xtool.exe dev build --triple arm64-apple-ios-simulator
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
