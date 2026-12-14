@@ -104,6 +104,26 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
         if first == "sim-backend" {
             return handle_backend_command(&args[1..]);
         }
+        if first == "open" {
+            let port = args
+                .get(1)
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(7380);
+            let url = format!("http://127.0.0.1:{port}");
+            // Launch the frameless Edge workstation window once the guest hub binds loopback.
+            let url_bg = url.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1200));
+                let _ = crate::platform::win_desktop::open_workstation_window(&url_bg);
+            });
+            return wsl2::run_x86sim(&[
+                "serve".to_string(),
+                "--bind".to_string(),
+                "127.0.0.1".to_string(),
+                "--port".to_string(),
+                port.to_string(),
+            ]);
+        }
     }
     match select_backend() {
         SimBackendKind::Wsl2 => wsl2::run_x86sim(args),

@@ -1361,7 +1361,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     let codec = if q.get("codec").map(String::as_str) == Some("jpeg") { Codec::Jpeg } else { Codec::H264 };
     let width = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16;
     let quality = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(2);
-    let fps = q.get("fps").and_then(|v| v.parse::<u32>().ok()).unwrap_or(30).clamp(5, 60);
+    let fps = q.get("fps").and_then(|v| v.parse::<u32>().ok()).unwrap_or(60).clamp(5, 120);
     // a two-screen phone drawn in 3D (duo3d.js): both screens, the inner one as kind 1 / 2, the outer one as
     // video::OUTER + 1 / 2, each at its own width (`w`, `w2`)
     let both = q.get("duo").map(String::as_str) == Some("1") && inst.inner.is_some();

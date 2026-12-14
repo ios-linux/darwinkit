@@ -10,11 +10,14 @@
 //! MTLVK_UDMABUF=0 turns it off (buffers that the host-pointer import refuses are mirrored, as before);
 //! MTLVK_UDMABUF=<path> opens another device node (a missing path: as if /dev/udmabuf were absent).
 
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::AtomicBool;
+#[cfg(unix)]
 use std::sync::OnceLock;
 
 /// `struct udmabuf_create` (linux/udmabuf.h).
+#[cfg(unix)]
 #[repr(C)]
 struct Create {
     memfd: u32,
@@ -23,11 +26,14 @@ struct Create {
     size: u64,
 }
 
+#[cfg(unix)]
 const UDMABUF_FLAGS_CLOEXEC: u32 = 0x01;
 /// `_IOW('u', 0x42, struct udmabuf_create)`
+#[cfg(unix)]
 const UDMABUF_CREATE: libc::c_ulong = (1 << 30) | ((std::mem::size_of::<Create>() as libc::c_ulong) << 16) | (0x75 << 8) | 0x42;
 
 /// The device node, opened once; None where it is off, missing or not ours to open (logged once).
+#[cfg(unix)]
 fn device() -> Option<&'static OwnedFd> {
     static DEV: OnceLock<Option<OwnedFd>> = OnceLock::new();
     DEV.get_or_init(|| {
@@ -61,6 +67,7 @@ fn device() -> Option<&'static OwnedFd> {
 pub static FIRST: AtomicBool = AtomicBool::new(false);
 
 /// A dma-buf of `size` bytes of `memfd` at `offset` (both page-aligned). Err: why not, for the log.
+#[cfg(unix)]
 pub fn create(memfd: RawFd, offset: u64, size: u64) -> Result<OwnedFd, String> {
     let dev = device().ok_or("no /dev/udmabuf")?;
     let arg = Create { memfd: memfd as u32, flags: UDMABUF_FLAGS_CLOEXEC, offset, size };

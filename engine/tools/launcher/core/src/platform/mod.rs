@@ -13,6 +13,8 @@ pub use unix::*;
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+#[cfg(windows)]
+pub mod win_desktop;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

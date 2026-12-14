@@ -12,19 +12,26 @@
 //!        mtlvk --list-gpus   (every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes; gpus.rs)
 
 mod bufstate;
+#[cfg(unix)]
 mod conn;
 mod gpus;
 mod hang;
 mod memstat;
+#[cfg(unix)]
 mod proto;
 mod udmabuf;
+#[cfg(windows)]
+mod win_host;
 
 use metal2vulkan_runtime::Device;
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixListener;
 
 pub const DEFAULT_SOCKET: &str = "var/run/mtlvk.sock";
 
+#[cfg(unix)]
 extern "C" fn on_usr1(_: libc::c_int) {
     conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -112,6 +119,7 @@ fn tune_llvmpipe_threads() {
     }
 }
 
+#[cfg(unix)]
 fn renice_llvmpipe_workers(nice: i32) -> usize {
     let mut updated = 0usize;
     let Ok(rd) = std::fs::read_dir("/proc/self/task") else { return 0 };
@@ -126,6 +134,11 @@ fn renice_llvmpipe_workers(nice: i32) -> usize {
         }
     }
     updated
+}
+
+#[cfg(windows)]
+fn renice_llvmpipe_workers(_nice: i32) -> usize {
+    0
 }
 
 fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Result<(Device, gpus::Gpu), String> {
@@ -187,7 +200,10 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
         eprintln!("mtlvk: VK_IMAGE_LAYOUT_GENERAL home/transfer layout enabled (MTLVK_GENERAL_LAYOUT or CPU device)");
     }
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
+    #[cfg(unix)]
     conn::grant_indices(&device)?;
+    #[cfg(windows)]
+    win_host::grant_indices(&device)?;
     Ok((device, gpu))
 }
 
@@ -204,6 +220,7 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
 /// spare descriptor pools released). The new runtime records into at most 64 idle pools and keeps one descriptor set
 /// for every pipeline; after a boot and nine apps NVIDIA's command memory (memstat nvctl-small) stayed at 21 MB, where
 /// the old runtime's spares grew it to 126 MB.
+#[cfg(unix)]
 fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
     let every = std::env::var("MTLVK_TRIM_EVERY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0);
     if every <= 0.0 {
@@ -270,6 +287,7 @@ impl Drop for ConnGuard {
 }
 
 /// Darlingservers (one per running phone) whose environment names `sock` as their phone's mtlvk.
+#[cfg(unix)]
 fn phone_users(sock: &str) -> usize {
     let want = format!("X86SIM_MTLVK_SOCKET={sock}");
     // Load 1: also a path naming the same socket through another root (a symlinked var dir), compared resolved
@@ -287,6 +305,7 @@ fn phone_users(sock: &str) -> usize {
 /// its socket (a darlingserver's X86SIM_MTLVK_SOCKET) for MTLVK_IDLE_EXIT seconds (default 30; 0 = never; a boot's
 /// darlingserver exists ~1 s after mtlvk, and a restart's new darlingserver names the socket before its old one is
 /// gone or within seconds). The socket is unlinked first, so a boot that looks for it starts a fresh mtlvk.
+#[cfg(unix)]
 fn start_idle_exit(sock: String, #[cfg(feature = "surface-diag")] diag_device: Option<Device>) {
     let secs = std::env::var("MTLVK_IDLE_EXIT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(30.0);
     if secs <= 0.0 {
@@ -331,6 +350,7 @@ fn start_idle_exit(sock: String, #[cfg(feature = "surface-diag")] diag_device: O
 /// little). A fixed threshold (MTLVK_MMAP_THRESHOLD KiB, default 256; 0 = glibc's dynamic one) keeps large blocks
 /// in their own mappings, returned at free; MTLVK_ARENA_MAX (default 4; 0 = glibc's 8 per core) bounds the arenas
 /// the many short-lived threads (one per off-class compile, the pool's) spread over.
+#[cfg(unix)]
 fn tune_malloc() {
     let env = |k: &str, d: i32| std::env::var(k).ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(d);
     let threshold = env("MTLVK_MMAP_THRESHOLD", 256);
@@ -345,6 +365,9 @@ fn tune_malloc() {
         }
     }
 }
+
+#[cfg(windows)]
+fn tune_malloc() {}
 
 /// A selftest's verdict on stdout and as the exit code.
 fn exit_with(what: &str, r: Result<(), String>) -> ! {
@@ -363,9 +386,12 @@ fn exit_with(what: &str, r: Result<(), String>) -> ! {
 fn main() {
     tune_malloc();
     tune_llvmpipe_threads();
-    // x86Sim Speed 7: SIGUSR1 -> per-connection object counts on stderr (next request)
-    // SAFETY: the handler only bumps an atomic.
-    unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    #[cfg(unix)]
+    {
+        // x86Sim Speed 7: SIGUSR1 -> per-connection object counts on stderr (next request)
+        // SAFETY: the handler only bumps an atomic.
+        unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
     let arg = std::env::args().nth(1);
     if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
         std::process::exit(match gpus::list() {
@@ -389,67 +415,87 @@ fn main() {
             std::process::exit(1);
         }
     };
+    #[cfg(unix)]
     let (name, registry) = conn::device_identity(&device);
+    #[cfg(windows)]
+    let (name, registry) = win_host::device_identity(&device);
     eprintln!("mtlvk: device {name} (registryID {registry:#x})");
-    if arg.as_deref() == Some("selftest-compute") {
-        let path = std::env::args().nth(2).unwrap_or_else(|| "tests/metal/shaders/probe.metallib".into());
-        let data = std::fs::read(&path).unwrap_or_else(|e| {
-            eprintln!("mtlvk: {path}: {e}");
+    #[cfg(windows)]
+    {
+        if arg.as_deref() == Some("selftest") {
+            exit_with("mtlvk selftest", win_host::selftest(&device));
+        }
+        hang::start(device.clone());
+        memstat::start(device.clone());
+        let bind = arg.unwrap_or_else(|| "tcp:127.0.0.1:0".to_string());
+        if let Err(e) = win_host::serve_tcp(&bind, device, &gpu) {
+            eprintln!("mtlvk: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(unix)]
+    {
+        if arg.as_deref() == Some("selftest-compute") {
+            let path = std::env::args().nth(2).unwrap_or_else(|| "tests/metal/shaders/probe.metallib".into());
+            let data = std::fs::read(&path).unwrap_or_else(|e| {
+                eprintln!("mtlvk: {path}: {e}");
+                std::process::exit(1);
+            });
+            exit_with("mtlvk selftest-compute", conn::selftest_compute(&device, &data));
+        }
+        if arg.as_deref() == Some("selftest") {
+            exit_with("mtlvk selftest", conn::selftest(&device));
+        }
+        let llvmpipe_nice = llvmpipe_nice_for(gpu.kind, std::env::var("MTLVK_LLVMPIPE_NICE").ok().as_deref());
+        if let Some(nice) = llvmpipe_nice {
+            let n = renice_llvmpipe_workers(nice);
+            eprintln!("mtlvk: llvmpipe worker nice +{nice} enabled ({n} threads reniced at init, MTLVK_LLVMPIPE_NICE)");
+        }
+        hang::start(device.clone());
+        memstat::start(device.clone());
+        start_trim(device.clone(), llvmpipe_nice);
+        let path = arg.unwrap_or_else(|| DEFAULT_SOCKET.to_string());
+        let _ = std::fs::remove_file(&path);
+        if let Some(dir) = std::path::Path::new(&path).parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        gpus::record(&path, &gpu);
+        let listener = UnixListener::bind(&path).unwrap_or_else(|e| {
+            eprintln!("mtlvk: bind {path}: {e}");
             std::process::exit(1);
         });
-        exit_with("mtlvk selftest-compute", conn::selftest_compute(&device, &data));
-    }
-    if arg.as_deref() == Some("selftest") {
-        exit_with("mtlvk selftest", conn::selftest(&device));
-    }
-    let llvmpipe_nice = llvmpipe_nice_for(gpu.kind, std::env::var("MTLVK_LLVMPIPE_NICE").ok().as_deref());
-    if let Some(nice) = llvmpipe_nice {
-        let n = renice_llvmpipe_workers(nice);
-        eprintln!("mtlvk: llvmpipe worker nice +{nice} enabled ({n} threads reniced at init, MTLVK_LLVMPIPE_NICE)");
-    }
-    hang::start(device.clone());
-    memstat::start(device.clone());
-    start_trim(device.clone(), llvmpipe_nice);
-    let path = arg.unwrap_or_else(|| DEFAULT_SOCKET.to_string());
-    let _ = std::fs::remove_file(&path);
-    if let Some(dir) = std::path::Path::new(&path).parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    gpus::record(&path, &gpu);
-    let listener = UnixListener::bind(&path).unwrap_or_else(|e| {
-        eprintln!("mtlvk: bind {path}: {e}");
-        std::process::exit(1);
-    });
-    eprintln!("mtlvk: listening on {path}");
-    bufstate::init(&path, &name);
-    start_idle_exit(
-        path.clone(),
-        #[cfg(feature = "surface-diag")]
-        surface_diag.then(|| device.clone()),
-    );
-    let is_cpu = gpu.kind == "cpu";
-    for (n, stream) in listener.incoming().enumerate() {
-        match stream {
-            Ok(s) => {
-                let device = device.clone();
-                // counted until the thread ends, a panic included (the guard drops on unwind or if spawn fails)
-                let guard = ConnGuard::new();
-                std::thread::Builder::new()
-                    .name(format!("conn{n}"))
-                    .spawn(move || {
-                        let _g = guard;
-                        conn::serve(
-                            n,
-                            device,
-                            is_cpu,
-                            s,
-                            #[cfg(feature = "surface-diag")]
-                            surface_diag,
-                        )
-                    })
-                    .ok();
+        eprintln!("mtlvk: listening on {path}");
+        bufstate::init(&path, &name);
+        start_idle_exit(
+            path.clone(),
+            #[cfg(feature = "surface-diag")]
+            surface_diag.then(|| device.clone()),
+        );
+        let is_cpu = gpu.kind == "cpu";
+        for (n, stream) in listener.incoming().enumerate() {
+            match stream {
+                Ok(s) => {
+                    let device = device.clone();
+                    // counted until the thread ends, a panic included (the guard drops on unwind or if spawn fails)
+                    let guard = ConnGuard::new();
+                    std::thread::Builder::new()
+                        .name(format!("conn{n}"))
+                        .spawn(move || {
+                            let _g = guard;
+                            conn::serve(
+                                n,
+                                device,
+                                is_cpu,
+                                s,
+                                #[cfg(feature = "surface-diag")]
+                                surface_diag,
+                            )
+                        })
+                        .ok();
+                }
+                Err(e) => eprintln!("mtlvk: accept: {e}"),
             }
-            Err(e) => eprintln!("mtlvk: accept: {e}"),
         }
     }
 }

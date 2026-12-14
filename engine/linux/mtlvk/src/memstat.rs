@@ -13,8 +13,10 @@
 //!   heap         the brk heap (main arena)
 //!   memfd        memfd mappings (guest buffers and IOSurfaces imported or mirrored)
 //!   lib          file mappings (the binary, NVIDIA's libraries)
+#[cfg(unix)]
 use std::collections::BTreeMap;
 
+#[cfg(unix)]
 pub fn smaps_summary() -> String {
     let Ok(s) = std::fs::read_to_string("/proc/self/smaps") else { return String::new() };
     let mut cat: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -64,10 +66,49 @@ pub fn smaps_summary() -> String {
     out
 }
 
+#[cfg(unix)]
 pub fn malloc_summary() -> String {
     // SAFETY: plain libc query.
     let m = unsafe { libc::mallinfo2() };
     format!("malloc: arena {} MB mmap {} MB in use {} MB free {} MB", m.arena >> 20, m.hblkhd >> 20, m.uordblks >> 20, m.fordblks >> 20)
+}
+
+#[cfg(windows)]
+pub fn smaps_summary() -> String {
+    #[repr(C)]
+    #[derive(Default)]
+    struct ProcessMemoryCountersEx {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+        private_usage: usize,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn K32GetProcessMemoryInfo(process: isize, ppsmem_counters: *mut ProcessMemoryCountersEx, cb: u32) -> i32;
+    }
+    let mut c = ProcessMemoryCountersEx {
+        cb: std::mem::size_of::<ProcessMemoryCountersEx>() as u32,
+        ..Default::default()
+    };
+    if unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) } != 0 {
+        format!("ws {} MB private {} MB", c.working_set_size >> 20, c.private_usage >> 20)
+    } else {
+        "ws unknown".into()
+    }
+}
+
+#[cfg(windows)]
+pub fn malloc_summary() -> String {
+    "malloc: ucrt".into()
 }
 
 /// VK_EXT_memory_budget: this process's usage and the budget of each memory heap (MB), with the heap's kind.
@@ -106,6 +147,7 @@ pub fn start(device: metal2vulkan_runtime::Device) {
     let _ = std::thread::Builder::new().name("memstats".into()).spawn(move || loop {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         eprintln!("mtlvk mem: t {t} | {} | {} | {} | {}", smaps_summary(), malloc_summary(), budget_summary(&device), gauges_summary(&device));
+        #[cfg(unix)]
         crate::conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         prof_dump_on_request();
         std::thread::sleep(std::time::Duration::from_secs_f64(secs));
@@ -114,6 +156,7 @@ pub fn start(device: metal2vulkan_runtime::Device) {
 
 /// x86Sim RAM 10: with jemalloc preloaded with prof:true, a heap profile now (jemalloc's `prof.dump`) when the file
 /// MTLVK_PROF_TRIGGER names exists (removed); checked at each memstats line.
+#[cfg(unix)]
 fn prof_dump_on_request() {
     let Some(trigger) = std::env::var_os("MTLVK_PROF_TRIGGER") else { return };
     if std::fs::remove_file(&trigger).is_err() {
@@ -144,6 +187,10 @@ fn prof_dump_on_request() {
 /// 5 s): visionOS's compositor keeps mtlvk at ~9% CPU rendering every frame, so the CPU test alone never let it trim
 /// (NVIDIA's compiler stayed at ~34 MB, mapped once at the boot's pipeline compiles); a steady render loop maps no new
 /// file pages, and after a trim it maps its frame path's few MB again.
+#[cfg(windows)]
+fn prof_dump_on_request() {}
+
+#[cfg(unix)]
 pub struct FileTrim {
     last_cpu: u64,
     base_kb: u64,
@@ -152,6 +199,7 @@ pub struct FileTrim {
     steady: u32,
 }
 const STEADY_TICKS: u32 = 6;
+#[cfg(unix)]
 fn cpu_ticks() -> u64 {
     let s = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
     let rest = s.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
@@ -159,9 +207,11 @@ fn cpu_ticks() -> u64 {
     // fields after ")": state is index 0, utime 11, stime 12
     f.get(11).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) + f.get(12).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0)
 }
+#[cfg(unix)]
 fn rss_file_kb() -> u64 {
     std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find_map(|l| l.strip_prefix("RssFile:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok()).unwrap_or(0)
 }
+#[cfg(unix)]
 impl FileTrim {
     pub fn new(grow_kb: u64) -> Self {
         FileTrim { last_cpu: cpu_ticks(), base_kb: 0, grow_kb, last_kb: 0, steady: 0 }
@@ -188,6 +238,7 @@ impl FileTrim {
         Some((now, after))
     }
 }
+#[cfg(unix)]
 fn trim_file_pages() {
     let Ok(s) = std::fs::read_to_string("/proc/self/smaps") else { return };
     let mut cur: Option<(usize, usize)> = None;

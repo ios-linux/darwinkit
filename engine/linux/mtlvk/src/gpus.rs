@@ -88,18 +88,35 @@ fn bundled_dir() -> Option<std::path::PathBuf> {
     d.join("lvp_icd.json").exists().then_some(d)
 }
 
-/// $XDG_DATA_HOME, else ~/.local/share
+/// $XDG_DATA_HOME, else ~/.local/share (or %LOCALAPPDATA%\darwinkit on Windows)
 fn data_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share")))
+    #[cfg(unix)]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share")))
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("DARWINKIT_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join("darwinkit")))
+    }
 }
 
 /// Whether a lavapipe is installed where the Vulkan loader looks by itself (the distribution's package)
+#[cfg(unix)]
 fn system_lavapipe() -> bool {
     let mut dirs: Vec<std::path::PathBuf> = ["/usr/share/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/etc/vulkan/icd.d"].iter().map(Into::into).collect();
     if let Some(d) = data_home() {
         dirs.push(d.join("vulkan/icd.d"));
     }
     dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("lvp_icd"))
+}
+
+#[cfg(windows)]
+fn system_lavapipe() -> bool {
+    false
 }
 
 /// A software Vulkan driver's manifest to add to the loader's search: MTLVK_LAVAPIPE_ICD, else
@@ -112,6 +129,10 @@ fn lavapipe_icd() -> Option<String> {
     if let Some(p) = data_home().map(|d| d.join("x86sim/lavapipe/lvp_icd.json")).filter(|p| p.exists()) {
         return Some(p.to_string_lossy().into_owned());
     }
+    #[cfg(windows)]
+    if let Some(p) = data_home().map(|d| d.join("lavapipe/lvp_icd.json")).filter(|p| p.exists()) {
+        return Some(p.to_string_lossy().into_owned());
+    }
     if system_lavapipe() {
         return None;
     }
@@ -120,6 +141,7 @@ fn lavapipe_icd() -> Option<String> {
 
 /// A host with no Vulkan loader at all (a server, a container): load the copy beside the bundled lavapipe, so the
 /// runtime's own dlopen of "libvulkan.so.1" finds it loaded (glibc matches a loaded library by its soname)
+#[cfg(unix)]
 fn ensure_loader() {
     // SAFETY: dlopen of a library by name; the handle is kept for the life of the process (never closed)
     unsafe {
@@ -134,6 +156,25 @@ fn ensure_loader() {
     }
 }
 
+#[cfg(windows)]
+fn ensure_loader() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryA(lp_lib_file_name: *const u8) -> isize;
+    }
+    // SAFETY: LoadLibraryA loads system vulkan-1.dll (NVIDIA/AMD/Intel) or bundled fallback.
+    unsafe {
+        if LoadLibraryA(b"vulkan-1.dll\0".as_ptr()) != 0 {
+            return;
+        }
+        let Some(lib) = bundled_dir().map(|d| d.join("vulkan-1.dll")).filter(|p| p.exists()) else { return };
+        let Ok(c) = std::ffi::CString::new(lib.to_string_lossy().as_bytes()) else { return };
+        if LoadLibraryA(c.as_ptr() as *const u8) == 0 {
+            eprintln!("mtlvk: no Vulkan loader on this computer, and {} did not load", lib.display());
+        }
+    }
+}
+
 /// Before the Vulkan instance: let the loader also find a lavapipe that is not installed system-wide, when the list
 /// or a CPU device is wanted (a GPU choice does not load it)
 pub fn prepare_loader(listing: bool) {
@@ -142,10 +183,11 @@ pub fn prepare_loader(listing: bool) {
     }
     ensure_loader();
     let Some(icd) = lavapipe_icd() else { return };
+    let sep = if cfg!(windows) { ';' } else { ':' };
     let mut v = std::env::var("VK_ADD_DRIVER_FILES").unwrap_or_default();
-    if !v.split(':').any(|p| p == icd) {
+    if !v.split(sep).any(|p| p == icd) {
         if !v.is_empty() {
-            v.push(':');
+            v.push(sep);
         }
         v.push_str(&icd);
         // main's first steps, before any other thread starts

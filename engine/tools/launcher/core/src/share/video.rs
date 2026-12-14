@@ -332,7 +332,7 @@ impl Streamer {
         let mut refines = 0u32;
         let mut empty_since: Option<Instant> = None;
         let t0 = Instant::now();
-        let min_gap = Duration::from_micros(1_000_000 / self.key.fps.clamp(1, 60) as u64);
+        let min_gap = Duration::from_micros(1_000_000 / self.key.fps.clamp(1, 120) as u64);
         loop {
             // no viewer for a while: the stream ends (a new viewer starts a new one)
             {

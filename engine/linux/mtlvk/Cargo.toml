@@ -11,8 +11,10 @@ surface-diag = []
 [dependencies]
 metal2vulkan-runtime = { path = "../../external/metal2vulkan/crates/metal2vulkan-runtime" }
 metal2vulkan = { path = "../../external/metal2vulkan/crates/metal2vulkan" }
-libc = "0.2"
 ash = { version = "0.38", default-features = false, features = ["std", "loaded"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [workspace]
 

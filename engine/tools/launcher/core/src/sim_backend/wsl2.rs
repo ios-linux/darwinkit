@@ -182,8 +182,10 @@ pub fn import_rootfs(archive: &Path, install_dir: &Path) -> Result<()> {
     let distro = distro_name();
     // Apply strictly CI-only `.wslconfig` tuning (memory=12GB, swap=0) before first WSL2 VM boot
     // when both GITHUB_ACTIONS=true and DARWINKIT_CI_TUNE_WSLCONFIG=1 are set (Fix #2).
-    let custom_kernel = std::env::var_os("DARWINKIT_KERNEL_BZIMAGE").map(PathBuf::from);
-    maybe_tune_ci_wslconfig(custom_kernel.as_deref())?;
+    // Note: WSL2 `kernel=` requires an uncompressed ELF `vmlinux` (not OpenVMM's `bzImage`);
+    // leave Microsoft's stock WSL2 6.18+ kernel unless `DARWINKIT_WSL_VMLINUX` is explicitly provided.
+    let custom_vmlinux = std::env::var_os("DARWINKIT_WSL_VMLINUX").map(PathBuf::from);
+    maybe_tune_ci_wslconfig(custom_vmlinux.as_deref())?;
 
     if is_distro_installed()? {
         let _ = run_wsl_capture(&["--unregister", &distro], Duration::from_secs(60));
