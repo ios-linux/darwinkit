@@ -136,6 +136,10 @@ jobs:
             }
           }
           $icdObj | ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii "$lvpDir\lvp_icd.json"
+          # Khronos Vulkan-Loader ignores VK_*_DRIVER_FILES in elevated (Administrator) processes on Windows;
+          # register lvp_icd.json in HKLM\SOFTWARE\Khronos\Vulkan\Drivers on the ephemeral CI runner.
+          & reg.exe add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$lvpDir\lvp_icd.json" /t REG_DWORD /d 0 /f | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Failed to register Lavapipe ICD in HKLM Vulkan Drivers" }
           # Ensure vulkan-1.dll loader is available on headless Windows Server runners
           if (-not (Test-Path 'C:\Windows\System32\vulkan-1.dll')) {
             Write-Host "System32\vulkan-1.dll absent; fetching official Khronos/LunarG Vulkan Runtime components..."
