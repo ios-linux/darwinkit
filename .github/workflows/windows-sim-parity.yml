@@ -275,8 +275,9 @@ jobs:
           } finally {
             Stop-Process -Id $bridgeProc.Id -Force -ErrorAction SilentlyContinue
             Stop-Process -Id $guestProc.Id -Force -ErrorAction SilentlyContinue
-            & $wsl -d darwinkit-runtime -u root -- pkill -f dk-echo.sock 2>$null
+            & $wsl -d darwinkit-runtime -u root -- sh -c 'pkill -f dk-echo.sock 2>/dev/null || true'
           }
+          exit 0
 
       - name: Stage Apple simulator inputs (read-only draft release) & fetch iOS runtime on native ext4
         env:
