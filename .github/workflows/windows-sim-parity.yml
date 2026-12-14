@@ -216,15 +216,16 @@ jobs:
             $env:DARWINKIT_OPENVMM_EXE = 'D:\dk-openvmm\out\openvmm.exe'
           }
 
-          & $x86sim sim-backend import $rootfs D:\dk\wsl-runtime
+          # Verify Fix #2: default `sim-backend status` MUST NOT create or mutate `.wslconfig`.
+          & $x86sim sim-backend status
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          # Verify Fix #2: .wslconfig must never be touched unless DARWINKIT_CI_TUNE_WSLCONFIG=1
           if (-not $hadWslCfg -and (Test-Path $wslCfg)) {
             throw "Fix #2 VIOLATION: .wslconfig was created unexpectedly!"
           }
 
-          & $x86sim sim-backend status
+          # Enable CI-only `.wslconfig` (12 GB RAM, 0 swap, unified Linux 6.12+ bzImage) before first WSL2 boot.
+          $env:DARWINKIT_CI_TUNE_WSLCONFIG = '1'
+          & $x86sim sim-backend import $rootfs D:\dk\wsl-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $probeJson = & $x86sim sim-backend kernel-probe
@@ -317,9 +318,19 @@ jobs:
 
           $t0 = Get-Date
           & $x86sim start ci-dev --wait 120
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $x86sim --phone ci-dev wait home 900
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $startRc = $LASTEXITCODE
+          if ($startRc -ne 0) {
+            Write-Host "=== x86sim start failed (rc=$startRc), dumping guest boot/mtlvk logs ==="
+            & $wsl -d darwinkit-runtime -u root -- sh -c 'ps aux; for f in /var/lib/darwinkit/cache/*boot*.log /var/lib/darwinkit/cache/*mtlvk*.log /var/lib/darwinkit/data/var/*/mtlvk*.log; do [ -f "$f" ] && echo "=== $f ===" && tail -n 80 "$f"; done'
+            exit $startRc
+          }
+          & $x86sim --phone ci-dev wait home 300
+          $waitRc = $LASTEXITCODE
+          if ($waitRc -ne 0) {
+            Write-Host "=== x86sim wait home failed (rc=$waitRc), dumping guest boot/mtlvk/proc logs ==="
+            & $wsl -d darwinkit-runtime -u root -- sh -c 'free -m; ps aux; find /var/lib/darwinkit -maxdepth 4 -name "*.log" -ls 2>/dev/null; for f in $(find /var/lib/darwinkit -maxdepth 4 -name "*.log" 2>/dev/null); do echo "=== $f ==="; tail -n 80 "$f"; done'
+            exit $waitRc
+          }
           $elapsed = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
           Write-Host "Cold boot to SpringBoard home on Windows SimBackend succeeded in ${elapsed}s!"
 
