@@ -254,6 +254,15 @@ runs:
             $cmd = Get-Command 'darwinkit-pkgtools.exe' -ErrorAction SilentlyContinue
             if ($cmd) { $pkgSrc = $cmd.Source }
           }
+          if ([string]::IsNullOrWhiteSpace($pkgSrc) -and $env:INSTALL_PACKAGING_TOOLS -eq 'true') {
+            $cargoManifest = Join-Path $env:ACTION_ROOT 'engine\tools\pkgtools\Cargo.toml'
+            if ((Test-Path $cargoManifest) -and (Get-Command 'cargo' -ErrorAction SilentlyContinue)) {
+              Write-Host "Building darwinkit-pkgtools.exe from source ($cargoManifest)..."
+              & cargo build --release --manifest-path $cargoManifest
+              if ($LASTEXITCODE -ne 0) { throw "cargo build darwinkit-pkgtools failed" }
+              $pkgSrc = Join-Path $env:ACTION_ROOT 'engine\tools\pkgtools\target\release\darwinkit-pkgtools.exe'
+            }
+          }
           if (-not [string]::IsNullOrWhiteSpace($pkgSrc) -and (Test-Path $pkgSrc)) {
             $dst = Join-Path $bin 'darwinkit-pkgtools.exe'
             if ((Resolve-Path $pkgSrc).Path -ne (Join-Path (Resolve-Path $bin).Path 'darwinkit-pkgtools.exe')) {
