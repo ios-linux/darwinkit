@@ -45,11 +45,15 @@ fi
 sudo chown -R 1000:1000 "$ROOTFS/var/lib/darwinkit" "$ROOTFS/home/darwinkit"
 
 # Install Darling into /opt/x86sim/darling inside the guest rootfs (matching AppRun's system-mode stamp).
+# CRITICAL: chown 0:0 BEFORE chmod 4755 so /opt/x86sim/darling/bin/darling is setuid root (uid 0),
+# never setuid runner (uid 1001), which Darling rejects as non-root privileged execution.
 if [[ -d "$ROOTFS/opt/darwinkit/usr/share/x86sim/darling" ]]; then
   sudo cp -a "$ROOTFS/opt/darwinkit/usr/share/x86sim/darling" "$ROOTFS/opt/x86sim/darling"
+  sudo chown -R 0:0 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
   sudo chmod 4755 "$ROOTFS/opt/x86sim/darling/bin/darling" 2>/dev/null || true
   if [[ -f "$ROOTFS/opt/darwinkit/usr/share/x86sim/DARLING_ID" ]]; then
     sudo cp "$ROOTFS/opt/darwinkit/usr/share/x86sim/DARLING_ID" "$ROOTFS/opt/x86sim/darling/.x86sim-complete"
+    sudo chown 0:0 "$ROOTFS/opt/x86sim/darling/.x86sim-complete"
   fi
 fi
 

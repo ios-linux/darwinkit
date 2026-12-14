@@ -108,6 +108,13 @@ jobs:
             "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage"
           rm -f "$appimage"
 
+      - name: Save assembled darwinkit-simrootfs to cache
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/simrootfs-out
+          key: w4-simrootfs-1.0.2-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: w4-kernel-and-simrootfs
