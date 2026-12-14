@@ -8,12 +8,42 @@ from __future__ import annotations
 
 import glob
 import json
+import mmap
 import os
 import statistics
 import struct
 import subprocess
 import sys
 import time
+
+
+WANT_AT = 48
+SEQ_AT = 32
+HDR_LEN = 4096
+
+
+def find_ring(dev: str) -> str:
+    patterns = [
+        f"/run/user/*/x86sim-{dev}-simfb.ring",
+        f"/tmp/x86sim-{dev}-simfb.ring",
+        f"/tmp/**/x86sim-{dev}-simfb.ring",
+        f"/var/lib/darwinkit/**/x86sim-{dev}-simfb.ring",
+        f"/var/lib/darwinkit/**/*{dev}*simfb*.ring",
+        "/run/user/*/*simfb*.ring",
+        "/tmp/*simfb*.ring",
+        "/var/lib/darwinkit/**/*simfb*.ring",
+    ]
+    for pat in patterns:
+        hits = glob.glob(pat, recursive=True)
+        for h in hits:
+            try:
+                if os.path.getsize(h) >= HDR_LEN:
+                    with open(h, "rb") as fp:
+                        if fp.read(4) == b"SFBR":
+                            return h
+            except OSError:
+                continue
+    return ""
 
 
 def read_meminfo_mb() -> tuple[int, int]:
@@ -36,43 +66,54 @@ def main() -> int:
     dev = os.environ.get("BENCH_DEV", "bench-1x")
     mode = os.environ.get("BENCH_MODE", "1x")
 
-    ring = f"/var/lib/darwinkit/data/var/device-a64-{dev}/simfb.ring"
-    if not os.path.exists(ring):
-        cands = glob.glob("/var/lib/darwinkit/**/simfb*.ring", recursive=True)
-        ring = cands[0] if cands else ""
-    if not ring or not os.path.exists(ring):
-        print(f"ERROR: simfb.ring not found for {dev}", file=sys.stderr)
+    ring = find_ring(dev)
+    if not ring:
+        print(f"ERROR: valid SFBR simfb.ring not found for {dev}", file=sys.stderr)
         return 1
 
-    print(f"Sampling ring={ring} for {secs}s (mode={mode})")
+    print(f"Sampling ring={ring} for {secs}s (mode={mode})", flush=True)
     t_end = time.monotonic() + secs
     last_seq = None
     stamps: list[tuple[float, int]] = []
     t_act = 0.0
+    t_stamp = 0.0
+    step_idx = 0
     peak_anon_mb = 0
     peak_swap_mb = 0
 
-    with open(ring, "rb") as f:
-        while time.monotonic() < t_end:
-            now = time.monotonic()
-            if now - t_act >= 2.0:
-                t_act = now
-                subprocess.Popen(
-                    ["/usr/local/bin/x86sim", "--phone", dev, "tap", "200", "400"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-                anon_mb, swap_mb = read_meminfo_mb()
-                peak_anon_mb = max(peak_anon_mb, anon_mb)
-                peak_swap_mb = max(peak_swap_mb, swap_mb)
-            f.seek(0)
-            hdr = f.read(16)
-            if len(hdr) >= 16:
-                seq = struct.unpack_from("<Q", hdr, 8)[0]
+    with open(ring, "r+b") as f:
+        mm = mmap.mmap(f.fileno(), HDR_LEN, access=mmap.ACCESS_WRITE)
+        try:
+            while time.monotonic() < t_end:
+                now = time.monotonic()
+                # Stamp header offset 48 (WANT_AT) every 400ms so simfb publishes every frame without 1Hz idle throttling.
+                if now - t_stamp >= 0.4:
+                    t_stamp = now
+                    until_ns = time.time_ns() + 3_000_000_000
+                    struct.pack_into("<Q", mm, WANT_AT, until_ns)
+                if now - t_act >= 1.0:
+                    t_act = now
+                    # Alternate horizontal swipes across SpringBoard pages to keep continuous 60Hz animation active.
+                    if step_idx % 2 == 0:
+                        cmd = ["/usr/local/bin/x86sim", "--phone", dev, "swipe", "340", "430", "60", "430", "--ms", "350"]
+                    else:
+                        cmd = ["/usr/local/bin/x86sim", "--phone", dev, "swipe", "60", "430", "340", "430", "--ms", "350"]
+                    step_idx += 1
+                    subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    anon_mb, swap_mb = read_meminfo_mb()
+                    peak_anon_mb = max(peak_anon_mb, anon_mb)
+                    peak_swap_mb = max(peak_swap_mb, swap_mb)
+                seq = struct.unpack_from("<Q", mm, SEQ_AT)[0]
                 if last_seq is not None and seq > last_seq:
                     stamps.append((now, seq - last_seq))
                 last_seq = seq
-            time.sleep(0.005)
+                time.sleep(0.004)
+        finally:
+            mm.close()
 
     total_frames = sum(d for _, d in stamps)
     dts = [(stamps[i][0] - stamps[i - 1][0]) * 1000.0 for i in range(1, len(stamps))]
