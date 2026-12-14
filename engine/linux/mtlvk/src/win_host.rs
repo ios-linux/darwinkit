@@ -55,7 +55,7 @@ pub fn selftest(device: &Device) -> Result<(), String> {
         slice[LEN..].fill(0);
     }
 
-    let mut td = TextureDescriptor::new(TextureType::D2, PixelFormat::RGBA8Unorm, W, H);
+    let mut td = TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA8Unorm, W, H);
     td.storage_mode = StorageMode::Private;
     td.usage = TextureUsage::RENDER_TARGET | TextureUsage::SHADER_READ;
     let tex = device
