@@ -320,6 +320,8 @@ jobs:
           & $x86sim fidelity ci-dev 1x
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          # Match Ubuntu 24.04 vm.max_map_count inside the isolated WSL2 runtime (default WSL2 is 65530)
+          & $wsl -d darwinkit-runtime -u root -- sysctl -q -w vm.max_map_count=1048576
           # Sample guest memory before boot
           & $wsl -d darwinkit-runtime -u darwinkit -- free -m
 
@@ -335,31 +337,7 @@ jobs:
           $waitRc = $LASTEXITCODE
           if ($waitRc -ne 0) {
             Write-Host "=== x86sim wait home failed (rc=$waitRc), dumping guest boot/mtlvk/job/thread diagnostics ==="
-            & $wsl -d darwinkit-runtime -u darwinkit -- bash -c '
-              free -m; df -h / /tmp /dev/shm 2>/dev/null || true
-              echo "max_map_count=$(cat /proc/sys/vm/max_map_count 2>/dev/null) nofile=$(ulimit -n) hard=$(ulimit -Hn)"
-              ls -la /tmp/x86sim-1000 /dev/shm 2>/dev/null || true
-              echo "=== sim.env ==="; cat /var/lib/darwinkit/data/var/device-a64-ci-dev/sim.env 2>/dev/null || true
-              echo "=== data/var/log files ==="; ls -la /var/lib/darwinkit/data/var/device-a64-ci-dev/data/var/log/ 2>/dev/null || true
-              for f in /var/lib/darwinkit/data/var/device-a64-ci-dev/data/var/log/*; do
-                [ -s "$f" ] || continue
-                case "$(basename "$f")" in
-                  *backboard*|*SpringBoard*|*metal*|*iosurface*|*indigo*|*simfb*|*CoreSimulator*|*Poster*)
-                    echo "=== LOG $(basename "$f") ==="; tail -n 40 "$f" 2>/dev/null || true ;;
-                esac
-              done
-              echo "=== mtlvk.log ==="; cat /var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log 2>/dev/null || true
-              echo "=== wchan/syscall for backboardd, SpringBoard, metalhostd, mtlvk ==="
-              for pat in backboardd SpringBoard metalhostd mtlvk; do
-                for pid in $(pgrep -f "$pat" 2>/dev/null | head -n 2); do
-                  echo "--- $pat pid=$pid ---"
-                  for t in /proc/$pid/task/*; do
-                    [ -d "$t" ] || continue
-                    printf "  tid=%s comm=%s wchan=%s sc=%s\n" "$(basename "$t")" "$(cat "$t/comm" 2>/dev/null)" "$(cat "$t/wchan" 2>/dev/null)" "$(cut -d" " -f1-3 "$t/syscall" 2>/dev/null)"
-                  done
-                done
-              done
-            '
+            & $wsl -d darwinkit-runtime -u darwinkit -- python3 -c "import glob, os, subprocess; logdir='/var/lib/darwinkit/data/var/device-a64-ci-dev/data/var/log'; print('=== LOGS ==='); [print(f'\n--- {os.path.basename(p)} ({os.path.getsize(p)}B) ---\n' + open(p, errors='replace').read()[-3000:]) for p in sorted(glob.glob(logdir+'/*')) if any(k in os.path.basename(p) for k in ('backboard','SpringBoard','metal','iosurface','indigo','simfb','CoreSimulator','Poster'))]; print('\n=== mtlvk.log ===\n' + (open('/var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log', errors='replace').read()[-2000:] if os.path.exists('/var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log') else 'missing')); print('\n=== WCHAN ==='); [print(f'{os.path.basename(os.path.dirname(os.path.dirname(t)))}/{os.path.basename(t)} comm={open(t+\"/comm\").read().strip()} wchan={open(t+\"/wchan\").read().strip()} sc={\" \".join(open(t+\"/syscall\").read().split()[:3])}') for pat in ('backboardd','SpringBoard','metalhostd','mtlvk') for pid in subprocess.run(['pgrep','-f',pat], capture_output=True, text=True).stdout.split()[:2] for t in sorted(glob.glob(f'/proc/{pid}/task/*')) if os.path.isdir(t)]"
             exit $waitRc
           }
           $elapsed = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
