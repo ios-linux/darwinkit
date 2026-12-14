@@ -11,6 +11,7 @@ on:
       - 'engine/tools/launcher/core/src/share/video.rs'
       - 'engine/tools/launcher/core/src/share/server.rs'
       - 'engine/tools/launcher/web/src/phone/panels.rs'
+      - 'scripts/bench-windows-simfb.py'
       - '.github/workflows/windows-perf-parity.yml'
   workflow_dispatch:
     inputs:
@@ -287,6 +288,7 @@ jobs:
       X86SIM_NO_AUTO_AOT: '1'
       X86SIM_APP_AOT: '0'
       A64_BOOTWATCH: '0'
+      A64_DROP: 'com.apple.PosterBoard'
       X86SIM_DIRECT_VKMTL: 'backboardd,Qualification'
       MTLVK_DIAG: 'none'
       LP_NUM_THREADS: '1'
@@ -358,14 +360,15 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $x86sim start $dev --wait 120
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & $x86sim --phone $dev wait home 360
+            & $x86sim --phone $dev wait home 600
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             # Drive continuous UI animation while sampling SIMFB ring & guest memory for $secs
             $benchScript = (Resolve-Path 'scripts/bench-windows-simfb.py').Path -replace '\\', '/'
             $drive = $benchScript.Substring(0, 1).ToLowerInvariant()
             $guestBench = "/mnt/${drive}" + $benchScript.Substring(2)
-            & $wsl -d darwinkit-runtime -u darwinkit -- env HOME=/home/darwinkit XDG_DATA_HOME=/var/lib/darwinkit/data XDG_CACHE_HOME=/var/lib/darwinkit/cache BENCH_SECS="$secs" BENCH_DEV="$dev" BENCH_MODE="$mode" python3 "$guestBench"
+            $benchTimeout = $secs + 120
+            & $wsl -d darwinkit-runtime -u darwinkit -- env HOME=/home/darwinkit XDG_DATA_HOME=/var/lib/darwinkit/data XDG_CACHE_HOME=/var/lib/darwinkit/cache BENCH_SECS="$secs" BENCH_DEV="$dev" BENCH_MODE="$mode" timeout "$benchTimeout" python3 "$guestBench"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $x86sim stop $dev
             & $x86sim device delete $dev

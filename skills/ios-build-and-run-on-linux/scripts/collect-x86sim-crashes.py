@@ -39,33 +39,41 @@ def collect_via_wsl(args) -> int:
     summary = reports / "summary.tsv"
 
     # Gather bundled fixture hashes + candidate crash files newer than marker_mtime in one guest Python call.
+    # Prune large read-only runtime/SDK trees (`runtimes`, `applesim`, `downloads`) so traversal finishes in <1s.
     guest_py = (
         "import hashlib, json, os, pathlib, sys\n"
         "data = pathlib.Path(sys.argv[1])\n"
         "since = float(sys.argv[2])\n"
+        "PRUNE = {'runtimes', 'applesim', 'downloads', 'cache'}\n"
         "bundled = set()\n"
         "appdir = pathlib.Path('/opt/darwinkit')\n"
         "if appdir.is_dir():\n"
-        "    for p in appdir.rglob('*'):\n"
-        "        if p.is_file() and p.suffix in ('.ips', '.crash'):\n"
-        "            try: bundled.add(hashlib.sha256(p.read_bytes()).hexdigest())\n"
-        "            except OSError: pass\n"
+        "    for root, dirs, files in os.walk(appdir, followlinks=False):\n"
+        "        for fn in files:\n"
+        "            if fn.endswith(('.ips', '.crash')):\n"
+        "                p = pathlib.Path(root) / fn\n"
+        "                try: bundled.add(hashlib.sha256(p.read_bytes()).hexdigest())\n"
+        "                except OSError: pass\n"
         "found = []\n"
         "skipped = 0\n"
         "if data.is_dir():\n"
-        "    for p in data.rglob('*'):\n"
-        "        if not p.is_file() or p.suffix not in ('.ips', '.crash'): continue\n"
-        "        try:\n"
-        "            st = p.stat()\n"
-        "            if st.st_mtime < since: continue\n"
-        "            raw = p.read_bytes()\n"
-        "        except OSError: continue\n"
-        "        h = hashlib.sha256(raw).hexdigest()\n"
-        "        if h in bundled:\n"
-        "            skipped += 1\n"
-        "            continue\n"
-        "        rel = str(p.relative_to(data))\n"
-        "        found.append({'rel': rel, 'content': raw.decode('utf-8', errors='replace')})\n"
+        "    for root, dirs, files in os.walk(data, followlinks=False):\n"
+        "        if pathlib.Path(root) == data:\n"
+        "            dirs[:] = [d for d in dirs if d not in PRUNE]\n"
+        "        for fn in files:\n"
+        "            if not fn.endswith(('.ips', '.crash')): continue\n"
+        "            p = pathlib.Path(root) / fn\n"
+        "            try:\n"
+        "                st = p.stat()\n"
+        "                if st.st_mtime < since: continue\n"
+        "                raw = p.read_bytes()\n"
+        "            except OSError: continue\n"
+        "            h = hashlib.sha256(raw).hexdigest()\n"
+        "            if h in bundled:\n"
+        "                skipped += 1\n"
+        "                continue\n"
+        "            rel = str(p.relative_to(data))\n"
+        "            found.append({'rel': rel, 'content': raw.decode('utf-8', errors='replace')})\n"
         "print(json.dumps({'skipped': skipped, 'found': found}))\n"
     )
     proc = subprocess.run(
@@ -101,23 +109,28 @@ def collect_local(args) -> int:
 
     found = []
     skipped = 0
+    prune = {"runtimes", "applesim", "downloads", "cache"}
     if data.is_dir():
-        for p in data.rglob("*"):
-            if not p.is_file() or p.suffix not in (".ips", ".crash"):
-                continue
-            try:
-                if p.stat().st_mtime < since:
+        for root, dirs, files in os.walk(data, followlinks=False):
+            if Path(root) == data:
+                dirs[:] = [d for d in dirs if d not in prune]
+            for fn in files:
+                if not fn.endswith((".ips", ".crash")):
                     continue
-                raw = p.read_bytes()
-            except OSError:
-                continue
-            if sha256_bytes(raw) in bundled:
-                skipped += 1
-                continue
-            found.append({
-                "rel": str(p.relative_to(data)).replace("\\", "/"),
-                "content": raw.decode("utf-8", errors="replace"),
-            })
+                p = Path(root) / fn
+                try:
+                    if p.stat().st_mtime < since:
+                        continue
+                    raw = p.read_bytes()
+                except OSError:
+                    continue
+                if sha256_bytes(raw) in bundled:
+                    skipped += 1
+                    continue
+                found.append({
+                    "rel": str(p.relative_to(data)).replace("\\", "/"),
+                    "content": raw.decode("utf-8", errors="replace"),
+                })
     return _write_summary(found, skipped, args.bundle_id, reports, summary, args.fail_on_app_crash)
 
 

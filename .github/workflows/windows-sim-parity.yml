@@ -14,6 +14,8 @@ on:
       - 'engine/tools/launcher/core/src/dev/tools.rs'
       - 'scripts/win_af_unix.py'
       - 'skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py'
+      - 'scripts/w4-guest-checks.py'
+      - 'skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py'
       - '.github/workflows/windows-sim-parity.yml'
   workflow_dispatch:
     inputs:
@@ -348,18 +350,11 @@ jobs:
           $elapsed = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
           Write-Host "Cold boot to SpringBoard home on Windows SimBackend succeeded in ${elapsed}s!"
 
-          # Check guest memory & zero swap
-          $memOut = & $wsl -d darwinkit-runtime -u darwinkit -- awk '/^(MemAvailable|AnonPages|SwapTotal|SwapFree):/ {print $1, int($2/1024) "M"}' /proc/meminfo
-          Write-Host "Guest meminfo after boot:`n$($memOut -join "`n")"
-
-          # Assert native dyldcache extraction ran and never fell back to ipsw
-          $bootCheck = & $wsl -d darwinkit-runtime -u darwinkit -- bash -c '
-            log=$(find /var/lib/darwinkit/cache /var/lib/darwinkit/data -maxdepth 3 -name "*boot*ci-dev*.log" 2>/dev/null | head -n 1)
-            test -n "$log"
-            grep -E "extracted |extracting |falling back to ipsw|XPC frameworks|mtlvk up" "$log" || true
-            grep -Fq "extracted /System/Library/Frameworks/Metal.framework/Metal from the dyld cache" "$log"
-            if grep -Fq "falling back to ipsw" "$log"; then echo "ERROR: fell back to ipsw"; exit 1; fi
-          '
+          # Check guest memory, zero swap & native dyldcache XPC extraction via LF-only Python helper
+          $helperWin = (Resolve-Path 'scripts/w4-guest-checks.py').Path -replace '\\', '/'
+          $helperDrv = $helperWin.Substring(0, 1).ToLowerInvariant()
+          $helperGuest = "/mnt/${helperDrv}" + $helperWin.Substring(2)
+          & $wsl -d darwinkit-runtime -u darwinkit -- python3 $helperGuest post-boot ci-dev
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Screenshot + PNG header check + AX snapshot + tap + clipboard + ps
@@ -410,15 +405,10 @@ jobs:
 
           # Provide MacOSX.sdk and iPhoneSimulator.sdk inside guest DARWIN_SDK_BUNDLE for libmetalshim.dylib & Metal compile
           $wsl = 'C:\Program Files\WSL\wsl.exe'
-          & $wsl -d darwinkit-runtime -u darwinkit -- bash -c '
-            set -euo pipefail
-            mac_sdk=$(ls -d /mnt/d/dk/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX[0-9]*.sdk | sort -V | tail -1)
-            sim_sdk=$(ls -d /mnt/d/dk/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator[0-9]*.sdk | sort -V | tail -1)
-            mkdir -p /var/lib/darwinkit/xdg-config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/MacOSX.platform/Developer/SDKs
-            ln -sfn "$mac_sdk" /var/lib/darwinkit/xdg-config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
-            mkdir -p /var/lib/darwinkit/xdg-config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs
-            ln -sfn "$sim_sdk" /var/lib/darwinkit/xdg-config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk
-          '
+          $helperWin = (Resolve-Path 'scripts/w4-guest-checks.py').Path -replace '\\', '/'
+          $helperDrv = $helperWin.Substring(0, 1).ToLowerInvariant()
+          $helperGuest = "/mnt/${helperDrv}" + $helperWin.Substring(2)
+          & $wsl -d darwinkit-runtime -u darwinkit -- python3 $helperGuest link-metal-sdks /mnt/d/dk/Xcode.app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & $x86sim dev setup metal
