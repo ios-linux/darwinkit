@@ -236,7 +236,7 @@ fn pump_client_to_wsl(client: WinAfUnixStream, wsl: &Path, distro: &str, guest_s
             "-d",
             distro,
             "-u",
-            "root",
+            "darwinkit",
             "--",
             "/usr/local/bin/darwinkit-guest-bridge",
             guest_sock,

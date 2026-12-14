@@ -69,7 +69,7 @@ def collect_via_wsl(args) -> int:
         "print(json.dumps({'skipped': skipped, 'found': found}))\n"
     )
     proc = subprocess.run(
-        [wsl, "-d", distro, "-u", "root", "--", "python3", "-c", guest_py, data_dir, str(marker_mtime)],
+        [wsl, "-d", distro, "-u", "darwinkit", "--", "python3", "-c", guest_py, data_dir, str(marker_mtime)],
         capture_output=True,
         text=True,
         timeout=60,

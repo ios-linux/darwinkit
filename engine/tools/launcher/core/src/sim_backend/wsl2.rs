@@ -239,9 +239,9 @@ pub fn import_rootfs(archive: &Path, install_dir: &Path) -> Result<()> {
         );
     }
 
-    // Verify the imported distro boots and has /usr/local/bin/x86sim.
+    // Verify the imported distro boots as non-root 'darwinkit' user and has /usr/local/bin/x86sim.
     let (rc, out, err) = run_wsl_capture(
-        &["-d", &distro, "-u", "root", "--", "test", "-x", "/usr/local/bin/x86sim"],
+        &["-d", &distro, "-u", "darwinkit", "--", "test", "-x", "/usr/local/bin/x86sim"],
         Duration::from_secs(60),
     )?;
     if rc != 0 {
@@ -264,7 +264,7 @@ pub fn terminate_distro() -> Result<()> {
 pub fn kernel_probe_json() -> Result<String> {
     let distro = distro_name();
     let (rc, out, err) = run_wsl_capture(
-        &["-d", &distro, "-u", "root", "--", "/usr/local/bin/darwinkit-kernel-probe"],
+        &["-d", &distro, "-u", "darwinkit", "--", "/usr/local/bin/darwinkit-kernel-probe"],
         Duration::from_secs(30),
     )?;
     if rc != 0 {
@@ -313,7 +313,7 @@ pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32
     }
 
     let mut cmd = Command::new(&wsl);
-    cmd.args(["-d", &distro, "-u", "root"]);
+    cmd.args(["-d", &distro, "-u", "darwinkit"]);
     if let Some(cd) = guest_cwd {
         cmd.args(["--cd", cd]);
     }

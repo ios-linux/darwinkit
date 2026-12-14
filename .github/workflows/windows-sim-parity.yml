@@ -246,19 +246,19 @@ jobs:
 
           # Start a guest AF_UNIX echo server inside darwinkit-runtime using a guest script file
           # (avoids PowerShell Start-Process space-splitting and inherited stdout pipe holds).
-          & $wsl -d darwinkit-runtime -u root -- sh -c 'printf "#!/bin/sh\nrm -f /tmp/dk-echo.sock\nexec socat UNIX-LISTEN:/tmp/dk-echo.sock,fork EXEC:cat\n" >/tmp/dk-echo.sh && chmod +x /tmp/dk-echo.sh'
+          & $wsl -d darwinkit-runtime -u darwinkit -- sh -c 'printf "#!/bin/sh\nrm -f /tmp/dk-echo.sock\nexec socat UNIX-LISTEN:/tmp/dk-echo.sock,fork EXEC:cat\n" >/tmp/dk-echo.sh && chmod +x /tmp/dk-echo.sh'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $guestProc = Start-Process -FilePath $wsl -ArgumentList @(
-            '-d', 'darwinkit-runtime', '-u', 'root', '--', '/tmp/dk-echo.sh'
+            '-d', 'darwinkit-runtime', '-u', 'darwinkit', '--', '/tmp/dk-echo.sh'
           ) -PassThru -NoNewWindow -RedirectStandardOutput 'D:\dk\s\guest.out' -RedirectStandardError 'D:\dk\s\guest.err'
 
           for ($i = 0; $i -lt 20; $i++) {
-            & $wsl -d darwinkit-runtime -u root -- test -S /tmp/dk-echo.sock
+            & $wsl -d darwinkit-runtime -u darwinkit -- test -S /tmp/dk-echo.sock
             if ($LASTEXITCODE -eq 0) { break }
             Start-Sleep -Milliseconds 500
           }
-          & $wsl -d darwinkit-runtime -u root -- test -S /tmp/dk-echo.sock
+          & $wsl -d darwinkit-runtime -u darwinkit -- test -S /tmp/dk-echo.sock
           if ($LASTEXITCODE -ne 0) { throw "Guest /tmp/dk-echo.sock did not appear" }
 
           $bridgeProc = Start-Process -FilePath $x86sim -ArgumentList @(
@@ -276,7 +276,7 @@ jobs:
           } finally {
             Stop-Process -Id $bridgeProc.Id -Force -ErrorAction SilentlyContinue
             Stop-Process -Id $guestProc.Id -Force -ErrorAction SilentlyContinue
-            & $wsl -d darwinkit-runtime -u root -- sh -c 'pkill -f dk-echo.sock 2>/dev/null || true'
+            & $wsl -d darwinkit-runtime -u darwinkit -- sh -c 'pkill -f dk-echo.sock 2>/dev/null || true'
           }
           exit 0
 
@@ -314,32 +314,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Sample guest memory before boot
-          & $wsl -d darwinkit-runtime -u root -- free -m
+          & $wsl -d darwinkit-runtime -u darwinkit -- free -m
 
           $t0 = Get-Date
           & $x86sim start ci-dev --wait 120
           $startRc = $LASTEXITCODE
           if ($startRc -ne 0) {
             Write-Host "=== x86sim start failed (rc=$startRc), dumping guest boot/mtlvk logs ==="
-            & $wsl -d darwinkit-runtime -u root -- sh -c 'ps aux; for f in /var/lib/darwinkit/cache/*boot*.log /var/lib/darwinkit/cache/*mtlvk*.log /var/lib/darwinkit/data/var/*/mtlvk*.log; do [ -f "$f" ] && echo "=== $f ===" && tail -n 80 "$f"; done'
+            & $wsl -d darwinkit-runtime -u darwinkit -- sh -c 'ps aux; cat /var/lib/darwinkit/cache/launcher-boot-device-a64-ci-dev.log 2>/dev/null || true; cat /var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log 2>/dev/null || true'
             exit $startRc
           }
           & $x86sim --phone ci-dev wait home 300
           $waitRc = $LASTEXITCODE
           if ($waitRc -ne 0) {
             Write-Host "=== x86sim wait home failed (rc=$waitRc), dumping guest boot/mtlvk/proc logs ==="
-            & $wsl -d darwinkit-runtime -u root -- sh -c 'free -m; ps aux; find /var/lib/darwinkit -maxdepth 4 -name "*.log" -ls 2>/dev/null; for f in $(find /var/lib/darwinkit -maxdepth 4 -name "*.log" 2>/dev/null); do echo "=== $f ==="; tail -n 80 "$f"; done'
+            & $wsl -d darwinkit-runtime -u darwinkit -- sh -c 'free -m; ps aux; echo "=== boot.log ==="; cat /var/lib/darwinkit/cache/launcher-boot-device-a64-ci-dev.log 2>/dev/null || true; echo "=== mtlvk.log ==="; cat /var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log 2>/dev/null || true; echo "=== launchd.log ==="; tail -n 80 /var/lib/darwinkit/data/var/run-a64-ci-dev/launchd.log 2>/dev/null || true'
             exit $waitRc
           }
           $elapsed = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
           Write-Host "Cold boot to SpringBoard home on Windows SimBackend succeeded in ${elapsed}s!"
 
           # Check guest memory & zero swap
-          $memOut = & $wsl -d darwinkit-runtime -u root -- awk '/^(MemAvailable|AnonPages|SwapTotal|SwapFree):/ {print $1, int($2/1024) "M"}' /proc/meminfo
+          $memOut = & $wsl -d darwinkit-runtime -u darwinkit -- awk '/^(MemAvailable|AnonPages|SwapTotal|SwapFree):/ {print $1, int($2/1024) "M"}' /proc/meminfo
           Write-Host "Guest meminfo after boot:`n$($memOut -join "`n")"
 
           # Assert native dyldcache extraction ran and never fell back to ipsw
-          $bootCheck = & $wsl -d darwinkit-runtime -u root -- bash -c '
+          $bootCheck = & $wsl -d darwinkit-runtime -u darwinkit -- bash -c '
             log=$(find /var/lib/darwinkit/cache /var/lib/darwinkit/data -maxdepth 3 -name "*boot*ci-dev*.log" 2>/dev/null | head -n 1)
             test -n "$log"
             grep -E "extracted |extracting |falling back to ipsw|XPC frameworks|mtlvk up" "$log" || true
@@ -396,7 +396,7 @@ jobs:
 
           # Provide MacOSX.sdk and iPhoneSimulator.sdk inside guest DARWIN_SDK_BUNDLE for libmetalshim.dylib & Metal compile
           $wsl = 'C:\Program Files\WSL\wsl.exe'
-          & $wsl -d darwinkit-runtime -u root -- bash -c '
+          & $wsl -d darwinkit-runtime -u darwinkit -- bash -c '
             set -euo pipefail
             mac_sdk=$(ls -d /mnt/d/dk/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX[0-9]*.sdk | sort -V | tail -1)
             sim_sdk=$(ls -d /mnt/d/dk/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator[0-9]*.sdk | sort -V | tail -1)

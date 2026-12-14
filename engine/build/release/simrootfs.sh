@@ -29,8 +29,20 @@ rm -rf "$APPDIR"
 off=$(python3 "$REPO_ROOT/scripts/appimage-offset.py" "$APPIMAGE")
 unsquashfs -offset "$off" -d "$APPDIR" "$APPIMAGE" >/dev/null
 
-sudo mkdir -p "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" "$ROOTFS/var/lib/darwinkit/data" "$ROOTFS/var/lib/darwinkit/cache" "$ROOTFS/var/lib/darwinkit/scratch" "$ROOTFS/boot"
+sudo mkdir -p "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" "$ROOTFS/var/lib/darwinkit/data" "$ROOTFS/var/lib/darwinkit/cache" "$ROOTFS/var/lib/darwinkit/scratch" "$ROOTFS/var/lib/darwinkit/xdg-data" "$ROOTFS/var/lib/darwinkit/xdg-cache" "$ROOTFS/var/lib/darwinkit/xdg-config" "$ROOTFS/home/darwinkit" "$ROOTFS/boot"
 sudo cp -a "$APPDIR/." "$ROOTFS/opt/darwinkit/"
+
+# Create non-root uid=1000 'darwinkit' user inside simrootfs (Darling refuses to run as uid 0/root).
+if ! grep -q '^darwinkit:' "$ROOTFS/etc/passwd"; then
+  echo 'darwinkit:x:1000:1000:DarwinKit Runtime:/home/darwinkit:/bin/bash' | sudo tee -a "$ROOTFS/etc/passwd" >/dev/null
+fi
+if ! grep -q '^darwinkit:' "$ROOTFS/etc/group"; then
+  echo 'darwinkit:x:1000:' | sudo tee -a "$ROOTFS/etc/group" >/dev/null
+fi
+if ! grep -q '^darwinkit:' "$ROOTFS/etc/shadow" 2>/dev/null; then
+  echo 'darwinkit:*:19000:0:99999:7:::' | sudo tee -a "$ROOTFS/etc/shadow" >/dev/null
+fi
+sudo chown -R 1000:1000 "$ROOTFS/var/lib/darwinkit" "$ROOTFS/home/darwinkit"
 
 # Install Darling into /opt/x86sim/darling inside the guest rootfs (matching AppRun's system-mode stamp).
 if [[ -d "$ROOTFS/opt/darwinkit/usr/share/x86sim/darling" ]]; then
@@ -50,6 +62,9 @@ fi
 sudo tee "$ROOTFS/etc/wsl.conf" >/dev/null <<'EOF'
 [boot]
 systemd=false
+
+[user]
+default=darwinkit
 
 [automount]
 enabled=true
