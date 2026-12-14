@@ -1125,7 +1125,7 @@ fn SoundStream() -> Element {
             div { class: "flex flex-wrap gap-1.5",
                 Seg { items: seg_items(&[("0", "Low"), ("1", "Medium"), ("2", "High")]), value: e.num("quality").to_string(), label: "Quality", onchange: move |q: String| { e4.act1("setQuality", q.parse::<f64>().unwrap_or(1.0).into()); *tick.write() += 1; } }
                 Seg { items: vec![("h264".into(), "H.264".into(), if can_h264 { String::new() } else { "Needs HTTPS or localhost".into() }), ("jpeg".into(), "JPEG".into(), String::new())], value: e.text("codec"), label: "Codec", onchange: move |c: String| { e5.act1("setCodec", c.into()); *tick.write() += 1; } }
-                Seg { items: seg_items(&[("15", "15 fps"), ("30", "30 fps"), ("60", "60 fps"), ("120", "120 fps")]), value: e.num("fps").to_string(), label: "Frame rate", onchange: move |f: String| { e6.act1("setFps", f.parse::<f64>().unwrap_or(60.0).into()); *tick.write() += 1; } }
+                Seg { items: seg_items(&[("15", "15 fps"), ("30", "30 fps"), ("60", "60 fps")]), value: e.num("fps").to_string(), label: "Frame rate", onchange: move |f: String| { e6.act1("setFps", f.parse::<f64>().unwrap_or(30.0).into()); *tick.write() += 1; } }
             }
             pre { class: "text-[11px] whitespace-pre-wrap muted", "{v.stats}" }
         }
