@@ -123,13 +123,13 @@ jobs:
           cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Assemble split darwinkit-1.0.2-win-windows-x86_64.zip with DLL isolation & Apple guards
+      - name: Assemble split darwinkit-1.1.0-win-windows-x86_64.zip with DLL isolation & Apple guards
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $argsList = @(
             'engine/build/release/win-bundle.py',
-            '--version', '1.0.2-win',
+            '--version', '1.1.0-win',
             '--out-dir', 'D:\dk-w6\dist',
             '--x86sim', 'engine/tools/launcher/target/release/x86sim.exe',
             '--pkgtools', 'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
@@ -160,7 +160,7 @@ jobs:
             $userHome = 'D:\dk-w6\user-install\darwinkit'
             $env:DARWINKIT_HOME = $userHome
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 `
-              -LocalZip 'D:\dk-w6\dist\darwinkit-1.0.2-win-windows-x86_64.zip' `
+              -LocalZip 'D:\dk-w6\dist\darwinkit-1.1.0-win-windows-x86_64.zip' `
               -Sha256Sums 'D:\dk-w6\dist\SHA256SUMS' `
               -InstallDir $userHome
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -185,7 +185,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             Write-Host "=== darwinkit self-update ==="
-            & $dk self-update --bundle-zip 'D:\dk-w6\dist\darwinkit-1.0.2-win-windows-x86_64.zip' --sha256sums 'D:\dk-w6\dist\SHA256SUMS'
+            & $dk self-update --bundle-zip 'D:\dk-w6\dist\darwinkit-1.1.0-win-windows-x86_64.zip' --sha256sums 'D:\dk-w6\dist\SHA256SUMS'
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             Write-Host "=== darwinkit uninstall ==="
@@ -210,7 +210,7 @@ jobs:
         with:
           name: w6-darwinkit-windows-x86_64-bundle
           path: |
-            D:\dk-w6\dist\darwinkit-1.0.2-win-windows-x86_64.zip
+            D:\dk-w6\dist\darwinkit-1.1.0-win-windows-x86_64.zip
             D:\dk-w6\dist\SHA256SUMS
           if-no-files-found: error
           retention-days: 5

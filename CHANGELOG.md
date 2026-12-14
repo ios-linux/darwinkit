@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.0 — full native Windows host support & dual-OS official release pipeline (PR #7)
+
+- **Three official zero-auth dual-OS assets** built strictly on free GitHub-hosted `ubuntu-24.04` + `windows-2025` runners (release build [49317124002](https://github.com/ios-linux/darwinkit/actions/runs/49317124002)) under one unified `SHA256SUMS`:
+  - **Linux AppImage:** `darwinkit-1.1.0-x86_64.AppImage` (SHA-256 `7cb7a87a0e6735c7fcb5d5dc4e52dcc93e894c126ef5df04b41d1550da2c421b`)
+  - **Windows portable bundle:** `darwinkit-1.1.0-windows-x86_64.zip` (SHA-256 `3d83fd431751cb5528edb60f76b55a3835b3dd6b25c5fce08711e408d2942bc7`) — native PE64 `darwinkit.exe`, `x86sim.exe`, `darwinkit-pkgtools.exe`, `darwinkit-shim.exe`, `mtlvk.exe`, and Swift 6.4.2 `xtool.exe` + `actool.exe` with strict private DLL isolation (`bin\` has zero DLLs)
+  - **Windows on-demand simulator runtime:** `darwinkit-simrootfs-1.1.0-x86_64.tar.zst` (SHA-256 `ab2d7ff1ce86c77586def2ab3212708a5d5c0c6de9e712c91ba89846253ad64a`) — unified Linux 6.12.28 `darwinkit-bzImage` + bundled Wave L Mesa 26.2.5 (LLVM 20.1.2) Lavapipe registered at `/etc/vulkan/icd.d/lvp_icd.darwinkit.json`
+- **Native Windows Plane 1 (zero WSL / zero VM):**
+  - Pure-Rust `darwinkit-pkgtools.exe` (`HFS+` Apple TN1150 Unicode decomposition + `UDIF UDZO` `.dmg`, `BOMStore v1` `.pkg`, `lipo`, `libtool`), cross-platform composite actions (`setup-toolchain`, `setup-apple-sdk`, `package-macos`, `notarize-macos`, `xtool-build-app`) with NTFS ACL secret hygiene (`scripts/win_acl.py`), native `plutil`/`PlistBuddy` + per-user MSYS2 `posix-root`, and Kotlin/Native `mingw_x64` (`2.4.10`, `2.4.21`, `2.5.0-Beta2` + Swift Export).
+- **Windows Plane 2 (`SimBackend`) & Workstation UX:**
+  - Isolated `Wsl2Backend` (`darwinkit-runtime`, zero `.wslconfig` / `wsl --shutdown` mutation on user PCs, `<80`-byte Win32 `AF_UNIX` bridge, stock `6.6.x` `/proc/self/maps`+`pagemap` fallback) + `WhpxMicroVmBackend` (`OpenVMM`), native Windows `mtlvk.exe` (`vulkan-1.dll`, `ash` selftest + 60/120 Hz bridge), zero-UAC `scripts/install.ps1`, `darwinkit doctor`/`setup --simulator --download`/`self-update`/`uninstall`, and `winget`/`scoop` manifests.
+- **Pins & docs:** `actions/setup-toolchain`, `scripts/install.ps1`, `packaging/{winget,scoop}`, reusable workflows' `darwinkit_ref` defaults, skills, and docs move to `@v1.1.0`.
+
 ## v1.0.2 — read-only Xcode 27 SDK stubs (darwinkit #6)
 
 - **One AppImage** `darwinkit-1.0.2-x86_64.AppImage` (SHA-256 `822af60b1feae23c4eef6790b6ab3fb21340e7d84bc36cb6eb88c4fd447c3c02`), built from `engine/` on `ubuntu-24.04`
