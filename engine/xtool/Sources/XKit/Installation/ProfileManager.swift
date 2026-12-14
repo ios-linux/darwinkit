@@ -1,3 +1,4 @@
+#if !os(Windows)
 //
 //  ProfileManager.swift
 //  XKit
@@ -69,3 +70,5 @@ public final class ProfileManager {
     }
 
 }
+
+#endif

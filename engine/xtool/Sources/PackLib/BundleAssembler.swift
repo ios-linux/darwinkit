@@ -1,4 +1,7 @@
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 import XUtils
 import Yams
 
@@ -142,6 +145,7 @@ public struct BundleAssembler: Sendable {
             return path.count > prefix.count && path.starts(with: prefix)
         }
         guard !relative.isEmpty, !relative.hasPrefix("/"),
+              !relative.hasPrefix("\\"), !relative.contains("\\"), !relative.contains(":"),
               !relative.split(separator: "/").contains("..") else {
             throw StringError("Expected a relative processed resource directory.")
         }
@@ -421,11 +425,34 @@ public struct BundleAssembler: Sendable {
         (UInt64(readUInt32BE(data, at: offset)) << 32) | UInt64(readUInt32BE(data, at: offset + 4))
     }
 
+    private static func validateSingleComponent(_ value: String, label: String) throws {
+        guard !value.isEmpty,
+              !value.contains("/"),
+              !value.contains("\\"),
+              !value.contains(":"),
+              value != ".",
+              value != ".." else {
+            throw StringError("\(label) '\(value)' must be a single path component.")
+        }
+    }
+
+    private static func isSymlinkOrReparsePoint(_ url: URL) -> Bool {
+        if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
+            return true
+        }
+        #if os(Windows)
+        let attrs = url.path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        if attrs != INVALID_FILE_ATTRIBUTES && (attrs & UInt32(FILE_ATTRIBUTE_REPARSE_POINT)) != 0 {
+            return true
+        }
+        #endif
+        return false
+    }
+
     public func assemble(_ request: Request) throws -> (appURL: URL, receipt: BuildReceipt) {
         let fm = FileManager.default
-        guard !request.product.isEmpty && !request.product.contains("/") && request.product != "." && request.product != ".." else {
-            throw StringError("Product name '\(request.product)' must be a single path component.")
-        }
+        try Self.validateSingleComponent(request.product, label: "Product name")
+        try Self.validateSingleComponent(request.executableName, label: "Executable name")
         guard fm.fileExists(atPath: request.executableURL.path) else {
             throw StringError("Compiled host executable missing at '\(request.executableURL.path)'.")
         }
@@ -494,6 +521,7 @@ public struct BundleAssembler: Sendable {
         into appURL: URL,
         destination: AppleBuildDestination
     ) throws {
+        try Self.validateSingleComponent(fw.name, label: "Framework name")
         let fm = FileManager.default
         let frameworksDir = appURL.appendingPathComponent("Frameworks", isDirectory: true)
         try fm.createDirectory(at: frameworksDir, withIntermediateDirectories: true)
@@ -566,7 +594,7 @@ extension BundleAssembler {
 
         try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let resolvedParent = destURL.deletingLastPathComponent().resolvingSymlinksInPath().path
-        guard resolvedParent == resolvedRoot || resolvedParent.hasPrefix(resolvedRoot + "/") else {
+        guard Self.isInside(resolvedParent, root: resolvedRoot) else {
             throw StringError("Resource destination '\(item.relativeDestination)' escapes app bundle.")
         }
         try fm.copyItem(at: item.source, to: destURL)
@@ -598,7 +626,7 @@ extension BundleAssembler {
 
         try fm.createDirectory(at: destURL, withIntermediateDirectories: true)
         let resolvedDest = destURL.resolvingSymlinksInPath().path
-        guard resolvedDest == resolvedRoot || resolvedDest.hasPrefix(resolvedRoot + "/") else {
+        guard Self.isInside(resolvedDest, root: resolvedRoot) else {
             throw StringError("Resource destination '\(cleaned)' escapes app bundle.")
         }
         mergedDirectories.insert(folded)
@@ -617,7 +645,7 @@ extension BundleAssembler {
             guard childPath.hasPrefix(prefix) else { continue }
             let relChild = String(childPath.dropFirst(prefix.count))
             let targetURL = destURL.appendingPathComponent(relChild).standardizedFileURL
-            if values.isDirectory == true && values.isSymbolicLink != true {
+            if values.isDirectory == true && !Self.isSymlinkOrReparsePoint(child) {
                 try fm.createDirectory(at: targetURL, withIntermediateDirectories: true)
                 continue
             }
@@ -647,16 +675,29 @@ extension BundleAssembler {
         guard fm.fileExists(atPath: target.path, isDirectory: &isDir), isDir.boolValue else { return }
         if let enumerator = fm.enumerator(at: target, includingPropertiesForKeys: [.isSymbolicLinkKey]) {
             for case let child as URL in enumerator {
-                let values = try child.resourceValues(forKeys: [.isSymbolicLinkKey])
-                if values.isSymbolicLink == true {
+                if Self.isSymlinkOrReparsePoint(child) {
                     try checkURL(child)
                 }
             }
         }
     }
 
+    private static func isAbsoluteLinkDestination(_ destination: String) -> Bool {
+        if destination.hasPrefix("/") || destination.hasPrefix("\\") {
+            return true
+        }
+        let chars = Array(destination)
+        return chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
+    }
+
     private static func isInside(_ path: String, root: String) -> Bool {
-        path == root || path.hasPrefix(root + "/")
+        #if os(Windows)
+        let normPath = path.replacingOccurrences(of: "\\", with: "/").lowercased()
+        let normRoot = root.replacingOccurrences(of: "\\", with: "/").lowercased()
+        return normPath == normRoot || normPath.hasPrefix(normRoot + "/")
+        #else
+        return path == root || path.hasPrefix(root + "/")
+        #endif
     }
 
     /// Follows `url`'s symlink chain by hand: `resolvingSymlinksInPath` leaves a dangling link (or one whose target
@@ -671,7 +712,7 @@ extension BundleAssembler {
             }
             let destination = try fm.destinationOfSymbolicLink(atPath: current.path)
             let folder = current.deletingLastPathComponent().resolvingSymlinksInPath()
-            let next = (destination.hasPrefix("/")
+            let next = (isAbsoluteLinkDestination(destination)
                 ? URL(fileURLWithPath: destination)
                 : folder.appendingPathComponent(destination)).standardizedFileURL
             guard isInside(next.path, root: root) else { return false }
@@ -681,6 +722,9 @@ extension BundleAssembler {
     }
 
     public static func validateRelativeDestination(_ path: String) throws -> String {
+        guard !path.contains("\\"), !path.contains(":") else {
+            throw StringError("Resource destination '\(path)' contains forbidden Windows path syntax.")
+        }
         let trimmed = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else {
             throw StringError("Resource destination path must not be empty.")

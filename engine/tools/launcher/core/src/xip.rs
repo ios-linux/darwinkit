@@ -95,6 +95,7 @@ impl<R: Read> Cpio<R> {
 
     /// The next member (what is left of the previous one's data skipped); None after the last
     pub fn next_entry(&mut self) -> Result<Option<Entry>> {
+        #[cfg(unix)]
         crate::cancel::check()?;
         skip(&mut self.r, std::mem::take(&mut self.left))?;
         let mut h = [0u8; 76];

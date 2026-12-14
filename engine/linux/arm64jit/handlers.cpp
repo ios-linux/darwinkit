@@ -360,7 +360,7 @@ static int clip_unmap_query(u64 a, u64 *endp) {
         q.query_addr = at;
         if (ioctl(f, kProcmapQuery, &q) != 0) {
             if (errno == ENOENT) break;  // nothing at or above `at`
-            if (errno == ENOTTY || errno == EINVAL) unsupported.store(true, std::memory_order_relaxed);
+            if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) unsupported.store(true, std::memory_order_relaxed);
             return -1;
         }
         const u64 lo = q.vma_start, hi = q.vma_end;
@@ -1181,7 +1181,7 @@ static int self_vma_query_procmap(u64 addr, SelfVma *out) {
     q.query_addr = addr;
     if (ioctl(f, kProcmapQuery, &q) != 0) {
         if (errno == ENOENT) return 1;  // no VMA at or above addr
-        if (errno == ENOTTY || errno == EINVAL) unsupported.store(true, std::memory_order_relaxed);
+        if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) unsupported.store(true, std::memory_order_relaxed);
         return -1;
     }
     if (q.vma_start >= 0x800000000000ull) return 1;  // skip [vsyscall]

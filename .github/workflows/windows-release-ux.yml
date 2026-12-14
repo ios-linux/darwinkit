@@ -1,0 +1,216 @@
+# Wave W6 — Split Windows Portable Bundle, End-User Workstation UX, Clean-User-Env Test & ARM64 Check
+# Executes strictly on free GitHub-hosted ubuntu-24.04 + windows-2025 runners.
+# Uploads branch workflow artifacts only (zero GitHub Releases/tags during branch development).
+name: Wave W6 — Windows Split Bundle, Workstation UX & ARM64 Build Check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'engine/build/release/win-bundle.py'
+      - 'engine/linux/mtlvk/**'
+      - 'engine/tools/launcher/core/src/sim_backend/workstation.rs'
+      - 'scripts/install.ps1'
+      - 'packaging/**'
+      - '.github/workflows/windows-release-ux.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: windows-release-ux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux-bundle-selftest-and-manifests:
+    name: Bundle guard selftest, winget/scoop manifest lint & policy check (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify policy, contracts, win-bundle guards & package manifests
+        run: |
+          set -euo pipefail
+          python3 scripts/check-free-runner-policy.py
+          python3 scripts/validate-repo-contracts.py
+          python3 engine/build/release/win-bundle.py --selftest
+          python3 -c "import json, yaml; yaml.safe_load(open('packaging/winget/ios-linux.darwinkit.yaml')); json.load(open('packaging/scoop/darwinkit.json')); print('Manifests valid!')"
+
+  build-win-arm64-check:
+    name: Windows ARM64 (aarch64-pc-windows-msvc) CLI/Build/Packaging compile check (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\tools\pkgtools\target
+            engine\tools\shim\target
+            engine\tools\launcher\target
+          key: w6-rust-arm64-win-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml') }}
+          restore-keys: w6-rust-arm64-win-
+
+      - name: Add aarch64-pc-windows-msvc target & cross-compile CLI/Packaging binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup target add aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --release --target aarch64-pc-windows-msvc --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --release --target aarch64-pc-windows-msvc --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo check --release --target aarch64-pc-windows-msvc --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Windows ARM64 (aarch64-pc-windows-msvc) compile verification PASSED!"
+
+  assemble-split-bundle-and-clean-user-ux:
+    name: Assemble split Windows x86_64 bundle & run clean-user-env UX smoke (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Initialize metal2vulkan submodule for mtlvk.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git submodule update --init --depth 1 engine/external/metal2vulkan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\tools\pkgtools\target
+            engine\tools\shim\target
+            engine\tools\launcher\target
+            engine\linux\mtlvk\target
+          key: w6-rust-x64-bundle-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          restore-keys: |
+            w6-rust-x64-bundle-
+            w4-rust-x86sim-Windows-
+
+      - name: Restore optional cached standalone openvmm.exe
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\dk-openvmm\out
+          key: w4-openvmm-v1-win-x86_64
+
+      - name: Build Windows x86_64 native binaries (x86sim, darwinkit-pkgtools, darwinkit-shim, mtlvk)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Assemble split darwinkit-1.0.2-win-windows-x86_64.zip with DLL isolation & Apple guards
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $argsList = @(
+            'engine/build/release/win-bundle.py',
+            '--version', '1.0.2-win',
+            '--out-dir', 'D:\dk-w6\dist',
+            '--x86sim', 'engine/tools/launcher/target/release/x86sim.exe',
+            '--pkgtools', 'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
+            '--shim', 'engine/tools/shim/target/release/darwinkit-shim.exe',
+            '--mtlvk', 'engine/linux/mtlvk/target/release/mtlvk.exe'
+          )
+          if (Test-Path 'D:\dk-openvmm\out\openvmm.exe') {
+            $argsList += @('--openvmm', 'D:\dk-openvmm\out\openvmm.exe')
+          }
+          & python @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Clean-user-environment workstation UX smoke test (GITHUB_ACTIONS UNSET, zero .wslconfig/Git mutation)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wslCfg = Join-Path $env:USERPROFILE '.wslconfig'
+          $hadWslCfg = Test-Path $wslCfg
+          $gitBefore = (Get-Item 'C:\Program Files\Git\usr\bin\bash.exe').LastWriteTimeUtc
+
+          # Unset CI environment variables to simulate a regular Windows 10/11 end-user workstation
+          $savedGhActions = $env:GITHUB_ACTIONS
+          $savedRunnerTemp = $env:RUNNER_TEMP
+          Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
+          Remove-Item Env:RUNNER_TEMP -ErrorAction SilentlyContinue
+
+          try {
+            $userHome = 'D:\dk-w6\user-install\darwinkit'
+            $env:DARWINKIT_HOME = $userHome
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 `
+              -LocalZip 'D:\dk-w6\dist\darwinkit-1.0.2-win-windows-x86_64.zip' `
+              -Sha256Sums 'D:\dk-w6\dist\SHA256SUMS' `
+              -InstallDir $userHome
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            $dk = Join-Path $userHome 'bin\darwinkit.exe'
+            $pkg = Join-Path $userHome 'bin\darwinkit-pkgtools.exe'
+
+            Write-Host "=== darwinkit doctor --json (clean user env) ==="
+            $docJson = (& $dk doctor --json) -join "`n"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host $docJson
+            $doc = $docJson | ConvertFrom-Json
+            if (-not $doc.windows_build_ok) { throw "windows_build_ok was false" }
+            if (-not $doc.posix_bash_ready) { throw "posix_bash_ready was false" }
+
+            Write-Host "=== darwinkit setup --macos --ios --kmp --simulator ==="
+            & $dk setup --macos --ios --kmp --simulator
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            Write-Host "=== darwinkit-pkgtools --help ==="
+            & $pkg --help | Select-Object -First 10
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            Write-Host "=== darwinkit self-update ==="
+            & $dk self-update --bundle-zip 'D:\dk-w6\dist\darwinkit-1.0.2-win-windows-x86_64.zip' --sha256sums 'D:\dk-w6\dist\SHA256SUMS'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            Write-Host "=== darwinkit uninstall ==="
+            & $dk uninstall
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # HARD WORKSTATION COEXISTENCE ASSERTIONS (Fix #2 & Fix #3)
+            if (-not $hadWslCfg -and (Test-Path $wslCfg)) {
+              throw "WORKSTATION VIOLATION: %USERPROFILE%\.wslconfig was created!"
+            }
+            $gitAfter = (Get-Item 'C:\Program Files\Git\usr\bin\bash.exe').LastWriteTimeUtc
+            if ($gitBefore -ne $gitAfter) {
+              throw "WORKSTATION VIOLATION: C:\Program Files\Git was modified!"
+            }
+            Write-Host "Clean-user-env workstation smoke test PASSED with zero .wslconfig/Git mutation!"
+          } finally {
+            if ($savedGhActions) { $env:GITHUB_ACTIONS = $savedGhActions }
+            if ($savedRunnerTemp) { $env:RUNNER_TEMP = $savedRunnerTemp }
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w6-darwinkit-windows-x86_64-bundle
+          path: |
+            D:\dk-w6\dist\darwinkit-1.0.2-win-windows-x86_64.zip
+            D:\dk-w6\dist\SHA256SUMS
+          if-no-files-found: error
+          retention-days: 5

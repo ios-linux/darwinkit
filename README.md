@@ -430,3 +430,19 @@ Also verified on `ubuntu-24.04`: **5/5 Production KMP/CMP Release `.ipa` + `.dSY
 - [`docs/OPERATING_RULES.md`](docs/OPERATING_RULES.md) — Free-runner policy, isolation, benchmarking, and codegen rules
 - [`docs/CURRENT_STATE_MANIFEST.md`](docs/CURRENT_STATE_MANIFEST.md) — Exact SHAs, public releases, OCI digests, and Wave A → L changelog
 - [`docs/NEXT_WAVES_ROADMAP.md`](docs/NEXT_WAVES_ROADMAP.md) — Ready-to-implement Wave M blueprint & Rejected Experiments Ledger
+- [`docs/WINDOWS_ARCHITECTURE.md`](docs/WINDOWS_ARCHITECTURE.md) — First-class Windows 10/11 & `windows-2025` host architecture, native `darwinkit-pkgtools.exe`, `xtool.exe`, `actool.exe`, `x86sim.exe`, `mtlvk.exe`, KMP `mingw_x64`, `SimBackend`, and workstation UX (`scripts/install.ps1`, `darwinkit doctor`, `darwinkit setup`, `winget`/`scoop` manifests)
+
+---
+
+## 11. Windows Host Support (`windows-2025` CI & Windows 10/11 Workstations)
+
+All composite actions (`setup-toolchain`, `setup-apple-sdk`, `package-macos`, `notarize-macos`, `xtool-build-app`) and native tools (`darwinkit-pkgtools.exe`, `x86sim.exe`, `xtool.exe`, `actool.exe`, `mtlvk.exe`, KMP `mingw_x64`) also run natively on Windows 10 (1903+)/11 workstations and free `windows-2025` GitHub-hosted runners:
+
+- **One-line zero-UAC workstation installer:**
+  ```powershell
+  irm https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/install.ps1 | iex
+  darwinkit doctor
+  darwinkit setup --macos --ios --kmp --simulator
+  ```
+- **Package manager manifests:** [`packaging/winget/ios-linux.darwinkit.yaml`](packaging/winget/ios-linux.darwinkit.yaml) & [`packaging/scoop/darwinkit.json`](packaging/scoop/darwinkit.json).
+- **Non-destructive coexistence:** Never modifies `%USERPROFILE%\.wslconfig`, never runs `wsl --shutdown`, and never mutates `C:\Program Files\Git` on user PCs. Full design in [`docs/WINDOWS_ARCHITECTURE.md`](docs/WINDOWS_ARCHITECTURE.md).

@@ -1,6 +1,79 @@
 import Foundation
 import ConcurrencyExtras
 
+#if os(Windows)
+public final class DispatchInput: Sendable {
+    private struct State {
+        var hasClosed = false
+        var isReading = false
+    }
+
+    public static let defaultChunkSize: Int = 64 * 1024
+
+    let queue = DispatchQueue(label: "xtool.dispatch-reader")
+    let fd: FileDescriptor
+    let chunkSize: Int
+    private let dataChannel = DataChannel()
+    private let state = LockIsolated(State())
+
+    public init(fileDesciptor: FileDescriptor, chunkSize: Int = DispatchInput.defaultChunkSize) throws {
+        self.fd = fileDesciptor
+        self.chunkSize = chunkSize
+        dataChannel.onRequest { [weak self] in
+            self?.onRequest()
+        }
+    }
+
+    nonisolated(nonsending) public func read(upTo limit: DataChannel.Limit = .unlimited) async throws -> Data? {
+        try await dataChannel.read(upTo: limit)
+    }
+
+    private func onRequest() {
+        let shouldRead = state.withValue { state -> Bool in
+            guard !state.hasClosed && !state.isReading else { return false }
+            state.isReading = true
+            return true
+        }
+        guard shouldRead else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            var buf = [UInt8](repeating: 0, count: self.chunkSize)
+            do {
+                let n = try buf.withUnsafeMutableBytes { raw in
+                    try self.fd.read(into: raw)
+                }
+                self.state.withValue { $0.isReading = false }
+                if n > 0 {
+                    self.dataChannel.write(Data(buf[0..<n]))
+                } else {
+                    self.requestClose(error: nil)
+                }
+            } catch {
+                self.state.withValue { $0.isReading = false }
+                self.requestClose(error: error)
+            }
+        }
+    }
+
+    nonisolated(nonsending) public func close() async {
+        requestClose(error: nil)
+    }
+
+    private func requestClose(error: Error?) {
+        let didClose = state.withValue { state -> Bool in
+            let hadClosed = state.hasClosed
+            state.hasClosed = true
+            return !hadClosed
+        }
+        guard didClose else { return }
+        dataChannel.finish(error: error)
+    }
+
+    deinit {
+        requestClose(error: nil)
+    }
+}
+#else
 public final class DispatchInput: Sendable {
     private struct State {
         var hasClosed = false
@@ -139,3 +212,4 @@ public final class DispatchInput: Sendable {
         dataChannel.finish(error: nil)
     }
 }
+#endif

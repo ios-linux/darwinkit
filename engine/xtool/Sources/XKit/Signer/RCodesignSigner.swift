@@ -1,10 +1,14 @@
 import Foundation
+#if canImport(RCodesign)
 import RCodesign
+#endif
 
 public actor RCodesignSigner: Signer {
 
     public enum Error: LocalizedError {
         case badFilePath
+        case rcodesignNotFound
+        case rcodesignFailed(Int32, String)
 
         public var errorDescription: String? {
             switch self {
@@ -12,6 +16,10 @@ public actor RCodesignSigner: Signer {
                 return NSLocalizedString(
                     "signer_impl.error.bad_file_path", value: "A bad file path was provided", comment: ""
                 )
+            case .rcodesignNotFound:
+                return "rcodesign.exe was not found (set XTOOL_RCODESIGN or IOS_ON_LINUX_RCODESIGN, or add rcodesign.exe to PATH)"
+            case .rcodesignFailed(let code, let detail):
+                return "rcodesign exited with status \(code): \(detail)"
             }
         }
     }
@@ -40,6 +48,7 @@ public actor RCodesignSigner: Signer {
             entitlements[path] = value
         }
 
+        #if canImport(RCodesign)
         let signingIdentity: RCodesign.Identity
         switch identity {
         case .real(let certificate, let privateKey):
@@ -48,10 +57,103 @@ public actor RCodesignSigner: Signer {
             signingIdentity = .adHoc
         }
         try RCodesign.sign(at: app, identity: signingIdentity, options: .init(entitlements: entitlements, shallow: !deep))
+        #else
+        try signWithExternalRCodesign(app: app, identity: identity, entitlements: entitlements, deep: deep)
+        #endif
     }
 
     public func analyze(executable: URL) throws -> Data? {
-        try RCodesign.entitlements(at: executable)
+        #if canImport(RCodesign)
+        return try RCodesign.entitlements(at: executable)
+        #else
+        let rcodesign = try Self.findRCodesign()
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: rcodesign)
+        proc.arguments = ["extract", "--data", "entitlements", executable.path]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = Pipe()
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return nil }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        return data.isEmpty ? nil : data
+        #endif
     }
 
+    #if !canImport(RCodesign)
+    private static func findRCodesign() throws -> String {
+        let env = ProcessInfo.processInfo.environment
+        let fm = FileManager.default
+        for key in ["XTOOL_RCODESIGN", "IOS_ON_LINUX_RCODESIGN", "RCODESIGN_BIN"] {
+            if let explicit = env[key], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
+                return explicit
+            }
+        }
+        let sep: Character = ";"
+        let pathVal = env.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        let dirs = pathVal.split(separator: sep).map(String.init)
+        for dir in dirs where !dir.isEmpty {
+            for name in ["rcodesign.exe", "rcodesign"] {
+                let cand = URL(fileURLWithPath: dir).appendingPathComponent(name).path
+                if fm.fileExists(atPath: cand) {
+                    return cand
+                }
+            }
+        }
+        throw Error.rcodesignNotFound
+    }
+
+    private func signWithExternalRCodesign(
+        app: URL,
+        identity: SignerIdentity,
+        entitlements: [String: Data],
+        deep: Bool
+    ) throws {
+        let rcodesign = try Self.findRCodesign()
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("xtool-sign-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        var args: [String] = ["sign"]
+        if !deep {
+            args.append("--shallow")
+        }
+        switch identity {
+        case .adhoc:
+            break
+        case .real(let certificate, let privateKey):
+            let certDER = try certificate.data()
+            let certB64 = certDER.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+            let certPEM = "-----BEGIN CERTIFICATE-----\n\(certB64)\n-----END CERTIFICATE-----\n"
+            let pemFile = tmpDir.appendingPathComponent("identity.pem")
+            var combined = Data(certPEM.utf8)
+            combined.append(Data("\n".utf8))
+            combined.append(privateKey.data)
+            try combined.write(to: pemFile)
+            args.append(contentsOf: ["--pem-file", pemFile.path])
+        }
+
+        for (idx, entry) in entitlements.sorted(by: { $0.key < $1.key }).enumerated() {
+            let entFile = tmpDir.appendingPathComponent("entitlements-\(idx).plist")
+            try entry.value.write(to: entFile)
+            let argVal = entry.key.isEmpty ? entFile.path : "\(entry.key):\(entFile.path)"
+            args.append(contentsOf: ["--entitlements-xml-path", argVal])
+        }
+        args.append(app.path)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: rcodesign)
+        proc.arguments = args
+        let errPipe = Pipe()
+        proc.standardError = errPipe
+        try proc.run()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let detail = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            throw Error.rcodesignFailed(proc.terminationStatus, detail.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+    #endif
 }

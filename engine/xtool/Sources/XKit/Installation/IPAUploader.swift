@@ -1,3 +1,4 @@
+#if !os(Windows)
 //
 //  IPAUploader.swift
 //  XKit
@@ -81,3 +82,5 @@ public final class IPAUploader: Sendable {
     }
 
 }
+
+#endif

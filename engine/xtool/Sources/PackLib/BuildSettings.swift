@@ -42,10 +42,21 @@ public struct BuildSettings: Sendable {
         self.triple = triple
         self.buildSystem = if let buildSystem { buildSystem } else { try await .default() }
 
+        #if os(Windows)
+        // SwiftPM on Windows requires SDKROOT pointing to Windows.sdk when compiling host Package.swift manifests;
+        // do not wipe SDKROOT unless it points to an Apple SDK.
+        if let curSDK = ProcessInfo.processInfo.environment["SDKROOT"],
+           curSDK.lowercased().contains("macosx.sdk") || curSDK.lowercased().contains("iphone") {
+            self.sdkEnvironment = ["SDKROOT": Self.windowsHostSDKRoot()]
+        } else {
+            self.sdkEnvironment = [:]
+        }
+        #else
         self.sdkEnvironment = [
             // xcrun passes an SDKROOT that messes with our sdk configuration
             "SDKROOT": nil,
         ]
+        #endif
 
         switch self.buildSystem {
         case .swiftPM:
@@ -60,17 +71,93 @@ public struct BuildSettings: Sendable {
             #if !os(macOS)
             let darwinSDK = try DarwinSDK.current()
                 .orThrow(StringError("No Darwin SDK configured. Please run `xtool setup`."))
+            let bundlePath = darwinSDK.bundle.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? darwinSDK.bundle.path
+            let toolsetBinPath = darwinSDK.bundle.appendingPathComponent("toolset/bin")
+                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? darwinSDK.bundle.appendingPathComponent("toolset/bin").path
+            let toolsetSWBPath = darwinSDK.bundle.appendingPathComponent("toolset-swb.json")
+                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? "\(bundlePath)/toolset-swb.json"
+            let extraPlatformsPath = darwinSDK.bundle.appendingPathComponent("Developer/Platforms")
+                .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? "\(bundlePath)/Developer/Platforms"
             self.sdkOptions += [
-                "--toolset", "\(darwinSDK.bundle.path)/toolset-swb.json",
+                "--toolset", toolsetSWBPath,
             ]
+            #if os(Windows)
+            let sdkPlatformName: String = if triple.contains("-ios") && triple.contains("simulator") {
+                "iPhoneSimulator"
+            } else if triple.contains("-ios") {
+                "iPhoneOS"
+            } else if triple.contains("-macos") {
+                "MacOSX"
+            } else if triple.contains("-watchos") && triple.contains("simulator") {
+                "WatchSimulator"
+            } else if triple.contains("-watchos") {
+                "WatchOS"
+            } else {
+                "iPhoneSimulator"
+            }
+            let sdksDir = darwinSDK.bundle.appendingPathComponent("Developer/Platforms/\(sdkPlatformName).platform/Developer/SDKs")
+            let resolvedSDKURL: URL? = (try? FileManager.default.contentsOfDirectory(at: sdksDir, includingPropertiesForKeys: nil))?
+                .first { $0.lastPathComponent.hasPrefix(sdkPlatformName) && $0.pathExtension == "sdk" }
+            if let resolvedSDKURL {
+                let sdkStr = (resolvedSDKURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? resolvedSDKURL.path)
+                    .replacingOccurrences(of: "\\", with: "/")
+                self.sdkOptions += [
+                    "-Xswiftc", "-Xclang-linker", "-Xswiftc", "-isysroot",
+                    "-Xswiftc", "-Xclang-linker", "-Xswiftc", sdkStr,
+                ]
+            }
+            self.sdkOptions += [
+                "-Xswiftc", "-Xclang-linker", "-Xswiftc", "--ld-path=\(toolsetBinPath)\\ld64.lld.exe",
+            ]
+            #endif
+            #if os(Windows)
+            let pathSep = ";"
+            let hostEnv = ProcessInfo.processInfo.environment
+            let pathEntry = hostEnv.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }
+            let pathKey = pathEntry?.key ?? "PATH"
+            let pathVal = pathEntry?.value ?? ""
+            #else
+            let pathSep = ":"
+            let pathKey = "PATH"
+            let pathVal = ProcessInfo.processInfo.environment["PATH"] ?? ""
+            #endif
             self.sdkEnvironment.merge([
-                "XCODE_EXTRA_PLATFORM_FOLDERS": "\(darwinSDK.bundle.path)/Developer/Platforms",
+                Environment.Key(rawValue: "XCODE_EXTRA_PLATFORM_FOLDERS")!: extraPlatformsPath,
                 // SWB looks for dsymutil in the PATH. Other stuff (lld, libtool) is handled by toolset-swb.json.
-                "PATH": "\(darwinSDK.bundle.path)/toolset/bin:\(ProcessInfo.processInfo.environment["PATH"] ?? "")",
+                (Environment.Key(rawValue: pathKey) ?? "PATH"): "\(toolsetBinPath)\(pathSep)\(pathVal)",
             ]) { $1 }
             #endif
         }
     }
+
+    #if os(Windows)
+    private static func windowsHostSDKRoot() -> String? {
+        if let explicit = ProcessInfo.processInfo.environment["WINDOWS_SDKROOT"], !explicit.isEmpty {
+            return explicit
+        }
+        let localApp = ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? ""
+        let roots = [
+            localApp.isEmpty ? "" : "\(localApp)\\Programs\\Swift\\Platforms",
+            #"C:\Program Files\Swift\Platforms"#,
+            #"C:\Library\Developer\Platforms"#,
+        ]
+        for root in roots where !root.isEmpty {
+            if let versions = try? FileManager.default.contentsOfDirectory(atPath: root) {
+                for ver in versions.sorted().reversed() {
+                    let cand = "\(root)\\\(ver)\\Windows.platform\\Developer\\SDKs\\Windows.sdk"
+                    if FileManager.default.fileExists(atPath: cand) {
+                        return cand
+                    }
+                }
+            }
+        }
+        return nil
+    }
+    #endif
 
     #if os(macOS)
     private static func xcrun(_ arguments: [String]) async throws -> String {
@@ -118,7 +205,12 @@ public struct BuildSettings: Sendable {
     public static func clangURL() async throws -> FilePath {
         if let swiftc = try? await ToolRegistry.locate("swiftc") {
             let resolved = swiftc.resolvingSymlinksInPath()
-            let sibling = resolved.deletingLastPathComponent().appendingPathComponent("clang")
+            #if os(Windows)
+            let clangName = "clang.exe"
+            #else
+            let clangName = "clang"
+            #endif
+            let sibling = resolved.deletingLastPathComponent().appendingPathComponent(clangName)
             if FileManager.default.isExecutableFile(atPath: sibling.path),
                let path = FilePath(sibling) {
                 return path
@@ -142,15 +234,14 @@ public struct BuildSettings: Sendable {
         let executable: Executable
         let baseArguments: [String]
         if let customBinDir = Self.customBinDir {
+            #if os(Windows)
+            executable = .path(customBinDir.appending("swift-\(tool).exe"))
+            #else
             executable = .path(customBinDir.appending("swift-\(tool)"))
+            #endif
             baseArguments = []
         } else {
-            #if os(macOS)
-            // xcrun/libxcrun (via the /usr/bin/swift trampoline) is very trigger-happy
-            // to add SDKROOT=.../MacOSX.sdk to our invocations. We avoid this by
-            // 1) invoking the real swift executable (located with `xcrun -f`) and
-            // 2) explicitly removing SDKROOT from the env, as it may be inherited
-            // through a parent process (e.g. `swift run xtool`).
+            #if os(macOS) || os(Windows)
             executable = .path(try await Self.swiftURL())
             #else
             executable = .name("swift")

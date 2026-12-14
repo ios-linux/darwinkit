@@ -3,6 +3,20 @@ import Foundation
 import PackLib
 
 enum LSPConfig {
+    #if os(Windows)
+    static let bsp: (String, String) = (
+        ".bsp/xtool.json",
+        """
+        {
+            "name": "xtool",
+            "version": "1.0",
+            "bspVersion": "2.2.0",
+            "languages": ["c", "cpp", "objective-c", "objective-cpp", "swift"],
+            "argv": ["xtool.exe", "dev", "build-server"]
+        }
+        """
+    )
+    #else
     static let bsp: (String, String) = (
         ".bsp/xtool.json",
         """
@@ -15,6 +29,7 @@ enum LSPConfig {
         }
         """
     )
+    #endif
 
     static let legacyLSP: (String, String) = (
         ".sourcekit-lsp/config.json",

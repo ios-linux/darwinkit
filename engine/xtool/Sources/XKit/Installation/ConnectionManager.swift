@@ -1,3 +1,4 @@
+#if !os(Windows)
 import Foundation
 import SwiftyMobileDevice
 
@@ -134,3 +135,5 @@ private actor ConnectionManager {
     }
 
 }
+
+#endif

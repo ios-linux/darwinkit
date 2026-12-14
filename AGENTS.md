@@ -22,10 +22,11 @@ This repository is the **general-purpose platform and agent operating guide** fo
 
 ## 2. Hard Non-Negotiable Rules
 
-1. **100% Free GitHub Actions Execution (`ubuntu-24.04`) — Zero Local Builds/Simulators:**
+1. **100% Free GitHub Actions Execution (`ubuntu-24.04` & `windows-2025`) — Zero Local Builds/Simulators:**
    - NEVER run local `cargo build`, `swift build`, `cmake`, Docker AppImage builds, or `x86sim` simulator boots on the agent host/Mac.
-   - ALL builds, SDK extractions, AppImage publications, skill validations, and end-to-end verifications MUST execute on standard free GitHub-hosted Ubuntu runners (`ubuntu-24.04` / `ubuntu-24.04-arm`).
+   - ALL builds, SDK extractions, AppImage/Windows bundle publications, skill validations, and end-to-end verifications MUST execute on standard free GitHub-hosted Linux or Windows runners (`ubuntu-24.04` / `ubuntu-24.04-arm` / `windows-2025`).
    - NEVER weaken [`scripts/check-free-runner-policy.py`](scripts/check-free-runner-policy.py).
+   - For Windows host architecture, split bundles (`darwinkit-<ver>-windows-x86_64.zip` + `darwinkit-simrootfs`), `darwinkit doctor`/`setup`/`self-update`/`uninstall`, and `SimBackend` (`WhpxMicroVmBackend` + isolated `Wsl2Backend`), see [`docs/WINDOWS_ARCHITECTURE.md`](docs/WINDOWS_ARCHITECTURE.md).
 2. **Strict `ios-linux/*` Organization Isolation:**
    - ALL forks, PRs, releases, and bug reports stay strictly inside `ios-linux/*` (file all consumer toolchain bug reports ONLY at `https://github.com/ios-linux/darwinkit/issues`).
    - NEVER file issues, comment, or push branches to external upstream repositories such as `xtool-org/xtool`.

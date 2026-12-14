@@ -2,8 +2,13 @@
 //! `join(a, "")` ends in "/", normpath keeps "//" at the start), and shell words split and quoted as a POSIX shell
 //! reads them. The build's paths end up in the ninja file and the step files, so they are made one way only.
 
+fn is_windows_abs(p: &str) -> bool {
+    let b = p.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'/' || b[2] == b'\\')
+}
+
 pub fn join(a: &str, b: &str) -> String {
-    if b.starts_with('/') || a.is_empty() {
+    if b.starts_with('/') || is_windows_abs(b) || a.is_empty() {
         b.to_string()
     } else if a.ends_with('/') {
         format!("{a}{b}")
@@ -16,15 +21,21 @@ pub fn normpath(p: &str) -> String {
     if p.is_empty() {
         return ".".into();
     }
-    let lead = if p.starts_with("//") && !p.starts_with("///") {
-        "//"
+    #[cfg(windows)]
+    let owned = p.replace('\\', "/");
+    #[cfg(windows)]
+    let p = owned.as_str();
+    let (lead, rest) = if is_windows_abs(p) {
+        (&p[..3], &p[3..])
+    } else if p.starts_with("//") && !p.starts_with("///") {
+        ("//", &p[2..])
     } else if p.starts_with('/') {
-        "/"
+        ("/", &p[1..])
     } else {
-        ""
+        ("", p)
     };
     let mut out: Vec<&str> = vec![];
-    for c in p.split('/') {
+    for c in rest.split('/') {
         match c {
             "" | "." => {}
             ".." if !(lead.is_empty() && out.is_empty()) && out.last() != Some(&"..") => {
@@ -42,10 +53,19 @@ pub fn normpath(p: &str) -> String {
 }
 
 pub fn abspath(p: &str) -> String {
-    if p.starts_with('/') {
+    #[cfg(windows)]
+    let owned = p.replace('\\', "/");
+    #[cfg(windows)]
+    let p = owned.as_str();
+    if p.starts_with('/') || is_windows_abs(p) {
         normpath(p)
     } else {
-        normpath(&join(&std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default(), p))
+        let cwd = std::env::current_dir()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        #[cfg(windows)]
+        let cwd = cwd.replace('\\', "/");
+        normpath(&join(&cwd, p))
     }
 }
 

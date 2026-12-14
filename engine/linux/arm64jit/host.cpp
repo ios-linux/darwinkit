@@ -1172,7 +1172,7 @@ static bool present_file_chunks(int pm, u64 a, u64 b, std::vector<u64> &out) {
         PmScanArg arg{sizeof(PmScanArg), 0, s, b, 0, (u64)vec, 256, 0, 0, kPresent | kFile, 0, kPresent | kFile};
         const long n = ioctl(pm, kScan, &arg);
         if (n < 0) {
-            if (errno == ENOTTY || errno == EINVAL || errno == EOPNOTSUPP) unsupported = true;
+            if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) unsupported = true;
             return false;
         }
         for (long i = 0; i < n; i++)

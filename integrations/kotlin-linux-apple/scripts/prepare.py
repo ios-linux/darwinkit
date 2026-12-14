@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Prepare a patched Kotlin/Native distribution for Linux (linux_x64) or Windows (mingw_x64) hosts."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+import zipfile
+
+# Reuse pure-Python Maven downloader from patch-compiler/compile.py
+_BASE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(_BASE / "patch-compiler"))
+from compile import fetch_maven  # noqa: E402
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download_url(url: str, dest: Path) -> None:
+    last_err = None
+    for attempt in range(1, 6):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "darwinkit-kmp/1.0"})
+            with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as out:
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+            return
+        except Exception as exc:
+            last_err = exc
+            if attempt < 5:
+                time.sleep(attempt * 5)
+    raise RuntimeError(f"Failed to download {url}: {last_err}")
+
+
+def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
+    root_res = root.resolve()
+    cand_res = candidate.resolve()
+    if cand_res != root_res and not cand_res.is_relative_to(root_res):
+        raise RuntimeError(f"Unsafe path escaping extraction root ({label}): {candidate}")
+    return cand_res
+
+
+def extract_host_archive(archive: Path, dest_kn: Path) -> None:
+    extract_tmp = dest_kn.parent / "_host_extract"
+    if extract_tmp.exists():
+        shutil.rmtree(extract_tmp)
+    extract_tmp.mkdir(parents=True, exist_ok=True)
+    if archive.name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                norm = info.filename.replace("\\", "/")
+                if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+                    raise RuntimeError(f"Unsafe absolute zip member: {info.filename!r}")
+                _ensure_within(extract_tmp, extract_tmp / norm, info.filename)
+            zf.extractall(extract_tmp)
+    else:
+        with tarfile.open(archive, "r:gz") as tf:
+            if sys.version_info >= (3, 12):
+                tf.extractall(extract_tmp, filter="tar")
+            else:
+                for member in tf.getmembers():
+                    _ensure_within(extract_tmp, extract_tmp / member.name, member.name)
+                tf.extractall(extract_tmp)
+    roots = [p for p in extract_tmp.iterdir() if p.is_dir()]
+    if len(roots) != 1:
+        raise RuntimeError(f"Expected 1 top-level directory in {archive.name}, found {[r.name for r in roots]}")
+    if dest_kn.exists():
+        shutil.rmtree(dest_kn)
+    shutil.move(str(roots[0]), str(dest_kn))
+    shutil.rmtree(extract_tmp, ignore_errors=True)
+
+
+def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str) -> None:
+    """Selectively extract only the 3 target subtrees from macos-aarch64 tar.gz into kn/."""
+    wanted_prefixes = (
+        f"konan/targets/{target}/",
+        f"klib/platform/{target}/",
+        f"klib/common/stdlib/default/targets/{target}/",
+    )
+    dest_root = dest_kn.resolve()
+    extracted = 0
+    with tarfile.open(darwin_tar, "r:gz") as tf:
+        for member in tf:
+            parts = member.name.lstrip("./").split("/", 1)
+            if len(parts) < 2:
+                continue
+            rel = parts[1].replace("\\", "/")
+            if not any(rel == p.rstrip("/") or rel.startswith(p) for p in wanted_prefixes):
+                continue
+            dst = dest_kn / rel
+            _ensure_within(dest_root, dst, member.name)
+            if member.isdir():
+                dst.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with tf.extractfile(member) as src, dst.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+                extracted += 1
+            elif member.issym():
+                link_norm = member.linkname.replace("\\", "/")
+                if link_norm.startswith("/") or (len(link_norm) >= 2 and link_norm[1] == ":"):
+                    continue
+                _ensure_within(dest_root, dst.parent / link_norm, f"{member.name} -> {member.linkname}")
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if dst.exists() or dst.is_symlink():
+                    dst.unlink()
+                try:
+                    os.symlink(member.linkname, dst)
+                except OSError:
+                    pass
+    if extracted == 0:
+        raise RuntimeError(f"Extracted 0 files for target {target} from {darwin_tar.name}")
+    print(f"Merged {extracted} Apple target files for {target} into {dest_kn}", flush=True)
+
+
+def prop_path(p: Path) -> str:
+    # Java .properties treats backslashes as escapes; forward slashes work cleanly in File() on Windows & Linux.
+    return str(p.resolve()).replace("\\", "/")
+
+
+def main() -> None:
+    base = _BASE
+    work = Path(os.environ["XTOOL_WORK"]).resolve()
+    version = os.environ["KOTLIN_VERSION"]
+    target = os.environ["XTOOL_KONAN_TARGET"]
+    sdkroot = Path(os.environ["SDKROOT"]).resolve()
+    apple_tc = Path(os.environ["APPLE_TOOLCHAIN"]).resolve()
+    llvm_home = Path(os.environ["LLVM_HOME"]).resolve()
+    ios_min = os.environ.get("IOS_MIN", "17.0")
+    is_win = os.name == "nt"
+    host_key = "mingw_x64" if is_win else "linux_x64"
+
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?", version):
+        sys.exit(f"Invalid KOTLIN_VERSION: {version}")
+
+    manifest_name = f"kotlin-{version}-windows.sha256" if is_win else f"kotlin-{version}.sha256"
+    releases = base / "public-tool-inputs" / manifest_name
+    if not releases.is_file():
+        sys.exit(f"Missing release manifest: {releases}")
+
+    sdk_version = subprocess.check_output(
+        [sys.executable, str(base / "scripts/sdk.py"), str(sdkroot), target],
+        text=True,
+    ).strip()
+
+    for d in (llvm_home, sdkroot, apple_tc):
+        if not d.is_dir():
+            sys.exit(f"Missing required directory: {d}")
+    ext = ".exe" if is_win else ""
+    for tool in ("ld", "libtool", "strip", "dsymutil"):
+        tpath = apple_tc / "bin" / f"{tool}{ext}"
+        if not tpath.is_file():
+            sys.exit(f"Missing Apple toolchain binary: {tpath}")
+    if not (apple_tc / "lib/swift/clang/include/stddef.h").is_file():
+        sys.exit(f"Missing Apple builtin clang headers under {apple_tc}/lib/swift/clang")
+
+    archive_cache = os.environ.get("KOTLIN_RELEASE_ARCHIVES", "")
+    host_archive = None
+    darwin_archive = None
+    for line in releases.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        digest, url = line.split()
+        name = url.rsplit("/", 1)[-1]
+        if archive_cache:
+            archive = Path(archive_cache) / name
+        else:
+            archive = work / name
+            if not archive.is_file():
+                download_url(url, archive)
+        actual = sha256_file(archive)
+        if actual != digest:
+            sys.exit(f"SHA-256 mismatch for {archive}: expected {digest}, got {actual}")
+        if "macos-aarch64" in name:
+            darwin_archive = archive
+        else:
+            host_archive = archive
+
+    if host_archive is None or darwin_archive is None:
+        sys.exit(f"Manifest {releases} must specify both host and macos-aarch64 archives")
+
+    kn_dir = work / "kn"
+    extract_host_archive(host_archive, kn_dir)
+    overlay_darwin_target_from_tar(darwin_archive, kn_dir, target)
+
+    # Fetch and SHA-256-verify the two Maven release modules for the local Gradle overlay repository.
+    pins = {}
+    for line in (base / "release-maven.sha256").read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            d, n = line.split()
+            pins[n] = d
+
+    maven_jars = []
+    for component in ("kotlin-native-utils", "kotlin-compiler-embeddable"):
+        module = f"org/jetbrains/kotlin/{component}/{version}"
+        artifact = f"{component}-{version}"
+        mod_dir = work / "maven" / module
+        mod_dir.mkdir(parents=True, exist_ok=True)
+        for ext_name in ("pom", "jar"):
+            fname = f"{artifact}.{ext_name}"
+            dst = mod_dir / fname
+            fetch_maven(f"{module}/{fname}", dst)
+            if fname not in pins:
+                sys.exit(f"Missing SHA-256 pin for {fname} in release-maven.sha256")
+            if sha256_file(dst) != pins[fname]:
+                sys.exit(f"SHA-256 mismatch for Maven artifact {fname}")
+        maven_jars.append(str(mod_dir / f"{artifact}.jar"))
+
+    subprocess.run(
+        [sys.executable, str(base / "scripts/overlay.py"), str(work / "patched-utils.jar"), str(kn_dir), *maven_jars],
+        check=True,
+    )
+
+    props_file = kn_dir / "konan/konan.properties"
+    addition = (
+        f"\n# darwinkit {host_key} Apple cross-compilation properties (forward slashes for Java .properties)\n"
+        f"targetSysRoot.{target}={prop_path(sdkroot)}\n"
+        f"targetToolchain.{host_key}-{target}={prop_path(apple_tc)}\n"
+        f"additionalToolsDir.{host_key}={prop_path(apple_tc)}\n"
+        f"osVersionMin.{target}={ios_min}\n"
+        f"sdkVersion.{target}={sdk_version}\n"
+    )
+    with props_file.open("a", encoding="utf-8", newline="\n") as f:
+        f.write(addition)
+
+    print(f"Prepared patched Kotlin/Native ({host_key} -> {target}, SDK {sdk_version}) at {kn_dir}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -2034,7 +2034,7 @@ pub fn compile(ctx: &Ctx, doc: &El, path: &str) -> R<Vec<u8>> {
     }
     let Some(objects) = doc.find("objects") else { refuse!("{path}: no <objects> element") };
     let res = color_resources(doc, path)?;
-    let where_ = path.rsplit('/').next().unwrap_or(path).to_string();
+    let where_ = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
     let mut b = B::new(ctx);
     let root = b.new_obj("NSObject");
     let top_array = b.new_obj("NSArray");

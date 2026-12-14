@@ -1,8 +1,13 @@
 import XCLIUtils
 import Crypto
 import Foundation
+#if os(Windows)
+import WinSDK
+#endif
 import Dependencies
+#if canImport(libunxip)
 import libunxip
+#endif
 import Subprocess
 import XKit // HTTPClient, stdoutSafe
 import XUtils // System.File{Path,Descriptor}
@@ -128,7 +133,7 @@ struct SDKBuilder {
                     "variants": [
                         {
                             "path": ".",
-                            "supportedTriples": ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"]
+                            "supportedTriples": ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "x86_64-unknown-windows-msvc", "aarch64-unknown-windows-msvc"]
                         }
                     ]
                 }
@@ -140,15 +145,33 @@ struct SDKBuilder {
             encoding: .utf8
         )
 
+        #if os(Windows)
+        let linkerBin = "ld64.lld.exe"
+        let librarianBin = "llvm-lib.exe"
+        let ccBlock = """
+            "cCompiler": {
+                "path": "clang-darwin.exe"
+            },
+            "cxxCompiler": {
+                "path": "clang-darwin.exe"
+            },
+        """
+        #else
+        let linkerBin = "ld64.lld"
+        let librarianBin = "llvm-lib"
+        let ccBlock = ""
+        #endif
+
         try """
         {
             "schemaVersion": "1.0",
             "rootPath": "toolset/bin",
+            \(ccBlock)
             "linker": {
-                "path": "ld64.lld"
+                "path": "\(linkerBin)"
             },
             "librarian": {
-                "path": "llvm-lib"
+                "path": "\(librarianBin)"
             },
             "swiftCompiler": {
                 "extraCLIOptions": [
@@ -163,18 +186,19 @@ struct SDKBuilder {
             encoding: .utf8
         )
 
-        // this toolset works with the swiftbuild system on Linux
+        // this toolset works with the swiftbuild system on Linux/Windows
         // note that we need Swift 6.4+ because 6.3 has bugs in
         // resolving the librarian and linker paths.
         try """
         {
             "schemaVersion": "1.0",
             "rootPath": "toolset/bin",
+            \(ccBlock)
             "linker": {
-                "path": "ld64.lld"
+                "path": "\(linkerBin)"
             },
             "librarian": {
-                "path": "llvm-lib"
+                "path": "\(librarianBin)"
             },
             "swiftCompiler": {
                 "extraCLIOptions": [
@@ -301,6 +325,10 @@ struct SDKBuilder {
     // swiftlint:disable:next function_body_length
     private func installToolset(in output: URL) async throws {
         let toolsetDir = output.appendingPathComponent("toolset")
+        #if os(Windows)
+        try installWindowsToolset(in: toolsetDir)
+        return
+        #else
         let url = URL(string: """
         https://github.com/xtool-org/darwin-tools-linux-llvm/releases/download/\
         v\(Self.darwinToolsVersion)/toolset-\(arch.rawValue).tar.gz
@@ -415,7 +443,151 @@ struct SDKBuilder {
         // set -x
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ld64.path)
         try installBitcodeStripShim(in: toolsetDir)
+        #endif
     }
+
+    #if os(Windows)
+    private static func findWindowsFile(
+        names: [String],
+        envVars: [String],
+        extraDirs: [String] = [],
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL? {
+        for key in envVars {
+            if let v = environment[key], !v.isEmpty {
+                let u = URL(fileURLWithPath: v)
+                if FileManager.default.fileExists(atPath: u.path) {
+                    return u
+                }
+            }
+        }
+        var dirs = extraDirs
+        if let pathEnv = environment.first(where: { $0.key.caseInsensitiveCompare("PATH") == .orderedSame })?.value {
+            dirs.append(contentsOf: pathEnv.split(separator: ";").map(String.init))
+        }
+        for dir in dirs where !dir.isEmpty {
+            for name in names {
+                let cand = URL(fileURLWithPath: dir).appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: cand.path) {
+                    return cand
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func writeWindowsPEShim(
+        at destExe: URL,
+        mode: String,
+        target: String?,
+        args: [String] = [],
+        shimSource: URL?
+    ) throws {
+        guard let shimSource else {
+            throw Console.Error("darwinkit-shim.exe not found (set DARWINKIT_SHIM_EXE or put darwinkit-shim.exe on PATH)")
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: destExe.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var lines = ["mode=\(mode)"]
+        if let target {
+            lines.append("target=\(target)")
+        }
+        for a in args {
+            lines.append("arg=\(a)")
+        }
+        let sidecar = destExe.deletingPathExtension().appendingPathExtension("shim")
+        try (lines.joined(separator: "\n") + "\n").write(to: sidecar, atomically: false, encoding: .utf8)
+        if fm.fileExists(atPath: destExe.path) {
+            try fm.removeItem(at: destExe)
+        }
+        try fm.copyItem(at: shimSource, to: destExe)
+    }
+
+    private func installWindowsToolset(in toolsetDir: URL) throws {
+        let fm = FileManager.default
+        let binDir = toolsetDir.appendingPathComponent("bin")
+        let origDir = binDir.appendingPathComponent("orig")
+        try fm.createDirectory(at: origDir, withIntermediateDirectories: true)
+
+        let env = ProcessInfo.processInfo.environment
+        // CRITICAL: Pick LLVM's Mach-O-capable ld64.lld.exe (never Swift's bundled stub ld64.lld.exe!).
+        var llvmDirs: [String] = []
+        if let explicitDir = env["DARWINKIT_LLVM_BIN"], !explicitDir.isEmpty {
+            llvmDirs.append(explicitDir)
+        }
+        llvmDirs.append(#"C:\Program Files\LLVM\bin"#)
+        guard let ld64Src = Self.findWindowsFile(
+            names: ["ld64.lld.exe"],
+            envVars: ["DARWINKIT_LD64_LLD"],
+            extraDirs: llvmDirs,
+            environment: env
+        ) else {
+            throw Console.Error("Mach-O capable LLVM ld64.lld.exe not found (install LLVM or set DARWINKIT_LLVM_BIN)")
+        }
+        let origLD64 = origDir.appendingPathComponent("ld64.lld.exe")
+        if fm.fileExists(atPath: origLD64.path) { try fm.removeItem(at: origLD64) }
+        try fm.copyItem(at: ld64Src, to: origLD64)
+
+        let pkgtoolsSrc = Self.findWindowsFile(
+            names: ["darwinkit-pkgtools.exe", "libtool.exe"],
+            envVars: ["DARWINKIT_PKGTOOLS_EXE", "DARWINKIT_LIBTOOL"],
+            environment: env
+        )
+        let llvmLibDst = binDir.appendingPathComponent("llvm-lib.exe")
+        if let pkgtoolsSrc {
+            if fm.fileExists(atPath: llvmLibDst.path) { try fm.removeItem(at: llvmLibDst) }
+            try fm.copyItem(at: pkgtoolsSrc, to: llvmLibDst)
+            let libtoolDst = binDir.appendingPathComponent("libtool.exe")
+            if fm.fileExists(atPath: libtoolDst.path) { try fm.removeItem(at: libtoolDst) }
+            try fm.copyItem(at: pkgtoolsSrc, to: libtoolDst)
+        } else if let arSrc = Self.findWindowsFile(names: ["llvm-ar.exe"], envVars: ["DARWINKIT_LLVM_AR"], extraDirs: llvmDirs, environment: env) {
+            if fm.fileExists(atPath: llvmLibDst.path) { try fm.removeItem(at: llvmLibDst) }
+            try fm.copyItem(at: arSrc, to: llvmLibDst)
+        }
+
+        if let dsymSrc = Self.findWindowsFile(names: ["dsymutil.exe"], envVars: ["DARWINKIT_DSYMUTIL"], environment: env) {
+            let dsymDst = binDir.appendingPathComponent("dsymutil.exe")
+            if fm.fileExists(atPath: dsymDst.path) { try fm.removeItem(at: dsymDst) }
+            try fm.copyItem(at: dsymSrc, to: dsymDst)
+        }
+
+        let shimSrc = Self.findWindowsFile(names: ["darwinkit-shim.exe"], envVars: ["DARWINKIT_SHIM_EXE"], environment: env)
+        let clangSrc = Self.findWindowsFile(names: ["clang.exe"], envVars: ["DARWINKIT_CLANG"], extraDirs: llvmDirs, environment: env)
+        if shimSrc != nil {
+            try Self.writeWindowsPEShim(
+                at: binDir.appendingPathComponent("ld64.lld.exe"),
+                mode: "ld64_lld",
+                target: #"orig\ld64.lld.exe"#,
+                shimSource: shimSrc
+            )
+            if let clangSrc {
+                let clangPath = clangSrc.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                    ?? Self.normalizeWinPath(clangSrc.path)
+                try Self.writeWindowsPEShim(
+                    at: binDir.appendingPathComponent("clang-darwin.exe"),
+                    mode: "clang_darwin",
+                    target: clangPath,
+                    shimSource: shimSrc
+                )
+            }
+            try Self.writeWindowsPEShim(
+                at: binDir.appendingPathComponent("bitcode_strip.exe"),
+                mode: "bitcode_strip",
+                target: nil,
+                shimSource: shimSrc
+            )
+            try Self.writeWindowsPEShim(
+                at: binDir.appendingPathComponent("codesign.exe"),
+                mode: "noop",
+                target: nil,
+                shimSource: shimSrc
+            )
+        } else {
+            // Direct copy fallback if darwinkit-shim.exe is absent (e.g., standalone unit tests).
+            try fm.copyItem(at: origLD64, to: binDir.appendingPathComponent("ld64.lld.exe"))
+        }
+    }
+    #endif
 
     /// Provides a Mach-O pass-through `bitcode_strip` in `toolset/bin` so Swift Build's
     /// `CopySwiftLibs` succeeds if `STRIP_BITCODE_FROM_COPIED_FILES` is explicitly enabled
@@ -423,6 +595,14 @@ struct SDKBuilder {
     private func installBitcodeStripShim(in toolsetDir: URL) throws {
         let binDir = toolsetDir.appending(path: "bin")
         try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        #if os(Windows)
+        let shim = binDir.appendingPathComponent("bitcode_strip.exe")
+        guard !FileManager.default.fileExists(atPath: shim.path) else { return }
+        if let shimSrc = Self.findWindowsFile(names: ["darwinkit-shim.exe"], envVars: ["DARWINKIT_SHIM_EXE"]) {
+            try Self.writeWindowsPEShim(at: shim, mode: "bitcode_strip", target: nil, shimSource: shimSrc)
+        }
+        return
+        #else
         let shim = binDir.appending(path: "bitcode_strip")
         guard !FileManager.default.fileExists(atPath: shim.path) else { return }
         try """
@@ -453,9 +633,18 @@ struct SDKBuilder {
         exec cp -f "$input" "$output"
         """.write(to: shim, atomically: false, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shim.path)
+        #endif
     }
 
     private func installMacros(in output: URL) async throws {
+        #if os(Windows)
+        // Upstream OpenAppleMacrosServer releases are Linux ELF binaries; skip unless a Windows override is supplied.
+        let winPluginsDir = output.appendingPathComponent("OpenAppleMacrosPlugins")
+        try FileManager.default.createDirectory(at: winPluginsDir, withIntermediateDirectories: true)
+        guard ProcessInfo.processInfo.environment["XTL_OAM_TARBALL"] != nil else {
+            return
+        }
+        #endif
         let url = URL(string: """
         https://github.com/ios-linux/OpenAppleMacros/releases/download/\
         v\(Self.oamVersion)/OpenAppleMacrosServer-\(arch.rawValue).tar.gz
@@ -482,7 +671,7 @@ struct SDKBuilder {
         try FileManager.default.removeItem(at: macrosDir)
 
         let pluginsDir = output.appendingPathComponent("OpenAppleMacrosPlugins")
-        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: pluginsDir, withIntermediateDirectories: true)
         // create a lib*.so file for each macro 'library' that we support.
         // the files are stubs (empty) because we just need them to convince swiftc that
         // yes we can handle said modules. the actual logic lives in the OpenAppleMacros
@@ -492,6 +681,71 @@ struct SDKBuilder {
             try Data().write(to: target)
         }
     }
+
+    private static func normalizeWinPath(_ raw: String) -> String {
+        var s = raw
+        if s.count >= 3 && s.first == "/" {
+            let idx1 = s.index(after: s.startIndex)
+            let idx2 = s.index(after: idx1)
+            if s[idx2] == ":" {
+                s = String(s[idx1...])
+            }
+        }
+        return s.replacingOccurrences(of: "/", with: "\\")
+    }
+
+    private static func createSafeSymlink(at linkPath: String, target: String, isDirectory: Bool) throws {
+        #if os(Windows)
+        let fm = FileManager.default
+        let winLink = Self.normalizeWinPath(linkPath)
+        let winTarget = target.replacingOccurrences(of: "/", with: "\\")
+        let parentDir = URL(fileURLWithPath: winLink).deletingLastPathComponent()
+        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+        var flags: DWORD = DWORD(SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)
+        if isDirectory {
+            flags |= DWORD(SYMBOLIC_LINK_FLAG_DIRECTORY)
+        }
+        let ok = winLink.withCString(encodedAs: UTF16.self) { lPtr in
+            winTarget.withCString(encodedAs: UTF16.self) { tPtr in
+                CreateSymbolicLinkW(lPtr, tPtr, flags) != 0
+            }
+        }
+        if ok { return }
+        // Non-Developer-Mode fallback: copy file or create NTFS directory junction when target exists.
+        let resolved = parentDir.appendingPathComponent(target.replacingOccurrences(of: "\\", with: "/")).standardizedFileURL
+        let resolvedWin = Self.normalizeWinPath(resolved.path)
+        if isDirectory && fm.fileExists(atPath: resolved.path) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "C:\\Windows\\System32\\cmd.exe")
+            p.arguments = ["/c", "mklink", "/J", winLink, resolvedWin]
+            p.standardOutput = Pipe()
+            p.standardError = Pipe()
+            try p.run()
+            p.waitUntilExit()
+            if p.terminationStatus == 0 { return }
+        } else if !isDirectory && fm.fileExists(atPath: resolved.path) {
+            try fm.copyItem(at: resolved, to: URL(fileURLWithPath: winLink))
+            return
+        }
+        throw Console.Error("Failed to create Windows symlink \(winLink) -> \(winTarget) (Win32 error \(GetLastError()))")
+        #else
+        try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: target)
+        #endif
+    }
+
+    #if os(Windows)
+    private static func isWindowsReparsePoint(_ url: URL) -> Bool {
+        let winPath = url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? Self.normalizeWinPath(url.path)
+        let attrs = winPath.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) != 0
+    }
+
+    private static func isWindowsDirectory(_ url: URL) -> Bool {
+        let winPath = url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? Self.normalizeWinPath(url.path)
+        let attrs = winPath.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0
+    }
+    #endif
 
     private static let expectedXcodeChildren = ["Info.plist", "version.plist", "Developer"]
 
@@ -578,11 +832,14 @@ struct SDKBuilder {
 
         var toDoDirs: [String] = ["Contents/Developer"]
         var count = 0
+        #if os(Windows)
+        var pendingSymlinks: [(src: URL, dst: URL, target: String)] = []
+        #endif
         while let next = toDoDirs.popLast() {
             try Task.checkCancellation()
 
             let url = appDir.appendingPathComponent(next)
-            let contents = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey])
+            let contents = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
             for child in contents {
                 let path = "\(next)/\(child.lastPathComponent)"
                 guard Self.isWanted(path[...]) else { continue }
@@ -603,9 +860,21 @@ struct SDKBuilder {
                 guard !insideDeveloper.isEmpty else { continue }
                 let dest = dev.appendingPathComponent(String(insideDeveloper))
 
-                if try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
+                #if os(Windows)
+                if Self.isWindowsReparsePoint(child) {
+                    if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: child.path) {
+                        pendingSymlinks.append((src: child, dst: dest, target: target))
+                        continue
+                    }
+                }
+                let childIsDir = Self.isWindowsDirectory(child)
+                #else
+                let childIsDir = (try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true)
+                #endif
+
+                if childIsDir {
                     toDoDirs.append(path)
-                    try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: false)
+                    try FileManager.default.createDirectory(at: dest, withIntermediateDirectories: true)
                 } else if mode.usesHardLinks {
                     // Installed SDKs retain Xcode.app developer dir, so avoid storing their developer files twice.
                     try FileManager.default.linkItem(at: child, to: dest)
@@ -615,6 +884,30 @@ struct SDKBuilder {
                 }
             }
         }
+
+        #if os(Windows)
+        // Create deferred symlinks in two passes after all real directories exist so Windows
+        // directory symlinks receive SYMBOLIC_LINK_FLAG_DIRECTORY cleanly (including chained links
+        // such as Headers -> Versions/Current/Headers where Current -> A).
+        var remaining = pendingSymlinks
+        for pass in 0..<2 {
+            var nextPass: [(src: URL, dst: URL, target: String)] = []
+            for item in remaining {
+                let normTarget = item.target.replacingOccurrences(of: "\\", with: "/")
+                let resolvedInDest = item.dst.deletingLastPathComponent().appendingPathComponent(normTarget)
+                let resolvedInSrc = item.src.deletingLastPathComponent().appendingPathComponent(normTarget)
+                let destExists = FileManager.default.fileExists(atPath: resolvedInDest.path)
+                if pass == 0 && !destExists {
+                    nextPass.append(item)
+                    continue
+                }
+                let isDir = Self.isWindowsDirectory(resolvedInDest) || Self.isWindowsDirectory(resolvedInSrc)
+                try Self.createSafeSymlink(at: item.dst.path, target: normTarget, isDirectory: isDir)
+            }
+            remaining = nextPass
+            if remaining.isEmpty { break }
+        }
+        #endif
 
         if wanted != nil {
             // otherwise the last log might say 99%
@@ -834,10 +1127,7 @@ struct SDKBuilder {
             if isWatch && !FileManager.default.fileExists(atPath: absTarget) { continue }
             guard !FileManager.default.fileExists(atPath: linkPath) &&
                 (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil else { continue }
-            try FileManager.default.createSymbolicLink(
-                atPath: linkPath,
-                withDestinationPath: "\(lib)/\(relTarget)"
-            )
+            try Self.createSafeSymlink(at: linkPath, target: "\(lib)/\(relTarget)", isDirectory: true)
         }
 
         // Symlink additional Developer/Library/Frameworks (such as Swift Testing cross-import
@@ -848,10 +1138,7 @@ struct SDKBuilder {
                 let linkPath = "\(fwk)/\(entry)"
                 if !FileManager.default.fileExists(atPath: linkPath) &&
                     (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil {
-                    try FileManager.default.createSymbolicLink(
-                        atPath: linkPath,
-                        withDestinationPath: "\(lib)/Frameworks/\(entry)"
-                    )
+                    try Self.createSafeSymlink(at: linkPath, target: "\(lib)/Frameworks/\(entry)", isDirectory: true)
                 }
             }
         }
@@ -861,10 +1148,7 @@ struct SDKBuilder {
                 let linkPath = "\(fwk)/\(entry)"
                 if !FileManager.default.fileExists(atPath: linkPath) &&
                     (try? FileManager.default.attributesOfItem(atPath: linkPath)) == nil {
-                    try FileManager.default.createSymbolicLink(
-                        atPath: linkPath,
-                        withDestinationPath: "\(lib)/PrivateFrameworks/\(entry)"
-                    )
+                    try Self.createSafeSymlink(at: linkPath, target: "\(lib)/PrivateFrameworks/\(entry)", isDirectory: true)
                 }
             }
         }
@@ -874,15 +1158,18 @@ struct SDKBuilder {
          */
 
         let bin = platformDir.appendingPathComponent("Developer/usr/bin")
-        let pluginServer = bin.appendingPathComponent("swift-plugin-server")
         try? FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        #if !os(Windows)
+        let pluginServer = bin.appendingPathComponent("swift-plugin-server")
         try? FileManager.default.removeItem(at: pluginServer)
         try FileManager.default.createSymbolicLink(
             atPath: pluginServer.path,
             withDestinationPath: "../../../../../../OpenAppleMacrosServer"
         )
+        #endif
         try Self.installPlatformResourceToolShims(in: bin)
 
+        #if !os(Windows)
         let hostDir = platformDir.appendingPathComponent("Developer/usr/lib/swift/host")
         let pluginsDir = hostDir.appendingPathComponent("plugins")
 
@@ -892,6 +1179,7 @@ struct SDKBuilder {
             atPath: pluginsDir.path,
             withDestinationPath: "../../../../../../../../OpenAppleMacrosPlugins"
         )
+        #endif
     }
 
     /// Installs executable forwarding shims for Apple resource compilers in the platform's
@@ -902,6 +1190,32 @@ struct SDKBuilder {
         in bin: URL,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws {
+        #if os(Windows)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        let shimSrc = Self.findWindowsFile(names: ["darwinkit-shim.exe"], envVars: ["DARWINKIT_SHIM_EXE"], environment: environment)
+        let actoolSrc = Self.findWindowsFile(names: ["actool.exe"], envVars: ["XTOOL_ACTOOL", "ACTOOL_BIN"], environment: environment)
+        let x86simSrc = Self.findWindowsFile(names: ["x86sim.exe"], envVars: ["X86SIM_BIN"], environment: environment)
+        if let shimSrc, let actoolSrc {
+            try Self.writeWindowsPEShim(
+                at: bin.appendingPathComponent("actool.exe"),
+                mode: "passthrough",
+                target: actoolSrc.path,
+                shimSource: shimSrc
+            )
+        }
+        if let shimSrc, let x86simSrc {
+            for sub in ["ibtool", "momc", "xcstringstool", "metal", "metallib"] {
+                try Self.writeWindowsPEShim(
+                    at: bin.appendingPathComponent("\(sub).exe"),
+                    mode: "passthrough",
+                    target: x86simSrc.path,
+                    args: ["tool", sub],
+                    shimSource: shimSrc
+                )
+            }
+        }
+        return
+        #else
         let bakedActool = resolveHostExecutable(
             named: "actool",
             envVars: ["XTOOL_ACTOOL", "ACTOOL_BIN"],
@@ -966,6 +1280,7 @@ struct SDKBuilder {
             try body.write(to: dest, atomically: false, encoding: .utf8)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
         }
+        #endif
     }
 
     private static func resolveHostExecutable(
@@ -982,7 +1297,7 @@ struct SDKBuilder {
             }
         }
         var searchDirs: [String] = []
-        if let pathEnv = environment["PATH"] {
+        if let pathEnv = environment.first(where: { $0.key.caseInsensitiveCompare("PATH") == .orderedSame })?.value {
             searchDirs.append(contentsOf: pathEnv.split(separator: ":").map(String.init))
         }
         if let home = environment["HOME"], !home.isEmpty {
@@ -1150,10 +1465,22 @@ struct SDKBuilder {
         var defaultProperties = (plist["DefaultProperties"] as? [String: Any]) ?? [:]
         defaultProperties["SWIFT_RESOURCE_DIR"] = "$(PLATFORM_DIR)/../../Toolchains/XcodeDefault.xctoolchain/usr/lib/swift"
         defaultProperties["CLANG_RESOURCE_DIR"] = "$(SWIFT_RESOURCE_DIR)/clang"
+        #if os(Windows)
+        // On Windows, Swift's toolchain bin dir contains a stub ld64.lld.exe without iOS Mach-O
+        // support, and clang searches its own directory before PATH for -fuse-ld=lld. Use
+        // ALTERNATE_LINKER_PATH (--ld-path=...) so SwiftBuild invokes our Mach-O ld64.lld.exe shim
+        // directly, and point CODESIGN/LIBTOOL to our native PE64 shims.
+        defaultProperties["ALTERNATE_LINKER_PATH"] = "$(PLATFORM_DIR)/../../../toolset/bin/ld64.lld.exe"
+        defaultProperties["CODESIGN"] = "$(PLATFORM_DIR)/../../../toolset/bin/codesign.exe"
+        defaultProperties["LIBTOOL"] = "$(PLATFORM_DIR)/../../../toolset/bin/llvm-lib.exe"
+        defaultProperties["AR"] = "$(PLATFORM_DIR)/../../../toolset/bin/llvm-lib.exe"
+        defaultProperties["CODE_SIGNING_ALLOWED"] = "NO"
+        #else
         defaultProperties["ALTERNATE_LINKER"] = "lld"
         // stub out codesign as /bin/true (SwiftBuild often emits CodeSign tasks, e.g. when
         // building for sim). we sign post-build.
         defaultProperties["CODESIGN"] = "true"
+        #endif
         // Bitcode was removed in Xcode 14+; disabling strip in both CopyFiles and
         // SwiftStdLibTool (`CopySwiftLibs`) avoids failing on Linux SwiftPM `.xctest`
         // bundles with `Passed --strip-bitcode without --strip-bitcode-tool` (#25).
@@ -1202,6 +1529,9 @@ struct SDKBuilder {
     // returns the number of files we actually want to keep,
     // useful for computing progress % during fs traversal
     private func _extractXIP(inputPath: String, outDir: String) async throws -> Int {
+        #if !canImport(libunxip)
+        throw Console.Error("Direct .xip extraction via libunxip is not enabled on Windows; pass a staged Xcode.app directory (e.g., via scripts/apple-inputs/stage-xcode.py).")
+        #else
         let fd = try FileDescriptor.open(inputPath, .readOnly)
         defer { try? fd.close() }
 
@@ -1263,6 +1593,7 @@ struct SDKBuilder {
         d.out.print()
 
         return wanted
+        #endif
     }
 
     private static func isWanted(_ path: Substring) -> Bool {

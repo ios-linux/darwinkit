@@ -19,7 +19,9 @@ extension TerminationStatus {
         if isSuccess { return nil }
         switch self {
         case .exited(let code): return .exited(code)
+        #if !os(Windows)
         case .signaled(let code): return .signaled(code)
+        #endif
         }
     }
 }
@@ -35,6 +37,9 @@ extension PlatformOptions {
     }
 
     public var withGracefulShutDown: Self {
+        #if os(Windows)
+        return self
+        #else
         var copy = self
         copy.teardownSequence = [
             .gracefulShutDown(
@@ -42,6 +47,7 @@ extension PlatformOptions {
             )
         ]
         return copy
+        #endif
     }
 }
 
@@ -67,8 +73,15 @@ extension OutputProtocol where Self == FileDescriptorOutput {
     }
 
     private static func makeXToolOutput(for stream: CommandOutput.Stream) throws -> Self {
+        #if os(Windows)
+        return .fileDescriptor(
+            stream == .stdout ? .standardOutput : .standardError,
+            closeAfterSpawningProcess: false
+        )
+        #else
         let fd = try d.out.makeDescriptor(for: stream)
         return .fileDescriptor(fd, closeAfterSpawningProcess: true)
+        #endif
     }
 }
 #endif

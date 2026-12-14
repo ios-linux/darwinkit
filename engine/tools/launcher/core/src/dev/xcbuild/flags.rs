@@ -164,8 +164,7 @@ impl Build {
             .map(|e| e.path().join(path::basename(p)))
             .collect();
         hits.sort();
-        use std::os::unix::fs::PermissionsExt;
-        hits.into_iter().find(|c| c.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)).map_or(p.to_string(), |c| c.to_string_lossy().into_owned())
+        hits.into_iter().find(|c| crate::platform::is_executable(c)).map_or(p.to_string(), |c| c.to_string_lossy().into_owned())
     }
 
     pub(super) fn swift_flags(&self, s: &Settings, hmaps: &[String], objc_module: Option<&str>) -> Vec<String> {
@@ -236,8 +235,13 @@ impl Build {
 
     pub(super) fn link_flags(&self, s: &Settings) -> Vec<String> {
         let bp = s.get("BUILT_PRODUCTS_DIR");
+        let ld_flag = if self.ld.contains('/') || self.ld.contains('\\') {
+            format!("--ld-path={}", self.ld)
+        } else {
+            format!("-fuse-ld={}", self.ld)
+        };
         let mut f: Vec<String> =
-            vec!["-target".into(), self.triple(s), "-isysroot".into(), self.sdkroot.clone(), format!("-fuse-ld={}", self.ld), "-mlinker-version=1200".into(), format!("-L{bp}"), format!("-F{bp}")];
+            vec!["-target".into(), self.triple(s), "-isysroot".into(), self.sdkroot.clone(), ld_flag, "-mlinker-version=1200".into(), format!("-L{bp}"), format!("-F{bp}")];
         f.extend(self.search(s, "LIBRARY_SEARCH_PATHS", "-L").chunks(2).map(|c| format!("-L{}", c[1])));
         f.extend(self.search(s, "FRAMEWORK_SEARCH_PATHS", "-F").chunks(2).map(|c| format!("-F{}", c[1])));
         // the Swift runtime: the SDK's /usr/lib/swift and the toolchain's compatibility libraries

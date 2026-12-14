@@ -38,7 +38,9 @@ runs:
       shell: bash
       env:
         BUNDLE: ${{ inputs.bundle }}
-      run: python3 qualification/scripts/setup/public-tool-inputs.py "$BUNDLE"
+      run: |
+        PY=$(command -v python3 || command -v python)
+        "$PY" qualification/scripts/setup/public-tool-inputs.py "$BUNDLE"
     - name: Save verified public download bundle
       if: inputs.publish == 'true' && steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4

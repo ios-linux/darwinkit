@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -133,16 +134,69 @@ def validate_release_pin(root: Path) -> list[str]:
         for what, val in (("tag", tag), ("AppImage", name), ("SHA-256", sha)):
             if val not in text:
                 errors.append(f"{doc}: does not state the pinned darwinkit {what} {val}")
+    win_name = str(ins.get("darwinkit_windows_zip_name", {}).get("default", ""))
+    win_sha = str(ins.get("darwinkit_windows_sha256", {}).get("default", ""))
+    sim_name = str(ins.get("darwinkit_simrootfs_name", {}).get("default", ""))
+    sim_sha = str(ins.get("darwinkit_simrootfs_sha256", {}).get("default", ""))
+    if win_sha:
+        if not re.fullmatch(r"darwinkit-[0-9A-Za-z.+\-]+-windows-x86_64\.zip", win_name):
+            errors.append(f"setup-toolchain darwinkit_windows_zip_name is malformed: {win_name!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", win_sha):
+            errors.append(f"setup-toolchain darwinkit_windows_sha256 is not a SHA-256: {win_sha!r}")
+        else:
+            for mf in ("scripts/install.ps1", "packaging/winget/ios-linux.darwinkit.yaml", "packaging/scoop/darwinkit.json"):
+                mfp = root / mf
+                if mfp.is_file():
+                    mtext = mfp.read_text(encoding="utf-8")
+                    if tag.lstrip("v") not in mtext:
+                        errors.append(f"{mf}: does not reference pinned version {tag.lstrip('v')}")
+                    if mf.startswith("packaging/") and win_sha not in mtext:
+                        errors.append(f"{mf}: does not state pinned Windows zip SHA-256 {win_sha}")
+    if sim_sha:
+        if not re.fullmatch(r"darwinkit-simrootfs-[0-9A-Za-z.+\-]+-x86_64\.tar\.zst", sim_name):
+            errors.append(f"setup-toolchain darwinkit_simrootfs_name is malformed: {sim_name!r}")
+        if not re.fullmatch(r"[0-9a-f]{64}", sim_sha):
+            errors.append(f"setup-toolchain darwinkit_simrootfs_sha256 is not a SHA-256: {sim_sha!r}")
+    return errors
+
+
+DEV_BRANCH_GUARD_TOKENS = ("feat/windows-support",)
+
+
+def validate_no_dev_branch_guards_on_main(root: Path, strict_main: bool = False) -> list[str]:
+    """Fail closed if temporary development-branch workflow guards ever target or land on main."""
+    ref = os.environ.get("GITHUB_REF", "")
+    base_ref = os.environ.get("GITHUB_BASE_REF", "")
+    if not (strict_main or ref == "refs/heads/main" or base_ref == "main"):
+        return []
+    errors: list[str] = []
+    for sub in (".github/workflows", ".github/actions", "actions"):
+        base = root / sub
+        if not base.is_dir():
+            continue
+        for fp in sorted(base.rglob("*.yml")) + sorted(base.rglob("*.yaml")):
+            text = fp.read_text(encoding="utf-8", errors="replace")
+            for tok in DEV_BRANCH_GUARD_TOKENS:
+                if tok in text:
+                    errors.append(
+                        f"{fp}: temporary development-branch reference {tok!r} is forbidden on main / PRs targeting main"
+                    )
     return errors
 
 
 def main() -> int:
-    root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".")
+    argv = sys.argv[1:]
+    strict_main = False
+    if "--strict-main-guards" in argv:
+        strict_main = True
+        argv = [a for a in argv if a != "--strict-main-guards"]
+    root = Path(argv[0]) if argv else Path(".")
     errors = []
     errors.extend(validate_skills(root))
     errors.extend(validate_nosdk_manifest(root))
     errors.extend(validate_no_private_ghcr_defaults(root))
     errors.extend(validate_release_pin(root))
+    errors.extend(validate_no_dev_branch_guards_on_main(root, strict_main=strict_main))
     if errors:
         for e in errors:
             print(f"CONTRACT ERROR: {e}", file=sys.stderr)

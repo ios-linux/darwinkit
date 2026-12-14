@@ -2152,14 +2152,14 @@ pub fn compile(ctx: &mut Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
     if scenes.is_empty() {
         refuse!("{path}: no scenes");
     }
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let name = match name.rfind('.') {
         Some(i) if i > 0 && !name[..i].chars().all(|c| c == '.') => &name[..i],
         _ => name,
     };
     let sbc = std::path::Path::new(dir).join(format!("{name}.storyboardc")).to_string_lossy().into_owned();
     std::fs::create_dir_all(&sbc).map_err(|e| Fail::Crash(super::oserror(&e, &sbc)))?;
-    let where_ = path.rsplit('/').next().unwrap_or(path).to_string();
+    let where_ = path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
     // navigation and split controllers hold their child controllers in their own nib
     let mut embedded: OptMap<Option<&str>> = vec![];
     let mut splits: OptMap<Vec<Option<&str>>> = vec![];

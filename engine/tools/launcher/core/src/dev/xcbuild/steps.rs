@@ -126,20 +126,22 @@ pub fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
         let ft = e.file_type()?;
         if ft.is_symlink() {
             let _ = std::fs::remove_file(&d);
-            std::os::unix::fs::symlink(std::fs::read_link(&s)?, &d)?;
+            let target = std::fs::read_link(&s)?;
+            crate::platform::symlink_auto(&target, &d)?;
         } else if ft.is_dir() {
             copy_tree(&s, &d)?;
         } else {
             copy2(&s, &d)?;
         }
     }
+    #[cfg(unix)]
     std::fs::set_permissions(dst, std::fs::metadata(src)?.permissions())?;
     Ok(())
 }
 
 /// A binary plist, keys sorted
 pub fn write_plist(p: &Path, d: plist::Dictionary) -> Result<()> {
-    crate::dev::build::xtool::sorted(plist::Value::Dictionary(d)).to_file_binary(p).with_context(|| p.display().to_string())
+    crate::dev::sorted_plist(plist::Value::Dictionary(d)).to_file_binary(p).with_context(|| p.display().to_string())
 }
 
 fn exit_code(s: std::process::ExitStatus) -> i32 {
@@ -160,7 +162,11 @@ pub fn run(file: &Path) -> Result<i32> {
         }
         Step::Script { script, script_path, shell, env, cwd, inputs, outputs, input_lists, output_lists, stamp, name } => {
             mkdirs(path::dirname(&script_path))?;
-            std::fs::write(&script_path, script)?;
+            #[cfg(windows)]
+            let script_body = script.replace("\r\n", "\n");
+            #[cfg(not(windows))]
+            let script_body = script;
+            std::fs::write(&script_path, script_body)?;
             let mut lines = vec![];
             let mut list = |what: &str, xs: &[String]| {
                 for (i, x) in xs.iter().enumerate() {
@@ -175,11 +181,45 @@ pub fn run(file: &Path) -> Result<i32> {
             for o in &outputs {
                 mkdirs(path::dirname(o))?;
             }
-            // /bin/sh is bash on macOS; scripts written there use bash features
-            let shell =
-                if matches!(shell.as_str(), "/bin/sh" | "sh" | "/bin/bash") { super::super::shims::on_path("bash").map_or("/bin/bash".into(), |p| p.to_string_lossy().into_owned()) } else { shell };
-            let cmd = format!(". {}\n{}\nexec {} {}\n", path::quote(&env.unwrap_or_default()), lines.join("\n"), path::quote(&shell), path::quote(&script_path));
-            let rc = run_cmd(Command::new("bash").args(["-c", &cmd]).current_dir(&cwd))?;
+            // /bin/sh is bash on macOS; scripts written there use bash features.
+            // On Windows, execute through our per-user MSYS2 shadow `posix-root` (Fix #3)
+            // so unmodified Xcode scripts resolve real `/bin/sh`, `/usr/bin/plutil`,
+            // and `/usr/libexec/PlistBuddy` without mutating `C:\Program Files\Git`.
+            #[cfg(unix)]
+            let rc = {
+                let shell = if matches!(shell.as_str(), "/bin/sh" | "sh" | "/bin/bash") {
+                    super::super::shims::on_path("bash").map_or("/bin/bash".into(), |p| p.to_string_lossy().into_owned())
+                } else {
+                    shell
+                };
+                let cmd = format!(". {}\n{}\nexec {} {}\n", path::quote(&env.unwrap_or_default()), lines.join("\n"), path::quote(&shell), path::quote(&script_path));
+                run_cmd(Command::new("bash").args(["-c", &cmd]).current_dir(&cwd))?
+            };
+            #[cfg(windows)]
+            let rc = {
+                let me = crate::dev::tools::exe();
+                let posix = crate::platform::ensure_posix_root(&me)?;
+                let env_msys = crate::platform::to_msys_path(&env.unwrap_or_default());
+                let script_msys = crate::platform::to_msys_path(&script_path);
+                let inner_shell = if matches!(shell.as_str(), "/bin/sh" | "sh" | "/bin/bash") {
+                    "/usr/bin/bash".to_string()
+                } else {
+                    shell
+                };
+                let cmd = format!(
+                    ". {}\nexport PATH=\"/usr/bin:$PATH\"\n{}\nexec {} {}\n",
+                    path::quote(&env_msys),
+                    lines.join("\n"),
+                    path::quote(&inner_shell),
+                    path::quote(&script_msys)
+                );
+                let mut c = Command::new(&posix.bash_exe);
+                c.args(["-c", &cmd])
+                    .current_dir(&cwd)
+                    .env("MSYS2_ARG_CONV_EXCL", "*")
+                    .env("MSYS", "winsymlinks:nativestrict");
+                run_cmd(&mut c)?
+            };
             if rc != 0 {
                 bail!(crate::exit::Exit(rc, format!("error: script phase '{name}' of {} failed (exit {rc})", f.target)));
             }
@@ -215,11 +255,40 @@ pub fn run(file: &Path) -> Result<i32> {
             }
             args.extend(["-wmo", "-c", "-o", &obj, "-emit-module", "-emit-module-path", &module, "-emit-objc-header", "-emit-objc-header-path", &header].map(String::from));
             args.extend(files);
-            let rsp = format!("{obj}.rsp");
-            std::fs::write(&rsp, args.iter().map(|a| path::quote(a)).collect::<Vec<_>>().join("\n"))?;
-            let rc = run_cmd(Command::new(&swiftc).arg(format!("@{rsp}")))?;
+            let total_len: usize = args.iter().map(|a| a.len() + 3).sum();
+            let rc = if cfg!(windows) && total_len < 24_000 {
+                // Pass directly on Windows to avoid swift-driver @rsp quoting/encoding quirks on small invocations.
+                let mut cmd = Command::new(&swiftc);
+                cmd.args(&args).env_remove("SDKROOT");
+                run_cmd(&mut cmd)?
+            } else {
+                let rsp = format!("{obj}.rsp");
+                #[cfg(windows)]
+                let rsp_body = args
+                    .iter()
+                    .map(|a| {
+                        if a.is_empty() || a.contains([' ', '\t', '"', '\'']) {
+                            format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
+                        } else {
+                            a.clone()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                #[cfg(not(windows))]
+                let rsp_body = args.iter().map(|a| path::quote(a)).collect::<Vec<_>>().join("\n");
+                std::fs::write(&rsp, rsp_body)?;
+                let mut cmd = Command::new(&swiftc);
+                cmd.arg(format!("@{rsp}"));
+                #[cfg(windows)]
+                cmd.env_remove("SDKROOT");
+                run_cmd(&mut cmd)?
+            };
             if rc != 0 {
                 return Ok(rc);
+            }
+            if !Path::new(&obj).is_file() {
+                bail!("swiftc exited 0 without producing expected object file: {obj} (compiler={swiftc})");
             }
             if install_header && !public_headers.is_empty() {
                 mkdirs(&public_headers)?;
@@ -230,7 +299,21 @@ pub fn run(file: &Path) -> Result<i32> {
             mkdirs(path::dirname(&out))?;
             let _ = std::fs::remove_file(&out);
             let rsp = format!("{out}.rsp");
-            std::fs::write(&rsp, objs.iter().map(|o| path::quote(o)).collect::<Vec<_>>().join("\n"))?;
+            #[cfg(windows)]
+            let rsp_body = objs
+                .iter()
+                .map(|o| {
+                    if o.is_empty() || o.contains([' ', '\t', '"', '\'']) {
+                        format!("\"{}\"", o.replace('\\', "\\\\").replace('"', "\\\""))
+                    } else {
+                        o.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            #[cfg(not(windows))]
+            let rsp_body = objs.iter().map(|o| path::quote(o)).collect::<Vec<_>>().join("\n");
+            std::fs::write(&rsp, rsp_body)?;
             return run_cmd(Command::new(&ar).args(["crs", "--format=darwin", &out, &format!("@{rsp}")]));
         }
         Step::Link { clang, flags, objs, libs, out, filelist } => {
@@ -249,7 +332,11 @@ pub fn run(file: &Path) -> Result<i32> {
                 }
             }
             args.extend(["-o".into(), out]);
-            return run_cmd(Command::new(&clang).args(args));
+            let mut cmd = Command::new(&clang);
+            cmd.args(args);
+            #[cfg(windows)]
+            cmd.env_remove("SDKROOT");
+            return run_cmd(&mut cmd);
         }
         Step::Resources { files, dest, stamp, sdk, platform_dir, appicon, accent, min, family, partial, ibtool_tmp } => {
             resources(&files, &dest, &sdk, &platform_dir, &appicon, &accent, &min, &family, &partial, &ibtool_tmp)?;
@@ -412,7 +499,7 @@ fn resources(files: &[(String, String, String)], dst: &str, sdk: &str, platform_
         match ext {
             ".xcassets" => catalogs.push(p.clone()),
             ".storyboard" | ".xib" => {
-                let ib = bindir.join("ibtool");
+                let ib = bindir.join(format!("ibtool{}", crate::platform::EXE_SUFFIX));
                 let common = ["--target-device", "iphone", "--target-device", "ipad", "--minimum-deployment-target", min];
                 let (ok, why) = if ext == ".storyboard" {
                     // compile into a scratch directory, then link into the bundle (Xcode's two steps)
@@ -433,7 +520,7 @@ fn resources(files: &[(String, String, String)], dst: &str, sdk: &str, platform_
             }
             ".xcdatamodeld" | ".xcdatamodel" => {
                 let out = path::join(&out_dir, &format!("{stem}{}", if ext == ".xcdatamodeld" { ".momd" } else { ".mom" }));
-                let _ = Command::new(bindir.join("momc")).args([p, &out]).status();
+                let _ = Command::new(bindir.join(format!("momc{}", crate::platform::EXE_SUFFIX))).args([p, &out]).status();
             }
             _ if src.is_dir() => copy_tree(src, &Path::new(&out_dir).join(name))?,
             _ => copy2(src, &Path::new(&out_dir).join(name))?,
@@ -460,7 +547,7 @@ fn resources(files: &[(String, String, String)], dst: &str, sdk: &str, platform_
         };
         cmd.extend(["--target-device".into(), dev.into()]);
     }
-    let actool = bindir.join("actool");
+    let actool = bindir.join(format!("actool{}", crate::platform::EXE_SUFFIX));
     let (mut ok, mut why) = quiet(Command::new(&actool).args(&cmd).args(&catalogs), 200);
     if !ok && !appicon.is_empty() {
         // Xcode warns about an app icon set with empty slots (React Native's template) and goes on

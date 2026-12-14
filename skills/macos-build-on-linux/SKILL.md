@@ -47,3 +47,4 @@ Use this skill whenever building, linking, signing, or packaging macOS Desktop e
 - Complete compiler/linker env table: [`references/darwin-flags-reference.md`](references/darwin-flags-reference.md)
 - Reusable workflow call template: [`templates/macos-build.yml`](templates/macos-build.yml)
 - Rust/Tauri multi-crate native macOS template: [`templates/macos-rust-tauri.yml`](templates/macos-rust-tauri.yml)
+- Windows host (`windows-2025` & Windows 10/11) parity: the same composite actions (`setup-toolchain`, `setup-apple-sdk`, `package-macos`, `notarize-macos`) run natively on `windows-2025` using `darwinkit-pkgtools.exe` (`udif` + TN1150 HFS+ + `BOMStore v1` + `lipo`) and `rcodesign.exe` with NTFS owner-only ACLs (`icacls`) and `if: always()` key scrubbing. See `docs/WINDOWS_ARCHITECTURE.md`.

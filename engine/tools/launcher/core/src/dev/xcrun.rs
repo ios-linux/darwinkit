@@ -17,7 +17,6 @@ use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use serde::Serialize;
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use crate::dev::tools::strings;
@@ -84,12 +83,7 @@ impl Look for Host {
 
 /// `command -v NAME`: a path that is an executable file, or NAME found on PATH
 pub fn command_v(name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let ok = |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if name.contains('/') {
-        return ok(Path::new(name)).then(|| PathBuf::from(name));
-    }
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(name)).find(|p| ok(p))
+    crate::platform::find_on_path(name)
 }
 
 fn log_call(var: &str, args: &[String]) {
@@ -118,8 +112,13 @@ fn platform_of(sdk: &str) -> Option<(&'static str, &'static str)> {
     PLATFORMS.iter().find(|p| sdk.starts_with(p.0)).map(|p| (p.1, p.2))
 }
 
+fn join_slash(base: &Path, rel: &str) -> PathBuf {
+    let b = base.to_string_lossy().replace('\\', "/");
+    PathBuf::from(format!("{}/{}", b.trim_end_matches('/'), rel.trim_start_matches('/')))
+}
+
 fn sdk_path(bundle: &Path, plat: &str) -> PathBuf {
-    bundle.join(format!("Developer/Platforms/{plat}.platform/Developer/SDKs/{plat}.sdk"))
+    join_slash(bundle, &format!("Developer/Platforms/{plat}.platform/Developer/SDKs/{plat}.sdk"))
 }
 
 fn exec_do(d: Do) -> Result<i32> {
@@ -134,15 +133,24 @@ fn exec_do(d: Do) -> Result<i32> {
         }
         Do::Status(c) => Ok(c),
         Do::Exec(p, a) => {
-            let e = Command::new(&p).args(&a).exec();
-            eprintln!("xcrun: {}: {e}", p.display());
-            // (the shell's exec: 2 for a word it takes as an option, 127 for a program it can't run)
-            Ok(if p.to_string_lossy().starts_with('-') { 2 } else { 127 })
+            let mut cmd = Command::new(&p);
+            cmd.args(&a);
+            match crate::platform::exec_replace(&mut cmd) {
+                Ok(rc) => Ok(rc),
+                Err(e) => {
+                    eprintln!("xcrun: {}: {e}", p.display());
+                    // (the shell's exec: 2 for a word it takes as an option, 127 for a program it can't run)
+                    Ok(if p.to_string_lossy().starts_with('-') { 2 } else { 127 })
+                }
+            }
         }
         Do::Xml1(p, a) => {
             let out = Command::new(&p).args(&a).stderr(std::process::Stdio::inherit()).output().with_context(|| p.display().to_string())?;
             use std::io::Write;
+            #[cfg(unix)]
             std::io::stdout().write_all(&super::build::dotnet::xml1(&String::from_utf8_lossy(&out.stdout))?)?;
+            #[cfg(not(unix))]
+            std::io::stdout().write_all(&out.stdout)?;
             Ok(out.status.code().unwrap_or(1))
         }
         Do::Tool(name, a) => {
@@ -160,8 +168,9 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
     let args = strings(argv);
     if args.first().is_some_and(|a| a == "xcresulttool") {
         // Apple's own xcresulttool, from the user's Xcode.xip, run in a booted device
-        let e = Command::new(crate::aot::bin()).arg("xcresulttool").args(&args[1..]).exec();
-        anyhow::bail!("{e}");
+        let mut cmd = Command::new(crate::dev::current_bin());
+        cmd.arg("xcresulttool").args(&args[1..]);
+        return crate::platform::exec_replace(&mut cmd);
     }
     if args.first().is_none_or(|a| a != "simctl") {
         log_call("XCRUN_SHIM_LOG", &args);
@@ -185,7 +194,7 @@ fn general(args: &[String], l: &dyn Look) -> Do {
     let path_of = |sdk: &str| sdk_path(&bundle, platform_of(sdk).map_or("iPhoneOS", |p| p.0));
     // inside a build (Xcode sets SDKROOT to the SDK's path or name) xcrun follows it
     let mut sdk = match l.env("SDKROOT") {
-        Some(r) if r.starts_with('/') => {
+        Some(r) if r.starts_with('/') || r.contains('/') || r.contains('\\') => {
             let b = Path::new(&r).file_name().map(|f| f.to_string_lossy().trim_end_matches(".sdk").to_lowercase()).unwrap_or_default();
             b.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string()
         }
@@ -299,7 +308,10 @@ fn sdk_simulators() -> Result<i32> {
     for s in super::xcodebuild::sdks() {
         if let Some((_, os, dev)) = names.iter().find(|n| n.0 == s.platform) {
             let key = runtime_id(os, &s.sdk_version);
+            #[cfg(unix)]
             let udid = crate::mksimdevice::uuid5_url(format!("x86sim:{key}").as_bytes());
+            #[cfg(not(unix))]
+            let udid = format!("X86SIM-{}", key.replace('.', "-"));
             devices.insert(key, vec![SdkSimulator { name: format!("x86Sim {dev}"), udid, is_available: true, state: "Shutdown" }]);
         }
     }
@@ -352,14 +364,14 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
                 }
             }
             "--show-sdk-path" => return Do::Out(sdk_path(&b, plat(&sdk)).display().to_string(), 0),
-            "--show-sdk-platform-path" => return Do::Out(b.join(format!("Developer/Platforms/{}.platform", plat(&sdk))).display().to_string(), 0),
+            "--show-sdk-platform-path" => return Do::Out(join_slash(&b, &format!("Developer/Platforms/{}.platform", plat(&sdk))).display().to_string(), 0),
             "--show-sdk-version" => return version(plat(&sdk)),
             _ => break,
         }
     }
     let Some((tool, rest)) = args.get(i..).unwrap_or_default().split_first() else { return Do::Err("usage: xcrun [-sdk SDK] tool [args]".into(), 64) };
-    let dev = b.join("Developer/Platforms/iPhoneOS.platform/Developer/usr/bin");
-    let toolset = b.join("toolset/bin");
+    let dev = join_slash(&b, "Developer/Platforms/iPhoneOS.platform/Developer/usr/bin");
+    let toolset = join_slash(&b, "toolset/bin");
     match tool.as_str() {
         "actool" | "ibtool" => {
             // Xcode's ibtool takes the SDK's path; ours knows the platform from --target-device
@@ -373,9 +385,9 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
                 }
             }
             if a.iter().any(|x| x == "xml1") {
-                Do::Xml1(dev.join(tool), a)
+                Do::Xml1(join_slash(&dev, tool), a)
             } else {
-                Do::Exec(dev.join(tool), a)
+                Do::Exec(join_slash(&dev, tool), a)
             }
         }
         "clang" | "clang++" | "cc" | "c++" => {
@@ -406,14 +418,14 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
                 out.splice(0..0, ["-target".to_string(), format!("{}-apple-{os}{ver}{env}", arch.as_deref().unwrap_or("arm64"))]);
             }
             let cc = if matches!(tool.as_str(), "clang++" | "c++") { "clang++" } else { "clang" };
-            let mut a = vec!["-fuse-ld=lld".to_string(), format!("--ld-path={}", toolset.join("ld64.lld").display()), "-Wno-unused-command-line-argument".into()];
+            let mut a = vec!["-fuse-ld=lld".to_string(), format!("--ld-path={}", join_slash(&toolset, "ld64.lld").display()), "-Wno-unused-command-line-argument".into()];
             a.extend(out);
             Do::Exec(cc.into(), a)
         }
         "install_name_tool" | "lipo" | "strip" | "otool" | "nm" | "objdump" | "size" => Do::Exec(format!("llvm-{}", tool.replace('_', "-")).into(), rest.to_vec()),
         "libtool" => Do::Exec("llvm-libtool-darwin".into(), rest.to_vec()),
-        "dsymutil" => Do::Exec(toolset.join("dsymutil"), rest.to_vec()),
-        "ld" => Do::Exec(toolset.join("ld64.lld"), rest.to_vec()),
+        "dsymutil" => Do::Exec(join_slash(&toolset, "dsymutil"), rest.to_vec()),
+        "ld" => Do::Exec(join_slash(&toolset, "ld64.lld"), rest.to_vec()),
         "codesign" | "derq" => Do::Tool(if tool == "derq" { "derq" } else { "codesign" }, rest.to_vec()),
         "mdimport" => Do::Status(0),
         "simctl" if rest.first().is_some_and(|r| r == "list") => {
@@ -432,7 +444,7 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
             }
         }
         "simctl" => Do::Err(format!("xcrun (linux): simctl {}: use x86sim (install, launch)", rest.join(" ")), 72),
-        "momc" | "xcstringstool" => Do::Exec(dev.join(tool), rest.to_vec()),
+        "momc" | "xcstringstool" => Do::Exec(join_slash(&dev, tool), rest.to_vec()),
         t => Do::Err(format!("xcrun (linux): no {t}"), 72),
     }
 }
@@ -484,11 +496,14 @@ fn simctl(args: &[String]) -> Result<i32> {
     }
     let what = args.get(1).copied().unwrap_or("");
     // (name, folder, model, os, version): `x86sim device list`'s rows with a one-word name
+    #[cfg(unix)]
     let ps: Vec<[String; 5]> = crate::devices::list()
         .into_iter()
         .filter(|[_, _, screen, _, ver, name]| !name.is_empty() && !name.contains(char::is_whitespace) && ver != "?" && screen.split_once('x').is_some_and(|(w, h)| !w.is_empty() && !h.is_empty()))
         .map(|[d, model, _, plat, ver, name]| [name, d, model, plat, ver])
         .collect();
+    #[cfg(not(unix))]
+    let ps: Vec<[String; 5]> = Vec::new();
     let mut runtimes: Vec<(String, String)> = ps.iter().map(|p| (p[3].clone(), p[4].clone())).collect();
     runtimes.sort();
     runtimes.dedup();

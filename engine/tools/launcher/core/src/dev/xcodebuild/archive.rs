@@ -1,6 +1,9 @@
 //! archive, -exportArchive, -create-xcframework, and what the Darwin SDK bundle answers (-version, -showsdks).
 use super::args::{glob, sim_platform};
+#[cfg(unix)]
 use super::{die, out, py_json, say, sweetpad, Ctx};
+#[cfg(not(unix))]
+use super::{die, out, py_json, sweetpad};
 use anyhow::{Context, Result};
 use plist::{Dictionary, Value};
 use serde_json::json;
@@ -38,7 +41,9 @@ pub fn sdk_version(sdk: &str) -> String {
             )
         })
         .unwrap_or_default();
-    vs.into_iter().max_by_key(|v| crate::devices::vkey(v)).unwrap_or_else(|| xcode_version().0)
+    vs.into_iter()
+        .max_by_key(|v| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>())
+        .unwrap_or_else(|| xcode_version().0)
 }
 
 #[derive(serde::Serialize, Clone)]
@@ -122,21 +127,38 @@ pub fn version_and_sdks() -> String {
 
 // ------------------------------------------------------------------------------------------------ archive / export
 
+#[cfg(unix)]
 fn rmtree(p: &Path) {
     let _ = std::fs::remove_dir_all(p);
 }
 
 /// `cp -a SRC DST` (shutil.copytree with links kept; DST/. merges into an existing folder)
 fn copy_tree(src: &Path, dst: &Path, merge: bool) -> Result<()> {
-    let s = if merge { src.join(".") } else { src.to_path_buf() };
-    if merge {
-        std::fs::create_dir_all(dst)?;
+    #[cfg(unix)]
+    {
+        let s = if merge { src.join(".") } else { src.to_path_buf() };
+        if merge {
+            std::fs::create_dir_all(dst)?;
+        }
+        let ok = Command::new("cp").arg("-a").arg(&s).arg(dst).status()?.success();
+        anyhow::ensure!(ok, "copying {} to {}", src.display(), dst.display());
+        Ok(())
     }
-    let ok = Command::new("cp").arg("-a").arg(&s).arg(dst).status()?.success();
-    anyhow::ensure!(ok, "copying {} to {}", src.display(), dst.display());
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        let _ = merge;
+        if src.is_dir() {
+            crate::dev::xcbuild::steps::copy_tree(src, dst)
+        } else {
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            crate::dev::xcbuild::steps::copy2(src, dst)
+        }
+    }
 }
 
+#[cfg(unix)]
 pub fn archive(x: &mut Ctx) -> Result<i32> {
     let Some(p) = x.a.opt("-archivePath").map(String::from) else { return die("archive needs -archivePath", 64) };
     let path = PathBuf::from(if p.ends_with(".xcarchive") { p } else { format!("{p}.xcarchive") });
@@ -174,6 +196,7 @@ pub fn archive(x: &mut Ctx) -> Result<i32> {
 /// A non-app archive as Xcode lays it out: the .xcarchive (its Products only when SKIP_INSTALL is not YES) and
 /// DerivedData's ArchiveIntermediates/<scheme>/BuildProductsPath/<config>-<sdk>, where Carthage and other tools pick
 /// the built frameworks up
+#[cfg(unix)]
 fn framework_archive(x: &Ctx, path: &Path) -> Result<bool> {
     let Some(derived) = x.a.opt("-derivedDataPath") else { return Ok(false) };
     let derived = std::path::absolute(derived)?;
@@ -214,6 +237,7 @@ fn framework_archive(x: &Ctx, path: &Path) -> Result<bool> {
     Ok(true)
 }
 
+#[cfg(unix)]
 pub fn export(x: &Ctx) -> Result<i32> {
     let (Some(arc), Some(dest)) = (x.a.opt("-archivePath"), x.a.opt("-exportPath")) else { return die("-exportArchive needs -archivePath and -exportPath", 64) };
     let mut c = Command::new(sweetpad::sweetpad()?);
@@ -372,7 +396,13 @@ pub fn create_xcframework(argv: &[String]) -> Result<i32> {
     }
     libs.sort_by(|a, b| a["LibraryIdentifier"].as_str().cmp(&b["LibraryIdentifier"].as_str()));
     let info = json!({"AvailableLibraries": libs, "CFBundlePackageType": "XFWK", "XCFrameworkFormatVersion": "1.0"});
+    #[cfg(unix)]
     super::xctestrun::write_json(&out_path.join("Info.plist"), &info).context("Info.plist")?;
+    #[cfg(not(unix))]
+    {
+        let v: Value = serde_json::from_value(info).context("Info.plist")?;
+        crate::dev::sorted_plist(v).to_file_xml(&out_path.join("Info.plist")).context("Info.plist")?;
+    }
     out(&format!("xcframework successfully written out to: {}", out_path.display()));
     Ok(0)
 }

@@ -20,6 +20,8 @@ pub struct Gpu {
     pub uuid: String,
     /// above metal2vulkan-runtime's floor
     pub usable: bool,
+    /// human-readable reason when below floor (empty when usable)
+    pub floor_error: String,
 }
 
 impl Gpu {
@@ -31,18 +33,34 @@ impl Gpu {
         format!("{},{}", self.uuid, self.pci())
     }
     fn json(&self, auto: bool) -> String {
-        format!(
-            "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{}}}",
-            self.index,
-            json_str(&self.id()),
-            json_str(&self.uuid),
-            json_str(&self.pci()),
-            json_str(&self.name),
-            json_str(self.kind),
-            json_str(&self.driver),
-            self.usable,
-            auto
-        )
+        if self.floor_error.is_empty() {
+            format!(
+                "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{}}}",
+                self.index,
+                json_str(&self.id()),
+                json_str(&self.uuid),
+                json_str(&self.pci()),
+                json_str(&self.name),
+                json_str(self.kind),
+                json_str(&self.driver),
+                self.usable,
+                auto
+            )
+        } else {
+            format!(
+                "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{},\"floor_error\":{}}}",
+                self.index,
+                json_str(&self.id()),
+                json_str(&self.uuid),
+                json_str(&self.pci()),
+                json_str(&self.name),
+                json_str(self.kind),
+                json_str(&self.driver),
+                self.usable,
+                auto,
+                json_str(&self.floor_error)
+            )
+        }
     }
 }
 
@@ -88,18 +106,35 @@ fn bundled_dir() -> Option<std::path::PathBuf> {
     d.join("lvp_icd.json").exists().then_some(d)
 }
 
-/// $XDG_DATA_HOME, else ~/.local/share
+/// $XDG_DATA_HOME, else ~/.local/share (or %LOCALAPPDATA%\darwinkit on Windows)
 fn data_home() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share")))
+    #[cfg(unix)]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".local/share")))
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("DARWINKIT_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join("darwinkit")))
+    }
 }
 
 /// Whether a lavapipe is installed where the Vulkan loader looks by itself (the distribution's package)
+#[cfg(unix)]
 fn system_lavapipe() -> bool {
     let mut dirs: Vec<std::path::PathBuf> = ["/usr/share/vulkan/icd.d", "/usr/local/share/vulkan/icd.d", "/etc/vulkan/icd.d"].iter().map(Into::into).collect();
     if let Some(d) = data_home() {
         dirs.push(d.join("vulkan/icd.d"));
     }
     dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().any(|e| e.file_name().to_string_lossy().starts_with("lvp_icd"))
+}
+
+#[cfg(windows)]
+fn system_lavapipe() -> bool {
+    false
 }
 
 /// A software Vulkan driver's manifest to add to the loader's search: MTLVK_LAVAPIPE_ICD, else
@@ -112,6 +147,10 @@ fn lavapipe_icd() -> Option<String> {
     if let Some(p) = data_home().map(|d| d.join("x86sim/lavapipe/lvp_icd.json")).filter(|p| p.exists()) {
         return Some(p.to_string_lossy().into_owned());
     }
+    #[cfg(windows)]
+    if let Some(p) = data_home().map(|d| d.join("lavapipe/lvp_icd.json")).filter(|p| p.exists()) {
+        return Some(p.to_string_lossy().into_owned());
+    }
     if system_lavapipe() {
         return None;
     }
@@ -120,6 +159,7 @@ fn lavapipe_icd() -> Option<String> {
 
 /// A host with no Vulkan loader at all (a server, a container): load the copy beside the bundled lavapipe, so the
 /// runtime's own dlopen of "libvulkan.so.1" finds it loaded (glibc matches a loaded library by its soname)
+#[cfg(unix)]
 fn ensure_loader() {
     // SAFETY: dlopen of a library by name; the handle is kept for the life of the process (never closed)
     unsafe {
@@ -134,6 +174,28 @@ fn ensure_loader() {
     }
 }
 
+#[cfg(windows)]
+fn ensure_loader() {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> isize;
+    }
+    let to_wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
+    // SAFETY: LoadLibraryW loads system vulkan-1.dll (NVIDIA/AMD/Intel) or bundled fallback using UTF-16 paths.
+    unsafe {
+        let sys = to_wide(std::ffi::OsStr::new("vulkan-1.dll"));
+        if LoadLibraryW(sys.as_ptr()) != 0 {
+            return;
+        }
+        let Some(lib) = bundled_dir().map(|d| d.join("vulkan-1.dll")).filter(|p| p.exists()) else { return };
+        let wide = to_wide(lib.as_os_str());
+        if LoadLibraryW(wide.as_ptr()) == 0 {
+            eprintln!("mtlvk: no Vulkan loader on this computer, and {} did not load", lib.display());
+        }
+    }
+}
+
 /// Before the Vulkan instance: let the loader also find a lavapipe that is not installed system-wide, when the list
 /// or a CPU device is wanted (a GPU choice does not load it)
 pub fn prepare_loader(listing: bool) {
@@ -142,10 +204,11 @@ pub fn prepare_loader(listing: bool) {
     }
     ensure_loader();
     let Some(icd) = lavapipe_icd() else { return };
+    let sep = if cfg!(windows) { ';' } else { ':' };
     let mut v = std::env::var("VK_ADD_DRIVER_FILES").unwrap_or_default();
-    if !v.split(':').any(|p| p == icd) {
+    if !v.split(sep).any(|p| p == icd) {
         if !v.is_empty() {
-            v.push(':');
+            v.push(sep);
         }
         v.push_str(&icd);
         // main's first steps, before any other thread starts
@@ -175,6 +238,11 @@ pub fn describe(instance: &ash::Instance, physical: &[PhysicalDevice]) -> Vec<Gp
             };
             let s = |c: Result<&std::ffi::CStr, _>| c.map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
             let (dn, di) = (s(driver.driver_name_as_c_str()), s(driver.driver_info_as_c_str()));
+            let check_res = p.check();
+            let (usable, floor_error) = match check_res {
+                Ok(_) => (true, String::new()),
+                Err(e) => (false, format!("{e:?}")),
+            };
             Gpu {
                 index,
                 name: s(pr.device_name_as_c_str()),
@@ -183,7 +251,8 @@ pub fn describe(instance: &ash::Instance, physical: &[PhysicalDevice]) -> Vec<Gp
                 kind,
                 driver: if di.is_empty() || dn.contains(&di) { dn } else { format!("{dn} {di}") },
                 uuid: uuid_str(&id.device_uuid),
-                usable: p.check().is_ok(),
+                usable,
+                floor_error,
             }
         })
         .collect()
@@ -266,7 +335,7 @@ pub fn record(sock: &str, g: &Gpu) {
 mod tests {
     use super::*;
     fn g(index: usize, kind: &'static str, uuid: &str, v: u32, d: u32) -> Gpu {
-        Gpu { index, name: format!("g{index}"), vendor_id: v, device_id: d, kind, driver: String::new(), uuid: uuid.into(), usable: true }
+        Gpu { index, name: format!("g{index}"), vendor_id: v, device_id: d, kind, driver: String::new(), uuid: uuid.into(), usable: true, floor_error: String::new() }
     }
     #[test]
     fn picks() {

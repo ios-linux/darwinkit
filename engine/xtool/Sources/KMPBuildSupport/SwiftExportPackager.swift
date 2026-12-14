@@ -306,29 +306,51 @@ public struct SwiftExportPackager: Sendable {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> URL? {
         let fm = FileManager.default
+        #if os(Windows)
+        let ext = ".exe"
+        let sep: Character = ";"
+        let pathVal = environment.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        #else
+        let ext = ""
+        let sep: Character = ":"
+        let pathVal = environment["PATH"] ?? ""
+        #endif
         var candidates: [URL] = []
         if let bin = destination.toolsetBinPath {
             let dir = URL(fileURLWithPath: bin)
-            candidates += ["llvm-lib", "libtool", "llvm-libtool-darwin"].map { dir.appendingPathComponent($0) }
+            candidates += ["llvm-lib\(ext)", "libtool\(ext)", "llvm-libtool-darwin\(ext)"].map { dir.appendingPathComponent($0) }
         }
-        let path = (environment["PATH"] ?? "").split(separator: ":").map { URL(fileURLWithPath: String($0)) }
-        for name in ["llvm-libtool-darwin"] + (14...30).reversed().map({ "llvm-libtool-darwin-\($0)" }) {
+        let path = pathVal.split(separator: sep).map { URL(fileURLWithPath: String($0)) }
+        for name in ["llvm-libtool-darwin\(ext)"] + (14...30).reversed().map({ "llvm-libtool-darwin-\($0)\(ext)" }) {
             candidates += path.map { $0.appendingPathComponent(name) }
         }
         guard let tool = candidates.first(where: { fm.isExecutableFile(atPath: $0.path) }) else { return nil }
         let dir = stagingDir.appendingPathComponent("tools", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        try link(dir.appendingPathComponent("libtool"), to: tool)
+        try link(dir.appendingPathComponent("libtool\(ext)"), to: tool)
         // a debug (-g) library also gets a dSYM: dsymutil from the toolset, else dsymutil[-N] / llvm-dsymutil[-N] on PATH
         let dsymutil = ReleaseSymbols.tool(for: destination, environment: environment)
-        if let dsymutil { try link(dir.appendingPathComponent("dsymutil"), to: dsymutil) }
+        if let dsymutil { try link(dir.appendingPathComponent("dsymutil\(ext)"), to: dsymutil) }
         return dir
 
         func link(_ link: URL, to target: URL) throws {
             if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil || fm.fileExists(atPath: link.path) {
                 try fm.removeItem(at: link)
             }
+            #if os(Windows)
+            let resolved = target.resolvingSymlinksInPath()
+            try fm.copyItem(at: resolved, to: link)
+            let srcShim = resolved.deletingPathExtension().appendingPathExtension("shim")
+            if fm.fileExists(atPath: srcShim.path) {
+                let dstShim = link.deletingPathExtension().appendingPathExtension("shim")
+                if fm.fileExists(atPath: dstShim.path) {
+                    try fm.removeItem(at: dstShim)
+                }
+                try fm.copyItem(at: srcShim, to: dstShim)
+            }
+            #else
             try fm.createSymbolicLink(at: link, withDestinationURL: target.resolvingSymlinksInPath())
+            #endif
         }
     }
 

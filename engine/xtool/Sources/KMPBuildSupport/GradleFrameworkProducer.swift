@@ -151,11 +151,7 @@ public struct GradleFrameworkProducer: Sendable {
         workingDirectory: URL
     ) async throws -> StagedFramework {
         let projectRoot = resolvePath(config.root ?? ".", relativeTo: workingDirectory)
-        let wrapperName = config.wrapper ?? "gradlew"
-        let wrapperURL = resolvePath(wrapperName, relativeTo: projectRoot)
-        guard FileManager.default.isExecutableFile(atPath: wrapperURL.path) else {
-            throw StringError("Gradle wrapper is missing or not executable at '\(wrapperURL.path)'.")
-        }
+        let wrapperURL = try resolveGradleWrapper(config.wrapper ?? "gradlew", in: projectRoot)
 
         let invocations = Self.buildInvocationArguments(
             config: config,
@@ -339,10 +335,22 @@ public struct GradleFrameworkProducer: Sendable {
         maxAttempts: Int = 4,
         baseDelaySeconds: Int = 30
     ) async throws {
+        let (executablePath, effectiveArgs): (FilePath, [String]) = {
+            #if os(Windows)
+            let ext = wrapperURL.pathExtension.lowercased()
+            if ext == "bat" || ext == "cmd" {
+                let comSpec = ProcessInfo.processInfo.environment["ComSpec"]
+                    ?? ProcessInfo.processInfo.environment["COMSPEC"]
+                    ?? "C:\\Windows\\System32\\cmd.exe"
+                return (FilePath(comSpec), ["/c", wrapperURL.path] + arguments)
+            }
+            #endif
+            return (FilePath(wrapperURL.path), arguments)
+        }()
         if !retryTransient {
             try await Subprocess.run(
-                .path(FilePath(wrapperURL.path)),
-                arguments: .init(arguments),
+                .path(executablePath),
+                arguments: .init(effectiveArgs),
                 environment: HostToolEnvironment.child().updating(extraEnvironment),
                 workingDirectory: FilePath(projectRoot.path),
                 output: .currentStandardOutput,
@@ -355,8 +363,8 @@ public struct GradleFrameworkProducer: Sendable {
         let attempts = max(1, maxAttempts)
         for attempt in 1...attempts {
             let result = try await Subprocess.run(
-                .path(FilePath(wrapperURL.path)),
-                arguments: .init(arguments),
+                .path(executablePath),
+                arguments: .init(effectiveArgs),
                 environment: HostToolEnvironment.child().updating(extraEnvironment),
                 workingDirectory: FilePath(projectRoot.path),
                 output: .data(limit: .max),
@@ -490,7 +498,7 @@ public struct GradleFrameworkProducer: Sendable {
         configuration: BuildConfiguration, arguments: [String], projectRoot: URL, swiftExport: Bool = false
     ) -> [String] {
         var defaults: [String] = []
-        #if os(Linux)
+        #if !os(macOS)
         if configuration == .debug { defaults += debugSteppingDefault(arguments: arguments, projectRoot: projectRoot) }
         // #41: Kotlin's SwiftPM import resolves the project's Swift packages with xcodebuild, which this host does not
         // have; its tasks are skipped, and the Swift Export link then reads their missing
@@ -620,6 +628,30 @@ public struct GradleFrameworkProducer: Sendable {
         return detected
     }
 
+    private func resolveGradleWrapper(_ wrapperName: String, in projectRoot: URL) throws -> URL {
+        let fm = FileManager.default
+        let primary = resolvePath(wrapperName, relativeTo: projectRoot)
+        #if os(Windows)
+        if primary.pathExtension.isEmpty {
+            for ext in ["bat", "cmd", "exe"] {
+                let candidate = resolvePath("\(wrapperName).\(ext)", relativeTo: projectRoot)
+                if fm.fileExists(atPath: candidate.path) {
+                    return candidate
+                }
+            }
+        }
+        if fm.fileExists(atPath: primary.path) {
+            return primary
+        }
+        throw StringError("Gradle wrapper is missing at '\(primary.path)' (also checked .bat/.cmd/.exe).")
+        #else
+        guard fm.isExecutableFile(atPath: primary.path) else {
+            throw StringError("Gradle wrapper is missing or not executable at '\(primary.path)'.")
+        }
+        return primary
+        #endif
+    }
+
     private func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
         if (raw as NSString).isAbsolutePath {
             return URL(fileURLWithPath: raw).standardizedFileURL
@@ -638,11 +670,7 @@ extension GradleFrameworkProducer {
     ) async throws -> StagedFramework {
         let projectRoot = resolvePath(config.root ?? ".", relativeTo: workingDirectory)
         if config.producer == .gradle {
-            let wrapperName = config.wrapper ?? "gradlew"
-            let wrapperURL = resolvePath(wrapperName, relativeTo: projectRoot)
-            guard FileManager.default.isExecutableFile(atPath: wrapperURL.path) else {
-                throw StringError("Gradle wrapper is missing or not executable at '\(wrapperURL.path)'.")
-            }
+            let wrapperURL = try resolveGradleWrapper(config.wrapper ?? "gradlew", in: projectRoot)
             let invocations = Self.buildInvocationArguments(
                 config: config,
                 destination: destination,

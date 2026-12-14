@@ -81,10 +81,12 @@ extension ParsableCommand where Self: SendableMetatype {
             }
         }
 
+        #if !os(Windows)
         signal(SIGINT, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: SIGINT)
         source.setEventHandler { task.cancel() }
         source.resume()
+        #endif
 
         cont.finish()
 

@@ -1,0 +1,77 @@
+# Standalone cached Microsoft OpenVMM (MIT) builder for Windows WhpxMicroVmBackend (Refinement #2).
+# Decoupled from incremental x86sim.exe builds; produces cached openvmm.exe + SHA-256 on windows-2025.
+name: Windows Standalone OpenVMM Builder
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: windows-openvmm-build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-openvmm:
+    name: Build standalone cached openvmm.exe for WhpxMicroVmBackend (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      OPENVMM_COMMIT: '34104378fa2eafe5d8006d425b54224c1fa1067e'
+    steps:
+      - name: Restore cached standalone openvmm.exe
+        id: openvmm-cache
+        uses: actions/cache@v4
+        with:
+          path: D:\dk-openvmm\out
+          key: w4-openvmm-v2-win-x86_64-${{ env.OPENVMM_COMMIT }}
+          restore-keys: |
+            w4-openvmm-v1-win-x86_64
+
+      - name: Build standalone openvmm.exe (Microsoft OpenVMM MIT, commit-pinned)
+        if: steps.openvmm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\dk-openvmm\out | Out-Null
+          git init D:\dk-openvmm\src
+          Push-Location D:\dk-openvmm\src
+          try {
+            git remote add origin https://github.com/microsoft/openvmm.git
+            git fetch --depth 1 origin $env:OPENVMM_COMMIT
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            git checkout --detach FETCH_HEAD
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $sha = (git rev-parse HEAD).Trim()
+            if ($sha -ne $env:OPENVMM_COMMIT) { throw "Unexpected OpenVMM commit: $sha != $($env:OPENVMM_COMMIT)" }
+            Write-Host "Building microsoft/openvmm @ $sha"
+            cargo xflowey restore-packages
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo build --release -p openvmm --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Copy-Item -Force target\x86_64-pc-windows-msvc\release\openvmm.exe D:\dk-openvmm\out\openvmm.exe
+            $hash = (Get-FileHash D:\dk-openvmm\out\openvmm.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  openvmm.exe" | Set-Content -Encoding ascii D:\dk-openvmm\out\openvmm.exe.sha256
+            $sha | Set-Content -Encoding ascii D:\dk-openvmm\out\openvmm.commit
+          } finally {
+            Pop-Location
+          }
+
+      - name: Verify standalone openvmm.exe & upload artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & D:\dk-openvmm\out\openvmm.exe --help | Select-Object -First 20
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content D:\dk-openvmm\out\openvmm.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w4-openvmm-windows
+          path: |
+            D:\dk-openvmm\out\openvmm.exe
+            D:\dk-openvmm\out\openvmm.exe.sha256
+            D:\dk-openvmm\out\openvmm.commit
+          if-no-files-found: error
+          retention-days: 5

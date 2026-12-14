@@ -27,6 +27,9 @@ import zlib
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from win_acl import lock_owner_only, secure_rmtree  # noqa: E402
+
 
 def run(cmd: list[str], cwd: str | None = None, env: dict[str, str] | None = None) -> None:
     redacted: list[str] = []
@@ -76,13 +79,22 @@ def assemble_app_bundle(
 
     dest_exe = macos_dir / app_name
     shutil.copy2(executable_path, dest_exe)
-    os.chmod(dest_exe, 0o755)
+    if os.name != "nt":
+        os.chmod(dest_exe, 0o755)
 
     if resources_dir and resources_dir.is_dir():
         for item in resources_dir.iterdir():
             dst = res_dir / item.name
             if item.is_symlink():
-                os.symlink(os.readlink(item), dst)
+                link_target = os.readlink(item)
+                is_dir_link = item.is_dir()
+                try:
+                    os.symlink(link_target, dst, target_is_directory=is_dir_link)
+                except OSError:
+                    if is_dir_link:
+                        shutil.copytree(item, dst, symlinks=False, dirs_exist_ok=True)
+                    elif item.exists():
+                        shutil.copy2(item, dst)
             elif item.is_dir():
                 shutil.copytree(item, dst, symlinks=True, dirs_exist_ok=True)
             else:
@@ -135,10 +147,10 @@ def sign_with_rcodesign(
             cmd.extend(["--entitlements-xml-path", str(entitlements)])
         with tempfile.TemporaryDirectory(prefix="p12pw.") as pw_dir:
             if pw:
-                os.chmod(pw_dir, 0o700)
+                lock_owner_only(pw_dir)
                 pw_file = Path(pw_dir) / "pw"
                 pw_file.write_text(pw, encoding="utf-8")
-                os.chmod(pw_file, 0o600)
+                lock_owner_only(pw_file)
                 cmd.extend(["--p12-password-file", str(pw_file)])
             cmd.append(str(target))
             run(cmd, env=env)
@@ -171,19 +183,73 @@ def _default_volume_name(app_name: str) -> str:
     return vol or "Application"
 
 
+def _synthesize_cpio_mode(full: Path, rel_posix: str, st: os.stat_result) -> int:
+    """Return a valid POSIX mode for odc cpio (synthesizing executable bits on Windows)."""
+    if os.name != "nt":
+        return st.st_mode & 0o777777
+    if full.is_symlink():
+        return 0o120777
+    if full.is_dir():
+        return 0o040755
+    norm = rel_posix.lstrip("./")
+    is_exec = (
+        "/Contents/MacOS/" in f"/{norm}"
+        or Path(norm).name in ("preinstall", "postinstall", "preupgrade", "postupgrade")
+        or norm.endswith((".sh", ".command"))
+    )
+    if not is_exec:
+        try:
+            with open(full, "rb") as fp:
+                head = fp.read(4)
+            if head[:2] == b"#!" or head in (
+                b"\xcf\xfa\xed\xfe",
+                b"\xfe\xed\xfa\xcf",
+                b"\xce\xfa\xed\xfe",
+                b"\xfe\xed\xfa\xce",
+                b"\xca\xfe\xba\xbe",
+                b"\xbe\xba\xfe\xca",
+                b"\xca\xfe\xba\xbf",
+                b"\xbf\xba\xfe\xca",
+            ):
+                is_exec = True
+        except OSError:
+            pass
+    return 0o100755 if is_exec else 0o100644
+
+
 def build_udif_dmg(
     app_dir: Path,
     dmg_path: Path,
     volume_name: str,
     include_applications_symlink: bool = True,
+    use_pkgtools: bool = False,
 ) -> None:
     """Build a genuine HFS+ filesystem (zero FinderInfo on bundle files) wrapped as UDIF UDZO."""
+    if dmg_path.exists():
+        dmg_path.unlink()
+
+    pkgtools = shutil.which("darwinkit-pkgtools")
+    if use_pkgtools or (os.name == "nt" and pkgtools):
+        if not pkgtools:
+            sys.exit("package-macos-bundle: darwinkit-pkgtools not found on PATH")
+        cmd = [
+            pkgtools,
+            "dmg",
+            "--src",
+            str(app_dir),
+            "--out",
+            str(dmg_path),
+            "--volume-name",
+            volume_name,
+        ]
+        if not include_applications_symlink:
+            cmd.append("--no-applications-symlink")
+        run(cmd)
+        return
+
     mkfs = find_tool(("mkfs.hfsplus", "/sbin/mkfs.hfsplus", "/usr/sbin/mkfs.hfsplus"), "install hfsprogs")
     hfsplus = find_tool(("hfsplus",), "run actions/setup-toolchain with install_packaging_tools=true")
     dmg_bin = find_tool(("dmg",), "run actions/setup-toolchain with install_packaging_tools=true")
-
-    if dmg_path.exists():
-        dmg_path.unlink()
 
     payload_bytes, entry_count = _dir_tree_bytes(app_dir)
     # Allocate comfortable HFS+ headroom (catalog B-tree + 4 KiB block rounding + margin, min 16 MiB)
@@ -248,16 +314,17 @@ def _make_odc_cpio_gz(root_dir: Path, normalize_root_owner: bool = True) -> tupl
     total_bytes = 0
     ino = 1
 
-    def emit(rel_path: str, st: os.stat_result, data: bytes) -> None:
+    def emit(rel_path: str, full_path: Path, st: os.stat_result, data: bytes) -> None:
         nonlocal ino
         uid = 0 if normalize_root_owner else (st.st_uid & 0o777777)
         gid = 0 if normalize_root_owner else (st.st_gid & 0o777777)
+        mode = _synthesize_cpio_mode(full_path, rel_path, st)
         name_bytes = rel_path.encode("utf-8") + b"\x00"
         hdr = (
             f"070707"
             f"{0:06o}"
             f"{ino & 0o777777:06o}"
-            f"{st.st_mode & 0o777777:06o}"
+            f"{mode & 0o777777:06o}"
             f"{uid:06o}"
             f"{gid:06o}"
             f"{1:06o}"
@@ -272,7 +339,7 @@ def _make_odc_cpio_gz(root_dir: Path, normalize_root_owner: bool = True) -> tupl
         ino += 1
 
     root_st = os.lstat(root_dir)
-    emit(".", root_st, b"")
+    emit(".", root_dir, root_st, b"")
     for cur, dirs, files in os.walk(root_dir):
         dirs.sort()
         files.sort()
@@ -283,14 +350,14 @@ def _make_odc_cpio_gz(root_dir: Path, normalize_root_owner: bool = True) -> tupl
             st = os.lstat(full)
             nfiles += 1
             if full.is_symlink():
-                target = os.readlink(full).encode("utf-8")
-                emit(rel, st, target)
+                target = os.readlink(full).replace("\\", "/").encode("utf-8")
+                emit(rel, full, st, target)
             elif full.is_dir():
-                emit(rel, st, b"")
+                emit(rel, full, st, b"")
             else:
                 raw = full.read_bytes()
                 total_bytes += len(raw)
-                emit(rel, st, raw)
+                emit(rel, full, st, raw)
 
     trailer = b"TRAILER!!!\x00"
     buf.extend(
@@ -434,9 +501,17 @@ def build_pkg(
     scripts_dir: Path | None = None,
     distribution_xml: Path | None = None,
     host_architectures: str = "arm64,x86_64",
+    use_pkgtools: bool = False,
 ) -> None:
     """Build a genuine flat component or product macOS Installer .pkg with Bom, Payload, and optional Scripts."""
-    mkbom = find_tool(("mkbom",), "run actions/setup-toolchain with install_packaging_tools=true")
+    pkgtools = shutil.which("darwinkit-pkgtools")
+    if use_pkgtools or (os.name == "nt" and pkgtools):
+        if not pkgtools:
+            sys.exit("package-macos-bundle: darwinkit-pkgtools not found on PATH")
+        mkbom_cmd_prefix = [pkgtools, "mkbom"]
+    else:
+        mkbom = find_tool(("mkbom",), "run actions/setup-toolchain with install_packaging_tools=true")
+        mkbom_cmd_prefix = [mkbom]
     if pkg_path.exists():
         pkg_path.unlink()
 
@@ -454,7 +529,7 @@ def build_pkg(
 
         # Build Bom with uid=0, gid=0 (root:wheel) normalization
         bom_path = stage_p / "Bom"
-        run([mkbom, "-u", "0", "-g", "0", str(root), str(bom_path)])
+        run([*mkbom_cmd_prefix, "-u", "0", "-g", "0", str(root), str(bom_path)])
         bom_bytes = bom_path.read_bytes()
 
         # Build gzipped odc cpio Payload
@@ -554,6 +629,7 @@ def main() -> int:
     ap.add_argument("--distribution-xml", type=Path, help="Optional Distribution XML for --pkg-kind=product")
     ap.add_argument("--installer-p12-path", type=Path, help="Optional Developer ID Installer .p12 for signing .pkg")
     ap.add_argument("--installer-p12-password-env", default="APPLE_INSTALLER_P12_PASSWORD")
+    ap.add_argument("--use-pkgtools", action="store_true", help="Force darwinkit-pkgtools even on Linux")
     args = ap.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -562,7 +638,7 @@ def main() -> int:
     if args.app_bundle:
         app_dir = args.out_dir / f"{args.app_name}.app"
         if app_dir.exists():
-            shutil.rmtree(app_dir)
+            secure_rmtree(app_dir)
         shutil.copytree(args.app_bundle, app_dir, symlinks=True)
     else:
         bins = [p for p in (args.arm64_bin, args.x86_64_bin) if p is not None]
@@ -577,9 +653,15 @@ def main() -> int:
             host_arches = "x86_64"
         with tempfile.TemporaryDirectory(prefix="lipo.") as tmp:
             if len(bins) == 2:
-                lipo = find_tool(("llvm-lipo-18", "llvm-lipo", "lipo"), "install llvm-18")
+                pkgtools = shutil.which("darwinkit-pkgtools")
+                lipo_bin = shutil.which("llvm-lipo-18") or shutil.which("llvm-lipo") or shutil.which("lipo")
                 exe_path = Path(tmp) / args.app_name
-                run([lipo, "-create", str(bins[0]), str(bins[1]), "-output", str(exe_path)])
+                if lipo_bin:
+                    run([lipo_bin, "-create", str(bins[0]), str(bins[1]), "-output", str(exe_path)])
+                elif pkgtools:
+                    run([pkgtools, "lipo", "-create", str(bins[0]), str(bins[1]), "-output", str(exe_path)])
+                else:
+                    sys.exit("package-macos-bundle: neither llvm-lipo nor darwinkit-pkgtools found on PATH")
             else:
                 exe_path = bins[0]
             app_dir = assemble_app_bundle(
@@ -606,7 +688,7 @@ def main() -> int:
     if args.make_dmg:
         vol_name = args.volume_name.strip() if args.volume_name else _default_volume_name(args.app_name)
         dmg_path = args.out_dir / f"{args.app_name}.dmg"
-        build_udif_dmg(app_dir, dmg_path, vol_name)
+        build_udif_dmg(app_dir, dmg_path, vol_name, use_pkgtools=args.use_pkgtools)
         if args.sign_mode == "p12":
             sign_with_rcodesign(
                 dmg_path,
@@ -633,6 +715,7 @@ def main() -> int:
             scripts_dir=args.scripts_dir,
             distribution_xml=args.distribution_xml,
             host_architectures=host_arches,
+            use_pkgtools=args.use_pkgtools,
         )
         if args.installer_p12_path:
             sign_with_rcodesign(

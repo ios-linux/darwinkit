@@ -1,3 +1,4 @@
+#if !os(Windows)
 #if false
 
 //
@@ -194,5 +195,7 @@ public final class DDIMounter {
     }
 
 }
+
+#endif
 
 #endif

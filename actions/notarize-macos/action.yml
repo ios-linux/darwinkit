@@ -26,18 +26,19 @@ inputs:
 outputs:
   submission_id:
     description: Apple Notary Service submission UUID
-    value: ${{ steps.notarize.outputs.submission_id }}
+    value: ${{ steps.notarize.outputs.submission_id || steps.notarize_win.outputs.submission_id }}
   status:
     description: Final notarization status (Accepted required for exit code 0)
-    value: ${{ steps.notarize.outputs.status }}
+    value: ${{ steps.notarize.outputs.status || steps.notarize_win.outputs.status }}
   stapled:
     description: Whether the notarization ticket was stapled onto path (true/false)
-    value: ${{ steps.notarize.outputs.stapled }}
+    value: ${{ steps.notarize.outputs.stapled || steps.notarize_win.outputs.stapled }}
 
 runs:
   using: composite
   steps:
     - name: Submit to Apple Notary Service & staple with rcodesign
+      if: runner.os == 'Linux'
       id: notarize
       shell: bash
       env:
@@ -180,6 +181,139 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
     - name: Scrub any leftover notarization temp directory
-      if: always()
+      if: always() && runner.os == 'Linux'
       shell: bash
       run: rm -rf -- "$RUNNER_TEMP"/notarize-macos.*
+
+    - name: Submit to Apple Notary Service & staple with rcodesign (Windows)
+      if: runner.os == 'Windows'
+      id: notarize_win
+      shell: pwsh
+      env:
+        ACTION_ROOT: ${{ github.action_path }}\..\..
+        TARGET_PATH: ${{ inputs.path }}
+        API_KEY_P8_B64: ${{ inputs.api_key_p8_base64 }}
+        API_KEY_ID: ${{ inputs.api_key_id }}
+        API_ISSUER_ID: ${{ inputs.api_issuer_id }}
+        STAPLE: ${{ inputs.staple }}
+        WAIT_MINUTES: ${{ inputs.wait_timeout_minutes }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $actionRoot = (Resolve-Path $env:ACTION_ROOT).Path
+        if ($env:API_KEY_ID) { Write-Host "::add-mask::$($env:API_KEY_ID)" }
+        if ($env:API_ISSUER_ID) { Write-Host "::add-mask::$($env:API_ISSUER_ID)" }
+        if ($env:API_KEY_P8_B64) { Write-Host "::add-mask::$($env:API_KEY_P8_B64)" }
+
+        $rc = Get-Command 'rcodesign.exe' -ErrorAction SilentlyContinue
+        if (-not $rc) { $rc = Get-Command 'rcodesign' -ErrorAction SilentlyContinue }
+        if (-not $rc) { throw "rcodesign not found on PATH. Run setup-toolchain first." }
+        if (-not (Test-Path $env:TARGET_PATH)) { throw "Artifact path not found: $($env:TARGET_PATH)" }
+        if ([string]::IsNullOrWhiteSpace($env:API_KEY_P8_B64) -or [string]::IsNullOrWhiteSpace($env:API_KEY_ID) -or [string]::IsNullOrWhiteSpace($env:API_ISSUER_ID)) {
+          throw "api_key_p8_base64, api_key_id, and api_issuer_id are all required."
+        }
+        Remove-Item Env:RCODESIGN_BIN -ErrorAction SilentlyContinue
+
+        $workDir = Join-Path $env:RUNNER_TEMP ("notarize-macos." + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+        try {
+          & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $workDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to lock notarization workDir ACL" }
+          $p8File = Join-Path $workDir 'AuthKey.p8'
+          $keyJson = Join-Path $workDir 'api-key.json'
+          [IO.File]::WriteAllBytes($p8File, [Convert]::FromBase64String($env:API_KEY_P8_B64))
+          & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $p8File
+          if ($LASTEXITCODE -ne 0) { throw "Failed to lock AuthKey.p8 ACL" }
+          & $rc.Source encode-app-store-connect-api-key --output-path $keyJson $env:API_ISSUER_ID $env:API_KEY_ID $p8File | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "rcodesign encode-app-store-connect-api-key failed" }
+          & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $keyJson
+          if ($LASTEXITCODE -ne 0) { throw "Failed to lock api-key.json ACL" }
+          Remove-Item -Force -ErrorAction SilentlyContinue $p8File
+
+          $submitPath = $env:TARGET_PATH
+          $isAppDir = $false
+          if ((Test-Path $env:TARGET_PATH -PathType Container) -and $env:TARGET_PATH.EndsWith('.app')) {
+            $isAppDir = $true
+            $submitPath = Join-Path $workDir ((Split-Path -Leaf $env:TARGET_PATH) + '.zip')
+            # Preserve POSIX symlinks (0120777) and Mach-O/script executable modes (0100755)
+            # instead of Compress-Archive which strips symlink types and executable permissions.
+            $zipPy = @'
+          import os, sys, zipfile
+          from pathlib import Path
+          src = Path(sys.argv[1]).resolve()
+          dst = Path(sys.argv[2])
+          base = src.parent
+          def is_exec(p: Path) -> bool:
+              if 'Contents/MacOS' in p.as_posix() or p.suffix in ('.sh', '.command'):
+                  return True
+              try:
+                  hdr = p.read_bytes()[:4]
+                  return hdr in (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca') or hdr.startswith(b'#!')
+              except OSError:
+                  return False
+          with zipfile.ZipFile(dst, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+              for root, dirs, files in os.walk(src, followlinks=False):
+                  rp = Path(root)
+                  for name in sorted(dirs) + sorted(files):
+                      p = rp / name
+                      arc = p.relative_to(base).as_posix()
+                      if p.is_symlink():
+                          zi = zipfile.ZipInfo(arc)
+                          zi.create_system = 3
+                          zi.external_attr = (0o120777 << 16)
+                          zf.writestr(zi, os.readlink(p).replace('\\', '/').encode('utf-8'))
+                      elif p.is_dir():
+                          zi = zipfile.ZipInfo(arc + '/')
+                          zi.create_system = 3
+                          zi.external_attr = (0o040755 << 16)
+                          zf.writestr(zi, b'')
+                      else:
+                          mode = 0o100755 if is_exec(p) else 0o100644
+                          zi = zipfile.ZipInfo(arc)
+                          zi.create_system = 3
+                          zi.external_attr = (mode << 16)
+                          zf.writestr(zi, p.read_bytes())
+          '@
+            & python -c $zipPy $env:TARGET_PATH $submitPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to zip .app bundle preserving POSIX modes/symlinks" }
+          }
+
+          $submitArgs = @('notary-submit', '--api-key-file', $keyJson, '--wait')
+          if ($env:STAPLE -eq 'true' -and -not $isAppDir) { $submitArgs += '--staple' }
+          $submitArgs += $submitPath
+
+          $logFile = Join-Path $workDir 'notary-submit.log'
+          $waitMins = 30
+          if ($env:WAIT_MINUTES -and ($env:WAIT_MINUTES -as [int]) -gt 0) { $waitMins = [int]$env:WAIT_MINUTES }
+          $proc = Start-Process -FilePath $rc.Source -ArgumentList $submitArgs -NoNewWindow -PassThru -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + '.err')
+          if (-not $proc.WaitForExit($waitMins * 60 * 1000)) {
+            try { $proc.Kill() } catch {}
+            throw "rcodesign notary-submit timed out after $waitMins minutes"
+          }
+          $rcExit = $proc.ExitCode
+          $errText = Get-Content -Raw -Path ($logFile + '.err') -ErrorAction SilentlyContinue
+          if ($errText) { Add-Content -Path $logFile -Value $errText }
+          $logText = Get-Content -Raw -Path $logFile -ErrorAction SilentlyContinue
+          if ($logText) { Write-Host $logText }
+          $subId = ''
+          if ($logText -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $subId = $Matches[1] }
+          $status = if ($logText -match '(?i)status[:=\s]+(Accepted|Invalid|Rejected)') { $Matches[1] } elseif ($logText -match '(?i)accepted') { 'Accepted' } else { 'Failed' }
+
+          $stapled = 'false'
+          if ($rcExit -ne 0 -or $status -ne 'Accepted') {
+            if ($subId) { & $rc.Source notary-log --api-key-file $keyJson $subId }
+            Add-Content -Path $env:GITHUB_OUTPUT -Value @("submission_id=$subId", "status=$status", "stapled=false")
+            throw "macOS notarization failed (rc=$rcExit, status=$status)"
+          }
+          if ($env:STAPLE -eq 'true') {
+            if ($isAppDir) { & $rc.Source staple $env:TARGET_PATH; if ($LASTEXITCODE -ne 0) { throw "staple failed" } }
+            $stapled = 'true'
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value @("submission_id=$subId", "status=$status", "stapled=$stapled")
+        } finally {
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $workDir
+        }
+
+    - name: Scrub any leftover notarization temp directory (Windows)
+      if: always() && runner.os == 'Windows'
+      shell: pwsh
+      run: Get-ChildItem -Path $env:RUNNER_TEMP -Filter 'notarize-macos.*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue

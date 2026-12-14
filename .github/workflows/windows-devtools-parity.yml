@@ -1,0 +1,497 @@
+name: Wave W2 — Windows Native DevTools, actool, xtool & xcodebuild Parity
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'engine/tools/shim/**'
+      - 'engine/tools/pkgtools/**'
+      - 'engine/tools/launcher/Cargo.toml'
+      - 'engine/tools/launcher/core/**'
+      - 'engine/tools/dev/actool/**'
+      - 'engine/xtool/**'
+      - 'actions/xtool-build-app/**'
+      - 'scripts/apple-inputs/**'
+      - '.github/workflows/windows-devtools-parity.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-devtools-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-rust-devtools-windows:
+    name: Build & unit-test x86sim.exe, darwinkit-shim.exe, darwinkit-pkgtools.exe (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\bin\
+            ~\.cargo\registry\index\
+            ~\.cargo\registry\cache\
+            ~\.cargo\git\db\
+            engine\tools\shim\target
+            engine\tools\pkgtools\target
+            engine\tools\launcher\target
+          key: w2-rust-win-${{ hashFiles('engine/tools/shim/Cargo.toml', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/launcher/Cargo.toml', 'engine/tools/launcher/core/Cargo.toml') }}
+          restore-keys: |
+            w2-rust-win-
+
+      - name: Build & test darwinkit-shim.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build & test darwinkit-pkgtools.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build & unit-test x86sim.exe (launcher core)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --lib --manifest-path engine/tools/launcher/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/launcher/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage Windows Rust DevTools & test plutil/PlistBuddy/posix-root end-to-end
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP 'w2-rust-bin'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item engine/tools/shim/target/release/darwinkit-shim.exe $stage/
+          Copy-Item engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe $stage/
+          Copy-Item engine/tools/launcher/target/release/x86sim.exe $stage/
+
+          $x86sim = Join-Path $stage 'x86sim.exe'
+          $env:DARWINKIT_SHIM_EXE = Join-Path $stage 'darwinkit-shim.exe'
+
+          # Test plutil + PlistBuddy + OpenStep .strings directly via x86sim.exe
+          $td = Join-Path $env:RUNNER_TEMP 'plist-smoke'
+          New-Item -ItemType Directory -Force -Path $td | Out-Null
+          $plist = Join-Path $td 'Info.plist'
+          & $x86sim tool PlistBuddy -c "Add :CFBundleIdentifier string org.ioslinux.win" -c "Add :BuildNumber integer 42" $plist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $id = & $x86sim tool plutil -extract CFBundleIdentifier raw $plist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($id.Trim() -ne 'org.ioslinux.win') { throw "Unexpected plutil extract: $id" }
+
+          $strings = Join-Path $td 'Localizable.strings'
+          [System.IO.File]::WriteAllText($strings, '"hello" = "world";' + "`n", [System.Text.UnicodeEncoding]::new($false, $true))
+          & $x86sim tool plutil -lint $strings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Native Windows plutil + PlistBuddy + UTF-16 .strings VERIFIED!"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w2-rust-devtools-windows-x86_64
+          retention-days: 1
+          path: |
+            engine/tools/shim/target/release/darwinkit-shim.exe
+            engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe
+            engine/tools/launcher/target/release/x86sim.exe
+
+  build-swift-tools-windows:
+    name: Build actool.exe & xtool.exe natively on Windows (Swift 6.4.2)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install official Swift 6.4.2 for Windows (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '6.4.2'
+          $sha = '8fe5d31ca1153dfe6be3a76de0b93347fd42a27599671e9f9ade23a3648e7184'
+          $swiftRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $tcBin = Join-Path $swiftRoot "Toolchains\$ver+Asserts\usr\bin"
+          $rtBin = Join-Path $swiftRoot "Runtimes\$ver\usr\bin"
+          if (-not (Test-Path (Join-Path $tcBin 'swift.exe'))) {
+            $url = "https://download.swift.org/swift-$ver-release/windows10/swift-$ver-RELEASE/swift-$ver-RELEASE-windows10.exe"
+            $inst = Join-Path $env:RUNNER_TEMP "swift-$ver-windows10.exe"
+            & curl.exe -fsSL --retry 3 -o $inst $url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $actual = (Get-FileHash -Algorithm SHA256 $inst).Hash.ToLowerInvariant()
+            if ($actual -ne $sha) { throw "Swift installer SHA-256 mismatch: $actual != $sha" }
+            $p = Start-Process -FilePath $inst -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
+            Remove-Item -Force -ErrorAction SilentlyContinue $inst
+          }
+          $winSdk = Join-Path $swiftRoot "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.sdk"
+          "$tcBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$rtBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WINDOWS_SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & (Join-Path $tcBin 'swift.exe') --version
+
+      - uses: actions/cache/restore@v4
+        id: swift-cache
+        with:
+          path: |
+            D:\dk-w2\actool-build
+            D:\dk-w2\xtool-build
+          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
+          restore-keys: |
+            w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-
+            w2-swift-win-642-
+
+      - name: Build actool.exe (release)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\dk-w2 | Out-Null
+          & swift.exe build --package-path engine/tools/dev/actool -c release --scratch-path D:\dk-w2\actool-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actool = 'D:\dk-w2\actool-build\release\actool.exe'
+          if (-not (Test-Path $actool)) { throw "actool.exe not found at $actool" }
+          & $actool --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build xtool.exe (release) & verify CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:XTOOL_VERSION = '1.0.2-windows'
+          & swift.exe package --package-path engine/xtool --scratch-path D:\dk-w2\xtool-build resolve
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python engine/xtool/scripts/patch-windows-checkouts.py D:\dk-w2\xtool-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & swift.exe build --package-path engine/xtool -c release --product xtool --scratch-path D:\dk-w2\xtool-build -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $xtool = 'D:\dk-w2\xtool-build\release\xtool.exe'
+          if (-not (Test-Path $xtool)) { throw "xtool.exe not found at $xtool" }
+          & $xtool --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.swift-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: |
+            D:\dk-w2\actool-build
+            D:\dk-w2\xtool-build
+          key: w2-swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}-${{ github.run_id }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w2-swift-tools-windows-x86_64
+          retention-days: 1
+          path: |
+            D:\dk-w2\actool-build\release\actool.exe
+            D:\dk-w2\xtool-build\release\xtool.exe
+
+  e2e-ios-build-windows:
+    name: Windows E2E — xtool sdk install --slim, HelloIOSLinux & xcodebuild/xcbuild + posix-root
+    runs-on: windows-2025
+    permissions:
+      contents: write
+    needs:
+      - build-rust-devtools-windows
+      - build-swift-tools-windows
+    if: >-
+      github.repository == 'ios-linux/darwinkit' &&
+      github.ref == 'refs/heads/main'
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: w2-rust-devtools-windows-x86_64
+          path: D:\dk-w2\dl-rust
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: w2-swift-tools-windows-x86_64
+          path: D:\dk-w2\dl-swift
+
+      - name: Stage flat Windows tool bin directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\dk-w2\bin | Out-Null
+          Get-ChildItem -Path D:\dk-w2\dl-rust, D:\dk-w2\dl-swift -Recurse -Filter '*.exe' | ForEach-Object {
+            Copy-Item -Force $_.FullName (Join-Path 'D:\dk-w2\bin' $_.Name)
+          }
+          foreach ($tool in @('x86sim.exe', 'darwinkit-shim.exe', 'darwinkit-pkgtools.exe', 'actool.exe', 'xtool.exe')) {
+            $p = Join-Path 'D:\dk-w2\bin' $tool
+            if (-not (Test-Path $p)) { throw "Missing required Windows binary: $p" }
+          }
+          Get-ChildItem D:\dk-w2\bin | Format-Table Name, Length -AutoSize
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_packaging_tools: 'false'
+
+      - name: Install Swift 6.4.2 & configure Windows tool PATH
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '6.4.2'
+          $sha = '8fe5d31ca1153dfe6be3a76de0b93347fd42a27599671e9f9ade23a3648e7184'
+          $swiftRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $tcBin = Join-Path $swiftRoot "Toolchains\$ver+Asserts\usr\bin"
+          $rtBin = Join-Path $swiftRoot "Runtimes\$ver\usr\bin"
+          if (-not (Test-Path (Join-Path $tcBin 'swift.exe'))) {
+            $url = "https://download.swift.org/swift-$ver-release/windows10/swift-$ver-RELEASE/swift-$ver-RELEASE-windows10.exe"
+            $inst = Join-Path $env:RUNNER_TEMP "swift-$ver-windows10.exe"
+            & curl.exe -fsSL --retry 3 -o $inst $url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $actual = (Get-FileHash -Algorithm SHA256 $inst).Hash.ToLowerInvariant()
+            if ($actual -ne $sha) { throw "Swift installer SHA-256 mismatch: $actual != $sha" }
+            $p = Start-Process -FilePath $inst -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
+            Remove-Item -Force -ErrorAction SilentlyContinue $inst
+          }
+          $winSdk = Join-Path $swiftRoot "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.sdk"
+          "D:\dk-w2\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$tcBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$rtBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WINDOWS_SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DARWINKIT_SHIM_EXE=D:\dk-w2\bin\darwinkit-shim.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DARWINKIT_PKGTOOLS_EXE=D:\dk-w2\bin\darwinkit-pkgtools.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "X86SIM_BIN=D:\dk-w2\bin\x86sim.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XTOOL_ACTOOL=D:\dk-w2\bin\actool.exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "DARWINKIT_LLVM_BIN=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XDG_CONFIG_HOME=D:\dk-w2\config" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XDG_DATA_HOME=D:\dk-w2\data" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XDG_CACHE_HOME=D:\dk-w2\cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Stage Apple Xcode SDK via read-only darwinkit-apple-inputs (D:\ SSD)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.DARWINKIT_APPLE_INPUTS_TOKEN || github.token }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:DARWINKIT_AGE_IDENTITY) { throw "DARWINKIT_AGE_IDENTITY secret not set" }
+          if (-not $env:DARWINKIT_APPLE_INPUTS) { throw "DARWINKIT_APPLE_INPUTS var not set" }
+          New-Item -ItemType Directory -Force -Path D:\dk-w2\xcode-stage | Out-Null
+          & python scripts/apple-inputs/stage-xcode.py --tag $env:DARWINKIT_APPLE_INPUTS --dest D:\dk-w2\xcode-stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Install slim Darwin Swift SDK natively with Windows xtool.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $xcodePath = $env:XCODE_APP
+          if (-not $xcodePath -or -not (Test-Path $xcodePath)) {
+            $xcodeApp = Get-ChildItem -Path D:\dk-w2\xcode-stage -Directory -Filter '*.app' | Select-Object -First 1
+            $xcodePath = if ($xcodeApp) { $xcodeApp.FullName } else { 'D:\dk-w2\xcode-stage' }
+          }
+          Write-Host "Installing slim Darwin SDK from $xcodePath"
+          & D:\dk-w2\bin\xtool.exe sdk install --slim $xcodePath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = 'D:\dk-w2\config\swiftpm\swift-sdks\darwin.artifactbundle'
+          if (-not (Test-Path (Join-Path $bundle 'swift-sdk.json'))) {
+            throw "swift-sdk.json missing in $bundle"
+          }
+          "DARWIN_SDK_BUNDLE=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build examples/HelloIOSLinux natively on Windows via actions/xtool-build-app
+        id: build_hello
+        uses: ./actions/xtool-build-app
+        with:
+          app_path: examples/HelloIOSLinux
+          platform: ios-simulator
+          sign_mode: adhoc
+          out_dir: D:\dk-w2\hello-out
+
+      - name: Verify HelloIOSLinux ARM64 Simulator Mach-O & Info.plist
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = '${{ steps.build_hello.outputs.app_bundle }}'
+          Write-Host "Built app bundle: $app"
+          $exe = Join-Path $app 'HelloIOSLinux'
+          if (-not (Test-Path $exe)) { throw "Missing executable at $exe" }
+          & python scripts/verify-macho.py $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & D:\dk-w2\bin\x86sim.exe tool plutil -lint (Join-Path $app 'Info.plist')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Native Windows xtool.exe HelloIOSLinux iOS Simulator build VERIFIED!"
+
+      - name: Verify native Windows xcodebuild/xcbuild + unmodified /bin/sh Run Script phase (Fix #3 posix-root)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $x86sim = 'D:\dk-w2\bin\x86sim.exe'
+          & $x86sim tool xcodebuild -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $x86sim tool xcodebuild -showsdks
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Synthesize a real .xcodeproj with a Swift target + an unmodified /bin/sh Run Script phase
+          # calling [ -x /usr/libexec/PlistBuddy ], /usr/libexec/PlistBuddy, /usr/bin/plutil, and sed.
+          $projDir = 'D:\dk-w2\win-xcode-test'
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $projDir
+          New-Item -ItemType Directory -Force -Path "$projDir\WinApp.xcodeproj", "$projDir\WinApp" | Out-Null
+
+          @'
+          import Foundation
+          @main
+          struct WinAppMain {
+              static func main() {
+                  print("Hello from Windows xcbuild")
+              }
+          }
+          '@ | Set-Content -Encoding utf8 "$projDir\WinApp\App.swift"
+
+          @'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+            <key>CFBundleIdentifier</key><string>org.ioslinux.winapp</string>
+            <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+          </dict>
+          </plist>
+          '@ | Set-Content -Encoding utf8 "$projDir\WinApp\Info.plist"
+
+          @'
+          // !$*UTF8*$!
+          {
+            archiveVersion = 1;
+            objectVersion = 56;
+            objects = {
+              A001 = { isa = PBXBuildFile; fileRef = F001; };
+              F001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WinApp/App.swift; sourceTree = "<group>"; };
+              F002 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WinApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+              G001 = { isa = PBXGroup; children = (F001, F002); sourceTree = "<group>"; };
+              PH01 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A001); runOnlyForDeploymentPostprocessing = 0; };
+              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+              PH02 = {
+                isa = PBXShellScriptBuildPhase;
+                buildActionMask = 2147483647;
+                files = ();
+                inputPaths = ();
+                name = "Inject Build Stamp via PlistBuddy and plutil";
+                outputPaths = ();
+                runOnlyForDeploymentPostprocessing = 0;
+                shellPath = /bin/sh;
+                shellScript = "set -eu\n[ -x /usr/libexec/PlistBuddy ]\n[ -x /usr/bin/plutil ]\nsed --version >/dev/null\nOUT_PLIST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/RunScriptStamp.plist\"\nmkdir -p \"$(dirname \"$OUT_PLIST\")\"\n/usr/libexec/PlistBuddy -c \"Add :WinRunScript string verified-posix-root\" \"$OUT_PLIST\"\nVAL=$(/usr/bin/plutil -extract WinRunScript raw \"$OUT_PLIST\")\n[ \"$VAL\" = \"verified-posix-root\" ]\necho \"RUN_SCRIPT_POSIX_ROOT_OK=$VAL\"\n";
+              };
+              C001 = {
+                isa = XCBuildConfiguration;
+                buildSettings = {
+                  INFOPLIST_FILE = WinApp/Info.plist;
+                  IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                  PRODUCT_BUNDLE_IDENTIFIER = org.ioslinux.winapp;
+                  PRODUCT_NAME = WinApp;
+                  SWIFT_VERSION = 5.0;
+                };
+                name = Debug;
+              };
+              CL01 = { isa = XCConfigurationList; buildConfigurations = (C001); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+              T001 = {
+                isa = PBXNativeTarget;
+                buildConfigurationList = CL01;
+                buildPhases = (PH01, PH03, PH02);
+                buildRules = ();
+                dependencies = ();
+                name = WinApp;
+                productName = WinApp;
+                productReference = F002;
+                productType = "com.apple.product-type.application";
+              };
+              P001 = {
+                isa = PBXProject;
+                buildConfigurationList = CL01;
+                compatibilityVersion = "Xcode 14.0";
+                mainGroup = G001;
+                targets = (T001);
+              };
+            };
+            rootObject = P001;
+          }
+          '@ | Set-Content -Encoding utf8 "$projDir\WinApp.xcodeproj\project.pbxproj"
+
+          Push-Location $projDir
+          try {
+            $settingsJson = & $x86sim tool xcodebuild -project WinApp.xcodeproj -target WinApp -sdk iphonesimulator -showBuildSettings -json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $parsed = $settingsJson | ConvertFrom-Json
+            if (-not $parsed[0].buildSettings.SDK_NAME) { throw "Missing SDK_NAME in -showBuildSettings -json" }
+            Write-Host "xcodebuild -showBuildSettings SDK_NAME=$($parsed[0].buildSettings.SDK_NAME)"
+
+            & $x86sim tool xcodebuild -project WinApp.xcodeproj -target WinApp -sdk iphonesimulator -derivedDataPath D:\dk-w2\dd build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+
+          $stamp = 'D:\dk-w2\dd\Build\Products\Debug-iphonesimulator\WinApp.app\RunScriptStamp.plist'
+          if (-not (Test-Path $stamp)) { throw "Run Script phase did not emit $stamp" }
+          $val = & $x86sim tool plutil -extract WinRunScript raw $stamp
+          if ($val.Trim() -ne 'verified-posix-root') { throw "Unexpected stamp value: $val" }
+          & python scripts/verify-macho.py 'D:\dk-w2\dd\Build\Products\Debug-iphonesimulator\WinApp.app\WinApp'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Native Windows xcodebuild/xcbuild + Fix #3 posix-root /bin/sh Run Script VERIFIED!"
+
+      - name: Always scrub temporary Apple SDK staging
+        if: always()
+        shell: pwsh
+        run: |
+          & python scripts/apple-inputs/cleanup.py D:\dk-w2\xcode-stage D:\dk-w2\config D:\dk-w2\dd D:\dk-w2\hello-out D:\dk
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk-w2\xcode-stage, D:\dk-w2\config, D:\dk-w2\dd, D:\dk-w2\hello-out, D:\dk
+
+  linux-non-regression:
+    name: Linux non-regression — launcher core, shim & policy checks (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            engine/tools/shim/target
+            engine/tools/launcher/target
+          key: w2-rust-linux-${{ hashFiles('engine/tools/shim/Cargo.toml', 'engine/tools/launcher/Cargo.toml', 'engine/tools/launcher/core/Cargo.toml') }}
+          restore-keys: |
+            w2-rust-linux-
+
+      - name: Policy & contract checks
+        run: |
+          python3 scripts/check-free-runner-policy.py
+          python3 scripts/validate-repo-contracts.py
+
+      - name: Test darwinkit-shim & x86sim-core on Linux
+        run: |
+          cargo test --manifest-path engine/tools/shim/Cargo.toml
+          cargo test --lib --manifest-path engine/tools/launcher/Cargo.toml

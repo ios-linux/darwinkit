@@ -20,35 +20,55 @@
 //!   - project.rs: what kind of project a directory is; build/: building it (every kind);
 //!   - the SDK tools Swift Build runs: ib/ (ibtool), momc.rs, xcstrings.rs (with py.rs, pyplist.rs, xmltree.rs);
 //!   - pbxproj.rs, xcbuild/ (the CocoaPods workspace builder), shims.rs (the PATH shims), xcodebuild/, xcrun.rs.
+#[cfg(unix)]
 use crate::aot::{repo_root, scratch};
+#[cfg(unix)]
 use crate::instance::Instance;
+#[cfg(unix)]
 use anyhow::{bail, Context, Result};
+#[cfg(unix)]
 use serde::{Deserialize, Serialize};
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Stdio};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 pub mod build;
+#[cfg(unix)]
 pub mod convert;
+#[cfg(unix)]
 pub mod darwin_exec;
+#[cfg(unix)]
 pub mod device;
+#[cfg(unix)]
 pub mod flutter;
 pub mod ib;
 pub mod intentbuilder;
+#[cfg(unix)]
 pub mod metal;
 pub mod momc;
+#[cfg(unix)]
 pub mod nosdk;
 pub mod pbxproj;
 pub mod pins;
+#[cfg(unix)]
 pub mod project;
 pub mod py;
 pub mod pyplist;
+#[cfg(unix)]
 pub mod setup;
 pub mod shims;
+#[cfg(unix)]
 pub mod ship;
+#[cfg(unix)]
 pub mod shipmac;
+#[cfg(unix)]
 pub mod status;
 pub mod tools;
 pub mod xcbuild;
@@ -57,16 +77,66 @@ pub mod xcrun;
 pub mod xcstrings;
 pub mod xmltree;
 
+#[cfg(unix)]
 pub use project::{Kind, Project};
+#[cfg(unix)]
 pub use setup::job::{cancel_job, job, start_job, tail_bytes, Job};
+#[cfg(unix)]
 pub use setup::{install_swift, run_installer, setup_lldb, swift_url, verify};
+#[cfg(unix)]
 pub use status::{status, Piece, Status};
+
+/// Recursively sorts dictionary keys inside a plist Value so XML/binary plists are deterministic.
+pub fn sorted_plist(v: plist::Value) -> plist::Value {
+    match v {
+        plist::Value::Dictionary(d) => {
+            let mut items: Vec<(String, plist::Value)> = d
+                .into_iter()
+                .map(|(k, val)| (k, sorted_plist(val)))
+                .collect();
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            plist::Value::Dictionary(items.into_iter().collect())
+        }
+        plist::Value::Array(a) => plist::Value::Array(a.into_iter().map(sorted_plist).collect()),
+        other => other,
+    }
+}
+
+/// Cross-platform repo root helper (delegates to `crate::aot::repo_root()` on Unix).
+pub fn repo_root_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        crate::aot::repo_root()
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(r) = std::env::var_os("X86SIM_ROOT").filter(|v| !v.is_empty()) {
+            return PathBuf::from(r);
+        }
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+}
+
+/// Cross-platform current executable path (delegates to `crate::aot::bin()` on Unix).
+pub fn current_bin() -> PathBuf {
+    #[cfg(unix)]
+    {
+        crate::aot::bin()
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("x86sim.exe"))
+    }
+}
 
 /// The Swift x86Sim installs when there is none: 6.4 matches Xcode 27's SDK
 pub const SWIFT_VERSION: &str = "6.4.2";
 
 pub(crate) fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    crate::platform::home_dir()
 }
 
 /// An environment variable that is set and not empty
@@ -75,12 +145,12 @@ pub fn var(k: &str) -> Option<String> {
 }
 
 pub(crate) fn xdg(var: &str, dflt: &str) -> PathBuf {
-    std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(dflt))
+    crate::platform::xdg_dir(var, dflt)
 }
 
 /// The dev toolchain's own files (tools/dev: Swift packages, Ruby / JS preloads, patches, templates, pins.toml)
 pub fn assets() -> PathBuf {
-    repo_root().join("tools/dev")
+    repo_root_dir().join("tools/dev")
 }
 
 /// Where x86Sim keeps what it installs for development itself (the Swift toolchain when the system has none, the
@@ -96,10 +166,12 @@ pub fn data_dir(name: &str) -> PathBuf {
 }
 
 /// The setup job's files and build logs
+#[cfg(unix)]
 pub fn work_dir() -> PathBuf {
     scratch().join("dev")
 }
 
+#[cfg(unix)]
 fn settings_path() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("x86sim/develop.json")
 }
@@ -118,6 +190,13 @@ fn swiftpm_dir() -> PathBuf {
 pub fn sdk_bundle() -> PathBuf {
     swiftpm_dir().join("swift-sdks/darwin.artifactbundle")
 }
+
+#[cfg(unix)]
+pub use unix_impl_reexports::*;
+
+#[cfg(unix)]
+mod unix_impl_reexports {
+    use super::*;
 
 /// The environment the toolchain runs with: x86Sim's own Swift (if installed) and ~/.local/bin (xtool, rcodesign,
 /// ipsw) first on PATH, XDG_CONFIG_HOME matching sdk_bundle()
@@ -755,4 +834,10 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
         }
         _ => bail!("unknown tool {name}"),
     })
+}
+}
+
+#[cfg(not(unix))]
+pub fn which(cmd: &str) -> Option<PathBuf> {
+    crate::platform::find_on_path(cmd)
 }

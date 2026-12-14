@@ -37,3 +37,4 @@ Use this skill whenever building an iOS app (`arm64-apple-ios-simulator` or `arm
 - Full `x86sim` CLI & debugging reference: [`references/x86sim-cli-reference.md`](references/x86sim-cli-reference.md)
 - End-to-end build + run workflow template: [`templates/ios-build-and-run.yml`](templates/ios-build-and-run.yml)
 - Headless CI runner script: [`scripts/run-x86sim-ci.sh`](scripts/run-x86sim-ci.sh)
+- Windows host (`windows-2025` & Windows 10/11) parity: native `xtool.exe`, `actool.exe`, `x86sim.exe tool xcodebuild` (with per-user MSYS2 `posix-root` for `/bin/sh` Run Scripts), KMP `mingw_x64` + Swift Export, `SimBackend` (`WhpxMicroVmBackend` + isolated `darwinkit-runtime` WSL2), short-path Win32 `AF_UNIX` bridge (`scripts/win_af_unix.py`), and `collect-x86sim-crashes.py`. See `docs/WINDOWS_ARCHITECTURE.md`.

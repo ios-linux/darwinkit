@@ -23,7 +23,7 @@ pub(crate) use gen::py_json;
 pub mod path;
 mod project;
 mod settings;
-mod steps;
+pub(crate) mod steps;
 mod xcconfig;
 
 use crate::dev::pbxproj::str as pbxproj_str;
@@ -190,6 +190,8 @@ impl Build {
             return die(format!("unknown sdk {} ({})", a.sdk, SDKS.iter().map(|x| x.0).collect::<Vec<_>>().join(", ")));
         };
         let bundle = sdk_bundle()?;
+        #[cfg(windows)]
+        let bundle = bundle.replace('\\', "/");
         let platform_dir = path::join(&bundle, &format!("Developer/Platforms/{platform}.platform"));
         let sdkroot = path::join(&platform_dir, &format!("Developer/SDKs/{platform}.sdk"));
         if !Path::new(&sdkroot).is_dir() {
@@ -201,19 +203,71 @@ impl Build {
             .and_then(|v| v["Version"].as_str().map(String::from))
             .unwrap_or_else(|| "27.0".into());
         let toolchain = path::join(&bundle, "Developer/Toolchains/XcodeDefault.xctoolchain");
-        let tc = super::shims::toolchain().to_string_lossy().into_owned();
-        let ar = [Path::new(&tc).join("llvm-ar")].into_iter().find(|p| p.is_file()).or_else(|| super::shims::on_path("llvm-ar")).map_or("ar".into(), |p| p.to_string_lossy().into_owned());
-        let mut shims: Vec<String> = super::shims::path_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect();
+        let tc_raw = super::shims::toolchain().to_string_lossy().into_owned();
+        #[cfg(windows)]
+        let tc = tc_raw.replace('\\', "/");
+        #[cfg(not(windows))]
+        let tc = tc_raw;
+        let ar = [Path::new(&tc).join(format!("llvm-ar{}", crate::platform::EXE_SUFFIX))]
+            .into_iter()
+            .find(|p| p.is_file())
+            .or_else(|| super::shims::on_path("llvm-ar"))
+            .map_or("ar".into(), |p| {
+                let s = p.to_string_lossy().into_owned();
+                #[cfg(windows)]
+                { s.replace('\\', "/") }
+                #[cfg(not(windows))]
+                { s }
+            });
+        let mut shims: Vec<String> = super::shims::path_dirs()
+            .iter()
+            .map(|d| {
+                let s = d.to_string_lossy().into_owned();
+                #[cfg(windows)]
+                { s.replace('\\', "/") }
+                #[cfg(not(windows))]
+                { s }
+            })
+            .collect();
         shims.push(path::join(&platform_dir, "Developer/usr/bin"));
+        let clang_bin = {
+            let tc_clang = path::join(&tc, &format!("clang{}", crate::platform::EXE_SUFFIX));
+            if Path::new(&tc_clang).is_file() {
+                tc_clang
+            } else if let Some(p) = super::shims::on_path("clang") {
+                let s = p.to_string_lossy().into_owned();
+                #[cfg(windows)]
+                { s.replace('\\', "/") }
+                #[cfg(not(windows))]
+                { s }
+            } else {
+                tc_clang
+            }
+        };
+        let swiftc_bin = path::join(&tc, &format!("swiftc{}", crate::platform::EXE_SUFFIX));
+        let ld_bin = {
+            let bundle_ld = path::join(&bundle, &format!("toolset/bin/ld64.lld{}", crate::platform::EXE_SUFFIX));
+            if Path::new(&bundle_ld).is_file() {
+                bundle_ld
+            } else if let Some(p) = super::shims::on_path("ld64.lld") {
+                let s = p.to_string_lossy().into_owned();
+                #[cfg(windows)]
+                { s.replace('\\', "/") }
+                #[cfg(not(windows))]
+                { s }
+            } else {
+                bundle_ld
+            }
+        };
         let mut b = Build {
             sdk: a.sdk.clone(),
             platform,
             os,
             env,
             dt_key,
-            clang: path::join(&tc, "clang"),
-            swiftc: path::join(&tc, "swiftc"),
-            ld: path::join(&bundle, "toolset/bin/ld64.lld"),
+            clang: clang_bin,
+            swiftc: swiftc_bin,
+            ld: ld_bin,
             bundle,
             platform_dir,
             ctx: vec![("sdk", format!("{}{sdk_version}", a.sdk)), ("arch", "arm64".into()), ("config", a.configuration.clone()), ("variant", "normal".into())],
@@ -282,8 +336,8 @@ impl Build {
                 "projpath" => p.path.clone(),
                 "target" => tg.name.clone(),
                 "dd" => self.dd.clone(),
-                "user" => std::env::var("USER").unwrap_or_else(|_| "user".into()),
-                "home" => std::env::var("HOME").unwrap_or_else(|_| "/".into()),
+                "user" => std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "user".into()),
+                "home" => crate::platform::home_dir().to_string_lossy().replace('\\', "/"),
                 "pkgtype" => package_type(tg.kind).into(),
                 "signing" => if self.env.is_empty() { "YES" } else { "NO" }.into(),
                 "ext" => if tg.kind == Kind::App { "app" } else { "appex" }.into(),
@@ -445,7 +499,7 @@ impl Build {
             let _ = std::fs::create_dir_all(&sw);
             for n in ["bridging", "bridging.modulemap"] {
                 if Path::new(&src).join(n).exists() {
-                    let _ = std::os::unix::fs::symlink(Path::new(&src).join(n), sw.join(n));
+                    let _ = crate::platform::symlink_auto(&Path::new(&src).join(n), &sw.join(n));
                 }
             }
         }
@@ -596,6 +650,10 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
     let argv = crate::dev::tools::strings(argv);
     if argv.first().map(String::as_str) == Some("step") {
         return steps::run(Path::new(argv.get(1).context("step FILE")?));
+    }
+    if argv.first().map(String::as_str) == Some("touch") {
+        steps::touch(argv.get(1).context("touch FILE")?)?;
+        return Ok(0);
     }
     if argv.is_empty() || matches!(argv[0].as_str(), "-h" | "--help" | "-help") {
         println!("{}", USAGE);

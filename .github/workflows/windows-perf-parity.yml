@@ -1,0 +1,383 @@
+# Wave W5 — Native Windows Host GPU mtlvk.exe, Interactive Desktop Plumbing & 150s Perf Parity
+# Executes strictly on free GitHub-hosted ubuntu-24.04 + windows-2025 runners.
+name: Wave W5 — Native Windows mtlvk.exe & 150s Performance Parity
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'engine/linux/mtlvk/**'
+      - 'engine/tools/launcher/core/src/platform/win_desktop.rs'
+      - 'engine/tools/launcher/core/src/share/video.rs'
+      - 'engine/tools/launcher/core/src/share/server.rs'
+      - 'engine/tools/launcher/web/src/phone/panels.rs'
+      - 'scripts/bench-windows-simfb.py'
+      - '.github/workflows/windows-perf-parity.yml'
+  workflow_dispatch:
+    inputs:
+      duration_sec:
+        description: Active benchmark window in seconds (canonical = 150)
+        type: string
+        default: '150'
+      ios_build:
+        description: Apple iOS Simulator runtime build ID
+        type: string
+        default: '24B8117'
+
+concurrency:
+  group: windows-perf-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MESA_WIN_VER: '26.3.1'
+  MESA_WIN_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
+  MESA_WIN_SHA256: 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
+  DARWINKIT_RELEASE_TAG: v1.0.2
+  DARWINKIT_APPIMAGE_NAME: darwinkit-1.0.2-x86_64.AppImage
+  DARWINKIT_APPIMAGE_SHA256: 822af60b1feae23c4eef6790b6ab3fb21340e7d84bc36cb6eb88c4fd447c3c02
+  IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
+  BENCH_SECS: ${{ inputs.duration_sec || '150' }}
+
+jobs:
+  linux-mtlvk-nonregression:
+    name: Linux mtlvk & launcher non-regression (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Initialize metal2vulkan submodule
+        run: git submodule update --init --depth 1 engine/external/metal2vulkan
+
+      - name: Verify free-runner policy & repo contracts
+        run: |
+          python3 scripts/check-free-runner-policy.py
+          python3 scripts/validate-repo-contracts.py
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/linux/mtlvk/target
+          key: w5-mtlvk-linux-${{ hashFiles('engine/linux/mtlvk/Cargo.toml', 'engine/linux/mtlvk/Cargo.lock') }}
+          restore-keys: w5-mtlvk-linux-
+
+      - name: Build & unit-test Linux mtlvk (zero regression)
+        run: |
+          set -euo pipefail
+          cargo test --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk -- --skip gpu
+          cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
+
+  build-and-test-win-mtlvk:
+    name: Native Windows mtlvk.exe — Vulkan Lavapipe selftest, --list-gpus & 120Hz TCP probe (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Initialize metal2vulkan submodule
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git submodule update --init --depth 1 engine/external/metal2vulkan
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\linux\mtlvk\target
+          key: w5-mtlvk-win-${{ hashFiles('engine/linux/mtlvk/Cargo.toml', 'engine/linux/mtlvk/Cargo.lock') }}
+          restore-keys: w5-mtlvk-win-
+
+      - name: Build & unit-test native Windows mtlvk.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Stage SHA-256-verified Windows Mesa Lavapipe ICD & Vulkan loader
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lvpDir = 'D:\dk-w5\lavapipe'
+          New-Item -ItemType Directory -Force -Path $lvpDir | Out-Null
+          $arc = 'D:\dk-w5\mesa3d-msvc.7z'
+          curl.exe -fsSL --retry 5 --retry-all-errors $env:MESA_WIN_URL -o $arc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $got = (Get-FileHash $arc -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($got -ne $env:MESA_WIN_SHA256) {
+            throw "Mesa3D SHA-256 mismatch: expected $($env:MESA_WIN_SHA256), got $got"
+          }
+          # Extract full x64 Mesa3D directory so vulkan_lvp.dll has all sibling runtime DLLs (libgallium, etc.)
+          & 7z.exe e -y $arc "-o$lvpDir" 'x64\*' | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $icdSrc = Join-Path $lvpDir 'lvp_icd.x86_64.json'
+          if (-not (Test-Path $icdSrc)) {
+            $icdSrc = (Get-ChildItem $lvpDir -Filter 'lvp_icd*.json' | Select-Object -First 1).FullName
+          }
+          if (-not $icdSrc) { throw "lvp_icd*.json not found in Mesa3D archive" }
+          $icdObj = [ordered]@{
+            file_format_version = '1.0.0'
+            ICD = [ordered]@{
+              library_path = (Join-Path $lvpDir 'vulkan_lvp.dll')
+              api_version  = '1.4.304'
+            }
+          }
+          $icdObj | ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii "$lvpDir\lvp_icd.json"
+          # Khronos Vulkan-Loader ignores VK_*_DRIVER_FILES in elevated (Administrator) processes on Windows;
+          # register lvp_icd.json in HKLM\SOFTWARE\Khronos\Vulkan\Drivers on the ephemeral CI runner.
+          & reg.exe add 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v "$lvpDir\lvp_icd.json" /t REG_DWORD /d 0 /f | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Failed to register Lavapipe ICD in HKLM Vulkan Drivers" }
+          # Ensure vulkan-1.dll loader is available on headless Windows Server runners
+          if (-not (Test-Path 'C:\Windows\System32\vulkan-1.dll')) {
+            Write-Host "System32\vulkan-1.dll absent; fetching official Khronos/LunarG Vulkan Runtime components..."
+            $vkZip = 'D:\dk-w5\vulkan-rt.zip'
+            curl.exe -fsSL --retry 5 --retry-all-errors 'https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip' -o $vkZip
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Expand-Archive -Force $vkZip 'D:\dk-w5\vkrt'
+            $vkDll = (Get-ChildItem -Recurse -File 'D:\dk-w5\vkrt' -Filter 'vulkan-1.dll' | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1)
+            if (-not $vkDll) { $vkDll = (Get-ChildItem -Recurse -File 'D:\dk-w5\vkrt' -Filter 'vulkan-1.dll' | Select-Object -First 1) }
+            if (-not $vkDll) { throw "vulkan-1.dll not found in LunarG runtime zip" }
+            $sig = Get-AuthenticodeSignature -FilePath $vkDll.FullName
+            Write-Host "vulkan-1.dll Authenticode Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') {
+              throw "Refusing unsigned/untrusted vulkan-1.dll (Authenticode Status=$($sig.Status))"
+            }
+            Copy-Item -Force $vkDll.FullName "$lvpDir\vulkan-1.dll"
+          }
+          Get-ChildItem $lvpDir | Format-Table Name,Length -AutoSize
+
+      - name: Run native Windows mtlvk.exe --list-gpus, selftest & 120Hz loopback TCP probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binDir = 'D:\dk-w5\bin'
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+          Copy-Item -Force engine\linux\mtlvk\target\release\mtlvk.exe "$binDir\mtlvk.exe"
+          $mtlvk = "$binDir\mtlvk.exe"
+          $env:MTLVK_LAVAPIPE_ICD = 'D:\dk-w5\lavapipe\lvp_icd.json'
+          $env:PATH = "D:\dk-w5\lavapipe;$env:PATH"
+
+          Write-Host "=== mtlvk.exe --list-gpus ==="
+          $gpusJson = (& $mtlvk --list-gpus) -join "`n"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host $gpusJson
+          $gpus = @($gpusJson | ConvertFrom-Json)
+          if ($gpus.Count -lt 1) {
+            throw "No Vulkan adapter enumerated by native Windows mtlvk.exe!"
+          }
+
+          Write-Host "=== mtlvk.exe selftest (native Windows Vulkan clear + blit + pixel verify) ==="
+          & $mtlvk selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "=== mtlvk.exe tcp:127.0.0.1:17381 120Hz host-GPU bridge probe ==="
+          $srv = Start-Process -FilePath $mtlvk -ArgumentList @('tcp:127.0.0.1:17381') -PassThru -NoNewWindow `
+            -RedirectStandardOutput 'D:\dk-w5\mtlvk.out' -RedirectStandardError 'D:\dk-w5\mtlvk.err'
+          Start-Sleep -Seconds 3
+          try {
+            $client = [System.Net.Sockets.TcpClient]::new('127.0.0.1', 17381)
+            $stream = $client.GetStream()
+            $stream.ReadTimeout = 5000
+            $req = [System.Text.Encoding]::ASCII.GetBytes("HELLO`n")
+            $stream.Write($req, 0, $req.Length)
+            $reader = [System.IO.StreamReader]::new($stream)
+            $line = $reader.ReadLine()
+            $client.Close()
+            Write-Host "TCP bridge response: $line"
+            $info = $line | ConvertFrom-Json
+            if ($info.platform -ne 'windows' -or $info.max_hz -lt 120) {
+              throw "Unexpected mtlvk TCP probe info: $line"
+            }
+          } finally {
+            Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Cleanup HKLM Lavapipe ICD registration
+        if: always()
+        shell: pwsh
+        run: |
+          & reg.exe delete 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v 'D:\dk-w5\lavapipe\lvp_icd.json' /f 2>$null
+          $global:LASTEXITCODE = 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w5-mtlvk-windows
+          path: engine/linux/mtlvk/target/release/mtlvk.exe
+          if-no-files-found: error
+          retention-days: 5
+
+  stage-simrootfs:
+    name: Stage cached darwinkit-simrootfs artifact (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/kernel-out
+          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+      - id: rootfs-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/simrootfs-out
+          key: w4-simrootfs-1.0.2-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+      - name: Assemble darwinkit-simrootfs on cache miss
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            debootstrap squashfs-tools zstd curl python3 >/dev/null
+          appimage="${RUNNER_TEMP}/${DARWINKIT_APPIMAGE_NAME}"
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/ios-linux/darwinkit/releases/download/${DARWINKIT_RELEASE_TAG}/${DARWINKIT_APPIMAGE_NAME}" \
+            -o "$appimage"
+          echo "${DARWINKIT_APPIMAGE_SHA256}  ${appimage}" | sha256sum -c -
+          VERSION="1.0.2-win" bash engine/build/release/simrootfs.sh \
+            "${RUNNER_TEMP}/simrootfs-out" \
+            "$appimage" \
+            "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage"
+          rm -f "$appimage"
+      - name: Save assembled darwinkit-simrootfs to cache
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/simrootfs-out
+          key: w4-simrootfs-1.0.2-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+      - name: Verify staged simrootfs
+        run: |
+          test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst"
+          ls -lh "${RUNNER_TEMP}/simrootfs-out"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w5-simrootfs
+          path: ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  windows-150s-perf-parity:
+    needs: [linux-mtlvk-nonregression, build-and-test-win-mtlvk, stage-simrootfs]
+    if: ${{ !cancelled() && needs.linux-mtlvk-nonregression.result == 'success' && needs.build-and-test-win-mtlvk.result == 'success' && needs.stage-simrootfs.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    name: Windows 150s Perf Parity — 1x & 2x Cadence, Zero Faults & Zero Swap (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: D:\dk\Xcode.app
+      DARWINKIT_INPUTS_DIR: D:\dk\inputs
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      A64_DROP: 'com.apple.PosterBoard'
+      X86SIM_DIRECT_VKMTL: 'backboardd,Qualification'
+      MTLVK_DIAG: 'none'
+      X86SIM_DARLING_MODE: 'userns'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: w5-simrootfs
+          path: D:\dk-w5\simrootfs-out
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\tools\launcher\target
+          key: w4-rust-x86sim-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/launcher/core/Cargo.toml') }}
+          restore-keys: w4-rust-x86sim-${{ runner.os }}-
+
+      - name: Build x86sim.exe & verify Win32 desktop plumbing unit tests (GetExtendedTcpTable + audio)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml -p x86sim-core --lib win32_loopback_peer_owner_matches_self
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Import darwinkit-simrootfs (CI-only 12GB/0-swap), stage runtime & run 150s cadence benchmark
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+          DARWINKIT_CI_TUNE_WSLCONFIG: '1'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $x86sim = 'engine\tools\launcher\target\release\x86sim.exe'
+          $wsl = 'C:\Program Files\WSL\wsl.exe'
+          $rootfs = (Get-ChildItem -Recurse -File 'D:\dk-w5\simrootfs-out' -Filter 'darwinkit-simrootfs-*.tar.zst' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          if (-not $rootfs) {
+            throw "Cached darwinkit-simrootfs not found; run Wave W4 first to populate w4-simrootfs-1.0.2-v1 cache"
+          }
+          & $x86sim sim-backend import $rootfs D:\dk\wsl-runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $wsl -d darwinkit-runtime -u root -- sysctl -q -w vm.max_map_count=1048576
+
+          & python scripts/apple-inputs/stage-xcode.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $x86sim ctl xip applesim D:\dk\inputs\XcodeSystemResources.pkg --out /var/lib/darwinkit/data/applesim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Force -ErrorAction SilentlyContinue D:\dk\inputs\XcodeSystemResources.pkg
+          & $x86sim runtime fetch $env:IOS_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Run 150s active cadence + memory + zero-fault benchmark for both 1x and 2x (fast Retina)
+          $secs = [int]$env:BENCH_SECS
+          foreach ($mode in @('1x', 'fast')) {
+            $dev = "bench-$mode"
+            Write-Host "=== Starting Windows ${secs}s benchmark: fidelity=$mode (X86SIM_DIRECT_VKMTL=backboardd,Qualification, mtlvk_diag=none) ==="
+            & $x86sim device create --model 'iPhone 17 Pro' --ios $env:IOS_BUILD $dev
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $x86sim fidelity $dev $mode
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $x86sim start $dev --wait 120
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $x86sim --phone $dev wait home 600
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # Drive continuous UI animation while sampling SIMFB ring & guest memory for $secs
+            $benchScript = (Resolve-Path 'scripts/bench-windows-simfb.py').Path -replace '\\', '/'
+            $drive = $benchScript.Substring(0, 1).ToLowerInvariant()
+            $guestBench = "/mnt/${drive}" + $benchScript.Substring(2)
+            $benchTimeout = $secs + 120
+            & $wsl -d darwinkit-runtime -u darwinkit -- env HOME=/home/darwinkit XDG_DATA_HOME=/var/lib/darwinkit/data XDG_CACHE_HOME=/var/lib/darwinkit/cache BENCH_SECS="$secs" BENCH_DEV="$dev" BENCH_MODE="$mode" timeout "$benchTimeout" python3 "$guestBench"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $x86sim stop $dev
+            & $x86sim device delete $dev
+          }
+
+      - name: Always terminate isolated darwinkit-runtime & scrub Apple inputs
+        if: always()
+        shell: pwsh
+        run: |
+          & engine\tools\launcher\target\release\x86sim.exe sim-backend terminate 2>$null
+          & 'C:\Program Files\WSL\wsl.exe' --unregister darwinkit-runtime 2>$null
+          & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-w5
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-w5

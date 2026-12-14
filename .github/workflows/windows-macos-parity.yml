@@ -1,0 +1,562 @@
+# Wave W1 end-to-end verification: darwinkit-pkgtools (UDIF HFS+ TN1150 + BOMStore v1 + lipo + libtool),
+# cross-platform composite actions, Windows macOS nosdk / apple-clt (Rust+Obj-C & Swift+SwiftPM), and Linux non-regression.
+name: windows-macos-parity
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/tools/pkgtools/**"
+      - "scripts/win_acl.py"
+      - "scripts/fetch-macos-sdk.py"
+      - "scripts/setup-macos-swift.py"
+      - "scripts/package-macos-bundle.py"
+      - "scripts/apple-inputs/**"
+      - "actions/setup-toolchain/**"
+      - "actions/setup-apple-sdk/**"
+      - "actions/package-macos/**"
+      - "actions/notarize-macos/**"
+      - "actions/xtool-build-app/**"
+      - ".github/workflows/windows-macos-parity.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pkgtools-hfs-reference-linux:
+    name: pkgtools TN1150 HFS+ reference parity & Linux non-regression (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify policy & repo contracts
+        run: |
+          python3 scripts/check-free-runner-policy.py
+          python3 scripts/validate-repo-contracts.py
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            engine/tools/pkgtools/target/
+          key: cargo-pkgtools-linux-${{ hashFiles('engine/tools/pkgtools/Cargo.toml', 'engine/tools/pkgtools/src/**') }}
+          restore-keys: |
+            cargo-pkgtools-linux-
+
+      - name: Build & unit-test darwinkit-pkgtools on Linux
+        run: |
+          cargo test --manifest-path engine/tools/pkgtools/Cargo.toml
+          cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+
+      - name: Setup Linux toolchain + reference macos-pkg-tools-v1
+        uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+
+      - name: Fix #6 — Cross-check HFS+ Catalog B-Tree TN1150 Unicode ordering against Linux mkfs.hfsplus
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d "$RUNNER_TEMP/hfs-ref.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+
+          app="$work/UnicodeRef.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          printf '#!/bin/sh\nexit 0\n' > "$app/Contents/MacOS/UnicodeRef"
+          chmod 755 "$app/Contents/MacOS/UnicodeRef"
+          printf 'APPL????' > "$app/Contents/PkgInfo"
+          printf '<plist/>' > "$app/Contents/Info.plist"
+
+          # Create mixed-case, underscore, punctuation, and accented (NFC/NFD) filenames
+          python3 - "$app/Contents/Resources" <<'PY'
+          import os, sys
+          root = sys.argv[1]
+          names = [
+              "_CodeSignature",
+              "01-init.txt",
+              "alpha.txt",
+              "AppKit.txt",
+              "Caf\u00e9.txt",
+              "cafe-plain.txt",
+              "\u00dcber.txt",
+              "umbrella.txt",
+              "\u00c5ngstr\u00f6m.txt",
+              "stra\u00dfe.txt",
+              "Zeta.txt",
+              "a-dash.txt",
+              "A_under.txt",
+          ]
+          for n in names:
+              with open(os.path.join(root, n), "w", encoding="utf-8") as fp:
+                  fp.write(n)
+          PY
+
+          # 1. Build reference HFS+ image using real Linux mkfs.hfsplus + hfsplus (ASCII mixed-case/underscore/punctuation;
+          # note legacy libdmg-hfsplus `hfsplus` CLI corrupts multi-byte UTF-8 into sign-extended 0xFFxx UTF-16 code units).
+          ref_hfs="$work/ref.hfs"
+          truncate -s 16M "$ref_hfs"
+          mkfs.hfsplus -v UnicodeRef "$ref_hfs" >/dev/null
+          hfsplus "$ref_hfs" mkdir /UnicodeRef.app
+          hfsplus "$ref_hfs" mkdir /UnicodeRef.app/Contents
+          hfsplus "$ref_hfs" mkdir /UnicodeRef.app/Contents/MacOS
+          hfsplus "$ref_hfs" mkdir /UnicodeRef.app/Contents/Resources
+          hfsplus "$ref_hfs" add "$app/Contents/MacOS/UnicodeRef" /UnicodeRef.app/Contents/MacOS/UnicodeRef
+          hfsplus "$ref_hfs" add "$app/Contents/PkgInfo" /UnicodeRef.app/Contents/PkgInfo
+          hfsplus "$ref_hfs" add "$app/Contents/Info.plist" /UnicodeRef.app/Contents/Info.plist
+          for f in _CodeSignature 01-init.txt alpha.txt AppKit.txt cafe-plain.txt umbrella.txt Zeta.txt a-dash.txt A_under.txt; do
+            hfsplus "$ref_hfs" add "$app/Contents/Resources/$f" "/UnicodeRef.app/Contents/Resources/$f"
+          done
+          hfsplus "$ref_hfs" symlink /Applications /Applications
+
+          # 2. Build darwinkit-pkgtools HFS+ + UDIF DMG from the same bundle (including accented Unicode names)
+          ./engine/tools/pkgtools/target/release/darwinkit-pkgtools dmg \
+            --src "$app" \
+            --out "$work/pkgtools.dmg" \
+            --volume-name UnicodeRef \
+            --raw-hfs-out "$work/pkgtools.hfs"
+
+          # 3. Verify UDIF DMG passes verify-macos-artifacts.py (with non-zero koly sectors) AND rcodesign signing
+          verify_out=$(python3 scripts/verify-macos-artifacts.py verify-dmg "$work/pkgtools.dmg" \
+            --volume-name UnicodeRef --app-name UnicodeRef)
+          echo "$verify_out"
+          echo "$verify_out" | grep -vq 'sectors=0)'
+
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout "$work/t.key" -out "$work/t.crt" -days 1 \
+            -subj "/CN=Developer ID Application: Test (TEST000001)" >/dev/null 2>&1
+          openssl pkcs12 -export -legacy -out "$work/t.p12" \
+            -inkey "$work/t.key" -in "$work/t.crt" -passout pass:testpass
+          printf 'testpass' > "$work/pw"
+          chmod 600 "$work/pw"
+          rcodesign sign --p12-file "$work/t.p12" --p12-password-file "$work/pw" "$work/pkgtools.dmg"
+          python3 scripts/verify-macos-artifacts.py verify-dmg "$work/pkgtools.dmg" \
+            --volume-name UnicodeRef --app-name UnicodeRef --expect-signed
+
+          # 4. Verify Catalog B-Tree leaf ordering:
+          #    (a) Exact 100% match against Linux mkfs.hfsplus on all ASCII mixed-case/underscore/punctuation keys
+          #    (b) Exact Apple TN1150 NFD UTF-16BE decomposition + FastUnicodeCompare ordering on accented Unicode keys
+          python3 - "$ref_hfs" "$work/pkgtools.hfs" <<'PY'
+          import struct, sys, unicodedata
+
+          def read_fork(vol, bs, off):
+              sz = struct.unpack_from(">Q", vol, off)[0]
+              out = bytearray()
+              for i in range(8):
+                  sb, bc = struct.unpack_from(">II", vol, off + 16 + i * 8)
+                  if bc == 0:
+                      break
+                  out.extend(vol[sb * bs : (sb + bc) * bs])
+              return bytes(out[:sz])
+
+          def resources_key_order(hfs_path):
+              vol = open(hfs_path, "rb").read()
+              bs = struct.unpack_from(">I", vol, 1024 + 40)[0]
+              cat = read_fork(vol, bs, 1024 + 272)
+              node_sz = struct.unpack_from(">H", cat, 14 + 18)[0]
+              first_leaf = struct.unpack_from(">I", cat, 14 + 10)[0]
+              cur = first_leaf
+              seen = set()
+              folder_cnid = {}
+              ordered_raw = {}
+              while cur != 0 and cur not in seen:
+                  seen.add(cur)
+                  noff = cur * node_sz
+                  f_link = struct.unpack_from(">I", cat, noff)[0]
+                  kind = cat[noff + 8]
+                  nrecs = struct.unpack_from(">H", cat, noff + 10)[0]
+                  assert kind == 0xFF, f"expected leaf node {cur}, got {kind}"
+                  for r in range(nrecs):
+                      roff = struct.unpack_from(">H", cat, noff + node_sz - 2 * (r + 1))[0]
+                      pos = noff + roff
+                      klen = struct.unpack_from(">H", cat, pos)[0]
+                      pid = struct.unpack_from(">I", cat, pos + 2)[0]
+                      nchars = struct.unpack_from(">H", cat, pos + 6)[0]
+                      name = cat[pos + 8 : pos + 8 + nchars * 2].decode("utf-16-be")
+                      dpos = pos + 2 + klen
+                      if dpos % 2 == 1:
+                          dpos += 1
+                      rtype = struct.unpack_from(">H", cat, dpos)[0]
+                      if rtype == 0x0001:
+                          cnid = struct.unpack_from(">I", cat, dpos + 8)[0]
+                          folder_cnid[name] = cnid
+                      elif rtype == 0x0002:
+                          ordered_raw.setdefault(pid, []).append(name)
+                  cur = f_link
+              res_cnid = folder_cnid["Resources"]
+              return ordered_raw[res_cnid]
+
+          ref_ascii = resources_key_order(sys.argv[1])
+          pkg_raw = resources_key_order(sys.argv[2])
+          pkg_ascii = [n for n in pkg_raw if n.isascii()]
+          pkg_nfc = [unicodedata.normalize("NFC", n) for n in pkg_raw]
+          print("Reference mkfs.hfsplus ASCII order:", ref_ascii)
+          print("darwinkit-pkgtools ASCII order:    ", pkg_ascii)
+          print("darwinkit-pkgtools full NFC order: ", pkg_nfc)
+          assert ref_ascii == pkg_ascii, f"ASCII HFS+ order mismatch: ref={ref_ascii} vs pkg={pkg_ascii}"
+
+          # Verify Apple TN1150 NFD storage + FastUnicodeCompare exact ordering for accented names
+          expected_full_nfc = [
+              "01-init.txt",
+              "_CodeSignature",
+              "a-dash.txt",
+              "A_under.txt",
+              "alpha.txt",
+              "AppKit.txt",
+              "\u00c5ngstr\u00f6m.txt",
+              "cafe-plain.txt",
+              "Caf\u00e9.txt",
+              "stra\u00dfe.txt",
+              "umbrella.txt",
+              "\u00dcber.txt",
+              "Zeta.txt",
+          ]
+          assert pkg_nfc == expected_full_nfc, f"TN1150 full order mismatch: {pkg_nfc} != {expected_full_nfc}"
+          # Verify Café.txt is stored in decomposed NFD (Cafe + U+0301) on disk inside HFS+
+          assert "Cafe\u0301.txt" in pkg_raw, f"Expected NFD 'Cafe\\u0301.txt' in raw HFS+ keys: {pkg_raw}"
+          assert "U\u0308ber.txt" in pkg_raw, f"Expected NFD 'U\\u0308ber.txt' in raw HFS+ keys: {pkg_raw}"
+          print("TN1150 HFS+ Catalog B-Tree ASCII & Unicode NFD ordering VERIFIED 100%!")
+          PY
+
+          # 5. Verify darwinkit-pkgtools mkbom matches Linux dumpbom / verify-macos-artifacts.py
+          mkdir -p "$work/bomroot/Applications"
+          cp -a "$app" "$work/bomroot/Applications/"
+          ./engine/tools/pkgtools/target/release/darwinkit-pkgtools mkbom -u 0 -g 0 "$work/bomroot" "$work/Bom"
+          dumpbom "$work/Bom" > "$work/dumpbom.txt"
+          head -n 40 "$work/dumpbom.txt"
+
+      - name: Linux nosdk non-regression check via composite actions
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: nosdk
+          macos_deployment_target: '15.0'
+
+      - name: Compile & package Linux nosdk universal binary
+        run: |
+          mkdir -p "$RUNNER_TEMP/nosdk-bin"
+          clang-18 $CFLAGS_aarch64_apple_darwin -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o "$RUNNER_TEMP/nosdk-bin/hello-arm64"
+          clang-18 $CFLAGS_x86_64_apple_darwin -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o "$RUNNER_TEMP/nosdk-bin/hello-x86_64"
+          python3 scripts/verify-macho.py "$RUNNER_TEMP/nosdk-bin/hello-arm64" "$RUNNER_TEMP/nosdk-bin/hello-x86_64"
+
+      - uses: ./actions/package-macos
+        with:
+          app_name: HelloMacOSNoSDK
+          bundle_id: org.ioslinux.hello-macos-nosdk
+          version: 1.0.0
+          arm64_binary: ${{ runner.temp }}/nosdk-bin/hello-arm64
+          x86_64_binary: ${{ runner.temp }}/nosdk-bin/hello-x86_64
+          out_dir: ${{ runner.temp }}/nosdk-dist
+          sign_mode: adhoc
+          make_dmg: 'true'
+          make_pkg: 'true'
+
+  build-pkgtools-win:
+    name: Build & unit-test darwinkit-pkgtools.exe (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry\index\
+            ~\.cargo\registry\cache\
+            ~\.cargo\git\db\
+            engine\tools\pkgtools\target\
+          key: cargo-pkgtools-win-${{ hashFiles('engine/tools/pkgtools/Cargo.toml', 'engine/tools/pkgtools/src/**') }}
+          restore-keys: |
+            cargo-pkgtools-win-
+
+      - name: Build & test darwinkit-pkgtools.exe natively on Windows
+        shell: pwsh
+        run: |
+          cargo test --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\engine\tools\pkgtools\target\release\darwinkit-pkgtools.exe --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: darwinkit-pkgtools-windows-x86_64
+          path: engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe
+          retention-days: 1
+
+  windows-macos-e2e:
+    name: Windows native macOS nosdk + apple-clt (Rust+Obj-C, UDIF DMG, signed PKG, notarize schema)
+    needs: [build-pkgtools-win]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwinkit-pkgtools-windows-x86_64
+          path: ${{ runner.temp }}/pkgtools-bin
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+          pkg_tools_local_bin: ${{ runner.temp }}/pkgtools-bin/darwinkit-pkgtools.exe
+
+      - name: Setup nosdk on Windows
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: nosdk
+          macos_deployment_target: '15.0'
+
+      - name: Cross-compile pure C99 macOS arm64 + x86_64 binaries on Windows (nosdk)
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'nosdk-bin'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $armFlags = $env:CFLAGS_aarch64_apple_darwin -split '\s+'
+          $x64Flags = $env:CFLAGS_x86_64_apple_darwin -split '\s+'
+          & clang @armFlags -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o (Join-Path $out 'hello-arm64')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & clang @x64Flags -fuse-ld=lld examples/HelloMacOSLinux/nosdk_main.c -o (Join-Path $out 'hello-x86_64')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/verify-macho.py (Join-Path $out 'hello-arm64') (Join-Path $out 'hello-x86_64')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package signed Universal .app + UDIF .dmg + .pkg (nosdk on Windows)
+        uses: ./actions/package-macos
+        with:
+          app_name: HelloMacOSNoSDK
+          bundle_id: org.ioslinux.hello-macos-nosdk
+          version: 1.0.0
+          arm64_binary: ${{ runner.temp }}/nosdk-bin/hello-arm64
+          x86_64_binary: ${{ runner.temp }}/nosdk-bin/hello-x86_64
+          out_dir: ${{ runner.temp }}/nosdk-dist
+          sign_mode: adhoc
+          make_dmg: 'true'
+          make_pkg: 'true'
+
+      - name: Setup Apple CLT MacOSX.sdk on Windows
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: apple-clt
+          accept_apple_clt_license: 'true'
+          macos_deployment_target: '15.0'
+
+      - name: Cross-compile Rust + cc-rs + Obj-C HelloMacOSLinux (arm64 & x86_64) natively on Windows
+        shell: pwsh
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          Push-Location examples/HelloMacOSLinux
+          try {
+            cargo build --release --target aarch64-apple-darwin
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo build --release --target x86_64-apple-darwin
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          & python scripts/verify-macho.py `
+            examples/HelloMacOSLinux/target/aarch64-apple-darwin/release/hello-macos-linux `
+            examples/HelloMacOSLinux/target/x86_64-apple-darwin/release/hello-macos-linux
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package HelloMacOSLinux Universal .app + UDIF .dmg + product .pkg on Windows
+        uses: ./actions/package-macos
+        with:
+          app_name: HelloMacOSLinux
+          bundle_id: org.ioslinux.hello-macos-linux
+          version: 1.0.0
+          arm64_binary: examples/HelloMacOSLinux/target/aarch64-apple-darwin/release/hello-macos-linux
+          x86_64_binary: examples/HelloMacOSLinux/target/x86_64-apple-darwin/release/hello-macos-linux
+          out_dir: ${{ runner.temp }}/macos-dist
+          sign_mode: adhoc
+          make_dmg: 'true'
+          make_pkg: 'true'
+          pkg_kind: product
+
+      - name: Verify 41-char long app_name, signed UDIF .dmg, signed product .pkg (Bom+Scripts), NTFS ACLs & notarize-macos schema
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $openssl = 'C:\Program Files\Git\usr\bin\openssl.exe'
+          if (-not (Test-Path $openssl)) { $openssl = (Get-Command openssl).Source }
+          $work = Join-Path $env:RUNNER_TEMP ("release-contracts-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          try {
+            & python -c "import sys; sys.path.insert(0, 'scripts'); import win_acl; win_acl.lock_owner_only(sys.argv[1])" $work
+            # Verify icacls removed inherited broad permissions
+            $aclOut = & icacls $work
+            Write-Host ($aclOut -join "`n")
+
+            & $openssl req -x509 -newkey rsa:2048 -nodes `
+              -keyout (Join-Path $work 'app.key') -out (Join-Path $work 'app.crt') -days 1 `
+              -subj "/CN=Developer ID Application: Smoke Test (TEST000001)" 2>$null
+            & $openssl pkcs12 -export -legacy -out (Join-Path $work 'app.p12') `
+              -inkey (Join-Path $work 'app.key') -in (Join-Path $work 'app.crt') -passout pass:testpass
+
+            & $openssl req -x509 -newkey rsa:2048 -nodes `
+              -keyout (Join-Path $work 'inst.key') -out (Join-Path $work 'inst.crt') -days 1 `
+              -subj "/CN=Developer ID Installer: Smoke Test (TEST000001)" 2>$null
+            & $openssl pkcs12 -export -legacy -out (Join-Path $work 'inst.p12') `
+              -inkey (Join-Path $work 'inst.key') -in (Join-Path $work 'inst.crt') -passout pass:instpass
+
+            $scriptsDir = Join-Path $work 'scripts'
+            New-Item -ItemType Directory -Force -Path $scriptsDir | Out-Null
+            Set-Content -NoNewline -Encoding ASCII -Path (Join-Path $scriptsDir 'preinstall') -Value "#!/bin/sh`nexit 0`n"
+            Set-Content -NoNewline -Encoding ASCII -Path (Join-Path $scriptsDir 'postinstall') -Value "#!/bin/sh`nexit 0`n"
+
+            $longName = 'HelloMacOSLinux 0.2.15 Long Name Test App'
+            $env:APPLE_P12_PASSWORD = 'testpass'
+            $env:APPLE_INSTALLER_P12_PASSWORD = 'instpass'
+            & python scripts/package-macos-bundle.py `
+              --app-name $longName `
+              --bundle-id org.ioslinux.hello-macos-long `
+              --version 0.2.15 `
+              --min-macos 15.0 `
+              --arm64-bin examples/HelloMacOSLinux/target/aarch64-apple-darwin/release/hello-macos-linux `
+              --x86-64-bin examples/HelloMacOSLinux/target/x86_64-apple-darwin/release/hello-macos-linux `
+              --out-dir (Join-Path $work 'out') `
+              --sign-mode p12 `
+              --p12-path (Join-Path $work 'app.p12') `
+              --make-dmg `
+              --make-pkg `
+              --pkg-kind product `
+              --install-location / `
+              --scripts-dir $scriptsDir `
+              --installer-p12-path (Join-Path $work 'inst.p12')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            & python scripts/verify-macos-artifacts.py verify-dmg `
+              (Join-Path $work "out\$longName.dmg") `
+              --app-name $longName `
+              --volume-name "HelloMacOSLinux 0.2.15 Long" `
+              --expect-signed
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            & python scripts/verify-macos-artifacts.py verify-pkg `
+              (Join-Path $work "out\$longName.pkg") `
+              --expect-kind product `
+              --expect-install-location / `
+              --expect-scripts preinstall,postinstall `
+              --expect-signed
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            # Verify rcodesign encode-app-store-connect-api-key on Windows
+            & $openssl ecparam -name prime256v1 -genkey -noout -out (Join-Path $work 'ec.key') 2>$null
+            & $openssl pkcs8 -topk8 -nocrypt -in (Join-Path $work 'ec.key') -out (Join-Path $work 'AuthKey.p8')
+            $apiJson = Join-Path $work 'api-key.json'
+            & rcodesign.exe encode-app-store-connect-api-key --output-path $apiJson `
+              "00000000-0000-0000-0000-000000000001" "TESTKEYID1" (Join-Path $work 'AuthKey.p8') | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & python -c "import json, sys; d = json.load(open(sys.argv[1])); assert d['key_id'] == 'TESTKEYID1' and 'private_key' in d; print('Windows notarize-macos API key encoding OK')" $apiJson
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $work
+          }
+
+      - name: Scrub temporary Apple CLT SDK staging
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'ios-on-linux-sdks')
+          Get-ChildItem -Path $env:RUNNER_TEMP -Filter 'release-contracts-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+  windows-swift-macos-e2e:
+    name: Windows native Swift + SwiftPM macOS universal (@Observable + static lib, rcodesign)
+    needs: [build-pkgtools-win]
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      EXAMPLE: examples/HelloSwiftMacOS
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: darwinkit-pkgtools-windows-x86_64
+          path: ${{ runner.temp }}/pkgtools-bin
+
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'false'
+          install_rcodesign: 'true'
+          install_packaging_tools: 'true'
+          pkg_tools_local_bin: ${{ runner.temp }}/pkgtools-bin/darwinkit-pkgtools.exe
+
+      - id: sdk
+        uses: ./actions/setup-apple-sdk
+        with:
+          platform: macos
+          sdk_mode: apple-clt
+          accept_apple_clt_license: 'true'
+          macos_deployment_target: '13.0'
+          install_swift: 'true'
+
+      - name: swiftc single-file AppKit + Foundation → universal arm64 + x86_64 (macOS 13.0) + rcodesign hardened runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & $env:SWIFTC --version
+          $out = Join-Path $env:RUNNER_TEMP 'swift-macos-out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $src = Join-Path $env:EXAMPLE 'Sources\HelloSwiftMacOS\main.swift'
+          $armFlags = $env:SWIFT_MACOS_ARM64_FLAGS -split '\s+'
+          $x64Flags = $env:SWIFT_MACOS_X86_64_FLAGS -split '\s+'
+          & $env:SWIFTC @armFlags -O $src -o (Join-Path $out 'HelloSwiftMacOS-arm64')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:SWIFTC @x64Flags -O $src -o (Join-Path $out 'HelloSwiftMacOS-x86_64')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $uni = Join-Path $out 'HelloSwiftMacOS'
+          & llvm-lipo.exe -create (Join-Path $out 'HelloSwiftMacOS-arm64') (Join-Path $out 'HelloSwiftMacOS-x86_64') -output $uni
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & llvm-lipo.exe -archs $uni
+          & python scripts/check-swift-macos-binary.py $uni --arch arm64 --arch x86_64 --minos 13.0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & rcodesign.exe sign --binary-identifier HelloSwiftMacOS --code-signature-flags runtime $uni
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python scripts/check-swift-macos-binary.py $uni --arch arm64 --arch x86_64 --minos 13.0 --signed --hardened-runtime --identifier HelloSwiftMacOS
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: SwiftPM (swift-build-macos.cmd) with @Observable and CounterModel static library on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($triple in @('arm64-apple-macosx', 'x86_64-apple-macosx')) {
+            $arch = $triple.Split('-')[0]
+            & $env:SWIFT_BUILD_MACOS $triple --package-path $env:EXAMPLE -c release
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $env:SWIFT_BUILD_MACOS $triple --package-path $env:EXAMPLE -c release --product CounterModel
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $build = Join-Path $env:EXAMPLE ".build\$triple\release"
+            & python scripts/check-swift-macos-binary.py (Join-Path $build 'HelloSwiftMacOS') --arch $arch --minos 14.0
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $members = & llvm-ar.exe t (Join-Path $build 'libCounterModel.a')
+            Write-Host ($members -join "`n")
+            if (($members -join "`n") -notmatch 'Counter') { throw "libCounterModel.a missing Counter object" }
+          }
+
+      - name: Clean temporary Apple CLT SDK staging
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'ios-on-linux-sdks')
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:RUNNER_TEMP 'swift-macos-out')

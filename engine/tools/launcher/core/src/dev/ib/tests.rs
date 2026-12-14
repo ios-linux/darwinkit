@@ -16,7 +16,12 @@ fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
             if e.path().is_dir() {
                 stack.push(e.path());
             } else {
-                out.insert(e.path().strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap());
+                let rel = e.path().strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                let mut bytes = std::fs::read(e.path()).unwrap();
+                if cfg!(windows) && rel.ends_with(".plist") && !bytes.starts_with(b"bplist") {
+                    bytes = String::from_utf8_lossy(&bytes).replace("\r\n", "\n").into_bytes();
+                }
+                out.insert(rel, bytes);
             }
         }
     }

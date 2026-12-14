@@ -132,7 +132,12 @@ package struct NativeResourceCompiler {
         let key = tool == .assets ? "XTOOL_ACTOOL" : "XTOOL_IBTOOL"
         let override = environment[key]
         let name = override ?? (tool == .assets ? "actool" : "x86sim")
+        #if os(Windows)
+        let resolvedName = (name.contains("/") || name.contains("\\") || name.lowercased().hasSuffix(".exe")) ? name : "\(name).exe"
+        let executable: Executable = (resolvedName.contains("/") || resolvedName.contains("\\")) ? .path(.init(resolvedName)) : .name(resolvedName)
+        #else
         let executable: Executable = name.contains("/") ? .path(.init(name)) : .name(name)
+        #endif
         let prefix = tool == .storyboard && override == nil ? ["tool", "ibtool"] : []
         let base = HostToolEnvironment.child(environment)
         let childEnvironment = tool == .storyboard ? base.updating(["X86SIM_IBTOOL_STRICT": "1"]) : base

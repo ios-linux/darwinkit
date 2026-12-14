@@ -1,0 +1,358 @@
+//! Fix #4: Short-path (<80-byte) Win32 `AF_UNIX` socket bridge (`ws2_32.dll`).
+//!
+//! Bridges local Windows `AF_UNIX` stream clients (such as `ui-test-actions/ios_x86sim.py`
+//! and `scripts/win_af_unix.py`) to guest Unix sockets (`simhid.sock`, `ax.sock`) inside
+//! `darwinkit-runtime` while keeping `sockaddr_un.sun_path` well below Win32's 108-byte cap.
+
+use anyhow::{bail, Context, Result};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const AF_UNIX: i32 = 1;
+const SOCK_STREAM: i32 = 1;
+const INVALID_SOCKET: usize = usize::MAX;
+const SOCKET_ERROR: i32 = -1;
+const SD_SEND: i32 = 1;
+const MAX_WIN_AF_UNIX_PATH: usize = 80;
+
+#[repr(C)]
+struct SockAddrUn {
+    sun_family: u16,
+    sun_path: [u8; 108],
+}
+
+#[repr(C)]
+struct WsaData {
+    w_version: u16,
+    w_high_version: u16,
+    i_max_sockets: u16,
+    i_max_udp_dg: u16,
+    lp_vendor_info: *mut u8,
+    sz_description: [u8; 257],
+    sz_system_status: [u8; 129],
+}
+
+#[link(name = "ws2_32")]
+extern "system" {
+    fn WSAStartup(version_requested: u16, wsa_data: *mut WsaData) -> i32;
+    fn socket(af: i32, sock_type: i32, protocol: i32) -> usize;
+    fn bind(s: usize, name: *const SockAddrUn, namelen: i32) -> i32;
+    fn listen(s: usize, backlog: i32) -> i32;
+    fn accept(s: usize, addr: *mut std::ffi::c_void, addrlen: *mut i32) -> usize;
+    fn connect(s: usize, name: *const SockAddrUn, namelen: i32) -> i32;
+    fn recv(s: usize, buf: *mut u8, len: i32, flags: i32) -> i32;
+    fn send(s: usize, buf: *const u8, len: i32, flags: i32) -> i32;
+    fn shutdown(s: usize, how: i32) -> i32;
+    fn closesocket(s: usize) -> i32;
+    fn WSAGetLastError() -> i32;
+}
+
+fn ensure_wsa() -> Result<()> {
+    static INIT: std::sync::OnceLock<Result<(), i32>> = std::sync::OnceLock::new();
+    let res = INIT.get_or_init(|| {
+        let mut data = std::mem::MaybeUninit::<WsaData>::zeroed();
+        let rc = unsafe { WSAStartup(0x0202, data.as_mut_ptr()) };
+        if rc == 0 { Ok(()) } else { Err(rc) }
+    });
+    match res {
+        Ok(()) => Ok(()),
+        Err(rc) => bail!("WSAStartup failed with error {rc}"),
+    }
+}
+
+/// Returns a guaranteed short, owner-scoped directory for Win32 `AF_UNIX` sockets
+/// (`D:\dk\s` on CI runners or `%TEMP%\dk-s` on workstations).
+pub fn short_socket_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("DARWINKIT_SHORT_SOCK_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(d);
+    }
+    let in_ci = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+    if in_ci && Path::new(r"D:\").is_dir() {
+        return PathBuf::from(r"D:\dk\s");
+    }
+    let tmp = std::env::temp_dir().join("dk-s");
+    if tmp.to_string_lossy().len() <= 56 {
+        return tmp;
+    }
+    // User-scoped short fallback avoids a shared world-writable C:\Temp\dk-s directory.
+    let user: String = std::env::var("USERNAME")
+        .unwrap_or_else(|_| "u".to_string())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    PathBuf::from(format!(r"C:\Temp\dk-{user}"))
+}
+
+fn lock_socket_dir_owner_only(dir: &Path) {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    if user.is_empty() {
+        return;
+    }
+    let grant = format!("{user}:(OI)(CI)F");
+    let _ = Command::new("icacls")
+        .arg(dir)
+        .args(["/inheritance:r", "/grant:r", &grant])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Generates a short `<80`-byte Win32 `AF_UNIX` socket path for `label`.
+pub fn short_socket_path(label: &str) -> PathBuf {
+    let clean: String = label
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(12)
+        .collect();
+    let name = if clean.is_empty() { "sim".to_string() } else { clean };
+    short_socket_dir().join(format!("{name}.sock"))
+}
+
+fn make_sockaddr(path: &Path) -> Result<SockAddrUn> {
+    let s = path.to_string_lossy();
+    let bytes = s.as_bytes();
+    anyhow::ensure!(
+        bytes.len() < MAX_WIN_AF_UNIX_PATH,
+        "Win32 AF_UNIX socket path must be < {MAX_WIN_AF_UNIX_PATH} bytes (got {}): {s}",
+        bytes.len()
+    );
+    let mut addr = SockAddrUn {
+        sun_family: AF_UNIX as u16,
+        sun_path: [0u8; 108],
+    };
+    addr.sun_path[..bytes.len()].copy_from_slice(bytes);
+    Ok(addr)
+}
+
+pub struct WinAfUnixListener {
+    fd: usize,
+    path: PathBuf,
+}
+
+impl WinAfUnixListener {
+    pub fn bind(path: &Path) -> Result<Self> {
+        ensure_wsa()?;
+        // Validate sockaddr path length before creating directories or unlinking anything.
+        let addr = make_sockaddr(path)?;
+        if let Some(parent) = path.parent() {
+            let existed = parent.exists();
+            std::fs::create_dir_all(parent)?;
+            if !existed {
+                lock_socket_dir_owner_only(parent);
+            }
+        }
+        let _ = std::fs::remove_file(path);
+        let fd = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };
+        if fd == INVALID_SOCKET {
+            let err = unsafe { WSAGetLastError() };
+            bail!("ws2_32 socket(AF_UNIX) failed: WSA error {err}");
+        }
+        let rc = unsafe { bind(fd, &addr, std::mem::size_of::<SockAddrUn>() as i32) };
+        if rc == SOCKET_ERROR {
+            let err = unsafe { WSAGetLastError() };
+            unsafe { closesocket(fd) };
+            bail!("ws2_32 bind({}) failed: WSA error {err}", path.display());
+        }
+        let rc = unsafe { listen(fd, 16) };
+        if rc == SOCKET_ERROR {
+            let err = unsafe { WSAGetLastError() };
+            unsafe { closesocket(fd) };
+            bail!("ws2_32 listen({}) failed: WSA error {err}", path.display());
+        }
+        Ok(Self {
+            fd,
+            path: path.to_path_buf(),
+        })
+    }
+
+    pub fn accept(&self) -> Result<WinAfUnixStream> {
+        let client = unsafe { accept(self.fd, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if client == INVALID_SOCKET {
+            let err = unsafe { WSAGetLastError() };
+            bail!("ws2_32 accept failed: WSA error {err}");
+        }
+        Ok(WinAfUnixStream { fd: client })
+    }
+}
+
+impl Drop for WinAfUnixListener {
+    fn drop(&mut self) {
+        unsafe { closesocket(self.fd) };
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+pub struct WinAfUnixStream {
+    fd: usize,
+}
+
+impl WinAfUnixStream {
+    pub fn connect(path: &Path) -> Result<Self> {
+        ensure_wsa()?;
+        let addr = make_sockaddr(path)?;
+        let fd = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };
+        if fd == INVALID_SOCKET {
+            let err = unsafe { WSAGetLastError() };
+            bail!("ws2_32 socket(AF_UNIX) failed: WSA error {err}");
+        }
+        let rc = unsafe { connect(fd, &addr, std::mem::size_of::<SockAddrUn>() as i32) };
+        if rc == SOCKET_ERROR {
+            let err = unsafe { WSAGetLastError() };
+            unsafe { closesocket(fd) };
+            bail!("ws2_32 connect({}) failed: WSA error {err}", path.display());
+        }
+        Ok(Self { fd })
+    }
+
+    pub fn read_chunk(&self, buf: &mut [u8]) -> Result<usize> {
+        let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len() as i32, 0) };
+        if n == SOCKET_ERROR {
+            let err = unsafe { WSAGetLastError() };
+            bail!("ws2_32 recv failed: WSA error {err}");
+        }
+        Ok(n as usize)
+    }
+
+    pub fn write_all_bytes(&self, mut data: &[u8]) -> Result<()> {
+        while !data.is_empty() {
+            let n = unsafe { send(self.fd, data.as_ptr(), data.len() as i32, 0) };
+            if n == SOCKET_ERROR || n == 0 {
+                let err = unsafe { WSAGetLastError() };
+                bail!("ws2_32 send failed: WSA error {err}");
+            }
+            data = &data[n as usize..];
+        }
+        Ok(())
+    }
+}
+
+impl Drop for WinAfUnixStream {
+    fn drop(&mut self) {
+        unsafe { closesocket(self.fd) };
+    }
+}
+
+/// Runs a blocking Win32 `AF_UNIX` listener at `win_sock` bridging each connection to
+/// `guest_unix_sock` inside the isolated `darwinkit-runtime` WSL2 distro.
+pub fn serve_wsl_bridge(guest_unix_sock: &str, win_sock: &Path) -> Result<()> {
+    let listener = WinAfUnixListener::bind(win_sock)?;
+    let wsl = super::wsl2::find_wsl_exe()?;
+    let distro = super::wsl2::distro_name();
+    eprintln!(
+        "darwinkit-bridge: listening on {} -> wsl:{distro}:{guest_unix_sock}",
+        win_sock.display()
+    );
+    loop {
+        let client = listener.accept()?;
+        let wsl_c = wsl.clone();
+        let distro_c = distro.clone();
+        let guest_c = guest_unix_sock.to_string();
+        std::thread::spawn(move || {
+            let _ = pump_client_to_wsl(client, &wsl_c, &distro_c, &guest_c);
+        });
+    }
+}
+
+fn pump_client_to_wsl(client: WinAfUnixStream, wsl: &Path, distro: &str, guest_sock: &str) -> Result<()> {
+    let mut child = Command::new(wsl)
+        .args([
+            "-d",
+            distro,
+            "-u",
+            "darwinkit",
+            "--",
+            "/usr/local/bin/darwinkit-guest-bridge",
+            guest_sock,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("spawning wsl guest socket bridge")?;
+
+    let mut child_in = child.stdin.take().context("missing bridge stdin")?;
+    let mut child_out = child.stdout.take().context("missing bridge stdout")?;
+    let client_fd = client.fd;
+
+    // Pump guest stdout -> Win32 AF_UNIX client
+    let t_out = std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = child_out.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let mut slice = &buf[..n];
+            while !slice.is_empty() {
+                let sent = unsafe { send(client_fd, slice.as_ptr(), slice.len() as i32, 0) };
+                if sent <= 0 {
+                    unsafe { shutdown(client_fd, 2) };
+                    return;
+                }
+                slice = &slice[sent as usize..];
+            }
+        }
+        // Signal EOF to the Win32 AF_UNIX client when the guest stream closes so clients never deadlock.
+        unsafe { shutdown(client_fd, SD_SEND) };
+    });
+
+    // Pump Win32 AF_UNIX client -> guest stdin
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = client.read_chunk(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        if child_in.write_all(&buf[..n]).is_err() {
+            break;
+        }
+        let _ = child_in.flush();
+    }
+    drop(child_in);
+    // Give the guest bridge a brief window to flush final response bytes, then terminate if stalled.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    unsafe { shutdown(client_fd, 2) };
+    let _ = t_out.join();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn win32_short_af_unix_echo_roundtrip() {
+        let dir = short_socket_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock_path = dir.join(format!("t-{}.sock", std::process::id()));
+        assert!(sock_path.to_string_lossy().len() < MAX_WIN_AF_UNIX_PATH);
+
+        let listener = WinAfUnixListener::bind(&sock_path).unwrap();
+        let sock_clone = sock_path.clone();
+        let server = std::thread::spawn(move || {
+            let conn = listener.accept().unwrap();
+            let mut buf = [0u8; 64];
+            let n = conn.read_chunk(&mut buf).unwrap();
+            conn.write_all_bytes(&buf[..n]).unwrap();
+        });
+
+        let client = WinAfUnixStream::connect(&sock_clone).unwrap();
+        client.write_all_bytes(b"DARWINKIT_AF_UNIX_OK").unwrap();
+        let mut reply = [0u8; 64];
+        let n = client.read_chunk(&mut reply).unwrap();
+        assert_eq!(&reply[..n], b"DARWINKIT_AF_UNIX_OK");
+        server.join().unwrap();
+    }
+}

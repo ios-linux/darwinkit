@@ -26,10 +26,33 @@ package enum ToolRegistry {
         private var cache: [String: Task<URL, Error>] = [:]
 
         private func _locate(tool: String) async throws -> URL {
+            #if os(Windows)
+            let names = tool.lowercased().hasSuffix(".exe") ? [tool] : ["\(tool).exe", tool]
+            for name in names {
+                if let path = try? await Executable.name(name).resolveExecutablePath(in: .inherit),
+                   let url = URL(filePath: path) {
+                    return url
+                }
+            }
+            let envPath = ProcessInfo.processInfo.environment.first {
+                $0.key.caseInsensitiveCompare("PATH") == .orderedSame
+            }?.value ?? ""
+            let fm = FileManager.default
+            for dir in envPath.split(separator: ";").map(String.init) where !dir.isEmpty {
+                for name in names {
+                    let cand = URL(fileURLWithPath: dir).appendingPathComponent(name)
+                    if fm.fileExists(atPath: cand.path) {
+                        return cand
+                    }
+                }
+            }
+            throw Errors.toolNotFound(tool)
+            #else
             guard let path = try? await Executable.name(tool).resolveExecutablePath(in: .inherit),
                   let url = URL(filePath: path)
                   else { throw Errors.toolNotFound(tool) }
             return url
+            #endif
         }
 
         func locate(tool: String) async throws -> URL {

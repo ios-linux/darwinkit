@@ -154,25 +154,23 @@ public struct OriginalHostCompiler: Sendable {
             }
             args += ["-framework", fw.name]
         }
-        if let toolsetBin = request.destination.toolsetBinPath {
-            let lld = URL(fileURLWithPath: toolsetBin).appendingPathComponent("ld64.lld")
-            if FileManager.default.fileExists(atPath: lld.path) {
-                // Clang needs the linker flavor as well as the path to the SDK trampoline.
-                // Darwin SDK metadata lookup in clang uses -isysroot, while swiftc forwards -sdk as --sysroot.
-                args += ["-Xclang-linker", "-isysroot", "-Xclang-linker", sdkRoot]
-                if let clangResourceDir = request.destination.clangResourceDirPath,
-                   !hasCustomClangLinkerResourceDir(in: request.extraSwiftFlags) {
-                    // Darwin compiler-rt archives (libclang_rt.iossim.a / libclang_rt.ios.a, e.g.
-                    // __isPlatformVersionAtLeast) live under the Apple SDK Clang resource directory.
-                    args += ["-Xclang-linker", "-resource-dir", "-Xclang-linker", clangResourceDir]
-                }
-                let selectors = ["-use-ld", "-ld-path", "--ld-path", "-fuse-ld"]
-                let hasCustomLinker = request.extraSwiftFlags.contains { flag in
-                    selectors.contains { flag == $0 || flag.hasPrefix($0 + "=") }
-                }
-                if !hasCustomLinker {
-                    args += ["-use-ld=lld", "-ld-path=\(lld.path)"]
-                }
+        if let toolsetBin = request.destination.toolsetBinPath,
+           let lld = resolveToolsetLld(toolsetBin) {
+            // Clang needs the linker flavor as well as the path to the SDK trampoline.
+            // Darwin SDK metadata lookup in clang uses -isysroot, while swiftc forwards -sdk as --sysroot.
+            args += ["-Xclang-linker", "-isysroot", "-Xclang-linker", sdkRoot]
+            if let clangResourceDir = request.destination.clangResourceDirPath,
+               !hasCustomClangLinkerResourceDir(in: request.extraSwiftFlags) {
+                // Darwin compiler-rt archives (libclang_rt.iossim.a / libclang_rt.ios.a, e.g.
+                // __isPlatformVersionAtLeast) live under the Apple SDK Clang resource directory.
+                args += ["-Xclang-linker", "-resource-dir", "-Xclang-linker", clangResourceDir]
+            }
+            let selectors = ["-use-ld", "-ld-path", "--ld-path", "-fuse-ld"]
+            let hasCustomLinker = request.extraSwiftFlags.contains { flag in
+                selectors.contains { flag == $0 || flag.hasPrefix($0 + "=") }
+            }
+            if !hasCustomLinker {
+                args += ["-use-ld=lld", "-ld-path=\(lld.path)"]
             }
         }
         let sdkSwiftLib = URL(fileURLWithPath: sdkRoot).appendingPathComponent("usr/lib/swift")
@@ -187,6 +185,30 @@ public struct OriginalHostCompiler: Sendable {
         args += ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks"]
         args += request.destination.availableSwiftCompatibilityArchives().flatMap { ["-Xlinker", $0.path] }
         return args
+    }
+
+    private static func resolveToolsetLld(_ toolsetBin: String) -> URL? {
+        let dir = URL(fileURLWithPath: toolsetBin)
+        #if os(Windows)
+        let names = ["ld64.lld.exe", "ld64.lld"]
+        #else
+        let names = ["ld64.lld"]
+        #endif
+        for name in names {
+            let candidate = dir.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private static func crossCompileEnvironment() -> Environment {
+        #if os(Windows)
+        return HostToolEnvironment.child().updating(["SDKROOT": nil])
+        #else
+        return HostToolEnvironment.child()
+        #endif
     }
 
     private static func hasCustomClangLinkerResourceDir(in flags: [String]) -> Bool {
@@ -332,11 +354,9 @@ public struct OriginalHostCompiler: Sendable {
         if let clangResourceDir = request.destination.clangResourceDirPath {
             args += ["-resource-dir", clangResourceDir]
         }
-        if let toolsetBin = request.destination.toolsetBinPath {
-            let lld = URL(fileURLWithPath: toolsetBin).appendingPathComponent("ld64.lld")
-            if FileManager.default.fileExists(atPath: lld.path) {
-                args += ["-fuse-ld=lld", "--ld-path=\(lld.path)"]
-            }
+        if let toolsetBin = request.destination.toolsetBinPath,
+           let lld = resolveToolsetLld(toolsetBin) {
+            args += ["-fuse-ld=lld", "--ld-path=\(lld.path)"]
         }
         var frameworkSearchDirs: Set<String> = []
         var seenArchives: Set<String> = []
@@ -383,7 +403,7 @@ public struct OriginalHostCompiler: Sendable {
         try await Subprocess.run(
             .path(swiftc),
             arguments: .init(compileArgs),
-            environment: HostToolEnvironment.child(),
+            environment: Self.crossCompileEnvironment(),
             output: .currentStandardOutput,
             error: .currentStandardError
         ).checkSuccess()
@@ -404,7 +424,7 @@ public struct OriginalHostCompiler: Sendable {
         try await Subprocess.run(
             .path(swiftc),
             arguments: .init(linkArgs),
-            environment: HostToolEnvironment.child(),
+            environment: Self.crossCompileEnvironment(),
             output: .currentStandardOutput,
             error: .currentStandardError
         ).checkSuccess()
@@ -503,7 +523,7 @@ public struct OriginalHostCompiler: Sendable {
         try await Subprocess.run(
             .path(clangPath),
             arguments: .init(args),
-            environment: HostToolEnvironment.child(),
+            environment: Self.crossCompileEnvironment(),
             output: .currentStandardOutput,
             error: .currentStandardError
         )
@@ -521,7 +541,7 @@ public struct OriginalHostCompiler: Sendable {
             try await Subprocess.run(
                 .path(clangPath),
                 arguments: .init(args),
-                environment: HostToolEnvironment.child(),
+                environment: Self.crossCompileEnvironment(),
                 output: .currentStandardOutput,
                 error: .currentStandardError
             )
@@ -533,7 +553,7 @@ public struct OriginalHostCompiler: Sendable {
         try await Subprocess.run(
             .path(swiftcPath),
             arguments: .init(args),
-            environment: HostToolEnvironment.child(),
+            environment: Self.crossCompileEnvironment(),
             output: .currentStandardOutput,
             error: .currentStandardError
         )

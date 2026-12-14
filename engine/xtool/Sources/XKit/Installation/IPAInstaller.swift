@@ -1,3 +1,4 @@
+#if !os(Windows)
 //
 //  IPAInstaller.swift
 //  XKit
@@ -27,3 +28,5 @@ public final class IPAInstaller: Sendable {
     }
 
 }
+
+#endif

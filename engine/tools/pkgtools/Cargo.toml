@@ -1,0 +1,18 @@
+[package]
+name = "darwinkit-pkgtools"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Cross-platform Apple UDIF HFS+ .dmg, BOMStore v1 mkbom, universal Mach-O lipo, and Darwin libtool for darwinkit"
+
+[dependencies]
+anyhow = "1"
+crc32fast = "1"
+flate2 = "1"
+udif = "0.5.0"
+unicode-normalization = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

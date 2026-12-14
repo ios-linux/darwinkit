@@ -1,3 +1,4 @@
+#if !os(Windows)
 //
 //  AppInstaller.swift
 //  XKit
@@ -126,3 +127,5 @@ public actor AppInstaller {
     }
 
 }
+
+#endif

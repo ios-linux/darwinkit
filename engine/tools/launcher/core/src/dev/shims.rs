@@ -11,15 +11,20 @@ use crate::macho::{le32, le64, Fat, LoadCommand, LoadCommands, MH_MAGIC_64};
 use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// exec a program (127 when it can't run, as the shell's exec)
 fn exec(prog: impl AsRef<std::ffi::OsStr>, args: &[impl AsRef<std::ffi::OsStr>]) -> Result<i32> {
-    let e = Command::new(prog.as_ref()).args(args).exec();
-    eprintln!("{}: {e}", prog.as_ref().to_string_lossy());
-    Ok(127)
+    let mut cmd = Command::new(prog.as_ref());
+    cmd.args(args);
+    match crate::platform::exec_replace(&mut cmd) {
+        Ok(rc) => Ok(rc),
+        Err(e) => {
+            eprintln!("{}: {e}", prog.as_ref().to_string_lossy());
+            Ok(127)
+        }
+    }
 }
 
 /// One line to $XCRUN_SHIM_LOG, when set
@@ -66,14 +71,25 @@ pub fn bundle() -> PathBuf {
 
 /// A program on PATH
 pub fn on_path(name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(name)).find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+    crate::platform::find_on_path(name)
 }
 
 /// The Swift toolchain's bin dir (where `swift` on PATH really is)
 pub fn toolchain() -> PathBuf {
-    let swift = on_path("swift").unwrap_or_else(|| "/usr/bin/swift".into());
-    std::fs::canonicalize(&swift).unwrap_or(swift).parent().map(Path::to_path_buf).unwrap_or_default()
+    let swift = on_path("swift").unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "swift.exe" } else { "/usr/bin/swift" }));
+    let resolved = std::fs::canonicalize(&swift).unwrap_or(swift);
+    #[cfg(windows)]
+    let resolved = {
+        let s = resolved.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\UNC\") {
+            PathBuf::from(format!(r"\\{stripped}"))
+        } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            PathBuf::from(stripped)
+        } else {
+            resolved
+        }
+    };
+    resolved.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 // ------------------------------------------------------------------------------------------------ CocoaPods'
@@ -81,20 +97,46 @@ pub fn toolchain() -> PathBuf {
 /// codesign for CocoaPods' embed scripts (linux.rb makes them call it by name): sweetpad's when Swift Build is
 /// installed, else nothing to do (Swift Build signs the app itself)
 pub fn codesign(args: Vec<OsString>) -> Result<i32> {
-    match super::setup::swiftbuild::sweetpad() {
-        Some(sp) => {
-            let real = std::fs::canonicalize(&sp).unwrap_or(sp);
-            let e = Command::new(&real).arg0("codesign").args(args).exec();
-            Err(e).with_context(|| real.display().to_string())
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        match super::setup::swiftbuild::sweetpad() {
+            Some(sp) => {
+                let real = std::fs::canonicalize(&sp).unwrap_or(sp);
+                let e = Command::new(&real).arg0("codesign").args(args).exec();
+                Err(e).with_context(|| real.display().to_string())
+            }
+            None => Ok(0),
         }
-        None => Ok(0),
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        Ok(0)
     }
 }
 
 /// macOS has /usr/bin/command (the shell builtin as a program): Ruby's `command -v ccache` (React Native's Podfile
 /// helpers) runs it without a shell
 pub fn command(args: Vec<OsString>) -> Result<i32> {
-    exec("/bin/sh", &[vec![OsString::from("-c"), "command \"$@\"".into(), "command".into()], args].concat())
+    #[cfg(unix)]
+    {
+        exec("/bin/sh", &[vec![OsString::from("-c"), "command \"$@\"".into(), "command".into()], args].concat())
+    }
+    #[cfg(not(unix))]
+    {
+        let a = strings(args);
+        if a.first().is_some_and(|x| x == "-v" || x == "-V") {
+            if let Some(name) = a.get(1) {
+                if let Some(p) = on_path(name) {
+                    println!("{}", p.display());
+                    return Ok(0);
+                }
+            }
+            return Ok(1);
+        }
+        Ok(1)
+    }
 }
 
 /// ditto SRC... DST (CocoaPods' "Copy generated compatibility header"): a file copied, or a directory's contents merged
@@ -107,20 +149,51 @@ pub fn ditto(args: Vec<OsString>) -> Result<i32> {
         return Ok(64);
     }
     let dst = PathBuf::from(a.pop().unwrap());
-    let cp = |args: &[&std::ffi::OsStr]| -> Result<i32> { Ok(Command::new("cp").args(args).status()?.code().unwrap_or(1)) };
-    for src in a {
-        let s = Path::new(&src);
-        let rc = if s.is_dir() {
-            std::fs::create_dir_all(&dst)?;
-            cp(&["-a".as_ref(), s.join(".").as_os_str(), dst.join("").as_os_str()])?
-        } else if dst.is_dir() {
-            cp(&["-pL".as_ref(), &src, dst.join("").as_os_str()])?
-        } else {
-            std::fs::create_dir_all(dst.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?;
-            cp(&["-pL".as_ref(), &src, dst.as_os_str()])?
-        };
-        if rc != 0 {
-            return Ok(rc);
+    #[cfg(unix)]
+    {
+        let cp = |args: &[&std::ffi::OsStr]| -> Result<i32> { Ok(Command::new("cp").args(args).status()?.code().unwrap_or(1)) };
+        for src in a {
+            let s = Path::new(&src);
+            let rc = if s.is_dir() {
+                std::fs::create_dir_all(&dst)?;
+                cp(&["-a".as_ref(), s.join(".").as_os_str(), dst.join("").as_os_str()])?
+            } else if dst.is_dir() {
+                cp(&["-pL".as_ref(), &src, dst.join("").as_os_str()])?
+            } else {
+                std::fs::create_dir_all(dst.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?;
+                cp(&["-pL".as_ref(), &src, dst.as_os_str()])?
+            };
+            if rc != 0 {
+                return Ok(rc);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        fn copy_dir_merge(src: &Path, dst: &Path) -> Result<()> {
+            std::fs::create_dir_all(dst)?;
+            for e in std::fs::read_dir(src)?.flatten() {
+                let s = e.path();
+                let d = dst.join(e.file_name());
+                if s.is_dir() {
+                    copy_dir_merge(&s, &d)?;
+                } else {
+                    std::fs::copy(&s, &d)?;
+                }
+            }
+            Ok(())
+        }
+        for src in a {
+            let s = Path::new(&src);
+            if s.is_dir() {
+                copy_dir_merge(s, &dst)?;
+            } else if dst.is_dir() {
+                let target = dst.join(s.file_name().context("source has no filename")?);
+                std::fs::copy(s, target)?;
+            } else {
+                std::fs::create_dir_all(dst.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")))?;
+                std::fs::copy(s, &dst)?;
+            }
         }
     }
     Ok(0)
@@ -132,7 +205,7 @@ const PLUTIL_USAGE: &str = "plutil (x86Sim): -lint, -p, -convert xml1|binary1|js
 -replace / -insert keypath -type value (or -bool -integer -float -string -date -data -xml -json), -remove keypath, -create xml1|binary1. \
 Key paths use dots; array members are numbers.";
 
-use super::build::xtool::sorted;
+use super::sorted_plist as sorted;
 use crate::dev::tools::strings;
 use plist::Value as P;
 
@@ -1035,7 +1108,10 @@ pub fn xcodebuild_flutter(args: Vec<OsString>) -> Result<i32> {
 
 /// "Xcode V\nBuild version B" from the SDK xtool built (Flutter and React Native ask it)
 pub(crate) fn xcode_version() {
+    #[cfg(unix)]
     let (x, b) = super::ship::stamp::xcode_version().unwrap_or(("27.0".into(), "27A266a".into()));
+    #[cfg(not(unix))]
+    let (x, b) = super::xcodebuild::archive::xcode_version();
     println!("Xcode {x}\nBuild version {b}");
 }
 
