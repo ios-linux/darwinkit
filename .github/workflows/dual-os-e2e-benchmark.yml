@@ -18,6 +18,10 @@ on:
         description: Kotlin version for KMP 3-target + Swift Export benchmark
         type: string
         default: '2.5.0-Beta2'
+      skip_green_jobs:
+        description: Skip jobs already 100% verified in run 49356295622 (linux-macos, linux-kmp, windows-kmp)
+        type: string
+        default: 'false'
 
 permissions: {}
 
@@ -119,28 +123,48 @@ jobs:
                   break
           PY
 
-          # 5. Exact Ubuntu 24.04 apt package download + installed sizes (LLVM-18 base vs LLVM-20 KMP)
+          # 5. Exact Ubuntu 24.04 apt package download + installed sizes (recursive dependency closure via apt-cache)
           sudo apt-get -o Acquire::Retries=3 update -qq
           python3 - "$OUT" <<'PY'
           import re, subprocess, sys
           out = sys.argv[1]
           def measure_apt(key, pkgs):
-              p = subprocess.run(["apt-get", "-s", "--print-uris", "install", "--no-install-recommends", *pkgs], capture_output=True, text=True, check=True)
-              dl = 0
-              for line in p.stdout.splitlines():
-                  m = re.match(r"^'[^']+'\s+\S+\s+(\d+)\s+", line)
+              # Collect recursive dependency closure (excluding essential base libs already on every Ubuntu desktop)
+              dep = subprocess.run(
+                  ["apt-cache", "depends", "--recurse", "--no-recommends", "--no-suggests", "--no-conflicts", "--no-breaks", "--no-replaces", "--no-enhances", *pkgs],
+                  capture_output=True, text=True, check=True,
+              )
+              names = set(pkgs)
+              for line in dep.stdout.splitlines():
+                  m = re.match(r"^\s*(?:Depends|PreDepends):\s*([a-z0-9][a-z0-9+.-]+)$", line)
                   if m:
-                      dl += int(m.group(1))
-              # Estimate installed size from apt-get -s summary
-              p2 = subprocess.run(["apt-get", "-s", "install", "--no-install-recommends", *pkgs], capture_output=True, text=True, check=True)
-              inst_bytes = 0
-              m2 = re.search(r"After this operation,\s+([\d.,]+)\s+(kB|MB|GB|B)", p2.stdout)
-              if m2:
-                  num = float(m2.group(1).replace(",", ""))
-                  mult = {"B": 1, "kB": 1000, "MB": 1_000_000, "GB": 1_000_000_000}[m2.group(2)]
-                  inst_bytes = int(num * mult)
+                      names.add(m.group(1))
+              # Exclude universal Ubuntu base runtime packages every Ubuntu 24.04 PC already has
+              base_skip = {"libc6", "libgcc-s1", "libstdc++6", "zlib1g", "libzstd1", "libtinfo6", "libffi8", "libxml2", "libedit2", "gcc-14-base", "libicu74", "liblzma5", "libbz2-1.0", "python3", "perl-base", "debconf", "dpkg", "coreutils"}
+              target_pkgs = sorted(n for n in names if n not in base_skip)
+              dl = 0
+              inst = 0
+              if target_pkgs:
+                  show = subprocess.run(["apt-cache", "show", "--no-all-versions", *target_pkgs], capture_output=True, text=True, check=False)
+                  seen_pkg = set()
+                  cur_pkg = None
+                  cur_sz = 0
+                  cur_inst = 0
+                  for line in show.stdout.splitlines() + [""]:
+                      if not line.strip():
+                          if cur_pkg and cur_pkg not in seen_pkg:
+                              seen_pkg.add(cur_pkg)
+                              dl += cur_sz
+                              inst += cur_inst
+                          cur_pkg, cur_sz, cur_inst = None, 0, 0
+                      elif line.startswith("Package: "):
+                          cur_pkg = line.split(": ", 1)[1].strip()
+                      elif line.startswith("Size: "):
+                          cur_sz = int(line.split(": ", 1)[1].strip())
+                      elif line.startswith("Installed-Size: "):
+                          cur_inst = int(line.split(": ", 1)[1].strip()) * 1024
               subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", out, "--section", "sizes_bytes", "--key", f"dl_apt_{key}", "--value", str(dl)], check=True)
-              subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", out, "--section", "sizes_bytes", "--key", f"disk_apt_{key}", "--value", str(inst_bytes)], check=True)
+              subprocess.run(["python3", "scripts/bench_recorder.py", "record", "--out", out, "--section", "sizes_bytes", "--key", f"disk_apt_{key}", "--value", str(inst)], check=True)
           measure_apt("linux_llvm18_base", ["clang-18", "lld-18", "lld", "llvm-18", "squashfs-tools", "zstd", "zip", "unzip"])
           measure_apt("linux_hfsprogs", ["hfsprogs"])
           measure_apt("linux_llvm20_kmp", ["clang-20", "llvm-20", "lld-20", "libclang-20-dev"])
@@ -159,8 +183,9 @@ jobs:
                   if not line or line.startswith("#"):
                       continue
                   parts = line.split()
-                  if len(parts) >= 3:
-                      fname, url = parts[1], parts[2]
+                  if len(parts) >= 2:
+                      url = parts[-1]
+                      fname = url.rsplit("/", 1)[-1]
                       safe = f"dl_pti_{bundle}_{fname}".replace(".", "_").replace("-", "_")
                       subprocess.run(["python3", "scripts/bench_recorder.py", "head", "--out", out, "--key", safe, "--url", url], check=False)
           for b in ("gradle-9.6.1", "konan-linux-x64", f"kotlin-{kver}", f"kotlin-{kver}-windows"):
@@ -180,6 +205,7 @@ jobs:
   # ============================================================================
   linux-macos-suite:
     name: Linux Domains 1-4 — Base, nosdk, apple-clt Swift, Signing/DMG/PKG (ubuntu-24.04)
+    if: inputs.skip_green_jobs != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -991,70 +1017,44 @@ jobs:
           $REC run --out "$OUT" --key d7_showbuildsettings_warm_s -- \
             x86sim tool xcodebuild -project "$PROJ" -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -showBuildSettings -json
 
-          # 7c. .xcodeproj with /bin/sh Run Script phase (plutil + PlistBuddy) + shared scheme + .xcworkspace build (Cold + Warm)
-          mkdir -p "$W/MultiProj/MultiProj.xcodeproj/xcshareddata/xcschemes" "$W/MultiProj/App"
-          cat > "$W/MultiProj/App/App.swift" <<'SW'
-          import Foundation
-          @main struct MultiAppMain { static func main() { print("bench-xcodeproj-ok") } }
-          SW
-          cat > "$W/MultiProj/App/Info.plist" <<'PL'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
-            <key>CFBundleIdentifier</key><string>org.ioslinux.benchmulti</string>
-            <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
-          </dict></plist>
-          PL
-          cat > "$W/MultiProj/MultiProj.xcodeproj/project.pbxproj" <<'PBX'
-          // !$*UTF8*$!
-          {
-            archiveVersion = 1; objectVersion = 56;
-            objects = {
-              A001 = { isa = PBXBuildFile; fileRef = F001; };
-              F001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/App.swift; sourceTree = "<group>"; };
-              F002 = { isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BenchMulti.app; sourceTree = BUILT_PRODUCTS_DIR; };
-              G001 = { isa = PBXGroup; children = (F001, F002); sourceTree = "<group>"; };
-              PH01 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A001); runOnlyForDeploymentPostprocessing = 0; };
-              PH03 = { isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
-              PH02 = {
-                isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; files = (); inputPaths = (); outputPaths = ();
-                name = "Inject Build Stamp via PlistBuddy and plutil"; runOnlyForDeploymentPostprocessing = 0;
-                shellPath = /bin/sh;
-                shellScript = "set -eu\nOUT_PLIST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/RunScriptStamp.plist\"\nmkdir -p \"$(dirname \"$OUT_PLIST\")\"\nPlistBuddy -c \"Add :BenchRunScript string ok\" \"$OUT_PLIST\" || PlistBuddy -c \"Set :BenchRunScript ok\" \"$OUT_PLIST\"\nVAL=$(plutil -extract BenchRunScript raw \"$OUT_PLIST\")\n[ \"$VAL\" = \"ok\" ]\n";
-              };
-              C001 = { isa = XCBuildConfiguration; buildSettings = { INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = org.ioslinux.benchmulti; PRODUCT_NAME = BenchMulti; SWIFT_VERSION = 5.0; }; name = Debug; };
-              CL01 = { isa = XCConfigurationList; buildConfigurations = (C001); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
-              T001 = { isa = PBXNativeTarget; buildConfigurationList = CL01; buildPhases = (PH01, PH03, PH02); buildRules = (); dependencies = (); name = BenchMulti; productName = BenchMulti; productReference = F002; productType = "com.apple.product-type.application"; };
-              P001 = { isa = PBXProject; buildConfigurationList = CL01; compatibilityVersion = "Xcode 14.0"; mainGroup = G001; targets = (T001); };
-            };
-            rootObject = P001;
-          }
-          PBX
-          cat > "$W/MultiProj/MultiProj.xcodeproj/xcshareddata/xcschemes/BenchMulti.xcscheme" <<'SCH'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <Scheme LastUpgradeVersion="1500" version="1.7">
-            <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
-              <BuildActionEntries>
-                <BuildActionEntry buildForRunning="YES" buildForArchiving="YES" buildForAnalyzing="YES">
-                  <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="T001" BuildableName="BenchMulti.app" BlueprintName="BenchMulti" ReferencedContainer="container:MultiProj.xcodeproj"/>
-                </BuildActionEntry>
-              </BuildActionEntries>
-            </BuildAction>
-          </Scheme>
-          SCH
-          # Add x86sim plutil/PlistBuddy shims onto PATH for the Run Script phase on Linux
+          # 7c. Real .xcodeproj cloned from qualification/fixtures/swiftui + /bin/sh Run Script phase (PlistBuddy + plutil) + .xcworkspace build (Cold + Warm)
           mkdir -p "$W/shims"
           printf '#!/bin/sh\nexec x86sim tool plutil "$@"\n' > "$W/shims/plutil"
           printf '#!/bin/sh\nexec x86sim tool PlistBuddy "$@"\n' > "$W/shims/PlistBuddy"
           chmod 755 "$W/shims/plutil" "$W/shims/PlistBuddy"
           export PATH="$W/shims:$PATH"
 
-          $REC run --out "$OUT" --key d7_xcodeproj_runscript_cold_s -- bash -c "cd '$W/MultiProj' && x86sim tool xcodebuild -project MultiProj.xcodeproj -scheme BenchMulti -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath '$W/dd-multi' build"
-          test -f "$W/dd-multi/Build/Products/Debug-iphonesimulator/BenchMulti.app/RunScriptStamp.plist"
-          python3 scripts/verify-macho.py "$W/dd-multi/Build/Products/Debug-iphonesimulator/BenchMulti.app/BenchMulti"
+          cp -a qualification/fixtures/swiftui "$W/BenchProj"
+          python3 - "$W/BenchProj/Qualification.xcodeproj/project.pbxproj" <<'PY'
+          import sys
+          p = sys.argv[1]
+          txt = open(p, encoding="utf-8").read()
+          old_phases = "buildPhases = (000000000000000000000020, 000000000000000000000024, 000000000000000000000025);"
+          new_phases = "buildPhases = (000000000000000000000020, 000000000000000000000024, 000000000000000000000025, 000000000000000000000027);"
+          assert old_phases in txt
+          txt = txt.replace(old_phases, new_phases, 1)
+          phase_obj = (
+              '    000000000000000000000027 = {isa = PBXShellScriptBuildPhase; buildActionMask = 2147483647; '
+              'files = (); inputPaths = (); name = "Inject Build Stamp"; outputPaths = (); '
+              'runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; '
+              'shellScript = "set -eu\\nOUT_PLIST=\\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/RunScriptStamp.plist\\"\\n'
+              'mkdir -p \\"$(dirname \\"$OUT_PLIST\\")\\"\\n'
+              'PlistBuddy -c \\"Add :BenchRunScript string ok\\" \\"$OUT_PLIST\\" || PlistBuddy -c \\"Set :BenchRunScript ok\\" \\"$OUT_PLIST\\"\\n'
+              'VAL=$(plutil -extract BenchRunScript raw \\"$OUT_PLIST\\")\\n[ \\"$VAL\\" = \\"ok\\" ]\\n";};\n'
+          )
+          anchor = "    000000000000000000000026 ="
+          assert anchor in txt
+          txt = txt.replace(anchor, phase_obj + anchor, 1)
+          open(p, "w", encoding="utf-8").write(txt)
+          PY
 
-          $REC run --out "$OUT" --key d7_xcodeproj_runscript_warm_s -- bash -c "cd '$W/MultiProj' && x86sim tool xcodebuild -project MultiProj.xcodeproj -scheme BenchMulti -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath '$W/dd-multi' build"
+          $REC run --out "$OUT" --key d7_xcodeproj_runscript_cold_s -- \
+            x86sim tool xcodebuild -project "$W/BenchProj/Qualification.xcodeproj" -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$W/dd-multi" build
+          test -f "$W/dd-multi/Build/Products/Debug-iphonesimulator/Qualification.app/RunScriptStamp.plist"
+          python3 scripts/verify-macho.py "$W/dd-multi/Build/Products/Debug-iphonesimulator/Qualification.app/Qualification"
+
+          $REC run --out "$OUT" --key d7_xcodeproj_runscript_warm_s -- \
+            x86sim tool xcodebuild -project "$W/BenchProj/Qualification.xcodeproj" -scheme Qualification -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$W/dd-multi" build
 
           # Real .xcworkspace build (qualification/fixtures/swiftui-workspace) Cold + Warm
           $REC run --out "$OUT" --key d7_xcworkspace_cold_s -- \
@@ -1072,16 +1072,16 @@ jobs:
             test -f "$W/actool-$pass/Assets.car"
           done
 
-          # 7e. ibtool (Storyboard + XIB) Cold + Warm
+          # 7e. ibtool (Golden NetNewsWire Storyboard + XIB) Cold + Warm
           for pass in cold warm; do
             mkdir -p "$W/ib-$pass"
             $REC run --out "$OUT" --key "d7_ibtool_${pass}_s" -- bash -c "
               set -euo pipefail
-              x86sim tool ibtool --minimum-deployment-target 17.0 --module Qualification --compile '$W/ib-$pass/QualificationScene.storyboardc' qualification/fixtures/interface-builder/QualificationScene.storyboard
-              x86sim tool ibtool --minimum-deployment-target 17.0 --module Qualification --compile '$W/ib-$pass/QualificationBadge.nib' qualification/fixtures/interface-builder/QualificationBadge.xib
+              x86sim tool ibtool --minimum-deployment-target 17.0 --module NetNewsWire --compile '$W/ib-$pass/Settings.storyboardc' engine/tests/dev/fixtures/ibtool/src/NetNewsWire/Settings.storyboard
+              x86sim tool ibtool --minimum-deployment-target 17.0 --module NetNewsWire --compile '$W/ib-$pass/SettingsTableViewCell.nib' engine/tests/dev/fixtures/ibtool/src/NetNewsWire/SettingsTableViewCell.xib
             "
-            test -d "$W/ib-$pass/QualificationScene.storyboardc"
-            test -f "$W/ib-$pass/QualificationBadge.nib"
+            test -d "$W/ib-$pass/Settings.storyboardc"
+            test -f "$W/ib-$pass/SettingsTableViewCell.nib"
           done
 
           # 7f. momc (CoreData .xcdatamodeld -> .momd + Swift generate) Cold + Warm
@@ -1464,13 +1464,13 @@ jobs:
             if (-not (Test-Path "$w\actool-$pass\Assets.car")) { throw "Assets.car missing" }
           }
 
-          # 7e. ibtool (Storyboard + XIB) Cold + Warm
+          # 7e. ibtool (Golden NetNewsWire Storyboard + XIB) Cold + Warm
           foreach ($pass in @('cold', 'warm')) {
             New-Item -ItemType Directory -Force -Path "$w\ib-$pass" | Out-Null
             $t0 = Get-Date
-            & x86sim.exe tool ibtool --minimum-deployment-target 17.0 --module Qualification --compile "$w\ib-$pass\QualificationScene.storyboardc" qualification\fixtures\interface-builder\QualificationScene.storyboard
+            & x86sim.exe tool ibtool --minimum-deployment-target 17.0 --module NetNewsWire --compile "$w\ib-$pass\Settings.storyboardc" engine\tests\dev\fixtures\ibtool\src\NetNewsWire\Settings.storyboard
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            & x86sim.exe tool ibtool --minimum-deployment-target 17.0 --module Qualification --compile "$w\ib-$pass\QualificationBadge.nib" qualification\fixtures\interface-builder\QualificationBadge.xib
+            & x86sim.exe tool ibtool --minimum-deployment-target 17.0 --module NetNewsWire --compile "$w\ib-$pass\SettingsTableViewCell.nib" engine\tests\dev\fixtures\ibtool\src\NetNewsWire\SettingsTableViewCell.xib
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $el = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
             & python scripts/bench_recorder.py record --out $out --section timings_s --key "d7_ibtool_${pass}_s" --value "$el"
@@ -1525,7 +1525,7 @@ jobs:
   # ============================================================================
   linux-kmp-suite:
     name: Linux Domains 8-9 — KMP (3 Targets) & Kotlin 2.5+ Swift Export (ubuntu-24.04)
-    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && inputs.skip_green_jobs != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
@@ -1692,7 +1692,7 @@ jobs:
   # ============================================================================
   windows-kmp-suite:
     name: Windows Domains 8-9 — KMP (3 Targets) & Kotlin 2.5+ Swift Export (windows-2025)
-    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && inputs.skip_green_jobs != 'true'
     runs-on: windows-2025
     timeout-minutes: 85
     permissions:

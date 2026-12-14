@@ -100,7 +100,9 @@ try {
     }
 
     $stageDir = Join-Path $tmpDir 'extract'
-    Expand-Archive -Path $zipPath -DestinationPath $stageDir -Force
+    New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $stageDir)
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     foreach ($sub in @('bin', 'xtool', 'actool', 'lavapipe', 'kernel')) {
