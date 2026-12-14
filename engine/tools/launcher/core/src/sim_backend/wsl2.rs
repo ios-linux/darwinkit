@@ -120,9 +120,12 @@ fn run_wsl_capture(args: &[&str], timeout: Duration) -> Result<(i32, String, Str
     let out_bytes = out_thread.join().unwrap_or_default();
     let err_bytes = err_thread.join().unwrap_or_default();
     let decode = |b: &[u8]| -> String {
-        // wsl.exe --list emits UTF-16LE on Windows; decode cleanly when null-interleaved.
-        if b.len() >= 2 && b.len() % 2 == 0 && b[1] == 0 {
-            let u16s: Vec<u16> = b
+        // wsl.exe --list emits UTF-16LE on Windows (often with a 0xFF 0xFE BOM); decode cleanly.
+        let is_utf16le =
+            b.starts_with(&[0xFF, 0xFE]) || (b.len() >= 2 && b.len() % 2 == 0 && b[1] == 0);
+        if is_utf16le {
+            let payload = b.strip_prefix(&[0xFF, 0xFE]).unwrap_or(b);
+            let u16s: Vec<u16> = payload
                 .chunks_exact(2)
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();

@@ -217,13 +217,16 @@ runs:
         New-Item -ItemType Directory -Force -Path $workDir | Out-Null
         try {
           & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $workDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to lock notarization workDir ACL" }
           $p8File = Join-Path $workDir 'AuthKey.p8'
           $keyJson = Join-Path $workDir 'api-key.json'
           [IO.File]::WriteAllBytes($p8File, [Convert]::FromBase64String($env:API_KEY_P8_B64))
           & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $p8File
+          if ($LASTEXITCODE -ne 0) { throw "Failed to lock AuthKey.p8 ACL" }
           & $rc.Source encode-app-store-connect-api-key --output-path $keyJson $env:API_ISSUER_ID $env:API_KEY_ID $p8File | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "rcodesign encode-app-store-connect-api-key failed" }
           & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $keyJson
+          if ($LASTEXITCODE -ne 0) { throw "Failed to lock api-key.json ACL" }
           Remove-Item -Force -ErrorAction SilentlyContinue $p8File
 
           $submitPath = $env:TARGET_PATH
@@ -231,7 +234,47 @@ runs:
           if ((Test-Path $env:TARGET_PATH -PathType Container) -and $env:TARGET_PATH.EndsWith('.app')) {
             $isAppDir = $true
             $submitPath = Join-Path $workDir ((Split-Path -Leaf $env:TARGET_PATH) + '.zip')
-            Compress-Archive -Path $env:TARGET_PATH -DestinationPath $submitPath -Force
+            # Preserve POSIX symlinks (0120777) and Mach-O/script executable modes (0100755)
+            # instead of Compress-Archive which strips symlink types and executable permissions.
+            $zipPy = @"
+import os, sys, zipfile
+from pathlib import Path
+src = Path(sys.argv[1]).resolve()
+dst = Path(sys.argv[2])
+base = src.parent
+def is_exec(p: Path) -> bool:
+    if 'Contents/MacOS' in p.as_posix() or p.suffix in ('.sh', '.command'):
+        return True
+    try:
+        hdr = p.read_bytes()[:4]
+        return hdr in (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca') or hdr.startswith(b'#!')
+    except OSError:
+        return False
+with zipfile.ZipFile(dst, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+    for root, dirs, files in os.walk(src, followlinks=False):
+        rp = Path(root)
+        for name in sorted(dirs) + sorted(files):
+            p = rp / name
+            arc = p.relative_to(base).as_posix()
+            if p.is_symlink():
+                zi = zipfile.ZipInfo(arc)
+                zi.create_system = 3
+                zi.external_attr = (0o120777 << 16)
+                zf.writestr(zi, os.readlink(p).replace('\\', '/').encode('utf-8'))
+            elif p.is_dir():
+                zi = zipfile.ZipInfo(arc + '/')
+                zi.create_system = 3
+                zi.external_attr = (0o040755 << 16)
+                zf.writestr(zi, b'')
+            else:
+                mode = 0o100755 if is_exec(p) else 0o100644
+                zi = zipfile.ZipInfo(arc)
+                zi.create_system = 3
+                zi.external_attr = (mode << 16)
+                zf.writestr(zi, p.read_bytes())
+"@
+            & python -c $zipPy $env:TARGET_PATH $submitPath
+            if ($LASTEXITCODE -ne 0) { throw "Failed to zip .app bundle preserving POSIX modes/symlinks" }
           }
 
           $submitArgs = @('notary-submit', '--api-key-file', $keyJson, '--wait')
@@ -239,9 +282,18 @@ runs:
           $submitArgs += $submitPath
 
           $logFile = Join-Path $workDir 'notary-submit.log'
-          & $rc.Source @submitArgs 2>&1 | Tee-Object -FilePath $logFile
-          $rcExit = $LASTEXITCODE
+          $waitMins = 30
+          if ($env:WAIT_MINUTES -and ($env:WAIT_MINUTES -as [int]) -gt 0) { $waitMins = [int]$env:WAIT_MINUTES }
+          $proc = Start-Process -FilePath $rc.Source -ArgumentList $submitArgs -NoNewWindow -PassThru -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + '.err')
+          if (-not $proc.WaitForExit($waitMins * 60 * 1000)) {
+            try { $proc.Kill() } catch {}
+            throw "rcodesign notary-submit timed out after $waitMins minutes"
+          }
+          $rcExit = $proc.ExitCode
+          $errText = Get-Content -Raw -Path ($logFile + '.err') -ErrorAction SilentlyContinue
+          if ($errText) { Add-Content -Path $logFile -Value $errText }
           $logText = Get-Content -Raw -Path $logFile -ErrorAction SilentlyContinue
+          if ($logText) { Write-Host $logText }
           $subId = ''
           if ($logText -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $subId = $Matches[1] }
           $status = if ($logText -match '(?i)status[:=\s]+(Accepted|Invalid|Rejected)') { $Matches[1] } elseif ($logText -match '(?i)accepted') { 'Accepted' } else { 'Failed' }

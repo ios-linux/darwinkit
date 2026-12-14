@@ -26,7 +26,9 @@ pub fn create_udif_dmg(
 
     if let Some(raw_path) = raw_hfs_out {
         if let Some(parent) = raw_path.parent() {
-            fs::create_dir_all(parent)?;
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
         }
         fs::write(raw_path, &hfs_bytes)
             .with_context(|| format!("writing raw HFS+ image to {}", raw_path.display()))?;

@@ -408,6 +408,43 @@ fn main() {
         #[cfg(feature = "surface-diag")]
         surface_diag,
     );
+    #[cfg(windows)]
+    {
+        match device_result {
+            Ok((device, gpu)) => {
+                let (name, registry) = win_host::device_identity(&device);
+                eprintln!("mtlvk: device {name} (registryID {registry:#x})");
+                if arg.as_deref() == Some("selftest") {
+                    exit_with("mtlvk selftest", win_host::selftest(&device));
+                }
+                hang::start(device.clone());
+                memstat::start(device.clone());
+                let bind = arg.unwrap_or_else(|| "tcp:127.0.0.1:0".to_string());
+                if let Err(e) = win_host::serve_tcp(&bind, device, &gpu) {
+                    eprintln!("mtlvk: {e}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            Err(e) => {
+                eprintln!("mtlvk (Windows): metal2vulkan-runtime floor check note: {e}");
+                if arg.as_deref() == Some("selftest") {
+                    exit_with("mtlvk selftest (ash)", win_host::selftest_vulkan_ash());
+                }
+                if let Ok((name, kind, driver, registry_id)) = win_host::fallback_adapter_info() {
+                    let bind = arg.unwrap_or_else(|| "tcp:127.0.0.1:0".to_string());
+                    if let Err(err) = win_host::serve_tcp_meta(&bind, &name, kind, &driver, registry_id, false) {
+                        eprintln!("mtlvk: {err}");
+                        std::process::exit(1);
+                    }
+                    return;
+                }
+                eprintln!("mtlvk: no Vulkan device: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    #[cfg(unix)]
     let (device, gpu) = match device_result {
         Ok(d) => d,
         Err(e) => {
@@ -417,23 +454,8 @@ fn main() {
     };
     #[cfg(unix)]
     let (name, registry) = conn::device_identity(&device);
-    #[cfg(windows)]
-    let (name, registry) = win_host::device_identity(&device);
+    #[cfg(unix)]
     eprintln!("mtlvk: device {name} (registryID {registry:#x})");
-    #[cfg(windows)]
-    {
-        if arg.as_deref() == Some("selftest") {
-            exit_with("mtlvk selftest", win_host::selftest(&device));
-        }
-        hang::start(device.clone());
-        memstat::start(device.clone());
-        let bind = arg.unwrap_or_else(|| "tcp:127.0.0.1:0".to_string());
-        if let Err(e) = win_host::serve_tcp(&bind, device, &gpu) {
-            eprintln!("mtlvk: {e}");
-            std::process::exit(1);
-        }
-        return;
-    }
     #[cfg(unix)]
     {
         if arg.as_deref() == Some("selftest-compute") {

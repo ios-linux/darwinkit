@@ -73,10 +73,12 @@ pub fn find_openvmm() -> Option<PathBuf> {
 
 /// Locates the unified Linux 6.12+ `darwinkit-bzImage` kernel.
 pub fn find_bzimage() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("DARWINKIT_BZIMAGE").filter(|v| !v.is_empty()) {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return Some(pb);
+    for var in ["DARWINKIT_BZIMAGE", "DARWINKIT_KERNEL_BZIMAGE"] {
+        if let Some(p) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return Some(pb);
+            }
         }
     }
     let data = crate::platform::xdg_dir("XDG_DATA_HOME", ".local/share").join("kernel/darwinkit-bzImage");

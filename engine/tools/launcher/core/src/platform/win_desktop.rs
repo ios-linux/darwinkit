@@ -161,7 +161,7 @@ pub fn peer_tcp_pid(peer: SocketAddr, local: SocketAddr) -> Option<u32> {
     None
 }
 
-fn process_user_sid(process_handle: isize) -> Option<Vec<u8>> {
+fn process_user_sid(process_handle: isize) -> Option<Vec<u64>> {
     let mut token: isize = 0;
     if unsafe { OpenProcessToken(process_handle, TOKEN_QUERY, &mut token) } == 0 || token == 0 {
         return None;
@@ -170,22 +170,24 @@ fn process_user_sid(process_handle: isize) -> Option<Vec<u8>> {
     unsafe {
         GetTokenInformation(token, TOKEN_USER_CLASS, std::ptr::null_mut(), 0, &mut needed);
     }
-    if needed == 0 {
+    if (needed as usize) < std::mem::size_of::<TokenUser>() {
         unsafe { CloseHandle(token) };
         return None;
     }
-    let mut buf = vec![0u8; needed as usize];
+    // Back with u64 words so the buffer satisfies TokenUser / PSID pointer alignment.
+    let words = ((needed as usize) + 7) / 8;
+    let mut buf = vec![0u64; words];
     let ok = unsafe {
         GetTokenInformation(
             token,
             TOKEN_USER_CLASS,
-            buf.as_mut_ptr(),
-            needed,
+            buf.as_mut_ptr() as *mut u8,
+            (words * 8) as u32,
             &mut needed,
         )
     };
     unsafe { CloseHandle(token) };
-    if ok == 0 {
+    if ok == 0 || (needed as usize) < std::mem::size_of::<TokenUser>() {
         return None;
     }
     Some(buf)
@@ -215,8 +217,11 @@ pub fn peer_is_current_user(peer: SocketAddr, local: SocketAddr) -> bool {
     let Some(peer_buf) = peer_buf else {
         return false;
     };
-    let self_tu = unsafe { &*(self_buf.as_ptr() as *const TokenUser) };
-    let peer_tu = unsafe { &*(peer_buf.as_ptr() as *const TokenUser) };
+    let self_tu = unsafe { std::ptr::read_unaligned(self_buf.as_ptr() as *const TokenUser) };
+    let peer_tu = unsafe { std::ptr::read_unaligned(peer_buf.as_ptr() as *const TokenUser) };
+    if self_tu.user.sid.is_null() || peer_tu.user.sid.is_null() {
+        return false;
+    }
     unsafe { EqualSid(self_tu.user.sid, peer_tu.user.sid) != 0 }
 }
 
@@ -295,9 +300,30 @@ pub fn find_edge_exe() -> Option<PathBuf> {
     None
 }
 
+fn validate_loopback_hub_url(url: &str) -> Result<()> {
+    let ok_prefix = url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://localhost:")
+        || url.starts_with("https://127.0.0.1:")
+        || url.starts_with("https://localhost:");
+    anyhow::ensure!(
+        ok_prefix,
+        "refusing non-loopback hub URL: {url:?}"
+    );
+    let safe_chars = url.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b':' | b'/' | b'.' | b'-' | b'_' | b'?' | b'=' | b'#' | b'~' | b'+')
+    });
+    anyhow::ensure!(
+        safe_chars,
+        "refusing hub URL with unsafe shell characters: {url:?}"
+    );
+    Ok(())
+}
+
 /// Launches the interactive desktop simulator hub in a frameless Edge app window (falling back
 /// to the user's default browser if Edge is absent).
 pub fn open_workstation_window(url: &str) -> Result<()> {
+    validate_loopback_hub_url(url)?;
     if let Some(edge) = find_edge_exe() {
         Command::new(&edge)
             .arg(format!("--app={url}"))

@@ -55,8 +55,13 @@ def sha256_file(path: Path) -> str:
 
 
 def copy_tree(src: Path, dst: Path) -> None:
+    src_resolved = src.resolve()
     dst.mkdir(parents=True, exist_ok=True)
     for item in src.iterdir():
+        if item.is_symlink():
+            resolved = item.resolve()
+            if not resolved.is_relative_to(src_resolved):
+                raise SystemExit(f"SYMLINK-CONTAINMENT GUARD: refusing symlink escaping {src}: {item} -> {resolved}")
         target = dst / item.name
         if item.is_dir():
             copy_tree(item, target)
@@ -68,7 +73,7 @@ def write_pe_shim(shim_exe: Path, bin_dir: Path, name: str, rel_target: str) -> 
     dst_exe = bin_dir / f"{name}.exe"
     dst_cfg = bin_dir / f"{name}.shim"
     shutil.copy2(shim_exe, dst_exe)
-    dst_cfg.write_text(f"{rel_target}\n", encoding="utf-8", newline="\n")
+    dst_cfg.write_text(f"mode=passthrough\ntarget={rel_target}\n", encoding="utf-8", newline="\n")
 
 
 def audit_staging(stage_dir: Path) -> None:
@@ -81,18 +86,15 @@ def audit_staging(stage_dir: Path) -> None:
                     raise SystemExit(
                         f"APPLE-CONTENT GUARD: refusing to pack {Path(root) / name} (matched {bad!r})"
                     )
-    # 2. Private DLL isolation check inside bin/
+    # 2. Strict private DLL isolation check inside bin/ (zero DLLs allowed in bin/)
     bin_dir = stage_dir / "bin"
     if bin_dir.is_dir():
         for entry in bin_dir.iterdir():
             if entry.suffix.lower() == ".dll":
-                low = entry.name.lower()
-                for bad in FORBIDDEN_BIN_DLL_PREFIXES:
-                    if low.startswith(bad):
-                        raise SystemExit(
-                            f"DLL-ISOLATION GUARD: forbidden DLL in bin/: {entry.name} "
-                            "(must live inside private xtool/ or actool/ directory)"
-                        )
+                raise SystemExit(
+                    f"DLL-ISOLATION GUARD: forbidden DLL in bin/: {entry.name} "
+                    "(all runtime DLLs must live inside private xtool/, actool/, or lavapipe/ directories)"
+                )
 
 
 def pack_zip(stage_dir: Path, out_zip: Path) -> None:
@@ -114,7 +116,7 @@ def selftest() -> int:
         (stage / "xtool").mkdir(parents=True)
         (stage / "bin" / "x86sim.exe").write_bytes(b"MZ_TEST")
         (stage / "bin" / "xtool.exe").write_bytes(b"MZ_SHIM")
-        (stage / "bin" / "xtool.shim").write_text("..\\xtool\\xtool.exe\n", encoding="utf-8")
+        (stage / "bin" / "xtool.shim").write_text("mode=passthrough\ntarget=..\\xtool\\xtool.exe\n", encoding="utf-8")
         (stage / "xtool" / "xtool.exe").write_bytes(b"MZ_XTOOL")
         (stage / "xtool" / "swiftCore.dll").write_bytes(b"MZ_DLL")
         audit_staging(stage)

@@ -222,60 +222,54 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
     let llvm_ar = find_llvm_ar()?;
     // Separate plain object files from any input `.a` archives (extracting archive members if present)
     let mut final_objs: Vec<PathBuf> = Vec::new();
-    let mut temp_extract_dirs: Vec<PathBuf> = Vec::new();
-
-    for (idx, inp) in inputs.iter().enumerate() {
+    // Use an MRI script (`llvm-ar --format=darwin -M`) streamed over stdin so we never hit
+    // Windows's 32 KB CreateProcessW command-line limit and never clobber duplicate object
+    // basenames across merged static archives.
+    let mut mri = String::new();
+    let quote_mri = |p: &Path| -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        format!("\"{}\"", s.replace('"', "\\\""))
+    };
+    mri.push_str(&format!("CREATE {}\n", quote_mri(&out)));
+    for inp in &inputs {
         let is_archive = inp
             .extension()
             .and_then(|s| s.to_str())
             .map(|e| e.eq_ignore_ascii_case("a"))
             .unwrap_or(false);
+        let abs = fs::canonicalize(inp).unwrap_or_else(|_| inp.clone());
+        let stripped = abs
+            .to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .map(PathBuf::from)
+            .unwrap_or(abs);
         if is_archive {
-            let td = env::temp_dir().join(format!(
-                "dk-libtool-{}-{idx}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&td);
-            fs::create_dir_all(&td)?;
-            let out_x = Command::new(&llvm_ar)
-                .arg("x")
-                .arg(fs::canonicalize(inp).unwrap_or_else(|_| inp.clone()))
-                .current_dir(&td)
-                .stdin(Stdio::null())
-                .output()
-                .context("libtool: spawning llvm-ar x")?;
-            if !out_x.status.success() {
-                let _ = std::io::stderr().write_all(&out_x.stderr);
-                let _ = fs::remove_dir_all(&td);
-                bail!("libtool: llvm-ar x failed on {}", inp.display());
-            }
-            for entry in fs::read_dir(&td)? {
-                let p = entry?.path();
-                if p.is_file() {
-                    final_objs.push(p);
-                }
-            }
-            temp_extract_dirs.push(td);
+            mri.push_str(&format!("ADDLIB {}\n", quote_mri(&stripped)));
         } else {
-            final_objs.push(inp.clone());
+            mri.push_str(&format!("ADDMOD {}\n", quote_mri(&stripped)));
         }
     }
+    mri.push_str("SAVE\nEND\n");
 
-    let res = Command::new(&llvm_ar)
+    let mut child = Command::new(&llvm_ar)
         .arg("--format=darwin")
-        .arg("rcsD")
-        .arg(&out)
-        .args(&final_objs)
-        .stdin(Stdio::null())
-        .output()
+        .arg("-M")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .with_context(|| format!("libtool: spawning {}", llvm_ar.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(mri.as_bytes())
+            .context("libtool: writing MRI script to llvm-ar stdin")?;
+    }
+    let res = child
+        .wait_with_output()
+        .with_context(|| format!("libtool: waiting on {}", llvm_ar.display()))?;
 
     let _ = std::io::stdout().write_all(&res.stdout);
     let _ = std::io::stderr().write_all(&res.stderr);
-
-    for td in temp_extract_dirs {
-        let _ = fs::remove_dir_all(td);
-    }
 
     if !res.status.success() {
         bail!(

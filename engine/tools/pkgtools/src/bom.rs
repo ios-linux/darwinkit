@@ -96,8 +96,29 @@ impl BomStore {
     }
 }
 
+/// POSIX `cksum` CRC-32 (non-reflected polynomial 0x04C11DB7, init 0, length octets appended LSB-first, XOR 0xFFFFFFFF),
+/// matching Apple `mkbom` / `lsbom` / `bomutils` `BOMPathInfo2.checksum`.
 fn cksum_crc(data: &[u8]) -> u32 {
-    crc32fast::hash(data)
+    let mut crc: u32 = 0;
+    let feed = |crc: &mut u32, byte: u8| {
+        *crc ^= (byte as u32) << 24;
+        for _ in 0..8 {
+            if (*crc & 0x8000_0000) != 0 {
+                *crc = (*crc << 1) ^ 0x04C1_1DB7;
+            } else {
+                *crc <<= 1;
+            }
+        }
+    };
+    for &b in data {
+        feed(&mut crc, b);
+    }
+    let mut len = data.len() as u64;
+    while len > 0 {
+        feed(&mut crc, (len & 0xFF) as u8);
+        len >>= 8;
+    }
+    !crc
 }
 
 fn collect_bom_entries(

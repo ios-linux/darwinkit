@@ -45,6 +45,14 @@ def download_url(url: str, dest: Path) -> None:
     raise RuntimeError(f"Failed to download {url}: {last_err}")
 
 
+def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
+    root_res = root.resolve()
+    cand_res = candidate.resolve()
+    if cand_res != root_res and not cand_res.is_relative_to(root_res):
+        raise RuntimeError(f"Unsafe path escaping extraction root ({label}): {candidate}")
+    return cand_res
+
+
 def extract_host_archive(archive: Path, dest_kn: Path) -> None:
     extract_tmp = dest_kn.parent / "_host_extract"
     if extract_tmp.exists():
@@ -52,10 +60,20 @@ def extract_host_archive(archive: Path, dest_kn: Path) -> None:
     extract_tmp.mkdir(parents=True, exist_ok=True)
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                norm = info.filename.replace("\\", "/")
+                if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+                    raise RuntimeError(f"Unsafe absolute zip member: {info.filename!r}")
+                _ensure_within(extract_tmp, extract_tmp / norm, info.filename)
             zf.extractall(extract_tmp)
     else:
         with tarfile.open(archive, "r:gz") as tf:
-            tf.extractall(extract_tmp)
+            if sys.version_info >= (3, 12):
+                tf.extractall(extract_tmp, filter="tar")
+            else:
+                for member in tf.getmembers():
+                    _ensure_within(extract_tmp, extract_tmp / member.name, member.name)
+                tf.extractall(extract_tmp)
     roots = [p for p in extract_tmp.iterdir() if p.is_dir()]
     if len(roots) != 1:
         raise RuntimeError(f"Expected 1 top-level directory in {archive.name}, found {[r.name for r in roots]}")
@@ -72,16 +90,18 @@ def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str)
         f"klib/platform/{target}/",
         f"klib/common/stdlib/default/targets/{target}/",
     )
+    dest_root = dest_kn.resolve()
     extracted = 0
     with tarfile.open(darwin_tar, "r:gz") as tf:
         for member in tf:
             parts = member.name.lstrip("./").split("/", 1)
             if len(parts) < 2:
                 continue
-            rel = parts[1]
+            rel = parts[1].replace("\\", "/")
             if not any(rel == p.rstrip("/") or rel.startswith(p) for p in wanted_prefixes):
                 continue
             dst = dest_kn / rel
+            _ensure_within(dest_root, dst, member.name)
             if member.isdir():
                 dst.mkdir(parents=True, exist_ok=True)
             elif member.isfile():
@@ -90,6 +110,10 @@ def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str)
                     shutil.copyfileobj(src, out)
                 extracted += 1
             elif member.issym():
+                link_norm = member.linkname.replace("\\", "/")
+                if link_norm.startswith("/") or (len(link_norm) >= 2 and link_norm[1] == ":"):
+                    continue
+                _ensure_within(dest_root, dst.parent / link_norm, f"{member.name} -> {member.linkname}")
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 if dst.exists() or dst.is_symlink():
                     dst.unlink()

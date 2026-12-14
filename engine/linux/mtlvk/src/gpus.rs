@@ -20,6 +20,8 @@ pub struct Gpu {
     pub uuid: String,
     /// above metal2vulkan-runtime's floor
     pub usable: bool,
+    /// human-readable reason when below floor (empty when usable)
+    pub floor_error: String,
 }
 
 impl Gpu {
@@ -31,18 +33,34 @@ impl Gpu {
         format!("{},{}", self.uuid, self.pci())
     }
     fn json(&self, auto: bool) -> String {
-        format!(
-            "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{}}}",
-            self.index,
-            json_str(&self.id()),
-            json_str(&self.uuid),
-            json_str(&self.pci()),
-            json_str(&self.name),
-            json_str(self.kind),
-            json_str(&self.driver),
-            self.usable,
-            auto
-        )
+        if self.floor_error.is_empty() {
+            format!(
+                "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{}}}",
+                self.index,
+                json_str(&self.id()),
+                json_str(&self.uuid),
+                json_str(&self.pci()),
+                json_str(&self.name),
+                json_str(self.kind),
+                json_str(&self.driver),
+                self.usable,
+                auto
+            )
+        } else {
+            format!(
+                "{{\"index\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"usable\":{},\"auto\":{},\"floor_error\":{}}}",
+                self.index,
+                json_str(&self.id()),
+                json_str(&self.uuid),
+                json_str(&self.pci()),
+                json_str(&self.name),
+                json_str(self.kind),
+                json_str(&self.driver),
+                self.usable,
+                auto,
+                json_str(&self.floor_error)
+            )
+        }
     }
 }
 
@@ -158,18 +176,21 @@ fn ensure_loader() {
 
 #[cfg(windows)]
 fn ensure_loader() {
+    use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
-        fn LoadLibraryA(lp_lib_file_name: *const u8) -> isize;
+        fn LoadLibraryW(lp_lib_file_name: *const u16) -> isize;
     }
-    // SAFETY: LoadLibraryA loads system vulkan-1.dll (NVIDIA/AMD/Intel) or bundled fallback.
+    let to_wide = |s: &std::ffi::OsStr| -> Vec<u16> { s.encode_wide().chain(std::iter::once(0)).collect() };
+    // SAFETY: LoadLibraryW loads system vulkan-1.dll (NVIDIA/AMD/Intel) or bundled fallback using UTF-16 paths.
     unsafe {
-        if LoadLibraryA(b"vulkan-1.dll\0".as_ptr()) != 0 {
+        let sys = to_wide(std::ffi::OsStr::new("vulkan-1.dll"));
+        if LoadLibraryW(sys.as_ptr()) != 0 {
             return;
         }
         let Some(lib) = bundled_dir().map(|d| d.join("vulkan-1.dll")).filter(|p| p.exists()) else { return };
-        let Ok(c) = std::ffi::CString::new(lib.to_string_lossy().as_bytes()) else { return };
-        if LoadLibraryA(c.as_ptr() as *const u8) == 0 {
+        let wide = to_wide(lib.as_os_str());
+        if LoadLibraryW(wide.as_ptr()) == 0 {
             eprintln!("mtlvk: no Vulkan loader on this computer, and {} did not load", lib.display());
         }
     }
@@ -217,6 +238,11 @@ pub fn describe(instance: &ash::Instance, physical: &[PhysicalDevice]) -> Vec<Gp
             };
             let s = |c: Result<&std::ffi::CStr, _>| c.map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
             let (dn, di) = (s(driver.driver_name_as_c_str()), s(driver.driver_info_as_c_str()));
+            let check_res = p.check();
+            let (usable, floor_error) = match check_res {
+                Ok(()) => (true, String::new()),
+                Err(e) => (false, format!("{e:?}")),
+            };
             Gpu {
                 index,
                 name: s(pr.device_name_as_c_str()),
@@ -225,7 +251,8 @@ pub fn describe(instance: &ash::Instance, physical: &[PhysicalDevice]) -> Vec<Gp
                 kind,
                 driver: if di.is_empty() || dn.contains(&di) { dn } else { format!("{dn} {di}") },
                 uuid: uuid_str(&id.device_uuid),
-                usable: p.check().is_ok(),
+                usable,
+                floor_error,
             }
         })
         .collect()

@@ -84,10 +84,14 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dst)?;
     for entry in std::fs::read_dir(src)?.flatten() {
         let s = entry.path();
+        let meta = std::fs::symlink_metadata(&s)?;
+        if is_reparse_or_symlink(&meta) {
+            continue;
+        }
         let d = dst.join(entry.file_name());
-        if s.is_dir() {
+        if meta.is_dir() {
             copy_dir_recursive(&s, &d)?;
-        } else {
+        } else if meta.is_file() {
             std::fs::copy(&s, &d)?;
         }
     }
@@ -266,7 +270,13 @@ pub fn write_pe_tool_shim(dir: &Path, file: &str, x86sim_exe: &Path, tool_name: 
     if let Some(shim_src) = find_shim_exe() {
         let exe_dst = dir.join(format!("{stem}.exe"));
         let sidecar_same = std::fs::read_to_string(&sidecar).is_ok_and(|s| s == body);
-        if sidecar_same && exe_dst.is_file() {
+        let exe_same = match (std::fs::metadata(&shim_src), std::fs::metadata(&exe_dst)) {
+            (Ok(sm), Ok(dm)) => {
+                sm.len() == dm.len() && sm.modified().ok() == dm.modified().ok()
+            }
+            _ => false,
+        };
+        if sidecar_same && exe_same {
             return Ok(false);
         }
         std::fs::write(&sidecar, &body).with_context(|| format!("writing {}", sidecar.display()))?;
@@ -373,7 +383,19 @@ pub fn ensure_posix_root(x86sim_exe: &Path) -> Result<PosixRoot> {
     // Populate Git's usr/bin utilities (sed, awk, grep, coreutils, DLLs) via
     // local copy for msys-*.dll and symlink (with hardlink/copy fallback) for utilities.
     let marker = root.join(".git-usr-bin-source-v2");
-    let src_tag = git_usr_bin.to_string_lossy().into_owned();
+    let msys_stamp = std::fs::metadata(git_usr_bin.join("msys-2.0.dll"))
+        .ok()
+        .map(|m| {
+            let mt = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{}:{mt}", m.len())
+        })
+        .unwrap_or_default();
+    let src_tag = format!("{}|{}", git_usr_bin.to_string_lossy(), msys_stamp);
     let need_populate = std::fs::read_to_string(&marker).ok().as_deref() != Some(src_tag.as_str())
         || !usr_bin.join("sed.exe").exists();
     if need_populate {

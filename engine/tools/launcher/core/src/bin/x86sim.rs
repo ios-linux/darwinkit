@@ -54,7 +54,8 @@ fn main() -> ExitCode {
             ExitCode::from(0)
         }
         _ => match x86sim_core::sim_backend::dispatch_x86sim(&args) {
-            Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+            Ok(0) => ExitCode::from(0),
+            Ok(code) => std::process::exit(code),
             Err(e) => {
                 eprintln!("x86sim: {e:#}");
                 ExitCode::from(1)

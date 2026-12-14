@@ -216,7 +216,24 @@ fn pack_btree_node(
 }
 
 fn build_catalog_btree(mut records: Vec<CatalogRecord>) -> Result<Vec<u8>> {
+    for rec in &records {
+        if rec.key.name_utf16.len() > 255 {
+            bail!(
+                "HFS+ filename exceeds kHFSPlusMaxFileNameChars (255 UTF-16 units): len={}",
+                rec.key.name_utf16.len()
+            );
+        }
+    }
     records.sort_by(|a, b| a.key.cmp_hfs(&b.key));
+    for w in records.windows(2) {
+        if w[0].key.cmp_hfs(&w[1].key) == std::cmp::Ordering::Equal {
+            bail!(
+                "HFS+ case-insensitive catalog key collision in parent CNID {} (name len {})",
+                w[0].key.parent_id,
+                w[0].key.name_utf16.len()
+            );
+        }
+    }
     let leaf_record_count = records.len() as u32;
 
     // Pack records into leaf nodes (node IDs starting at 1; node 0 is header)
@@ -377,11 +394,11 @@ fn collect_tree(
         let meta = fs::symlink_metadata(&path)
             .with_context(|| format!("symlink_metadata({})", path.display()))?;
         let mtime_hfs = meta.modified().map(system_time_to_hfs).unwrap_or_else(|_| now_hfs());
-        let cnid = *next_cnid;
-        *next_cnid += 1;
-        count += 1;
 
         if meta.file_type().is_symlink() {
+            let cnid = *next_cnid;
+            *next_cnid += 1;
+            count += 1;
             let target = fs::read_link(&path)
                 .with_context(|| format!("read_link({})", path.display()))?;
             let target_str = target.to_string_lossy().replace('\\', "/");
@@ -399,6 +416,9 @@ fn collect_tree(
                 },
             });
         } else if meta.is_dir() {
+            let cnid = *next_cnid;
+            *next_cnid += 1;
+            count += 1;
             let idx = nodes.len();
             nodes.push(FsNode {
                 cnid,
@@ -415,6 +435,9 @@ fn collect_tree(
                 *valence = child_valence;
             }
         } else if meta.is_file() {
+            let cnid = *next_cnid;
+            *next_cnid += 1;
+            count += 1;
             let data = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let mode = synthesize_file_mode(&path, &rel_posix, &meta);
             nodes.push(FsNode {

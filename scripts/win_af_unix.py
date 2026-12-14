@@ -124,11 +124,16 @@ class WinAfUnixSocket:
         self.close()
 
 
-def connect_unix(path: str):
+def connect_unix(path: str, timeout: float = 30.0):
     """Connect to an AF_UNIX stream socket on Linux, macOS, or Windows (including CPython without socket.AF_UNIX)."""
     if hasattr(socket, "AF_UNIX"):
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.connect(path)
+        s.settimeout(timeout)
+        try:
+            s.connect(path)
+        except BaseException:
+            s.close()
+            raise
         return s
     if os.name == "nt":
         return WinAfUnixSocket(path)

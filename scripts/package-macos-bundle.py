@@ -86,7 +86,15 @@ def assemble_app_bundle(
         for item in resources_dir.iterdir():
             dst = res_dir / item.name
             if item.is_symlink():
-                os.symlink(os.readlink(item), dst)
+                link_target = os.readlink(item)
+                is_dir_link = item.is_dir()
+                try:
+                    os.symlink(link_target, dst, target_is_directory=is_dir_link)
+                except OSError:
+                    if is_dir_link:
+                        shutil.copytree(item, dst, symlinks=False, dirs_exist_ok=True)
+                    elif item.exists():
+                        shutil.copy2(item, dst)
             elif item.is_dir():
                 shutil.copytree(item, dst, symlinks=True, dirs_exist_ok=True)
             else:

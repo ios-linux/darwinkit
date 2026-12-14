@@ -409,13 +409,21 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
     let home = darwinkit_home();
     let stage = home.join(format!("app-update-{}", std::process::id()));
     std::fs::create_dir_all(&stage)?;
+    struct StageCleanup(Option<PathBuf>);
+    impl Drop for StageCleanup {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                let _ = std::fs::remove_dir_all(p);
+            }
+        }
+    }
+    let mut cleanup = StageCleanup(Some(stage.clone()));
 
     let file = std::fs::File::open(&zip_path)?;
     let mut archive = zip::ZipArchive::new(file).context("opening update zip")?;
     for idx in 0..archive.len() {
         let mut entry = archive.by_index(idx)?;
         let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
-            let _ = std::fs::remove_dir_all(&stage);
             bail!("unsafe path inside update archive: {:?}", entry.name());
         };
         let dst = stage.join(&rel);
@@ -434,6 +442,15 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
         .unwrap_or_else(|_| "updated".to_string())
         .trim()
         .to_string();
+    anyhow::ensure!(
+        !ver.is_empty()
+            && ver != "."
+            && ver != ".."
+            && ver
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+        "unsafe VERSION value in update archive: {ver:?}"
+    );
     let target = home.join("app").join(&ver);
     if let Some(p) = target.parent() {
         std::fs::create_dir_all(p)?;
@@ -442,9 +459,67 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
         let _ = std::fs::remove_dir_all(&target);
     }
     std::fs::rename(&stage, &target)?;
+    cleanup.0 = None;
+
+    // Actively swap `<DARWINKIT_HOME>\bin\*` (renaming any running `.exe` aside to `.old`
+    // because Windows permits renaming an open executable) and refresh sibling payload dirs.
+    let stage_bin = target.join("bin");
+    if stage_bin.is_dir() {
+        let active_bin = home.join("bin");
+        std::fs::create_dir_all(&active_bin)?;
+        for entry in std::fs::read_dir(&stage_bin)?.flatten() {
+            let src = entry.path();
+            if !src.is_file() {
+                continue;
+            }
+            let dst = active_bin.join(entry.file_name());
+            if dst.exists() {
+                let backup = dst.with_extension(format!(
+                    "{}.old",
+                    dst.extension().and_then(|e| e.to_str()).unwrap_or("bak")
+                ));
+                let _ = std::fs::remove_file(&backup);
+                let _ = std::fs::rename(&dst, &backup);
+            }
+            std::fs::copy(&src, &dst)
+                .with_context(|| format!("updating {}", dst.display()))?;
+        }
+    }
+    for payload_dir in ["xtool", "actool", "lavapipe", "kernel"] {
+        let src_dir = target.join(payload_dir);
+        if src_dir.is_dir() {
+            let dst_dir = home.join(payload_dir);
+            if dst_dir.exists() {
+                let _ = std::fs::remove_dir_all(&dst_dir);
+            }
+            copy_payload_tree(&src_dir, &dst_dir)?;
+        }
+    }
+
     std::fs::write(home.join("VERSION"), format!("{ver}\n"))?;
-    println!("darwinkit self-update: staged version {ver} at {}", target.display());
+    println!(
+        "darwinkit self-update: activated version {ver} from {}",
+        target.display()
+    );
     Ok(0)
+}
+
+fn copy_payload_tree(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)?.flatten() {
+        let s = entry.path();
+        let meta = std::fs::symlink_metadata(&s)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let d = dst.join(entry.file_name());
+        if meta.is_dir() {
+            copy_payload_tree(&s, &d)?;
+        } else if meta.is_file() {
+            std::fs::copy(&s, &d)?;
+        }
+    }
+    Ok(())
 }
 
 /// Runs `darwinkit uninstall [--purge-data]` cleanly without touching `.wslconfig` or other distros.

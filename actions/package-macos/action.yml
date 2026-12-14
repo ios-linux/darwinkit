@@ -301,12 +301,14 @@ runs:
             $appP12 = Join-Path $p12Tmp 'app.p12'
             [IO.File]::WriteAllBytes($appP12, [Convert]::FromBase64String($env:P12_B64))
             & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $appP12
+            if ($LASTEXITCODE -ne 0) { throw "Failed to lock app.p12 ACL" }
             $pyArgs += @('--p12-path', $appP12, '--p12-password-env', 'APPLE_P12_PASSWORD')
           }
           if (-not [string]::IsNullOrWhiteSpace($env:INST_P12_B64)) {
             $instP12 = Join-Path $p12Tmp 'installer.p12'
             [IO.File]::WriteAllBytes($instP12, [Convert]::FromBase64String($env:INST_P12_B64))
             & python -c "import sys; sys.path.insert(0, sys.argv[1]); import win_acl; win_acl.lock_owner_only(sys.argv[2])" (Join-Path $actionRoot 'scripts') $instP12
+            if ($LASTEXITCODE -ne 0) { throw "Failed to lock installer.p12 ACL" }
             $pyArgs += @('--installer-p12-path', $instP12, '--installer-p12-password-env', 'APPLE_INSTALLER_P12_PASSWORD')
           }
 

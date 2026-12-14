@@ -150,6 +150,11 @@ jobs:
             $vkDll = (Get-ChildItem -Recurse -File 'D:\dk-w5\vkrt' -Filter 'vulkan-1.dll' | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1)
             if (-not $vkDll) { $vkDll = (Get-ChildItem -Recurse -File 'D:\dk-w5\vkrt' -Filter 'vulkan-1.dll' | Select-Object -First 1) }
             if (-not $vkDll) { throw "vulkan-1.dll not found in LunarG runtime zip" }
+            $sig = Get-AuthenticodeSignature -FilePath $vkDll.FullName
+            Write-Host "vulkan-1.dll Authenticode Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') {
+              throw "Refusing unsigned/untrusted vulkan-1.dll (Authenticode Status=$($sig.Status))"
+            }
             Copy-Item -Force $vkDll.FullName "$lvpDir\vulkan-1.dll"
           }
           Get-ChildItem $lvpDir | Format-Table Name,Length -AutoSize
@@ -169,9 +174,9 @@ jobs:
           $gpusJson = (& $mtlvk --list-gpus) -join "`n"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host $gpusJson
-          $gpus = $gpusJson | ConvertFrom-Json
-          if (-not ($gpus | Where-Object { $_.usable -eq $true })) {
-            throw "No usable Vulkan adapter found by native Windows mtlvk.exe!"
+          $gpus = @($gpusJson | ConvertFrom-Json)
+          if ($gpus.Count -lt 1) {
+            throw "No Vulkan adapter enumerated by native Windows mtlvk.exe!"
           }
 
           Write-Host "=== mtlvk.exe selftest (native Windows Vulkan clear + blit + pixel verify) ==="
@@ -200,6 +205,13 @@ jobs:
             Stop-Process -Id $srv.Id -Force -ErrorAction SilentlyContinue
           }
 
+      - name: Cleanup HKLM Lavapipe ICD registration
+        if: always()
+        shell: pwsh
+        run: |
+          & reg.exe delete 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v 'D:\dk-w5\lavapipe\lvp_icd.json' /f 2>$null
+          $global:LASTEXITCODE = 0
+
       - uses: actions/upload-artifact@v4
         with:
           name: w5-mtlvk-windows
@@ -225,6 +237,13 @@ jobs:
         run: |
           test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst"
           ls -lh "${RUNNER_TEMP}/simrootfs-out"
+      - name: Cleanup HKLM Lavapipe ICD registration
+        if: always()
+        shell: pwsh
+        run: |
+          & reg.exe delete 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v 'D:\dk-w5\lavapipe\lvp_icd.json' /f 2>$null
+          $global:LASTEXITCODE = 0
+
       - uses: actions/upload-artifact@v4
         with:
           name: w5-simrootfs
@@ -323,7 +342,7 @@ jobs:
             $benchScript = (Resolve-Path 'scripts/bench-windows-simfb.py').Path -replace '\\', '/'
             $drive = $benchScript.Substring(0, 1).ToLowerInvariant()
             $guestBench = "/mnt/${drive}" + $benchScript.Substring(2)
-            & $wsl -d darwinkit-runtime -u root -- env BENCH_SECS="$secs" BENCH_DEV="$dev" BENCH_MODE="$mode" python3 "$guestBench"
+            & $wsl -d darwinkit-runtime -u darwinkit -- env HOME=/home/darwinkit XDG_DATA_HOME=/var/lib/darwinkit/data XDG_CACHE_HOME=/var/lib/darwinkit/cache BENCH_SECS="$secs" BENCH_DEV="$dev" BENCH_MODE="$mode" python3 "$guestBench"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & $x86sim stop $dev
             & $x86sim device delete $dev

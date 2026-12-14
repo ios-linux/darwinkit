@@ -104,6 +104,21 @@ fn sidecar_path(exe_path: &Path) -> PathBuf {
     exe_path.with_file_name(name)
 }
 
+fn status_to_exit_code(code: Option<i32>) -> ExitCode {
+    let raw = code.unwrap_or(1);
+    if raw == 0 {
+        return ExitCode::from(0);
+    }
+    // Preserve non-zero / negative Windows NTSTATUS crash codes instead of clamping <0 to 0.
+    #[cfg(windows)]
+    std::process::exit(raw);
+    #[cfg(not(windows))]
+    {
+        let byte = (raw as u32 & 0xFF) as u8;
+        ExitCode::from(if byte == 0 { 1 } else { byte })
+    }
+}
+
 fn run_child(target: &Path, prefix_args: &[String], user_args: &[OsString], envs: &[(String, String)]) -> ExitCode {
     let build_cmd = || {
         let mut cmd = Command::new(target);
@@ -115,14 +130,14 @@ fn run_child(target: &Path, prefix_args: &[String], user_args: &[OsString], envs
         cmd
     };
     match build_cmd().status() {
-        Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
+        Ok(status) => status_to_exit_code(status.code()),
         Err(e) if cfg!(windows) && e.raw_os_error() == Some(6) => {
             // llbuild / ninja on Windows can pass an invalid/closed STD_INPUT_HANDLE (ERROR_INVALID_HANDLE = 6).
             match build_cmd().stdin(Stdio::null()).output() {
                 Ok(out) => {
                     let _ = std::io::stdout().write_all(&out.stdout);
                     let _ = std::io::stderr().write_all(&out.stderr);
-                    ExitCode::from(out.status.code().unwrap_or(1).clamp(0, 255) as u8)
+                    status_to_exit_code(out.status.code())
                 }
                 Err(e2) => {
                     eprintln!("darwinkit-shim: failed to exec {}: {e2}", target.display());
@@ -254,7 +269,7 @@ fn infer_platform_version(base_dir: &Path, tokens: &[String]) -> Option<(String,
             .strip_prefix("-L")
             .or_else(|| s.strip_prefix("-F"))
             .unwrap_or(s);
-        let lower = trimmed.to_lowercase();
+        let lower = trimmed.to_ascii_lowercase();
         if let Some(idx) = lower.find(".sdk") {
             let candidate = PathBuf::from(&trimmed[..idx + 4]);
             if candidate.is_dir() {
@@ -471,6 +486,11 @@ fn run_bitcode_strip(user_args: &[OsString]) -> ExitCode {
         if let Err(e) = fs::create_dir_all(parent) {
             eprintln!("bitcode_strip: mkdir {}: {e}", parent.display());
             return ExitCode::from(1);
+        }
+    }
+    if let (Ok(a), Ok(b)) = (fs::canonicalize(&inp), fs::canonicalize(&out_path)) {
+        if a == b {
+            return ExitCode::from(0);
         }
     }
     if let Err(e) = fs::copy(&inp, &out_path) {

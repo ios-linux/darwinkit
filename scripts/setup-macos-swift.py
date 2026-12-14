@@ -380,31 +380,30 @@ def write_bundle(out: str, sdk: str, resource: str, toolchain: str, ld64: str, l
 def write_build_wrapper(out: str, toolchain: str, tools: str, runtime_bin: str = "", win_sdk: str = "") -> str:
     """`swift-build-macos <triple> [swift build args]`: SwiftPM against the bundle."""
     if os.name == "nt":
+        # Use a Python helper invoked by the .cmd wrapper so arbitrary flags containing
+        # '=', ';', or '&' (e.g. -Xswiftc -DKEY=VAL) are never split or executed by cmd.exe.
+        py_path = os.path.join(out, "swift-build-macos.py")
         cmd_path = os.path.join(out, "swift-build-macos.cmd")
         swift_exe = os.path.join(toolchain, "usr", "bin", "swift.exe")
         tc_bin = os.path.join(toolchain, "usr", "bin")
         extra_path = f"{tools};{tc_bin}" + (f";{runtime_bin}" if runtime_bin else "")
-        sdkroot_line = f'set "SDKROOT={win_sdk}"\n' if win_sdk else 'set "SDKROOT="\n'
+        with open(py_path, "w", encoding="utf-8", newline="\n") as fp:
+            fp.write(
+                "import os, subprocess, sys\n"
+                "if len(sys.argv) < 2 or not sys.argv[1]:\n"
+                "    sys.stderr.write('usage: swift-build-macos <arm64-apple-macosx|x86_64-apple-macosx> [swift build args...]\\n')\n"
+                "    sys.exit(2)\n"
+                "env = os.environ.copy()\n"
+                f"env['PATH'] = {extra_path!r} + ';' + env.get('PATH', '')\n"
+                + (f"env['SDKROOT'] = {win_sdk!r}\n" if win_sdk else "env.pop('SDKROOT', None)\n")
+                + f"cmd = [{swift_exe!r}, 'build', '--build-system', 'native', '--swift-sdks-path', {out!r}, '--swift-sdk', sys.argv[1], *sys.argv[2:]]\n"
+                "sys.exit(subprocess.call(cmd, env=env))\n"
+            )
         with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as fp:
             fp.write(
                 "@echo off\n"
                 "setlocal\n"
-                f"set \"PATH={extra_path};%PATH%\"\n"
-                f"{sdkroot_line}"
-                "set \"TRIPLE=%~1\"\n"
-                "if \"%TRIPLE%\"==\"\" (\n"
-                "  echo usage: swift-build-macos ^<arm64-apple-macosx^|x86_64-apple-macosx^> [swift build args...] 1>&2\n"
-                "  exit /b 2\n"
-                ")\n"
-                "shift\n"
-                "set \"REST=\"\n"
-                ":argloop\n"
-                "if \"%~1\"==\"\" goto run\n"
-                "set \"REST=%REST% %1\"\n"
-                "shift\n"
-                "goto argloop\n"
-                ":run\n"
-                f"\"{swift_exe}\" build --build-system native --swift-sdks-path \"{out}\" --swift-sdk \"%TRIPLE%\"%REST%\n"
+                f"python \"{py_path}\" %*\n"
                 "exit /b %ERRORLEVEL%\n"
             )
         return cmd_path

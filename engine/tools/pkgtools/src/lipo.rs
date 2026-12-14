@@ -118,11 +118,15 @@ fn write_fat(slices: &[MachoSlice], out_path: &Path) -> Result<()> {
     }
 
     for (i, (s, (off, sz))) in slices.iter().zip(offsets.iter()).enumerate() {
+        let off_u32 = u32::try_from(*off)
+            .with_context(|| format!("lipo: fat slice offset {off} exceeds 32-bit Mach-O fat limit"))?;
+        let sz_u32 = u32::try_from(*sz)
+            .with_context(|| format!("lipo: fat slice size {sz} exceeds 32-bit Mach-O fat limit"))?;
         let pos = 8 + i * 20;
         out[pos..pos + 4].copy_from_slice(&s.cputype.to_be_bytes());
         out[pos + 4..pos + 8].copy_from_slice(&s.cpusubtype.to_be_bytes());
-        out[pos + 8..pos + 12].copy_from_slice(&(*off as u32).to_be_bytes());
-        out[pos + 12..pos + 16].copy_from_slice(&(*sz as u32).to_be_bytes());
+        out[pos + 8..pos + 12].copy_from_slice(&off_u32.to_be_bytes());
+        out[pos + 12..pos + 16].copy_from_slice(&sz_u32.to_be_bytes());
         out[pos + 16..pos + 20].copy_from_slice(&s.align_pow2.to_be_bytes());
     }
 
@@ -225,7 +229,17 @@ pub fn run_lipo(args: &[String]) -> Result<()> {
                 .into_iter()
                 .find(|s| arch_name(s.cputype, s.cpusubtype) == want)
                 .with_context(|| format!("lipo -thin: architecture {want} not found in {}", inp.display()))?;
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent)?;
+                }
+            }
             fs::write(&out, &found.bytes).with_context(|| format!("writing {}", out.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&out, fs::Permissions::from_mode(0o755));
+            }
             Ok(())
         }
         _ => bail!("lipo: expected one of -create, -archs, -info, -thin"),

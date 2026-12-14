@@ -141,6 +141,9 @@ jobs:
           & curl.exe -fsSL --retry 3 -o $rootfsTar $alpineUrl
           $actualSha = (Get-FileHash -Algorithm SHA256 $rootfsTar).Hash.ToLower()
           Write-Host "Alpine SHA256=$actualSha"
+          if ($actualSha -ne $alpineSha) {
+            throw "Alpine minirootfs SHA-256 mismatch: expected $alpineSha, got $actualSha"
+          }
           $distroDir = Join-Path $probeBase 'wsl-distro'
           New-Item -ItemType Directory -Force -Path $distroDir | Out-Null
           $t0 = Get-Date
@@ -314,6 +317,9 @@ jobs:
           Write-Host "INSTALLER_SHA256=$sha"
           $sig = Get-AuthenticodeSignature -FilePath $exe
           Write-Host "AUTHENTICODE Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject) Thumbprint=$($sig.SignerCertificate.Thumbprint) NotAfter=$($sig.SignerCertificate.NotAfter)"
+          if ($sig.Status -ne 'Valid') {
+            throw "Refusing unsigned/untrusted Swift Windows installer (Authenticode Status=$($sig.Status))"
+          }
           $instProc = Start-Process -FilePath $exe -ArgumentList '/quiet', '/norestart' -Wait -PassThru
           Write-Host "Installer ExitCode=$($instProc.ExitCode)"
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $tmp
@@ -394,7 +400,11 @@ jobs:
             $zipPath = Join-Path $tmp 'age.zip'
             & curl.exe -fsSL --retry 3 -o $zipPath 'https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip'
             $sha = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
+            $expectedAgeSha = '127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f'
             Write-Host "age-v1.4.0-windows-amd64.zip SHA256=$sha"
+            if ($sha -ne $expectedAgeSha) {
+              throw "age-v1.4.0-windows-amd64.zip SHA-256 mismatch: expected $expectedAgeSha, got $sha"
+            }
             Expand-Archive -Path $zipPath -DestinationPath $tmp -Force
             & (Join-Path $tmp 'age\age.exe') --version
           } finally {

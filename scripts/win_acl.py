@@ -44,6 +44,13 @@ def lock_owner_only(path: str | Path) -> None:
     if _CACHED_SID is None:
         _CACHED_SID = _current_windows_sid()
     grant = f"*{_CACHED_SID}:(OI)(CI)(F)" if p.is_dir() else f"*{_CACHED_SID}:(F)"
+    # /reset clears any pre-existing explicit ACEs before stripping inheritance and granting owner-only.
+    subprocess.run(
+        ["icacls", str(p), "/reset"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     subprocess.run(
         ["icacls", str(p), "/inheritance:r", "/grant:r", grant],
         capture_output=True,
@@ -54,7 +61,8 @@ def lock_owner_only(path: str | Path) -> None:
 
 def _handle_remove_readonly(func, path, _exc_info) -> None:
     try:
-        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        if not os.path.islink(path):
+            os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
     except OSError:
         pass
     func(path)
@@ -66,10 +74,11 @@ def secure_rmtree(path: str | Path) -> None:
     if not p.exists() and not p.is_symlink():
         return
     if p.is_symlink() or p.is_file():
-        try:
-            os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
-        except OSError:
-            pass
+        if not p.is_symlink():
+            try:
+                os.chmod(p, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
         p.unlink(missing_ok=True)
         return
     shutil.rmtree(p, onerror=_handle_remove_readonly)

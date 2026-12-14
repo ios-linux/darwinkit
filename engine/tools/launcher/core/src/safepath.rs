@@ -12,7 +12,7 @@ use std::path::{Component, Path, PathBuf};
 /// Reserved Win32 DOS device names (case-insensitive, stem before first `.`).
 #[cfg(windows)]
 fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -79,8 +79,21 @@ pub fn join(root: &Path, rel: impl AsRef<Path>) -> Result<PathBuf> {
 
 /// A new (or truncated) regular file at `p` (from `join`): a link there is removed first, and the open never follows one
 pub fn create_file(p: &Path) -> std::io::Result<File> {
-    if std::fs::symlink_metadata(p).is_ok_and(|m| crate::platform::is_reparse_or_symlink(&m)) {
-        std::fs::remove_file(p)?;
+    if let Ok(meta) = std::fs::symlink_metadata(p) {
+        if crate::platform::is_reparse_or_symlink(&meta) {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+                if (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+                    std::fs::remove_dir(p)?;
+                } else {
+                    std::fs::remove_file(p)?;
+                }
+            }
+            #[cfg(not(windows))]
+            std::fs::remove_file(p)?;
+        }
     }
     #[cfg(unix)]
     {
@@ -102,8 +115,9 @@ pub fn create_file(p: &Path) -> std::io::Result<File> {
             .truncate(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(p)?;
-        // Verify we did not open a symlink/reparse point raced in between remove and open.
-        if let Ok(meta) = std::fs::symlink_metadata(p) {
+        // Inspect the opened handle's own metadata (no path-based TOCTOU) to ensure we never
+        // opened a symlink/reparse point raced in between remove and open.
+        if let Ok(meta) = file.metadata() {
             if crate::platform::is_reparse_or_symlink(&meta) {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidInput,

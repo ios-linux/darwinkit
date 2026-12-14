@@ -191,7 +191,11 @@ def _validate_rel_parts(rel: str) -> list[str] | None:
                 if "man" in parts[:idx]:
                     return None
                 sys.exit(f"fetch-macos-sdk: refusing Windows-illegal filename in cpio entry: {rel!r}")
-            stem = part.split(".", 1)[0].upper()
+            if part.endswith((" ", ".")):
+                if "man" in parts[:idx]:
+                    return None
+                sys.exit(f"fetch-macos-sdk: refusing Windows trailing dot/space filename in cpio entry: {rel!r}")
+            stem = part.split(".", 1)[0].rstrip(" ").upper()
             if stem in _WIN_RESERVED_NAMES:
                 sys.exit(f"fetch-macos-sdk: refusing Windows reserved device name in cpio entry: {rel!r}")
     return parts

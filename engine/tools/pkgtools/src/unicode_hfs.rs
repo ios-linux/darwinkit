@@ -16,20 +16,31 @@ fn is_hfs_decomposition_excluded(cp: u32) -> bool {
 }
 
 /// Decompose a UTF-8 string into Apple HFS+ NFD UTF-16 code units.
+/// Runs `.nfd()` over contiguous non-excluded spans so adjacent combining marks are canonically
+/// reordered per Apple TN1150, while leaving excluded ranges verbatim.
 pub fn hfs_decompose_utf16(input: &str) -> Vec<u16> {
     let mut out = Vec::with_capacity(input.len());
     let mut buf = [0u16; 2];
-    for ch in input.chars() {
-        let cp = ch as u32;
-        if is_hfs_decomposition_excluded(cp) {
-            out.extend_from_slice(ch.encode_utf16(&mut buf));
-        } else {
-            let mut single = [0u8; 4];
-            let s = ch.encode_utf8(&mut single);
-            for d in s.nfd() {
-                out.extend_from_slice(d.encode_utf16(&mut buf));
-            }
+    let mut span_start: Option<usize> = None;
+
+    let flush_span = |s: &str, out: &mut Vec<u16>, buf: &mut [u16; 2]| {
+        for d in s.nfd() {
+            out.extend_from_slice(d.encode_utf16(buf));
         }
+    };
+
+    for (byte_idx, ch) in input.char_indices() {
+        if is_hfs_decomposition_excluded(ch as u32) {
+            if let Some(start) = span_start.take() {
+                flush_span(&input[start..byte_idx], &mut out, &mut buf);
+            }
+            out.extend_from_slice(ch.encode_utf16(&mut buf));
+        } else if span_start.is_none() {
+            span_start = Some(byte_idx);
+        }
+    }
+    if let Some(start) = span_start {
+        flush_span(&input[start..], &mut out, &mut buf);
     }
     out
 }

@@ -61,8 +61,8 @@ fn ensure_wsa() -> Result<()> {
     }
 }
 
-/// Returns a guaranteed short directory for Win32 `AF_UNIX` sockets (`D:\dk\s` on CI
-/// runners or `%TEMP%\dk-s` on workstations).
+/// Returns a guaranteed short, owner-scoped directory for Win32 `AF_UNIX` sockets
+/// (`D:\dk\s` on CI runners or `%TEMP%\dk-s` on workstations).
 pub fn short_socket_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("DARWINKIT_SHORT_SOCK_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(d);
@@ -73,10 +73,31 @@ pub fn short_socket_dir() -> PathBuf {
     }
     let tmp = std::env::temp_dir().join("dk-s");
     if tmp.to_string_lossy().len() <= 56 {
-        tmp
-    } else {
-        PathBuf::from(r"C:\Temp\dk-s")
+        return tmp;
     }
+    // User-scoped short fallback avoids a shared world-writable C:\Temp\dk-s directory.
+    let user: String = std::env::var("USERNAME")
+        .unwrap_or_else(|_| "u".to_string())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    PathBuf::from(format!(r"C:\Temp\dk-{user}"))
+}
+
+fn lock_socket_dir_owner_only(dir: &Path) {
+    let user = std::env::var("USERNAME").unwrap_or_default();
+    if user.is_empty() {
+        return;
+    }
+    let grant = format!("{user}:(OI)(CI)F");
+    let _ = Command::new("icacls")
+        .arg(dir)
+        .args(["/inheritance:r", "/grant:r", &grant])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
 /// Generates a short `<80`-byte Win32 `AF_UNIX` socket path for `label`.
@@ -114,11 +135,16 @@ pub struct WinAfUnixListener {
 impl WinAfUnixListener {
     pub fn bind(path: &Path) -> Result<Self> {
         ensure_wsa()?;
+        // Validate sockaddr path length before creating directories or unlinking anything.
+        let addr = make_sockaddr(path)?;
         if let Some(parent) = path.parent() {
+            let existed = parent.exists();
             std::fs::create_dir_all(parent)?;
+            if !existed {
+                lock_socket_dir_owner_only(parent);
+            }
         }
         let _ = std::fs::remove_file(path);
-        let addr = make_sockaddr(path)?;
         let fd = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };
         if fd == INVALID_SOCKET {
             let err = unsafe { WSAGetLastError() };
@@ -262,6 +288,7 @@ fn pump_client_to_wsl(client: WinAfUnixStream, wsl: &Path, distro: &str, guest_s
             while !slice.is_empty() {
                 let sent = unsafe { send(client_fd, slice.as_ptr(), slice.len() as i32, 0) };
                 if sent <= 0 {
+                    unsafe { shutdown(client_fd, 2) };
                     return;
                 }
                 slice = &slice[sent as usize..];
@@ -283,7 +310,20 @@ fn pump_client_to_wsl(client: WinAfUnixStream, wsl: &Path, distro: &str, guest_s
         let _ = child_in.flush();
     }
     drop(child_in);
-    let _ = child.wait();
+    // Give the guest bridge a brief window to flush final response bytes, then terminate if stalled.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    unsafe { shutdown(client_fd, 2) };
     let _ = t_out.join();
     Ok(())
 }

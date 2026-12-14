@@ -12,8 +12,9 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from win_acl import secure_rmtree  # noqa: E402
 
 
-def main() -> int:
-    targets: list[Path] = []
+def main(argv: list[str] | None = None) -> int:
+    extra = list(sys.argv[1:] if argv is None else argv)
+    targets: list[Path] = [Path(p) for p in extra if p and not p.startswith("-")]
     home = Path.home()
     xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME") or (home / ".config"))
     xdg_cache = Path(os.environ.get("XDG_CACHE_HOME") or (home / ".cache"))

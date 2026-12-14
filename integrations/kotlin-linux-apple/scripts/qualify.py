@@ -57,6 +57,9 @@ def sha256_file(path: Path) -> str:
 def _quote_win_bat_arg(arg: str) -> str:
     if not arg or any(ch in arg for ch in ' \t=;,&|^()%<>'):
         escaped = arg.replace('"', '\\"')
+        bs = len(escaped) - len(escaped.rstrip('\\'))
+        if bs:
+            escaped += '\\' * bs
         return f'"{escaped}"'
     return arg
 
