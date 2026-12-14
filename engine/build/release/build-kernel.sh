@@ -5,7 +5,7 @@
 set -euo pipefail
 
 KERNEL_VER="${KERNEL_VER:-6.12.28}"
-KERNEL_SHA256="${KERNEL_SHA256:-02f5d5b43f33c64378f2c290cac54a8fab2a05f4c4b768967555ebc57c60c77d}"
+KERNEL_SHA256="${KERNEL_SHA256:-e8a099182562aecff781de72ce769461e706d97af42d740dff20eb450dd5771e}"
 KERNEL_URL="https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
 OUT_DIR="${1:?Usage: build-kernel.sh <out_dir>}"
 WORK_DIR="${WORK_DIR:-${RUNNER_TEMP:-/tmp}/darwinkit-kernel-build}"

@@ -23,7 +23,7 @@ on:
         default: '24B8117'
 
 concurrency:
-  group: windows-sim-parity-${{ github.ref }}
+  group: windows-sim-parity-e2e-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -156,60 +156,6 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-  build-openvmm:
-    name: Build standalone cached openvmm.exe for WhpxMicroVmBackend (windows-2025)
-    runs-on: windows-2025
-    timeout-minutes: 55
-    steps:
-      - name: Restore cached standalone openvmm.exe
-        id: openvmm-cache
-        uses: actions/cache@v4
-        with:
-          path: D:\dk-openvmm\out
-          key: w4-openvmm-v1-win-x86_64
-
-      - name: Build standalone openvmm.exe (Microsoft OpenVMM MIT)
-        if: steps.openvmm-cache.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path D:\dk-openvmm\out | Out-Null
-          git clone --depth 1 https://github.com/microsoft/openvmm.git D:\dk-openvmm\src
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location D:\dk-openvmm\src
-          try {
-            $sha = (git rev-parse HEAD).Trim()
-            Write-Host "Building microsoft/openvmm @ $sha"
-            cargo xflowey restore-packages
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            cargo build --release -p openvmm --target x86_64-pc-windows-msvc
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Copy-Item -Force target\x86_64-pc-windows-msvc\release\openvmm.exe D:\dk-openvmm\out\openvmm.exe
-            $hash = (Get-FileHash D:\dk-openvmm\out\openvmm.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  openvmm.exe" | Set-Content -Encoding ascii D:\dk-openvmm\out\openvmm.exe.sha256
-            $sha | Set-Content -Encoding ascii D:\dk-openvmm\out\openvmm.commit
-          } finally {
-            Pop-Location
-          }
-
-      - name: Verify standalone openvmm.exe & upload artifact
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & D:\dk-openvmm\out\openvmm.exe --help | Select-Object -First 20
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Content D:\dk-openvmm\out\openvmm.exe.sha256
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: w4-openvmm-windows
-          path: |
-            D:\dk-openvmm\out\openvmm.exe
-            D:\dk-openvmm\out\openvmm.exe.sha256
-            D:\dk-openvmm\out\openvmm.commit
-          if-no-files-found: error
-          retention-days: 5
-
   e2e-windows-x86sim:
     needs: [build-kernel-and-simrootfs, build-win-x86sim]
     if: ${{ !cancelled() && needs.build-kernel-and-simrootfs.result == 'success' && needs.build-win-x86sim.result == 'success' && github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
@@ -241,6 +187,12 @@ jobs:
           name: w4-x86sim-windows
           path: D:\dk-w4\bin
 
+      - name: Restore optional cached standalone openvmm.exe for WHPX detection check
+        uses: actions/cache/restore@v4
+        with:
+          path: D:\dk-w4\bin
+          key: w4-openvmm-v1-win-x86_64
+
       - name: Import darwinkit-simrootfs, verify zero .wslconfig mutation & probe guest kernel
         shell: pwsh
         run: |
@@ -248,6 +200,10 @@ jobs:
           $wslCfg = Join-Path $env:USERPROFILE '.wslconfig'
           $hadWslCfg = Test-Path $wslCfg
           $x86sim = 'D:\dk-w4\bin\x86sim.exe'
+          $env:DARWINKIT_KERNEL_BZIMAGE = 'D:\dk-w4\dist\darwinkit-bzImage'
+          if (Test-Path 'D:\dk-w4\bin\openvmm.exe') {
+            $env:DARWINKIT_OPENVMM_EXE = 'D:\dk-w4\bin\openvmm.exe'
+          }
 
           & $x86sim sim-backend import D:\dk-w4\dist\darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst D:\dk\wsl-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
