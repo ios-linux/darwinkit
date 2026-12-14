@@ -96,15 +96,33 @@ if [[ -n "$missing_ldd" ]]; then
   exit 1
 fi
 
-# Verify no stock Ubuntu system Lavapipe ICD shadows our bundled Wave L Mesa 26.2.5+ LLVM-20 Lavapipe.
+# Verify no stock Ubuntu system Lavapipe ICD exists, then register our bundled Wave L Mesa 26.2.5+ LLVM-20
+# Lavapipe at /etc/vulkan/icd.d/lvp_icd.darwinkit.json so EVERY Vulkan client (mtlvk in default "auto" mode,
+# mtlvk in "cpu" mode, AND in-process X86SIM_DIRECT_VKMTL=backboardd,Qualification) loads Mesa 26.2.5 without
+# duplicating the CPU adapter in gpus.rs::system_lavapipe().
 if ls "$ROOTFS"/usr/share/vulkan/icd.d/lvp_icd* >/dev/null 2>&1; then
   echo "::error::simrootfs must not ship stock Ubuntu lvp_icd* (would shadow bundled Wave L Mesa 26.2.5 Lavapipe)" >&2
   exit 1
 fi
-lvp_ver="$ROOTFS/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/lavapipe/VERSION"
+lvp_dir="$ROOTFS/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/lavapipe"
+lvp_ver="$lvp_dir/VERSION"
 test -f "$lvp_ver" || { echo "::error::bundled lavapipe VERSION missing at $lvp_ver" >&2; exit 1; }
+test -f "$lvp_dir/libvulkan_lvp.so" || { echo "::error::bundled libvulkan_lvp.so missing at $lvp_dir" >&2; exit 1; }
 echo "== simrootfs bundled lavapipe VERSION: $(cat "$lvp_ver")"
-# Mount /proc briefly so std::env::current_exe() (/proc/self/exe) inside mtlvk resolves bundled_dir() cleanly.
+lvp_api=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ICD"]["api_version"])' "$lvp_dir/lvp_icd.json")
+sudo mkdir -p "$ROOTFS/etc/vulkan/icd.d"
+sudo tee "$ROOTFS/etc/vulkan/icd.d/lvp_icd.darwinkit.json" >/dev/null <<EOF
+{
+    "ICD": {
+        "api_version": "$lvp_api",
+        "library_arch": "64",
+        "library_path": "/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/lavapipe/libvulkan_lvp.so"
+    },
+    "file_format_version": "1.0.1"
+}
+EOF
+sudo chmod 0644 "$ROOTFS/etc/vulkan/icd.d/lvp_icd.darwinkit.json"
+# Mount /proc briefly so std::env::current_exe() (/proc/self/exe) inside mtlvk works identically to WSL2.
 sudo mkdir -p "$ROOTFS/proc"
 sudo mount -t proc proc "$ROOTFS/proc"
 gpu_json=$(sudo chroot --userspec=1000:1000 "$ROOTFS" /opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk --list-gpus 2>&1 || true)
@@ -112,6 +130,11 @@ sudo umount "$ROOTFS/proc"
 echo "== simrootfs bundled mtlvk --list-gpus: $gpu_json"
 if ! echo "$gpu_json" | grep -q 'Mesa 26\.'; then
   echo "::error::simrootfs mtlvk did not select bundled Wave L Mesa 26.x Lavapipe: $gpu_json" >&2
+  exit 1
+fi
+gpu_count=$(python3 -c 'import json,sys; print(len(json.loads(sys.argv[1])))' "$gpu_json")
+if [[ "$gpu_count" != "1" ]]; then
+  echo "::error::expected exactly 1 bundled Lavapipe adapter in simrootfs, got $gpu_count: $gpu_json" >&2
   exit 1
 fi
 

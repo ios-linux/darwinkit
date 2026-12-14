@@ -118,25 +118,26 @@ def read_cpu_info() -> dict[str, object]:
 def read_mtlvk_driver_info(dev: str) -> dict[str, object]:
     run_dir = f"/var/lib/darwinkit/data/var/run-a64-{dev}"
     gpu_line = ""
-    driver = ""
-    for fn in ("mtlvk.gpu", "mtlvk-cpu.gpu"):
-        p = os.path.join(run_dir, fn)
-        if os.path.isfile(p):
+    log_head: list[str] = []
+    for pat in (f"{run_dir}/mtlvk*.gpu", f"{run_dir}/mtlvk*.sock.gpu"):
+        hits = sorted(glob.glob(pat))
+        if hits:
             try:
-                gpu_line = open(p, "r", encoding="utf-8", errors="replace").read().strip()
+                gpu_line = open(hits[0], "r", encoding="utf-8", errors="replace").read().strip()
                 break
             except OSError:
                 pass
-    log_path = os.path.join(run_dir, "mtlvk.log")
-    if os.path.isfile(log_path):
+    for p in sorted(glob.glob(f"{run_dir}/mtlvk*.log")):
         try:
-            for line in open(log_path, "r", encoding="utf-8", errors="replace"):
-                if "Mesa " in line or "llvmpipe" in line or "LP_NUM_THREADS" in line:
-                    driver = line.strip()
+            for line in open(p, "r", encoding="utf-8", errors="replace"):
+                s = line.strip()
+                if s:
+                    log_head.append(s)
+                if len(log_head) >= 6:
                     break
         except OSError:
             pass
-    return {"gpu_file": gpu_line, "mtlvk_log_driver": driver}
+    return {"gpu_file": gpu_line, "mtlvk_log_head": log_head}
 
 
 def count_mtlvk_faults(dev: str) -> int:
