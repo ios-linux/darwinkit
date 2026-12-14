@@ -120,9 +120,26 @@ jobs:
           if ($got -ne $env:MESA_WIN_SHA256) {
             throw "Mesa3D SHA-256 mismatch: expected $($env:MESA_WIN_SHA256), got $got"
           }
-          & 7z.exe e -y $arc "-o$lvpDir" 'x64\vulkan_lvp.dll' 'x64\lvp_icd.x86_64.json' | Out-Null
+          # Extract full x64 Mesa3D directory so vulkan_lvp.dll has all sibling runtime DLLs (libgallium, etc.)
+          & 7z.exe e -y $arc "-o$lvpDir" 'x64\*' | Out-Null
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -Force "$lvpDir\lvp_icd.x86_64.json" "$lvpDir\lvp_icd.json"
+          $icdSrc = Join-Path $lvpDir 'lvp_icd.x86_64.json'
+          if (-not (Test-Path $icdSrc)) {
+            $icdSrc = (Get-ChildItem $lvpDir -Filter 'lvp_icd*.json' | Select-Object -First 1).FullName
+          }
+          if (-not $icdSrc) { throw "lvp_icd*.json not found in Mesa3D archive" }
+          $lvpDll = (Join-Path $lvpDir 'vulkan_lvp.dll') -replace '\\', '\\'
+          $icdJson = Get-Content $icdSrc -Raw
+          # Write canonical lvp_icd.json with explicit absolute library_path so Vulkan-Loader always resolves it
+          @"
+{
+  "file_format_version": "1.0.0",
+  "ICD": {
+    "library_path": "$lvpDll",
+    "api_version": "1.4.304"
+  }
+}
+"@ | Set-Content -Encoding ascii "$lvpDir\lvp_icd.json"
           # Ensure vulkan-1.dll loader is available on headless Windows Server runners
           if (-not (Test-Path 'C:\Windows\System32\vulkan-1.dll')) {
             Write-Host "System32\vulkan-1.dll absent; fetching official Khronos/LunarG Vulkan Runtime components..."
