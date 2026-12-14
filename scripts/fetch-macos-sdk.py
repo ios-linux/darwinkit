@@ -179,14 +179,16 @@ def _validate_rel_parts(rel: str) -> list[str] | None:
     for idx, part in enumerate(parts):
         if part == "..":
             sys.exit(f"fetch-macos-sdk: refusing cpio entry outside the extraction root: {rel!r}")
-        if ":" in part:
-            # On Windows, macOS SDK manpages contain Perl module names like APR::Base64.3pm which are
-            # illegal NTFS filenames (colon = ADS) and unused by any compiler/linker; skip manpages safely,
-            # while still refusing drive-letter roots or any non-manpage colon path.
-            if os.name == "nt" and idx > 0 and "man" in parts[:idx]:
-                return None
-            sys.exit(f"fetch-macos-sdk: refusing cpio entry with colon/ADS: {rel!r}")
+        if idx == 0 and ":" in part:
+            sys.exit(f"fetch-macos-sdk: refusing drive-letter/colon root in cpio entry: {rel!r}")
         if os.name == "nt":
+            if ":" in part:
+                # On Windows, macOS SDK manpages contain Perl module names like APR::Base64.3pm which are
+                # illegal NTFS filenames (colon = ADS) and unused by any compiler/linker; skip manpages safely,
+                # while still refusing drive-letter roots or any non-manpage colon path.
+                if "man" in parts[:idx]:
+                    return None
+                sys.exit(f"fetch-macos-sdk: refusing cpio entry with colon/ADS: {rel!r}")
             if any(ch in part for ch in ('*', '?', '"', '<', '>', '|')):
                 if "man" in parts[:idx]:
                     return None
