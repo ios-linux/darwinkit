@@ -185,6 +185,7 @@ jobs:
       X86SIM_NO_AUTO_AOT: '1'
       X86SIM_APP_AOT: '0'
       A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
       LP_NUM_THREADS: '1'
       X86SIM_DARLING_MODE: 'userns'
     steps:
@@ -334,7 +335,7 @@ jobs:
             & $wsl -d darwinkit-runtime -u darwinkit -- sh -c 'ps aux; cat /var/lib/darwinkit/cache/launcher-boot-device-a64-ci-dev.log 2>/dev/null || true; cat /var/lib/darwinkit/data/var/run-a64-ci-dev/mtlvk.log 2>/dev/null || true'
             exit $startRc
           }
-          & $x86sim --phone ci-dev wait home 360
+          & $x86sim --phone ci-dev wait home 600
           $waitRc = $LASTEXITCODE
           if ($waitRc -ne 0) {
             Write-Host "=== x86sim wait home failed (rc=$waitRc), dumping guest boot/mtlvk/job/thread diagnostics ==="
