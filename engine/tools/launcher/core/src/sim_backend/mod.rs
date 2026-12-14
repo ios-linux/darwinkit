@@ -1,0 +1,209 @@
+//! Windows `SimBackend`: routes iOS Simulator lifecycle, runtime, HID/AX sockets,
+//! Metal shader compilation, and `darwin-exec` through either:
+//! - `WhpxMicroVm` (`openvmm.exe` direct Linux 6.12+ kernel boot via WHP, zero WSL/Docker interference)
+//! - `Wsl2` (isolated named distro `darwinkit-runtime` via `C:\Program Files\WSL\wsl.exe`, never touching
+//!   `%USERPROFILE%\.wslconfig` or running `wsl --shutdown` outside `GITHUB_ACTIONS=true`).
+
+#[cfg(windows)]
+pub mod socket_bridge;
+#[cfg(windows)]
+pub mod whpx;
+#[cfg(windows)]
+pub mod wsl2;
+
+use anyhow::Result;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimBackendKind {
+    WhpxMicroVm,
+    Wsl2,
+}
+
+impl SimBackendKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SimBackendKind::WhpxMicroVm => "whpx",
+            SimBackendKind::Wsl2 => "wsl2",
+        }
+    }
+}
+
+/// Converts a Windows drive path (`D:\foo\bar` or `C:/Users/me/app`) to a WSL2/guest
+/// mount path (`/mnt/d/foo/bar`). Leaves POSIX paths, URLs, and non-path flags unchanged.
+pub fn win_to_guest_path(raw: &str) -> String {
+    let trimmed = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    if let Some((prefix, rest)) = split_flag_win_path(trimmed) {
+        return format!("{prefix}{}", drive_to_mnt(rest));
+    }
+    if is_win_drive_path(trimmed) {
+        drive_to_mnt(trimmed)
+    } else {
+        raw.to_string()
+    }
+}
+
+fn is_win_drive_path(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+fn drive_to_mnt(s: &str) -> String {
+    let drive = (s.as_bytes()[0] as char).to_ascii_lowercase();
+    let tail = s[2..].replace('\\', "/");
+    let tail = tail.trim_start_matches('/');
+    if tail.is_empty() {
+        format!("/mnt/{drive}")
+    } else {
+        format!("/mnt/{drive}/{tail}")
+    }
+}
+
+fn split_flag_win_path(s: &str) -> Option<(&str, &str)> {
+    for prefix in ["-I", "-o", "-F", "-L", "-isysroot", "-MF", "@"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            if is_win_drive_path(rest) {
+                return Some((prefix, rest));
+            }
+        }
+    }
+    if let Some(eq) = s.find('=') {
+        let rest = &s[eq + 1..];
+        if s.starts_with('-') && is_win_drive_path(rest) {
+            return Some((&s[..=eq], rest));
+        }
+    }
+    None
+}
+
+/// Selects the active simulator backend on Windows based on `DARWINKIT_SIM_BACKEND`,
+/// `GITHUB_ACTIONS`, WHPX (`WinHvPlatform.dll`) + `openvmm.exe` readiness, and WSL2 availability.
+#[cfg(windows)]
+pub fn select_backend() -> SimBackendKind {
+    match std::env::var("DARWINKIT_SIM_BACKEND")
+        .unwrap_or_else(|_| "auto".to_string())
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "whpx" | "openvmm" => SimBackendKind::WhpxMicroVm,
+        "wsl" | "wsl2" => SimBackendKind::Wsl2,
+        _ => {
+            let in_ci = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+            if !in_ci && whpx::is_ready() {
+                SimBackendKind::WhpxMicroVm
+            } else {
+                SimBackendKind::Wsl2
+            }
+        }
+    }
+}
+
+/// Dispatches `x86sim <args...>` on Windows through the active `SimBackend`.
+#[cfg(windows)]
+pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
+    if let Some(first) = args.first().map(String::as_str) {
+        if first == "sim-backend" {
+            return handle_backend_command(&args[1..]);
+        }
+    }
+    match select_backend() {
+        SimBackendKind::Wsl2 => wsl2::run_x86sim(args),
+        SimBackendKind::WhpxMicroVm => {
+            if whpx::is_ready() {
+                whpx::run_x86sim(args)
+            } else {
+                // Clean fallback when explicitly requested without staged openvmm.exe/bzImage
+                wsl2::run_x86sim(args)
+            }
+        }
+    }
+}
+
+/// Routes a guest tool command (`metal`, `metallib`, `darwin-exec`) through `SimBackend` on Windows.
+#[cfg(windows)]
+pub fn run_guest_tool(tool_name: &str, argv: &[String]) -> Result<i32> {
+    let mut forwarded = Vec::with_capacity(argv.len() + 2);
+    forwarded.push("tool".to_string());
+    forwarded.push(tool_name.to_string());
+    for a in argv {
+        forwarded.push(win_to_guest_path(a));
+    }
+    let cwd = std::env::current_dir()
+        .ok()
+        .map(|p| win_to_guest_path(&p.to_string_lossy()));
+    wsl2::run_x86sim_in_dir(&forwarded, cwd.as_deref())
+}
+
+#[cfg(windows)]
+fn handle_backend_command(args: &[String]) -> Result<i32> {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    match sub {
+        "status" => {
+            let selected = select_backend();
+            let whpx_cap = whpx::probe_hypervisor();
+            let openvmm = whpx::find_openvmm();
+            let wsl_exe = wsl2::find_wsl_exe().ok();
+            let distro_installed = wsl2::is_distro_installed().unwrap_or(false);
+            let status = serde_json::json!({
+                "selected": selected.as_str(),
+                "whpx_present": whpx_cap,
+                "openvmm_exe": openvmm.map(|p| p.display().to_string()),
+                "wsl_exe": wsl_exe.map(|p| p.display().to_string()),
+                "wsl_distro": wsl2::distro_name(),
+                "wsl_distro_installed": distro_installed,
+                "short_socket_dir": socket_bridge::short_socket_dir().display().to_string(),
+            });
+            println!("{}", serde_json::to_string_pretty(&status)?);
+            Ok(0)
+        }
+        "import" => {
+            let archive = args
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("usage: x86sim sim-backend import <simrootfs.tar.zst> [install_dir]"))?;
+            let install_dir = args
+                .get(2)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(wsl2::default_install_dir);
+            wsl2::import_rootfs(std::path::Path::new(archive), &install_dir)?;
+            Ok(0)
+        }
+        "terminate" => {
+            wsl2::terminate_distro()?;
+            Ok(0)
+        }
+        "kernel-probe" => {
+            let json = wsl2::kernel_probe_json()?;
+            println!("{json}");
+            Ok(0)
+        }
+        "bridge" => {
+            let guest_sock = args
+                .get(1)
+                .ok_or_else(|| anyhow::anyhow!("usage: x86sim sim-backend bridge <guest_unix_sock> [win_short_sock]"))?;
+            let win_sock = args
+                .get(2)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| socket_bridge::short_socket_path("simhid"));
+            socket_bridge::serve_wsl_bridge(guest_sock, &win_sock)?;
+            Ok(0)
+        }
+        other => anyhow::bail!(
+            "unknown sim-backend subcommand '{other}' (expected status|import|terminate|kernel-probe|bridge)"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_windows_paths_to_guest_mnt() {
+        assert_eq!(win_to_guest_path(r"D:\dk\app\Hello.app"), "/mnt/d/dk/app/Hello.app");
+        assert_eq!(win_to_guest_path("C:/Users/dev/out.png"), "/mnt/c/Users/dev/out.png");
+        assert_eq!(win_to_guest_path(r"\\?\D:\dk\Xcode.app"), "/mnt/d/dk/Xcode.app");
+        assert_eq!(win_to_guest_path(r"-oD:\dk\default.metallib"), "-o/mnt/d/dk/default.metallib");
+        assert_eq!(win_to_guest_path(r"--out=D:\dk\applesim"), "--out=/mnt/d/dk/applesim");
+        assert_eq!(win_to_guest_path("/var/lib/darwinkit/data"), "/var/lib/darwinkit/data");
+        assert_eq!(win_to_guest_path("org.ioslinux.hello"), "org.ioslinux.hello");
+    }
+}

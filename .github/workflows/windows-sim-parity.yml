@@ -1,0 +1,437 @@
+# Wave W4 — Windows SimBackend, Unified Linux 6.12+ Kernel, darwinkit-simrootfs & x86sim E2E Parity
+# Executes strictly on free GitHub-hosted ubuntu-24.04 + windows-2025 runners.
+name: Wave W4 — Windows SimBackend, Kernel 6.12+, simrootfs & x86sim E2E
+
+on:
+  push:
+    branches: [feat/windows-support]
+    paths:
+      - 'engine/linux/arm64jit/**'
+      - 'engine/build/release/build-kernel.sh'
+      - 'engine/build/release/simrootfs.sh'
+      - 'engine/tools/launcher/core/src/sim_backend/**'
+      - 'engine/tools/launcher/core/src/bin/x86sim.rs'
+      - 'engine/tools/launcher/core/src/dev/tools.rs'
+      - 'scripts/win_af_unix.py'
+      - 'skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py'
+      - '.github/workflows/windows-sim-parity.yml'
+  workflow_dispatch:
+    inputs:
+      ios_build:
+        description: Apple iOS Simulator runtime build ID
+        type: string
+        default: '24B8117'
+
+concurrency:
+  group: windows-sim-parity-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  DARWINKIT_RELEASE_TAG: v1.0.2
+  DARWINKIT_APPIMAGE_NAME: darwinkit-1.0.2-x86_64.AppImage
+  DARWINKIT_APPIMAGE_SHA256: 822af60b1feae23c4eef6790b6ab3fb21340e7d84bc36cb6eb88c4fd447c3c02
+  IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
+
+jobs:
+  build-kernel-and-simrootfs:
+    name: Build unified Linux 6.12+ bzImage & darwinkit-simrootfs (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify free-runner policy & repo contracts
+        run: |
+          python3 scripts/check-free-runner-policy.py
+          python3 scripts/validate-repo-contracts.py
+
+      - name: Restore cached unified Linux 6.12+ bzImage
+        id: kernel-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/kernel-out
+          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+
+      - name: Build unified Linux 6.12.28 bzImage (Hyper-V/OpenVMM + VirtIO + x86sim)
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            bc bison flex build-essential libelf-dev libssl-dev cpio xz-utils zstd curl >/dev/null
+          bash engine/build/release/build-kernel.sh "${RUNNER_TEMP}/kernel-out"
+
+      - name: Verify bzImage SHA-256 & config flags
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/kernel-out"
+          sha256sum -c darwinkit-bzImage.sha256
+          for opt in CONFIG_OVERLAY_FS=y CONFIG_USER_NS=y CONFIG_PROC_PAGE_MONITOR=y CONFIG_TRANSPARENT_HUGEPAGE=y CONFIG_HYPERV=y CONFIG_HYPERV_VSOCKETS=y CONFIG_VIRTIO_VSOCKETS=y CONFIG_BLK_DEV_NVME=y; do
+            grep -Fxq "$opt" darwinkit-bzImage.config || { echo "Missing kernel option $opt"; exit 1; }
+          done
+          ls -lh darwinkit-bzImage
+
+      - name: Restore cached darwinkit-simrootfs
+        id: rootfs-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/simrootfs-out
+          key: w4-simrootfs-1.0.2-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+
+      - name: Assemble zero-Apple-content darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            debootstrap squashfs-tools zstd curl python3 >/dev/null
+          appimage="${RUNNER_TEMP}/${DARWINKIT_APPIMAGE_NAME}"
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/ios-linux/darwinkit/releases/download/${DARWINKIT_RELEASE_TAG}/${DARWINKIT_APPIMAGE_NAME}" \
+            -o "$appimage"
+          echo "${DARWINKIT_APPIMAGE_SHA256}  ${appimage}" | sha256sum -c -
+          VERSION="1.0.2-win" bash engine/build/release/simrootfs.sh \
+            "${RUNNER_TEMP}/simrootfs-out" \
+            "$appimage" \
+            "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage"
+          rm -f "$appimage"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w4-kernel-and-simrootfs
+          path: |
+            ${{ runner.temp }}/kernel-out/darwinkit-bzImage
+            ${{ runner.temp }}/kernel-out/darwinkit-bzImage.sha256
+            ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst
+            ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst.sha256
+          if-no-files-found: error
+          retention-days: 5
+          compression-level: 0
+
+  build-win-x86sim:
+    name: Build & unit-test x86sim.exe with SimBackend + Win32 AF_UNIX (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\.cargo\registry
+            ~\.cargo\git
+            engine\tools\launcher\target
+          key: w4-rust-x86sim-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/launcher/core/Cargo.toml') }}
+          restore-keys: |
+            w4-rust-x86sim-${{ runner.os }}-
+            w2-rust-${{ runner.os }}-
+
+      - name: Run x86sim-core Windows unit tests (including Win32 AF_UNIX echo & path translation)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml -p x86sim-core --lib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build release x86sim.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & engine/tools/launcher/target/release/x86sim.exe --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w4-x86sim-windows
+          path: engine/tools/launcher/target/release/x86sim.exe
+          if-no-files-found: error
+          retention-days: 5
+
+  build-openvmm:
+    name: Build standalone cached openvmm.exe for WhpxMicroVmBackend (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - name: Restore cached standalone openvmm.exe
+        id: openvmm-cache
+        uses: actions/cache@v4
+        with:
+          path: D:\dk-openvmm\out
+          key: w4-openvmm-v1-win-x86_64
+
+      - name: Build standalone openvmm.exe (Microsoft OpenVMM MIT)
+        if: steps.openvmm-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\dk-openvmm\out | Out-Null
+          git clone --depth 1 https://github.com/microsoft/openvmm.git D:\dk-openvmm\src
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location D:\dk-openvmm\src
+          try {
+            $sha = (git rev-parse HEAD).Trim()
+            Write-Host "Building microsoft/openvmm @ $sha"
+            cargo xflowey restore-packages
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo build --release -p openvmm --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Copy-Item -Force target\x86_64-pc-windows-msvc\release\openvmm.exe D:\dk-openvmm\out\openvmm.exe
+            $hash = (Get-FileHash D:\dk-openvmm\out\openvmm.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  openvmm.exe" | Set-Content -Encoding ascii D:\dk-openvmm\out\openvmm.exe.sha256
+            $sha | Set-Content -Encoding ascii D:\dk-openvmm\out\openvmm.commit
+          } finally {
+            Pop-Location
+          }
+
+      - name: Verify standalone openvmm.exe & upload artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & D:\dk-openvmm\out\openvmm.exe --help | Select-Object -First 20
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content D:\dk-openvmm\out\openvmm.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: w4-openvmm-windows
+          path: |
+            D:\dk-openvmm\out\openvmm.exe
+            D:\dk-openvmm\out\openvmm.exe.sha256
+            D:\dk-openvmm\out\openvmm.commit
+          if-no-files-found: error
+          retention-days: 5
+
+  e2e-windows-x86sim:
+    needs: [build-kernel-and-simrootfs, build-win-x86sim]
+    if: ${{ !cancelled() && needs.build-kernel-and-simrootfs.result == 'success' && needs.build-win-x86sim.result == 'success' && github.repository == 'ios-linux/darwinkit' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/windows-support') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    name: Windows E2E — SimBackend, Cold Boot #13, AF_UNIX Bridge, Metal & Crash Collect (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 75
+    permissions:
+      contents: write   # read-only GET of private draft-release Apple inputs
+      actions: read
+    env:
+      XCODE_APP: D:\dk\Xcode.app
+      DARWINKIT_INPUTS_DIR: D:\dk\inputs
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      LP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: w4-kernel-and-simrootfs
+          path: D:\dk-w4\dist
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: w4-x86sim-windows
+          path: D:\dk-w4\bin
+
+      - name: Import darwinkit-simrootfs, verify zero .wslconfig mutation & probe guest kernel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wslCfg = Join-Path $env:USERPROFILE '.wslconfig'
+          $hadWslCfg = Test-Path $wslCfg
+          $x86sim = 'D:\dk-w4\bin\x86sim.exe'
+
+          & $x86sim sim-backend import D:\dk-w4\dist\darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst D:\dk\wsl-runtime
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Verify Fix #2: .wslconfig must never be touched unless DARWINKIT_CI_TUNE_WSLCONFIG=1
+          if (-not $hadWslCfg -and (Test-Path $wslCfg)) {
+            throw "Fix #2 VIOLATION: .wslconfig was created unexpectedly!"
+          }
+
+          & $x86sim sim-backend status
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $probeJson = & $x86sim sim-backend kernel-probe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Guest kernel probe: $probeJson"
+          $probe = $probeJson | ConvertFrom-Json
+          if (-not $probe.overlayfs) { throw "Guest kernel missing overlayfs" }
+
+      - name: Verify Fix #4 short-path Win32 AF_UNIX bridge with Python ctypes ws2_32 client
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $wsl = 'C:\Program Files\WSL\wsl.exe'
+          $x86sim = 'D:\dk-w4\bin\x86sim.exe'
+          New-Item -ItemType Directory -Force -Path D:\dk\s | Out-Null
+          $winSock = 'D:\dk\s\echo.sock'
+          if ($winSock.Length -ge 80) { throw "Socket path too long: $winSock" }
+
+          # Start a one-shot guest AF_UNIX echo server inside darwinkit-runtime
+          $guestProc = Start-Process -FilePath $wsl -ArgumentList @(
+            '-d', 'darwinkit-runtime', '-u', 'root', '--',
+            'bash', '-c', 'rm -f /tmp/dk-echo.sock && exec socat UNIX-LISTEN:/tmp/dk-echo.sock,fork EXEC:"cat"'
+          ) -PassThru -NoNewWindow
+          Start-Sleep -Seconds 2
+
+          $bridgeProc = Start-Process -FilePath $x86sim -ArgumentList @(
+            'sim-backend', 'bridge', '/tmp/dk-echo.sock', $winSock
+          ) -PassThru -NoNewWindow
+          Start-Sleep -Seconds 2
+
+          try {
+            $reply = & python scripts/win_af_unix.py $winSock 'HELLO_DARWINKIT_WIN_BRIDGE'
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "AF_UNIX bridge reply: $reply"
+            if ($reply.Trim() -ne 'HELLO_DARWINKIT_WIN_BRIDGE') {
+              throw "Unexpected AF_UNIX bridge reply: $reply"
+            }
+          } finally {
+            Stop-Process -Id $bridgeProc.Id -Force -ErrorAction SilentlyContinue
+            Stop-Process -Id $guestProc.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Stage Apple simulator inputs (read-only draft release) & fetch iOS runtime on native ext4
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $x86sim = 'D:\dk-w4\bin\x86sim.exe'
+          & python scripts/apple-inputs/stage-xcode.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $x86sim ctl xip applesim D:\dk\inputs\XcodeSystemResources.pkg --out /var/lib/darwinkit/data/applesim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Force -ErrorAction SilentlyContinue D:\dk\inputs\XcodeSystemResources.pkg
+
+          & $x86sim runtime fetch $env:IOS_BUILD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Cold boot #13, native dyldcache XPC extraction, screenshot, AX snapshot, pbcopy/pbpaste & crash collector
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $x86sim = 'D:\dk-w4\bin\x86sim.exe'
+          $wsl = 'C:\Program Files\WSL\wsl.exe'
+          New-Item -ItemType Directory -Force -Path D:\dk-w4\evidence | Out-Null
+
+          & $x86sim device create --model 'iPhone 17 Pro' --ios $env:IOS_BUILD ci-dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $x86sim fidelity ci-dev 1x
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Sample guest memory before boot
+          & $wsl -d darwinkit-runtime -u root -- free -m
+
+          $t0 = Get-Date
+          & $x86sim start ci-dev --wait 120
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $x86sim --phone ci-dev wait home 900
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $elapsed = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
+          Write-Host "Cold boot to SpringBoard home on Windows SimBackend succeeded in ${elapsed}s!"
+
+          # Check guest memory & zero swap
+          $memOut = & $wsl -d darwinkit-runtime -u root -- awk '/^(MemAvailable|AnonPages|SwapTotal|SwapFree):/ {print $1, int($2/1024) "M"}' /proc/meminfo
+          Write-Host "Guest meminfo after boot:`n$($memOut -join "`n")"
+
+          # Assert native dyldcache extraction ran and never fell back to ipsw
+          $bootCheck = & $wsl -d darwinkit-runtime -u root -- bash -c '
+            log=$(find /var/lib/darwinkit/cache /var/lib/darwinkit/data -maxdepth 3 -name "*boot*ci-dev*.log" 2>/dev/null | head -n 1)
+            test -n "$log"
+            grep -E "extracted |extracting |falling back to ipsw|XPC frameworks|mtlvk up" "$log" || true
+            grep -Fq "extracted /System/Library/Frameworks/Metal.framework/Metal from the dyld cache" "$log"
+            if grep -Fq "falling back to ipsw" "$log"; then echo "ERROR: fell back to ipsw"; exit 1; fi
+          '
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Screenshot + PNG header check + AX snapshot + tap + clipboard + ps
+          $marker = 'D:\dk-w4\evidence\launch.marker'
+          New-Item -ItemType File -Force -Path $marker | Out-Null
+
+          & $x86sim --phone ci-dev screenshot D:\dk-w4\evidence\home.png
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $pngBytes = [System.IO.File]::ReadAllBytes('D:\dk-w4\evidence\home.png')
+          if ($pngBytes.Length -lt 1024 -or $pngBytes[0] -ne 0x89 -or $pngBytes[1] -ne 0x50 -or $pngBytes[2] -ne 0x4E -or $pngBytes[3] -ne 0x47) {
+            throw "Invalid screenshot PNG (size=$($pngBytes.Length))"
+          }
+          Write-Host "Verified Windows screenshot PNG: $($pngBytes.Length) bytes"
+
+          & $x86sim --phone ci-dev snapshot | Select-Object -First 25
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $x86sim --phone ci-dev tap 200 400
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $x86sim --phone ci-dev ps | Select-Object -First 20
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & python skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py `
+            --since $marker --bundle-id org.ioslinux.hello-ios-linux --out D:\dk-w4\evidence --fail-on-app-crash
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Stop & device delete (#16)
+          & $x86sim stop ci-dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $x86sim device delete ci-dev
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify offline Metal shader compilation (.metal -> .metallib) via Windows x86sim.exe tool metal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $x86sim = 'D:\dk-w4\bin\x86sim.exe'
+          New-Item -ItemType Directory -Force -Path D:\dk-w4\metal | Out-Null
+
+          @'
+          #include <metal_stdlib>
+          using namespace metal;
+          kernel void dk_win_probe(device float *out [[buffer(0)]], uint id [[thread_position_in_grid]]) {
+              out[id] = float(id) * 2.0f + 1.0f;
+          }
+          '@ | Set-Content -Encoding ascii D:\dk-w4\metal\probe.metal
+
+          # Provide MacOSX.sdk and iPhoneSimulator.sdk inside guest DARWIN_SDK_BUNDLE for libmetalshim.dylib & Metal compile
+          $wsl = 'C:\Program Files\WSL\wsl.exe'
+          & $wsl -d darwinkit-runtime -u root -- bash -c '
+            set -euo pipefail
+            mac_sdk=$(ls -d /mnt/d/dk/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX[0-9]*.sdk | sort -V | tail -1)
+            sim_sdk=$(ls -d /mnt/d/dk/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator[0-9]*.sdk | sort -V | tail -1)
+            mkdir -p /var/lib/darwinkit/xdg-config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/MacOSX.platform/Developer/SDKs
+            ln -sfn "$mac_sdk" /var/lib/darwinkit/xdg-config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+            mkdir -p /var/lib/darwinkit/xdg-config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs
+            ln -sfn "$sim_sdk" /var/lib/darwinkit/xdg-config/swiftpm/swift-sdks/darwin.artifactbundle/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk
+          '
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $x86sim dev setup metal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $x86sim tool metal -sdk iphonesimulator -c -target air64-apple-ios17.0-simulator D:\dk-w4\metal\probe.metal -o D:\dk-w4\metal\probe.air
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $x86sim tool metallib D:\dk-w4\metal\probe.air -o D:\dk-w4\metal\probe.metallib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python tests/check_bundle.py metallib D:\dk-w4\metal\probe.metallib
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "Native Windows x86sim.exe tool metal -> .metallib VERIFIED!"
+
+      - name: Always terminate isolated darwinkit-runtime & scrub Apple inputs
+        if: always()
+        shell: pwsh
+        run: |
+          & D:\dk-w4\bin\x86sim.exe sim-backend terminate 2>$null
+          & 'C:\Program Files\WSL\wsl.exe' --unregister darwinkit-runtime 2>$null
+          & python scripts/apple-inputs/cleanup.py D:\dk D:\dk-w4\evidence D:\dk-w4\metal
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue D:\dk, D:\dk-w4

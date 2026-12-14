@@ -11,6 +11,7 @@ pub fn hex(b: &[u8]) -> String {
 }
 
 pub mod platform;
+pub mod sim_backend;
 pub mod aar;
 pub mod applesim;
 pub mod dev;

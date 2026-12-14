@@ -126,7 +126,28 @@ pub const TOOLS: &[Tool] = &[
     Tool { name: "metallib", places: &[Place::Bin, Place::SdkDeveloper, Place::SdkPlatforms], run: super::metal::run_metallib },
     #[cfg(unix)]
     Tool { name: "darwin-exec", places: &[Place::Bin], run: super::darwin_exec::run },
+    #[cfg(windows)]
+    Tool { name: "metal", places: &[Place::Bin, Place::SdkDeveloper, Place::SdkPlatforms], run: run_metal_windows },
+    #[cfg(windows)]
+    Tool { name: "metallib", places: &[Place::Bin, Place::SdkDeveloper, Place::SdkPlatforms], run: run_metallib_windows },
+    #[cfg(windows)]
+    Tool { name: "darwin-exec", places: &[Place::Bin], run: run_darwin_exec_windows },
 ];
+
+#[cfg(windows)]
+fn run_metal_windows(argv: Vec<OsString>) -> Result<i32> {
+    crate::sim_backend::run_guest_tool("metal", &strings(argv))
+}
+
+#[cfg(windows)]
+fn run_metallib_windows(argv: Vec<OsString>) -> Result<i32> {
+    crate::sim_backend::run_guest_tool("metallib", &strings(argv))
+}
+
+#[cfg(windows)]
+fn run_darwin_exec_windows(argv: Vec<OsString>) -> Result<i32> {
+    crate::sim_backend::run_guest_tool("darwin-exec", &strings(argv))
+}
 
 /// A tool's arguments as text
 pub fn strings(argv: Vec<OsString>) -> Vec<String> {

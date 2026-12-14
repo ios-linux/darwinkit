@@ -1,0 +1,328 @@
+//! Isolated WSL2 backend (`darwinkit-runtime`) for Windows hosts.
+//!
+//! Safety guarantees:
+//! - Always invokes `C:\Program Files\WSL\wsl.exe` (fallback `C:\Windows\System32\wsl.exe`),
+//!   NEVER `%LOCALAPPDATA%\Microsoft\WindowsApps\wsl.EXE` (`EACCES` trap).
+//! - Runs `compact.exe /U` + `attrib -R` on the VHDX install folder to avoid Azure `D:\` `HCS/E_ACCESSDENIED`.
+//! - NEVER reads, creates, or mutates `%USERPROFILE%\.wslconfig` outside `GITHUB_ACTIONS=true`
+//!   (Fix #2), and NEVER invokes `wsl --shutdown` (only `wsl --terminate darwinkit-runtime`).
+//! - Streams `.tar.zst` rootfs archives directly into `wsl --import <distro> <dir> - --version 2`.
+
+use super::win_to_guest_path;
+use anyhow::{bail, Context, Result};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const DEFAULT_DISTRO: &str = "darwinkit-runtime";
+
+pub fn distro_name() -> String {
+    std::env::var("DARWINKIT_WSL_DISTRO")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_DISTRO.to_string())
+}
+
+/// Resolves the real Windows `wsl.exe` binary, avoiding the `WindowsApps\wsl.EXE` alias stub.
+pub fn find_wsl_exe() -> Result<PathBuf> {
+    if let Some(env_p) = std::env::var_os("DARWINKIT_WSL_EXE").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(env_p);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    for cand in [
+        r"C:\Program Files\WSL\wsl.exe",
+        r"C:\Windows\System32\wsl.exe",
+    ] {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            return Ok(p);
+        }
+    }
+    bail!("WSL2 executable not found at C:\\Program Files\\WSL\\wsl.exe or C:\\Windows\\System32\\wsl.exe")
+}
+
+/// Default storage location for the isolated `darwinkit-runtime` ext4 VHDX.
+/// Uses fast uncompressed `D:\dk\wsl-runtime` on GitHub Actions `windows-2025` runners
+/// when `D:\` exists, and `%LOCALAPPDATA%\darwinkit\wsl-runtime` on user PCs.
+pub fn default_install_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("DARWINKIT_WSL_DIR").filter(|v| !v.is_empty()) {
+        return PathBuf::from(d);
+    }
+    let in_ci = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
+    if in_ci && Path::new(r"D:\").is_dir() {
+        return PathBuf::from(r"D:\dk\wsl-runtime");
+    }
+    crate::platform::xdg_dir("XDG_DATA_HOME", ".local/share").join("wsl-runtime")
+}
+
+/// Ensures NTFS compression and read-only attributes are cleared before mounting a VHDX (Fix #1).
+fn prepare_vhdx_dir(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let _ = Command::new("compact.exe")
+        .args(["/U", "/Q"])
+        .arg(dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = Command::new("attrib.exe")
+        .arg("-R")
+        .arg(dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    Ok(())
+}
+
+/// Runs a `wsl.exe` command with a hard timeout so transient WSL/HCS hangs fail cleanly.
+fn run_wsl_capture(args: &[&str], timeout: Duration) -> Result<(i32, String, String)> {
+    let wsl = find_wsl_exe()?;
+    let mut child = Command::new(&wsl)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("spawning {} {:?}", wsl.display(), args))?;
+
+    let mut out_reader = child.stdout.take();
+    let mut err_reader = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = out_reader.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = err_reader.take() {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait()? {
+            break st;
+        }
+        if start.elapsed() >= timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("wsl.exe {:?} timed out after {}s", args, timeout.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let out_bytes = out_thread.join().unwrap_or_default();
+    let err_bytes = err_thread.join().unwrap_or_default();
+    let decode = |b: &[u8]| -> String {
+        // wsl.exe --list emits UTF-16LE on Windows; decode cleanly when null-interleaved.
+        if b.len() >= 2 && b.len() % 2 == 0 && b[1] == 0 {
+            let u16s: Vec<u16> = b
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16_lossy(&u16s)
+                .trim_start_matches('\u{FEFF}')
+                .to_string()
+        } else {
+            String::from_utf8_lossy(b).into_owned()
+        }
+    };
+    Ok((status.code().unwrap_or(1), decode(&out_bytes), decode(&err_bytes)))
+}
+
+/// Checks whether the isolated `darwinkit-runtime` WSL2 distro is currently registered.
+pub fn is_distro_installed() -> Result<bool> {
+    let target = distro_name();
+    let (rc, stdout, _) = run_wsl_capture(&["--list", "--quiet"], Duration::from_secs(30))?;
+    if rc != 0 {
+        return Ok(false);
+    }
+    Ok(stdout
+        .lines()
+        .map(|l| l.trim().trim_matches('\0'))
+        .any(|l| l.eq_ignore_ascii_case(&target)))
+}
+
+/// Strictly CI-only `.wslconfig` tuning (Fix #2: NEVER touches `%USERPROFILE%\.wslconfig`
+/// on user PCs when `GITHUB_ACTIONS != "true"`).
+pub fn maybe_tune_ci_wslconfig(custom_bzimage: Option<&Path>) -> Result<()> {
+    if std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true") {
+        return Ok(());
+    }
+    if std::env::var("DARWINKIT_CI_TUNE_WSLCONFIG").as_deref() != Ok("1") {
+        return Ok(());
+    }
+    let cfg_path = crate::platform::home_dir().join(".wslconfig");
+    let mut body = String::from("[wsl2]\nmemory=12GB\nswap=0\nlocalhostForwarding=true\n");
+    if let Some(k) = custom_bzimage.filter(|p| p.is_file()) {
+        let escaped = k.to_string_lossy().replace('\\', "\\\\");
+        body.push_str(&format!("kernel={escaped}\n"));
+    }
+    std::fs::write(&cfg_path, body)
+        .with_context(|| format!("writing CI-only {}", cfg_path.display()))?;
+    Ok(())
+}
+
+/// Imports `darwinkit-simrootfs-*.tar.zst` (or `.tar` / `.tar.gz`) into the isolated
+/// `darwinkit-runtime` WSL2 distro. Replaces any previous `darwinkit-runtime` registration
+/// cleanly without touching any other WSL2 distro or Docker Desktop.
+pub fn import_rootfs(archive: &Path, install_dir: &Path) -> Result<()> {
+    anyhow::ensure!(
+        archive.is_file(),
+        "simrootfs archive not found: {}",
+        archive.display()
+    );
+    let wsl = find_wsl_exe()?;
+    let distro = distro_name();
+
+    if is_distro_installed()? {
+        let _ = run_wsl_capture(&["--unregister", &distro], Duration::from_secs(60));
+    }
+    if install_dir.exists() {
+        let _ = std::fs::remove_dir_all(install_dir);
+    }
+    prepare_vhdx_dir(install_dir)?;
+
+    let lower = archive.to_string_lossy().to_ascii_lowercase();
+    if lower.ends_with(".zst") || lower.ends_with(".zstd") {
+        // Stream-decompress .tar.zst straight into `wsl --import <distro> <dir> - --version 2`.
+        let mut child = Command::new(&wsl)
+            .args(["--import", &distro])
+            .arg(install_dir)
+            .args(["-", "--version", "2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .with_context(|| format!("spawning {} --import {}", wsl.display(), distro))?;
+
+        let mut stdin = child.stdin.take().context("missing stdin pipe for wsl --import")?;
+        let file = std::fs::File::open(archive)
+            .with_context(|| format!("opening {}", archive.display()))?;
+        let mut decoder = zstd::stream::read::Decoder::new(file)
+            .with_context(|| format!("initializing zstd decoder for {}", archive.display()))?;
+        let copy_res = std::io::copy(&mut decoder, &mut stdin);
+        let _ = stdin.flush();
+        drop(stdin);
+
+        let status = child.wait()?;
+        copy_res.with_context(|| format!("streaming {} to wsl --import", archive.display()))?;
+        anyhow::ensure!(
+            status.success(),
+            "wsl --import {distro} exited with {:?}",
+            status.code()
+        );
+    } else {
+        let status = Command::new(&wsl)
+            .args(["--import", &distro])
+            .arg(install_dir)
+            .arg(archive)
+            .args(["--version", "2"])
+            .status()
+            .with_context(|| format!("running {} --import {}", wsl.display(), distro))?;
+        anyhow::ensure!(
+            status.success(),
+            "wsl --import {distro} exited with {:?}",
+            status.code()
+        );
+    }
+
+    // Verify the imported distro boots and has /usr/local/bin/x86sim.
+    let (rc, out, err) = run_wsl_capture(
+        &["-d", &distro, "-u", "root", "--", "test", "-x", "/usr/local/bin/x86sim"],
+        Duration::from_secs(60),
+    )?;
+    if rc != 0 {
+        bail!("imported {distro} missing /usr/local/bin/x86sim (rc={rc}): {out} {err}");
+    }
+    Ok(())
+}
+
+/// Terminates ONLY the isolated `darwinkit-runtime` distro (never `wsl --shutdown`).
+pub fn terminate_distro() -> Result<()> {
+    let distro = distro_name();
+    let (rc, out, err) = run_wsl_capture(&["--terminate", &distro], Duration::from_secs(30))?;
+    if rc != 0 {
+        bail!("wsl --terminate {distro} failed (rc={rc}): {out} {err}");
+    }
+    Ok(())
+}
+
+/// Runs `/usr/local/bin/darwinkit-kernel-probe` inside `darwinkit-runtime` and returns JSON.
+pub fn kernel_probe_json() -> Result<String> {
+    let distro = distro_name();
+    let (rc, out, err) = run_wsl_capture(
+        &["-d", &distro, "-u", "root", "--", "/usr/local/bin/darwinkit-kernel-probe"],
+        Duration::from_secs(30),
+    )?;
+    if rc != 0 {
+        bail!("kernel-probe failed in {distro} (rc={rc}): {err}");
+    }
+    Ok(out.trim().to_string())
+}
+
+fn collect_forwarded_env() -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, v) in std::env::vars() {
+        let forward = k.starts_with("X86SIM_")
+            || k.starts_with("A64_")
+            || k.starts_with("MTLVK_")
+            || k == "LP_NUM_THREADS"
+            || k == "SECS";
+        if !forward || v.is_empty() {
+            continue;
+        }
+        // Keep guest ext4 paths for X86SIM_DATA/CACHE/SCRATCH/APPLESIM unless explicitly POSIX
+        if matches!(
+            k.as_str(),
+            "X86SIM_DATA" | "X86SIM_CACHE" | "X86SIM_SCRATCH" | "X86SIM_APPLESIM" | "X86SIM_APPIMAGE_DIR"
+        ) && !v.starts_with('/')
+        {
+            continue;
+        }
+        out.push(format!("{k}={v}"));
+    }
+    out
+}
+
+/// Executes `/usr/local/bin/x86sim <args...>` inside the isolated `darwinkit-runtime` distro,
+/// transparently mapping Windows paths in arguments to `/mnt/<drive>/...`.
+pub fn run_x86sim(args: &[String]) -> Result<i32> {
+    run_x86sim_in_dir(args, None)
+}
+
+pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32> {
+    let wsl = find_wsl_exe()?;
+    let distro = distro_name();
+    if !is_distro_installed()? {
+        bail!(
+            "WSL2 simulator runtime '{distro}' is not installed. Run `x86sim sim-backend import <darwinkit-simrootfs.tar.zst>` or `darwinkit setup --simulator`."
+        );
+    }
+
+    let mut cmd = Command::new(&wsl);
+    cmd.args(["-d", &distro, "-u", "root"]);
+    if let Some(cd) = guest_cwd {
+        cmd.args(["--cd", cd]);
+    }
+    cmd.arg("--");
+    cmd.arg("env");
+    for kv in collect_forwarded_env() {
+        cmd.arg(kv);
+    }
+    cmd.arg("/usr/local/bin/x86sim");
+    for a in args {
+        cmd.arg(win_to_guest_path(a));
+    }
+
+    let status = cmd
+        .status()
+        .with_context(|| format!("running {} -d {distro} x86sim", wsl.display()))?;
+    Ok(status.code().unwrap_or(1))
+}

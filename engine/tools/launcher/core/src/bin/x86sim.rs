@@ -38,21 +38,27 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "tool") {
         return x86sim_core::dev::tools::main(std::env::args_os().skip(2).collect());
     }
-    let first = std::env::args().nth(1).unwrap_or_default();
-    match first.as_str() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let first = args.first().map(String::as_str).unwrap_or("");
+    match first {
         "" | "help" | "-h" | "--help" => {
-            println!("x86sim (Windows native devtools) — usage: x86sim tool <NAME> [ARGS]");
-            println!("Available tools: xcodebuild, xcbuild, xcrun, xcode-select, plutil, PlistBuddy, ibtool, momc, xcstringstool, ditto, strip, lipo, exutil");
+            println!("x86sim {} (Windows native CLI + SimBackend)", env!("CARGO_PKG_VERSION"));
+            println!("Usage: x86sim tool <NAME> [ARGS]");
+            println!("       x86sim sim-backend <status|import|terminate|kernel-probe|bridge> [ARGS]");
+            println!("       x86sim [--phone NAME] <device|start|stop|wait|install|launch|spawn|screenshot|snapshot|tap|type|openurl|logs|ps|fidelity|runtime|ctl|dev> [ARGS]");
             ExitCode::from(0)
         }
         "-V" | "--version" | "version" => {
             println!("x86sim {}", env!("CARGO_PKG_VERSION"));
             ExitCode::from(0)
         }
-        other => {
-            eprintln!("x86sim: command '{other}' requires the Windows simulator backend (Wave W4) or use `x86sim tool <NAME>`");
-            ExitCode::from(2)
-        }
+        _ => match x86sim_core::sim_backend::dispatch_x86sim(&args) {
+            Ok(code) => ExitCode::from(code.clamp(0, 255) as u8),
+            Err(e) => {
+                eprintln!("x86sim: {e:#}");
+                ExitCode::from(1)
+            }
+        },
     }
 }
 
