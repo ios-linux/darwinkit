@@ -136,7 +136,7 @@ jobs:
           & compact.exe /U $probeBase | Out-Null
           $rootfsTar = Join-Path $probeBase 'alpine-minirootfs.tar.gz'
           $alpineUrl = 'https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-minirootfs-3.21.3-x86_64.tar.gz'
-          $alpineSha = '526e5316047148f824227b6401549986d605d5f90868b6708531995314548448'
+          $alpineSha = '1a694899e406ce55d32334c47ac0b2efb6c06d7e878102d1840892ad44cd5239'
           Write-Host "Downloading Alpine minirootfs for WSL2 import probe..."
           & curl.exe -fsSL --retry 3 -o $rootfsTar $alpineUrl
           $actualSha = (Get-FileHash -Algorithm SHA256 $rootfsTar).Hash.ToLower()

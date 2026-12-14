@@ -222,28 +222,48 @@ jobs:
   stage-simrootfs:
     name: Stage cached darwinkit-simrootfs artifact (ubuntu-24.04)
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - id: kernel-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/kernel-out
+          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
       - id: rootfs-cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/simrootfs-out
           key: w4-simrootfs-1.0.2-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
-          restore-keys: w4-simrootfs-1.0.2-v1-
-      - name: Verify cached simrootfs
+      - name: Assemble darwinkit-simrootfs on cache miss
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            debootstrap squashfs-tools zstd curl python3 >/dev/null
+          appimage="${RUNNER_TEMP}/${DARWINKIT_APPIMAGE_NAME}"
+          curl -fsSL --retry 5 --retry-all-errors \
+            "https://github.com/ios-linux/darwinkit/releases/download/${DARWINKIT_RELEASE_TAG}/${DARWINKIT_APPIMAGE_NAME}" \
+            -o "$appimage"
+          echo "${DARWINKIT_APPIMAGE_SHA256}  ${appimage}" | sha256sum -c -
+          VERSION="1.0.2-win" bash engine/build/release/simrootfs.sh \
+            "${RUNNER_TEMP}/simrootfs-out" \
+            "$appimage" \
+            "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage"
+          rm -f "$appimage"
+      - name: Save assembled darwinkit-simrootfs to cache
+        if: steps.rootfs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/simrootfs-out
+          key: w4-simrootfs-1.0.2-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+      - name: Verify staged simrootfs
         run: |
           test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.0.2-win-x86_64.tar.zst"
           ls -lh "${RUNNER_TEMP}/simrootfs-out"
-      - name: Cleanup HKLM Lavapipe ICD registration
-        if: always()
-        shell: pwsh
-        run: |
-          & reg.exe delete 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v 'D:\dk-w5\lavapipe\lvp_icd.json' /f 2>$null
-          $global:LASTEXITCODE = 0
-
       - uses: actions/upload-artifact@v4
         with:
           name: w5-simrootfs

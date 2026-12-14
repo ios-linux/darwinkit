@@ -240,7 +240,7 @@ pub fn describe(instance: &ash::Instance, physical: &[PhysicalDevice]) -> Vec<Gp
             let (dn, di) = (s(driver.driver_name_as_c_str()), s(driver.driver_info_as_c_str()));
             let check_res = p.check();
             let (usable, floor_error) = match check_res {
-                Ok(()) => (true, String::new()),
+                Ok(_) => (true, String::new()),
                 Err(e) => (false, format!("{e:?}")),
             };
             Gpu {
@@ -335,7 +335,7 @@ pub fn record(sock: &str, g: &Gpu) {
 mod tests {
     use super::*;
     fn g(index: usize, kind: &'static str, uuid: &str, v: u32, d: u32) -> Gpu {
-        Gpu { index, name: format!("g{index}"), vendor_id: v, device_id: d, kind, driver: String::new(), uuid: uuid.into(), usable: true }
+        Gpu { index, name: format!("g{index}"), vendor_id: v, device_id: d, kind, driver: String::new(), uuid: uuid.into(), usable: true, floor_error: String::new() }
     }
     #[test]
     fn picks() {
