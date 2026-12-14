@@ -52,7 +52,7 @@ jobs:
 
       - name: Restore cached unified Linux 6.12+ bzImage
         id: kernel-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/kernel-out
           key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
@@ -75,6 +75,13 @@ jobs:
             grep -Fxq "$opt" darwinkit-bzImage.config || { echo "Missing kernel option $opt"; exit 1; }
           done
           ls -lh darwinkit-bzImage
+
+      - name: Save unified Linux 6.12+ bzImage to cache immediately
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/kernel-out
+          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
 
       - name: Restore cached darwinkit-simrootfs
         id: rootfs-cache

@@ -20,7 +20,7 @@ mkdir -p "$ROOTFS"
 
 echo "== Creating minimal Ubuntu 24.04 base rootfs via debootstrap"
 sudo debootstrap --variant=minbase --components=main,universe \
-  --include=ca-certificates,curl,iproute2,libvulkan1,mesa-vulkan-drivers,libssl3,libzstd1,libstdc++6,libgcc-s1,libglib2.0-0,libexpat1,libxml2,libsqlite3-0,liblzma5,zlib1g,libelf1,libdrm2,libx11-6,libxcb1,libxext6,clang,lld,llvm,python3,socat,unzip,xz-utils,zstd,procps,psmisc,util-linux,findutils,coreutils,grep,sed,gawk,bash \
+  --include=ca-certificates,curl,iproute2,libvulkan1,mesa-vulkan-drivers,libssl3t64,libzstd1,libstdc++6,libgcc-s1,libglib2.0-0t64,libexpat1,libxml2,libsqlite3-0,liblzma5,zlib1g,libelf1t64,libdrm2,libx11-6,libxcb1,libxext6,clang,lld,llvm,python3,socat,unzip,xz-utils,zstd,procps,psmisc,util-linux,findutils,coreutils,grep,sed,gawk,bash \
   noble "$ROOTFS" http://archive.ubuntu.com/ubuntu
 
 echo "== Unpacking open-source darwinkit AppImage into /opt/darwinkit"
