@@ -54,9 +54,9 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             engine\tools\pkgtools\target
-            engine\tools\win-shim\target
+            engine\tools\shim\target
             engine\tools\launcher\target
-          key: w6-rust-arm64-win-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/win-shim/Cargo.toml') }}
+          key: w6-rust-arm64-win-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml') }}
           restore-keys: w6-rust-arm64-win-
 
       - name: Add aarch64-pc-windows-msvc target & cross-compile CLI/Packaging binaries
@@ -65,7 +65,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           rustup target add aarch64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo check --release --target aarch64-pc-windows-msvc --manifest-path engine/tools/win-shim/Cargo.toml
+          cargo check --release --target aarch64-pc-windows-msvc --manifest-path engine/tools/shim/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo check --release --target aarch64-pc-windows-msvc --manifest-path engine/tools/pkgtools/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -95,7 +95,7 @@ jobs:
             ~\.cargo\registry
             ~\.cargo\git
             engine\tools\pkgtools\target
-            engine\tools\win-shim\target
+            engine\tools\shim\target
             engine\tools\launcher\target
             engine\linux\mtlvk\target
           key: w6-rust-x64-bundle-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
@@ -113,7 +113,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cargo build --release --manifest-path engine/tools/win-shim/Cargo.toml
+          cargo build --release --manifest-path engine/tools/shim/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -132,7 +132,7 @@ jobs:
             '--out-dir', 'D:\dk-w6\dist',
             '--x86sim', 'engine/tools/launcher/target/release/x86sim.exe',
             '--pkgtools', 'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
-            '--shim', 'engine/tools/win-shim/target/release/darwinkit-shim.exe',
+            '--shim', 'engine/tools/shim/target/release/darwinkit-shim.exe',
             '--mtlvk', 'engine/linux/mtlvk/target/release/mtlvk.exe'
           )
           if (Test-Path 'D:\dk-openvmm\out\openvmm.exe') {
