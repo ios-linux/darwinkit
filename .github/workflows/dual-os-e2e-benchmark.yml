@@ -72,11 +72,18 @@ jobs:
               with urllib.request.urlopen(req, timeout=30) as r:
                   return json.loads(r.read())
           try:
-              llvm = gh_latest("llvm/llvm-project")
-              for a in llvm.get("assets", []):
-                  if a["name"].endswith("-win64.exe") and a["name"].startswith("LLVM-"):
-                      rec("sizes_bytes", "dl_win_llvm_installer", a["size"])
-                      rec("metrics", "dl_win_llvm_name", a["name"])
+              req = urllib.request.Request("https://api.github.com/repos/llvm/llvm-project/releases?per_page=8", headers={"User-Agent": "darwinkit-bench/1.0"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  rels = json.loads(r.read())
+              found = False
+              for rel in rels:
+                  for a in rel.get("assets", []):
+                      if a["name"].endswith("-win64.exe") and a["name"].startswith("LLVM-"):
+                          rec("sizes_bytes", "dl_win_llvm_installer", a["size"])
+                          rec("metrics", "dl_win_llvm_name", a["name"])
+                          found = True
+                          break
+                  if found:
                       break
           except Exception as e:
               rec("metrics", "dl_win_llvm_err", str(e))
@@ -98,7 +105,7 @@ jobs:
           spec = importlib.util.spec_from_file_location("fetch_macos_sdk", "scripts/fetch-macos-sdk.py")
           mod = importlib.util.module_from_spec(spec)
           spec.loader.exec_module(mod)
-          rels = mod.list_releases(mod.DEFAULT_CATALOG)
+          rels = mod.list_releases(mod.CATALOG)
           latest = rels[-1]
           _date, pid, sdk_url, sdk_size, pkgs = latest
           def rec(sec, k, v):
@@ -250,7 +257,7 @@ jobs:
           mkdir -p "$W/bin" "$W/rust-nosdk/src"
           cat > "$W/objc_probe.m" <<'OBJC'
           #include <stdio.h>
-          #include <objc/runtime.h>
+          extern void *objc_getClass(const char *name);
           int main(void) {
               printf("objc_nosdk_ok=%p\n", (void*)objc_getClass);
               return 0;
@@ -511,7 +518,7 @@ jobs:
           $instDir = 'D:\dk-bench-d1'
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $instDir
           & python scripts/bench_recorder.py run --out $out --key d1_install_ps1_cold_s -- `
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -Version 1.1.0 -InstallDir $instDir
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -Version v1.1.0 -InstallDir $instDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & python scripts/bench_recorder.py dirsize --out $out --key win_bundle_unpacked --path $instDir
@@ -553,7 +560,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$w\bin", "$w\rust-nosdk\src" | Out-Null
           @'
           #include <stdio.h>
-          #include <objc/runtime.h>
+          extern void *objc_getClass(const char *name);
           int main(void) {
               printf("objc_nosdk_ok=%p\n", (void*)objc_getClass);
               return 0;
@@ -827,12 +834,12 @@ jobs:
           umask 077
           OUT="$RUNNER_TEMP/bench-linux-ios-build.json"
           echo "BENCH_OUT=$OUT" >> "$GITHUB_ENV"
-          REC="python3 scripts/bench_recorder.py"
+          REC="python3 $GITHUB_WORKSPACE/scripts/bench_recorder.py"
 
           # Receive & measure encrypted/compressed sizes before stage-xcode deletes archives
           sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 /mnt/darwinkit
           inputs="/mnt/darwinkit/inputs"
-          $REC run --out "$OUT" --key d5_xcode_inputs_download_decrypt_s -- bash scripts/apple-inputs/receive.sh "$inputs"
+          $REC run --out "$OUT" --key d5_xcode_inputs_download_decrypt_s -- bash "$GITHUB_WORKSPACE/scripts/apple-inputs/receive.sh" "$inputs"
           cd "$inputs"
           unzip -q artifact.zip
           rm -f artifact.zip
@@ -1197,78 +1204,118 @@ jobs:
           "DARWIN_SDK_BUNDLE=$bundle" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & python scripts/bench_recorder.py record --out $out --section domains --key d5_ios_slim_sdk --value PASS
 
-      - name: Domain 6 — SwiftPM iOS Device (.ipa) & Simulator (.app) builds + dSYM (Cold + Warm)
+      - name: Domain 6 — SwiftPM iOS Simulator (.app) & Device (.ipa) builds + dSYM (Cold + Warm)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $out = $env:BENCH_OUT
-          New-Item -ItemType Directory -Force -Path 'D:\dk-d6-out' | Out-Null
+          $d6Out = Join-Path $env:RUNNER_TEMP 'd6-out'
+          New-Item -ItemType Directory -Force -Path $d6Out | Out-Null
           $env:TERM = 'dumb'
 
-          # iOS Device (arm64-apple-ios) Cold + Warm + rcodesign + .ipa + dsymutil
+          # 6a. iOS Simulator (arm64-apple-ios-simulator) Cold + Warm + rcodesign + dsymutil + zip for windows-sim-suite
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'examples\HelloIOSLinux\.build', 'examples\HelloIOSLinux\xtool'
-          Push-Location examples\HelloIOSLinux
-          try {
-            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d6_xtool_ios_device_cold_s -- xtool.exe dev build --triple arm64-apple-ios
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally { Pop-Location }
-
-          $devApp = 'examples\HelloIOSLinux\xtool\HelloIOSLinux.app'
-          if (-not (Test-Path (Join-Path $devApp 'HelloIOSLinux'))) { throw "Missing device executable" }
           $t0 = Get-Date
-          & rcodesign.exe sign $devApp
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & python scripts/verify-macho.py (Join-Path $devApp 'HelloIOSLinux')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & x86sim.exe tool plutil -lint (Join-Path $devApp 'Info.plist')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          New-Item -ItemType Directory -Force -Path 'D:\dk-d6-out\Payload' | Out-Null
-          Copy-Item -Recurse -Force $devApp 'D:\dk-d6-out\Payload\HelloIOSLinux.app'
-          & tar.exe -a -c -f 'D:\dk-d6-out\HelloIOSLinux.ipa' -C 'D:\dk-d6-out' Payload
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $dsym = Get-Command dsymutil.exe -ErrorAction SilentlyContinue
-          if ($dsym) {
-            & $dsym.Source (Join-Path $devApp 'HelloIOSLinux') -o 'D:\dk-d6-out\HelloIOSLinux.device.dSYM'
-          } else {
-            & x86sim.exe tool dsymutil (Join-Path $devApp 'HelloIOSLinux') -o 'D:\dk-d6-out\HelloIOSLinux.device.dSYM'
-          }
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $elPost = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
-          & python scripts/bench_recorder.py record --out $out --section timings_s --key d6_ios_device_sign_ipa_dsym_s --value "$elPost"
-
-          Add-Content -Path 'examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift' -Value "`n// warm device touch"
           Push-Location examples\HelloIOSLinux
           try {
-            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d6_xtool_ios_device_warm_s -- xtool.exe dev build --triple arm64-apple-ios
+            & xtool.exe dev build --triple arm64-apple-ios-simulator
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Pop-Location }
-          git checkout -- examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift
+          $elSimCold = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d6_xtool_ios_sim_cold_s --value "$elSimCold"
 
-          # iOS Simulator (arm64-apple-ios-simulator) Cold + Warm + rcodesign + zip for windows-sim-suite
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'examples\HelloIOSLinux\.build', 'examples\HelloIOSLinux\xtool'
-          Push-Location examples\HelloIOSLinux
-          try {
-            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d6_xtool_ios_sim_cold_s -- xtool.exe dev build --triple arm64-apple-ios-simulator
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          } finally { Pop-Location }
           $simApp = 'examples\HelloIOSLinux\xtool\HelloIOSLinux.app'
+          if (-not (Test-Path (Join-Path $simApp 'HelloIOSLinux'))) { throw "Missing simulator executable" }
+          $tPost = Get-Date
           & rcodesign.exe sign $simApp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & python scripts/verify-macho.py (Join-Path $simApp 'HelloIOSLinux')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & x86sim.exe tool plutil -lint (Join-Path $simApp 'Info.plist')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & tar.exe -a -c -f 'D:\dk-d6-out\HelloIOSLinux-sim-windows.zip' -C 'examples\HelloIOSLinux\xtool' HelloIOSLinux.app
+          $dsym = Get-Command dsymutil.exe -ErrorAction SilentlyContinue
+          if ($dsym) {
+            & $dsym.Source (Join-Path $simApp 'HelloIOSLinux') -o (Join-Path $d6Out 'HelloIOSLinux.sim.dSYM')
+          } else {
+            & x86sim.exe tool dsymutil (Join-Path $simApp 'HelloIOSLinux') -o (Join-Path $d6Out 'HelloIOSLinux.sim.dSYM')
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $elSimPost = [math]::Round(((Get-Date) - $tPost).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d6_ios_sim_sign_dsym_s --value "$elSimPost"
+          & tar.exe -a -c -f (Join-Path $d6Out 'HelloIOSLinux-sim-windows.zip') -C 'examples\HelloIOSLinux\xtool' HelloIOSLinux.app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           Add-Content -Path 'examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift' -Value "`n// warm sim touch"
+          $t0 = Get-Date
           Push-Location examples\HelloIOSLinux
           try {
-            & python "$env:GITHUB_WORKSPACE\scripts\bench_recorder.py" run --out $out --key d6_xtool_ios_sim_warm_s -- xtool.exe dev build --triple arm64-apple-ios-simulator
+            & xtool.exe dev build --triple arm64-apple-ios-simulator
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally { Pop-Location }
+          $elSimWarm = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+          & python scripts/bench_recorder.py record --out $out --section timings_s --key d6_xtool_ios_sim_warm_s --value "$elSimWarm"
           git checkout -- examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift
-          & python scripts/bench_recorder.py record --out $out --section domains --key d6_swiftpm_ios_build --value PASS
+
+          # 6b. iOS Device (arm64-apple-ios) Cold + Warm + .ipa + dSYM (capture diagnostic if Swift 6.4.2 SWB triple bug occurs)
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'examples\HelloIOSLinux\.build', 'examples\HelloIOSLinux\xtool'
+          $devOk = $false
+          $devTripleUsed = 'arm64-apple-ios'
+          foreach ($candTriple in @('arm64-apple-ios', 'arm64-apple-ios17.0')) {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue 'examples\HelloIOSLinux\.build', 'examples\HelloIOSLinux\xtool'
+            $t0 = Get-Date
+            Push-Location examples\HelloIOSLinux
+            try {
+              & xtool.exe dev build --triple $candTriple
+              $rc = $LASTEXITCODE
+            } finally { Pop-Location }
+            $elDevCold = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            if ($rc -eq 0 -and (Test-Path 'examples\HelloIOSLinux\xtool\HelloIOSLinux.app\HelloIOSLinux')) {
+              $devOk = $true
+              $devTripleUsed = $candTriple
+              & python scripts/bench_recorder.py record --out $out --section timings_s --key d6_xtool_ios_device_cold_s --value "$elDevCold"
+              & python scripts/bench_recorder.py record --out $out --section metrics --key win_ios_device_triple_used --value "$devTripleUsed"
+              break
+            } else {
+              Write-Host "NOTE: xtool.exe dev build --triple $candTriple exited $rc (${elDevCold}s)"
+              & python scripts/bench_recorder.py record --out $out --section metrics --key "win_ios_device_${candTriple}_rc" --value "$rc"
+            }
+          }
+          if ($devOk) {
+            $devApp = 'examples\HelloIOSLinux\xtool\HelloIOSLinux.app'
+            $t0 = Get-Date
+            & rcodesign.exe sign $devApp
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & python scripts/verify-macho.py (Join-Path $devApp 'HelloIOSLinux')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & x86sim.exe tool plutil -lint (Join-Path $devApp 'Info.plist')
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            New-Item -ItemType Directory -Force -Path (Join-Path $d6Out 'Payload') | Out-Null
+            Copy-Item -Recurse -Force $devApp (Join-Path $d6Out 'Payload\HelloIOSLinux.app')
+            & tar.exe -a -c -f (Join-Path $d6Out 'HelloIOSLinux.ipa') -C $d6Out Payload
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($dsym) {
+              & $dsym.Source (Join-Path $devApp 'HelloIOSLinux') -o (Join-Path $d6Out 'HelloIOSLinux.device.dSYM')
+            } else {
+              & x86sim.exe tool dsymutil (Join-Path $devApp 'HelloIOSLinux') -o (Join-Path $d6Out 'HelloIOSLinux.device.dSYM')
+            }
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $elPost = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key d6_ios_device_sign_ipa_dsym_s --value "$elPost"
+
+            Add-Content -Path 'examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift' -Value "`n// warm device touch"
+            $t0 = Get-Date
+            Push-Location examples\HelloIOSLinux
+            try {
+              & xtool.exe dev build --triple $devTripleUsed
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally { Pop-Location }
+            $elDevWarm = [math]::Round(((Get-Date) - $t0).TotalSeconds, 3)
+            & python scripts/bench_recorder.py record --out $out --section timings_s --key d6_xtool_ios_device_warm_s --value "$elDevWarm"
+            git checkout -- examples\HelloIOSLinux\Sources\HelloIOSLinux\HelloIOSLinuxApp.swift
+            & python scripts/bench_recorder.py record --out $out --section domains --key d6_swiftpm_ios_build --value PASS
+          } else {
+            & python scripts/bench_recorder.py record --out $out --section domains --key d6_swiftpm_ios_build --value PARTIAL_SIM_PASS_DEVICE_SWB_BUG
+          }
 
       - name: Domain 7 — Native Windows xcodebuild (.xcodeproj/.xcworkspace + /bin/sh Run Script) & actool/ibtool/momc/xcstrings (Cold + Warm)
         shell: pwsh
@@ -1432,7 +1479,7 @@ jobs:
           name: bench-windows-ios-build
           path: |
             ${{ runner.temp }}/bench-windows-ios-build.json
-            D:\dk-d6-out\HelloIOSLinux-sim-windows.zip
+            ${{ runner.temp }}/d6-out/HelloIOSLinux-sim-windows.zip
           retention-days: 7
 
   # ============================================================================
@@ -1536,12 +1583,20 @@ jobs:
           echo "APPLE_TOOLCHAIN=$APPLE_TOOLCHAIN" >> "$GITHUB_ENV"
           echo "LD64_LLD=$LD64_LLD" >> "$GITHUB_ENV"
 
-          # Prepare patched Kotlin/Native once (Cold)
+          # Prepare patched Kotlin/Native once (Cold) and overlay all 3 Apple targets into kn/
           sim_sdk=$(find "$dev/Platforms/iPhoneSimulator.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneSimulator[0-9]*.sdk' | sort -V | tail -1)
           ios_sdk=$(find "$dev/Platforms/iPhoneOS.platform/Developer/SDKs" -maxdepth 1 -name 'iPhoneOS[0-9]*.sdk' | sort -V | tail -1)
           export SDKROOT="$sim_sdk"
           export XTOOL_KONAN_TARGET="ios_simulator_arm64"
           $REC run --out "$OUT" --key d8_kmp_prepare_cold_s -- bash integrations/kotlin-linux-apple/scripts/prepare.sh
+
+          # Overlay ios_arm64 and ios_x64 into the same kn/ distribution so all 3 targets share one Konan home
+          python3 scripts/bench_recorder.py kmp-overlay \
+            --kn "$XTOOL_WORK/kn" \
+            --toolchain "$APPLE_TOOLCHAIN" \
+            --darwin-dir "$XTOOL_WORK/kotlin-native-prebuilt-macos-aarch64-$KOTLIN_VERSION" \
+            --target-sdk "ios_arm64=$ios_sdk" \
+            --target-sdk "ios_x64=$sim_sdk"
 
           for tgt in ios_arm64 ios_simulator_arm64 ios_x64; do
             export XTOOL_KONAN_TARGET="$tgt"
@@ -1691,6 +1746,16 @@ jobs:
           $env:XTOOL_KONAN_TARGET = 'ios_simulator_arm64'
           $env:SDKROOT = $simSdk
           & python scripts/bench_recorder.py run --out $out --key d8_kmp_prepare_cold_s -- python integrations/kotlin-linux-apple/scripts/prepare.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Overlay ios_arm64 and ios_x64 into D:\dk-kmp\work\kn so all 3 targets share one Konan home
+          $darwinTar = Join-Path $env:KOTLIN_RELEASE_ARCHIVES "kotlin-native-prebuilt-macos-aarch64-$($env:KOTLIN_VERSION).tar.gz"
+          & python scripts/bench_recorder.py kmp-overlay `
+            --kn 'D:\dk-kmp\work\kn' `
+            --toolchain $env:APPLE_TOOLCHAIN `
+            --darwin-tar $darwinTar `
+            --target-sdk "ios_arm64=$iosSdk" `
+            --target-sdk "ios_x64=$simSdk"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           foreach ($tgt in @('ios_arm64', 'ios_simulator_arm64', 'ios_x64')) {
@@ -1907,7 +1972,9 @@ jobs:
           $REC record --out "$OUT" --section timings_s --key d10_warm_boot_home_s --value "$T_WHOME"
 
           # 3. Install & Launch HelloIOSLinux.app
-          unzip -q "$RUNNER_TEMP/dl-app/HelloIOSLinux-sim-linux.zip" -d "$EV/app"
+          APP_ZIP=$(find "$RUNNER_TEMP/dl-app" -name 'HelloIOSLinux-sim-linux.zip' -type f | head -n 1)
+          test -f "$APP_ZIP"
+          unzip -q "$APP_ZIP" -d "$EV/app"
           MARKER="$EV/launch.marker"
           touch "$MARKER"
           $REC run --out "$OUT" --key d10_app_install_s -- x86sim --phone bench-dev install "$EV/app/HelloIOSLinux.app"
@@ -2108,7 +2175,9 @@ jobs:
 
           # 3. Install & Launch HelloIOSLinux.app (built natively on Windows in Job 5)
           New-Item -ItemType Directory -Force -Path "$ev\app" | Out-Null
-          & tar.exe -xf 'D:\dk-sim-dl\HelloIOSLinux-sim-windows.zip' -C "$ev\app"
+          $winAppZip = (Get-ChildItem -Recurse -File 'D:\dk-sim-dl' -Filter 'HelloIOSLinux-sim-windows.zip' | Select-Object -First 1).FullName
+          if (-not $winAppZip) { throw "HelloIOSLinux-sim-windows.zip missing under D:\dk-sim-dl" }
+          & tar.exe -xf $winAppZip -C "$ev\app"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $marker = "$ev\launch.marker"
           New-Item -ItemType File -Force -Path $marker | Out-Null

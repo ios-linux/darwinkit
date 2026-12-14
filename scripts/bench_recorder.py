@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -155,6 +157,55 @@ def cmd_run(args: argparse.Namespace) -> int:
     return res.returncode
 
 
+def cmd_kmp_overlay(args: argparse.Namespace) -> int:
+    """Overlay additional Apple Konan targets (ios_arm64, ios_x64) into an existing prepared kn/ tree."""
+    kn = Path(args.kn)
+    tc = args.toolchain.replace("\\", "/") if os.name == "nt" else args.toolchain
+    host = "mingw_x64" if os.name == "nt" else "linux_x64"
+    props = kn / "konan" / "konan.properties"
+    extra: list[str] = []
+
+    darwin_dir = Path(args.darwin_dir) if args.darwin_dir else None
+    darwin_tar = Path(args.darwin_tar) if args.darwin_tar else None
+    prep_mod = None
+    if darwin_tar is not None:
+        spec = importlib.util.spec_from_file_location("prep", "integrations/kotlin-linux-apple/scripts/prepare.py")
+        prep_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(prep_mod)
+
+    for pair in args.target_sdk:
+        tgt, sdk = pair.split("=", 1)
+        if darwin_tar is not None:
+            prep_mod.overlay_darwin_target_from_tar(darwin_tar, kn, tgt)
+        elif darwin_dir is not None:
+            for rel in (
+                f"konan/targets/{tgt}",
+                f"klib/platform/{tgt}",
+                f"klib/common/stdlib/default/targets/{tgt}",
+            ):
+                src = darwin_dir / rel
+                if not src.exists():
+                    continue
+                dst = kn / rel
+                dst.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
+        sdk_ver = subprocess.check_output(
+            [sys.executable, "integrations/kotlin-linux-apple/scripts/sdk.py", sdk, tgt],
+            text=True,
+        ).strip()
+        sdk_norm = sdk.replace("\\", "/") if os.name == "nt" else sdk
+        extra.append(
+            f"\ntargetSysRoot.{tgt}={sdk_norm}\n"
+            f"targetToolchain.{host}-{tgt}={tc}\n"
+            f"osVersionMin.{tgt}=17.0\n"
+            f"sdkVersion.{tgt}={sdk_ver}\n"
+        )
+    with props.open("a", encoding="utf-8") as fp:
+        fp.writelines(extra)
+    print(f"[KMP-OVERLAY] Overlaid {len(args.target_sdk)} target(s) into {kn}", flush=True)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Dual-OS E2E benchmark recorder")
     sub = ap.add_subparsers(dest="sub", required=True)
@@ -184,6 +235,14 @@ def main() -> int:
     p_run.add_argument("--key", required=True)
     p_run.add_argument("cmd", nargs=argparse.REMAINDER)
     p_run.set_defaults(func=cmd_run)
+
+    p_ko = sub.add_parser("kmp-overlay")
+    p_ko.add_argument("--kn", required=True)
+    p_ko.add_argument("--toolchain", required=True)
+    p_ko.add_argument("--darwin-dir", default=None)
+    p_ko.add_argument("--darwin-tar", default=None)
+    p_ko.add_argument("--target-sdk", action="append", required=True)
+    p_ko.set_defaults(func=cmd_kmp_overlay)
 
     args = ap.parse_args()
     return args.func(args)
