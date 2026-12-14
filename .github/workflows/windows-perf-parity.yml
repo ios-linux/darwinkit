@@ -128,18 +128,14 @@ jobs:
             $icdSrc = (Get-ChildItem $lvpDir -Filter 'lvp_icd*.json' | Select-Object -First 1).FullName
           }
           if (-not $icdSrc) { throw "lvp_icd*.json not found in Mesa3D archive" }
-          $lvpDll = (Join-Path $lvpDir 'vulkan_lvp.dll') -replace '\\', '\\'
-          $icdJson = Get-Content $icdSrc -Raw
-          # Write canonical lvp_icd.json with explicit absolute library_path so Vulkan-Loader always resolves it
-          @"
-{
-  "file_format_version": "1.0.0",
-  "ICD": {
-    "library_path": "$lvpDll",
-    "api_version": "1.4.304"
-  }
-}
-"@ | Set-Content -Encoding ascii "$lvpDir\lvp_icd.json"
+          $icdObj = [ordered]@{
+            file_format_version = '1.0.0'
+            ICD = [ordered]@{
+              library_path = (Join-Path $lvpDir 'vulkan_lvp.dll')
+              api_version  = '1.4.304'
+            }
+          }
+          $icdObj | ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii "$lvpDir\lvp_icd.json"
           # Ensure vulkan-1.dll loader is available on headless Windows Server runners
           if (-not (Test-Path 'C:\Windows\System32\vulkan-1.dll')) {
             Write-Host "System32\vulkan-1.dll absent; fetching official Khronos/LunarG Vulkan Runtime components..."
