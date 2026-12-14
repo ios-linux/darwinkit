@@ -20,7 +20,7 @@ mkdir -p "$ROOTFS"
 
 echo "== Creating minimal Ubuntu 24.04 base rootfs via debootstrap"
 sudo debootstrap --variant=minbase --components=main,universe \
-  --include=ca-certificates,curl,iproute2,libvulkan1,mesa-vulkan-drivers,libssl3t64,libzstd1,libstdc++6,libgcc-s1,libglib2.0-0t64,libexpat1,libxml2,libsqlite3-0,liblzma5,zlib1g,libelf1t64,libdrm2,libx11-6,libxcb1,libxext6,clang,lld,llvm,python3,socat,unzip,xz-utils,zstd,procps,psmisc,util-linux,findutils,coreutils,grep,sed,gawk,bash \
+  --include=ca-certificates,curl,iproute2,libvulkan1,mesa-vulkan-drivers,libssl3t64,libzstd1,libstdc++6,libgcc-s1,libglib2.0-0t64,libexpat1,libxml2,libsqlite3-0,liblzma5,zlib1g,libelf1t64,libdrm2,libx11-6,libxcb1,libxext6,libudev1,libegl1,libegl-mesa0,libgbm1,libgl1,libglx-mesa0,libgl1-mesa-dri,libgles2,libdbus-1-3,libbsd0,libcap2,libcairo2,libfontconfig1,libfreetype6,libxrandr2,libxcursor1,libxi6,libxkbfile1,libxrender1,libxfixes3,libpulse0,tzdata,clang,lld,llvm,python3,socat,unzip,xz-utils,zstd,procps,psmisc,util-linux,findutils,coreutils,grep,sed,gawk,bash \
   noble "$ROOTFS" http://archive.ubuntu.com/ubuntu
 
 echo "== Unpacking open-source darwinkit AppImage into /opt/darwinkit"
@@ -49,6 +49,40 @@ sudo chown -R 1000:1000 "$ROOTFS/var/lib/darwinkit" "$ROOTFS/home/darwinkit"
 # blocking darlingserver OOL Mach IPC / process_vm_readv on WSL2, and allows `cp -a` of 0700 cups backends).
 sudo chown -R 1000:1000 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
 sudo chmod -R u-s,g-s,a+rX "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" 2>/dev/null || true
+
+# Verify Darling / iokitd / x86sim / mtlvk Linux shared-library dependencies are present inside simrootfs
+# (missing libEGL.so.1 / libudev.so.1 prevents Darling's iokitd from starting and stalls IOKit/backboardd/lsd).
+echo "== Verifying Linux shared-library dependencies inside simrootfs"
+for req_lib in libEGL.so.1 libGL.so.1 libgbm.so.1 libudev.so.1 libvulkan.so.1 libdbus-1.so.3; do
+  if ! find "$ROOTFS/usr/lib/x86_64-linux-gnu" "$ROOTFS/lib/x86_64-linux-gnu" -name "$req_lib" 2>/dev/null | grep -q .; then
+    echo "::error::simrootfs missing required runtime library: $req_lib" >&2
+    exit 1
+  fi
+done
+missing_ldd=$(sudo chroot "$ROOTFS" /bin/bash -c '
+  bins=(
+    /opt/darwinkit/usr/share/x86sim/darling/bin/darling
+    /opt/darwinkit/usr/share/x86sim/darling/bin/darlingserver
+    /opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk
+    /opt/darwinkit/usr/share/x86sim/payload/tools/launcher/target/release/x86sim
+  )
+  while IFS= read -r so; do bins+=("$so"); done < <(
+    find /opt/darwinkit/usr/share/x86sim/darling/libexec/darling/usr/libexec/darling \
+         /opt/darwinkit/usr/share/x86sim/darling/lib \
+         /opt/darwinkit/usr/share/x86sim/darling/lib64 \
+         -maxdepth 3 -type f -name "*.so*" 2>/dev/null || true
+  )
+  for bin in "${bins[@]}"; do
+    if [[ -f "$bin" ]]; then
+      ldd "$bin" 2>&1 | grep "not found" | sed "s|^|$bin: |" || true
+    fi
+  done
+')
+if [[ -n "$missing_ldd" ]]; then
+  echo "::error::simrootfs has unresolved ELF shared libraries:" >&2
+  echo "$missing_ldd" >&2
+  exit 1
+fi
 
 # Optionally embed our unified Linux 6.12+ bzImage inside /boot/darwinkit-bzImage
 if [[ -n "$BZIMAGE" && -f "$BZIMAGE" ]]; then

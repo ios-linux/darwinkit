@@ -289,6 +289,7 @@ jobs:
       A64_BOOTWATCH: '0'
       X86SIM_DIRECT_VKMTL: 'backboardd,Qualification'
       MTLVK_DIAG: 'none'
+      LP_NUM_THREADS: '1'
       X86SIM_DARLING_MODE: 'userns'
     steps:
       - uses: actions/checkout@v4
