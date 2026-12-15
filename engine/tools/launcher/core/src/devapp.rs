@@ -846,6 +846,16 @@ pub fn validate_simulator_bundle(app: &Path) -> Result<()> {
         "{}: Info.plist is missing CFBundleExecutable",
         app.display()
     );
+    anyhow::ensure!(
+        !Path::new(exe).is_absolute()
+            && !exe.contains('/')
+            && !exe.contains('\\')
+            && exe != "."
+            && exe != "..",
+        "{}: invalid CFBundleExecutable {:?} (must be a bundle-local binary name)",
+        app.display(),
+        exe
+    );
     if let Some(platforms) = pl.get("CFBundleSupportedPlatforms").and_then(|v| v.as_array()) {
         let strs: Vec<&str> = platforms.iter().filter_map(|v| v.as_string()).collect();
         if !strs.is_empty() && !strs.iter().any(|s| s.to_ascii_lowercase().contains("simulator")) {
@@ -863,6 +873,14 @@ pub fn validate_simulator_bundle(app: &Path) -> Result<()> {
         app.display(),
         exe,
         exe_path.display()
+    );
+    let canon_app = app.canonicalize().with_context(|| format!("canonicalizing {}", app.display()))?;
+    let canon_exe = exe_path.canonicalize().with_context(|| format!("canonicalizing {}", exe_path.display()))?;
+    anyhow::ensure!(
+        canon_exe.starts_with(&canon_app),
+        "{}: CFBundleExecutable {:?} escapes bundle root",
+        app.display(),
+        exe
     );
     let bytes = std::fs::read(&exe_path).with_context(|| format!("reading {}", exe_path.display()))?;
     let (img, _, _) = arm64_image(&bytes)

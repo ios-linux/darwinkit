@@ -567,7 +567,7 @@ def main() -> int:
     banner = subprocess.run([swiftc, "--version"], capture_output=True, text=True, check=True, env=swiftc_env).stdout.strip()
     m_ver = re.search(r"Swift version (\d+\.\d+(?:\.\d+)?)", banner)
     actual_ver = m_ver.group(1) if m_ver else ""
-    if f"Swift version {version}" not in banner:
+    if actual_ver != version:
         exp_mm = ".".join(version.split(".")[:2])
         act_mm = ".".join(actual_ver.split(".")[:2]) if actual_ver else ""
         if actual_ver and act_mm == exp_mm:

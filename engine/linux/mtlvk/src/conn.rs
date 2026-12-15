@@ -12954,6 +12954,14 @@ pub fn serve_channel(
             state.stats_seen = stats_req;
             state.print_stats();
         }
+        if op == TEX_ALLOC_SURFACE {
+            if seq != 0 {
+                let mut w = Wr::default();
+                w.i32(-1).u32(0).u64(0);
+                out(op | REPLY, seq, &w.0);
+            }
+            continue;
+        }
         if matches!(op, TEX_SURFACE_LAYOUT | TEX_BIND_SURFACE) && seq == 0 {
             continue;
         }

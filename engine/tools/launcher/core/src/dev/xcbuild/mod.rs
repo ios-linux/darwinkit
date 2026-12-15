@@ -756,14 +756,21 @@ pub(crate) fn find_ninja() -> Option<String> {
             );
         }
         cands.push(std::path::PathBuf::from(r"C:\ProgramData\chocolatey\bin\ninja.exe"));
+        for c in &cands {
+            if c.is_file() {
+                return Some(c.to_string_lossy().into_owned());
+            }
+        }
+        cands.clear();
 
-        // Query Visual Studio CMake Ninja via vswhere.exe if present
+        // Query Visual Studio CMake Ninja via vswhere.exe if local tool paths did not match
         let vswhere = std::path::Path::new(
             r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe",
         );
         if vswhere.is_file() {
             if let Ok(out) = Command::new(vswhere)
-                .args(["-latest", "-products", "*", "-property", "installationPath"])
+                .args(["-all", "-products", "*", "-property", "installationPath"])
+                .stdin(std::process::Stdio::null())
                 .output()
             {
                 if out.status.success() {

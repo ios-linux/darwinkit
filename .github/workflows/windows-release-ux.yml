@@ -675,12 +675,16 @@ jobs:
             throw "REGRESSION #20: doctor --json missing host_tools.ninja field"
           }
           $tMux = Get-Date
-          $muxRes = Invoke-Capture $mt @('stdio-mux')
-          $muxSec = ((Get-Date) - $tMux).TotalSeconds
-          if ($muxSec -gt 15) {
-            throw "REGRESSION #25: mtlvk stdio-mux hung (${muxSec}s)"
+          $muxOut = Join-Path $env:TEMP 'mtlvk-mux.out'
+          $muxErr = Join-Path $env:TEMP 'mtlvk-mux.err'
+          $muxProc = Start-Process -FilePath $mt -ArgumentList @('stdio-mux') -PassThru -NoNewWindow `
+            -RedirectStandardInput 'NUL' -RedirectStandardOutput $muxOut -RedirectStandardError $muxErr
+          if (-not $muxProc.WaitForExit(15000)) {
+            $muxProc.Kill()
+            throw "REGRESSION #25: mtlvk stdio-mux hung (>15s) with NUL stdin"
           }
-          Write-Host "[PASS #20/#25] doctor host_tools.ninja present; mtlvk stdio-mux exited cleanly in $([math]::Round($muxSec,2))s (rc=$($muxRes.Code))"
+          $muxSec = ((Get-Date) - $tMux).TotalSeconds
+          Write-Host "[PASS #20/#25] doctor host_tools.ninja present; mtlvk stdio-mux exited cleanly in $([math]::Round($muxSec,2))s (rc=$($muxProc.ExitCode))"
 
           # 10. Issue P6: darwinkit self-update + darwinkit uninstall self-cleanup + Registry PATH removal
           & $dk self-update --bundle-zip $zip --sha256sums $sums

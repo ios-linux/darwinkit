@@ -50,7 +50,7 @@ def _win_long_path(p: Path) -> str:
     s = os.path.abspath(str(p))
     if os.name != "nt":
         return s
-    if s.startswith("\\\\?\\"):
+    if s.startswith("\\\\?\\") or s.startswith("\\\\.\\"):
         return s
     if s.startswith("\\\\"):
         return "\\\\?\\UNC\\" + s[2:]
@@ -64,6 +64,13 @@ def _rmtree_safe(p: Path) -> None:
 
 
 def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
+    if os.name == "nt":
+        root_norm = os.path.normcase(os.path.normpath(_win_long_path(root.resolve())))
+        cand_norm = os.path.normcase(os.path.normpath(_win_long_path(candidate)))
+        prefix = root_norm if root_norm.endswith("\\") else root_norm + "\\"
+        if cand_norm != root_norm and not cand_norm.startswith(prefix):
+            raise RuntimeError(f"Unsafe path escaping extraction root ({label}): {candidate}")
+        return Path(os.path.normpath(os.path.abspath(str(candidate))))
     root_res = root.resolve()
     cand_res = candidate.resolve()
     if cand_res != root_res and not cand_res.is_relative_to(root_res):
@@ -79,8 +86,8 @@ def extract_host_archive(archive: Path, dest_kn: Path) -> None:
         with zipfile.ZipFile(archive) as zf:
             for info in zf.infolist():
                 norm = info.filename.replace("\\", "/")
-                if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
-                    raise RuntimeError(f"Unsafe absolute zip member: {info.filename!r}")
+                if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":") or (os.name == "nt" and ":" in norm):
+                    raise RuntimeError(f"Unsafe absolute or ADS zip member: {info.filename!r}")
                 dst = _ensure_within(extract_tmp, extract_tmp / norm, info.filename)
                 dst_lp = _win_long_path(dst)
                 if info.is_dir():
@@ -100,7 +107,13 @@ def extract_host_archive(archive: Path, dest_kn: Path) -> None:
                 tf.extractall(extract_tmp, filter="tar")
             else:
                 for member in tf.getmembers():
-                    _ensure_within(extract_tmp, extract_tmp / member.name, member.name)
+                    dst_m = _ensure_within(extract_tmp, extract_tmp / member.name, member.name)
+                    if member.issym() or member.islnk():
+                        ln = member.linkname.replace("\\", "/")
+                        if ln.startswith("/") or (len(ln) >= 2 and ln[1] == ":"):
+                            raise RuntimeError(f"Unsafe absolute tar link: {member.name} -> {member.linkname}")
+                        base_dir = dst_m.parent if member.issym() else extract_tmp
+                        _ensure_within(extract_tmp, base_dir / ln, f"{member.name} -> {member.linkname}")
                 tf.extractall(extract_tmp)
     roots = [p for p in extract_tmp.iterdir() if p.is_dir()]
     if len(roots) != 1:
@@ -144,9 +157,11 @@ def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str)
                     continue
                 _ensure_within(dest_root, dst.parent / link_norm, f"{member.name} -> {member.linkname}")
                 os.makedirs(parent_lp, exist_ok=True)
-                if os.path.lexists(dst_lp):
-                    os.unlink(dst_lp)
                 try:
+                    if os.path.lexists(dst_lp):
+                        if os.path.isdir(dst_lp) and not os.path.islink(dst_lp):
+                            continue
+                        os.unlink(dst_lp)
                     os.symlink(member.linkname, dst_lp)
                 except OSError:
                     pass

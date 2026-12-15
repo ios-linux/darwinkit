@@ -327,7 +327,9 @@ def main() -> int:
         os.environ.get("GITHUB_ACTIONS") == "true"
         or os.environ.get("BENCH_STRICT_SWAP") == "1"
     )
-    max_swap_mb = int(os.environ.get("BENCH_MAX_SWAP_MB", "0" if strict_swap else "512"))
+    max_swap_mb = int(
+        os.environ.get("BENCH_MAX_SWAP_MB") or ("0" if strict_swap else "512")
+    )
     if peak_swap_mb > max_swap_mb:
         print(
             f"ERROR: Swap used ({peak_swap_mb} MB) > {max_swap_mb} MB "

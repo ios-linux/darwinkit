@@ -788,7 +788,7 @@ struct SDKBuilder {
                 nil
             ) != 0
         }
-        guard ok, bytesReturned >= 16 else { return nil }
+        guard ok, bytesReturned >= 20, Int(bytesReturned) <= bufSize else { return nil }
 
         func readU32(_ off: Int) -> UInt32 {
             UInt32(buf[off]) | (UInt32(buf[off + 1]) << 8) | (UInt32(buf[off + 2]) << 16) | (UInt32(buf[off + 3]) << 24)
@@ -798,16 +798,14 @@ struct SDKBuilder {
         }
 
         let tag = readU32(0)
-        // IO_REPARSE_TAG_SYMLINK = 0xA000000C (PathBuffer starts at byte 20)
-        // IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003 (PathBuffer starts at byte 16)
-        let pathBufStart: Int
-        if tag == 0xA000_000C {
-            pathBufStart = 20
-        } else if tag == 0xA000_0003 {
-            pathBufStart = 16
-        } else {
-            return nil
-        }
+        // Only accept relative NTFS symbolic links (IO_REPARSE_TAG_SYMLINK = 0xA000000C with
+        // SYMLINK_FLAG_RELATIVE = 1 at offset 16). Reject mount points and absolute symlinks so
+        // untrusted SDK archives cannot reference arbitrary host paths outside the staging tree.
+        guard tag == 0xA000_000C else { return nil }
+        let symFlags = readU32(16)
+        guard (symFlags & 1) != 0 else { return nil }
+        let pathBufStart = 20
+
         let subOff = Int(readU16(8))
         let subLen = Int(readU16(10))
         let prtOff = Int(readU16(12))
@@ -817,7 +815,7 @@ struct SDKBuilder {
         let useLen = prtLen > 0 ? prtLen : subLen
         let start = pathBufStart + useOff
         let end = start + useLen
-        guard useLen > 0, useLen % 2 == 0, end <= Int(bytesReturned) else { return nil }
+        guard useOff % 2 == 0, useLen > 0, useLen % 2 == 0, end <= Int(bytesReturned) else { return nil }
 
         var units = [UInt16]()
         units.reserveCapacity(useLen / 2)
@@ -827,7 +825,9 @@ struct SDKBuilder {
             idx += 2
         }
         var target = String(decoding: units, as: UTF16.self)
-        if target.hasPrefix("\\??\\") {
+        if target.hasPrefix("\\??\\UNC\\") {
+            target = "\\\\" + String(target.dropFirst(8))
+        } else if target.hasPrefix("\\??\\") {
             target = String(target.dropFirst(4))
         }
         return target.isEmpty ? nil : target
@@ -920,7 +920,7 @@ struct SDKBuilder {
         var toDoDirs: [String] = ["Contents/Developer"]
         var count = 0
         #if os(Windows)
-        d.out.print("[Tip] On Windows, adding a Defender exclusion (`Add-MpPreference -ExclusionPath '\(output.path)'`) speeds up SDK installation 2-3x.")
+        d.out.print("[Tip] On Windows, adding a Defender exclusion (`Add-MpPreference -ExclusionPath '\(Self.normalizeWinPath(output.path))'`) speeds up SDK installation 2-3x.")
         var pendingSymlinks: [(src: URL, dst: URL, target: String)] = []
         #endif
         while let next = toDoDirs.popLast() {
@@ -982,13 +982,25 @@ struct SDKBuilder {
         // directory symlinks receive SYMBOLIC_LINK_FLAG_DIRECTORY cleanly (including multi-hop chains
         // such as Headers -> Versions/Current/Headers where Current -> A, and bsdtar-extracted file-typed
         // directory symlinks whose source attribute lacked FILE_ATTRIBUTE_DIRECTORY).
+        let devRootNorm = Self.normalizeWinPath(dev.standardizedFileURL.path).lowercased()
+        let devRootPrefix = devRootNorm.hasSuffix("\\") ? devRootNorm : (devRootNorm + "\\")
         var remaining = pendingSymlinks
         let maxPasses = 4
         for pass in 0..<maxPasses {
             var nextPass: [(src: URL, dst: URL, target: String)] = []
             for item in remaining {
                 let normTarget = item.target.replacingOccurrences(of: "\\", with: "/")
+                let targetChars = Array(normTarget)
+                let isAbsTarget = normTarget.hasPrefix("/")
+                    || (targetChars.count >= 2 && targetChars[0].isASCII && targetChars[0].isLetter && targetChars[1] == ":")
+                if isAbsTarget {
+                    continue
+                }
                 let resolvedInDest = item.dst.deletingLastPathComponent().appendingPathComponent(normTarget).standardizedFileURL
+                let resolvedNorm = Self.normalizeWinPath(resolvedInDest.path).lowercased()
+                if resolvedNorm != devRootNorm && !resolvedNorm.hasPrefix(devRootPrefix) {
+                    continue
+                }
                 let resolvedInSrc = item.src.deletingLastPathComponent().appendingPathComponent(normTarget).standardizedFileURL
                 let destExists = FileManager.default.fileExists(atPath: resolvedInDest.path)
                     || Self.isWindowsReparsePoint(resolvedInDest)

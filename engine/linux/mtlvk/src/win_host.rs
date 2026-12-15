@@ -375,6 +375,8 @@ const MUX_DATA: u32 = 2;
 const MUX_CLOSE: u32 = 3;
 const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
 const PIPE_BUF_CAP: usize = 256 * 1024;
+const OUT_QUEUE_CAP: usize = 256;
+const CONN_QUEUE_CAP: usize = 128;
 
 struct MuxOut {
     conn_id: u32,
@@ -383,6 +385,12 @@ struct MuxOut {
 }
 
 fn write_mux_out(w: &mut impl Write, msg: &MuxOut) -> io::Result<()> {
+    if msg.payload.len() > MAX_MUX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("mux reply exceeds limit ({} > {MAX_MUX_FRAME})", msg.payload.len()),
+        ));
+    }
     let mut hdr = [0u8; 12];
     hdr[0..4].copy_from_slice(&msg.conn_id.to_le_bytes());
     hdr[4..8].copy_from_slice(&msg.kind.to_le_bytes());
@@ -433,8 +441,9 @@ pub fn serve_stdio_mux(
         dev_name, gpu.kind, gpu.driver
     );
 
-    let (out_tx, out_rx) = mpsc::channel::<MuxOut>();
-    let writer_thread = std::thread::Builder::new()
+    let (out_tx, out_rx) = mpsc::sync_channel::<MuxOut>(OUT_QUEUE_CAP);
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let _writer_thread = std::thread::Builder::new()
         .name("win-mux-tx".into())
         .spawn(move || {
             let stdout = io::stdout();
@@ -448,6 +457,7 @@ pub fn serve_stdio_mux(
                     match out_rx.try_recv() {
                         Ok(msg) => {
                             if write_mux_out(&mut w, &msg).is_err() {
+                                let _ = done_tx.send(());
                                 return;
                             }
                             batched += 1;
@@ -460,11 +470,12 @@ pub fn serve_stdio_mux(
                 }
             }
             let _ = w.flush();
+            let _ = done_tx.send(());
         })
         .map_err(|e| format!("spawn win-mux-tx: {e}"))?;
 
     let is_cpu = gpu.kind == "cpu";
-    let mut conns: HashMap<u32, mpsc::Sender<Vec<u8>>> = HashMap::new();
+    let mut conns: HashMap<u32, mpsc::SyncSender<Vec<u8>>> = HashMap::new();
     let stdin = io::stdin();
     let mut r = BufReader::with_capacity(PIPE_BUF_CAP, stdin.lock());
     let mut hdr = [0u8; 12];
@@ -485,10 +496,15 @@ pub fn serve_stdio_mux(
         match kind {
             MUX_OPEN => {
                 let peer = String::from_utf8_lossy(&payload).into_owned();
-                let (c_tx, c_rx) = mpsc::channel::<Vec<u8>>();
+                let (c_tx, c_rx) = mpsc::sync_channel::<Vec<u8>>(CONN_QUEUE_CAP);
                 let tx_out = out_tx.clone();
                 let sink: crate::conn::Sink = Arc::new(move |op, seq, body: &[u8]| {
-                    let frame = encode_vkmtl_frame(op, seq, body);
+                    let frame = if body.len() > MAX_MUX_FRAME - 16 {
+                        eprintln!("mtlvk: conn{conn_id}: reply op {op:#x} ({} bytes) exceeds mux limit; returning error status", body.len());
+                        encode_vkmtl_frame(op, seq, &(-1i32).to_le_bytes())
+                    } else {
+                        encode_vkmtl_frame(op, seq, body)
+                    };
                     let _ = tx_out.send(MuxOut {
                         conn_id,
                         kind: MUX_DATA,
@@ -498,7 +514,7 @@ pub fn serve_stdio_mux(
                 let dev = device.clone();
                 let tx_close = out_tx.clone();
                 conns.insert(conn_id, c_tx);
-                let _ = std::thread::Builder::new()
+                if std::thread::Builder::new()
                     .name(format!("conn{conn_id}"))
                     .spawn(move || {
                         crate::conn::serve_channel(
@@ -516,7 +532,11 @@ pub fn serve_stdio_mux(
                             kind: MUX_CLOSE,
                             payload: Vec::new(),
                         });
-                    });
+                    })
+                    .is_err()
+                {
+                    conns.remove(&conn_id);
+                }
             }
             MUX_DATA => {
                 if let Some(tx) = conns.get(&conn_id) {
@@ -533,8 +553,10 @@ pub fn serve_stdio_mux(
     }
     conns.clear();
     drop(out_tx);
-    let _ = writer_thread.join();
-    Ok(())
+    // Give the stdout writer a brief grace window to flush, then exit promptly so an in-flight
+    // Vulkan callback holding a Sink clone can never strand an orphaned mtlvk.exe on Windows.
+    let _ = done_rx.recv_timeout(std::time::Duration::from_secs(1));
+    std::process::exit(0);
 }
 
 #[cfg(test)]

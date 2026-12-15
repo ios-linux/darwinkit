@@ -375,8 +375,8 @@ fn auto_host_mtlvk_guest_path() -> Option<String> {
         .get_or_init(|| {
             let home = super::workstation::darwinkit_home();
             let exe = super::workstation::find_mtlvk_exe(&home)?;
-            let (has_hw_vulkan, _) = super::workstation::probe_vulkan_adapters(&home);
-            if !has_hw_vulkan {
+            let (has_hw_vulkan, adapters) = super::workstation::probe_vulkan_adapters(&home);
+            if !has_hw_vulkan || adapters.is_empty() {
                 return None;
             }
             let guest = win_to_guest_path(&exe.to_string_lossy());
@@ -393,11 +393,14 @@ fn collect_forwarded_env() -> Vec<String> {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("cpu"));
     let force_direct = std::env::var("DARWINKIT_FORCE_DIRECT_VKMTL").as_deref() == Ok("1");
 
-    let resolved_host_exe: Option<String> = match explicit_host_exe.as_deref().map(str::trim) {
-        Some("0") => None,
-        Some(v) if !v.is_empty() => Some(win_to_guest_path(v)),
-        _ if !want_cpu => auto_host_mtlvk_guest_path(),
-        _ => None,
+    let resolved_host_exe: Option<String> = if want_cpu {
+        None
+    } else {
+        match explicit_host_exe.as_deref().map(str::trim) {
+            Some("0") => None,
+            Some(v) if !v.is_empty() => Some(win_to_guest_path(v)),
+            _ => auto_host_mtlvk_guest_path(),
+        }
     };
 
     for (k, v) in std::env::vars() {
