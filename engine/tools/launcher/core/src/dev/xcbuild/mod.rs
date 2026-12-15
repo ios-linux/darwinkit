@@ -729,12 +729,12 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
 /// Visual Studio CMake Ninja via `vswhere.exe` or standard editions, WinGet, Scoop, Chocolatey).
 pub(crate) fn find_ninja() -> Option<String> {
     if let Some(p) = super::shims::on_path("ninja").or_else(|| super::shims::on_path("samu")) {
-        return Some(p);
+        return Some(p.to_string_lossy().into_owned());
     }
     #[cfg(windows)]
     {
         let mut cands: Vec<std::path::PathBuf> = Vec::new();
-        let home = crate::platform::darwinkit_home();
+        let home = crate::sim_backend::workstation::darwinkit_home();
         cands.push(home.join("bin").join("ninja.exe"));
         cands.push(home.join("toolchains").join("ninja").join("ninja.exe"));
         cands.push(home.join("toolchains").join("bin").join("ninja.exe"));

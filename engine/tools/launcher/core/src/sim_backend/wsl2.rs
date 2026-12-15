@@ -373,7 +373,7 @@ fn auto_host_mtlvk_guest_path() -> Option<String> {
     static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     CACHED
         .get_or_init(|| {
-            let home = crate::platform::darwinkit_home();
+            let home = super::workstation::darwinkit_home();
             let exe = super::workstation::find_mtlvk_exe(&home)?;
             let (has_hw_vulkan, _) = super::workstation::probe_vulkan_adapters(&home);
             if !has_hw_vulkan {
