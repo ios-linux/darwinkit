@@ -675,13 +675,15 @@ jobs:
             throw "REGRESSION #20: doctor --json missing host_tools.ninja field"
           }
           $tMux = Get-Date
+          $muxIn = Join-Path $env:TEMP 'mtlvk-mux.in'
           $muxOut = Join-Path $env:TEMP 'mtlvk-mux.out'
           $muxErr = Join-Path $env:TEMP 'mtlvk-mux.err'
+          [System.IO.File]::WriteAllBytes($muxIn, [byte[]]@())
           $muxProc = Start-Process -FilePath $mt -ArgumentList @('stdio-mux') -PassThru -NoNewWindow `
-            -RedirectStandardInput 'NUL' -RedirectStandardOutput $muxOut -RedirectStandardError $muxErr
+            -RedirectStandardInput $muxIn -RedirectStandardOutput $muxOut -RedirectStandardError $muxErr
           if (-not $muxProc.WaitForExit(15000)) {
             $muxProc.Kill()
-            throw "REGRESSION #25: mtlvk stdio-mux hung (>15s) with NUL stdin"
+            throw "REGRESSION #25: mtlvk stdio-mux hung (>15s) with empty stdin"
           }
           $muxSec = ((Get-Date) - $tMux).TotalSeconds
           Write-Host "[PASS #20/#25] doctor host_tools.ninja present; mtlvk stdio-mux exited cleanly in $([math]::Round($muxSec,2))s (rc=$($muxProc.ExitCode))"
