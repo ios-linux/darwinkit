@@ -504,6 +504,11 @@ impl Boot {
         if !shared.is_empty() {
             if std::fs::metadata(&shared).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type())) {
                 self.cfg.set("X86SIM_MTLVK_SOCKET", &*shared);
+                // Mirror the shared helper's .gpu descriptor into this device's state dir so status/bench tools see the active GPU.
+                let shared_gpu = Path::new(&shared).with_extension("gpu");
+                if shared_gpu.is_file() {
+                    let _ = std::fs::copy(&shared_gpu, PathBuf::from(format!("{}.gpu", m.display())));
+                }
                 info!("sharing mtlvk at {shared}, Metal for: {}", self.cfg.var("X86SIM_METAL"));
             } else {
                 warn!("A64_MTLVK_SOCKET {shared} is not a socket: software rendering");

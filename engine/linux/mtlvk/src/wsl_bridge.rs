@@ -36,7 +36,7 @@ const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
 const PIPE_BUF_CAP: usize = 256 * 1024;
 const HOST_TX_QUEUE_CAP: usize = 256;
 const CLIENT_TX_QUEUE_CAP: usize = 64;
-const BANNER_TIMEOUT_MS: i32 = 5_000;
+const BANNER_TIMEOUT_MS: i32 = 15_000;
 
 struct MuxMsg {
     conn_id: u32,
@@ -271,13 +271,50 @@ pub fn try_serve(sock_path: &str) -> Result<bool, String> {
         "mtlvk: Windows host hardware GPU bridge active: {} ({}, {}, {})",
         banner.name, banner.kind, banner.driver, banner.pci
     );
+    serve_bridge_io(sock_path, banner, stdout_reader, child_stdin, child_guard.take())
+}
 
+/// Serves `sock_path` over `stdin` (from Windows host `mtlvk.exe wsl-serve`) and `stdout`
+/// (to Windows host `mtlvk.exe wsl-serve`). Spawned by Windows `mtlvk.exe wsl-serve` via
+/// `wsl.exe` so the bridge pipe is owned by the detached Windows daemon and never torn down
+/// when an individual `x86sim.exe` CLI invocation exits.
+pub fn serve_stdio_bridge(sock_path: &str) -> Result<(), String> {
+    if !wait_fd_readable(0, BANNER_TIMEOUT_MS) {
+        return Err(format!(
+            "timed out waiting {BANNER_TIMEOUT_MS}ms for GPU banner on stdin"
+        ));
+    }
+    let mut stdin_reader = BufReader::with_capacity(PIPE_BUF_CAP, io::stdin());
+    let mut banner_line = String::new();
+    match stdin_reader.read_line(&mut banner_line) {
+        Ok(0) | Err(_) => return Err("stdin closed before GPU banner".into()),
+        Ok(_) => {}
+    }
+    let banner = parse_banner(&banner_line)
+        .ok_or_else(|| format!("invalid GPU banner on stdin: {}", banner_line.trim()))?;
+    eprintln!(
+        "mtlvk: Windows host hardware GPU bridge (stdio-bridge) active: {} ({}, {}, {})",
+        banner.name, banner.kind, banner.driver, banner.pci
+    );
+    let _ = serve_bridge_io(sock_path, banner, stdin_reader, io::stdout(), None)?;
+    Ok(())
+}
+
+fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
+    sock_path: &str,
+    banner: HostBanner,
+    mut host_reader: BufReader<R>,
+    host_writer: W,
+    mut child: Option<Child>,
+) -> Result<bool, String> {
     let _ = std::fs::remove_file(sock_path);
     if let Some(dir) = Path::new(sock_path).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let listener = UnixListener::bind(sock_path)
         .map_err(|e| format!("bind {sock_path}: {e}"))?;
+    let pid_path = Path::new(sock_path).with_extension("pid");
+    let _ = std::fs::write(&pid_path, format!("{}\n", std::process::id()));
     crate::gpus::record_raw(
         sock_path,
         &banner.id,
@@ -300,11 +337,11 @@ pub fn try_serve(sock_path: &str) -> Result<bool, String> {
     let conns: Arc<Mutex<HashMap<u32, mpsc::SyncSender<Vec<u8>>>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
-    // Host stdin writer thread: coalesces bursts in a 256 KiB BufWriter before flushing across vmbus.
+    // Host writer thread: coalesces bursts in a 256 KiB BufWriter before flushing across vmbus.
     std::thread::Builder::new()
         .name("wsl-mux-tx".into())
         .spawn(move || {
-            let mut w = BufWriter::with_capacity(PIPE_BUF_CAP, child_stdin);
+            let mut w = BufWriter::with_capacity(PIPE_BUF_CAP, host_writer);
             while let Ok(first) = to_host_rx.recv() {
                 if write_mux_msg(&mut w, &first).is_err() {
                     break;
@@ -329,37 +366,40 @@ pub fn try_serve(sock_path: &str) -> Result<bool, String> {
         })
         .map_err(|e| format!("spawn wsl-mux-tx: {e}"))?;
 
-    // Host stdout reader thread: routes VKMTL replies and async EV_CB_DONE events back to per-client writers.
+    // Host reader thread: routes VKMTL replies and async EV_CB_DONE events back to per-client writers.
     let conns_rx = conns.clone();
-    let Some(mut child) = child_guard.take() else {
-        return Err("missing child handle".into());
+    let sock_cleanup = sock_path.to_string();
+    let cleanup_and_exit = move |child: &mut Option<Child>, code: i32| -> ! {
+        let _ = std::fs::remove_file(&sock_cleanup);
+        let _ = std::fs::remove_file(Path::new(&sock_cleanup).with_extension("pid"));
+        let _ = std::fs::remove_file(Path::new(&sock_cleanup).with_extension("gpu"));
+        let _ = std::fs::remove_file(format!("{sock_cleanup}.state"));
+        if let Some(c) = child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        std::process::exit(code);
     };
     let rx_spawn = std::thread::Builder::new()
         .name("wsl-mux-rx".into())
         .spawn(move || {
             let mut hdr = [0u8; 12];
             loop {
-                if let Err(e) = stdout_reader.read_exact(&mut hdr) {
-                    eprintln!("mtlvk: Windows host bridge stdout closed ({e}); exiting so watcher restarts");
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    std::process::exit(1);
+                if let Err(e) = host_reader.read_exact(&mut hdr) {
+                    eprintln!("mtlvk: Windows host bridge stream closed ({e}); shutting down bridge");
+                    cleanup_and_exit(&mut child, if child.is_some() { 1 } else { 0 });
                 }
                 let conn_id = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
                 let kind = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
                 let len = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
                 if len > MAX_MUX_FRAME {
                     eprintln!("mtlvk: Windows host bridge oversized frame {len}; exiting");
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    std::process::exit(1);
+                    cleanup_and_exit(&mut child, 1);
                 }
                 let mut payload = vec![0u8; len];
-                if len > 0 && stdout_reader.read_exact(&mut payload).is_err() {
+                if len > 0 && host_reader.read_exact(&mut payload).is_err() {
                     eprintln!("mtlvk: Windows host bridge truncated frame; exiting");
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    std::process::exit(1);
+                    cleanup_and_exit(&mut child, 1);
                 }
                 match kind {
                     MUX_DATA => {

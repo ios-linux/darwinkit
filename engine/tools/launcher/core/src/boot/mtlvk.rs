@@ -94,7 +94,7 @@ pub fn start(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool
     cmd.arg(with(base, "sock")).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log);
     let pid = proc::spawn_detached(&mut cmd, true, false).ok()?;
     let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
-    for _ in 0..50 {
+    for _ in 0..150 {
         if with(base, "sock").exists() {
             break;
         }

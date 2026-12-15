@@ -16,6 +16,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const DEFAULT_DISTRO: &str = "darwinkit-runtime";
+const HOST_GPU_GUEST_SOCK: &str = "/var/lib/darwinkit/data/var/mtlvk-host.sock";
 
 pub fn distro_name() -> String {
     std::env::var("DARWINKIT_WSL_DISTRO")
@@ -367,10 +368,10 @@ pub fn kernel_probe_json() -> Result<String> {
     Ok(out.trim().to_string())
 }
 
-/// Auto-detects the native Windows `mtlvk.exe` guest `/mnt/<drive>/...` path once per process
-/// when a usable hardware Vulkan GPU (discrete/integrated) is present on the Windows host.
-fn auto_host_mtlvk_guest_path() -> Option<String> {
-    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+/// Auto-detects the native Windows `mtlvk.exe` path once per process when a usable hardware
+/// Vulkan GPU (discrete/integrated) is present on the Windows host.
+fn auto_host_mtlvk_win_path() -> Option<PathBuf> {
+    static CACHED: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     CACHED
         .get_or_init(|| {
             let home = super::workstation::darwinkit_home();
@@ -379,29 +380,109 @@ fn auto_host_mtlvk_guest_path() -> Option<String> {
             if !has_hw_vulkan || adapters.is_empty() {
                 return None;
             }
-            let guest = win_to_guest_path(&exe.to_string_lossy());
-            guest.starts_with("/mnt/").then_some(guest)
+            Some(exe)
         })
         .clone()
 }
 
-fn collect_forwarded_env() -> Vec<String> {
-    let mut out = Vec::new();
-    let explicit_host_exe = std::env::var("DARWINKIT_HOST_MTLVK_EXE").ok();
-    let want_cpu = std::env::var("MTLVK_DEVICE_ID")
-        .ok()
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("cpu"));
-    let force_direct = std::env::var("DARWINKIT_FORCE_DIRECT_VKMTL").as_deref() == Ok("1");
-
-    let resolved_host_exe: Option<String> = if want_cpu {
-        None
-    } else {
-        match explicit_host_exe.as_deref().map(str::trim) {
-            Some("0") => None,
-            Some(v) if !v.is_empty() => Some(win_to_guest_path(v)),
-            _ => auto_host_mtlvk_guest_path(),
-        }
+fn command_needs_gpu_bridge(args: &[String]) -> bool {
+    let Some(first) = args.iter().find(|a| !a.starts_with('-')).map(String::as_str) else {
+        return false;
     };
+    matches!(first, "start" | "restart" | "serve" | "boot" | "dev" | "test" | "pool")
+}
+
+/// Ensures the detached Windows-owned `mtlvk.exe wsl-serve` hardware GPU daemon is running and
+/// listening at `HOST_GPU_GUEST_SOCK` inside `darwinkit-runtime`.
+///
+/// Because the detached Windows `mtlvk.exe` owns its child `wsl.exe` pipe directly, the bridge
+/// stays alive indefinitely across `x86sim.exe start` exits (no `WSL_INTEROP` teardown).
+fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<String> {
+    if !command_needs_gpu_bridge(args) {
+        return None;
+    }
+    if std::env::var_os("A64_MTLVK_SOCKET").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    if std::env::var("MTLVK_DEVICE_ID")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("cpu"))
+    {
+        return None;
+    }
+    if std::env::var("DARWINKIT_HOST_MTLVK_EXE")
+        .ok()
+        .is_some_and(|v| v.trim() == "0")
+    {
+        return None;
+    }
+    let mtlvk_exe = auto_host_mtlvk_win_path()?;
+
+    // Fast path: reuse existing live host-GPU bridge socket (0ms wait on subsequent phones/runs).
+    let check_live = format!(
+        "test -S '{s}' && test -f '{p}' && kill -0 \"$(cat '{p}')\" 2>/dev/null",
+        s = HOST_GPU_GUEST_SOCK,
+        p = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid"),
+    );
+    if let Ok((0, _, _)) = run_wsl_capture(
+        &["-d", distro, "-u", "darwinkit", "--", "sh", "-c", &check_live],
+        Duration::from_secs(10),
+    ) {
+        return Some(HOST_GPU_GUEST_SOCK.to_string());
+    }
+
+    // Launch detached Windows `mtlvk.exe wsl-serve` owning its own persistent Hyper-V vmbus pipe.
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let log_dir = super::workstation::darwinkit_home().join("logs");
+    let _ = std::fs::create_dir_all(&log_dir);
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(log_dir.join("mtlvk-host.log"))
+        .ok();
+
+    let mut srv = Command::new(&mtlvk_exe);
+    srv.args([
+        "wsl-serve",
+        &wsl.to_string_lossy(),
+        distro,
+        HOST_GPU_GUEST_SOCK,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+    if let Some(f) = log_file {
+        srv.stderr(Stdio::from(f));
+    } else {
+        srv.stderr(Stdio::null());
+    }
+    if srv.spawn().is_err() {
+        return None;
+    }
+
+    // Wait up to 15s (handles cold Optimus dGPU D3cold wake; warm startup is ~0.3s).
+    let wait_cmd = format!(
+        "for i in $(seq 1 75); do [ -S '{s}' ] && [ -f '{g}' ] && exit 0; sleep 0.2; done; exit 1",
+        s = HOST_GPU_GUEST_SOCK,
+        g = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu"),
+    );
+    if let Ok((0, _, _)) = run_wsl_capture(
+        &["-d", distro, "-u", "darwinkit", "--", "sh", "-c", &wait_cmd],
+        Duration::from_secs(20),
+    ) {
+        return Some(HOST_GPU_GUEST_SOCK.to_string());
+    }
+    None
+}
+
+fn collect_forwarded_env(host_gpu_sock: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let force_direct = std::env::var("DARWINKIT_FORCE_DIRECT_VKMTL").as_deref() == Ok("1");
 
     for (k, v) in std::env::vars() {
         let forward = k.starts_with("X86SIM_")
@@ -416,7 +497,7 @@ fn collect_forwarded_env() -> Vec<String> {
         }
         // When routing Metal through the Windows host hardware GPU bridge, omit X86SIM_DIRECT_VKMTL
         // (unless explicitly forced) so backboardd and apps hit the host GPU instead of in-process CPU Lavapipe.
-        if k == "X86SIM_DIRECT_VKMTL" && resolved_host_exe.is_some() && !force_direct {
+        if k == "X86SIM_DIRECT_VKMTL" && host_gpu_sock.is_some() && !force_direct {
             continue;
         }
         // Keep guest ext4 paths for X86SIM_DATA/CACHE/SCRATCH/APPLESIM unless explicitly POSIX
@@ -429,8 +510,8 @@ fn collect_forwarded_env() -> Vec<String> {
         }
         out.push(format!("{k}={v}"));
     }
-    if let Some(host_exe) = resolved_host_exe {
-        out.push(format!("DARWINKIT_HOST_MTLVK_EXE={host_exe}"));
+    if let Some(sock) = host_gpu_sock {
+        out.push(format!("A64_MTLVK_SOCKET={sock}"));
     }
     out
 }
@@ -450,6 +531,8 @@ pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32
         );
     }
 
+    let host_gpu_sock = ensure_host_gpu_bridge(&wsl, &distro, args);
+
     let mut cmd = Command::new(&wsl);
     cmd.args(["-d", &distro, "-u", "darwinkit"]);
     if let Some(cd) = guest_cwd {
@@ -457,7 +540,7 @@ pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32
     }
     cmd.arg("--");
     cmd.arg("env");
-    for kv in collect_forwarded_env() {
+    for kv in collect_forwarded_env(host_gpu_sock.as_deref()) {
         cmd.arg(kv);
     }
     cmd.arg("/usr/local/bin/x86sim");

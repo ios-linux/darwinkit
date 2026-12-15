@@ -411,12 +411,91 @@ fn encode_vkmtl_frame(op: u32, seq: u64, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Serves multiplexed VKMTL connections over stdin/stdout for the WSL2 Hyper-V vmbus GPU bridge
-/// (`mtlvk.exe stdio-mux`). Prints a single JSON GPU identity banner line on stdout, then speaks
-/// binary `[conn_id:u32][kind:u32][len:u32][payload]` frames bidirectionally until stdin EOF.
+/// Serves multiplexed VKMTL connections over stdin/stdout (`mtlvk.exe stdio-mux`).
 pub fn serve_stdio_mux(
     device: Device,
     gpu: &crate::gpus::Gpu,
+    #[cfg(feature = "surface-diag")] surface_diag: bool,
+) -> Result<(), String> {
+    serve_mux_io(
+        device,
+        gpu,
+        io::stdin(),
+        io::stdout(),
+        #[cfg(feature = "surface-diag")]
+        surface_diag,
+    )
+}
+
+/// Detached Windows host GPU daemon for WSL2 (`mtlvk.exe wsl-serve <wsl_exe> <distro> <guest_sock>`).
+///
+/// Because Windows `mtlvk.exe` owns its child `wsl.exe` bridge process directly, the Hyper-V vmbus
+/// stdin/stdout pipe survives indefinitely after `x86sim.exe start` exits (no `WSL_INTEROP` teardown
+/// or Windows Firewall popups). Exits cleanly when the Linux `mtlvk stdio-bridge` ends on idle-exit,
+/// `x86sim stop`, or `wsl --terminate`.
+pub fn serve_wsl_bridge(
+    device: Device,
+    gpu: &crate::gpus::Gpu,
+    wsl_exe: &str,
+    distro: &str,
+    guest_sock: &str,
+    #[cfg(feature = "surface-diag")] surface_diag: bool,
+) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let guest_cmd = "B=/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk; \
+        [ -x \"$B\" ] || B=$(find /opt/darwinkit /var/lib/darwinkit/data -maxdepth 6 -name mtlvk -type f -executable 2>/dev/null | head -n 1); \
+        [ -n \"$B\" ] || { echo 'mtlvk: linux mtlvk binary not found in guest' >&2; exit 1; }; \
+        exec \"$B\" stdio-bridge \"$1\"";
+    let mut child = Command::new(wsl_exe)
+        .args([
+            "-d",
+            distro,
+            "-u",
+            "darwinkit",
+            "--",
+            "sh",
+            "-c",
+            guest_cmd,
+            "darwinkit-mtlvk-bridge",
+            guest_sock,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("spawn wsl bridge ({wsl_exe} -d {distro}): {e}"))?;
+
+    let child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "missing stdin pipe on wsl bridge child".to_string())?;
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "missing stdout pipe on wsl bridge child".to_string())?;
+
+    let res = serve_mux_io(
+        device,
+        gpu,
+        child_stdout,
+        child_stdin,
+        #[cfg(feature = "surface-diag")]
+        surface_diag,
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    res
+}
+
+fn serve_mux_io<R: Read, W: Write + Send + 'static>(
+    device: Device,
+    gpu: &crate::gpus::Gpu,
+    input: R,
+    mut output: W,
     #[cfg(feature = "surface-diag")] surface_diag: bool,
 ) -> Result<(), String> {
     let (dev_name, registry_id) = device_identity(&device);
@@ -430,12 +509,12 @@ pub fn serve_stdio_mux(
         crate::gpus::json_str(&gpu.pci()),
         registry_id
     );
-    {
-        let mut out = io::stdout().lock();
-        out.write_all(banner.as_bytes())
-            .map_err(|e| format!("write GPU banner: {e}"))?;
-        out.flush().map_err(|e| format!("flush GPU banner: {e}"))?;
-    }
+    output
+        .write_all(banner.as_bytes())
+        .map_err(|e| format!("write GPU banner: {e}"))?;
+    output
+        .flush()
+        .map_err(|e| format!("flush GPU banner: {e}"))?;
     eprintln!(
         "mtlvk (Windows stdio-mux): serving GPU {} ({}, {}, registryID {registry_id:#x})",
         dev_name, gpu.kind, gpu.driver
@@ -446,8 +525,7 @@ pub fn serve_stdio_mux(
     let _writer_thread = std::thread::Builder::new()
         .name("win-mux-tx".into())
         .spawn(move || {
-            let stdout = io::stdout();
-            let mut w = BufWriter::with_capacity(PIPE_BUF_CAP, stdout.lock());
+            let mut w = BufWriter::with_capacity(PIPE_BUF_CAP, output);
             while let Ok(first) = out_rx.recv() {
                 if write_mux_out(&mut w, &first).is_err() {
                     break;
@@ -476,8 +554,7 @@ pub fn serve_stdio_mux(
 
     let is_cpu = gpu.kind == "cpu";
     let mut conns: HashMap<u32, mpsc::SyncSender<Vec<u8>>> = HashMap::new();
-    let stdin = io::stdin();
-    let mut r = BufReader::with_capacity(PIPE_BUF_CAP, stdin.lock());
+    let mut r = BufReader::with_capacity(PIPE_BUF_CAP, input);
     let mut hdr = [0u8; 12];
     loop {
         if r.read_exact(&mut hdr).is_err() {

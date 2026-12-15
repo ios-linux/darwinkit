@@ -432,6 +432,17 @@ fn main() {
     #[cfg(feature = "surface-diag")]
     let surface_diag = std::env::var_os("MTLVK_SURFACE_DIAG").is_some_and(|v| v == "1");
     #[cfg(unix)]
+    if arg.as_deref() == Some("stdio-bridge") {
+        let sock_path = std::env::args()
+            .nth(2)
+            .unwrap_or_else(|| DEFAULT_SOCKET.to_string());
+        if let Err(e) = wsl_bridge::serve_stdio_bridge(&sock_path) {
+            eprintln!("mtlvk: stdio-bridge: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(unix)]
     if !matches!(arg.as_deref(), Some("selftest" | "selftest-compute")) {
         let sock_path = arg.clone().unwrap_or_else(|| DEFAULT_SOCKET.to_string());
         match wsl_bridge::try_serve(&sock_path) {
@@ -454,6 +465,26 @@ fn main() {
                 eprintln!("mtlvk: device {name} (registryID {registry:#x})");
                 if arg.as_deref() == Some("selftest") {
                     exit_with("mtlvk selftest", win_host::selftest(&device));
+                }
+                if arg.as_deref() == Some("wsl-serve") {
+                    let wsl_exe = std::env::args().nth(2).unwrap_or_else(|| r"C:\Program Files\WSL\wsl.exe".into());
+                    let distro = std::env::args().nth(3).unwrap_or_else(|| "darwinkit-runtime".into());
+                    let guest_sock = std::env::args().nth(4).unwrap_or_else(|| "/var/lib/darwinkit/data/var/mtlvk-host.sock".into());
+                    hang::start(device.clone());
+                    memstat::start(device.clone());
+                    if let Err(e) = win_host::serve_wsl_bridge(
+                        device,
+                        &gpu,
+                        &wsl_exe,
+                        &distro,
+                        &guest_sock,
+                        #[cfg(feature = "surface-diag")]
+                        surface_diag,
+                    ) {
+                        eprintln!("mtlvk: wsl-serve: {e}");
+                        std::process::exit(1);
+                    }
+                    return;
                 }
                 if arg.as_deref() == Some("stdio-mux") {
                     hang::start(device.clone());
@@ -480,8 +511,8 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("mtlvk (Windows): metal2vulkan-runtime floor check note: {e}");
-                if arg.as_deref() == Some("stdio-mux") {
-                    eprintln!("mtlvk: stdio-mux requires a Vulkan device above metal2vulkan-runtime's floor: {e}");
+                if matches!(arg.as_deref(), Some("stdio-mux" | "wsl-serve")) {
+                    eprintln!("mtlvk: {} requires a Vulkan device above metal2vulkan-runtime's floor: {e}", arg.as_deref().unwrap_or("stdio-mux"));
                     std::process::exit(1);
                 }
                 if arg.as_deref() == Some("selftest") {
