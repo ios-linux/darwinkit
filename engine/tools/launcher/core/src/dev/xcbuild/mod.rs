@@ -700,7 +700,10 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
     let mut g = gen::Gen::new(&b)?;
     steps::touch(&path::join(&g.out, "session"))?;
     let nf = g.write(&mut b, &order)?;
-    let Some(ninja) = super::shims::on_path("ninja").or_else(|| super::shims::on_path("samu")) else {
+    let Some(ninja) = find_ninja() else {
+        #[cfg(windows)]
+        return die("ninja.exe is not installed (install via `winget install Ninja-build.Ninja`, or install Visual Studio CMake tools)");
+        #[cfg(not(windows))]
         return die("ninja is not installed (Arch: pacman -S ninja; Debian/Ubuntu/Fedora: ninja-build)");
     };
     let jobs = a.jobs.clone().or_else(|| std::env::var("XCBUILD_JOBS").ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get()).clamp(1, 8).to_string());
@@ -720,6 +723,81 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
         println!("{}: {p}", if rt.kind == Kind::App { "app" } else { "product" });
     }
     Ok(0)
+}
+
+/// Locates `ninja` / `samu`, including well-known Windows installation paths (DARWINKIT_HOME,
+/// Visual Studio CMake Ninja via `vswhere.exe` or standard editions, WinGet, Scoop, Chocolatey).
+pub(crate) fn find_ninja() -> Option<String> {
+    if let Some(p) = super::shims::on_path("ninja").or_else(|| super::shims::on_path("samu")) {
+        return Some(p);
+    }
+    #[cfg(windows)]
+    {
+        let mut cands: Vec<std::path::PathBuf> = Vec::new();
+        let home = crate::platform::darwinkit_home();
+        cands.push(home.join("bin").join("ninja.exe"));
+        cands.push(home.join("toolchains").join("ninja").join("ninja.exe"));
+        cands.push(home.join("toolchains").join("bin").join("ninja.exe"));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            cands.push(
+                std::path::PathBuf::from(&local)
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links")
+                    .join("ninja.exe"),
+            );
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            cands.push(
+                std::path::PathBuf::from(&profile)
+                    .join("scoop")
+                    .join("shims")
+                    .join("ninja.exe"),
+            );
+        }
+        cands.push(std::path::PathBuf::from(r"C:\ProgramData\chocolatey\bin\ninja.exe"));
+
+        // Query Visual Studio CMake Ninja via vswhere.exe if present
+        let vswhere = std::path::Path::new(
+            r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe",
+        );
+        if vswhere.is_file() {
+            if let Ok(out) = Command::new(vswhere)
+                .args(["-latest", "-products", "*", "-property", "installationPath"])
+                .output()
+            {
+                if out.status.success() {
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        let root = line.trim();
+                        if !root.is_empty() {
+                            cands.push(
+                                std::path::Path::new(root)
+                                    .join(r"Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        for pf in [r"C:\Program Files\Microsoft Visual Studio", r"C:\Program Files (x86)\Microsoft Visual Studio"] {
+            for year in ["2026", "2022", "18"] {
+                for ed in ["BuildTools", "Community", "Professional", "Enterprise", "Preview"] {
+                    cands.push(
+                        std::path::Path::new(pf)
+                            .join(year)
+                            .join(ed)
+                            .join(r"Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe"),
+                    );
+                }
+            }
+        }
+        for c in cands {
+            if c.is_file() {
+                return Some(c.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
 }
 
 const USAGE: &str = "usage: x86sim tool xcbuild -workspace App.xcworkspace -scheme App [-configuration Debug] [-sdk iphonesimulator]

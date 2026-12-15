@@ -1,4 +1,8 @@
 //! One metalhostd connection: object table and the VKMTL request handlers.
+#[cfg(unix)]
+mod surface;
+#[cfg(windows)]
+#[path = "conn/surface_win.rs"]
 mod surface;
 use crate::proto::*;
 use metal2vulkan::bind::SamplerDescriptor;
@@ -22,10 +26,16 @@ use metal2vulkan_runtime::{
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+#[cfg(unix)]
 use std::io::{self, IoSlice, Write};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
+#[cfg(unix)]
 use std::ptr::NonNull;
+#[cfg(windows)]
+pub struct OwnedFd;
 use std::sync::{Arc, Mutex};
 
 type Res<T> = Result<T, String>;
@@ -411,6 +421,7 @@ fn own_buffer(device: &Device, len: u64) -> Res<Buffer> {
 }
 
 /// A MAP_SHARED mapping of a memfd from metalhostd.
+#[cfg_attr(windows, allow(dead_code))]
 struct Mapping {
     base: *mut u8,
     len: usize,
@@ -594,6 +605,7 @@ impl Knobs {
 
 impl Drop for Mapping {
     fn drop(&mut self) {
+        #[cfg(unix)]
         // SAFETY: our own mapping, unmapped once.
         unsafe { libc::munmap(self.base.cast(), self.len) };
     }
@@ -5807,6 +5819,7 @@ impl State {
     }
 }
 
+#[cfg(unix)]
 const PAGE: u64 = 4096;
 static DUMPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// x86Sim: smallest render target (in pixels) drawn in VRAM (MTLVK_VRAM_MIN_PIXELS, default 200,000: covers
@@ -6528,19 +6541,21 @@ impl State {
                 .max()
                 .unwrap_or(256)
                 .clamp(16, 4096) as u32;
+                #[cfg(unix)]
+                let caps = CAP_ALLOC_SURFACE
+                    | CAP_BROKER_SURFACE
+                    | CAP_SURFACE_PITCH
+                    | CAP_BROKER_SURFACE_FD
+                    | CAP_BROKER_SURFACE_RESET;
+                #[cfg(windows)]
+                let caps = 0u32;
                 w.u64(registry)
                     .u64(4 << 30)
                     .u64(metal2vulkan_runtime::MAX_BUFFER_LENGTH)
                     .u32(self.device.has_unified_memory() as u32)
                     .u32(name.len() as u32)
                     .bytes(name.as_bytes())
-                    .u32(
-                        CAP_ALLOC_SURFACE
-                            | CAP_BROKER_SURFACE
-                            | CAP_SURFACE_PITCH
-                            | CAP_BROKER_SURFACE_FD
-                            | CAP_BROKER_SURFACE_RESET,
-                    )
+                    .u32(caps)
                     .u32(linear_align);
                 Some(w.0)
             }
@@ -6991,6 +7006,16 @@ impl State {
     fn buf_new(&mut self, id: u64, length: u64, options: u64, off: u64, fd: Option<OwnedFd>, shared: bool) -> Res<bool> {
         self.sync.on_buf_new(id);
         let is_private = is_storage_mode_private(options);
+        #[cfg(windows)]
+        {
+            let _ = (off, fd, shared);
+            let b = own_buffer(&self.device, length)?;
+            self.objs.insert(id, Obj::Buf(b));
+            self.kinds.insert(id, (if is_private { Kind::BufOwn } else { Kind::BufCopy }, length));
+            return Ok(!is_private);
+        }
+        #[cfg(unix)]
+        {
         let Some(fd) = fd else {
             let b = own_buffer(&self.device, length)?;
             self.objs.insert(id, Obj::Buf(b));
@@ -7145,6 +7170,7 @@ impl State {
         } else {
             // a snapshot: metalhostd's pages are not these; it copies with BUF_WRITE/BUF_READ
             Ok(true)
+        }
         }
     }
 
@@ -12677,10 +12703,12 @@ struct Att {
     resolve: (Option<Texture>, u32, u32),
 }
 
+#[cfg(unix)]
 const RECV_BUF_CAP: usize = 64 * 1024;
 
 /// Returns whether a client->server VKMTL frame carries an `SCM_RIGHTS` fd in its wire contract.
-fn frame_expects_fd(op: u32, payload: &[u8]) -> bool {
+#[cfg(unix)]
+pub(crate) fn frame_expects_fd(op: u32, payload: &[u8]) -> bool {
     match op {
         BUF_NEW => payload.len() >= 36 && u32::from_le_bytes(payload[32..36].try_into().unwrap()) != 0,
         TEX_BIND_SURFACE => true,
@@ -12694,7 +12722,8 @@ fn frame_expects_fd(op: u32, payload: &[u8]) -> bool {
 /// single `recvmsg` span `[msg_start, msg_end)` (and always stops before a second `SCM_RIGHTS` skb). Recording
 /// each fd with its `[msg_start, msg_end)` span and matching it after reading `(op, payload)` binds every fd
 /// to its exact `BUF_NEW(has_fd!=0)` / `TEX_BIND_SURFACE` frame without breaking coalesced reads.
-struct RecvBuf {
+#[cfg(unix)]
+pub(crate) struct RecvBuf {
     fd: RawFd,
     buf: Vec<u8>,
     pos: usize,
@@ -12704,8 +12733,9 @@ struct RecvBuf {
     fds: VecDeque<(u64, u64, OwnedFd)>,
 }
 
+#[cfg(unix)]
 impl RecvBuf {
-    fn new(fd: RawFd) -> Self {
+    pub(crate) fn new(fd: RawFd) -> Self {
         Self { fd, buf: vec![0; RECV_BUF_CAP], pos: 0, len: 0, stream_pos: 0, stream_end: 0, fds: VecDeque::new() }
     }
 
@@ -12752,7 +12782,7 @@ impl RecvBuf {
         }
     }
 
-    fn read_exact(&mut self, mut dst: &mut [u8]) -> io::Result<()> {
+    pub(crate) fn read_exact(&mut self, mut dst: &mut [u8]) -> io::Result<()> {
         while !dst.is_empty() {
             let avail = self.len - self.pos;
             if avail > 0 {
@@ -12780,7 +12810,7 @@ impl RecvBuf {
     }
 
     /// Reads one 16-byte message header and returns `(hdr, hdr_start_offset)`.
-    fn recv_header(&mut self) -> io::Result<([u8; 16], u64)> {
+    pub(crate) fn recv_header(&mut self) -> io::Result<([u8; 16], u64)> {
         let hdr_start = self.stream_pos;
         let mut hdr = [0u8; 16];
         self.read_exact(&mut hdr)?;
@@ -12788,7 +12818,7 @@ impl RecvBuf {
     }
 
     /// Claims the `SCM_RIGHTS` fd belonging to the frame that started at `hdr_start`.
-    fn take_fd_for_frame(&mut self, hdr_start: u64, expects_fd: bool) -> Option<OwnedFd> {
+    pub(crate) fn take_fd_for_frame(&mut self, hdr_start: u64, expects_fd: bool) -> Option<OwnedFd> {
         while let Some(&(_, msg_end, _)) = self.fds.front() {
             if msg_end <= hdr_start {
                 self.fds.pop_front();
@@ -12819,7 +12849,8 @@ impl RecvBuf {
 }
 
 /// The client of a connection: its host pid and program (SO_PEERCRED), "?" where unknown
-fn peer_of(fd: std::os::fd::RawFd) -> String {
+#[cfg(unix)]
+pub(crate) fn peer_of(fd: std::os::fd::RawFd) -> String {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: fd is the connection's socket; cred and len are valid for the call
@@ -12835,8 +12866,10 @@ fn peer_of(fd: std::os::fd::RawFd) -> String {
 }
 
 // Keep ordinary command streams warm without pinning a connection's largest texture upload.
+#[cfg(unix)]
 const RETAIN_PAYLOAD: usize = 256 * 1024;
 
+#[cfg(unix)]
 fn payload_storage<'a>(cached: &'a mut Vec<u8>, temporary: &'a mut Vec<u8>, size: usize) -> &'a mut [u8] {
     if size > RETAIN_PAYLOAD {
         *temporary = vec![0; size];
@@ -12852,6 +12885,7 @@ fn payload_storage<'a>(cached: &'a mut Vec<u8>, temporary: &'a mut Vec<u8>, size
 }
 
 // Caller holds the connection writer across the complete frame, including short writes.
+#[cfg(unix)]
 fn write_frame(writer: &mut impl Write, op: u32, seq: u64, payload: &[u8]) -> io::Result<()> {
     let mut header = [0; 16];
     header[..4].copy_from_slice(&op.to_le_bytes());
@@ -12873,6 +12907,67 @@ fn write_frame(writer: &mut impl Write, op: u32, seq: u64, payload: &[u8]) -> io
     Ok(())
 }
 
+/// Serves one logical VKMTL connection over pre-framed message buffers (`[op:u32][size:u32][seq:u64][body]`),
+/// used by the Windows `mtlvk.exe stdio-mux` backend for WSL2 hardware GPU acceleration.
+#[allow(dead_code)]
+pub fn serve_channel(
+    n: usize,
+    device: Device,
+    is_cpu: bool,
+    peer: String,
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    out: Sink,
+    #[cfg(feature = "surface-diag")] surface_diag: bool,
+) {
+    let mut state = match State::new_for_gpu(device, out.clone(), is_cpu) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("mtlvk: conn{n}: {e}");
+            return;
+        }
+    };
+    state.conn = n;
+    state.peer = peer;
+    #[cfg(feature = "surface-diag")]
+    {
+        state.surface_diag = surface_diag.then(SurfaceDiag::default);
+    }
+    eprintln!("mtlvk: conn{n}: connected ({})", state.peer);
+    while let Ok(frame) = rx.recv() {
+        if frame.len() < 16 {
+            eprintln!("mtlvk: conn{n}: short mux frame ({})", frame.len());
+            break;
+        }
+        let op = u32::from_le_bytes(frame[0..4].try_into().unwrap());
+        let size = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+        let seq = u64::from_le_bytes(frame[8..16].try_into().unwrap());
+        if frame.len() < 16 + size {
+            eprintln!("mtlvk: conn{n}: truncated mux frame ({} < {})", frame.len(), 16 + size);
+            break;
+        }
+        let payload = &frame[16..16 + size];
+        if state.log {
+            eprintln!("mtlvk: conn{n}: op {op} size {size} seq {seq}");
+        }
+        let stats_req = STATS_REQ.load(std::sync::atomic::Ordering::Relaxed);
+        if stats_req != state.stats_seen {
+            state.stats_seen = stats_req;
+            state.print_stats();
+        }
+        if matches!(op, TEX_SURFACE_LAYOUT | TEX_BIND_SURFACE) && seq == 0 {
+            continue;
+        }
+        let reply = state.handle(op, payload, None);
+        if let Some(reply) = reply {
+            if seq != 0 {
+                out(op | REPLY, seq, &reply);
+            }
+        }
+    }
+    eprintln!("mtlvk: conn{n}: closed");
+}
+
+#[cfg(unix)]
 pub fn serve(
     n: usize,
     device: Device,
@@ -12947,6 +13042,7 @@ pub fn serve(
 }
 
 /// Exercises the handlers on this GPU the way metalhostd drives them, with a memfd as the app's memory.
+#[cfg(unix)]
 pub fn selftest(device: &Device) -> Res<()> {
     let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
     let tx = Mutex::new(tx);
@@ -13153,6 +13249,7 @@ pub fn selftest(device: &Device) -> Res<()> {
 
 /// Stage 4 on this GPU through the handlers: library, functions (with constants), pipelines, compute
 /// dispatches over memfd-imported buffers, setBytes, threadgroup memory, a buffer of GPU addresses.
+#[cfg(unix)]
 pub fn selftest_compute(device: &Device, metallib: &[u8]) -> Res<()> {
     let (tx, rx) = std::sync::mpsc::channel::<(u32, Vec<u8>)>();
     let tx = Mutex::new(tx);
@@ -13408,7 +13505,7 @@ pub fn selftest_compute(device: &Device, metallib: &[u8]) -> Res<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::io::Read;

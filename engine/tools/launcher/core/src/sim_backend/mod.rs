@@ -151,13 +151,7 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
                 std::thread::sleep(std::time::Duration::from_millis(1200));
                 let _ = crate::platform::win_desktop::open_workstation_window(&url_bg);
             });
-            return wsl2::run_x86sim(&[
-                "serve".to_string(),
-                "--bind".to_string(),
-                "127.0.0.1".to_string(),
-                "--port".to_string(),
-                port.to_string(),
-            ]);
+            return wsl2::run_x86sim(&open_serve_args(port));
         }
     }
     match select_backend() {
@@ -311,9 +305,25 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
     }
 }
 
+fn open_serve_args(port: u16) -> Vec<String> {
+    vec![
+        "serve".to_string(),
+        "--listen".to_string(),
+        format!("127.0.0.1:{port}"),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_serve_uses_listen_flag() {
+        assert_eq!(
+            open_serve_args(7380),
+            vec!["serve", "--listen", "127.0.0.1:7380"]
+        );
+    }
 
     #[test]
     fn converts_windows_paths_to_guest_mnt() {

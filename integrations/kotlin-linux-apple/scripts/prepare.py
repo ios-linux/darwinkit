@@ -45,6 +45,24 @@ def download_url(url: str, dest: Path) -> None:
     raise RuntimeError(f"Failed to download {url}: {last_err}")
 
 
+def _win_long_path(p: Path) -> str:
+    """Return an extended-length ``\\\\?\\`` path on Windows so >260-char `.knm` paths succeed even with LongPathsEnabled=0."""
+    s = os.path.abspath(str(p))
+    if os.name != "nt":
+        return s
+    if s.startswith("\\\\?\\"):
+        return s
+    if s.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + s[2:]
+    return "\\\\?\\" + s
+
+
+def _rmtree_safe(p: Path) -> None:
+    target = _win_long_path(p)
+    if os.path.exists(target):
+        shutil.rmtree(target)
+
+
 def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
     root_res = root.resolve()
     cand_res = candidate.resolve()
@@ -55,17 +73,27 @@ def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
 
 def extract_host_archive(archive: Path, dest_kn: Path) -> None:
     extract_tmp = dest_kn.parent / "_host_extract"
-    if extract_tmp.exists():
-        shutil.rmtree(extract_tmp)
-    extract_tmp.mkdir(parents=True, exist_ok=True)
+    _rmtree_safe(extract_tmp)
+    os.makedirs(_win_long_path(extract_tmp), exist_ok=True)
     if archive.name.endswith(".zip"):
         with zipfile.ZipFile(archive) as zf:
             for info in zf.infolist():
                 norm = info.filename.replace("\\", "/")
                 if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
                     raise RuntimeError(f"Unsafe absolute zip member: {info.filename!r}")
-                _ensure_within(extract_tmp, extract_tmp / norm, info.filename)
-            zf.extractall(extract_tmp)
+                dst = _ensure_within(extract_tmp, extract_tmp / norm, info.filename)
+                dst_lp = _win_long_path(dst)
+                if info.is_dir():
+                    os.makedirs(dst_lp, exist_ok=True)
+                else:
+                    os.makedirs(_win_long_path(dst.parent), exist_ok=True)
+                    with zf.open(info, "r") as src, open(dst_lp, "wb") as out:
+                        shutil.copyfileobj(src, out)
+                    # Preserve executable mode bits on POSIX hosts
+                    if os.name != "nt":
+                        mode = (info.external_attr >> 16) & 0o777
+                        if mode:
+                            os.chmod(dst_lp, mode)
     else:
         with tarfile.open(archive, "r:gz") as tf:
             if sys.version_info >= (3, 12):
@@ -77,10 +105,9 @@ def extract_host_archive(archive: Path, dest_kn: Path) -> None:
     roots = [p for p in extract_tmp.iterdir() if p.is_dir()]
     if len(roots) != 1:
         raise RuntimeError(f"Expected 1 top-level directory in {archive.name}, found {[r.name for r in roots]}")
-    if dest_kn.exists():
-        shutil.rmtree(dest_kn)
-    shutil.move(str(roots[0]), str(dest_kn))
-    shutil.rmtree(extract_tmp, ignore_errors=True)
+    _rmtree_safe(dest_kn)
+    shutil.move(_win_long_path(roots[0]), _win_long_path(dest_kn))
+    shutil.rmtree(_win_long_path(extract_tmp), ignore_errors=True)
 
 
 def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str) -> None:
@@ -102,11 +129,13 @@ def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str)
                 continue
             dst = dest_kn / rel
             _ensure_within(dest_root, dst, member.name)
+            dst_lp = _win_long_path(dst)
+            parent_lp = _win_long_path(dst.parent)
             if member.isdir():
-                dst.mkdir(parents=True, exist_ok=True)
+                os.makedirs(dst_lp, exist_ok=True)
             elif member.isfile():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                with tf.extractfile(member) as src, dst.open("wb") as out:
+                os.makedirs(parent_lp, exist_ok=True)
+                with tf.extractfile(member) as src, open(dst_lp, "wb") as out:
                     shutil.copyfileobj(src, out)
                 extracted += 1
             elif member.issym():
@@ -114,11 +143,11 @@ def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str)
                 if link_norm.startswith("/") or (len(link_norm) >= 2 and link_norm[1] == ":"):
                     continue
                 _ensure_within(dest_root, dst.parent / link_norm, f"{member.name} -> {member.linkname}")
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if dst.exists() or dst.is_symlink():
-                    dst.unlink()
+                os.makedirs(parent_lp, exist_ok=True)
+                if os.path.lexists(dst_lp):
+                    os.unlink(dst_lp)
                 try:
-                    os.symlink(member.linkname, dst)
+                    os.symlink(member.linkname, dst_lp)
                 except OSError:
                     pass
     if extracted == 0:

@@ -12,16 +12,16 @@
 //!        mtlvk --list-gpus   (every Vulkan device as JSON: name, type, driver, the id MTLVK_DEVICE_ID takes; gpus.rs)
 
 mod bufstate;
-#[cfg(unix)]
 mod conn;
 mod gpus;
 mod hang;
 mod memstat;
-#[cfg(unix)]
 mod proto;
 mod udmabuf;
 #[cfg(windows)]
 mod win_host;
+#[cfg(unix)]
+mod wsl_bridge;
 
 use metal2vulkan_runtime::Device;
 #[cfg(unix)]
@@ -96,8 +96,9 @@ fn llvmpipe_nice_for(gpu_kind: &str, env_val: Option<&str>) -> Option<i32> {
     }
 }
 
-/// Default `LP_NUM_THREADS` cap for llvmpipe on small (3–4 vCPU) runners so software-rasterizer
-/// worker threads leave 1 vCPU unpreempted for foreground app, compositor, and darlingserver IPC.
+/// Default `LP_NUM_THREADS` cap for llvmpipe so software-rasterizer worker threads leave CPU
+/// headroom for foreground app, compositor, and darlingserver IPC (3 vCPU -> 2, 4 vCPU -> 3,
+/// >4 vCPU -> 4 to prevent 16-thread contention on high-core laptops).
 /// Honors an explicit `LP_NUM_THREADS`; `MTLVK_LP_NUM_THREADS=0` disables auto-capping.
 fn llvmpipe_threads_for(ncpus: usize, lp_env: Option<&str>, mtlvk_env: Option<&str>) -> Option<usize> {
     if lp_env.is_some() {
@@ -106,7 +107,11 @@ fn llvmpipe_threads_for(ncpus: usize, lp_env: Option<&str>, mtlvk_env: Option<&s
     match mtlvk_env {
         Some("0") => None,
         Some(v) => v.parse::<usize>().ok().filter(|&n| n >= 1),
-        None => (3..=4).contains(&ncpus).then_some(ncpus - 1),
+        None => match ncpus {
+            3..=4 => Some(ncpus - 1),
+            n if n > 4 => Some(4),
+            _ => None,
+        },
     }
 }
 
@@ -200,10 +205,7 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
         eprintln!("mtlvk: VK_IMAGE_LAYOUT_GENERAL home/transfer layout enabled (MTLVK_GENERAL_LAYOUT or CPU device)");
     }
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
-    #[cfg(unix)]
     conn::grant_indices(&device)?;
-    #[cfg(windows)]
-    win_host::grant_indices(&device)?;
     Ok((device, gpu))
 }
 
@@ -429,6 +431,17 @@ fn main() {
     }
     #[cfg(feature = "surface-diag")]
     let surface_diag = std::env::var_os("MTLVK_SURFACE_DIAG").is_some_and(|v| v == "1");
+    #[cfg(unix)]
+    if !matches!(arg.as_deref(), Some("selftest" | "selftest-compute")) {
+        let sock_path = arg.clone().unwrap_or_else(|| DEFAULT_SOCKET.to_string());
+        match wsl_bridge::try_serve(&sock_path) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("mtlvk: Windows host GPU bridge error ({e}); falling back to local Linux Vulkan");
+            }
+        }
+    }
     let device_result = open_device_with(
         #[cfg(feature = "surface-diag")]
         surface_diag,
@@ -442,6 +455,20 @@ fn main() {
                 if arg.as_deref() == Some("selftest") {
                     exit_with("mtlvk selftest", win_host::selftest(&device));
                 }
+                if arg.as_deref() == Some("stdio-mux") {
+                    hang::start(device.clone());
+                    memstat::start(device.clone());
+                    if let Err(e) = win_host::serve_stdio_mux(
+                        device,
+                        &gpu,
+                        #[cfg(feature = "surface-diag")]
+                        surface_diag,
+                    ) {
+                        eprintln!("mtlvk: stdio-mux: {e}");
+                        std::process::exit(1);
+                    }
+                    return;
+                }
                 hang::start(device.clone());
                 memstat::start(device.clone());
                 let bind = arg.unwrap_or_else(|| "tcp:127.0.0.1:0".to_string());
@@ -453,6 +480,10 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("mtlvk (Windows): metal2vulkan-runtime floor check note: {e}");
+                if arg.as_deref() == Some("stdio-mux") {
+                    eprintln!("mtlvk: stdio-mux requires a Vulkan device above metal2vulkan-runtime's floor: {e}");
+                    std::process::exit(1);
+                }
                 if arg.as_deref() == Some("selftest") {
                     exit_with("mtlvk selftest (ash)", win_host::selftest_vulkan_ash());
                 }
@@ -606,7 +637,8 @@ mod main_tests {
         assert_eq!(llvmpipe_threads_for(4, None, None), Some(3));
         assert_eq!(llvmpipe_threads_for(3, None, None), Some(2));
         assert_eq!(llvmpipe_threads_for(2, None, None), None);
-        assert_eq!(llvmpipe_threads_for(8, None, None), None);
+        assert_eq!(llvmpipe_threads_for(8, None, None), Some(4));
+        assert_eq!(llvmpipe_threads_for(16, None, None), Some(4));
         assert_eq!(llvmpipe_threads_for(4, Some("4"), None), None);
         assert_eq!(llvmpipe_threads_for(4, None, Some("0")), None);
         assert_eq!(llvmpipe_threads_for(4, None, Some("2")), Some(2));

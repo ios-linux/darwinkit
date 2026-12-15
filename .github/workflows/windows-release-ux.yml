@@ -8,24 +8,34 @@ on:
     branches: [main]
     paths:
       - 'engine/build/release/win-bundle.py'
+      - 'engine/build/release/simrootfs.sh'
       - 'engine/linux/mtlvk/**'
       - 'engine/tools/launcher/**'
       - 'engine/tools/dev/actool/**'
       - 'engine/xtool/**'
+      - 'integrations/kotlin-linux-apple/scripts/prepare.py'
+      - 'actions/setup-toolchain/action.yml'
       - 'scripts/install.ps1'
       - 'scripts/fetch-macos-sdk.py'
+      - 'scripts/setup-macos-swift.py'
+      - 'scripts/bench-windows-simfb.py'
       - 'packaging/**'
       - '.github/workflows/windows-release-ux.yml'
   pull_request:
     branches: [main]
     paths:
       - 'engine/build/release/win-bundle.py'
+      - 'engine/build/release/simrootfs.sh'
       - 'engine/linux/mtlvk/**'
       - 'engine/tools/launcher/**'
       - 'engine/tools/dev/actool/**'
       - 'engine/xtool/**'
+      - 'integrations/kotlin-linux-apple/scripts/prepare.py'
+      - 'actions/setup-toolchain/action.yml'
       - 'scripts/install.ps1'
       - 'scripts/fetch-macos-sdk.py'
+      - 'scripts/setup-macos-swift.py'
+      - 'scripts/bench-windows-simfb.py'
       - 'packaging/**'
       - '.github/workflows/windows-release-ux.yml'
   workflow_dispatch:
@@ -85,7 +95,10 @@ jobs:
             cmake clang libvulkan-dev pkg-config nasm >/dev/null
           export DARWINKIT_VERSION="1.1.1-linux-ux"
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::xcrun
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::pbxproj
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib devapp::tests::validate_simulator_bundle
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib sim_backend
+          cargo test --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk -- --skip gpu
           cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
           cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
 
@@ -222,7 +235,11 @@ jobs:
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::xcrun
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::pbxproj
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib sim_backend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/shim/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -434,6 +451,44 @@ jobs:
           print("[PASS #9/P5] fetch-macos-sdk relocatable symlink materialization under Dev Mode OFF")
           '@ | Set-Content -Encoding utf8 $pyRelocScript
 
+          # Issue #19: copy prepare.py & verify >260-char zip extraction under LongPathsEnabled=0
+          Copy-Item integrations/kotlin-linux-apple/scripts/prepare.py (Join-Path $shared 'prepare.py') -Force
+          $pyLongPathScript = Join-Path $shared 'test_kmp_longpath.py'
+          @'
+          import importlib.util, os, sys, tempfile, zipfile
+          from pathlib import Path
+
+          shared = Path(sys.argv[1])
+          # Stub compile.fetch_maven so prepare.py imports standalone in the Standard User gate
+          import types
+          cmod = types.ModuleType("compile")
+          cmod.fetch_maven = lambda *a, **k: None
+          sys.modules["compile"] = cmod
+          spec = importlib.util.spec_from_file_location("kmp_prepare", shared / "prepare.py")
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+
+          with tempfile.TemporaryDirectory() as td:
+              td_p = Path(td)
+              zpath = td_p / "kn-host.zip"
+              deep_rel = (
+                  "kotlin-native-prebuilt/klib/common/stdlib/default/linkdata/"
+                  + "package_org.jetbrains.kotlin.native.internal.test.longpath/"
+                  + ("segment_0123456789abcdef_" * 6)
+                  + "00_very_long_metadata_entry.knm"
+              )
+              with zipfile.ZipFile(zpath, "w") as zf:
+                  zf.writestr(deep_rel, b"kmp-long-path-ok")
+              dest = td_p / "kn"
+              mod.extract_host_archive(zpath, dest)
+              extracted = dest / deep_rel.split("/", 1)[1]
+              assert len(str(extracted)) > 260, f"expected >260 char path, got {len(str(extracted))}"
+              data = open(mod._win_long_path(extracted), "rb").read()
+              assert data == b"kmp-long-path-ok"
+              mod._rmtree_safe(dest)
+          print("[PASS #19] KMP >260-char zip extraction via \\\\?\\ prefix verified under Standard User")
+          '@ | Set-Content -Encoding utf8 $pyLongPathScript
+
           $testScript = Join-Path $shared 'run-realpc.ps1'
           @'
           param([string]$SharedDir, [string]$PyExe)
@@ -610,6 +665,22 @@ jobs:
           # 9. Issue #9 / P5: fetch-macos-sdk.py relocatable copy under Dev Mode OFF (no dangling junction after rename)
           & $PyExe (Join-Path $SharedDir 'test_sdk_reloc.py') $SharedDir
           if ($LASTEXITCODE -ne 0) { throw "REGRESSION #9: fetch-macos-sdk relocatable materialization failed" }
+
+          # 9b. Issue #19: KMP >260-char zip extraction under LongPathsEnabled=0
+          & $PyExe (Join-Path $SharedDir 'test_kmp_longpath.py') $SharedDir
+          if ($LASTEXITCODE -ne 0) { throw "REGRESSION #19: KMP >260-char extraction failed" }
+
+          # 9c. Issue #20 / #25: doctor reports host_tools.ninja field; mtlvk stdio-mux fails fast cleanly without floor GPU
+          if (-not ($doc.host_tools.PSObject.Properties.Name -contains 'ninja')) {
+            throw "REGRESSION #20: doctor --json missing host_tools.ninja field"
+          }
+          $tMux = Get-Date
+          $muxRes = Invoke-Capture $mt @('stdio-mux')
+          $muxSec = ((Get-Date) - $tMux).TotalSeconds
+          if ($muxSec -gt 15) {
+            throw "REGRESSION #25: mtlvk stdio-mux hung (${muxSec}s)"
+          }
+          Write-Host "[PASS #20/#25] doctor host_tools.ninja present; mtlvk stdio-mux exited cleanly in $([math]::Round($muxSec,2))s (rc=$($muxRes.Code))"
 
           # 10. Issue P6: darwinkit self-update + darwinkit uninstall self-cleanup + Registry PATH removal
           & $dk self-update --bundle-zip $zip --sha256sums $sums

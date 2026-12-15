@@ -104,7 +104,20 @@ fn check_ntfs_case_sensitivity(dir: &Path) -> bool {
     out.is_ok_and(|o| o.status.success())
 }
 
-fn probe_vulkan_adapters(home: &Path) -> (bool, Vec<serde_json::Value>) {
+pub(crate) fn find_mtlvk_exe(home: &Path) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("mtlvk.exe");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    let staged = home.join("bin").join("mtlvk.exe");
+    staged.is_file().then_some(staged)
+}
+
+pub(crate) fn probe_vulkan_adapters(home: &Path) -> (bool, Vec<serde_json::Value>) {
     let mut cands = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -344,6 +357,27 @@ fn check_posix_root_ready() -> bool {
     find_in_path(&["bash.exe"]).is_some()
 }
 
+fn find_clang_exe(home: &Path) -> Option<PathBuf> {
+    if let Some(p) = find_in_path(&["clang.exe"]) {
+        return Some(p);
+    }
+    for cand in [
+        home.join("toolchains").join("llvm").join("bin").join("clang.exe"),
+        home.join("toolchains")
+            .join("llvm")
+            .join("PFiles64")
+            .join("LLVM")
+            .join("bin")
+            .join("clang.exe"),
+        PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe"),
+    ] {
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    None
+}
+
 /// Runs `darwinkit doctor [--json]` with zero UAC elevation and zero `.wslconfig` mutation.
 pub fn run_doctor(args: &[String]) -> Result<i32> {
     let mut as_json = false;
@@ -391,10 +425,8 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     let audio_devs = crate::platform::win_desktop::audio_output_devices();
     let edge_ok = crate::platform::win_desktop::find_edge_exe().is_some();
     let git_exe = find_in_path(&["git.exe"]);
-    let clang_exe = find_in_path(&["clang.exe"]).or_else(|| {
-        let p = PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe");
-        p.is_file().then_some(p)
-    });
+    let clang_exe = find_clang_exe(&home);
+    let ninja_exe = crate::dev::xcbuild::find_ninja().map(PathBuf::from);
     let swift_exe = find_in_path(&["swiftc.exe"]);
     let java_exe = find_in_path(&["java.exe"]);
     let rcodesign_exe = bundled_tool_path(&home, &["rcodesign.exe", "bin/rcodesign.exe"])
@@ -456,6 +488,7 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
         "host_tools": {
             "git": git_exe.as_ref().map(|p| p.display().to_string()),
             "clang": clang_exe.as_ref().map(|p| p.display().to_string()),
+            "ninja": ninja_exe.as_ref().map(|p| p.display().to_string()),
             "swiftc": swift_exe.as_ref().map(|p| p.display().to_string()),
             "java": java_exe.as_ref().map(|p| p.display().to_string()),
         },
@@ -494,7 +527,14 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
             }
         }
         if let Some(kp) = &kernel_probe {
-            println!("  Guest kernel      : {kp}");
+            let fallback_note = if kp.get("pagemap_scan").and_then(|v| v.as_bool()) == Some(false)
+                || kp.get("procmap_query").and_then(|v| v.as_bool()) == Some(false)
+            {
+                " (stock WSL2 fallback OK — no custom kernel required)"
+            } else {
+                ""
+            };
+            println!("  Guest kernel      : {kp}{fallback_note}");
         }
         println!(
             "  Vulkan GPU        : hardware_gpu={}, adapters={}, lavapipe_staged={}",
@@ -590,10 +630,7 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
 
     println!("darwinkit setup -> {}", home.display());
     if want_macos {
-        let clang = find_in_path(&["clang.exe"]).or_else(|| {
-            let p = PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe");
-            p.is_file().then_some(p)
-        });
+        let clang = find_clang_exe(&home);
         if let Some(p) = clang {
             println!("  [macos] clang: {}", p.display());
         } else {
@@ -608,6 +645,12 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
         } else {
             println!("  [ios]   swiftc: MISSING (install Swift for Windows from https://www.swift.org/install/windows/)");
             missing.push("swiftc (Swift for Windows)".to_string());
+        }
+        if let Some(ninja) = crate::dev::xcbuild::find_ninja() {
+            println!("  [ios]   ninja: {ninja}");
+        } else {
+            println!("  [ios]   ninja: MISSING (install via `winget install Ninja-build.Ninja`, or Visual Studio CMake tools)");
+            missing.push("ninja (Ninja-build.Ninja)".to_string());
         }
         if check_posix_root_ready() {
             match crate::platform::ensure_posix_root(&crate::dev::tools::exe()) {

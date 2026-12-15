@@ -313,16 +313,21 @@ pub fn list() -> Result<(), String> {
 /// `<socket>.gpu` (mtlvk.sock -> mtlvk.gpu): the device this mtlvk serves on and what it was asked for, so a boot or
 /// the launcher shares it only with phones that want the same GPU
 pub fn record(sock: &str, g: &Gpu) {
+    record_raw(sock, &g.id(), &g.uuid, &g.pci(), &g.name, g.kind, &g.driver);
+}
+
+/// Writes `<socket>.gpu` from raw GPU identity fields (used by both local Vulkan and the WSL2 host GPU bridge).
+pub fn record_raw(sock: &str, id: &str, uuid: &str, pci: &str, name: &str, kind: &str, driver: &str) {
     let path = std::path::Path::new(sock).with_extension("gpu");
     let body = format!(
         "{{\"want\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"name\":{},\"type\":{},\"driver\":{},\"pid\":{}}}\n",
         json_str(&want()),
-        json_str(&g.id()),
-        json_str(&g.uuid),
-        json_str(&g.pci()),
-        json_str(&g.name),
-        json_str(g.kind),
-        json_str(&g.driver),
+        json_str(id),
+        json_str(uuid),
+        json_str(pci),
+        json_str(name),
+        json_str(kind),
+        json_str(driver),
         std::process::id()
     );
     let tmp = path.with_extension("gpu.tmp");

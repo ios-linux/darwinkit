@@ -751,6 +751,87 @@ struct SDKBuilder {
         let attrs = winPath.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
         return attrs != INVALID_FILE_ATTRIBUTES && (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0
     }
+
+    /// Reads an NTFS symlink or mount-point target using `CreateFileW(dwDesiredAccess=0,
+    /// FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)` + `FSCTL_GET_REPARSE_POINT`.
+    /// This avoids `WinError 5 (ACCESS_DENIED)` raised by Swift Foundation when `bsdtar` extracts
+    /// POSIX directory symlinks as file-typed NTFS reparse points before their target directories exist.
+    private static func readWindowsReparseTarget(_ url: URL) -> String? {
+        let winPath = url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? Self.normalizeWinPath(url.path)
+        let handle = winPath.withCString(encodedAs: UTF16.self) { ptr in
+            CreateFileW(
+                ptr,
+                0,
+                DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE),
+                nil,
+                DWORD(OPEN_EXISTING),
+                DWORD(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS),
+                nil
+            )
+        }
+        guard handle != INVALID_HANDLE_VALUE else { return nil }
+        defer { CloseHandle(handle) }
+
+        let bufSize = 16 * 1024
+        var buf = [UInt8](repeating: 0, count: bufSize)
+        var bytesReturned: DWORD = 0
+        let ok = buf.withUnsafeMutableBytes { raw -> Bool in
+            guard let base = raw.baseAddress else { return false }
+            return DeviceIoControl(
+                handle,
+                DWORD(FSCTL_GET_REPARSE_POINT),
+                nil,
+                0,
+                base,
+                DWORD(bufSize),
+                &bytesReturned,
+                nil
+            ) != 0
+        }
+        guard ok, bytesReturned >= 16 else { return nil }
+
+        func readU32(_ off: Int) -> UInt32 {
+            UInt32(buf[off]) | (UInt32(buf[off + 1]) << 8) | (UInt32(buf[off + 2]) << 16) | (UInt32(buf[off + 3]) << 24)
+        }
+        func readU16(_ off: Int) -> UInt16 {
+            UInt16(buf[off]) | (UInt16(buf[off + 1]) << 8)
+        }
+
+        let tag = readU32(0)
+        // IO_REPARSE_TAG_SYMLINK = 0xA000000C (PathBuffer starts at byte 20)
+        // IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003 (PathBuffer starts at byte 16)
+        let pathBufStart: Int
+        if tag == 0xA000_000C {
+            pathBufStart = 20
+        } else if tag == 0xA000_0003 {
+            pathBufStart = 16
+        } else {
+            return nil
+        }
+        let subOff = Int(readU16(8))
+        let subLen = Int(readU16(10))
+        let prtOff = Int(readU16(12))
+        let prtLen = Int(readU16(14))
+
+        let useOff = prtLen > 0 ? prtOff : subOff
+        let useLen = prtLen > 0 ? prtLen : subLen
+        let start = pathBufStart + useOff
+        let end = start + useLen
+        guard useLen > 0, useLen % 2 == 0, end <= Int(bytesReturned) else { return nil }
+
+        var units = [UInt16]()
+        units.reserveCapacity(useLen / 2)
+        var idx = start
+        while idx < end {
+            units.append(readU16(idx))
+            idx += 2
+        }
+        var target = String(decoding: units, as: UTF16.self)
+        if target.hasPrefix("\\??\\") {
+            target = String(target.dropFirst(4))
+        }
+        return target.isEmpty ? nil : target
+    }
     #endif
 
     private static let expectedXcodeChildren = ["Info.plist", "version.plist", "Developer"]
@@ -839,6 +920,7 @@ struct SDKBuilder {
         var toDoDirs: [String] = ["Contents/Developer"]
         var count = 0
         #if os(Windows)
+        d.out.print("[Tip] On Windows, adding a Defender exclusion (`Add-MpPreference -ExclusionPath '\(output.path)'`) speeds up SDK installation 2-3x.")
         var pendingSymlinks: [(src: URL, dst: URL, target: String)] = []
         #endif
         while let next = toDoDirs.popLast() {
@@ -868,10 +950,14 @@ struct SDKBuilder {
 
                 #if os(Windows)
                 if Self.isWindowsReparsePoint(child) {
-                    if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: child.path) {
+                    if let target = Self.readWindowsReparseTarget(child)
+                        ?? (try? FileManager.default.destinationOfSymbolicLink(atPath: child.path))
+                    {
                         pendingSymlinks.append((src: child, dst: dest, target: target))
                         continue
                     }
+                    // Unreadable reparse point: never fall through to copyItem (which throws WinError 5).
+                    continue
                 }
                 let childIsDir = Self.isWindowsDirectory(child)
                 #else
@@ -892,18 +978,21 @@ struct SDKBuilder {
         }
 
         #if os(Windows)
-        // Create deferred symlinks in two passes after all real directories exist so Windows
-        // directory symlinks receive SYMBOLIC_LINK_FLAG_DIRECTORY cleanly (including chained links
-        // such as Headers -> Versions/Current/Headers where Current -> A).
+        // Create deferred symlinks across up to 4 passes after all real directories exist so Windows
+        // directory symlinks receive SYMBOLIC_LINK_FLAG_DIRECTORY cleanly (including multi-hop chains
+        // such as Headers -> Versions/Current/Headers where Current -> A, and bsdtar-extracted file-typed
+        // directory symlinks whose source attribute lacked FILE_ATTRIBUTE_DIRECTORY).
         var remaining = pendingSymlinks
-        for pass in 0..<2 {
+        let maxPasses = 4
+        for pass in 0..<maxPasses {
             var nextPass: [(src: URL, dst: URL, target: String)] = []
             for item in remaining {
                 let normTarget = item.target.replacingOccurrences(of: "\\", with: "/")
-                let resolvedInDest = item.dst.deletingLastPathComponent().appendingPathComponent(normTarget)
-                let resolvedInSrc = item.src.deletingLastPathComponent().appendingPathComponent(normTarget)
+                let resolvedInDest = item.dst.deletingLastPathComponent().appendingPathComponent(normTarget).standardizedFileURL
+                let resolvedInSrc = item.src.deletingLastPathComponent().appendingPathComponent(normTarget).standardizedFileURL
                 let destExists = FileManager.default.fileExists(atPath: resolvedInDest.path)
-                if pass == 0 && !destExists {
+                    || Self.isWindowsReparsePoint(resolvedInDest)
+                if pass + 1 < maxPasses && !destExists {
                     nextPass.append(item)
                     continue
                 }

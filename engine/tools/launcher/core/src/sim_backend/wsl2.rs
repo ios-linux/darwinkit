@@ -367,15 +367,53 @@ pub fn kernel_probe_json() -> Result<String> {
     Ok(out.trim().to_string())
 }
 
+/// Auto-detects the native Windows `mtlvk.exe` guest `/mnt/<drive>/...` path once per process
+/// when a usable hardware Vulkan GPU (discrete/integrated) is present on the Windows host.
+fn auto_host_mtlvk_guest_path() -> Option<String> {
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let home = crate::platform::darwinkit_home();
+            let exe = super::workstation::find_mtlvk_exe(&home)?;
+            let (has_hw_vulkan, _) = super::workstation::probe_vulkan_adapters(&home);
+            if !has_hw_vulkan {
+                return None;
+            }
+            let guest = win_to_guest_path(&exe.to_string_lossy());
+            guest.starts_with("/mnt/").then_some(guest)
+        })
+        .clone()
+}
+
 fn collect_forwarded_env() -> Vec<String> {
     let mut out = Vec::new();
+    let explicit_host_exe = std::env::var("DARWINKIT_HOST_MTLVK_EXE").ok();
+    let want_cpu = std::env::var("MTLVK_DEVICE_ID")
+        .ok()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("cpu"));
+    let force_direct = std::env::var("DARWINKIT_FORCE_DIRECT_VKMTL").as_deref() == Ok("1");
+
+    let resolved_host_exe: Option<String> = match explicit_host_exe.as_deref().map(str::trim) {
+        Some("0") => None,
+        Some(v) if !v.is_empty() => Some(win_to_guest_path(v)),
+        _ if !want_cpu => auto_host_mtlvk_guest_path(),
+        _ => None,
+    };
+
     for (k, v) in std::env::vars() {
         let forward = k.starts_with("X86SIM_")
             || k.starts_with("A64_")
             || k.starts_with("MTLVK_")
             || k == "LP_NUM_THREADS"
+            || k == "DSERVER_INLINE"
+            || k == "DARWINKIT_FORCE_DIRECT_VKMTL"
             || k == "SECS";
         if !forward || v.is_empty() {
+            continue;
+        }
+        // When routing Metal through the Windows host hardware GPU bridge, omit X86SIM_DIRECT_VKMTL
+        // (unless explicitly forced) so backboardd and apps hit the host GPU instead of in-process CPU Lavapipe.
+        if k == "X86SIM_DIRECT_VKMTL" && resolved_host_exe.is_some() && !force_direct {
             continue;
         }
         // Keep guest ext4 paths for X86SIM_DATA/CACHE/SCRATCH/APPLESIM unless explicitly POSIX
@@ -387,6 +425,9 @@ fn collect_forwarded_env() -> Vec<String> {
             continue;
         }
         out.push(format!("{k}={v}"));
+    }
+    if let Some(host_exe) = resolved_host_exe {
+        out.push(format!("DARWINKIT_HOST_MTLVK_EXE={host_exe}"));
     }
     out
 }
