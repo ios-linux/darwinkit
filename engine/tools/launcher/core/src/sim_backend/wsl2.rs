@@ -418,17 +418,30 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
     }
     let mtlvk_exe = auto_host_mtlvk_win_path()?;
 
-    // Fast path: reuse existing live host-GPU bridge socket (0ms wait on subsequent phones/runs).
-    let check_live = format!(
-        "test -S '{s}' && test -f '{p}' && kill -0 \"$(cat '{p}')\" 2>/dev/null",
-        s = HOST_GPU_GUEST_SOCK,
-        p = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid"),
-    );
+    // Fast path: reuse existing live host-GPU bridge socket (zero `sh -c` quoting).
+    let pid_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid");
     if let Ok((0, _, _)) = run_wsl_capture(
-        &["-d", distro, "-u", "darwinkit", "--", "sh", "-c", &check_live],
-        Duration::from_secs(10),
+        &["-d", distro, "-u", "darwinkit", "--", "test", "-S", HOST_GPU_GUEST_SOCK],
+        Duration::from_secs(5),
     ) {
-        return Some(HOST_GPU_GUEST_SOCK.to_string());
+        if let Ok((0, pid_out, _)) = run_wsl_capture(
+            &["-d", distro, "-u", "darwinkit", "--", "cat", &pid_file],
+            Duration::from_secs(5),
+        ) {
+            let pid = pid_out.trim();
+            if !pid.is_empty()
+                && pid.bytes().all(|b| b.is_ascii_digit())
+                && matches!(
+                    run_wsl_capture(
+                        &["-d", distro, "-u", "darwinkit", "--", "kill", "-0", pid],
+                        Duration::from_secs(5),
+                    ),
+                    Ok((0, _, _))
+                )
+            {
+                return Some(HOST_GPU_GUEST_SOCK.to_string());
+            }
+        }
     }
 
     // Launch detached Windows `mtlvk.exe wsl-serve` owning its own persistent Hyper-V vmbus pipe.
@@ -465,17 +478,22 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
         return None;
     }
 
-    // Wait up to 15s (handles cold Optimus dGPU D3cold wake; warm startup is ~0.3s).
-    let wait_cmd = format!(
-        "for i in $(seq 1 75); do [ -S '{s}' ] && [ -f '{g}' ] && exit 0; sleep 0.2; done; exit 1",
-        s = HOST_GPU_GUEST_SOCK,
-        g = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu"),
-    );
-    if let Ok((0, _, _)) = run_wsl_capture(
-        &["-d", distro, "-u", "darwinkit", "--", "sh", "-c", &wait_cmd],
-        Duration::from_secs(20),
-    ) {
-        return Some(HOST_GPU_GUEST_SOCK.to_string());
+    // Poll directly with `test -S` up to 15s (zero `sh -c` quoting; handles cold Optimus dGPU wake).
+    let gpu_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        if let Ok((0, _, _)) = run_wsl_capture(
+            &["-d", distro, "-u", "darwinkit", "--", "test", "-S", HOST_GPU_GUEST_SOCK],
+            Duration::from_secs(5),
+        ) {
+            if let Ok((0, _, _)) = run_wsl_capture(
+                &["-d", distro, "-u", "darwinkit", "--", "test", "-f", &gpu_file],
+                Duration::from_secs(5),
+            ) {
+                return Some(HOST_GPU_GUEST_SOCK.to_string());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
     None
 }
