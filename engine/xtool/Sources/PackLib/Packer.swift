@@ -105,14 +105,14 @@ public struct Packer: Sendable {
         let binPath: String
         switch buildSettings.buildSystem {
         case .swiftPM:
-            let exact = "\(buildSettings.triple)/\(buildSettings.configuration.rawValue)"
             let normalized = "\(BuildSettings.normalizeSwiftSDKTriple(buildSettings.triple))/\(buildSettings.configuration.rawValue)"
-            if FileManager.default.fileExists(atPath: ".build/\(exact)") {
-                binPath = exact
-            } else if FileManager.default.fileExists(atPath: ".build/\(normalized)") {
+            let exact = "\(buildSettings.triple)/\(buildSettings.configuration.rawValue)"
+            if FileManager.default.fileExists(atPath: ".build/\(normalized)") {
                 binPath = normalized
-            } else {
+            } else if FileManager.default.fileExists(atPath: ".build/\(exact)") {
                 binPath = exact
+            } else {
+                binPath = normalized
             }
         case .swiftBuild:
             binPath = Packer.swiftBuildProductsPath(

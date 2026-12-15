@@ -711,18 +711,29 @@ struct SDKBuilder {
             }
         }
         if ok { return }
+        let symErr = GetLastError()
         // Non-Developer-Mode fallback: use relocatable copy for both directories and files
         // (avoiding NTFS junctions whose embedded absolute paths dangle after moving the SDK).
-        let resolved = parentDir.appendingPathComponent(target.replacingOccurrences(of: "\\", with: "/")).standardizedFileURL
+        let targetChars = Array(target)
+        let isAbsTarget = target.hasPrefix("/") || target.hasPrefix("\\")
+            || (targetChars.count >= 2 && targetChars[0].isASCII && targetChars[0].isLetter && targetChars[1] == ":")
+        let resolved: URL = isAbsTarget
+            ? URL(fileURLWithPath: target).standardizedFileURL
+            : parentDir.appendingPathComponent(target.replacingOccurrences(of: "\\", with: "/")).standardizedFileURL
         if fm.fileExists(atPath: resolved.path) {
-            let dstURL = URL(fileURLWithPath: winLink)
-            if fm.fileExists(atPath: dstURL.path) {
+            let dstURL = URL(fileURLWithPath: winLink).standardizedFileURL
+            let normDst = Self.normalizeWinPath(dstURL.path).lowercased()
+            let normRes = Self.normalizeWinPath(resolved.path).lowercased()
+            // Guard against self-referential or ancestor/descendant directory copy cycles
+            if normDst != normRes
+                && !normRes.hasPrefix(normDst + "\\")
+                && !normDst.hasPrefix(normRes + "\\") {
                 try? fm.removeItem(at: dstURL)
+                try fm.copyItem(at: resolved, to: dstURL)
+                return
             }
-            try fm.copyItem(at: resolved, to: dstURL)
-            return
         }
-        throw Console.Error("Failed to create Windows symlink \(winLink) -> \(winTarget) (Win32 error \(GetLastError()))")
+        throw Console.Error("Failed to create Windows symlink \(winLink) -> \(winTarget) (Win32 error \(symErr))")
         #else
         try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: target)
         #endif

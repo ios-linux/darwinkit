@@ -327,9 +327,20 @@ jobs:
               if (-not (Test-Path $dst)) { Copy-Item $_.FullName $dst }
             }
           }
-          foreach ($crtDll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
-            $sysDll = Join-Path 'C:\Windows\System32' $crtDll
-            if (Test-Path $sysDll) { Copy-Item $sysDll (Join-Path $xtoolStage $crtDll) -Force }
+          $crtSrcDir = 'C:\Windows\System32'
+          $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vsWhere) {
+            $vsRoot = (& $vsWhere -latest -products * -property installationPath) | Select-Object -First 1
+            if ($vsRoot) {
+              $redistCand = Get-ChildItem -Path (Join-Path $vsRoot 'VC\Redist\MSVC') -Recurse -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -like '*\x64\*' } | Sort-Object FullName -Descending | Select-Object -First 1
+              if ($redistCand) { $crtSrcDir = $redistCand.FullName }
+            }
+          }
+          foreach ($crtDll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll')) {
+            $srcDll = Join-Path $crtSrcDir $crtDll
+            if (-not (Test-Path $srcDll)) { $srcDll = Join-Path 'C:\Windows\System32' $crtDll }
+            if (Test-Path $srcDll) { Copy-Item $srcDll (Join-Path $xtoolStage $crtDll) -Force }
           }
 
       - uses: actions/cache/save@v4
@@ -440,6 +451,17 @@ jobs:
           @'
           param([string]$SharedDir, [string]$PyExe)
           $ErrorActionPreference = 'Stop'
+          # Helper for PS 5.1: avoids NativeCommandError aborting before $LASTEXITCODE on `2>&1`
+          function Invoke-Capture([string]$Exe, [string[]]$CmdArgs) {
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+              $text = (& $Exe @CmdArgs 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+              return [pscustomobject]@{ Code = $LASTEXITCODE; Output = $text }
+            } finally {
+              $ErrorActionPreference = $prev
+            }
+          }
           # Strip CI & dev tools from PATH to mirror a stock Windows PC + Git for Windows
           Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
           Remove-Item Env:RUNNER_TEMP -ErrorAction SilentlyContinue
@@ -485,13 +507,19 @@ jobs:
             @('doctor', '--help'),
             @('open', '--help'),
             @('self-update', '--help'),
-            @('sim-backend', '--help')
+            @('sim-backend', '--help'),
+            @('sim-backend', 'terminate', '--help'),
+            @('sim-backend', 'bridge', '--help')
           )) {
             & $dk @cmdArgs | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "darwinkit $($cmdArgs -join ' ') failed ($LASTEXITCODE)" }
           }
-          & $dk uninstall --totally-unknown-flag 2>$null
-          if ($LASTEXITCODE -ne 2) { throw "Expected exit 2 for unknown uninstall flag, got $LASTEXITCODE" }
+          $unk = Invoke-Capture $dk @('uninstall', '--totally-unknown-flag')
+          if ($unk.Code -ne 2) { throw "Expected exit 2 for unknown uninstall flag, got $($unk.Code): $($unk.Output)" }
+          $badPort = Invoke-Capture $dk @('open', '0')
+          if ($badPort.Code -eq 0) { throw "Expected non-zero exit for darwinkit open 0" }
+          $mtBad = Invoke-Capture $mt @('--totally-unknown-flag')
+          if ($mtBad.Code -ne 2) { throw "Expected exit 2 for unknown mtlvk flag, got $($mtBad.Code)" }
           if (-not (Test-Path (Join-Path $homeDir 'xtool\xtool.exe'))) { throw "CRITICAL REGRESSION #8: uninstall --help/--unknown wiped xtool!" }
           Write-Host "[PASS #8] --help & unknown-flag safety verified"
 
@@ -509,18 +537,22 @@ jobs:
           Write-Host "[PASS #11/#12/P3] posix_root_populated=true, dev_mode=false, short_socket_dir=$($doc.short_socket_dir)"
 
           # Issue #11: kernel-probe must not emit blank error
-          $kpOut = (& $x86 sim-backend kernel-probe 2>&1) -join "`n"
-          if ($LASTEXITCODE -ne 0 -and $kpOut -match ':\s*$') { throw "REGRESSION #11: blank kernel-probe error: $kpOut" }
+          $kp = Invoke-Capture $x86 @('sim-backend', 'kernel-probe')
+          if ($kp.Code -ne 0 -and $kp.Output -match ':\s*$') { throw "REGRESSION #11: blank kernel-probe error: $($kp.Output)" }
 
           # 5. Issue #15: x86sim tool actool / lipo / xcrun honesty
           & $x86 tool actool --version | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "REGRESSION #15: x86sim tool actool --version failed" }
           & $x86 tool lipo --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "REGRESSION #15: x86sim tool lipo --help failed" }
-          & $x86 tool xcrun --show-sdk-path 2>$null
-          if ($LASTEXITCODE -eq 0) { throw "REGRESSION #15: xcrun --show-sdk-path returned 0 with no SDK installed" }
+          $sdkCheck = Invoke-Capture $x86 @('tool', 'xcrun', '--show-sdk-path')
+          if ($sdkCheck.Code -eq 0) { throw "REGRESSION #15: xcrun --show-sdk-path returned 0 with no SDK installed" }
           $foundPlutil = (& $x86 tool xcrun --find plutil).Trim()
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $foundPlutil)) { throw "REGRESSION #15: xcrun --find plutil invalid: '$foundPlutil'" }
+          $foundLipo = (& $x86 tool xcrun --find lipo).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $foundLipo)) { throw "REGRESSION #15: xcrun --find lipo invalid: '$foundLipo'" }
+          & $foundLipo --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "REGRESSION #15: xcrun --find lipo returned non-callable binary: '$foundLipo'" }
           $foundRc = (& $x86 tool xcrun --find rcodesign).Trim()
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path $foundRc)) { throw "REGRESSION #15: xcrun --find rcodesign invalid: '$foundRc'" }
           Write-Host "[PASS #15] actool, lipo, xcrun --find & missing-SDK honesty"
@@ -528,9 +560,9 @@ jobs:
           # 6. Issue #16: xtool tauri bundle --help & actool missing-catalog clean exit 1
           & $xt tauri bundle --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "REGRESSION #16: xtool tauri bundle --help crashed ($LASTEXITCODE)" }
-          $acOut = (& $ac --compile (Join-Path $env:TEMP 'ac-out') (Join-Path $env:TEMP 'does-not-exist.xcassets') 2>&1) -join "`n"
-          if ($LASTEXITCODE -ne 1 -or $acOut -notlike '*com.apple.actool.errors*') {
-            throw "REGRESSION #16: actool bad input exited $LASTEXITCODE without com.apple.actool.errors: $acOut"
+          $acRes = Invoke-Capture $ac @('--compile', (Join-Path $env:TEMP 'ac-out'), (Join-Path $env:TEMP 'does-not-exist.xcassets'))
+          if ($acRes.Code -ne 1 -or $acRes.Output -notlike '*com.apple.actool.errors*') {
+            throw "REGRESSION #16: actool bad input exited $($acRes.Code) without com.apple.actool.errors: $($acRes.Output)"
           }
           Write-Host "[PASS #16] tauri bundle --help & actool clean error handling"
 
@@ -542,8 +574,9 @@ jobs:
           Push-Location $dummyPkg
           try {
             $env:TERM = 'dumb'
-            $devOut = (& $xt dev build 2>&1) -join "`n"
-            $devRc = $LASTEXITCODE
+            $devRes = Invoke-Capture $xt @('dev', 'build')
+            $devRc = $devRes.Code
+            $devOut = $devRes.Output
           } finally { Pop-Location }
           $devSec = ((Get-Date) - $t0).TotalSeconds
           if ($devRc -eq 0 -or $devSec -gt 15) {

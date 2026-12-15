@@ -250,6 +250,17 @@ def _posix_path(p: str) -> str:
     return p.replace("\\", "/") if os.name == "nt" else p
 
 
+def _win_long_path(p: str) -> str:
+    if os.name != "nt":
+        return p
+    ap = os.path.abspath(p)
+    if ap.startswith("\\\\?\\"):
+        return ap
+    if ap.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + ap[2:]
+    return "\\\\?\\" + ap
+
+
 def _link_or_junction_dir(target: str, link_path: str) -> None:
     if os.name != "nt":
         os.symlink(target, link_path)
@@ -262,7 +273,8 @@ def _link_or_junction_dir(target: str, link_path: str) -> None:
             raise
     # Use a relocatable copy when Developer Mode is off instead of an NTFS junction (mklink /J),
     # because junctions embed absolute paths that dangle if the bundle is relocated.
-    shutil.copytree(target, link_path, symlinks=False, dirs_exist_ok=True)
+    # Prefix with \\?\ so deep MacOSX.sdk trees never hit MAX_PATH (260 chars) when LongPathsEnabled=0.
+    shutil.copytree(_win_long_path(target), _win_long_path(link_path), symlinks=False, dirs_exist_ok=True)
 
 
 def _find_windows_swift_install(version: str) -> tuple[str, str, str] | None:

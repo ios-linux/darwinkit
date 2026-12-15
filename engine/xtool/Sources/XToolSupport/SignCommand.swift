@@ -483,23 +483,26 @@ struct SignCommand: AsyncParsableCommand {
         }
         #if os(Windows)
         // Check bundled sibling bin\rcodesign.exe (relative to xtool.exe or DARWINKIT_HOME) first, then PATH.
-        var winDirs: [String] = []
+        var winDirURLs: [URL] = []
         if let argv0 = CommandLine.arguments.first, !argv0.isEmpty {
             let exeDir = URL(fileURLWithPath: argv0).standardizedFileURL.deletingLastPathComponent()
-            winDirs.append(exeDir.path)
-            winDirs.append(exeDir.deletingLastPathComponent().appendingPathComponent("bin").path)
+            winDirURLs.append(exeDir)
+            winDirURLs.append(exeDir.deletingLastPathComponent().appendingPathComponent("bin", isDirectory: true))
         }
         if let dkHome = environment.first(where: { $0.key.caseInsensitiveCompare("DARWINKIT_HOME") == .orderedSame })?.value,
            !dkHome.isEmpty {
-            winDirs.append(URL(fileURLWithPath: dkHome).appendingPathComponent("bin").path)
+            winDirURLs.append(URL(fileURLWithPath: dkHome, isDirectory: true).appendingPathComponent("bin", isDirectory: true))
         }
         let pathVal = environment.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
-        winDirs.append(contentsOf: pathVal.split(separator: ";").map(String.init))
-        for dir in winDirs where !dir.isEmpty {
+        for dir in pathVal.split(separator: ";").map(String.init) where !dir.isEmpty {
+            winDirURLs.append(URL(fileURLWithPath: dir, isDirectory: true))
+        }
+        for dirURL in winDirURLs {
             for name in ["rcodesign.exe", "rcodesign"] {
-                let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path
-                if fm.fileExists(atPath: candidate) {
-                    return candidate
+                let candidate = dirURL.appendingPathComponent(name)
+                if fm.fileExists(atPath: candidate.path) {
+                    return candidate.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                        ?? candidate.path
                 }
             }
         }

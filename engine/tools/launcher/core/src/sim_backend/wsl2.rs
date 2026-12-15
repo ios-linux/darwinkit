@@ -299,12 +299,27 @@ pub fn import_rootfs(archive: &Path, install_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Best-effort guest `fstrim /` so sparse WSL2 VHDX images shrink back on NTFS.
+/// Returns true if `darwinkit-runtime` is currently running (so we never cold-boot a stopped VM just to trim).
+pub fn is_distro_running() -> bool {
+    let target = distro_name();
+    let Ok((0, stdout, _)) = run_wsl_capture(&["--list", "--running", "--quiet"], Duration::from_secs(10)) else {
+        return false;
+    };
+    stdout
+        .lines()
+        .map(|l| l.trim().trim_matches('\0'))
+        .any(|l| l.eq_ignore_ascii_case(&target))
+}
+
+/// Best-effort guest `fstrim /` so sparse WSL2 VHDX images shrink back on NTFS (only if already running).
 pub fn trim_rootfs_vhdx() {
+    if !is_distro_running() {
+        return;
+    }
     let distro = distro_name();
     let _ = run_wsl_capture(
         &["-d", &distro, "-u", "root", "--", "fstrim", "/"],
-        Duration::from_secs(30),
+        Duration::from_secs(10),
     );
 }
 

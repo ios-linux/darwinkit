@@ -61,6 +61,15 @@ struct Host;
 
 impl Look for Host {
     fn shim(&self, name: &str) -> Option<PathBuf> {
+        // Never materialize clang-darwin shim if neither the SDK bundle nor a host clang exists.
+        if name == "clang-darwin.d/clang" {
+            let has_clang = super::shims::on_path("clang").is_some()
+                || super::shims::toolchain().join(format!("clang{}", crate::platform::EXE_SUFFIX)).is_file();
+            let has_ld = super::shims::bundle().join(format!("toolset/bin/ld64.lld{}", crate::platform::EXE_SUFFIX)).is_file();
+            if !has_clang || !has_ld {
+                return None;
+            }
+        }
         let (dir, file) = name.rsplit_once('/').map_or(("flutter".to_string(), name), |(d, f)| (format!("flutter/{d}"), f));
         let p = tools::shim_path(&dir, file)?;
         p.is_file().then_some(p)
@@ -70,9 +79,20 @@ impl Look for Host {
     }
     fn bundled(&self, name: &str) -> Option<PathBuf> {
         match name {
-            "actool" => super::shims::find_bundled_binary("actool", &["actool", "usr/share/x86sim/actool"]),
+            "actool" => super::shims::find_bundled_binary(
+                "actool",
+                &["xtool", "xtool/usr/bin", "actool", "usr/share/x86sim/xtool/usr/bin", "usr/share/x86sim/actool"],
+            ),
             "rcodesign" => super::shims::find_bundled_binary("rcodesign", &[]),
-            "lipo" => super::shims::find_bundled_binary("darwinkit-pkgtools", &[]),
+            "lipo" => {
+                // Return an executable `x86sim tool lipo` wrapper (which accepts standard lipo argv),
+                // never raw `darwinkit-pkgtools` (whose argv[1] expects a subcommand name).
+                if super::shims::find_bundled_binary("darwinkit-pkgtools", &[]).is_some() {
+                    let p = tools::shim_path_in(&tools::dirs(tools::Place::Bin)[0], "lipo").ok()?;
+                    return p.is_file().then_some(p);
+                }
+                None
+            }
             "plutil" | "PlistBuddy" | "xcodebuild" | "xcode-select" | "ibtool" | "momc" | "xcstringstool" | "metal" | "metallib" => {
                 let p = tools::shim_path_in(&tools::dirs(tools::Place::Bin)[0], name).ok()?;
                 p.is_file().then_some(p)

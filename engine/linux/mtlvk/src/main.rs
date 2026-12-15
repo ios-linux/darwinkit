@@ -418,6 +418,10 @@ fn main() {
             }
         });
     }
+    if let Some(flag) = arg.as_deref().filter(|a| a.starts_with('-')) {
+        eprintln!("mtlvk: unknown option '{flag}' (try `mtlvk --help`)");
+        std::process::exit(2);
+    }
     #[cfg(feature = "surface-diag")]
     let surface_diag = std::env::var_os("MTLVK_SURFACE_DIAG").is_some_and(|v| v == "1");
     let device_result = open_device_with(

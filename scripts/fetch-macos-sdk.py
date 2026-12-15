@@ -207,7 +207,6 @@ def _materialize_windows_symlinks(root: str, pending: list[tuple[str, str]]) -> 
     """Resolve deferred symlinks on Windows (deepest-first multi-pass so chained framework symlinks
     like `Foundation.framework/Versions/Current -> C` exist before `Foundation.framework/Headers ->
     Versions/Current/Headers`, ensuring NTFS creates directory symlinks instead of file symlinks)."""
-    import subprocess
     real_root = os.path.realpath(root)
 
     # Sort deepest paths first so inner symlinks (e.g. Versions/Current) are materialized before outer ones
@@ -478,10 +477,22 @@ def extract_sdk_tree(stream, dest_parent: str) -> list[str]:
     return sorted(sdk_names)
 
 
+def _is_windows_junction(path: str) -> bool:
+    is_j = getattr(os.path, "isjunction", None)
+    if is_j is not None:
+        return bool(is_j(path))
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x400) and os.path.isdir(path) and not os.path.islink(path)
+        except OSError:
+            return False
+    return False
+
+
 def replace_path(path: str) -> None:
     """Remove an existing output (directory tree, junction, file or symlink, never a link's target)."""
-    is_junction = getattr(os.path, "isjunction", lambda _p: False)
-    if is_junction(path):
+    if _is_windows_junction(path):
         os.rmdir(path)
     elif os.path.islink(path):
         os.unlink(path)

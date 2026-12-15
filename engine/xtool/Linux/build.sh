@@ -20,8 +20,11 @@ strip "${bin}/xtool"
 extra_execs=()
 if [[ -f /actool-src/Package.swift ]]; then
     echo "[info] Building bundled Linux actool..."
-    swift build --package-path /actool-src -c release --scratch-path /xtool/.build/actool-scratch --product actool
-    actool_bin="$(swift build --package-path /actool-src -c release --scratch-path /xtool/.build/actool-scratch --show-bin-path)/actool"
+    # Copy from :ro bind mount into writable staging so SwiftPM never hits EROFS writing Package.resolved.
+    rm -rf staging/tmp/actool-src
+    cp -a /actool-src staging/tmp/actool-src
+    swift build --package-path staging/tmp/actool-src -c release --scratch-path /xtool/.build/actool-scratch --product actool
+    actool_bin="$(swift build --package-path staging/tmp/actool-src -c release --scratch-path /xtool/.build/actool-scratch --show-bin-path)/actool"
     strip "${actool_bin}"
     extra_execs+=(-e "${actool_bin}")
 fi

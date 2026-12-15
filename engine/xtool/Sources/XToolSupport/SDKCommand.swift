@@ -201,7 +201,13 @@ struct EnsureSDKOperation {
         func generateSDK() async throws {
             let env = ProcessInfo.processInfo.environment
             let isDumbTerm = env["TERM"]?.lowercased() == "dumb"
-            let isCI = env["CI"] != nil || env["GITHUB_ACTIONS"] != nil
+            let isTruthy = { (v: String?) -> Bool in
+                guard let s = v?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else {
+                    return false
+                }
+                return s != "0" && s != "false" && s != "no"
+            }
+            let isCI = isTruthy(env["CI"]) || isTruthy(env["GITHUB_ACTIONS"])
             #if os(Windows)
             let isInteractiveTTY = _isatty(0) != 0
             #else

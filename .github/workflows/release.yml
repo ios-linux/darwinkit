@@ -188,11 +188,23 @@ jobs:
               if (-not (Test-Path $dst)) { Copy-Item $_.FullName $dst }
             }
           }
-          foreach ($crtDll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
-            $sysDll = Join-Path 'C:\Windows\System32' $crtDll
-            if (Test-Path $sysDll) {
+          # Prefer Visual Studio's official redistributable CRT set over System32 copies
+          $crtSrcDir = 'C:\Windows\System32'
+          $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vsWhere) {
+            $vsRoot = (& $vsWhere -latest -products * -property installationPath) | Select-Object -First 1
+            if ($vsRoot) {
+              $redistCand = Get-ChildItem -Path (Join-Path $vsRoot 'VC\Redist\MSVC') -Recurse -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -like '*\x64\*' } | Sort-Object FullName -Descending | Select-Object -First 1
+              if ($redistCand) { $crtSrcDir = $redistCand.FullName }
+            }
+          }
+          foreach ($crtDll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll')) {
+            $srcDll = Join-Path $crtSrcDir $crtDll
+            if (-not (Test-Path $srcDll)) { $srcDll = Join-Path 'C:\Windows\System32' $crtDll }
+            if (Test-Path $srcDll) {
               $dst = Join-Path $xtoolStage $crtDll
-              if (-not (Test-Path $dst)) { Copy-Item $sysDll $dst }
+              if (-not (Test-Path $dst)) { Copy-Item $srcDll $dst }
             }
           }
 

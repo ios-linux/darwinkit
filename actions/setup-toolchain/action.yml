@@ -301,6 +301,12 @@ runs:
             Add-Content -Path $env:GITHUB_ENV -Value "XTOOL_BIN=$xt"
             & $xt --version
             if ($LASTEXITCODE -ne 0) { throw "xtool.exe --version failed" }
+            $ac = Join-Path $winBundleBin 'actool.exe'
+            if (Test-Path $ac) {
+              Add-Content -Path $env:GITHUB_ENV -Value "ACTOOL_BIN=$ac"
+              & $ac --version | Out-Null
+              if ($LASTEXITCODE -ne 0) { throw "actool.exe --version failed" }
+            }
           }
           if (($env:INSTALL_X86SIM -eq 'true') -and (Test-Path (Join-Path $winBundleBin 'x86sim.exe'))) {
             $xs = Join-Path $winBundleBin 'x86sim.exe'
@@ -342,6 +348,7 @@ runs:
             $rcBin = $bundledRc
             Add-Content -Path $env:GITHUB_ENV -Value "IOS_ON_LINUX_RCODESIGN=$rcBin"
             & $rcBin --version
+            if ($LASTEXITCODE -ne 0) { throw "bundled rcodesign.exe --version failed" }
           } else {
             $rcZip = Join-Path $tools 'rcodesign.zip'
             $rcUrl = 'https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip'
@@ -360,6 +367,7 @@ runs:
             $rcBin = Join-Path $bin 'rcodesign.exe'
             Add-Content -Path $env:GITHUB_ENV -Value "IOS_ON_LINUX_RCODESIGN=$rcBin"
             & $rcBin --version
+            if ($LASTEXITCODE -ne 0) { throw "rcodesign.exe --version failed" }
           }
         }
 

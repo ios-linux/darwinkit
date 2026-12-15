@@ -46,6 +46,10 @@ case "${1:-}" in
 		[ ! -f "$S/xtool/VERSION" ] || echo "xtool $(cat "$S/xtool/VERSION")"
 		exit 0
 		;;
+	-*)
+		echo "darwinkit: unknown option '$1' (try --help)" >&2
+		exit 2
+		;;
 esac
 VER=$(cat "$S/VERSION")
 DATA=${X86SIM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/x86sim}
@@ -177,7 +181,6 @@ aot | mcp | dev | serve) exec "$B/x86sim" "$@" ;;
 x86sim) shift; exec "$B/x86sim" "$@" ;;
 install-desktop | uninstall-desktop) exec "$B/x86sim" serve "$cmd" ;;
 shell) shift; cd "$DATA"; exec "${SHELL:-/bin/sh}" "$@" ;;
-version|-V|--version) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; [ ! -f "$S/xtool/VERSION" ] || echo "xtool $(cat "$S/xtool/VERSION")"; echo "data $DATA"; echo "cache $CACHE" ;;
--*) echo "darwinkit: unknown option '$cmd' (try --help)" >&2; exit 2 ;;
+version) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; [ ! -f "$S/xtool/VERSION" ] || echo "xtool $(cat "$S/xtool/VERSION")"; echo "data $DATA"; echo "cache $CACHE" ;;
 *) exec "$B/x86sim" open "$@" ;;
 esac

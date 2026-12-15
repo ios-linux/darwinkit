@@ -143,7 +143,7 @@ fn probe_vulkan_adapters(home: &Path) -> (bool, Vec<serde_json::Value>) {
 fn remove_from_user_path_registry(target_dir: &Path) -> bool {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as isize;
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
     const KEY_READ: u32 = 0x0002_0019;
     const KEY_SET_VALUE: u32 = 0x0002;
     const REG_SZ: u32 = 1;
@@ -665,6 +665,15 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
                     .filter(|s| !s.is_empty())
             })
             .unwrap_or_else(|| default_ver.to_string());
+        anyhow::ensure!(
+            !ver.is_empty()
+                && ver != "."
+                && ver != ".."
+                && ver
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+            "unsafe version string for simulator download: {ver:?}"
+        );
         let asset = format!("darwinkit-simrootfs-{ver}-x86_64.tar.zst");
         let base_url = format!("https://github.com/ios-linux/darwinkit/releases/download/v{ver}");
         if !wsl_functional {
@@ -727,6 +736,26 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
                         .status()
                         .context("spawning curl.exe for Lavapipe")?;
                     if st.success() {
+                        if let Some(expected_sha) = std::env::var("DARWINKIT_LAVAPIPE_SHA256")
+                            .ok()
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                        {
+                            use std::io::Read;
+                            let mut f = std::fs::File::open(&lvp_zip)?;
+                            let mut hasher = Sha256::new();
+                            let mut buf = vec![0u8; 256 * 1024];
+                            loop {
+                                let n = f.read(&mut buf)?;
+                                if n == 0 { break; }
+                                hasher.update(&buf[..n]);
+                            }
+                            let actual = format!("{:x}", hasher.finalize());
+                            anyhow::ensure!(
+                                actual == expected_sha,
+                                "Lavapipe SHA-256 mismatch: expected {expected_sha}, got {actual}"
+                            );
+                        }
                         let lvp_dir = home.join("lavapipe");
                         std::fs::create_dir_all(&lvp_dir)?;
                         let f = std::fs::File::open(&lvp_zip)?;
@@ -998,17 +1027,17 @@ pub fn run_uninstall(args: &[String]) -> Result<i32> {
 
     let home = darwinkit_home();
     let bin_dir = home.join("bin");
+    let had_darwinkit_marker =
+        home.join("VERSION").is_file() || bin_dir.join("darwinkit.exe").is_file() || bin_dir.join("x86sim.exe").is_file();
 
     // Remove <DARWINKIT_HOME>\bin from HKCU\Environment\Path directly via Win32 Registry API
     // (preserves REG_EXPAND_SZ, broadcasts WM_SETTINGCHANGE, works even if PowerShell is restricted).
     let reg_ok = remove_from_user_path_registry(&bin_dir);
     if !reg_ok {
-        let ps_cmd = format!(
-            "$target = '{}'.TrimEnd('\\'); $cur = [Environment]::GetEnvironmentVariable('Path','User'); if ($cur) {{ $next = (($cur -split ';') | Where-Object {{ $_ -and $_.TrimEnd('\\') -ine $target }}) -join ';'; [Environment]::SetEnvironmentVariable('Path',$next,'User') }}",
-            bin_dir.display().to_string().replace('\'', "''")
-        );
+        let ps_cmd = "$target = $env:DARWINKIT_UNINSTALL_BIN.TrimEnd('\\'); $cur = [Environment]::GetEnvironmentVariable('Path','User'); if ($cur) { $next = (($cur -split ';') | Where-Object { $_ -and $_.TrimEnd('\\') -ine $target }) -join ';'; [Environment]::SetEnvironmentVariable('Path',$next,'User') }";
         let _ = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps_cmd])
+            .env("DARWINKIT_UNINSTALL_BIN", &bin_dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1066,18 +1095,25 @@ pub fn run_uninstall(args: &[String]) -> Result<i32> {
         let _ = std::fs::remove_dir(&bin_dir);
     }
 
-    let safe_home = home.components().count() >= 3;
+    // Safety guard: canonicalize home, forbid `..`, require depth >= 2 below drive root
+    // (e.g. C:\Users\name\darwinkit has >= 4 components), and require a DarwinKit marker.
+    let canon_home = std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+    let has_parent_dir = home.components().any(|c| matches!(c, std::path::Component::ParentDir));
+    let safe_home = !has_parent_dir && had_darwinkit_marker && canon_home.components().count() >= 4;
     if safe_home && (bin_dir.exists() || (purge_data && home.exists())) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        let script = if purge_data {
-            "ping -n 2 127.0.0.1 >nul & if exist \"%DARWINKIT_UNINSTALL_HOME%\" rmdir /s /q \"%DARWINKIT_UNINSTALL_HOME%\""
+        // Use raw_arg + delayed expansion (/v:on + !VAR!) so Rust's MSVCRT quote escaping
+        // never turns embedded quotes into `\"` (which cmd.exe does not unescape) and
+        // metacharacters in paths (`&`, `|`, `^`, `%`) are never interpreted by cmd.exe.
+        let raw_args = if purge_data {
+            r#"/d /v:on /c "ping -n 2 127.0.0.1 >nul & if exist "!DARWINKIT_UNINSTALL_HOME!" rmdir /s /q "!DARWINKIT_UNINSTALL_HOME!"""#
         } else {
-            "ping -n 2 127.0.0.1 >nul & if exist \"%DARWINKIT_UNINSTALL_BIN%\" rmdir /s /q \"%DARWINKIT_UNINSTALL_BIN%\" & if exist \"%DARWINKIT_UNINSTALL_HOME%\" rmdir \"%DARWINKIT_UNINSTALL_HOME%\" 2>nul"
+            r#"/d /v:on /c "ping -n 2 127.0.0.1 >nul & if exist "!DARWINKIT_UNINSTALL_BIN!" rmdir /s /q "!DARWINKIT_UNINSTALL_BIN!" & if exist "!DARWINKIT_UNINSTALL_HOME!" rmdir "!DARWINKIT_UNINSTALL_HOME!" 2>nul""#
         };
         let _ = Command::new("cmd.exe")
-            .args(["/d", "/c", script])
+            .raw_arg(raw_args)
             .env("DARWINKIT_UNINSTALL_BIN", &bin_dir)
             .env("DARWINKIT_UNINSTALL_HOME", &home)
             .stdin(Stdio::null())

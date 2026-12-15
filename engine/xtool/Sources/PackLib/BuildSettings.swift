@@ -42,7 +42,7 @@ public struct BuildSettings: Sendable {
         self.triple = triple
         if let buildSystem {
             self.buildSystem = buildSystem
-        } else if let envBS = ProcessInfo.processInfo.environment["XTOOL_BUILD_SYSTEM"]?.lowercased() {
+        } else if let envBS = ProcessInfo.processInfo.environment["XTOOL_BUILD_SYSTEM"]?.lowercased(), !envBS.isEmpty {
             self.buildSystem = (envBS == "native" || envBS == "swiftpm") ? .swiftPM : .swiftBuild
         } else {
             #if os(Windows)
@@ -102,10 +102,18 @@ public struct BuildSettings: Sendable {
                     "iPhoneOS"
                 } else if triple.contains("-macos") {
                     "MacOSX"
+                } else if triple.contains("-tvos") && triple.contains("simulator") {
+                    "AppleTVSimulator"
+                } else if triple.contains("-tvos") {
+                    "AppleTVOS"
                 } else if triple.contains("-watchos") && triple.contains("simulator") {
                     "WatchSimulator"
                 } else if triple.contains("-watchos") {
                     "WatchOS"
+                } else if triple.contains("-xros") && triple.contains("simulator") {
+                    "XRSimulator"
+                } else if triple.contains("-xros") {
+                    "XROS"
                 } else {
                     "iPhoneOS"
                 }

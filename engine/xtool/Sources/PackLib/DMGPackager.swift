@@ -331,20 +331,22 @@ public struct DMGPackager: Sendable {
         if let explicit = env["DARWINKIT_PKGTOOLS"], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
             return explicit
         }
-        var dirs: [String] = []
+        var dirURLs: [URL] = []
         if let argv0 = CommandLine.arguments.first, !argv0.isEmpty {
             let exeDir = URL(fileURLWithPath: argv0).standardizedFileURL.deletingLastPathComponent()
-            dirs.append(exeDir.path)
-            dirs.append(exeDir.deletingLastPathComponent().appendingPathComponent("bin").path)
+            dirURLs.append(exeDir)
+            dirURLs.append(exeDir.deletingLastPathComponent().appendingPathComponent("bin", isDirectory: true))
         }
         if let dkHome = env.first(where: { $0.key.caseInsensitiveCompare("DARWINKIT_HOME") == .orderedSame })?.value,
            !dkHome.isEmpty {
-            dirs.append(URL(fileURLWithPath: dkHome).appendingPathComponent("bin").path)
+            dirURLs.append(URL(fileURLWithPath: dkHome, isDirectory: true).appendingPathComponent("bin", isDirectory: true))
         }
         let pathVal = env.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
-        dirs.append(contentsOf: pathVal.split(separator: ";").map(String.init))
-        for dir in dirs where !dir.isEmpty {
-            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("darwinkit-pkgtools.exe")
+        for dir in pathVal.split(separator: ";").map(String.init) where !dir.isEmpty {
+            dirURLs.append(URL(fileURLWithPath: dir, isDirectory: true))
+        }
+        for dirURL in dirURLs {
+            let candidate = dirURL.appendingPathComponent("darwinkit-pkgtools.exe")
             if fm.fileExists(atPath: candidate.path) {
                 return candidate.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? candidate.path
             }

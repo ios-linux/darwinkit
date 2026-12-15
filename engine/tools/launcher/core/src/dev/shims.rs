@@ -1056,17 +1056,49 @@ fn find_llvm_tool(names: &[&str]) -> Option<PathBuf> {
 
 /// Asset catalog compiler (`actool`): dispatches to the bundled DarwinKit `actool` binary.
 pub fn actool(args: Vec<OsString>) -> Result<i32> {
-    if let Some(p) = find_bundled_binary("actool", &["actool", "usr/share/x86sim/actool"])
-        .or_else(|| on_path("actool"))
-    {
-        return exec(&p, &args);
+    if std::env::var_os("DARWINKIT_IN_ACTOOL_SHIM").is_some() {
+        eprintln!("actool: detected recursive shim invocation; bundled actool binary not found");
+        return Ok(127);
     }
-    let sdk_actool = bundle().join(format!(
-        "Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/actool{}",
-        crate::platform::EXE_SUFFIX
-    ));
-    if sdk_actool.is_file() {
-        return exec(&sdk_actool, &args);
+    let self_exe = std::env::current_exe().ok().and_then(|p| std::fs::canonicalize(p).ok());
+    let is_self_wrapper = |p: &Path| -> bool {
+        if let (Some(se), Ok(cp)) = (&self_exe, std::fs::canonicalize(p)) {
+            if &cp == se {
+                return true;
+            }
+        }
+        // Skip our own generated PE64 .shim or POSIX shell wrapper pointing back to `x86sim tool actool`.
+        let shim_cfg = p.with_extension("shim");
+        if std::fs::read_to_string(&shim_cfg)
+            .is_ok_and(|s| s.contains("arg=tool") && s.contains("arg=actool"))
+        {
+            return true;
+        }
+        if let Ok(head) = std::fs::read(p) {
+            if head.starts_with(b"#!/bin/sh")
+                && String::from_utf8_lossy(&head).contains(" tool actool ")
+            {
+                return true;
+            }
+        }
+        false
+    };
+    let candidate = find_bundled_binary(
+        "actool",
+        &["xtool", "xtool/usr/bin", "actool", "usr/share/x86sim/xtool/usr/bin", "usr/share/x86sim/actool"],
+    )
+    .filter(|p| !is_self_wrapper(p))
+    .or_else(|| on_path("actool").filter(|p| !is_self_wrapper(p)));
+    if let Some(p) = candidate {
+        let mut cmd = Command::new(&p);
+        cmd.args(&args).env("DARWINKIT_IN_ACTOOL_SHIM", "1");
+        return match crate::platform::exec_replace(&mut cmd) {
+            Ok(rc) => Ok(rc),
+            Err(e) => {
+                eprintln!("{}: {e}", p.display());
+                Ok(127)
+            }
+        };
     }
     eprintln!("actool: bundled actool binary not found (reinstall darwinkit or ensure actool is on PATH)");
     Ok(127)
@@ -1092,10 +1124,14 @@ pub fn ld(args: Vec<OsString>) -> Result<i32> {
     if sdk_bin.is_file() {
         return exec(&sdk_bin, &args);
     }
-    if let Some(p) = find_llvm_tool(&["ld64.lld", "lld"]) {
+    if let Some(p) = find_llvm_tool(&["ld64.lld"]) {
         return exec(&p, &args);
     }
-    exec(&sdk_bin, &args)
+    eprintln!(
+        "ld: ld64.lld not found at {} or on PATH (install LLVM or an Apple SDK toolset)",
+        sdk_bin.display()
+    );
+    Ok(127)
 }
 
 pub fn lipo(args: Vec<OsString>) -> Result<i32> {

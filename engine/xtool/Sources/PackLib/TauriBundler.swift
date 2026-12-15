@@ -927,7 +927,15 @@ public struct TauriBundler: Sendable {
         let prefixRel = prefixSegments.joined(separator: "/")
         let searchRoot: URL
         if TauriConfig.isAbsolutePath(pattern) {
-            searchRoot = URL(fileURLWithPath: prefixRel.isEmpty ? "/" : prefixRel, isDirectory: true).standardizedFileURL
+            let rootPath: String
+            if prefixRel.isEmpty {
+                rootPath = "/"
+            } else if prefixRel.count == 2 && prefixRel.last == ":" {
+                rootPath = prefixRel + "/"
+            } else {
+                rootPath = prefixRel
+            }
+            searchRoot = URL(fileURLWithPath: rootPath, isDirectory: true).standardizedFileURL
         } else {
             searchRoot = prefixRel.isEmpty
                 ? baseDir.standardizedFileURL
