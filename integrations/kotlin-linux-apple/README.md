@@ -5,7 +5,7 @@
 2.5.0-Beta2 × `ios_arm64`, `ios_simulator_arm64` and `ios_x64`, all green in
 [run 48973247885](https://github.com/ios-linux/darwinkit/actions/runs/48973247885). The 2.5.0-Beta2 `ios_simulator_arm64` cell
 also builds the Swift Export fixture (`tests/kotlin-swift-export`, xtool issue #41) with `xtool dev build`. Patches ship
-for 2.4.10, 2.4.20, 2.4.21 and 2.5.0-Beta2 (`kotlin-<version>.patch`). The rest of this document is the original design
+for 2.4.10, 2.4.20, 2.4.21, 2.5.0-Beta2 and stable 2.5.0 (`kotlin-<version>.patch`). The rest of this document is the original design
 note: where it names `linux-cinterop-qualify.yml` or a protected `xtool-apple` runner, the darwinkit equivalent is
 `kotlin-qualification.yml` on `ubuntu-24.04`, with the Apple inputs staged from the private encrypted store.
 

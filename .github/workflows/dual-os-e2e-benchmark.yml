@@ -17,7 +17,7 @@ on:
       kotlin_version:
         description: Kotlin version for KMP 3-target + Swift Export benchmark
         type: string
-        default: '2.5.0-Beta2'
+        default: '2.5.0'
       skip_green_jobs:
         description: Skip jobs already 100% verified in Runs 3-6
         type: string
@@ -32,7 +32,7 @@ permissions: {}
 env:
   IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
   SIM_BENCH_SECS: ${{ inputs.sim_bench_secs || '60' }}
-  KOTLIN_VERSION: ${{ inputs.kotlin_version || '2.5.0-Beta2' }}
+  KOTLIN_VERSION: ${{ inputs.kotlin_version || '2.5.0' }}
   GRADLE_VERSION: '9.6.1'
   DARWINKIT_VERSION: '1.1.0'
 

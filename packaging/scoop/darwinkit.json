@@ -15,6 +15,7 @@
     "bin\\xtool.exe",
     "bin\\actool.exe",
     "bin\\darwinkit-pkgtools.exe",
+    "bin\\rcodesign.exe",
     "bin\\mtlvk.exe"
   ],
   "checkver": {

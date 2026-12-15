@@ -17,7 +17,7 @@ on:
       kotlin_versions:
         description: JSON array of Kotlin versions to qualify
         type: string
-        default: '["2.4.10","2.4.21","2.5.0-Beta2"]'
+        default: '["2.4.10","2.4.21","2.5.0"]'
       targets:
         description: JSON array of Konan targets to qualify
         type: string
@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]') }}
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -183,7 +183,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]') }}
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0"]') }}
         target: ${{ fromJSON(inputs.targets || '["ios_arm64","ios_simulator_arm64","ios_x64"]') }}
     env:
       KOTLIN_VERSION: ${{ matrix.version }}
@@ -344,14 +344,14 @@ jobs:
   linux-kmp-non-regression:
     needs: [build-utils]
     if: ${{ !cancelled() && needs.build-utils.result == 'success' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-    name: Linux KMP non-regression (2.5.0-Beta2 ios_arm64 on ubuntu-24.04)
+    name: Linux KMP non-regression (2.5.0 ios_arm64 on ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: write
       actions: read
     env:
-      KOTLIN_VERSION: 2.5.0-Beta2
+      KOTLIN_VERSION: 2.5.0
       XTOOL_KONAN_TARGET: ios_arm64
       XCODE_APP: /mnt/darwinkit/Xcode.app
     steps:
@@ -372,7 +372,7 @@ jobs:
       - id: kotlin-release
         uses: ./.github/actions/public-tool-inputs
         with:
-          bundle: kotlin-2.5.0-Beta2
+          bundle: kotlin-2.5.0
 
       - name: Setup Ubuntu LLVM 20, Gradle & Konan dirs
         env:
@@ -401,7 +401,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: kmp-patched-utils-2.5.0-Beta2
+          name: kmp-patched-utils-2.5.0
           path: ${{ env.XTOOL_WORK }}
 
       - name: Stage Apple Xcode SDK & run Linux prepare.sh + qualify.sh

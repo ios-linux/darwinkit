@@ -55,35 +55,6 @@ jobs:
           python3 engine/build/release/win-bundle.py --selftest
           python3 -c "import json, yaml; yaml.safe_load(open('packaging/winget/ios-linux.darwinkit.yaml')); json.load(open('packaging/scoop/darwinkit.json')); print('Manifests valid!')"
 
-      - name: Print Kotlin 2.5.0 Maven SHA-256 digests if not yet pinned
-        if: github.ref != 'refs/heads/main'
-        run: |
-          python3 - <<'PY'
-          import hashlib, urllib.request
-          from pathlib import Path
-          rel_txt = Path("integrations/kotlin-linux-apple/release-maven.sha256").read_text()
-          if "kotlin-compiler-embeddable-2.5.0.jar" in rel_txt:
-              print("Kotlin 2.5.0 Maven hashes already pinned.")
-              raise SystemExit(0)
-          base = "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin"
-          v = "2.5.0"
-          for art, ext in [
-              ("kotlin-compiler-embeddable", "jar"),
-              ("kotlin-compiler-embeddable", "pom"),
-              ("kotlin-native-utils", "jar"),
-              ("kotlin-native-utils", "pom"),
-              ("kotlin-build-tools-api", "jar"),
-              ("kotlin-stdlib", "jar"),
-              ("kotlin-script-runtime", "jar"),
-              ("kotlin-daemon-embeddable", "jar"),
-              ("kotlin-util-io", "jar"),
-              ("kotlin-util-klib", "jar"),
-          ]:
-              fn = f"{art}-{v}.{ext}"
-              data = urllib.request.urlopen(f"{base}/{art}/{v}/{fn}", timeout=60).read()
-              print(f"KOTLIN250_SHA {hashlib.sha256(data).hexdigest()}  {fn}")
-          PY
-
   real-linux-pc-ux:
     name: Real-Linux-PC UX, Rust unit tests & spaced-path CLI audit (ubuntu-24.04)
     runs-on: ubuntu-24.04
@@ -158,6 +129,16 @@ jobs:
           test "$rc" -eq 2 || { echo "FAIL: AppRun unknown flag exited $rc (expected 2)" >&2; exit 1; }
           echo "Real-Linux-PC UX regression suite: PASS!"
           rm -rf "/tmp/Darwin User"
+
+      - name: Verify stable Kotlin 2.5.0 native-utils overlay build (build_fast.py + build-fast.sh)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/k250-py" "$RUNNER_TEMP/k250-sh"
+          KOTLIN_VERSION=2.5.0 XTOOL_WORK="$RUNNER_TEMP/k250-py" python3 integrations/kotlin-linux-apple/scripts/build_fast.py
+          test -s "$RUNNER_TEMP/k250-py/patched-utils.jar"
+          KOTLIN_VERSION=2.5.0 XTOOL_WORK="$RUNNER_TEMP/k250-sh" integrations/kotlin-linux-apple/scripts/build-fast.sh
+          test -s "$RUNNER_TEMP/k250-sh/patched-utils.jar"
+          echo "Stable Kotlin 2.5.0 native-utils overlay verified!"
 
   build-win-arm64-check:
     name: Windows ARM64 (aarch64-pc-windows-msvc) CLI/Build/Packaging compile check (windows-2025)
@@ -467,10 +448,24 @@ jobs:
           Remove-Item Env:RUNNER_TEMP -ErrorAction SilentlyContinue
           Remove-Item Env:CI -ErrorAction SilentlyContinue
           Remove-Item Env:DARWINKIT_HOME -ErrorAction SilentlyContinue
+          # Rebind user-profile env vars to the impersonated non-admin token's real profile
+          # (CreateProcessWithLogonW / Start-Process -Credential inherits parent env vars by default).
+          $realProfile = [Environment]::GetFolderPath('UserProfile')
+          $realLocalApp = [Environment]::GetFolderPath('LocalApplicationData')
+          $realAppData = [Environment]::GetFolderPath('ApplicationData')
+          $realTemp = Join-Path $realLocalApp 'Temp'
+          New-Item -ItemType Directory -Force -Path $realTemp | Out-Null
+          $env:USERPROFILE = $realProfile
+          $env:LOCALAPPDATA = $realLocalApp
+          $env:APPDATA = $realAppData
+          $env:TEMP = $realTemp
+          $env:TMP = $realTemp
+          $env:USERNAME = 'Darwin User'
+          $env:HOME = $realProfile
           $env:PATH = 'C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Program Files\Git\cmd'
 
           $whoami = (& whoami.exe).Trim()
-          Write-Host "Running Real-Windows-PC checks as: $whoami (USERPROFILE=$env:USERPROFILE)"
+          Write-Host "Running Real-Windows-PC checks as: $whoami (USERPROFILE=$env:USERPROFILE, LOCALAPPDATA=$env:LOCALAPPDATA)"
           if ($env:USERPROFILE -notlike '*Darwin User*') { throw "Expected spaced profile path, got: $env:USERPROFILE" }
 
           # 1. Install via Windows PowerShell 5.1 (scripts/install.ps1) into default %LOCALAPPDATA%\darwinkit

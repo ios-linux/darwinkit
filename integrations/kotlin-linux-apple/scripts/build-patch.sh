@@ -7,6 +7,7 @@ case "$KOTLIN_VERSION" in
   2.4.20) rev=890ac1d94fdb80eb85f0eeb5be5e4352df987b2f ;;
   2.4.21) rev=9180ce6a7a7d3627f88b424717583f28ddca052d ;;
   2.5.0-Beta2) rev=071abf683c83fa8b2a7d1f9ebf4675ae05f7dfd5 ;;
+  2.5.0) rev=9e595e8c8769c928d75875e38cf9daa27f10105e ;;
   *) exit 2 ;;
 esac
 mkdir -p "$XTOOL_WORK"

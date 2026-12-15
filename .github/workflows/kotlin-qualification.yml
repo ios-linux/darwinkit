@@ -19,7 +19,7 @@ on:
       kotlin_versions:
         description: JSON array of Kotlin versions to qualify
         type: string
-        default: '["2.4.10","2.4.21","2.5.0-Beta2"]'
+        default: '["2.4.10","2.4.21","2.5.0"]'
       targets:
         description: JSON array of Konan targets to qualify
         type: string
@@ -37,7 +37,7 @@ concurrency:
   cancel-in-progress: false
 permissions: {}
 env:
-  KOTLIN_VERSIONS: ${{ inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]' }}
+  KOTLIN_VERSIONS: ${{ inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0"]' }}
   GRADLE_VERSION: 9.6.1
 jobs:
   seed-public-tools:
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bundle: [gradle-9.6.1, konan-linux-x64, kotlin-2.4.10, kotlin-2.4.21, kotlin-2.5.0-Beta2]
+        bundle: [gradle-9.6.1, konan-linux-x64, kotlin-2.4.10, kotlin-2.4.21, kotlin-2.5.0]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]') }}
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0-Beta2"]') }}
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0"]') }}
         target: ${{ fromJSON(inputs.targets || '["ios_arm64","ios_simulator_arm64","ios_x64"]') }}
     env:
       KOTLIN_VERSION: ${{ matrix.version }}
