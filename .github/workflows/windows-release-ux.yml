@@ -103,8 +103,12 @@ jobs:
           ver=$(PATH="/usr/bin:/bin" "$WORK/bin/x86sim" --version)
           echo "x86sim --version: $ver"
           [[ "$ver" == *"1.1.1-linux-ux"* ]]
+          mtlvk_help=$(PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --help)
+          [[ "$mtlvk_help" == *"mtlvk"* ]]
+          mtlvk_ver=$(PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --version)
+          [[ "$mtlvk_ver" == *"1.1.1-linux-ux"* ]]
+          # Also verify piping --help to grep -q never triggers a Rust BrokenPipe panic (SIGPIPE)
           PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --help | grep -q "mtlvk"
-          PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --version | grep -q "1.1.1-linux-ux"
 
           # 2. xcrun honesty: missing SDK must exit 1 (never print bogus path + exit 0)
           if PATH="/usr/bin:/bin" HOME="$WORK/empty-home" XDG_CONFIG_HOME="$WORK/empty-cfg" \
@@ -120,8 +124,10 @@ jobs:
           echo "1.1.1-linux-ux" > "$FAKE_APP/usr/share/x86sim/VERSION"
           cp engine/build/release/AppRun "$FAKE_APP/AppRun"
           chmod 755 "$FAKE_APP/AppRun"
-          "$FAKE_APP/AppRun" --help | grep -q "darwinkit 1.1.1-linux-ux"
-          "$FAKE_APP/AppRun" --version | grep -q "darwinkit 1.1.1-linux-ux"
+          apprun_help=$("$FAKE_APP/AppRun" --help)
+          [[ "$apprun_help" == *"darwinkit 1.1.1-linux-ux"* ]]
+          apprun_ver=$("$FAKE_APP/AppRun" --version)
+          [[ "$apprun_ver" == *"darwinkit 1.1.1-linux-ux"* ]]
           set +e
           "$FAKE_APP/AppRun" --definitely-unknown-flag >/dev/null 2>&1
           rc=$?

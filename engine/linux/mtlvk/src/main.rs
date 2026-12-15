@@ -394,19 +394,24 @@ fn main() {
     }
     let arg = std::env::args().nth(1);
     if matches!(arg.as_deref(), Some("-h" | "--help" | "help")) {
+        use std::io::Write;
         let ver = option_env!("DARWINKIT_VERSION")
             .filter(|s| !s.is_empty())
             .unwrap_or(env!("CARGO_PKG_VERSION"));
-        println!("mtlvk {ver} (Metal-to-Vulkan host GPU daemon)");
-        println!("Usage: mtlvk [--list-gpus | selftest | <bind-addr>]");
-        println!("       mtlvk --help | --version");
+        let _ = writeln!(
+            std::io::stdout(),
+            "mtlvk {ver} (Metal-to-Vulkan host GPU daemon)\n\
+             Usage: mtlvk [--list-gpus | selftest | <bind-addr>]\n\
+             \x20      mtlvk --help | --version"
+        );
         std::process::exit(0);
     }
     if matches!(arg.as_deref(), Some("-V" | "--version" | "version")) {
+        use std::io::Write;
         let ver = option_env!("DARWINKIT_VERSION")
             .filter(|s| !s.is_empty())
             .unwrap_or(env!("CARGO_PKG_VERSION"));
-        println!("mtlvk {ver}");
+        let _ = writeln!(std::io::stdout(), "mtlvk {ver}");
         std::process::exit(0);
     }
     if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
