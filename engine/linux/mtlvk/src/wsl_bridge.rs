@@ -387,7 +387,8 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
             loop {
                 if let Err(e) = host_reader.read_exact(&mut hdr) {
                     eprintln!("mtlvk: Windows host bridge stream closed ({e}); shutting down bridge");
-                    cleanup_and_exit(&mut child, if child.is_some() { 1 } else { 0 });
+                    let code = if child.is_some() { 1 } else { 0 };
+                    cleanup_and_exit(&mut child, code);
                 }
                 let conn_id = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
                 let kind = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
