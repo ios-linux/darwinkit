@@ -145,6 +145,15 @@ fn write_fat(slices: &[MachoSlice], out_path: &Path) -> Result<()> {
 }
 
 pub fn run_lipo(args: &[String]) -> Result<()> {
+    if args.is_empty() || args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("Usage: lipo <-create <in...> -output <out> | -archs <in> | -info <in> | -thin <arch> <in> -output <out>>");
+        return Ok(());
+    }
+    if args.iter().any(|a| matches!(a.as_str(), "-V" | "-version" | "--version")) {
+        let ver = option_env!("DARWINKIT_VERSION").filter(|s| !s.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"));
+        println!("darwinkit-pkgtools lipo {ver}");
+        return Ok(());
+    }
     let mut mode = "";
     let mut thin_arch: Option<String> = None;
     let mut output: Option<PathBuf> = None;

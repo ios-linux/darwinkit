@@ -202,6 +202,10 @@ fn write_darwin_dependency_info(dep_path: &Path, inputs: &[PathBuf], output: &Pa
 }
 
 pub fn run_libtool(raw_args: &[String]) -> Result<()> {
+    if raw_args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("Usage: libtool -static -o <out.a> <inputs...>");
+        return Ok(());
+    }
     let args = expand_response_files(raw_args)?;
     let (output, inputs, dep_info, show_version) = parse_libtool_args(&args)?;
     if show_version {

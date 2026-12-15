@@ -13,6 +13,10 @@ use std::process::ExitCode;
 use anyhow::{bail, Context, Result};
 
 fn run_dmg_cmd(args: &[String]) -> Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("Usage: darwinkit-pkgtools dmg --src <App.app> --out <App.dmg> [--volume-name NAME] [--no-wrap-top-dir] [--no-applications-symlink]");
+        return Ok(());
+    }
     let mut src: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
     let mut volume_name: Option<String> = None;
@@ -69,6 +73,10 @@ fn run_dmg_cmd(args: &[String]) -> Result<()> {
 }
 
 fn run_mkbom_cmd(args: &[String]) -> Result<()> {
+    if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+        println!("Usage: mkbom [-u uid] [-g gid] <root_dir> <out_bom>");
+        return Ok(());
+    }
     let mut uid: u32 = 0;
     let mut gid: u32 = 0;
     let mut positional: Vec<String> = Vec::new();
@@ -118,7 +126,8 @@ fn dispatch() -> Result<()> {
         "lipo" => lipo::run_lipo(&all_args[2..]),
         "libtool" => libtool::run_libtool(&all_args[2..]),
         "--version" | "-V" | "version" => {
-            println!("darwinkit-pkgtools {}", env!("CARGO_PKG_VERSION"));
+            let ver = option_env!("DARWINKIT_VERSION").filter(|s| !s.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION"));
+            println!("darwinkit-pkgtools {ver}");
             Ok(())
         }
         "--help" | "-h" | "help" => {
