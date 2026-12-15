@@ -565,8 +565,20 @@ def main() -> int:
     if os.name == "nt" and runtime_bin:
         swiftc_env["PATH"] = f"{runtime_bin};{os.path.join(toolchain, 'usr', 'bin')};{swiftc_env.get('PATH', '')}"
     banner = subprocess.run([swiftc, "--version"], capture_output=True, text=True, check=True, env=swiftc_env).stdout.strip()
-    if f"Swift version {version}" not in banner:
-        die(f"{swiftc} reports {banner!r}, expected Swift {version}")
+    m_ver = re.search(r"Swift version (\d+\.\d+(?:\.\d+)?)", banner)
+    actual_ver = m_ver.group(1) if m_ver else ""
+    if actual_ver != version:
+        exp_mm = ".".join(version.split(".")[:2])
+        act_mm = ".".join(actual_ver.split(".")[:2]) if actual_ver else ""
+        if actual_ver and act_mm == exp_mm:
+            print(
+                f"setup-macos-swift: warning: {swiftc} reports Swift {actual_ver} while expected {version} "
+                f"(same {exp_mm}.x series; proceeding)",
+                file=sys.stderr,
+            )
+            version = actual_ver
+        else:
+            die(f"{swiftc} reports {banner!r}, expected Swift {version}")
     if version != meta["swift_version"]:
         print(f"setup-macos-swift: warning: Swift {version} differs from the CLT's {meta['swift_version']} "
               f"({meta['swiftlang']}); SDK swiftinterface files may not build", file=sys.stderr)

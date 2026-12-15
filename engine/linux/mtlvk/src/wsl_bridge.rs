@@ -1,0 +1,546 @@
+//! WSL2 -> native Windows `mtlvk.exe stdio-mux` GPU bridge (Issue #25).
+//!
+//! On Windows 11 with a hardware Vulkan GPU (NVIDIA/AMD/Intel), WSL2 Linux guests only see CPU
+//! `llvmpipe` (or Mesa `dzn` Vulkan 1.2, below metal2vulkan-runtime's Vulkan 1.3 floor).
+//! Rather than routing over TCP (which triggers Windows Firewall popups and WSL2 NAT/loopback
+//! quirks), this bridge spawns the native Windows `mtlvk.exe stdio-mux` binary directly via WSL2
+//! Hyper-V vmbus interop (`DARWINKIT_HOST_MTLVK_EXE=/mnt/<drive>/.../mtlvk.exe`).
+//!
+//! Wire framing over stdin/stdout (both directions):
+//!   `[conn_id: u32 LE][kind: u32 LE][len: u32 LE][payload: len bytes]`
+//!   - `kind = 1` (`MUX_OPEN`): open logical VKMTL connection `conn_id` (payload = peer label)
+//!   - `kind = 2` (`MUX_DATA`): one complete VKMTL message `[op:u32][size:u32][seq:u64][body]`
+//!   - `kind = 3` (`MUX_CLOSE`): close logical connection `conn_id`
+//!
+//! Because `SCM_RIGHTS` file descriptors cannot cross the VM boundary, this bridge drains any
+//! memfd attached to `VKMTL_BUF_NEW` and clears `has_fd = 0`; Windows `mtlvk.exe` returns
+//! `caps = 0` in `HELLO` and `copied = 1` in `BUF_NEW` for non-private buffers, activating
+//! `metalhostd`'s built-in selective `VKMTL_BUF_WRITE` / `VKMTL_BUF_READ` synchronization.
+
+use crate::conn::{frame_expects_fd, peer_of, RecvBuf};
+use crate::proto::BUF_NEW;
+use std::collections::HashMap;
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::net::Shutdown;
+use std::os::fd::AsRawFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+
+const MUX_OPEN: u32 = 1;
+const MUX_DATA: u32 = 2;
+const MUX_CLOSE: u32 = 3;
+const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
+const PIPE_BUF_CAP: usize = 256 * 1024;
+const HOST_TX_QUEUE_CAP: usize = 256;
+const CLIENT_TX_QUEUE_CAP: usize = 64;
+const BANNER_TIMEOUT_MS: i32 = 15_000;
+
+struct MuxMsg {
+    conn_id: u32,
+    kind: u32,
+    payload: Vec<u8>,
+}
+
+struct HostBanner {
+    name: String,
+    kind: String,
+    driver: String,
+    id: String,
+    uuid: String,
+    pci: String,
+}
+
+/// Ensures the spawned Windows `mtlvk.exe` child is killed and reaped on any early setup error
+/// before ownership transfers to the `wsl-mux-rx` thread.
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn take(mut self) -> Option<Child> {
+        self.0.take()
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.0.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+fn json_extract_str(line: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\":\"");
+    let start = line.find(&needle)? + needle.len();
+    let bytes = line.as_bytes();
+    let mut raw: Vec<u8> = Vec::new();
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return Some(String::from_utf8_lossy(&raw).into_owned());
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 1;
+            match bytes[i] {
+                b'"' => raw.push(b'"'),
+                b'\\' => raw.push(b'\\'),
+                b'/' => raw.push(b'/'),
+                b'n' => raw.push(b'\n'),
+                b'r' => raw.push(b'\r'),
+                b't' => raw.push(b'\t'),
+                b'b' => raw.push(0x08),
+                b'f' => raw.push(0x0c),
+                b'u' if i + 4 < bytes.len() => {
+                    if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 5]) {
+                        if let Ok(cp) = u16::from_str_radix(hex, 16) {
+                            let mut buf = [0u8; 4];
+                            if let Some(ch) = char::from_u32(cp as u32) {
+                                raw.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                                i += 5;
+                                continue;
+                            }
+                        }
+                    }
+                    raw.push(b'u');
+                }
+                other => raw.push(other),
+            }
+        } else {
+            raw.push(b);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn parse_banner(line: &str) -> Option<HostBanner> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    Some(HostBanner {
+        name: json_extract_str(trimmed, "name")?,
+        kind: json_extract_str(trimmed, "type")?,
+        driver: json_extract_str(trimmed, "driver").unwrap_or_default(),
+        id: json_extract_str(trimmed, "id").unwrap_or_default(),
+        uuid: json_extract_str(trimmed, "uuid").unwrap_or_default(),
+        pci: json_extract_str(trimmed, "pci").unwrap_or_default(),
+    })
+}
+
+fn write_mux_msg(w: &mut impl Write, msg: &MuxMsg) -> io::Result<()> {
+    if msg.payload.len() > MAX_MUX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("mux frame exceeds limit ({} > {MAX_MUX_FRAME})", msg.payload.len()),
+        ));
+    }
+    let mut hdr = [0u8; 12];
+    hdr[0..4].copy_from_slice(&msg.conn_id.to_le_bytes());
+    hdr[4..8].copy_from_slice(&msg.kind.to_le_bytes());
+    hdr[8..12].copy_from_slice(&(msg.payload.len() as u32).to_le_bytes());
+    w.write_all(&hdr)?;
+    if !msg.payload.is_empty() {
+        w.write_all(&msg.payload)?;
+    }
+    Ok(())
+}
+
+/// Wait up to `timeout_ms` for `fd` to become readable so a wedged Windows Vulkan ICD cannot
+/// stall startup past `boot::mtlvk::start`'s 5-second timeout.
+fn wait_fd_readable(fd: i32, timeout_ms: i32) -> bool {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: valid single-element pollfd struct.
+        let r = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if r < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return r > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP)) != 0;
+    }
+}
+
+/// Builds a `WSLENV` value that forwards Linux-side `MTLVK_*` overrides into `mtlvk.exe`
+/// across WSL2 interop while preserving any existing `WSLENV` entries.
+fn build_wslenv() -> String {
+    let mut entries: Vec<String> = std::env::var("WSLENV")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    for (k, _) in std::env::vars() {
+        if k.starts_with("MTLVK_")
+            && !entries
+                .iter()
+                .any(|e| e == &k || e.starts_with(&format!("{k}/")))
+        {
+            entries.push(k);
+        }
+    }
+    entries.join(":")
+}
+
+/// Attempts to serve `sock_path` by bridging VKMTL requests to the Windows host `mtlvk.exe stdio-mux`
+/// over WSL2 Hyper-V vmbus interop.
+///
+/// Returns `Ok(false)` when bridging is disabled, `MTLVK_DEVICE_ID=cpu` is requested, or the host
+/// binary is unavailable / times out / reports a CPU-only adapter — allowing seamless fallback to
+/// local Linux Lavapipe. Only returns `Ok(true)` if the bridge ran until shutdown.
+pub fn try_serve(sock_path: &str) -> Result<bool, String> {
+    let Ok(host_exe) = std::env::var("DARWINKIT_HOST_MTLVK_EXE") else {
+        return Ok(false);
+    };
+    let host_exe = host_exe.trim();
+    if host_exe.is_empty() || host_exe == "0" {
+        return Ok(false);
+    }
+    let want = crate::gpus::want();
+    if want == "cpu" {
+        eprintln!("mtlvk: MTLVK_DEVICE_ID=cpu requested; bypassing Windows host GPU bridge");
+        return Ok(false);
+    }
+    if !Path::new(host_exe).exists() {
+        eprintln!("mtlvk: DARWINKIT_HOST_MTLVK_EXE not found at {host_exe}; falling back to local Linux Vulkan");
+        return Ok(false);
+    }
+
+    eprintln!("mtlvk: probing Windows host GPU bridge via {host_exe} stdio-mux");
+    let mut cmd = Command::new(host_exe);
+    cmd.arg("stdio-mux")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit());
+    let wslenv = build_wslenv();
+    if !wslenv.is_empty() {
+        cmd.env("WSLENV", wslenv);
+    }
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("mtlvk: failed to spawn Windows host bridge ({host_exe}): {e}; falling back to local Linux Vulkan");
+            return Ok(false);
+        }
+    };
+    let mut child_guard = ChildGuard(Some(child));
+
+    let Some(child_stdin) = child_guard.0.as_mut().and_then(|c| c.stdin.take()) else {
+        return Ok(false);
+    };
+    let Some(child_stdout) = child_guard.0.as_mut().and_then(|c| c.stdout.take()) else {
+        return Ok(false);
+    };
+
+    if !wait_fd_readable(child_stdout.as_raw_fd(), BANNER_TIMEOUT_MS) {
+        eprintln!("mtlvk: Windows host bridge timed out waiting for GPU banner ({BANNER_TIMEOUT_MS}ms); falling back to local Linux Vulkan");
+        return Ok(false);
+    }
+    let mut stdout_reader = BufReader::with_capacity(PIPE_BUF_CAP, child_stdout);
+    let mut banner_line = String::new();
+    match stdout_reader.read_line(&mut banner_line) {
+        Ok(0) | Err(_) => {
+            eprintln!("mtlvk: Windows host bridge closed before GPU banner; falling back to local Linux Vulkan");
+            return Ok(false);
+        }
+        Ok(_) => {}
+    }
+    let Some(banner) = parse_banner(&banner_line) else {
+        eprintln!(
+            "mtlvk: invalid GPU banner from Windows host bridge ({}); falling back to local Linux Vulkan",
+            banner_line.trim()
+        );
+        return Ok(false);
+    };
+    if banner.kind == "cpu" {
+        eprintln!(
+            "mtlvk: Windows host bridge reported CPU adapter ({}); falling back to local Linux Lavapipe",
+            banner.name
+        );
+        return Ok(false);
+    }
+
+    eprintln!(
+        "mtlvk: Windows host hardware GPU bridge active: {} ({}, {}, {})",
+        banner.name, banner.kind, banner.driver, banner.pci
+    );
+    serve_bridge_io(sock_path, banner, stdout_reader, child_stdin, child_guard.take())
+}
+
+/// Serves `sock_path` over `stdin` (from Windows host `mtlvk.exe wsl-serve`) and `stdout`
+/// (to Windows host `mtlvk.exe wsl-serve`). Spawned by Windows `mtlvk.exe wsl-serve` via
+/// `wsl.exe` so the bridge pipe is owned by the detached Windows daemon and never torn down
+/// when an individual `x86sim.exe` CLI invocation exits.
+pub fn serve_stdio_bridge(sock_path: &str) -> Result<(), String> {
+    if !wait_fd_readable(0, BANNER_TIMEOUT_MS) {
+        return Err(format!(
+            "timed out waiting {BANNER_TIMEOUT_MS}ms for GPU banner on stdin"
+        ));
+    }
+    let mut stdin_reader = BufReader::with_capacity(PIPE_BUF_CAP, io::stdin());
+    let mut banner_line = String::new();
+    match stdin_reader.read_line(&mut banner_line) {
+        Ok(0) | Err(_) => return Err("stdin closed before GPU banner".into()),
+        Ok(_) => {}
+    }
+    let banner = parse_banner(&banner_line)
+        .ok_or_else(|| format!("invalid GPU banner on stdin: {}", banner_line.trim()))?;
+    eprintln!(
+        "mtlvk: Windows host hardware GPU bridge (stdio-bridge) active: {} ({}, {}, {})",
+        banner.name, banner.kind, banner.driver, banner.pci
+    );
+    let _ = serve_bridge_io(sock_path, banner, stdin_reader, io::stdout(), None)?;
+    Ok(())
+}
+
+fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
+    sock_path: &str,
+    banner: HostBanner,
+    mut host_reader: BufReader<R>,
+    host_writer: W,
+    mut child: Option<Child>,
+) -> Result<bool, String> {
+    let _ = std::fs::remove_file(sock_path);
+    if let Some(dir) = Path::new(sock_path).parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let listener = UnixListener::bind(sock_path)
+        .map_err(|e| format!("bind {sock_path}: {e}"))?;
+    let pid_path = Path::new(sock_path).with_extension("pid");
+    let _ = std::fs::write(&pid_path, format!("{}\n", std::process::id()));
+    crate::gpus::record_raw(
+        sock_path,
+        &banner.id,
+        &banner.uuid,
+        &banner.pci,
+        &banner.name,
+        &banner.kind,
+        &banner.driver,
+    );
+    eprintln!("mtlvk: listening on {sock_path} (proxying to Windows host {})", banner.name);
+    crate::bufstate::init(sock_path, &banner.name);
+    crate::start_idle_exit(
+        sock_path.to_string(),
+        #[cfg(feature = "surface-diag")]
+        None,
+    );
+
+    let (to_host_tx, to_host_rx) = mpsc::sync_channel::<MuxMsg>(HOST_TX_QUEUE_CAP);
+    // Per-connection bounded sender so `wsl-mux-rx` never blocks on a stalled UnixStream client.
+    let conns: Arc<Mutex<HashMap<u32, mpsc::SyncSender<Vec<u8>>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+
+    // Host writer thread: coalesces bursts in a 256 KiB BufWriter before flushing across vmbus.
+    std::thread::Builder::new()
+        .name("wsl-mux-tx".into())
+        .spawn(move || {
+            let mut w = BufWriter::with_capacity(PIPE_BUF_CAP, host_writer);
+            while let Ok(first) = to_host_rx.recv() {
+                if write_mux_msg(&mut w, &first).is_err() {
+                    break;
+                }
+                let mut batched = 0usize;
+                while batched < 64 {
+                    match to_host_rx.try_recv() {
+                        Ok(msg) => {
+                            if write_mux_msg(&mut w, &msg).is_err() {
+                                return;
+                            }
+                            batched += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if w.flush().is_err() {
+                    break;
+                }
+            }
+            let _ = w.flush();
+        })
+        .map_err(|e| format!("spawn wsl-mux-tx: {e}"))?;
+
+    // Host reader thread: routes VKMTL replies and async EV_CB_DONE events back to per-client writers.
+    let conns_rx = conns.clone();
+    let sock_cleanup = sock_path.to_string();
+    let cleanup_and_exit = move |child: &mut Option<Child>, code: i32| -> ! {
+        let _ = std::fs::remove_file(&sock_cleanup);
+        let _ = std::fs::remove_file(Path::new(&sock_cleanup).with_extension("pid"));
+        let _ = std::fs::remove_file(Path::new(&sock_cleanup).with_extension("gpu"));
+        let _ = std::fs::remove_file(format!("{sock_cleanup}.state"));
+        if let Some(c) = child.as_mut() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        std::process::exit(code);
+    };
+    let rx_spawn = std::thread::Builder::new()
+        .name("wsl-mux-rx".into())
+        .spawn(move || {
+            let mut hdr = [0u8; 12];
+            loop {
+                if let Err(e) = host_reader.read_exact(&mut hdr) {
+                    eprintln!("mtlvk: Windows host bridge stream closed ({e}); shutting down bridge");
+                    let code = if child.is_some() { 1 } else { 0 };
+                    cleanup_and_exit(&mut child, code);
+                }
+                let conn_id = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+                let kind = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
+                let len = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+                if len > MAX_MUX_FRAME {
+                    eprintln!("mtlvk: Windows host bridge oversized frame {len}; exiting");
+                    cleanup_and_exit(&mut child, 1);
+                }
+                let mut payload = vec![0u8; len];
+                if len > 0 && host_reader.read_exact(&mut payload).is_err() {
+                    eprintln!("mtlvk: Windows host bridge truncated frame; exiting");
+                    cleanup_and_exit(&mut child, 1);
+                }
+                match kind {
+                    MUX_DATA => {
+                        let sender_opt = conns_rx.lock().unwrap().get(&conn_id).cloned();
+                        if let Some(tx) = sender_opt {
+                            match tx.try_send(payload) {
+                                Ok(()) => {}
+                                Err(mpsc::TrySendError::Full(_)) => {
+                                    eprintln!("mtlvk: wconn{conn_id}: client stalled (reply queue full); disconnecting");
+                                    conns_rx.lock().unwrap().remove(&conn_id);
+                                }
+                                Err(mpsc::TrySendError::Disconnected(_)) => {
+                                    conns_rx.lock().unwrap().remove(&conn_id);
+                                }
+                            }
+                        }
+                    }
+                    MUX_CLOSE => {
+                        conns_rx.lock().unwrap().remove(&conn_id);
+                    }
+                    _ => {}
+                }
+            }
+        });
+    if let Err(e) = rx_spawn {
+        return Err(format!("spawn wsl-mux-rx: {e}"));
+    }
+
+    let next_id = AtomicU32::new(1);
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                let conn_id = next_id.fetch_add(1, Ordering::Relaxed);
+                let mut write_stream = match stream.try_clone() {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("mtlvk: wconn{conn_id}: clone stream: {e}");
+                        continue;
+                    }
+                };
+                let (c_out_tx, c_out_rx) = mpsc::sync_channel::<Vec<u8>>(CLIENT_TX_QUEUE_CAP);
+                let conns_w = conns.clone();
+                if let Err(e) = std::thread::Builder::new()
+                    .name(format!("wout{conn_id}"))
+                    .spawn(move || {
+                        while let Ok(frame) = c_out_rx.recv() {
+                            if write_stream.write_all(&frame).is_err() {
+                                break;
+                            }
+                        }
+                        let _ = write_stream.shutdown(Shutdown::Write);
+                        conns_w.lock().unwrap().remove(&conn_id);
+                    })
+                {
+                    eprintln!("mtlvk: wconn{conn_id}: spawn writer: {e}");
+                    continue;
+                }
+                conns.lock().unwrap().insert(conn_id, c_out_tx);
+                let guard = crate::ConnGuard::new();
+                let tx = to_host_tx.clone();
+                let conns_c = conns.clone();
+                if let Err(e) = std::thread::Builder::new()
+                    .name(format!("wconn{conn_id}"))
+                    .spawn(move || {
+                        let _g = guard;
+                        let fd = stream.as_raw_fd();
+                        let peer = peer_of(fd);
+                        let _ = tx.send(MuxMsg {
+                            conn_id,
+                            kind: MUX_OPEN,
+                            payload: peer.into_bytes(),
+                        });
+                        let mut rx = RecvBuf::new(fd);
+                        loop {
+                            let (hdr, hdr_start) = match rx.recv_header() {
+                                Ok(h) => h,
+                                Err(_) => break,
+                            };
+                            let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+                            let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+                            if size > MAX_MUX_FRAME - 16 {
+                                eprintln!("mtlvk: wconn{conn_id}: oversized VKMTL frame {size}");
+                                break;
+                            }
+                            let mut frame = vec![0u8; 16 + size];
+                            frame[..16].copy_from_slice(&hdr);
+                            if size > 0 && rx.read_exact(&mut frame[16..]).is_err() {
+                                break;
+                            }
+                            // Drain and immediately close any SCM_RIGHTS memfd sent with BUF_NEW / TEX_BIND_SURFACE.
+                            let _passed = rx.take_fd_for_frame(
+                                hdr_start,
+                                frame_expects_fd(op, &frame[16..]),
+                            );
+                            // Clear has_fd in BUF_NEW so Windows host allocates a copied buffer cleanly.
+                            if op == BUF_NEW && frame.len() >= 16 + 36 {
+                                frame[16 + 32..16 + 36].copy_from_slice(&0u32.to_le_bytes());
+                            }
+                            if tx
+                                .send(MuxMsg {
+                                    conn_id,
+                                    kind: MUX_DATA,
+                                    payload: frame,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        conns_c.lock().unwrap().remove(&conn_id);
+                        let _ = tx.send(MuxMsg {
+                            conn_id,
+                            kind: MUX_CLOSE,
+                            payload: Vec::new(),
+                        });
+                    })
+                {
+                    eprintln!("mtlvk: wconn{conn_id}: spawn reader: {e}");
+                    conns.lock().unwrap().remove(&conn_id);
+                }
+            }
+            Err(e) => eprintln!("mtlvk: accept: {e}"),
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_host_gpu_banner_json_including_utf8_and_unicode_escapes() {
+        let line = "{\"name\":\"NVIDIA GeForce RTX\\u2122 2050®\",\"type\":\"discrete\",\"driver\":\"NVIDIA 596.21\",\"id\":\"abc,10de:25ad\",\"uuid\":\"abc\",\"pci\":\"10de:25ad\",\"registry_id\":123}";
+        let b = parse_banner(line).expect("banner");
+        assert_eq!(b.name, "NVIDIA GeForce RTX\u{2122} 2050®");
+        assert_eq!(b.kind, "discrete");
+        assert_eq!(b.driver, "NVIDIA 596.21");
+        assert_eq!(b.id, "abc,10de:25ad");
+        assert_eq!(b.uuid, "abc");
+        assert_eq!(b.pci, "10de:25ad");
+    }
+}

@@ -121,6 +121,7 @@ runs:
 
         # Stable unversioned aliases for LLVM 18 cross tools
         ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
+        ln -sf /usr/bin/llvm-lipo-18 "$bin/lipo"
         ln -sf /usr/bin/llvm-ar-18 "$bin/llvm-ar"
         ln -sf /usr/bin/llvm-ranlib-18 "$bin/llvm-ranlib"
         ln -sf /usr/bin/ld64.lld-18 "$bin/ld64.lld"

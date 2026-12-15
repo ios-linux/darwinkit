@@ -641,6 +641,12 @@ fn prepare_opts(input: &Path, work: &Path, convert: bool) -> Result<Prepared> {
     } else {
         bail!("{}: give an .app, .ipa, .xcarchive, or a .zip / .tar.gz / .tar holding one", input.display());
     };
+    if !src.join("Info.plist").is_file() && src.join("Contents/Info.plist").is_file() {
+        bail!(
+            "{} is a macOS .app bundle (Contents/Info.plist), not an iOS Simulator app. Rebuild for arm64-apple-ios-simulator / -sdk iphonesimulator before installing on x86sim.",
+            src.display()
+        );
+    }
     anyhow::ensure!(src.join("Info.plist").is_file(), "{} is not an app bundle (no Info.plist)", src.display());
 
     // look first: what platform, encryption, slices
@@ -729,7 +735,7 @@ fn prepare_opts(input: &Path, work: &Path, convert: bool) -> Result<Prepared> {
     if !dropped.is_empty() {
         notes.push(format!("kept the arm64 slice only: {}", dropped.join("; ")));
     }
-    let plists = retag_plists(&dst)?;
+    let plists = retag_plists(&dst, bins.iter().find(|b| b.path == exe).map(|b| b.platform))?;
     notes.push(format!("Info.plist platform keys set to the simulator in {plists} bundle(s)"));
     sign(&dst, &scoped)?;
     notes.push(format!("ad-hoc signed; entitlements kept for {} binar{}", scoped.len(), if scoped.len() == 1 { "y" } else { "ies" }));
@@ -753,28 +759,40 @@ fn flutter_release_note(app: &Path) -> Option<String> {
 }
 
 /// Rewrites the platform keys of every bundle's Info.plist (XML or binary, kept in its format). Returns how many.
-fn retag_plists(app: &Path) -> Result<usize> {
-    fn walk(d: &Path, top: bool, n: &mut usize) -> Result<()> {
+fn retag_plists(app: &Path, main_platform: Option<u32>) -> Result<usize> {
+    fn walk(d: &Path, top: bool, main_platform: Option<u32>, n: &mut usize) -> Result<()> {
         let p = d.join("Info.plist");
         if (top || d.extension().is_some()) && p.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            *n += usize::from(retag(&p)?);
+            *n += usize::from(retag(&p, top, main_platform)?);
         }
         for e in std::fs::read_dir(d)?.flatten() {
             if e.file_type().is_ok_and(|t| t.is_dir()) {
-                walk(&e.path(), false, n)?;
+                walk(&e.path(), false, main_platform, n)?;
             }
         }
         Ok(())
     }
-    fn retag(p: &Path) -> Result<bool> {
+    fn retag(p: &Path, top: bool, main_platform: Option<u32>) -> Result<bool> {
         let raw = std::fs::read(p)?;
         let Some(mut pl) = plist::Value::from_reader(std::io::Cursor::new(&raw)).ok().and_then(plist::Value::into_dictionary) else { return Ok(false) };
         let str_of = |k: &str| pl.get(k).and_then(|v| v.as_string()).map(str::to_string);
         let listed = pl.get("CFBundleSupportedPlatforms").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| v.as_string()).find_map(|x| PLATFORMS.iter().find(|p| p.2 == x));
         let (dt, sdk_name) = (str_of("DTPlatformName"), str_of("DTSDKName"));
-        let Some(&(_, _, dev, sim, sdk)) = listed.or_else(|| PLATFORMS.iter().find(|p| dt.as_deref() == Some(&p.2.to_lowercase()))) else { return Ok(false) };
+        let inferred = listed
+            .or_else(|| PLATFORMS.iter().find(|p| dt.as_deref() == Some(&p.2.to_lowercase())))
+            .or_else(|| {
+                if top {
+                    main_platform.and_then(|mp| PLATFORMS.iter().find(|p| p.0 == mp))
+                } else {
+                    None
+                }
+            });
+        let Some(&(_, _, dev, sim, sdk)) = inferred else { return Ok(false) };
         pl.insert("CFBundleSupportedPlatforms".into(), plist::Value::Array(vec![sim.into()]));
         pl.insert("DTPlatformName".into(), sdk.into());
+        if top && !pl.contains_key("CFBundlePackageType") {
+            pl.insert("CFBundlePackageType".into(), "APPL".into());
+        }
         if let Some(n) = sdk_name.filter(|n| n.to_lowercase().starts_with(&dev.to_lowercase())) {
             pl.insert("DTSDKName".into(), format!("{sdk}{}", &n[dev.len()..]).into());
         }
@@ -786,8 +804,98 @@ fn retag_plists(app: &Path) -> Result<usize> {
         Ok(true)
     }
     let mut n = 0;
-    walk(app, true, &mut n).context("Info.plist")?;
+    walk(app, true, main_platform, &mut n).context("Info.plist")?;
     Ok(n)
+}
+
+/// Fast-fail pre-flight check run right before handing an `.app` to `CoreSimulatorBridge` (#28).
+/// Ensures `Info.plist` has `CFBundleIdentifier` + `CFBundleExecutable`, is not a macOS bundle,
+/// and that the main executable is an arm64 Mach-O tagged for a simulator platform (`LC_BUILD_VERSION`).
+pub fn validate_simulator_bundle(app: &Path) -> Result<()> {
+    let info_path = app.join("Info.plist");
+    if !info_path.is_file() {
+        if app.join("Contents/Info.plist").is_file() {
+            bail!(
+                "{} is a macOS .app bundle (Contents/Info.plist), not an iOS Simulator app. Rebuild for arm64-apple-ios-simulator / -sdk iphonesimulator before installing on x86sim.",
+                app.display()
+            );
+        }
+        bail!("{} is not an app bundle (missing Info.plist)", app.display());
+    }
+    let pl = plist::Value::from_file(&info_path)
+        .with_context(|| format!("parsing {}", info_path.display()))?
+        .into_dictionary()
+        .ok_or_else(|| anyhow::anyhow!("{}: Info.plist root is not a dictionary", app.display()))?;
+    let bid = pl
+        .get("CFBundleIdentifier")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .unwrap_or("");
+    anyhow::ensure!(
+        !bid.is_empty(),
+        "{}: Info.plist is missing CFBundleIdentifier (CoreSimulatorBridge requires a valid bundle identifier)",
+        app.display()
+    );
+    let exe = pl
+        .get("CFBundleExecutable")
+        .and_then(|v| v.as_string())
+        .map(str::trim)
+        .unwrap_or("");
+    anyhow::ensure!(
+        !exe.is_empty(),
+        "{}: Info.plist is missing CFBundleExecutable",
+        app.display()
+    );
+    anyhow::ensure!(
+        !Path::new(exe).is_absolute()
+            && !exe.contains('/')
+            && !exe.contains('\\')
+            && exe != "."
+            && exe != "..",
+        "{}: invalid CFBundleExecutable {:?} (must be a bundle-local binary name)",
+        app.display(),
+        exe
+    );
+    if let Some(platforms) = pl.get("CFBundleSupportedPlatforms").and_then(|v| v.as_array()) {
+        let strs: Vec<&str> = platforms.iter().filter_map(|v| v.as_string()).collect();
+        if !strs.is_empty() && !strs.iter().any(|s| s.to_ascii_lowercase().contains("simulator")) {
+            bail!(
+                "{} lists CFBundleSupportedPlatforms={:?} (not a Simulator platform). Rebuild for arm64-apple-ios-simulator / -sdk iphonesimulator before installing on x86sim.",
+                app.display(),
+                strs
+            );
+        }
+    }
+    let exe_path = app.join(exe);
+    anyhow::ensure!(
+        exe_path.is_file(),
+        "{}: CFBundleExecutable {:?} not found at {}",
+        app.display(),
+        exe,
+        exe_path.display()
+    );
+    let canon_app = app.canonicalize().with_context(|| format!("canonicalizing {}", app.display()))?;
+    let canon_exe = exe_path.canonicalize().with_context(|| format!("canonicalizing {}", exe_path.display()))?;
+    anyhow::ensure!(
+        canon_exe.starts_with(&canon_app),
+        "{}: CFBundleExecutable {:?} escapes bundle root",
+        app.display(),
+        exe
+    );
+    let bytes = std::fs::read(&exe_path).with_context(|| format!("reading {}", exe_path.display()))?;
+    let (img, _, _) = arm64_image(&bytes)
+        .with_context(|| format!("{}: main executable {exe:?} cannot run on arm64 x86sim", app.display()))?;
+    let scan = scan_thin(&img)
+        .with_context(|| format!("{}: scanning Mach-O {exe:?}", app.display()))?;
+    if !is_simulator(scan.platform) {
+        bail!(
+            "{} was built for {} (LC_BUILD_VERSION platform={}), not iOS Simulator (platform=7). Rebuild for arm64-apple-ios-simulator / -sdk iphonesimulator before installing on x86sim.",
+            app.display(),
+            platform_label(scan.platform),
+            scan.platform
+        );
+    }
+    Ok(())
 }
 
 /// rcodesign, as build/linux-bin/codesign finds it (PATH, then ~/.local/bin, where `x86sim dev setup` puts it, then
@@ -1088,5 +1196,62 @@ mod tests {
     fn urls() {
         assert!(is_url("https://example.com/a.tar.gz") && is_url("HTTP://x/y") && !is_url("/srv/a.app") && !is_url("ftp://x"));
         assert_eq!(fetch("/srv/a.app").unwrap(), PathBuf::from("/srv/a.app"));
+    }
+
+    #[test]
+    fn validate_simulator_bundle_fast_fails_non_simulator_and_accepts_simulator() {
+        let d = std::env::temp_dir().join(format!("devapp-validate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+
+        // 1) macOS .app (Contents/Info.plist) -> rejected immediately
+        let mac = d.join("MacApp.app");
+        std::fs::create_dir_all(mac.join("Contents")).unwrap();
+        std::fs::write(mac.join("Contents/Info.plist"), b"<plist/>").unwrap();
+        assert!(validate_simulator_bundle(&mac).unwrap_err().to_string().contains("macOS .app"));
+
+        // Helper to build a minimal .app with a given LC_BUILD_VERSION platform (0 = omit LC_BUILD_VERSION)
+        let make_app = |name: &str, platform: u32, bid: Option<&str>, supported: Option<&str>| -> PathBuf {
+            let app = d.join(name);
+            std::fs::create_dir_all(&app).unwrap();
+            let mut pl = plist::Dictionary::new();
+            pl.insert("CFBundleExecutable".into(), "Demo".into());
+            if let Some(b) = bid {
+                pl.insert("CFBundleIdentifier".into(), b.into());
+            }
+            if let Some(s) = supported {
+                pl.insert("CFBundleSupportedPlatforms".into(), plist::Value::Array(vec![s.into()]));
+            }
+            plist::to_file_xml(app.join("Info.plist"), &pl).unwrap();
+            let cmds = if platform == 0 {
+                vec![]
+            } else {
+                vec![cmd(&[LC_BUILD_VERSION, 24, platform, 0x1b0000, 0x1b0200, 0])]
+            };
+            std::fs::write(app.join("Demo"), macho(&cmds, 0)).unwrap();
+            app
+        };
+
+        // 2) Unconverted iOS device binary (platform=2) -> rejected fast
+        let dev_app = make_app("Device.app", 2, Some("com.test.dev"), Some("iPhoneSimulator"));
+        let err = validate_simulator_bundle(&dev_app).unwrap_err().to_string();
+        assert!(err.contains("platform=2") && err.contains("iOS Simulator"), "got: {err}");
+
+        // 3) Missing LC_BUILD_VERSION (platform=0) -> rejected fast
+        let no_bv = make_app("NoBv.app", 0, Some("com.test.nobv"), None);
+        assert!(validate_simulator_bundle(&no_bv).unwrap_err().to_string().contains("platform=0"));
+
+        // 4) Missing CFBundleIdentifier -> rejected fast
+        let no_bid = make_app("NoBid.app", 7, None, None);
+        assert!(validate_simulator_bundle(&no_bid).unwrap_err().to_string().contains("CFBundleIdentifier"));
+
+        // 5) Non-simulator CFBundleSupportedPlatforms -> rejected fast
+        let ios_plist = make_app("IosPlist.app", 7, Some("com.test.pl"), Some("iPhoneOS"));
+        assert!(validate_simulator_bundle(&ios_plist).unwrap_err().to_string().contains("CFBundleSupportedPlatforms"));
+
+        // 6) Valid iOS Simulator arm64 bundle -> accepted!
+        let sim_app = make_app("SimOk.app", 7, Some("com.test.ok"), Some("iPhoneSimulator"));
+        validate_simulator_bundle(&sim_app).unwrap();
+
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

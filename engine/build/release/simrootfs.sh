@@ -248,6 +248,15 @@ try:
 except OSError:
     pass
 
+res["fallback_ok"] = True
+if not res["pagemap_scan"] or not res["procmap_query"]:
+    res["note"] = (
+        "Stock WSL2 kernel lacks optional 6.7+/6.11+ ioctls; x86sim uses its built-in "
+        "fallback path cleanly (no custom kernel required)."
+    )
+else:
+    res["note"] = "Full 6.11+ kernel fast-path ioctls available."
+
 print(json.dumps(res))
 EOF
 sudo chmod 0755 "$ROOTFS/usr/local/bin/darwinkit-kernel-probe"

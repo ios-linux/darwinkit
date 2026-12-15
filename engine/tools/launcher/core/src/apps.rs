@@ -100,7 +100,7 @@ pub fn install_at(dev: &Path, input: &str) -> Result<Installed> {
     let src = crate::devapp::fetch(input)?;
     let work = crate::devapp::work_dir().join(format!("install-{}-{}", std::process::id(), crate::simctl::rand_hex(8)));
     let r = crate::devapp::prepare(&src, &work).and_then(|p| {
-        anyhow::ensure!(p.app.join("Info.plist").is_file(), "{input}: not an app (no Info.plist)");
+        crate::devapp::validate_simulator_bundle(&p.app)?;
         let answer = install_app(dev, &p.app)?;
         Ok(Installed { bundle_id: bundle_id(&p.app).unwrap_or_default(), answer, converted: p.converted.then_some(p) })
     });

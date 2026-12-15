@@ -9,9 +9,12 @@ use metal2vulkan_runtime::{
     BufferLayout, ClearColor, Device, IndexClass, LoadAction, MemoryClass, RenderPassDescriptor,
     StorageMode, StoreAction, TextureDescriptor, TexturePlace,
 };
-use std::io::{Read, Write};
+use std::collections::HashMap;
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::{mpsc, Arc};
 
+#[allow(dead_code)]
 pub fn grant_indices(device: &Device) -> Result<(), String> {
     for class in [IndexClass::Texture, IndexClass::Sampler] {
         let r = class.range();
@@ -364,5 +367,365 @@ fn handle_probe(stream: &mut TcpStream, info_json: &str) {
         if n > 0 && buf[..n].starts_with(b"HELLO") {
             let _ = stream.write_all(info_json.as_bytes());
         }
+    }
+}
+
+const MUX_OPEN: u32 = 1;
+const MUX_DATA: u32 = 2;
+const MUX_CLOSE: u32 = 3;
+const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
+const PIPE_BUF_CAP: usize = 256 * 1024;
+const OUT_QUEUE_CAP: usize = 256;
+const CONN_QUEUE_CAP: usize = 128;
+
+struct MuxOut {
+    conn_id: u32,
+    kind: u32,
+    payload: Vec<u8>,
+}
+
+fn write_mux_out(w: &mut impl Write, msg: &MuxOut) -> io::Result<()> {
+    if msg.payload.len() > MAX_MUX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("mux reply exceeds limit ({} > {MAX_MUX_FRAME})", msg.payload.len()),
+        ));
+    }
+    let mut hdr = [0u8; 12];
+    hdr[0..4].copy_from_slice(&msg.conn_id.to_le_bytes());
+    hdr[4..8].copy_from_slice(&msg.kind.to_le_bytes());
+    hdr[8..12].copy_from_slice(&(msg.payload.len() as u32).to_le_bytes());
+    w.write_all(&hdr)?;
+    if !msg.payload.is_empty() {
+        w.write_all(&msg.payload)?;
+    }
+    Ok(())
+}
+
+fn encode_vkmtl_frame(op: u32, seq: u64, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(16 + payload.len());
+    out.extend_from_slice(&op.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&seq.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Serves multiplexed VKMTL connections over stdin/stdout (`mtlvk.exe stdio-mux`).
+pub fn serve_stdio_mux(
+    device: Device,
+    gpu: &crate::gpus::Gpu,
+    #[cfg(feature = "surface-diag")] surface_diag: bool,
+) -> Result<(), String> {
+    serve_mux_io(
+        device,
+        gpu,
+        io::stdin(),
+        io::stdout(),
+        #[cfg(feature = "surface-diag")]
+        surface_diag,
+    )
+}
+
+/// Detached Windows host GPU daemon for WSL2 (`mtlvk.exe wsl-serve <wsl_exe> <distro> <guest_sock>`).
+///
+/// Because Windows `mtlvk.exe` owns its child `wsl.exe` bridge process directly, the Hyper-V vmbus
+/// stdin/stdout pipe survives indefinitely after `x86sim.exe start` exits (no `WSL_INTEROP` teardown
+/// or Windows Firewall popups). Exits cleanly when the Linux `mtlvk stdio-bridge` ends on idle-exit,
+/// `x86sim stop`, or `wsl --terminate`.
+pub fn serve_wsl_bridge(
+    device: Device,
+    gpu: &crate::gpus::Gpu,
+    wsl_exe: &str,
+    distro: &str,
+    guest_sock: &str,
+    #[cfg(feature = "surface-diag")] surface_diag: bool,
+) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    // Invoke the extracted AppImage's Linux `mtlvk stdio-bridge` directly with zero `sh -c`
+    // quoting (Windows `wsl.exe` strips escaped double-quotes inside `sh -c` strings).
+    let guest_mtlvk = "/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk";
+    let mut child = Command::new(wsl_exe)
+        .args([
+            "-d",
+            distro,
+            "-u",
+            "darwinkit",
+            "--",
+            guest_mtlvk,
+            "stdio-bridge",
+            guest_sock,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("spawn wsl bridge ({wsl_exe} -d {distro}): {e}"))?;
+
+    let child_stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "missing stdin pipe on wsl bridge child".to_string())?;
+    let child_stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "missing stdout pipe on wsl bridge child".to_string())?;
+
+    let res = serve_mux_io(
+        device,
+        gpu,
+        child_stdout,
+        child_stdin,
+        #[cfg(feature = "surface-diag")]
+        surface_diag,
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+    res
+}
+
+fn serve_mux_io<R: Read, W: Write + Send + 'static>(
+    device: Device,
+    gpu: &crate::gpus::Gpu,
+    input: R,
+    mut output: W,
+    #[cfg(feature = "surface-diag")] surface_diag: bool,
+) -> Result<(), String> {
+    let (dev_name, registry_id) = device_identity(&device);
+    let banner = format!(
+        "{{\"name\":{},\"type\":{},\"driver\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"registry_id\":{}}}\n",
+        crate::gpus::json_str(&dev_name),
+        crate::gpus::json_str(gpu.kind),
+        crate::gpus::json_str(&gpu.driver),
+        crate::gpus::json_str(&gpu.id()),
+        crate::gpus::json_str(&gpu.uuid),
+        crate::gpus::json_str(&gpu.pci()),
+        registry_id
+    );
+    output
+        .write_all(banner.as_bytes())
+        .map_err(|e| format!("write GPU banner: {e}"))?;
+    output
+        .flush()
+        .map_err(|e| format!("flush GPU banner: {e}"))?;
+    eprintln!(
+        "mtlvk (Windows stdio-mux): serving GPU {} ({}, {}, registryID {registry_id:#x})",
+        dev_name, gpu.kind, gpu.driver
+    );
+
+    let (out_tx, out_rx) = mpsc::sync_channel::<MuxOut>(OUT_QUEUE_CAP);
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let _writer_thread = std::thread::Builder::new()
+        .name("win-mux-tx".into())
+        .spawn(move || {
+            let mut w = BufWriter::with_capacity(PIPE_BUF_CAP, output);
+            while let Ok(first) = out_rx.recv() {
+                if write_mux_out(&mut w, &first).is_err() {
+                    break;
+                }
+                let mut batched = 0usize;
+                while batched < 64 {
+                    match out_rx.try_recv() {
+                        Ok(msg) => {
+                            if write_mux_out(&mut w, &msg).is_err() {
+                                let _ = done_tx.send(());
+                                return;
+                            }
+                            batched += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if w.flush().is_err() {
+                    break;
+                }
+            }
+            let _ = w.flush();
+            let _ = done_tx.send(());
+        })
+        .map_err(|e| format!("spawn win-mux-tx: {e}"))?;
+
+    let is_cpu = gpu.kind == "cpu";
+    let mut conns: HashMap<u32, mpsc::SyncSender<Vec<u8>>> = HashMap::new();
+    let mut r = BufReader::with_capacity(PIPE_BUF_CAP, input);
+    let mut hdr = [0u8; 12];
+    loop {
+        if r.read_exact(&mut hdr).is_err() {
+            break;
+        }
+        let conn_id = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+        let kind = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
+        let len = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        if len > MAX_MUX_FRAME {
+            return Err(format!("oversized stdio-mux frame ({len} bytes)"));
+        }
+        let mut payload = vec![0u8; len];
+        if len > 0 && r.read_exact(&mut payload).is_err() {
+            break;
+        }
+        match kind {
+            MUX_OPEN => {
+                let peer = String::from_utf8_lossy(&payload).into_owned();
+                let (c_tx, c_rx) = mpsc::sync_channel::<Vec<u8>>(CONN_QUEUE_CAP);
+                let tx_out = out_tx.clone();
+                let sink: crate::conn::Sink = Arc::new(move |op, seq, body: &[u8]| {
+                    let frame = if body.len() > MAX_MUX_FRAME - 16 {
+                        eprintln!("mtlvk: conn{conn_id}: reply op {op:#x} ({} bytes) exceeds mux limit; returning error status", body.len());
+                        encode_vkmtl_frame(op, seq, &(-1i32).to_le_bytes())
+                    } else {
+                        encode_vkmtl_frame(op, seq, body)
+                    };
+                    let _ = tx_out.send(MuxOut {
+                        conn_id,
+                        kind: MUX_DATA,
+                        payload: frame,
+                    });
+                });
+                let dev = device.clone();
+                let tx_close = out_tx.clone();
+                conns.insert(conn_id, c_tx);
+                if std::thread::Builder::new()
+                    .name(format!("conn{conn_id}"))
+                    .spawn(move || {
+                        crate::conn::serve_channel(
+                            conn_id as usize,
+                            dev,
+                            is_cpu,
+                            if peer.is_empty() { "wsl2".into() } else { peer },
+                            c_rx,
+                            sink,
+                            #[cfg(feature = "surface-diag")]
+                            surface_diag,
+                        );
+                        let _ = tx_close.send(MuxOut {
+                            conn_id,
+                            kind: MUX_CLOSE,
+                            payload: Vec::new(),
+                        });
+                    })
+                    .is_err()
+                {
+                    conns.remove(&conn_id);
+                }
+            }
+            MUX_DATA => {
+                if let Some(tx) = conns.get(&conn_id) {
+                    if tx.send(payload).is_err() {
+                        conns.remove(&conn_id);
+                    }
+                }
+            }
+            MUX_CLOSE => {
+                conns.remove(&conn_id);
+            }
+            _ => {}
+        }
+    }
+    conns.clear();
+    drop(out_tx);
+    // Give the stdout writer a brief grace window to flush, then exit promptly so an in-flight
+    // Vulkan callback holding a Sink clone can never strand an orphaned mtlvk.exe on Windows.
+    let _ = done_rx.recv_timeout(std::time::Duration::from_secs(1));
+    std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::*;
+
+    #[test]
+    fn mux_frame_roundtrip_encoding() {
+        let vk = encode_vkmtl_frame(HELLO, 7, &[1, 2, 3, 4]);
+        assert_eq!(vk.len(), 20);
+        assert_eq!(u32::from_le_bytes(vk[0..4].try_into().unwrap()), HELLO);
+        assert_eq!(u32::from_le_bytes(vk[4..8].try_into().unwrap()), 4);
+        assert_eq!(u64::from_le_bytes(vk[8..16].try_into().unwrap()), 7);
+        assert_eq!(&vk[16..], &[1, 2, 3, 4]);
+
+        let mut wire = Vec::new();
+        write_mux_out(
+            &mut wire,
+            &MuxOut {
+                conn_id: 42,
+                kind: MUX_DATA,
+                payload: vk.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(u32::from_le_bytes(wire[0..4].try_into().unwrap()), 42);
+        assert_eq!(u32::from_le_bytes(wire[4..8].try_into().unwrap()), MUX_DATA);
+        assert_eq!(u32::from_le_bytes(wire[8..12].try_into().unwrap()), 20);
+        assert_eq!(&wire[12..], vk.as_slice());
+    }
+
+    #[test]
+    fn serve_channel_vkmtl_copied_buffer_roundtrip_when_device_available() {
+        let Ok((device, gpu)) = crate::open_device() else {
+            // Headless runner without a Vulkan 1.3 floor device: framing test above still verified.
+            return;
+        };
+        let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>();
+        let (rep_tx, rep_rx) = mpsc::channel::<(u32, u64, Vec<u8>)>();
+        let sink: crate::conn::Sink = Arc::new(move |op, seq, body: &[u8]| {
+            let _ = rep_tx.send((op, seq, body.to_vec()));
+        });
+        let is_cpu = gpu.kind == "cpu";
+        let handle = std::thread::spawn(move || {
+            crate::conn::serve_channel(
+                1,
+                device,
+                is_cpu,
+                "win-test".into(),
+                in_rx,
+                sink,
+                #[cfg(feature = "surface-diag")]
+                false,
+            );
+        });
+
+        // 1) HELLO -> verify caps == 0 on Windows (disables Linux memfd surface broker)
+        in_tx.send(encode_vkmtl_frame(HELLO, 1, &[])).unwrap();
+        let (op, seq, body) = rep_rx.recv().unwrap();
+        assert_eq!(op, HELLO | REPLY);
+        assert_eq!(seq, 1);
+        let mut r = Rd::new(&body);
+        let (_reg, _vram, _max_buf, _unified, nl) = (r.u64(), r.u64(), r.u64(), r.u32(), r.u32());
+        let _name = r.bytes(nl as usize);
+        let caps = r.u32();
+        assert_eq!(caps, 0, "Windows stdio-mux must advertise caps=0");
+
+        // 2) BUF_NEW (shared, has_fd=0) -> status=0, copied=1
+        let mut w = Wr::default();
+        w.u64(100).u64(64).u64(0).u64(0).u32(0).u32(1);
+        in_tx.send(encode_vkmtl_frame(BUF_NEW, 2, &w.0)).unwrap();
+        let (op, seq, body) = rep_rx.recv().unwrap();
+        assert_eq!(op, BUF_NEW | REPLY);
+        assert_eq!(seq, 2);
+        let mut r = Rd::new(&body);
+        assert_eq!(r.i32(), 0);
+        assert_eq!(r.u32(), 1, "Windows non-private buffer must report copied=1");
+
+        // 3) BUF_WRITE + BUF_READ byte-exact roundtrip
+        let sample: Vec<u8> = (0u8..64).map(|i| i.wrapping_mul(3) ^ 0x5A).collect();
+        let mut w = Wr::default();
+        w.u64(100).u64(0).u64(64).bytes(&sample);
+        in_tx.send(encode_vkmtl_frame(BUF_WRITE, 0, &w.0)).unwrap();
+
+        let mut w = Wr::default();
+        w.u64(100).u64(0).u64(64);
+        in_tx.send(encode_vkmtl_frame(BUF_READ, 3, &w.0)).unwrap();
+        let (op, seq, body) = rep_rx.recv().unwrap();
+        assert_eq!(op, BUF_READ | REPLY);
+        assert_eq!(seq, 3);
+        assert_eq!(i32::from_le_bytes(body[0..4].try_into().unwrap()), 0);
+        assert_eq!(&body[8..72], sample.as_slice());
+
+        drop(in_tx);
+        handle.join().unwrap();
     }
 }

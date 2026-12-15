@@ -18,7 +18,8 @@ pub struct Pbxproj {
 }
 
 pub fn read(path: &Path) -> Result<Pbxproj> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let raw = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let text = decode_openstep_text(&raw).with_context(|| format!("decoding {}", path.display()))?;
     match parse(&text).with_context(|| path.display().to_string())? {
         Value::Dictionary(doc) => Ok(Pbxproj { doc }),
         _ => bail!("{}: not a dictionary", path.display()),
@@ -90,6 +91,7 @@ fn decode_openstep_text(data: &[u8]) -> Result<String> {
 
 /// Parses an OpenStep plist (a whole project.pbxproj, or one value)
 pub fn parse(text: &str) -> Result<Value> {
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut p = Parser { s: text.as_bytes(), text, i: 0 };
     p.ws();
     let v = p.value()?;
@@ -477,6 +479,33 @@ mod tests {
         assert!(parse_openstep(b"<?xml version=\"1.0\"?><broken").is_err());
         assert!(parse_openstep(b"<abc>").is_err());
         assert!(parse_openstep(b"{\"a\": }").is_err());
+    }
+
+    #[test]
+    fn parses_utf8_and_utf16_bom_pbxproj() {
+        let body = "// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tobjectVersion = 56;\n}\n";
+        let with_bom = format!("\u{FEFF}{body}");
+        let v = parse(&with_bom).unwrap().into_dictionary().unwrap();
+        assert_eq!(str(&v, "objectVersion"), Some("56"));
+
+        let tmp = std::env::temp_dir().join(format!("pbxproj-bom-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let utf8_bom_path = tmp.join("utf8_bom.pbxproj");
+        let mut raw = vec![0xEF, 0xBB, 0xBF];
+        raw.extend_from_slice(body.as_bytes());
+        std::fs::write(&utf8_bom_path, &raw).unwrap();
+        let parsed = read(&utf8_bom_path).unwrap();
+        assert_eq!(str(&parsed.doc, "archiveVersion"), Some("1"));
+
+        let utf16le_path = tmp.join("utf16le.pbxproj");
+        let mut raw16 = vec![0xFF, 0xFE];
+        for u in body.encode_utf16() {
+            raw16.extend_from_slice(&u.to_le_bytes());
+        }
+        std::fs::write(&utf16le_path, &raw16).unwrap();
+        let parsed16 = read(&utf16le_path).unwrap();
+        assert_eq!(str(&parsed16.doc, "objectVersion"), Some("56"));
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     /// PBXPROJ_CORPUS=list.txt PBXPROJ_OUT=out.json: every file parsed, as JSON (the oracle against the fork's parser)
