@@ -78,9 +78,6 @@ package struct OfflineSigningOptions: Sendable, Equatable {
     }
 
     private func resolvePath(_ path: String, relativeTo workingDir: URL) -> URL {
-        if path.hasPrefix("/") {
-            return URL(fileURLWithPath: path)
-        }
-        return workingDir.appendingPathComponent(path)
+        SignCommand.resolvePath(path, relativeTo: workingDir)
     }
 }

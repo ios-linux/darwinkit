@@ -61,8 +61,27 @@ fn ensure_wsa() -> Result<()> {
     }
 }
 
-/// Returns a guaranteed short, owner-scoped directory for Win32 `AF_UNIX` sockets
-/// (`D:\dk\s` on CI runners or `%TEMP%\dk-s` on workstations).
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetShortPathNameW(lpsz_long_path: *const u16, lpsz_short_path: *mut u16, cch_buffer: u32) -> u32;
+}
+
+fn try_short_win_path(p: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let mut wide: Vec<u16> = p.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut buf = vec![0u16; 512];
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if n == 0 || n as usize >= buf.len() {
+        return None;
+    }
+    buf.truncate(n as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf)))
+}
+
+/// Returns a guaranteed short, non-admin-writable, owner-scoped directory for Win32 `AF_UNIX`
+/// sockets (`D:\dk\s` on CI runners, `%TEMP%\dk-s` or its 8.3 short path on workstations, or
+/// `%PUBLIC%\dk-s-<user>` with owner-only ACL if `%TEMP%` exceeds 56 bytes without 8.3 names).
 pub fn short_socket_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("DARWINKIT_SHORT_SOCK_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(d);
@@ -71,18 +90,35 @@ pub fn short_socket_dir() -> PathBuf {
     if in_ci && Path::new(r"D:\").is_dir() {
         return PathBuf::from(r"D:\dk\s");
     }
-    let tmp = std::env::temp_dir().join("dk-s");
+    let temp_root = std::env::temp_dir();
+    let tmp = temp_root.join("dk-s");
     if tmp.to_string_lossy().len() <= 56 {
         return tmp;
     }
-    // User-scoped short fallback avoids a shared world-writable C:\Temp\dk-s directory.
+    // Try Win32 8.3 short path for %TEMP% (e.g. C:\Users\DARWIN~1\AppData\Local\Temp\dk-s),
+    // which stays inside the user's own profile with zero admin privileges needed.
+    if let Some(short_root) = try_short_win_path(&temp_root) {
+        let short_tmp = short_root.join("dk-s");
+        if short_tmp.to_string_lossy().len() <= 56 {
+            return short_tmp;
+        }
+    }
+    // Non-admin-writable fallback under %PUBLIC% (C:\Users\Public\dk-s-<user>), locked owner-only
+    // by `lock_socket_dir_owner_only` upon creation. Never uses C:\Temp (requires admin to create).
     let user: String = std::env::var("USERNAME")
         .unwrap_or_else(|_| "u".to_string())
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .take(8)
         .collect();
-    PathBuf::from(format!(r"C:\Temp\dk-{user}"))
+    let user = if user.is_empty() { "u".to_string() } else { user };
+    if let Some(pub_dir) = std::env::var_os("PUBLIC").filter(|v| !v.is_empty()) {
+        let cand = PathBuf::from(pub_dir).join(format!("dk-s-{user}"));
+        if cand.to_string_lossy().len() <= 56 {
+            return cand;
+        }
+    }
+    tmp
 }
 
 fn lock_socket_dir_owner_only(dir: &Path) {

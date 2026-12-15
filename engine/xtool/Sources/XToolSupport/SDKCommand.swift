@@ -1,5 +1,12 @@
 import XCLIUtils
 import Foundation
+#if os(Windows)
+import ucrt
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 import XKit
 import ArgumentParser
 import Dependencies
@@ -192,14 +199,38 @@ struct EnsureSDKOperation {
         }
 
         func generateSDK() async throws {
+            let env = ProcessInfo.processInfo.environment
+            let isDumbTerm = env["TERM"]?.lowercased() == "dumb"
+            let isCI = env["CI"] != nil || env["GITHUB_ACTIONS"] != nil
+            #if os(Windows)
+            let isInteractiveTTY = _isatty(0) != 0
+            #else
+            let isInteractiveTTY = isatty(STDIN_FILENO) != 0
+            #endif
+            if !isInteractiveTTY || isDumbTerm || isCI {
+                throw Console.Error("""
+                No Darwin SDK is installed, and stdin is non-interactive.
+                Please install an Apple SDK first with:
+                    xtool sdk install <path/to/Xcode.xip|Xcode.app>
+                """)
+            }
+
             let path = try await Console.prompt("""
             Please download Xcode from http://developer.apple.com/download/all/?q=Xcode
             and enter the path to the downloaded Xcode.xip.
 
             Path to Xcode.xip: \("" /* pacify swiftlint trailing_whitespace */)
             """)
+            let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else {
+                throw Console.Error("""
+                No path provided for Xcode.xip.
+                Please install an Apple SDK with:
+                    xtool sdk install <path/to/Xcode.xip|Xcode.app>
+                """)
+            }
 
-            let expanded = (path as NSString).expandingTildeInPath
+            let expanded = (trimmed as NSString).expandingTildeInPath
 
             try await InstallSDKOperation(path: expanded).run()
         }

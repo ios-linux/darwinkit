@@ -17,6 +17,15 @@ swift build --package-path .. -c release --product xtool
 bin="$(swift build --package-path .. -c release --show-bin-path)"
 strip "${bin}/xtool"
 
+extra_execs=()
+if [[ -f /actool-src/Package.swift ]]; then
+    echo "[info] Building bundled Linux actool..."
+    swift build --package-path /actool-src -c release --scratch-path /xtool/.build/actool-scratch --product actool
+    actool_bin="$(swift build --package-path /actool-src -c release --scratch-path /xtool/.build/actool-scratch --show-bin-path)/actool"
+    strip "${actool_bin}"
+    extra_execs+=(-e "${actool_bin}")
+fi
+
 # linuxdeploy, a tagged release pinned by SHA-256 (not the moving "continuous" tag)
 linuxdeploy_tag="1-alpha-20251107-1"
 curr_arch="$(uname -m)"
@@ -48,6 +57,7 @@ export LDAI_UPDATE_INFORMATION="gh-releases-zsync|xtool-org|xtool|latest|xtool-$
     --appdir staging/tmp/AppDir \
     --output appimage \
     -e "${bin}/xtool" \
+    "${extra_execs[@]}" \
     -d xtool.desktop \
     -i xtool.png
 mkdir -p packages

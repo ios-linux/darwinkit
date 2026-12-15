@@ -18,10 +18,19 @@ public struct Packer: Sendable {
         try FileManager.default.createDirectory(at: packageDir, withIntermediateDirectories: true)
 
         if URL(fileURLWithPath: "Packages").dirExists {
-            try FileManager.default.createSymbolicLink(
-                atPath: packageDir.appendingPathComponent("Packages").path,
-                withDestinationPath: "../../Packages"
-            )
+            let dst = packageDir.appendingPathComponent("Packages")
+            do {
+                try FileManager.default.createSymbolicLink(
+                    atPath: dst.path,
+                    withDestinationPath: "../../Packages"
+                )
+            } catch {
+                #if os(Windows)
+                try FileManager.default.copyItem(at: URL(fileURLWithPath: "Packages"), to: dst)
+                #else
+                throw error
+                #endif
+            }
         }
 
         let packageSwift = packageDir.appendingPathComponent("Package.swift")
@@ -96,7 +105,15 @@ public struct Packer: Sendable {
         let binPath: String
         switch buildSettings.buildSystem {
         case .swiftPM:
-            binPath = "\(buildSettings.triple)/\(buildSettings.configuration.rawValue)"
+            let exact = "\(buildSettings.triple)/\(buildSettings.configuration.rawValue)"
+            let normalized = "\(BuildSettings.normalizeSwiftSDKTriple(buildSettings.triple))/\(buildSettings.configuration.rawValue)"
+            if FileManager.default.fileExists(atPath: ".build/\(exact)") {
+                binPath = exact
+            } else if FileManager.default.fileExists(atPath: ".build/\(normalized)") {
+                binPath = normalized
+            } else {
+                binPath = exact
+            }
         case .swiftBuild:
             binPath = Packer.swiftBuildProductsPath(
                 configuration: buildSettings.configuration.swiftBuildValue,

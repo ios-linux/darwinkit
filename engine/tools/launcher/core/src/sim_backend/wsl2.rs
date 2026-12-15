@@ -139,6 +139,46 @@ fn run_wsl_capture(args: &[&str], timeout: Duration) -> Result<(i32, String, Str
     Ok((status.code().unwrap_or(1), decode(&out_bytes), decode(&err_bytes)))
 }
 
+/// Probing result for real WSL2 usability (distinguishes the inbox System32 stub from enabled WSL2).
+pub fn is_wsl2_functional() -> (bool, Option<String>) {
+    let wsl = match find_wsl_exe() {
+        Ok(p) => p,
+        Err(e) => return (false, Some(e.to_string())),
+    };
+    let is_store_wsl = wsl
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .contains(r"\program files\wsl\");
+    match run_wsl_capture(&["--status"], Duration::from_secs(15)) {
+        Ok((0, out, _)) => {
+            let low = out.to_ascii_lowercase();
+            if low.contains("not installed")
+                || low.contains("0x80370102")
+                || low.contains("virtual machine platform")
+            {
+                let first_line = out.lines().find(|l| !l.trim().is_empty()).unwrap_or("WSL2 not enabled");
+                return (false, Some(first_line.trim().to_string()));
+            }
+            (true, None)
+        }
+        Ok((rc, out, err)) => {
+            let combined = format!("{}\n{}", out.trim(), err.trim());
+            let low = combined.to_ascii_lowercase();
+            // Store WSL2 with 0 distros can still return rc=0 above, or occasionally mention Default Version: 2
+            if is_store_wsl && low.contains("default version") && !low.contains("not enabled") && !low.contains("not installed") {
+                return (true, None);
+            }
+            let detail = combined
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .map(|l| l.trim().to_string())
+                .unwrap_or_else(|| format!("wsl.exe --status exited with code {rc}"));
+            (false, Some(detail))
+        }
+        Err(e) => (false, Some(e.to_string())),
+    }
+}
+
 /// Checks whether the isolated `darwinkit-runtime` WSL2 distro is currently registered.
 pub fn is_distro_installed() -> Result<bool> {
     let target = distro_name();
@@ -242,36 +282,72 @@ pub fn import_rootfs(archive: &Path, install_dir: &Path) -> Result<()> {
         );
     }
 
+    // Best-effort sparse VHDX enablement so the guest ext4 disk automatically reclaims host disk space.
+    let _ = run_wsl_capture(
+        &["--manage", &distro, "--set-sparse", "true", "--allow-unsafe"],
+        Duration::from_secs(30),
+    );
+
     // Verify the imported distro boots as non-root 'darwinkit' user and has /usr/local/bin/x86sim.
     let (rc, out, err) = run_wsl_capture(
         &["-d", &distro, "-u", "darwinkit", "--", "test", "-x", "/usr/local/bin/x86sim"],
         Duration::from_secs(60),
     )?;
     if rc != 0 {
-        bail!("imported {distro} missing /usr/local/bin/x86sim (rc={rc}): {out} {err}");
+        bail!("imported {distro} missing /usr/local/bin/x86sim (rc={rc}): {} {}", out.trim(), err.trim());
     }
     Ok(())
+}
+
+/// Best-effort guest `fstrim /` so sparse WSL2 VHDX images shrink back on NTFS.
+pub fn trim_rootfs_vhdx() {
+    let distro = distro_name();
+    let _ = run_wsl_capture(
+        &["-d", &distro, "-u", "root", "--", "fstrim", "/"],
+        Duration::from_secs(30),
+    );
 }
 
 /// Terminates ONLY the isolated `darwinkit-runtime` distro (never `wsl --shutdown`).
 pub fn terminate_distro() -> Result<()> {
     let distro = distro_name();
+    trim_rootfs_vhdx();
     let (rc, out, err) = run_wsl_capture(&["--terminate", &distro], Duration::from_secs(30))?;
     if rc != 0 {
-        bail!("wsl --terminate {distro} failed (rc={rc}): {out} {err}");
+        bail!("wsl --terminate {distro} failed (rc={rc}): {} {}", out.trim(), err.trim());
     }
     Ok(())
 }
 
 /// Runs `/usr/local/bin/darwinkit-kernel-probe` inside `darwinkit-runtime` and returns JSON.
 pub fn kernel_probe_json() -> Result<String> {
+    let (wsl_ok, wsl_note) = is_wsl2_functional();
+    if !wsl_ok {
+        bail!(
+            "WSL2 is not installed or enabled on this PC ({}). Install WSL2 via `wsl --install --no-distribution`.",
+            wsl_note.unwrap_or_else(|| "wsl --status failed".to_string())
+        );
+    }
     let distro = distro_name();
+    if !is_distro_installed().unwrap_or(false) {
+        bail!(
+            "WSL2 simulator runtime '{distro}' is not installed. Run `darwinkit setup --simulator` or `x86sim sim-backend import <darwinkit-simrootfs.tar.zst>`."
+        );
+    }
     let (rc, out, err) = run_wsl_capture(
         &["-d", &distro, "-u", "darwinkit", "--", "/usr/local/bin/darwinkit-kernel-probe"],
         Duration::from_secs(30),
     )?;
     if rc != 0 {
-        bail!("kernel-probe failed in {distro} (rc={rc}): {err}");
+        let detail = [err.trim(), out.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        bail!(
+            "kernel-probe failed in {distro} (rc={rc}): {}",
+            if detail.is_empty() { "no output from wsl.exe" } else { &detail }
+        );
     }
     Ok(out.trim().to_string())
 }

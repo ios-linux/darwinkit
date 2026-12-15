@@ -108,6 +108,15 @@ if [ -n "$XTOOL_APPDIR" ]; then
 exec "$DARWINKIT_APPRUN" xtool "$@"
 SHIM
 	chmod 755 "$S/bin/xtool"
+	if [ -x "$S/xtool/usr/bin/actool" ]; then
+		cat > "$S/bin/actool" <<'SHIM'
+#!/bin/sh
+# darwinkit: pre-compiled Linux actool packed in this AppImage (shares xtool's private Swift RUNPATH)
+[ -n "${DARWINKIT_APPRUN:-}" ] && [ -x "$DARWINKIT_APPRUN" ] || { echo "actool: run through the darwinkit AppImage" >&2; exit 127; }
+exec "$DARWINKIT_APPRUN" actool "$@"
+SHIM
+		chmod 755 "$S/bin/actool"
+	fi
 	echo "  xtool $(du -sh "$S/xtool" | cut -f1)"
 fi
 

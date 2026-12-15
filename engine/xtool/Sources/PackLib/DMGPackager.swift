@@ -37,6 +37,33 @@ public struct DMGPackager: Sendable {
         )
         try? fm.removeItem(at: outputDMGURL)
 
+        #if os(Windows)
+        guard let pkgtools = Self.findWindowsPkgTools() else {
+            throw StringError(
+                "Creating a .dmg on Windows requires 'darwinkit-pkgtools.exe' alongside xtool.exe or on PATH."
+            )
+        }
+        let srcPath = sourceBundleURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+            ?? sourceBundleURL.path
+        let outPath = outputDMGURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+            ?? outputDMGURL.path
+        var pkgArgs = [
+            "dmg",
+            "--src", srcPath,
+            "--out", outPath,
+            "--volume-name", effective.volumeName,
+        ]
+        if !effective.includeApplicationsSymlink {
+            pkgArgs.append("--no-applications-symlink")
+        }
+        try await Subprocess.run(
+            .path(FilePath(pkgtools)),
+            arguments: .init(pkgArgs),
+            output: .discarded,
+            error: .currentStandardError
+        ).checkSuccess()
+        return outputDMGURL
+        #else
         let stageDir = try TemporaryDirectory(name: "xtool-dmg-stage")
         let volumeDir = stageDir.url.appendingPathComponent("volume", isDirectory: true)
         try fm.createDirectory(at: volumeDir, withIntermediateDirectories: true)
@@ -63,6 +90,24 @@ public struct DMGPackager: Sendable {
             error: .currentStandardError
         ).checkSuccess()
         #else
+        if let pkgtools = Self.findExecutable(named: "darwinkit-pkgtools") {
+            var pkgArgs = [
+                "dmg",
+                "--src", sourceBundleURL.path,
+                "--out", outputDMGURL.path,
+                "--volume-name", effective.volumeName,
+            ]
+            if !effective.includeApplicationsSymlink {
+                pkgArgs.append("--no-applications-symlink")
+            }
+            try await Subprocess.run(
+                .path(FilePath(pkgtools)),
+                arguments: .init(pkgArgs),
+                output: .discarded,
+                error: .currentStandardError
+            ).checkSuccess()
+            return outputDMGURL
+        }
         let rawImage = stageDir.url.appendingPathComponent("raw.img")
         try await createLinuxFilesystemImage(
             from: volumeDir,
@@ -82,6 +127,7 @@ public struct DMGPackager: Sendable {
         #endif
 
         return outputDMGURL
+        #endif
     }
 
     private func createLinuxFilesystemImage(
@@ -277,6 +323,35 @@ public struct DMGPackager: Sendable {
         }
         return ~crc
     }
+
+    #if os(Windows)
+    private static func findWindowsPkgTools() -> String? {
+        let fm = FileManager.default
+        let env = ProcessInfo.processInfo.environment
+        if let explicit = env["DARWINKIT_PKGTOOLS"], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
+            return explicit
+        }
+        var dirs: [String] = []
+        if let argv0 = CommandLine.arguments.first, !argv0.isEmpty {
+            let exeDir = URL(fileURLWithPath: argv0).standardizedFileURL.deletingLastPathComponent()
+            dirs.append(exeDir.path)
+            dirs.append(exeDir.deletingLastPathComponent().appendingPathComponent("bin").path)
+        }
+        if let dkHome = env.first(where: { $0.key.caseInsensitiveCompare("DARWINKIT_HOME") == .orderedSame })?.value,
+           !dkHome.isEmpty {
+            dirs.append(URL(fileURLWithPath: dkHome).appendingPathComponent("bin").path)
+        }
+        let pathVal = env.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        dirs.append(contentsOf: pathVal.split(separator: ";").map(String.init))
+        for dir in dirs where !dir.isEmpty {
+            let candidate = URL(fileURLWithPath: dir).appendingPathComponent("darwinkit-pkgtools.exe")
+            if fm.fileExists(atPath: candidate.path) {
+                return candidate.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? candidate.path
+            }
+        }
+        return nil
+    }
+    #endif
 
     private static func findExecutable(named name: String) -> String? {
         let fm = FileManager.default

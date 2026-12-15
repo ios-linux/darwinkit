@@ -53,7 +53,8 @@ jobs:
         id: key
         run: |
           tree=$(git rev-parse HEAD:engine/xtool)
-          echo "key=xtool-appdir-v1-${tree}" >> "$GITHUB_OUTPUT"
+          actool_tree=$(git rev-parse HEAD:engine/tools/dev/actool)
+          echo "key=xtool-appdir-v2-${tree}-${actool_tree:0:12}" >> "$GITHUB_OUTPUT"
           echo "version=darwinkit-${tree:0:12}" >> "$GITHUB_OUTPUT"
       - name: Cached xtool AppDir
         id: cache
@@ -80,18 +81,21 @@ jobs:
           if [[ -d .build/linux/repositories && ! -L .build/linux/repositories ]]; then sudo chown -hR 0:0 .build/linux/repositories; fi
           docker compose build xtool
           # linuxdeploy is a pinned release checked by SHA-256 (Linux/build.sh): no api.github.com lookup, no token in
-          # the container
-          docker compose run -e XTOOL_VERSION -e XTL_CI=1 --rm xtool Linux/build.sh
+          # the container; mount engine/tools/dev/actool so pre-compiled Linux actool shares xtool's private Swift libs
+          docker compose run -e XTOOL_VERSION -e XTL_CI=1 -v "$GITHUB_WORKSPACE/engine/tools/dev/actool:/actool-src:ro" --rm xtool Linux/build.sh
           sudo chown -hR "$(id -u):$(id -g)" .build Linux || true
           img=Linux/packages/xtool-x86_64.AppImage
           off=$(python3 ../../scripts/appimage-offset.py "$img")
           rm -rf "$RUNNER_TEMP/xtool-appdir"
           unsquashfs -offset "$off" -d "$RUNNER_TEMP/xtool-appdir" "$img" >/dev/null
           test -x "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool"
-          # xtool must run on its own RUNPATH, never on LD_LIBRARY_PATH (libnghttp2 conflict with the host's git/curl)
+          test -x "$RUNNER_TEMP/xtool-appdir/usr/bin/actool"
+          # xtool and actool must run on their own RUNPATH, never on LD_LIBRARY_PATH (libnghttp2 conflict with host git/curl)
           # shellcheck disable=SC2016  # the literal string $ORIGIN
           readelf -d "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool" | grep -E 'R(UN)?PATH' | grep -F '$ORIGIN'
+          readelf -d "$RUNNER_TEMP/xtool-appdir/usr/bin/actool" | grep -E 'R(UN)?PATH' | grep -F '$ORIGIN'
           env -u LD_LIBRARY_PATH "$RUNNER_TEMP/xtool-appdir/usr/bin/xtool" --version
+          env -u LD_LIBRARY_PATH "$RUNNER_TEMP/xtool-appdir/usr/bin/actool" --version
           tar -C "$RUNNER_TEMP/xtool-appdir" -cf - . | zstd -T0 -10 -o "$GITHUB_WORKSPACE/xtool-appdir.tar.zst"
       - name: Save xtool AppDir
         if: steps.cache.outputs.cache-hit != 'true'
@@ -364,8 +368,10 @@ jobs:
 
       - name: Build ${{ steps.plan.outputs.rest }}
         if: steps.plan.outputs.rest != ''
+        env:
+          DARWINKIT_VERSION: ${{ inputs.version }}
         run: |
-          STEPS="${{ steps.plan.outputs.rest }}" JOBS=$(nproc) build/release/build.sh
+          DARWINKIT_VERSION="${DARWINKIT_VERSION#v}" STEPS="${{ steps.plan.outputs.rest }}" JOBS=$(nproc) build/release/build.sh
           for c in ${{ steps.plan.outputs.rest }}; do build/release/ci.sh collect $c; done
           rm -rf build/release/out/lavapipe-build   # Mesa's source and build tree: room for packing
           ccache -s 2>/dev/null || true

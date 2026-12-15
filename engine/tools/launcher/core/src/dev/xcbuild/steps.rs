@@ -217,7 +217,7 @@ pub fn run(file: &Path) -> Result<i32> {
                 c.args(["-c", &cmd])
                     .current_dir(&cwd)
                     .env("MSYS2_ARG_CONV_EXCL", "*")
-                    .env("MSYS", "winsymlinks:nativestrict");
+                    .env("MSYS", "winsymlinks:native");
                 run_cmd(&mut c)?
             };
             if rc != 0 {

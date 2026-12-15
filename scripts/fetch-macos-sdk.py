@@ -249,12 +249,12 @@ def _materialize_windows_symlinks(root: str, pending: list[tuple[str, str]]) -> 
             if common != real_root:
                 continue
             if is_dir:
-                res = subprocess.run(
-                    ["cmd", "/c", "mklink", "/J", out_path, resolved],
-                    capture_output=True,
-                    text=True,
-                )
-                if res.returncode != 0:
+                # Use a relocatable directory copy rather than an NTFS junction (`mklink /J`),
+                # because junctions store an absolute target path that breaks as soon as the
+                # staging temp directory is renamed into `--out` or `--swift-out`.
+                norm_out = os.path.normcase(os.path.abspath(out_path))
+                norm_res = os.path.normcase(os.path.abspath(resolved))
+                if norm_out != norm_res and not norm_res.startswith(norm_out + os.sep) and not norm_out.startswith(norm_res + os.sep):
                     shutil.copytree(long_resolved, long_out, symlinks=False, dirs_exist_ok=True)
                 progress = True
             elif os.path.isfile(long_resolved):
@@ -479,8 +479,13 @@ def extract_sdk_tree(stream, dest_parent: str) -> list[str]:
 
 
 def replace_path(path: str) -> None:
-    """Remove an existing output (directory tree, file or symlink, never a symlink's target)."""
-    if os.path.isdir(path) and not os.path.islink(path):
+    """Remove an existing output (directory tree, junction, file or symlink, never a link's target)."""
+    is_junction = getattr(os.path, "isjunction", lambda _p: False)
+    if is_junction(path):
+        os.rmdir(path)
+    elif os.path.islink(path):
+        os.unlink(path)
+    elif os.path.isdir(path):
         shutil.rmtree(path)
     elif os.path.lexists(path):
         os.unlink(path)

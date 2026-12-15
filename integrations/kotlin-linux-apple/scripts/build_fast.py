@@ -42,6 +42,14 @@ COMMITS = {
             "HostManager.kt": "5c70bf62fa03b3cb1428acc6810e27cba082b6f1f792ed05105095499e88d6b7",
         },
     ),
+    "2.5.0": (
+        "9e595e8c8769c928d75875e38cf9daa27f10105e",
+        {
+            "ClangArgs.kt": "6415eb395f1b5be710b333b353271749d70ee6dda1790934f140b23caf991b70",
+            "Apple.kt": "bb92a130baca891f43348625738e49891e752f36aacf805010e3308d4402693d",
+            "HostManager.kt": "5c70bf62fa03b3cb1428acc6810e27cba082b6f1f792ed05105095499e88d6b7",
+        },
+    ),
 }
 
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")

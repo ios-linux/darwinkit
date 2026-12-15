@@ -260,9 +260,9 @@ def _link_or_junction_dir(target: str, link_path: str) -> None:
     except OSError as exc:
         if getattr(exc, "winerror", None) != 1314:
             raise
-    res = subprocess.run(["cmd", "/c", "mklink", "/J", link_path, target], capture_output=True, text=True)
-    if res.returncode != 0:
-        shutil.copytree(target, link_path, symlinks=False, dirs_exist_ok=True)
+    # Use a relocatable copy when Developer Mode is off instead of an NTFS junction (mklink /J),
+    # because junctions embed absolute paths that dangle if the bundle is relocated.
+    shutil.copytree(target, link_path, symlinks=False, dirs_exist_ok=True)
 
 
 def _find_windows_swift_install(version: str) -> tuple[str, str, str] | None:

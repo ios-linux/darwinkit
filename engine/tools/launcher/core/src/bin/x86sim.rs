@@ -33,6 +33,51 @@ use x86sim_parts::{account, aot as aot_cmd, dev, devapp, pool, serve};
 #[cfg(unix)]
 const HELP: &str = include_str!("x86sim_parts/help.txt");
 
+fn darwinkit_version() -> String {
+    if let Some(v) = option_env!("DARWINKIT_VERSION").filter(|s| !s.is_empty()) {
+        return v.trim_start_matches('v').to_string();
+    }
+    if let Ok(v) = std::env::var("X86SIM_VERSION") {
+        let t = v.trim().trim_start_matches('v');
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for cand in [
+            exe.parent().and_then(|d| d.parent()).map(|r| r.join("VERSION")),
+            exe.parent().map(|d| d.join("VERSION")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(s) = std::fs::read_to_string(&cand) {
+                let t = s.trim().trim_start_matches('v');
+                if !t.is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+    }
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+fn prog_name() -> &'static str {
+    let stem = std::env::args_os()
+        .next()
+        .and_then(|a| {
+            std::path::Path::new(&a)
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    if stem.contains("darwinkit") {
+        "darwinkit"
+    } else {
+        "x86sim"
+    }
+}
+
 #[cfg(not(unix))]
 fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "tool") {
@@ -40,9 +85,11 @@ fn main() -> ExitCode {
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(String::as_str).unwrap_or("");
+    let prog = prog_name();
+    let ver = darwinkit_version();
     match first {
         "" | "help" | "-h" | "--help" => {
-            println!("x86sim / darwinkit {} (Windows native CLI + SimBackend)", env!("CARGO_PKG_VERSION"));
+            println!("{prog} {ver} (Windows native CLI + SimBackend)");
             println!("Usage: darwinkit <doctor|setup|self-update|uninstall|open> [ARGS]");
             println!("       x86sim tool <NAME> [ARGS]");
             println!("       x86sim sim-backend <status|import|terminate|kernel-probe|bridge> [ARGS]");
@@ -50,14 +97,14 @@ fn main() -> ExitCode {
             ExitCode::from(0)
         }
         "-V" | "--version" | "version" => {
-            println!("x86sim {}", env!("CARGO_PKG_VERSION"));
+            println!("{prog} {ver}");
             ExitCode::from(0)
         }
         _ => match x86sim_core::sim_backend::dispatch_x86sim(&args) {
             Ok(0) => ExitCode::from(0),
             Ok(code) => std::process::exit(code),
             Err(e) => {
-                eprintln!("x86sim: {e:#}");
+                eprintln!("{prog}: {e:#}");
                 ExitCode::from(1)
             }
         },
@@ -201,6 +248,10 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
     match c {
         "help" | "-h" | "--help" => {
             print!("{HELP}");
+            Ok(Done::Code(0))
+        }
+        "-V" | "--version" | "version" => {
+            println!("{} {}", prog_name(), darwinkit_version());
             Ok(Done::Code(0))
         }
         "wait" => ctl(ctl::framecheck::main, vec!["wait".into(), a.first().cloned().unwrap_or("home".into()), a.get(1).cloned().unwrap_or("300".into())]),

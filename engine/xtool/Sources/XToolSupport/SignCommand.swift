@@ -482,9 +482,20 @@ struct SignCommand: AsyncParsableCommand {
             }
         }
         #if os(Windows)
+        // Check bundled sibling bin\rcodesign.exe (relative to xtool.exe or DARWINKIT_HOME) first, then PATH.
+        var winDirs: [String] = []
+        if let argv0 = CommandLine.arguments.first, !argv0.isEmpty {
+            let exeDir = URL(fileURLWithPath: argv0).standardizedFileURL.deletingLastPathComponent()
+            winDirs.append(exeDir.path)
+            winDirs.append(exeDir.deletingLastPathComponent().appendingPathComponent("bin").path)
+        }
+        if let dkHome = environment.first(where: { $0.key.caseInsensitiveCompare("DARWINKIT_HOME") == .orderedSame })?.value,
+           !dkHome.isEmpty {
+            winDirs.append(URL(fileURLWithPath: dkHome).appendingPathComponent("bin").path)
+        }
         let pathVal = environment.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
-        let dirs = pathVal.split(separator: ";").map(String.init)
-        for dir in dirs where !dir.isEmpty {
+        winDirs.append(contentsOf: pathVal.split(separator: ";").map(String.init))
+        for dir in winDirs where !dir.isEmpty {
             for name in ["rcodesign.exe", "rcodesign"] {
                 let candidate = URL(fileURLWithPath: dir).appendingPathComponent(name).path
                 if fm.fileExists(atPath: candidate) {
@@ -508,7 +519,7 @@ struct SignCommand: AsyncParsableCommand {
         return nil
     }
 
-    private static func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
+    package static func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
         let chars = Array(raw)
         let isWinAbs = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
         if raw.hasPrefix("/") || raw.hasPrefix("\\") || isWinAbs {
@@ -539,14 +550,10 @@ struct DMGCommand: AsyncParsableCommand {
 
     func run() async throws {
         let workingDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-        let sourceURL = appPath.hasPrefix("/")
-            ? URL(fileURLWithPath: appPath).standardizedFileURL
-            : workingDir.appendingPathComponent(appPath).standardizedFileURL
+        let sourceURL = SignCommand.resolvePath(appPath, relativeTo: workingDir)
         let outputURL: URL
         if let output {
-            outputURL = output.hasPrefix("/")
-                ? URL(fileURLWithPath: output).standardizedFileURL
-                : workingDir.appendingPathComponent(output).standardizedFileURL
+            outputURL = SignCommand.resolvePath(output, relativeTo: workingDir)
         } else {
             outputURL = sourceURL.deletingPathExtension().appendingPathExtension("dmg")
         }

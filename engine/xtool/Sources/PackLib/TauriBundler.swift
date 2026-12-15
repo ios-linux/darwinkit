@@ -385,8 +385,14 @@ public struct TauriConfig: Sendable, Equatable {
         return meta
     }
 
+    static func isAbsolutePath(_ raw: String) -> Bool {
+        let chars = Array(raw)
+        let isWinDrive = chars.count >= 2 && chars[0].isASCII && chars[0].isLetter && chars[1] == ":"
+        return raw.hasPrefix("/") || raw.hasPrefix("\\") || isWinDrive
+    }
+
     static func resolveRelativePath(_ raw: String, relativeTo base: URL) -> URL {
-        if raw.hasPrefix("/") {
+        if isAbsolutePath(raw) {
             return URL(fileURLWithPath: raw).standardizedFileURL
         }
         return base.appendingPathComponent(raw).standardizedFileURL
@@ -905,7 +911,8 @@ public struct TauriBundler: Sendable {
         }
 
         // Split pattern into static directory prefix (before first wildcard segment) and wildcard suffix.
-        let segments = pattern.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let normalizedPattern = pattern.replacingOccurrences(of: "\\", with: "/")
+        let segments = normalizedPattern.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         var prefixSegments: [String] = []
         var wildcardStart = 0
         for (idx, seg) in segments.enumerated() {
@@ -919,7 +926,7 @@ public struct TauriBundler: Sendable {
 
         let prefixRel = prefixSegments.joined(separator: "/")
         let searchRoot: URL
-        if pattern.hasPrefix("/") {
+        if TauriConfig.isAbsolutePath(pattern) {
             searchRoot = URL(fileURLWithPath: prefixRel.isEmpty ? "/" : prefixRel, isDirectory: true).standardizedFileURL
         } else {
             searchRoot = prefixRel.isEmpty

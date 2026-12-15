@@ -145,11 +145,12 @@ def selftest() -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description="Assemble Windows x86_64 darwinkit portable zip bundle")
     ap.add_argument("--selftest", action="store_true", help="Run built-in guard & zip selftest")
-    ap.add_argument("--version", default="1.0.2-win")
+    ap.add_argument("--version", default="1.1.1-win")
     ap.add_argument("--out-dir", type=Path)
     ap.add_argument("--x86sim", type=Path)
     ap.add_argument("--pkgtools", type=Path)
     ap.add_argument("--shim", type=Path)
+    ap.add_argument("--rcodesign", type=Path, help="Optional pinned rcodesign.exe bundled into bin/")
     ap.add_argument("--mtlvk", type=Path)
     ap.add_argument("--openvmm", type=Path)
     ap.add_argument("--bzimage", type=Path)
@@ -178,6 +179,8 @@ def main() -> int:
         shutil.copy2(args.pkgtools, bin_dir / "darwinkit-pkgtools.exe")
         shutil.copy2(args.shim, bin_dir / "darwinkit-shim.exe")
 
+        if args.rcodesign and args.rcodesign.is_file():
+            shutil.copy2(args.rcodesign, bin_dir / "rcodesign.exe")
         if args.mtlvk and args.mtlvk.is_file():
             shutil.copy2(args.mtlvk, bin_dir / "mtlvk.exe")
         if args.openvmm and args.openvmm.is_file():

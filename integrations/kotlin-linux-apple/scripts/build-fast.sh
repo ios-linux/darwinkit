@@ -7,6 +7,7 @@ case "$KOTLIN_VERSION" in
   2.4.20) commit=890ac1d94fdb80eb85f0eeb5be5e4352df987b2f ;;
   2.4.21) commit=9180ce6a7a7d3627f88b424717583f28ddca052d ;;
   2.5.0-Beta2) commit=071abf683c83fa8b2a7d1f9ebf4675ae05f7dfd5 ;;
+  2.5.0) commit=9e595e8c8769c928d75875e38cf9daa27f10105e ;;
   *) exit 2 ;;
 esac
 sources="$XTOOL_WORK/src/native/utils/src/org/jetbrains/kotlin/konan/target"
@@ -26,7 +27,7 @@ case "$KOTLIN_VERSION" in
     apple_sha=79c1fd6f37c9b83cb9dd643a1a30d262532cfebfd143e474f9d47cd62797ed62
     host_manager_sha=acc6c767c189f8989ccf24d5623239e051bc670d01772a048958a42fd96192f2
     ;;
-  2.5.0-Beta2)
+  2.5.0-Beta2|2.5.0)
     clang_args_sha=6415eb395f1b5be710b333b353271749d70ee6dda1790934f140b23caf991b70
     apple_sha=bb92a130baca891f43348625738e49891e752f36aacf805010e3308d4402693d
     host_manager_sha=5c70bf62fa03b3cb1428acc6810e27cba082b6f1f792ed05105095499e88d6b7

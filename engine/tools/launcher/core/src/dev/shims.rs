@@ -994,19 +994,127 @@ pub fn clang(args: Vec<OsString>) -> Result<i32> {
     exec(toolchain().join("clang"), &[vec![OsString::from(ld), "-mlinker-version=1200".into()], args].concat())
 }
 
+/// Finds a bundled sibling binary next to `current_exe()`, under `<exe_dir>/../<sub_dir>/`,
+/// or inside `$X86SIM_APP/bin` (Linux AppImage).
+pub fn find_bundled_binary(name: &str, extra_subdirs: &[&str]) -> Option<PathBuf> {
+    let fname = format!("{name}{}", crate::platform::EXE_SUFFIX);
+    if let Ok(cur) = std::env::current_exe() {
+        if let Some(dir) = cur.parent() {
+            let direct = dir.join(&fname);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if let Some(root) = dir.parent() {
+                let in_bin = root.join("bin").join(&fname);
+                if in_bin.is_file() {
+                    return Some(in_bin);
+                }
+                for sub in extra_subdirs {
+                    let p = root.join(sub).join(&fname);
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(app_dir) = std::env::var_os("X86SIM_APP").filter(|v| !v.is_empty()) {
+        let root = PathBuf::from(app_dir);
+        let in_bin = root.join("bin").join(&fname);
+        if in_bin.is_file() {
+            return Some(in_bin);
+        }
+        for sub in extra_subdirs {
+            let p = root.join(sub).join(&fname);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn find_llvm_tool(names: &[&str]) -> Option<PathBuf> {
+    for n in names {
+        if let Some(p) = on_path(n) {
+            return Some(p);
+        }
+    }
+    #[cfg(windows)]
+    {
+        for dir in [r"C:\Program Files\LLVM\bin", r"C:\Program Files (x86)\LLVM\bin"] {
+            for n in names {
+                let p = Path::new(dir).join(format!("{n}.exe"));
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Asset catalog compiler (`actool`): dispatches to the bundled DarwinKit `actool` binary.
+pub fn actool(args: Vec<OsString>) -> Result<i32> {
+    if let Some(p) = find_bundled_binary("actool", &["actool", "usr/share/x86sim/actool"])
+        .or_else(|| on_path("actool"))
+    {
+        return exec(&p, &args);
+    }
+    let sdk_actool = bundle().join(format!(
+        "Developer/Platforms/iPhoneOS.platform/Developer/usr/bin/actool{}",
+        crate::platform::EXE_SUFFIX
+    ));
+    if sdk_actool.is_file() {
+        return exec(&sdk_actool, &args);
+    }
+    eprintln!("actool: bundled actool binary not found (reinstall darwinkit or ensure actool is on PATH)");
+    Ok(127)
+}
+
 pub fn dsymutil(args: Vec<OsString>) -> Result<i32> {
-    exec(bundle().join("toolset/bin/dsymutil"), &args)
+    let sdk_bin = bundle().join(format!("toolset/bin/dsymutil{}", crate::platform::EXE_SUFFIX));
+    if sdk_bin.is_file() {
+        return exec(&sdk_bin, &args);
+    }
+    if let Some(p) = find_llvm_tool(&["dsymutil", "llvm-dsymutil"]) {
+        return exec(&p, &args);
+    }
+    eprintln!(
+        "dsymutil: not found at {} or on PATH (install LLVM or an Apple SDK toolset)",
+        sdk_bin.display()
+    );
+    Ok(127)
 }
 
 pub fn ld(args: Vec<OsString>) -> Result<i32> {
-    exec(bundle().join("toolset/bin/ld64.lld"), &args)
+    let sdk_bin = bundle().join(format!("toolset/bin/ld64.lld{}", crate::platform::EXE_SUFFIX));
+    if sdk_bin.is_file() {
+        return exec(&sdk_bin, &args);
+    }
+    if let Some(p) = find_llvm_tool(&["ld64.lld", "lld"]) {
+        return exec(&p, &args);
+    }
+    exec(&sdk_bin, &args)
 }
 
 pub fn lipo(args: Vec<OsString>) -> Result<i32> {
+    if let Some(p) = find_llvm_tool(&["llvm-lipo"]) {
+        return exec(&p, &args);
+    }
+    if let Some(pkg) = find_bundled_binary("darwinkit-pkgtools", &[]) {
+        let mut full = Vec::with_capacity(args.len() + 1);
+        full.push(OsString::from("lipo"));
+        full.extend(args);
+        return exec(&pkg, &full);
+    }
     exec("llvm-lipo", &args)
 }
 
 pub fn otool(args: Vec<OsString>) -> Result<i32> {
+    if let Some(p) = find_llvm_tool(&["llvm-otool"]) {
+        return exec(&p, &args);
+    }
     exec("llvm-otool", &args)
 }
 

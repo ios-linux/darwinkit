@@ -711,20 +711,15 @@ struct SDKBuilder {
             }
         }
         if ok { return }
-        // Non-Developer-Mode fallback: copy file or create NTFS directory junction when target exists.
+        // Non-Developer-Mode fallback: use relocatable copy for both directories and files
+        // (avoiding NTFS junctions whose embedded absolute paths dangle after moving the SDK).
         let resolved = parentDir.appendingPathComponent(target.replacingOccurrences(of: "\\", with: "/")).standardizedFileURL
-        let resolvedWin = Self.normalizeWinPath(resolved.path)
-        if isDirectory && fm.fileExists(atPath: resolved.path) {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "C:\\Windows\\System32\\cmd.exe")
-            p.arguments = ["/c", "mklink", "/J", winLink, resolvedWin]
-            p.standardOutput = Pipe()
-            p.standardError = Pipe()
-            try p.run()
-            p.waitUntilExit()
-            if p.terminationStatus == 0 { return }
-        } else if !isDirectory && fm.fileExists(atPath: resolved.path) {
-            try fm.copyItem(at: resolved, to: URL(fileURLWithPath: winLink))
+        if fm.fileExists(atPath: resolved.path) {
+            let dstURL = URL(fileURLWithPath: winLink)
+            if fm.fileExists(atPath: dstURL.path) {
+                try? fm.removeItem(at: dstURL)
+            }
+            try fm.copyItem(at: resolved, to: dstURL)
             return
         }
         throw Console.Error("Failed to create Windows symlink \(winLink) -> \(winTarget) (Win32 error \(GetLastError()))")
@@ -1475,6 +1470,7 @@ struct SDKBuilder {
         defaultProperties["LIBTOOL"] = "$(PLATFORM_DIR)/../../../toolset/bin/llvm-lib.exe"
         defaultProperties["AR"] = "$(PLATFORM_DIR)/../../../toolset/bin/llvm-lib.exe"
         defaultProperties["CODE_SIGNING_ALLOWED"] = "NO"
+        defaultProperties["CODE_SIGNING_REQUIRED"] = "NO"
         #else
         defaultProperties["ALTERNATE_LINKER"] = "lld"
         // stub out codesign as /bin/true (SwiftBuild often emits CodeSign tasks, e.g. when

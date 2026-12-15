@@ -9,8 +9,23 @@ on:
     paths:
       - 'engine/build/release/win-bundle.py'
       - 'engine/linux/mtlvk/**'
-      - 'engine/tools/launcher/core/src/sim_backend/workstation.rs'
+      - 'engine/tools/launcher/**'
+      - 'engine/tools/dev/actool/**'
+      - 'engine/xtool/**'
       - 'scripts/install.ps1'
+      - 'scripts/fetch-macos-sdk.py'
+      - 'packaging/**'
+      - '.github/workflows/windows-release-ux.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'engine/build/release/win-bundle.py'
+      - 'engine/linux/mtlvk/**'
+      - 'engine/tools/launcher/**'
+      - 'engine/tools/dev/actool/**'
+      - 'engine/xtool/**'
+      - 'scripts/install.ps1'
+      - 'scripts/fetch-macos-sdk.py'
       - 'packaging/**'
       - '.github/workflows/windows-release-ux.yml'
   workflow_dispatch:
@@ -39,6 +54,110 @@ jobs:
           python3 scripts/validate-repo-contracts.py
           python3 engine/build/release/win-bundle.py --selftest
           python3 -c "import json, yaml; yaml.safe_load(open('packaging/winget/ios-linux.darwinkit.yaml')); json.load(open('packaging/scoop/darwinkit.json')); print('Manifests valid!')"
+
+      - name: Print Kotlin 2.5.0 Maven SHA-256 digests if not yet pinned
+        if: github.ref != 'refs/heads/main'
+        run: |
+          python3 - <<'PY'
+          import hashlib, urllib.request
+          from pathlib import Path
+          rel_txt = Path("integrations/kotlin-linux-apple/release-maven.sha256").read_text()
+          if "kotlin-compiler-embeddable-2.5.0.jar" in rel_txt:
+              print("Kotlin 2.5.0 Maven hashes already pinned.")
+              raise SystemExit(0)
+          base = "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin"
+          v = "2.5.0"
+          for art, ext in [
+              ("kotlin-compiler-embeddable", "jar"),
+              ("kotlin-compiler-embeddable", "pom"),
+              ("kotlin-native-utils", "jar"),
+              ("kotlin-native-utils", "pom"),
+              ("kotlin-build-tools-api", "jar"),
+              ("kotlin-stdlib", "jar"),
+              ("kotlin-script-runtime", "jar"),
+              ("kotlin-daemon-embeddable", "jar"),
+              ("kotlin-util-io", "jar"),
+              ("kotlin-util-klib", "jar"),
+          ]:
+              fn = f"{art}-{v}.{ext}"
+              data = urllib.request.urlopen(f"{base}/{art}/{v}/{fn}", timeout=60).read()
+              print(f"KOTLIN250_SHA {hashlib.sha256(data).hexdigest()}  {fn}")
+          PY
+
+  real-linux-pc-ux:
+    name: Real-Linux-PC UX, Rust unit tests & spaced-path CLI audit (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Initialize metal2vulkan submodule for mtlvk
+        run: git submodule update --init --depth 1 engine/external/metal2vulkan
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/tools/launcher/target
+            engine/linux/mtlvk/target
+          key: linux-ux-rust-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/linux/mtlvk/Cargo.lock') }}
+          restore-keys: linux-ux-rust-
+
+      - name: Build Linux x86sim & mtlvk + run Rust unit tests
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            cmake clang libvulkan-dev pkg-config nasm >/dev/null
+          export DARWINKIT_VERSION="1.1.1-linux-ux"
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::xcrun
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib sim_backend
+          cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
+          cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
+
+      - name: Real-Linux-PC CLI, spaced-path & minimal-PATH regression checks
+        run: |
+          set -euo pipefail
+          WORK="/tmp/Darwin User/My App"
+          rm -rf "/tmp/Darwin User"
+          mkdir -p "$WORK/bin"
+          cp engine/tools/launcher/target/release/x86sim "$WORK/bin/x86sim"
+          cp engine/linux/mtlvk/target/release/mtlvk "$WORK/bin/mtlvk"
+          chmod 755 "$WORK/bin/x86sim" "$WORK/bin/mtlvk"
+
+          # 1. Version & help flags under minimal PATH (no GPU/Vulkan required)
+          ver=$(PATH="/usr/bin:/bin" "$WORK/bin/x86sim" --version)
+          echo "x86sim --version: $ver"
+          [[ "$ver" == *"1.1.1-linux-ux"* ]]
+          PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --help | grep -q "mtlvk"
+          PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --version | grep -q "1.1.1-linux-ux"
+
+          # 2. xcrun honesty: missing SDK must exit 1 (never print bogus path + exit 0)
+          if PATH="/usr/bin:/bin" HOME="$WORK/empty-home" XDG_CONFIG_HOME="$WORK/empty-cfg" \
+               "$WORK/bin/x86sim" tool xcrun --show-sdk-path >/dev/null 2>&1; then
+            echo "FAIL: xcrun --show-sdk-path exited 0 with no SDK installed" >&2
+            exit 1
+          fi
+          echo "xcrun missing-SDK honesty check: PASS"
+
+          # 3. AppRun help/version/unknown-flag safety check (read-only fake AppDir)
+          FAKE_APP="$WORK/FakeAppDir"
+          mkdir -p "$FAKE_APP/usr/share/x86sim"
+          echo "1.1.1-linux-ux" > "$FAKE_APP/usr/share/x86sim/VERSION"
+          cp engine/build/release/AppRun "$FAKE_APP/AppRun"
+          chmod 755 "$FAKE_APP/AppRun"
+          "$FAKE_APP/AppRun" --help | grep -q "darwinkit 1.1.1-linux-ux"
+          "$FAKE_APP/AppRun" --version | grep -q "darwinkit 1.1.1-linux-ux"
+          set +e
+          "$FAKE_APP/AppRun" --definitely-unknown-flag >/dev/null 2>&1
+          rc=$?
+          set -e
+          test "$rc" -eq 2 || { echo "FAIL: AppRun unknown flag exited $rc (expected 2)" >&2; exit 1; }
+          echo "Real-Linux-PC UX regression suite: PASS!"
+          rm -rf "/tmp/Darwin User"
 
   build-win-arm64-check:
     name: Windows ARM64 (aarch64-pc-windows-msvc) CLI/Build/Packaging compile check (windows-2025)
@@ -108,10 +227,16 @@ jobs:
           path: D:\dk-openvmm\out
           key: w4-openvmm-v1-win-x86_64
 
-      - name: Build Windows x86_64 native binaries (x86sim, darwinkit-pkgtools, darwinkit-shim, mtlvk)
+      - name: Build Windows x86_64 native binaries (+crt-static, DARWINKIT_VERSION, x86sim, pkgtools, shim, mtlvk)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:DARWINKIT_VERSION = '1.1.1-win'
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::xcrun
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib sim_backend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/shim/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
@@ -121,18 +246,116 @@ jobs:
           cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Assemble split darwinkit-1.1.0-win-windows-x86_64.zip with DLL isolation & Apple guards
+      - name: Fetch pinned Windows rcodesign.exe 0.29.0 (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rcDir = 'D:\dk-w6\rcodesign'
+          New-Item -ItemType Directory -Force -Path $rcDir | Out-Null
+          $rcZip = Join-Path $rcDir 'rcodesign.zip'
+          $rcUrl = 'https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip'
+          $rcSha = '54bb500e2da7a8de02fcae0f331d1cac6e6d7173b4281042ff9c528ba3159aaa'
+          & curl.exe -fsSL --retry 3 -o $rcZip $rcUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (Get-FileHash -Algorithm SHA256 $rcZip).Hash.ToLowerInvariant()
+          if ($actual -ne $rcSha) { throw "rcodesign SHA-256 mismatch: got $actual, expected $rcSha" }
+          Expand-Archive -Path $rcZip -DestinationPath (Join-Path $rcDir 'stage') -Force
+          $rcExe = Get-ChildItem -Path (Join-Path $rcDir 'stage') -Recurse -Filter 'rcodesign.exe' | Select-Object -First 1 -ExpandProperty FullName
+          Copy-Item $rcExe (Join-Path $rcDir 'rcodesign.exe') -Force
+
+      - name: Install Swift 6.4.2 & build Windows xtool.exe + actool.exe (cached)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '6.4.2'
+          $sha = '8fe5d31ca1153dfe6be3a76de0b93347fd42a27599671e9f9ade23a3648e7184'
+          $swiftRoot = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $tcBin = Join-Path $swiftRoot "Toolchains\$ver+Asserts\usr\bin"
+          $rtBin = Join-Path $swiftRoot "Runtimes\$ver\usr\bin"
+          if (-not (Test-Path (Join-Path $tcBin 'swift.exe'))) {
+            $url = "https://download.swift.org/swift-$ver-release/windows10/swift-$ver-RELEASE/swift-$ver-RELEASE-windows10.exe"
+            $inst = Join-Path $env:RUNNER_TEMP "swift-$ver-windows10.exe"
+            & curl.exe -fsSL --retry 3 -o $inst $url
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $actual = (Get-FileHash -Algorithm SHA256 $inst).Hash.ToLowerInvariant()
+            if ($actual -ne $sha) { throw "Swift installer SHA-256 mismatch: $actual != $sha" }
+            $p = Start-Process -FilePath $inst -ArgumentList '/quiet', '/norestart' -Wait -PassThru
+            if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw "Swift installer exited $($p.ExitCode)" }
+            Remove-Item -Force -ErrorAction SilentlyContinue $inst
+          }
+          $winSdk = Join-Path $swiftRoot "Platforms\$ver\Windows.platform\Developer\SDKs\Windows.sdk"
+          "$tcBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$rtBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WINDOWS_SDKROOT=$winSdk" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SWIFT_RT_BIN=$rtBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SWIFT_TC_BIN=$tcBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: actions/cache/restore@v4
+        id: swift-cache
+        with:
+          path: |
+            D:\dk-rel\actool-build
+            D:\dk-rel\xtool-build
+          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+          restore-keys: swift-win-642-
+
+      - name: Compile Windows actool.exe & xtool.exe and stage private DLLs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path D:\dk-rel | Out-Null
+          & swift.exe build --package-path engine/tools/dev/actool -c release --scratch-path D:\dk-rel\actool-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:XTOOL_VERSION = '1.1.1-win'
+          & swift.exe package --package-path engine/xtool --scratch-path D:\dk-rel\xtool-build resolve
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python engine/xtool/scripts/patch-windows-checkouts.py D:\dk-rel\xtool-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & swift.exe build --package-path engine/xtool -c release --product xtool --scratch-path D:\dk-rel\xtool-build -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $xtoolStage = 'D:\dk-w6\xtool-private'
+          if (Test-Path $xtoolStage) { Remove-Item -Recurse -Force $xtoolStage }
+          New-Item -ItemType Directory -Force -Path $xtoolStage | Out-Null
+          Copy-Item 'D:\dk-rel\xtool-build\release\xtool.exe' $xtoolStage/
+          Get-ChildItem 'D:\dk-rel\xtool-build\release' -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $xtoolStage -Force
+          Get-ChildItem $env:SWIFT_RT_BIN -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $xtoolStage -Force
+          foreach ($dllPat in @('icu*.dll', 'libcurl*.dll', 'zlib*.dll', 'libxml2*.dll', 'swift*.dll', 'Foundation*.dll', 'dispatch.dll', 'BlocksRuntime.dll')) {
+            Get-ChildItem $env:SWIFT_TC_BIN -Filter $dllPat -ErrorAction SilentlyContinue | ForEach-Object {
+              $dst = Join-Path $xtoolStage $_.Name
+              if (-not (Test-Path $dst)) { Copy-Item $_.FullName $dst }
+            }
+          }
+          foreach ($crtDll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+            $sysDll = Join-Path 'C:\Windows\System32' $crtDll
+            if (Test-Path $sysDll) { Copy-Item $sysDll (Join-Path $xtoolStage $crtDll) -Force }
+          }
+
+      - uses: actions/cache/save@v4
+        if: always() && steps.swift-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: |
+            D:\dk-rel\actool-build
+            D:\dk-rel\xtool-build
+          key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
+
+      - name: Assemble split darwinkit-1.1.1-win-windows-x86_64.zip with DLL isolation, rcodesign & PE check
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $argsList = @(
             'engine/build/release/win-bundle.py',
-            '--version', '1.1.0-win',
+            '--version', '1.1.1-win',
             '--out-dir', 'D:\dk-w6\dist',
             '--x86sim', 'engine/tools/launcher/target/release/x86sim.exe',
             '--pkgtools', 'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
             '--shim', 'engine/tools/shim/target/release/darwinkit-shim.exe',
-            '--mtlvk', 'engine/linux/mtlvk/target/release/mtlvk.exe'
+            '--rcodesign', 'D:\dk-w6\rcodesign\rcodesign.exe',
+            '--mtlvk', 'engine/linux/mtlvk/target/release/mtlvk.exe',
+            '--xtool-dir', 'D:\dk-w6\xtool-private',
+            '--actool-exe', 'D:\dk-rel\actool-build\release\actool.exe'
           )
           if (Test-Path 'D:\dk-openvmm\out\openvmm.exe') {
             $argsList += @('--openvmm', 'D:\dk-openvmm\out\openvmm.exe')
@@ -140,7 +363,24 @@ jobs:
           & python @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Clean-user-environment workstation UX smoke test (GITHUB_ACTIONS UNSET, zero .wslconfig/Git mutation)
+          # PE static-CRT import check (zero VCRUNTIME140 / MSVCP140 dependency on Rust bin\*.exe)
+          $llvmReadobj = 'C:\Program Files\LLVM\bin\llvm-readobj.exe'
+          if (Test-Path $llvmReadobj) {
+            foreach ($p in @(
+              'engine/tools/launcher/target/release/x86sim.exe',
+              'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
+              'engine/tools/shim/target/release/darwinkit-shim.exe',
+              'engine/linux/mtlvk/target/release/mtlvk.exe'
+            )) {
+              $imps = (& $llvmReadobj --coff-imports $p) -join "`n"
+              if ($imps -match 'VCRUNTIME140|MSVCP140') {
+                throw "PE static-CRT violation: $p dynamically imports VC++ Redistributable DLLs"
+              }
+            }
+            Write-Host "PE static-CRT import check PASSED for all Rust binaries!"
+          }
+
+      - name: Real-Windows-PC Gate (Non-Admin 'Darwin User' + Dev Mode OFF + Stripped Stock PATH + PS5.1/PS7 + #8-#17)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -148,46 +388,224 @@ jobs:
           $hadWslCfg = Test-Path $wslCfg
           $gitBefore = (Get-Item 'C:\Program Files\Git\usr\bin\bash.exe').LastWriteTimeUtc
 
-          # Unset CI environment variables to simulate a regular Windows 10/11 end-user workstation
-          $savedGhActions = $env:GITHUB_ACTIONS
-          $savedRunnerTemp = $env:RUNNER_TEMP
+          # Save & disable Developer Mode to simulate a stock consumer Windows 10/11 PC
+          $devKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          $origDevMode = (Get-ItemProperty -Path $devKey -Name 'AllowDevelopmentWithoutDevLicense' -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
+          Set-ItemProperty -Path $devKey -Name 'AllowDevelopmentWithoutDevLicense' -Value 0 -Type DWord
+
+          # Create a standard non-admin local user with a space in the profile path (C:\Users\Darwin User)
+          $userName = 'Darwin User'
+          $rawPass = 'DkTest!9' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+          $secPass = ConvertTo-SecureString $rawPass -AsPlainText -Force
+          $cred = New-Object System.Management.Automation.PSCredential(".\$userName", $secPass)
+          & net.exe user $userName $rawPass /add /y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Failed to create standard local user '$userName'" }
+
+          # Stage a readable copy of the bundle & test scripts for the non-admin user
+          $shared = 'C:\Users\Public\dk-realpc-test'
+          if (Test-Path $shared) { Remove-Item -Recurse -Force $shared }
+          New-Item -ItemType Directory -Force -Path $shared | Out-Null
+          Copy-Item 'D:\dk-w6\dist\darwinkit-1.1.1-win-windows-x86_64.zip' $shared\
+          Copy-Item 'D:\dk-w6\dist\SHA256SUMS' $shared\
+          Copy-Item 'scripts\install.ps1' $shared\
+          Copy-Item 'scripts\fetch-macos-sdk.py' $shared\
+          Copy-Item 'scripts\verify-macos-artifacts.py' $shared\
+          $pyExe = (Get-Command python.exe).Source
+
+          $pyRelocScript = Join-Path $shared 'test_sdk_reloc.py'
+          @'
+          import importlib.util, os, sys, tempfile
+          spec = importlib.util.spec_from_file_location("fms", os.path.join(sys.argv[1], "fetch-macos-sdk.py"))
+          mod = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          with tempfile.TemporaryDirectory() as td:
+              stage = os.path.join(td, "stage")
+              final = os.path.join(td, "final")
+              target_dir = os.path.join(stage, "Versions", "A", "Headers")
+              os.makedirs(target_dir)
+              open(os.path.join(target_dir, "Foo.h"), "w").write("int foo(void);\n")
+              pending = [
+                  (os.path.join(stage, "Versions", "Current"), "A"),
+                  (os.path.join(stage, "Headers"), "Versions/Current/Headers"),
+              ]
+              mod._materialize_windows_symlinks(stage, pending)
+              os.rename(stage, final)
+              hdr = os.path.join(final, "Headers", "Foo.h")
+              assert os.path.isfile(hdr), f"Dangling link after rename: {hdr}"
+              assert "int foo" in open(hdr).read()
+          print("[PASS #9/P5] fetch-macos-sdk relocatable symlink materialization under Dev Mode OFF")
+          '@ | Set-Content -Encoding utf8 $pyRelocScript
+
+          $testScript = Join-Path $shared 'run-realpc.ps1'
+          @'
+          param([string]$SharedDir, [string]$PyExe)
+          $ErrorActionPreference = 'Stop'
+          # Strip CI & dev tools from PATH to mirror a stock Windows PC + Git for Windows
           Remove-Item Env:GITHUB_ACTIONS -ErrorAction SilentlyContinue
           Remove-Item Env:RUNNER_TEMP -ErrorAction SilentlyContinue
+          Remove-Item Env:CI -ErrorAction SilentlyContinue
+          Remove-Item Env:DARWINKIT_HOME -ErrorAction SilentlyContinue
+          $env:PATH = 'C:\Windows\system32;C:\Windows;C:\Windows\System32\Wbem;C:\Windows\System32\WindowsPowerShell\v1.0;C:\Program Files\Git\cmd'
+
+          $whoami = (& whoami.exe).Trim()
+          Write-Host "Running Real-Windows-PC checks as: $whoami (USERPROFILE=$env:USERPROFILE)"
+          if ($env:USERPROFILE -notlike '*Darwin User*') { throw "Expected spaced profile path, got: $env:USERPROFILE" }
+
+          # 1. Install via Windows PowerShell 5.1 (scripts/install.ps1) into default %LOCALAPPDATA%\darwinkit
+          $zip = Join-Path $SharedDir 'darwinkit-1.1.1-win-windows-x86_64.zip'
+          $sums = Join-Path $SharedDir 'SHA256SUMS'
+          $instPs1 = Join-Path $SharedDir 'install.ps1'
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $instPs1 -LocalZip $zip -Sha256Sums $sums
+          if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed under PS5.1 ($LASTEXITCODE)" }
+
+          $homeDir = Join-Path $env:LOCALAPPDATA 'darwinkit'
+          $binDir = Join-Path $homeDir 'bin'
+          $dk = Join-Path $binDir 'darwinkit.exe'
+          $x86 = Join-Path $binDir 'x86sim.exe'
+          $xt = Join-Path $binDir 'xtool.exe'
+          $ac = Join-Path $binDir 'actool.exe'
+          $rc = Join-Path $binDir 'rcodesign.exe'
+          $mt = Join-Path $binDir 'mtlvk.exe'
+          $env:PATH = "$binDir;$env:PATH"
+
+          # 2. Issue #17: darwinkit --version, mtlvk --help, bundled rcodesign.exe
+          $ver = (& $dk --version) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $ver -notlike 'darwinkit 1.1.1-win*') { throw "Bad darwinkit --version: $ver" }
+          & $mt --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "mtlvk --help failed" }
+          & $rc --version | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "bundled rcodesign.exe --version failed" }
+          Write-Host "[PASS #17/#15] version=$ver, mtlvk --help, rcodesign.exe"
+
+          # 3. Issue #8: --help and unknown flags must NEVER destroy installation
+          foreach ($cmdArgs in @(
+            @('uninstall', '--help'),
+            @('uninstall', '-h'),
+            @('setup', '--help'),
+            @('doctor', '--help'),
+            @('open', '--help'),
+            @('self-update', '--help'),
+            @('sim-backend', '--help')
+          )) {
+            & $dk @cmdArgs | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "darwinkit $($cmdArgs -join ' ') failed ($LASTEXITCODE)" }
+          }
+          & $dk uninstall --totally-unknown-flag 2>$null
+          if ($LASTEXITCODE -ne 2) { throw "Expected exit 2 for unknown uninstall flag, got $LASTEXITCODE" }
+          if (-not (Test-Path (Join-Path $homeDir 'xtool\xtool.exe'))) { throw "CRITICAL REGRESSION #8: uninstall --help/--unknown wiped xtool!" }
+          Write-Host "[PASS #8] --help & unknown-flag safety verified"
+
+          # 4. Issue #12 & #11 & P3: setup --ios populates posix-root; doctor reports accurately; short_socket_dir writable & not C:\Temp
+          & $dk setup --ios --check-only
+          if ($LASTEXITCODE -ne 0) { throw "darwinkit setup --ios --check-only failed" }
+          $docJson = (& $dk doctor --json) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "darwinkit doctor --json failed" }
+          $doc = $docJson | ConvertFrom-Json
+          if (-not $doc.windows_build_ok) { throw "windows_build_ok false" }
+          if ($doc.developer_mode) { throw "Expected developer_mode=false in Real-Windows-PC gate" }
+          if (-not $doc.posix_root_populated) { throw "REGRESSION #12: posix_root_populated was false after setup --ios" }
+          if ($doc.short_socket_dir -like 'C:\Temp\*') { throw "REGRESSION P3: short_socket_dir fell back to admin-only C:\Temp: $($doc.short_socket_dir)" }
+          New-Item -ItemType Directory -Force -Path $doc.short_socket_dir | Out-Null
+          Write-Host "[PASS #11/#12/P3] posix_root_populated=true, dev_mode=false, short_socket_dir=$($doc.short_socket_dir)"
+
+          # Issue #11: kernel-probe must not emit blank error
+          $kpOut = (& $x86 sim-backend kernel-probe 2>&1) -join "`n"
+          if ($LASTEXITCODE -ne 0 -and $kpOut -match ':\s*$') { throw "REGRESSION #11: blank kernel-probe error: $kpOut" }
+
+          # 5. Issue #15: x86sim tool actool / lipo / xcrun honesty
+          & $x86 tool actool --version | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "REGRESSION #15: x86sim tool actool --version failed" }
+          & $x86 tool lipo --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "REGRESSION #15: x86sim tool lipo --help failed" }
+          & $x86 tool xcrun --show-sdk-path 2>$null
+          if ($LASTEXITCODE -eq 0) { throw "REGRESSION #15: xcrun --show-sdk-path returned 0 with no SDK installed" }
+          $foundPlutil = (& $x86 tool xcrun --find plutil).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $foundPlutil)) { throw "REGRESSION #15: xcrun --find plutil invalid: '$foundPlutil'" }
+          $foundRc = (& $x86 tool xcrun --find rcodesign).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $foundRc)) { throw "REGRESSION #15: xcrun --find rcodesign invalid: '$foundRc'" }
+          Write-Host "[PASS #15] actool, lipo, xcrun --find & missing-SDK honesty"
+
+          # 6. Issue #16: xtool tauri bundle --help & actool missing-catalog clean exit 1
+          & $xt tauri bundle --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "REGRESSION #16: xtool tauri bundle --help crashed ($LASTEXITCODE)" }
+          $acOut = (& $ac --compile (Join-Path $env:TEMP 'ac-out') (Join-Path $env:TEMP 'does-not-exist.xcassets') 2>&1) -join "`n"
+          if ($LASTEXITCODE -ne 1 -or $acOut -notlike '*com.apple.actool.errors*') {
+            throw "REGRESSION #16: actool bad input exited $LASTEXITCODE without com.apple.actool.errors: $acOut"
+          }
+          Write-Host "[PASS #16] tauri bundle --help & actool clean error handling"
+
+          # 7. Issue #14: non-TTY xtool dev build must fail fast without hanging on Path to Xcode.xip:
+          $dummyPkg = Join-Path $env:TEMP 'My Dummy App'
+          New-Item -ItemType Directory -Force -Path $dummyPkg | Out-Null
+          Set-Content -Path (Join-Path $dummyPkg 'Package.swift') -Value "// swift-tools-version: 6.0`nimport PackageDescription`nlet package = Package(name: `"Dummy`")"
+          $t0 = Get-Date
+          Push-Location $dummyPkg
+          try {
+            $env:TERM = 'dumb'
+            $devOut = (& $xt dev build 2>&1) -join "`n"
+            $devRc = $LASTEXITCODE
+          } finally { Pop-Location }
+          $devSec = ((Get-Date) - $t0).TotalSeconds
+          if ($devRc -eq 0 -or $devSec -gt 15) {
+            throw "REGRESSION #14: non-TTY xtool dev build rc=$devRc elapsed=${devSec}s output=$devOut"
+          }
+          Write-Host "[PASS #14] non-TTY xtool dev build failed fast in $([math]::Round($devSec,2))s"
+
+          # 8. Issue #10: xtool dmg with Windows absolute spaced paths & Dev Mode OFF
+          $appDir = Join-Path $env:TEMP 'My Spaced App\HelloWin.app'
+          New-Item -ItemType Directory -Force -Path "$appDir\Contents\MacOS" | Out-Null
+          Set-Content -Path "$appDir\Contents\PkgInfo" -Value 'APPL????' -NoNewline
+          Set-Content -Path "$appDir\Contents\MacOS\HelloWin" -Value 'fakebin'
+          $dmgOut = Join-Path $env:TEMP 'My Spaced App\HelloWin.dmg'
+          & $xt dmg $appDir -o $dmgOut --volume-name 'HelloWin'
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $dmgOut)) { throw "REGRESSION #10: xtool dmg failed ($LASTEXITCODE)" }
+          & $PyExe (Join-Path $SharedDir 'verify-macos-artifacts.py') verify-dmg $dmgOut --app-name HelloWin --volume-name HelloWin
+          if ($LASTEXITCODE -ne 0) { throw "REGRESSION #10: verify-dmg failed on xtool dmg output" }
+          Write-Host "[PASS #10] xtool dmg on Windows absolute spaced paths + Dev Mode OFF"
+
+          # 9. Issue #9 / P5: fetch-macos-sdk.py relocatable copy under Dev Mode OFF (no dangling junction after rename)
+          & $PyExe (Join-Path $SharedDir 'test_sdk_reloc.py') $SharedDir
+          if ($LASTEXITCODE -ne 0) { throw "REGRESSION #9: fetch-macos-sdk relocatable materialization failed" }
+
+          # 10. Issue P6: darwinkit self-update + darwinkit uninstall self-cleanup + Registry PATH removal
+          & $dk self-update --bundle-zip $zip --sha256sums $sums
+          if ($LASTEXITCODE -ne 0) { throw "darwinkit self-update failed" }
+          & $dk uninstall --purge-data
+          if ($LASTEXITCODE -ne 0) { throw "darwinkit uninstall failed" }
+          Start-Sleep -Seconds 3
+          if (Test-Path $dk) { throw "REGRESSION P6: bin\darwinkit.exe still exists after uninstall self-cleanup" }
+          $afterPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($afterPath -and $afterPath.ToLowerInvariant().Contains($binDir.ToLowerInvariant())) {
+            throw "REGRESSION P6: User PATH still contains $binDir after uninstall"
+          }
+          Write-Host "[PASS P6] darwinkit uninstall self-cleanup & Registry PATH removal verified!"
+          '@ | Set-Content -Encoding utf8 $testScript
 
           try {
-            $userHome = 'D:\dk-w6\user-install\darwinkit'
-            $env:DARWINKIT_HOME = $userHome
-            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 `
-              -LocalZip 'D:\dk-w6\dist\darwinkit-1.1.0-win-windows-x86_64.zip' `
+            $outLog = Join-Path $shared 'realpc.stdout.log'
+            $errLog = Join-Path $shared 'realpc.stderr.log'
+            $proc = Start-Process -FilePath 'powershell.exe' `
+              -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $testScript, '-SharedDir', $shared, '-PyExe', $pyExe) `
+              -Credential $cred -LoadUserProfile -Wait -PassThru `
+              -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+            if (Test-Path $outLog) { Get-Content $outLog }
+            if (Test-Path $errLog) {
+              $errText = (Get-Content $errLog) -join "`n"
+              if ($errText.Trim()) { Write-Host "STDERR:`n$errText" }
+            }
+            if ($proc.ExitCode -ne 0) {
+              throw "Real-Windows-PC Standard User test exited with code $($proc.ExitCode)"
+            }
+
+            # Also verify cross-volume install (C:\TEMP -> D:\...) under PowerShell 7 (pwsh)
+            $xvolDir = 'D:\dk-w6\xvol-install\Darwin User\darwinkit'
+            if (Test-Path $xvolDir) { Remove-Item -Recurse -Force $xvolDir }
+            & pwsh -NoProfile -File scripts/install.ps1 `
+              -LocalZip 'D:\dk-w6\dist\darwinkit-1.1.1-win-windows-x86_64.zip' `
               -Sha256Sums 'D:\dk-w6\dist\SHA256SUMS' `
-              -InstallDir $userHome
+              -InstallDir $xvolDir -NoPathModify
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            $dk = Join-Path $userHome 'bin\darwinkit.exe'
-            $pkg = Join-Path $userHome 'bin\darwinkit-pkgtools.exe'
-
-            Write-Host "=== darwinkit doctor --json (clean user env) ==="
-            $docJson = (& $dk doctor --json) -join "`n"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Write-Host $docJson
-            $doc = $docJson | ConvertFrom-Json
-            if (-not $doc.windows_build_ok) { throw "windows_build_ok was false" }
-            if (-not $doc.posix_bash_ready) { throw "posix_bash_ready was false" }
-
-            Write-Host "=== darwinkit setup --macos --ios --kmp --simulator ==="
-            & $dk setup --macos --ios --kmp --simulator
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            Write-Host "=== darwinkit-pkgtools --help ==="
-            & $pkg --help | Select-Object -First 10
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            Write-Host "=== darwinkit self-update ==="
-            & $dk self-update --bundle-zip 'D:\dk-w6\dist\darwinkit-1.1.0-win-windows-x86_64.zip' --sha256sums 'D:\dk-w6\dist\SHA256SUMS'
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-            Write-Host "=== darwinkit uninstall ==="
-            & $dk uninstall
+            & (Join-Path $xvolDir 'bin\darwinkit.exe') --version
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
             # HARD WORKSTATION COEXISTENCE ASSERTIONS (Fix #2 & Fix #3)
@@ -198,10 +616,13 @@ jobs:
             if ($gitBefore -ne $gitAfter) {
               throw "WORKSTATION VIOLATION: C:\Program Files\Git was modified!"
             }
-            Write-Host "Clean-user-env workstation smoke test PASSED with zero .wslconfig/Git mutation!"
+            Write-Host "Real-Windows-PC Gate PASSED (Non-Admin 'Darwin User' + Dev Mode OFF + Stripped PATH + PS5.1/PS7)!"
           } finally {
-            if ($savedGhActions) { $env:GITHUB_ACTIONS = $savedGhActions }
-            if ($savedRunnerTemp) { $env:RUNNER_TEMP = $savedRunnerTemp }
+            if ($null -ne $origDevMode) {
+              Set-ItemProperty -Path $devKey -Name 'AllowDevelopmentWithoutDevLicense' -Value $origDevMode -Type DWord
+            }
+            & net.exe user $userName /delete 2>$null | Out-Null
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $shared
           }
 
       - name: Verify live public v1.1.0 release via actions/setup-toolchain & install.ps1 (zero-auth SHA-256)
@@ -235,7 +656,7 @@ jobs:
         with:
           name: w6-darwinkit-windows-x86_64-bundle
           path: |
-            D:\dk-w6\dist\darwinkit-1.1.0-win-windows-x86_64.zip
+            D:\dk-w6\dist\darwinkit-1.1.1-win-windows-x86_64.zip
             D:\dk-w6\dist\SHA256SUMS
           if-no-files-found: error
           retention-days: 5

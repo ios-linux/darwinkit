@@ -393,6 +393,22 @@ fn main() {
         unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
     let arg = std::env::args().nth(1);
+    if matches!(arg.as_deref(), Some("-h" | "--help" | "help")) {
+        let ver = option_env!("DARWINKIT_VERSION")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        println!("mtlvk {ver} (Metal-to-Vulkan host GPU daemon)");
+        println!("Usage: mtlvk [--list-gpus | selftest | <bind-addr>]");
+        println!("       mtlvk --help | --version");
+        std::process::exit(0);
+    }
+    if matches!(arg.as_deref(), Some("-V" | "--version" | "version")) {
+        let ver = option_env!("DARWINKIT_VERSION")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        println!("mtlvk {ver}");
+        std::process::exit(0);
+    }
     if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
         std::process::exit(match gpus::list() {
             Ok(()) => 0,

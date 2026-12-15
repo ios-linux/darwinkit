@@ -28,7 +28,7 @@ struct TauriBundleCommand: AsyncParsableCommand {
     @Argument(help: "Path to the Tauri project directory, src-tauri/, or tauri.conf.json (defaults to '.')")
     var projectPath: String = "."
 
-    @Option(name: .shortAndLong, help: "Additional Tauri JSON override config file (repeatable)")
+    @Option(name: .long, help: "Additional Tauri JSON override config file (repeatable)")
     var config: [String] = []
 
     @Option(name: .long, help: "Path to the cross-compiled macOS Mach-O executable")
@@ -175,9 +175,6 @@ struct TauriBundleCommand: AsyncParsableCommand {
     }
 
     private static func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
-        if raw.hasPrefix("/") {
-            return URL(fileURLWithPath: raw).standardizedFileURL
-        }
-        return base.appendingPathComponent(raw).standardizedFileURL
+        SignCommand.resolvePath(raw, relativeTo: base)
     }
 }
