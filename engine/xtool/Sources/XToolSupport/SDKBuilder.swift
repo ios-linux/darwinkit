@@ -786,7 +786,7 @@ struct SDKBuilder {
                 DWORD(bufSize),
                 &bytesReturned,
                 nil
-            ) != 0
+            )
         }
         guard ok, bytesReturned >= 20, Int(bytesReturned) <= bufSize else { return nil }
 
