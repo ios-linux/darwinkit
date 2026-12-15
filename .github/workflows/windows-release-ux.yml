@@ -449,12 +449,22 @@ jobs:
           Remove-Item Env:CI -ErrorAction SilentlyContinue
           Remove-Item Env:DARWINKIT_HOME -ErrorAction SilentlyContinue
           # Rebind user-profile env vars to the impersonated non-admin token's real profile
-          # (CreateProcessWithLogonW / Start-Process -Credential inherits parent env vars by default).
+          # (CreateProcessWithLogonW / Start-Process -Credential inherits parent env vars by default,
+          # and on a brand-new local account CSIDL_LOCAL_APPDATA may be empty until created).
           $realProfile = [Environment]::GetFolderPath('UserProfile')
+          if ([string]::IsNullOrWhiteSpace($realProfile) -or $realProfile -notlike '*Darwin User*') {
+            $realProfile = 'C:\Users\Darwin User'
+          }
           $realLocalApp = [Environment]::GetFolderPath('LocalApplicationData')
+          if ([string]::IsNullOrWhiteSpace($realLocalApp) -or $realLocalApp -notlike '*Darwin User*') {
+            $realLocalApp = Join-Path $realProfile 'AppData\Local'
+          }
           $realAppData = [Environment]::GetFolderPath('ApplicationData')
+          if ([string]::IsNullOrWhiteSpace($realAppData) -or $realAppData -notlike '*Darwin User*') {
+            $realAppData = Join-Path $realProfile 'AppData\Roaming'
+          }
           $realTemp = Join-Path $realLocalApp 'Temp'
-          New-Item -ItemType Directory -Force -Path $realTemp | Out-Null
+          New-Item -ItemType Directory -Force -Path $realLocalApp, $realAppData, $realTemp | Out-Null
           $env:USERPROFILE = $realProfile
           $env:LOCALAPPDATA = $realLocalApp
           $env:APPDATA = $realAppData
