@@ -445,10 +445,9 @@ pub fn serve_wsl_bridge(
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let guest_cmd = "B=/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk; \
-        [ -x \"$B\" ] || B=$(find /opt/darwinkit /var/lib/darwinkit/data -maxdepth 6 -name mtlvk -type f -executable 2>/dev/null | head -n 1); \
-        [ -n \"$B\" ] || { echo 'mtlvk: linux mtlvk binary not found in guest' >&2; exit 1; }; \
-        exec \"$B\" stdio-bridge \"$1\"";
+    // Invoke the extracted AppImage's Linux `mtlvk stdio-bridge` directly with zero `sh -c`
+    // quoting (Windows `wsl.exe` strips escaped double-quotes inside `sh -c` strings).
+    let guest_mtlvk = "/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk";
     let mut child = Command::new(wsl_exe)
         .args([
             "-d",
@@ -456,10 +455,8 @@ pub fn serve_wsl_bridge(
             "-u",
             "darwinkit",
             "--",
-            "sh",
-            "-c",
-            guest_cmd,
-            "darwinkit-mtlvk-bridge",
+            guest_mtlvk,
+            "stdio-bridge",
             guest_sock,
         ])
         .stdin(Stdio::piped())
