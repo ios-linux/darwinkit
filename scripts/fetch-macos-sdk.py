@@ -207,7 +207,6 @@ def _materialize_windows_symlinks(root: str, pending: list[tuple[str, str]]) -> 
     """Resolve deferred symlinks on Windows (deepest-first multi-pass so chained framework symlinks
     like `Foundation.framework/Versions/Current -> C` exist before `Foundation.framework/Headers ->
     Versions/Current/Headers`, ensuring NTFS creates directory symlinks instead of file symlinks)."""
-    import subprocess
     real_root = os.path.realpath(root)
 
     # Sort deepest paths first so inner symlinks (e.g. Versions/Current) are materialized before outer ones
@@ -249,12 +248,12 @@ def _materialize_windows_symlinks(root: str, pending: list[tuple[str, str]]) -> 
             if common != real_root:
                 continue
             if is_dir:
-                res = subprocess.run(
-                    ["cmd", "/c", "mklink", "/J", out_path, resolved],
-                    capture_output=True,
-                    text=True,
-                )
-                if res.returncode != 0:
+                # Use a relocatable directory copy rather than an NTFS junction (`mklink /J`),
+                # because junctions store an absolute target path that breaks as soon as the
+                # staging temp directory is renamed into `--out` or `--swift-out`.
+                norm_out = os.path.normcase(os.path.abspath(out_path))
+                norm_res = os.path.normcase(os.path.abspath(resolved))
+                if norm_out != norm_res and not norm_res.startswith(norm_out + os.sep) and not norm_out.startswith(norm_res + os.sep):
                     shutil.copytree(long_resolved, long_out, symlinks=False, dirs_exist_ok=True)
                 progress = True
             elif os.path.isfile(long_resolved):
@@ -478,9 +477,26 @@ def extract_sdk_tree(stream, dest_parent: str) -> list[str]:
     return sorted(sdk_names)
 
 
+def _is_windows_junction(path: str) -> bool:
+    is_j = getattr(os.path, "isjunction", None)
+    if is_j is not None:
+        return bool(is_j(path))
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x400) and os.path.isdir(path) and not os.path.islink(path)
+        except OSError:
+            return False
+    return False
+
+
 def replace_path(path: str) -> None:
-    """Remove an existing output (directory tree, file or symlink, never a symlink's target)."""
-    if os.path.isdir(path) and not os.path.islink(path):
+    """Remove an existing output (directory tree, junction, file or symlink, never a link's target)."""
+    if _is_windows_junction(path):
+        os.rmdir(path)
+    elif os.path.islink(path):
+        os.unlink(path)
+    elif os.path.isdir(path):
         shutil.rmtree(path)
     elif os.path.lexists(path):
         os.unlink(path)

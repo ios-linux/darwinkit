@@ -393,6 +393,27 @@ fn main() {
         unsafe { libc::signal(libc::SIGUSR1, on_usr1 as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
     let arg = std::env::args().nth(1);
+    if matches!(arg.as_deref(), Some("-h" | "--help" | "help")) {
+        use std::io::Write;
+        let ver = option_env!("DARWINKIT_VERSION")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(
+            std::io::stdout(),
+            "mtlvk {ver} (Metal-to-Vulkan host GPU daemon)\n\
+             Usage: mtlvk [--list-gpus | selftest | <bind-addr>]\n\
+             \x20      mtlvk --help | --version"
+        );
+        std::process::exit(0);
+    }
+    if matches!(arg.as_deref(), Some("-V" | "--version" | "version")) {
+        use std::io::Write;
+        let ver = option_env!("DARWINKIT_VERSION")
+            .filter(|s| !s.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        let _ = writeln!(std::io::stdout(), "mtlvk {ver}");
+        std::process::exit(0);
+    }
     if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
         std::process::exit(match gpus::list() {
             Ok(()) => 0,
@@ -401,6 +422,10 @@ fn main() {
                 1
             }
         });
+    }
+    if let Some(flag) = arg.as_deref().filter(|a| a.starts_with('-')) {
+        eprintln!("mtlvk: unknown option '{flag}' (try `mtlvk --help`)");
+        std::process::exit(2);
     }
     #[cfg(feature = "surface-diag")]
     let surface_diag = std::env::var_os("MTLVK_SURFACE_DIAG").is_some_and(|v| v == "1");

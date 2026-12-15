@@ -208,6 +208,16 @@ public struct DarwinSDK {
         if !hasClangLinkerFlag("-isysroot", in: extraOptions) {
             extraOptions += ["-Xclang-linker", "-isysroot", "-Xclang-linker", installedSDKPath]
         }
+        #if os(Windows)
+        let rawLdPath = installedBundle
+            .appendingPathComponent("toolset/bin/ld64.lld.exe")
+            .standardizedFileURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+            ?? installedBundle.appendingPathComponent("toolset/bin/ld64.lld.exe").standardizedFileURL.path
+        let ldPath = rawLdPath.replacingOccurrences(of: "\\", with: "/")
+        if !hasClangLinkerFlag("--ld-path", in: extraOptions) {
+            extraOptions += ["-Xclang-linker", "--ld-path=\(ldPath)"]
+        }
+        #endif
 
         let stagedSwiftResources: URL? = (entry["swiftResourcesPath"] as? String)
             .map { stagingURL.appendingPathComponent($0, isDirectory: true) }
@@ -234,7 +244,13 @@ public struct DarwinSDK {
         let prefix = stagingRootPath.hasSuffix("/") ? stagingRootPath : stagingRootPath + "/"
         guard path.hasPrefix(prefix) else { return path }
         let relative = String(path.dropFirst(prefix.count))
-        return installedBundle.appendingPathComponent(relative, isDirectory: true).standardizedFileURL.path
+        let dst = installedBundle.appendingPathComponent(relative, isDirectory: true).standardizedFileURL
+        #if os(Windows)
+        let native = dst.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? dst.path
+        return native.replacingOccurrences(of: "\\", with: "/")
+        #else
+        return dst.path
+        #endif
     }
 
     private static func linkPlatform(forTriple triple: String) -> AppleBuildDestination.Platform? {

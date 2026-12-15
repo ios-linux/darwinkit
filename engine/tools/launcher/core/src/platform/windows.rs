@@ -339,13 +339,31 @@ fn escape_fstab_path(p: &Path) -> String {
         .replace(' ', "\\040")
 }
 
+/// Canonical path for the per-user MSYS2 shadow `posix-root` (`<DARWINKIT_HOME>\posix-root`).
+pub fn posix_root_dir() -> PathBuf {
+    crate::sim_backend::workstation::darwinkit_home().join("posix-root")
+}
+
+/// Returns true only when `posix-root` is genuinely populated with bash, msys-2.0.dll,
+/// plutil, PlistBuddy, and etc/fstab.
+pub fn posix_root_is_populated() -> bool {
+    let root = posix_root_dir();
+    let usr_bin = root.join("usr").join("bin");
+    let libexec = root.join("shims-libexec");
+    usr_bin.join("bash.exe").is_file()
+        && usr_bin.join("msys-2.0.dll").is_file()
+        && (usr_bin.join("plutil.exe").is_file() || usr_bin.join("plutil.cmd").is_file())
+        && (libexec.join("PlistBuddy.exe").is_file() || libexec.join("PlistBuddy.cmd").is_file())
+        && root.join("etc").join("fstab").is_file()
+}
+
 /// Ensures the user-local MSYS2 shadow root exists and exposes real `/usr/bin/plutil`
 /// and `/usr/libexec/PlistBuddy` (mounted via `etc/fstab`).
 pub fn ensure_posix_root(x86sim_exe: &Path) -> Result<PosixRoot> {
     let Some(git_usr_bin) = find_git_usr_bin() else {
         bail!("Git for Windows (msys-2.0.dll + bash.exe) was not found; install Git for Windows or run `darwinkit setup --ios`");
     };
-    let root = xdg_dir("XDG_DATA_HOME", ".local/share").join("posix-root");
+    let root = posix_root_dir();
     let usr_bin = root.join("usr").join("bin");
     let usr_libexec_mnt = root.join("usr").join("libexec");
     let etc_dir = root.join("etc");

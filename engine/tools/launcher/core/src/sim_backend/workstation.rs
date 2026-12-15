@@ -140,6 +140,197 @@ fn probe_vulkan_adapters(home: &Path) -> (bool, Vec<serde_json::Value>) {
     (sys_vk, Vec::new())
 }
 
+fn remove_from_user_path_registry(target_dir: &Path) -> bool {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    const HKEY_CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+    const KEY_READ: u32 = 0x0002_0019;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const REG_EXPAND_SZ: u32 = 2;
+    const HWND_BROADCAST: isize = 0xFFFF;
+    const WM_SETTINGCHANGE: u32 = 0x001A;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(
+            hkey: isize,
+            sub_key: *const u16,
+            options: u32,
+            sam_desired: u32,
+            result: *mut isize,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hkey: isize,
+            value_name: *const u16,
+            reserved: *mut u32,
+            reg_type: *mut u32,
+            data: *mut u8,
+            cb_data: *mut u32,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: isize,
+            value_name: *const u16,
+            reserved: u32,
+            reg_type: u32,
+            data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn SendMessageTimeoutW(
+            hwnd: isize,
+            msg: u32,
+            wparam: usize,
+            lparam: isize,
+            flags: u32,
+            timeout: u32,
+            result: *mut usize,
+        ) -> isize;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    };
+
+    let subkey = to_wide("Environment");
+    let val_name = to_wide("Path");
+    let mut hkey: isize = 0;
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_READ | KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if rc != 0 {
+        return false;
+    }
+
+    let mut reg_type: u32 = REG_EXPAND_SZ;
+    let mut cb_data: u32 = 0;
+    let q1 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            std::ptr::null_mut(),
+            &mut cb_data,
+        )
+    };
+    if q1 != 0 || cb_data == 0 || !matches!(reg_type, REG_SZ | REG_EXPAND_SZ) {
+        unsafe { RegCloseKey(hkey) };
+        return false;
+    }
+
+    let mut raw = vec![0u8; cb_data as usize];
+    let q2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut reg_type,
+            raw.as_mut_ptr(),
+            &mut cb_data,
+        )
+    };
+    if q2 != 0 {
+        unsafe { RegCloseKey(hkey) };
+        return false;
+    }
+
+    raw.truncate(cb_data as usize);
+    let u16s: Vec<u16> = raw
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&c| c != 0)
+        .collect();
+    let cur = std::ffi::OsString::from_wide(&u16s).to_string_lossy().into_owned();
+    let needle = target_dir
+        .display()
+        .to_string()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    let kept: Vec<&str> = cur
+        .split(';')
+        .filter(|entry| {
+            let trimmed = entry.trim();
+            !trimmed.is_empty()
+                && trimmed.trim_end_matches(['\\', '/']).to_ascii_lowercase() != needle
+        })
+        .collect();
+    let next = kept.join(";");
+    let next_wide = to_wide(&next);
+    let bytes: Vec<u8> = next_wide.iter().flat_map(|u| u.to_le_bytes()).collect();
+    let s_rc = unsafe {
+        RegSetValueExW(
+            hkey,
+            val_name.as_ptr(),
+            0,
+            reg_type,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if s_rc == 0 {
+        let env_wide = to_wide("Environment");
+        let mut _res: usize = 0;
+        unsafe {
+            SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                0,
+                env_wide.as_ptr() as isize,
+                SMTO_ABORTIFHUNG,
+                1500,
+                &mut _res,
+            );
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn bundled_tool_path(home: &Path, rel_candidates: &[&str]) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin_dir) = exe.parent() {
+            for rel in rel_candidates {
+                let p = bin_dir.join(rel);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+            if let Some(root) = bin_dir.parent() {
+                for rel in rel_candidates {
+                    let p = root.join(rel);
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    for rel in rel_candidates {
+        let p = home.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 fn check_posix_root_ready() -> bool {
     // Check if Git for Windows bash.exe is discoverable (needed for unmodified Xcode Run Scripts).
     for cand in [
@@ -155,7 +346,23 @@ fn check_posix_root_ready() -> bool {
 
 /// Runs `darwinkit doctor [--json]` with zero UAC elevation and zero `.wslconfig` mutation.
 pub fn run_doctor(args: &[String]) -> Result<i32> {
-    let as_json = args.iter().any(|a| a == "--json");
+    let mut as_json = false;
+    for a in args {
+        match a.as_str() {
+            "-h" | "--help" | "help" => {
+                println!("Usage: darwinkit doctor [--json]");
+                println!();
+                println!("Inspects Windows workstation readiness (Windows build, Developer Mode, WHPX/WSL2,");
+                println!("Vulkan GPU, POSIX shadow root, bundled tools, and host compilers) with zero mutations.");
+                return Ok(0);
+            }
+            "--json" => as_json = true,
+            other => {
+                eprintln!("darwinkit doctor: unknown option '{other}' (try `darwinkit doctor --help`)");
+                return Ok(2);
+            }
+        }
+    }
     let home = darwinkit_home();
     let build = windows_build_number();
     let build_ok = build >= 18362;
@@ -164,7 +371,12 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     let whpx_ok = whpx::probe_hypervisor();
     let openvmm = whpx::find_openvmm();
     let wsl_exe = wsl2::find_wsl_exe().ok();
-    let wsl_installed = wsl2::is_distro_installed().unwrap_or(false);
+    let (wsl_functional, wsl_status_note) = wsl2::is_wsl2_functional();
+    let wsl_installed = if wsl_functional {
+        wsl2::is_distro_installed().unwrap_or(false)
+    } else {
+        false
+    };
     let kernel_probe: Option<serde_json::Value> = if wsl_installed {
         wsl2::kernel_probe_json()
             .ok()
@@ -173,7 +385,9 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
         None
     };
     let (has_hw_vulkan, vulkan_adapters) = probe_vulkan_adapters(&home);
+    let lavapipe_staged = home.join("lavapipe").join("lvp_icd.json").is_file();
     let posix_bash_ok = check_posix_root_ready();
+    let posix_root_populated = crate::platform::posix_root_is_populated();
     let audio_devs = crate::platform::win_desktop::audio_output_devices();
     let edge_ok = crate::platform::win_desktop::find_edge_exe().is_some();
     let git_exe = find_in_path(&["git.exe"]);
@@ -183,6 +397,11 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     });
     let swift_exe = find_in_path(&["swiftc.exe"]);
     let java_exe = find_in_path(&["java.exe"]);
+    let rcodesign_exe = bundled_tool_path(&home, &["rcodesign.exe", "bin/rcodesign.exe"])
+        .or_else(|| find_in_path(&["rcodesign.exe"]));
+    let actool_exe = bundled_tool_path(&home, &["actool.exe", "bin/actool.exe", "actool/actool.exe"]);
+    let xtool_exe = bundled_tool_path(&home, &["xtool.exe", "bin/xtool.exe", "xtool/xtool.exe"]);
+    let pkgtools_exe = bundled_tool_path(&home, &["darwinkit-pkgtools.exe", "bin/darwinkit-pkgtools.exe"]);
     let defender_hint = format!(
         "Add-MpPreference -ExclusionPath '{}'  # optional: speeds up SDK extraction & builds 2-3x",
         home.display()
@@ -194,13 +413,15 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
             "Upgrade Windows to 10 1903+ (build >= 18362; current build: {build})"
         ));
     }
-    if !whpx_ok && wsl_exe.is_none() {
+    if !whpx_ok && !wsl_functional {
         remediations.push(
             "Enable HypervisorPlatform (`dism /online /enable-feature /featurename:HypervisorPlatform`) or install WSL2 (`wsl --install --no-distribution`)".to_string(),
         );
     }
     if !posix_bash_ok {
         remediations.push("Install Git for Windows (winget install Git.Git) for unmodified Xcode Run Script phases".to_string());
+    } else if !posix_root_populated {
+        remediations.push("Run `darwinkit setup --ios` to populate the per-user MSYS2 shadow posix-root".to_string());
     }
 
     let report = serde_json::json!({
@@ -213,14 +434,25 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
         "whpx_present": whpx_ok,
         "openvmm_exe": openvmm.as_ref().map(|p| p.display().to_string()),
         "wsl_exe": wsl_exe.as_ref().map(|p| p.display().to_string()),
+        "wsl_functional": wsl_functional,
+        "wsl_status_note": wsl_status_note,
         "wsl_distro": wsl2::distro_name(),
         "wsl_distro_installed": wsl_installed,
         "guest_kernel_probe": kernel_probe,
         "hardware_vulkan_gpu": has_hw_vulkan,
+        "lavapipe_staged": lavapipe_staged,
         "vulkan_adapters": vulkan_adapters,
         "posix_bash_ready": posix_bash_ok,
+        "posix_root_dir": crate::platform::posix_root_dir().display().to_string(),
+        "posix_root_populated": posix_root_populated,
         "audio_output_devices": audio_devs,
         "edge_app_window_ready": edge_ok,
+        "bundled_tools": {
+            "xtool": xtool_exe.as_ref().map(|p| p.display().to_string()),
+            "actool": actool_exe.as_ref().map(|p| p.display().to_string()),
+            "pkgtools": pkgtools_exe.as_ref().map(|p| p.display().to_string()),
+            "rcodesign": rcodesign_exe.as_ref().map(|p| p.display().to_string()),
+        },
         "host_tools": {
             "git": git_exe.as_ref().map(|p| p.display().to_string()),
             "clang": clang_exe.as_ref().map(|p| p.display().to_string()),
@@ -246,29 +478,43 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
             if dev_mode {
                 "enabled (native symlinks)"
             } else {
-                "off (NTFS junctions / deferred copy fallback active)"
+                "off (relocatable copy / junction fallback active)"
             }
         );
         println!(
             "  Hypervisor / Sim  : WHPX={}, OpenVMM={}, WSL2={}, runtime_installed={}",
             whpx_ok,
             openvmm.is_some(),
-            wsl_exe.is_some(),
+            wsl_functional,
             wsl_installed
         );
+        if !wsl_functional {
+            if let Some(note) = &wsl_status_note {
+                println!("  WSL2 detail       : {note}");
+            }
+        }
         if let Some(kp) = &kernel_probe {
             println!("  Guest kernel      : {kp}");
         }
         println!(
-            "  Vulkan GPU        : hardware_gpu={}, adapters={}",
+            "  Vulkan GPU        : hardware_gpu={}, adapters={}, lavapipe_staged={}",
             has_hw_vulkan,
-            vulkan_adapters.len()
+            vulkan_adapters.len(),
+            lavapipe_staged
         );
         println!(
-            "  POSIX /bin/sh     : {} (Audio devices: {}, Edge window: {})",
+            "  POSIX /bin/sh     : {} (posix-root populated: {}, Audio devices: {}, Edge window: {})",
             if posix_bash_ok { "ready" } else { "missing Git Bash" },
+            posix_root_populated,
             audio_devs,
             edge_ok
+        );
+        println!(
+            "  Bundled tools     : xtool={}, actool={}, pkgtools={}, rcodesign={}",
+            xtool_exe.is_some(),
+            actool_exe.is_some(),
+            pkgtools_exe.is_some(),
+            rcodesign_exe.is_some()
         );
         println!("  Defender tip      : {defender_hint}");
         if !remediations.is_empty() {
@@ -281,24 +527,66 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     Ok(if build_ok { 0 } else { 1 })
 }
 
-/// Runs `darwinkit setup [--macos] [--ios] [--kmp] [--simulator]` (zero-admin user-space prep).
+/// Runs `darwinkit setup [--macos] [--ios] [--kmp] [--simulator] [--all] [--check-only] [--version VER]`.
 pub fn run_setup(args: &[String]) -> Result<i32> {
-    let all = args.is_empty() || args.iter().any(|a| a == "--all");
-    let want_macos = all || args.iter().any(|a| a == "--macos");
-    let want_ios = all || args.iter().any(|a| a == "--ios");
-    let want_kmp = all || args.iter().any(|a| a == "--kmp");
-    let want_sim = all || args.iter().any(|a| a == "--simulator");
-    let download_sim = args.iter().any(|a| a == "--download");
-    let version_override = args
-        .windows(2)
-        .find(|w| w[0] == "--version")
-        .map(|w| w[1].trim_start_matches('v').to_string());
+    let mut want_all = false;
+    let mut want_macos = false;
+    let mut want_ios = false;
+    let mut want_kmp = false;
+    let mut want_sim = false;
+    let mut check_only = false;
+    let mut version_override: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" | "help" => {
+                println!("Usage: darwinkit setup [--all] [--macos] [--ios] [--kmp] [--simulator] [--check-only] [--version VER]");
+                println!();
+                println!("Prepares zero-admin user-space directories, populates the per-user MSYS2 posix-root");
+                println!("for Xcode Run Script phases (--ios), checks host prerequisites, and downloads/imports");
+                println!("the isolated darwinkit-runtime simulator rootfs (--simulator) unless --check-only is set.");
+                return Ok(0);
+            }
+            "--all" => want_all = true,
+            "--macos" => want_macos = true,
+            "--ios" => want_ios = true,
+            "--kmp" => want_kmp = true,
+            "--simulator" => want_sim = true,
+            "--download" => {
+                // Backwards-compatible alias: downloading simulator rootfs is now the default for --simulator.
+                check_only = false;
+            }
+            "--check-only" | "--no-download" => check_only = true,
+            "--version" => {
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("darwinkit setup: --version requires a value (try `darwinkit setup --help`)");
+                    return Ok(2);
+                };
+                version_override = Some(v.trim_start_matches('v').to_string());
+                i += 1;
+            }
+            other => {
+                eprintln!("darwinkit setup: unknown option '{other}' (try `darwinkit setup --help`)");
+                return Ok(2);
+            }
+        }
+        i += 1;
+    }
+
+    let explicit_sim = want_sim;
+    let all = want_all || (!want_macos && !want_ios && !want_kmp && !want_sim);
+    want_macos |= all;
+    want_ios |= all;
+    want_kmp |= all;
+    want_sim |= all;
 
     let home = darwinkit_home();
     let tc_dir = home.join("toolchains");
-    let posix_dir = home.join("posix-root");
+    let posix_dir = crate::platform::posix_root_dir();
     std::fs::create_dir_all(&tc_dir)?;
-    std::fs::create_dir_all(&posix_dir)?;
+
+    let mut missing: Vec<String> = Vec::new();
+    let mut hard_error = false;
 
     println!("darwinkit setup -> {}", home.display());
     if want_macos {
@@ -306,43 +594,69 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
             let p = PathBuf::from(r"C:\Program Files\LLVM\bin\clang.exe");
             p.is_file().then_some(p)
         });
-        println!(
-            "  [macos] clang: {}",
-            clang
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "not found (install via `winget install LLVM.LLVM`)".to_string())
-        );
+        if let Some(p) = clang {
+            println!("  [macos] clang: {}", p.display());
+        } else {
+            println!("  [macos] clang: MISSING (install via `winget install LLVM.LLVM`)");
+            missing.push("clang (LLVM.LLVM)".to_string());
+        }
     }
     if want_ios {
         let swift = find_in_path(&["swiftc.exe"]);
-        println!(
-            "  [ios]   swiftc: {}",
-            swift
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "not found (install Swift for Windows from swift.org)".to_string())
-        );
-        println!(
-            "  [ios]   posix-root: {} (Git Bash detected: {})",
-            posix_dir.display(),
-            check_posix_root_ready()
-        );
+        if let Some(p) = swift {
+            println!("  [ios]   swiftc: {}", p.display());
+        } else {
+            println!("  [ios]   swiftc: MISSING (install Swift for Windows from https://www.swift.org/install/windows/)");
+            missing.push("swiftc (Swift for Windows)".to_string());
+        }
+        if check_posix_root_ready() {
+            match crate::platform::ensure_posix_root(&crate::dev::tools::exe()) {
+                Ok(pr) => {
+                    println!(
+                        "  [ios]   posix-root: {} (populated: bash.exe + plutil + PlistBuddy + fstab)",
+                        pr.root.display()
+                    );
+                }
+                Err(e) => {
+                    println!("  [ios]   posix-root: FAILED ({e:#})");
+                    missing.push("posix-root".to_string());
+                    hard_error = true;
+                }
+            }
+        } else {
+            println!(
+                "  [ios]   posix-root: {} (MISSING Git for Windows; install via `winget install Git.Git`)",
+                posix_dir.display()
+            );
+            missing.push("Git for Windows (Git.Git)".to_string());
+        }
     }
     if want_kmp {
         let java = find_in_path(&["java.exe"]);
-        println!(
-            "  [kmp]   java: {}",
-            java.map(|p| p.display().to_string())
-                .unwrap_or_else(|| "not found (install Temurin JDK 17/21)".to_string())
-        );
+        if let Some(p) = java {
+            println!("  [kmp]   java: {}", p.display());
+        } else {
+            println!("  [kmp]   java: MISSING (install Temurin JDK 17/21 via `winget install EclipseAdoptium.Temurin.21.JDK`)");
+            missing.push("java (Temurin JDK 17/21)".to_string());
+        }
     }
     if want_sim {
-        let installed = wsl2::is_distro_installed().unwrap_or(false);
+        let (wsl_functional, wsl_note) = wsl2::is_wsl2_functional();
+        let installed = if wsl_functional {
+            wsl2::is_distro_installed().unwrap_or(false)
+        } else {
+            false
+        };
         println!(
-            "  [sim]   WHPX={}, OpenVMM={}, darwinkit-runtime WSL2 installed={}",
+            "  [sim]   WHPX={}, OpenVMM={}, WSL2_functional={}, darwinkit-runtime_installed={}",
             whpx::probe_hypervisor(),
             whpx::find_openvmm().is_some(),
+            wsl_functional,
             installed
         );
+        let default_ver = option_env!("DARWINKIT_VERSION")
+            .filter(|s| !s.is_empty())
+            .unwrap_or("1.1.1");
         let ver = version_override
             .or_else(|| {
                 std::fs::read_to_string(home.join("VERSION"))
@@ -350,10 +664,28 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
                     .map(|s| s.trim().trim_start_matches('v').to_string())
                     .filter(|s| !s.is_empty())
             })
-            .unwrap_or_else(|| "1.1.0".to_string());
+            .unwrap_or_else(|| default_ver.to_string());
+        anyhow::ensure!(
+            !ver.is_empty()
+                && ver != "."
+                && ver != ".."
+                && ver
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+            "unsafe version string for simulator download: {ver:?}"
+        );
         let asset = format!("darwinkit-simrootfs-{ver}-x86_64.tar.zst");
         let base_url = format!("https://github.com/ios-linux/darwinkit/releases/download/v{ver}");
-        if download_sim && !installed {
+        if !wsl_functional {
+            let note = wsl_note.unwrap_or_else(|| "WSL2 not installed".to_string());
+            println!("  [sim]   WSL2 is NOT ready ({note}).");
+            println!("          Install WSL2 first: `wsl --install --no-distribution` (then reboot),");
+            println!("          then re-run `darwinkit setup --simulator`.");
+            missing.push("WSL2 (`wsl --install --no-distribution`)".to_string());
+            if explicit_sim && !check_only {
+                hard_error = true;
+            }
+        } else if !installed && !check_only {
             let dl_dir = home.join("downloads");
             std::fs::create_dir_all(&dl_dir)?;
             let sums_path = dl_dir.join(format!("SHA256SUMS-v{ver}"));
@@ -381,11 +713,86 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
             let _ = std::fs::remove_file(&sums_path);
             println!("  [sim]   darwinkit-runtime imported and ready.");
         } else if !installed {
-            println!("          To download & import automatically: darwinkit setup --simulator --download");
+            println!("  [sim]   darwinkit-runtime not installed yet (skipped download due to --check-only).");
+            println!("          To download & import: darwinkit setup --simulator");
             println!("          Or manually: x86sim sim-backend import <{asset}> (from {base_url}/{asset})");
+            missing.push("darwinkit-runtime WSL2 rootfs".to_string());
+        }
+
+        // On-demand software Lavapipe check when host has no hardware Vulkan 1.2+ GPU.
+        let (has_hw_vulkan, _) = probe_vulkan_adapters(&home);
+        let lvp_icd = home.join("lavapipe").join("lvp_icd.json");
+        if !has_hw_vulkan && !lvp_icd.is_file() {
+            if let Some(lvp_url) = std::env::var("DARWINKIT_LAVAPIPE_URL").ok().filter(|v| !v.is_empty()) {
+                if !check_only {
+                    let dl_dir = home.join("downloads");
+                    std::fs::create_dir_all(&dl_dir)?;
+                    let lvp_zip = dl_dir.join("lavapipe.zip");
+                    println!("  [sim]   no hardware Vulkan GPU detected; staging software Lavapipe from {lvp_url} ...");
+                    let st = Command::new("curl.exe")
+                        .args(["-fsSL", "--retry", "3", "-o"])
+                        .arg(&lvp_zip)
+                        .arg(&lvp_url)
+                        .status()
+                        .context("spawning curl.exe for Lavapipe")?;
+                    if st.success() {
+                        if let Some(expected_sha) = std::env::var("DARWINKIT_LAVAPIPE_SHA256")
+                            .ok()
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                        {
+                            use std::io::Read;
+                            let mut f = std::fs::File::open(&lvp_zip)?;
+                            let mut hasher = Sha256::new();
+                            let mut buf = vec![0u8; 256 * 1024];
+                            loop {
+                                let n = f.read(&mut buf)?;
+                                if n == 0 { break; }
+                                hasher.update(&buf[..n]);
+                            }
+                            let actual = format!("{:x}", hasher.finalize());
+                            anyhow::ensure!(
+                                actual == expected_sha,
+                                "Lavapipe SHA-256 mismatch: expected {expected_sha}, got {actual}"
+                            );
+                        }
+                        let lvp_dir = home.join("lavapipe");
+                        std::fs::create_dir_all(&lvp_dir)?;
+                        let f = std::fs::File::open(&lvp_zip)?;
+                        let mut z = zip::ZipArchive::new(f).context("opening Lavapipe zip")?;
+                        for idx in 0..z.len() {
+                            let mut entry = z.by_index(idx)?;
+                            let Some(rel) = entry.enclosed_name().map(PathBuf::from) else { continue };
+                            let dst = lvp_dir.join(rel);
+                            if entry.is_dir() {
+                                std::fs::create_dir_all(&dst)?;
+                            } else {
+                                if let Some(p) = dst.parent() { std::fs::create_dir_all(p)?; }
+                                let mut out = std::fs::File::create(&dst)?;
+                                std::io::copy(&mut entry, &mut out)?;
+                            }
+                        }
+                        let _ = std::fs::remove_file(&lvp_zip);
+                        println!("  [sim]   software Lavapipe staged at {}", lvp_dir.display());
+                    } else {
+                        println!("  [sim]   note: could not download optional Lavapipe bundle (guest llvmpipe fallback will be used)");
+                    }
+                }
+            } else {
+                println!("  [sim]   note: no hardware Vulkan 1.2+ GPU detected; simulator will use guest llvmpipe software rendering (or set DARWINKIT_LAVAPIPE_URL to stage host Lavapipe).");
+            }
         }
     }
-    println!("darwinkit setup: OK");
+
+    if hard_error {
+        println!("darwinkit setup: FAILED (missing/failed: {})", missing.join(", "));
+        return Ok(1);
+    }
+    if missing.is_empty() {
+        println!("darwinkit setup: READY");
+    } else {
+        println!("darwinkit setup: INCOMPLETE (missing: {})", missing.join(", "));
+    }
     Ok(0)
 }
 
@@ -437,15 +844,32 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "-h" | "--help" | "help" => {
+                println!("Usage: darwinkit self-update --bundle-zip <darwinkit-windows-x86_64.zip> [--sha256sums <SHA256SUMS>]");
+                println!();
+                println!("Verifies (when --sha256sums is provided) and atomically activates a new Windows bundle.");
+                return Ok(0);
+            }
             "--bundle-zip" => {
-                zip_path = args.get(i + 1).map(PathBuf::from);
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("darwinkit self-update: --bundle-zip requires a path");
+                    return Ok(2);
+                };
+                zip_path = Some(PathBuf::from(v));
                 i += 2;
             }
             "--sha256sums" => {
-                sums_path = args.get(i + 1).map(PathBuf::from);
+                let Some(v) = args.get(i + 1) else {
+                    eprintln!("darwinkit self-update: --sha256sums requires a path");
+                    return Ok(2);
+                };
+                sums_path = Some(PathBuf::from(v));
                 i += 2;
             }
-            _ => i += 1,
+            other => {
+                eprintln!("darwinkit self-update: unknown option '{other}' (try `darwinkit self-update --help`)");
+                return Ok(2);
+            }
         }
     }
     let Some(zip_path) = zip_path else {
@@ -578,24 +1002,51 @@ fn copy_payload_tree(src: &Path, dst: &Path) -> Result<()> {
 
 /// Runs `darwinkit uninstall [--purge-data]` cleanly without touching `.wslconfig` or other distros.
 pub fn run_uninstall(args: &[String]) -> Result<i32> {
-    let purge_data = args.iter().any(|a| a == "--purge-data");
+    let mut purge_data = false;
+    for a in args {
+        match a.as_str() {
+            "-h" | "--help" | "help" => {
+                println!("Usage: darwinkit uninstall [--purge-data]");
+                println!();
+                println!("Removes <DARWINKIT_HOME>\\bin from User PATH and removes staged DarwinKit binaries");
+                println!("and directories without touching %USERPROFILE%\\.wslconfig or other WSL distros.");
+                println!();
+                println!("Options:");
+                println!("  --purge-data   Also unregister the isolated darwinkit-runtime WSL2 distro and");
+                println!("                 remove all user data/caches under <DARWINKIT_HOME>.");
+                return Ok(0);
+            }
+            "--purge-data" => purge_data = true,
+            "--yes" | "-y" => {}
+            other => {
+                eprintln!("darwinkit uninstall: unknown option '{other}' (try `darwinkit uninstall --help`)");
+                return Ok(2);
+            }
+        }
+    }
+
     let home = darwinkit_home();
     let bin_dir = home.join("bin");
+    let had_darwinkit_marker =
+        home.join("VERSION").is_file() || bin_dir.join("darwinkit.exe").is_file() || bin_dir.join("x86sim.exe").is_file();
 
-    // Remove <DARWINKIT_HOME>\bin from HKCU User PATH safely via PowerShell .NET API.
-    let ps_cmd = format!(
-        "$target = '{}'.TrimEnd('\\'); $cur = [Environment]::GetEnvironmentVariable('Path','User'); if ($cur) {{ $next = (($cur -split ';') | Where-Object {{ $_ -and $_.TrimEnd('\\') -ine $target }}) -join ';'; [Environment]::SetEnvironmentVariable('Path',$next,'User') }}",
-        bin_dir.display().to_string().replace('\'', "''")
-    );
-    let _ = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    // Remove <DARWINKIT_HOME>\bin from HKCU\Environment\Path directly via Win32 Registry API
+    // (preserves REG_EXPAND_SZ, broadcasts WM_SETTINGCHANGE, works even if PowerShell is restricted).
+    let reg_ok = remove_from_user_path_registry(&bin_dir);
+    if !reg_ok {
+        let ps_cmd = "$target = $env:DARWINKIT_UNINSTALL_BIN.TrimEnd('\\'); $cur = [Environment]::GetEnvironmentVariable('Path','User'); if ($cur) { $next = (($cur -split ';') | Where-Object { $_ -and $_.TrimEnd('\\') -ine $target }) -join ';'; [Environment]::SetEnvironmentVariable('Path',$next,'User') }";
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps_cmd])
+            .env("DARWINKIT_UNINSTALL_BIN", &bin_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 
     if purge_data {
-        if wsl2::is_distro_installed().unwrap_or(false) {
+        let (wsl_ok, _) = wsl2::is_wsl2_functional();
+        if wsl_ok && wsl2::is_distro_installed().unwrap_or(false) {
             if let Ok(wsl) = wsl2::find_wsl_exe() {
                 let _ = Command::new(wsl)
                     .args(["--unregister", &wsl2::distro_name()])
@@ -607,13 +1058,71 @@ pub fn run_uninstall(args: &[String]) -> Result<i32> {
         }
     }
 
-    for sub in ["xtool", "actool", "lavapipe", "kernel", "app", "toolchains", "posix-root"] {
+    let mut subdirs: Vec<&str> = vec![
+        "xtool",
+        "actool",
+        "lavapipe",
+        "kernel",
+        "app",
+        "toolchains",
+        "posix-root",
+        "downloads",
+    ];
+    if purge_data {
+        subdirs.extend(["data", "cache", "wsl-runtime"]);
+    }
+    for sub in subdirs {
         let p = home.join(sub);
         if p.exists() {
             let _ = std::fs::remove_dir_all(&p);
         }
     }
     let _ = std::fs::remove_file(home.join("VERSION"));
+
+    // Remove all unlocked files inside bin\ immediately; then schedule a brief detached cleanup
+    // for the running darwinkit.exe and empty root folder after this process exits.
+    if bin_dir.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(&bin_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    let _ = std::fs::remove_dir_all(&p);
+                } else {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(&bin_dir);
+    }
+
+    // Safety guard: canonicalize home, forbid `..`, require depth >= 2 below drive root
+    // (e.g. C:\Users\name\darwinkit has >= 4 components), and require a DarwinKit marker.
+    let canon_home = std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+    let has_parent_dir = home.components().any(|c| matches!(c, std::path::Component::ParentDir));
+    let safe_home = !has_parent_dir && had_darwinkit_marker && canon_home.components().count() >= 4;
+    if safe_home && (bin_dir.exists() || (purge_data && home.exists())) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        // Use raw_arg + delayed expansion (/v:on + !VAR!) so Rust's MSVCRT quote escaping
+        // never turns embedded quotes into `\"` (which cmd.exe does not unescape) and
+        // metacharacters in paths (`&`, `|`, `^`, `%`) are never interpreted by cmd.exe.
+        let raw_args = if purge_data {
+            r#"/d /v:on /c "ping -n 2 127.0.0.1 >nul & if exist "!DARWINKIT_UNINSTALL_HOME!" rmdir /s /q "!DARWINKIT_UNINSTALL_HOME!"""#
+        } else {
+            r#"/d /v:on /c "ping -n 2 127.0.0.1 >nul & if exist "!DARWINKIT_UNINSTALL_BIN!" rmdir /s /q "!DARWINKIT_UNINSTALL_BIN!" & if exist "!DARWINKIT_UNINSTALL_HOME!" rmdir "!DARWINKIT_UNINSTALL_HOME!" 2>nul""#
+        };
+        let _ = Command::new("cmd.exe")
+            .raw_arg(raw_args)
+            .env("DARWINKIT_UNINSTALL_BIN", &bin_dir)
+            .env("DARWINKIT_UNINSTALL_HOME", &home)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn();
+    }
+
     println!(
         "darwinkit uninstall: removed User PATH entry and staged directories under {} (purge_data={purge_data})",
         home.display()

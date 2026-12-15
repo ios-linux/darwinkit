@@ -35,7 +35,11 @@ let valueFlags: Set<String> = [
 ]
 var args = CommandLine.arguments.dropFirst().makeIterator()
 while let arg = args.next() {
-    if valueFlags.contains(arg) {
+    if arg == "-h" || arg == "--help" {
+        print("actool \(actoolVersion.short) (darwinkit cross-platform asset catalog compiler)")
+        print("Usage: actool [--version] --compile <output-dir> [--platform <platform>] [--minimum-deployment-target <ver>] <Catalog.xcassets>...")
+        exit(0)
+    } else if valueFlags.contains(arg) {
         guard let value = args.next() else { fail("missing value for \(arg)") }
         options[arg, default: []].append(value)
     } else if arg.hasPrefix("--") {
@@ -46,6 +50,7 @@ while let arg = args.next() {
 }
 @MainActor func option(_ name: String) -> String? { options[name]?.last }
 
+do {
 if options["--version"] != nil {
     let plist: [String: Any] = ["com.apple.actool.version": ["bundle-version": actoolVersion.bundle,
                                                               "short-bundle-version": actoolVersion.short]]
@@ -81,6 +86,12 @@ guard !catalogs.isEmpty else { fail("no .xcassets input") }
 // Resolve symlinks: generated adapters link catalogs into the package, and Foundation on Linux lists a
 // symlinked directory's children as non-directories, which silently emptied Mastodon's Preview Assets car.
 let inputs = catalogs.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
+for input in inputs {
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: input.path, isDirectory: &isDir) else {
+        fail("The file \"\(input.lastPathComponent)\" couldn't be opened because there is no such file (\(input.path)).")
+    }
+}
 try FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
 
 func report(_ outputs: [URL]) {
@@ -238,3 +249,6 @@ if let path = option("--export-dependency-info") {
     try deps.write(to: URL(fileURLWithPath: path))
 }
 report(outputs)
+} catch {
+    fail(error.localizedDescription)
+}

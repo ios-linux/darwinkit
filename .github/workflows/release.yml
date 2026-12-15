@@ -77,10 +77,13 @@ jobs:
           path: D:\dk-openvmm\out
           key: w4-openvmm-v1-win-x86_64
 
-      - name: Build native Windows Rust binaries (darwinkit-shim, darwinkit-pkgtools, x86sim, mtlvk)
+      - name: Build native Windows Rust binaries (static CRT, darwinkit-shim, darwinkit-pkgtools, x86sim, mtlvk)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $env:DARWINKIT_VERSION = $env:REL_TAG.TrimStart('v')
+          # Static MSVC CRT (+crt-static) so bin\*.exe work on fresh Windows 10/11 PCs with zero VC++ Redistributable installed
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo build --release --manifest-path engine/tools/shim/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
@@ -88,6 +91,27 @@ jobs:
           cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Fetch pinned Windows rcodesign.exe 0.29.0 (SHA-256 verified)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rcDir = 'D:\dk-rel\rcodesign'
+          if (Test-Path $rcDir) { Remove-Item -Recurse -Force $rcDir }
+          New-Item -ItemType Directory -Force -Path $rcDir | Out-Null
+          $rcZip = Join-Path $rcDir 'rcodesign.zip'
+          $rcUrl = 'https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip'
+          $rcSha = '54bb500e2da7a8de02fcae0f331d1cac6e6d7173b4281042ff9c528ba3159aaa'
+          & curl.exe -fsSL --retry 3 -o $rcZip $rcUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $actual = (Get-FileHash -Algorithm SHA256 $rcZip).Hash.ToLowerInvariant()
+          if ($actual -ne $rcSha) { throw "rcodesign SHA-256 mismatch: got $actual, expected $rcSha" }
+          Expand-Archive -Path $rcZip -DestinationPath (Join-Path $rcDir 'stage') -Force
+          $rcExe = Get-ChildItem -Path (Join-Path $rcDir 'stage') -Recurse -Filter 'rcodesign.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $rcExe) { throw "rcodesign.exe missing from archive" }
+          Copy-Item $rcExe (Join-Path $rcDir 'rcodesign.exe') -Force
+          & (Join-Path $rcDir 'rcodesign.exe') --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install official Swift 6.4.2 for Windows (SHA-256 verified)
@@ -157,11 +181,30 @@ jobs:
           Copy-Item $xtool $xtoolStage/
           Get-ChildItem 'D:\dk-rel\xtool-build\release' -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $xtoolStage -Force
           Get-ChildItem $env:SWIFT_RT_BIN -Filter '*.dll' -ErrorAction SilentlyContinue | Copy-Item -Destination $xtoolStage -Force
-          # Include Swift toolchain runtime helper DLLs if referenced (e.g., libcurl/zlib/libxml2/icu)
+          # Include Swift toolchain runtime helper DLLs & private MSVC CRT DLLs inside xtool\ (never in bin\)
           foreach ($dllPat in @('icu*.dll', 'libcurl*.dll', 'zlib*.dll', 'libxml2*.dll', 'swift*.dll', 'Foundation*.dll', 'dispatch.dll', 'BlocksRuntime.dll')) {
             Get-ChildItem $env:SWIFT_TC_BIN -Filter $dllPat -ErrorAction SilentlyContinue | ForEach-Object {
               $dst = Join-Path $xtoolStage $_.Name
               if (-not (Test-Path $dst)) { Copy-Item $_.FullName $dst }
+            }
+          }
+          # Prefer Visual Studio's official redistributable CRT set over System32 copies
+          $crtSrcDir = 'C:\Windows\System32'
+          $vsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vsWhere) {
+            $vsRoot = (& $vsWhere -latest -products * -property installationPath) | Select-Object -First 1
+            if ($vsRoot) {
+              $redistCand = Get-ChildItem -Path (Join-Path $vsRoot 'VC\Redist\MSVC') -Recurse -Directory -Filter 'Microsoft.VC*.CRT' -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -like '*\x64\*' } | Sort-Object FullName -Descending | Select-Object -First 1
+              if ($redistCand) { $crtSrcDir = $redistCand.FullName }
+            }
+          }
+          foreach ($crtDll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll')) {
+            $srcDll = Join-Path $crtSrcDir $crtDll
+            if (-not (Test-Path $srcDll)) { $srcDll = Join-Path 'C:\Windows\System32' $crtDll }
+            if (Test-Path $srcDll) {
+              $dst = Join-Path $xtoolStage $crtDll
+              if (-not (Test-Path $dst)) { Copy-Item $srcDll $dst }
             }
           }
 
@@ -186,6 +229,7 @@ jobs:
             '--x86sim', 'engine/tools/launcher/target/release/x86sim.exe',
             '--pkgtools', 'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
             '--shim', 'engine/tools/shim/target/release/darwinkit-shim.exe',
+            '--rcodesign', 'D:\dk-rel\rcodesign\rcodesign.exe',
             '--mtlvk', 'engine/linux/mtlvk/target/release/mtlvk.exe',
             '--xtool-dir', 'D:\dk-rel\xtool-private',
             '--actool-exe', 'D:\dk-rel\actool-build\release\actool.exe'
@@ -196,7 +240,7 @@ jobs:
           & python @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          # Smoke-test the unpacked bundle with Swift stripped from PATH to prove self-contained private DLL isolation
+          # Smoke-test the unpacked bundle with Swift stripped from PATH & verify static CRT PE imports on bin\*.exe
           $zip = "D:\dk-rel\dist\darwinkit-${verPlain}-windows-x86_64.zip"
           $smoke = 'D:\dk-rel\smoke'
           if (Test-Path $smoke) { Remove-Item -Recurse -Force $smoke }
@@ -205,14 +249,33 @@ jobs:
           $oldPath = $env:PATH
           $env:PATH = $cleanPath
           try {
-            & "$smoke\bin\darwinkit.exe" --version
+            $dkVer = (& "$smoke\bin\darwinkit.exe" --version) -join "`n"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host $dkVer
+            if ($dkVer -notlike "*$verPlain*") { throw "darwinkit.exe --version did not report $verPlain (got: $dkVer)" }
             & "$smoke\bin\darwinkit-pkgtools.exe" --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$smoke\bin\rcodesign.exe" --version
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$smoke\bin\mtlvk.exe" --help
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & "$smoke\bin\xtool.exe" --version
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & "$smoke\bin\actool.exe" --version
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$smoke\bin\xtool.exe" tauri bundle --help | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            # Verify static CRT on our Rust binaries (no VCRUNTIME140.dll / MSVCP140.dll dependency)
+            $llvmReadobj = 'C:\Program Files\LLVM\bin\llvm-readobj.exe'
+            if (Test-Path $llvmReadobj) {
+              foreach ($exeName in @('darwinkit.exe', 'x86sim.exe', 'darwinkit-pkgtools.exe', 'darwinkit-shim.exe', 'mtlvk.exe')) {
+                $imps = (& $llvmReadobj --coff-imports "$smoke\bin\$exeName") -join "`n"
+                if ($imps -match 'VCRUNTIME140|MSVCP140') {
+                  throw "PE import check failed: $exeName dynamically imports VC++ Redistributable DLLs"
+                }
+              }
+              Write-Host "PE static-CRT import check PASSED for all 5 Rust bin\*.exe binaries!"
+            }
           } finally {
             $env:PATH = $oldPath
           }

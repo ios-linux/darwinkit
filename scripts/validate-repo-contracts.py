@@ -157,6 +157,20 @@ def validate_release_pin(root: Path) -> list[str]:
             errors.append(f"setup-toolchain darwinkit_simrootfs_name is malformed: {sim_name!r}")
         if not re.fullmatch(r"[0-9a-f]{64}", sim_sha):
             errors.append(f"setup-toolchain darwinkit_simrootfs_sha256 is not a SHA-256: {sim_sha!r}")
+    # Ensure skill templates, skill references, and actions never drift to stale @v1.0.x tags
+    tag_re = re.compile(r"ios-linux/darwinkit/[^\s'\"`]+@(v[0-9]+\.[0-9]+\.[0-9]+)")
+    for sub in ("skills", "actions"):
+        base = root / sub
+        if not base.is_dir():
+            continue
+        for fp in sorted(list(base.rglob("*.yml")) + list(base.rglob("*.yaml")) + list(base.rglob("*.md"))):
+            text = fp.read_text(encoding="utf-8", errors="replace")
+            for m_tag in tag_re.finditer(text):
+                found_tag = m_tag.group(1)
+                if found_tag != tag:
+                    errors.append(
+                        f"{fp.relative_to(root)}: stale darwinkit tag @{found_tag} (expected @{tag})"
+                    )
     return errors
 
 

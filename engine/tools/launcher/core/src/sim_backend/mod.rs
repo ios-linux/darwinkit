@@ -119,10 +119,31 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
             return workstation::run_uninstall(&args[1..]);
         }
         if first == "open" {
-            let port = args
-                .get(1)
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(7380);
+            let sub_args = &args[1..];
+            if sub_args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+                println!("Usage: darwinkit open [PORT]");
+                println!();
+                println!("Starts the iOS Simulator web hub on 127.0.0.1:<PORT> (default: 7380) and opens");
+                println!("a frameless Microsoft Edge workstation window.");
+                return Ok(0);
+            }
+            let mut port: u16 = 7380;
+            if let Some(a) = sub_args.first() {
+                if a.starts_with('-') {
+                    eprintln!("darwinkit open: unknown option '{a}' (try `darwinkit open --help`)");
+                    return Ok(2);
+                }
+                port = a.parse::<u16>().map_err(|_| {
+                    anyhow::anyhow!("invalid port '{a}' (expected TCP port 1-65535; try `darwinkit open --help`)")
+                })?;
+                if port == 0 {
+                    anyhow::bail!("invalid port '0' (expected TCP port 1-65535; try `darwinkit open --help`)");
+                }
+            }
+            if sub_args.len() > 1 {
+                eprintln!("darwinkit open: unexpected argument '{}' (try `darwinkit open --help`)", sub_args[1]);
+                return Ok(2);
+            }
             let url = format!("http://127.0.0.1:{port}");
             // Launch the frameless Edge workstation window once the guest hub binds loopback.
             let url_bg = url.clone();
@@ -171,17 +192,44 @@ pub fn run_guest_tool(tool_name: &str, argv: &[String]) -> Result<i32> {
 fn handle_backend_command(args: &[String]) -> Result<i32> {
     let sub = args.first().map(String::as_str).unwrap_or("status");
     match sub {
+        "-h" | "--help" | "help" => {
+            println!("Usage: x86sim sim-backend <status|import|terminate|kernel-probe|bridge> [ARGS]");
+            println!();
+            println!("Subcommands:");
+            println!("  status                            Show WHPX/WSL2 simulator backend readiness (JSON)");
+            println!("  import <simrootfs.tar.zst> [dir]  Import isolated darwinkit-runtime WSL2 rootfs");
+            println!("  terminate                         Stop only darwinkit-runtime (never wsl --shutdown)");
+            println!("  kernel-probe                      Verify guest Linux kernel >= 6.12 & namespaces");
+            println!("  bridge <guest_sock> [win_sock]    Bridge Win32 AF_UNIX socket to guest Unix socket");
+            Ok(0)
+        }
         "status" => {
+            let rest = &args[1..];
+            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+                println!("Usage: x86sim sim-backend status");
+                return Ok(0);
+            }
+            if let Some(bad) = rest.first() {
+                eprintln!("x86sim sim-backend status: unknown argument '{bad}'");
+                return Ok(2);
+            }
             let selected = select_backend();
             let whpx_cap = whpx::probe_hypervisor();
             let openvmm = whpx::find_openvmm();
             let wsl_exe = wsl2::find_wsl_exe().ok();
-            let distro_installed = wsl2::is_distro_installed().unwrap_or(false);
+            let (wsl_functional, wsl_status_note) = wsl2::is_wsl2_functional();
+            let distro_installed = if wsl_functional {
+                wsl2::is_distro_installed().unwrap_or(false)
+            } else {
+                false
+            };
             let status = serde_json::json!({
                 "selected": selected.as_str(),
                 "whpx_present": whpx_cap,
                 "openvmm_exe": openvmm.map(|p| p.display().to_string()),
                 "wsl_exe": wsl_exe.map(|p| p.display().to_string()),
+                "wsl_functional": wsl_functional,
+                "wsl_status_note": wsl_status_note,
                 "wsl_distro": wsl2::distro_name(),
                 "wsl_distro_installed": distro_installed,
                 "short_socket_dir": socket_bridge::short_socket_dir().display().to_string(),
@@ -190,31 +238,68 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "import" => {
-            let archive = args
-                .get(1)
+            let rest = &args[1..];
+            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+                println!("Usage: x86sim sim-backend import <simrootfs.tar.zst> [install_dir]");
+                return Ok(0);
+            }
+            if let Some(flag) = rest.iter().find(|a| a.starts_with('-')) {
+                eprintln!("x86sim sim-backend import: unknown option '{flag}'");
+                return Ok(2);
+            }
+            let archive = rest
+                .first()
                 .ok_or_else(|| anyhow::anyhow!("usage: x86sim sim-backend import <simrootfs.tar.zst> [install_dir]"))?;
-            let install_dir = args
-                .get(2)
+            let install_dir = rest
+                .get(1)
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(wsl2::default_install_dir);
             wsl2::import_rootfs(std::path::Path::new(archive), &install_dir)?;
             Ok(0)
         }
         "terminate" => {
+            let rest = &args[1..];
+            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+                println!("Usage: x86sim sim-backend terminate");
+                println!("Stops only the isolated darwinkit-runtime WSL2 distro (never wsl --shutdown).");
+                return Ok(0);
+            }
+            if let Some(bad) = rest.first() {
+                eprintln!("x86sim sim-backend terminate: unknown argument '{bad}'");
+                return Ok(2);
+            }
             wsl2::terminate_distro()?;
             Ok(0)
         }
         "kernel-probe" => {
+            let rest = &args[1..];
+            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+                println!("Usage: x86sim sim-backend kernel-probe");
+                return Ok(0);
+            }
+            if let Some(bad) = rest.first() {
+                eprintln!("x86sim sim-backend kernel-probe: unknown argument '{bad}'");
+                return Ok(2);
+            }
             let json = wsl2::kernel_probe_json()?;
             println!("{json}");
             Ok(0)
         }
         "bridge" => {
-            let guest_sock = args
-                .get(1)
+            let rest = &args[1..];
+            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+                println!("Usage: x86sim sim-backend bridge <guest_unix_sock> [win_short_sock]");
+                return Ok(0);
+            }
+            if let Some(flag) = rest.iter().find(|a| a.starts_with('-')) {
+                eprintln!("x86sim sim-backend bridge: unknown option '{flag}'");
+                return Ok(2);
+            }
+            let guest_sock = rest
+                .first()
                 .ok_or_else(|| anyhow::anyhow!("usage: x86sim sim-backend bridge <guest_unix_sock> [win_short_sock]"))?;
-            let win_sock = args
-                .get(2)
+            let win_sock = rest
+                .get(1)
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|| socket_bridge::short_socket_path("simhid"));
             socket_bridge::serve_wsl_bridge(guest_sock, &win_sock)?;

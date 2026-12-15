@@ -118,6 +118,7 @@ pub const TOOLS: &[Tool] = &[
     #[cfg(unix)]
     Tool { name: "libtool", places: &[], run: super::build::shells::libtool },
     Tool { name: "ibtool", places: &[Place::SdkPlatforms], run: super::ib::run },
+    Tool { name: "actool", places: &[Place::Bin, Place::SdkPlatforms], run: super::shims::actool },
     Tool { name: "momc", places: &[Place::SdkPlatforms], run: super::momc::run },
     Tool { name: "xcstringstool", places: &[Place::SdkPlatforms], run: super::xcstrings::run },
     #[cfg(unix)]
@@ -158,10 +159,31 @@ pub fn find(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
 }
 
+/// Resolves the actual written wrapper path in `dir` for `file` (accounting for `.exe`/`.cmd` on Windows).
+fn wrapper_path_in(dir: &Path, file: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let stem = file.strip_suffix(".exe").unwrap_or(file);
+        let exe = dir.join(format!("{stem}.exe"));
+        if exe.is_file() {
+            return exe;
+        }
+        let cmd = dir.join(format!("{stem}.cmd"));
+        if cmd.is_file() {
+            return cmd;
+        }
+        exe
+    }
+    #[cfg(not(windows))]
+    {
+        dir.join(file)
+    }
+}
+
 /// A tool's wrapper in `dir`, written when missing or stale: its path
 pub fn shim_path_in(dir: &Path, name: &str) -> Result<PathBuf> {
     write_wrapper(dir, name)?;
-    Ok(dir.join(file_name(name)))
+    Ok(wrapper_path_in(dir, file_name(name)))
 }
 
 /// The file name a tool's wrapper has (its name before any "@")
@@ -179,7 +201,7 @@ pub fn shim_path(dir: &str, name: &str) -> Option<PathBuf> {
     let t = TOOLS.iter().find(|t| file_name(t.name) == file && t.places.iter().any(|p| matches!(p, Place::Shims(d) if *d == sub)))?;
     let d = dev_home().join("shims").join(&sub);
     write_wrapper(&d, t.name).ok()?;
-    Some(d.join(file))
+    Some(wrapper_path_in(&d, file))
 }
 
 /// The first dir of a place with every wrapper that goes there written: what a caller puts on PATH

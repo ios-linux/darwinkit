@@ -110,7 +110,8 @@ try {
         if (Test-Path $src) {
             $dst = Join-Path $InstallDir $sub
             if (Test-Path $dst) { Remove-Item -Recurse -Force $dst }
-            Move-Item -Path $src -Destination $dst
+            # Use Copy-Item instead of Move-Item so cross-volume installs (e.g. %TEMP% on C:\ -> -InstallDir on D:\) succeed cleanly.
+            Copy-Item -Recurse -Force -Path $src -Destination $dst
         }
     }
     $verFile = Join-Path $stageDir 'VERSION'

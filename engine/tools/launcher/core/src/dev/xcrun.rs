@@ -50,6 +50,10 @@ trait Look {
     fn version(&self, settings: &Path) -> Option<String>;
     fn env(&self, k: &str) -> Option<String>;
     fn home(&self) -> PathBuf;
+    /// bundled / built-in DarwinKit tool (actool, rcodesign, plutil, PlistBuddy, ...)
+    fn bundled(&self, _name: &str) -> Option<PathBuf> {
+        None
+    }
     fn is_dir(&self, p: &Path) -> bool;
 }
 
@@ -57,11 +61,44 @@ struct Host;
 
 impl Look for Host {
     fn shim(&self, name: &str) -> Option<PathBuf> {
+        // Never materialize clang-darwin shim if neither the SDK bundle nor a host clang exists.
+        if name == "clang-darwin.d/clang" {
+            let has_clang = super::shims::on_path("clang").is_some()
+                || super::shims::toolchain().join(format!("clang{}", crate::platform::EXE_SUFFIX)).is_file();
+            let has_ld = super::shims::bundle().join(format!("toolset/bin/ld64.lld{}", crate::platform::EXE_SUFFIX)).is_file();
+            if !has_clang || !has_ld {
+                return None;
+            }
+        }
         let (dir, file) = name.rsplit_once('/').map_or(("flutter".to_string(), name), |(d, f)| (format!("flutter/{d}"), f));
-        tools::shim_path(&dir, file)
+        let p = tools::shim_path(&dir, file)?;
+        p.is_file().then_some(p)
     }
     fn which(&self, name: &str) -> Option<PathBuf> {
         command_v(name)
+    }
+    fn bundled(&self, name: &str) -> Option<PathBuf> {
+        match name {
+            "actool" => super::shims::find_bundled_binary(
+                "actool",
+                &["xtool", "xtool/usr/bin", "actool", "usr/share/x86sim/xtool/usr/bin", "usr/share/x86sim/actool"],
+            ),
+            "rcodesign" => super::shims::find_bundled_binary("rcodesign", &[]),
+            "lipo" => {
+                // Return an executable `x86sim tool lipo` wrapper (which accepts standard lipo argv),
+                // never raw `darwinkit-pkgtools` (whose argv[1] expects a subcommand name).
+                if super::shims::find_bundled_binary("darwinkit-pkgtools", &[]).is_some() {
+                    let p = tools::shim_path_in(&tools::dirs(tools::Place::Bin)[0], "lipo").ok()?;
+                    return p.is_file().then_some(p);
+                }
+                None
+            }
+            "plutil" | "PlistBuddy" | "xcodebuild" | "xcode-select" | "ibtool" | "momc" | "xcstringstool" | "metal" | "metallib" => {
+                let p = tools::shim_path_in(&tools::dirs(tools::Place::Bin)[0], name).ok()?;
+                p.is_file().then_some(p)
+            }
+            _ => None,
+        }
     }
     fn version(&self, f: &Path) -> Option<String> {
         if f.extension().is_some_and(|e| e == "json") {
@@ -216,7 +253,16 @@ fn general(args: &[String], l: &dyn Look) -> Do {
         }
     }
     match action {
-        Some("--show-sdk-path") => return Do::Out(path_of(&sdk).display().to_string(), 0),
+        Some("--show-sdk-path") => {
+            let p = path_of(&sdk);
+            if l.is_dir(&p) {
+                return Do::Out(p.display().to_string(), 0);
+            }
+            return Do::Err(
+                format!("xcrun: SDK '{sdk}' cannot be located at {} (install an Apple SDK first)", p.display()),
+                1,
+            );
+        }
         Some(_) => {
             return match l.version(&path_of(&sdk).join("SDKSettings.json")) {
                 Some(v) => Do::Out(v, 0),
@@ -226,15 +272,27 @@ fn general(args: &[String], l: &dyn Look) -> Do {
         None => {}
     }
     if let Some(n) = find {
-        if matches!(n.as_str(), "clang" | "clang++" | "cc") {
-            return Do::Out(clang().display().to_string(), 0);
+        if n.is_empty() {
+            return Do::Err("xcrun: --find requires a tool name".into(), 1);
         }
-        if matches!(n.as_str(), "metal" | "metallib") {
-            if let Ok(p) = tools::shim_path_in(&tools::dirs(tools::Place::Bin)[0], &n) {
+        if matches!(n.as_str(), "clang" | "clang++" | "cc") {
+            let found = l.shim("clang-darwin.d/clang").or_else(|| l.which(&n));
+            return match found {
+                Some(p) => Do::Out(p.display().to_string(), 0),
+                None => Do::Err(format!("xcrun: unable to find utility \"{n}\""), 1),
+            };
+        }
+        if matches!(n.as_str(), "metal" | "metallib" | "plutil" | "PlistBuddy" | "actool" | "ibtool" | "momc" | "xcstringstool" | "xcodebuild" | "xcode-select" | "rcodesign") {
+            if let Some(p) = l.bundled(&n).or_else(|| l.which(&n)) {
                 return Do::Out(p.display().to_string(), 0);
             }
         }
-        return match l.shim(&n).or_else(|| l.which(&format!("llvm-{n}"))).or_else(|| l.which(&n)) {
+        return match l
+            .shim(&n)
+            .or_else(|| l.which(&format!("llvm-{}", n.replace('_', "-"))))
+            .or_else(|| l.which(&n))
+            .or_else(|| l.bundled(&n))
+        {
             Some(p) => Do::Out(p.display().to_string(), 0),
             None => Do::Status(1),
         };
@@ -575,9 +633,19 @@ mod tests {
         fn home(&self) -> PathBuf {
             "/h".into()
         }
-        fn is_dir(&self, _: &Path) -> bool {
-            false
+        fn is_dir(&self, p: &Path) -> bool {
+            p.starts_with("/b/Developer/Platforms")
         }
+    }
+
+    struct EmptyHost;
+    impl Look for EmptyHost {
+        fn shim(&self, _: &str) -> Option<PathBuf> { None }
+        fn which(&self, _: &str) -> Option<PathBuf> { None }
+        fn version(&self, _: &Path) -> Option<String> { None }
+        fn env(&self, _: &str) -> Option<String> { None }
+        fn home(&self) -> PathBuf { "/empty".into() }
+        fn is_dir(&self, _: &Path) -> bool { false }
     }
 
     fn v(x: &str) -> Vec<String> {
@@ -620,6 +688,9 @@ mod tests {
         assert_eq!(g("swift build -c release"), exec("swift", "build -c release"));
         // (its options anywhere on the line, after the tool too, as the fork's shell loop took them)
         assert_eq!(g("swift --version"), out("xcrun version 71."));
+        // Missing SDK and missing clang fail honestly with exit code 1 instead of printing bogus paths
+        assert!(matches!(general(&v("--show-sdk-path"), &EmptyHost), Do::Err(_, 1)));
+        assert!(matches!(general(&v("-f clang"), &EmptyHost), Do::Err(_, 1)));
     }
 
     /// Carthage's (the fork's carthage/bin/xcrun)

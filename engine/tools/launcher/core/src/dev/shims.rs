@@ -994,19 +994,163 @@ pub fn clang(args: Vec<OsString>) -> Result<i32> {
     exec(toolchain().join("clang"), &[vec![OsString::from(ld), "-mlinker-version=1200".into()], args].concat())
 }
 
+/// Finds a bundled sibling binary next to `current_exe()`, under `<exe_dir>/../<sub_dir>/`,
+/// or inside `$X86SIM_APP/bin` (Linux AppImage).
+pub fn find_bundled_binary(name: &str, extra_subdirs: &[&str]) -> Option<PathBuf> {
+    let fname = format!("{name}{}", crate::platform::EXE_SUFFIX);
+    if let Ok(cur) = std::env::current_exe() {
+        if let Some(dir) = cur.parent() {
+            let direct = dir.join(&fname);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if let Some(root) = dir.parent() {
+                let in_bin = root.join("bin").join(&fname);
+                if in_bin.is_file() {
+                    return Some(in_bin);
+                }
+                for sub in extra_subdirs {
+                    let p = root.join(sub).join(&fname);
+                    if p.is_file() {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(app_dir) = std::env::var_os("X86SIM_APP").filter(|v| !v.is_empty()) {
+        let root = PathBuf::from(app_dir);
+        let in_bin = root.join("bin").join(&fname);
+        if in_bin.is_file() {
+            return Some(in_bin);
+        }
+        for sub in extra_subdirs {
+            let p = root.join(sub).join(&fname);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn find_llvm_tool(names: &[&str]) -> Option<PathBuf> {
+    for n in names {
+        if let Some(p) = on_path(n) {
+            return Some(p);
+        }
+    }
+    #[cfg(windows)]
+    {
+        for dir in [r"C:\Program Files\LLVM\bin", r"C:\Program Files (x86)\LLVM\bin"] {
+            for n in names {
+                let p = Path::new(dir).join(format!("{n}.exe"));
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Asset catalog compiler (`actool`): dispatches to the bundled DarwinKit `actool` binary.
+pub fn actool(args: Vec<OsString>) -> Result<i32> {
+    if std::env::var_os("DARWINKIT_IN_ACTOOL_SHIM").is_some() {
+        eprintln!("actool: detected recursive shim invocation; bundled actool binary not found");
+        return Ok(127);
+    }
+    let self_exe = std::env::current_exe().ok().and_then(|p| std::fs::canonicalize(p).ok());
+    let is_self_wrapper = |p: &Path| -> bool {
+        if let (Some(se), Ok(cp)) = (&self_exe, std::fs::canonicalize(p)) {
+            if &cp == se {
+                return true;
+            }
+        }
+        // Skip our own generated PE64 .shim or POSIX shell wrapper pointing back to `x86sim tool actool`.
+        let shim_cfg = p.with_extension("shim");
+        if std::fs::read_to_string(&shim_cfg)
+            .is_ok_and(|s| s.contains("arg=tool") && s.contains("arg=actool"))
+        {
+            return true;
+        }
+        if let Ok(head) = std::fs::read(p) {
+            if head.starts_with(b"#!/bin/sh")
+                && String::from_utf8_lossy(&head).contains(" tool actool ")
+            {
+                return true;
+            }
+        }
+        false
+    };
+    let candidate = find_bundled_binary(
+        "actool",
+        &["xtool", "xtool/usr/bin", "actool", "usr/share/x86sim/xtool/usr/bin", "usr/share/x86sim/actool"],
+    )
+    .filter(|p| !is_self_wrapper(p))
+    .or_else(|| on_path("actool").filter(|p| !is_self_wrapper(p)));
+    if let Some(p) = candidate {
+        let mut cmd = Command::new(&p);
+        cmd.args(&args).env("DARWINKIT_IN_ACTOOL_SHIM", "1");
+        return match crate::platform::exec_replace(&mut cmd) {
+            Ok(rc) => Ok(rc),
+            Err(e) => {
+                eprintln!("{}: {e}", p.display());
+                Ok(127)
+            }
+        };
+    }
+    eprintln!("actool: bundled actool binary not found (reinstall darwinkit or ensure actool is on PATH)");
+    Ok(127)
+}
+
 pub fn dsymutil(args: Vec<OsString>) -> Result<i32> {
-    exec(bundle().join("toolset/bin/dsymutil"), &args)
+    let sdk_bin = bundle().join(format!("toolset/bin/dsymutil{}", crate::platform::EXE_SUFFIX));
+    if sdk_bin.is_file() {
+        return exec(&sdk_bin, &args);
+    }
+    if let Some(p) = find_llvm_tool(&["dsymutil", "llvm-dsymutil"]) {
+        return exec(&p, &args);
+    }
+    eprintln!(
+        "dsymutil: not found at {} or on PATH (install LLVM or an Apple SDK toolset)",
+        sdk_bin.display()
+    );
+    Ok(127)
 }
 
 pub fn ld(args: Vec<OsString>) -> Result<i32> {
-    exec(bundle().join("toolset/bin/ld64.lld"), &args)
+    let sdk_bin = bundle().join(format!("toolset/bin/ld64.lld{}", crate::platform::EXE_SUFFIX));
+    if sdk_bin.is_file() {
+        return exec(&sdk_bin, &args);
+    }
+    if let Some(p) = find_llvm_tool(&["ld64.lld"]) {
+        return exec(&p, &args);
+    }
+    eprintln!(
+        "ld: ld64.lld not found at {} or on PATH (install LLVM or an Apple SDK toolset)",
+        sdk_bin.display()
+    );
+    Ok(127)
 }
 
 pub fn lipo(args: Vec<OsString>) -> Result<i32> {
+    if let Some(p) = find_llvm_tool(&["llvm-lipo"]) {
+        return exec(&p, &args);
+    }
+    if let Some(pkg) = find_bundled_binary("darwinkit-pkgtools", &[]) {
+        let mut full = Vec::with_capacity(args.len() + 1);
+        full.push(OsString::from("lipo"));
+        full.extend(args);
+        return exec(&pkg, &full);
+    }
     exec("llvm-lipo", &args)
 }
 
 pub fn otool(args: Vec<OsString>) -> Result<i32> {
+    if let Some(p) = find_llvm_tool(&["llvm-otool"]) {
+        return exec(&p, &args);
+    }
     exec("llvm-otool", &args)
 }
 

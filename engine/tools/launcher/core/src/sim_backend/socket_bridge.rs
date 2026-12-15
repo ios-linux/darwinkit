@@ -61,8 +61,27 @@ fn ensure_wsa() -> Result<()> {
     }
 }
 
-/// Returns a guaranteed short, owner-scoped directory for Win32 `AF_UNIX` sockets
-/// (`D:\dk\s` on CI runners or `%TEMP%\dk-s` on workstations).
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetShortPathNameW(lpsz_long_path: *const u16, lpsz_short_path: *mut u16, cch_buffer: u32) -> u32;
+}
+
+fn try_short_win_path(p: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let mut wide: Vec<u16> = p.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let mut buf = vec![0u16; 512];
+    let n = unsafe { GetShortPathNameW(wide.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    if n == 0 || n as usize >= buf.len() {
+        return None;
+    }
+    buf.truncate(n as usize);
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf)))
+}
+
+/// Returns a guaranteed short, non-admin-writable, owner-scoped directory for Win32 `AF_UNIX`
+/// sockets (`D:\dk\s` on CI runners, `%TEMP%\dk-s` or its 8.3 short path on workstations, or
+/// `%PUBLIC%\dk-s-<user>` with owner-only ACL if `%TEMP%` exceeds 56 bytes without 8.3 names).
 pub fn short_socket_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("DARWINKIT_SHORT_SOCK_DIR").filter(|v| !v.is_empty()) {
         return PathBuf::from(d);
@@ -71,33 +90,77 @@ pub fn short_socket_dir() -> PathBuf {
     if in_ci && Path::new(r"D:\").is_dir() {
         return PathBuf::from(r"D:\dk\s");
     }
-    let tmp = std::env::temp_dir().join("dk-s");
+    let temp_root = std::env::temp_dir();
+    let tmp = temp_root.join("dk-s");
     if tmp.to_string_lossy().len() <= 56 {
         return tmp;
     }
-    // User-scoped short fallback avoids a shared world-writable C:\Temp\dk-s directory.
-    let user: String = std::env::var("USERNAME")
-        .unwrap_or_else(|_| "u".to_string())
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(8)
-        .collect();
-    PathBuf::from(format!(r"C:\Temp\dk-{user}"))
+    // Try Win32 8.3 short path for %TEMP% (e.g. C:\Users\DARWIN~1\AppData\Local\Temp\dk-s),
+    // which stays inside the user's own profile with zero admin privileges needed.
+    if let Some(short_root) = try_short_win_path(&temp_root) {
+        let short_tmp = short_root.join("dk-s");
+        if short_tmp.to_string_lossy().len() <= 56 {
+            return short_tmp;
+        }
+    }
+    // Non-admin-writable fallback under %PUBLIC% (C:\Users\Public\dk-s-<hash8>), using a SHA-256
+    // hash of USERDOMAIN\USERNAME to prevent truncation collisions and locked owner-only on bind.
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    let username = std::env::var("USERNAME").unwrap_or_else(|_| "u".to_string());
+    let identity = format!("{domain}\\{username}");
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(identity.as_bytes());
+    let tag = format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    );
+    if let Some(pub_dir) = std::env::var_os("PUBLIC").filter(|v| !v.is_empty()) {
+        let cand = PathBuf::from(pub_dir).join(format!("dk-s-{tag}"));
+        if cand.to_string_lossy().len() <= 56 {
+            return cand;
+        }
+    }
+    tmp
 }
 
-fn lock_socket_dir_owner_only(dir: &Path) {
+fn lock_socket_dir_owner_only(dir: &Path) -> Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    let meta = std::fs::symlink_metadata(dir)
+        .with_context(|| format!("inspecting socket dir {}", dir.display()))?;
+    if meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        bail!(
+            "refusing to use reparse point / symlink as Win32 AF_UNIX socket directory: {}",
+            dir.display()
+        );
+    }
     let user = std::env::var("USERNAME").unwrap_or_default();
     if user.is_empty() {
-        return;
+        return Ok(());
     }
-    let grant = format!("{user}:(OI)(CI)F");
-    let _ = Command::new("icacls")
+    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
+    let principal = if domain.is_empty() {
+        user
+    } else {
+        format!("{domain}\\{user}")
+    };
+    let grant = format!("{principal}:(OI)(CI)F");
+    let st = Command::new("icacls")
         .arg(dir)
         .args(["/inheritance:r", "/grant:r", &grant])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .with_context(|| format!("spawning icacls for {}", dir.display()))?;
+    if !st.success() {
+        bail!(
+            "failed to enforce owner-only ACL on socket dir {} (icacls exit {:?})",
+            dir.display(),
+            st.code()
+        );
+    }
+    Ok(())
 }
 
 /// Generates a short `<80`-byte Win32 `AF_UNIX` socket path for `label`.
@@ -138,11 +201,10 @@ impl WinAfUnixListener {
         // Validate sockaddr path length before creating directories or unlinking anything.
         let addr = make_sockaddr(path)?;
         if let Some(parent) = path.parent() {
-            let existed = parent.exists();
             std::fs::create_dir_all(parent)?;
-            if !existed {
-                lock_socket_dir_owner_only(parent);
-            }
+            // Always verify non-reparse-point and enforce owner-only ACL even if parent pre-existed
+            // (defends against pre-created squatting directories under %PUBLIC%).
+            lock_socket_dir_owner_only(parent)?;
         }
         let _ = std::fs::remove_file(path);
         let fd = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };

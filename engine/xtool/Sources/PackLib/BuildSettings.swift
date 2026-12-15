@@ -40,7 +40,24 @@ public struct BuildSettings: Sendable {
         self.configuration = configuration
         self.customOptions = options
         self.triple = triple
-        self.buildSystem = if let buildSystem { buildSystem } else { try await .default() }
+        if let buildSystem {
+            self.buildSystem = buildSystem
+        } else if let envBS = ProcessInfo.processInfo.environment["XTOOL_BUILD_SYSTEM"]?.lowercased(), !envBS.isEmpty {
+            self.buildSystem = (envBS == "native" || envBS == "swiftpm") ? .swiftPM : .swiftBuild
+        } else {
+            #if os(Windows)
+            // Swift 6.4.2's SwiftBuild on Windows silently falls back to the host Windows platform
+            // for non-simulator iOS device triples (arm64-apple-ios*). Use SwiftPM's native build
+            // system with the Darwin Swift SDK bundle for iOS device builds on Windows.
+            if triple.contains("-ios") && !triple.contains("simulator") {
+                self.buildSystem = .swiftPM
+            } else {
+                self.buildSystem = try await .default()
+            }
+            #else
+            self.buildSystem = try await .default()
+            #endif
+        }
 
         #if os(Windows)
         // SwiftPM on Windows requires SDKROOT pointing to Windows.sdk when compiling host Package.swift manifests;
@@ -65,7 +82,66 @@ public struct BuildSettings: Sendable {
             // i.e. we can pass `--swift-sdk arm64-apple-ios` and it
             // just works. See:
             // https://github.com/swiftlang/swift-package-manager/pull/6828
+            #if os(macOS)
             self.sdkOptions = ["--swift-sdk", triple]
+            #else
+            let normalizedSDKTriple = Self.normalizeSwiftSDKTriple(triple)
+            self.sdkOptions = ["--swift-sdk", normalizedSDKTriple]
+            if let darwinSDK = try DarwinSDK.current() {
+                let sdksParent = darwinSDK.bundle.deletingLastPathComponent()
+                let sdksParentPath = sdksParent.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                    ?? sdksParent.path
+                self.sdkOptions = ["--swift-sdks-path", sdksParentPath, "--swift-sdk", normalizedSDKTriple]
+                #if os(Windows)
+                let toolsetBinPath = darwinSDK.bundle.appendingPathComponent("toolset/bin")
+                    .withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                    ?? darwinSDK.bundle.appendingPathComponent("toolset/bin").path
+                let sdkPlatformName: String = if triple.contains("-ios") && triple.contains("simulator") {
+                    "iPhoneSimulator"
+                } else if triple.contains("-ios") {
+                    "iPhoneOS"
+                } else if triple.contains("-macos") {
+                    "MacOSX"
+                } else if triple.contains("-tvos") && triple.contains("simulator") {
+                    "AppleTVSimulator"
+                } else if triple.contains("-tvos") {
+                    "AppleTVOS"
+                } else if triple.contains("-watchos") && triple.contains("simulator") {
+                    "WatchSimulator"
+                } else if triple.contains("-watchos") {
+                    "WatchOS"
+                } else if triple.contains("-xros") && triple.contains("simulator") {
+                    "XRSimulator"
+                } else if triple.contains("-xros") {
+                    "XROS"
+                } else {
+                    "iPhoneOS"
+                }
+                let sdksDir = darwinSDK.bundle.appendingPathComponent("Developer/Platforms/\(sdkPlatformName).platform/Developer/SDKs")
+                let resolvedSDKURL: URL? = (try? FileManager.default.contentsOfDirectory(at: sdksDir, includingPropertiesForKeys: nil))?
+                    .first { $0.lastPathComponent.hasPrefix(sdkPlatformName) && $0.pathExtension == "sdk" }
+                if let resolvedSDKURL {
+                    let sdkStr = (resolvedSDKURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? resolvedSDKURL.path)
+                        .replacingOccurrences(of: "\\", with: "/")
+                    self.sdkOptions += [
+                        "-Xswiftc", "-Xclang-linker", "-Xswiftc", "-isysroot",
+                        "-Xswiftc", "-Xclang-linker", "-Xswiftc", sdkStr,
+                    ]
+                }
+                let ldPathFwd = "\(toolsetBinPath)\\ld64.lld.exe".replacingOccurrences(of: "\\", with: "/")
+                self.sdkOptions += [
+                    "-Xswiftc", "-Xclang-linker", "-Xswiftc", "--ld-path=\(ldPathFwd)",
+                ]
+                let hostEnv = ProcessInfo.processInfo.environment
+                let pathEntry = hostEnv.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }
+                let pathKey = pathEntry?.key ?? "PATH"
+                let pathVal = pathEntry?.value ?? ""
+                self.sdkEnvironment.merge([
+                    (Environment.Key(rawValue: pathKey) ?? "PATH"): "\(toolsetBinPath);\(pathVal)",
+                ]) { $1 }
+                #endif
+            }
+            #endif
         case .swiftBuild:
             self.sdkOptions = ["--triple", triple]
             #if !os(macOS)
@@ -132,6 +208,22 @@ public struct BuildSettings: Sendable {
             ]) { $1 }
             #endif
         }
+    }
+
+    /// Normalizes versioned Apple triples (e.g. `arm64-apple-ios17.0`) to the unversioned key
+    /// declared in `darwin.artifactbundle/swift-sdk.json` (e.g. `arm64-apple-ios`).
+    public static func normalizeSwiftSDKTriple(_ triple: String) -> String {
+        let parts = triple.split(separator: "-").map(String.init)
+        guard let appleIdx = parts.firstIndex(of: "apple"), parts.indices.contains(appleIdx + 1) else {
+            return triple
+        }
+        var updated = parts
+        let osPart = parts[appleIdx + 1]
+        let baseOS = String(osPart.prefix { !$0.isNumber && $0 != "." })
+        if !baseOS.isEmpty {
+            updated[appleIdx + 1] = baseOS
+        }
+        return updated.joined(separator: "-")
     }
 
     #if os(Windows)

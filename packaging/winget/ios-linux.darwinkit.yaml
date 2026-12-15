@@ -30,6 +30,8 @@ NestedInstallerFiles:
     PortableCommandAlias: actool
   - RelativeFilePath: bin\darwinkit-pkgtools.exe
     PortableCommandAlias: darwinkit-pkgtools
+  - RelativeFilePath: bin\rcodesign.exe
+    PortableCommandAlias: rcodesign
   - RelativeFilePath: bin\mtlvk.exe
     PortableCommandAlias: mtlvk
 Installers:
