@@ -669,7 +669,7 @@ jobs:
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $shared
           }
 
-      - name: Verify live public v1.1.0 release via actions/setup-toolchain & install.ps1 (zero-auth SHA-256)
+      - name: Verify live public v1.1.1 release via actions/setup-toolchain & install.ps1 (zero-auth SHA-256)
         uses: ./actions/setup-toolchain
         with:
           install_xtool: 'true'
@@ -677,7 +677,7 @@ jobs:
           install_rcodesign: 'true'
           install_packaging_tools: 'true'
 
-      - name: Smoke-test live v1.1.0 Windows tools installed by actions/setup-toolchain
+      - name: Smoke-test live v1.1.1 Windows tools installed by actions/setup-toolchain
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -694,7 +694,7 @@ jobs:
           if (-not (Test-Path $env:DARWINKIT_SIMROOTFS_PATH)) {
             throw "DARWINKIT_SIMROOTFS_PATH missing: $($env:DARWINKIT_SIMROOTFS_PATH)"
           }
-          Write-Host "Live public v1.1.0 Windows release verified via actions/setup-toolchain (simrootfs=$((Get-Item $env:DARWINKIT_SIMROOTFS_PATH).Length) bytes)!"
+          Write-Host "Live public v1.1.1 Windows release verified via actions/setup-toolchain (simrootfs=$((Get-Item $env:DARWINKIT_SIMROOTFS_PATH).Length) bytes)!"
 
       - uses: actions/upload-artifact@v4
         with:

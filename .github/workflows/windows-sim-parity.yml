@@ -31,9 +31,9 @@ permissions:
   contents: read
 
 env:
-  DARWINKIT_RELEASE_TAG: v1.1.0
-  DARWINKIT_APPIMAGE_NAME: darwinkit-1.1.0-x86_64.AppImage
-  DARWINKIT_APPIMAGE_SHA256: 7cb7a87a0e6735c7fcb5d5dc4e52dcc93e894c126ef5df04b41d1550da2c421b
+  DARWINKIT_RELEASE_TAG: v1.1.1
+  DARWINKIT_APPIMAGE_NAME: darwinkit-1.1.1-x86_64.AppImage
+  DARWINKIT_APPIMAGE_SHA256: 1c07326c8250fe4312c2057b2c09c0b3298488f0e64755bab9d4f053a97f2bae
   IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
 
 jobs:
@@ -89,9 +89,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/simrootfs-out
-          key: w4-simrootfs-1.1.0-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          key: w4-simrootfs-1.1.1-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
 
-      - name: Assemble zero-Apple-content darwinkit-simrootfs-1.1.0-win-x86_64.tar.zst
+      - name: Assemble zero-Apple-content darwinkit-simrootfs-1.1.1-win-x86_64.tar.zst
         if: steps.rootfs-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
@@ -103,7 +103,7 @@ jobs:
             "https://github.com/ios-linux/darwinkit/releases/download/${DARWINKIT_RELEASE_TAG}/${DARWINKIT_APPIMAGE_NAME}" \
             -o "$appimage"
           echo "${DARWINKIT_APPIMAGE_SHA256}  ${appimage}" | sha256sum -c -
-          VERSION="1.1.0-win" bash engine/build/release/simrootfs.sh \
+          VERSION="1.1.1-win" bash engine/build/release/simrootfs.sh \
             "${RUNNER_TEMP}/simrootfs-out" \
             "$appimage" \
             "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage"
@@ -114,7 +114,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/simrootfs-out
-          key: w4-simrootfs-1.1.0-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          key: w4-simrootfs-1.1.1-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -122,8 +122,8 @@ jobs:
           path: |
             ${{ runner.temp }}/kernel-out/darwinkit-bzImage
             ${{ runner.temp }}/kernel-out/darwinkit-bzImage.sha256
-            ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.1.0-win-x86_64.tar.zst
-            ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.1.0-win-x86_64.tar.zst.sha256
+            ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.1.1-win-x86_64.tar.zst
+            ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.1.1-win-x86_64.tar.zst.sha256
           if-no-files-found: error
           retention-days: 5
           compression-level: 0

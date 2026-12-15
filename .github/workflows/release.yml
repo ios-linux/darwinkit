@@ -473,7 +473,7 @@ jobs:
           if ls dist/*.zsync >/dev/null 2>&1; then assets+=(dist/*.zsync); fi
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
-            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md"
           else
             pre=()
             if [ "$PRE" = true ]; then pre=(--prerelease); fi
