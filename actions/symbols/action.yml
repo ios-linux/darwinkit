@@ -100,7 +100,7 @@ runs:
         fi
         dk_bin="${DARWINKIT_BIN:-$(command -v darwinkit || command -v x86sim || true)}"
         if [[ -z "$dk_bin" ]]; then
-          echo "::error::darwinkit/x86sim not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.3 first."
+          echo "::error::darwinkit/x86sim not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.4 first."
           exit 1
         fi
         args=(symbols)
@@ -175,7 +175,7 @@ runs:
         if ($env:SYM_API_KEY) { Write-Host "::add-mask::$($env:SYM_API_KEY)" }
         $dkCmd = Get-Command darwinkit -ErrorAction SilentlyContinue
         if (-not $dkCmd) { $dkCmd = Get-Command x86sim -ErrorAction SilentlyContinue }
-        if (-not $dkCmd) { throw "darwinkit/x86sim not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.3 first." }
+        if (-not $dkCmd) { throw "darwinkit/x86sim not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.4 first." }
         $symArgs = @('symbols')
         if ($env:SYM_MODE -eq 'verify') {
           $symArgs += @('verify', '--min-cu', $env:SYM_MIN_CU)

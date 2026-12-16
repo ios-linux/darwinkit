@@ -9,15 +9,15 @@ Use this skill whenever building an iOS app (`arm64-apple-ios-simulator` or `arm
 
 ## 1. Strict Rules
 - **100% Free Ubuntu Runners (`ubuntu-24.04`):** Execute all iOS cross-builds and `x86sim` simulator runs on `ubuntu-24.04` — zero macOS runners and zero local host builds/simulators.
-- **Public Zero-Auth Toolchain Only:** Pull `xtool` and `x86sim` via `ios-linux/darwinkit/actions/setup-toolchain@v1.1.3` (public GitHub Releases with `SHA256SUMS` verification — never org-private GHCR packages).
+- **Public Zero-Auth Toolchain Only:** Pull `xtool` and `x86sim` via `ios-linux/darwinkit/actions/setup-toolchain@v1.1.4` (public GitHub Releases with `SHA256SUMS` verification — never org-private GHCR packages).
 - **Strict Issue-Reporting Rule:** Report all `xtool`, `x86sim`, `mtlvk`, or workflow issues **ONLY** at `https://github.com/ios-linux/darwinkit/issues`. **NEVER** file issues on external upstream repositories (such as `xtool-org/xtool`).
 - **Scrub Apple Inputs:** Always wipe temporary `Xcode.app` / `XcodeSystemResources.pkg` / `applesim` directories and `.p12` files in `if: always()`.
 
 ## 2. Step-by-Step Workflow
 
 ### A. Build & Sign iOS App on Ubuntu 24.04
-1. Install `xtool` + `rcodesign` (and `x86sim` if using `x86sim tool xcodebuild` or running tests) via `actions/setup-toolchain@v1.1.3`.
-2. Provision the slim Xcode SDK (`actions/setup-apple-sdk@v1.1.3`, `platform: ios-simulator` or `ios`, `sdk_mode: xcode-archive`, `xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}`).
+1. Install `xtool` + `rcodesign` (and `x86sim` if using `x86sim tool xcodebuild` or running tests) via `actions/setup-toolchain@v1.1.4`.
+2. Provision the slim Xcode SDK (`actions/setup-apple-sdk@v1.1.4`, `platform: ios-simulator` or `ios`, `sdk_mode: xcode-archive`, `xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}`).
 3. Build for your stack:
    - **SwiftPM / `xtool.yml`:** `TERM=dumb xtool dev build --triple arm64-apple-ios-simulator` (or `arm64-apple-ios`).
    - **Xcode `.xcodeproj` / `.xcworkspace`:** `x86sim dev setup swiftbuild` once, then `x86sim tool xcodebuild -workspace App.xcworkspace -scheme App -sdk iphonesimulator build`.
@@ -31,7 +31,7 @@ Use this skill whenever building an iOS app (`arm64-apple-ios-simulator` or `arm
    - `X86SIM_NO_AUTO_AOT=1`, `X86SIM_APP_AOT=0`, `A64_BOOTWATCH=0`, `A64_DROP=com.apple.PosterBoard`
    - Optional PassKit / daemon flags: `X86SIM_ENABLE_PASSKIT=1` (or `x86sim start <device> --passkit`), `X86SIM_KEEP_DAEMONS=passd,financed`.
 3. Stage Apple simulator support (`x86sim ctl xip applesim XcodeSystemResources.pkg --out "$X86SIM_APPLESIM"`) and fetch the runtime (`x86sim runtime fetch 24B8117`).
-4. Run [`scripts/run-x86sim-ci.sh`](scripts/run-x86sim-ci.sh) (or invoke `ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@v1.1.3`) to boot (`1x` Fast CI or `fast` `2x` Retina), install, launch, run taps/assertions, capture stdout/stderr/`os_log`/screenshots plus this run's crash reports, and shut down cleanly. Crash reports go through [`scripts/collect-x86sim-crashes.sh`](scripts/collect-x86sim-crashes.sh): only reports newer than a marker touched before `launch`, never x86sim's bundled DemoApp fixtures, classified as `app` or `other` in `crash-reports/summary.tsv`. Set `X86SIM_FAIL_ON_APP_CRASH=1` (or the workflow's `fail_on_app_crash: true`) to fail on an app crash.
+4. Run [`scripts/run-x86sim-ci.sh`](scripts/run-x86sim-ci.sh) (or invoke `ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@v1.1.4`) to boot (`1x` Fast CI or `fast` `2x` Retina), install, launch, run taps/assertions, capture stdout/stderr/`os_log`/screenshots plus this run's crash reports, and shut down cleanly. Crash reports go through [`scripts/collect-x86sim-crashes.sh`](scripts/collect-x86sim-crashes.sh): only reports newer than a marker touched before `launch`, never x86sim's bundled DemoApp fixtures, classified as `app` or `other` in `crash-reports/summary.tsv`. Set `X86SIM_FAIL_ON_APP_CRASH=1` (or the workflow's `fail_on_app_crash: true`) to fail on an app crash.
 
 ## 3. Included Resources
 - Full `x86sim` CLI & debugging reference: [`references/x86sim-cli-reference.md`](references/x86sim-cli-reference.md)
