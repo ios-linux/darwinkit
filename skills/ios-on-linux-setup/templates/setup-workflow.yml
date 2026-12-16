@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
 
       - name: Install pinned public ios-on-linux toolchain (zero org-private tokens)
-        uses: ios-linux/darwinkit/actions/setup-toolchain@v1.1.2
+        uses: ios-linux/darwinkit/actions/setup-toolchain@v1.1.3
         with:
           install_xtool: 'true'
           install_x86sim: 'false'
@@ -27,7 +27,7 @@ jobs:
           install_packaging_tools: 'true'
 
       - name: Configure Apple SDK & cross-compilation environment
-        uses: ios-linux/darwinkit/actions/setup-apple-sdk@v1.1.2
+        uses: ios-linux/darwinkit/actions/setup-apple-sdk@v1.1.3
         with:
           platform: macos                  # change to 'ios-simulator', 'ios', or 'all'
           sdk_mode: auto                   # 'xcode-archive' if secret set, else 'apple-clt' or 'nosdk'

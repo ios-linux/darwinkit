@@ -1,6 +1,6 @@
 # Darwin Cross-Compilation Flags & Environment Reference (`ubuntu-24.04`)
 
-All variables below are exported automatically by `ios-linux/darwinkit/actions/setup-apple-sdk@v1.1.2`.
+All variables below are exported automatically by `ios-linux/darwinkit/actions/setup-apple-sdk@v1.1.3`.
 
 ## 1. Core SDK Variables
 | Variable | Value |

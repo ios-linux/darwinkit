@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.1.3 — End-to-end audit hardening (#30–#39) & iOS Simulator smoothness/zero-hitch release (PR #41)
+
+- **Three official zero-auth dual-OS assets** built strictly on free GitHub-hosted `ubuntu-24.04` + `windows-2025` runners (release build [49731850567](https://github.com/ios-linux/darwinkit/actions/runs/49731850567)) under one unified `SHA256SUMS`:
+  - **Linux AppImage:** `darwinkit-1.1.3-x86_64.AppImage` (SHA-256 `5ea7adee0eb90e5977ec5c44be01076f378310e8c5f648baa734461a4a6958e6`) — includes rebuilt `darlingserver` (`5cc3900bf927`), rebuilt ARM64 `simfb` + `indigohid` guest shims (`build-guest-shims` [49713865271](https://github.com/ios-linux/darwinkit/actions/runs/49713865271)), `mtlvk` pipeline analysis cache + low-priority async precompile + 512 MiB Mesa disk shader cache, `arm64jit` interactive JIT threshold & priority-inversion fixes, and expanded quiet launchd / `SCHED_IDLE` background daemon gating
+  - **Windows portable bundle:** `darwinkit-1.1.3-windows-x86_64.zip` (SHA-256 `16558b6856dd0511d3eee1ec10e69109540ccc6e7dde3006236bf0426da5eef4`) — non-blocking per-connection `mtlvk.exe stdio-mux` workers, clean `VkPipelineCache` flush on shutdown, Windows `caps=0` `BUF_WRITE` VRAM proxy re-seeding, HFS+ collision guard, `libtool` MRI stdin threading, and Windows `xtool` path/signing/DMG fixes
+  - **Windows on-demand simulator runtime:** `darwinkit-simrootfs-1.1.3-x86_64.tar.zst` (SHA-256 `407e851c4d6ee42b68c8c3a83cedcdeb40c86806117c81aea669b02a52493dcb`) — embeds the `v1.1.3` AppImage and unified Linux 6.12+ bzImage
+- **Matched-CPU paired A/B iOS Simulator smoothness gains (`ubuntu-24.04`, AMD EPYC 9V45 4-vCPU, [run 49728641242](https://github.com/ios-linux/darwinkit/actions/runs/49728641242)):**
+  - **Cold / warm boot:** `130.18s → 120.17s` (-7.7%) / `50.15s → 46.17s` (-7.9%)
+  - **Idle host CPU (15s, 4 vCPU):** `6.93% → 4.85%` (-30.0%)
+  - **Touch-to-frame p95 / max:** `636.91ms → 411.64ms` (-35.4%)
+  - **Cold Settings + keyboard:** p95 `1129.00ms → 769.98ms` (-31.8%), p99 `2315.21ms → 1106.00ms` (-52.2%), `>1000ms` freezes `5 → 2` (-60%)
+  - **Sustained active `1x` (402×874, 60s):** `active_hz` `50.81 → 56.08 Hz` (+10.4%), p95 `35.18 → 29.27ms` (-16.8%), p99 `53.02 → 46.62ms` (-12.1%), `>50ms` hitches `34 → 27` (-20.6%), `0` faults / `0 MB` swap
+  - **Sustained active `fast` / `2x` (804×1748, 60s):** `active_hz` `51.00 → 52.85 Hz` (+3.6%), max stall `182.88 → 169.44ms` (-7.3%), `>50ms` hitches `13 → 7` (-46.2%), peak anon `-98 MB`, `0` faults / `0 MB` swap
+- **Confirmed audit fixes (`#30`–`#39`):**
+  - **`mtlvk` (`#30`, `#31`, `#32`):** non-blocking Windows `serve_mux_io` per-connection workers + clean `VkPipelineCache` flush, `wsl_bridge` socket shutdown, `SURFACES` self-deadlock & broker `tex_gen_state` fixes, `capture_pass_shadow` zero-work CB guard, Windows `caps=0` `BUF_WRITE` proxy re-seed with async read-buf tracking, and `State::tex_pool` in-flight quarantine.
+  - **`arm64jit`, `simfb`/`indigohid`, & `launcher` (`#33`, `#34`, `#35`):** removed `nice(19)` priority inversion in file trim, bounded `jitcache` `save_live()`, fixed `timer_t == 0` sentinel & TLS/UAF races, fixed `hot.rs` v2 flags, fixed 24 MHz timebase math / watchdog leak / `lazy_timer` spin / 4ms touch filter / `poll()` event loop in `simfb`/`indigohid`, atomic seqlock in `ring.rs`, `.lifecycle.lock` holding until `Boot::run()`, per-container `a64-slim-park`, `wsl2.rs` stale socket cleanup, whole-word `apps.rs` error detection, and `pbxproj.rs` `$(VAR)/path` expansion.
+  - **`darlingserver` (`#36`):** inline-mode epoll wakeup in `scheduleThread()`, `_wakeupFD` reset before drain, worker/registry/pipe FD fixes, `wait_timer_condvar`, atomic `suspension_dying`, task/VM safety, and 512-page batched `mach_vm_page_range_query`.
+  - **Actions, `xtool`, `pkgtools`, & scripts (`#37`, `#38`, `#39`):** Windows `notarize-macos` PowerShell syntax fix, Windows `setup-apple-sdk` `xtool sdk install --slim` + `SWIFT_IOS_*_FLAGS` + `.tbd` fix, symlink-preserving `xtool-build-app` zip, Windows `/C:/...` path / `WindowsHTTPClient` / `SignCommand` `koly` + `--p12-password-file` / `DMGPackager` / `DarwinSDK` fixes, HFS+ collision guard, `libtool` MRI thread + MSVC flag handling, and Windows `MAX_PATH`/symlink/`.bat`-quoting fixes.
+- **Pins & docs:** `actions/setup-toolchain`, `actions/notarize-macos`, `scripts/install.ps1`, `packaging/{winget,scoop}`, reusable workflows, skills, and docs move to `@v1.1.3`.
+
 ## v1.1.2 — Windows hardware GPU bridge (RTX/Vulkan in WSL2), unpinned high-core `darlingserver` boot fix, & Real-PC UX hardening (PR #29, issues #19–#28)
 
 - **Three official zero-auth dual-OS assets** built strictly on free GitHub-hosted `ubuntu-24.04` + `windows-2025` runners (release build [49677969803](https://github.com/ios-linux/darwinkit/actions/runs/49677969803)) under one unified `SHA256SUMS`:

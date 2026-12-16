@@ -33,31 +33,31 @@ inputs:
   darwinkit_release_url:
     description: Base URL of the darwinkit release (the unified AppImage, Windows bundle, simrootfs + SHA256SUMS)
     required: false
-    default: https://github.com/ios-linux/darwinkit/releases/download/v1.1.2
+    default: https://github.com/ios-linux/darwinkit/releases/download/v1.1.3
   darwinkit_appimage_name:
     description: File name of the unified darwinkit AppImage (x86Sim engine + xtool)
     required: false
-    default: darwinkit-1.1.2-x86_64.AppImage
+    default: darwinkit-1.1.3-x86_64.AppImage
   darwinkit_sha256:
     description: Expected SHA-256 digest of the darwinkit AppImage
     required: false
-    default: feae11c0900896fb7f3b80dc1dad07ff04cd01f6a12b69ce82cbd8c905ffcd3b
+    default: 5ea7adee0eb90e5977ec5c44be01076f378310e8c5f648baa734461a4a6958e6
   darwinkit_windows_zip_name:
     description: File name of the native Windows portable bundle zip
     required: false
-    default: darwinkit-1.1.2-windows-x86_64.zip
+    default: darwinkit-1.1.3-windows-x86_64.zip
   darwinkit_windows_sha256:
     description: Expected SHA-256 digest of the native Windows portable bundle zip (empty on legacy Linux-only tags)
     required: false
-    default: 0297f788eaf46546f06b99cf1441be7b051c4d230a9b8b6cfddf0ca1942915ff
+    default: 16558b6856dd0511d3eee1ec10e69109540ccc6e7dde3006236bf0426da5eef4
   darwinkit_simrootfs_name:
     description: File name of the Windows on-demand simulator runtime rootfs archive
     required: false
-    default: darwinkit-simrootfs-1.1.2-x86_64.tar.zst
+    default: darwinkit-simrootfs-1.1.3-x86_64.tar.zst
   darwinkit_simrootfs_sha256:
     description: Expected SHA-256 digest of the Windows on-demand simulator runtime rootfs archive
     required: false
-    default: ad5c50167105416b4b450e7a8c7607c8e2a2c0b3b2a61d9c557bac48c0ff4431
+    default: 407e851c4d6ee42b68c8c3a83cedcdeb40c86806117c81aea669b02a52493dcb
   xtool_release_url:
     description: Deprecated (ios-on-linux). xtool ships inside the darwinkit AppImage; a value only produces a warning.
     required: false

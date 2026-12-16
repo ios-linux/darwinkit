@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build-ios:
-    uses: ios-linux/darwinkit/.github/workflows/build-ios-linux.yml@v1.1.2
+    uses: ios-linux/darwinkit/.github/workflows/build-ios-linux.yml@v1.1.3
     with:
       app_path: examples/HelloIOSLinux
       platform: ios-simulator
@@ -21,7 +21,7 @@ jobs:
 
   run-ios:
     needs: build-ios
-    uses: ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@v1.1.2
+    uses: ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@v1.1.3
     with:
       app_artifact_name: ios-app-bundle
       bundle_id: org.ioslinux.hello-ios-linux
