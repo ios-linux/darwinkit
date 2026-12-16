@@ -85,6 +85,13 @@ jobs:
       XCODE_APP: /mnt/darwinkit/Xcode.app
       QUALIFICATION_IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
       KOTLIN_VERSION: "2.4.21"
+      X86SIM_DATA: /mnt/darwinkit/x86sim/data
+      X86SIM_CACHE: /mnt/darwinkit/x86sim/cache
+      X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
+      X86SIM_OCR: '0'
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -136,20 +143,10 @@ jobs:
           bash scripts/apple-inputs/stage-xcode.sh
           bash scripts/apple-inputs/swift-linux.sh
           bash qualification/scripts/setup/x86sim-userns.sh
-          data_dir="$RUNNER_TEMP/x86sim-data"
-          cache_dir="$RUNNER_TEMP/x86sim-cache"
-          mkdir -p "$data_dir" "$cache_dir"
-          export X86SIM_DATA="$data_dir"
-          export X86SIM_CACHE="$cache_dir"
-          export X86SIM_APPLESIM="$data_dir/applesim"
+          mkdir -p "$X86SIM_DATA" "$X86SIM_CACHE" "$X86SIM_APPLESIM" "$RUNNER_TEMP/e2e-evidence"
           x86sim ctl xip applesim /mnt/darwinkit/inputs/XcodeSystemResources.pkg --out "$X86SIM_APPLESIM"
           rm -f /mnt/darwinkit/inputs/XcodeSystemResources.pkg
-          x86sim runtime fetch "$QUALIFICATION_IOS_BUILD"
-          {
-            echo "X86SIM_DATA=$data_dir"
-            echo "X86SIM_CACHE=$cache_dir"
-            echo "X86SIM_APPLESIM=$X86SIM_APPLESIM"
-          } >> "$GITHUB_ENV"
+          bash qualification/scripts/qualification/x86sim-fetch-runtime.sh "$RUNNER_TEMP/e2e-evidence" "$QUALIFICATION_IOS_BUILD"
 
       - name: Install Darwin Swift SDK via xtool & setup Apple SDK
         id: sdk
@@ -187,19 +184,16 @@ jobs:
             echo "SDKROOT=$SDKROOT"
           } >> "$GITHUB_ENV"
 
-      - name: Boot x86sim iOS Simulator (1x)
+      - name: Boot x86sim iOS Simulator (fast)
         run: |
           set -euo pipefail
-          lvp=$(find /mnt/darwinkit/engine/appimage -name 'libvulkan_lvp.so' -type f | head -n 1 || true)
-          if [[ -n "$lvp" ]]; then
-            sudo mkdir -p /etc/vulkan/icd.d
-            printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"1.4.304"}}\n' "$lvp" \
-              | sudo tee /etc/vulkan/icd.d/lvp_icd.darwinkit.json >/dev/null
-          fi
           x86sim device create --model 'iPhone 17 Pro' --ios "$QUALIFICATION_IOS_BUILD" e2e-phone
-          x86sim fidelity e2e-phone 1x
+          x86sim fidelity e2e-phone fast
           timeout 300 x86sim start e2e-phone --wait 120
-          timeout 620 x86sim --phone e2e-phone wait home 600
+          timeout 620 x86sim --phone e2e-phone wait home 600 || {
+            x86sim --phone e2e-phone logs 2>/dev/null | tail -n 80 || true
+            exit 1
+          }
 
       - name: Run Multi-SDK E2E build, x86sim runtime, dSYM verify, & Crashlytics upload
         run: |
