@@ -1,0 +1,232 @@
+# Smoothness & Zero-Hitch iOS Simulator Profiler (ubuntu-24.04)
+# Runs strictly on free GitHub-hosted ubuntu-24.04 (4-vCPU CPU Lavapipe).
+# Supports single-arm baseline profiling (arm_b empty) OR matched-CPU paired A/B comparison on the exact same runner.
+# Never uploads Apple SDKs/runtimes; uploads JSON smoothness metrics only.
+name: Simulator Smoothness & Zero-Hitch Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      arm_a:
+        description: Baseline arm — darwinkit release tag (e.g. v1.1.2) or engine-ci run ID
+        type: string
+        default: 'v1.1.2'
+      arm_b:
+        description: Optional candidate arm — darwinkit release tag or engine-ci run ID (empty = baseline only)
+        type: string
+        default: ''
+      secs:
+        description: Sustained active animation measurement window in seconds per fidelity mode
+        type: string
+        default: '60'
+      ios_build:
+        description: Apple iOS Simulator runtime build ID
+        type: string
+        default: '24B8117'
+
+permissions: {}
+
+jobs:
+  smoothness-profile:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    name: iOS Simulator Smoothness Profile (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: /mnt/darwinkit/Xcode.app
+      X86SIM_SHARED_DATA: /mnt/darwinkit/x86sim/data
+      X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
+      X86SIM_NO_AUTO_AOT: '1'
+      X86SIM_APP_AOT: '0'
+      A64_BOOTWATCH: '0'
+      A64_DROP: com.apple.PosterBoard
+      X86SIM_DIRECT_VKMTL: backboardd,Qualification
+      MTLVK_DIAG: none
+      IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
+      BENCH_SECS: ${{ inputs.secs || '60' }}
+      ARM_A: ${{ inputs.arm_a || 'v1.1.2' }}
+      ARM_B: ${{ inputs.arm_b || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Prepare runner & stage shared Apple simulator inputs once
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/darwinkit /mnt/darwinkit/x86sim/data /mnt/darwinkit/x86sim/cache /mnt/darwinkit/arms
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends iproute2 libvulkan1 unzip zstd >/dev/null
+          bash qualification/scripts/setup/x86sim-userns.sh
+
+          # Helper to fetch and extract an arm (release tag vX.Y.Z or engine-ci run ID) into /mnt/darwinkit/arms/<label>
+          fetch_arm() {
+            local label=$1 spec=$2 dir="/mnt/darwinkit/arms/$1"
+            mkdir -p "$dir/bin"
+            if [[ "$spec" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/download/$spec/SHA256SUMS" -o "$dir/SHA256SUMS"
+              local appimg
+              appimg=$(awk '$2 ~ /^darwinkit-.*-x86_64\.AppImage$/ {print $2; exit}' "$dir/SHA256SUMS")
+              local sha
+              sha=$(awk '$2 ~ /^darwinkit-.*-x86_64\.AppImage$/ {print $1; exit}' "$dir/SHA256SUMS")
+              curl -fsSL --retry 5 "https://github.com/$GITHUB_REPOSITORY/releases/download/$spec/$appimg" -o "$dir/$appimg"
+              echo "$sha  $dir/$appimg" | sha256sum -c -
+              chmod +x "$dir/$appimg"
+              (cd "$dir" && "./$appimg" --appimage-extract >/dev/null)
+              rm -f "$dir/$appimg"
+            elif [[ "$spec" =~ ^[0-9]+$ ]]; then
+              gh run download "$spec" --repo "$GITHUB_REPOSITORY" --name darwinkit-appimage --dir "$dir/dl"
+              local appimg
+              appimg=$(find "$dir/dl" -name '*.AppImage' -type f | head -n 1)
+              test -f "$appimg"
+              chmod +x "$appimg"
+              (cd "$dir" && "$appimg" --appimage-extract >/dev/null)
+              rm -rf "$dir/dl"
+            else
+              echo "::error::Invalid arm spec: $spec"
+              exit 1
+            fi
+            cat > "$dir/bin/x86sim" <<EOF
+          #!/bin/sh
+          exec "$dir/squashfs-root/AppRun" x86sim "\$@"
+          EOF
+            chmod +x "$dir/bin/x86sim"
+          }
+
+          fetch_arm arm_a "$ARM_A"
+          if [[ -n "$ARM_B" ]]; then
+            fetch_arm arm_b "$ARM_B"
+          fi
+
+          # Use arm_a's x86sim to stage applesim and fetch the shared iOS runtime once
+          export X86SIM_DATA="$X86SIM_SHARED_DATA"
+          export X86SIM_CACHE="/mnt/darwinkit/x86sim/cache"
+          export PATH="/mnt/darwinkit/arms/arm_a/bin:$PATH"
+          bash scripts/apple-inputs/stage-xcode.sh
+          x86sim ctl xip applesim /mnt/darwinkit/inputs/XcodeSystemResources.pkg --out "$X86SIM_APPLESIM"
+          rm -f /mnt/darwinkit/inputs/XcodeSystemResources.pkg
+          x86sim runtime fetch "$IOS_BUILD"
+
+      - name: Run smoothness profile for Arm A (and Arm B if provided)
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/smoothness-out"
+          mkdir -p "$OUT_DIR"
+
+          run_arm() {
+            local slot=$1 label=$2
+            local arm_dir="/mnt/darwinkit/arms/$slot"
+            local root="$arm_dir/squashfs-root"
+            local lvp
+            lvp=$(find "$root" -name 'libvulkan_lvp.so' -type f | head -n 1 || true)
+            if [[ -n "$lvp" ]]; then
+              sudo mkdir -p /etc/vulkan/icd.d
+              printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"1.4.304"}}\n' "$lvp" | sudo tee /etc/vulkan/icd.d/lvp_icd.darwinkit.json >/dev/null
+            fi
+            # Isolate per-arm data & cache (sharing immutable runtimes/ and applesim/)
+            local arm_data="/mnt/darwinkit/data-$slot"
+            local arm_cache="/mnt/darwinkit/cache-$slot"
+            rm -rf "$arm_data" "$arm_cache" && mkdir -p "$arm_data" "$arm_cache"
+            ln -sfn "$X86SIM_SHARED_DATA/runtimes" "$arm_data/runtimes"
+            ln -sfn "$X86SIM_APPLESIM" "$arm_data/applesim"
+            env \
+              X86SIM_DATA="$arm_data" \
+              X86SIM_CACHE="$arm_cache" \
+              X86SIM_BIN="$arm_dir/bin/x86sim" \
+              PATH="$arm_dir/bin:$PATH" \
+              python3 scripts/bench-sim-smoothness.py \
+                --arm-label "$label" \
+                --dev "smooth-$slot" \
+                --ios-build "$IOS_BUILD" \
+                --secs "$BENCH_SECS" \
+                --out "$OUT_DIR/$slot.json"
+          }
+
+          run_arm arm_a "$ARM_A"
+          if [[ -n "$ARM_B" ]]; then
+            run_arm arm_b "$ARM_B"
+          fi
+
+          python3 - "$OUT_DIR" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          a = json.loads((d / "arm_a.json").read_text())
+          b_path = d / "arm_b.json"
+          b = json.loads(b_path.read_text()) if b_path.is_file() else None
+
+          def row(name, va, vb=None):
+              if b is None:
+                  return f"| {name} | `{va}` |"
+              return f"| {name} | `{va}` | `{vb}` |"
+
+          print(f"## Smoothness Benchmark ({a['cpu']['model']}, {a['cpu']['logical_cpus']} vCPU)\n")
+          if b is None:
+              print(f"| Metric | Arm A (`{a['arm']}`) |\n|---|---|")
+          else:
+              print(f"| Metric | Arm A (`{a['arm']}`) | Arm B (`{b['arm']}`) |\n|---|---|---|")
+
+          def g(obj, *keys):
+              cur = obj
+              for k in keys:
+                  cur = cur.get(k, {}) if isinstance(cur, dict) else None
+              return cur
+
+          metrics = [
+              ("Cold boot home (s)", ("cold_boot_1x", "wait_home_s")),
+              ("Cold boot peak Anon (MB)", ("cold_boot_1x", "peak_anon_mb")),
+              ("Warm boot fast home (s)", ("warm_boot_fast", "wait_home_s")),
+              ("Idle host CPU (%)", ("idle_cpu_1x", "host_busy_pct_of_all_cores")),
+              ("Touch-to-frame p50 / p95 (ms)", ("touch_to_frame_1x", "p50_ms")),
+              ("Settings launch (s)", ("settings_and_keyboard_1x", "launch_s")),
+              ("Settings/kbd max stall (ms)", ("settings_and_keyboard_1x", "frame_stats", "max_stall_ms")),
+              ("1x active FPS (simfb_hz)", ("cadence_1x", "simfb_hz")),
+              ("1x p50 / p95 / p99 (ms)", ("cadence_1x", "p99_ms")),
+              ("1x max stall (ms)", ("cadence_1x", "max_stall_ms")),
+              ("1x hitches >100ms / >250ms", ("cadence_1x", "hitches_gt_100ms")),
+              ("fast (2x) active FPS (simfb_hz)", ("cadence_fast", "simfb_hz")),
+              ("fast (2x) p50 / p95 / p99 (ms)", ("cadence_fast", "p99_ms")),
+              ("fast (2x) max stall (ms)", ("cadence_fast", "max_stall_ms")),
+              ("fast (2x) hitches >100ms / >250ms", ("cadence_fast", "hitches_gt_100ms")),
+          ]
+          for label, path in metrics:
+              va = g(a, *path)
+              vb = g(b, *path) if b else None
+              if label.startswith("Touch-to-frame"):
+                  va = f"{g(a,'touch_to_frame_1x','p50_ms')} / {g(a,'touch_to_frame_1x','p95_ms')}"
+                  if b: vb = f"{g(b,'touch_to_frame_1x','p50_ms')} / {g(b,'touch_to_frame_1x','p95_ms')}"
+              elif label == "1x p50 / p95 / p99 (ms)":
+                  va = f"{g(a,'cadence_1x','p50_ms')} / {g(a,'cadence_1x','p95_ms')} / {g(a,'cadence_1x','p99_ms')}"
+                  if b: vb = f"{g(b,'cadence_1x','p50_ms')} / {g(b,'cadence_1x','p95_ms')} / {g(b,'cadence_1x','p99_ms')}"
+              elif label == "fast (2x) p50 / p95 / p99 (ms)":
+                  va = f"{g(a,'cadence_fast','p50_ms')} / {g(a,'cadence_fast','p95_ms')} / {g(a,'cadence_fast','p99_ms')}"
+                  if b: vb = f"{g(b,'cadence_fast','p50_ms')} / {g(b,'cadence_fast','p95_ms')} / {g(b,'cadence_fast','p99_ms')}"
+              elif label.endswith(">100ms / >250ms"):
+                  k = "cadence_1x" if label.startswith("1x") else "cadence_fast"
+                  va = f"{g(a,k,'hitches_gt_100ms')} / {g(a,k,'hitches_gt_250ms')}"
+                  if b: vb = f"{g(b,k,'hitches_gt_100ms')} / {g(b,k,'hitches_gt_250ms')}"
+              print(row(label, va, vb))
+          PY
+
+      - name: Restore userns & scrub Apple inputs
+        if: always()
+        run: |
+          if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
+          bash scripts/apple-inputs/cleanup.sh
+          rm -rf /mnt/darwinkit/arms /mnt/darwinkit/data-arm_a /mnt/darwinkit/data-arm_b /mnt/darwinkit/cache-arm_a /mnt/darwinkit/cache-arm_b
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoothness-benchmark-results
+          path: ${{ runner.temp }}/smoothness-out
+          if-no-files-found: warn
+          retention-days: 14
