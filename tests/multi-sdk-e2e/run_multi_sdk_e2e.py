@@ -519,6 +519,8 @@ struct MultiSDKAppMain {
             exit(2)
         }
         print("MULTISDK_ALL_PASS")
+        fflush(stdout)
+        sleep(2)
     }
 }
 """,
@@ -680,17 +682,35 @@ host:
             mock_srv.shutdown()
 
         if args.run_sim:
-            print("== 6. Executing MultiSDKApp inside booted x86sim iOS Simulator", flush=True)
-            spawn_cmd = [args.x86sim]
+            print("== 6. Installing & launching MultiSDKApp.app inside booted x86sim iOS Simulator", flush=True)
+            sim_base = [args.x86sim]
             if args.phone:
-                spawn_cmd += ["--phone", args.phone]
-            spawn_cmd += ["spawn", str(built_exec)]
-            spawn_res = subprocess.run(spawn_cmd, text=True, capture_output=True, timeout=60, check=True)
-            print(spawn_res.stdout, flush=True)
-            if spawn_res.stderr:
-                print(spawn_res.stderr, file=sys.stderr, flush=True)
-            assert "MULTISDK_ALL_PASS" in spawn_res.stdout, f"MultiSDKApp failed on x86sim:\n{spawn_res.stdout}\n{spawn_res.stderr}"
-            print("MultiSDKApp executed cleanly on x86sim with all 5 SDK integrations passing!", flush=True)
+                sim_base += ["--phone", args.phone]
+            install_res = subprocess.run(
+                sim_base + ["install", str(built_app)],
+                text=True,
+                capture_output=True,
+                timeout=120,
+            )
+            print(install_res.stdout, flush=True)
+            if install_res.stderr:
+                print(install_res.stderr, file=sys.stderr, flush=True)
+            assert install_res.returncode == 0, f"x86sim install failed (rc={install_res.returncode})"
+
+            launch_res = subprocess.run(
+                sim_base + ["launch", "--console", "--console-secs", "15", "com.darwinkit.e2e.multisdk"],
+                text=True,
+                capture_output=True,
+                timeout=60,
+            )
+            print(launch_res.stdout, flush=True)
+            if launch_res.stderr:
+                print(launch_res.stderr, file=sys.stderr, flush=True)
+            assert launch_res.returncode == 0, f"x86sim launch failed (rc={launch_res.returncode})"
+            assert "MULTISDK_ALL_PASS" in launch_res.stdout, (
+                f"MultiSDKApp failed on x86sim:\nSTDOUT:\n{launch_res.stdout}\nSTDERR:\n{launch_res.stderr}"
+            )
+            print("MultiSDKApp installed & executed cleanly on x86sim with all 5 SDK integrations passing!", flush=True)
 
     print("MULTI-SDK E2E QUALIFICATION PASSED 100%", flush=True)
     return 0
