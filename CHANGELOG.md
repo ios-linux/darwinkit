@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.1.6 — Direct `hv_netvsc` TCP Windows/WSL2 GPU data plane + zero-`mmap` buffer pools: 60 FPS median (`16.57 ms` p50) & sub-30s cold boot (PR #53)
+
+- **Three official zero-auth dual-OS assets** built strictly on free GitHub-hosted `ubuntu-24.04` + `windows-2025` runners (release build [49907061361](https://github.com/ios-linux/darwinkit/actions/runs/49907061361)) under one unified `SHA256SUMS`:
+  - **Linux AppImage:** `darwinkit-1.1.6-x86_64.AppImage` (SHA-256 `d74484e2c8f320a76232b08ab99f2dd69e46f3026f2fd04b502b5066bbbe0488`) — upgrades the WSL2 GPU `stdio-bridge` bulk data plane over a token-authenticated (256-bit `/dev/urandom`, constant-time compare) direct `hv_netvsc` TCP socket (eliminating WSL2's `90.6%` CPU `Relay` pipe bottleneck with automatic synchronized `stdio` fallback) and adds bounded 4 KiB–8 MiB reusable `BufPool` buffers (`-53%` Linux `mtlvk` CPU) plus a bounded thread-local `EV_BUF_DATA` readback scratch buffer
+  - **Windows portable bundle:** `darwinkit-1.1.6-windows-x86_64.zip` (SHA-256 `e0ab16f4f4c5a0638e18cd1e485405b78d2cbf2989fec27cac1c4490e85d7632`) — upgrades `mtlvk.exe wsl-serve` to outbound direct `hv_netvsc` TCP (zero Windows Firewall popups, 2s aggregate connect budget, `TCP_NODELAY`, 4 MiB socket buffers, `BufPool` recycling, synchronized `stdio` fallback via `DARWINKIT_BRIDGE_TRANSPORT=stdio`) and forwards `SIMFB_HZ` & `DARWINKIT_BRIDGE_TRANSPORT` from `x86sim.exe`
+  - **Windows on-demand simulator runtime:** `darwinkit-simrootfs-1.1.6-x86_64.tar.zst` (SHA-256 `067da76f8db1e225042c146d0b8afb54e29696cbb75486a1d9f4384350809695`) — embeds the `v1.1.6` AppImage and unified Linux 6.12+ bzImage
+- **Windows 11 RTX 2050 paired A/B smoothness gains (`local-rtx-dev`, 16 unpinned Ryzen 7 7435HS vCPUs, zero-config):**
+  - **Cold boot to Home:** `33.53s → 29.90s` (`-10.8%` vs `v1.1.5`, `-22.3%` vs `v1.1.4`)
+  - **60s `1x` Home swipe cadence (`bench-windows-simfb.py`):** `1,669 → 2,818` frames (`+68.8%` vs `v1.1.5`, `+108.9%` vs `v1.1.4`), `simfb_hz 27.63 → 46.64 Hz` (`51.42 Hz` warm 15s), `active_hz 29.80 → 52.80 Hz` (`+77.2%`; up to `54.82 Hz`), **p50 `33.07 → 16.57 ms` (exact 60.35 FPS median — 2.00× faster frame pacing!)**, p95 `41.39 → 33.12 ms` (`-20.0%`), **`Relay` CPU `90.6% → 0.0%`**, Linux `mtlvk` CPU `45.6% → 22.0%` (`-51.8%`), `0` faults
+  - **Settings interactive flow:** `active_hz 41.99 → 51.86 Hz` (`+23.5%`), p50 `24.90 → 18.74 ms`
+  - **3-minute (180s) uninterrupted interactive stability torture + live Web Hub WebSocket:** `15` cycles (`376` ops, `0` errors), `4,022 → 5,615` frames (`+39.6%`), `active_hz 36.08 → 48.13 Hz`, p50 `24.96 → 18.65 ms`, p95 `62.15 → 49.96 ms`, p99 `560.27 → 433.15 ms`, **`max_stall_ms 3,371 → 1,841 ms` (`-45.4%`)**; live Web Hub WS delivered **`5,587` frames (`99.5%` of all simulator frames, `30.97 FPS` overall `+35.1%`, `0` disconnects)**
+  - **Fallback & lifecycle checks:** Synchronized `DARWINKIT_BRIDGE_TRANSPORT=stdio` fallback verified (`34.18 Hz` active, `p50 28.88 ms`, `0` faults, clean `29s` automatic `mtlvk.exe` idle-exit to `0` processes); vendor-agnostic CPU Lavapipe fallback (`DARWINKIT_HOST_MTLVK_EXE=0`) verified (`29.81 Hz` active, `0` host `mtlvk.exe`, `0` faults)
+- **Pins & docs:** `actions/setup-toolchain`, `actions/notarize-macos`, `actions/symbols`, `scripts/install.ps1`, `packaging/{winget,scoop}`, reusable workflows, skills, `MIGRATION.md`, and docs move to `@v1.1.6`.
+
 ## v1.1.5 — Windows/WSL2 hardware GPU 60 FPS pipeline, rebuilt `metalhostd` + `libvkmtl.dylib`, & `#47`/`#48`/`#50`/`#51`/`#52` fixes (PR #49)
 
 - **Three official zero-auth dual-OS assets** built strictly on free GitHub-hosted `ubuntu-24.04` + `windows-2025` runners (release build [49855111166](https://github.com/ios-linux/darwinkit/actions/runs/49855111166)) under one unified `SHA256SUMS`:
