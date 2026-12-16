@@ -109,6 +109,18 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 fn u64_at(b: &[u8], o: usize) -> u64 {
     u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
 }
+/// Atomic acquire load from a naturally aligned header word in shared mmap (prevents LLVM CSE from
+/// eliding torn-frame seqlock re-checks on concurrently mutated `simfb` memory, darwinkit#35).
+fn atomic_u32_acq(b: &[u8], o: usize) -> u32 {
+    debug_assert!(o % 4 == 0 && o + 4 <= b.len());
+    // SAFETY: `b` is a page-aligned mmap and `o` is a 4-byte-aligned header offset within bounds.
+    unsafe { (*(b.as_ptr().add(o) as *const std::sync::atomic::AtomicU32)).load(std::sync::atomic::Ordering::Acquire) }
+}
+fn atomic_u64_acq(b: &[u8], o: usize) -> u64 {
+    debug_assert!(o % 8 == 0 && o + 8 <= b.len());
+    // SAFETY: `b` is a page-aligned mmap and `o` is an 8-byte-aligned header offset within bounds.
+    unsafe { (*(b.as_ptr().add(o) as *const std::sync::atomic::AtomicU64)).load(std::sync::atomic::Ordering::Acquire) }
+}
 
 impl Ring {
     pub fn new(path: &Path) -> Ring {
@@ -218,15 +230,15 @@ impl Ring {
         let nslots = u32_at(mm, 8) as usize;
         let slot_bytes = u32_at(mm, 12) as usize;
         for _ in 0..4 {
-            let seq = u64_at(mm, 32);
-            let latest = u32_at(mm, 40) as usize;
+            let seq = atomic_u64_acq(mm, 32);
+            let latest = atomic_u32_acq(mm, 40) as usize;
             if seq == 0 || latest >= nslots {
                 return None;
             }
             let o = 64 + 32 * latest;
-            let sseq = u64_at(mm, o);
-            let t_ns = u64_at(mm, o + 8);
-            let (w, h, stride) = (u32_at(mm, o + 16), u32_at(mm, o + 20), u32_at(mm, o + 24));
+            let sseq = atomic_u64_acq(mm, o);
+            let t_ns = atomic_u64_acq(mm, o + 8);
+            let (w, h, stride) = (atomic_u32_acq(mm, o + 16), atomic_u32_acq(mm, o + 20), atomic_u32_acq(mm, o + 24));
             if sseq == 0 || (stride as usize) * (h as usize) > slot_bytes {
                 continue;
             }
@@ -236,7 +248,8 @@ impl Ring {
                 return None;
             }
             let bgra = mm[base..end].to_vec();
-            if u64_at(mm, o) == sseq {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+            if atomic_u64_acq(mm, o) == sseq {
                 return Some(Frame { w, h, stride, seq: sseq, t_ns, bgra });
             }
         }
@@ -255,23 +268,24 @@ impl Ring {
         if &mm[..4] != b"SFBR" {
             return None;
         }
-        let nslots = u32_at(mm, 8) as usize;
-        let slot_bytes = u32_at(mm, 12) as usize;
-        let latest = u32_at(mm, 40) as usize;
-        if u64_at(mm, 32) == 0 || latest >= nslots {
+        let nslots = atomic_u32_acq(mm, 8) as usize;
+        let slot_bytes = atomic_u32_acq(mm, 12) as usize;
+        let latest = atomic_u32_acq(mm, 40) as usize;
+        if atomic_u64_acq(mm, 32) == 0 || latest >= nslots {
             return None;
         }
         let o = 64 + 32 * latest;
-        let sseq = u64_at(mm, o);
-        let (w, h, stride) = (u32_at(mm, o + 16), u32_at(mm, o + 20), u32_at(mm, o + 24));
+        let sseq = atomic_u64_acq(mm, o);
+        let (w, h, stride) = (atomic_u32_acq(mm, o + 16), atomic_u32_acq(mm, o + 20), atomic_u32_acq(mm, o + 24));
         let base = HDR + latest * slot_bytes;
         let end = base + stride as usize * h as usize;
         if sseq == 0 || (stride as usize) * (h as usize) > slot_bytes || end > mm.len() || (stride as usize) < w as usize * 4 {
             return None;
         }
-        let fr = Frame { w, h, stride, seq: sseq, t_ns: u64_at(mm, o + 8), bgra: Vec::new() };
+        let fr = Frame { w, h, stride, seq: sseq, t_ns: atomic_u64_acq(mm, o + 8), bgra: Vec::new() };
         let r = f(&fr, &mm[base..end]);
-        (u64_at(mm, o) == sseq).then_some(r)
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        (atomic_u64_acq(mm, o) == sseq).then_some(r)
     }
 
     /// Blocks until seq differs from `seq`, the ring is recreated, or `timeout` passes.

@@ -171,7 +171,9 @@ static inline uint8_t* ind_touch(struct ind_touch_state* st, const double* p, co
 		else if ((1u << type) & 0x14) { mask |= 3; touching = 0; }      // mouse up
 		else if ((1u << type) & 0xc0) { mask |= 4; touching = 1; }      // dragged
 	}
-	if (!(mask & 0x802) && ns - st->last_ns <= 15999999) { free(m); return NULL; }
+	// Drop only sub-4ms duplicate drag bursts rather than 16ms (which silently dropped up to 50% of
+	// 60-120 Hz swipe/pinch/Web Hub moves; darwinkit#34).
+	if (!(mask & 0x802) && ns - st->last_ns <= 3999999) { free(m); return NULL; }
 	// payload 0, the hand
 	ind_u32(m, 0x20, IND_T_DIGITIZER);
 	ind_u64(m, 0x24, ns);

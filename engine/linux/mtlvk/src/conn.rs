@@ -36,9 +36,117 @@ use std::os::unix::net::UnixStream;
 use std::ptr::NonNull;
 #[cfg(windows)]
 pub struct OwnedFd;
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 
 type Res<T> = Result<T, String>;
+
+/// Cross-connection memoization cache for `RPS_NEW` analysis (`RpsMeta` + `ElisionPsoInfo`),
+/// eliminating 2x-3x redundant uncached `translator.compile_render_pipeline()` calls per pipeline
+/// across warm boots and sibling processes (`SpringBoard`, `backboardd`, apps).
+#[derive(Clone)]
+struct CachedRpsAnalysis {
+    meta: RpsMeta,
+    elision: Option<ElisionPsoInfo>,
+}
+
+type RpsCacheKey = (metal2vulkan::cache::PipelineKey, Arc<str>, bool);
+const RPS_ANALYSIS_CACHE_CAP: usize = 4096;
+
+fn rps_analysis_cache() -> &'static Mutex<HashMap<RpsCacheKey, CachedRpsAnalysis>> {
+    static CACHE: OnceLock<Mutex<HashMap<RpsCacheKey, CachedRpsAnalysis>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+enum PrecompileJob {
+    Render(RenderPipelineState),
+    Compute(ComputePipelineState),
+}
+
+struct PrecompileWorker {
+    tx: Option<mpsc::SyncSender<PrecompileJob>>,
+    join: Option<std::thread::JoinHandle<()>>,
+    stopped: bool,
+}
+
+fn precompile_worker() -> &'static Mutex<PrecompileWorker> {
+    static WORKER: OnceLock<Mutex<PrecompileWorker>> = OnceLock::new();
+    WORKER.get_or_init(|| {
+        Mutex::new(PrecompileWorker {
+            tx: None,
+            join: None,
+            stopped: false,
+        })
+    })
+}
+
+/// Low-priority background worker that calls `finish_pipeline()` right after `RPS_NEW`/`CPS_NEW`
+/// so Lavapipe's LLVM NIR->x86 JIT overlaps with UIKit/XPC setup instead of stalling first-draw
+/// inside `cb_commit`. Controlled by `MTLVK_ASYNC_PRECOMPILE` (default ON; `0` disables).
+fn enqueue_pipeline_precompile(job: PrecompileJob) {
+    let mut guard = match precompile_worker().lock() {
+        Ok(g) => g,
+        Err(_) => return,
+    };
+    if guard.stopped {
+        return;
+    }
+    if guard.tx.is_none() {
+        if std::env::var("MTLVK_ASYNC_PRECOMPILE").ok().as_deref() == Some("0") {
+            guard.stopped = true;
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel::<PrecompileJob>(64);
+        match std::thread::Builder::new()
+            .name("mtlvk-precompile".into())
+            .spawn(move || {
+                #[cfg(unix)]
+                unsafe {
+                    // Nice +10 so background LLVM JIT never steals CPU from active frames.
+                    let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+                    libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+                }
+                while let Ok(j) = rx.recv() {
+                    match j {
+                        PrecompileJob::Render(p) => {
+                            let _ = p.finish_pipeline();
+                        }
+                        PrecompileJob::Compute(p) => {
+                            let _ = p.finish_pipeline();
+                        }
+                    }
+                }
+            }) {
+            Ok(join) => {
+                guard.tx = Some(tx);
+                guard.join = Some(join);
+            }
+            Err(_) => {
+                guard.stopped = true;
+                return;
+            }
+        }
+    }
+    if let Some(tx) = guard.tx.as_ref() {
+        let _ = tx.try_send(job);
+    }
+}
+
+/// Closes the precompile queue and joins the worker so queued pipeline handles cannot keep
+/// `DeviceCore` alive past shutdown (ensuring `VkPipelineCache` flushes cleanly on exit).
+#[allow(dead_code)]
+pub(crate) fn shutdown_pipeline_precompile() {
+    let join = {
+        let Ok(mut guard) = precompile_worker().lock() else {
+            return;
+        };
+        guard.stopped = true;
+        guard.tx.take();
+        guard.join.take()
+    };
+    if let Some(handle) = join {
+        let _ = handle.join();
+    }
+}
 
 /// Fast multiplicative hasher for `u64` object IDs (`IdMap`).
 ///
@@ -1429,11 +1537,10 @@ fn is_unit_or_zero_8(b: &[u8]) -> bool {
 /// Returns `(may_write_texture, may_write_any_slot)` from post-lowering
 /// `CompiledPipeline::interface()`. Avoids pre-lowering AIR `slot_writes()` false positives on
 /// unused `device` buffer arguments in `default.metallib` ubershaders while remaining fail-closed.
-fn rps_interface_write_flags(
-    desc: &RenderPipelineDescriptor,
-    translator: &metal2vulkan::device::Device,
+fn rps_interface_write_flags_from_compiled(
+    compiled: Option<&metal2vulkan::pipeline::RenderPipeline>,
 ) -> (bool, bool) {
-    let Ok(rp) = translator.compile_render_pipeline(desc, &Budget::default()) else {
+    let Some(rp) = compiled else {
         return (true, true);
     };
     let iface = &rp.interface;
@@ -1465,6 +1572,15 @@ fn rps_interface_write_flags(
         }
     }
     (may_write_tex, may_write_any)
+}
+
+#[allow(dead_code)]
+fn rps_interface_write_flags(
+    desc: &RenderPipelineDescriptor,
+    translator: &metal2vulkan::device::Device,
+) -> (bool, bool) {
+    let compiled = translator.compile_render_pipeline(desc, &Budget::default()).ok();
+    rps_interface_write_flags_from_compiled(compiled.as_ref())
 }
 
 /// Runtime guard verifying QuartzCore's fragment `uniforms` (`Buffer[1]`, 384B) are in pure SDR
@@ -1690,7 +1806,7 @@ fn classify_skia_pixel_quad(desc: &RenderPipelineDescriptor) -> Result<SkiaPixel
 /// draw #0 full-target opaque solid/AA fills directly into `LoadAction::Clear`.
 fn verify_skia_solid_quad_rps(
     desc: &RenderPipelineDescriptor,
-    translator: &metal2vulkan::device::Device,
+    compiled: Result<&metal2vulkan::pipeline::RenderPipeline, &str>,
     blend: RpsBlendKind,
     sq: SkiaPixelQuadLayout,
 ) -> Result<SkiaSolidLayout, String> {
@@ -1719,9 +1835,7 @@ fn verify_skia_solid_quad_rps(
         ));
     }
 
-    let rp = translator
-        .compile_render_pipeline(desc, &Budget::default())
-        .map_err(|e| format!("compile_render_pipeline failed: {e}"))?;
+    let rp = compiled.map_err(|e| format!("compile_render_pipeline failed: {e}"))?;
     let iface = &rp.interface;
     if iface.reads_unbound_resources
         || iface.writes_unbound_resources
@@ -3784,7 +3898,7 @@ fn verify_fixed_lpf_spirv_tex1(
 /// post-DCE SPIR-V 1.5 SSA dataflow proof. Returns `(QuadFastKind, frag_buf2_used, opaque_only_sample)`.
 fn verify_fixed_lpf_quad_rps(
     desc: &RenderPipelineDescriptor,
-    translator: &metal2vulkan::device::Device,
+    compiled: Result<&metal2vulkan::pipeline::RenderPipeline, &str>,
     blend: RpsBlendKind,
 ) -> Result<(QuadFastKind, bool, bool), String> {
     if !matches!(blend, RpsBlendKind::OpaqueOverwrite | RpsBlendKind::PremulSrcOver) {
@@ -3811,9 +3925,7 @@ fn verify_fixed_lpf_quad_rps(
     check_attr(0, VertexFormat::Float4, 0)?;
     check_attr(3, VertexFormat::Half4, 32)?;
 
-    let rp = translator
-        .compile_render_pipeline(desc, &Budget::default())
-        .map_err(|e| format!("compile_render_pipeline failed: {e}"))?;
+    let rp = compiled.map_err(|e| format!("compile_render_pipeline failed: {e}"))?;
     let iface = &rp.interface;
     if iface.reads_unbound_resources
         || iface.writes_unbound_resources
@@ -3931,7 +4043,7 @@ fn verify_fixed_lpf_quad_rps(
 fn verify_quad_rps_reflection(
     kind: QuadFastKind,
     desc: &RenderPipelineDescriptor,
-    translator: &metal2vulkan::device::Device,
+    compiled: Result<&metal2vulkan::pipeline::RenderPipeline, &str>,
 ) -> Result<(QuadFragBufCheck, bool), String> {
     if let Some(vd) = &desc.vertex_descriptor {
         if let Some(l1) = vd.layouts.get(&1) {
@@ -4009,9 +4121,7 @@ fn verify_quad_rps_reflection(
     }
 
     // Compile once to obtain the post-lowering compiler-proven live slot table and byte windows.
-    let rp = translator
-        .compile_render_pipeline(desc, &Budget::default())
-        .map_err(|e| format!("compile_render_pipeline failed: {e}"))?;
+    let rp = compiled.map_err(|e| format!("compile_render_pipeline failed: {e}"))?;
     let iface = &rp.interface;
     if iface.reads_unbound_resources
         || iface.writes_unbound_resources
@@ -4994,13 +5104,13 @@ impl Hash128 {
 
 fn build_elision_pso_info(
     desc: &RenderPipelineDescriptor,
-    translator: &metal2vulkan::device::Device,
+    compiled: Option<&metal2vulkan::pipeline::RenderPipeline>,
     pso_gen: u64,
 ) -> Option<ElisionPsoInfo> {
     if desc.fragment.is_none() {
         return None;
     }
-    let rp = translator.compile_render_pipeline(desc, &Budget::default()).ok()?;
+    let rp = compiled?;
     let iface = &rp.interface;
     if iface.reads_unbound_resources
         || iface.writes_unbound_resources
@@ -5664,6 +5774,8 @@ impl Drop for State {
             diag.report(self.conn, true);
         }
         self.objs.clear();
+        self.proxies.clear();
+        self.shared_vram.clear();
         self.idx.clear();
     }
 }
@@ -6653,8 +6765,12 @@ impl State {
                         && !has_children
                         && !was_helper_written
                         && !was_backing_buf
+                        && self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0
                     {
-                        if let (Some(Obj::Tex(tex)), Some((Kind::TexPrivate | Kind::TexShared, bytes))) = (removed_obj, removed_kind) {
+                        // TexPrivate is already pooled safely by metal2vulkan-runtime's retirement-gated
+                        // device-wide TexturePool; only pool TexShared here when zero GPU CBs are in-flight
+                        // so recycled textures can never race with active draws (darwinkit#32).
+                        if let (Some(Obj::Tex(tex)), Some((Kind::TexShared, bytes))) = (removed_obj, removed_kind) {
                             if let Some(key) = TexPoolKey::from_desc(tex.descriptor()) {
                                 self.tex_pool_park(key, tex, held.take(), bytes);
                             }
@@ -6762,6 +6878,40 @@ impl State {
                         let n = (len as usize).min(data.len()).min((b.length() - off) as usize);
                         // SAFETY: n bytes inside the buffer's contents.
                         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), c.as_ptr().add(off as usize), n) };
+                    }
+                    // On Windows (caps = 0 / copied buffers), BUF_WRITE updates backing buffer bytes
+                    // after tex_new_buf created VRAM proxy textures. Re-seed any proxy texture backed
+                    // by this buffer so LoadAction::Load / shader reads never see stale zeros (darwinkit#32).
+                    let proxies_for_buf: Vec<(u64, Texture, Buffer, u64, u64, [u32; 3])> = self
+                        .proxies
+                        .iter()
+                        .filter_map(|(&tid, p)| {
+                            if self.sync.backing_buf(tid) != Some(id) {
+                                return None;
+                            }
+                            let t = self.tex(tid).ok()?.clone();
+                            let size = {
+                                let d = t.descriptor();
+                                [d.width, d.height, 1]
+                            };
+                            Some((tid, t, p.buf.clone(), p.offset, p.bpr, size))
+                        })
+                        .collect();
+                    for (tid, t, pbuf, poff, pbpr, size) in proxies_for_buf {
+                        let layout = BufferLayout {
+                            offset: poff,
+                            bytes_per_row: pbpr,
+                            bytes_per_image: pbpr.saturating_mul(size[1] as u64),
+                        };
+                        let key = self.proxy_keys.get(&tid).copied();
+                        if let Err(e) = self.helper_blit_async(Some(id), pbpr.saturating_mul(size[1] as u64), |e| {
+                            e.copy_from_buffer(&pbuf, layout, size, &t, place(0, 0, [0; 3]))
+                        }) {
+                            eprintln!("mtlvk: BUF_WRITE proxy re-seed {tid:#x}: {e}");
+                        } else {
+                            self.note_helper_tex_write(tid, key, None);
+                            self.tex_gen_state.borrow_mut().bump(tid);
+                        }
                     }
                 }
                 None
@@ -7012,6 +7162,9 @@ impl State {
             let b = own_buffer(&self.device, length)?;
             self.objs.insert(id, Obj::Buf(b));
             self.kinds.insert(id, (if is_private { Kind::BufOwn } else { Kind::BufCopy }, length));
+            if !is_private {
+                self.buf_keys.insert(id, (0, id, 0));
+            }
             return Ok(!is_private);
         }
         #[cfg(unix)]
@@ -7219,6 +7372,7 @@ impl State {
         desc.stage_input = stage_input;
         let t0 = std::time::Instant::now();
         let p = self.device.new_compute_pipeline_state(&desc, sampler_ids).map_err(err("new_compute_pipeline_state"))?;
+        enqueue_pipeline_precompile(PrecompileJob::Compute(p.clone()));
         let r = (p.thread_execution_width(), p.max_total_threads_per_threadgroup(), p.static_threadgroup_memory_length());
         if self.log {
             eprintln!("mtlvk: compute pipeline {id:#x}: width {} max {} static tg {} ({:.1} ms)", r.0, r.1, r.2, t0.elapsed().as_secs_f64() * 1e3);
@@ -7516,7 +7670,7 @@ impl State {
                             }
                         }
                         let layout = BufferLayout { offset, bytes_per_row: bpr, bytes_per_image: bpr * h as u64 };
-                        s.helper_blit_async(has_mirror.then_some(buf), bpr.saturating_mul(h as u64), |e| {
+                        s.helper_blit_async(Some(buf), bpr.saturating_mul(h as u64), |e| {
                             e.copy_from_buffer(&b, layout, [w, h, 1], &v, place(0, 0, [0; 3]))
                         })?;
                         s.note_helper_tex_write(id, key, None);
@@ -7778,140 +7932,184 @@ impl State {
         if r.short {
             return Err("truncated RPS_NEW".into());
         }
-        let mut meta = classify_rps_meta(&desc, &names);
-        (meta.may_write_texture, meta.may_write_any_slot) =
-            rps_interface_write_flags(&desc, self.device.translator());
-        if meta.quad_kind != QuadFastKind::None {
-            match verify_quad_rps_reflection(meta.quad_kind, &desc, self.device.translator()) {
-                Ok((frag_buf1, frag_buf2_used)) => {
-                    meta.frag_buf1 = frag_buf1;
-                    meta.frag_buf2_used = frag_buf2_used;
-                    meta.vfx_pos_stride48 = true;
-                    eprintln!(
-                        "mtlvk: quad_fast verified conn{} pso={:#x} ({names}): frag_buf1={frag_buf1:?} frag_buf2_used={frag_buf2_used} may_write_tex={}",
-                        self.conn, id, meta.may_write_texture
-                    );
-                }
-                Err(reason) => {
-                    eprintln!(
-                        "mtlvk: quad_fast reflection rejected conn{} pso={:#x} ({names}): {reason}",
-                        self.conn, id
-                    );
-                    meta.quad_kind = QuadFastKind::None;
-                }
-            }
+        let cache_key: RpsCacheKey = (
+            self.device.translator().queried_render_descriptor_key(&desc),
+            names.clone(),
+            KNOBS.elide_unchanged_subpass,
+        );
+        let cached_analysis = rps_analysis_cache()
+            .lock()
+            .unwrap()
+            .get(&cache_key)
+            .cloned();
+        let (mut meta, cached_elision, compiled_once) = if let Some(hit) = cached_analysis {
+            (hit.meta, hit.elision, None)
         } else {
-            if meta.single_color_only {
-                meta.vfx_pos_stride48 = verify_vfx_vertex_bounds_reflection(&names, &desc);
-            }
-            if meta.single_color_only
-                && !meta.may_write_texture
-                && &*names == "fixed_vert_lpf_spc/fixed_frag_lpf_cpf"
-            {
-                static FIXED_LPF_LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                match verify_fixed_lpf_quad_rps(&desc, self.device.translator(), meta.blend) {
-                    Ok((qk, frag_buf2_used, opaque_only_sample)) => {
-                        meta.quad_kind = qk;
-                        meta.frag_buf1 = QuadFragBufCheck::Unused;
+            let compiled_res = self.device.translator().compile_render_pipeline(&desc, &Budget::default());
+            let compiled_ref = compiled_res.as_ref().map_err(|e| e.to_string());
+            let mut meta = classify_rps_meta(&desc, &names);
+            (meta.may_write_texture, meta.may_write_any_slot) =
+                rps_interface_write_flags_from_compiled(compiled_ref.as_ref().ok().copied());
+            if meta.quad_kind != QuadFastKind::None {
+                match verify_quad_rps_reflection(
+                    meta.quad_kind,
+                    &desc,
+                    compiled_ref.as_ref().copied().map_err(|s| s.as_str()),
+                ) {
+                    Ok((frag_buf1, frag_buf2_used)) => {
+                        meta.frag_buf1 = frag_buf1;
                         meta.frag_buf2_used = frag_buf2_used;
                         meta.vfx_pos_stride48 = true;
-                        meta.uv_matrix_is_float4 = true;
-                        meta.opaque_only_sample = opaque_only_sample;
-                        if FIXED_LPF_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 32 {
-                            eprintln!(
-                                "mtlvk: fixed_lpf quad_fast verified conn{} pso={:#x} ({names}): kind={qk:?} blend={:?} frag_buf2_used={frag_buf2_used} opaque_only_sample={opaque_only_sample}",
-                                self.conn, id, meta.blend
-                            );
-                        }
+                        eprintln!(
+                            "mtlvk: quad_fast verified conn{} pso={:#x} ({names}): frag_buf1={frag_buf1:?} frag_buf2_used={frag_buf2_used} may_write_tex={}",
+                            self.conn, id, meta.may_write_texture
+                        );
                     }
                     Err(reason) => {
-                        if FIXED_LPF_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 32 {
-                            eprintln!(
-                                "mtlvk: fixed_lpf quad_fast rejected conn{} pso={:#x} ({names}): {reason}",
-                                self.conn, id
-                            );
-                        }
+                        eprintln!(
+                            "mtlvk: quad_fast reflection rejected conn{} pso={:#x} ({names}): {reason}",
+                            self.conn, id
+                        );
+                        meta.quad_kind = QuadFastKind::None;
                     }
                 }
-            }
-            if meta.single_color_only
-                && meta.quad_kind == QuadFastKind::None
-                && (!meta.preserves_opaque_alpha
-                    || (!meta.may_write_texture
-                        && matches!(
-                            meta.blend,
-                            RpsBlendKind::OpaqueOverwrite | RpsBlendKind::PremulSrcOver
-                        )
-                        && desc.vertex_descriptor.is_some()
-                        && !names.starts_with("fixed_vert_lpf_")
-                        && !names.starts_with("Vfx")))
-            {
-                match classify_skia_pixel_quad(&desc) {
-                    Ok(sq) => {
-                        if !meta.preserves_opaque_alpha {
-                            meta.skia_quad = Some(sq);
-                            let n = self.skia_quad_logs.get();
-                            if n < 4 {
-                                self.skia_quad_logs.set(n + 1);
+            } else {
+                if meta.single_color_only {
+                    meta.vfx_pos_stride48 = verify_vfx_vertex_bounds_reflection(&names, &desc);
+                }
+                if meta.single_color_only
+                    && !meta.may_write_texture
+                    && &*names == "fixed_vert_lpf_spc/fixed_frag_lpf_cpf"
+                {
+                    static FIXED_LPF_LOGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    match verify_fixed_lpf_quad_rps(
+                        &desc,
+                        compiled_ref.as_ref().copied().map_err(|s| s.as_str()),
+                        meta.blend,
+                    ) {
+                        Ok((qk, frag_buf2_used, opaque_only_sample)) => {
+                            meta.quad_kind = qk;
+                            meta.frag_buf1 = QuadFragBufCheck::Unused;
+                            meta.frag_buf2_used = frag_buf2_used;
+                            meta.vfx_pos_stride48 = true;
+                            meta.uv_matrix_is_float4 = true;
+                            meta.opaque_only_sample = opaque_only_sample;
+                            if FIXED_LPF_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 32 {
                                 eprintln!(
-                                    "mtlvk: skia_quad classified conn{} pso={:#x} ({names}): {sq:?}",
+                                    "mtlvk: fixed_lpf quad_fast verified conn{} pso={:#x} ({names}): kind={qk:?} blend={:?} frag_buf2_used={frag_buf2_used} opaque_only_sample={opaque_only_sample}",
+                                    self.conn, id, meta.blend
+                                );
+                            }
+                        }
+                        Err(reason) => {
+                            if FIXED_LPF_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 32 {
+                                eprintln!(
+                                    "mtlvk: fixed_lpf quad_fast rejected conn{} pso={:#x} ({names}): {reason}",
                                     self.conn, id
                                 );
                             }
                         }
-                        if !meta.may_write_texture
+                    }
+                }
+                if meta.single_color_only
+                    && meta.quad_kind == QuadFastKind::None
+                    && (!meta.preserves_opaque_alpha
+                        || (!meta.may_write_texture
                             && matches!(
                                 meta.blend,
                                 RpsBlendKind::OpaqueOverwrite | RpsBlendKind::PremulSrcOver
                             )
-                        {
-                            static SKIA_SOLID_LOGS: std::sync::atomic::AtomicU32 =
-                                std::sync::atomic::AtomicU32::new(0);
-                            match verify_skia_solid_quad_rps(
-                                &desc,
-                                self.device.translator(),
-                                meta.blend,
-                                sq,
-                            ) {
-                                Ok(ss) => {
-                                    meta.skia_solid = Some(ss);
-                                    if SKIA_SOLID_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                                        < 16
-                                    {
-                                        eprintln!(
-                                            "mtlvk: skia_solid verified conn{} pso={:#x} ({names}): blend={:?} {ss:?}",
-                                            self.conn, id, meta.blend
-                                        );
-                                    }
+                            && desc.vertex_descriptor.is_some()
+                            && !names.starts_with("fixed_vert_lpf_")
+                            && !names.starts_with("Vfx")))
+                {
+                    match classify_skia_pixel_quad(&desc) {
+                        Ok(sq) => {
+                            if !meta.preserves_opaque_alpha {
+                                meta.skia_quad = Some(sq);
+                                let n = self.skia_quad_logs.get();
+                                if n < 4 {
+                                    self.skia_quad_logs.set(n + 1);
+                                    eprintln!(
+                                        "mtlvk: skia_quad classified conn{} pso={:#x} ({names}): {sq:?}",
+                                        self.conn, id
+                                    );
                                 }
-                                Err(reason) => {
-                                    if SKIA_SOLID_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                                        < 16
-                                    {
-                                        eprintln!(
-                                            "mtlvk: skia_solid rejected conn{} pso={:#x} ({names}): blend={:?} {reason}",
-                                            self.conn, id, meta.blend
-                                        );
+                            }
+                            if !meta.may_write_texture
+                                && matches!(
+                                    meta.blend,
+                                    RpsBlendKind::OpaqueOverwrite | RpsBlendKind::PremulSrcOver
+                                )
+                            {
+                                static SKIA_SOLID_LOGS: std::sync::atomic::AtomicU32 =
+                                    std::sync::atomic::AtomicU32::new(0);
+                                match verify_skia_solid_quad_rps(
+                                    &desc,
+                                    compiled_ref.as_ref().copied().map_err(|s| s.as_str()),
+                                    meta.blend,
+                                    sq,
+                                ) {
+                                    Ok(ss) => {
+                                        meta.skia_solid = Some(ss);
+                                        if SKIA_SOLID_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                            < 16
+                                        {
+                                            eprintln!(
+                                                "mtlvk: skia_solid verified conn{} pso={:#x} ({names}): blend={:?} {ss:?}",
+                                                self.conn, id, meta.blend
+                                            );
+                                        }
+                                    }
+                                    Err(reason) => {
+                                        if SKIA_SOLID_LOGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                                            < 16
+                                        {
+                                            eprintln!(
+                                                "mtlvk: skia_solid rejected conn{} pso={:#x} ({names}): blend={:?} {reason}",
+                                                self.conn, id, meta.blend
+                                            );
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    Err(reason) => {
-                        if !meta.preserves_opaque_alpha {
-                            let n = self.skia_quad_logs.get();
-                            if desc.vertex_descriptor.is_some() && n < 4 {
-                                self.skia_quad_logs.set(n + 1);
-                                eprintln!(
-                                    "mtlvk: skia_quad rejected conn{} pso={:#x} ({names}): {reason}",
-                                    self.conn, id
-                                );
+                        Err(reason) => {
+                            if !meta.preserves_opaque_alpha {
+                                let n = self.skia_quad_logs.get();
+                                if desc.vertex_descriptor.is_some() && n < 4 {
+                                    self.skia_quad_logs.set(n + 1);
+                                    eprintln!(
+                                        "mtlvk: skia_quad rejected conn{} pso={:#x} ({names}): {reason}",
+                                        self.conn, id
+                                    );
+                                }
                             }
                         }
                     }
                 }
             }
-        }
+            let elision_template = if KNOBS.elide_unchanged_subpass && meta.single_color_only && !meta.may_write_texture {
+                build_elision_pso_info(&desc, compiled_ref.as_ref().ok().copied(), 0)
+            } else {
+                None
+            };
+            {
+                let mut cache = rps_analysis_cache().lock().unwrap();
+                if cache.len() >= RPS_ANALYSIS_CACHE_CAP {
+                    cache.clear();
+                }
+                cache.insert(
+                    cache_key,
+                    CachedRpsAnalysis {
+                        meta,
+                        elision: elision_template.clone(),
+                    },
+                );
+            }
+            (meta, elision_template, compiled_res.ok())
+        };
+        let _ = &compiled_once;
         meta.fixed_lpf_diag = KNOBS.quad_diag && names.starts_with("fixed_vert_lpf_");
         if KNOBS.quad_diag && (meta.quad_kind != QuadFastKind::None || meta.fixed_lpf_diag) {
             if let Some(a) = &desc.color_attachments[0] {
@@ -7995,11 +8193,11 @@ impl State {
             );
         }
         let pso_gen = self.tex_gen_state.borrow_mut().on_obj_new(id);
-        if KNOBS.elide_unchanged_subpass && meta.single_color_only && !meta.may_write_texture {
-            if let Some(ei) = build_elision_pso_info(&desc, self.device.translator(), pso_gen) {
-                self.elision_pso.insert(id, ei);
-            }
+        if let Some(mut ei) = cached_elision {
+            ei.pso_gen = pso_gen;
+            self.elision_pso.insert(id, ei);
         }
+        enqueue_pipeline_precompile(PrecompileJob::Render(p.clone()));
         self.rps_has_stencil.insert(id, desc.stencil_format.is_some());
         self.rps_has_depth.insert(id, desc.depth_format.is_some());
         self.rps_meta.insert(id, meta);
@@ -8192,6 +8390,9 @@ impl State {
         let (level, slice) = (r.u32(), r.u32());
         let (bpr, bpi, len) = (r.u64(), r.u64(), r.u64());
         let data = r.bytes(len as usize);
+        if r.short {
+            return Err("truncated TEX_REPLACE".into());
+        }
         self.set_tex_opaque_alpha(id, false);
         self.tex_gen_state.borrow_mut().bump(id);
         let backing_buf = self.sync.backing_buf(id);
@@ -8505,9 +8706,9 @@ impl State {
         dst_id: u64,
         key: PassShadowKey,
         alpha_state: TexAlphaState,
-    ) {
+    ) -> bool {
         let Ok(dst_tex) = self.tex(dst_id).cloned() else {
-            return;
+            return false;
         };
         let td = *dst_tex.descriptor();
         let reuse_pos = self
@@ -8539,7 +8740,7 @@ impl State {
             let idx = if texture_reached(sd.pixel_format, sd.usage) {
                 match take_index(IndexClass::Texture) {
                     Ok(i) => Some(i),
-                    Err(_) => return,
+                    Err(_) => return false,
                 }
             } else {
                 None
@@ -8550,13 +8751,13 @@ impl State {
                     if let Some(i) = idx {
                         release_unused_index(IndexClass::Texture, i);
                     }
-                    return;
+                    return false;
                 }
             };
             (tex, idx.map(|i| Arc::new(HeldIndex(IndexClass::Texture, i))))
         };
         let Ok(mut be) = cb.blit_command_encoder() else {
-            return;
+            return false;
         };
         let copy_res = be.copy_from_texture(
             &dst_tex,
@@ -8576,6 +8777,9 @@ impl State {
                     _index: index_guard,
                 },
             );
+            true
+        } else {
+            false
         }
     }
 
@@ -10198,7 +10402,7 @@ impl State {
     /// and keeping one Vulkan `RenderCommandEncoder` open across hazard-free same-target `Load` passes.
     #[allow(clippy::too_many_arguments)]
     fn execute_quad_fast_pass(
-        &self,
+        &mut self,
         cb: &CommandBuffer,
         cb_id: u64,
         cmds: &[(u32, &[u8])],
@@ -10675,7 +10879,14 @@ impl State {
             *rp_count += 1;
             *cb_has_gpu_work = true;
         }
+        let captured_alpha = active_pass.pass_alpha;
+        let pending_shadow = active_pass.pending_shadow_capture.take();
         self.finalize_active_pass(active_pass);
+        if let Some((shadow_key, dst_id)) = pending_shadow {
+            if self.capture_pass_shadow(cb, dst_id, shadow_key, captured_alpha) {
+                *cb_has_gpu_work = true;
+            }
+        }
         Ok(())
     }
 
@@ -11403,7 +11614,9 @@ impl State {
                     let pending_shadow = active_pass.pending_shadow_capture.take();
                     self.finalize_active_pass(&mut active_pass);
                     if let Some((shadow_key, dst_id)) = pending_shadow {
-                        self.capture_pass_shadow(&cb, dst_id, shadow_key, captured_alpha);
+                        if self.capture_pass_shadow(&cb, dst_id, shadow_key, captured_alpha) {
+                            cb_has_gpu_work = true;
+                        }
                     }
                     if render_debug {
                         SAMPLED_MATCH.with(|c| c.set(false));
@@ -13016,6 +13229,10 @@ pub fn serve(
         let op = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
         let size = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
         let seq = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+        if size > 256 * 1024 * 1024 {
+            eprintln!("mtlvk: conn{n}: oversized frame {size}; closing");
+            return;
+        }
         let mut temporary = Vec::new();
         let payload = payload_storage(&mut cached, &mut temporary, size);
         if rx.read_exact(payload).is_err() {

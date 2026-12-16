@@ -247,14 +247,17 @@ pub fn start(extra: &[String]) -> Result<i32> {
     }
     let env = |k: &str| std::env::var(k).unwrap_or_default();
     // erase / clone (crate::devlife::Lifecycle) hold <phone>/.lifecycle.lock while they work: no boot of a phone being
-    // erased. Checked after this process exists with A64_DEVICE, as they look for it after taking the lock.
-    if dev.is_dir() {
+    // erased. Keep the lock File alive across boot setup instead of dropping it immediately (darwinkit#35).
+    let _lifecycle_lock = if dev.is_dir() {
         let f = std::fs::File::options().create(true).append(true).open(dev.join(".lifecycle.lock"))?;
         // SAFETY: plain flock on an open file
         if unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&f), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
             return Err(fail(1, format!("x86sim boot: {} is being erased or cloned", dev.display())));
         }
-    }
+        Some(f)
+    } else {
+        None
+    };
     // Speed 24: a device's iOS version is its <device>/runtime (a runtimes/ dir name); A64_RUNTIME overrides. A device
     // whose runtime refuses its model is "unavailable" in CoreSimulator, which won't boot it.
     let runtime = match std::env::var_os("A64_RUNTIME") {
@@ -312,6 +315,9 @@ pub fn start(extra: &[String]) -> Result<i32> {
     }
     let cfg = Cfg::load(&pre)?;
     let d = dirs(&root, &dev, &cfg);
+    // Drop .lifecycle.lock before entering Boot::run() so Lifecycle::take() reports "Booted"
+    // rather than "being erased or cloned already" once the simulator is live (darwinkit#35).
+    drop(_lifecycle_lock);
     debug!(runtime = %runtime.display(), state = %d.st.display(), prefix = %d.prefix.display(), "booting {}", dev.display());
     Boot { cfg, d, runtime, platform, build, hostdir, secs: env("SECS").parse().unwrap_or(90), keep: env("A64_KEEP") == "1" }.run(extra)
 }
@@ -399,12 +405,12 @@ impl Boot {
         for s in ["", ".1", ".2"] {
             let _ = std::fs::remove_file(format!("{}{s}", lsim_log.display()));
         }
-        self.slim_park(&dev, &scratch, &f)?;
-        let senv = sim_env(&dev);
         let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
         container::stop(&darling, &dev, &st, &prefix);
         stop_services(&st);
         self.write_prefix(&root, &dev, &prefix);
+        self.slim_park(&dev, &prefix, &f)?;
+        let senv = sim_env(&dev);
         self.start_services(&st, &prefix, &fm_mac, &dev);
         let cmdfile = self.write_cmdfile(&root, &dev, &st, &senv, &fm_mac)?;
         // Speed 14: fixed placement of non-cache Mach-Os (core placement.rs): the jitcache dir gets the committed table
@@ -671,12 +677,17 @@ impl Boot {
     /// The slim park list: path substrings arm64host parks before dyld (A64_PARK, default WidgetRenderer, + the
     /// features'). Not MachServices daemons (cloudd, diagnosticd): a lookup succeeds, then clients block forever on the
     /// unreplied port. Speed 15: Spotlight is no longer parked (the home screen's Search pill showed nothing).
-    fn slim_park(&self, dev: &Path, scratch: &Path, f: &jobs::Features) -> Result<()> {
+    fn slim_park(&self, dev: &Path, prefix: &Path, f: &jobs::Features) -> Result<()> {
         let base = if self.cfg.is_set("A64_PARK") { self.cfg.var("A64_PARK") } else { "WidgetRenderer".into() };
         let extra: Vec<String> = self.cfg.var("A64_PARK_EXTRA").split(',').filter(|s| !s.is_empty()).map(str::to_string).chain(f.park.iter().cloned()).collect();
         let list = if extra.is_empty() { base } else { format!("{base},{}", extra.join(",")) };
         let list = list.split(',').filter(|p| !f.unpark.iter().any(|u| u == p)).collect::<Vec<_>>().join(",");
-        let file = scratch.join("a64-slim-park");
+        // Store per-container under <prefix>/private/var/run/a64-slim-park so concurrent simulator
+        // devices never clobber each other's park lists (darwinkit#35). Writing an empty file when
+        // disabled ensures arm64host does not fall back to any legacy shared scratch file.
+        let run_dir = prefix.join("private/var/run");
+        let _ = std::fs::create_dir_all(&run_dir);
+        let file = run_dir.join("a64-slim-park");
         if self.cfg.or("A64_SLIM", "1") == "1" && self.cfg.or("A64_JOBS", "std") != "full" {
             let mut lines: Vec<String> = sim_env(dev).into_iter().filter(|l| !l.starts_with("X86SIM_A64_SLIM_PARK=")).collect();
             lines.push(format!("X86SIM_A64_SLIM_PARK={list}"));
@@ -684,7 +695,7 @@ impl Boot {
             // launchd does not pass sim.env into job environ; arm64host reads this path
             std::fs::write(file, format!("{list}\n"))?;
         } else {
-            let _ = std::fs::remove_file(file);
+            let _ = std::fs::write(file, "");
         }
         Ok(())
     }

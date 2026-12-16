@@ -478,13 +478,14 @@ def extract_sdk_tree(stream, dest_parent: str) -> list[str]:
 
 
 def _is_windows_junction(path: str) -> bool:
+    lp = _win_long(path)
     is_j = getattr(os.path, "isjunction", None)
     if is_j is not None:
-        return bool(is_j(path))
+        return bool(is_j(lp))
     if os.name == "nt":
         try:
-            st = os.lstat(path)
-            return bool(getattr(st, "st_file_attributes", 0) & 0x400) and os.path.isdir(path) and not os.path.islink(path)
+            st = os.lstat(lp)
+            return bool(getattr(st, "st_file_attributes", 0) & 0x400) and os.path.isdir(lp) and not os.path.islink(lp)
         except OSError:
             return False
     return False
@@ -492,14 +493,15 @@ def _is_windows_junction(path: str) -> bool:
 
 def replace_path(path: str) -> None:
     """Remove an existing output (directory tree, junction, file or symlink, never a link's target)."""
-    if _is_windows_junction(path):
-        os.rmdir(path)
-    elif os.path.islink(path):
-        os.unlink(path)
-    elif os.path.isdir(path):
-        shutil.rmtree(path)
-    elif os.path.lexists(path):
-        os.unlink(path)
+    lp = _win_long(path)
+    if _is_windows_junction(lp):
+        os.rmdir(lp)
+    elif os.path.islink(lp):
+        os.unlink(lp)
+    elif os.path.isdir(lp):
+        shutil.rmtree(lp)
+    elif os.path.lexists(lp):
+        os.unlink(lp)
 
 
 def main() -> int:

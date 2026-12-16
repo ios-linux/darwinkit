@@ -1303,19 +1303,23 @@ struct SDKBuilder {
         let actoolSrc = Self.findWindowsFile(names: ["actool.exe"], envVars: ["XTOOL_ACTOOL", "ACTOOL_BIN"], environment: environment)
         let x86simSrc = Self.findWindowsFile(names: ["x86sim.exe"], envVars: ["X86SIM_BIN"], environment: environment)
         if let shimSrc, let actoolSrc {
+            let actoolTarget = actoolSrc.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? Self.normalizeWinPath(actoolSrc.path)
             try Self.writeWindowsPEShim(
                 at: bin.appendingPathComponent("actool.exe"),
                 mode: "passthrough",
-                target: actoolSrc.path,
+                target: actoolTarget,
                 shimSource: shimSrc
             )
         }
         if let shimSrc, let x86simSrc {
+            let x86simTarget = x86simSrc.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
+                ?? Self.normalizeWinPath(x86simSrc.path)
             for sub in ["ibtool", "momc", "xcstringstool", "metal", "metallib"] {
                 try Self.writeWindowsPEShim(
                     at: bin.appendingPathComponent("\(sub).exe"),
                     mode: "passthrough",
-                    target: x86simSrc.path,
+                    target: x86simTarget,
                     args: ["tool", sub],
                     shimSource: shimSrc
                 )

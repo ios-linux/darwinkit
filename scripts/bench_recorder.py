@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -25,7 +26,7 @@ def _load(path: Path) -> dict:
 
 def _save(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     tmp.replace(path)
 
@@ -167,9 +168,10 @@ def cmd_kmp_overlay(args: argparse.Namespace) -> int:
 
     darwin_dir = Path(args.darwin_dir) if args.darwin_dir else None
     darwin_tar = Path(args.darwin_tar) if args.darwin_tar else None
+    repo_root = Path(__file__).resolve().parent.parent
     prep_mod = None
     if darwin_tar is not None:
-        spec = importlib.util.spec_from_file_location("prep", "integrations/kotlin-linux-apple/scripts/prepare.py")
+        spec = importlib.util.spec_from_file_location("prep", str(repo_root / "integrations/kotlin-linux-apple/scripts/prepare.py"))
         prep_mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(prep_mod)
 
@@ -188,9 +190,15 @@ def cmd_kmp_overlay(args: argparse.Namespace) -> int:
                     continue
                 dst = kn / rel
                 dst.mkdir(parents=True, exist_ok=True)
-                shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
+                try:
+                    shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
+                except (shutil.Error, OSError):
+                    if os.name == "nt":
+                        shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=False)
+                    else:
+                        raise
         sdk_ver = subprocess.check_output(
-            [sys.executable, "integrations/kotlin-linux-apple/scripts/sdk.py", sdk, tgt],
+            [sys.executable, str(repo_root / "integrations/kotlin-linux-apple/scripts/sdk.py"), sdk, tgt],
             text=True,
         ).strip()
         sdk_norm = sdk.replace("\\", "/") if os.name == "nt" else sdk

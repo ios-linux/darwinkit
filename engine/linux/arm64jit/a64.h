@@ -88,6 +88,7 @@ struct GuestThread final : Dynarmic::A64::UserCallbacks {
     std::atomic<int> susp_pending{0}, susp_at_safe{0}, susp_parked{0};
     int susp_tries = 0;
     void *susp_timer = nullptr;
+    bool susp_timer_valid = false;        // Linux glibc timer_create() returns timer_t == 0 == nullptr on first timer (darwinkit#33)
     void susp_safe_point();               // parks here if a suspension is pending
     // x86sim debug (gdbstub.cpp): parked by the debugger, what to do when resumed (continue / step / stay), why it stopped
     std::atomic<int> dbg_parked{0}, dbg_action{0};
@@ -400,6 +401,8 @@ void gheap_fork_lock();    // x86Sim: around fork() (gheap.cpp)
 void jit_fork_lock();      // x86Sim: around fork() (jitcache.cpp)
 void jit_fork_unlock();
 void gheap_fork_unlock();
+void gh_thread_fini();
+void guest_code_invalidate_unmap();
 void *gh_malloc(size_t); void *gh_calloc(size_t, size_t); void *gh_realloc(void *, size_t); void gh_free(void *);
 void *gh_memalign(size_t align, size_t size); size_t gh_size(const void *); size_t gh_good_size(size_t);
 void ax_euid_prepare(const std::string &cache, const std::string &exe);  // handlers.cpp: non-root euid for libAccessibility & fileproviderd

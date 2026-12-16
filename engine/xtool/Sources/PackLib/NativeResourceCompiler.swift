@@ -60,15 +60,23 @@ package struct NativeResourceCompiler {
         return url
     }
 
+    private static func nativePath(_ url: URL) -> String {
+        #if os(Windows)
+        return url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
+        #else
+        return url.path
+        #endif
+    }
+
     private func compileAssets(_ catalogs: [URL], icon: String?, in parent: URL) async throws -> Output {
         let work = try freshDirectory(in: parent)
         let products = try freshDirectory(in: work)
         let partial = work.appendingPathComponent("partial.plist")
-        let args = ["--compile", products.path, "--output-partial-info-plist", partial.path,
+        let args = ["--compile", Self.nativePath(products), "--output-partial-info-plist", Self.nativePath(partial),
                     "--platform", destination.platform.toolchainPlatformDir, "--minimum-deployment-target", destination.minimumOS,
                     "--target-device", "iphone", "--target-device", "ipad"]
         let iconArgs = icon.map { ["--app-icon", $0] } ?? []
-        try await run(.assets, args + iconArgs + catalogs.map(\.path))
+        try await run(.assets, args + iconArgs + catalogs.map(Self.nativePath))
         try ResourceOutput.requireDirectory(work)
         let partialData = try ResourceOutput.readRegularFile(partial)
         try ResourceOutput.requireDirectory(products)
@@ -96,7 +104,7 @@ package struct NativeResourceCompiler {
         }
         try await run(.storyboard, [
             "--module", module, "--minimum-deployment-target", destination.minimumOS,
-            "--compilation-directory", directory.path, source.path,
+            "--compilation-directory", Self.nativePath(directory), Self.nativePath(source),
         ])
         try ResourceOutput.requireDirectory(work)
         try ResourceOutput.requireDirectory(directory)

@@ -74,6 +74,7 @@ static void destroy_guest_thread(void *p) {
     auto *t = (GuestThread *)p;
     if (t->depth == 0 && t_self == t) {
         t->run_guest_tsd_destructors();
+        gh_thread_fini();
         t_self = nullptr; t_owner.t = nullptr; delete t;
     }
 }
@@ -246,8 +247,15 @@ void gsample_start(GuestThread *t) {
                 char line[1024];
                 int o = snprintf(line, sizeof line, "gsample %4u:", top[i].first);
                 for (u64 a : *top[i].second) {
-                    if (a >> 60 == 0xF) o += snprintf(line + o, sizeof line - o > 0 ? sizeof line - o : 0, " [%s]", g_thunks[a & 0xffffffff].name.c_str());
-                    else if (a) o += snprintf(line + o, sizeof line - o > 0 ? sizeof line - o : 0, " %#lx", (unsigned long)a);
+                    if (o < 0 || (size_t)o >= sizeof line) break;
+                    const size_t rem = sizeof line - (size_t)o;
+                    if (a >> 60 == 0xF) {
+                        const uint32_t idx = (uint32_t)(a & 0xffffffffu);
+                        const char *tname = idx < g_thunks.size() ? g_thunks[idx].name.c_str() : "?";
+                        o += snprintf(line + o, rem, " [%s]", tname);
+                    } else if (a) {
+                        o += snprintf(line + o, rem, " %#lx", (unsigned long)a);
+                    }
                 }
                 emit(line);
             }
@@ -671,14 +679,18 @@ std::optional<uint32_t> blwatch_read_code(u64 a) {
 // there (ExceptionRaised: SIGSEGV for the guest) instead of the translator faulting in libarm64jit (fatal).
 }  // namespace
 // Mapped but not readable (an execute-only page: a protection key, see host.cpp on_fault) is read directly, as before.
+static std::atomic<u64> g_code_unmap_gen{1};
+void guest_code_invalidate_unmap() { g_code_unmap_gen.fetch_add(1, std::memory_order_release); }
 static thread_local u64 t_code_page __attribute__((tls_model("initial-exec"))) = ~0ull;
+static thread_local u64 t_code_gen __attribute__((tls_model("initial-exec"))) = 0;
 static bool code_unmapped(u64 a) {
     unsigned char v;
     return mincore(reinterpret_cast<void *>(a & GuestThread::kTbi & ~0xfffull), 1, &v) != 0 && errno == ENOMEM;
 }
 std::optional<uint32_t> guest_code_word(u64 a) {
     const u64 p = (a & GuestThread::kTbi) >> 12;
-    if (__builtin_expect(p != t_code_page, 0)) {
+    const u64 gen = g_code_unmap_gen.load(std::memory_order_acquire);
+    if (__builtin_expect(p != t_code_page || gen != t_code_gen, 0)) {
         uint32_t w;
         iovec l{&w, 4}, r{reinterpret_cast<void *>(a & GuestThread::kTbi), 4};
         if (process_vm_readv(getpid(), &l, 1, &r, 1, 0) != 4) {
@@ -686,6 +698,7 @@ std::optional<uint32_t> guest_code_word(u64 a) {
             return GuestThread::rd<uint32_t>(a);
         }
         t_code_page = p;
+        t_code_gen = gen;
         return w;
     }
     return GuestThread::rd<uint32_t>(a);
@@ -974,7 +987,9 @@ GuestThread::GuestThread() {
         const bool user_app = exe && strstr(exe, ".app/") && !strstr(exe, ".appex/") &&
                               strncmp(exe, "/System/", 8) != 0 && strncmp(exe, "/Applications/", 14) != 0 &&
                               strncmp(exe, "/Library/", 9) != 0;
-        if (user_app) {
+        const bool interactive_ui = exe && (strstr(exe, "/Preferences") || strstr(exe, "/SpringBoard") ||
+                                            strstr(exe, "/kbd") || strstr(exe, "/InputUI"));
+        if (user_app || interactive_ui) {
             const char *ae = getenv("X86SIM_A64_INTERP_APP");
             return ae ? (size_t)std::max(0, atoi(ae)) : (size_t)1;
         }

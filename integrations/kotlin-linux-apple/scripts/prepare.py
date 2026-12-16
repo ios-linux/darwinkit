@@ -28,18 +28,24 @@ def sha256_file(path: Path) -> str:
 
 def download_url(url: str, dest: Path) -> None:
     last_err = None
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
     for attempt in range(1, 6):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "darwinkit-kmp/1.0"})
-            with urllib.request.urlopen(req, timeout=180) as resp, dest.open("wb") as out:
+            with urllib.request.urlopen(req, timeout=180) as resp, tmp.open("wb") as out:
                 while True:
                     chunk = resp.read(1 << 20)
                     if not chunk:
                         break
                     out.write(chunk)
+            os.replace(tmp, dest)
             return
         except Exception as exc:
             last_err = exc
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
             if attempt < 5:
                 time.sleep(attempt * 5)
     raise RuntimeError(f"Failed to download {url}: {last_err}")

@@ -300,7 +300,7 @@ runs:
         import os, re, stat, sys
         pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")
         pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")
-        pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+\s*\]")
+        pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-([a-z0-9-]+)\s*\]")
         patched = 0
         seen = set()
         for root in sys.argv[1:]:
@@ -325,7 +325,7 @@ runs:
                         continue
                     new = pat_tail.sub("", raw)
                     new = pat_head.sub("", new)
-                    new = pat_sole.sub("[ arm64e-macos ]", new)
+                    new = pat_sole.sub(r"[ arm64e-\1 ]", new)
                     if new != raw:
                         # Xcode's SDK files are read-only, and xtool's copy / the archive keep the mode (darwinkit#6)
                         mode = os.stat(fp).st_mode
@@ -538,16 +538,65 @@ runs:
             } else {
               throw "sdk_mode=xcode-archive requires xcode_sdk_url or xcode_app"
             }
-            function Find-SdkDir([string]$Pat) {
-              $verMatches = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue | Sort-Object Name
-              if ($verMatches) { return ($verMatches | Select-Object -Last 1).FullName }
-              $plain = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($plain) { return $plain.FullName }
-              return ''
+            # Also support full Xcode.app Darwin Swift SDK install via xtool on Windows when Swift + iPhoneOS SDK exist
+            $xcodeApp = ''
+            if (Test-Path (Join-Path $searchRoot 'Contents\Developer')) {
+              $xcodeApp = $searchRoot
+            } else {
+              $foundDev = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 4 -Filter 'Developer' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Parent.Name -eq 'Contents' } | Select-Object -First 1
+              if ($foundDev) {
+                $xcodeApp = $foundDev.Parent.Parent.FullName
+              }
             }
-            $MACOSX_SDKROOT = Find-SdkDir 'MacOSX'
-            $IPHONEOS_SDKROOT = Find-SdkDir 'iPhoneOS'
-            $IPHONESIMULATOR_SDKROOT = Find-SdkDir 'iPhoneSimulator'
+            $xtoolCmd = Get-Command 'xtool' -ErrorAction SilentlyContinue
+            $swiftcCmd = Get-Command 'swiftc' -ErrorAction SilentlyContinue
+            if ($xcodeApp -and
+                (Test-Path (Join-Path $xcodeApp 'Contents\Developer\Toolchains\XcodeDefault.xctoolchain\usr\lib\swift')) -and
+                (Test-Path (Join-Path $xcodeApp 'Contents\Developer\Platforms\iPhoneOS.platform\Developer\SDKs')) -and
+                $xtoolCmd -and $swiftcCmd) {
+              if ([string]::IsNullOrWhiteSpace($env:XDG_CONFIG_HOME)) {
+                $env:XDG_CONFIG_HOME = Join-Path $sdkBase 'xtool-cfg'
+              }
+              New-Item -ItemType Directory -Force -Path $env:XDG_CONFIG_HOME | Out-Null
+              & $xtoolCmd.Source sdk install --slim $xcodeApp
+              if ($LASTEXITCODE -ne 0) { throw "xtool sdk install --slim failed on Windows" }
+              & $xtoolCmd.Source sdk status
+              Add-Content -Path $env:GITHUB_ENV -Value "XDG_CONFIG_HOME=$($env:XDG_CONFIG_HOME)"
+              $bundle = ''
+              foreach ($cand in @(
+                (Join-Path $env:XDG_CONFIG_HOME 'swiftpm\swift-sdks\darwin.artifactbundle'),
+                (Join-Path $env:USERPROFILE '.swiftpm\swift-sdks\darwin.artifactbundle')
+              )) {
+                if (Test-Path (Join-Path $cand 'swift-sdk.json')) { $bundle = $cand; break }
+              }
+              if ($bundle) {
+                $sdkJson = Get-Content -Raw (Join-Path $bundle 'swift-sdk.json') | ConvertFrom-Json
+                function Read-SdkKey([string]$Triple) {
+                  $entry = $sdkJson.targetTriples.$Triple
+                  if ($entry -and $entry.sdkRootPath) {
+                    $p = Join-Path $bundle $entry.sdkRootPath
+                    if (Test-Path $p) { return (Resolve-Path $p).Path }
+                  }
+                  return ''
+                }
+                $MACOSX_SDKROOT = Read-SdkKey 'arm64-apple-macosx'
+                $IPHONEOS_SDKROOT = Read-SdkKey 'arm64-apple-ios'
+                $IPHONESIMULATOR_SDKROOT = Read-SdkKey 'arm64-apple-ios-simulator'
+              }
+            }
+            if (-not $MACOSX_SDKROOT -and -not $IPHONEOS_SDKROOT -and -not $IPHONESIMULATOR_SDKROOT) {
+              function Find-SdkDir([string]$Pat) {
+                $verMatches = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue | Sort-Object Name
+                if ($verMatches) { return ($verMatches | Select-Object -Last 1).FullName }
+                $plain = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($plain) { return $plain.FullName }
+                return ''
+              }
+              $MACOSX_SDKROOT = Find-SdkDir 'MacOSX'
+              $IPHONEOS_SDKROOT = Find-SdkDir 'iPhoneOS'
+              $IPHONESIMULATOR_SDKROOT = Find-SdkDir 'iPhoneSimulator'
+            }
           }
           'apple-clt' {
             if ($env:ACCEPT_CLT -ne 'true') {
@@ -598,15 +647,16 @@ runs:
             'import os, re, stat, sys'
             'pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")'
             'pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")'
-            'pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+\s*\]")'
+            'pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-([a-z0-9-]+)\s*\]")'
+            'def _lp(p): return ("\\\\?\\" + os.path.abspath(p)) if (os.name == "nt" and not p.startswith("\\\\?\\")) else p'
             'patched = 0'
             'seen = set()'
             'for root in sys.argv[1:]:'
-            '    if not root or not os.path.isdir(root): continue'
+            '    if not root or not os.path.isdir(_lp(root)): continue'
             '    real = os.path.realpath(root)'
             '    if real in seen: continue'
             '    seen.add(real)'
-            '    for dp, _, fns in os.walk(real):'
+            '    for dp, _, fns in os.walk(_lp(real)):'
             '        for fn in fns:'
             '            if not fn.endswith(".tbd"): continue'
             '            fp = os.path.join(dp, fn)'
@@ -614,7 +664,7 @@ runs:
             '            try: raw = open(fp, "r", encoding="utf-8", errors="surrogateescape").read()'
             '            except OSError: continue'
             '            if "arm64e." not in raw: continue'
-            '            new = pat_sole.sub("[ arm64e-macos ]", pat_head.sub("", pat_tail.sub("", raw)))'
+            '            new = pat_sole.sub(r"[ arm64e-\1 ]", pat_head.sub("", pat_tail.sub("", raw)))'
             '            if new != raw:'
             '                os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)'
             '                with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out: out.write(new)'
@@ -704,6 +754,14 @@ runs:
           "CMAKE_TOOLCHAIN_IOS_SIM=$(Join-Path $cmakeDir 'ios-sim-arm64.cmake')"
           "CMAKE_TOOLCHAIN_IOS_DEVICE=$(Join-Path $cmakeDir 'ios-arm64.cmake')"
         )
+        if ($IPHONESIMULATOR_SDKROOT) {
+          $iosSimFwd = $IPHONESIMULATOR_SDKROOT.Replace('\', '/')
+          $envLines += "SWIFT_IOS_SIM_FLAGS=-target arm64-apple-ios$($env:IOS_MIN)-simulator -sdk $iosSimFwd"
+        }
+        if ($IPHONEOS_SDKROOT) {
+          $iosDevFwd = $IPHONEOS_SDKROOT.Replace('\', '/')
+          $envLines += "SWIFT_IOS_DEVICE_FLAGS=-target arm64-apple-ios$($env:IOS_MIN) -sdk $iosDevFwd"
+        }
         if ($env:ISOLATE_PKGCFG -eq 'true') {
           $envLines += @(
             "PKG_CONFIG_ALLOW_CROSS=1"

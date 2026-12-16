@@ -58,6 +58,13 @@ fn training_files(dirs: &[PathBuf], uuid: &str, until: Option<u64>) -> Vec<PathB
 }
 
 pub fn read_descs(p: &Path) -> Option<Vec<u64>> {
+    read_descs_filtered(p, false)
+}
+
+/// Reads descriptors from a `.bin`, `.aotc`, or `.live` file; when `live_only` is true, v2 `.live`
+/// files (`A64JC06`, `h[48] == 2`) keep only entries translated live (`flags & 1 != 0`), ignoring
+/// already-cached AOT image hits (`flags == 0`, darwinkit#33).
+fn read_descs_filtered(p: &Path, live_only: bool) -> Option<Vec<u64>> {
     let mut f = std::fs::File::open(p).ok()?;
     let mut h = [0u8; 160];
     f.read_exact(&mut h).ok()?;
@@ -67,6 +74,7 @@ pub fn read_descs(p: &Path) -> Option<Vec<u64>> {
         b"A64CK01\0" => 168, // chunk: u64 code_off after the header
         _ => return None,
     };
+    let v2_live = live_only && &h[..8] == b"A64JC06\0" && h[48] == 2;
     let n = u64::from_le_bytes(h[40..48].try_into().unwrap()) as usize;
     if n > 1 << 26 {
         return None;
@@ -74,7 +82,18 @@ pub fn read_descs(p: &Path) -> Option<Vec<u64>> {
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut raw = vec![0u8; n * 24];
     f.read_exact(&mut raw).ok()?;
-    Some((0..n).map(|i| u64::from_le_bytes(raw[i * 24..i * 24 + 8].try_into().unwrap())).collect())
+    if v2_live {
+        Some(
+            (0..n)
+                .filter_map(|i| {
+                    let flags = u32::from_le_bytes(raw[i * 24 + 8..i * 24 + 12].try_into().unwrap());
+                    (flags & 1 != 0).then(|| u64::from_le_bytes(raw[i * 24..i * 24 + 8].try_into().unwrap()))
+                })
+                .collect(),
+        )
+    } else {
+        Some((0..n).map(|i| u64::from_le_bytes(raw[i * 24..i * 24 + 8].try_into().unwrap())).collect())
+    }
 }
 
 fn signature(files: &[PathBuf]) -> u64 {
@@ -94,7 +113,7 @@ fn live_descs(dirs: &[PathBuf], uuid: &str) -> Vec<u64> {
     let mut v = Vec::new();
     let mut kept = 0usize;
     for e in files(dirs, uuid, ".live") {
-        v.extend(read_descs(&e.path()).unwrap_or_default());
+        v.extend(read_descs_filtered(&e.path(), true).unwrap_or_default());
         // RAM 14: every placement key leaves its own .live per program (716 files, 1.1 GB on an iPhone
         // runtime): fold duplicates as they come instead of holding every file's descriptors at once
         if v.len() > (1 << 22) && v.len() > 2 * kept {
@@ -385,5 +404,29 @@ impl Hot {
         }
         v.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_descs_live_only_filters_v2_flags() {
+        let p = std::env::temp_dir().join(format!("dk-hot-live-v2-{}.live", std::process::id()));
+        let mut buf = vec![0u8; 160 + 2 * 24];
+        buf[..8].copy_from_slice(b"A64JC06\0");
+        buf[40..48].copy_from_slice(&2u64.to_le_bytes());
+        buf[48] = 2; // v2 .live
+        // Entry 0: image hit (flags = 0)
+        buf[160..168].copy_from_slice(&0x1000u64.to_le_bytes());
+        buf[168..172].copy_from_slice(&0u32.to_le_bytes());
+        // Entry 1: live-translated miss (flags = 1)
+        buf[184..192].copy_from_slice(&0x2000u64.to_le_bytes());
+        buf[192..196].copy_from_slice(&1u32.to_le_bytes());
+        std::fs::write(&p, &buf).unwrap();
+        assert_eq!(read_descs(&p).unwrap(), vec![0x1000, 0x2000]);
+        assert_eq!(read_descs_filtered(&p, true).unwrap(), vec![0x2000]);
+        let _ = std::fs::remove_file(&p);
     }
 }

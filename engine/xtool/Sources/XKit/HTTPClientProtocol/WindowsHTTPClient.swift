@@ -28,11 +28,20 @@ private struct WindowsHTTPClient: HTTPClientProtocol, ClientTransport, @unchecke
     ) async throws -> (HTTPResponse, HTTPBody?) {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) ?? URLComponents()
         if let path = request.path {
+            let basePath = components.percentEncodedPath
+            let joinPath: (String) -> String = { rel in
+                if basePath.isEmpty || basePath == "/" {
+                    return rel
+                }
+                let trimmedBase = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
+                let prefixedRel = rel.hasPrefix("/") ? rel : "/" + rel
+                return trimmedBase + prefixedRel
+            }
             if let qIdx = path.firstIndex(of: "?") {
-                components.percentEncodedPath = String(path[..<qIdx])
+                components.percentEncodedPath = joinPath(String(path[..<qIdx]))
                 components.percentEncodedQuery = String(path[path.index(after: qIdx)...])
             } else {
-                components.percentEncodedPath = path
+                components.percentEncodedPath = joinPath(path)
             }
         }
         guard let url = components.url else {

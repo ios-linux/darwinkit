@@ -542,7 +542,10 @@ impl State {
         });
         {
             let mut surfaces = SURFACES.lock().unwrap();
-            if surfaces.get(&key).and_then(Weak::upgrade).is_some() {
+            // Never call Weak::upgrade() while holding SURFACES: if the last external Arc drops
+            // concurrently, dropping the temporary Arc here would re-enter BrokerPlane::drop and
+            // self-deadlock on SURFACES (darwinkit#31).
+            if surfaces.get(&key).is_some_and(|w| w.strong_count() > 0) {
                 return Err("surface backing already registered".into());
             }
             surfaces.insert(key, Arc::downgrade(&plane));
@@ -550,6 +553,7 @@ impl State {
         self.broker_planes.insert(id, plane);
         self.objs.insert(id, Obj::Tex(t));
         self.kinds.insert(id, (Kind::TexOverBuf, 0));
+        self.tex_gen_state.borrow_mut().on_new(id, true);
         crate::bufstate::imported(false);
         Ok((rid, pitch as u32))
     }
@@ -660,6 +664,7 @@ impl State {
         }
         self.objs.insert(id, Obj::Tex(t));
         self.kinds.insert(id, (Kind::TexOverBuf, 0));
+        self.tex_gen_state.borrow_mut().on_new(id, true);
         crate::bufstate::imported(false);
         // Legacy requests reserve reply word 1 as zero.
         let reply_pitch = if negotiated { pitch as u32 } else { 0 };

@@ -199,10 +199,14 @@ fn ensure_loader() {
 /// Before the Vulkan instance: let the loader also find a lavapipe that is not installed system-wide, when the list
 /// or a CPU device is wanted (a GPU choice does not load it)
 pub fn prepare_loader(listing: bool) {
-    if !(listing || want() == "cpu") {
+    let w = want();
+    if !(listing || w == "cpu" || w == "auto") {
         return;
     }
     ensure_loader();
+    if !(listing || w == "cpu") {
+        return;
+    }
     let Some(icd) = lavapipe_icd() else { return };
     let sep = if cfg!(windows) { ';' } else { ':' };
     let mut v = std::env::var("VK_ADD_DRIVER_FILES").unwrap_or_default();

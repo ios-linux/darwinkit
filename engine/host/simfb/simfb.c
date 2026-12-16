@@ -488,7 +488,7 @@ static uint64_t wall_ns(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME
 // latest one is read while the screen is still. After RING_IDLE_MS without a frame (a still home screen, the Duo's
 // hidden screen) the other slots go back to the system (MADV_REMOVE frees a shared tmpfs range; a later write takes new
 // zeroed pages): idle cost one frame per display. SIMFB_RING_IDLE_MS (default 1500; 0 = never trim).
-#define RING_IDLE_MS_DEFAULT 1500
+#define RING_IDLE_MS_DEFAULT 15000
 static long ring_madvise_remove(void* addr, size_t len) {
 	return linux_syscall3(28 /* madvise */, (long)addr, (long)len, 9 /* MADV_REMOVE */);
 }
@@ -608,6 +608,28 @@ static void file_from_ring(void) {   // on dump_q: the ring's latest slot (only 
 // surface is CA's newest presented one, which it does not draw into again before two newer presents.
 static uint64_t lazy_ns = 1;   // 1: not read yet
 static dispatch_source_t lazy_timer;
+static bool lazy_timer_armed;
+static void lazy_tick(void);
+static void lazy_timer_sync(void) {   // on dump_q
+	bool any = false;
+	for (int i = 0; i < ndisps; i++) {
+		if (disps[i].lazy_s) { any = true; break; }
+	}
+	if (any) {
+		if (!lazy_timer) {
+			lazy_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dump_q);
+			dispatch_source_set_event_handler(lazy_timer, ^{ lazy_tick(); });
+			dispatch_resume(lazy_timer);
+		}
+		if (!lazy_timer_armed) {
+			dispatch_source_set_timer(lazy_timer, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+			lazy_timer_armed = true;
+		}
+	} else if (lazy_timer && lazy_timer_armed) {
+		dispatch_source_set_timer(lazy_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+		lazy_timer_armed = false;
+	}
+}
 enum { SIMFB_IOSURFACE_LOCK_AVOID_SYNC = 0x00000002u };
 static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool avoid_sync);
 // Load 1b: a reader that does not stamp want_ns (a web server, launcher or tool built before ring version 3) but waits
@@ -633,6 +655,7 @@ static void lazy_tick(void) {   // on dump_q
 		dump(sc, s, D->lazy_t0ns, avoid_sync);
 		CFRelease(s); CFRelease(sc);
 	}
+	lazy_timer_sync();
 }
 static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool avoid_sync) {   // on dump_q
 	if (lazy_ns == 1) {
@@ -643,6 +666,7 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 	if (!lazy_ns || !D->ring || lazy_wanted(D) || now_ns() - D->ring_pub_ns >= lazy_ns) {
 		lazy_release(D);   // this one is published: an older held one is stale
 		if (D->ring) atomic_store(&D->ring->held, 0);
+		lazy_timer_sync();
 		return false;
 	}
 	atomic_store(&D->ring->held, 1);
@@ -651,12 +675,7 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 	D->lazy_avoid_sync = avoid_sync;
 	if (D->st_lazy++ == 0) fprintf(stderr, "simfb: display %u: no reader, changed frames published at most every %llu ms\n",
 		D->id, (unsigned long long)(lazy_ns / 1000000));
-	if (!lazy_timer) {
-		lazy_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dump_q);
-		dispatch_source_set_timer(lazy_timer, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
-		dispatch_source_set_event_handler(lazy_timer, ^{ lazy_tick(); });
-		dispatch_resume(lazy_timer);
-	}
+	lazy_timer_sync();
 	return true;
 }
 
@@ -899,7 +918,15 @@ static void present_watchdog_tick(struct disp* D) {
 	uint64_t now = now_ns();
 	bool fired = false;
 	while (D->npresent && now >= D->present[0].t0ns && (now - D->present[0].t0ns) >= NSEC_PER_SEC) {
+		uint64_t timed_out_target = D->present[0].target;
 		if (!fired) fprintf(stderr, "simfb: present waited 1 s for the GPU (%zu command buffers outstanding), copying anyway\n", gpu_noutstanding);
+		// Prune leaked/dropped command buffer seqs <= timed_out_target so a single lost completion
+		// cannot lock the display at 1 FPS forever (darwinkit#34).
+		size_t kept = 0;
+		for (size_t k = 0; k < gpu_noutstanding; k++) {
+			if (gpu_outstanding[k] > timed_out_target) gpu_outstanding[kept++] = gpu_outstanding[k];
+		}
+		gpu_noutstanding = kept;
 		D->st_watchdog++;
 		present_fire_locked(D, 0, false);
 		fired = true;
@@ -937,10 +964,12 @@ EXPORT bool SFBSwapchainSwapSubmit(SFBSwapchainRef sc, CFErrorRef* e) {
 		CFRetain(sc);
 		struct disp* D = sc->d ?: &disps[0];
 		struct waiting* present = D->present;
+		IOSurfaceRef dropped_s = NULL;
+		SFBSwapchainRef dropped_sc = NULL;
 		pthread_mutex_lock(&gpu_lock);
 		D->st_submits++;
 		if (D->npresent == PRESENT_QUEUE) {   // full: the oldest is dropped
-			CFRelease(present[0].s); CFRelease(present[0].sc); D->st_superseded++;
+			dropped_s = present[0].s; dropped_sc = present[0].sc; D->st_superseded++;
 			memmove(&present[0], &present[1], (D->npresent - 1) * sizeof(present[0]));
 			D->npresent--;
 		}
@@ -954,16 +983,27 @@ EXPORT bool SFBSwapchainSwapSubmit(SFBSwapchainRef sc, CFErrorRef* e) {
 			fprintf(stderr, "simfb: %llu presents waited for the GPU, %llu were ready at submit; %llu copied\n",
 				(unsigned long long)stat_waited, (unsigned long long)stat_immediate, (unsigned long long)stat_frames);
 		pthread_mutex_unlock(&gpu_lock);
+		if (dropped_s) CFRelease(dropped_s);
+		if (dropped_sc) CFRelease(dropped_sc);
 	}
 	SFBSwapchainCallback cb = sc->cb;
 	void* ctx = sc->cb_context;
 	dispatch_queue_t q = sc->cb_queue ?: dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
 	sc->cb = NULL;
 	if (cb) {
+		// Convert 16.67 ms into mach_absolute_time() ticks (400,000 ticks at 24 MHz instead of
+		// 16,666,666 ticks = 694.4 ms; darwinkit#34).
+		static uint64_t frame_ticks = 0;
+		static dispatch_once_t tb_once;
+		dispatch_once(&tb_once, ^{
+			mach_timebase_info_data_t tb = {1, 1};
+			mach_timebase_info(&tb);
+			frame_ticks = tb.numer ? (16666666ull * (uint64_t)tb.denom) / (uint64_t)tb.numer : 16666666ull;
+		});
 		uint64_t now = mach_absolute_time();
 		CFRetain(sc);
 		dispatch_async(q, ^{
-			cb(NULL, sc, now, now + 16666666, ctx);
+			cb(NULL, sc, now, now + frame_ticks, ctx);
 			Block_release(cb);
 			CFRelease(sc);
 		});

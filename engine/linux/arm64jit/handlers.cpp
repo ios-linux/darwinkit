@@ -465,18 +465,20 @@ static void h_munmap(GuestThread &t, u32 i) {
     u64 nl;
     guest_page_end(t, 0, 1, "munmap");
     if (guard_unmap(t, t.x(0), t.x(1), "munmap", &nl)) {
-        if (nl) t.set_x(1, nl); else { t.set_x(0, 0); return; }
+        if (nl) t.set_x(1, nl); else { guest_code_invalidate_unmap(); t.set_x(0, 0); return; }
     }
     h_generic(t, i);
+    guest_code_invalidate_unmap();
 }
 // (mach_)vm_deallocate(task, addr, size)
 static void h_vm_deallocate(GuestThread &t, u32 i) {
     u64 nl;
     guest_page_end(t, 1, 2, "vm_deallocate");
     if (guard_unmap(t, t.x(1), t.x(2), "vm_deallocate", &nl)) {
-        if (nl) t.set_x(2, nl); else { t.set_x(0, 0); return; }
+        if (nl) t.set_x(2, nl); else { guest_code_invalidate_unmap(); t.set_x(0, 0); return; }
     }
     h_generic(t, i);
+    guest_code_invalidate_unmap();
 }
 // RAM 12: madvise(addr, len, advice). XNU's MADV_FREE (5) and MADV_FREE_REUSABLE (7) give the kernel the pages of
 // anonymous private memory (contents undefined until written again); libmalloc frees with them (tiny/small/medium

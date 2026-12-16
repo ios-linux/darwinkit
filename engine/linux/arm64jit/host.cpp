@@ -1480,7 +1480,8 @@ static void start_file_trim() {
     pthread_sigmask(SIG_SETMASK, &all, &old);
     std::thread([secs] {
         g_non_darling_thread = true;
-        setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 19);
+        // Do NOT drop to nice 19 here: file_trim_once() acquires g_cache_prot_mu and the shared JIT
+        // emitter lock, so nice 19 causes CFS priority-inversion freezes under 4-vCPU load (darwinkit#33).
         auto cpu = [] { timespec t; clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; };
         // RAM 9: file pages come back in bursts: a launched daemon maps ~100+ MB of fault-around in its first seconds,
         // and SpringBoard's status bar clock maps ~110 MB of the AOT image every minute (~2700 faults, 0.1 s of CPU).
@@ -1655,12 +1656,32 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     // X86SIM_A64_SLIM_PARK=substr[,substr]: park matching executables before dyld/JIT so SpringBoard's
     // RunningBoard assertions stay satisfied (process alive) without translating Spotlight/WidgetRenderer
     // (~0.5–1.5 GB PSS each). Replaces the kill-every-5s slim-reaper thrash.
-    // Park list: env X86SIM_A64_SLIM_PARK, or file (launchd does not pass env to jobs).
-    // File default: <scratch_dir()>/a64-slim-park (written by the boot).
+    // Park list: env X86SIM_A64_SLIM_PARK, per-container /private/var/run/a64-slim-park (written by boot,
+    // isolated per device), or legacy <scratch_dir()>/a64-slim-park.
     {
         std::string park;
-        if (const char *e = getenv("X86SIM_A64_SLIM_PARK")) park = e;
-        if (park.empty()) {
+        bool has_park_source = false;
+        if (const char *e = getenv("X86SIM_A64_SLIM_PARK")) {
+            park = e;
+            has_park_source = true;
+        }
+        if (!has_park_source) {
+            int pfd = d_open("/private/var/run/a64-slim-park", O_RDONLY);
+            if (pfd >= 0) {
+                has_park_source = true;
+                char buf[512];
+                ssize_t n = read(pfd, buf, sizeof(buf) - 1);
+                close(pfd);
+                if (n > 0) {
+                    buf[n] = '\0';
+                    if (char *nl = strchr(buf, '\n')) *nl = '\0';
+                    park = buf;
+                    while (!park.empty() && (park.back() == '\r' || park.back() == ' '))
+                        park.pop_back();
+                }
+            }
+        }
+        if (!has_park_source) {
             if (FILE *f = fopen((scratch_dir() + "/a64-slim-park").c_str(), "r")) {
                 char buf[512];
                 if (fgets(buf, sizeof buf, f)) {

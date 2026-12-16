@@ -444,6 +444,26 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
         }
     }
 
+    // Unlink any stale socket/gpu/pid files from a crashed bridge before spawning a fresh daemon so
+    // the readiness poll below can never match stale artifacts (darwinkit#35).
+    let gpu_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu");
+    let pid_file_rm = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid");
+    let _ = run_wsl_capture(
+        &[
+            "-d",
+            distro,
+            "-u",
+            "darwinkit",
+            "--",
+            "rm",
+            "-f",
+            HOST_GPU_GUEST_SOCK,
+            &gpu_file,
+            &pid_file_rm,
+        ],
+        Duration::from_secs(5),
+    );
+
     // Launch detached Windows `mtlvk.exe wsl-serve` owning its own persistent Hyper-V vmbus pipe.
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -479,7 +499,6 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
     }
 
     // Poll directly with `test -S` up to 15s (zero `sh -c` quoting; handles cold Optimus dGPU wake).
-    let gpu_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu");
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Ok((0, _, _)) = run_wsl_capture(

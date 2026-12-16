@@ -47,8 +47,26 @@ fn expand_response_files(args: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for a in args {
         if let Some(file_path) = a.strip_prefix('@') {
-            let text = fs::read_to_string(file_path)
+            let bytes = fs::read(file_path)
                 .with_context(|| format!("libtool: reading response file {file_path}"))?;
+            // Support UTF-16LE/BE response files emitted by Windows LLVM/Swift tools (darwinkit#39).
+            let text = if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() % 2 == 0 {
+                let u16s: Vec<u16> = bytes[2..]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .collect();
+                String::from_utf16_lossy(&u16s)
+            } else if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() % 2 == 0 {
+                let u16s: Vec<u16> = bytes[2..]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .collect();
+                String::from_utf16_lossy(&u16s)
+            } else {
+                let s = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+                String::from_utf8(s.to_vec())
+                    .with_context(|| format!("libtool: response file {file_path} is not valid UTF-8"))?
+            };
             // Parse whitespace/newline separated tokens with basic quote handling
             let mut cur = String::new();
             let mut in_quote: Option<char> = None;
@@ -132,9 +150,24 @@ fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>,
             continue;
         }
         if cur.starts_with('/') && !Path::new(cur).exists() {
-            // Ignore benign MSVC lib.exe flags like /NOLOGO, /MACHINE:ARM64
-            i += 1;
-            continue;
+            // Only ignore known benign MSVC lib.exe flags (e.g. /NOLOGO, /MACHINE:ARM64),
+            // never arbitrary nonexistent POSIX absolute object paths like /path/to/missing.o (darwinkit#39).
+            let upper = cur[1..].to_ascii_uppercase();
+            let is_msvc_flag = matches!(
+                upper.as_str(),
+                "NOLOGO" | "VERBOSE" | "WX" | "LTCG" | "NODEFAULTLIB"
+            ) || upper.starts_with("MACHINE:")
+                || upper.starts_with("IGNORE:")
+                || upper.starts_with("SUBSYSTEM:")
+                || upper.starts_with("LIBPATH:")
+                || upper.starts_with("DEF:")
+                || upper.starts_with("EXPORT:")
+                || upper.starts_with("NODEFAULTLIB:")
+                || upper.starts_with("LINKREPRO:");
+            if is_msvc_flag {
+                i += 1;
+                continue;
+            }
         }
         match cur {
             "-static" | "-D" | "-no_warning_for_no_symbols" | "-c" | "-s" => {}
@@ -263,14 +296,21 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("libtool: spawning {}", llvm_ar.display()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(mri.as_bytes())
-            .context("libtool: writing MRI script to llvm-ar stdin")?;
-    }
+    // Write the MRI script on a dedicated thread so large scripts cannot deadlock against piped
+    // stdout/stderr while llvm-ar emits diagnostics (darwinkit#39).
+    let stdin_writer = child.stdin.take().map(|mut stdin| {
+        let mri_bytes = mri.into_bytes();
+        std::thread::spawn(move || stdin.write_all(&mri_bytes))
+    });
     let res = child
         .wait_with_output()
         .with_context(|| format!("libtool: waiting on {}", llvm_ar.display()))?;
+    let write_res = stdin_writer.map(|handle| {
+        handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("libtool: MRI stdin writer thread panicked"))
+            .and_then(|r| r.context("libtool: writing MRI script to llvm-ar stdin"))
+    });
 
     let _ = std::io::stdout().write_all(&res.stdout);
     let _ = std::io::stderr().write_all(&res.stderr);
@@ -282,6 +322,9 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
             Path::display(&out),
             res.status
         );
+    }
+    if let Some(Err(e)) = write_res {
+        return Err(e);
     }
     if let Some(dep_path) = dep_info {
         write_darwin_dependency_info(&dep_path, &inputs, &out)?;

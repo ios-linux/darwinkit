@@ -632,9 +632,13 @@ void jitcache_set_shared(const std::shared_ptr<Dynarmic::A64::Jit::SharedCode> &
             since++;
             if (quiet >= quiet_ticks || since >= periodic_ticks) {
                 const u64 before = g_saved_blocks.load();
+                const u64 before_live = g_live_saved.load();
                 save_if_grown(*sp, quiet >= quiet_ticks ? "idle" : "periodic");
                 save_live(*sp, quiet >= quiet_ticks ? "idle" : "periodic");
-                if (g_saved_blocks.load() != before) since = 0;
+                // Reset `since` when save_live() saves too (when g_aot_loaded == true, autosave_on() is
+                // false so g_saved_blocks never changes, which otherwise caused 10s save_live() storms
+                // after 5 min uptime; darwinkit#33).
+                if (g_saved_blocks.load() != before || g_live_saved.load() != before_live) since = 0;
             }
         }
     }).detach();

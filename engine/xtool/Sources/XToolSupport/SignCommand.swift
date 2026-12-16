@@ -118,6 +118,10 @@ struct SignCommand: AsyncParsableCommand {
         cmd.shallow = shallow
         cmd.verify = verify
 
+        if (signingCert != nil) != (signingKey != nil) {
+            throw Console.Error("Both `--signing-cert` and `--signing-key` must be provided together.")
+        }
+
         let isDMG = targetURL.pathExtension.lowercased() == "dmg"
         let isAdhoc = adhoc || (p12 == nil && signingCert == nil && signingKey == nil)
         let needsExternalCLI = isDMG || p12 != nil || hardenedRuntime || timestamp || timestampURL != nil
@@ -171,11 +175,39 @@ struct SignCommand: AsyncParsableCommand {
         }
         let resolvedPassword = p12Password
             ?? p12PasswordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
+        var passwordDir: URL?
+        var passwordFile: URL?
+        defer {
+            if let passwordDir {
+                try? FileManager.default.removeItem(at: passwordDir)
+            }
+        }
+        if let resolvedPassword, p12 != nil {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("xtool-p12-\(UUID().uuidString)", isDirectory: true)
+            #if os(Windows)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            #else
+            try FileManager.default.createDirectory(
+                at: dir,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            #endif
+            passwordDir = dir
+            let pwURL = dir.appendingPathComponent("pw")
+            try Data(resolvedPassword.utf8).write(to: pwURL, options: .atomic)
+            #if !os(Windows)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pwURL.path)
+            #endif
+            passwordFile = pwURL
+        }
         let args = Self.buildExternalRCodesignArguments(
             targetURL: targetURL,
             workingDir: workingDir,
             p12Path: p12,
-            p12Password: resolvedPassword,
+            p12Password: passwordFile == nil ? resolvedPassword : nil,
+            p12PasswordFile: passwordFile,
             certPath: signingCert,
             keyPath: signingKey,
             entitlementsPath: entitlements,
@@ -204,7 +236,7 @@ struct SignCommand: AsyncParsableCommand {
         if let binary = Self.resolveRCodesignBinary() {
             try await Subprocess.run(
                 .path(FilePath(binary)),
-                arguments: ["verify", verifyTarget.path],
+                arguments: ["verify", Self.hostPath(verifyTarget)],
                 output: .currentStandardOutput,
                 error: .currentStandardError
             ).checkSuccess()
@@ -230,8 +262,9 @@ struct SignCommand: AsyncParsableCommand {
         }
         let xmlOffset = readBE64(data, at: trailerStart + 216)
         let xmlLength = readBE64(data, at: trailerStart + 224)
-        let csOffset = readBE64(data, at: trailerStart + 232)
-        let csLength = readBE64(data, at: trailerStart + 240)
+        // UDIF koly trailer: bytes 232..296 are reserved1[64]; fUDIFCodeSignOffset/Length live at 296/304 (darwinkit#38).
+        let csOffset = readBE64(data, at: trailerStart + 296)
+        let csLength = readBE64(data, at: trailerStart + 304)
         let trailerLimit = UInt64(trailerStart)
 
         let sigStart: Int
@@ -420,6 +453,18 @@ struct SignCommand: AsyncParsableCommand {
                 return iosExec
             }
         }
+        // macOS versioned .framework layout (Resources/Info.plist + <Name> or Versions/Current/<Name>, darwinkit#38)
+        let fwInfo = targetURL.appendingPathComponent("Resources/Info.plist")
+        if let execName = bundleExecutableName(fromInfoPlist: fwInfo) {
+            for cand in [
+                targetURL.appendingPathComponent(execName),
+                targetURL.appendingPathComponent("Versions/Current/\(execName)"),
+            ] {
+                if FileManager.default.fileExists(atPath: cand.path) {
+                    return cand
+                }
+            }
+        }
         return targetURL
     }
 
@@ -433,12 +478,21 @@ struct SignCommand: AsyncParsableCommand {
         return name
     }
 
+    private static func hostPath(_ url: URL) -> String {
+        #if os(Windows)
+        return url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
+        #else
+        return url.path
+        #endif
+    }
+
     // swiftlint:disable:next function_parameter_count
     package static func buildExternalRCodesignArguments(
         targetURL: URL,
         workingDir: URL,
         p12Path: String?,
         p12Password: String?,
+        p12PasswordFile: URL? = nil,
         certPath: String?,
         keyPath: String?,
         entitlementsPath: String?,
@@ -448,16 +502,18 @@ struct SignCommand: AsyncParsableCommand {
     ) -> [String] {
         var args = ["sign"]
         if let p12Path, !p12Path.isEmpty {
-            args += ["--p12-file", resolvePath(p12Path, relativeTo: workingDir).path]
-            if let p12Password {
+            args += ["--p12-file", hostPath(resolvePath(p12Path, relativeTo: workingDir))]
+            if let p12PasswordFile {
+                args += ["--p12-password-file", hostPath(p12PasswordFile)]
+            } else if let p12Password {
                 args += ["--p12-password", p12Password]
             }
         } else if let certPath, let keyPath {
-            args += ["--pem-file", resolvePath(certPath, relativeTo: workingDir).path]
-            args += ["--pem-file", resolvePath(keyPath, relativeTo: workingDir).path]
+            args += ["--pem-file", hostPath(resolvePath(certPath, relativeTo: workingDir))]
+            args += ["--pem-file", hostPath(resolvePath(keyPath, relativeTo: workingDir))]
         }
         if let entitlementsPath, !entitlementsPath.isEmpty {
-            args += ["--entitlements-xml-file", resolvePath(entitlementsPath, relativeTo: workingDir).path]
+            args += ["--entitlements-xml-file", hostPath(resolvePath(entitlementsPath, relativeTo: workingDir))]
         }
         if hardenedRuntime {
             args += ["--code-signature-flags", "runtime"]
@@ -467,7 +523,7 @@ struct SignCommand: AsyncParsableCommand {
         } else if timestamp {
             args += ["--timestamp-url", "http://timestamp.apple.com/ts01"]
         }
-        args.append(targetURL.path)
+        args.append(hostPath(targetURL))
         return args
     }
 

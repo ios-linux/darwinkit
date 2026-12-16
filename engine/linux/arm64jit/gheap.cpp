@@ -92,15 +92,18 @@ struct Cache {
     uint8_t fills[kClasses] = {};  // refills so far (the batch doubles from 1 block)
     Cache *next = nullptr, **prev = nullptr;  // all thread caches (stats)
     Cache();
+    void detach();
     ~Cache();
 };
 std::mutex g_caches_mu;
 Cache *g_caches;
+thread_local bool t_cache_inited = false;
 Cache::Cache() {
     std::lock_guard l(g_caches_mu);
     next = g_caches; prev = &g_caches;
     if (g_caches) g_caches->prev = &next;
     g_caches = this;
+    t_cache_inited = true;
 }
 static_assert(offsetof(Cache, count) == 320 && offsetof(Cache, class_of) == 480 && offsetof(Cache, chunk_class) == 488 &&
               offsetof(Cache, class_size) == 496 && offsetof(Cache, limit) == 504 && offsetof(Cache, default_zone) == 512,
@@ -166,11 +169,18 @@ void flush(int c, uint32_t keep) {
     std::lock_guard l(g.mu);
     tail->next = g.free; g.free = list; g.nfree += n;
 }
-Cache::~Cache() {
+void Cache::detach() {
     for (int c = 0; c < kClasses; c++) flush(c, 0);
     std::lock_guard l(g_caches_mu);
-    *prev = next;
-    if (next) next->prev = prev;
+    if (prev) {
+        *prev = next;
+        if (next) next->prev = prev;
+        prev = nullptr;
+        next = nullptr;
+    }
+}
+Cache::~Cache() {
+    detach();
 }
 
 // Gives back the pages of class c's global free list that lie wholly inside runs of adjacent free blocks.
@@ -268,6 +278,12 @@ void *large_alloc(size_t size, size_t align) {
 void gheap_set_native(void (*nfree)(void *), size_t (*nsize)(const void *)) { d.free = nfree; d.size = nsize; }
 
 void *gheap_thread_cache() { return &t_cache; }
+void gh_thread_fini() {
+    if (t_cache_inited) {
+        t_cache.detach();
+        t_cache_inited = false;
+    }
+}
 bool gheap_zeroes() { return g_zero; }
 void gheap_set_default_zone(u64 z) { g_default_zone = z; }
 

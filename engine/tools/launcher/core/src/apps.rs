@@ -26,19 +26,29 @@ pub struct Installed {
     pub converted: Option<crate::devapp::Prepared>,
 }
 
+fn line_is_error(l: &str) -> bool {
+    l.split_whitespace().any(|tok| {
+        let w = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric());
+        w.eq_ignore_ascii_case("failed") || w.eq_ignore_ascii_case("error")
+    })
+}
+
 /// Sends `line` to the device's host/openurl and waits for its answer line in the openurl log (the first new line
 /// `is_answer` takes). An answer that says failed / error is an error.
 fn line_request(data: &Path, line: &str, is_answer: impl Fn(&str) -> bool, timeout: u64) -> Result<String> {
     let log = crate::openurl::log(data);
-    let start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+    let mut start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
     crate::openurl::enqueue(data, line)?;
     let end = Instant::now() + Duration::from_secs(timeout);
     while Instant::now() < end {
         std::thread::sleep(Duration::from_millis(500));
         let Ok(b) = std::fs::read(&log) else { continue };
+        if (start as usize) > b.len() {
+            start = 0;
+        }
         let new = String::from_utf8_lossy(b.get(start as usize..).unwrap_or_default());
         if let Some(l) = new.lines().find(|l| is_answer(l)) {
-            if l.contains("failed") || l.contains("error") {
+            if line_is_error(l) {
                 bail!("{l}");
             }
             return Ok(l.to_string());
@@ -202,4 +212,18 @@ pub fn list(inst: &Instance) -> Result<String> {
 pub fn terminate(inst: &Instance, bundle_id: &str) -> Result<String> {
     crate::simctl::terminate(&crate::simctl::Dev::of(inst), bundle_id).map_err(|e| anyhow::anyhow!("terminate {bundle_id}: {e}"))?;
     Ok(String::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_is_error;
+
+    #[test]
+    fn line_is_error_avoids_app_name_false_positives() {
+        assert!(!line_is_error("installed com.foo.error ErrorTracker.app"));
+        assert!(!line_is_error("launched com.example.failed-checks ok"));
+        assert!(line_is_error("install failed: missing bundle"));
+        assert!(line_is_error("error: app not found"));
+        assert!(line_is_error("openurl error launching app"));
+    }
 }

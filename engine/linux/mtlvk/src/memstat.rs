@@ -256,8 +256,10 @@ fn trim_file_pages() {
         if let Some((a, b)) = first.split_once('-').filter(|(a, _)| a.chars().all(|c| c.is_ascii_hexdigit())) {
             let perms = it.next().unwrap_or("");
             let path = it.nth(3).unwrap_or("");
+            // Skip executable mappings ('x') so libLLVM.so / libvulkan_lvp.so hot code pages are not
+            // evicted every 30s (preventing recurring minor page-fault bursts during Lavapipe draws).
             let ok =
-                perms.len() == 4 && !perms.contains('w') && perms.ends_with('p') && path.starts_with('/') && !path.starts_with("/dev/") && !path.starts_with("/memfd:") && !l.ends_with("(deleted)");
+                perms.len() == 4 && !perms.contains('w') && !perms.contains('x') && perms.ends_with('p') && path.starts_with('/') && !path.starts_with("/dev/") && !path.starts_with("/memfd:") && !l.ends_with("(deleted)");
             cur = match (ok, usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)) {
                 (true, Ok(a), Ok(b)) => Some((a, b)),
                 _ => None,

@@ -361,8 +361,8 @@ def install_windows_toolchain(version: str, out: str, archive: str | None, pinne
 
 def write_bundle(out: str, sdk: str, resource: str, toolchain: str, ld64: str, libtool: str, version: str) -> str:
     bundle = os.path.join(out, "darwin-clt.artifactbundle")
-    if os.path.lexists(bundle):
-        shutil.rmtree(bundle)
+    if os.path.lexists(_win_long_path(bundle)):
+        shutil.rmtree(_win_long_path(bundle))
     variant = os.path.join(bundle, "darwin-clt")
     os.makedirs(variant)
     _link_or_junction_dir(sdk, os.path.join(variant, "MacOSX.sdk"))
@@ -522,9 +522,9 @@ def main() -> int:
         ld64_src = shutil.which(args.ld64)
         if not ld64_src or os.path.normcase(os.path.dirname(ld64_src)) == os.path.normcase(tc_bin):
             llvm_cand = r"C:\Program Files\LLVM\bin\ld64.lld.exe"
-            ld64_src = llvm_cand if os.path.isfile(llvm_cand) else ld64_src
+            ld64_src = llvm_cand if os.path.isfile(llvm_cand) else None
         if not ld64_src or not os.path.isfile(ld64_src):
-            die(f"{args.ld64} not found (install LLVM with Mach-O ld64.lld.exe)")
+            die(f"{args.ld64} not found (install LLVM with Mach-O ld64.lld.exe; Swift's bundled ld64.lld.exe cannot link macOS Mach-O)")
         dsym_src = os.path.join(tc_bin, "dsymutil.exe")
         if not os.path.isfile(dsym_src):
             dsym_src = shutil.which(args.dsymutil) or die(f"{args.dsymutil} not found")

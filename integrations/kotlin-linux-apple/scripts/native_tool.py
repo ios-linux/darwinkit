@@ -8,7 +8,7 @@ import sys
 
 def _quote_win_bat_arg(arg: str) -> str:
     # cmd.exe treats =, ;, , as argument delimiters in .bat files unless quoted.
-    if not arg or any(ch in arg for ch in ' \t=;,&|^()%<>'):
+    if not arg or any(ch in arg for ch in ' \t=;,!&|^()%<>'):
         escaped = arg.replace('"', '\\"')
         # Double trailing backslashes so they do not escape the closing quote.
         bs = len(escaped) - len(escaped.rstrip('\\'))

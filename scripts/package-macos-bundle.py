@@ -71,7 +71,7 @@ def assemble_app_bundle(
 ) -> Path:
     app_dir = out_dir / f"{app_name}.app"
     if app_dir.exists():
-        shutil.rmtree(app_dir)
+        secure_rmtree(app_dir)
     macos_dir = app_dir / "Contents" / "MacOS"
     res_dir = app_dir / "Contents" / "Resources"
     macos_dir.mkdir(parents=True, exist_ok=True)
@@ -96,7 +96,13 @@ def assemble_app_bundle(
                     elif item.exists():
                         shutil.copy2(item, dst)
             elif item.is_dir():
-                shutil.copytree(item, dst, symlinks=True, dirs_exist_ok=True)
+                try:
+                    shutil.copytree(item, dst, symlinks=True, dirs_exist_ok=True)
+                except (shutil.Error, OSError):
+                    if os.name == "nt":
+                        shutil.copytree(item, dst, symlinks=False, dirs_exist_ok=True)
+                    else:
+                        raise
             else:
                 shutil.copy2(item, dst)
 
