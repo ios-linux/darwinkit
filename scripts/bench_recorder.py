@@ -192,8 +192,11 @@ def cmd_kmp_overlay(args: argparse.Namespace) -> int:
                 dst.mkdir(parents=True, exist_ok=True)
                 try:
                     shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
-                except OSError:
-                    shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=False)
+                except (shutil.Error, OSError):
+                    if os.name == "nt":
+                        shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=False)
+                    else:
+                        raise
         sdk_ver = subprocess.check_output(
             [sys.executable, str(repo_root / "integrations/kotlin-linux-apple/scripts/sdk.py"), sdk, tgt],
             text=True,

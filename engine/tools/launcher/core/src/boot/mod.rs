@@ -405,12 +405,12 @@ impl Boot {
         for s in ["", ".1", ".2"] {
             let _ = std::fs::remove_file(format!("{}{s}", lsim_log.display()));
         }
-        self.slim_park(&dev, &prefix, &f)?;
-        let senv = sim_env(&dev);
         let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
         container::stop(&darling, &dev, &st, &prefix);
         stop_services(&st);
         self.write_prefix(&root, &dev, &prefix);
+        self.slim_park(&dev, &prefix, &f)?;
+        let senv = sim_env(&dev);
         self.start_services(&st, &prefix, &fm_mac, &dev);
         let cmdfile = self.write_cmdfile(&root, &dev, &st, &senv, &fm_mac)?;
         // Speed 14: fixed placement of non-cache Mach-Os (core placement.rs): the jitcache dir gets the committed table
