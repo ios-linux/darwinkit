@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   macos-universal:
-    uses: ios-linux/darwinkit/.github/workflows/build-macos-linux.yml@v1.1.4
+    uses: ios-linux/darwinkit/.github/workflows/build-macos-linux.yml@v1.1.5
     with:
       app_name: MyDesktopApp
       bundle_id: com.example.MyDesktopApp

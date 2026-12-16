@@ -34,7 +34,7 @@ env:
   SIM_BENCH_SECS: ${{ inputs.sim_bench_secs || '60' }}
   KOTLIN_VERSION: ${{ inputs.kotlin_version || '2.5.0' }}
   GRADLE_VERSION: '9.6.1'
-  DARWINKIT_VERSION: '1.1.4'
+  DARWINKIT_VERSION: '1.1.5'
 
 jobs:
   # ============================================================================
@@ -58,10 +58,10 @@ jobs:
           OUT="$RUNNER_TEMP/bench-download-sizes.json"
           REC="python3 scripts/bench_recorder.py"
 
-          # 1. Public v1.1.4 darwinkit release assets & auxiliary tools
-          $REC head --out "$OUT" --key dl_linux_appimage --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.4/darwinkit-1.1.4-x86_64.AppImage"
-          $REC head --out "$OUT" --key dl_win_bundle_zip --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.4/darwinkit-1.1.4-windows-x86_64.zip"
-          $REC head --out "$OUT" --key dl_win_simrootfs_zst --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.4/darwinkit-simrootfs-1.1.4-x86_64.tar.zst"
+          # 1. Public v1.1.5 darwinkit release assets & auxiliary tools
+          $REC head --out "$OUT" --key dl_linux_appimage --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.5/darwinkit-1.1.5-x86_64.AppImage"
+          $REC head --out "$OUT" --key dl_win_bundle_zip --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.5/darwinkit-1.1.5-windows-x86_64.zip"
+          $REC head --out "$OUT" --key dl_win_simrootfs_zst --url "https://github.com/ios-linux/darwinkit/releases/download/v1.1.5/darwinkit-simrootfs-1.1.5-x86_64.tar.zst"
           $REC head --out "$OUT" --key dl_linux_rcodesign --url "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
           $REC head --out "$OUT" --key dl_win_rcodesign --url "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip"
           $REC head --out "$OUT" --key dl_linux_pkg_tools --url "https://github.com/ios-linux/darwinkit/releases/download/macos-pkg-tools-v1/macos-pkg-tools-x86_64.tar.gz"
@@ -232,17 +232,17 @@ jobs:
           $REC run --out "$OUT" --key d1_apt_llvm18_hfsprogs_cold_s -- \
             bash -c "sudo apt-get -o Acquire::Retries=3 update -qq && sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends clang-18 lld-18 lld llvm-18 squashfs-tools zstd zip unzip python3-yaml hfsprogs >/dev/null"
 
-          # Measure public v1.1.4 AppImage download + unsquashfs + rcodesign + macos-pkg-tools
+          # Measure public v1.1.5 AppImage download + unsquashfs + rcodesign + macos-pkg-tools
           TDIR="$RUNNER_TEMP/dk-d1"
           mkdir -p "$TDIR/bin" "$TDIR/pkg"
           $REC run --out "$OUT" --key d1_appimage_download_cold_s -- \
-            curl -fsSL --retry 3 -o "$TDIR/pkg/darwinkit-1.1.4-x86_64.AppImage" \
-            "https://github.com/ios-linux/darwinkit/releases/download/v1.1.4/darwinkit-1.1.4-x86_64.AppImage"
-          $REC dirsize --out "$OUT" --key linux_appimage_compressed --path "$TDIR/pkg/darwinkit-1.1.4-x86_64.AppImage"
+            curl -fsSL --retry 3 -o "$TDIR/pkg/darwinkit-1.1.5-x86_64.AppImage" \
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.1.5/darwinkit-1.1.5-x86_64.AppImage"
+          $REC dirsize --out "$OUT" --key linux_appimage_compressed --path "$TDIR/pkg/darwinkit-1.1.5-x86_64.AppImage"
 
-          OFF=$(python3 scripts/appimage-offset.py "$TDIR/pkg/darwinkit-1.1.4-x86_64.AppImage")
+          OFF=$(python3 scripts/appimage-offset.py "$TDIR/pkg/darwinkit-1.1.5-x86_64.AppImage")
           $REC run --out "$OUT" --key d1_appimage_unsquash_cold_s -- \
-            unsquashfs -offset "$OFF" -d "$TDIR/darwinkit" "$TDIR/pkg/darwinkit-1.1.4-x86_64.AppImage"
+            unsquashfs -offset "$OFF" -d "$TDIR/darwinkit" "$TDIR/pkg/darwinkit-1.1.5-x86_64.AppImage"
           $REC dirsize --out "$OUT" --key linux_appimage_unpacked --path "$TDIR/darwinkit"
           rm -rf "$TDIR/pkg"
 
@@ -482,7 +482,7 @@ jobs:
               python3 scripts/package-macos-bundle.py \
                 --app-name HelloMacOSLinux \
                 --bundle-id org.ioslinux.hello-macos-linux \
-                --version 1.1.4 \
+                --version 1.1.5 \
                 --min-macos 13.0 \
                 --arm64-bin examples/HelloMacOSLinux/target/aarch64-apple-darwin/release/hello-macos-linux \
                 --x86-64-bin examples/HelloMacOSLinux/target/x86_64-apple-darwin/release/hello-macos-linux \
@@ -567,7 +567,7 @@ jobs:
           $instDir = 'D:\dk-bench-d1'
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $instDir
           & python scripts/bench_recorder.py run --out $out --key d1_install_ps1_cold_s -- `
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -Version v1.1.4 -InstallDir $instDir
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install.ps1 -Version v1.1.5 -InstallDir $instDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & python scripts/bench_recorder.py dirsize --out $out --key win_bundle_unpacked --path $instDir
@@ -582,7 +582,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & python scripts/bench_recorder.py record --out $out --section domains --key d1_base_install --value PASS
 
-      - name: Setup standard Windows toolchain via actions/setup-toolchain (v1.1.4 public release)
+      - name: Setup standard Windows toolchain via actions/setup-toolchain (v1.1.5 public release)
         uses: ./actions/setup-toolchain
         with:
           install_xtool: 'false'
@@ -817,7 +817,7 @@ jobs:
                 python scripts/package-macos-bundle.py `
                   --app-name HelloMacOSLinux `
                   --bundle-id org.ioslinux.hello-macos-linux `
-                  --version 1.1.4 `
+                  --version 1.1.5 `
                   --min-macos 13.0 `
                   --arm64-bin examples\HelloMacOSLinux\target\aarch64-apple-darwin\release\hello-macos-linux `
                   --x86-64-bin examples\HelloMacOSLinux\target\x86_64-apple-darwin\release\hello-macos-linux `
@@ -2166,7 +2166,7 @@ jobs:
           install_x86sim: 'true'
           install_rcodesign: 'false'
 
-      - name: Import public v1.1.4 darwinkit-simrootfs, stage applesim & fetch iOS runtime
+      - name: Import public v1.1.5 darwinkit-simrootfs, stage applesim & fetch iOS runtime
         shell: pwsh
         env:
           DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
