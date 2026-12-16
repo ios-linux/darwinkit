@@ -21,22 +21,25 @@ use crate::conn::{frame_expects_fd, peer_of, RecvBuf};
 use crate::proto::BUF_NEW;
 use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::net::Shutdown;
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const MUX_OPEN: u32 = 1;
 const MUX_DATA: u32 = 2;
 const MUX_CLOSE: u32 = 3;
 const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
-const PIPE_BUF_CAP: usize = 256 * 1024;
+const PIPE_BUF_CAP: usize = 1024 * 1024;
+const SOCK_BUF_BYTES: i32 = 4 * 1024 * 1024;
 const HOST_TX_QUEUE_CAP: usize = 512;
 const CLIENT_TX_QUEUE_CAP: usize = 512;
 const BANNER_TIMEOUT_MS: i32 = 15_000;
+const TCP_HANDSHAKE_TIMEOUT_MS: u64 = 3_000;
 const MAX_BANNER_BYTES: usize = 16 * 1024;
 
 struct MuxMsg {
@@ -306,17 +309,248 @@ pub fn try_serve(sock_path: &str) -> Result<bool, String> {
     serve_bridge_io(sock_path, banner, stdout_reader, child_stdin, child_guard.take())
 }
 
+fn tune_sock_buffers(fd: i32) {
+    let sz = SOCK_BUF_BYTES;
+    unsafe {
+        let _ = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&sz as *const i32).cast(),
+            std::mem::size_of::<i32>() as libc::socklen_t,
+        );
+        let _ = libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_RCVBUF,
+            (&sz as *const i32).cast(),
+            std::mem::size_of::<i32>() as libc::socklen_t,
+        );
+    }
+}
+
+fn collect_local_ipv4_candidates() -> Vec<Ipv4Addr> {
+    let mut eth0 = Vec::new();
+    let mut other_priv = Vec::new();
+    let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
+    // SAFETY: getifaddrs allocates a linked list freed by freeifaddrs below.
+    if unsafe { libc::getifaddrs(&mut addrs) } == 0 && !addrs.is_null() {
+        let mut cur = addrs;
+        while !cur.is_null() {
+            let ifa = unsafe { &*cur };
+            if !ifa.ifa_addr.is_null() && (ifa.ifa_flags & libc::IFF_UP as u32) != 0 {
+                let sa = unsafe { &*ifa.ifa_addr };
+                if sa.sa_family as i32 == libc::AF_INET {
+                    let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                    let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                    if !ip.is_loopback() && (ip.is_private() || ip.is_link_local()) {
+                        let name = if ifa.ifa_name.is_null() {
+                            ""
+                        } else {
+                            unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
+                                .to_str()
+                                .unwrap_or("")
+                        };
+                        if name == "eth0" {
+                            if !eth0.contains(&ip) {
+                                eth0.push(ip);
+                            }
+                        } else if !other_priv.contains(&ip) {
+                            other_priv.push(ip);
+                        }
+                    }
+                }
+            }
+            cur = ifa.ifa_next;
+        }
+        unsafe { libc::freeifaddrs(addrs) };
+    }
+    let mut out = Vec::new();
+    out.extend(eth0);
+    out.extend(other_priv);
+    let lo = Ipv4Addr::LOCALHOST;
+    if !out.contains(&lo) {
+        out.push(lo);
+    }
+    out.truncate(8);
+    out
+}
+
+fn read_random_token() -> io::Result<[u8; 32]> {
+    let mut tok = [0u8; 32];
+    let mut f = std::fs::File::open("/dev/urandom")?;
+    f.read_exact(&mut tok)?;
+    Ok(tok)
+}
+
+fn hex_encode_32(bytes: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(64);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn constant_time_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn try_upgrade_stdio_to_tcp() -> Option<TcpStream> {
+    if std::env::var("DARWINKIT_BRIDGE_TRANSPORT")
+        .map(|v| v.trim().eq_ignore_ascii_case("stdio"))
+        .unwrap_or(false)
+    {
+        let _ = io::stdout().write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n");
+        let _ = io::stdout().flush();
+        let _ = read_banner_line_timeout(0, 2_000);
+        return None;
+    }
+
+    let listener = match TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("mtlvk: stdio-bridge: TCP bind failed ({e}); staying on stdio");
+            let _ = io::stdout().write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n");
+            let _ = io::stdout().flush();
+            let _ = read_banner_line_timeout(0, 2_000);
+            return None;
+        }
+    };
+    let port = match listener.local_addr() {
+        Ok(a) if a.port() >= 1024 => a.port(),
+        _ => {
+            let _ = io::stdout().write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n");
+            let _ = io::stdout().flush();
+            let _ = read_banner_line_timeout(0, 2_000);
+            return None;
+        }
+    };
+    let token = match read_random_token() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mtlvk: stdio-bridge: urandom failed ({e}); staying on stdio");
+            let _ = io::stdout().write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n");
+            let _ = io::stdout().flush();
+            let _ = read_banner_line_timeout(0, 2_000);
+            return None;
+        }
+    };
+    let _ = listener.set_nonblocking(true);
+    let ips = collect_local_ipv4_candidates();
+    let ips_json: Vec<String> = ips.iter().map(|ip| format!("\"{ip}\"")).collect();
+    let offer = format!(
+        "{{\"tcp_port\":{port},\"ips\":[{}],\"token\":\"{}\"}}\n",
+        ips_json.join(","),
+        hex_encode_32(&token)
+    );
+    if io::stdout().write_all(offer.as_bytes()).is_err() || io::stdout().flush().is_err() {
+        return None;
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(TCP_HANDSHAKE_TIMEOUT_MS);
+    let lfd = listener.as_raw_fd();
+    let mut rejected = 0u32;
+    while Instant::now() < deadline && rejected < 8 {
+        let rem_ms = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .min(i32::MAX as u128) as i32;
+        let mut pfds = [
+            libc::pollfd {
+                fd: lfd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: 0,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: valid 2-element pollfd array.
+        let r = unsafe { libc::poll(pfds.as_mut_ptr(), 2, rem_ms.max(1)) };
+        if r < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if r == 0 {
+            break;
+        }
+        if (pfds[0].revents & libc::POLLIN) != 0 {
+            match listener.accept() {
+                Ok((mut stream, peer)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_nodelay(true);
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                    let mut got = [0u8; 32];
+                    if stream.read_exact(&mut got).is_ok() && constant_time_eq_32(&got, &token) {
+                        if stream.write_all(b"OK").is_ok() && stream.flush().is_ok() {
+                            let _ = stream.set_read_timeout(None);
+                            let _ = stream.set_write_timeout(None);
+                            tune_sock_buffers(stream.as_raw_fd());
+                            eprintln!(
+                                "mtlvk: stdio-bridge: upgraded data plane to direct hv_netvsc TCP (peer {peer}, port {port})"
+                            );
+                            return Some(stream);
+                        }
+                    } else {
+                        rejected += 1;
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => break,
+            }
+        }
+        if (pfds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+            // Host declined TCP and sent fallback decision line on stdin; drain through '\n'.
+            let _ = read_banner_line_timeout(0, 1_000);
+            eprintln!("mtlvk: stdio-bridge: host requested stdio transport fallback");
+            return None;
+        }
+    }
+    // Timeout without TCP connect: drain any late stdio decision line if already queued.
+    let mut pfd = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    if unsafe { libc::poll(&mut pfd, 1, 200) } > 0 && (pfd.revents & libc::POLLIN) != 0 {
+        let _ = read_banner_line_timeout(0, 1_000);
+    }
+    eprintln!("mtlvk: stdio-bridge: TCP upgrade timed out; falling back to stdio");
+    None
+}
+
 /// Serves `sock_path` over `stdin` (from Windows host `mtlvk.exe wsl-serve`) and `stdout`
-/// (to Windows host `mtlvk.exe wsl-serve`). Spawned by Windows `mtlvk.exe wsl-serve` via
-/// `wsl.exe` so the bridge pipe is owned by the detached Windows daemon and never torn down
-/// when an individual `x86sim.exe` CLI invocation exits.
+/// (to Windows host `mtlvk.exe wsl-serve`), upgrading the bulk data plane to a token-authenticated
+/// direct `hv_netvsc` TCP socket whenever reachable (bypassing WSL2's `Relay` pipe bottleneck).
 pub fn serve_stdio_bridge(sock_path: &str) -> Result<(), String> {
     let banner_line = read_banner_line_timeout(0, BANNER_TIMEOUT_MS).map_err(|why| {
         format!("failed reading GPU banner on stdin within {BANNER_TIMEOUT_MS}ms ({why})")
     })?;
-    let stdin_reader = BufReader::with_capacity(PIPE_BUF_CAP, io::stdin());
     let banner = parse_banner(&banner_line)
         .ok_or_else(|| format!("invalid GPU banner on stdin: {}", banner_line.trim()))?;
+    if let Some(tcp) = try_upgrade_stdio_to_tcp() {
+        if let Ok(tcp_w) = tcp.try_clone() {
+            eprintln!(
+                "mtlvk: Windows host hardware GPU bridge (hv_netvsc TCP) active: {} ({}, {}, {})",
+                banner.name, banner.kind, banner.driver, banner.pci
+            );
+            let tcp_reader = BufReader::with_capacity(PIPE_BUF_CAP, tcp);
+            let _ = serve_bridge_io(sock_path, banner, tcp_reader, tcp_w, None)?;
+            return Ok(());
+        }
+    }
+    let stdin_reader = BufReader::with_capacity(PIPE_BUF_CAP, io::stdin());
     eprintln!(
         "mtlvk: Windows host hardware GPU bridge (stdio-bridge) active: {} ({}, {}, {})",
         banner.name, banner.kind, banner.driver, banner.pci
@@ -362,12 +596,48 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
     let conns: Arc<Mutex<HashMap<u32, mpsc::SyncSender<Vec<u8>>>>> =
         Arc::new(Mutex::new(HashMap::new()));
 
-    // Host writer thread: coalesces bursts in a 256 KiB BufWriter before flushing across vmbus.
+    let stats_on = std::env::var("MTLVK_BRIDGE_STATS").as_deref() == Ok("1");
+    let tx_bytes_stat = Arc::new(AtomicU64::new(0));
+    let rx_bytes_stat = Arc::new(AtomicU64::new(0));
+    let tx_msgs_stat = Arc::new(AtomicU64::new(0));
+    let rx_msgs_stat = Arc::new(AtomicU64::new(0));
+    if stats_on {
+        let tb = tx_bytes_stat.clone();
+        let rb = rx_bytes_stat.clone();
+        let tm = tx_msgs_stat.clone();
+        let rm = rx_msgs_stat.clone();
+        let _ = std::thread::Builder::new()
+            .name("wsl-bridge-stats".into())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let tx_b = tb.swap(0, Ordering::Relaxed);
+                let rx_b = rb.swap(0, Ordering::Relaxed);
+                let tx_m = tm.swap(0, Ordering::Relaxed);
+                let rx_m = rm.swap(0, Ordering::Relaxed);
+                if tx_m > 0 || rx_m > 0 {
+                    eprintln!(
+                        "mtlvk: bridge stats (5s): tx {:.1} MB/s ({} msgs) | rx {:.1} MB/s ({} msgs)",
+                        tx_b as f64 / (5.0 * 1024.0 * 1024.0),
+                        tx_m,
+                        rx_b as f64 / (5.0 * 1024.0 * 1024.0),
+                        rx_m
+                    );
+                }
+            });
+    }
+
+    // Host writer thread: coalesces bursts in a 1 MiB BufWriter before flushing across transport.
+    let tx_bytes_w = tx_bytes_stat.clone();
+    let tx_msgs_w = tx_msgs_stat.clone();
     std::thread::Builder::new()
         .name("wsl-mux-tx".into())
         .spawn(move || {
             let mut w = BufWriter::with_capacity(PIPE_BUF_CAP, host_writer);
             while let Ok(first) = to_host_rx.recv() {
+                if stats_on {
+                    tx_bytes_w.fetch_add((12 + first.payload.len()) as u64, Ordering::Relaxed);
+                    tx_msgs_w.fetch_add(1, Ordering::Relaxed);
+                }
                 if write_mux_msg(&mut w, &first).is_err() {
                     break;
                 }
@@ -375,6 +645,10 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                 while batched < 64 {
                     match to_host_rx.try_recv() {
                         Ok(msg) => {
+                            if stats_on {
+                                tx_bytes_w.fetch_add((12 + msg.payload.len()) as u64, Ordering::Relaxed);
+                                tx_msgs_w.fetch_add(1, Ordering::Relaxed);
+                            }
                             if write_mux_msg(&mut w, &msg).is_err() {
                                 return;
                             }
@@ -393,6 +667,8 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
 
     // Host reader thread: routes VKMTL replies and async EV_CB_DONE events back to per-client writers.
     let conns_rx = conns.clone();
+    let rx_bytes_r = rx_bytes_stat.clone();
+    let rx_msgs_r = rx_msgs_stat.clone();
     let sock_cleanup = sock_path.to_string();
     let cleanup_and_exit = move |child: &mut Option<Child>, code: i32| -> ! {
         let _ = std::fs::remove_file(&sock_cleanup);
@@ -427,6 +703,10 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                     eprintln!("mtlvk: Windows host bridge truncated frame; exiting");
                     cleanup_and_exit(&mut child, 1);
                 }
+                if stats_on {
+                    rx_bytes_r.fetch_add((12 + len) as u64, Ordering::Relaxed);
+                    rx_msgs_r.fetch_add(1, Ordering::Relaxed);
+                }
                 match kind {
                     MUX_DATA => {
                         let sender_opt = conns_rx.lock().unwrap().get(&conn_id).cloned();
@@ -458,6 +738,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
+                tune_sock_buffers(stream.as_raw_fd());
                 let conn_id = next_id.fetch_add(1, Ordering::Relaxed);
                 let mut write_stream = match stream.try_clone() {
                     Ok(w) => w,
@@ -567,5 +848,20 @@ mod tests {
         assert_eq!(b.id, "abc,10de:25ad");
         assert_eq!(b.uuid, "abc");
         assert_eq!(b.pci, "10de:25ad");
+    }
+
+    #[test]
+    fn tcp_token_hex_and_constant_time_compare() {
+        let a = [0x5au8; 32];
+        let mut b = a;
+        assert!(constant_time_eq_32(&a, &b));
+        b[31] ^= 1;
+        assert!(!constant_time_eq_32(&a, &b));
+        let h = hex_encode_32(&a);
+        assert_eq!(h.len(), 64);
+        assert!(h.bytes().all(|c| c == b'5' || c == b'a'));
+        let ips = collect_local_ipv4_candidates();
+        assert!(ips.contains(&Ipv4Addr::LOCALHOST));
+        assert!(ips.len() <= 8);
     }
 }

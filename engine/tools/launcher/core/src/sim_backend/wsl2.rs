@@ -536,6 +536,8 @@ where
             || k.eq_ignore_ascii_case("LP_NUM_THREADS")
             || k.eq_ignore_ascii_case("DSERVER_INLINE")
             || k.eq_ignore_ascii_case("DARWINKIT_FORCE_DIRECT_VKMTL")
+            || k.eq_ignore_ascii_case("DARWINKIT_BRIDGE_TRANSPORT")
+            || k.eq_ignore_ascii_case("SIMFB_HZ")
             || k.eq_ignore_ascii_case("X86SIM_DIRECT_VKMTL")
             || k == "SECS";
         if !forward {
@@ -568,6 +570,10 @@ where
             "LP_NUM_THREADS"
         } else if k.eq_ignore_ascii_case("DARWINKIT_FORCE_DIRECT_VKMTL") {
             "DARWINKIT_FORCE_DIRECT_VKMTL"
+        } else if k.eq_ignore_ascii_case("DARWINKIT_BRIDGE_TRANSPORT") {
+            "DARWINKIT_BRIDGE_TRANSPORT"
+        } else if k.eq_ignore_ascii_case("SIMFB_HZ") {
+            "SIMFB_HZ"
         } else {
             k.as_str()
         };
