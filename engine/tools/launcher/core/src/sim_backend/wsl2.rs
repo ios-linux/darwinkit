@@ -533,17 +533,20 @@ where
         let forward = k.starts_with("X86SIM_")
             || k.starts_with("A64_")
             || k.starts_with("MTLVK_")
-            || k == "LP_NUM_THREADS"
-            || k == "DSERVER_INLINE"
-            || k == "DARWINKIT_FORCE_DIRECT_VKMTL"
+            || k.eq_ignore_ascii_case("LP_NUM_THREADS")
+            || k.eq_ignore_ascii_case("DSERVER_INLINE")
+            || k.eq_ignore_ascii_case("DARWINKIT_FORCE_DIRECT_VKMTL")
+            || k.eq_ignore_ascii_case("X86SIM_DIRECT_VKMTL")
             || k == "SECS";
         if !forward {
             continue;
         }
-        if k.eq_ignore_ascii_case("DSERVER_INLINE") {
+        let is_dserver_inline = k.eq_ignore_ascii_case("DSERVER_INLINE");
+        let is_direct_vkmtl = k.eq_ignore_ascii_case("X86SIM_DIRECT_VKMTL");
+        if is_dserver_inline {
             has_dserver_inline = true;
         }
-        if k.eq_ignore_ascii_case("X86SIM_DIRECT_VKMTL") {
+        if is_direct_vkmtl {
             has_direct_vkmtl = true;
         }
         if v.is_empty() {
@@ -557,7 +560,14 @@ where
         {
             continue;
         }
-        out.push(format!("{k}={v}"));
+        let out_key = if is_dserver_inline {
+            "DSERVER_INLINE"
+        } else if is_direct_vkmtl {
+            "X86SIM_DIRECT_VKMTL"
+        } else {
+            k.as_str()
+        };
+        out.push(format!("{out_key}={v}"));
     }
     // Under WSL2 Hyper-V virtualized futexes, darlingserver's inline cmsg path spins on high-core
     // hosts and causes ~300-600 ms UI stalls; default to DSERVER_INLINE=0 unless explicitly set.

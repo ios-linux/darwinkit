@@ -86,7 +86,8 @@ jobs:
           fi
           git status --short engine/host engine/tests | tee "$RUNNER_TEMP/changed.txt"
           mkdir -p "$RUNNER_TEMP/guest-shims"
-          git diff --name-only engine/host engine/tests | while read -r f; do
+          git ls-files --modified --others --exclude-standard -- engine/host engine/tests | sort -u | while read -r f; do
+            [[ -f "$f" ]] || continue
             llvm-objdump-18 --macho --private-header "$f" | sed -n '1,6p'
             llvm-nm-18 --defined-only "$f" | wc -l
             sha256sum "$f" | tee -a "$GITHUB_STEP_SUMMARY"

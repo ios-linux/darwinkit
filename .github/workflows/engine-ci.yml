@@ -146,6 +146,13 @@ jobs:
         run: |
           cd engine/linux/mtlvk
           cargo test --bin mtlvk -- --nocapture
+      - name: Run metalhostd vkmtl_cmd C unit tests (ASan/UBSan)
+        run: |
+          cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -I engine/host/metalhostd \
+            -o "$RUNNER_TEMP/vkmtl_cmd_test" \
+            engine/host/metalhostd/tests/vkmtl_cmd_test.c
+          "$RUNNER_TEMP/vkmtl_cmd_test"
   xtool-tests:
     # engine/xtool: build and the Swift test suite in xtool's own Linux container (as ios-linux/xtool's CI ran it),
     # including the SDK filter (#27), original-host compile arguments (#20/#16), Metal (#15) and Swift Export (#41) units

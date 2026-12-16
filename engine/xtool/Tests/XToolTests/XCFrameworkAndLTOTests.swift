@@ -167,6 +167,59 @@ struct XCFrameworkAndLTOTests {
         #expect(throws: Error.self) {
             try BinaryTargetResolver.validateArchiveModeListing("lrwxrwxrwx  3.0 unx        7 tx defN 26-Dec-16 09:00 a -> /tmp\n")
         }
+        #expect(throws: Error.self) {
+            try BinaryTargetResolver.validateArchiveModeListing("lrwxrwxrwx  3.0 unx       16 tx defN 26-Dec-16 09:00 Foo/bar -> ../../etc/passwd\n")
+        }
+        #expect(throws: Error.self) {
+            try BinaryTargetResolver.validateArchiveModeListing("lrwxrwxrwx  3.0 unx        4 tx stor 26-Dec-16 09:00 a\n")
+        }
+        #expect(throws: Never.self) {
+            try BinaryTargetResolver.validateArchiveModeListing("""
+            drwxr-xr-x  0 0      0           0 Dec 16 09:00 Foo.xcframework/macos-arm64/Foo.framework/Versions/A/
+            lrwxrwxrwx  0 0      0           0 Dec 16 09:00 Foo.xcframework/macos-arm64/Foo.framework/Versions/Current -> A
+            lrwxrwxrwx  0 0      0           0 Dec 16 09:00 Foo.xcframework/macos-arm64/Foo.framework/Headers -> Versions/Current/Headers
+            lrwxrwxrwx  0 0      0           0 Dec 16 09:00 Foo.xcframework/macos-arm64/Foo.framework/Foo -> Versions/Current/Foo
+            """)
+        }
+        #expect(throws: Never.self) {
+            try BinaryTargetResolver.validateArchiveSymlinks(
+                entries: [
+                    "Foo.xcframework/Info.plist",
+                    "Foo.xcframework/ios-arm64/Foo.framework/Foo",
+                    "Foo.xcframework/macos-arm64/Foo.framework/Versions/A/Foo",
+                    "Foo.xcframework/macos-arm64/Foo.framework/Versions/A/Headers/Foo.h",
+                    "Foo.xcframework/macos-arm64/Foo.framework/Versions/Current",
+                    "Foo.xcframework/macos-arm64/Foo.framework/Headers",
+                    "Foo.xcframework/macos-arm64/Foo.framework/Foo",
+                ],
+                symlinks: [
+                    (path: "Foo.xcframework/macos-arm64/Foo.framework/Versions/Current", target: "A"),
+                    (path: "Foo.xcframework/macos-arm64/Foo.framework/Headers", target: "Versions/Current/Headers"),
+                    (path: "Foo.xcframework/macos-arm64/Foo.framework/Foo", target: "Versions/Current/Foo"),
+                ]
+            )
+        }
+        #expect(throws: Error.self) {
+            // Entry writing through an archive symlink must be rejected.
+            try BinaryTargetResolver.validateArchiveSymlinks(
+                entries: ["a", "a/evil.txt"],
+                symlinks: [(path: "a", target: "sub")]
+            )
+        }
+        #expect(throws: Error.self) {
+            // Symlink cycle must be rejected.
+            try BinaryTargetResolver.validateArchiveSymlinks(
+                entries: ["a", "b"],
+                symlinks: [(path: "a", target: "b"), (path: "b", target: "a")]
+            )
+        }
+        #expect(throws: Error.self) {
+            // Multi-hop directory symlink escaping archive root must be rejected.
+            try BinaryTargetResolver.validateArchiveSymlinks(
+                entries: ["sub/up", "sub/esc"],
+                symlinks: [(path: "sub/up", target: ".."), (path: "sub/esc", target: "up/..")]
+            )
+        }
         #expect(throws: Never.self) {
             try BinaryTargetResolver.validateArchiveEntries("Foo.xcframework/Info.plist\nFoo.xcframework/ios-arm64/Foo.framework/Foo\n")
         }

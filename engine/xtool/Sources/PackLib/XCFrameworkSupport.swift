@@ -1320,7 +1320,8 @@ public enum BinaryTargetResolver {
     }
 
     private static func extractZipSafely(archive: URL, to destination: URL) async throws {
-        // Pre-scan archive entries (including symlink modes) BEFORE extracting to block symlink zip-slip.
+        // Pre-scan archive entries AND validate symlink targets BEFORE extracting to block symlink zip-slip
+        // while permitting safe intra-archive relative symlinks (e.g. versioned macOS .framework slices).
         #if os(Windows)
         let modeRes = try await Subprocess.run(
             .name("tar.exe"),
@@ -1330,7 +1331,6 @@ public enum BinaryTargetResolver {
             error: .currentStandardError
         )
         try modeRes.checkSuccess()
-        try validateArchiveModeListing(modeRes.standardOutput)
         let listRes = try await Subprocess.run(
             .name("tar.exe"),
             arguments: ["-tf", archive.path],
@@ -1339,7 +1339,9 @@ public enum BinaryTargetResolver {
             error: .currentStandardError
         )
         try listRes.checkSuccess()
-        try validateArchiveEntries(listRes.standardOutput)
+        let entries = try parseAndValidateArchiveEntries(listRes.standardOutput)
+        let symlinks = try parseTarSymlinks(modeListing: modeRes.standardOutput, entries: entries)
+        try validateArchiveSymlinks(entries: entries, symlinks: symlinks)
         try await Subprocess.run(
             .name("tar.exe"),
             arguments: ["-xf", archive.path, "-C", destination.path],
@@ -1356,7 +1358,6 @@ public enum BinaryTargetResolver {
             error: .currentStandardError
         )
         try listRes.checkSuccess()
-        try validateArchiveModeListing(listRes.standardOutput)
         let namesRes = try await Subprocess.run(
             .name("unzip"),
             arguments: ["-Z1", archive.path],
@@ -1365,7 +1366,23 @@ public enum BinaryTargetResolver {
             error: .currentStandardError
         )
         try namesRes.checkSuccess()
-        try validateArchiveEntries(namesRes.standardOutput)
+        let entries = try parseAndValidateArchiveEntries(namesRes.standardOutput)
+        let symlinkPaths = try parseZipInfoSymlinkPaths(modeListing: listRes.standardOutput, entries: entries)
+        var symlinks: [(path: String, target: String)] = []
+        symlinks.reserveCapacity(symlinkPaths.count)
+        for linkPath in symlinkPaths {
+            let escapedPattern = escapeUnzipGlobPattern(linkPath)
+            let targetRes = try await Subprocess.run(
+                .name("unzip"),
+                arguments: ["-p", archive.path, escapedPattern],
+                environment: HostToolEnvironment.child(),
+                output: .string(limit: 64 * 1024),
+                error: .currentStandardError
+            )
+            try targetRes.checkSuccess()
+            symlinks.append((path: linkPath, target: targetRes.standardOutput))
+        }
+        try validateArchiveSymlinks(entries: entries, symlinks: symlinks)
         try await Subprocess.run(
             .name("unzip"),
             arguments: ["-qq", "-o", archive.path, "-d", destination.path],
@@ -1377,20 +1394,210 @@ public enum BinaryTargetResolver {
         try BundleAssembler.verifyNoEscapingSymlinks(inside: destination, allowedRoot: destination)
     }
 
+    private static let archiveModeChars = Set<Character>("-rwxstST")
+    private static let archiveAnyModeChars = Set<Character>("-rwxstSTahv")
+    private static let archiveTypeChars = Set<Character>("-dlcbps")
+
+    private static func isModeToken(_ token: Substring) -> Bool {
+        guard token.count >= 7,
+              let first = token.first,
+              archiveTypeChars.contains(first) else {
+            return false
+        }
+        return token.dropFirst().allSatisfy { archiveAnyModeChars.contains($0) }
+    }
+
+    private static func isSymlinkModeToken(_ token: Substring) -> Bool {
+        token.count >= 7 && token.first == "l" && token.dropFirst().allSatisfy { archiveModeChars.contains($0) }
+    }
+
+    private static func escapeUnzipGlobPattern(_ path: String) -> String {
+        var out = ""
+        out.reserveCapacity(path.count + 8)
+        for (idx, ch) in path.enumerated() {
+            if idx == 0 && ch == "-" {
+                out.append("[-]")
+            } else if ch == "[" || ch == "]" || ch == "*" || ch == "?" {
+                out.append("[\(ch)]")
+            } else if ch == "\\" {
+                out.append("\\\\")
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func normalizeArchivePath(_ raw: String) -> String {
+        var s = raw.replacingOccurrences(of: "\\", with: "/")
+        while s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s
+    }
+
     static func validateArchiveModeListing(_ listing: String) throws {
-        let modeChars = Set<Character>("-rwxstST")
+        var entries: [String] = []
+        var symlinks: [(path: String, target: String)] = []
         for rawLine in listing.split(whereSeparator: \.isNewline) {
             let line = String(rawLine).trimmingCharacters(in: .whitespaces)
             guard let firstToken = line.split(whereSeparator: \.isWhitespace).first else { continue }
-            if firstToken.count >= 7,
-               firstToken.first == "l",
-               firstToken.dropFirst().allSatisfy({ modeChars.contains($0) }) {
-                throw StringError("Refusing zip archive containing symlink entry before extraction: '\(line)'.")
+            guard isSymlinkModeToken(firstToken) else { continue }
+            guard let arrowRange = line.range(of: " -> ") else {
+                throw StringError("Refusing zip archive containing symlink entry without verifiable target: '\(line)'.")
+            }
+            let target = String(line[arrowRange.upperBound...])
+            let beforeArrow = line[..<arrowRange.lowerBound]
+            let linkPath = extractLinkPathBeforeArrow(beforeArrow)
+            guard !linkPath.isEmpty else {
+                throw StringError("Refusing zip archive containing malformed symlink entry: '\(line)'.")
+            }
+            try validateArchiveEntries(linkPath)
+            entries.append(linkPath)
+            symlinks.append((path: linkPath, target: target))
+        }
+        try validateArchiveSymlinks(entries: entries, symlinks: symlinks)
+    }
+
+    private static func extractLinkPathBeforeArrow(_ prefix: Substring) -> String {
+        // Both `unzip -Z` ("... 26-Dec-16 09:00 path") and `tar -tvf` ("... Dec 16 09:00 path" or "... Dec 16  2026 path")
+        // place the entry path immediately after the timestamp/year field.
+        let text = String(prefix)
+        if let timeRange = text.range(of: #"\s\d{1,2}:\d{2}\s+"#, options: .regularExpression) {
+            return String(text[timeRange.upperBound...])
+        }
+        if let yearRange = text.range(of: #"\s\d{4}\s+"#, options: .regularExpression) {
+            return String(text[yearRange.upperBound...])
+        }
+        return prefix.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? ""
+    }
+
+    static func parseTarSymlinks(modeListing: String, entries: [String]) throws -> [(path: String, target: String)] {
+        let modeLines = modeListing
+            .split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard modeLines.count == entries.count else {
+            throw StringError("Refusing zip archive: tar mode listing count (\(modeLines.count)) does not match entry count (\(entries.count)).")
+        }
+        var symlinks: [(path: String, target: String)] = []
+        for (line, entry) in zip(modeLines, entries) {
+            guard let firstToken = line.split(whereSeparator: \.isWhitespace).first else { continue }
+            guard isSymlinkModeToken(firstToken) else { continue }
+            let marker = "\(entry) -> "
+            if let range = line.range(of: marker) {
+                symlinks.append((path: entry, target: String(line[range.upperBound...])))
+            } else if let arrow = line.range(of: " -> ") {
+                symlinks.append((path: entry, target: String(line[arrow.upperBound...])))
+            } else {
+                throw StringError("Refusing zip archive containing symlink entry without verifiable target: '\(line)'.")
+            }
+        }
+        return symlinks
+    }
+
+    static func parseZipInfoSymlinkPaths(modeListing: String, entries: [String]) throws -> [String] {
+        let modeLines = modeListing
+            .split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { line in
+                guard let first = line.split(whereSeparator: \.isWhitespace).first else { return false }
+                return isModeToken(first)
+            }
+        guard modeLines.count == entries.count else {
+            throw StringError("Refusing zip archive: unzip -Z entry count (\(modeLines.count)) does not match unzip -Z1 count (\(entries.count)).")
+        }
+        var symlinkPaths: [String] = []
+        for (line, entry) in zip(modeLines, entries) {
+            guard let firstToken = line.split(whereSeparator: \.isWhitespace).first else { continue }
+            if isSymlinkModeToken(firstToken) {
+                symlinkPaths.append(entry)
+            }
+        }
+        return symlinkPaths
+    }
+
+    static func validateArchiveSymlinks(entries: [String], symlinks: [(path: String, target: String)]) throws {
+        guard !symlinks.isEmpty else { return }
+        var symlinkMap: [String: String] = [:]
+        symlinkMap.reserveCapacity(symlinks.count)
+
+        for (rawPath, rawTarget) in symlinks {
+            let linkPath = normalizeArchivePath(rawPath)
+            guard !linkPath.isEmpty else {
+                throw StringError("Refusing zip archive containing empty symlink path.")
+            }
+            if rawTarget.isEmpty || rawTarget.contains("\0") || rawTarget.contains(":") || rawTarget.contains("\n") || rawTarget.contains("\r") {
+                throw StringError("Refusing zip archive symlink '\(rawPath)' with unsafe target '\(rawTarget)'.")
+            }
+            let normalizedTarget = rawTarget.replacingOccurrences(of: "\\", with: "/")
+            if normalizedTarget.hasPrefix("/") {
+                throw StringError("Refusing zip archive symlink '\(rawPath)' -> '\(rawTarget)' with absolute target.")
+            }
+            if symlinkMap[linkPath] != nil {
+                throw StringError("Refusing zip archive containing duplicate symlink entry '\(rawPath)'.")
+            }
+            symlinkMap[linkPath] = normalizedTarget
+        }
+
+        // 1. Validate every symlink resolves strictly inside the archive root, following chained symlinks.
+        for (rawPath, _) in symlinks {
+            let linkPath = normalizeArchivePath(rawPath)
+            var currentComponents = linkPath.split(separator: "/").map(String.init)
+            guard !currentComponents.isEmpty else {
+                throw StringError("Refusing zip archive symlink with empty path.")
+            }
+            var remaining: [String] = []
+            var expansions = 0
+            // Start by expanding the symlink itself from its parent directory.
+            let initialTarget = symlinkMap[linkPath]!
+            currentComponents.removeLast()
+            remaining.append(contentsOf: initialTarget.split(separator: "/").map(String.init))
+            expansions += 1
+
+            while !remaining.isEmpty {
+                let comp = remaining.removeFirst()
+                if comp.isEmpty || comp == "." {
+                    continue
+                }
+                if comp == ".." {
+                    if currentComponents.isEmpty {
+                        throw StringError("Refusing zip archive symlink '\(rawPath)' escaping archive root.")
+                    }
+                    currentComponents.removeLast()
+                    continue
+                }
+                currentComponents.append(comp)
+                let candidate = currentComponents.joined(separator: "/")
+                if let nextTarget = symlinkMap[candidate] {
+                    expansions += 1
+                    if expansions > 32 {
+                        throw StringError("Refusing zip archive symlink '\(rawPath)' exceeding max symlink chain depth (possible cycle).")
+                    }
+                    currentComponents.removeLast()
+                    let nextParts = nextTarget.split(separator: "/").map(String.init)
+                    remaining.insert(contentsOf: nextParts, at: 0)
+                }
+            }
+        }
+
+        // 2. Reject any archive entry whose parent directory traverses a symlink entry.
+        for rawEntry in entries {
+            let entry = normalizeArchivePath(rawEntry)
+            let parts = entry.split(separator: "/")
+            guard parts.count > 1 else { continue }
+            var prefix = ""
+            for i in 0..<(parts.count - 1) {
+                prefix = prefix.isEmpty ? String(parts[i]) : "\(prefix)/\(parts[i])"
+                if symlinkMap[prefix] != nil {
+                    throw StringError("Refusing zip archive entry '\(rawEntry)' traversing symlink '\(prefix)'.")
+                }
             }
         }
     }
 
-    static func validateArchiveEntries(_ listing: String) throws {
+    static func parseAndValidateArchiveEntries(_ listing: String) throws -> [String] {
+        var entries: [String] = []
         for rawLine in listing.split(whereSeparator: \.isNewline) {
             let entry = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !entry.isEmpty else { continue }
@@ -1402,7 +1609,13 @@ public enum BinaryTargetResolver {
             if parts.contains("..") {
                 throw StringError("Refusing zip archive path traversal entry '\(entry)'.")
             }
+            entries.append(entry)
         }
+        return entries
+    }
+
+    static func validateArchiveEntries(_ listing: String) throws {
+        _ = try parseAndValidateArchiveEntries(listing)
     }
 
     private static func findFirstXCFramework(under dir: URL) throws -> URL? {
