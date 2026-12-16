@@ -65,7 +65,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def build_catkit_static_xcframework(vendor_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, scratch: Path) -> None:
+def build_catkit_static_xcframework(vendor_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, clang_res: Path, scratch: Path) -> None:
     """Static .framework XCFramework with ObjC +Category, nested .bundle, PrivacyInfo.xcprivacy, and autolinking."""
     src_dir = scratch / "catkit-src"
     src_dir.mkdir(parents=True, exist_ok=True)
@@ -97,6 +97,7 @@ NSString *CatKitZlibAndSecurityCheck(void) {
     run([
         clang, "-target", "arm64-apple-ios17.0-simulator",
         "-isysroot", str(sdkroot),
+        "-resource-dir", str(clang_res),
         "-fobjc-arc", "-g", "-O2",
         "-c", str(src_dir / "CatKit.m"),
         "-o", str(obj),
@@ -140,7 +141,7 @@ NSString *CatKitZlibAndSecurityCheck(void) {
     })
 
 
-def build_clibkit_static_a_xcframework(vendor_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, scratch: Path) -> None:
+def build_clibkit_static_a_xcframework(vendor_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, clang_res: Path, scratch: Path) -> None:
     """Static .a + Headers + Modules XCFramework compiled with ThinLTO (-flto=thin -g) and autolink (-lsqlite3)."""
     src_dir = scratch / "clibkit-src"
     src_dir.mkdir(parents=True, exist_ok=True)
@@ -161,6 +162,7 @@ const char *clibkit_sqlite_version(void) { return sqlite3_libversion(); }
     run([
         clang, "-target", "arm64-apple-ios17.0-simulator",
         "-isysroot", str(sdkroot),
+        "-resource-dir", str(clang_res),
         "-flto=thin", "-g", "-O2",
         "-c", str(src_dir / "CLibKit.c"),
         "-o", str(obj),
@@ -259,7 +261,7 @@ const char *dynkit_status(void) { return "DYN_OK"; }
     })
 
 
-def build_remotekit_binary_target_zip(serve_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, scratch: Path) -> tuple[Path, str]:
+def build_remotekit_binary_target_zip(serve_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, clang_res: Path, scratch: Path) -> tuple[Path, str]:
     """Static .framework XCFramework zipped for SwiftPM Package.swift .binaryTarget(name:url:checksum:)."""
     src_dir = scratch / "remotekit-src"
     src_dir.mkdir(parents=True, exist_ok=True)
@@ -277,6 +279,7 @@ const char *remotekit_tag(void) { return "REMOTE_OK"; }
     run([
         clang, "-target", "arm64-apple-ios17.0-simulator",
         "-isysroot", str(sdkroot),
+        "-resource-dir", str(clang_res),
         "-g", "-O2",
         "-c", str(src_dir / "RemoteKit.c"),
         "-o", str(obj),
@@ -442,10 +445,10 @@ def main() -> int:
 
         print("== 1. Building multi-SDK fixtures (KMP static Release + CatKit + CLibKit ThinLTO + DynKit fat + RemoteKit binaryTarget)", flush=True)
         kmp_fw = build_kmp_static_composeapp(app_dir / "KMPBuild", konanc, scratch)
-        build_catkit_static_xcframework(vendor_dir, sdkroot, clang, llvm_ar, scratch)
-        build_clibkit_static_a_xcframework(vendor_dir, sdkroot, clang, llvm_ar, scratch)
+        build_catkit_static_xcframework(vendor_dir, sdkroot, clang, llvm_ar, clang_res, scratch)
+        build_clibkit_static_a_xcframework(vendor_dir, sdkroot, clang, llvm_ar, clang_res, scratch)
         build_dynkit_fat_dynamic_xcframework(vendor_dir, sdkroot, clang, ld64, lipo, clang_res, scratch)
-        _, remote_sha = build_remotekit_binary_target_zip(serve_dir, sdkroot, clang, llvm_ar, scratch)
+        _, remote_sha = build_remotekit_binary_target_zip(serve_dir, sdkroot, clang, llvm_ar, clang_res, scratch)
 
         file_srv, file_port = start_static_http_server(serve_dir)
         try:

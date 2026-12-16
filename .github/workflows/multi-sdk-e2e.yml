@@ -179,8 +179,13 @@ jobs:
             /usr/lib/llvm-18 \
             /mnt/darwinkit/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr
           bash integrations/kotlin-linux-apple/scripts/prepare.sh
-          echo "KONANC=$work/kn/bin/konanc" >> "$GITHUB_ENV"
-          echo "CLANG_RES=$apple_tc/lib/swift/clang" >> "$GITHUB_ENV"
+          {
+            echo "KONANC=$work/kn/bin/konanc"
+            echo "CLANG_RES=$apple_tc/lib/swift/clang"
+            echo "XTOOL_KONAN_TARGET=ios_simulator_arm64"
+            echo "APPLE_TOOLCHAIN=$apple_tc"
+            echo "SDKROOT=$SDKROOT"
+          } >> "$GITHUB_ENV"
 
       - name: Boot x86sim iOS Simulator (1x)
         run: |
