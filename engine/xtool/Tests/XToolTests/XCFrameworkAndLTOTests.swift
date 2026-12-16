@@ -494,6 +494,136 @@ struct XCFrameworkAndLTOTests {
         await #expect(throws: Error.self) {
             try await BinaryTargetResolver.extractZipSafely(archive: methodMismatchZip, to: evilDest)
         }
+
+        // 10. Symlink LFH bit-3 data-descriptor non-zero size mismatch & LFH 0xFFFFFFFF mismatch must be rejected.
+        func makeSymlinkSizeMismatchZip(lfhFlags: UInt16, lfhSize32: UInt32, lfhExtra: Data) -> Data {
+            let nameData = Data("a".utf8)
+            let payload = Data("safe/../../etc".utf8) // 14 bytes
+            let cdSizeClaim: UInt32 = 4 // claims "safe"
+            var out = Data()
+            appendLE32(&out, 0x0403_4B50)
+            appendLE16(&out, 20)
+            appendLE16(&out, lfhFlags)
+            appendLE16(&out, 0)
+            appendLE16(&out, 0); appendLE16(&out, 0)
+            appendLE32(&out, crc32(payload))
+            appendLE32(&out, lfhSize32)
+            appendLE32(&out, lfhSize32)
+            appendLE16(&out, UInt16(nameData.count))
+            appendLE16(&out, UInt16(lfhExtra.count))
+            out.append(nameData)
+            out.append(lfhExtra)
+            out.append(payload)
+
+            let cdOffset = UInt32(out.count)
+            var cd = Data()
+            appendLE32(&cd, 0x0201_4B50)
+            appendLE16(&cd, (3 << 8) | 20)
+            appendLE16(&cd, 20)
+            appendLE16(&cd, lfhFlags)
+            appendLE16(&cd, 0)
+            appendLE16(&cd, 0); appendLE16(&cd, 0)
+            appendLE32(&cd, crc32(Data("safe".utf8)))
+            appendLE32(&cd, cdSizeClaim)
+            appendLE32(&cd, cdSizeClaim)
+            appendLE16(&cd, UInt16(nameData.count))
+            appendLE16(&cd, 0); appendLE16(&cd, 0)
+            appendLE16(&cd, 0); appendLE16(&cd, 0)
+            appendLE32(&cd, UInt32(0o120777) << 16)
+            appendLE32(&cd, 0)
+            cd.append(nameData)
+            out.append(cd)
+
+            appendLE32(&out, 0x0605_4B50)
+            appendLE16(&out, 0); appendLE16(&out, 0)
+            appendLE16(&out, 1); appendLE16(&out, 1)
+            appendLE32(&out, UInt32(cd.count))
+            appendLE32(&out, cdOffset)
+            appendLE16(&out, 0)
+            return out
+        }
+
+        let bit3Zip = root.appendingPathComponent("bit3-size-mismatch.zip")
+        try makeSymlinkSizeMismatchZip(lfhFlags: 0x0008, lfhSize32: 14, lfhExtra: Data()).write(to: bit3Zip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: bit3Zip, to: evilDest)
+        }
+
+        var z64LfhExtra = Data()
+        appendLE16(&z64LfhExtra, 0x0001)
+        appendLE16(&z64LfhExtra, 16)
+        appendLE32(&z64LfhExtra, 14); appendLE32(&z64LfhExtra, 0)
+        appendLE32(&z64LfhExtra, 14); appendLE32(&z64LfhExtra, 0)
+        let z64SizeZip = root.appendingPathComponent("z64-size-mismatch.zip")
+        try makeSymlinkSizeMismatchZip(lfhFlags: 0, lfhSize32: 0xFFFF_FFFF, lfhExtra: z64LfhExtra).write(to: z64SizeZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: z64SizeZip, to: evilDest)
+        }
+
+        // 11. ZIP64 EOCD locator with z64TotalDisks == 0 or mismatched 32-bit EOCD cdOffset must be rejected.
+        func makeZip64DesyncZip(z64TotalDisks: UInt32, eocd32CdOffset: UInt32) -> Data {
+            let nameData = Data("a".utf8)
+            let body = Data("ok".utf8)
+            var out = Data()
+            appendLE32(&out, 0x0403_4B50)
+            appendLE16(&out, 20); appendLE16(&out, 0); appendLE16(&out, 0)
+            appendLE16(&out, 0); appendLE16(&out, 0)
+            appendLE32(&out, crc32(body))
+            appendLE32(&out, UInt32(body.count)); appendLE32(&out, UInt32(body.count))
+            appendLE16(&out, UInt16(nameData.count)); appendLE16(&out, 0)
+            out.append(nameData); out.append(body)
+
+            let cdOffset = UInt32(out.count)
+            var cd = Data()
+            appendLE32(&cd, 0x0201_4B50)
+            appendLE16(&cd, (3 << 8) | 20); appendLE16(&cd, 20)
+            appendLE16(&cd, 0); appendLE16(&cd, 0)
+            appendLE16(&cd, 0); appendLE16(&cd, 0)
+            appendLE32(&cd, crc32(body))
+            appendLE32(&cd, UInt32(body.count)); appendLE32(&cd, UInt32(body.count))
+            appendLE16(&cd, UInt16(nameData.count)); appendLE16(&cd, 0); appendLE16(&cd, 0)
+            appendLE16(&cd, 0); appendLE16(&cd, 0)
+            appendLE32(&cd, UInt32(0o100644) << 16)
+            appendLE32(&cd, 0)
+            cd.append(nameData)
+            out.append(cd)
+
+            let z64Offset = UInt32(out.count)
+            // ZIP64 EOCD (56 bytes)
+            appendLE32(&out, 0x0606_4B50)
+            appendLE32(&out, 44); appendLE32(&out, 0)
+            appendLE16(&out, 45); appendLE16(&out, 45)
+            appendLE32(&out, 0); appendLE32(&out, 0)
+            appendLE32(&out, 1); appendLE32(&out, 0)
+            appendLE32(&out, 1); appendLE32(&out, 0)
+            appendLE32(&out, UInt32(cd.count)); appendLE32(&out, 0)
+            appendLE32(&out, cdOffset); appendLE32(&out, 0)
+            // ZIP64 EOCD Locator (20 bytes)
+            appendLE32(&out, 0x0706_4B50)
+            appendLE32(&out, 0)
+            appendLE32(&out, z64Offset); appendLE32(&out, 0)
+            appendLE32(&out, z64TotalDisks)
+            // 32-bit EOCD (22 bytes)
+            appendLE32(&out, 0x0605_4B50)
+            appendLE16(&out, 0); appendLE16(&out, 0)
+            appendLE16(&out, 1); appendLE16(&out, 1)
+            appendLE32(&out, UInt32(cd.count))
+            appendLE32(&out, eocd32CdOffset)
+            appendLE16(&out, 0)
+            return out
+        }
+
+        let z64Disk0Zip = root.appendingPathComponent("z64-disk0.zip")
+        try makeZip64DesyncZip(z64TotalDisks: 0, eocd32CdOffset: 0xFFFF_FFFF).write(to: z64Disk0Zip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: z64Disk0Zip, to: evilDest)
+        }
+
+        let z64MismatchZip = root.appendingPathComponent("z64-mismatch.zip")
+        try makeZip64DesyncZip(z64TotalDisks: 1, eocd32CdOffset: 0).write(to: z64MismatchZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: z64MismatchZip, to: evilDest)
+        }
     }
 
     @Test func xcframeworkResolverHandlesStaticLibraryAndStaticFrameworkResourcesAndGlobs() async throws {

@@ -1467,8 +1467,8 @@ public enum BinaryTargetResolver {
             }
             let z64StartDisk = readLE32(loc, 4)
             let z64TotalDisks = readLE32(loc, 16)
-            guard z64StartDisk == 0 && z64TotalDisks <= 1 else {
-                throw StringError("Refusing multi-disk ZIP64 archive '\(archive.lastPathComponent)'.")
+            guard z64StartDisk == 0 && z64TotalDisks == 1 else {
+                throw StringError("Refusing multi-disk or invalid ZIP64 archive '\(archive.lastPathComponent)'.")
             }
             let z64Offset = readLE64(loc, 8)
             let locAbs = eocdAbs - 20
@@ -1487,12 +1487,21 @@ public enum BinaryTargetResolver {
                 throw StringError("Refusing multi-disk ZIP64 EOCD in '\(archive.lastPathComponent)'.")
             }
             let z64EntriesOnDisk = readLE64(z64, 24)
-            totalEntries = readLE64(z64, 32)
-            guard z64EntriesOnDisk == totalEntries else {
+            let z64TotalEntries = readLE64(z64, 32)
+            let z64CdSize = readLE64(z64, 40)
+            let z64CdOffset = readLE64(z64, 48)
+            guard z64EntriesOnDisk == z64TotalEntries else {
                 throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': entry count mismatch.")
             }
-            cdSize = readLE64(z64, 40)
-            cdOffset = readLE64(z64, 48)
+            guard (entriesOnDisk == 0xFFFF || entriesOnDisk == z64EntriesOnDisk),
+                  (totalEntries == 0xFFFF || totalEntries == z64TotalEntries),
+                  (cdSize == 0xFFFF_FFFF || cdSize == z64CdSize),
+                  (cdOffset == 0xFFFF_FFFF || cdOffset == z64CdOffset) else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': 32-bit and ZIP64 EOCD mismatch.")
+            }
+            totalEntries = z64TotalEntries
+            cdSize = z64CdSize
+            cdOffset = z64CdOffset
             expectedCdEnd = z64Offset
         } else {
             guard entriesOnDisk == totalEntries else {
@@ -1616,9 +1625,12 @@ public enum BinaryTargetResolver {
             guard lfhNameBytes == nameBytes else {
                 throw StringError("Refusing zip archive with mismatched local/central header name for '\(rawName)'.")
             }
+            let lfhExtraBytes: Data
             if lfhExtraLen > 0 {
-                let lfhExtraBytes = try readExact(fh, offset: lfhNameOffset + UInt64(lfhNameLen), length: lfhExtraLen)
+                lfhExtraBytes = try readExact(fh, offset: lfhNameOffset + UInt64(lfhNameLen), length: lfhExtraLen)
                 try validateExtraFields(lfhExtraBytes, expectedNameBytes: nameBytes, entryName: rawName, source: "Local File Header")
+            } else {
+                lfhExtraBytes = Data()
             }
 
             if isSymlink {
@@ -1631,8 +1643,38 @@ public enum BinaryTargetResolver {
                 if method == 0 && compSize != uncompSize {
                     throw StringError("Refusing zip archive with STORED symlink size mismatch for '\(rawName)'.")
                 }
-                if (lfhFlags & 0x0008) == 0 && lfhCompSize != 0xFFFF_FFFF && lfhUncompSize != 0xFFFF_FFFF {
-                    guard UInt64(lfhCompSize) == compSize && UInt64(lfhUncompSize) == uncompSize else {
+                var resolvedLfhComp = UInt64(lfhCompSize)
+                var resolvedLfhUncomp = UInt64(lfhUncompSize)
+                if lfhCompSize == 0xFFFF_FFFF || lfhUncompSize == 0xFFFF_FFFF {
+                    var foundZip64Sizes = false
+                    var ecur = 0
+                    while ecur + 4 <= lfhExtraBytes.count {
+                        let tag = readLE16(lfhExtraBytes, ecur)
+                        let sz = Int(readLE16(lfhExtraBytes, ecur + 2))
+                        ecur += 4
+                        guard ecur + sz <= lfhExtraBytes.count else { break }
+                        if tag == 0x0001 {
+                            guard sz >= 16 else {
+                                throw StringError("Refusing zip archive with truncated LFH ZIP64 extra field for symlink '\(rawName)'.")
+                            }
+                            resolvedLfhUncomp = readLE64(lfhExtraBytes, ecur)
+                            resolvedLfhComp = readLE64(lfhExtraBytes, ecur + 8)
+                            foundZip64Sizes = true
+                            break
+                        }
+                        ecur += sz
+                    }
+                    guard foundZip64Sizes else {
+                        throw StringError("Refusing zip archive with LFH 0xFFFFFFFF sentinel without ZIP64 extra field for symlink '\(rawName)'.")
+                    }
+                }
+                if (lfhFlags & 0x0008) != 0 {
+                    guard (resolvedLfhComp == 0 && resolvedLfhUncomp == 0)
+                            || (resolvedLfhComp == compSize && resolvedLfhUncomp == uncompSize) else {
+                        throw StringError("Refusing zip archive with data-descriptor local/central symlink size mismatch for '\(rawName)'.")
+                    }
+                } else {
+                    guard resolvedLfhComp == compSize && resolvedLfhUncomp == uncompSize else {
                         throw StringError("Refusing zip archive with local/central symlink size mismatch for '\(rawName)'.")
                     }
                 }
