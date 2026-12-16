@@ -202,6 +202,7 @@ impl Rgb {
 /// caller-owned plane buffers across frames (eliminating per-frame RGB + index Vec allocations).
 pub fn bgra_to_i420_into(f: &Frame, px: &[u8], y_out: &mut Vec<u8>, u_out: &mut Vec<u8>, v_out: &mut Vec<u8>) {
     let (w, h, stride) = (f.w as usize, f.h as usize, f.stride as usize);
+    debug_assert!(w % 2 == 0 && h % 2 == 0, "bgra_to_i420_into requires even dimensions");
     let cw = w / 2;
     let ch = h / 2;
     y_out.resize(w * h, 0);

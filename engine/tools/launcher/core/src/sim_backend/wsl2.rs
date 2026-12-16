@@ -540,10 +540,10 @@ where
         if !forward {
             continue;
         }
-        if k == "DSERVER_INLINE" {
+        if k.eq_ignore_ascii_case("DSERVER_INLINE") {
             has_dserver_inline = true;
         }
-        if k == "X86SIM_DIRECT_VKMTL" {
+        if k.eq_ignore_ascii_case("X86SIM_DIRECT_VKMTL") {
             has_direct_vkmtl = true;
         }
         if v.is_empty() {

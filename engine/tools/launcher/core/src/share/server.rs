@@ -1405,6 +1405,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                 Out::Video(p, _) => ws::write(&mut w, 2, &p),
             };
             if r.is_err() {
+                let _ = w.shutdown(std::net::Shutdown::Both);
                 break;
             }
         }
@@ -1424,10 +1425,10 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                 }
             };
             if r.is_err() {
+                let _ = w.shutdown(std::net::Shutdown::Both);
                 break;
             }
         }
-        let _ = w.lock().unwrap().shutdown(std::net::Shutdown::Both);
     });
     let send_ctrl = |msg: Out| -> bool {
         !matches!(ctrl_tx.try_send(msg), Err(mpsc::TrySendError::Disconnected(_)))

@@ -284,7 +284,7 @@ static void* vk_reader(void* arg) {
 			uint64_t cb; uint32_t st, er; double t0, t1;
 			memcpy(&cb, ev, 8); memcpy(&st, ev + 8, 4); memcpy(&er, ev + 12, 4);
 			memcpy(&t0, ev + 16, 8); memcpy(&t1, ev + 24, 8);
-			vk_cb_done(cb, st, er, t0, t1);
+			@autoreleasepool { vk_cb_done(cb, st, er, t0, t1); }
 			continue;
 		}
 		if (h.op == VKMTL_EV_BUF_DATA && h.size >= 32) {
@@ -318,7 +318,7 @@ static void* vk_reader(void* arg) {
 				}
 			}
 			if (len == (uint64_t)body_len) {
-				vk_buf_data(cb_id, buf_id, off, len, dst);
+				@autoreleasepool { vk_buf_data(cb_id, buf_id, off, len, dst); }
 			}
 			free(oneshot);
 			continue;
@@ -780,6 +780,7 @@ static size_t vk_region_bytes(MTLPixelFormat f, MTLRegion r, NSUInteger bpr, NSU
 	NSUInteger _bufOffset, _bufBPR;
 	IOSurfaceRef _iosurface; // retained
 	NSUInteger _plane;
+	BOOL _planar;            // YES for multi-plane IOSurfaces (planes > 0)
 	IOSurfaceRef _shareToken; // Platforms 2: newSharedTextureWithDescriptor:'s handle identity (retained), see there
 	// x86Sim: texture views: the parent (retained) and where the view starts in it
 	id _parent;
@@ -971,6 +972,7 @@ static _Atomic uint32_t* vk_pending(void);
 	_bufOffset = backing->_offset;
 	_bufBPR = backing->_bpr;
 	_plane = backing->_plane;
+	_planar = backing->_planar;
 	if (surface) _iosurface = (IOSurfaceRef)CFRetain(surface);
 	return self;
 }
@@ -979,7 +981,7 @@ static _Atomic uint32_t* vk_pending(void);
 	iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane planar:(BOOL)planar {
 	self = [super init];
 	vkmtl_texdesc td = [self vk_takeDescriptor:d];
-	_buffer = [buffer retain]; _bufOffset = offset; _bufBPR = bpr; _plane = plane;
+	_buffer = [buffer retain]; _bufOffset = offset; _bufBPR = bpr; _plane = plane; _planar = planar;
 	if (surface) _iosurface = (IOSurfaceRef)CFRetain(surface);
 	wbuf b = { 0 };
 	wb_u64(&b, _vkid); wb_u64(&b, ((VKMTLObject*)buffer)->_vkid); wb_put(&b, &td, sizeof(td));
@@ -2425,28 +2427,31 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 				b = (VKMTLBuffer*)o;
 			} else if ([o isKindOfClass:[VKMTLTexture class]]) {
 				VKMTLTexture* t = (VKMTLTexture*)o;
-				if (t->_buffer && [t->_buffer isKindOfClass:[VKMTLBuffer class]]) {
-					b = (VKMTLBuffer*)t->_buffer;
-					if (b->_copied && t->_vkid && b->_vkid) {
-						size_t ti = 0;
-						for (; ti < ntexs && texs[ti].tex_id != t->_vkid; ti++) {}
-						if (ti == ntexs) {
-							if (ntexs == cap_texs) {
-								cap_texs = cap_texs ? cap_texs * 2u : 8u;
-								texs = realloc(texs, cap_texs * sizeof(*texs));
-								if (!texs) abort();
-							}
-							uint8_t writable = (t->_usage == 0 || (t->_usage & MTLTextureUsageShaderWrite) != 0) ? 1u : 0u;
-							uint8_t full_buf = 0u;
-							if (t->_bufOffset == 0 && t->_parent == nil && t->_mips <= 1 && t->_array <= 1 && t->_depth <= 1
-								&& !(t->_texBacking && t->_texBacking->_planar) && t->_bufBPR > 0 && t->_height > 0) {
-								uint64_t plane_bytes = (uint64_t)t->_bufBPR * (uint64_t)t->_height;
-								if (plane_bytes <= (uint64_t)b->_length && ((uint64_t)b->_length - plane_bytes) <= 16384u) {
-									full_buf = 1u;
-								}
-							}
-							texs[ntexs++] = (vk_tex_backing){ t->_vkid, b->_vkid, writable, full_buf };
+				if (t->_vkid) {
+					VKMTLBuffer* tb = (t->_buffer && [t->_buffer isKindOfClass:[VKMTLBuffer class]]) ? (VKMTLBuffer*)t->_buffer : nil;
+					uint64_t bid = (tb && tb->_copied && tb->_vkid) ? tb->_vkid : 0u;
+					if (bid) b = tb;
+					size_t ti = 0;
+					for (; ti < ntexs && texs[ti].tex_id != t->_vkid; ti++) {}
+					if (ti == ntexs) {
+						if (ntexs == cap_texs) {
+							cap_texs = cap_texs ? cap_texs * 2u : 8u;
+							texs = realloc(texs, cap_texs * sizeof(*texs));
+							if (!texs) abort();
 						}
+						uint8_t writable = bid && (t->_usage == 0 || (t->_usage & MTLTextureUsageShaderWrite) != 0) ? 1u : 0u;
+						uint8_t full_buf = 0u;
+						if (bid && t->_iosurface != NULL && !t->_planar
+							&& t->_bufOffset == 0 && t->_parent == nil && t->_mips <= 1 && t->_array <= 1 && t->_depth <= 1
+							&& t->_bufBPR > 0 && t->_width > 0 && t->_height > 0) {
+							uint64_t plane_bytes = (uint64_t)t->_bufBPR * (uint64_t)t->_height;
+							if (plane_bytes <= (uint64_t)tb->_length && ((uint64_t)tb->_length - plane_bytes) <= 16384u) {
+								full_buf = 1u;
+							}
+						}
+						texs[ntexs++] = (vk_tex_backing){
+							t->_vkid, bid, (uint32_t)t->_width, (uint32_t)t->_height, writable, full_buf
+						};
 					}
 				}
 			}

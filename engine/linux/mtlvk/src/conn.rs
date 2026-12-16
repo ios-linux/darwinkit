@@ -11803,7 +11803,7 @@ impl State {
                 } else {
                     (0u64, buf.length())
                 };
-                if (len as usize) <= MAX_PUSH_READBACK_BYTES {
+                if usize::try_from(len).is_ok_and(|n| n <= MAX_PUSH_READBACK_BYTES) {
                     out_push.push((buf_id, buf.clone(), off, len));
                 }
             }

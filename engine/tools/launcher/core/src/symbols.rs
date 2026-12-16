@@ -1375,6 +1375,18 @@ fn cmd_upload_crashlytics(
     Ok(0)
 }
 
+fn sanitize_client_version(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+        .collect();
+    if cleaned.is_empty() {
+        env!("CARGO_PKG_VERSION").to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn upload_csym_file(
     endpoint: &str,
     google_app_id: &str,
@@ -1399,15 +1411,7 @@ fn upload_csym_file(
     );
 
     // Pass authentication headers via curl stdin (`--config -`) so secrets never appear on argv or on disk.
-    let client_version: String = crate::darwinkit_version()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
-        .collect();
-    let client_version = if client_version.is_empty() {
-        env!("CARGO_PKG_VERSION").to_string()
-    } else {
-        client_version
-    };
+    let client_version = sanitize_client_version(&crate::darwinkit_version());
     let mut cfg = String::new();
     cfg.push_str("header = \"Content-Type: application/gzip\"\n");
     cfg.push_str("header = \"X-CRASHLYTICS-API-CLIENT-TYPE: darwinkit\"\n");
@@ -1708,13 +1712,15 @@ Address            Line   Column File   ISA Discriminator OpIndex Flags
         assert!(req.contains("Authorization: Bearer super-secret-bearer"));
         let expected_hdr = format!(
             "X-CRASHLYTICS-API-CLIENT-VERSION: {}",
-            crate::darwinkit_version()
+            sanitize_client_version(&crate::darwinkit_version())
         );
         assert!(
             req.to_ascii_lowercase()
                 .contains(&expected_hdr.to_ascii_lowercase()),
             "missing expected client version header {expected_hdr:?} in request:\n{req}"
         );
+        assert_eq!(sanitize_client_version("1.1.5\r\nEvil: 1\"\\"), "1.1.5Evil1");
+        assert_eq!(sanitize_client_version("\r\n\"\\"), env!("CARGO_PKG_VERSION"));
 
         // 500 fail-closed + secret redaction
         let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();

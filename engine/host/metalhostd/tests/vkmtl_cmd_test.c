@@ -14,6 +14,8 @@ _Static_assert(sizeof(vkmtl_attachment) == 80 && sizeof(vkmtl_pass) == 832, "vkm
 _Static_assert(offsetof(vkmtl_attachment, loadAction) == 20, "loadAction wire offset");
 _Static_assert(offsetof(vkmtl_attachment, storeAction) == 24, "storeAction wire offset");
 _Static_assert(offsetof(vkmtl_attachment, resolveTexture) == 64, "resolveTexture wire offset");
+_Static_assert(offsetof(vkmtl_pass, renderTargetWidth) == 800, "renderTargetWidth wire offset");
+_Static_assert(offsetof(vkmtl_pass, renderTargetHeight) == 808, "renderTargetHeight wire offset");
 _Static_assert(VKMTL_BUF_ADDR_EXPOSED == 24, "VKMTL_BUF_ADDR_EXPOSED wire opcode");
 _Static_assert(VKMTL_CAP_PUSH_READBACK == 32u, "VKMTL_CAP_PUSH_READBACK cap bit");
 _Static_assert(VKMTL_EV_BUF_DATA == 102, "VKMTL_EV_BUF_DATA wire opcode");
@@ -308,10 +310,10 @@ static void test_sync_scan_untouched_and_readonly(void) {
 	CHECK(wb_cmd(&b, VKMTL_C_CS_TEXTURE, ctex, sizeof(ctex), NULL, 0) == 0); count++;
 
 	vk_tex_backing texs[4] = {
-		{ 0x801, 0x10b, 0u },
-		{ 0x802, 0x10c, 0u },
-		{ 0x803, 0x10a, 0u },
-		{ 0x804, 0x10d, 0u },
+		{ 0x801, 0x10b, 64u, 64u, 0u, 0u },
+		{ 0x802, 0x10c, 64u, 64u, 0u, 0u },
+		{ 0x803, 0x10a, 64u, 64u, 0u, 0u },
+		{ 0x804, 0x10d, 64u, 64u, 0u, 0u },
 	};
 	vk_sync_entry entries[14] = {
 		{ 0x100, 0u }, // untouched!
@@ -360,6 +362,7 @@ static void test_sync_scan_writes_and_tex_backing(void) {
 	vkmtl_pass p;
 	memset(&p, 0, sizeof(p));
 	p.color[0].texture = 0x901;        // -> 0x208
+	p.color[0].storeAction = 3u;       // StoreAndMultisampleResolve
 	p.color[0].resolveTexture = 0x902; // -> 0x209
 	p.depth.texture = 0x903;           // -> 0x20a
 	p.stencil.texture = 0x904;         // -> 0x20b
@@ -385,9 +388,9 @@ static void test_sync_scan_writes_and_tex_backing(void) {
 	CHECK(wb_cmd(&b, VKMTL_C_RE_TEXTURE, &rtex, sizeof(rtex), NULL, 0) == 0); count++;
 
 	vk_tex_backing texs[9] = {
-		{ 0x901, 0x208, 0u }, { 0x902, 0x209, 0u }, { 0x903, 0x20a, 0u },
-		{ 0x904, 0x20b, 0u }, { 0x905, 0x20c, 0u }, { 0x906, 0x20d, 0u },
-		{ 0x907, 0x20e, 0u }, { 0x908, 0x20f, 1u }, { 0x909, 0x210, 1u },
+		{ 0x901, 0x208, 64u, 64u, 0u, 0u }, { 0x902, 0x209, 64u, 64u, 0u, 0u }, { 0x903, 0x20a, 64u, 64u, 0u, 0u },
+		{ 0x904, 0x20b, 64u, 64u, 0u, 0u }, { 0x905, 0x20c, 64u, 64u, 0u, 0u }, { 0x906, 0x20d, 64u, 64u, 0u, 0u },
+		{ 0x907, 0x20e, 64u, 64u, 0u, 0u }, { 0x908, 0x20f, 64u, 64u, 1u, 0u }, { 0x909, 0x210, 64u, 64u, 1u, 0u },
 	};
 	vk_sync_entry entries[16];
 	for (size_t i = 0; i < 16; i++) {
@@ -485,26 +488,89 @@ static void test_sync_scan_clear_upload_elision(void) {
 	p6.color[0].storeAction = 0; // DontCare
 	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p6, sizeof(p6), NULL, 0) == 0); count++;
 
-	vk_tex_backing texs[5] = {
-		{ 0x910, 0x401, 0u, 1u },
-		{ 0x911, 0x402, 0u, 1u },
-		{ 0x912, 0x403, 0u, 1u },
-		{ 0x913, 0x404, 0u, 0u },
-		{ 0x914, 0x405, 0u, 1u },
+	// 6) Partial renderTargetWidth < tex->width on 0x915 -> 0x406 (must NOT elide upload!)
+	vkmtl_pass p7;
+	memset(&p7, 0, sizeof(p7));
+	p7.color[0].texture = 0x915;
+	p7.color[0].loadAction = 2;  // Clear
+	p7.color[0].storeAction = 1; // Store
+	p7.renderTargetWidth = 200;
+	p7.renderTargetHeight = 874;
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p7, sizeof(p7), NULL, 0) == 0); count++;
+
+	// 7) Smaller co-attached private depth texture (0x99a, 200x200) on 0x916 -> 0x407 (must NOT elide upload!)
+	vkmtl_pass p8;
+	memset(&p8, 0, sizeof(p8));
+	p8.color[0].texture = 0x916;
+	p8.color[0].loadAction = 2;  // Clear
+	p8.color[0].storeAction = 1; // Store
+	p8.depth.texture = 0x99a;
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p8, sizeof(p8), NULL, 0) == 0); count++;
+
+	// 8) Equal-size co-attached private depth texture (0x99b, 402x874) on 0x917 -> 0x408 (DOES elide upload!)
+	vkmtl_pass p9;
+	memset(&p9, 0, sizeof(p9));
+	p9.color[0].texture = 0x917;
+	p9.color[0].loadAction = 2;  // Clear
+	p9.color[0].storeAction = 1; // Store
+	p9.depth.texture = 0x99b;
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p9, sizeof(p9), NULL, 0) == 0); count++;
+
+	// 9) resolveTexture with non-resolving storeAction=1 (Store) on 0x918 -> 0x409 (untouched!),
+	//    vs resolving storeAction=2 (MultisampleResolve) on 0x919 -> 0x40a (VK_SYNC_WRITE | VK_SYNC_FULL_OVERWRITE).
+	vkmtl_pass p10;
+	memset(&p10, 0, sizeof(p10));
+	p10.color[0].texture = 0x99b;
+	p10.color[0].loadAction = 2;
+	p10.color[0].storeAction = 1; // Store only (does NOT write resolveTexture)
+	p10.color[0].resolveTexture = 0x918;
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p10, sizeof(p10), NULL, 0) == 0); count++;
+
+	vkmtl_pass p11;
+	memset(&p11, 0, sizeof(p11));
+	p11.color[0].texture = 0x99b;
+	p11.color[0].loadAction = 2;
+	p11.color[0].storeAction = 2; // MultisampleResolve (writes resolveTexture)
+	p11.color[0].resolveTexture = 0x919;
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p11, sizeof(p11), NULL, 0) == 0); count++;
+
+	vk_tex_backing texs[12] = {
+		{ 0x910, 0x401, 402u, 874u, 0u, 1u },
+		{ 0x911, 0x402, 402u, 874u, 0u, 1u },
+		{ 0x912, 0x403, 402u, 874u, 0u, 1u },
+		{ 0x913, 0x404, 402u, 874u, 0u, 0u },
+		{ 0x914, 0x405, 402u, 874u, 0u, 1u },
+		{ 0x915, 0x406, 402u, 874u, 0u, 1u },
+		{ 0x916, 0x407, 402u, 874u, 0u, 1u },
+		{ 0x917, 0x408, 402u, 874u, 0u, 1u },
+		{ 0x918, 0x409, 402u, 874u, 0u, 1u },
+		{ 0x919, 0x40a, 402u, 874u, 0u, 1u },
+		{ 0x99a, 0u,    200u, 200u, 0u, 0u },
+		{ 0x99b, 0u,    402u, 874u, 0u, 0u },
 	};
-	vk_sync_entry entries[5] = {
+	vk_sync_entry entries[10] = {
 		{ 0x401, 0u },
 		{ 0x402, 0u },
 		{ 0x403, 0u },
 		{ 0x404, 0u },
 		{ 0x405, 0u },
+		{ 0x406, 0u },
+		{ 0x407, 0u },
+		{ 0x408, 0u },
+		{ 0x409, 0u },
+		{ 0x40a, 0u },
 	};
-	vk_scan_cb_sync(b.p, b.n, count, entries, 5, texs, 5);
+	vk_scan_cb_sync(b.p, b.n, count, entries, 10, texs, 12);
 	CHECK(entries[0].flags == (VK_SYNC_WRITE | VK_SYNC_FULL_OVERWRITE));
 	CHECK(entries[1].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
 	CHECK(entries[2].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
 	CHECK(entries[3].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
 	CHECK(entries[4].flags == VK_SYNC_FULL_OVERWRITE);
+	CHECK(entries[5].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	CHECK(entries[6].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	CHECK(entries[7].flags == (VK_SYNC_WRITE | VK_SYNC_FULL_OVERWRITE));
+	CHECK(entries[8].flags == 0u);
+	CHECK(entries[9].flags == (VK_SYNC_WRITE | VK_SYNC_FULL_OVERWRITE));
 	free(b.p);
 }
 

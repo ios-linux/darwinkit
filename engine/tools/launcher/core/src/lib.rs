@@ -13,8 +13,11 @@ pub fn hex(b: &[u8]) -> String {
 /// Resolves the DarwinKit release version from compile-time `DARWINKIT_VERSION`, runtime
 /// `X86SIM_VERSION`, an adjacent `VERSION` file, or Cargo's package version as final fallback.
 pub fn darwinkit_version() -> String {
-    if let Some(v) = option_env!("DARWINKIT_VERSION").filter(|s| !s.is_empty()) {
-        return v.trim_start_matches('v').to_string();
+    if let Some(v) = option_env!("DARWINKIT_VERSION") {
+        let t = v.trim().trim_start_matches('v');
+        if !t.is_empty() {
+            return t.to_string();
+        }
     }
     if let Ok(v) = std::env::var("X86SIM_VERSION") {
         let t = v.trim().trim_start_matches('v');
