@@ -278,6 +278,9 @@ Develop apps (`x86sim dev help` for all)
                        Flutter apps for iPhones, Xcode project conversion
   devapp convert|inspect INPUT [--work DIR] [--json]
                        a device build (.ipa, .xcarchive, device .app, an archive or URL of one) as a simulator .app
+  symbols verify|upload-crashlytics [ARGS]
+                       verify Mach-O / .dSYM UUID + DWARF compile units, or convert & upload Breakpad .cSYM bundles to
+                       Firebase Crashlytics (`x86sim symbols --help`)
 Apple Account (`x86sim account help`; the hub's Settings › Apple Account)
   account login|logout|status
                        one Apple ID sign-in (password + two-factor; the session in the keyring) for Xcode downloads

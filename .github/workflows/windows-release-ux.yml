@@ -98,6 +98,10 @@ jobs:
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::pbxproj
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib devapp::tests::validate_simulator_bundle
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib sim_backend
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib symbols
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib share::ws
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib share::video
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib boot
           cargo test --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk -- --skip gpu
           cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
           cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
@@ -116,6 +120,9 @@ jobs:
           ver=$(PATH="/usr/bin:/bin" "$WORK/bin/x86sim" --version)
           echo "x86sim --version: $ver"
           [[ "$ver" == *"1.1.4-linux-ux"* ]]
+          x86_help=$(PATH="/usr/bin:/bin" "$WORK/bin/x86sim" --help)
+          [[ "$x86_help" == *"symbols"* ]]
+          PATH="/usr/bin:/bin" "$WORK/bin/x86sim" symbols --help >/dev/null
           mtlvk_help=$(PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --help)
           [[ "$mtlvk_help" == *"mtlvk"* ]]
           mtlvk_ver=$(PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --version)
@@ -238,6 +245,8 @@ jobs:
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::pbxproj
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib sim_backend
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib symbols
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -556,9 +565,13 @@ jobs:
           $mt = Join-Path $binDir 'mtlvk.exe'
           $env:PATH = "$binDir;$env:PATH"
 
-          # 2. Issue #17: darwinkit --version, mtlvk --help, bundled rcodesign.exe
+          # 2. Issue #17 & #47: darwinkit --version, --help (mentions symbols), mtlvk --help, bundled rcodesign.exe
           $ver = (& $dk --version) -join "`n"
           if ($LASTEXITCODE -ne 0 -or $ver -notlike 'darwinkit 1.1.4-win*') { throw "Bad darwinkit --version: $ver" }
+          $dkHelp = (& $dk --help) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $dkHelp -notlike '*symbols*') { throw "darwinkit --help missing symbols (#47): $dkHelp" }
+          & $dk symbols --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "darwinkit symbols --help failed (#47)" }
           & $mt --help | Out-Null
           if ($LASTEXITCODE -ne 0) { throw "mtlvk --help failed" }
           & $rc --version | Out-Null

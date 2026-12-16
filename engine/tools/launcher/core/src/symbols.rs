@@ -1399,12 +1399,20 @@ fn upload_csym_file(
     );
 
     // Pass authentication headers via curl stdin (`--config -`) so secrets never appear on argv or on disk.
+    let client_version: String = crate::darwinkit_version()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+        .collect();
+    let client_version = if client_version.is_empty() {
+        env!("CARGO_PKG_VERSION").to_string()
+    } else {
+        client_version
+    };
     let mut cfg = String::new();
     cfg.push_str("header = \"Content-Type: application/gzip\"\n");
     cfg.push_str("header = \"X-CRASHLYTICS-API-CLIENT-TYPE: darwinkit\"\n");
     cfg.push_str(&format!(
-        "header = \"X-CRASHLYTICS-API-CLIENT-VERSION: {}\"\n",
-        env!("CARGO_PKG_VERSION")
+        "header = \"X-CRASHLYTICS-API-CLIENT-VERSION: {client_version}\"\n"
     ));
     if let Some(tok) = bearer_token {
         cfg.push_str(&format!("header = \"Authorization: Bearer {tok}\"\n"));
@@ -1698,6 +1706,15 @@ Address            Line   Column File   ISA Discriminator OpIndex Flags
         let req = handle.join().unwrap();
         assert!(req.contains("PUT /v1/project/-/app/1:123:ios:abc/upload/breakpad/deadbeef"));
         assert!(req.contains("Authorization: Bearer super-secret-bearer"));
+        let expected_hdr = format!(
+            "X-CRASHLYTICS-API-CLIENT-VERSION: {}",
+            crate::darwinkit_version()
+        );
+        assert!(
+            req.to_ascii_lowercase()
+                .contains(&expected_hdr.to_ascii_lowercase()),
+            "missing expected client version header {expected_hdr:?} in request:\n{req}"
+        );
 
         // 500 fail-closed + secret redaction
         let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();

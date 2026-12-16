@@ -34,32 +34,7 @@ use x86sim_parts::{account, aot as aot_cmd, dev, devapp, pool, serve};
 const HELP: &str = include_str!("x86sim_parts/help.txt");
 
 fn darwinkit_version() -> String {
-    if let Some(v) = option_env!("DARWINKIT_VERSION").filter(|s| !s.is_empty()) {
-        return v.trim_start_matches('v').to_string();
-    }
-    if let Ok(v) = std::env::var("X86SIM_VERSION") {
-        let t = v.trim().trim_start_matches('v');
-        if !t.is_empty() {
-            return t.to_string();
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        for cand in [
-            exe.parent().and_then(|d| d.parent()).map(|r| r.join("VERSION")),
-            exe.parent().map(|d| d.join("VERSION")),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Ok(s) = std::fs::read_to_string(&cand) {
-                let t = s.trim().trim_start_matches('v');
-                if !t.is_empty() {
-                    return t.to_string();
-                }
-            }
-        }
-    }
-    env!("CARGO_PKG_VERSION").to_string()
+    x86sim_core::darwinkit_version()
 }
 
 fn prog_name() -> &'static str {
@@ -93,7 +68,8 @@ fn main() -> ExitCode {
     match first {
         "" | "help" | "-h" | "--help" => {
             println!("{prog} {ver} (Windows native CLI + SimBackend)");
-            println!("Usage: darwinkit <doctor|setup|self-update|uninstall|open> [ARGS]");
+            println!("Usage: darwinkit <doctor|setup|self-update|uninstall|open|symbols> [ARGS]");
+            println!("       darwinkit symbols <verify|upload-crashlytics> [ARGS]");
             println!("       x86sim tool <NAME> [ARGS]");
             println!("       x86sim sim-backend <status|import|terminate|kernel-probe|bridge> [ARGS]");
             println!("       x86sim [--phone NAME] <device|start|stop|wait|install|launch|spawn|screenshot|snapshot|tap|type|openurl|logs|ps|fidelity|runtime|ctl|dev> [ARGS]");

@@ -11,8 +11,12 @@ static int failures;
 
 // mtlvk's pass() reads MAX_COLOR + 2 attachment records of 80 bytes and 4 u64 (conn.rs summarize: rec = 80)
 _Static_assert(sizeof(vkmtl_attachment) == 80 && sizeof(vkmtl_pass) == 832, "vkmtl_pass wire size");
+_Static_assert(offsetof(vkmtl_attachment, loadAction) == 20, "loadAction wire offset");
+_Static_assert(offsetof(vkmtl_attachment, storeAction) == 24, "storeAction wire offset");
 _Static_assert(offsetof(vkmtl_attachment, resolveTexture) == 64, "resolveTexture wire offset");
 _Static_assert(VKMTL_BUF_ADDR_EXPOSED == 24, "VKMTL_BUF_ADDR_EXPOSED wire opcode");
+_Static_assert(VKMTL_CAP_PUSH_READBACK == 32u, "VKMTL_CAP_PUSH_READBACK cap bit");
+_Static_assert(VKMTL_EV_BUF_DATA == 102, "VKMTL_EV_BUF_DATA wire opcode");
 
 static vkmtl_pass pass_with(uint32_t store) {
 	vkmtl_pass p;
@@ -425,6 +429,85 @@ static void test_sync_scan_exposed_and_truncated_stream(void) {
 	CHECK(entries[0].flags == (VK_SYNC_READ | VK_SYNC_WRITE) && entries[1].flags == 0u);
 }
 
+// Full-buffer Clear/DontCare render targets set VK_SYNC_FULL_OVERWRITE without VK_SYNC_READ (even if a
+// later pass in the same CB does Load), eliding redundant pre-CB BUF_WRITE uploads. Load-first, read-first,
+// and partial/sub-buffer targets keep VK_SYNC_READ so host pixels are uploaded before GPU execution.
+static void test_sync_scan_clear_upload_elision(void) {
+	wbuf b = { NULL, 0, 0 };
+	uint32_t count = 0;
+
+	// 1) Full-buffer Clear + Store on 0x910 -> 0x401, followed by Load + Store in same CB
+	vkmtl_pass p1;
+	memset(&p1, 0, sizeof(p1));
+	p1.color[0].texture = 0x910;
+	p1.color[0].loadAction = 2;  // Clear
+	p1.color[0].storeAction = 1; // Store
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p1, sizeof(p1), NULL, 0) == 0); count++;
+
+	vkmtl_pass p2;
+	memset(&p2, 0, sizeof(p2));
+	p2.color[0].texture = 0x910;
+	p2.color[0].loadAction = 1;  // Load (after Clear in same CB!)
+	p2.color[0].storeAction = 1; // Store
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p2, sizeof(p2), NULL, 0) == 0); count++;
+
+	// 2) Full-buffer Load-first + Store on 0x911 -> 0x402 (must upload!)
+	vkmtl_pass p3;
+	memset(&p3, 0, sizeof(p3));
+	p3.color[0].texture = 0x911;
+	p3.color[0].loadAction = 1;  // Load
+	p3.color[0].storeAction = 1; // Store
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p3, sizeof(p3), NULL, 0) == 0); count++;
+
+	// 3) Read-first then Clear on 0x912 -> 0x403 (must upload!)
+	struct { uint64_t t; uint32_t st, idx; } rtex = { 0x912, 1u, 0u };
+	CHECK(wb_cmd(&b, VKMTL_C_RE_TEXTURE, &rtex, sizeof(rtex), NULL, 0) == 0); count++;
+	vkmtl_pass p4;
+	memset(&p4, 0, sizeof(p4));
+	p4.color[0].texture = 0x912;
+	p4.color[0].loadAction = 2;  // Clear
+	p4.color[0].storeAction = 1; // Store
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p4, sizeof(p4), NULL, 0) == 0); count++;
+
+	// 4) Non-full-buffer Clear + Store on 0x913 -> 0x404 (full_buf=0, must conservatively upload!)
+	vkmtl_pass p5;
+	memset(&p5, 0, sizeof(p5));
+	p5.color[0].texture = 0x913;
+	p5.color[0].loadAction = 2;  // Clear
+	p5.color[0].storeAction = 1; // Store
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p5, sizeof(p5), NULL, 0) == 0); count++;
+
+	// 5) Full-buffer DontCare + DontCare on 0x914 -> 0x405 (neither upload nor pull!)
+	vkmtl_pass p6;
+	memset(&p6, 0, sizeof(p6));
+	p6.color[0].texture = 0x914;
+	p6.color[0].loadAction = 0;  // DontCare
+	p6.color[0].storeAction = 0; // DontCare
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &p6, sizeof(p6), NULL, 0) == 0); count++;
+
+	vk_tex_backing texs[5] = {
+		{ 0x910, 0x401, 0u, 1u },
+		{ 0x911, 0x402, 0u, 1u },
+		{ 0x912, 0x403, 0u, 1u },
+		{ 0x913, 0x404, 0u, 0u },
+		{ 0x914, 0x405, 0u, 1u },
+	};
+	vk_sync_entry entries[5] = {
+		{ 0x401, 0u },
+		{ 0x402, 0u },
+		{ 0x403, 0u },
+		{ 0x404, 0u },
+		{ 0x405, 0u },
+	};
+	vk_scan_cb_sync(b.p, b.n, count, entries, 5, texs, 5);
+	CHECK(entries[0].flags == (VK_SYNC_WRITE | VK_SYNC_FULL_OVERWRITE));
+	CHECK(entries[1].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	CHECK(entries[2].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	CHECK(entries[3].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	CHECK(entries[4].flags == VK_SYNC_FULL_OVERWRITE);
+	free(b.p);
+}
+
 int main(void) {
 	test_in_place_matches_own_list();
 	test_detach_restores_own_list();
@@ -435,6 +518,7 @@ int main(void) {
 	test_sync_scan_untouched_and_readonly();
 	test_sync_scan_writes_and_tex_backing();
 	test_sync_scan_exposed_and_truncated_stream();
+	test_sync_scan_clear_upload_elision();
 	if (failures) {
 		fprintf(stderr, "vkmtl_cmd_test: %d failure(s)\n", failures);
 		return 1;

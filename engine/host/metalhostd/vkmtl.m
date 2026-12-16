@@ -266,12 +266,15 @@ static void* vk_call(uint32_t op, const void* payload, uint32_t size, uint32_t* 
 @class VKMTLCommandBuffer;
 __thread pid_t g_vkmtl_client_pid = 0;
 static void vk_cb_done(uint64_t cb, uint32_t status, uint32_t error, double start, double end);
+static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t len, const void* bytes);
 static void vk_wake_all_inflight(void);
 
 static void* vk_reader(void* arg) {
 	(void)arg;
 	pthread_setname_np("vkmtl.reader");
 	vk_rbuf rb = { g_sock, 0, 0, { 0 } };
+	unsigned char* push_buf = NULL;
+	size_t push_cap = 0;
 	for (;;) {
 		vkmtl_hdr h;
 		if (rbuf_read_all(&rb, &h, sizeof(h)) < 0) break;
@@ -282,6 +285,42 @@ static void* vk_reader(void* arg) {
 			memcpy(&cb, ev, 8); memcpy(&st, ev + 8, 4); memcpy(&er, ev + 12, 4);
 			memcpy(&t0, ev + 16, 8); memcpy(&t1, ev + 24, 8);
 			vk_cb_done(cb, st, er, t0, t1);
+			continue;
+		}
+		if (h.op == VKMTL_EV_BUF_DATA && h.size >= 32) {
+			unsigned char hdr32[32];
+			if (rbuf_read_all(&rb, hdr32, 32) < 0) break;
+			uint64_t cb_id, buf_id, off, len;
+			memcpy(&cb_id, hdr32, 8);
+			memcpy(&buf_id, hdr32 + 8, 8);
+			memcpy(&off, hdr32 + 16, 8);
+			memcpy(&len, hdr32 + 24, 8);
+			size_t body_len = (size_t)h.size - 32u;
+			unsigned char* dst = NULL;
+			unsigned char* oneshot = NULL;
+			if (body_len > 0) {
+				if (body_len <= (size_t)(8 * 1024 * 1024)) {
+					if (body_len > push_cap) {
+						unsigned char* grown = realloc(push_buf, body_len);
+						if (!grown) break;
+						push_buf = grown;
+						push_cap = body_len;
+					}
+					dst = push_buf;
+				} else {
+					oneshot = malloc(body_len);
+					if (!oneshot) break;
+					dst = oneshot;
+				}
+				if (rbuf_read_all(&rb, dst, body_len) < 0) {
+					free(oneshot);
+					break;
+				}
+			}
+			if (len == (uint64_t)body_len) {
+				vk_buf_data(cb_id, buf_id, off, len, dst);
+			}
+			free(oneshot);
 			continue;
 		}
 		void* data = h.size ? malloc(h.size) : NULL;
@@ -302,6 +341,7 @@ static void* vk_reader(void* arg) {
 			free(data);
 		}
 	}
+	free(push_buf);
 	VKLOG("connection to mtlvk lost");
 	// x86Sim: without mtlvk every object fails (a black screen in CA). Exit, so the clients' connections end and
 	// launchd's next metalhostd (started on demand) refuses new clients until mtlvk is back: they then get no
@@ -477,6 +517,99 @@ static _Atomic uint32_t g_copied_count;
 static NSHashTable* g_exposedCopied;      // weak VKMTLBuffer with _copied && _addrExposed
 static pthread_mutex_t g_copied_lock = PTHREAD_MUTEX_INITIALIZER;
 
+// Open-addressed table mapping live _copied buffer _vkid -> non-owning VKMTLBuffer* (under g_copied_lock).
+// Entries are inserted before initial pushToGPU and removed in dealloc BEFORE munmap/_deallocator so
+// vk_reader's VKMTL_EV_BUF_DATA memcpy can never UAF a freed buffer.
+typedef struct {
+	uint64_t id;
+	VKMTLBuffer* buf;
+} vk_copied_slot;
+static vk_copied_slot* g_copied_map;
+static size_t g_copied_map_cap;
+static size_t g_copied_map_len;
+static size_t g_copied_map_tomb;
+
+static inline size_t vk_copied_hash(uint64_t id) {
+	return (size_t)((id ^ (id >> 32)) * 0x9e3779b97f4a7c15ULL);
+}
+
+static void vk_copied_rehash_locked(size_t new_cap) {
+	vk_copied_slot* next = calloc(new_cap, sizeof(*next));
+	if (!next) abort();
+	size_t mask = new_cap - 1u;
+	for (size_t i = 0; i < g_copied_map_cap; i++) {
+		uint64_t id = g_copied_map[i].id;
+		if (id != 0u && id != UINT64_MAX) {
+			size_t idx = vk_copied_hash(id) & mask;
+			while (next[idx].id != 0u) idx = (idx + 1u) & mask;
+			next[idx] = g_copied_map[i];
+		}
+	}
+	free(g_copied_map);
+	g_copied_map = next;
+	g_copied_map_cap = new_cap;
+	g_copied_map_tomb = 0;
+}
+
+static void vk_copied_put_locked(uint64_t id, VKMTLBuffer* buf) {
+	if (!id || id == UINT64_MAX) return;
+	if (!g_copied_map_cap || (g_copied_map_len + g_copied_map_tomb + 1u) * 10u >= g_copied_map_cap * 6u) {
+		size_t target = g_copied_map_cap ? g_copied_map_cap : 64u;
+		if (g_copied_map_len * 10u >= target * 5u) target *= 2u;
+		vk_copied_rehash_locked(target);
+	}
+	size_t mask = g_copied_map_cap - 1u;
+	size_t idx = vk_copied_hash(id) & mask;
+	size_t first_tomb = SIZE_MAX;
+	for (;;) {
+		uint64_t cur = g_copied_map[idx].id;
+		if (cur == 0u) {
+			size_t dst = (first_tomb != SIZE_MAX) ? first_tomb : idx;
+			if (first_tomb != SIZE_MAX) g_copied_map_tomb--;
+			g_copied_map[dst].id = id;
+			g_copied_map[dst].buf = buf;
+			g_copied_map_len++;
+			return;
+		}
+		if (cur == id) {
+			g_copied_map[idx].buf = buf;
+			return;
+		}
+		if (cur == UINT64_MAX && first_tomb == SIZE_MAX) first_tomb = idx;
+		idx = (idx + 1u) & mask;
+	}
+}
+
+static void vk_copied_del_locked(uint64_t id) {
+	if (!id || id == UINT64_MAX || !g_copied_map_cap) return;
+	size_t mask = g_copied_map_cap - 1u;
+	size_t idx = vk_copied_hash(id) & mask;
+	for (;;) {
+		uint64_t cur = g_copied_map[idx].id;
+		if (cur == 0u) return;
+		if (cur == id) {
+			g_copied_map[idx].id = UINT64_MAX;
+			g_copied_map[idx].buf = nil;
+			g_copied_map_len--;
+			g_copied_map_tomb++;
+			return;
+		}
+		idx = (idx + 1u) & mask;
+	}
+}
+
+static VKMTLBuffer* vk_copied_find_locked(uint64_t id) {
+	if (!id || id == UINT64_MAX || !g_copied_map_cap) return nil;
+	size_t mask = g_copied_map_cap - 1u;
+	size_t idx = vk_copied_hash(id) & mask;
+	for (;;) {
+		uint64_t cur = g_copied_map[idx].id;
+		if (cur == 0u) return nil;
+		if (cur == id) return g_copied_map[idx].buf;
+		idx = (idx + 1u) & mask;
+	}
+}
+
 @implementation VKMTLBuffer
 - (instancetype)initWithPointer:(void*)p length:(NSUInteger)len options:(MTLResourceOptions)opts owned:(size_t)owned {
 	self = [super init];
@@ -513,6 +646,9 @@ static pthread_mutex_t g_copied_lock = PTHREAD_MUTEX_INITIALIZER;
 		[self pushToGPU];
 	} else if (_copied) {
 		atomic_fetch_add_explicit(&g_copied_count, 1, memory_order_relaxed);
+		pthread_mutex_lock(&g_copied_lock);
+		vk_copied_put_locked(_vkid, self);
+		pthread_mutex_unlock(&g_copied_lock);
 		[self pushToGPU];
 	}
 	return self;
@@ -548,11 +684,12 @@ static pthread_mutex_t g_copied_lock = PTHREAD_MUTEX_INITIALIZER;
 - (void)dealloc {
 	if (_copied) {
 		atomic_fetch_sub_explicit(&g_copied_count, 1, memory_order_relaxed);
+		pthread_mutex_lock(&g_copied_lock);
+		vk_copied_del_locked(_vkid);
 		if (atomic_load_explicit(&_addrExposed, memory_order_relaxed)) {
-			pthread_mutex_lock(&g_copied_lock);
 			[g_exposedCopied removeObject:self];
-			pthread_mutex_unlock(&g_copied_lock);
 		}
+		pthread_mutex_unlock(&g_copied_lock);
 	}
 	if (_vkid) vk_send(VKMTL_OBJ_DEL, &_vkid, 8);
 	_vkid = 0;
@@ -1114,6 +1251,10 @@ typedef NS_ENUM(int, VKCBState) { VKCBRecording, VKCBCommitted, VKCBDone };
 	wb_pass _openAt;
 	// x86Sim: _copied buffers in WriteSet(CB) U exposed_copied to pull on completion (nil when none).
 	NSMutableArray* _pullCopied;
+	// x86Sim: buffer IDs proactively populated by mtlvk via VKMTL_EV_BUF_DATA ahead of EV_CB_DONE.
+	uint64_t _pushedInline[8];
+	uint64_t* _pushedBufs;
+	uint32_t _npushed, _pushedCap;
 	// x86Sim (direct mode): drawables registered via presentDrawable: (presented right after vkSend).
 	NSMutableArray* _drawables;
 	NSUInteger _protectionOptions;
@@ -2070,6 +2211,7 @@ static _Atomic uint32_t* vk_pending(void) {
 		else free(_cmds.p);
 	}
 	if (_surfs && _surfs != _surfsInline) free(_surfs);
+	if (_pushedBufs && _pushedBufs != _pushedInline) free(_pushedBufs);
 	[_queue release]; [_scheduled release]; [_completed release]; [_keep release]; [_pullCopied release]; [_drawables release]; [_error release];
 	pthread_mutex_destroy(&_lock); pthread_cond_destroy(&_cond);
 	[super dealloc];
@@ -2295,7 +2437,15 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 								if (!texs) abort();
 							}
 							uint8_t writable = (t->_usage == 0 || (t->_usage & MTLTextureUsageShaderWrite) != 0) ? 1u : 0u;
-							texs[ntexs++] = (vk_tex_backing){ t->_vkid, b->_vkid, writable };
+							uint8_t full_buf = 0u;
+							if (t->_bufOffset == 0 && t->_parent == nil && t->_mips <= 1 && t->_array <= 1 && t->_depth <= 1
+								&& !(t->_texBacking && t->_texBacking->_planar) && t->_bufBPR > 0 && t->_height > 0) {
+								uint64_t plane_bytes = (uint64_t)t->_bufBPR * (uint64_t)t->_height;
+								if (plane_bytes <= (uint64_t)b->_length && ((uint64_t)b->_length - plane_bytes) <= 16384u) {
+									full_buf = 1u;
+								}
+							}
+							texs[ntexs++] = (vk_tex_backing){ t->_vkid, b->_vkid, writable, full_buf };
 						}
 					}
 				}
@@ -2318,9 +2468,10 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 			vk_scan_cb_sync(cb->_cmds.p, cb->_cmds.n, cb->_count, entries, nentries, texs, ntexs);
 			for (size_t i = 0; i < nentries; i++) {
 				VKMTLBuffer* b = cands[i];
-				// Push ReadSet U WriteSet U exposed (WriteSet included so full-buffer pullFromGPU never
-				// clobbers host bytes outside a partial GPU write).
-				if (entries[i].flags & (VK_SYNC_READ | VK_SYNC_WRITE)) {
+				// Push ReadSet U (WriteSet \ FullOverwrite) U exposed: full-buffer Clear/DontCare render
+				// targets overwrite every pixel on the GPU and skip redundant pre-CB BUF_WRITE uploads.
+				if ((entries[i].flags & VK_SYNC_READ)
+					|| ((entries[i].flags & VK_SYNC_WRITE) && !(entries[i].flags & VK_SYNC_FULL_OVERWRITE))) {
 					[b pushToGPU];
 				}
 				// Pull ONLY WriteSet U exposed on completion (skip synchronous BUF_READ for read-only buffers).
@@ -2374,11 +2525,68 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 	pthread_cond_broadcast(&_cond);
 	pthread_mutex_unlock(&_lock);
 }
+static void vk_cb_note_pushed(VKMTLCommandBuffer* cb, uint64_t buf_id) {
+	pthread_mutex_lock(&cb->_lock);
+	for (uint32_t i = 0; i < cb->_npushed; i++) {
+		if (cb->_pushedBufs[i] == buf_id) {
+			pthread_mutex_unlock(&cb->_lock);
+			return;
+		}
+	}
+	if (cb->_npushed == 0) {
+		cb->_pushedBufs = cb->_pushedInline;
+		cb->_pushedCap = 8;
+	} else if (cb->_npushed == cb->_pushedCap) {
+		uint32_t newCap = cb->_pushedCap * 2;
+		uint64_t* grown = (cb->_pushedBufs == cb->_pushedInline)
+			? malloc(newCap * sizeof(uint64_t))
+			: realloc(cb->_pushedBufs, newCap * sizeof(uint64_t));
+		if (!grown) abort();
+		if (cb->_pushedBufs == cb->_pushedInline) memcpy(grown, cb->_pushedInline, cb->_npushed * sizeof(uint64_t));
+		cb->_pushedBufs = grown;
+		cb->_pushedCap = newCap;
+	}
+	cb->_pushedBufs[cb->_npushed++] = buf_id;
+	pthread_mutex_unlock(&cb->_lock);
+}
+
+static BOOL vk_cb_was_pushed(VKMTLCommandBuffer* cb, uint64_t buf_id) {
+	pthread_mutex_lock(&cb->_lock);
+	BOOL found = NO;
+	for (uint32_t i = 0; i < cb->_npushed; i++) {
+		if (cb->_pushedBufs[i] == buf_id) { found = YES; break; }
+	}
+	pthread_mutex_unlock(&cb->_lock);
+	return found;
+}
+
+static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t len, const void* bytes) {
+	int applied = 0;
+	pthread_mutex_lock(&g_copied_lock);
+	VKMTLBuffer* b = vk_copied_find_locked(buf_id);
+	if (b && b->_contents && off <= (uint64_t)b->_length && len <= (uint64_t)b->_length - off) {
+		if (len > 0 && bytes) memcpy((char*)b->_contents + off, bytes, (size_t)len);
+		applied = 1;
+	}
+	pthread_mutex_unlock(&g_copied_lock);
+	if (applied) {
+		pthread_mutex_lock(&g_inflight_lock);
+		VKMTLCommandBuffer* cb = g_inflight[@(cb_id)];
+		if (cb) vk_cb_note_pushed(cb, buf_id);
+		pthread_mutex_unlock(&g_inflight_lock);
+	}
+}
+
 - (void)finishWithStatus:(uint32_t)st error:(uint32_t)er start:(double)t0 end:(double)t1 {
 	NSArray* pull = _pullCopied;
 	_pullCopied = nil;
-	for (VKMTLBuffer* b in pull) [b pullFromGPU];
+	for (VKMTLBuffer* b in pull) {
+		if (st == MTLCommandBufferStatusCompleted && vk_cb_was_pushed(self, b->_vkid)) continue;
+		[b pullFromGPU];
+	}
 	[pull release];
+	if (_pushedBufs && _pushedBufs != _pushedInline) free(_pushedBufs);
+	_pushedBufs = NULL; _npushed = 0; _pushedCap = 0;
 	NSArray* done = nil;
 	@synchronized (self) {
 		_start = t0; _end = t1;
@@ -3916,7 +4124,7 @@ static void vk_make_device(void) {
 	vk_borrow_device_methods();
 	g_completion_queue = dispatch_queue_create("vkmtl.completion", DISPATCH_QUEUE_SERIAL);
 	if (vk_connect() < 0) return;
-	uint32_t hello[2] = { VKMTL_VERSION, (uint32_t)getpid() };
+	uint32_t hello[3] = { VKMTL_VERSION, (uint32_t)getpid(), VKMTL_CAP_PUSH_READBACK };
 	uint32_t rs = 0;
 	char* r = vk_call(VKMTL_HELLO, hello, sizeof(hello), &rs);
 	if (!r || rs < 32) { VKLOG("mtlvk did not answer HELLO"); free(r); return; }
@@ -3925,6 +4133,8 @@ static void vk_make_device(void) {
 	uint32_t unified, nl; memcpy(&unified, r + 24, 4); memcpy(&nl, r + 28, 4);
 	d->_unified = unified != 0;
 	d->_name = [[NSString alloc] initWithBytes:r + 32 length:MIN(nl, rs - 32) encoding:NSUTF8StringEncoding];
+	uint32_t caps = 0;
+	if (rs >= 36 && nl <= rs - 36) memcpy(&caps, r + 32 + nl, 4);
 	d->_linearAlignment = 256;
 	if (rs >= 40 && nl <= rs - 40) {
 		uint32_t align = 0;
@@ -3944,7 +4154,7 @@ static void vk_make_device(void) {
 	d->_profile = prof ? strtoul(prof, NULL, 0) : (d->_simCaps ? 1 : 10001);
 	d->_vkid = vk_new_id();
 	g_device = d;
-	VKLOG("device \"%s\" registryID %#llx featureProfile %lu linearAlign %lu simCaps %d", d->_name.UTF8String, d->_registryID, (unsigned long)d->_profile, (unsigned long)d->_linearAlignment, d->_simCaps ? 1 : 0);
+	VKLOG("device \"%s\" registryID %#llx featureProfile %lu linearAlign %lu simCaps %d caps %#x", d->_name.UTF8String, d->_registryID, (unsigned long)d->_profile, (unsigned long)d->_linearAlignment, d->_simCaps ? 1 : 0, caps);
 }
 
 id<MTLDevice> VKMTLCreateSystemDefaultDevice(void) {

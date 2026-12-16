@@ -81,6 +81,20 @@ pub fn out_size(fw: u32, fh: u32, rot: u32, max_w: u32) -> (u32, u32) {
 pub fn scale(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32) -> Rgb {
     let (fw, fh, stride) = (f.w as usize, f.h as usize, f.stride as usize);
     let (ow_, oh_) = (ow as usize, oh as usize);
+    // 1:1 unrotated fast-path: direct BGRA -> RGB row copy without sample-index tables.
+    if rot % 360 == 0 && ow_ == fw && oh_ == fh {
+        let mut out = vec![0u8; ow_ * oh_ * 3];
+        for y in 0..oh_ {
+            let src = &px[y * stride..y * stride + ow_ * 4];
+            let dst = &mut out[y * ow_ * 3..(y + 1) * ow_ * 3];
+            for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
+                dp[0] = sp[2];
+                dp[1] = sp[1];
+                dp[2] = sp[0];
+            }
+        }
+        return Rgb { w: ow, h: oh, px: out };
+    }
     // upright width / height in framebuffer pixels
     let (uw, uh) = if rot % 180 == 90 { (fh, fw) } else { (fw, fh) };
     let kx = uw.div_ceil(ow_).clamp(1, 4);
@@ -180,6 +194,44 @@ impl Rgb {
             }
         }
         (y, u, v)
+    }
+}
+
+/// Zero-intermediate-allocation 1:1 unrotated BGRA -> BT.601 limited-range I420 fast-path.
+/// Produces bit-identical Y/U/V planes to `scale(f, px, 0, f.w, f.h).i420()` while reusing
+/// caller-owned plane buffers across frames (eliminating per-frame RGB + index Vec allocations).
+pub fn bgra_to_i420_into(f: &Frame, px: &[u8], y_out: &mut Vec<u8>, u_out: &mut Vec<u8>, v_out: &mut Vec<u8>) {
+    let (w, h, stride) = (f.w as usize, f.h as usize, f.stride as usize);
+    let cw = w / 2;
+    let ch = h / 2;
+    y_out.resize(w * h, 0);
+    u_out.resize(cw * ch, 0);
+    v_out.resize(cw * ch, 0);
+    for cy in 0..ch {
+        let r0 = &px[(cy * 2) * stride..(cy * 2) * stride + w * 4];
+        let r1 = &px[(cy * 2 + 1) * stride..(cy * 2 + 1) * stride + w * 4];
+        let (y_top, y_rest) = y_out[(cy * 2) * w..(cy * 2 + 2) * w].split_at_mut(w);
+        let y_bot = &mut y_rest[..w];
+        let u_row = &mut u_out[cy * cw..(cy + 1) * cw];
+        let v_row = &mut v_out[cy * cw..(cy + 1) * cw];
+        for cx in 0..cw {
+            let x = cx * 2;
+            let o0 = x * 4;
+            let o1 = (x + 1) * 4;
+            let (b00, g00, r00) = (r0[o0] as i32, r0[o0 + 1] as i32, r0[o0 + 2] as i32);
+            let (b10, g10, r10) = (r0[o1] as i32, r0[o1 + 1] as i32, r0[o1 + 2] as i32);
+            let (b01, g01, r01) = (r1[o0] as i32, r1[o0 + 1] as i32, r1[o0 + 2] as i32);
+            let (b11, g11, r11) = (r1[o1] as i32, r1[o1 + 1] as i32, r1[o1 + 2] as i32);
+            y_top[x] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16) as u8;
+            y_top[x + 1] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16) as u8;
+            y_bot[x] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16) as u8;
+            y_bot[x + 1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16) as u8;
+            let r = (r00 + r10 + r01 + r11) / 4;
+            let g = (g00 + g10 + g01 + g11) / 4;
+            let b = (b00 + b10 + b01 + b11) / 4;
+            u_row[cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+            v_row[cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+        }
     }
 }
 
@@ -325,6 +377,7 @@ impl Streamer {
         let mut tgt = target_of(&inst, which, &mut orient);
         let mut ring = Ring::new(&tgt.ring);
         let mut enc: Option<(openh264::encoder::Encoder, (u32, u32))> = None;
+        let (mut y_buf, mut u_buf, mut v_buf) = (Vec::new(), Vec::new(), Vec::new());
         let mut sent_seq = 0u64;
         let mut next_enc = Instant::now();
         let mut last_check = Instant::now();
@@ -387,9 +440,18 @@ impl Streamer {
             let codec = self.key.codec;
             let (max_w, rot) = (self.key.width, tgt.rot);
             let started = Instant::now();
-            let Some((rgb, fseq, t_ns)) = ring.latest_with(|f, px| {
+            enum Captured {
+                Rgb(Rgb),
+                I420(u32, u32),
+            }
+            let Some((captured, fseq, t_ns)) = ring.latest_with(|f, px| {
                 let (ow, oh) = out_size(f.w, f.h, rot, max_w);
-                (scale(f, px, rot, ow, oh), f.seq, f.t_ns)
+                if codec == Codec::H264 && rot % 360 == 0 && ow == f.w && oh == f.h && ow % 2 == 0 && oh % 2 == 0 {
+                    bgra_to_i420_into(f, px, &mut y_buf, &mut u_buf, &mut v_buf);
+                    (Captured::I420(ow, oh), f.seq, f.t_ns)
+                } else {
+                    (Captured::Rgb(scale(f, px, rot, ow, oh)), f.seq, f.t_ns)
+                }
             }) else {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
@@ -398,14 +460,18 @@ impl Streamer {
             // stall, cap the catch-up so consecutive encodes cannot begin back-to-back.
             next_enc = (next_enc + min_gap).max(started + min_gap / 2);
             let t_us = if t_ns > 0 { t_ns / 1000 } else { t0.elapsed().as_micros() as u64 };
-            let (pkt, key) = match codec {
-                Codec::Jpeg => {
+            let (out_w, out_h, pkt, key) = match (codec, captured) {
+                (Codec::Jpeg, Captured::Rgb(rgb)) => {
                     let q = [55, 72, 88][self.key.quality.min(2) as usize];
-                    (packet(2 + kind_add, true, rgb.w, rgb.h, t_us, &rgb.jpeg(q)), true)
+                    (rgb.w, rgb.h, packet(2 + kind_add, true, rgb.w, rgb.h, t_us, &rgb.jpeg(q)), true)
                 }
-                Codec::H264 => {
-                    if enc.as_ref().map(|e| e.1) != Some((rgb.w, rgb.h)) {
-                        enc = new_encoder(rgb.w, rgb.h, self.key.quality, self.key.fps).map(|e| (e, (rgb.w, rgb.h)));
+                (Codec::H264, cap) => {
+                    let (w, h) = match &cap {
+                        Captured::I420(w, h) => (*w, *h),
+                        Captured::Rgb(rgb) => (rgb.w, rgb.h),
+                    };
+                    if enc.as_ref().map(|e| e.1) != Some((w, h)) {
+                        enc = new_encoder(w, h, self.key.quality, self.key.fps).map(|e| (e, (w, h)));
                         self.want_key.store(true, Ordering::Relaxed);
                     }
                     let Some((e, _)) = enc.as_mut() else {
@@ -415,8 +481,15 @@ impl Streamer {
                     if self.want_key.swap(false, Ordering::Relaxed) {
                         e.force_intra_frame();
                     }
-                    let (y, u, v) = rgb.i420();
-                    let yuv = openh264::formats::YUVSlices::new((&y, &u, &v), (rgb.w as usize, rgb.h as usize), (rgb.w as usize, rgb.w as usize / 2, rgb.w as usize / 2));
+                    let owned_yuv;
+                    let (y_slice, u_slice, v_slice): (&[u8], &[u8], &[u8]) = match cap {
+                        Captured::I420(_, _) => (&y_buf, &u_buf, &v_buf),
+                        Captured::Rgb(rgb) => {
+                            owned_yuv = rgb.i420();
+                            (&owned_yuv.0, &owned_yuv.1, &owned_yuv.2)
+                        }
+                    };
+                    let yuv = openh264::formats::YUVSlices::new((y_slice, u_slice, v_slice), (w as usize, h as usize), (w as usize, w as usize / 2, w as usize / 2));
                     match e.encode_at(&yuv, openh264::Timestamp::from_millis(t0.elapsed().as_millis() as u64)) {
                         Ok(bs) => {
                             let ft = bs.frame_type();
@@ -425,7 +498,7 @@ impl Streamer {
                                 continue;
                             }
                             let key = matches!(ft, openh264::encoder::FrameType::IDR | openh264::encoder::FrameType::I);
-                            (packet(1 + kind_add, key, rgb.w, rgb.h, t_us, &bs.to_vec()), key)
+                            (w, h, packet(1 + kind_add, key, w, h, t_us, &bs.to_vec()), key)
                         }
                         Err(_) => {
                             enc = None;
@@ -433,6 +506,7 @@ impl Streamer {
                         }
                     }
                 }
+                _ => continue,
             };
             if codec == Codec::Jpeg {
                 self.want_key.store(false, Ordering::Relaxed);
@@ -444,7 +518,7 @@ impl Streamer {
             st.frames += 1;
             st.bytes += len as u64;
             st.last_encode_ms = started.elapsed().as_secs_f64() * 1000.0;
-            st.size = (rgb.w, rgb.h);
+            st.size = (out_w, out_h);
         }
     }
 }
@@ -542,6 +616,28 @@ mod tests {
         assert_eq!(out_size(1206, 2622, 0, 720), (720, 1564));
         assert_eq!(out_size(1206, 2622, 90, 720), (720, 330));
         assert_eq!(out_size(100, 200, 0, 720), (100, 200));
+    }
+
+    #[test]
+    fn bgra_to_i420_fast_path_matches_scale_i420_bit_for_bit() {
+        let (w, h, stride) = (18u32, 10u32, 96u32); // non-trivial row padding
+        let f = Frame { w, h, stride, seq: 7, t_ns: 0, bgra: vec![] };
+        let mut px = vec![0u8; (stride * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = (y * stride + x * 4) as usize;
+                px[o] = ((x * 13 + y * 7) % 256) as u8;
+                px[o + 1] = ((x * 5 + y * 29 + 40) % 256) as u8;
+                px[o + 2] = ((x * 31 + y * 3 + 11) % 256) as u8;
+                px[o + 3] = 255;
+            }
+        }
+        let (y_ref, u_ref, v_ref) = scale(&f, &px, 0, w, h).i420();
+        let (mut y_fast, mut u_fast, mut v_fast) = (Vec::new(), Vec::new(), Vec::new());
+        bgra_to_i420_into(&f, &px, &mut y_fast, &mut u_fast, &mut v_fast);
+        assert_eq!(y_fast, y_ref);
+        assert_eq!(u_fast, u_ref);
+        assert_eq!(v_fast, v_ref);
     }
 
     #[test]

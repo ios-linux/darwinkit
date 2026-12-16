@@ -107,20 +107,22 @@ fn read_full(s: &mut impl Read, mut b: &mut [u8]) -> std::io::Result<()> {
 }
 
 pub fn write(s: &mut impl Write, op: u8, payload: &[u8]) -> std::io::Result<()> {
-    let mut h = Vec::with_capacity(10);
-    h.push(0x80 | op);
+    // Coalesce the RFC 6455 header and payload into a single write_all call so TCP never splits
+    // the 2-10 byte header from the body (avoiding Nagle + Delayed-ACK ~40 ms stalls).
     let n = payload.len();
+    let mut frame = Vec::with_capacity(10 + n);
+    frame.push(0x80 | op);
     if n < 126 {
-        h.push(n as u8);
+        frame.push(n as u8);
     } else if n < 65536 {
-        h.push(126);
-        h.extend_from_slice(&(n as u16).to_be_bytes());
+        frame.push(126);
+        frame.extend_from_slice(&(n as u16).to_be_bytes());
     } else {
-        h.push(127);
-        h.extend_from_slice(&(n as u64).to_be_bytes());
+        frame.push(127);
+        frame.extend_from_slice(&(n as u64).to_be_bytes());
     }
-    s.write_all(&h)?;
-    s.write_all(payload)
+    frame.extend_from_slice(payload);
+    s.write_all(&frame)
 }
 
 #[cfg(test)]

@@ -10,6 +10,37 @@ pub fn hex(b: &[u8]) -> String {
     })
 }
 
+/// Resolves the DarwinKit release version from compile-time `DARWINKIT_VERSION`, runtime
+/// `X86SIM_VERSION`, an adjacent `VERSION` file, or Cargo's package version as final fallback.
+pub fn darwinkit_version() -> String {
+    if let Some(v) = option_env!("DARWINKIT_VERSION").filter(|s| !s.is_empty()) {
+        return v.trim_start_matches('v').to_string();
+    }
+    if let Ok(v) = std::env::var("X86SIM_VERSION") {
+        let t = v.trim().trim_start_matches('v');
+        if !t.is_empty() {
+            return t.to_string();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        for cand in [
+            exe.parent().and_then(|d| d.parent()).map(|r| r.join("VERSION")),
+            exe.parent().map(|d| d.join("VERSION")),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(s) = std::fs::read_to_string(&cand) {
+                let t = s.trim().trim_start_matches('v');
+                if !t.is_empty() {
+                    return t.to_string();
+                }
+            }
+        }
+    }
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 pub mod platform;
 pub mod sim_backend;
 pub mod aar;
