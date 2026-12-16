@@ -182,12 +182,6 @@ void Cache::detach() {
 Cache::~Cache() {
     detach();
 }
-void gh_thread_fini() {
-    if (t_cache_inited) {
-        t_cache.detach();
-        t_cache_inited = false;
-    }
-}
 
 // Gives back the pages of class c's global free list that lie wholly inside runs of adjacent free blocks.
 void scavenge(int c) {
@@ -284,6 +278,12 @@ void *large_alloc(size_t size, size_t align) {
 void gheap_set_native(void (*nfree)(void *), size_t (*nsize)(const void *)) { d.free = nfree; d.size = nsize; }
 
 void *gheap_thread_cache() { return &t_cache; }
+void gh_thread_fini() {
+    if (t_cache_inited) {
+        t_cache.detach();
+        t_cache_inited = false;
+    }
+}
 bool gheap_zeroes() { return g_zero; }
 void gheap_set_default_zone(u64 z) { g_default_zone = z; }
 
