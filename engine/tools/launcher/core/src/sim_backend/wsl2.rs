@@ -536,6 +536,8 @@ where
             || k.eq_ignore_ascii_case("LP_NUM_THREADS")
             || k.eq_ignore_ascii_case("DSERVER_INLINE")
             || k.eq_ignore_ascii_case("DARWINKIT_FORCE_DIRECT_VKMTL")
+            || k.eq_ignore_ascii_case("DARWINKIT_BRIDGE_TRANSPORT")
+            || k.eq_ignore_ascii_case("SIMFB_HZ")
             || k.eq_ignore_ascii_case("X86SIM_DIRECT_VKMTL")
             || k == "SECS";
         if !forward {
@@ -568,6 +570,10 @@ where
             "LP_NUM_THREADS"
         } else if k.eq_ignore_ascii_case("DARWINKIT_FORCE_DIRECT_VKMTL") {
             "DARWINKIT_FORCE_DIRECT_VKMTL"
+        } else if k.eq_ignore_ascii_case("DARWINKIT_BRIDGE_TRANSPORT") {
+            "DARWINKIT_BRIDGE_TRANSPORT"
+        } else if k.eq_ignore_ascii_case("SIMFB_HZ") {
+            "SIMFB_HZ"
         } else {
             k.as_str()
         };
@@ -647,6 +653,8 @@ mod tests {
             vec![
                 ("DSERVER_INLINE".into(), "1".into()),
                 ("X86SIM_DIRECT_VKMTL".into(), "0".into()),
+                ("simfb_hz".into(), "120".into()),
+                ("darwinkit_bridge_transport".into(), "stdio".into()),
                 ("X86SIM_DATA".into(), "D:\\darwinkit\\data".into()),
                 ("X86SIM_CACHE".into(), "/var/cache/x86sim".into()),
             ],
@@ -656,6 +664,8 @@ mod tests {
         assert!(!env_overrides.iter().any(|s| s == "DSERVER_INLINE=0"));
         assert!(env_overrides.iter().any(|s| s == "X86SIM_DIRECT_VKMTL=0"));
         assert!(!env_overrides.iter().any(|s| s == "X86SIM_DIRECT_VKMTL=backboardd,Qualification"));
+        assert!(env_overrides.iter().any(|s| s == "SIMFB_HZ=120"));
+        assert!(env_overrides.iter().any(|s| s == "DARWINKIT_BRIDGE_TRANSPORT=stdio"));
         assert!(!env_overrides.iter().any(|s| s.starts_with("X86SIM_DATA=")));
         assert!(env_overrides.iter().any(|s| s == "X86SIM_CACHE=/var/cache/x86sim"));
     }

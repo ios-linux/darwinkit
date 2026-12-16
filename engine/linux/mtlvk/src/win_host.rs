@@ -12,7 +12,7 @@ use metal2vulkan_runtime::{
 use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 
 #[allow(dead_code)]
 pub fn grant_indices(device: &Device) -> Result<(), String> {
@@ -374,13 +374,164 @@ const MUX_OPEN: u32 = 1;
 const MUX_DATA: u32 = 2;
 const MUX_CLOSE: u32 = 3;
 const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
-const PIPE_BUF_CAP: usize = 256 * 1024;
+const PIPE_BUF_CAP: usize = 1024 * 1024;
+const SOCK_BUF_BYTES: i32 = 4 * 1024 * 1024;
 const OUT_QUEUE_CAP: usize = 512;
+const MAX_OFFER_BYTES: usize = 16 * 1024;
+const POOL_MIN_BYTES: usize = 4 * 1024;
+const POOL_MAX_BYTES: usize = 8 * 1024 * 1024;
+const POOL_MAX_SLOTS: usize = 16;
+
+/// Bounded pool of warm `Vec<u8>` allocations (4 KiB..=8 MiB) so per-frame 1.4-4 MiB
+/// `BUF_WRITE` / `EV_BUF_DATA` payloads reuse already-committed pages instead of triggering
+/// repeated `VirtualAlloc`/`VirtualFree` syscalls per frame.
+#[derive(Clone, Default)]
+struct BufPool(Arc<Mutex<Vec<Vec<u8>>>>);
+
+struct PooledBuf {
+    buf: Vec<u8>,
+    pool: Option<BufPool>,
+}
+
+impl PooledBuf {
+    fn from_vec(buf: Vec<u8>) -> Self {
+        Self { buf, pool: None }
+    }
+}
+
+impl AsRef<[u8]> for PooledBuf {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl std::ops::Deref for PooledBuf {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl std::ops::DerefMut for PooledBuf {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
+    }
+}
+
+impl Drop for PooledBuf {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            let buf = std::mem::take(&mut self.buf);
+            pool.recycle(buf);
+        }
+    }
+}
+
+impl BufPool {
+    /// Returns a buffer of length `len`, reusing a warm pooled allocation when available.
+    /// Callers MUST overwrite all `len` bytes (e.g. via `read_exact`) before reading.
+    fn take_sized(&self, len: usize) -> PooledBuf {
+        if len < POOL_MIN_BYTES || len > POOL_MAX_BYTES {
+            return PooledBuf {
+                buf: vec![0u8; len],
+                pool: None,
+            };
+        }
+        let recycled = self.0.lock().ok().and_then(|mut guard| {
+            let best = guard
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.capacity() >= len)
+                .min_by_key(|(_, v)| v.capacity())
+                .map(|(i, _)| i);
+            best.map(|idx| guard.swap_remove(idx))
+        });
+        let mut buf = match recycled {
+            Some(v) => v,
+            None => {
+                return PooledBuf {
+                    buf: vec![0u8; len],
+                    pool: Some(self.clone()),
+                };
+            }
+        };
+        if buf.len() < len {
+            buf.resize(len, 0);
+        } else {
+            buf.truncate(len);
+        }
+        PooledBuf {
+            buf,
+            pool: Some(self.clone()),
+        }
+    }
+
+    fn take_empty(&self, cap: usize) -> PooledBuf {
+        if cap < POOL_MIN_BYTES || cap > POOL_MAX_BYTES {
+            return PooledBuf {
+                buf: Vec::with_capacity(cap),
+                pool: None,
+            };
+        }
+        let recycled = self.0.lock().ok().and_then(|mut guard| {
+            let best = guard
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.capacity() >= cap)
+                .min_by_key(|(_, v)| v.capacity())
+                .map(|(i, _)| i);
+            best.map(|idx| guard.swap_remove(idx))
+        });
+        let mut buf = match recycled {
+            Some(v) => v,
+            None => {
+                return PooledBuf {
+                    buf: Vec::with_capacity(cap),
+                    pool: Some(self.clone()),
+                };
+            }
+        };
+        buf.clear();
+        PooledBuf {
+            buf,
+            pool: Some(self.clone()),
+        }
+    }
+
+    fn recycle(&self, buf: Vec<u8>) {
+        let cap = buf.capacity();
+        if cap < POOL_MIN_BYTES || cap > POOL_MAX_BYTES {
+            return;
+        }
+        let evicted = if let Ok(mut guard) = self.0.lock() {
+            if guard.len() < POOL_MAX_SLOTS {
+                guard.push(buf);
+                None
+            } else if let Some((min_idx, min_cap)) = guard
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (i, v.capacity()))
+                .min_by_key(|&(_, c)| c)
+            {
+                if cap > min_cap {
+                    Some(std::mem::replace(&mut guard[min_idx], buf))
+                } else {
+                    Some(buf)
+                }
+            } else {
+                Some(buf)
+            }
+        } else {
+            Some(buf)
+        };
+        drop(evicted);
+    }
+}
 
 struct MuxOut {
     conn_id: u32,
     kind: u32,
-    payload: Vec<u8>,
+    payload: PooledBuf,
 }
 
 fn write_mux_out(w: &mut impl Write, msg: &MuxOut) -> io::Result<()> {
@@ -401,12 +552,22 @@ fn write_mux_out(w: &mut impl Write, msg: &MuxOut) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn encode_vkmtl_frame(op: u32, seq: u64, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + payload.len());
     out.extend_from_slice(&op.to_le_bytes());
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&seq.to_le_bytes());
     out.extend_from_slice(payload);
+    out
+}
+
+fn encode_vkmtl_frame_pooled(pool: &BufPool, op: u32, seq: u64, payload: &[u8]) -> PooledBuf {
+    let mut out = pool.take_empty(16 + payload.len());
+    out.buf.extend_from_slice(&op.to_le_bytes());
+    out.buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.buf.extend_from_slice(&seq.to_le_bytes());
+    out.buf.extend_from_slice(payload);
     out
 }
 
@@ -421,17 +582,181 @@ pub fn serve_stdio_mux(
         gpu,
         io::stdin(),
         io::stdout(),
+        true,
         #[cfg(feature = "surface-diag")]
         surface_diag,
     )
 }
 
+#[link(name = "ws2_32")]
+extern "system" {
+    fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+}
+
+fn tune_win_tcp_sock(stream: &std::net::TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    let _ = stream.set_nodelay(true);
+    let raw = stream.as_raw_socket() as usize;
+    let sz: i32 = SOCK_BUF_BYTES;
+    const SOL_SOCKET: i32 = 0xFFFF;
+    const SO_SNDBUF: i32 = 0x1001;
+    const SO_RCVBUF: i32 = 0x1002;
+    unsafe {
+        let _ = setsockopt(raw, SOL_SOCKET, SO_SNDBUF, (&sz as *const i32).cast(), 4);
+        let _ = setsockopt(raw, SOL_SOCKET, SO_RCVBUF, (&sz as *const i32).cast(), 4);
+    }
+}
+
+fn read_line_bounded(r: &mut impl Read, max_bytes: usize) -> io::Result<String> {
+    let mut buf = Vec::with_capacity(256);
+    let mut b = [0u8; 1];
+    loop {
+        let n = r.read(&mut b)?;
+        if n == 0 {
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "eof before newline"));
+        }
+        buf.push(b[0]);
+        if b[0] == b'\n' {
+            return Ok(String::from_utf8_lossy(&buf).into_owned());
+        }
+        if buf.len() >= max_bytes {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "offer line oversized"));
+        }
+    }
+}
+
+fn decode_hex_32(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let val = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = (val(bytes[2 * i])? << 4) | val(bytes[2 * i + 1])?;
+    }
+    Some(out)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct TcpUpgradeOffer {
+    port: u16,
+    ips: Vec<std::net::Ipv4Addr>,
+    token: [u8; 32],
+}
+
+fn parse_tcp_upgrade_offer(line: &str) -> Option<TcpUpgradeOffer> {
+    let trimmed = line.trim();
+    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
+        return None;
+    }
+    // Extract "tcp_port":<u16>
+    let pk = "\"tcp_port\":";
+    let ps = trimmed.find(pk)? + pk.len();
+    let port_str: String = trimmed[ps..].chars().take_while(|c| c.is_ascii_digit()).collect();
+    let port: u16 = port_str.parse().ok()?;
+    if port < 1024 {
+        return None;
+    }
+    // Extract "token":"<64-hex>"
+    let tk = "\"token\":\"";
+    let ts = trimmed.find(tk)? + tk.len();
+    let te = trimmed[ts..].find('"')? + ts;
+    let token = decode_hex_32(&trimmed[ts..te])?;
+    // Extract "ips":["172.x.x.x","127.0.0.1"] — strictly private/loopback/link-local IPv4 only
+    let ik = "\"ips\":[";
+    let is_ = trimmed.find(ik)? + ik.len();
+    let ie = trimmed[is_..].find(']')? + is_;
+    let mut ips = Vec::new();
+    for raw in trimmed[is_..ie].split(',') {
+        let s = raw.trim().trim_matches('"');
+        if let Ok(ip) = s.parse::<std::net::Ipv4Addr>() {
+            if (ip.is_private() || ip.is_loopback() || ip.is_link_local()) && !ips.contains(&ip) {
+                ips.push(ip);
+                if ips.len() >= 8 {
+                    break;
+                }
+            }
+        }
+    }
+    if ips.is_empty() {
+        return None;
+    }
+    Some(TcpUpgradeOffer { port, ips, token })
+}
+
+fn try_connect_wsl_tcp(offer: &TcpUpgradeOffer) -> Option<std::net::TcpStream> {
+    use std::net::{SocketAddr, SocketAddrV4, TcpStream};
+    use std::time::{Duration, Instant};
+    // Strict 2,000 ms aggregate budget so Windows always completes well inside Linux's 3,000 ms
+    // accept window before sending the synchronized stdio fallback line.
+    let deadline = Instant::now() + Duration::from_millis(2_000);
+    for &ip in &offer.ips {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if rem.is_zero() {
+            break;
+        }
+        let step_to = rem.min(Duration::from_millis(500));
+        let addr = SocketAddr::V4(SocketAddrV4::new(ip, offer.port));
+        let Ok(mut stream) = TcpStream::connect_timeout(&addr, step_to) else {
+            continue;
+        };
+        tune_win_tcp_sock(&stream);
+        let Some(rem_io) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if rem_io.is_zero() {
+            break;
+        }
+        let io_to = rem_io.min(Duration::from_millis(500));
+        let _ = stream.set_read_timeout(Some(io_to));
+        let _ = stream.set_write_timeout(Some(io_to));
+        if stream.write_all(&offer.token).is_ok() && stream.flush().is_ok() {
+            let mut ack = [0u8; 2];
+            if stream.read_exact(&mut ack).is_ok() && &ack == b"OK" {
+                let _ = stream.set_read_timeout(None);
+                let _ = stream.set_write_timeout(None);
+                eprintln!(
+                    "mtlvk (Windows wsl-serve): upgraded data plane to direct hv_netvsc TCP ({ip}:{})",
+                    offer.port
+                );
+                return Some(stream);
+            }
+        }
+    }
+    None
+}
+
+fn build_gpu_banner(device: &Device, gpu: &crate::gpus::Gpu) -> (String, String, u64) {
+    let (dev_name, registry_id) = device_identity(device);
+    let banner = format!(
+        "{{\"name\":{},\"type\":{},\"driver\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"registry_id\":{}}}\n",
+        crate::gpus::json_str(&dev_name),
+        crate::gpus::json_str(gpu.kind),
+        crate::gpus::json_str(&gpu.driver),
+        crate::gpus::json_str(&gpu.id()),
+        crate::gpus::json_str(&gpu.uuid),
+        crate::gpus::json_str(&gpu.pci()),
+        registry_id
+    );
+    (banner, dev_name, registry_id)
+}
+
 /// Detached Windows host GPU daemon for WSL2 (`mtlvk.exe wsl-serve <wsl_exe> <distro> <guest_sock>`).
 ///
-/// Because Windows `mtlvk.exe` owns its child `wsl.exe` bridge process directly, the Hyper-V vmbus
-/// stdin/stdout pipe survives indefinitely after `x86sim.exe start` exits (no `WSL_INTEROP` teardown
-/// or Windows Firewall popups). Exits cleanly when the Linux `mtlvk stdio-bridge` ends on idle-exit,
-/// `x86sim stop`, or `wsl --terminate`.
+/// Spawns Linux `mtlvk stdio-bridge` over `wsl.exe` as an authenticated control channel, then
+/// upgrades the bulk data plane to a direct outbound `hv_netvsc` TCP connection into WSL2
+/// (zero Windows Firewall popups, bypassing WSL2's single-threaded `Relay` pipe at >2 GB/s)
+/// with seamless automatic fallback to `stdio`.
 pub fn serve_wsl_bridge(
     device: Device,
     gpu: &crate::gpus::Gpu,
@@ -444,44 +769,112 @@ pub fn serve_wsl_bridge(
     use std::process::{Command, Stdio};
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    // Invoke the extracted AppImage's Linux `mtlvk stdio-bridge` directly with zero `sh -c`
-    // quoting (Windows `wsl.exe` strips escaped double-quotes inside `sh -c` strings).
     let guest_mtlvk = "/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk";
-    let mut child = Command::new(wsl_exe)
-        .args([
-            "-d",
-            distro,
-            "-u",
-            "darwinkit",
-            "--",
-            guest_mtlvk,
-            "stdio-bridge",
-            guest_sock,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .creation_flags(CREATE_NO_WINDOW)
+    let mut cmd = Command::new(wsl_exe);
+    cmd.args([
+        "-d",
+        distro,
+        "-u",
+        "darwinkit",
+        "--",
+        guest_mtlvk,
+        "stdio-bridge",
+        guest_sock,
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::inherit())
+    .creation_flags(CREATE_NO_WINDOW);
+    let mut wslenv_add = Vec::new();
+    if std::env::var("MTLVK_BRIDGE_STATS").as_deref() == Ok("1") {
+        wslenv_add.push("MTLVK_BRIDGE_STATS");
+    }
+    if std::env::var("DARWINKIT_BRIDGE_TRANSPORT").is_ok() {
+        wslenv_add.push("DARWINKIT_BRIDGE_TRANSPORT");
+    }
+    if !wslenv_add.is_empty() {
+        let mut wslenv = std::env::var("WSLENV").unwrap_or_default();
+        for key in wslenv_add {
+            let has_u = wslenv.split(':').any(|e| {
+                e == key || e.strip_prefix(&format!("{key}/")).is_some_and(|flags| flags.contains('u'))
+            });
+            if !has_u {
+                if !wslenv.is_empty() {
+                    wslenv.push(':');
+                }
+                wslenv.push_str(&format!("{key}/u"));
+            }
+        }
+        cmd.env("WSLENV", wslenv);
+    }
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("spawn wsl bridge ({wsl_exe} -d {distro}): {e}"))?;
 
-    let child_stdin = child
+    let mut child_stdin = child
         .stdin
         .take()
         .ok_or_else(|| "missing stdin pipe on wsl bridge child".to_string())?;
-    let child_stdout = child
+    let mut child_stdout = child
         .stdout
         .take()
         .ok_or_else(|| "missing stdout pipe on wsl bridge child".to_string())?;
 
-    let res = serve_mux_io(
-        device,
-        gpu,
-        child_stdout,
-        child_stdin,
-        #[cfg(feature = "surface-diag")]
-        surface_diag,
+    let (banner, dev_name, registry_id) = build_gpu_banner(&device, gpu);
+    child_stdin
+        .write_all(banner.as_bytes())
+        .map_err(|e| format!("write GPU banner: {e}"))?;
+    child_stdin
+        .flush()
+        .map_err(|e| format!("flush GPU banner: {e}"))?;
+    eprintln!(
+        "mtlvk (Windows wsl-serve): serving GPU {} ({}, {}, registryID {registry_id:#x})",
+        dev_name, gpu.kind, gpu.driver
     );
+
+    let force_stdio = std::env::var("DARWINKIT_BRIDGE_TRANSPORT")
+        .map(|v| v.trim().eq_ignore_ascii_case("stdio"))
+        .unwrap_or(false);
+    let offer_line = match read_line_bounded(&mut child_stdout, MAX_OFFER_BYTES) {
+        Ok(line) => line,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("read TCP upgrade offer from WSL bridge: {e}"));
+        }
+    };
+    let tcp_stream = if !force_stdio {
+        parse_tcp_upgrade_offer(&offer_line).and_then(|offer| try_connect_wsl_tcp(&offer))
+    } else {
+        None
+    };
+
+    let res = if let Some(tcp) = tcp_stream {
+        match tcp.try_clone() {
+            Ok(tcp_w) => serve_mux_io(
+                device,
+                gpu,
+                tcp,
+                tcp_w,
+                false,
+                #[cfg(feature = "surface-diag")]
+                surface_diag,
+            ),
+            Err(e) => Err(format!("clone upgraded hv_netvsc TCP socket: {e}")),
+        }
+    } else {
+        let _ = child_stdin.write_all(b"{\"transport\":\"stdio\"}\n");
+        let _ = child_stdin.flush();
+        serve_mux_io(
+            device,
+            gpu,
+            child_stdout,
+            child_stdin,
+            false,
+            #[cfg(feature = "surface-diag")]
+            surface_diag,
+        )
+    };
     let _ = child.kill();
     let _ = child.wait();
     res
@@ -492,29 +885,22 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
     gpu: &crate::gpus::Gpu,
     input: R,
     mut output: W,
+    send_banner: bool,
     #[cfg(feature = "surface-diag")] surface_diag: bool,
 ) -> Result<(), String> {
-    let (dev_name, registry_id) = device_identity(&device);
-    let banner = format!(
-        "{{\"name\":{},\"type\":{},\"driver\":{},\"id\":{},\"uuid\":{},\"pci\":{},\"registry_id\":{}}}\n",
-        crate::gpus::json_str(&dev_name),
-        crate::gpus::json_str(gpu.kind),
-        crate::gpus::json_str(&gpu.driver),
-        crate::gpus::json_str(&gpu.id()),
-        crate::gpus::json_str(&gpu.uuid),
-        crate::gpus::json_str(&gpu.pci()),
-        registry_id
-    );
-    output
-        .write_all(banner.as_bytes())
-        .map_err(|e| format!("write GPU banner: {e}"))?;
-    output
-        .flush()
-        .map_err(|e| format!("flush GPU banner: {e}"))?;
-    eprintln!(
-        "mtlvk (Windows stdio-mux): serving GPU {} ({}, {}, registryID {registry_id:#x})",
-        dev_name, gpu.kind, gpu.driver
-    );
+    if send_banner {
+        let (banner, dev_name, registry_id) = build_gpu_banner(&device, gpu);
+        output
+            .write_all(banner.as_bytes())
+            .map_err(|e| format!("write GPU banner: {e}"))?;
+        output
+            .flush()
+            .map_err(|e| format!("flush GPU banner: {e}"))?;
+        eprintln!(
+            "mtlvk (Windows stdio-mux): serving GPU {} ({}, {}, registryID {registry_id:#x})",
+            dev_name, gpu.kind, gpu.driver
+        );
+    }
 
     let (out_tx, out_rx) = mpsc::sync_channel::<MuxOut>(OUT_QUEUE_CAP);
     let (done_tx, done_rx) = mpsc::channel::<()>();
@@ -549,11 +935,13 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
         .map_err(|e| format!("spawn win-mux-tx: {e}"))?;
 
     let is_cpu = gpu.kind == "cpu";
+    let rx_pool = BufPool::default();
+    let tx_pool = BufPool::default();
     // Per-connection unbounded channel + monotonic generation so a single slow client (e.g. cold
     // shader compile) can never block the shared vmbus reader (`serve_mux_io`) and freeze other
     // connections (darwinkit#30), and a displaced duplicate MUX_OPEN cannot tear down the new conn.
-    let conns: Arc<std::sync::Mutex<HashMap<u32, (u64, mpsc::Sender<Vec<u8>>)>>> =
-        Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let conns: Arc<Mutex<HashMap<u32, (u64, mpsc::Sender<PooledBuf>)>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let mut next_gen: u64 = 1;
     let mut r = BufReader::with_capacity(PIPE_BUF_CAP, input);
     let mut hdr = [0u8; 12];
@@ -567,23 +955,24 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
         if len > MAX_MUX_FRAME {
             return Err(format!("oversized stdio-mux frame ({len} bytes)"));
         }
-        let mut payload = vec![0u8; len];
+        let mut payload = rx_pool.take_sized(len);
         if len > 0 && r.read_exact(&mut payload).is_err() {
             break;
         }
         match kind {
             MUX_OPEN => {
                 let peer = String::from_utf8_lossy(&payload).into_owned();
-                let (c_tx, c_rx) = mpsc::channel::<Vec<u8>>();
+                let (c_tx, c_rx) = mpsc::channel::<PooledBuf>();
                 let gen = next_gen;
                 next_gen = next_gen.wrapping_add(1);
                 let tx_out = out_tx.clone();
+                let tx_pool_s = tx_pool.clone();
                 let sink: crate::conn::Sink = Arc::new(move |op, seq, body: &[u8]| {
                     let frame = if body.len() > MAX_MUX_FRAME - 16 {
                         eprintln!("mtlvk: conn{conn_id}: reply op {op:#x} ({} bytes) exceeds mux limit; returning error status", body.len());
-                        encode_vkmtl_frame(op, seq, &(-1i32).to_le_bytes())
+                        encode_vkmtl_frame_pooled(&tx_pool_s, op, seq, &(-1i32).to_le_bytes())
                     } else {
-                        encode_vkmtl_frame(op, seq, body)
+                        encode_vkmtl_frame_pooled(&tx_pool_s, op, seq, body)
                     };
                     let _ = tx_out.send(MuxOut {
                         conn_id,
@@ -618,7 +1007,7 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
                             let _ = tx_close.send(MuxOut {
                                 conn_id,
                                 kind: MUX_CLOSE,
-                                payload: Vec::new(),
+                                payload: PooledBuf::from_vec(Vec::new()),
                             });
                         }
                     })
@@ -674,7 +1063,7 @@ mod tests {
             &MuxOut {
                 conn_id: 42,
                 kind: MUX_DATA,
-                payload: vk.clone(),
+                payload: PooledBuf::from_vec(vk.clone()),
             },
         )
         .unwrap();
@@ -777,5 +1166,40 @@ mod tests {
 
         drop(in_tx);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn parse_tcp_upgrade_offer_validates_private_ips_port_and_token() {
+        let tok = "a1".repeat(32);
+        let ok = format!("{{\"tcp_port\":19421,\"ips\":[\"172.24.97.253\",\"8.8.8.8\",\"127.0.0.1\"],\"token\":\"{tok}\"}}\n");
+        let parsed = parse_tcp_upgrade_offer(&ok).expect("valid offer");
+        assert_eq!(parsed.port, 19421);
+        assert_eq!(
+            parsed.ips,
+            vec![
+                std::net::Ipv4Addr::new(172, 24, 97, 253),
+                std::net::Ipv4Addr::new(127, 0, 0, 1),
+            ]
+        );
+        assert_eq!(parsed.token, [0xa1u8; 32]);
+
+        // Reject privileged port, public-only IPs, or truncated token
+        assert!(parse_tcp_upgrade_offer(&format!("{{\"tcp_port\":80,\"ips\":[\"127.0.0.1\"],\"token\":\"{tok}\"}}")).is_none());
+        assert!(parse_tcp_upgrade_offer(&format!("{{\"tcp_port\":19421,\"ips\":[\"8.8.8.8\"],\"token\":\"{tok}\"}}")).is_none());
+        assert!(parse_tcp_upgrade_offer("{\"tcp_port\":19421,\"ips\":[\"127.0.0.1\"],\"token\":\"deadbeef\"}").is_none());
+        assert!(parse_tcp_upgrade_offer("{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}").is_none());
+    }
+
+    #[test]
+    fn win_buf_pool_reuses_large_allocations() {
+        let pool = BufPool::default();
+        let b1 = encode_vkmtl_frame_pooled(&pool, HELLO, 9, &vec![0x5Au8; 16 * 1024]);
+        let ptr1 = b1.as_ptr();
+        assert_eq!(b1.len(), 16 + 16 * 1024);
+        drop(b1);
+        let b2 = pool.take_sized(16 * 1024);
+        assert_eq!(b2.as_ptr(), ptr1);
+        assert_eq!(b2.len(), 16 * 1024);
+        drop(b2);
     }
 }
