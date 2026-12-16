@@ -15,7 +15,8 @@ public struct GradleFrameworkProducer: Sendable {
         bundleID: String,
         destination: AppleBuildDestination,
         configuration: BuildConfiguration,
-        workingDirectory: URL
+        workingDirectory: URL,
+        stagingDirectory: URL? = nil
     ) async throws -> StagedFramework {
         if config.artifactKind == .swiftExport {
             return try await produceSwiftExport(
@@ -28,12 +29,13 @@ public struct GradleFrameworkProducer: Sendable {
         }
         switch config.producer {
         case .prebuilt:
-            return try validatePrebuilt(
+            return try await validatePrebuilt(
                 config: config,
                 bundleID: bundleID,
                 destination: destination,
                 configuration: configuration,
-                workingDirectory: workingDirectory
+                workingDirectory: workingDirectory,
+                stagingDirectory: stagingDirectory
             )
         case .gradle:
             return try await produceWithGradle(
@@ -99,17 +101,48 @@ public struct GradleFrameworkProducer: Sendable {
         bundleID: String,
         destination: AppleBuildDestination,
         configuration: BuildConfiguration,
-        workingDirectory: URL
-    ) throws -> StagedFramework {
-        let frameworkURL: URL
+        workingDirectory: URL,
+        stagingDirectory: URL?
+    ) async throws -> StagedFramework {
+        let expandedResPath = config.composeResourcesPath.map {
+            Self.expandTemplate($0, destination: destination, configuration: configuration)
+        }
+        let resourcesURL = try validateComposeResources(expandedResPath, relativeTo: workingDirectory)
+
         if let path = config.xcframeworkPath {
             let expanded = Self.expandTemplate(path, destination: destination, configuration: configuration)
-            frameworkURL = try XCFrameworkSlice.resolve(
-                in: resolvePath(expanded, relativeTo: workingDirectory),
-                name: config.name,
-                destination: destination
+            let stageDir = stagingDirectory ?? workingDirectory
+                .appendingPathComponent("xtool/.xcframework-stage", isDirectory: true)
+            let resolved = try await XCFrameworkResolver.resolve(
+                xcframeworkURL: resolvePath(expanded, relativeTo: workingDirectory),
+                preferredName: config.name,
+                strictNameMatch: true,
+                bundleID: bundleID,
+                destination: destination,
+                expectedLinkage: config.linkage,
+                stagingDirectory: stageDir
             )
-        } else if let path = config.frameworkPath, !path.isEmpty {
+            return StagedFramework(
+                name: resolved.name,
+                frameworkURL: resolved.frameworkURL,
+                bundleID: resolved.bundleID,
+                linkage: resolved.linkage,
+                composeResourcesURL: resourcesURL,
+                swiftExport: resolved.swiftExport,
+                staticLibraryURL: resolved.staticLibraryURL,
+                headerSearchPaths: resolved.headerSearchPaths,
+                moduleMapPaths: resolved.moduleMapPaths,
+                autolinkFrameworks: resolved.autolinkFrameworks,
+                autolinkLibraries: resolved.autolinkLibraries,
+                requiresObjCLinkFlag: resolved.requiresObjCLinkFlag,
+                forceLoadArchiveURL: resolved.forceLoadArchiveURL,
+                containsBitcode: resolved.containsBitcode,
+                autoStagedResources: resolved.autoStagedResources
+            )
+        }
+
+        let frameworkURL: URL
+        if let path = config.frameworkPath, !path.isEmpty {
             let expanded = Self.expandTemplate(path, destination: destination, configuration: configuration)
             frameworkURL = resolvePath(expanded, relativeTo: workingDirectory)
         } else {
@@ -121,16 +154,21 @@ public struct GradleFrameworkProducer: Sendable {
             destination: destination,
             expected: config.linkage
         )
-        let expandedResPath = config.composeResourcesPath.map {
-            Self.expandTemplate($0, destination: destination, configuration: configuration)
-        }
-        let resourcesURL = try validateComposeResources(expandedResPath, relativeTo: workingDirectory)
+        let hints = (try? MachOAutolinkInspector.inspectBinary(
+            at: frameworkURL.appendingPathComponent(config.name),
+            targetArchitecture: destination.architecture
+        )) ?? AutolinkHints()
         return StagedFramework(
             name: config.name,
-            frameworkURL: frameworkURL,
+            frameworkURL: frameworkURL.standardizedFileURL,
             bundleID: bundleID,
             linkage: detected,
-            composeResourcesURL: resourcesURL
+            composeResourcesURL: resourcesURL,
+            autolinkFrameworks: hints.linkedFrameworks,
+            autolinkLibraries: hints.linkedLibraries,
+            requiresObjCLinkFlag: detected == .static && hints.containsObjCMetadata,
+            forceLoadArchiveURL: nil,
+            containsBitcode: hints.containsBitcode
         )
     }
 
@@ -196,12 +234,19 @@ public struct GradleFrameworkProducer: Sendable {
             Self.expandTemplate($0, destination: destination, configuration: configuration)
         }
         let resourcesURL = try validateComposeResources(expandedResPath, relativeTo: projectRoot)
+        let hints = (try? MachOAutolinkInspector.inspectBinary(
+            at: frameworkURL.appendingPathComponent(config.name),
+            targetArchitecture: destination.architecture
+        )) ?? AutolinkHints()
         return StagedFramework(
             name: config.name,
-            frameworkURL: frameworkURL,
+            frameworkURL: frameworkURL.standardizedFileURL,
             bundleID: bundleID,
             linkage: detected,
-            composeResourcesURL: resourcesURL
+            composeResourcesURL: resourcesURL,
+            autolinkFrameworks: hints.linkedFrameworks,
+            autolinkLibraries: hints.linkedLibraries,
+            containsBitcode: hints.containsBitcode
         )
     }
 

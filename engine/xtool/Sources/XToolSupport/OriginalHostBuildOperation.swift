@@ -38,11 +38,71 @@ struct OriginalHostBuildOperation: Sendable {
         )
         let appBundleID = schema.idSpecifier.formBundleID(product: product)
 
+        let buildTmp = try TemporaryDirectory(name: "xtool-v2-host")
+        let xcframeworkStage = buildTmp.url.appendingPathComponent("xcframeworks", isDirectory: true)
+        try FileManager.default.createDirectory(at: xcframeworkStage, withIntermediateDirectories: true)
+
         let fwConfigs = schema.frameworks ?? []
-        let allocator = try BundleIdentityAllocator(appBundleID: appBundleID)
-        let allocatedIDs = try allocator.allocateFrameworkIDs(
-            fwConfigs.map { .init(name: $0.name, explicitBundleID: $0.bundleID) }
+
+        // Discover additional .xcframework packages from xcframeworkDir/xcframeworkDirs/xcframeworks
+        // and SwiftPM Package.swift .binaryTarget(...) entries natively on Linux (darwinkit#42).
+        var discoveredXCFrameworks: [(name: String?, url: URL)] = []
+        let explicitNames = Set(fwConfigs.map { $0.name.lowercased() })
+
+        let dirDiscovered = try XCFrameworkResolver.discoverXCFrameworks(
+            xcframeworkDir: schema.xcframeworkDir,
+            xcframeworkDirs: schema.xcframeworkDirs,
+            xcframeworks: schema.xcframeworks,
+            workingDirectory: workingDir
         )
+        for url in dirDiscovered {
+            let inferred = url.deletingPathExtension().lastPathComponent
+            if !explicitNames.contains(inferred.lowercased()) {
+                discoveredXCFrameworks.append((nil, url))
+            }
+        }
+
+        if schema.resolveBinaryTargets != false {
+            let pkgSwiftURL: URL
+            let isExplicitPkg: Bool
+            if let explicitPkg = schema.packageSwiftPath, !explicitPkg.isEmpty {
+                pkgSwiftURL = resolveURL(explicitPkg, relativeTo: workingDir)
+                isExplicitPkg = true
+            } else {
+                pkgSwiftURL = workingDir.appendingPathComponent("Package.swift")
+                isExplicitPkg = false
+            }
+            if isExplicitPkg && !FileManager.default.fileExists(atPath: pkgSwiftURL.path) {
+                throw Console.Error("xtool.yml (v2): configured packageSwiftPath not found at '\(pkgSwiftURL.path)'.")
+            }
+            if FileManager.default.fileExists(atPath: pkgSwiftURL.path) {
+                let binaryTargets = try BinaryTargetResolver.parseBinaryTargets(fromPackageSwift: pkgSwiftURL)
+                if !binaryTargets.isEmpty {
+                    d.out.print("Resolving \(binaryTargets.count) SwiftPM binaryTarget(s) from \(pkgSwiftURL.lastPathComponent)...")
+                    let resolvedTargets = try await BinaryTargetResolver.resolveXCFrameworks(
+                        targets: binaryTargets,
+                        packageDirectory: pkgSwiftURL.deletingLastPathComponent()
+                    )
+                    var seenXCFW = Set(discoveredXCFrameworks.map { $0.url.standardizedFileURL.path })
+                    for item in resolvedTargets {
+                        if !explicitNames.contains(item.name.lowercased())
+                            && seenXCFW.insert(item.xcframeworkURL.standardizedFileURL.path).inserted {
+                            discoveredXCFrameworks.append((item.name, item.xcframeworkURL))
+                        }
+                    }
+                }
+            }
+        }
+
+        var idRequests = fwConfigs.map { BundleIdentityAllocator.FrameworkRequest(name: $0.name, explicitBundleID: $0.bundleID) }
+        for item in discoveredXCFrameworks {
+            let fwName = item.name ?? item.url.deletingPathExtension().lastPathComponent
+            if !idRequests.contains(where: { $0.name.caseInsensitiveCompare(fwName) == .orderedSame }) {
+                idRequests.append(.init(name: fwName, explicitBundleID: nil))
+            }
+        }
+        let allocator = try BundleIdentityAllocator(appBundleID: appBundleID)
+        let allocatedIDs = try allocator.allocateFrameworkIDs(idRequests)
 
         let producer = GradleFrameworkProducer()
         var stagedFrameworks: [StagedFramework] = []
@@ -54,7 +114,21 @@ struct OriginalHostBuildOperation: Sendable {
                 bundleID: fwBundleID,
                 destination: destination,
                 configuration: configuration,
-                workingDirectory: workingDir
+                workingDirectory: workingDir,
+                stagingDirectory: xcframeworkStage
+            )
+            stagedFrameworks.append(staged)
+        }
+        for item in discoveredXCFrameworks {
+            let fwName = item.name ?? item.url.deletingPathExtension().lastPathComponent
+            let fwBundleID = allocatedIDs[fwName] ?? "\(appBundleID).\(fwName)"
+            d.out.print("Resolving XCFramework '\(fwName)' for \(destination.clangTriple)...")
+            let staged = try await XCFrameworkResolver.resolve(
+                xcframeworkURL: item.url,
+                preferredName: item.name,
+                bundleID: fwBundleID,
+                destination: destination,
+                stagingDirectory: xcframeworkStage
             )
             stagedFrameworks.append(staged)
         }
@@ -70,7 +144,6 @@ struct OriginalHostBuildOperation: Sendable {
         let executableName = host.executableName ?? product
         let moduleName = host.moduleName ?? product
 
-        let buildTmp = try TemporaryDirectory(name: "xtool-v2-host")
         let compiledExecutable = buildTmp.url.appendingPathComponent(executableName)
 
         d.out.print("Compiling original host '\(moduleName)' for \(destination.clangTriple)...")
@@ -101,6 +174,7 @@ struct OriginalHostBuildOperation: Sendable {
             extraObjCFlags: host.extraObjCFlags ?? [],
             extraSwiftFlags: host.extraSwiftFlags ?? [],
             extraLinkerFlags: host.extraLinkerFlags ?? [],
+            lto: host.lto,
             outputExecutableURL: compiledExecutable
         )
         let objectDir = buildTmp.url.appendingPathComponent(UUID().uuidString)
@@ -264,6 +338,17 @@ struct OriginalHostBuildOperation: Sendable {
         if let icon = schema.iconPath {
             let url = resolveURL(icon, relativeTo: workingDir)
             copies.append(.init(source: url, relativeDestination: url.lastPathComponent))
+        }
+        // Auto-stage nested .bundle & PrivacyInfo.xcprivacy bundles from static XCFramework slices,
+        // yielding cleanly to any explicit resourceMappings / root resources for the same destination.
+        var claimedDestinations = Set(copies.map { $0.relativeDestination.lowercased() })
+        for fw in stagedFrameworks {
+            for autoItem in fw.autoStagedResources {
+                let key = autoItem.relativeDestination.lowercased()
+                if claimedDestinations.insert(key).inserted {
+                    copies.append(autoItem)
+                }
+            }
         }
         return copies
     }

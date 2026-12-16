@@ -1,0 +1,216 @@
+# Multi-SDK Linux E2E Qualification (darwinkit#42-#45)
+# Verifies strictly on free ubuntu-24.04 (zero macOS runners):
+#   1. Canonical LLVM & DWARF/symbol symlinks from actions/setup-toolchain
+#   2. Multi-SDK iOS Simulator build & x86sim runtime execution combining:
+#      - Kotlin/Native static ComposeApp.framework (Release)
+#      - Static .xcframework with ObjC +Category, nested .bundle, PrivacyInfo.xcprivacy & autolinking
+#      - Static .a .xcframework compiled with ThinLTO (-flto=thin -g) & autolinking
+#      - Fat dynamic .xcframework (arm64 + x86_64) auto-stripped, embedded, rpath-linked & signed
+#      - SwiftPM Package.swift .binaryTarget(name:url:checksum:) resolved natively on Linux
+#   3. Zero dsymutil missing-object warnings, full multi-language DWARF verification via
+#      `darwinkit symbols verify`, and deterministic Crashlytics .cSYM conversion & fail-closed upload.
+name: multi-sdk-e2e
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "engine/xtool/Sources/**"
+      - "engine/tools/launcher/core/src/symbols.rs"
+      - "engine/build/release/AppRun"
+      - "actions/setup-toolchain/**"
+      - "actions/symbols/**"
+      - "tests/multi-sdk-e2e/**"
+      - ".github/workflows/multi-sdk-e2e.yml"
+  pull_request:
+    paths:
+      - "engine/xtool/Sources/**"
+      - "engine/tools/launcher/core/src/symbols.rs"
+      - "actions/setup-toolchain/**"
+      - "actions/symbols/**"
+      - "tests/multi-sdk-e2e/**"
+      - ".github/workflows/multi-sdk-e2e.yml"
+  workflow_dispatch:
+    inputs:
+      engine_run:
+        description: Optional engine-ci / release run ID on this repo whose AppImage to test (default pinned release)
+        type: string
+        default: ""
+      ios_build:
+        description: iOS Simulator runtime build ID
+        type: string
+        default: "24B8117"
+
+permissions: {}
+
+jobs:
+  toolchain-symlinks-check:
+    name: Canonical LLVM & DWARF symlinks check (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./actions/setup-toolchain
+        with:
+          install_xtool: "true"
+          install_x86sim: "false"
+      - name: Verify canonical LLVM & DWARF/symbol symlinks + darwinkit wrapper
+        run: |
+          set -euo pipefail
+          for tool in llvm-lipo lipo llvm-ar llvm-ranlib ld64.lld dsymutil llvm-dsymutil dwarfdump llvm-dwarfdump llvm-nm llvm-objdump llvm-strip xtool darwinkit; do
+            p=$(command -v "$tool" || true)
+            test -n "$p" || { echo "::error::Missing tool on PATH: $tool"; exit 1; }
+            echo "OK: $tool -> $p"
+          done
+          dsymutil --version | head -n 1
+          llvm-dwarfdump --version | head -n 1
+          llvm-nm --version | head -n 1
+          llvm-objdump --version | head -n 1
+          llvm-strip --version | head -n 1
+
+  multi-sdk-e2e:
+    if: github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main'
+    name: Multi-SDK iOS Build, x86sim Runtime, & dSYM/Crashlytics E2E (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      # Private draft-release Apple inputs (Xcode SDK & iOS Simulator runtime) require contents: write.
+      contents: write
+      actions: read
+    env:
+      XCODE_APP: /mnt/darwinkit/Xcode.app
+      QUALIFICATION_IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
+      KOTLIN_VERSION: "2.4.21"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Provision darwinkit AppImage (engine_run or pinned release)
+        uses: ./.github/actions/darwinkit-engine
+        with:
+          engine_run: ${{ inputs.engine_run }}
+          github_token: ${{ github.token }}
+
+      - name: Install canonical LLVM 18 toolchain symlinks & darwinkit wrapper
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+            clang-18 lld-18 llvm-18 iproute2 libvulkan1 zip unzip squashfs-tools zstd default-jre-headless >/dev/null
+          bin="$RUNNER_TEMP/dk-e2e-bin"
+          mkdir -p "$bin"
+          ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
+          ln -sf /usr/bin/llvm-lipo-18 "$bin/lipo"
+          ln -sf /usr/bin/llvm-ar-18 "$bin/llvm-ar"
+          ln -sf /usr/bin/llvm-ranlib-18 "$bin/llvm-ranlib"
+          ln -sf /usr/bin/ld64.lld-18 "$bin/ld64.lld"
+          ln -sf /usr/bin/dsymutil-18 "$bin/dsymutil"
+          ln -sf /usr/bin/dsymutil-18 "$bin/llvm-dsymutil"
+          ln -sf /usr/bin/llvm-dwarfdump-18 "$bin/dwarfdump"
+          ln -sf /usr/bin/llvm-dwarfdump-18 "$bin/llvm-dwarfdump"
+          ln -sf /usr/bin/llvm-nm-18 "$bin/llvm-nm"
+          ln -sf /usr/bin/llvm-objdump-18 "$bin/llvm-objdump"
+          ln -sf /usr/bin/llvm-strip-18 "$bin/llvm-strip"
+          cat > "$bin/darwinkit" <<'EOF'
+          #!/bin/sh
+          exec /mnt/darwinkit/engine/appimage/AppRun "$@"
+          EOF
+          chmod 755 "$bin/darwinkit"
+          echo "$bin" >> "$GITHUB_PATH"
+          echo "E2E_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Stage private Xcode, Swift Linux toolchain, & iOS Simulator runtime (ubuntu-24.04)
+        env:
+          DARWINKIT_APPLE_INPUTS: ${{ vars.DARWINKIT_APPLE_INPUTS }}
+          DARWINKIT_AGE_IDENTITY: ${{ secrets.DARWINKIT_AGE_IDENTITY }}
+          GH_TOKEN: ${{ github.token }}
+          KEEP_SYSTEM_RESOURCES: 'true'
+        run: |
+          set -euo pipefail
+          umask 077
+          bash scripts/apple-inputs/stage-xcode.sh
+          bash scripts/apple-inputs/swift-linux.sh
+          bash qualification/scripts/setup/x86sim-userns.sh
+          data_dir="$RUNNER_TEMP/x86sim-data"
+          cache_dir="$RUNNER_TEMP/x86sim-cache"
+          mkdir -p "$data_dir" "$cache_dir"
+          export X86SIM_DATA="$data_dir"
+          export X86SIM_CACHE="$cache_dir"
+          export X86SIM_APPLESIM="$data_dir/applesim"
+          x86sim ctl xip applesim /mnt/darwinkit/inputs/XcodeSystemResources.pkg --out "$X86SIM_APPLESIM"
+          rm -f /mnt/darwinkit/inputs/XcodeSystemResources.pkg
+          x86sim runtime fetch "$QUALIFICATION_IOS_BUILD"
+          {
+            echo "X86SIM_DATA=$data_dir"
+            echo "X86SIM_CACHE=$cache_dir"
+            echo "X86SIM_APPLESIM=$X86SIM_APPLESIM"
+          } >> "$GITHUB_ENV"
+
+      - name: Install Darwin Swift SDK via xtool & setup Apple SDK
+        id: sdk
+        uses: ./actions/setup-apple-sdk
+        with:
+          sdk_mode: xcode-archive
+          xcode_app: /mnt/darwinkit/Xcode.app
+          platform: ios-simulator
+
+      - name: Stage Kotlin/Native 2.4.21 Linux + macOS target overlay for static ComposeApp.framework
+        id: kmp
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/kmp-e2e"
+          mkdir -p "$work"
+          apple_tc="$work/apple-tc"
+          export LLVM_HOME="/usr/lib/llvm-18"
+          export SDKROOT="${{ steps.sdk.outputs.iphonesimulator_sdkroot }}"
+          export XTOOL_APPLE_SDKROOT="$SDKROOT"
+          export XTOOL_KONAN_TARGET="ios_simulator_arm64"
+          export APPLE_TOOLCHAIN="$apple_tc"
+          export XTOOL_WORK="$work"
+          export LD64_LLD="$E2E_BIN/ld64.lld"
+          bash integrations/kotlin-linux-apple/scripts/build-fast.sh
+          bash integrations/kotlin-linux-apple/scripts/toolchain.sh \
+            "$apple_tc" \
+            /usr/lib/llvm-18 \
+            /mnt/darwinkit/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr
+          bash integrations/kotlin-linux-apple/scripts/prepare.sh
+          echo "KONANC=$work/kn/bin/konanc" >> "$GITHUB_ENV"
+          echo "CLANG_RES=$apple_tc/lib/swift/clang" >> "$GITHUB_ENV"
+
+      - name: Boot x86sim iOS Simulator (1x)
+        run: |
+          set -euo pipefail
+          lvp=$(find /mnt/darwinkit/engine/appimage -name 'libvulkan_lvp.so' -type f | head -n 1 || true)
+          if [[ -n "$lvp" ]]; then
+            sudo mkdir -p /etc/vulkan/icd.d
+            printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"1.4.304"}}\n' "$lvp" \
+              | sudo tee /etc/vulkan/icd.d/lvp_icd.darwinkit.json >/dev/null
+          fi
+          x86sim device create --model 'iPhone 17 Pro' --ios "$QUALIFICATION_IOS_BUILD" e2e-phone
+          x86sim fidelity e2e-phone 1x
+          timeout 300 x86sim start e2e-phone --wait 120
+          timeout 620 x86sim --phone e2e-phone wait home 600
+
+      - name: Run Multi-SDK E2E build, x86sim runtime, dSYM verify, & Crashlytics upload
+        run: |
+          set -euo pipefail
+          python3 tests/multi-sdk-e2e/run_multi_sdk_e2e.py \
+            --sdkroot "${{ steps.sdk.outputs.iphonesimulator_sdkroot }}" \
+            --clang-res "$CLANG_RES" \
+            --konanc "$KONANC" \
+            --xtool "$(command -v xtool)" \
+            --darwinkit "$E2E_BIN/darwinkit" \
+            --x86sim "$(command -v x86sim)" \
+            --phone e2e-phone \
+            --run-sim
+
+      - name: Stop simulator & scrub private Apple inputs
+        if: always()
+        run: |
+          x86sim --phone e2e-phone stop 2>/dev/null || true
+          bash scripts/apple-inputs/cleanup.sh

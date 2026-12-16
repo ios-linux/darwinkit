@@ -119,12 +119,22 @@ runs:
         bin="$tools/bin"
         mkdir -p "$bin"
 
-        # Stable unversioned aliases for LLVM 18 cross tools
+        # Stable unversioned aliases for LLVM 18 cross & DWARF/symbol tools (darwinkit#43)
         ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
         ln -sf /usr/bin/llvm-lipo-18 "$bin/lipo"
         ln -sf /usr/bin/llvm-ar-18 "$bin/llvm-ar"
         ln -sf /usr/bin/llvm-ranlib-18 "$bin/llvm-ranlib"
         ln -sf /usr/bin/ld64.lld-18 "$bin/ld64.lld"
+        ln -sf /usr/bin/dsymutil-18 "$bin/dsymutil"
+        ln -sf /usr/bin/dsymutil-18 "$bin/llvm-dsymutil"
+        ln -sf /usr/bin/llvm-dwarfdump-18 "$bin/dwarfdump"
+        ln -sf /usr/bin/llvm-dwarfdump-18 "$bin/llvm-dwarfdump"
+        ln -sf /usr/bin/llvm-nm-18 "$bin/llvm-nm"
+        ln -sf /usr/bin/llvm-objdump-18 "$bin/llvm-objdump"
+        ln -sf /usr/bin/llvm-strip-18 "$bin/llvm-strip"
+        if [[ -x /usr/bin/llvm-libtool-darwin-18 ]]; then
+          ln -sf /usr/bin/llvm-libtool-darwin-18 "$bin/llvm-libtool-darwin"
+        fi
 
         if [[ -n "$LEGACY_INPUTS" ]]; then
           echo "::warning::setup-toolchain: xtool_* / x86sim_* inputs are deprecated and ignored; darwinkit ships both in one AppImage (darwinkit_release_url, darwinkit_appimage_name, darwinkit_sha256). See MIGRATION.md."
@@ -153,11 +163,18 @@ runs:
           if [[ "$INSTALL_X86SIM" == "true" ]]; then
             unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" >/dev/null
           else
-            # xtool only: its own tree and the entry script, not the simulator payload
+            # xtool + lightweight darwinkit CLI (symbols verify/upload) without the simulator payload
             unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" \
-              AppRun usr/share/x86sim/xtool usr/share/x86sim/VERSION >/dev/null
+              AppRun usr/share/x86sim/xtool usr/share/x86sim/VERSION \
+              usr/share/x86sim/payload/tools/launcher/target/release/x86sim >/dev/null
           fi
           rm -rf "$dk_pkg"
+          cat > "$bin/darwinkit" <<EOF
+        #!/bin/sh
+        exec "$dk_dir/AppRun" "\$@"
+        EOF
+          chmod 755 "$bin/darwinkit"
+          echo "DARWINKIT_BIN=$bin/darwinkit" >> "$GITHUB_ENV"
           echo "DARWINKIT_APPIMAGE_DIR=$dk_dir" >> "$GITHUB_ENV"
           # the single pin, for receipts and cache keys (it replaces ios-on-linux's XTOOL_REF and SIM_REF)
           echo "DARWINKIT_REF=$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME#sha256=$DARWINKIT_SHA256" >> "$GITHUB_ENV"
@@ -257,6 +274,13 @@ runs:
         if ((Test-Path $llvmBin) -and ($env:PATH -notlike "*$llvmBin*")) {
           $env:PATH = "$llvmBin;$env:PATH"
           Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
+        }
+        # Canonical alias wrappers for DWARF/symbol tools on Windows (darwinkit#43)
+        if ((Test-Path (Join-Path $llvmBin 'dsymutil.exe')) -and -not (Test-Path (Join-Path $llvmBin 'llvm-dsymutil.exe'))) {
+          Copy-Item -Force (Join-Path $llvmBin 'dsymutil.exe') (Join-Path $bin 'llvm-dsymutil.exe')
+        }
+        if ((Test-Path (Join-Path $llvmBin 'llvm-dwarfdump.exe')) -and -not (Test-Path (Join-Path $llvmBin 'dwarfdump.exe'))) {
+          Copy-Item -Force (Join-Path $llvmBin 'llvm-dwarfdump.exe') (Join-Path $bin 'dwarfdump.exe')
         }
 
         $dkWinDir = ''

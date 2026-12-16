@@ -66,3 +66,21 @@ The legacy repositories are left exactly as they are: existing consumers keep wo
 - **Repacking `MacOSX<ver>.sdk` at the top of a macOS-only archive** ([darwinkit#3](https://github.com/ios-linux/darwinkit/issues/3)):
   `setup-apple-sdk` finds SDKs 7 levels down an Xcode.app-rooted archive, as `scripts/create-slim-xcode-sdk.sh
   --macos-only` writes them.
+- **Manual `.xcframework` extraction, `llvm-lipo` stripping, ObjC `-ObjC`/`-force_load`, nested `.bundle`/`PrivacyInfo.xcprivacy` copying, and SwiftPM `.binaryTarget` scripts** ([darwinkit#42](https://github.com/ios-linux/darwinkit/issues/42), [darwinkit#43](https://github.com/ios-linux/darwinkit/issues/43)):
+  In `xtool.yml` (`version: 2`), point `xcframeworkDir` (or `xcframeworkDirs` / `xcframeworks`) at your vendor directory and set `resolveBinaryTargets: true` to consume `Package.swift` `.binaryTarget(name:url:checksum:)` slices natively on Linux, plus `host.lto: thin` and `host.emitDSYM: true` for complete DWARF `.dSYM` coverage across KMP, Swift, Objective-C, and C/C++:
+
+  ```yaml
+  version: 2
+  bundleID: com.example.MyApp
+  product: MyApp
+  xcframeworkDir: Vendor/XCFrameworks
+  resolveBinaryTargets: true
+  host:
+    sources: [Sources/App.swift]
+    deploymentTarget: "17.0"
+    emitDSYM: true
+    lto: thin
+  ```
+
+- **Custom `llvm-dwarfdump` / Crashlytics symbol upload scripts** ([darwinkit#44](https://github.com/ios-linux/darwinkit/issues/44)):
+  `actions/setup-toolchain` now installs canonical `dsymutil`, `llvm-dwarfdump`, `llvm-nm`, `llvm-objdump`, `llvm-strip`, and `darwinkit` shims, and `darwinkit symbols verify` / `darwinkit symbols upload-crashlytics` (plus `actions/symbols`) audit Mach-O ↔ `.dSYM` UUIDs, compile units, banned frameworks/symbols, and deterministic Crashlytics `.cSYM` uploads natively on Linux and Windows.

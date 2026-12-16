@@ -83,6 +83,9 @@ fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "tool") {
         return x86sim_core::dev::tools::main(std::env::args_os().skip(2).collect());
     }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "symbols") {
+        return x86sim_core::symbols::main(std::env::args().skip(2).collect());
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let first = args.first().map(String::as_str).unwrap_or("");
     let prog = prog_name();
@@ -136,6 +139,9 @@ fn main() -> ExitCode {
     // `x86sim tool NAME`: programs other programs run by name (xcrun runs thousands of times a build): before anything
     if std::env::args_os().nth(1).is_some_and(|a| a == "tool") {
         return x86sim_core::dev::tools::main(std::env::args_os().skip(2).collect());
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "symbols") {
+        return x86sim_core::symbols::main(std::env::args().skip(2).collect());
     }
     // the tools that were programs of their own: their arguments, signals and environment as then
     let tool = std::env::args().nth(1).filter(|t| ["ctl", "aot", "mcp"].contains(&t.as_str()));

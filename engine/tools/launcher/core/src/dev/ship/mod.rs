@@ -357,6 +357,9 @@ fn ship(d: &Path, a: &Args) -> Result<i32> {
 
 /// `x86sim dev ship [DIR] ARGS`
 pub fn main(dir: &Path, args: &[String]) -> Result<i32> {
+    if args.first().map(String::as_str) == Some("symbols") {
+        return crate::symbols::run(&args[1..]);
+    }
     // a Flutter app's App Store build (a step on its own is ours for any app)
     if super::project(dir).is_ok_and(|p| p.kind == super::project::Kind::Flutter) && args.first().is_none_or(|a| a.starts_with('-')) {
         return super::flutter::ship_args(dir, args);

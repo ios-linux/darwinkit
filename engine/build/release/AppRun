@@ -32,12 +32,20 @@ if [ "${1:-}" = actool ]; then
 	echo "darwinkit: this AppImage has no bundled actool" >&2
 	exit 127
 fi
+if [ "${1:-}" = symbols ]; then
+	shift
+	if [ -x "$S/payload/tools/launcher/target/release/x86sim" ]; then
+		exec "$S/payload/tools/launcher/target/release/x86sim" symbols "$@"
+	fi
+	echo "darwinkit: this AppImage has no bundled symbols CLI" >&2
+	exit 127
+fi
 case "${1:-}" in
 	-h|--help|help)
 		VER=$(cat "$S/VERSION" 2>/dev/null || echo "unknown")
-		echo "darwinkit $VER (Linux unified AppImage: xtool + x86sim + actool)"
+		echo "darwinkit $VER (Linux unified AppImage: xtool + x86sim + actool + symbols)"
 		echo "Usage: darwinkit.AppImage <command> [args...]"
-		echo "Commands: xtool, x86sim, actool, open, serve, dev, aot, mcp, shell, install-desktop, uninstall-desktop, version"
+		echo "Commands: xtool, x86sim, actool, symbols, open, serve, dev, aot, mcp, shell, install-desktop, uninstall-desktop, version"
 		exit 0
 		;;
 	-V|--version)
@@ -177,7 +185,7 @@ cmd=${1:-open}
 case "$cmd" in
 # the hub in an app window (core share/app.rs); "launcher" was the desktop GUI's name, kept for old menu entries
 open | launcher | gui) [ $# -gt 0 ] && shift; exec "$B/x86sim" open "$@" ;;
-aot | mcp | dev | serve) exec "$B/x86sim" "$@" ;;
+aot | mcp | dev | serve | symbols) exec "$B/x86sim" "$@" ;;
 x86sim) shift; exec "$B/x86sim" "$@" ;;
 install-desktop | uninstall-desktop) exec "$B/x86sim" serve "$cmd" ;;
 shell) shift; cd "$DATA"; exec "${SHELL:-/bin/sh}" "$@" ;;
