@@ -12,7 +12,7 @@ use metal2vulkan_runtime::{
 use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 
 #[allow(dead_code)]
 pub fn grant_indices(device: &Device) -> Result<(), String> {
@@ -378,11 +378,160 @@ const PIPE_BUF_CAP: usize = 1024 * 1024;
 const SOCK_BUF_BYTES: i32 = 4 * 1024 * 1024;
 const OUT_QUEUE_CAP: usize = 512;
 const MAX_OFFER_BYTES: usize = 16 * 1024;
+const POOL_MIN_BYTES: usize = 4 * 1024;
+const POOL_MAX_BYTES: usize = 8 * 1024 * 1024;
+const POOL_MAX_SLOTS: usize = 16;
+
+/// Bounded pool of warm `Vec<u8>` allocations (4 KiB..=8 MiB) so per-frame 1.4-4 MiB
+/// `BUF_WRITE` / `EV_BUF_DATA` payloads reuse already-committed pages instead of triggering
+/// repeated `VirtualAlloc`/`VirtualFree` syscalls per frame.
+#[derive(Clone, Default)]
+struct BufPool(Arc<Mutex<Vec<Vec<u8>>>>);
+
+struct PooledBuf {
+    buf: Vec<u8>,
+    pool: Option<BufPool>,
+}
+
+impl PooledBuf {
+    fn from_vec(buf: Vec<u8>) -> Self {
+        Self { buf, pool: None }
+    }
+}
+
+impl AsRef<[u8]> for PooledBuf {
+    fn as_ref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl std::ops::Deref for PooledBuf {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl std::ops::DerefMut for PooledBuf {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
+    }
+}
+
+impl Drop for PooledBuf {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            let buf = std::mem::take(&mut self.buf);
+            pool.recycle(buf);
+        }
+    }
+}
+
+impl BufPool {
+    /// Returns a buffer of length `len`, reusing a warm pooled allocation when available.
+    /// Callers MUST overwrite all `len` bytes (e.g. via `read_exact`) before reading.
+    fn take_sized(&self, len: usize) -> PooledBuf {
+        if len < POOL_MIN_BYTES || len > POOL_MAX_BYTES {
+            return PooledBuf {
+                buf: vec![0u8; len],
+                pool: None,
+            };
+        }
+        let recycled = self.0.lock().ok().and_then(|mut guard| {
+            let best = guard
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.capacity() >= len)
+                .min_by_key(|(_, v)| v.capacity())
+                .map(|(i, _)| i);
+            best.map(|idx| guard.swap_remove(idx))
+        });
+        let mut buf = match recycled {
+            Some(v) => v,
+            None => {
+                return PooledBuf {
+                    buf: vec![0u8; len],
+                    pool: Some(self.clone()),
+                };
+            }
+        };
+        if buf.len() < len {
+            buf.resize(len, 0);
+        } else {
+            buf.truncate(len);
+        }
+        PooledBuf {
+            buf,
+            pool: Some(self.clone()),
+        }
+    }
+
+    fn take_empty(&self, cap: usize) -> PooledBuf {
+        if cap < POOL_MIN_BYTES || cap > POOL_MAX_BYTES {
+            return PooledBuf {
+                buf: Vec::with_capacity(cap),
+                pool: None,
+            };
+        }
+        let recycled = self.0.lock().ok().and_then(|mut guard| {
+            let best = guard
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.capacity() >= cap)
+                .min_by_key(|(_, v)| v.capacity())
+                .map(|(i, _)| i);
+            best.map(|idx| guard.swap_remove(idx))
+        });
+        let mut buf = match recycled {
+            Some(v) => v,
+            None => {
+                return PooledBuf {
+                    buf: Vec::with_capacity(cap),
+                    pool: Some(self.clone()),
+                };
+            }
+        };
+        buf.clear();
+        PooledBuf {
+            buf,
+            pool: Some(self.clone()),
+        }
+    }
+
+    fn recycle(&self, buf: Vec<u8>) {
+        let cap = buf.capacity();
+        if cap < POOL_MIN_BYTES || cap > POOL_MAX_BYTES {
+            return;
+        }
+        let evicted = if let Ok(mut guard) = self.0.lock() {
+            if guard.len() < POOL_MAX_SLOTS {
+                guard.push(buf);
+                None
+            } else if let Some((min_idx, min_cap)) = guard
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (i, v.capacity()))
+                .min_by_key(|&(_, c)| c)
+            {
+                if cap > min_cap {
+                    Some(std::mem::replace(&mut guard[min_idx], buf))
+                } else {
+                    Some(buf)
+                }
+            } else {
+                Some(buf)
+            }
+        } else {
+            Some(buf)
+        };
+        drop(evicted);
+    }
+}
 
 struct MuxOut {
     conn_id: u32,
     kind: u32,
-    payload: Vec<u8>,
+    payload: PooledBuf,
 }
 
 fn write_mux_out(w: &mut impl Write, msg: &MuxOut) -> io::Result<()> {
@@ -403,12 +552,22 @@ fn write_mux_out(w: &mut impl Write, msg: &MuxOut) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn encode_vkmtl_frame(op: u32, seq: u64, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + payload.len());
     out.extend_from_slice(&op.to_le_bytes());
     out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     out.extend_from_slice(&seq.to_le_bytes());
     out.extend_from_slice(payload);
+    out
+}
+
+fn encode_vkmtl_frame_pooled(pool: &BufPool, op: u32, seq: u64, payload: &[u8]) -> PooledBuf {
+    let mut out = pool.take_empty(16 + payload.len());
+    out.buf.extend_from_slice(&op.to_le_bytes());
+    out.buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.buf.extend_from_slice(&seq.to_le_bytes());
+    out.buf.extend_from_slice(payload);
     out
 }
 
@@ -535,15 +694,32 @@ fn parse_tcp_upgrade_offer(line: &str) -> Option<TcpUpgradeOffer> {
 
 fn try_connect_wsl_tcp(offer: &TcpUpgradeOffer) -> Option<std::net::TcpStream> {
     use std::net::{SocketAddr, SocketAddrV4, TcpStream};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
+    // Strict 2,000 ms aggregate budget so Windows always completes well inside Linux's 3,000 ms
+    // accept window before sending the synchronized stdio fallback line.
+    let deadline = Instant::now() + Duration::from_millis(2_000);
     for &ip in &offer.ips {
+        let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if rem.is_zero() {
+            break;
+        }
+        let step_to = rem.min(Duration::from_millis(500));
         let addr = SocketAddr::V4(SocketAddrV4::new(ip, offer.port));
-        let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(800)) else {
+        let Ok(mut stream) = TcpStream::connect_timeout(&addr, step_to) else {
             continue;
         };
         tune_win_tcp_sock(&stream);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let Some(rem_io) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if rem_io.is_zero() {
+            break;
+        }
+        let io_to = rem_io.min(Duration::from_millis(500));
+        let _ = stream.set_read_timeout(Some(io_to));
+        let _ = stream.set_write_timeout(Some(io_to));
         if stream.write_all(&offer.token).is_ok() && stream.flush().is_ok() {
             let mut ack = [0u8; 2];
             if stream.read_exact(&mut ack).is_ok() && &ack == b"OK" {
@@ -609,15 +785,27 @@ pub fn serve_wsl_bridge(
     .stdout(Stdio::piped())
     .stderr(Stdio::inherit())
     .creation_flags(CREATE_NO_WINDOW);
+    let mut wslenv_add = Vec::new();
     if std::env::var("MTLVK_BRIDGE_STATS").as_deref() == Ok("1") {
+        wslenv_add.push("MTLVK_BRIDGE_STATS");
+    }
+    if std::env::var("DARWINKIT_BRIDGE_TRANSPORT").is_ok() {
+        wslenv_add.push("DARWINKIT_BRIDGE_TRANSPORT");
+    }
+    if !wslenv_add.is_empty() {
         let mut wslenv = std::env::var("WSLENV").unwrap_or_default();
-        if !wslenv.split(':').any(|e| e == "MTLVK_BRIDGE_STATS" || e.starts_with("MTLVK_BRIDGE_STATS/")) {
-            if !wslenv.is_empty() {
-                wslenv.push(':');
+        for key in wslenv_add {
+            let has_u = wslenv.split(':').any(|e| {
+                e == key || e.strip_prefix(&format!("{key}/")).is_some_and(|flags| flags.contains('u'))
+            });
+            if !has_u {
+                if !wslenv.is_empty() {
+                    wslenv.push(':');
+                }
+                wslenv.push_str(&format!("{key}/u"));
             }
-            wslenv.push_str("MTLVK_BRIDGE_STATS/u");
-            cmd.env("WSLENV", wslenv);
         }
+        cmd.env("WSLENV", wslenv);
     }
     let mut child = cmd
         .spawn()
@@ -647,10 +835,18 @@ pub fn serve_wsl_bridge(
     let force_stdio = std::env::var("DARWINKIT_BRIDGE_TRANSPORT")
         .map(|v| v.trim().eq_ignore_ascii_case("stdio"))
         .unwrap_or(false);
-    let tcp_stream = match read_line_bounded(&mut child_stdout, MAX_OFFER_BYTES) {
-        Ok(offer_line) if !force_stdio => parse_tcp_upgrade_offer(&offer_line)
-            .and_then(|offer| try_connect_wsl_tcp(&offer)),
-        _ => None,
+    let offer_line = match read_line_bounded(&mut child_stdout, MAX_OFFER_BYTES) {
+        Ok(line) => line,
+        Err(e) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("read TCP upgrade offer from WSL bridge: {e}"));
+        }
+    };
+    let tcp_stream = if !force_stdio {
+        parse_tcp_upgrade_offer(&offer_line).and_then(|offer| try_connect_wsl_tcp(&offer))
+    } else {
+        None
     };
 
     let res = if let Some(tcp) = tcp_stream {
@@ -739,11 +935,13 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
         .map_err(|e| format!("spawn win-mux-tx: {e}"))?;
 
     let is_cpu = gpu.kind == "cpu";
+    let rx_pool = BufPool::default();
+    let tx_pool = BufPool::default();
     // Per-connection unbounded channel + monotonic generation so a single slow client (e.g. cold
     // shader compile) can never block the shared vmbus reader (`serve_mux_io`) and freeze other
     // connections (darwinkit#30), and a displaced duplicate MUX_OPEN cannot tear down the new conn.
-    let conns: Arc<std::sync::Mutex<HashMap<u32, (u64, mpsc::Sender<Vec<u8>>)>>> =
-        Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let conns: Arc<Mutex<HashMap<u32, (u64, mpsc::Sender<PooledBuf>)>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let mut next_gen: u64 = 1;
     let mut r = BufReader::with_capacity(PIPE_BUF_CAP, input);
     let mut hdr = [0u8; 12];
@@ -757,23 +955,24 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
         if len > MAX_MUX_FRAME {
             return Err(format!("oversized stdio-mux frame ({len} bytes)"));
         }
-        let mut payload = vec![0u8; len];
+        let mut payload = rx_pool.take_sized(len);
         if len > 0 && r.read_exact(&mut payload).is_err() {
             break;
         }
         match kind {
             MUX_OPEN => {
                 let peer = String::from_utf8_lossy(&payload).into_owned();
-                let (c_tx, c_rx) = mpsc::channel::<Vec<u8>>();
+                let (c_tx, c_rx) = mpsc::channel::<PooledBuf>();
                 let gen = next_gen;
                 next_gen = next_gen.wrapping_add(1);
                 let tx_out = out_tx.clone();
+                let tx_pool_s = tx_pool.clone();
                 let sink: crate::conn::Sink = Arc::new(move |op, seq, body: &[u8]| {
                     let frame = if body.len() > MAX_MUX_FRAME - 16 {
                         eprintln!("mtlvk: conn{conn_id}: reply op {op:#x} ({} bytes) exceeds mux limit; returning error status", body.len());
-                        encode_vkmtl_frame(op, seq, &(-1i32).to_le_bytes())
+                        encode_vkmtl_frame_pooled(&tx_pool_s, op, seq, &(-1i32).to_le_bytes())
                     } else {
-                        encode_vkmtl_frame(op, seq, body)
+                        encode_vkmtl_frame_pooled(&tx_pool_s, op, seq, body)
                     };
                     let _ = tx_out.send(MuxOut {
                         conn_id,
@@ -808,7 +1007,7 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
                             let _ = tx_close.send(MuxOut {
                                 conn_id,
                                 kind: MUX_CLOSE,
-                                payload: Vec::new(),
+                                payload: PooledBuf::from_vec(Vec::new()),
                             });
                         }
                     })
@@ -864,7 +1063,7 @@ mod tests {
             &MuxOut {
                 conn_id: 42,
                 kind: MUX_DATA,
-                payload: vk.clone(),
+                payload: PooledBuf::from_vec(vk.clone()),
             },
         )
         .unwrap();
@@ -989,5 +1188,18 @@ mod tests {
         assert!(parse_tcp_upgrade_offer(&format!("{{\"tcp_port\":19421,\"ips\":[\"8.8.8.8\"],\"token\":\"{tok}\"}}")).is_none());
         assert!(parse_tcp_upgrade_offer("{\"tcp_port\":19421,\"ips\":[\"127.0.0.1\"],\"token\":\"deadbeef\"}").is_none());
         assert!(parse_tcp_upgrade_offer("{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}").is_none());
+    }
+
+    #[test]
+    fn win_buf_pool_reuses_large_allocations() {
+        let pool = BufPool::default();
+        let b1 = encode_vkmtl_frame_pooled(&pool, HELLO, 9, &vec![0x5Au8; 16 * 1024]);
+        let ptr1 = b1.as_ptr();
+        assert_eq!(b1.len(), 16 + 16 * 1024);
+        drop(b1);
+        let b2 = pool.take_sized(16 * 1024);
+        assert_eq!(b2.as_ptr(), ptr1);
+        assert_eq!(b2.len(), 16 * 1024);
+        drop(b2);
     }
 }

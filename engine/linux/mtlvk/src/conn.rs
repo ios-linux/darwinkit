@@ -11886,13 +11886,35 @@ impl State {
                             // SAFETY: GPU CB has completed (`add_completed_handler`), `buf` is cloned/alive,
                             // and `off_u..off_u + len_u` is bounds-checked within `buf.length()`.
                             let slice = unsafe { std::slice::from_raw_parts(ptr.as_ptr().add(off_u), len_u) };
-                            let mut frame = Vec::with_capacity(32 + len_u);
-                            frame.extend_from_slice(&id.to_le_bytes());
-                            frame.extend_from_slice(&buf_id.to_le_bytes());
-                            frame.extend_from_slice(&off.to_le_bytes());
-                            frame.extend_from_slice(&len.to_le_bytes());
-                            frame.extend_from_slice(slice);
-                            out(EV_BUF_DATA, 0, &frame);
+                            thread_local! {
+                                static PUSH_READBACK_SCRATCH: std::cell::RefCell<Vec<u8>> =
+                                    std::cell::RefCell::new(Vec::new());
+                            }
+                            let need = 32 + len_u;
+                            PUSH_READBACK_SCRATCH.with(|cell| {
+                                if let Ok(mut frame) = cell.try_borrow_mut() {
+                                    frame.clear();
+                                    frame.reserve(need);
+                                    frame.extend_from_slice(&id.to_le_bytes());
+                                    frame.extend_from_slice(&buf_id.to_le_bytes());
+                                    frame.extend_from_slice(&off.to_le_bytes());
+                                    frame.extend_from_slice(&len.to_le_bytes());
+                                    frame.extend_from_slice(slice);
+                                    out(EV_BUF_DATA, 0, &frame);
+                                    if frame.capacity() > 8 * 1024 * 1024 {
+                                        frame.clear();
+                                        frame.shrink_to_fit();
+                                    }
+                                } else {
+                                    let mut frame = Vec::with_capacity(need);
+                                    frame.extend_from_slice(&id.to_le_bytes());
+                                    frame.extend_from_slice(&buf_id.to_le_bytes());
+                                    frame.extend_from_slice(&off.to_le_bytes());
+                                    frame.extend_from_slice(&len.to_le_bytes());
+                                    frame.extend_from_slice(slice);
+                                    out(EV_BUF_DATA, 0, &frame);
+                                }
+                            });
                         }
                     }
                 }
@@ -13235,12 +13257,12 @@ fn write_frame(writer: &mut impl Write, op: u32, seq: u64, payload: &[u8]) -> io
 /// Serves one logical VKMTL connection over pre-framed message buffers (`[op:u32][size:u32][seq:u64][body]`),
 /// used by the Windows `mtlvk.exe stdio-mux` backend for WSL2 hardware GPU acceleration.
 #[allow(dead_code)]
-pub fn serve_channel(
+pub fn serve_channel<B: AsRef<[u8]>>(
     n: usize,
     device: Device,
     is_cpu: bool,
     peer: String,
-    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    rx: std::sync::mpsc::Receiver<B>,
     out: Sink,
     #[cfg(feature = "surface-diag")] surface_diag: bool,
 ) {
@@ -13258,7 +13280,8 @@ pub fn serve_channel(
         state.surface_diag = surface_diag.then(SurfaceDiag::default);
     }
     eprintln!("mtlvk: conn{n}: connected ({})", state.peer);
-    while let Ok(frame) = rx.recv() {
+    while let Ok(frame_buf) = rx.recv() {
+        let frame = frame_buf.as_ref();
         if frame.len() < 16 {
             eprintln!("mtlvk: conn{n}: short mux frame ({})", frame.len());
             break;

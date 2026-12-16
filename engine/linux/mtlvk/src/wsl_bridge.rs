@@ -41,11 +41,123 @@ const CLIENT_TX_QUEUE_CAP: usize = 512;
 const BANNER_TIMEOUT_MS: i32 = 15_000;
 const TCP_HANDSHAKE_TIMEOUT_MS: u64 = 3_000;
 const MAX_BANNER_BYTES: usize = 16 * 1024;
+const POOL_MIN_BYTES: usize = 4 * 1024;
+const POOL_MAX_BYTES: usize = 8 * 1024 * 1024;
+const POOL_MAX_SLOTS: usize = 16;
+
+/// Bounded pool of warm `Vec<u8>` allocations (4 KiB..=8 MiB) so per-frame 1.4-4 MiB
+/// `BUF_WRITE` / `EV_BUF_DATA` payloads reuse already-faulted pages instead of triggering
+/// ~300 `mmap`/`munmap` + TLB-shootdown cycles per second in glibc.
+#[derive(Clone, Default)]
+struct BufPool(Arc<Mutex<Vec<Vec<u8>>>>);
+
+struct PooledBuf {
+    buf: Vec<u8>,
+    pool: Option<BufPool>,
+}
+
+impl PooledBuf {
+    fn from_vec(buf: Vec<u8>) -> Self {
+        Self { buf, pool: None }
+    }
+}
+
+impl std::ops::Deref for PooledBuf {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.buf
+    }
+}
+
+impl std::ops::DerefMut for PooledBuf {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
+    }
+}
+
+impl Drop for PooledBuf {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            let buf = std::mem::take(&mut self.buf);
+            pool.recycle(buf);
+        }
+    }
+}
+
+impl BufPool {
+    /// Returns a buffer of length `len`, reusing a warm pooled allocation when available.
+    /// Callers MUST overwrite all `len` bytes (e.g. via `read_exact`) before reading.
+    fn take_sized(&self, len: usize) -> PooledBuf {
+        if len < POOL_MIN_BYTES || len > POOL_MAX_BYTES {
+            return PooledBuf {
+                buf: vec![0u8; len],
+                pool: None,
+            };
+        }
+        let recycled = self.0.lock().ok().and_then(|mut guard| {
+            let best = guard
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.capacity() >= len)
+                .min_by_key(|(_, v)| v.capacity())
+                .map(|(i, _)| i);
+            best.map(|idx| guard.swap_remove(idx))
+        });
+        let mut buf = match recycled {
+            Some(v) => v,
+            None => {
+                return PooledBuf {
+                    buf: vec![0u8; len],
+                    pool: Some(self.clone()),
+                };
+            }
+        };
+        if buf.len() < len {
+            buf.resize(len, 0);
+        } else {
+            buf.truncate(len);
+        }
+        PooledBuf {
+            buf,
+            pool: Some(self.clone()),
+        }
+    }
+
+    fn recycle(&self, buf: Vec<u8>) {
+        let cap = buf.capacity();
+        if cap < POOL_MIN_BYTES || cap > POOL_MAX_BYTES {
+            return;
+        }
+        let evicted = if let Ok(mut guard) = self.0.lock() {
+            if guard.len() < POOL_MAX_SLOTS {
+                guard.push(buf);
+                None
+            } else if let Some((min_idx, min_cap)) = guard
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (i, v.capacity()))
+                .min_by_key(|&(_, c)| c)
+            {
+                if cap > min_cap {
+                    Some(std::mem::replace(&mut guard[min_idx], buf))
+                } else {
+                    Some(buf)
+                }
+            } else {
+                Some(buf)
+            }
+        } else {
+            Some(buf)
+        };
+        // Drop any evicted allocation outside the mutex so `munmap` never runs under lock.
+        drop(evicted);
+    }
+}
 
 struct MuxMsg {
     conn_id: u32,
     kind: u32,
-    payload: Vec<u8>,
+    payload: PooledBuf,
 }
 
 struct HostBanner {
@@ -367,10 +479,17 @@ fn collect_local_ipv4_candidates() -> Vec<Ipv4Addr> {
     }
     let mut out = Vec::new();
     out.extend(eth0);
-    out.extend(other_priv);
     let lo = Ipv4Addr::LOCALHOST;
     if !out.contains(&lo) {
         out.push(lo);
+    }
+    for ip in other_priv {
+        if out.len() >= 8 {
+            break;
+        }
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
     }
     out.truncate(8);
     out
@@ -398,47 +517,63 @@ fn constant_time_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     for i in 0..32 {
         diff |= a[i] ^ b[i];
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
-fn try_upgrade_stdio_to_tcp() -> Option<TcpStream> {
+fn wait_stdio_fallback_line() -> Result<(), String> {
+    read_banner_line_timeout(0, 5_000)
+        .map(|_| ())
+        .map_err(|why| format!("failed reading host stdio fallback ack on stdin ({why})"))
+}
+
+fn try_upgrade_stdio_to_tcp() -> Result<Option<TcpStream>, String> {
     if std::env::var("DARWINKIT_BRIDGE_TRANSPORT")
         .map(|v| v.trim().eq_ignore_ascii_case("stdio"))
         .unwrap_or(false)
     {
-        let _ = io::stdout().write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n");
-        let _ = io::stdout().flush();
-        let _ = read_banner_line_timeout(0, 2_000);
-        return None;
+        io::stdout()
+            .write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n")
+            .and_then(|_| io::stdout().flush())
+            .map_err(|e| format!("write stdio transport decline: {e}"))?;
+        wait_stdio_fallback_line()?;
+        return Ok(None);
     }
 
     let listener = match TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)) {
         Ok(l) => l,
         Err(e) => {
             eprintln!("mtlvk: stdio-bridge: TCP bind failed ({e}); staying on stdio");
-            let _ = io::stdout().write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n");
-            let _ = io::stdout().flush();
-            let _ = read_banner_line_timeout(0, 2_000);
-            return None;
+            io::stdout()
+                .write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n")
+                .and_then(|_| io::stdout().flush())
+                .map_err(|e| format!("write stdio transport decline: {e}"))?;
+            wait_stdio_fallback_line()?;
+            return Ok(None);
         }
     };
     let port = match listener.local_addr() {
         Ok(a) if a.port() >= 1024 => a.port(),
         _ => {
-            let _ = io::stdout().write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n");
-            let _ = io::stdout().flush();
-            let _ = read_banner_line_timeout(0, 2_000);
-            return None;
+            drop(listener);
+            io::stdout()
+                .write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n")
+                .and_then(|_| io::stdout().flush())
+                .map_err(|e| format!("write stdio transport decline: {e}"))?;
+            wait_stdio_fallback_line()?;
+            return Ok(None);
         }
     };
     let token = match read_random_token() {
         Ok(t) => t,
         Err(e) => {
+            drop(listener);
             eprintln!("mtlvk: stdio-bridge: urandom failed ({e}); staying on stdio");
-            let _ = io::stdout().write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n");
-            let _ = io::stdout().flush();
-            let _ = read_banner_line_timeout(0, 2_000);
-            return None;
+            io::stdout()
+                .write_all(b"{\"tcp_port\":0,\"ips\":[],\"token\":\"\"}\n")
+                .and_then(|_| io::stdout().flush())
+                .map_err(|e| format!("write stdio transport decline: {e}"))?;
+            wait_stdio_fallback_line()?;
+            return Ok(None);
         }
     };
     let _ = listener.set_nonblocking(true);
@@ -449,9 +584,10 @@ fn try_upgrade_stdio_to_tcp() -> Option<TcpStream> {
         ips_json.join(","),
         hex_encode_32(&token)
     );
-    if io::stdout().write_all(offer.as_bytes()).is_err() || io::stdout().flush().is_err() {
-        return None;
-    }
+    io::stdout()
+        .write_all(offer.as_bytes())
+        .and_then(|_| io::stdout().flush())
+        .map_err(|e| format!("write TCP upgrade offer: {e}"))?;
 
     let deadline = Instant::now() + Duration::from_millis(TCP_HANDSHAKE_TIMEOUT_MS);
     let lfd = listener.as_raw_fd();
@@ -494,40 +630,44 @@ fn try_upgrade_stdio_to_tcp() -> Option<TcpStream> {
                     let mut got = [0u8; 32];
                     if stream.read_exact(&mut got).is_ok() && constant_time_eq_32(&got, &token) {
                         if stream.write_all(b"OK").is_ok() && stream.flush().is_ok() {
+                            drop(listener);
                             let _ = stream.set_read_timeout(None);
                             let _ = stream.set_write_timeout(None);
                             tune_sock_buffers(stream.as_raw_fd());
                             eprintln!(
                                 "mtlvk: stdio-bridge: upgraded data plane to direct hv_netvsc TCP (peer {peer}, port {port})"
                             );
-                            return Some(stream);
+                            return Ok(Some(stream));
                         }
                     } else {
                         rejected += 1;
                     }
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                            | io::ErrorKind::ConnectionAborted
+                    ) => {}
                 Err(_) => break,
             }
         }
         if (pfds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
-            // Host declined TCP and sent fallback decision line on stdin; drain through '\n'.
-            let _ = read_banner_line_timeout(0, 1_000);
+            // Host declined TCP and sent fallback decision line on stdin; close listener immediately
+            // and drain through '\n' so binary mux framing starts byte-aligned on stdin.
+            drop(listener);
+            wait_stdio_fallback_line()?;
             eprintln!("mtlvk: stdio-bridge: host requested stdio transport fallback");
-            return None;
+            return Ok(None);
         }
     }
-    // Timeout without TCP connect: drain any late stdio decision line if already queued.
-    let mut pfd = libc::pollfd {
-        fd: 0,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    if unsafe { libc::poll(&mut pfd, 1, 200) } > 0 && (pfd.revents & libc::POLLIN) != 0 {
-        let _ = read_banner_line_timeout(0, 1_000);
-    }
-    eprintln!("mtlvk: stdio-bridge: TCP upgrade timed out; falling back to stdio");
-    None
+    // Close listener BEFORE waiting for the host's fallback decision line so any late TCP connect
+    // receives immediate ECONNREFUSED/RST and Windows sends its fallback line cleanly.
+    drop(listener);
+    wait_stdio_fallback_line()?;
+    eprintln!("mtlvk: stdio-bridge: TCP upgrade closed; synchronized fallback to stdio");
+    Ok(None)
 }
 
 /// Serves `sock_path` over `stdin` (from Windows host `mtlvk.exe wsl-serve`) and `stdout`
@@ -539,16 +679,17 @@ pub fn serve_stdio_bridge(sock_path: &str) -> Result<(), String> {
     })?;
     let banner = parse_banner(&banner_line)
         .ok_or_else(|| format!("invalid GPU banner on stdin: {}", banner_line.trim()))?;
-    if let Some(tcp) = try_upgrade_stdio_to_tcp() {
-        if let Ok(tcp_w) = tcp.try_clone() {
-            eprintln!(
-                "mtlvk: Windows host hardware GPU bridge (hv_netvsc TCP) active: {} ({}, {}, {})",
-                banner.name, banner.kind, banner.driver, banner.pci
-            );
-            let tcp_reader = BufReader::with_capacity(PIPE_BUF_CAP, tcp);
-            let _ = serve_bridge_io(sock_path, banner, tcp_reader, tcp_w, None)?;
-            return Ok(());
-        }
+    if let Some(tcp) = try_upgrade_stdio_to_tcp()? {
+        let tcp_w = tcp
+            .try_clone()
+            .map_err(|e| format!("clone upgraded hv_netvsc TCP socket: {e}"))?;
+        eprintln!(
+            "mtlvk: Windows host hardware GPU bridge (hv_netvsc TCP) active: {} ({}, {}, {})",
+            banner.name, banner.kind, banner.driver, banner.pci
+        );
+        let tcp_reader = BufReader::with_capacity(PIPE_BUF_CAP, tcp);
+        let _ = serve_bridge_io(sock_path, banner, tcp_reader, tcp_w, None)?;
+        return Ok(());
     }
     let stdin_reader = BufReader::with_capacity(PIPE_BUF_CAP, io::stdin());
     eprintln!(
@@ -593,8 +734,10 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
 
     let (to_host_tx, to_host_rx) = mpsc::sync_channel::<MuxMsg>(HOST_TX_QUEUE_CAP);
     // Per-connection bounded sender so `wsl-mux-rx` never blocks on a stalled UnixStream client.
-    let conns: Arc<Mutex<HashMap<u32, mpsc::SyncSender<Vec<u8>>>>> =
+    let conns: Arc<Mutex<HashMap<u32, mpsc::SyncSender<PooledBuf>>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let tx_pool = BufPool::default();
+    let rx_pool = BufPool::default();
 
     let stats_on = std::env::var("MTLVK_BRIDGE_STATS").as_deref() == Ok("1");
     let tx_bytes_stat = Arc::new(AtomicU64::new(0));
@@ -681,6 +824,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
         }
         std::process::exit(code);
     };
+    let rx_pool_r = rx_pool.clone();
     let rx_spawn = std::thread::Builder::new()
         .name("wsl-mux-rx".into())
         .spawn(move || {
@@ -698,7 +842,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                     eprintln!("mtlvk: Windows host bridge oversized frame {len}; exiting");
                     cleanup_and_exit(&mut child, 1);
                 }
-                let mut payload = vec![0u8; len];
+                let mut payload = rx_pool_r.take_sized(len);
                 if len > 0 && host_reader.read_exact(&mut payload).is_err() {
                     eprintln!("mtlvk: Windows host bridge truncated frame; exiting");
                     cleanup_and_exit(&mut child, 1);
@@ -747,7 +891,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                         continue;
                     }
                 };
-                let (c_out_tx, c_out_rx) = mpsc::sync_channel::<Vec<u8>>(CLIENT_TX_QUEUE_CAP);
+                let (c_out_tx, c_out_rx) = mpsc::sync_channel::<PooledBuf>(CLIENT_TX_QUEUE_CAP);
                 let conns_w = conns.clone();
                 if let Err(e) = std::thread::Builder::new()
                     .name(format!("wout{conn_id}"))
@@ -768,6 +912,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                 let guard = crate::ConnGuard::new();
                 let tx = to_host_tx.clone();
                 let conns_c = conns.clone();
+                let tx_pool_c = tx_pool.clone();
                 if let Err(e) = std::thread::Builder::new()
                     .name(format!("wconn{conn_id}"))
                     .spawn(move || {
@@ -777,7 +922,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                         let _ = tx.send(MuxMsg {
                             conn_id,
                             kind: MUX_OPEN,
-                            payload: peer.into_bytes(),
+                            payload: PooledBuf::from_vec(peer.into_bytes()),
                         });
                         let mut rx = RecvBuf::new(fd);
                         loop {
@@ -791,7 +936,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                                 eprintln!("mtlvk: wconn{conn_id}: oversized VKMTL frame {size}");
                                 break;
                             }
-                            let mut frame = vec![0u8; 16 + size];
+                            let mut frame = tx_pool_c.take_sized(16 + size);
                             frame[..16].copy_from_slice(&hdr);
                             if size > 0 && rx.read_exact(&mut frame[16..]).is_err() {
                                 break;
@@ -820,7 +965,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                         let _ = tx.send(MuxMsg {
                             conn_id,
                             kind: MUX_CLOSE,
-                            payload: Vec::new(),
+                            payload: PooledBuf::from_vec(Vec::new()),
                         });
                     })
                 {
@@ -863,5 +1008,26 @@ mod tests {
         let ips = collect_local_ipv4_candidates();
         assert!(ips.contains(&Ipv4Addr::LOCALHOST));
         assert!(ips.len() <= 8);
+    }
+
+    #[test]
+    fn buf_pool_reuses_large_allocations_and_respects_bounds() {
+        let pool = BufPool::default();
+        // Below threshold: not pooled.
+        let small = pool.take_sized(128);
+        assert_eq!(small.len(), 128);
+        drop(small);
+        assert_eq!(pool.0.lock().unwrap().len(), 0);
+
+        // Large buffer: pooled and reused by pointer.
+        let b1 = pool.take_sized(64 * 1024);
+        let ptr1 = b1.as_ptr();
+        drop(b1);
+        assert_eq!(pool.0.lock().unwrap().len(), 1);
+
+        let b2 = pool.take_sized(64 * 1024);
+        assert_eq!(b2.as_ptr(), ptr1);
+        assert_eq!(b2.len(), 64 * 1024);
+        drop(b2);
     }
 }
