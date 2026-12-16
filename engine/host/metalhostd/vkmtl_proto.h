@@ -22,13 +22,16 @@
 #define VKMTL_CAP_BROKER_SURFACE_FD 8u
 // Broker may recycle parked GPU surfaces across IOSurface lifetimes and clear cached alpha_state via TEX_RESET_SURFACE.
 #define VKMTL_CAP_BROKER_SURFACE_RESET 16u
+// mtlvk proactively pushes modified _copied buffer bytes via VKMTL_EV_BUF_DATA ahead of VKMTL_EV_CB_DONE,
+// eliminating the synchronous VKMTL_BUF_READ round-trip per frame over cross-VM bridges.
+#define VKMTL_CAP_PUSH_READBACK 32u
 
 typedef struct { uint32_t op, size; uint64_t seq; } vkmtl_hdr;
 
 enum {
 	VKMTL_REPLY = 0x80000000u,
 
-	// {u32 version, u32 pid} -> {u64 registryID, u64 recommendedMaxWorkingSetSize, u64 maxBufferLength,
+	// {u32 version, u32 pid[, u32 clientCaps]} -> {u64 registryID, u64 recommendedMaxWorkingSetSize, u64 maxBufferLength,
 	//  u32 hasUnifiedMemory, u32 nameLen, char name[nameLen], optional trailing u32 capabilities (absent = 0),
 	//  optional trailing u32 linearAlignment (absent/0 = 256)}
 	VKMTL_HELLO = 1,
@@ -112,6 +115,9 @@ enum {
 	VKMTL_EV_CB_DONE = 100,
 	// async from mtlvk: {u64 event, u64 value}  (a shared event's value changed on the GPU)
 	VKMTL_EV_EVENT = 101,
+	// async from mtlvk (when VKMTL_CAP_PUSH_READBACK negotiated):
+	// {u64 cb, u64 buf, u64 offset, u64 len, u8 data[len]} delivered ahead of VKMTL_EV_CB_DONE
+	VKMTL_EV_BUF_DATA = 102,
 };
 
 typedef struct {

@@ -194,20 +194,33 @@ fn find_llvm_tool(names: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn find_dwarfdump() -> Option<PathBuf> {
-    let mut candidates: Vec<String> = vec!["llvm-dwarfdump".into(), "dwarfdump".into()];
+fn dwarfdump_candidates() -> Vec<String> {
+    let mut candidates: Vec<String> = vec!["llvm-dwarfdump".into()];
     for v in (14..=30).rev() {
         candidates.push(format!("llvm-dwarfdump-{v}"));
     }
+    candidates.push("dwarfdump".into());
+    candidates
+}
+
+fn find_dwarfdump() -> Option<PathBuf> {
+    let candidates = dwarfdump_candidates();
     let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
     find_llvm_tool(&refs)
 }
 
-fn find_llvm_nm() -> Option<PathBuf> {
-    let mut candidates: Vec<String> = vec!["llvm-nm".into(), "nm".into()];
+fn llvm_nm_candidates() -> Vec<String> {
+    let mut candidates: Vec<String> = vec!["llvm-nm".into()];
     for v in (14..=30).rev() {
         candidates.push(format!("llvm-nm-{v}"));
     }
+    #[cfg(target_os = "macos")]
+    candidates.push("nm".into());
+    candidates
+}
+
+fn find_llvm_nm() -> Option<PathBuf> {
+    let candidates = llvm_nm_candidates();
     let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
     find_llvm_tool(&refs)
 }
@@ -968,22 +981,32 @@ pub fn generate_breakpad_sym(
         .arg(dwarf_file)
         .output()
         .with_context(|| format!("running {} --debug-info", dwarfdump.display()))?;
-    let (mut files, funcs) = if di_out.status.success() {
-        parse_dwarf_subprograms(&String::from_utf8_lossy(&di_out.stdout))
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    if !di_out.status.success() {
+        bail!(
+            "{} --arch {} --debug-info failed ({}): {}",
+            dwarfdump.display(),
+            arch,
+            di_out.status,
+            String::from_utf8_lossy(&di_out.stderr).trim()
+        );
+    }
+    let (mut files, funcs) = parse_dwarf_subprograms(&String::from_utf8_lossy(&di_out.stdout));
 
     let dl_out = Command::new(dwarfdump)
         .args(["--arch", arch, "--debug-line"])
         .arg(dwarf_file)
         .output()
         .with_context(|| format!("running {} --debug-line", dwarfdump.display()))?;
-    let line_entries = if dl_out.status.success() {
-        parse_debug_line(&String::from_utf8_lossy(&dl_out.stdout), &mut files)
-    } else {
-        Vec::new()
-    };
+    if !dl_out.status.success() {
+        bail!(
+            "{} --arch {} --debug-line failed ({}): {}",
+            dwarfdump.display(),
+            arch,
+            dl_out.status,
+            String::from_utf8_lossy(&dl_out.stderr).trim()
+        );
+    }
+    let line_entries = parse_debug_line(&String::from_utf8_lossy(&dl_out.stdout), &mut files);
 
     // Collect PUBLIC symbols from llvm-nm if available.
     let mut publics: Vec<(u64, String)> = Vec::new();
@@ -1375,6 +1398,18 @@ fn cmd_upload_crashlytics(
     Ok(0)
 }
 
+fn sanitize_client_version(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'))
+        .collect();
+    if cleaned.is_empty() {
+        env!("CARGO_PKG_VERSION").to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn upload_csym_file(
     endpoint: &str,
     google_app_id: &str,
@@ -1399,12 +1434,12 @@ fn upload_csym_file(
     );
 
     // Pass authentication headers via curl stdin (`--config -`) so secrets never appear on argv or on disk.
+    let client_version = sanitize_client_version(&crate::darwinkit_version());
     let mut cfg = String::new();
     cfg.push_str("header = \"Content-Type: application/gzip\"\n");
     cfg.push_str("header = \"X-CRASHLYTICS-API-CLIENT-TYPE: darwinkit\"\n");
     cfg.push_str(&format!(
-        "header = \"X-CRASHLYTICS-API-CLIENT-VERSION: {}\"\n",
-        env!("CARGO_PKG_VERSION")
+        "header = \"X-CRASHLYTICS-API-CLIENT-VERSION: {client_version}\"\n"
     ));
     if let Some(tok) = bearer_token {
         cfg.push_str(&format!("header = \"Authorization: Bearer {tok}\"\n"));
@@ -1698,6 +1733,17 @@ Address            Line   Column File   ISA Discriminator OpIndex Flags
         let req = handle.join().unwrap();
         assert!(req.contains("PUT /v1/project/-/app/1:123:ios:abc/upload/breakpad/deadbeef"));
         assert!(req.contains("Authorization: Bearer super-secret-bearer"));
+        let expected_hdr = format!(
+            "X-CRASHLYTICS-API-CLIENT-VERSION: {}",
+            sanitize_client_version(&crate::darwinkit_version())
+        );
+        assert!(
+            req.to_ascii_lowercase()
+                .contains(&expected_hdr.to_ascii_lowercase()),
+            "missing expected client version header {expected_hdr:?} in request:\n{req}"
+        );
+        assert_eq!(sanitize_client_version("1.1.5\r\nEvil: 1\"\\"), "1.1.5Evil1");
+        assert_eq!(sanitize_client_version("\r\n\"\\"), env!("CARGO_PKG_VERSION"));
 
         // 500 fail-closed + secret redaction
         let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1724,5 +1770,67 @@ Address            Line   Column File   ISA Discriminator OpIndex Flags
         assert!(err_str.contains("HTTP 500"));
         assert!(!err_str.contains("super-secret-key42"));
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn llvm_tool_candidates_prefer_versioned_llvm_over_system_fallbacks() {
+        let dd = dwarfdump_candidates();
+        assert_eq!(dd.first().map(String::as_str), Some("llvm-dwarfdump"));
+        let idx_v18 = dd.iter().position(|s| s == "llvm-dwarfdump-18").unwrap();
+        let idx_plain = dd.iter().position(|s| s == "dwarfdump").unwrap();
+        assert!(
+            idx_v18 < idx_plain,
+            "llvm-dwarfdump-18 must precede unversioned dwarfdump: {dd:?}"
+        );
+
+        let nm = llvm_nm_candidates();
+        assert_eq!(nm.first().map(String::as_str), Some("llvm-nm"));
+        let nm_v18 = nm.iter().position(|s| s == "llvm-nm-18").unwrap();
+        if let Some(nm_plain) = nm.iter().position(|s| s == "nm") {
+            assert!(
+                nm_v18 < nm_plain,
+                "llvm-nm-18 must precede unversioned nm: {nm:?}"
+            );
+        } else {
+            assert!(!cfg!(target_os = "macos"));
+        }
+    }
+
+    #[test]
+    fn generate_breakpad_sym_fails_closed_on_dwarfdump_error() {
+        #[cfg(windows)]
+        let tmp_script = std::env::temp_dir().join(format!(
+            "dk-fail-dd-{}-{}.cmd",
+            std::process::id(),
+            unique_nonce()
+        ));
+        #[cfg(windows)]
+        {
+            fs::write(&tmp_script, "@echo bad dwarfdump 1>&2\r\n@exit /b 1\r\n").unwrap();
+        }
+        #[cfg(windows)]
+        let failing_tool = tmp_script.as_path();
+        #[cfg(not(windows))]
+        let failing_tool = if Path::new("/bin/false").is_file() {
+            Path::new("/bin/false")
+        } else {
+            Path::new("/usr/bin/false")
+        };
+
+        let res = generate_breakpad_sym(
+            "App",
+            "arm64",
+            "DEADBEEF-0000-0000-0000-000000000000",
+            Path::new("nonexistent.dwarf"),
+            failing_tool,
+            None,
+        );
+        #[cfg(windows)]
+        let _ = fs::remove_file(&tmp_script);
+        let err = res.expect_err("expected error when dwarfdump exits non-zero");
+        assert!(
+            format!("{err:#}").contains("--debug-info failed"),
+            "unexpected error: {err:#}"
+        );
     }
 }

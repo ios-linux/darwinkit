@@ -321,6 +321,11 @@ runs:
           }
           Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_HOME=$dkWinDir"
           Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_REF=$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_WINDOWS_ZIP_NAME)#sha256=$($env:DARWINKIT_WINDOWS_SHA256)"
+          $dkExe = Join-Path $winBundleBin 'darwinkit.exe'
+          if (-not (Test-Path $dkExe)) { $dkExe = Join-Path $winBundleBin 'x86sim.exe' }
+          if (Test-Path $dkExe) {
+            Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_BIN=$dkExe"
+          }
           if (($env:INSTALL_XTOOL -eq 'true') -and (Test-Path (Join-Path $winBundleBin 'xtool.exe'))) {
             $xt = Join-Path $winBundleBin 'xtool.exe'
             Add-Content -Path $env:GITHUB_ENV -Value "XTOOL_BIN=$xt"

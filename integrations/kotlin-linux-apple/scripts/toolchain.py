@@ -127,17 +127,9 @@ def main() -> None:
                 sys.exit(f"Missing required LLVM/Darwin tool '{llvm_name}' in {llvm_bin}")
             _write_win_shim(dest_bin, name, src, shim_src, mode=mode, extra_args=extra_args)
     else:
-        swift_ld64 = None
-        swift_bin = shutil.which("swift")
-        if swift_bin:
-            cand = Path(swift_bin).resolve().parent / "ld64.lld"
-            if cand.is_file() and os.access(cand, os.X_OK):
-                swift_ld64 = cand
         for name, llvm_name in specs:
             if name == "ld" and ld64_override and Path(ld64_override).is_file():
                 src = Path(ld64_override).resolve()
-            elif name == "ld" and swift_ld64 is not None:
-                src = swift_ld64
             else:
                 src = llvm_bin / llvm_name
             if not src.is_file() or not os.access(src, os.X_OK):

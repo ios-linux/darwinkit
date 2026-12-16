@@ -173,9 +173,15 @@ runs:
       run: |
         $ErrorActionPreference = 'Stop'
         if ($env:SYM_API_KEY) { Write-Host "::add-mask::$($env:SYM_API_KEY)" }
-        $dkCmd = Get-Command darwinkit -ErrorAction SilentlyContinue
-        if (-not $dkCmd) { $dkCmd = Get-Command x86sim -ErrorAction SilentlyContinue }
-        if (-not $dkCmd) { throw "darwinkit/x86sim not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.4 first." }
+        $dkExe = $null
+        if ($env:DARWINKIT_BIN -and (Test-Path -LiteralPath $env:DARWINKIT_BIN)) {
+          $dkExe = $env:DARWINKIT_BIN
+        } else {
+          $dkCmd = Get-Command darwinkit -ErrorAction SilentlyContinue
+          if (-not $dkCmd) { $dkCmd = Get-Command x86sim -ErrorAction SilentlyContinue }
+          if ($dkCmd) { $dkExe = $dkCmd.Source }
+        }
+        if (-not $dkExe) { throw "darwinkit/x86sim not found via DARWINKIT_BIN or PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.4 first." }
         $symArgs = @('symbols')
         if ($env:SYM_MODE -eq 'verify') {
           $symArgs += @('verify', '--min-cu', $env:SYM_MIN_CU)
@@ -209,5 +215,5 @@ runs:
         } else {
           throw "Unsupported symbols mode '$($env:SYM_MODE)'"
         }
-        & $dkCmd.Source @symArgs
+        & $dkExe @symArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

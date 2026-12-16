@@ -518,23 +518,38 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
 }
 
 fn collect_forwarded_env(host_gpu_sock: Option<&str>) -> Vec<String> {
-    let mut out = Vec::new();
-    let force_direct = std::env::var("DARWINKIT_FORCE_DIRECT_VKMTL").as_deref() == Ok("1");
+    collect_forwarded_env_from(std::env::vars(), host_gpu_sock)
+}
 
-    for (k, v) in std::env::vars() {
+fn collect_forwarded_env_from<I>(vars: I, host_gpu_sock: Option<&str>) -> Vec<String>
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    let mut out = Vec::new();
+    let mut has_dserver_inline = false;
+    let mut has_direct_vkmtl = false;
+
+    for (k, v) in vars {
         let forward = k.starts_with("X86SIM_")
             || k.starts_with("A64_")
             || k.starts_with("MTLVK_")
-            || k == "LP_NUM_THREADS"
-            || k == "DSERVER_INLINE"
-            || k == "DARWINKIT_FORCE_DIRECT_VKMTL"
+            || k.eq_ignore_ascii_case("LP_NUM_THREADS")
+            || k.eq_ignore_ascii_case("DSERVER_INLINE")
+            || k.eq_ignore_ascii_case("DARWINKIT_FORCE_DIRECT_VKMTL")
+            || k.eq_ignore_ascii_case("X86SIM_DIRECT_VKMTL")
             || k == "SECS";
-        if !forward || v.is_empty() {
+        if !forward {
             continue;
         }
-        // When routing Metal through the Windows host hardware GPU bridge, omit X86SIM_DIRECT_VKMTL
-        // (unless explicitly forced) so backboardd and apps hit the host GPU instead of in-process CPU Lavapipe.
-        if k == "X86SIM_DIRECT_VKMTL" && host_gpu_sock.is_some() && !force_direct {
+        let is_dserver_inline = k.eq_ignore_ascii_case("DSERVER_INLINE");
+        let is_direct_vkmtl = k.eq_ignore_ascii_case("X86SIM_DIRECT_VKMTL");
+        if is_dserver_inline {
+            has_dserver_inline = true;
+        }
+        if is_direct_vkmtl {
+            has_direct_vkmtl = true;
+        }
+        if v.is_empty() {
             continue;
         }
         // Keep guest ext4 paths for X86SIM_DATA/CACHE/SCRATCH/APPLESIM unless explicitly POSIX
@@ -545,9 +560,31 @@ fn collect_forwarded_env(host_gpu_sock: Option<&str>) -> Vec<String> {
         {
             continue;
         }
-        out.push(format!("{k}={v}"));
+        let out_key = if is_dserver_inline {
+            "DSERVER_INLINE"
+        } else if is_direct_vkmtl {
+            "X86SIM_DIRECT_VKMTL"
+        } else if k.eq_ignore_ascii_case("LP_NUM_THREADS") {
+            "LP_NUM_THREADS"
+        } else if k.eq_ignore_ascii_case("DARWINKIT_FORCE_DIRECT_VKMTL") {
+            "DARWINKIT_FORCE_DIRECT_VKMTL"
+        } else {
+            k.as_str()
+        };
+        out.push(format!("{out_key}={v}"));
+    }
+    // Under WSL2 Hyper-V virtualized futexes, darlingserver's inline cmsg path spins on high-core
+    // hosts and causes ~300-600 ms UI stalls; default to DSERVER_INLINE=0 unless explicitly set.
+    if !has_dserver_inline {
+        out.push("DSERVER_INLINE=0".to_string());
     }
     if let Some(sock) = host_gpu_sock {
+        // Direct in-process libvkmtl.dylib connects directly to $X86SIM_MTLVK_SOCKET (which routes
+        // straight to the Windows host hardware GPU bridge), eliminating the backboardd -> MTLSimDriver
+        // -> darlingserver -> metalhostd Mach IPC hop while still honoring explicit user overrides.
+        if !has_direct_vkmtl {
+            out.push("X86SIM_DIRECT_VKMTL=backboardd,Qualification".to_string());
+        }
         out.push(format!("A64_MTLVK_SOCKET={sock}"));
     }
     out
@@ -589,4 +626,37 @@ pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32
         .status()
         .with_context(|| format!("running {} -d {distro} x86sim", wsl.display()))?;
     Ok(status.code().unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forwarded_env_defaults_wsl2_smoothness_knobs_and_honors_overrides() {
+        let env_with_gpu = collect_forwarded_env_from(Vec::<(String, String)>::new(), Some("/tmp/x86sim-mtlvk-host.sock"));
+        assert!(env_with_gpu.iter().any(|s| s == "DSERVER_INLINE=0"));
+        assert!(env_with_gpu.iter().any(|s| s == "X86SIM_DIRECT_VKMTL=backboardd,Qualification"));
+        assert!(env_with_gpu.iter().any(|s| s == "A64_MTLVK_SOCKET=/tmp/x86sim-mtlvk-host.sock"));
+
+        let env_cpu_only = collect_forwarded_env_from(Vec::<(String, String)>::new(), None);
+        assert!(env_cpu_only.iter().any(|s| s == "DSERVER_INLINE=0"));
+        assert!(!env_cpu_only.iter().any(|s| s.starts_with("X86SIM_DIRECT_VKMTL=")));
+
+        let env_overrides = collect_forwarded_env_from(
+            vec![
+                ("DSERVER_INLINE".into(), "1".into()),
+                ("X86SIM_DIRECT_VKMTL".into(), "0".into()),
+                ("X86SIM_DATA".into(), "D:\\darwinkit\\data".into()),
+                ("X86SIM_CACHE".into(), "/var/cache/x86sim".into()),
+            ],
+            Some("/tmp/x86sim-mtlvk-host.sock"),
+        );
+        assert!(env_overrides.iter().any(|s| s == "DSERVER_INLINE=1"));
+        assert!(!env_overrides.iter().any(|s| s == "DSERVER_INLINE=0"));
+        assert!(env_overrides.iter().any(|s| s == "X86SIM_DIRECT_VKMTL=0"));
+        assert!(!env_overrides.iter().any(|s| s == "X86SIM_DIRECT_VKMTL=backboardd,Qualification"));
+        assert!(!env_overrides.iter().any(|s| s.starts_with("X86SIM_DATA=")));
+        assert!(env_overrides.iter().any(|s| s == "X86SIM_CACHE=/var/cache/x86sim"));
+    }
 }

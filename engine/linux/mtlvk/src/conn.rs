@@ -758,19 +758,28 @@ fn texture_shader_writable(usage: TextureUsage) -> bool {
     usage.is_empty() || usage.contains(TextureUsage::SHADER_WRITE)
 }
 
-/// Per-command-buffer closed reachability sets for selective mirrored-buffer synchronization.
+/// Per-command-buffer closed reachability sets for selective mirrored/copied buffer synchronization.
 #[derive(Default, Debug)]
 struct CbBufferAccess {
     reads: IdSet,
     writes: IdSet,
+    /// Backing buffer IDs written directly (non-texture writes such as COPY_BB/COPY_TB/FILL/shader buffers).
+    buf_writes: IdSet,
+    /// Buffer-backed texture (or view) IDs written in this CB.
+    tex_writes: IdSet,
 }
 
 impl CbBufferAccess {
     fn clear(&mut self) {
         self.reads.clear();
         self.writes.clear();
+        self.buf_writes.clear();
+        self.tex_writes.clear();
     }
 }
+
+/// Maximum single `EV_BUF_DATA` proactive readback payload size (larger buffers fall back to `BUF_READ`).
+const MAX_PUSH_READBACK_BYTES: usize = 64 * 1024 * 1024;
 
 /// Per-connection metadata for sound, selective synchronization of host-mirrored buffers (`State::mirrors`).
 ///
@@ -838,6 +847,7 @@ impl BufferSyncTracker {
     fn note_buf_write(access: &mut CbBufferAccess, id: u64) {
         if id != 0 {
             access.writes.insert(id);
+            access.buf_writes.insert(id);
         }
     }
 
@@ -855,6 +865,7 @@ impl BufferSyncTracker {
         if tex_id != 0 {
             if let Some(&(buf, _)) = self.tex_backing.get(&tex_id) {
                 access.writes.insert(buf);
+                access.tex_writes.insert(tex_id);
             }
         }
     }
@@ -866,6 +877,7 @@ impl BufferSyncTracker {
                 access.reads.insert(buf);
                 if writable {
                     access.writes.insert(buf);
+                    access.tex_writes.insert(tex_id);
                 }
             }
         }
@@ -884,6 +896,11 @@ impl BufferSyncTracker {
         // MTLResourceUsage: Read = 1, Write = 2, Sample = 4.
         if usage & 2 != 0 {
             access.writes.insert(buf);
+            if is_tex != 0 {
+                access.tex_writes.insert(res);
+            } else {
+                access.buf_writes.insert(buf);
+            }
             if usage & (1 | 4) != 0 {
                 access.reads.insert(buf);
             }
@@ -1053,6 +1070,7 @@ impl Enc {
 
 /// x86Sim: where a VRAM render target's texels go back to: the IOSurface's buffer, at the plane's offset and pitch.
 struct Proxy {
+    buf_id: u64,
     buf: Buffer,
     offset: u64,
     bpr: u64,
@@ -5531,6 +5549,10 @@ pub struct State {
     /// The current encoder's pipeline is an Obj::RpsFailed / PsoFailed: its draws / dispatches are skipped
     skip_draws: Cell<bool>,
     mirrors: IdMap<Mirror>,
+    /// Live `_copied` non-private buffers tracked for proactive `EV_BUF_DATA` readback.
+    copied_bufs: IdMap<Buffer>,
+    /// True when the peer negotiated `CAP_PUSH_READBACK` in `HELLO`.
+    push_readback: bool,
     /// x86Sim: selective mirror synchronization metadata (tex_backing + addr_exposed) and reusable per-CB sets.
     sync: BufferSyncTracker,
     cb_access: CbBufferAccess,
@@ -6045,6 +6067,8 @@ impl State {
             objs: IdMap::default(),
             skip_draws: Cell::new(false),
             mirrors: IdMap::default(),
+            copied_bufs: IdMap::default(),
+            push_readback: false,
             sync: BufferSyncTracker::default(),
             cb_access: CbBufferAccess::default(),
             helper,
@@ -6640,6 +6664,8 @@ impl State {
         let mut w = Wr::default();
         match op {
             HELLO => {
+                let (_ver, _pid, client_caps) = (r.u32(), r.u32(), r.u32());
+                self.push_readback = (client_caps & CAP_PUSH_READBACK) != 0;
                 let (dev_name, registry) = device_identity(&self.device);
                 let name = format!("{dev_name} (Vulkan, x86Sim)");
                 let linear_align = [
@@ -6658,9 +6684,10 @@ impl State {
                     | CAP_BROKER_SURFACE
                     | CAP_SURFACE_PITCH
                     | CAP_BROKER_SURFACE_FD
-                    | CAP_BROKER_SURFACE_RESET;
+                    | CAP_BROKER_SURFACE_RESET
+                    | CAP_PUSH_READBACK;
                 #[cfg(windows)]
-                let caps = 0u32;
+                let caps = CAP_PUSH_READBACK;
                 w.u64(registry)
                     .u64(4 << 30)
                     .u64(metal2vulkan_runtime::MAX_BUFFER_LENGTH)
@@ -6681,6 +6708,11 @@ impl State {
                     }
                 };
                 let gpu = self.buf(id).map(|b| b.gpu_address()).unwrap_or(0);
+                if status == 0 && copied != 0 {
+                    if let Ok(b) = self.buf(id) {
+                        self.copied_bufs.insert(id, b.clone());
+                    }
+                }
                 w.i32(status).u32(copied).u64(gpu);
                 if status == 0 && self.broker_planes.contains_key(&id) {
                     w.u32(1);
@@ -6710,6 +6742,7 @@ impl State {
                     self.queue_tails.remove(&id);
                     self.pass_content_shadows.retain(|s| s.key.queue != id);
                     self.mirrors.remove(&id);
+                    self.copied_bufs.remove(&id);
                     let was_proxy = self.proxies.remove(&id).is_some();
                     let was_proxy_view = self.proxy_views.remove(&id).is_some();
                     self.buf_keys.remove(&id);
@@ -7715,7 +7748,7 @@ impl State {
                     if self.log {
                         eprintln!("mtlvk: texture {id:#x}: drawn in VRAM, copied to the surface after each command buffer");
                     }
-                    self.proxies.insert(id, Proxy { buf: b, offset, bpr });
+                    self.proxies.insert(id, Proxy { buf_id: buf, buf: b, offset, bpr });
                     let rid = v.gpu_resource_id().to_bits();
                     self.objs.insert(id, Obj::Tex(v));
                     self.kinds.insert(id, (Kind::TexProxy, 0));
@@ -10924,7 +10957,9 @@ impl State {
         let hang_on = crate::hang::enabled();
         let mut sum = crate::hang::summary_enabled().then(crate::hang::Summary::default);
         let track_mirrors = !self.mirrors.is_empty();
-        if track_mirrors {
+        let track_push = self.push_readback && !self.copied_bufs.is_empty();
+        let track_sync = track_mirrors || track_push;
+        if track_sync {
             self.cb_access.clear();
         }
         if self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0 {
@@ -11041,7 +11076,7 @@ impl State {
                                             if let Some(s) = &mut sum {
                                                 self.summarize(s, pk, pb);
                                             }
-                                            if track_mirrors {
+                                            if track_sync {
                                                 self.sync.record_command(&mut self.cb_access, pk, pb);
                                             }
                                         }
@@ -11413,7 +11448,7 @@ impl State {
                                 if let Some(s) = &mut sum {
                                     self.summarize(s, pk, pb);
                                 }
-                                if track_mirrors {
+                                if track_sync {
                                     self.sync.record_command(&mut self.cb_access, pk, pb);
                                 }
                             }
@@ -11443,7 +11478,7 @@ impl State {
                                 if let Some(s) = &mut sum {
                                     self.summarize(s, pk, pb);
                                 }
-                                if track_mirrors {
+                                if track_sync {
                                     self.sync.record_command(&mut self.cb_access, pk, pb);
                                 }
                             }
@@ -11479,7 +11514,7 @@ impl State {
                 if let Some(s) = &mut sum {
                     self.summarize(s, kind, body);
                 }
-                if track_mirrors {
+                if track_sync {
                     self.sync.record_command(&mut self.cb_access, kind, body);
                 }
                 enc.end()?;
@@ -11511,7 +11546,7 @@ impl State {
             if let Some(s) = &mut sum {
                 self.summarize(s, kind, body);
             }
-            if track_mirrors {
+            if track_sync {
                 self.sync.record_command(&mut self.cb_access, kind, body);
             }
             if KNOBS.quad_blit_bypass || KNOBS.elide_unchanged_subpass {
@@ -11663,12 +11698,14 @@ impl State {
         enc.end()?;
         self.finalize_active_pass(&mut active_pass);
         let written = std::mem::take(&mut *self.written.borrow_mut());
+        let mut proxy_ranges: IdMap<(u64, u64)> = IdMap::default();
+        let mut written_proxy_roots: IdSet = IdSet::default();
         #[cfg(feature = "surface-diag")]
         let mut writebacks = self.surface_diag.as_ref().map(|_| ProxyBlits::default());
         if !written.is_empty() {
             let mut planned = Vec::with_capacity(written.len());
-            for (id, region) in written {
-                if let (Some(p), Ok(v)) = (self.proxies.get(&id), self.tex(id)) {
+            for (tex_id, region) in written {
+                if let (Some(p), Ok(v)) = (self.proxies.get(&tex_id), self.tex(tex_id)) {
                     let desc = v.descriptor();
                     let bpp = uncompressed_bpp(desc.pixel_format);
                     if let Some((origin, size, layout)) = clamped_proxy_copy(
@@ -11680,6 +11717,30 @@ impl State {
                         p.bpr,
                         p.buf.length(),
                     ) {
+                        if track_push {
+                            let row_bytes = if bpp > 0 {
+                                u64::from(size[0]).saturating_mul(bpp)
+                            } else {
+                                layout.bytes_per_row
+                            };
+                            let span = if size[1] <= 1 {
+                                row_bytes
+                            } else {
+                                u64::from(size[1] - 1)
+                                    .saturating_mul(layout.bytes_per_row)
+                                    .saturating_add(row_bytes)
+                            };
+                            let start = layout.offset.min(p.buf.length());
+                            let end = start.saturating_add(span).min(p.buf.length());
+                            proxy_ranges
+                                .entry(p.buf_id)
+                                .and_modify(|(s, e)| {
+                                    *s = (*s).min(start);
+                                    *e = (*e).max(end);
+                                })
+                                .or_insert((start, end));
+                            written_proxy_roots.insert(tex_id);
+                        }
                         planned.push((v, p, origin, size, layout));
                     }
                 }
@@ -11720,6 +11781,36 @@ impl State {
         } else {
             Vec::new()
         };
+        // x86Sim (CAP_PUSH_READBACK): proactively stream GPU-written copied buffer ranges ahead of
+        // EV_CB_DONE so metalhostd/libvkmtl avoids a synchronous BUF_READ round-trip per frame.
+        let push_readbacks: Vec<(u64, Buffer, u64, u64)> = if track_push {
+            let (_, push_ids) = self.sync.select_sync_ids(&self.cb_access, &self.copied_bufs);
+            let mut out_push = Vec::with_capacity(push_ids.len());
+            for buf_id in push_ids {
+                let Some(buf) = self.copied_bufs.get(&buf_id) else {
+                    continue;
+                };
+                let can_use_proxy_range = !self.sync.exposed.contains(&buf_id)
+                    && !self.cb_access.buf_writes.contains(&buf_id)
+                    && proxy_ranges.contains_key(&buf_id)
+                    && self.cb_access.tex_writes.iter().all(|&tid| {
+                        self.sync.backing_buf(tid) != Some(buf_id)
+                            || written_proxy_roots.contains(self.proxy_views.get(&tid).unwrap_or(&tid))
+                    });
+                let (off, len) = if can_use_proxy_range {
+                    let (s, e) = proxy_ranges[&buf_id];
+                    (s, e.saturating_sub(s))
+                } else {
+                    (0u64, buf.length())
+                };
+                if usize::try_from(len).is_ok_and(|n| n <= MAX_PUSH_READBACK_BYTES) {
+                    out_push.push((buf_id, buf.clone(), off, len));
+                }
+            }
+            out_push
+        } else {
+            Vec::new()
+        };
         if !dumps.is_empty() {
             DUMPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
@@ -11729,7 +11820,7 @@ impl State {
         // A CB with no GPU commands, no unsignaled event wait, no host mirror readback, and no dumps has no Vulkan
         // work to submit. Complete immediately if the queue is idle, or chain `EV_CB_DONE` behind the queue's tail
         // in-flight GPU CB to preserve exact Metal FIFO completion ordering without a `vkQueueSubmit` + fence wakeup.
-        if !cb_has_gpu_work && !cb_has_unsignaled_wait && to_host_mirrors.is_empty() && dumps.is_empty() {
+        if !cb_has_gpu_work && !cb_has_unsignaled_wait && to_host_mirrors.is_empty() && push_readbacks.is_empty() && dumps.is_empty() {
             self.empty_cbs_elided += 1;
             qstat.cbs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let chained = self.queue_tails.get(&queue).is_some_and(|tail| {
@@ -11785,6 +11876,27 @@ impl State {
                 m.to_host();
             }
             let ok = matches!(cb.status(), CommandBufferStatus::Completed);
+            if ok {
+                for (buf_id, buf, off, len) in &push_readbacks {
+                    if let Some(ptr) = buf.contents() {
+                        let total = buf.length() as usize;
+                        let off_u = *off as usize;
+                        let len_u = *len as usize;
+                        if off_u <= total && len_u <= total - off_u {
+                            // SAFETY: GPU CB has completed (`add_completed_handler`), `buf` is cloned/alive,
+                            // and `off_u..off_u + len_u` is bounds-checked within `buf.length()`.
+                            let slice = unsafe { std::slice::from_raw_parts(ptr.as_ptr().add(off_u), len_u) };
+                            let mut frame = Vec::with_capacity(32 + len_u);
+                            frame.extend_from_slice(&id.to_le_bytes());
+                            frame.extend_from_slice(&buf_id.to_le_bytes());
+                            frame.extend_from_slice(&off.to_le_bytes());
+                            frame.extend_from_slice(&len.to_le_bytes());
+                            frame.extend_from_slice(slice);
+                            out(EV_BUF_DATA, 0, &frame);
+                        }
+                    }
+                }
+            }
             let ev = encode_cb_done(
                 id,
                 if ok { 4 } else { 5 },

@@ -1366,8 +1366,14 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     // video::OUTER + 1 / 2, each at its own width (`w`, `w2`)
     let both = q.get("duo").map(String::as_str) == Some("1") && inst.inner.is_some();
     let width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
+    // Disable Nagle's algorithm so interactive frames, pongs, and small control messages leave immediately.
+    let _ = s.set_nodelay(true);
     let (tx, rx) = mpsc::sync_channel::<Out>(if both { 10 } else { 6 });
+    // Control messages (hello/state/pong/error/close) travel on their own bounded channel and never
+    // block the input-reader loop even if a backgrounded browser tab stalls video writes (darwinkit#48).
+    let (ctrl_tx, ctrl_rx) = mpsc::sync_channel::<Out>(32);
     let Ok(w) = s.try_clone() else { return };
+    let shutdown_sock = s.try_clone().ok();
     let _ = w.set_write_timeout(Some(Duration::from_secs(10)));
     // sound has its own queue (100 ms of 10 ms packets) and writer: it goes out between video frames, never behind a
     // queue of them, and a slow socket loses sound packets on their own
@@ -1380,6 +1386,27 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                 if ws::write(&mut *aw.lock().unwrap(), 2, &b).is_err() {
                     break;
                 }
+            }
+        }
+    });
+    let cw = w.clone();
+    let ctrl_writer = std::thread::spawn(move || {
+        for m in ctrl_rx {
+            let mut g = cw.lock().unwrap();
+            let mut w: &mut TcpStream = &mut g;
+            let r = match m {
+                Out::Text(t) => ws::write(&mut w, 1, t.as_bytes()),
+                Out::Pong(p) => ws::write(&mut w, 0xa, &p),
+                Out::Bin(b) => ws::write(&mut w, 2, &b),
+                Out::Close => {
+                    let _ = ws::write(&mut w, 8, &[]);
+                    break;
+                }
+                Out::Video(p, _) => ws::write(&mut w, 2, &p),
+            };
+            if r.is_err() {
+                let _ = w.shutdown(std::net::Shutdown::Both);
+                break;
             }
         }
     });
@@ -1398,11 +1425,14 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                 }
             };
             if r.is_err() {
+                let _ = w.shutdown(std::net::Shutdown::Both);
                 break;
             }
         }
-        let _ = w.lock().unwrap().shutdown(std::net::Shutdown::Both);
     });
+    let send_ctrl = |msg: Out| -> bool {
+        !matches!(ctrl_tx.try_send(msg), Err(mpsc::TrySendError::Disconnected(_)))
+    };
     let control = g.role == Role::Control;
     // running: the phone's launchd_sim is up and its ring holds a frame of this boot. A ring outlives its phone (a phone
     // that stopped, crashed or is rebooting leaves its last frame there), so frames alone said "running" for an off phone.
@@ -1412,7 +1442,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
         fresh(&inst.ring) || inst.inner.as_ref().is_some_and(|d| fresh(&d.ring))
     };
     let state = |inst: &Instance| json!({"t": "state", "orientation": inst.orientation(), "hinge": inst.hinge(), "inner_active": inst.inner_active(), "running": running(inst)});
-    let _ = tx.send(Out::Text(
+    let _ = send_ctrl(Out::Text(
         json!({"t": "hello", "role": g.role, "phone": inst.id, "name": inst.name, "model": inst.model, "platform": inst.platform, "corner": inst.corner, "two_screens": inst.inner.is_some(),
                "codec": if codec == Codec::H264 { "h264" } else { "jpeg" }, "expires": g.expires, "audio": true, "build": web_build(), "poses": hid::HINGE_POSES.iter().map(|p| json!({"key": p.key, "label": p.label, "angle": p.angle, "orientation": p.orientation})).collect::<Vec<_>>()})
         .to_string(),
@@ -1430,6 +1460,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     static MIC_IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 40);
     let mut last_state = Value::Null;
     let mut last_check = Instant::now() - Duration::from_secs(5);
+    let mut graceful_close = false;
     loop {
         // a two-screen phone's hinge is drawn as it moves: its state is looked at more often
         if last_check.elapsed() >= Duration::from_millis(if inst.inner.is_some() { 250 } else { 900 }) {
@@ -1437,13 +1468,14 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
             let st = state(&inst);
             if st != last_state {
                 last_state = st.clone();
-                if tx.send(Out::Text(st.to_string())).is_err() {
+                if !send_ctrl(Out::Text(st.to_string())) {
                     break;
                 }
             }
             // expired, or revoked since the socket opened: the session ends
             if !srv.still_valid(&g) {
-                let _ = tx.send(Out::Text(json!({"t": if g.expires.is_some_and(|e| e <= now_s()) { "expired" } else { "revoked" }}).to_string()));
+                let _ = send_ctrl(Out::Text(json!({"t": if g.expires.is_some_and(|e| e <= now_s()) { "expired" } else { "revoked" }}).to_string()));
+                graceful_close = true;
                 break;
             }
         }
@@ -1459,7 +1491,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                         }
                     }
                     Some("ping") => {
-                        let _ = tx.send(Out::Text(json!({"t": "pong", "c": v["c"]}).to_string()));
+                        let _ = send_ctrl(Out::Text(json!({"t": "pong", "c": v["c"]}).to_string()));
                     }
                     Some("audio") => {
                         if let Some((a, id)) = sound.take() {
@@ -1479,11 +1511,11 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                     }
                     _ if control => {
                         if let Err(e) = input.handle(&v) {
-                            let _ = tx.send(Out::Text(json!({"t": "error", "error": e}).to_string()));
+                            let _ = send_ctrl(Out::Text(json!({"t": "error", "error": e}).to_string()));
                         }
                     }
                     _ => {
-                        let _ = tx.send(Out::Text(json!({"t": "error", "error": "this link can only watch"}).to_string()));
+                        let _ = send_ctrl(Out::Text(json!({"t": "error", "error": "this link can only watch"}).to_string()));
                     }
                 }
             }
@@ -1492,9 +1524,12 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                 a.mic(*id, &b[1..]);
             }
             Ok(ws::Msg::Ping(p)) => {
-                let _ = tx.send(Out::Pong(p));
+                let _ = send_ctrl(Out::Pong(p));
             }
-            Ok(ws::Msg::Close) => break,
+            Ok(ws::Msg::Close) => {
+                graceful_close = true;
+                break;
+            }
             Ok(_) => {}
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
             Err(_) => break,
@@ -1512,9 +1547,18 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
         a.mic_off(id);
     }
     drop(atx);
-    let _ = audio_writer.join();
-    let _ = tx.send(Out::Close);
     drop(tx);
+    if graceful_close {
+        let _ = ctrl_tx.try_send(Out::Close);
+    } else if let Some(ref sh) = shutdown_sock {
+        let _ = sh.shutdown(std::net::Shutdown::Both);
+    }
+    drop(ctrl_tx);
+    let _ = ctrl_writer.join();
+    if let Some(sh) = shutdown_sock {
+        let _ = sh.shutdown(std::net::Shutdown::Both);
+    }
+    let _ = audio_writer.join();
     let _ = writer.join();
 }
 

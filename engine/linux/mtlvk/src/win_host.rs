@@ -709,8 +709,10 @@ mod tests {
             );
         });
 
-        // 1) HELLO -> verify caps == 0 on Windows (disables Linux memfd surface broker)
-        in_tx.send(encode_vkmtl_frame(HELLO, 1, &[])).unwrap();
+        // 1) HELLO (with CAP_PUSH_READBACK) -> verify Windows advertises CAP_PUSH_READBACK only
+        let mut hello = Wr::default();
+        hello.u32(1).u32(1234).u32(CAP_PUSH_READBACK);
+        in_tx.send(encode_vkmtl_frame(HELLO, 1, &hello.0)).unwrap();
         let (op, seq, body) = rep_rx.recv().unwrap();
         assert_eq!(op, HELLO | REPLY);
         assert_eq!(seq, 1);
@@ -718,7 +720,7 @@ mod tests {
         let (_reg, _vram, _max_buf, _unified, nl) = (r.u64(), r.u64(), r.u64(), r.u32(), r.u32());
         let _name = r.bytes(nl as usize);
         let caps = r.u32();
-        assert_eq!(caps, 0, "Windows stdio-mux must advertise caps=0");
+        assert_eq!(caps, CAP_PUSH_READBACK, "Windows stdio-mux must advertise CAP_PUSH_READBACK only");
 
         // 2) BUF_NEW (shared, has_fd=0) -> status=0, copied=1
         let mut w = Wr::default();
@@ -745,6 +747,33 @@ mod tests {
         assert_eq!(seq, 3);
         assert_eq!(i32::from_le_bytes(body[0..4].try_into().unwrap()), 0);
         assert_eq!(&body[8..72], sample.as_slice());
+
+        // 4) CB_COMMIT with C_FILL -> proactive EV_BUF_DATA arrives BEFORE EV_CB_DONE with filled bytes
+        let mut q = Wr::default();
+        q.u64(200);
+        in_tx.send(encode_vkmtl_frame(QUEUE_NEW, 0, &q.0)).unwrap();
+
+        let mut cb = Wr::default();
+        cb.u64(200).u64(300).u32(1).u32(0); // queue=200, cb=300, count=1
+        cb.u32(C_FILL).u32(32); // kind=C_FILL, size=32
+        cb.u64(100).u64(0).u64(64).u32(0xAB).u32(0);
+        in_tx.send(encode_vkmtl_frame(CB_COMMIT, 0, &cb.0)).unwrap();
+
+        let (op1, seq1, body1) = rep_rx.recv().unwrap();
+        assert_eq!(op1, EV_BUF_DATA, "proactive EV_BUF_DATA must precede EV_CB_DONE");
+        assert_eq!(seq1, 0);
+        let mut r1 = Rd::new(&body1);
+        assert_eq!(r1.u64(), 300); // cb_id
+        assert_eq!(r1.u64(), 100); // buf_id
+        assert_eq!(r1.u64(), 0);   // offset
+        assert_eq!(r1.u64(), 64);  // len
+        assert_eq!(r1.bytes(64), vec![0xABu8; 64].as_slice());
+
+        let (op2, seq2, body2) = rep_rx.recv().unwrap();
+        assert_eq!(op2, EV_CB_DONE);
+        assert_eq!(seq2, 0);
+        assert_eq!(u64::from_le_bytes(body2[0..8].try_into().unwrap()), 300);
+        assert_eq!(u32::from_le_bytes(body2[8..12].try_into().unwrap()), 4); // Completed
 
         drop(in_tx);
         handle.join().unwrap();

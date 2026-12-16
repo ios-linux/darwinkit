@@ -868,6 +868,12 @@ impl Boot {
         if !self.cfg.env.contains_key("DSERVER_BURST_SPIN_US") {
             c.env("DSERVER_BURST_SPIN_US", "0");
         }
+        // Under WSL2 Hyper-V virtualized futexes, darlingserver's inline cmsg path spins on
+        // high-vCPU hosts and induces UI hitches; default DSERVER_INLINE=0 when running inside
+        // WSL2 unless explicitly configured by the user (darwinkit#48).
+        if !self.cfg.env.contains_key("DSERVER_INLINE") && is_wsl2_kernel() {
+            c.env("DSERVER_INLINE", "0");
+        }
         spawn_detached(&mut c, false, true).context("starting the container")?;
         Ok(())
     }
@@ -1024,6 +1030,18 @@ pub fn scope_cli(dev: Option<&Path>, cmd: &[String]) -> Result<i32> {
     Err(container::scope(&|k| cfg.var(k), &format!("x86sim-{}", std::process::id()), &argv).env_clear().envs(&cfg.env).exec().into())
 }
 
+fn is_wsl2_version(proc_version: &str) -> bool {
+    let lower = proc_version.to_ascii_lowercase();
+    lower.contains("microsoft") || lower.contains("wsl")
+}
+
+fn is_wsl2_kernel() -> bool {
+    if Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists() {
+        return true;
+    }
+    std::fs::read_to_string("/proc/version").is_ok_and(|v| is_wsl2_version(&v))
+}
+
 fn aot_upkeep_enabled(no_auto_aot: &str) -> bool {
     no_auto_aot != "1"
 }
@@ -1039,6 +1057,14 @@ fn aot_should_autoupdate(no_auto_aot: &str, autoupdate: &str, status: &str) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl2_version_detection() {
+        assert!(is_wsl2_version("Linux version 6.6.87.2-microsoft-standard-WSL2 (root@build)"));
+        assert!(is_wsl2_version("Linux version 6.12.5-WSL2-custom"));
+        assert!(!is_wsl2_version("Linux version 6.8.0-1017-azure (buildd@lcy02-amd64-001)"));
+        assert!(!is_wsl2_version("Linux version 6.12.10-arch1-1"));
+    }
 
     #[test]
     fn aot_upkeep_honors_no_auto_aot() {

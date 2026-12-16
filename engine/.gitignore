@@ -70,3 +70,8 @@ core.[0-9]*
 !/host/simswt/arm64-xros/libsimswt.dylib
 # x86sim's xcresulttool shim (issue #184: a release has no toolchain to build it)
 !/host/xcrt/arm64*/libxcrtshim.dylib
+# Direct in-process libvkmtl.dylib (built alongside metalhostd by build/mac-build-arm64-shims.sh metalhostd)
+!/host/metalhostd/arm64/libvkmtl.dylib
+!/host/metalhostd/arm64-tvos/libvkmtl.dylib
+!/host/metalhostd/arm64-watchos/libvkmtl.dylib
+!/host/metalhostd/arm64-xros/libvkmtl.dylib

@@ -133,17 +133,23 @@ static inline void wb_pool_drain(wb_pool* pool) {
 
 // x86Sim: closed command-stream buffer reachability for selective _copied buffer sync on metalhostd.
 // Mirrors mtlvk's BufferSyncTracker::record_command() so untouched _copied buffers skip both pushToGPU
-// and pullFromGPU, and read-only _copied buffers skip synchronous VKMTL_BUF_READ (pullFromGPU) stalls.
+// and pullFromGPU, read-only _copied buffers skip synchronous VKMTL_BUF_READ (pullFromGPU) stalls, and
+// full-buffer Clear/DontCare render targets skip redundant pre-CB VKMTL_BUF_WRITE uploads.
 enum {
-	VK_SYNC_READ  = 1u,
-	VK_SYNC_WRITE = 2u,
+	VK_SYNC_READ           = 1u,
+	VK_SYNC_WRITE          = 2u,
+	VK_SYNC_FULL_OVERWRITE = 4u,
 };
 
-// Mapping from a buffer-backed texture (or view thereof) vkid to its backing buffer vkid.
+// Mapping from a texture (buffer-backed or private) vkid to its dimensions and optional backing buffer vkid.
+// Private/non-copied textures use buf_id == 0 so vk_scan_cb_sync can still verify co-attached pass dimensions.
 typedef struct {
 	uint64_t tex_id;
 	uint64_t buf_id;
+	uint32_t width;
+	uint32_t height;
 	uint8_t  shader_writable; // 1 when usage == 0 (unknown/all) or (usage & MTLTextureUsageShaderWrite)
+	uint8_t  full_buf;        // 1 when single-plane non-view IOSurface texture covers the entire backing buffer
 } vk_tex_backing;
 
 // One tracked buffer for vk_scan_cb_sync(): caller initializes `id` and optional pre-existing `flags`
@@ -169,7 +175,23 @@ static inline void vk_sync_mark_buf(vk_sync_entry* bufs, size_t nbufs, uint64_t 
 	if (!id) return;
 	for (size_t i = 0; i < nbufs; i++) {
 		if (bufs[i].id == id) {
+			if (bufs[i].flags & VK_SYNC_FULL_OVERWRITE) {
+				flags &= (uint8_t)~VK_SYNC_READ;
+			}
 			bufs[i].flags |= flags;
+			return;
+		}
+	}
+}
+
+static inline void vk_sync_mark_full_overwrite(vk_sync_entry* bufs, size_t nbufs, uint64_t id, uint8_t write_flag) {
+	if (!id) return;
+	for (size_t i = 0; i < nbufs; i++) {
+		if (bufs[i].id == id) {
+			if ((bufs[i].flags & (VK_SYNC_READ | VK_SYNC_WRITE)) == 0u) {
+				bufs[i].flags |= VK_SYNC_FULL_OVERWRITE;
+			}
+			bufs[i].flags |= write_flag;
 			return;
 		}
 	}
@@ -241,12 +263,68 @@ static inline void vk_scan_cb_sync(const char* cmds, size_t cmds_len, uint32_t c
 			break;
 		case VKMTL_C_RENDER_PASS:
 			if (size >= (VKMTL_MAX_COLOR + 2u) * 80u) {
+				int pass_dims_ok = (size >= sizeof(vkmtl_pass));
+				uint64_t rt_w = pass_dims_ok ? vk_rd_u64(body + 800u) : 0u;
+				uint64_t rt_h = pass_dims_ok ? vk_rd_u64(body + 808u) : 0u;
+				uint32_t min_w = UINT32_MAX, min_h = UINT32_MAX;
+				for (uint32_t a = 0; a < VKMTL_MAX_COLOR + 2u && pass_dims_ok; a++) {
+					const char* rec = body + (size_t)a * 80u;
+					uint64_t tex = vk_rd_u64(rec + 0u);
+					uint32_t store_action = vk_rd_u32(rec + 24u);
+					uint64_t rtex = vk_rd_u64(rec + 64u);
+					int writes_res = (store_action == 2u || store_action == 3u || store_action == 4u);
+					uint64_t att_ids[2] = { tex, writes_res ? rtex : 0u };
+					for (int k = 0; k < 2; k++) {
+						if (!att_ids[k]) continue;
+						const vk_tex_backing* ab = vk_sync_find_tex(texs, ntexs, att_ids[k]);
+						if (!ab || ab->width == 0u || ab->height == 0u) {
+							pass_dims_ok = 0;
+							break;
+						}
+						if (ab->width < min_w) min_w = ab->width;
+						if (ab->height < min_h) min_h = ab->height;
+					}
+				}
 				for (uint32_t a = 0; a < VKMTL_MAX_COLOR + 2u; a++) {
 					const char* rec = body + (size_t)a * 80u;
 					uint64_t tex = vk_rd_u64(rec + 0u);
+					uint32_t load_action = vk_rd_u32(rec + 20u);
+					uint32_t store_action = vk_rd_u32(rec + 24u);
 					uint64_t rtex = vk_rd_u64(rec + 64u);
-					if (tex) vk_sync_mark_tex(bufs, nbufs, texs, ntexs, tex, VK_SYNC_READ | VK_SYNC_WRITE);
-					if (rtex) vk_sync_mark_tex(bufs, nbufs, texs, ntexs, rtex, VK_SYNC_WRITE);
+					int writes_att = (store_action != 0u && store_action != 2u);
+					int writes_res = (store_action == 2u || store_action == 3u || store_action == 4u);
+					if (tex) {
+						const vk_tex_backing* tb = vk_sync_find_tex(texs, ntexs, tex);
+						if (tb && tb->buf_id) {
+							int full_area = pass_dims_ok && tb->full_buf
+								&& tb->width > 0u && tb->height > 0u
+								&& min_w >= tb->width && min_h >= tb->height
+								&& (rt_w == 0u || rt_w >= (uint64_t)tb->width)
+								&& (rt_h == 0u || rt_h >= (uint64_t)tb->height);
+							if (full_area && (load_action == 0u || load_action == 2u)) {
+								uint8_t wf = writes_att ? (uint8_t)VK_SYNC_WRITE : 0u;
+								vk_sync_mark_full_overwrite(bufs, nbufs, tb->buf_id, wf);
+							} else {
+								uint8_t wf = (!tb->full_buf || writes_att) ? (uint8_t)VK_SYNC_WRITE : 0u;
+								vk_sync_mark_buf(bufs, nbufs, tb->buf_id, (uint8_t)(VK_SYNC_READ | wf));
+							}
+						}
+					}
+					if (rtex && writes_res) {
+						const vk_tex_backing* rtb = vk_sync_find_tex(texs, ntexs, rtex);
+						if (rtb && rtb->buf_id) {
+							int full_area = pass_dims_ok && rtb->full_buf
+								&& rtb->width > 0u && rtb->height > 0u
+								&& min_w >= rtb->width && min_h >= rtb->height
+								&& (rt_w == 0u || rt_w >= (uint64_t)rtb->width)
+								&& (rt_h == 0u || rt_h >= (uint64_t)rtb->height);
+							if (full_area) {
+								vk_sync_mark_full_overwrite(bufs, nbufs, rtb->buf_id, VK_SYNC_WRITE);
+							} else {
+								vk_sync_mark_buf(bufs, nbufs, rtb->buf_id, VK_SYNC_WRITE);
+							}
+						}
+					}
 				}
 			}
 			break;

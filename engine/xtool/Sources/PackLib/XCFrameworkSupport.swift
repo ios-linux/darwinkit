@@ -1319,27 +1319,29 @@ public enum BinaryTargetResolver {
         ).checkSuccess()
     }
 
-    private static func extractZipSafely(archive: URL, to destination: URL) async throws {
-        // Pre-scan archive entries (including symlink modes) BEFORE extracting to block symlink zip-slip.
+    static func extractZipSafely(archive: URL, to destination: URL) async throws {
+        // Inspect the ZIP Central Directory directly in Swift BEFORE extracting to block symlink zip-slip,
+        // duplicate-entry spoofing, comment desyncs, and non-ZIP format confusion, while permitting safe
+        // intra-archive relative symlinks (e.g. versioned macOS .framework slices in multi-platform XCFrameworks).
+        let (entries, symlinks) = try await inspectZipArchive(at: archive)
+        try validateArchiveSymlinks(entries: entries, symlinks: symlinks)
         #if os(Windows)
-        let modeRes = try await Subprocess.run(
-            .name("tar.exe"),
-            arguments: ["-tvf", archive.path],
-            environment: HostToolEnvironment.child(),
-            output: .string(limit: 4 * 1024 * 1024),
-            error: .currentStandardError
-        )
-        try modeRes.checkSuccess()
-        try validateArchiveModeListing(modeRes.standardOutput)
-        let listRes = try await Subprocess.run(
+        // Cross-check Windows bsdtar's streaming LFH view against the validated Central Directory set
+        // so unindexed local file headers cannot be smuggled past Central Directory inspection.
+        let tarList = try await Subprocess.run(
             .name("tar.exe"),
             arguments: ["-tf", archive.path],
             environment: HostToolEnvironment.child(),
             output: .string(limit: 4 * 1024 * 1024),
             error: .currentStandardError
         )
-        try listRes.checkSuccess()
-        try validateArchiveEntries(listRes.standardOutput)
+        try tarList.checkSuccess()
+        let tarEntries = try parseAndValidateArchiveEntries(tarList.standardOutput)
+        let cdFoldedSet = Set(try entries.map { try canonicalizeArchivePath($0).lowercased() })
+        let tarFoldedSet = Set(try tarEntries.map { try canonicalizeArchivePath($0).lowercased() })
+        guard tarEntries.count == entries.count, tarFoldedSet == cdFoldedSet else {
+            throw StringError("Refusing zip archive: tar.exe local-header entry list disagrees with Central Directory.")
+        }
         try await Subprocess.run(
             .name("tar.exe"),
             arguments: ["-xf", archive.path, "-C", destination.path],
@@ -1348,24 +1350,6 @@ public enum BinaryTargetResolver {
             error: .currentStandardError
         ).checkSuccess()
         #else
-        let listRes = try await Subprocess.run(
-            .name("unzip"),
-            arguments: ["-Z", archive.path],
-            environment: HostToolEnvironment.child(),
-            output: .string(limit: 4 * 1024 * 1024),
-            error: .currentStandardError
-        )
-        try listRes.checkSuccess()
-        try validateArchiveModeListing(listRes.standardOutput)
-        let namesRes = try await Subprocess.run(
-            .name("unzip"),
-            arguments: ["-Z1", archive.path],
-            environment: HostToolEnvironment.child(),
-            output: .string(limit: 4 * 1024 * 1024),
-            error: .currentStandardError
-        )
-        try namesRes.checkSuccess()
-        try validateArchiveEntries(namesRes.standardOutput)
         try await Subprocess.run(
             .name("unzip"),
             arguments: ["-qq", "-o", archive.path, "-d", destination.path],
@@ -1377,32 +1361,582 @@ public enum BinaryTargetResolver {
         try BundleAssembler.verifyNoEscapingSymlinks(inside: destination, allowedRoot: destination)
     }
 
+    private static let archiveModeChars = Set<Character>("-rwxstST")
+
+    private static func isSymlinkModeToken(_ token: Substring) -> Bool {
+        token.count >= 7 && token.first == "l" && token.dropFirst().allSatisfy { archiveModeChars.contains($0) }
+    }
+
+    private static func escapeUnzipGlobPattern(_ path: String) -> String {
+        var out = ""
+        out.reserveCapacity(path.count + 8)
+        for (idx, ch) in path.enumerated() {
+            if idx == 0 && ch == "-" {
+                out.append("[-]")
+            } else if ch == "[" || ch == "]" || ch == "*" || ch == "?" {
+                out.append("[\(ch)]")
+            } else if ch == "\\" {
+                out.append("\\\\")
+            } else {
+                out.append(ch)
+            }
+        }
+        return out
+    }
+
+    private static func readLE16(_ data: Data, _ offset: Int) -> UInt16 {
+        let base = data.startIndex + offset
+        return UInt16(data[base]) | (UInt16(data[base + 1]) << 8)
+    }
+
+    private static func readLE32(_ data: Data, _ offset: Int) -> UInt32 {
+        let base = data.startIndex + offset
+        return UInt32(data[base])
+            | (UInt32(data[base + 1]) << 8)
+            | (UInt32(data[base + 2]) << 16)
+            | (UInt32(data[base + 3]) << 24)
+    }
+
+    private static func readLE64(_ data: Data, _ offset: Int) -> UInt64 {
+        UInt64(readLE32(data, offset)) | (UInt64(readLE32(data, offset + 4)) << 32)
+    }
+
+    private static func readExact(_ fh: FileHandle, offset: UInt64, length: Int) throws -> Data {
+        try fh.seek(toOffset: offset)
+        let data = try fh.read(upToCount: length) ?? Data()
+        guard data.count == length else {
+            throw StringError("Truncated zip archive while reading \(length) bytes at offset \(offset).")
+        }
+        return data
+    }
+
+    static func inspectZipArchive(at archive: URL) async throws -> (entries: [String], symlinks: [(path: String, target: String)]) {
+        let fh = try FileHandle(forReadingFrom: archive)
+        defer { try? fh.close() }
+        let fileSize = try fh.seekToEnd()
+        guard fileSize >= 22 else {
+            throw StringError("Refusing invalid zip archive '\(archive.lastPathComponent)' (file too small: \(fileSize) bytes).")
+        }
+        // Reject non-ZIP archives (e.g. .tar/.tar.gz renamed to .zip, which Windows tar.exe would auto-detect).
+        let magic = try readExact(fh, offset: 0, length: 4)
+        let magicVal = readLE32(magic, 0)
+        guard magicVal == 0x0403_4B50 || magicVal == 0x0605_4B50 else {
+            throw StringError("Refusing non-ZIP archive '\(archive.lastPathComponent)' (invalid ZIP magic).")
+        }
+
+        // Locate End of Central Directory (EOCD) record within the trailing 65557 bytes.
+        let tailLen = Int(min(fileSize, 65_557))
+        let tailOffset = fileSize - UInt64(tailLen)
+        let tail = try readExact(fh, offset: tailOffset, length: tailLen)
+        var eocdRel: Int?
+        var idx = tailLen - 22
+        while idx >= 0 {
+            if readLE32(tail, idx) == 0x0605_4B50 {
+                let commentLen = Int(readLE16(tail, idx + 20))
+                if idx + 22 + commentLen == tailLen {
+                    eocdRel = idx
+                    break
+                }
+            }
+            idx -= 1
+        }
+        guard let eocdIdx = eocdRel else {
+            throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': missing End of Central Directory.")
+        }
+
+        let diskNum = readLE16(tail, eocdIdx + 4)
+        let cdDisk = readLE16(tail, eocdIdx + 6)
+        guard diskNum == 0 && cdDisk == 0 else {
+            throw StringError("Refusing multi-disk zip archive '\(archive.lastPathComponent)'.")
+        }
+        let eocdAbs = tailOffset + UInt64(eocdIdx)
+        let entriesOnDisk = UInt64(readLE16(tail, eocdIdx + 8))
+        var totalEntries = UInt64(readLE16(tail, eocdIdx + 10))
+        var cdSize = UInt64(readLE32(tail, eocdIdx + 12))
+        var cdOffset = UInt64(readLE32(tail, eocdIdx + 16))
+
+        // Detect ZIP64 EOCD locator even when 32-bit EOCD fields are non-sentinel (prevents hidden ZIP64 desync).
+        let locData: Data? = eocdAbs >= 20 ? try readExact(fh, offset: eocdAbs - 20, length: 20) : nil
+        let hasZip64Locator = locData.map { readLE32($0, 0) == 0x0706_4B50 } ?? false
+        let needsZip64 = (entriesOnDisk == 0xFFFF || totalEntries == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF)
+        let expectedCdEnd: UInt64
+
+        if needsZip64 || hasZip64Locator {
+            guard let loc = locData, readLE32(loc, 0) == 0x0706_4B50 else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': missing or bad ZIP64 locator.")
+            }
+            let z64StartDisk = readLE32(loc, 4)
+            let z64TotalDisks = readLE32(loc, 16)
+            guard z64StartDisk == 0 && z64TotalDisks == 1 else {
+                throw StringError("Refusing multi-disk or invalid ZIP64 archive '\(archive.lastPathComponent)'.")
+            }
+            let z64Offset = readLE64(loc, 8)
+            let locAbs = eocdAbs - 20
+            guard z64Offset <= locAbs, locAbs - z64Offset >= 56 else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': ZIP64 EOCD out of bounds.")
+            }
+            let z64 = try readExact(fh, offset: z64Offset, length: 56)
+            guard readLE32(z64, 0) == 0x0606_4B50 else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': bad ZIP64 EOCD signature.")
+            }
+            let z64RecordSize = readLE64(z64, 4)
+            guard z64RecordSize >= 44, locAbs - z64Offset >= 12, z64RecordSize == locAbs - z64Offset - 12 else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': ZIP64 EOCD not adjacent to locator.")
+            }
+            guard readLE32(z64, 16) == 0 && readLE32(z64, 20) == 0 else {
+                throw StringError("Refusing multi-disk ZIP64 EOCD in '\(archive.lastPathComponent)'.")
+            }
+            let z64EntriesOnDisk = readLE64(z64, 24)
+            let z64TotalEntries = readLE64(z64, 32)
+            let z64CdSize = readLE64(z64, 40)
+            let z64CdOffset = readLE64(z64, 48)
+            guard z64EntriesOnDisk == z64TotalEntries else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': entry count mismatch.")
+            }
+            guard (entriesOnDisk == 0xFFFF || entriesOnDisk == z64EntriesOnDisk),
+                  (totalEntries == 0xFFFF || totalEntries == z64TotalEntries),
+                  (cdSize == 0xFFFF_FFFF || cdSize == z64CdSize),
+                  (cdOffset == 0xFFFF_FFFF || cdOffset == z64CdOffset) else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': 32-bit and ZIP64 EOCD mismatch.")
+            }
+            totalEntries = z64TotalEntries
+            cdSize = z64CdSize
+            cdOffset = z64CdOffset
+            expectedCdEnd = z64Offset
+        } else {
+            guard entriesOnDisk == totalEntries else {
+                throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': entry count mismatch.")
+            }
+            expectedCdEnd = eocdAbs
+        }
+
+        // Require exact Central Directory adjacency to EOCD/ZIP64-EOCD (blocks Info-ZIP G.extra_bytes offset shifting).
+        guard totalEntries <= 500_000, cdSize <= 64 * 1024 * 1024,
+              cdOffset <= expectedCdEnd, expectedCdEnd - cdOffset == cdSize else {
+            throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': Central Directory bounds/adjacency mismatch.")
+        }
+
+        let cd = try readExact(fh, offset: cdOffset, length: Int(cdSize))
+        var cursor = 0
+        var entries: [String] = []
+        var seenCanonical: [String: Bool] = [:] // key -> isDirectory
+        var symlinkMeta: [(path: String, method: UInt16, compSize: UInt64, uncompSize: UInt64, lfhOffset: UInt64, rawNameBytes: Data)] = []
+
+        for _ in 0..<totalEntries {
+            guard cursor + 46 <= cd.count, readLE32(cd, cursor) == 0x0201_4B50 else {
+                throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': corrupt Central Directory header.")
+            }
+            let flags = readLE16(cd, cursor + 8)
+            let method = readLE16(cd, cursor + 10)
+            var compSize = UInt64(readLE32(cd, cursor + 20))
+            var uncompSize = UInt64(readLE32(cd, cursor + 24))
+            let nameLen = Int(readLE16(cd, cursor + 28))
+            let extraLen = Int(readLE16(cd, cursor + 30))
+            let commentLen = Int(readLE16(cd, cursor + 32))
+            let extAttr = readLE32(cd, cursor + 38)
+            var lfhOffset = UInt64(readLE32(cd, cursor + 42))
+
+            let headerEnd = cursor + 46 + nameLen + extraLen + commentLen
+            guard headerEnd <= cd.count else {
+                throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': truncated Central Directory entry.")
+            }
+
+            let nameStart = cursor + 46
+            let nameBytes = Data(cd[nameStart..<(nameStart + nameLen)])
+            guard let rawName = String(data: nameBytes, encoding: .utf8) else {
+                throw StringError("Refusing zip archive '\(archive.lastPathComponent)' containing non-UTF-8 entry name.")
+            }
+
+            let cdExtraStart = nameStart + nameLen
+            let cdExtraSlice = Data(cd[cdExtraStart..<(cdExtraStart + extraLen)])
+            try validateExtraFields(cdExtraSlice, expectedNameBytes: nameBytes, entryName: rawName, source: "Central Directory")
+
+            // Parse ZIP64 extra field (tag 0x0001) if needed.
+            if uncompSize == 0xFFFF_FFFF || compSize == 0xFFFF_FFFF || lfhOffset == 0xFFFF_FFFF {
+                var ecur = 0
+                while ecur + 4 <= cdExtraSlice.count {
+                    let tag = readLE16(cdExtraSlice, ecur)
+                    let sz = Int(readLE16(cdExtraSlice, ecur + 2))
+                    ecur += 4
+                    guard ecur + sz <= cdExtraSlice.count else { break }
+                    if tag == 0x0001 {
+                        var zcur = ecur
+                        if uncompSize == 0xFFFF_FFFF && zcur + 8 <= ecur + sz {
+                            uncompSize = readLE64(cdExtraSlice, zcur); zcur += 8
+                        }
+                        if compSize == 0xFFFF_FFFF && zcur + 8 <= ecur + sz {
+                            compSize = readLE64(cdExtraSlice, zcur); zcur += 8
+                        }
+                        if lfhOffset == 0xFFFF_FFFF && zcur + 8 <= ecur + sz {
+                            lfhOffset = readLE64(cdExtraSlice, zcur)
+                        }
+                        break
+                    }
+                    ecur += sz
+                }
+            }
+
+            let canonical = try canonicalizeArchivePath(rawName)
+            let folded = canonical.lowercased()
+            // Inspect POSIX mode in high 16 bits of extAttr regardless of hostOS (Info-ZIP mapattr maps POSIX modes
+            // for multiple creator OS values beyond 3/19; MS-DOS/NTFS attributes only occupy the low 16 bits).
+            let unixMode = UInt16((extAttr >> 16) & 0xFFFF)
+            let fileType = unixMode & 0o170000
+            if fileType == 0o010000 || fileType == 0o020000 || fileType == 0o060000 || fileType == 0o140000 {
+                throw StringError("Refusing zip archive containing special device/FIFO/socket entry '\(rawName)'.")
+            }
+            let isSymlink = (fileType == 0o120000)
+            let isDir = !isSymlink && (rawName.hasSuffix("/") || rawName.hasSuffix("\\") || fileType == 0o040000)
+
+            if let prevIsDir = seenCanonical[folded] {
+                if !(prevIsDir && isDir) {
+                    throw StringError("Refusing zip archive containing duplicate or colliding entry '\(rawName)'.")
+                }
+            } else {
+                seenCanonical[folded] = isDir
+            }
+
+            entries.append(rawName)
+            // Verify every entry's Local File Header matches its Central Directory metadata & extra fields.
+            guard lfhOffset <= fileSize, fileSize - lfhOffset >= 30 else {
+                throw StringError("Refusing malformed zip archive: local header out of bounds for '\(rawName)'.")
+            }
+            let lfh = try readExact(fh, offset: lfhOffset, length: 30)
+            guard readLE32(lfh, 0) == 0x0403_4B50 else {
+                throw StringError("Refusing malformed zip archive: bad local header signature for '\(rawName)'.")
+            }
+            let lfhFlags = readLE16(lfh, 6)
+            let lfhMethod = readLE16(lfh, 8)
+            let lfhCompSize = readLE32(lfh, 18)
+            let lfhUncompSize = readLE32(lfh, 22)
+            guard lfhMethod == method else {
+                throw StringError("Refusing zip archive with mismatched local/central compression method for '\(rawName)'.")
+            }
+            guard (lfhFlags & 0x0001) == (flags & 0x0001) else {
+                throw StringError("Refusing zip archive with mismatched local/central encryption flag for '\(rawName)'.")
+            }
+            let lfhNameLen = Int(readLE16(lfh, 26))
+            let lfhExtraLen = Int(readLE16(lfh, 28))
+            let lfhNameOffset = lfhOffset + 30
+            guard lfhNameOffset <= fileSize, fileSize - lfhNameOffset >= UInt64(lfhNameLen) + UInt64(lfhExtraLen) else {
+                throw StringError("Refusing malformed zip archive: truncated local header for '\(rawName)'.")
+            }
+            let lfhNameBytes = try readExact(fh, offset: lfhNameOffset, length: lfhNameLen)
+            guard lfhNameBytes == nameBytes else {
+                throw StringError("Refusing zip archive with mismatched local/central header name for '\(rawName)'.")
+            }
+            let lfhExtraBytes: Data
+            if lfhExtraLen > 0 {
+                lfhExtraBytes = try readExact(fh, offset: lfhNameOffset + UInt64(lfhNameLen), length: lfhExtraLen)
+                try validateExtraFields(lfhExtraBytes, expectedNameBytes: nameBytes, entryName: rawName, source: "Local File Header")
+            } else {
+                lfhExtraBytes = Data()
+            }
+
+            if isSymlink {
+                if (flags & 0x0001) != 0 || (lfhFlags & 0x0001) != 0 {
+                    throw StringError("Refusing zip archive containing encrypted symlink entry '\(rawName)'.")
+                }
+                if uncompSize > 65_536 || compSize > 65_536 {
+                    throw StringError("Refusing zip archive containing oversized symlink entry '\(rawName)'.")
+                }
+                if method == 0 && compSize != uncompSize {
+                    throw StringError("Refusing zip archive with STORED symlink size mismatch for '\(rawName)'.")
+                }
+                var resolvedLfhComp = UInt64(lfhCompSize)
+                var resolvedLfhUncomp = UInt64(lfhUncompSize)
+                if lfhCompSize == 0xFFFF_FFFF || lfhUncompSize == 0xFFFF_FFFF {
+                    var foundZip64Sizes = false
+                    var ecur = 0
+                    while ecur + 4 <= lfhExtraBytes.count {
+                        let tag = readLE16(lfhExtraBytes, ecur)
+                        let sz = Int(readLE16(lfhExtraBytes, ecur + 2))
+                        ecur += 4
+                        guard ecur + sz <= lfhExtraBytes.count else { break }
+                        if tag == 0x0001 {
+                            guard sz >= 16 else {
+                                throw StringError("Refusing zip archive with truncated LFH ZIP64 extra field for symlink '\(rawName)'.")
+                            }
+                            resolvedLfhUncomp = readLE64(lfhExtraBytes, ecur)
+                            resolvedLfhComp = readLE64(lfhExtraBytes, ecur + 8)
+                            foundZip64Sizes = true
+                            break
+                        }
+                        ecur += sz
+                    }
+                    guard foundZip64Sizes else {
+                        throw StringError("Refusing zip archive with LFH 0xFFFFFFFF sentinel without ZIP64 extra field for symlink '\(rawName)'.")
+                    }
+                }
+                if (lfhFlags & 0x0008) != 0 {
+                    guard (resolvedLfhComp == 0 && resolvedLfhUncomp == 0)
+                            || (resolvedLfhComp == compSize && resolvedLfhUncomp == uncompSize) else {
+                        throw StringError("Refusing zip archive with data-descriptor local/central symlink size mismatch for '\(rawName)'.")
+                    }
+                } else {
+                    guard resolvedLfhComp == compSize && resolvedLfhUncomp == uncompSize else {
+                        throw StringError("Refusing zip archive with local/central symlink size mismatch for '\(rawName)'.")
+                    }
+                }
+                let payloadOffset = lfhNameOffset + UInt64(lfhNameLen) + UInt64(lfhExtraLen)
+                symlinkMeta.append((path: rawName, method: method, compSize: compSize, uncompSize: uncompSize, lfhOffset: payloadOffset, rawNameBytes: nameBytes))
+            }
+
+            cursor = headerEnd
+        }
+
+        // Reject unconsumed trailing Central Directory records beyond totalEntries.
+        guard cursor == cd.count else {
+            throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': trailing Central Directory bytes beyond totalEntries.")
+        }
+
+        // Extract symlink targets from already-verified Local File Header payload offsets.
+        var symlinks: [(path: String, target: String)] = []
+        symlinks.reserveCapacity(symlinkMeta.count)
+        for sm in symlinkMeta {
+            let payloadOffset = sm.lfhOffset
+            guard payloadOffset <= fileSize, fileSize - payloadOffset >= sm.compSize else {
+                throw StringError("Refusing malformed zip archive: truncated symlink payload for '\(sm.path)'.")
+            }
+
+            let target: String
+            if sm.method == 0 {
+                let payload = try readExact(fh, offset: payloadOffset, length: Int(sm.compSize))
+                guard let decoded = String(data: payload, encoding: .utf8) else {
+                    throw StringError("Refusing zip archive containing non-UTF-8 symlink target for '\(sm.path)'.")
+                }
+                target = decoded
+            } else if sm.method == 8 {
+                // Rare deflated symlink entry: safe to read via extractor since duplicate entries and LFH/CD parity are verified above.
+                #if os(Windows)
+                if sm.path.hasPrefix("-") || sm.path.contains(where: { "*?[]".contains($0) }) {
+                    throw StringError("Refusing deflated zip symlink with shell/glob metacharacters on Windows: '\(sm.path)'.")
+                }
+                let res = try await Subprocess.run(
+                    .name("tar.exe"),
+                    arguments: ["-xOf", archive.path, sm.path],
+                    environment: HostToolEnvironment.child(),
+                    output: .string(limit: 64 * 1024),
+                    error: .currentStandardError
+                )
+                #else
+                let res = try await Subprocess.run(
+                    .name("unzip"),
+                    arguments: ["-p", archive.path, escapeUnzipGlobPattern(sm.path)],
+                    environment: HostToolEnvironment.child(),
+                    output: .string(limit: 64 * 1024),
+                    error: .currentStandardError
+                )
+                #endif
+                try res.checkSuccess()
+                let decoded = res.standardOutput
+                guard UInt64(decoded.utf8.count) == sm.uncompSize else {
+                    throw StringError("Refusing zip archive: deflated symlink payload length mismatch for '\(sm.path)'.")
+                }
+                target = decoded
+            } else {
+                throw StringError("Refusing zip archive symlink '\(sm.path)' with unsupported compression method \(sm.method).")
+            }
+            symlinks.append((path: sm.path, target: target))
+        }
+
+        return (entries: entries, symlinks: symlinks)
+    }
+
+    private static func validateExtraFields(
+        _ extra: Data,
+        expectedNameBytes: Data,
+        entryName: String,
+        source: String
+    ) throws {
+        var cur = 0
+        while cur + 4 <= extra.count {
+            let tag = readLE16(extra, cur)
+            let sz = Int(readLE16(extra, cur + 2))
+            cur += 4
+            guard cur + sz <= extra.count else {
+                throw StringError("Refusing malformed zip archive: truncated extra field in \(source) for '\(entryName)'.")
+            }
+            if tag == 0x7075 {
+                // Info-ZIP Unicode Path Extra Field: version (1 byte) + NameCRC32 (4 bytes) + UnicodeName.
+                guard sz >= 5, extra[extra.startIndex + cur] == 1 else {
+                    throw StringError("Refusing zip archive with malformed Unicode Path extra field (0x7075) in \(source) for '\(entryName)'.")
+                }
+                let uStart = extra.startIndex + cur + 5
+                let uBytes = Data(extra[uStart..<(extra.startIndex + cur + sz)])
+                guard uBytes == expectedNameBytes else {
+                    throw StringError("Refusing zip archive with mismatched Unicode Path extra field (0x7075) in \(source) for '\(entryName)'.")
+                }
+            }
+            cur += sz
+        }
+    }
+
+    static func canonicalizeArchivePath(_ raw: String) throws -> String {
+        if raw.isEmpty || raw.contains("\0") || raw.contains(":") || raw.contains("\n") || raw.contains("\r") {
+            throw StringError("Refusing unsafe zip archive entry '\(raw)'.")
+        }
+        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        if normalized.hasPrefix("/") {
+            throw StringError("Refusing unsafe zip archive entry '\(raw)'.")
+        }
+        var canonicalParts: [Substring] = []
+        for part in normalized.split(separator: "/", omittingEmptySubsequences: false) {
+            if part.isEmpty || part == "." {
+                continue
+            }
+            if part == ".." {
+                throw StringError("Refusing zip archive path traversal entry '\(raw)'.")
+            }
+            canonicalParts.append(part)
+        }
+        guard !canonicalParts.isEmpty else {
+            throw StringError("Refusing empty or dot-only zip archive entry '\(raw)'.")
+        }
+        return canonicalParts.joined(separator: "/")
+    }
+
     static func validateArchiveModeListing(_ listing: String) throws {
-        let modeChars = Set<Character>("-rwxstST")
+        var entries: [String] = []
+        var symlinks: [(path: String, target: String)] = []
         for rawLine in listing.split(whereSeparator: \.isNewline) {
-            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
-            guard let firstToken = line.split(whereSeparator: \.isWhitespace).first else { continue }
-            if firstToken.count >= 7,
-               firstToken.first == "l",
-               firstToken.dropFirst().allSatisfy({ modeChars.contains($0) }) {
-                throw StringError("Refusing zip archive containing symlink entry before extraction: '\(line)'.")
+            let line = String(rawLine).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            let trimmedStart = line.drop(while: { $0 == " " || $0 == "\t" })
+            guard let firstToken = trimmedStart.split(whereSeparator: \.isWhitespace).first else { continue }
+            guard isSymlinkModeToken(firstToken) else { continue }
+            let rest = extractEntryRemainderAfterTimestamp(String(trimmedStart))
+            let parts = rest.components(separatedBy: " -> ")
+            guard parts.count == 2 else {
+                throw StringError("Refusing zip archive containing symlink entry without unambiguous target: '\(line)'.")
+            }
+            let linkPath = parts[0]
+            let target = parts[1]
+            _ = try canonicalizeArchivePath(linkPath)
+            entries.append(linkPath)
+            symlinks.append((path: linkPath, target: target))
+        }
+        try validateArchiveSymlinks(entries: entries, symlinks: symlinks)
+    }
+
+    private static func extractEntryRemainderAfterTimestamp(_ line: String) -> String {
+        // Both `unzip -Z` ("... 26-Dec-16 09:00 path") and `tar -tvf` ("... Dec 16 09:00 path" or "... Dec 16  2026 path")
+        // place the entry path immediately after the timestamp/year field.
+        if let timeRange = line.range(of: #"\s\d{1,2}:\d{2}\s+"#, options: .regularExpression) {
+            return String(line[timeRange.upperBound...])
+        }
+        if let yearRange = line.range(of: #"\s\d{4}\s+"#, options: .regularExpression) {
+            return String(line[yearRange.upperBound...])
+        }
+        return ""
+    }
+
+    static func validateArchiveSymlinks(entries: [String], symlinks: [(path: String, target: String)]) throws {
+        // Validate every entry and reject case-folded duplicate / colliding entries across files, dirs, and symlinks.
+        var seenCanonical: [String: Bool] = [:]
+        var canonicalEntries: [(raw: String, canonical: String)] = []
+        canonicalEntries.reserveCapacity(entries.count)
+        let symlinkFoldedSet = Set(try symlinks.map { try canonicalizeArchivePath($0.path).lowercased() })
+
+        for rawEntry in entries {
+            let canonical = try canonicalizeArchivePath(rawEntry)
+            let folded = canonical.lowercased()
+            let isDir = !symlinkFoldedSet.contains(folded) && (rawEntry.hasSuffix("/") || rawEntry.hasSuffix("\\"))
+            if let prevIsDir = seenCanonical[folded] {
+                if !(prevIsDir && isDir) {
+                    throw StringError("Refusing zip archive containing duplicate or colliding entry '\(rawEntry)'.")
+                }
+            } else {
+                seenCanonical[folded] = isDir
+            }
+            canonicalEntries.append((raw: rawEntry, canonical: canonical))
+        }
+
+        guard !symlinks.isEmpty else { return }
+        var symlinkMap: [String: String] = [:] // lowercased canonical path -> normalized relative target
+        symlinkMap.reserveCapacity(symlinks.count)
+        var canonicalSymlinks: [(rawPath: String, canonical: String)] = []
+        canonicalSymlinks.reserveCapacity(symlinks.count)
+
+        for (rawPath, rawTarget) in symlinks {
+            let canonical = try canonicalizeArchivePath(rawPath)
+            let folded = canonical.lowercased()
+            if rawTarget.isEmpty || rawTarget.contains("\0") || rawTarget.contains(":") || rawTarget.contains("\n") || rawTarget.contains("\r") {
+                throw StringError("Refusing zip archive symlink '\(rawPath)' with unsafe target '\(rawTarget)'.")
+            }
+            let normalizedTarget = rawTarget.replacingOccurrences(of: "\\", with: "/")
+            if normalizedTarget.hasPrefix("/") {
+                throw StringError("Refusing zip archive symlink '\(rawPath)' -> '\(rawTarget)' with absolute target.")
+            }
+            if symlinkMap[folded] != nil {
+                throw StringError("Refusing zip archive containing duplicate symlink entry '\(rawPath)'.")
+            }
+            symlinkMap[folded] = normalizedTarget
+            canonicalSymlinks.append((rawPath: rawPath, canonical: canonical))
+        }
+
+        // 1. Validate every symlink resolves strictly inside the archive root, following chained symlinks (case-folded).
+        for item in canonicalSymlinks {
+            var currentComponents = item.canonical.split(separator: "/").map(String.init)
+            var remaining: [String] = []
+            var expansions = 0
+            let initialTarget = symlinkMap[item.canonical.lowercased()]!
+            currentComponents.removeLast()
+            remaining.append(contentsOf: initialTarget.split(separator: "/").map(String.init))
+            expansions += 1
+
+            while !remaining.isEmpty {
+                let comp = remaining.removeFirst()
+                if comp.isEmpty || comp == "." {
+                    continue
+                }
+                if comp == ".." {
+                    if currentComponents.isEmpty {
+                        throw StringError("Refusing zip archive symlink '\(item.rawPath)' escaping archive root.")
+                    }
+                    currentComponents.removeLast()
+                    continue
+                }
+                currentComponents.append(comp)
+                let candidateFolded = currentComponents.joined(separator: "/").lowercased()
+                if let nextTarget = symlinkMap[candidateFolded] {
+                    expansions += 1
+                    if expansions > 32 {
+                        throw StringError("Refusing zip archive symlink '\(item.rawPath)' exceeding max symlink chain depth (possible cycle).")
+                    }
+                    currentComponents.removeLast()
+                    let nextParts = nextTarget.split(separator: "/").map(String.init)
+                    remaining.insert(contentsOf: nextParts, at: 0)
+                }
+            }
+        }
+
+        // 2. Reject any archive entry whose canonical parent directory traverses a symlink entry (case-folded).
+        for entry in canonicalEntries {
+            let parts = entry.canonical.split(separator: "/")
+            guard parts.count > 1 else { continue }
+            var prefix = ""
+            for i in 0..<(parts.count - 1) {
+                prefix = prefix.isEmpty ? String(parts[i]) : "\(prefix)/\(parts[i])"
+                if symlinkMap[prefix.lowercased()] != nil {
+                    throw StringError("Refusing zip archive entry '\(entry.raw)' traversing symlink '\(prefix)'.")
+                }
             }
         }
     }
 
-    static func validateArchiveEntries(_ listing: String) throws {
+    static func parseAndValidateArchiveEntries(_ listing: String) throws -> [String] {
+        var entries: [String] = []
         for rawLine in listing.split(whereSeparator: \.isNewline) {
-            let entry = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            let entry = String(rawLine).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
             guard !entry.isEmpty else { continue }
-            let normalized = entry.replacingOccurrences(of: "\\", with: "/")
-            if normalized.hasPrefix("/") || normalized.contains("\0") || normalized.contains(":") {
-                throw StringError("Refusing unsafe zip archive entry '\(entry)'.")
-            }
-            let parts = normalized.split(separator: "/")
-            if parts.contains("..") {
-                throw StringError("Refusing zip archive path traversal entry '\(entry)'.")
-            }
+            _ = try canonicalizeArchivePath(entry)
+            entries.append(entry)
         }
+        return entries
+    }
+
+    static func validateArchiveEntries(_ listing: String) throws {
+        _ = try parseAndValidateArchiveEntries(listing)
     }
 
     private static func findFirstXCFramework(under dir: URL) throws -> URL? {
