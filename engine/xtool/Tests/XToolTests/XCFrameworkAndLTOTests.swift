@@ -1,0 +1,409 @@
+import Foundation
+@testable import KMPBuildSupport
+@testable import PackLib
+import Testing
+
+@Suite("XCFramework, BinaryTarget, Autolinking, & LTO dSYM (darwinkit#42/#43)")
+struct XCFrameworkAndLTOTests {
+    @Test func schemaV2AcceptsXCFrameworkDiscoveryBinaryTargetsAndLTO() throws {
+        let yaml = """
+        version: 2
+        bundleID: com.example.multi
+        product: MultiSDKApp
+        xcframeworkDir: Vendor/XCFrameworks
+        xcframeworkDirs:
+          - ThirdParty/**/*.xcframework
+        xcframeworks:
+          - Extra/Custom.xcframework
+        packageSwiftPath: Package.swift
+        resolveBinaryTargets: true
+        host:
+          sources:
+            - Sources/App.swift
+          emitDSYM: true
+          lto: thin
+        """
+        let schema = try PackSchema(yamlData: Data(yaml.utf8))
+        #expect(schema.xcframeworkDir == "Vendor/XCFrameworks")
+        #expect(schema.xcframeworkDirs == ["ThirdParty/**/*.xcframework"])
+        #expect(schema.xcframeworks == ["Extra/Custom.xcframework"])
+        #expect(schema.packageSwiftPath == "Package.swift")
+        #expect(schema.resolveBinaryTargets == true)
+        #expect(schema.host?.lto == "thin")
+        #expect(schema.host?.emitDSYM == true)
+    }
+
+    @Test func schemaV2RejectsInvalidLTOAndV1RejectsXCFrameworkDir() {
+        let badLTO = """
+        version: 2
+        bundleID: com.example.bad
+        product: BadApp
+        host:
+          sources: [App.swift]
+          lto: invalid-mode
+        """
+        #expect(throws: Error.self) {
+            _ = try PackSchema(yamlData: Data(badLTO.utf8))
+        }
+
+        let v1Bad = """
+        version: 1
+        bundleID: com.example.bad
+        xcframeworkDir: Vendor
+        """
+        #expect(throws: Error.self) {
+            _ = try PackSchema(yamlData: Data(v1Bad.utf8))
+        }
+    }
+
+    @Test func moduleMapParserExtractsFrameworksAndLibrariesIgnoringComments() {
+        let map = """
+        // link framework "IgnoredCommentFramework"
+        /*
+          link framework "BlockCommented"
+          link "ignored_lib"
+        */
+        framework module FirebaseCore {
+            umbrella header "FirebaseCore.h"
+            export *
+            link framework "StoreKit"
+            link framework "SystemConfiguration"
+            link "z"
+            link "sqlite3"
+            link "c++"
+        }
+        """
+        let hints = MachOAutolinkInspector.parseModuleMapContents(map)
+        #expect(hints.linkedFrameworks == ["StoreKit", "SystemConfiguration"])
+        #expect(hints.linkedLibraries == ["z", "sqlite3", "c++"])
+    }
+
+    @Test func machOArchiveInspectorExtractsLinkerOptionsObjCCategoriesAndBitcode() {
+        let macho = makeSyntheticMachO64(
+            linkerOptions: [["-framework", "Security"], ["-lz"], ["-l", "c++"]],
+            sectionName: "__objc_catlist",
+            segmentName: "__DATA_CONST"
+        )
+        let bitcode = Data([0x42, 0x43, 0xC0, 0xDE, 0x00, 0x00, 0x00, 0x00])
+        let archive = makeSyntheticBSDArchive(members: [
+            ("__.SYMDEF SORTED", Data(repeating: 0, count: 16)),
+            ("FirebaseCategoryImpl.o", macho),
+            ("LTOObject.o", bitcode),
+        ])
+
+        let hints = MachOAutolinkInspector.inspectBinaryData(archive)
+        #expect(hints.linkedFrameworks == ["Security"])
+        #expect(hints.linkedLibraries == ["z", "c++"])
+        #expect(hints.containsObjCMetadata == true)
+        #expect(hints.containsBitcode == true)
+    }
+
+    @Test func fatArchitecturesDetectsUniversalSlices() {
+        let thinArm = makeSyntheticMachO64(linkerOptions: [], sectionName: "__text", segmentName: "__TEXT")
+        let thinX64 = makeSyntheticMachO64(linkerOptions: [], sectionName: "__text", segmentName: "__TEXT")
+        var fat = Data()
+        appendBE32(&fat, 0xCAFE_BABE)
+        appendBE32(&fat, 2)
+        let off1 = UInt32(8 + 40)
+        let off2 = off1 + UInt32(thinArm.count)
+        // Slice 1: arm64 (0x0100000C)
+        appendBE32(&fat, 0x0100_000C)
+        appendBE32(&fat, 0)
+        appendBE32(&fat, off1)
+        appendBE32(&fat, UInt32(thinArm.count))
+        appendBE32(&fat, 0)
+        // Slice 2: x86_64 (0x01000007)
+        appendBE32(&fat, 0x0100_0007)
+        appendBE32(&fat, 3)
+        appendBE32(&fat, off2)
+        appendBE32(&fat, UInt32(thinX64.count))
+        appendBE32(&fat, 0)
+        fat.append(thinArm)
+        fat.append(thinX64)
+
+        let archs = MachOAutolinkInspector.fatArchitectures(in: fat)
+        #expect(archs == ["arm64", "x86_64"])
+    }
+
+    @Test func binaryTargetParserHandlesMultilineCommentsAndPathTargets() {
+        let pkgSwift = """
+        // swift-tools-version: 6.0
+        import PackageDescription
+        let package = Package(
+            name: "Demo",
+            targets: [
+                // .binaryTarget(name: "CommentedOut", url: "https://example.com/a.zip", checksum: "00")
+                .binaryTarget(
+                    name: "FirebaseAnalytics",
+                    url: "https://example.com/FirebaseAnalytics.xcframework.zip",
+                    checksum: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                ),
+                .binaryTarget(name: "LocalSDK", path: "Vendor/LocalSDK.xcframework")
+            ]
+        )
+        """
+        let parsed = BinaryTargetResolver.parseBinaryTargets(fromSource: pkgSwift)
+        #expect(parsed.count == 2)
+        #expect(parsed[0] == SwiftPMBinaryTarget(
+            name: "FirebaseAnalytics",
+            url: "https://example.com/FirebaseAnalytics.xcframework.zip",
+            checksum: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ))
+        #expect(parsed[1] == SwiftPMBinaryTarget(
+            name: "LocalSDK",
+            path: "Vendor/LocalSDK.xcframework"
+        ))
+    }
+
+    @Test func binaryTargetArchiveEntryGuardRejectsZipSlip() {
+        #expect(throws: Error.self) {
+            try BinaryTargetResolver.validateArchiveEntries("Foo.xcframework/Info.plist\n../../evil.txt\n")
+        }
+        #expect(throws: Error.self) {
+            try BinaryTargetResolver.validateArchiveEntries("/etc/passwd\n")
+        }
+        #expect(throws: Never.self) {
+            try BinaryTargetResolver.validateArchiveEntries("Foo.xcframework/Info.plist\nFoo.xcframework/ios-arm64/Foo.framework/Foo\n")
+        }
+    }
+
+    @Test func xcframeworkResolverHandlesStaticLibraryAndStaticFrameworkResourcesAndGlobs() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("xtool-xcfw-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let vendor = root.appendingPathComponent("Vendor", isDirectory: true)
+        let stage = root.appendingPathComponent("Stage", isDirectory: true)
+        try fm.createDirectory(at: vendor, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+
+        // 1. Static .a XCFramework with Headers + Modules/module.modulemap + ObjC category + nested .bundle
+        let libXCFW = vendor.appendingPathComponent("CatLib.xcframework", isDirectory: true)
+        let libSlice = libXCFW.appendingPathComponent("ios-arm64-simulator", isDirectory: true)
+        let libHeaders = libSlice.appendingPathComponent("Headers", isDirectory: true)
+        let libModules = libSlice.appendingPathComponent("Modules", isDirectory: true)
+        let libBundle = libSlice.appendingPathComponent("CatLib_UI.bundle", isDirectory: true)
+        try fm.createDirectory(at: libHeaders, withIntermediateDirectories: true)
+        try fm.createDirectory(at: libModules, withIntermediateDirectories: true)
+        try fm.createDirectory(at: libBundle, withIntermediateDirectories: true)
+        try Data("hello\n".utf8).write(to: libBundle.appendingPathComponent("greeting.txt"))
+        try Data("int cat_value(void);\n".utf8).write(to: libHeaders.appendingPathComponent("CatLib.h"))
+        try Data("""
+        module CatLib {
+            header "../Headers/CatLib.h"
+            link framework "StoreKit"
+            link "sqlite3"
+            export *
+        }
+        """.utf8).write(to: libModules.appendingPathComponent("module.modulemap"))
+        let obj = makeSyntheticMachO64(
+            linkerOptions: [["-framework", "Security"]],
+            sectionName: "__objc_catlist",
+            segmentName: "__DATA_CONST"
+        )
+        let ar = makeSyntheticBSDArchive(members: [("Cat.o", obj)])
+        try ar.write(to: libSlice.appendingPathComponent("libCatLib.a"))
+        try Data("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>".utf8)
+            .write(to: libSlice.appendingPathComponent("PrivacyInfo.xcprivacy"))
+        let libManifest: [String: Any] = [
+            "CFBundlePackageType": "XFWK",
+            "XCFrameworkFormatVersion": "1.0",
+            "AvailableLibraries": [[
+                "LibraryIdentifier": "ios-arm64-simulator",
+                "LibraryPath": "libCatLib.a",
+                "HeadersPath": "Headers",
+                "SupportedArchitectures": ["arm64"],
+                "SupportedPlatform": "ios",
+                "SupportedPlatformVariant": "simulator",
+            ]],
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: libManifest, format: .xml, options: 0)
+        try plistData.write(to: libXCFW.appendingPathComponent("Info.plist"))
+
+        let discovered = try XCFrameworkResolver.discoverXCFrameworks(
+            xcframeworkDir: "Vendor",
+            workingDirectory: root
+        )
+        #expect(discovered.map(\.lastPathComponent) == ["CatLib.xcframework"])
+
+        let dest = AppleBuildDestination(
+            triple: "arm64-apple-ios17.0-simulator",
+            platform: .iosSimulator,
+            architecture: "arm64",
+            minimumOS: "17.0",
+            sdkRootPath: "/tmp/fake-sdk"
+        )
+        let staged = try await XCFrameworkResolver.resolve(
+            xcframeworkURL: libXCFW,
+            bundleID: "com.example.CatLib",
+            destination: dest,
+            stagingDirectory: stage
+        )
+        #expect(staged.name == "CatLib")
+        #expect(staged.linkage == .static)
+        #expect(staged.staticLibraryURL?.lastPathComponent == "libCatLib.a")
+        #expect(staged.requiresObjCLinkFlag == true)
+        #expect(staged.forceLoadArchiveURL?.lastPathComponent == "libCatLib.a")
+        #expect(staged.autolinkFrameworks.contains("Security"))
+        #expect(staged.autolinkFrameworks.contains("StoreKit"))
+        #expect(staged.autolinkLibraries.contains("sqlite3"))
+        let autoDests = Set(staged.autoStagedResources.map(\.relativeDestination))
+        #expect(autoDests.contains("CatLib_UI.bundle"))
+        #expect(autoDests.contains("CatLib_Privacy.bundle"))
+    }
+
+    @Test func originalHostCompilerEmitsLTOObjectPathAutolinksAndObjCForceLoad() {
+        let dest = AppleBuildDestination(
+            triple: "arm64-apple-ios17.0-simulator",
+            platform: .iosSimulator,
+            architecture: "arm64",
+            minimumOS: "17.0",
+            sdkRootPath: "/tmp/sdk"
+        )
+        let staticLib = StagedFramework(
+            name: "CatLib",
+            frameworkURL: URL(fileURLWithPath: "/tmp/vendor/libCatLib.a"),
+            bundleID: "com.example.CatLib",
+            linkage: .static,
+            staticLibraryURL: URL(fileURLWithPath: "/tmp/vendor/libCatLib.a"),
+            headerSearchPaths: [URL(fileURLWithPath: "/tmp/vendor/Headers")],
+            moduleMapPaths: [URL(fileURLWithPath: "/tmp/vendor/Modules/module.modulemap")],
+            autolinkFrameworks: ["StoreKit"],
+            autolinkLibraries: ["sqlite3"],
+            requiresObjCLinkFlag: true,
+            forceLoadArchiveURL: URL(fileURLWithPath: "/tmp/vendor/libCatLib.a")
+        )
+        var req = OriginalHostCompiler.Request(
+            moduleName: "Demo",
+            executableName: "Demo",
+            destination: dest,
+            configuration: .release,
+            swiftSources: [URL(fileURLWithPath: "/tmp/App.swift")],
+            frameworks: [staticLib],
+            lto: "thin",
+            outputExecutableURL: URL(fileURLWithPath: "/tmp/Demo")
+        )
+        req.symbolObjectsDirectory = URL(fileURLWithPath: "/tmp/sym-objs")
+
+        let compileArgs = OriginalHostCompiler.buildSwiftObjectCompileArguments(
+            for: req,
+            sdkRoot: "/tmp/sdk",
+            objectURL: URL(fileURLWithPath: "/tmp/sym-objs/host-swift.o"),
+            forceDebugInfo: true
+        )
+        #expect(compileArgs.contains("-lto=llvm-thin"))
+        #expect(compileArgs.contains("-g"))
+        #expect(compileArgs.contains("-fmodule-map-file=/tmp/vendor/Modules/module.modulemap"))
+
+        let linkArgs = OriginalHostCompiler.buildSwiftLinkObjectsArguments(
+            for: req,
+            sdkRoot: "/tmp/sdk",
+            objects: [URL(fileURLWithPath: "/tmp/sym-objs/host-swift.o")]
+        )
+        #expect(linkArgs.contains("-ObjC"))
+        #expect(linkArgs.contains("-force_load"))
+        #expect(linkArgs.contains("/tmp/vendor/libCatLib.a"))
+        #expect(linkArgs.contains("-object_path_lto"))
+        #expect(linkArgs.contains("/tmp/sym-objs/lto-objects"))
+        #expect(linkArgs.contains("StoreKit"))
+        #expect(linkArgs.contains("-lsqlite3"))
+    }
+
+    // MARK: - Synthetic Mach-O / BSD Archive Helpers
+
+    private func makeSyntheticMachO64(
+        linkerOptions: [[String]],
+        sectionName: String,
+        segmentName: String
+    ) -> Data {
+        var cmds = Data()
+        var ncmds: UInt32 = 0
+
+        // LC_SEGMENT_64 (0x19) with 1 section (72 + 80 = 152 bytes)
+        var seg = Data(count: 152)
+        writeLE32(&seg, at: 0, 0x19)
+        writeLE32(&seg, at: 4, 152)
+        writeLE32(&seg, at: 64, 1) // nsects
+        writeFixedCString(&seg, at: 72, length: 16, sectionName)
+        writeFixedCString(&seg, at: 88, length: 16, segmentName)
+        cmds.append(seg)
+        ncmds += 1
+
+        // LC_LINKER_OPTION (0x2D)
+        for opts in linkerOptions {
+            var payload = Data()
+            for s in opts {
+                payload.append(Data(s.utf8))
+                payload.append(0)
+            }
+            let rawSize = 12 + payload.count
+            let aligned = (rawSize + 7) & ~7
+            var cmd = Data(count: aligned)
+            writeLE32(&cmd, at: 0, 0x2D)
+            writeLE32(&cmd, at: 4, UInt32(aligned))
+            writeLE32(&cmd, at: 8, UInt32(opts.count))
+            cmd.replaceSubrange(12..<(12 + payload.count), with: payload)
+            cmds.append(cmd)
+            ncmds += 1
+        }
+
+        var hdr = Data(count: 32)
+        writeLE32(&hdr, at: 0, 0xFEED_FACF) // MH_MAGIC_64
+        writeLE32(&hdr, at: 4, 0x0100_000C) // CPU_TYPE_ARM64
+        writeLE32(&hdr, at: 12, 1)          // MH_OBJECT
+        writeLE32(&hdr, at: 16, ncmds)
+        writeLE32(&hdr, at: 20, UInt32(cmds.count))
+        hdr.append(cmds)
+        return hdr
+    }
+
+    private func makeSyntheticBSDArchive(members: [(String, Data)]) -> Data {
+        var out = Data("!<arch>\n".utf8)
+        for (name, body) in members {
+            let nameBytes = Data(name.utf8)
+            let paddedNameLen = (nameBytes.count + 4) & ~3
+            var paddedName = nameBytes
+            paddedName.append(Data(repeating: 0, count: paddedNameLen - nameBytes.count))
+            let totalSize = paddedName.count + body.count
+            func pad(_ s: String, _ width: Int) -> String {
+                s.count >= width ? String(s.prefix(width)) : s + String(repeating: " ", count: width - s.count)
+            }
+            let hdrStr = pad("#1/\(paddedName.count)", 16)
+                + pad("0", 12)
+                + pad("0", 6)
+                + pad("0", 6)
+                + pad("100644", 8)
+                + pad("\(totalSize)", 10)
+                + "`\n"
+            out.append(Data(hdrStr.utf8))
+            out.append(paddedName)
+            out.append(body)
+            if out.count % 2 != 0 {
+                out.append(0x0A)
+            }
+        }
+        return out
+    }
+
+    private func writeLE32(_ data: inout Data, at offset: Int, _ val: UInt32) {
+        data[offset] = UInt8(val & 0xFF)
+        data[offset + 1] = UInt8((val >> 8) & 0xFF)
+        data[offset + 2] = UInt8((val >> 16) & 0xFF)
+        data[offset + 3] = UInt8((val >> 24) & 0xFF)
+    }
+
+    private func appendBE32(_ data: inout Data, _ val: UInt32) {
+        data.append(UInt8((val >> 24) & 0xFF))
+        data.append(UInt8((val >> 16) & 0xFF))
+        data.append(UInt8((val >> 8) & 0xFF))
+        data.append(UInt8(val & 0xFF))
+    }
+
+    private func writeFixedCString(_ data: inout Data, at offset: Int, length: Int, _ str: String) {
+        let bytes = Array(str.utf8.prefix(length))
+        for (i, b) in bytes.enumerated() {
+            data[offset + i] = b
+        }
+    }
+}

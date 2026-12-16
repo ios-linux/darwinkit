@@ -129,6 +129,7 @@ public struct PackSchemaBase: Codable, Sendable {
         public var marketingVersion: String?
         public var buildVersion: String?
         public var emitDSYM: Bool?
+        public var lto: String?
         public var swiftLanguageMode: String?
         public var swiftDefines: [String]?
         public var debugSwiftDefines: [String]?
@@ -166,6 +167,7 @@ public struct PackSchemaBase: Codable, Sendable {
             marketingVersion: String? = nil,
             buildVersion: String? = nil,
             emitDSYM: Bool? = nil,
+            lto: String? = nil,
             swiftLanguageMode: String? = nil,
             swiftDefines: [String]? = nil,
             debugSwiftDefines: [String]? = nil,
@@ -202,6 +204,7 @@ public struct PackSchemaBase: Codable, Sendable {
             self.marketingVersion = marketingVersion
             self.buildVersion = buildVersion
             self.emitDSYM = emitDSYM
+            self.lto = lto
             self.swiftLanguageMode = swiftLanguageMode
             self.swiftDefines = swiftDefines
             self.debugSwiftDefines = debugSwiftDefines
@@ -336,6 +339,16 @@ public struct PackSchemaBase: Codable, Sendable {
     public var host: OriginalHost?
     /// Version 2 KMP / Kotlin/Native / prebuilt framework producers.
     public var frameworks: [FrameworkConfig]?
+    /// Version 2 directory or glob containing `.xcframework` bundles (zero-config discovery).
+    public var xcframeworkDir: String?
+    /// Version 2 list of directories or globs containing `.xcframework` bundles.
+    public var xcframeworkDirs: [String]?
+    /// Version 2 explicit `.xcframework` paths or globs.
+    public var xcframeworks: [String]?
+    /// Optional explicit path to a SwiftPM `Package.swift` for native Linux `binaryTarget` resolution.
+    public var packageSwiftPath: String?
+    /// Whether to resolve `.binaryTarget` entries from `Package.swift` natively on Linux (default: true when present).
+    public var resolveBinaryTargets: Bool?
     /// Version 2 explicit resource destination mappings.
     public var resourceMappings: [ResourceMapping]?
 
@@ -391,8 +404,11 @@ public struct PackSchema: Sendable {
 
         switch base.version {
         case .v1:
-            if base.host != nil || base.frameworks != nil || base.resourceMappings != nil {
-                throw StringError("xtool.yml: host, frameworks, and resourceMappings require 'version: 2'.")
+            if base.host != nil || base.frameworks != nil || base.resourceMappings != nil
+                || base.xcframeworkDir != nil || base.xcframeworkDirs != nil
+                || base.xcframeworks != nil || base.packageSwiftPath != nil
+                || base.resolveBinaryTargets != nil {
+                throw StringError("xtool.yml: host, frameworks, xcframeworkDir/xcframeworks, and resourceMappings require 'version: 2'.")
             }
         case .v2:
             try Self.validateV2(base)
@@ -435,6 +451,11 @@ public struct PackSchema: Sendable {
             throw StringError("xtool.yml (v2): 'host.sources' must include at least one Swift or Objective-C/C source file.")
         }
 
+        if let lto = host.lto {
+            guard ["thin", "full", "none"].contains(lto.lowercased()) else {
+                throw StringError("xtool.yml (v2): 'host.lto' must be 'thin', 'full', or 'none' (got '\(lto)').")
+            }
+        }
         try validateFrameworks(base.frameworks ?? [])
         for mapping in base.resourceMappings ?? [] {
             _ = try BundleAssembler.validateRelativeDestination(mapping.destination)
@@ -497,7 +518,8 @@ public struct PackSchema: Sendable {
     private static let allowedTopLevelKeys: Set<String> = [
         "version", "orgID", "bundleID", "product", "infoPath", "entitlementsPath",
         "iconPath", "resources", "extensions", "skipLSP", "host", "frameworks",
-        "resourceMappings",
+        "xcframeworkDir", "xcframeworkDirs", "xcframeworks", "packageSwiftPath",
+        "resolveBinaryTargets", "resourceMappings",
     ]
 
     private static let allowedHostKeys: Set<String> = [
@@ -506,7 +528,7 @@ public struct PackSchema: Sendable {
         "processedResourcesDirectory", "bridgingHeader", "prefixHeader", "infoPath",
         "xcodegenSpecPath", "xcodegenTarget", "infoDefaults", "infoOverrides",
         "entitlementsPath", "entitlementsOverrides", "simulatorEntitlementsOverrides",
-        "deploymentTarget", "marketingVersion", "buildVersion", "emitDSYM",
+        "deploymentTarget", "marketingVersion", "buildVersion", "emitDSYM", "lto",
         "swiftLanguageMode", "swiftDefines", "debugSwiftDefines", "releaseSwiftDefines",
         "linkedFrameworks", "linkedLibraries", "headerSearchPaths", "extraObjCFlags",
         "extraSwiftFlags", "extraLinkerFlags",

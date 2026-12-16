@@ -55,7 +55,8 @@ public struct SwiftExportArtifacts: Sendable, Codable, Equatable {
     }
 }
 
-/// Materialized framework input produced by Gradle or supplied as a prebuilt artifact.
+/// Materialized framework input produced by Gradle or supplied as a prebuilt artifact
+/// (`.framework`, `.xcframework` static/dynamic framework or static `.a` library, or Swift Export).
 public struct StagedFramework: Sendable, Codable, Equatable {
     public let name: String
     public let frameworkURL: URL
@@ -63,6 +64,15 @@ public struct StagedFramework: Sendable, Codable, Equatable {
     public let linkage: DetectedFrameworkLinkage
     public let composeResourcesURL: URL?
     public let swiftExport: SwiftExportArtifacts?
+    public let staticLibraryURL: URL?
+    public let headerSearchPaths: [URL]
+    public let moduleMapPaths: [URL]
+    public let autolinkFrameworks: [String]
+    public let autolinkLibraries: [String]
+    public let requiresObjCLinkFlag: Bool
+    public let forceLoadArchiveURL: URL?
+    public let containsBitcode: Bool
+    public let autoStagedResources: [BundleResourceCopy]
 
     public init(
         name: String,
@@ -70,7 +80,16 @@ public struct StagedFramework: Sendable, Codable, Equatable {
         bundleID: String,
         linkage: DetectedFrameworkLinkage,
         composeResourcesURL: URL? = nil,
-        swiftExport: SwiftExportArtifacts? = nil
+        swiftExport: SwiftExportArtifacts? = nil,
+        staticLibraryURL: URL? = nil,
+        headerSearchPaths: [URL] = [],
+        moduleMapPaths: [URL] = [],
+        autolinkFrameworks: [String] = [],
+        autolinkLibraries: [String] = [],
+        requiresObjCLinkFlag: Bool = false,
+        forceLoadArchiveURL: URL? = nil,
+        containsBitcode: Bool = false,
+        autoStagedResources: [BundleResourceCopy] = []
     ) {
         self.name = name
         self.frameworkURL = frameworkURL
@@ -78,6 +97,15 @@ public struct StagedFramework: Sendable, Codable, Equatable {
         self.linkage = linkage
         self.composeResourcesURL = composeResourcesURL
         self.swiftExport = swiftExport
+        self.staticLibraryURL = staticLibraryURL
+        self.headerSearchPaths = headerSearchPaths
+        self.moduleMapPaths = moduleMapPaths
+        self.autolinkFrameworks = autolinkFrameworks
+        self.autolinkLibraries = autolinkLibraries
+        self.requiresObjCLinkFlag = requiresObjCLinkFlag
+        self.forceLoadArchiveURL = forceLoadArchiveURL
+        self.containsBitcode = containsBitcode
+        self.autoStagedResources = autoStagedResources
     }
 }
 

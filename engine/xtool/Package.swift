@@ -252,6 +252,7 @@ let package = Package(
             dependencies: [
                 "XUtils",
                 "XcodeProjects",
+                .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Superutils", package: "xtool-core"),
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "XcodeProjectFormat", package: "xcode-project-format"),

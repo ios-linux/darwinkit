@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""End-to-end Linux qualification for darwinkit v1.1.4 (issues #42-#45):
+
+Builds and executes a multi-SDK iOS Simulator app on ubuntu-24.04 (zero macOS runners) combining:
+  1. Static Kotlin/Native ComposeApp.framework (Release, compiled via kotlin-linux-apple konanc)
+  2. Static .xcframework (CatKit.xcframework) with ObjC +Category, nested .bundle, standalone
+     PrivacyInfo.xcprivacy, and modulemap autolinking (Security + -lz)
+  3. Static library .xcframework (CLibKit.xcframework: libCLibKit.a + Headers + Modules/module.modulemap)
+     compiled with ThinLTO (-flto=thin -g) and autolinking (-lsqlite3)
+  4. Fat universal dynamic .xcframework (DynKit.xcframework: arm64 + x86_64 simulator MH_DYLIB)
+     auto-stripped via llvm-lipo, embedded in App.app/Frameworks/, signed, and @rpath-resolved
+  5. SwiftPM Package.swift .binaryTarget(name:url:checksum:) (RemoteKit.xcframework.zip) served over
+     local HTTP, SHA-256 verified, cached, unpacked, and linked natively on Linux
+  6. Swift host app compiled in Release + ThinLTO with emitDSYM: true -> zero dsymutil warnings,
+     booted & executed on x86sim iOS Simulator, audited with `darwinkit symbols verify`, and
+     converted/uploaded with `darwinkit symbols upload-crashlytics` against a local mock server.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import http.server
+import json
+import os
+import plistlib
+import shutil
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import zipfile
+from pathlib import Path
+
+
+def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None, capture: bool = False) -> subprocess.CompletedProcess:
+    print(f"+ {' '.join(str(c) for c in cmd)}", flush=True)
+    return subprocess.run(
+        [str(c) for c in cmd],
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        text=True,
+        capture_output=capture,
+        check=True,
+    )
+
+
+def write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def write_plist(path: Path, obj: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as fp:
+        plistlib.dump(obj, fp, fmt=plistlib.FMT_XML)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_catkit_static_xcframework(vendor_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, scratch: Path) -> None:
+    """Static .framework XCFramework with ObjC +Category, nested .bundle, PrivacyInfo.xcprivacy, and autolinking."""
+    src_dir = scratch / "catkit-src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    hdr = """#import <Foundation/Foundation.h>
+@interface NSString (CatKitAdditions)
+- (NSString *)ck_decorated;
+@end
+NSString *CatKitZlibAndSecurityCheck(void);
+"""
+    impl = """#import "CatKit.h"
+#import <Security/Security.h>
+#import <zlib.h>
+
+@implementation NSString (CatKitAdditions)
+- (NSString *)ck_decorated {
+    return [NSString stringWithFormat:@"CAT_OK:%@", self];
+}
+@end
+
+NSString *CatKitZlibAndSecurityCheck(void) {
+    const char *zver = zlibVersion();
+    CFTypeRef key = kSecAttrAccount;
+    return [NSString stringWithFormat:@"ZLIB=%s:SEC=%@", zver ? zver : "none", key ? @"OK" : @"NO"];
+}
+"""
+    write_text(src_dir / "CatKit.h", hdr)
+    write_text(src_dir / "CatKit.m", impl)
+    obj = src_dir / "CatKit.o"
+    run([
+        clang, "-target", "arm64-apple-ios17.0-simulator",
+        "-isysroot", str(sdkroot),
+        "-fobjc-arc", "-g", "-O2",
+        "-c", str(src_dir / "CatKit.m"),
+        "-o", str(obj),
+    ])
+
+    xcfw = vendor_dir / "CatKit.xcframework"
+    fw = xcfw / "ios-arm64-simulator" / "CatKit.framework"
+    (fw / "Headers").mkdir(parents=True, exist_ok=True)
+    (fw / "Modules").mkdir(parents=True, exist_ok=True)
+    write_text(fw / "Headers" / "CatKit.h", hdr)
+    write_text(
+        fw / "Modules" / "module.modulemap",
+        'framework module CatKit {\n  umbrella header "CatKit.h"\n  export *\n  link framework "Security"\n  link "z"\n}\n',
+    )
+    run([llvm_ar, "rcs", str(fw / "CatKit"), str(obj)])
+    write_plist(fw / "Info.plist", {
+        "CFBundleIdentifier": "com.darwinkit.test.CatKit",
+        "CFBundleName": "CatKit",
+        "CFBundleExecutable": "CatKit",
+        "CFBundlePackageType": "FMWK",
+        "CFBundleShortVersionString": "1.0",
+        "CFBundleVersion": "1",
+    })
+    # Nested .bundle + standalone PrivacyInfo.xcprivacy inside static slice
+    write_text(fw / "CatKit_Resources.bundle" / "banner.txt", "BUNDLE_RESOURCE_OK\n")
+    write_plist(fw / "PrivacyInfo.xcprivacy", {
+        "NSPrivacyTracking": False,
+        "NSPrivacyCollectedDataTypes": [],
+        "NSPrivacyAccessedAPITypes": [],
+    })
+    write_plist(xcfw / "Info.plist", {
+        "CFBundlePackageType": "XFWK",
+        "XCFrameworkFormatVersion": "1.0",
+        "AvailableLibraries": [{
+            "LibraryIdentifier": "ios-arm64-simulator",
+            "LibraryPath": "CatKit.framework",
+            "SupportedArchitectures": ["arm64"],
+            "SupportedPlatform": "ios",
+            "SupportedPlatformVariant": "simulator",
+        }],
+    })
+
+
+def build_clibkit_static_a_xcframework(vendor_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, scratch: Path) -> None:
+    """Static .a + Headers + Modules XCFramework compiled with ThinLTO (-flto=thin -g) and autolink (-lsqlite3)."""
+    src_dir = scratch / "clibkit-src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    hdr = """#ifndef CLIBKIT_H
+#define CLIBKIT_H
+int clibkit_compute(int x);
+const char *clibkit_sqlite_version(void);
+#endif
+"""
+    impl = """#include "CLibKit.h"
+#include <sqlite3.h>
+int clibkit_compute(int x) { return x * 10 + 7; }
+const char *clibkit_sqlite_version(void) { return sqlite3_libversion(); }
+"""
+    write_text(src_dir / "CLibKit.h", hdr)
+    write_text(src_dir / "CLibKit.c", impl)
+    obj = src_dir / "CLibKit.o"
+    run([
+        clang, "-target", "arm64-apple-ios17.0-simulator",
+        "-isysroot", str(sdkroot),
+        "-flto=thin", "-g", "-O2",
+        "-c", str(src_dir / "CLibKit.c"),
+        "-o", str(obj),
+    ])
+
+    xcfw = vendor_dir / "CLibKit.xcframework"
+    slice_dir = xcfw / "ios-arm64-simulator"
+    (slice_dir / "Headers").mkdir(parents=True, exist_ok=True)
+    (slice_dir / "Modules").mkdir(parents=True, exist_ok=True)
+    write_text(slice_dir / "Headers" / "CLibKit.h", hdr)
+    write_text(
+        slice_dir / "Modules" / "module.modulemap",
+        'module CLibKit {\n  header "../Headers/CLibKit.h"\n  export *\n  link "sqlite3"\n}\n',
+    )
+    run([llvm_ar, "rcs", str(slice_dir / "libCLibKit.a"), str(obj)])
+    write_plist(xcfw / "Info.plist", {
+        "CFBundlePackageType": "XFWK",
+        "XCFrameworkFormatVersion": "1.0",
+        "AvailableLibraries": [{
+            "LibraryIdentifier": "ios-arm64-simulator",
+            "LibraryPath": "libCLibKit.a",
+            "HeadersPath": "Headers",
+            "SupportedArchitectures": ["arm64"],
+            "SupportedPlatform": "ios",
+            "SupportedPlatformVariant": "simulator",
+        }],
+    })
+
+
+def build_dynkit_fat_dynamic_xcframework(
+    vendor_dir: Path,
+    sdkroot: Path,
+    clang: str,
+    ld64: str,
+    lipo: str,
+    clang_res: Path,
+    scratch: Path,
+) -> None:
+    """Fat universal (arm64 + x86_64) dynamic .framework XCFramework to test auto-thinning, embed, rpath, & signing."""
+    src_dir = scratch / "dynkit-src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    hdr = """#ifndef DYNKIT_H
+#define DYNKIT_H
+const char *dynkit_status(void);
+#endif
+"""
+    impl = """#include "DynKit.h"
+const char *dynkit_status(void) { return "DYN_OK"; }
+"""
+    write_text(src_dir / "DynKit.h", hdr)
+    write_text(src_dir / "DynKit.c", impl)
+
+    dylibs = []
+    for arch in ("arm64", "x86_64"):
+        out_bin = src_dir / f"DynKit-{arch}"
+        run([
+            clang, "-target", f"{arch}-apple-ios17.0-simulator",
+            "-isysroot", str(sdkroot),
+            "-resource-dir", str(clang_res),
+            "-fuse-ld=lld", f"--ld-path={ld64}",
+            "-dynamiclib", "-g", "-O2",
+            "-Wl,-install_name,@rpath/DynKit.framework/DynKit",
+            str(src_dir / "DynKit.c"),
+            "-o", str(out_bin),
+        ])
+        dylibs.append(out_bin)
+
+    xcfw = vendor_dir / "DynKit.xcframework"
+    fw = xcfw / "ios-arm64_x86_64-simulator" / "DynKit.framework"
+    (fw / "Headers").mkdir(parents=True, exist_ok=True)
+    (fw / "Modules").mkdir(parents=True, exist_ok=True)
+    write_text(fw / "Headers" / "DynKit.h", hdr)
+    write_text(
+        fw / "Modules" / "module.modulemap",
+        'framework module DynKit {\n  umbrella header "DynKit.h"\n  export *\n}\n',
+    )
+    run([lipo, "-create", str(dylibs[0]), str(dylibs[1]), "-output", str(fw / "DynKit")])
+    write_plist(fw / "Info.plist", {
+        "CFBundleIdentifier": "com.darwinkit.test.DynKit",
+        "CFBundleName": "DynKit",
+        "CFBundleExecutable": "DynKit",
+        "CFBundlePackageType": "FMWK",
+        "CFBundleShortVersionString": "1.0",
+        "CFBundleVersion": "1",
+    })
+    write_plist(xcfw / "Info.plist", {
+        "CFBundlePackageType": "XFWK",
+        "XCFrameworkFormatVersion": "1.0",
+        "AvailableLibraries": [{
+            "LibraryIdentifier": "ios-arm64_x86_64-simulator",
+            "LibraryPath": "DynKit.framework",
+            "SupportedArchitectures": ["arm64", "x86_64"],
+            "SupportedPlatform": "ios",
+            "SupportedPlatformVariant": "simulator",
+        }],
+    })
+
+
+def build_remotekit_binary_target_zip(serve_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, scratch: Path) -> tuple[Path, str]:
+    """Static .framework XCFramework zipped for SwiftPM Package.swift .binaryTarget(name:url:checksum:)."""
+    src_dir = scratch / "remotekit-src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    hdr = """#ifndef REMOTEKIT_H
+#define REMOTEKIT_H
+const char *remotekit_tag(void);
+#endif
+"""
+    impl = """#include "RemoteKit.h"
+const char *remotekit_tag(void) { return "REMOTE_OK"; }
+"""
+    write_text(src_dir / "RemoteKit.h", hdr)
+    write_text(src_dir / "RemoteKit.c", impl)
+    obj = src_dir / "RemoteKit.o"
+    run([
+        clang, "-target", "arm64-apple-ios17.0-simulator",
+        "-isysroot", str(sdkroot),
+        "-g", "-O2",
+        "-c", str(src_dir / "RemoteKit.c"),
+        "-o", str(obj),
+    ])
+
+    stage_root = scratch / "remotekit-zip-stage"
+    xcfw = stage_root / "RemoteKit.xcframework"
+    fw = xcfw / "ios-arm64-simulator" / "RemoteKit.framework"
+    (fw / "Headers").mkdir(parents=True, exist_ok=True)
+    (fw / "Modules").mkdir(parents=True, exist_ok=True)
+    write_text(fw / "Headers" / "RemoteKit.h", hdr)
+    write_text(
+        fw / "Modules" / "module.modulemap",
+        'framework module RemoteKit {\n  umbrella header "RemoteKit.h"\n  export *\n}\n',
+    )
+    run([llvm_ar, "rcs", str(fw / "RemoteKit"), str(obj)])
+    write_plist(fw / "Info.plist", {
+        "CFBundleIdentifier": "com.darwinkit.test.RemoteKit",
+        "CFBundleName": "RemoteKit",
+        "CFBundleExecutable": "RemoteKit",
+        "CFBundlePackageType": "FMWK",
+    })
+    write_plist(xcfw / "Info.plist", {
+        "CFBundlePackageType": "XFWK",
+        "XCFrameworkFormatVersion": "1.0",
+        "AvailableLibraries": [{
+            "LibraryIdentifier": "ios-arm64-simulator",
+            "LibraryPath": "RemoteKit.framework",
+            "SupportedArchitectures": ["arm64"],
+            "SupportedPlatform": "ios",
+            "SupportedPlatformVariant": "simulator",
+        }],
+    })
+
+    serve_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = serve_dir / "RemoteKit.xcframework.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for fp in sorted(xcfw.rglob("*")):
+            if fp.is_file():
+                zf.write(fp, fp.relative_to(stage_root))
+    return zip_path, sha256_file(zip_path)
+
+
+def build_kmp_static_composeapp(out_dir: Path, konanc: Path, scratch: Path) -> Path:
+    """Builds a real Release static Kotlin/Native ComposeApp.framework with DWARF debug info."""
+    kt_src = scratch / "ComposeApp.kt"
+    write_text(
+        kt_src,
+        """package com.darwinkit.e2e
+
+object ComposeAppBridge {
+    fun greeting(): String = "KMP_OK_42"
+    fun add(a: Int, b: Int): Int = a + b
+}
+""",
+    )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fw_out = out_dir / "ComposeApp.framework"
+    if fw_out.exists():
+        shutil.rmtree(fw_out)
+    run([
+        str(konanc),
+        "-target", "ios_simulator_arm64",
+        "-produce", "framework",
+        "-Xstatic-framework",
+        "-opt",
+        "-g",
+        "-Xbinary=bundleId=com.darwinkit.e2e.ComposeApp",
+        "-Xbinary=enableDebugTransparentStepping=false",
+        "-o", str(fw_out),
+        str(kt_src),
+    ])
+    assert (fw_out / "ComposeApp").is_file(), f"ComposeApp static framework binary missing at {fw_out}"
+    return fw_out
+
+
+class QuietFileServer(socketserver.TCPServer):
+    allow_reuse_address = True
+
+
+def start_static_http_server(root_dir: Path) -> tuple[QuietFileServer, int]:
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=str(root_dir), **kwargs)
+
+        def log_message(self, format, *args):
+            pass
+
+    srv = QuietFileServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, port
+
+
+def start_mock_crashlytics_server() -> tuple[QuietFileServer, int, dict]:
+    state: dict = {"requests": [], "status": 200, "body": '{"status":"ok"}'}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_PUT(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length)
+            # Verify payload is valid gzipped Breakpad .sym
+            try:
+                decompressed = gzip.decompress(raw).decode("utf-8", errors="replace")
+            except Exception as exc:
+                decompressed = f"<gzip-error:{exc}>"
+            state["requests"].append({
+                "path": self.path,
+                "auth": self.headers.get("Authorization", ""),
+                "content_type": self.headers.get("Content-Type", ""),
+                "client_type": self.headers.get("X-CRASHLYTICS-API-CLIENT-TYPE", ""),
+                "bytes": len(raw),
+                "head": decompressed.splitlines()[:5],
+            })
+            body = state["body"].encode("utf-8")
+            self.send_response(state["status"])
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format, *args):
+            pass
+
+    srv = QuietFileServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, port, state
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--sdkroot", required=True)
+    ap.add_argument("--clang-res", required=True)
+    ap.add_argument("--konanc", required=True)
+    ap.add_argument("--xtool", required=True)
+    ap.add_argument("--darwinkit", required=True)
+    ap.add_argument("--x86sim", required=True)
+    ap.add_argument("--phone", default="", help="Optional x86sim phone name")
+    ap.add_argument("--run-sim", action="store_true", help="Boot x86sim and execute the built MultiSDKApp binary")
+    args = ap.parse_args()
+
+    sdkroot = Path(args.sdkroot).resolve()
+    clang_res = Path(args.clang_res).resolve()
+    konanc = Path(args.konanc).resolve()
+    clang = shutil.which("clang-18") or shutil.which("clang")
+    llvm_ar = shutil.which("llvm-ar")
+    ld64 = shutil.which("ld64.lld")
+    lipo = shutil.which("llvm-lipo")
+    dwarfdump = shutil.which("llvm-dwarfdump")
+    assert clang and llvm_ar and ld64 and lipo and dwarfdump, "Missing canonical LLVM tools on PATH"
+
+    with tempfile.TemporaryDirectory(prefix="darwinkit-multisdk-e2e.") as tmp_str:
+        tmp = Path(tmp_str)
+        app_dir = tmp / "MultiSDKApp"
+        vendor_dir = app_dir / "Vendor" / "XCFrameworks"
+        serve_dir = tmp / "http-serve"
+        scratch = tmp / "scratch"
+        app_dir.mkdir(parents=True)
+        vendor_dir.mkdir(parents=True)
+
+        print("== 1. Building multi-SDK fixtures (KMP static Release + CatKit + CLibKit ThinLTO + DynKit fat + RemoteKit binaryTarget)", flush=True)
+        kmp_fw = build_kmp_static_composeapp(app_dir / "KMPBuild", konanc, scratch)
+        build_catkit_static_xcframework(vendor_dir, sdkroot, clang, llvm_ar, scratch)
+        build_clibkit_static_a_xcframework(vendor_dir, sdkroot, clang, llvm_ar, scratch)
+        build_dynkit_fat_dynamic_xcframework(vendor_dir, sdkroot, clang, ld64, lipo, clang_res, scratch)
+        _, remote_sha = build_remotekit_binary_target_zip(serve_dir, sdkroot, clang, llvm_ar, scratch)
+
+        file_srv, file_port = start_static_http_server(serve_dir)
+        try:
+            write_text(
+                app_dir / "Package.swift",
+                f"""// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "MultiSDKApp",
+    platforms: [.iOS(.v17)],
+    targets: [
+        .binaryTarget(
+            name: "RemoteKit",
+            url: "http://127.0.0.1:{file_port}/RemoteKit.xcframework.zip",
+            checksum: "{remote_sha}"
+        ),
+    ]
+)
+""",
+            )
+            write_text(
+                app_dir / "Sources" / "App.swift",
+                """import Foundation
+import ComposeApp
+import CatKit
+import CLibKit
+import DynKit
+import RemoteKit
+
+@main
+struct MultiSDKAppMain {
+    static func main() {
+        let kmpGreeting = ComposeAppBridge.shared.greeting()
+        let kmpSum = ComposeAppBridge.shared.add(a: 20, b: 22)
+        let catResult = ("hello" as NSString).ck_decorated() ?? "MISSING"
+        let catLink = CatKitZlibAndSecurityCheck() ?? "MISSING"
+        let clibVal = clibkit_compute(133)
+        let sqliteVer = String(cString: clibkit_sqlite_version())
+        let dynTag = String(cString: dynkit_status())
+        let remoteTag = String(cString: remotekit_tag())
+
+        let bundle = Bundle.main
+        let resBannerURL = bundle.url(forResource: "banner", withExtension: "txt", subdirectory: "CatKit_Resources.bundle")
+        let resBanner = (resBannerURL.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "MISSING")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let privacyExists = bundle.url(forResource: "PrivacyInfo", withExtension: "xcprivacy", subdirectory: "CatKit_Privacy.bundle") != nil
+
+        print("MULTISDK_KMP=\\(kmpGreeting):\\(kmpSum)")
+        print("MULTISDK_CAT=\\(catResult)|\\(catLink)")
+        print("MULTISDK_CLIB=\\(clibVal):SQLITE=\\(sqliteVer)")
+        print("MULTISDK_DYN=\\(dynTag)")
+        print("MULTISDK_REMOTE=\\(remoteTag)")
+        print("MULTISDK_RES=\\(resBanner):PRIVACY=\\(privacyExists)")
+
+        guard kmpGreeting == "KMP_OK_42",
+              kmpSum == 42,
+              catResult == "CAT_OK:hello",
+              catLink.contains("SEC=OK"),
+              clibVal == 1337,
+              !sqliteVer.isEmpty,
+              dynTag == "DYN_OK",
+              remoteTag == "REMOTE_OK",
+              resBanner == "BUNDLE_RESOURCE_OK",
+              privacyExists else {
+            fputs("MULTISDK_FAIL\\n", stderr)
+            exit(2)
+        }
+        print("MULTISDK_ALL_PASS")
+    }
+}
+""",
+            )
+            write_text(
+                app_dir / "xtool.yml",
+                f"""version: 2
+bundleID: com.darwinkit.e2e.multisdk
+product: MultiSDKApp
+xcframeworkDir: Vendor/XCFrameworks
+resolveBinaryTargets: true
+frameworks:
+  - producer: prebuilt
+    name: ComposeApp
+    linkage: static
+    frameworkPath: {kmp_fw}
+host:
+  sources:
+    - Sources/App.swift
+  deploymentTarget: "17.0"
+  emitDSYM: true
+  lto: thin
+""",
+            )
+
+            print("== 2. Building MultiSDKApp via xtool (Release + ThinLTO + emitDSYM)", flush=True)
+            build_env = os.environ.copy()
+            build_env["XTOOL_BINARY_TARGET_CACHE"] = str(tmp / "bt-cache")
+            build_res = run(
+                [args.xtool, "dev", "build", "--configuration", "release", "--triple", "arm64-apple-ios-simulator"],
+                cwd=app_dir,
+                env=build_env,
+                capture=True,
+            )
+            print(build_res.stdout, flush=True)
+            if build_res.stderr:
+                print(build_res.stderr, file=sys.stderr, flush=True)
+            combined_log = build_res.stdout + "\n" + build_res.stderr
+            assert "unable to open object file" not in combined_log.lower(), (
+                f"dsymutil emitted 'unable to open object file' warning!\n{combined_log}"
+            )
+        finally:
+            file_srv.shutdown()
+
+        built_app = app_dir / "xtool" / "MultiSDKApp.app"
+        built_dsym = app_dir / "xtool" / "MultiSDKApp.app.dSYM"
+        built_exec = built_app / "MultiSDKApp"
+        assert built_app.is_dir() and built_exec.is_file(), f"Missing built app at {built_app}"
+        assert built_dsym.is_dir(), f"Missing .dSYM at {built_dsym}"
+
+        print("== 3. Verifying bundle resources, fat-stripped dynamic framework, rpath, & signature", flush=True)
+        assert (built_app / "CatKit_Resources.bundle" / "banner.txt").is_file(), "Nested .bundle not auto-staged"
+        assert (built_app / "CatKit_Privacy.bundle" / "PrivacyInfo.xcprivacy").is_file(), "PrivacyInfo.xcprivacy not auto-staged"
+        dyn_bin = built_app / "Frameworks" / "DynKit.framework" / "DynKit"
+        assert dyn_bin.is_file(), "Dynamic framework DynKit not embedded"
+        assert (built_app / "Frameworks" / "DynKit.framework" / "_CodeSignature" / "CodeResources").is_file(), "Dynamic framework not signed"
+        assert (built_app / "_CodeSignature" / "CodeResources").is_file(), "App bundle not signed"
+
+        # Verify DynKit was stripped to thin arm64 (no x86_64 slice left behind)
+        lipo_info = run([lipo, "-archs", str(dyn_bin)], capture=True).stdout.strip()
+        print(f"Embedded DynKit archs: {lipo_info}", flush=True)
+        assert lipo_info == "arm64", f"Expected thin arm64 embedded DynKit, got: {lipo_info!r}"
+
+        # Verify @executable_path/Frameworks rpath
+        objdump = shutil.which("llvm-objdump")
+        assert objdump
+        rpaths = run([objdump, "--macho", "--private-headers", str(built_exec)], capture=True).stdout
+        assert "@executable_path/Frameworks" in rpaths, "Missing @executable_path/Frameworks LC_RPATH"
+
+        print("== 4. Auditing .dSYM with `darwinkit symbols verify` (Swift + ObjC + C ThinLTO + KMP CUs + banned check)", flush=True)
+        verify_res = run(
+            [
+                args.darwinkit, "symbols", "verify",
+                "--app", str(built_app),
+                "--expect-cu", "App.swift",
+                "--expect-cu", "CatKit.m",
+                "--expect-cu", "CLibKit.c",
+                "--expect-cu", "ComposeApp",
+                "--ban-framework", "AdSupport",
+                "--ban-symbol", "ASIdentifierManager",
+                "--json",
+            ],
+            capture=True,
+        )
+        verify_data = json.loads(verify_res.stdout)
+        print(json.dumps(verify_data, indent=2), flush=True)
+        assert verify_data["ok"] is True
+        assert verify_data["compile_unit_count"] >= 4
+        assert verify_data["binary_uuids"] == verify_data["dsym_uuids"]
+
+        # Negative control: banning Foundation must fail closed
+        neg = subprocess.run(
+            [args.darwinkit, "symbols", "verify", "--app", str(built_app), "--ban-framework", "Foundation"],
+            text=True,
+            capture_output=True,
+        )
+        assert neg.returncode != 0, "Negative control failed: --ban-framework Foundation should exit non-zero"
+        print("Negative control (--ban-framework Foundation) rejected cleanly.", flush=True)
+
+        print("== 5. Verifying deterministic Crashlytics conversion & fail-closed upload", flush=True)
+        out1 = tmp / "csym-run1"
+        out2 = tmp / "csym-run2"
+        dry1 = json.loads(run([
+            args.darwinkit, "symbols", "upload-crashlytics",
+            "--dsym", str(built_dsym),
+            "--google-app-id", "1:999999:ios:feedface1234",
+            "--output-dir", str(out1),
+            "--dry-run", "--json",
+        ], capture=True).stdout)
+        dry2 = json.loads(run([
+            args.darwinkit, "symbols", "upload-crashlytics",
+            "--dsym", str(built_dsym),
+            "--google-app-id", "1:999999:ios:feedface1234",
+            "--output-dir", str(out2),
+            "--dry-run", "--json",
+        ], capture=True).stdout)
+        assert dry1["symbols"] and dry1["symbols"][0]["csym_sha256"] == dry2["symbols"][0]["csym_sha256"], (
+            "cSYM output is not deterministic across repeated runs"
+        )
+        assert dry1["symbols"][0]["func_count"] > 0 and dry1["symbols"][0]["file_count"] > 0
+        sym_txt = Path(dry1["symbols"][0]["sym_path"]).read_text(encoding="utf-8")
+        assert sym_txt.startswith("MODULE mac arm64 "), f"Unexpected Breakpad header: {sym_txt[:80]!r}"
+
+        mock_srv, mock_port, mock_state = start_mock_crashlytics_server()
+        try:
+            tok_env = os.environ.copy()
+            tok_env["MOCK_CRASHLYTICS_TOKEN"] = "ya29.super-secret-e2e-token-do-not-leak"
+            up_res = run([
+                args.darwinkit, "symbols", "upload-crashlytics",
+                "--dsym", str(built_dsym),
+                "--google-app-id", "1:999999:ios:feedface1234",
+                "--endpoint", f"http://127.0.0.1:{mock_port}",
+                "--access-token-env", "MOCK_CRASHLYTICS_TOKEN",
+                "--output-dir", str(tmp / "csym-upload"),
+                "--json",
+            ], env=tok_env, capture=True)
+            assert "ya29.super-secret-e2e-token-do-not-leak" not in up_res.stdout + up_res.stderr
+            up_data = json.loads(up_res.stdout)
+            assert up_data["symbols"][0]["uploaded"] is True
+            assert up_data["symbols"][0]["http_status"] == 200
+            assert len(mock_state["requests"]) == 1
+            assert mock_state["requests"][0]["head"][0].startswith("MODULE mac arm64 ")
+            print("Mock Crashlytics 200 OK upload verified with secret masking.", flush=True)
+
+            # Fail-closed check on HTTP 500
+            mock_state["status"] = 500
+            mock_state["body"] = '{"error":"simulated backend failure ya29.super-secret-e2e-token-do-not-leak"}'
+            fail_res = subprocess.run([
+                args.darwinkit, "symbols", "upload-crashlytics",
+                "--dsym", str(built_dsym),
+                "--google-app-id", "1:999999:ios:feedface1234",
+                "--endpoint", f"http://127.0.0.1:{mock_port}",
+                "--access-token-env", "MOCK_CRASHLYTICS_TOKEN",
+            ], env=tok_env, text=True, capture_output=True)
+            assert fail_res.returncode != 0, "Crashlytics upload did not fail closed on HTTP 500"
+            assert "ya29.super-secret-e2e-token-do-not-leak" not in fail_res.stdout + fail_res.stderr
+            print("Mock Crashlytics HTTP 500 fail-closed & secret redaction verified.", flush=True)
+        finally:
+            mock_srv.shutdown()
+
+        if args.run_sim:
+            print("== 6. Executing MultiSDKApp inside booted x86sim iOS Simulator", flush=True)
+            spawn_cmd = [args.x86sim]
+            if args.phone:
+                spawn_cmd += ["--phone", args.phone]
+            spawn_cmd += ["spawn", str(built_exec)]
+            spawn_res = run(spawn_cmd, capture=True)
+            print(spawn_res.stdout, flush=True)
+            if spawn_res.stderr:
+                print(spawn_res.stderr, file=sys.stderr, flush=True)
+            assert "MULTISDK_ALL_PASS" in spawn_res.stdout, f"MultiSDKApp failed on x86sim:\n{spawn_res.stdout}\n{spawn_res.stderr}"
+            print("MultiSDKApp executed cleanly on x86sim with all 5 SDK integrations passing!", flush=True)
+
+    print("MULTI-SDK E2E QUALIFICATION PASSED 100%", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

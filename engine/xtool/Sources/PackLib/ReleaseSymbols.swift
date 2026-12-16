@@ -48,13 +48,20 @@ package enum ReleaseSymbols {
         try manager.createDirectory(at: work, withIntermediateDirectories: false)
         defer { try? manager.removeItem(at: work) }
         let staged = work.appendingPathComponent(output.lastPathComponent)
-        try await Subprocess.run(
+        let res = try await Subprocess.run(
             .path(.init(tool.path)),
-            arguments: [executable.path, "-o", staged.path],
+            arguments: [executable.standardizedFileURL.path, "-o", staged.standardizedFileURL.path],
             environment: HostToolEnvironment.child(),
-            output: .currentStandardOutput,
-            error: .currentStandardError
-        ).checkSuccess()
+            output: .string(limit: 4 * 1024 * 1024),
+            error: .string(limit: 4 * 1024 * 1024)
+        )
+        if let out = res.standardOutput, !out.isEmpty {
+            FileHandle.standardOutput.write(Data(out.utf8))
+        }
+        if let err = res.standardError, !err.isEmpty {
+            FileHandle.standardError.write(Data(err.utf8))
+        }
+        try res.checkSuccess()
         let dwarf = staged.appendingPathComponent("Contents/Resources/DWARF").appendingPathComponent(executable.lastPathComponent)
         try MachOUUID.verify(executable: MachOUUID.read(from: executable), symbols: MachOUUID.read(from: dwarf))
         if manager.fileExists(atPath: output.path) { try manager.removeItem(at: output) }

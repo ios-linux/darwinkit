@@ -50,11 +50,11 @@ sudo chown -R 1000:1000 "$ROOTFS/var/lib/darwinkit" "$ROOTFS/home/darwinkit"
 sudo chown -R 1000:1000 "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim"
 sudo chmod -R u-s,g-s,a+rX "$ROOTFS/opt/darwinkit" "$ROOTFS/opt/x86sim" 2>/dev/null || true
 
-# Ensure unversioned LLVM tool symlinks (Ubuntu 24.04 `llvm` ships /usr/lib/llvm-18/bin/llvm-lipo without /usr/bin/llvm-lipo).
+# Ensure unversioned LLVM cross & DWARF/symbol tool symlinks (darwinkit#43).
 sudo chroot "$ROOTFS" /bin/bash -c '
   set -euo pipefail
   llvm_bin=$(ls -d /usr/lib/llvm-*/bin 2>/dev/null | sort -V | tail -n 1 || true)
-  for tool in llvm-lipo ld64.lld lld clang; do
+  for tool in llvm-lipo ld64.lld lld clang llvm-ar llvm-ranlib dsymutil llvm-dwarfdump llvm-nm llvm-objdump llvm-strip; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       if [[ -n "$llvm_bin" && -x "$llvm_bin/$tool" ]]; then
         ln -sfn "$llvm_bin/$tool" "/usr/local/bin/$tool"
@@ -62,6 +62,9 @@ sudo chroot "$ROOTFS" /bin/bash -c '
     fi
     command -v "$tool" >/dev/null 2>&1 || { echo "::error::simrootfs missing required tool: $tool" >&2; exit 1; }
   done
+  ln -sfn "$(command -v llvm-lipo)" /usr/local/bin/lipo
+  ln -sfn "$(command -v dsymutil)" /usr/local/bin/llvm-dsymutil
+  ln -sfn "$(command -v llvm-dwarfdump)" /usr/local/bin/dwarfdump
 '
 
 # Verify Darling / iokitd / x86sim / mtlvk Linux shared-library dependencies are present inside simrootfs

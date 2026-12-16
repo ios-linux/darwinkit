@@ -20,6 +20,7 @@ pub mod dyldcache;
 pub mod exit;
 pub mod macho;
 pub mod safepath;
+pub mod symbols;
 pub mod xip;
 
 #[cfg(unix)]
