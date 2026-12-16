@@ -1811,12 +1811,16 @@ Address            Line   Column File   ISA Discriminator OpIndex Flags
         #[cfg(windows)]
         let failing_tool = tmp_script.as_path();
         #[cfg(not(windows))]
-        let failing_tool = Path::new("/bin/false");
+        let failing_tool = if Path::new("/bin/false").is_file() {
+            Path::new("/bin/false")
+        } else {
+            Path::new("/usr/bin/false")
+        };
 
         let res = generate_breakpad_sym(
-            "DEADBEEF-0000-0000-0000-000000000000",
-            "arm64",
             "App",
+            "arm64",
+            "DEADBEEF-0000-0000-0000-000000000000",
             Path::new("nonexistent.dwarf"),
             failing_tool,
             None,

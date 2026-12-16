@@ -564,6 +564,10 @@ where
             "DSERVER_INLINE"
         } else if is_direct_vkmtl {
             "X86SIM_DIRECT_VKMTL"
+        } else if k.eq_ignore_ascii_case("LP_NUM_THREADS") {
+            "LP_NUM_THREADS"
+        } else if k.eq_ignore_ascii_case("DARWINKIT_FORCE_DIRECT_VKMTL") {
+            "DARWINKIT_FORCE_DIRECT_VKMTL"
         } else {
             k.as_str()
         };

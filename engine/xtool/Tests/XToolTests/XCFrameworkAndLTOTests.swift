@@ -220,8 +220,164 @@ struct XCFrameworkAndLTOTests {
                 symlinks: [(path: "sub/up", target: ".."), (path: "sub/esc", target: "up/..")]
             )
         }
+        #expect(throws: Error.self) {
+            // Dot-segment / double-slash symlink root escape & traversal bypass must be rejected.
+            try BinaryTargetResolver.validateArchiveSymlinks(
+                entries: ["././././a", "a/pwned"],
+                symlinks: [(path: "././././a", target: "../../../../etc")]
+            )
+        }
+        #expect(throws: Error.self) {
+            // Traversal through symlink with leading ./ or // must be rejected.
+            try BinaryTargetResolver.validateArchiveSymlinks(
+                entries: ["a", "./a/evil.txt"],
+                symlinks: [(path: "a", target: "sub")]
+            )
+        }
+        #expect(throws: Error.self) {
+            // Case-insensitive symlink collision / traversal bypass must be rejected.
+            try BinaryTargetResolver.validateArchiveSymlinks(
+                entries: ["A", "a/evil.txt"],
+                symlinks: [(path: "A", target: "sub")]
+            )
+        }
+        #expect(throws: Error.self) {
+            // Duplicate regular file + symlink entry must be rejected.
+            try BinaryTargetResolver.validateArchiveSymlinks(
+                entries: ["a", "a"],
+                symlinks: [(path: "a", target: "sub")]
+            )
+        }
+        #expect(throws: Error.self) {
+            // Ambiguous double " -> " in mode listing must be rejected.
+            try BinaryTargetResolver.validateArchiveModeListing("lrwxrwxrwx  3.0 unx       16 tx defN 26-Dec-16 09:00 Foo -> safe -> ../../etc/passwd\n")
+        }
         #expect(throws: Never.self) {
             try BinaryTargetResolver.validateArchiveEntries("Foo.xcframework/Info.plist\nFoo.xcframework/ios-arm64/Foo.framework/Foo\n")
+        }
+    }
+
+    @Test func extractZipSafelyAllowsMacOSFrameworkSymlinksAndBlocksZipSlip() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("xtool-zip-test-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+
+        func appendLE16(_ d: inout Data, _ v: UInt16) {
+            d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF))
+        }
+        func appendLE32(_ d: inout Data, _ v: UInt32) {
+            d.append(UInt8(v & 0xFF)); d.append(UInt8((v >> 8) & 0xFF))
+            d.append(UInt8((v >> 16) & 0xFF)); d.append(UInt8((v >> 24) & 0xFF))
+        }
+        func crc32(_ data: Data) -> UInt32 {
+            var crc: UInt32 = 0xFFFF_FFFF
+            for b in data {
+                crc ^= UInt32(b)
+                for _ in 0..<8 {
+                    crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB8_8320 : (crc >> 1)
+                }
+            }
+            return ~crc
+        }
+        func makeStoredZip(_ entries: [(name: String, body: Data, unixMode: UInt16)], comment: String = "") -> Data {
+            var out = Data()
+            var cd = Data()
+            for e in entries {
+                let nameData = Data(e.name.utf8)
+                let c = crc32(e.body)
+                let lfhOffset = UInt32(out.count)
+                appendLE32(&out, 0x0403_4B50)
+                appendLE16(&out, 20)
+                appendLE16(&out, 0)
+                appendLE16(&out, 0)
+                appendLE16(&out, 0)
+                appendLE16(&out, 0)
+                appendLE32(&out, c)
+                appendLE32(&out, UInt32(e.body.count))
+                appendLE32(&out, UInt32(e.body.count))
+                appendLE16(&out, UInt16(nameData.count))
+                appendLE16(&out, 0)
+                out.append(nameData)
+                out.append(e.body)
+
+                appendLE32(&cd, 0x0201_4B50)
+                appendLE16(&cd, (3 << 8) | 20) // Unix creator
+                appendLE16(&cd, 20)
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE32(&cd, c)
+                appendLE32(&cd, UInt32(e.body.count))
+                appendLE32(&cd, UInt32(e.body.count))
+                appendLE16(&cd, UInt16(nameData.count))
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE32(&cd, UInt32(e.unixMode) << 16)
+                appendLE32(&cd, lfhOffset)
+                cd.append(nameData)
+            }
+            let cdOffset = UInt32(out.count)
+            out.append(cd)
+            let commentData = Data(comment.utf8)
+            appendLE32(&out, 0x0605_4B50)
+            appendLE16(&out, 0)
+            appendLE16(&out, 0)
+            appendLE16(&out, UInt16(entries.count))
+            appendLE16(&out, UInt16(entries.count))
+            appendLE32(&out, UInt32(cd.count))
+            appendLE32(&out, cdOffset)
+            appendLE16(&out, UInt16(commentData.count))
+            out.append(commentData)
+            return out
+        }
+
+        // 1. Valid multi-platform XCFramework zip with versioned macOS .framework symlinks + archive comment.
+        let goodZip = root.appendingPathComponent("good.xcframework.zip")
+        try makeStoredZip([
+            ("Foo.xcframework/Info.plist", Data("<plist/>".utf8), 0o100644),
+            ("Foo.xcframework/ios-arm64/Foo.framework/Foo", Data("bin".utf8), 0o100755),
+            ("Foo.xcframework/macos-arm64/Foo.framework/Versions/A/Foo", Data("macbin".utf8), 0o100755),
+            ("Foo.xcframework/macos-arm64/Foo.framework/Versions/A/Headers/Foo.h", Data("// h\n".utf8), 0o100644),
+            ("Foo.xcframework/macos-arm64/Foo.framework/Versions/Current", Data("A".utf8), 0o120777),
+            ("Foo.xcframework/macos-arm64/Foo.framework/Headers", Data("Versions/Current/Headers".utf8), 0o120777),
+            ("Foo.xcframework/macos-arm64/Foo.framework/Foo", Data("Versions/Current/Foo".utf8), 0o120777),
+        ], comment: "-rw-r--r-- fake comment line\n").write(to: goodZip)
+        let goodDest = root.appendingPathComponent("good-out", isDirectory: true)
+        try fm.createDirectory(at: goodDest, withIntermediateDirectories: true)
+        try await BinaryTargetResolver.extractZipSafely(archive: goodZip, to: goodDest)
+        #expect(fm.fileExists(atPath: goodDest.appendingPathComponent("Foo.xcframework/ios-arm64/Foo.framework/Foo").path))
+
+        // 2. Malicious dot-prefixed escaping symlink + file write must be blocked BEFORE extraction.
+        let evilZip = root.appendingPathComponent("evil.zip")
+        try makeStoredZip([
+            ("././a", Data("../../etc".utf8), 0o120777),
+            ("a/pwned", Data("x".utf8), 0o100644),
+        ]).write(to: evilZip)
+        let evilDest = root.appendingPathComponent("evil-out", isDirectory: true)
+        try fm.createDirectory(at: evilDest, withIntermediateDirectories: true)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: evilZip, to: evilDest)
+        }
+
+        // 3. Duplicate regular file + symlink entry spoofing must be blocked.
+        let dupZip = root.appendingPathComponent("dup.zip")
+        try makeStoredZip([
+            ("a", Data("safe/".utf8), 0o100644),
+            ("a", Data("/tmp".utf8), 0o120777),
+        ]).write(to: dupZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: dupZip, to: evilDest)
+        }
+
+        // 4. Non-ZIP file renamed to .zip must be blocked.
+        let nonZip = root.appendingPathComponent("fake.zip")
+        try Data("not a zip archive at all! padding bytes here".utf8).write(to: nonZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: nonZip, to: evilDest)
         }
     }
 
