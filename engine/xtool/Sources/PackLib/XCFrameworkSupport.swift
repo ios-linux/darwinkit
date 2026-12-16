@@ -1338,8 +1338,8 @@ public enum BinaryTargetResolver {
         try tarList.checkSuccess()
         let tarEntries = try parseAndValidateArchiveEntries(tarList.standardOutput)
         let cdFoldedSet = Set(try entries.map { try canonicalizeArchivePath($0).lowercased() })
-        guard tarEntries.count == entries.count,
-              try tarEntries.allSatisfy({ cdFoldedSet.contains(try canonicalizeArchivePath($0).lowercased()) }) else {
+        let tarFoldedSet = Set(try tarEntries.map { try canonicalizeArchivePath($0).lowercased() })
+        guard tarEntries.count == entries.count, tarFoldedSet == cdFoldedSet else {
             throw StringError("Refusing zip archive: tar.exe local-header entry list disagrees with Central Directory.")
         }
         try await Subprocess.run(
@@ -1449,35 +1449,62 @@ public enum BinaryTargetResolver {
         guard diskNum == 0 && cdDisk == 0 else {
             throw StringError("Refusing multi-disk zip archive '\(archive.lastPathComponent)'.")
         }
+        let eocdAbs = tailOffset + UInt64(eocdIdx)
+        let entriesOnDisk = UInt64(readLE16(tail, eocdIdx + 8))
         var totalEntries = UInt64(readLE16(tail, eocdIdx + 10))
         var cdSize = UInt64(readLE32(tail, eocdIdx + 12))
         var cdOffset = UInt64(readLE32(tail, eocdIdx + 16))
 
-        // Handle ZIP64 EOCD when sentinel fields are present.
-        if totalEntries == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF {
-            let eocdAbs = tailOffset + UInt64(eocdIdx)
-            guard eocdAbs >= 20 else {
-                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': missing ZIP64 locator.")
+        // Detect ZIP64 EOCD locator even when 32-bit EOCD fields are non-sentinel (prevents hidden ZIP64 desync).
+        let locData: Data? = eocdAbs >= 20 ? try readExact(fh, offset: eocdAbs - 20, length: 20) : nil
+        let hasZip64Locator = locData.map { readLE32($0, 0) == 0x0706_4B50 } ?? false
+        let needsZip64 = (entriesOnDisk == 0xFFFF || totalEntries == 0xFFFF || cdSize == 0xFFFF_FFFF || cdOffset == 0xFFFF_FFFF)
+        let expectedCdEnd: UInt64
+
+        if needsZip64 || hasZip64Locator {
+            guard let loc = locData, readLE32(loc, 0) == 0x0706_4B50 else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': missing or bad ZIP64 locator.")
             }
-            let loc = try readExact(fh, offset: eocdAbs - 20, length: 20)
-            guard readLE32(loc, 0) == 0x0706_4B50 else {
-                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': bad ZIP64 locator signature.")
+            let z64StartDisk = readLE32(loc, 4)
+            let z64TotalDisks = readLE32(loc, 16)
+            guard z64StartDisk == 0 && z64TotalDisks <= 1 else {
+                throw StringError("Refusing multi-disk ZIP64 archive '\(archive.lastPathComponent)'.")
             }
             let z64Offset = readLE64(loc, 8)
-            guard z64Offset <= fileSize, fileSize - z64Offset >= 56 else {
+            let locAbs = eocdAbs - 20
+            guard z64Offset <= locAbs, locAbs - z64Offset >= 56 else {
                 throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': ZIP64 EOCD out of bounds.")
             }
             let z64 = try readExact(fh, offset: z64Offset, length: 56)
             guard readLE32(z64, 0) == 0x0606_4B50 else {
                 throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': bad ZIP64 EOCD signature.")
             }
+            let z64RecordSize = readLE64(z64, 4)
+            guard z64RecordSize >= 44, locAbs - z64Offset >= 12, z64RecordSize == locAbs - z64Offset - 12 else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': ZIP64 EOCD not adjacent to locator.")
+            }
+            guard readLE32(z64, 16) == 0 && readLE32(z64, 20) == 0 else {
+                throw StringError("Refusing multi-disk ZIP64 EOCD in '\(archive.lastPathComponent)'.")
+            }
+            let z64EntriesOnDisk = readLE64(z64, 24)
             totalEntries = readLE64(z64, 32)
+            guard z64EntriesOnDisk == totalEntries else {
+                throw StringError("Refusing malformed ZIP64 archive '\(archive.lastPathComponent)': entry count mismatch.")
+            }
             cdSize = readLE64(z64, 40)
             cdOffset = readLE64(z64, 48)
+            expectedCdEnd = z64Offset
+        } else {
+            guard entriesOnDisk == totalEntries else {
+                throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': entry count mismatch.")
+            }
+            expectedCdEnd = eocdAbs
         }
 
-        guard totalEntries <= 500_000, cdSize <= 64 * 1024 * 1024, cdOffset <= fileSize, cdSize <= fileSize - cdOffset else {
-            throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': Central Directory out of bounds.")
+        // Require exact Central Directory adjacency to EOCD/ZIP64-EOCD (blocks Info-ZIP G.extra_bytes offset shifting).
+        guard totalEntries <= 500_000, cdSize <= 64 * 1024 * 1024,
+              cdOffset <= expectedCdEnd, expectedCdEnd - cdOffset == cdSize else {
+            throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': Central Directory bounds/adjacency mismatch.")
         }
 
         let cd = try readExact(fh, offset: cdOffset, length: Int(cdSize))
@@ -1490,7 +1517,6 @@ public enum BinaryTargetResolver {
             guard cursor + 46 <= cd.count, readLE32(cd, cursor) == 0x0201_4B50 else {
                 throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': corrupt Central Directory header.")
             }
-            let versionMadeBy = readLE16(cd, cursor + 4)
             let flags = readLE16(cd, cursor + 8)
             let method = readLE16(cd, cursor + 10)
             var compSize = UInt64(readLE32(cd, cursor + 20))
@@ -1512,25 +1538,28 @@ public enum BinaryTargetResolver {
                 throw StringError("Refusing zip archive '\(archive.lastPathComponent)' containing non-UTF-8 entry name.")
             }
 
+            let cdExtraStart = nameStart + nameLen
+            let cdExtraSlice = Data(cd[cdExtraStart..<(cdExtraStart + extraLen)])
+            try validateExtraFields(cdExtraSlice, expectedNameBytes: nameBytes, entryName: rawName, source: "Central Directory")
+
             // Parse ZIP64 extra field (tag 0x0001) if needed.
             if uncompSize == 0xFFFF_FFFF || compSize == 0xFFFF_FFFF || lfhOffset == 0xFFFF_FFFF {
-                var ecur = nameStart + nameLen
-                let eend = ecur + extraLen
-                while ecur + 4 <= eend {
-                    let tag = readLE16(cd, ecur)
-                    let sz = Int(readLE16(cd, ecur + 2))
+                var ecur = 0
+                while ecur + 4 <= cdExtraSlice.count {
+                    let tag = readLE16(cdExtraSlice, ecur)
+                    let sz = Int(readLE16(cdExtraSlice, ecur + 2))
                     ecur += 4
-                    guard ecur + sz <= eend else { break }
+                    guard ecur + sz <= cdExtraSlice.count else { break }
                     if tag == 0x0001 {
                         var zcur = ecur
                         if uncompSize == 0xFFFF_FFFF && zcur + 8 <= ecur + sz {
-                            uncompSize = readLE64(cd, zcur); zcur += 8
+                            uncompSize = readLE64(cdExtraSlice, zcur); zcur += 8
                         }
                         if compSize == 0xFFFF_FFFF && zcur + 8 <= ecur + sz {
-                            compSize = readLE64(cd, zcur); zcur += 8
+                            compSize = readLE64(cdExtraSlice, zcur); zcur += 8
                         }
                         if lfhOffset == 0xFFFF_FFFF && zcur + 8 <= ecur + sz {
-                            lfhOffset = readLE64(cd, zcur)
+                            lfhOffset = readLE64(cdExtraSlice, zcur)
                         }
                         break
                     }
@@ -1540,15 +1569,15 @@ public enum BinaryTargetResolver {
 
             let canonical = try canonicalizeArchivePath(rawName)
             let folded = canonical.lowercased()
-            let hostOS = versionMadeBy >> 8
+            // Inspect POSIX mode in high 16 bits of extAttr regardless of hostOS (Info-ZIP mapattr maps POSIX modes
+            // for multiple creator OS values beyond 3/19; MS-DOS/NTFS attributes only occupy the low 16 bits).
             let unixMode = UInt16((extAttr >> 16) & 0xFFFF)
             let fileType = unixMode & 0o170000
-            let isUnixCreator = (hostOS == 3 || hostOS == 19)
-            if isUnixCreator && (fileType == 0o010000 || fileType == 0o020000 || fileType == 0o060000) {
-                throw StringError("Refusing zip archive containing special device/FIFO entry '\(rawName)'.")
+            if fileType == 0o010000 || fileType == 0o020000 || fileType == 0o060000 || fileType == 0o140000 {
+                throw StringError("Refusing zip archive containing special device/FIFO/socket entry '\(rawName)'.")
             }
-            let isSymlink = isUnixCreator && fileType == 0o120000
-            let isDir = !isSymlink && (rawName.hasSuffix("/") || rawName.hasSuffix("\\") || (isUnixCreator && fileType == 0o040000))
+            let isSymlink = (fileType == 0o120000)
+            let isDir = !isSymlink && (rawName.hasSuffix("/") || rawName.hasSuffix("\\") || fileType == 0o040000)
 
             if let prevIsDir = seenCanonical[folded] {
                 if !(prevIsDir && isDir) {
@@ -1559,13 +1588,23 @@ public enum BinaryTargetResolver {
             }
 
             entries.append(rawName)
-            // Verify every entry's Local File Header matches its Central Directory name (blocks LFH/CD mismatch attacks).
+            // Verify every entry's Local File Header matches its Central Directory metadata & extra fields.
             guard lfhOffset <= fileSize, fileSize - lfhOffset >= 30 else {
                 throw StringError("Refusing malformed zip archive: local header out of bounds for '\(rawName)'.")
             }
             let lfh = try readExact(fh, offset: lfhOffset, length: 30)
             guard readLE32(lfh, 0) == 0x0403_4B50 else {
                 throw StringError("Refusing malformed zip archive: bad local header signature for '\(rawName)'.")
+            }
+            let lfhFlags = readLE16(lfh, 6)
+            let lfhMethod = readLE16(lfh, 8)
+            let lfhCompSize = readLE32(lfh, 18)
+            let lfhUncompSize = readLE32(lfh, 22)
+            guard lfhMethod == method else {
+                throw StringError("Refusing zip archive with mismatched local/central compression method for '\(rawName)'.")
+            }
+            guard (lfhFlags & 0x0001) == (flags & 0x0001) else {
+                throw StringError("Refusing zip archive with mismatched local/central encryption flag for '\(rawName)'.")
             }
             let lfhNameLen = Int(readLE16(lfh, 26))
             let lfhExtraLen = Int(readLE16(lfh, 28))
@@ -1577,19 +1616,36 @@ public enum BinaryTargetResolver {
             guard lfhNameBytes == nameBytes else {
                 throw StringError("Refusing zip archive with mismatched local/central header name for '\(rawName)'.")
             }
+            if lfhExtraLen > 0 {
+                let lfhExtraBytes = try readExact(fh, offset: lfhNameOffset + UInt64(lfhNameLen), length: lfhExtraLen)
+                try validateExtraFields(lfhExtraBytes, expectedNameBytes: nameBytes, entryName: rawName, source: "Local File Header")
+            }
 
             if isSymlink {
-                if (flags & 0x0001) != 0 {
+                if (flags & 0x0001) != 0 || (lfhFlags & 0x0001) != 0 {
                     throw StringError("Refusing zip archive containing encrypted symlink entry '\(rawName)'.")
                 }
                 if uncompSize > 65_536 || compSize > 65_536 {
                     throw StringError("Refusing zip archive containing oversized symlink entry '\(rawName)'.")
+                }
+                if method == 0 && compSize != uncompSize {
+                    throw StringError("Refusing zip archive with STORED symlink size mismatch for '\(rawName)'.")
+                }
+                if (lfhFlags & 0x0008) == 0 && lfhCompSize != 0xFFFF_FFFF && lfhUncompSize != 0xFFFF_FFFF {
+                    guard UInt64(lfhCompSize) == compSize && UInt64(lfhUncompSize) == uncompSize else {
+                        throw StringError("Refusing zip archive with local/central symlink size mismatch for '\(rawName)'.")
+                    }
                 }
                 let payloadOffset = lfhNameOffset + UInt64(lfhNameLen) + UInt64(lfhExtraLen)
                 symlinkMeta.append((path: rawName, method: method, compSize: compSize, uncompSize: uncompSize, lfhOffset: payloadOffset, rawNameBytes: nameBytes))
             }
 
             cursor = headerEnd
+        }
+
+        // Reject unconsumed trailing Central Directory records beyond totalEntries.
+        guard cursor == cd.count else {
+            throw StringError("Refusing malformed zip archive '\(archive.lastPathComponent)': trailing Central Directory bytes beyond totalEntries.")
         }
 
         // Extract symlink targets from already-verified Local File Header payload offsets.
@@ -1643,6 +1699,35 @@ public enum BinaryTargetResolver {
         }
 
         return (entries: entries, symlinks: symlinks)
+    }
+
+    private static func validateExtraFields(
+        _ extra: Data,
+        expectedNameBytes: Data,
+        entryName: String,
+        source: String
+    ) throws {
+        var cur = 0
+        while cur + 4 <= extra.count {
+            let tag = readLE16(extra, cur)
+            let sz = Int(readLE16(extra, cur + 2))
+            cur += 4
+            guard cur + sz <= extra.count else {
+                throw StringError("Refusing malformed zip archive: truncated extra field in \(source) for '\(entryName)'.")
+            }
+            if tag == 0x7075 {
+                // Info-ZIP Unicode Path Extra Field: version (1 byte) + NameCRC32 (4 bytes) + UnicodeName.
+                guard sz >= 5, extra[extra.startIndex + cur] == 1 else {
+                    throw StringError("Refusing zip archive with malformed Unicode Path extra field (0x7075) in \(source) for '\(entryName)'.")
+                }
+                let uStart = extra.startIndex + cur + 5
+                let uBytes = Data(extra[uStart..<(extra.startIndex + cur + sz)])
+                guard uBytes == expectedNameBytes else {
+                    throw StringError("Refusing zip archive with mismatched Unicode Path extra field (0x7075) in \(source) for '\(entryName)'.")
+                }
+            }
+            cur += sz
+        }
     }
 
     static func canonicalizeArchivePath(_ raw: String) throws -> String {

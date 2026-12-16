@@ -379,6 +379,121 @@ struct XCFrameworkAndLTOTests {
         await #expect(throws: Error.self) {
             try await BinaryTargetResolver.extractZipSafely(archive: nonZip, to: evilDest)
         }
+
+        // 5. Non-Unix/macOS hostOS (e.g. BeOS = 16) escaping symlink must still be detected and blocked.
+        func makeCustomZip(
+            _ entries: [(name: String, body: Data, unixMode: UInt16, hostOS: UInt8, lfhMethod: UInt16, cdMethod: UInt16, cdExtra: Data)],
+            overrideTotalEntries: UInt16? = nil,
+            padBeforeEocd: Int = 0
+        ) -> Data {
+            var out = Data()
+            var cd = Data()
+            for e in entries {
+                let nameData = Data(e.name.utf8)
+                let c = crc32(e.body)
+                let lfhOffset = UInt32(out.count)
+                appendLE32(&out, 0x0403_4B50)
+                appendLE16(&out, 20)
+                appendLE16(&out, 0)
+                appendLE16(&out, e.lfhMethod)
+                appendLE16(&out, 0)
+                appendLE16(&out, 0)
+                appendLE32(&out, c)
+                appendLE32(&out, UInt32(e.body.count))
+                appendLE32(&out, UInt32(e.body.count))
+                appendLE16(&out, UInt16(nameData.count))
+                appendLE16(&out, 0)
+                out.append(nameData)
+                out.append(e.body)
+
+                appendLE32(&cd, 0x0201_4B50)
+                appendLE16(&cd, (UInt16(e.hostOS) << 8) | 20)
+                appendLE16(&cd, 20)
+                appendLE16(&cd, 0)
+                appendLE16(&cd, e.cdMethod)
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE32(&cd, c)
+                appendLE32(&cd, UInt32(e.body.count))
+                appendLE32(&cd, UInt32(e.body.count))
+                appendLE16(&cd, UInt16(nameData.count))
+                appendLE16(&cd, UInt16(e.cdExtra.count))
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE16(&cd, 0)
+                appendLE32(&cd, UInt32(e.unixMode) << 16)
+                appendLE32(&cd, lfhOffset)
+                cd.append(nameData)
+                cd.append(e.cdExtra)
+            }
+            let cdOffset = UInt32(out.count)
+            out.append(cd)
+            if padBeforeEocd > 0 {
+                out.append(Data(repeating: 0, count: padBeforeEocd))
+            }
+            let count = overrideTotalEntries ?? UInt16(entries.count)
+            appendLE32(&out, 0x0605_4B50)
+            appendLE16(&out, 0)
+            appendLE16(&out, 0)
+            appendLE16(&out, count)
+            appendLE16(&out, count)
+            appendLE32(&out, UInt32(cd.count))
+            appendLE32(&out, cdOffset)
+            appendLE16(&out, 0)
+            return out
+        }
+
+        let beosZip = root.appendingPathComponent("beos-symlink.zip")
+        try makeCustomZip([
+            ("a", Data("/tmp".utf8), 0o120777, 16, 0, 0, Data()),
+        ]).write(to: beosZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: beosZip, to: evilDest)
+        }
+
+        // 6. Trailing Central Directory records beyond totalEntries must be rejected.
+        let trailingCdZip = root.appendingPathComponent("trailing-cd.zip")
+        try makeCustomZip([
+            ("benign.txt", Data("ok".utf8), 0o100644, 3, 0, 0, Data()),
+            ("a", Data("/tmp".utf8), 0o120777, 3, 0, 0, Data()),
+        ], overrideTotalEntries: 1).write(to: trailingCdZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: trailingCdZip, to: evilDest)
+        }
+
+        // 7. Non-adjacent CD -> EOCD gap (G.extra_bytes offset shift) must be rejected.
+        let gapZip = root.appendingPathComponent("cd-gap.zip")
+        try makeCustomZip([
+            ("benign.txt", Data("ok".utf8), 0o100644, 3, 0, 0, Data()),
+        ], padBeforeEocd: 16).write(to: gapZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: gapZip, to: evilDest)
+        }
+
+        // 8. Info-ZIP 0x7075 Unicode Path Extra Field overriding entry name must be rejected.
+        var upExtra = Data()
+        let fakeName = Data("a".utf8)
+        appendLE16(&upExtra, 0x7075)
+        appendLE16(&upExtra, UInt16(5 + fakeName.count))
+        upExtra.append(1)
+        appendLE32(&upExtra, crc32(Data("x/y/z/a".utf8)))
+        upExtra.append(fakeName)
+        let upZip = root.appendingPathComponent("up-override.zip")
+        try makeCustomZip([
+            ("x/y/z/a", Data("../../../tmp".utf8), 0o120777, 3, 0, 0, upExtra),
+        ]).write(to: upZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: upZip, to: evilDest)
+        }
+
+        // 9. LFH vs CD compression method mismatch on symlink must be rejected.
+        let methodMismatchZip = root.appendingPathComponent("method-mismatch.zip")
+        try makeCustomZip([
+            ("a", Data("safe".utf8), 0o120777, 3, 8, 0, Data()),
+        ]).write(to: methodMismatchZip)
+        await #expect(throws: Error.self) {
+            try await BinaryTargetResolver.extractZipSafely(archive: methodMismatchZip, to: evilDest)
+        }
     }
 
     @Test func xcframeworkResolverHandlesStaticLibraryAndStaticFrameworkResourcesAndGlobs() async throws {
