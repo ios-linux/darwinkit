@@ -257,6 +257,7 @@ fn is_safe_single_component(name: &str) -> bool {
         && name != ".."
         && !name.contains('/')
         && !name.contains('\\')
+        && !name.contains(':')
         && !name.contains('\0')
 }
 

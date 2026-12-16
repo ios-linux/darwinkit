@@ -346,7 +346,7 @@ object ComposeAppBridge {
         "-produce", "framework",
         "-Xstatic-framework",
         "-opt",
-        "-g",
+        "-Xadd-light-debug=enable",
         "-Xbinary=bundleId=com.darwinkit.e2e.ComposeApp",
         "-Xbinary=enableDebugTransparentStepping=false",
         "-o", str(fw_out),
@@ -420,6 +420,7 @@ def main() -> int:
     ap.add_argument("--xtool", required=True)
     ap.add_argument("--darwinkit", required=True)
     ap.add_argument("--x86sim", required=True)
+    ap.add_argument("--ld64", default="", help="Optional Mach-O capable ld64.lld path (avoid Swift stub ld64.lld)")
     ap.add_argument("--phone", default="", help="Optional x86sim phone name")
     ap.add_argument("--run-sim", action="store_true", help="Boot x86sim and execute the built MultiSDKApp binary")
     args = ap.parse_args()
@@ -429,7 +430,7 @@ def main() -> int:
     konanc = Path(args.konanc).resolve()
     clang = shutil.which("clang-18") or shutil.which("clang")
     llvm_ar = shutil.which("llvm-ar")
-    ld64 = shutil.which("ld64.lld")
+    ld64 = args.ld64 or shutil.which("ld64.lld-18") or shutil.which("ld64.lld")
     lipo = shutil.which("llvm-lipo")
     dwarfdump = shutil.which("llvm-dwarfdump")
     assert clang and llvm_ar and ld64 and lipo and dwarfdump, "Missing canonical LLVM tools on PATH"

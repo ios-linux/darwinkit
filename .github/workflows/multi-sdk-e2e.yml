@@ -205,6 +205,7 @@ jobs:
             --xtool "$(command -v xtool)" \
             --darwinkit "$E2E_BIN/darwinkit" \
             --x86sim "$(command -v x86sim)" \
+            --ld64 "$E2E_BIN/ld64.lld" \
             --phone e2e-phone \
             --run-sim
 

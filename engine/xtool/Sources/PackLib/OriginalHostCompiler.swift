@@ -197,9 +197,11 @@ public struct OriginalHostCompiler: Sendable {
                 }
             }
         }
-        let preferSwiftLld = isLTOActive(for: request)
+        // Always use the Darwin-patched toolset ld64.lld (from darwin-tools-linux-llvm, which tracks
+        // Swift 6.5 LLVM for LTO bitcode compatibility and supports iOS/iOS Simulator Mach-O linking;
+        // never Swift.org's bundled stub ld64.lld, which rejects iOS Simulator targets).
         if let toolsetBin = request.destination.toolsetBinPath,
-           let lld = resolveLldForLink(toolsetBin: toolsetBin, preferSwiftToolchainLld: preferSwiftLld) {
+           let lld = resolveToolsetLld(toolsetBin) {
             // Clang needs the linker flavor as well as the path to the SDK trampoline.
             // Darwin SDK metadata lookup in clang uses -isysroot, while swiftc forwards -sdk as --sysroot.
             args += ["-Xclang-linker", "-isysroot", "-Xclang-linker", sdkRoot]
@@ -246,74 +248,6 @@ public struct OriginalHostCompiler: Sendable {
         args += ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks"]
         args += request.destination.availableSwiftCompatibilityArchives().flatMap { ["-Xlinker", $0.standardizedFileURL.path] }
         return args
-    }
-
-    private static func isLTOActive(for request: Request) -> Bool {
-        if let mode = request.lto?.lowercased(), mode == "thin" || mode == "full" {
-            return true
-        }
-        return request.frameworks.contains(where: \.containsBitcode)
-    }
-
-    private static func resolveLldForLink(toolsetBin: String, preferSwiftToolchainLld: Bool) -> URL? {
-        if preferSwiftToolchainLld, let swiftLld = resolveSwiftToolchainLld() {
-            return swiftLld
-        }
-        return resolveToolsetLld(toolsetBin)
-    }
-
-    /// Locates the `ld64.lld` co-located beside the active `swiftc` (LLVM 19–21 on Swift 6.x),
-    /// which can consume both Swift 6.x LTO bitcode and older Clang bitcode without version mismatches.
-    private static func resolveSwiftToolchainLld() -> URL? {
-        let fm = FileManager.default
-        #if os(Windows)
-        let lldNames = ["ld64.lld.exe", "ld64.lld"]
-        let swiftcName = "swiftc.exe"
-        let pathSep: Character = ";"
-        #else
-        let lldNames = ["ld64.lld"]
-        let swiftcName = "swiftc"
-        let pathSep: Character = ":"
-        #endif
-
-        var candidateDirs: [URL] = []
-        if let explicit = ProcessInfo.processInfo.environment["XTOOL_SWIFTC"], !explicit.isEmpty {
-            let resolved = URL(fileURLWithPath: explicit).resolvingSymlinksInPath()
-            candidateDirs.append(resolved.deletingLastPathComponent())
-        }
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            for entry in pathEnv.split(separator: pathSep) {
-                let dir = URL(fileURLWithPath: String(entry), isDirectory: true)
-                let swiftc = dir.appendingPathComponent(swiftcName)
-                if fm.fileExists(atPath: swiftc.path) {
-                    candidateDirs.append(dir)
-                    let resolvedDir = swiftc.resolvingSymlinksInPath().deletingLastPathComponent()
-                    if resolvedDir.path != dir.path {
-                        candidateDirs.append(resolvedDir)
-                    }
-                }
-            }
-        }
-        #if !os(Windows)
-        for fallbackSwiftc in ["/usr/bin/swiftc", "/usr/share/swift/usr/bin/swiftc", "/opt/swift/usr/bin/swiftc"] {
-            if fm.fileExists(atPath: fallbackSwiftc) {
-                candidateDirs.append(URL(fileURLWithPath: fallbackSwiftc).resolvingSymlinksInPath().deletingLastPathComponent())
-            }
-        }
-        #endif
-
-        var seen: Set<String> = []
-        for dir in candidateDirs {
-            let key = dir.standardizedFileURL.path
-            guard seen.insert(key).inserted else { continue }
-            for name in lldNames {
-                let cand = dir.appendingPathComponent(name)
-                if fm.isExecutableFile(atPath: cand.path) {
-                    return cand
-                }
-            }
-        }
-        return nil
     }
 
     private static func resolveToolsetLld(_ toolsetBin: String) -> URL? {
@@ -484,7 +418,7 @@ public struct OriginalHostCompiler: Sendable {
             args += ["-resource-dir", clangResourceDir]
         }
         if let toolsetBin = request.destination.toolsetBinPath,
-           let lld = resolveLldForLink(toolsetBin: toolsetBin, preferSwiftToolchainLld: isLTOActive(for: request)) {
+           let lld = resolveToolsetLld(toolsetBin) {
             args += ["-fuse-ld=lld", "--ld-path=\(lld.path)"]
         }
         var frameworkSearchDirs: Set<String> = []
