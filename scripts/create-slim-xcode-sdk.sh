@@ -95,6 +95,12 @@ else
     exit 1
   fi
   echo "Staging unified slim SDK (iPhoneOS + iPhoneSimulator + MacOSX [+ watchOS] + Swift/clang resources)..."
+  mkdir -p "$STAGE_DIR/Contents"
+  for meta in Info.plist version.plist; do
+    if [[ -f "$SRC_PATH/Contents/$meta" ]]; then
+      cp -a "$SRC_PATH/Contents/$meta" "$STAGE_DIR/Contents/$meta"
+    fi
+  done
   # The same subset as `xtool sdk install --slim` keeps (engine/xtool SDKBuilder's SDKEntry.wanted): the toolchain's
   # swift, swift_static and clang resources (usr/lib/swift/clang links into usr/lib/clang: xtool replaces its
   # include/ with the host Swift's headers), and per platform its Info.plist, Library/Application Support (#27's

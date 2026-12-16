@@ -19,6 +19,7 @@
 #include <strings.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <time.h>
@@ -1003,42 +1004,49 @@ static void handle_line(char* line, Client* cl) {
 	if (*line) slog("unknown command: %s", line);
 }
 
+static int handle_client_bytes(int fd, char* buf, size_t* n_io) {
+	size_t n = *n_io;
+	ssize_t r = read(fd, buf + n, 4095 - n);
+	if (r < 0) {
+		if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) return 1;
+		return 0;
+	}
+	if (r == 0) return 0;
+	n += (size_t)r;
+	buf[n] = 0;
+	Client cl = { fd };
+	char* start = buf;
+	char* nl;
+	while ((nl = strchr(start, '\n'))) {
+		*nl = 0;
+		if (nl > start && nl[-1] == '\r') nl[-1] = 0;
+		if (!strcmp(start, "ping")) {
+			pthread_mutex_lock(&port_mu);
+			int hid = hid_port != MACH_PORT_NULL && now_ns() >= touch_ok_ns;
+			pthread_mutex_unlock(&port_mu);
+			char reply[32];
+			int len = snprintf(reply, sizeof reply, "pong hid=%d\n", hid);
+			if (write(fd, reply, (size_t)len) != len) slog("ping: reply not written: errno %d", errno);
+			start = nl + 1;
+			continue;
+		}
+		pthread_mutex_lock(&cmd_mu);
+		handle_line(start, &cl);
+		pthread_mutex_unlock(&cmd_mu);
+		start = nl + 1;
+	}
+	n = strlen(start);
+	memmove(buf, start, n);
+	if (n >= 4095) n = 0;
+	*n_io = n;
+	return 1;
+}
+
 static void* client_thread(void* arg) {
 	int fd = (int)(intptr_t)arg;
-	Client cl = { fd };
 	char buf[4096];
 	size_t n = 0;
-	for (;;) {
-		ssize_t r = read(fd, buf + n, sizeof(buf) - 1 - n);
-		if (r <= 0) break;
-		n += (size_t)r;
-		buf[n] = 0;
-		char* start = buf;
-		char* nl;
-		while ((nl = strchr(start, '\n'))) {
-			*nl = 0;
-			if (nl > start && nl[-1] == '\r') nl[-1] = 0;
-			if (!strcmp(start, "ping")) {
-				// readiness probe (the boot watch, phones_list, the pool): answered at once, outside cmd_mu, with
-				// whether SimulatorHID has registered its port (no port: every touch waits, then is dropped)
-				pthread_mutex_lock(&port_mu);
-				int hid = hid_port != MACH_PORT_NULL && now_ns() >= touch_ok_ns;   // and past the touch settle
-				pthread_mutex_unlock(&port_mu);
-				char reply[32];
-				int len = snprintf(reply, sizeof reply, "pong hid=%d\n", hid);
-				if (write(fd, reply, (size_t)len) != len) slog("ping: reply not written: errno %d", errno);
-				start = nl + 1;
-				continue;
-			}
-			pthread_mutex_lock(&cmd_mu);
-			handle_line(start, &cl);
-			pthread_mutex_unlock(&cmd_mu);
-			start = nl + 1;
-		}
-		n = strlen(start);
-		memmove(buf, start, n);
-		if (n >= sizeof(buf) - 1) n = 0;
-	}
+	while (handle_client_bytes(fd, buf, &n)) {}
 	close(fd);
 	return NULL;
 }
@@ -1145,13 +1153,58 @@ int main(void) {
 	pthread_create(&t, NULL, reg_thread, (void*)(uintptr_t)rp);
 	int s = listen_socket();
 	if (s < 0) { pause(); return 1; }
+	// Single poll() event loop for up to 64 concurrent simhid.sock clients: avoids spawning a full
+	// arm64jit GuestThread + 9 MB guest stack + TLS cache on every tap/swipe/ping (darwinkit#34).
+	enum { MAX_CLIENTS = 64 };
+	struct { int fd; size_t n; char buf[4096]; } clients[MAX_CLIENTS];
+	int nclients = 0;
 	for (;;) {
-		// x86Sim: Darling's accept() crashes with a NULL address
-		struct sockaddr_un peer; socklen_t plen = sizeof(peer);
-		int c = accept(s, (struct sockaddr*)&peer, &plen);
-		if (c < 0) { if (errno == EINTR) continue; slog("accept: errno %d", errno); usleep(100000); continue; }
-		pthread_t ct;
-		pthread_create(&ct, NULL, client_thread, (void*)(intptr_t)c);
-		pthread_detach(ct);
+		struct pollfd pfds[MAX_CLIENTS + 1];
+		pfds[0].fd = s;
+		pfds[0].events = POLLIN;
+		pfds[0].revents = 0;
+		for (int i = 0; i < nclients; i++) {
+			pfds[i + 1].fd = clients[i].fd;
+			pfds[i + 1].events = POLLIN;
+			pfds[i + 1].revents = 0;
+		}
+		int pr = poll(pfds, (nfds_t)(nclients + 1), -1);
+		if (pr < 0) {
+			if (errno == EINTR) continue;
+			usleep(10000);
+			continue;
+		}
+		for (int i = 0; i < nclients; ) {
+			if (pfds[i + 1].revents & (POLLIN | POLLHUP | POLLERR)) {
+				if (!handle_client_bytes(clients[i].fd, clients[i].buf, &clients[i].n)) {
+					close(clients[i].fd);
+					if (i < nclients - 1) {
+						clients[i] = clients[nclients - 1];
+						pfds[i + 1] = pfds[nclients];
+					}
+					nclients--;
+					continue;
+				}
+			}
+			i++;
+		}
+		if (pfds[0].revents & POLLIN) {
+			// x86Sim: Darling's accept() crashes with a NULL address
+			struct sockaddr_un peer; socklen_t plen = sizeof(peer);
+			int c = accept(s, (struct sockaddr*)&peer, &plen);
+			if (c >= 0) {
+				if (nclients < MAX_CLIENTS) {
+					int fl = fcntl(c, F_GETFL, 0);
+					if (fl >= 0) fcntl(c, F_SETFL, fl | O_NONBLOCK);
+					clients[nclients].fd = c;
+					clients[nclients].n = 0;
+					nclients++;
+				} else {
+					pthread_t ct;
+					pthread_create(&ct, NULL, client_thread, (void*)(intptr_t)c);
+					pthread_detach(ct);
+				}
+			}
+		}
 	}
 }

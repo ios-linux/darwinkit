@@ -375,8 +375,7 @@ const MUX_DATA: u32 = 2;
 const MUX_CLOSE: u32 = 3;
 const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
 const PIPE_BUF_CAP: usize = 256 * 1024;
-const OUT_QUEUE_CAP: usize = 256;
-const CONN_QUEUE_CAP: usize = 128;
+const OUT_QUEUE_CAP: usize = 512;
 
 struct MuxOut {
     conn_id: u32,
@@ -550,7 +549,12 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
         .map_err(|e| format!("spawn win-mux-tx: {e}"))?;
 
     let is_cpu = gpu.kind == "cpu";
-    let mut conns: HashMap<u32, mpsc::SyncSender<Vec<u8>>> = HashMap::new();
+    // Per-connection unbounded channel + monotonic generation so a single slow client (e.g. cold
+    // shader compile) can never block the shared vmbus reader (`serve_mux_io`) and freeze other
+    // connections (darwinkit#30), and a displaced duplicate MUX_OPEN cannot tear down the new conn.
+    let conns: Arc<std::sync::Mutex<HashMap<u32, (u64, mpsc::Sender<Vec<u8>>)>>> =
+        Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let mut next_gen: u64 = 1;
     let mut r = BufReader::with_capacity(PIPE_BUF_CAP, input);
     let mut hdr = [0u8; 12];
     loop {
@@ -570,7 +574,9 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
         match kind {
             MUX_OPEN => {
                 let peer = String::from_utf8_lossy(&payload).into_owned();
-                let (c_tx, c_rx) = mpsc::sync_channel::<Vec<u8>>(CONN_QUEUE_CAP);
+                let (c_tx, c_rx) = mpsc::channel::<Vec<u8>>();
+                let gen = next_gen;
+                next_gen = next_gen.wrapping_add(1);
                 let tx_out = out_tx.clone();
                 let sink: crate::conn::Sink = Arc::new(move |op, seq, body: &[u8]| {
                     let frame = if body.len() > MAX_MUX_FRAME - 16 {
@@ -587,7 +593,8 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
                 });
                 let dev = device.clone();
                 let tx_close = out_tx.clone();
-                conns.insert(conn_id, c_tx);
+                let conns_t = conns.clone();
+                conns.lock().unwrap().insert(conn_id, (gen, c_tx));
                 if std::thread::Builder::new()
                     .name(format!("conn{conn_id}"))
                     .spawn(move || {
@@ -601,36 +608,50 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
                             #[cfg(feature = "surface-diag")]
                             surface_diag,
                         );
-                        let _ = tx_close.send(MuxOut {
-                            conn_id,
-                            kind: MUX_CLOSE,
-                            payload: Vec::new(),
-                        });
+                        let mut guard = conns_t.lock().unwrap();
+                        let still_mine = guard.get(&conn_id).is_some_and(|(g, _)| *g == gen);
+                        if still_mine {
+                            guard.remove(&conn_id);
+                        }
+                        drop(guard);
+                        if still_mine {
+                            let _ = tx_close.send(MuxOut {
+                                conn_id,
+                                kind: MUX_CLOSE,
+                                payload: Vec::new(),
+                            });
+                        }
                     })
                     .is_err()
                 {
-                    conns.remove(&conn_id);
+                    let mut guard = conns.lock().unwrap();
+                    if guard.get(&conn_id).is_some_and(|(g, _)| *g == gen) {
+                        guard.remove(&conn_id);
+                    }
                 }
             }
             MUX_DATA => {
-                if let Some(tx) = conns.get(&conn_id) {
+                let mut guard = conns.lock().unwrap();
+                if let Some((_, tx)) = guard.get(&conn_id) {
                     if tx.send(payload).is_err() {
-                        conns.remove(&conn_id);
+                        guard.remove(&conn_id);
                     }
                 }
             }
             MUX_CLOSE => {
-                conns.remove(&conn_id);
+                conns.lock().unwrap().remove(&conn_id);
             }
             _ => {}
         }
     }
-    conns.clear();
+    conns.lock().unwrap().clear();
     drop(out_tx);
-    // Give the stdout writer a brief grace window to flush, then exit promptly so an in-flight
-    // Vulkan callback holding a Sink clone can never strand an orphaned mtlvk.exe on Windows.
+    // Give the stdout writer a brief grace window to flush, then return cleanly so callers
+    // (serve_wsl_bridge child cleanup & Device::drop VkPipelineCache flush) execute (darwinkit#30).
     let _ = done_rx.recv_timeout(std::time::Duration::from_secs(1));
-    std::process::exit(0);
+    crate::conn::shutdown_pipeline_precompile();
+    drop(device);
+    Ok(())
 }
 
 #[cfg(test)]

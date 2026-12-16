@@ -46,7 +46,7 @@ public struct DarwinSDK {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     ) throws -> URL {
-        if let configurationDirectory = environment["XDG_CONFIG_HOME"] {
+        if let configurationDirectory = environment["XDG_CONFIG_HOME"], !configurationDirectory.isEmpty {
             guard (configurationDirectory as NSString).isAbsolutePath else {
                 throw StringError("XDG_CONFIG_HOME must be an absolute path: '\(configurationDirectory)'")
             }

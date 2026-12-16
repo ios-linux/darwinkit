@@ -370,22 +370,30 @@ impl Parser<'_> {
         }
     }
 
-    /// An unquoted token, up to white space or punctuation; `$(VAR)` (a build setting) whole
+    /// An unquoted token, up to white space or punctuation; preserves `$(VAR)` inside unquoted
+    /// paths like `$(SRCROOT)/Foo` or `foo/$(BAR)` (darwinkit#35).
     fn bare(&mut self) -> Result<String> {
         let start = self.i;
-        let dollar = self.s[start] == b'$';
+        let mut var_depth: usize = 0;
         while let Some(&c) = self.s.get(self.i) {
-            // (the fork's parser stopped before a `$(VAR)`'s ")": Xcode quotes those, CocoaPods may not)
-            if b" \t\r\n".contains(&c)
-                || b"=;,\"{}()<>".contains(&c) && !(b"()".contains(&c) && dollar)
-                || c == b'/' && matches!(self.s.get(self.i + 1), Some(b'*' | b'/'))
+            if c == b'$' && matches!(self.s.get(self.i + 1), Some(b'(')) {
+                var_depth += 1;
+                self.i += 2;
+                continue;
+            }
+            if c == b')' && var_depth > 0 {
+                var_depth -= 1;
+                self.i += 1;
+                continue;
+            }
+            if var_depth == 0
+                && (b" \t\r\n".contains(&c)
+                    || b"=;,\"{}()<>".contains(&c)
+                    || c == b'/' && matches!(self.s.get(self.i + 1), Some(b'*' | b'/')))
             {
                 break;
             }
             self.i += 1;
-            if c == b')' && dollar {
-                break;
-            }
         }
         if self.i == start {
             return self.error(&format!("unexpected character {:?}", self.text[start..].chars().next().unwrap_or(' ')));
@@ -506,6 +514,14 @@ mod tests {
         let parsed16 = read(&utf16le_path).unwrap();
         assert_eq!(str(&parsed16.doc, "objectVersion"), Some("56"));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_unquoted_dollar_var_paths() {
+        let doc = parse("{ a = $(SRCROOT)/Foo; b = foo/$(BAR)/baz; }").unwrap();
+        let d = doc.as_dictionary().unwrap();
+        assert_eq!(str(d, "a"), Some("$(SRCROOT)/Foo"));
+        assert_eq!(str(d, "b"), Some("foo/$(BAR)/baz"));
     }
 
     /// PBXPROJ_CORPUS=list.txt PBXPROJ_OUT=out.json: every file parsed, as JSON (the oracle against the fork's parser)

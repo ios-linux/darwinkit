@@ -180,6 +180,9 @@ def main() -> int:
         print(f"ERROR: valid SFBR simfb.ring not found for {dev}", file=sys.stderr, flush=True)
         return 1
 
+    children: list[subprocess.Popen[bytes]] = []
+    swipes_ok = 0
+    swipes_err = 0
     with open(ring, "r+b") as f:
         mm = mmap.mmap(f.fileno(), HDR_LEN, access=mmap.ACCESS_WRITE)
         try:
@@ -222,7 +225,6 @@ def main() -> int:
             swipes_err = 0
             peak_anon_mb = 0
             peak_swap_mb = 0
-            children: list[subprocess.Popen[bytes]] = []
 
             while time.monotonic() < t_end:
                 now = time.monotonic()
@@ -287,8 +289,12 @@ def main() -> int:
     dts = [(stamps[i][0] - stamps[i - 1][0]) * 1000.0 for i in range(1, len(stamps))]
     active_dts = [d for d in dts if d < 100.0]
     p50 = statistics.median(dts) if dts else 0.0
-    p95 = sorted(dts)[int(len(dts) * 0.95)] if len(dts) > 1 else p50
-    p99 = sorted(dts)[int(len(dts) * 0.99)] if len(dts) > 1 else p50
+    sorted_dts = sorted(dts)
+    p95 = sorted_dts[int(len(sorted_dts) * 0.95)] if len(sorted_dts) > 1 else p50
+    p99 = sorted_dts[int(len(sorted_dts) * 0.99)] if len(sorted_dts) > 1 else p50
+    max_stall = sorted_dts[-1] if sorted_dts else 0.0
+    hitches_100 = sum(1 for d in sorted_dts if d > 100.0)
+    hitches_250 = sum(1 for d in sorted_dts if d > 250.0)
     hz = total_frames / elapsed
     active_hz = (1000.0 / statistics.mean(active_dts)) if active_dts else hz
     faults = count_mtlvk_faults(dev)
@@ -302,6 +308,9 @@ def main() -> int:
         "p50_ms": round(p50, 2),
         "p95_ms": round(p95, 2),
         "p99_ms": round(p99, 2),
+        "max_stall_ms": round(max_stall, 2),
+        "hitches_gt_100ms": hitches_100,
+        "hitches_gt_250ms": hitches_250,
         "swipes_ok": swipes_ok,
         "swipes_err": swipes_err,
         "peak_anon_mb": peak_anon_mb,

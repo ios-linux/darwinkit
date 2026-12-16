@@ -145,10 +145,18 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
                 return Ok(2);
             }
             let url = format!("http://127.0.0.1:{port}");
-            // Launch the frameless Edge workstation window once the guest hub binds loopback.
+            // Launch the frameless Edge workstation window once the guest hub actually accepts TCP
+            // on loopback (up to 15s), avoiding a fixed 1200ms race on cold WSL2 startup (darwinkit#35).
             let url_bg = url.clone();
             std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_millis(1200));
+                let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+                while std::time::Instant::now() < deadline {
+                    if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
                 let _ = crate::platform::win_desktop::open_workstation_window(&url_bg);
             });
             return wsl2::run_x86sim(&open_serve_args(port));

@@ -108,7 +108,7 @@ fn llvmpipe_threads_for(ncpus: usize, lp_env: Option<&str>, mtlvk_env: Option<&s
         Some("0") => None,
         Some(v) => v.parse::<usize>().ok().filter(|&n| n >= 1),
         None => match ncpus {
-            3..=4 => Some(ncpus - 1),
+            2..=4 => Some(ncpus - 1),
             n if n > 4 => Some(4),
             _ => None,
         },
@@ -175,6 +175,22 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
         let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache")))?;
         Some(base.join("metal2vulkan-rt"))
     });
+    // Ensure Mesa's on-disk shader cache (critical for Lavapipe LLVM NIR->x86 persistence across
+    // warm boots & multi-app sessions) is always persisted beside MTLVK_PIPELINE_CACHE with a 512M cap.
+    if let Some(ref d) = dir {
+        if d.as_os_str() != "0" {
+            if std::env::var_os("MESA_SHADER_CACHE_DIR").is_none() {
+                if let Some(parent) = d.parent() {
+                    let mesa_dir = parent.join("mesa-shader-cache");
+                    let _ = std::fs::create_dir_all(&mesa_dir);
+                    std::env::set_var("MESA_SHADER_CACHE_DIR", &mesa_dir);
+                }
+            }
+            if std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE").is_none() {
+                std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "512M");
+            }
+        }
+    }
     if dir.as_deref().is_some_and(|d| d.as_os_str() != "0") {
         o.pipeline_cache_dir = dir;
     }
@@ -235,6 +251,14 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
     let _ = std::thread::Builder::new().name("trim".into()).spawn(move || {
         let mut last_malloc_trim = std::time::Instant::now();
         let mut ft = memstat::FileTrim::new(file_trim_mb << 10);
+        // Lavapipe lazily spawns its worker threads on first draw/init; catch them promptly at
+        // 250ms and 1s instead of waiting the full 5s trim interval during boot.
+        if let Some(nice) = llvmpipe_nice {
+            for delay_ms in [250u64, 750u64] {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                let _ = renice_llvmpipe_workers(nice);
+            }
+        }
         loop {
             std::thread::sleep(std::time::Duration::from_secs_f64(every));
             if let Some(nice) = llvmpipe_nice {
@@ -667,7 +691,8 @@ mod main_tests {
     fn llvmpipe_threads_caps_4vcpu_runners_and_honors_env_overrides() {
         assert_eq!(llvmpipe_threads_for(4, None, None), Some(3));
         assert_eq!(llvmpipe_threads_for(3, None, None), Some(2));
-        assert_eq!(llvmpipe_threads_for(2, None, None), None);
+        assert_eq!(llvmpipe_threads_for(2, None, None), Some(1));
+        assert_eq!(llvmpipe_threads_for(1, None, None), None);
         assert_eq!(llvmpipe_threads_for(8, None, None), Some(4));
         assert_eq!(llvmpipe_threads_for(16, None, None), Some(4));
         assert_eq!(llvmpipe_threads_for(4, Some("4"), None), None);

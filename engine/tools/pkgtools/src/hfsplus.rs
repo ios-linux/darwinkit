@@ -58,10 +58,11 @@ struct CatalogKey {
 
 impl CatalogKey {
     fn cmp_hfs(&self, other: &Self) -> Ordering {
+        // Pure HFS+ case-insensitive ordering: never break ties with raw UTF-16 or
+        // case-colliding siblings (`Foo` vs `foo`) bypass the collision guard below (darwinkit#39).
         self.parent_id
             .cmp(&other.parent_id)
             .then_with(|| hfs_fast_unicode_compare(&self.name_utf16, &other.name_utf16))
-            .then_with(|| self.name_utf16.cmp(&other.name_utf16))
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -767,5 +768,18 @@ mod tests {
         assert_eq!(&vol[1024..1026], b"H+");
         assert_eq!(&vol[vol.len() - 1024..vol.len() - 1022], b"H+");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn detects_case_insensitive_catalog_key_collision() {
+        let k1 = CatalogKey {
+            parent_id: 2,
+            name_utf16: "Foo.txt".encode_utf16().collect(),
+        };
+        let k2 = CatalogKey {
+            parent_id: 2,
+            name_utf16: "foo.txt".encode_utf16().collect(),
+        };
+        assert_eq!(k1.cmp_hfs(&k2), Ordering::Equal);
     }
 }

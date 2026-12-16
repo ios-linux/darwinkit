@@ -629,7 +629,9 @@ public struct TauriBundler: Sendable {
                 baseEntry = rawEntry
             }
             let baseURL = TauriConfig.resolveRelativePath(baseEntry, relativeTo: config.configDirectory)
-            let tripleURL = URL(fileURLWithPath: baseURL.path + strippedSuffix)
+            let tripleURL = baseURL
+                .deletingLastPathComponent()
+                .appendingPathComponent(baseURL.lastPathComponent + strippedSuffix)
             let sourceURL: URL
             if fm.fileExists(atPath: tripleURL.path) {
                 sourceURL = tripleURL

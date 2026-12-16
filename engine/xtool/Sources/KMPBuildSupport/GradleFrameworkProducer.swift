@@ -335,6 +335,20 @@ public struct GradleFrameworkProducer: Sendable {
         maxAttempts: Int = 4,
         baseDelaySeconds: Int = 30
     ) async throws {
+        let nativeWrapperPath: String = {
+            #if os(Windows)
+            return wrapperURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? wrapperURL.path
+            #else
+            return wrapperURL.path
+            #endif
+        }()
+        let nativeProjectRoot: String = {
+            #if os(Windows)
+            return projectRoot.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? projectRoot.path
+            #else
+            return projectRoot.path
+            #endif
+        }()
         let (executablePath, effectiveArgs): (FilePath, [String]) = {
             #if os(Windows)
             let ext = wrapperURL.pathExtension.lowercased()
@@ -342,17 +356,17 @@ public struct GradleFrameworkProducer: Sendable {
                 let comSpec = ProcessInfo.processInfo.environment["ComSpec"]
                     ?? ProcessInfo.processInfo.environment["COMSPEC"]
                     ?? "C:\\Windows\\System32\\cmd.exe"
-                return (FilePath(comSpec), ["/c", wrapperURL.path] + arguments)
+                return (FilePath(comSpec), ["/c", nativeWrapperPath] + arguments)
             }
             #endif
-            return (FilePath(wrapperURL.path), arguments)
+            return (FilePath(nativeWrapperPath), arguments)
         }()
         if !retryTransient {
             try await Subprocess.run(
                 .path(executablePath),
                 arguments: .init(effectiveArgs),
                 environment: HostToolEnvironment.child().updating(extraEnvironment),
-                workingDirectory: FilePath(projectRoot.path),
+                workingDirectory: FilePath(nativeProjectRoot),
                 output: .currentStandardOutput,
                 error: .currentStandardError
             )
@@ -366,7 +380,7 @@ public struct GradleFrameworkProducer: Sendable {
                 .path(executablePath),
                 arguments: .init(effectiveArgs),
                 environment: HostToolEnvironment.child().updating(extraEnvironment),
-                workingDirectory: FilePath(projectRoot.path),
+                workingDirectory: FilePath(nativeProjectRoot),
                 output: .data(limit: .max),
                 error: .data(limit: .max)
             )

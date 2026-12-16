@@ -291,9 +291,12 @@ public struct DMGPackager: Sendable {
         appendBE64(&koly, xmlOffset)         // 216..224: XML offset
         appendBE64(&koly, xmlLength)         // 224..232: XML length
         koly.append(Data(repeating: 0, count: 120)) // 232..352: reserved
+        var masterCRCInput = Data(capacity: 4)
+        appendBE32(&masterCRCInput, dataCRC)
+        let masterCRC = crc32(masterCRCInput)
         appendBE32(&koly, 2)                 // 352..356: master checksum type (CRC-32)
         appendBE32(&koly, 32)                // 356..360: master checksum bit length
-        appendBE32(&koly, dataCRC)           // 360..364: master checksum value
+        appendBE32(&koly, masterCRC)         // 360..364: master checksum (CRC-32 over blkx chunk checksums, darwinkit#38)
         koly.append(Data(repeating: 0, count: 124)) // 364..488: rest of master checksum
         appendBE32(&koly, 1)                 // 488..492: image variant (UDIF device)
         appendBE64(&koly, sectorCount)       // 492..500: sector count
@@ -328,8 +331,10 @@ public struct DMGPackager: Sendable {
     private static func findWindowsPkgTools() -> String? {
         let fm = FileManager.default
         let env = ProcessInfo.processInfo.environment
-        if let explicit = env["DARWINKIT_PKGTOOLS"], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
-            return explicit
+        for envKey in ["DARWINKIT_PKGTOOLS_EXE", "DARWINKIT_PKGTOOLS"] {
+            if let explicit = env[envKey], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
+                return explicit
+            }
         }
         var dirURLs: [URL] = []
         if let argv0 = CommandLine.arguments.first, !argv0.isEmpty {

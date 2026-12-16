@@ -20,10 +20,10 @@
 use crate::conn::{frame_expects_fd, peer_of, RecvBuf};
 use crate::proto::BUF_NEW;
 use std::collections::HashMap;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -34,9 +34,10 @@ const MUX_DATA: u32 = 2;
 const MUX_CLOSE: u32 = 3;
 const MAX_MUX_FRAME: usize = 256 * 1024 * 1024;
 const PIPE_BUF_CAP: usize = 256 * 1024;
-const HOST_TX_QUEUE_CAP: usize = 256;
-const CLIENT_TX_QUEUE_CAP: usize = 64;
+const HOST_TX_QUEUE_CAP: usize = 512;
+const CLIENT_TX_QUEUE_CAP: usize = 512;
 const BANNER_TIMEOUT_MS: i32 = 15_000;
+const MAX_BANNER_BYTES: usize = 16 * 1024;
 
 struct MuxMsg {
     conn_id: u32,
@@ -150,21 +151,53 @@ fn write_mux_msg(w: &mut impl Write, msg: &MuxMsg) -> io::Result<()> {
     Ok(())
 }
 
-/// Wait up to `timeout_ms` for `fd` to become readable so a wedged Windows Vulkan ICD cannot
-/// stall startup past `boot::mtlvk::start`'s 5-second timeout.
-fn wait_fd_readable(fd: i32, timeout_ms: i32) -> bool {
-    let mut pfd = libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    };
+/// Read a single `\n`-terminated GPU banner line from `fd` within a strict monotonic deadline
+/// (never resetting the timeout on EINTR or blocking forever on a partial line without `\n`,
+/// darwinkit#30). Reads 1 byte at a time until `\n` so no bytes past the banner are consumed.
+fn read_banner_line_timeout(fd: i32, timeout_ms: i32) -> Result<String, &'static str> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.max(1) as u64);
+    let mut buf = Vec::with_capacity(256);
     loop {
-        // SAFETY: valid single-element pollfd struct.
-        let r = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-        if r < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-            continue;
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err("timeout");
         }
-        return r > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP)) != 0;
+        let rem_ms = deadline.duration_since(now).as_millis().min(i32::MAX as u128) as i32;
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: valid single-element pollfd struct.
+        let r = unsafe { libc::poll(&mut pfd, 1, rem_ms.max(1)) };
+        if r < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err("poll");
+        }
+        if r == 0 {
+            return Err("timeout");
+        }
+        let mut b = 0u8;
+        // SAFETY: reading 1 byte into stack variable from valid readable fd.
+        let n = unsafe { libc::read(fd, (&mut b as *mut u8).cast(), 1) };
+        if n < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err("read");
+        }
+        if n == 0 {
+            return Err("eof");
+        }
+        buf.push(b);
+        if b == b'\n' {
+            return Ok(String::from_utf8_lossy(&buf).into_owned());
+        }
+        if buf.len() >= MAX_BANNER_BYTES {
+            return Err("oversized");
+        }
     }
 }
 
@@ -239,19 +272,18 @@ pub fn try_serve(sock_path: &str) -> Result<bool, String> {
         return Ok(false);
     };
 
-    if !wait_fd_readable(child_stdout.as_raw_fd(), BANNER_TIMEOUT_MS) {
-        eprintln!("mtlvk: Windows host bridge timed out waiting for GPU banner ({BANNER_TIMEOUT_MS}ms); falling back to local Linux Vulkan");
-        return Ok(false);
-    }
-    let mut stdout_reader = BufReader::with_capacity(PIPE_BUF_CAP, child_stdout);
-    let mut banner_line = String::new();
-    match stdout_reader.read_line(&mut banner_line) {
-        Ok(0) | Err(_) => {
-            eprintln!("mtlvk: Windows host bridge closed before GPU banner; falling back to local Linux Vulkan");
+    let banner_line = match read_banner_line_timeout(child_stdout.as_raw_fd(), BANNER_TIMEOUT_MS) {
+        Ok(l) => l,
+        Err("timeout") => {
+            eprintln!("mtlvk: Windows host bridge timed out waiting for GPU banner ({BANNER_TIMEOUT_MS}ms); falling back to local Linux Vulkan");
             return Ok(false);
         }
-        Ok(_) => {}
-    }
+        Err(why) => {
+            eprintln!("mtlvk: Windows host bridge failed before GPU banner ({why}); falling back to local Linux Vulkan");
+            return Ok(false);
+        }
+    };
+    let stdout_reader = BufReader::with_capacity(PIPE_BUF_CAP, child_stdout);
     let Some(banner) = parse_banner(&banner_line) else {
         eprintln!(
             "mtlvk: invalid GPU banner from Windows host bridge ({}); falling back to local Linux Vulkan",
@@ -279,17 +311,10 @@ pub fn try_serve(sock_path: &str) -> Result<bool, String> {
 /// `wsl.exe` so the bridge pipe is owned by the detached Windows daemon and never torn down
 /// when an individual `x86sim.exe` CLI invocation exits.
 pub fn serve_stdio_bridge(sock_path: &str) -> Result<(), String> {
-    if !wait_fd_readable(0, BANNER_TIMEOUT_MS) {
-        return Err(format!(
-            "timed out waiting {BANNER_TIMEOUT_MS}ms for GPU banner on stdin"
-        ));
-    }
-    let mut stdin_reader = BufReader::with_capacity(PIPE_BUF_CAP, io::stdin());
-    let mut banner_line = String::new();
-    match stdin_reader.read_line(&mut banner_line) {
-        Ok(0) | Err(_) => return Err("stdin closed before GPU banner".into()),
-        Ok(_) => {}
-    }
+    let banner_line = read_banner_line_timeout(0, BANNER_TIMEOUT_MS).map_err(|why| {
+        format!("failed reading GPU banner on stdin within {BANNER_TIMEOUT_MS}ms ({why})")
+    })?;
+    let stdin_reader = BufReader::with_capacity(PIPE_BUF_CAP, io::stdin());
     let banner = parse_banner(&banner_line)
         .ok_or_else(|| format!("invalid GPU banner on stdin: {}", banner_line.trim()))?;
     eprintln!(
@@ -451,7 +476,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                                 break;
                             }
                         }
-                        let _ = write_stream.shutdown(Shutdown::Write);
+                        let _ = write_stream.shutdown(Shutdown::Both);
                         conns_w.lock().unwrap().remove(&conn_id);
                     })
                 {

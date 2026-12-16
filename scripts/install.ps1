@@ -51,6 +51,7 @@ function Download-FileFast {
         & $curl.Source -fsSL --retry 3 -o $OutFile $Uri
         if ($LASTEXITCODE -eq 0 -and (Test-Path $OutFile)) { return }
     }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile
 }
 

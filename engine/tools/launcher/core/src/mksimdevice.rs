@@ -31,13 +31,17 @@ const STALE_ACTIVITIES: [(&str, &[&str]); 1] = [("com.apple.searchd", &["com.app
 /// every iOS app capability on demand. X86SIM_EAGER=1, X86SIM_LAUNCH_EVENTS=1, or listing a job in X86SIM_EAGER_JOBS
 /// restores Apple's LaunchEvents as shipped.
 #[rustfmt::skip]
-const QUIET_LAUNCH_EVENTS: [&str; 24] = [
+const QUIET_LAUNCH_EVENTS: [&str; 35] = [
     "com.apple.mobileassetd", "com.apple.assetsubscriptiond", "com.apple.TextInput.kbd", "com.apple.fontservicesd",
     "com.apple.accessibility.axassetsd", "com.apple.assistantd", "com.apple.corespeechd", "com.apple.assistant_cdmd",
     "com.apple.sirittsd", "com.apple.siriinferenced", "com.apple.siriknowledged", "com.apple.siriactionsd",
     "com.apple.passd", "com.apple.financed", "com.apple.biomed", "com.apple.assetsd", "com.apple.medialibraryd",
     "com.apple.itunescloudd", "com.apple.searchd", "com.apple.corespotlightservice", "com.apple.mediaanalysisd",
     "com.apple.UsageTrackingAgent", "com.apple.WebBookmarks.webbookmarksd", "com.apple.contactsd",
+    // Additional background daemons whose LaunchEvents timers/notifyd triggers contend with SpringBoard/mtlvk on 4-vCPU runners:
+    "com.apple.homed", "com.apple.rapportd", "com.apple.geod", "com.apple.navd", "com.apple.mapssyncd",
+    "com.apple.cloudd", "com.apple.dmd", "com.apple.ScreenTimeAgent", "com.apple.callservicesd",
+    "com.apple.managedappdistributiond", "com.apple.locationd",
 ];
 
 /// Background MobileAsset daemons whose on-demand MachServices startup triggers ~870 MB of unsolicited Apple CDN

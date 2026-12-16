@@ -114,7 +114,7 @@ runs:
         mkdir -p "$out_dir"
         out_dir=$(cd "$out_dir" && pwd -P)
         rm -f -- "$out_dir/app-bundle.zip"
-        (cd "$(dirname "$app_bundle")" && zip -q -r "$out_dir/app-bundle.zip" "$(basename "$app_bundle")")
+        (cd "$(dirname "$app_bundle")" && zip -q -r -y "$out_dir/app-bundle.zip" "$(basename "$app_bundle")")
         {
           echo "app_bundle=$app_bundle"
           echo "zip=$out_dir/app-bundle.zip"

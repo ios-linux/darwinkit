@@ -236,43 +236,43 @@ runs:
             $submitPath = Join-Path $workDir ((Split-Path -Leaf $env:TARGET_PATH) + '.zip')
             # Preserve POSIX symlinks (0120777) and Mach-O/script executable modes (0100755)
             # instead of Compress-Archive which strips symlink types and executable permissions.
-            $zipPy = @'
-          import os, sys, zipfile
-          from pathlib import Path
-          src = Path(sys.argv[1]).resolve()
-          dst = Path(sys.argv[2])
-          base = src.parent
-          def is_exec(p: Path) -> bool:
-              if 'Contents/MacOS' in p.as_posix() or p.suffix in ('.sh', '.command'):
-                  return True
-              try:
-                  hdr = p.read_bytes()[:4]
-                  return hdr in (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca') or hdr.startswith(b'#!')
-              except OSError:
-                  return False
-          with zipfile.ZipFile(dst, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
-              for root, dirs, files in os.walk(src, followlinks=False):
-                  rp = Path(root)
-                  for name in sorted(dirs) + sorted(files):
-                      p = rp / name
-                      arc = p.relative_to(base).as_posix()
-                      if p.is_symlink():
-                          zi = zipfile.ZipInfo(arc)
-                          zi.create_system = 3
-                          zi.external_attr = (0o120777 << 16)
-                          zf.writestr(zi, os.readlink(p).replace('\\', '/').encode('utf-8'))
-                      elif p.is_dir():
-                          zi = zipfile.ZipInfo(arc + '/')
-                          zi.create_system = 3
-                          zi.external_attr = (0o040755 << 16)
-                          zf.writestr(zi, b'')
-                      else:
-                          mode = 0o100755 if is_exec(p) else 0o100644
-                          zi = zipfile.ZipInfo(arc)
-                          zi.create_system = 3
-                          zi.external_attr = (mode << 16)
-                          zf.writestr(zi, p.read_bytes())
-          '@
+            $zipPy = @(
+              'import os, sys, zipfile'
+              'from pathlib import Path'
+              'src = Path(sys.argv[1]).resolve()'
+              'dst = Path(sys.argv[2])'
+              'base = src.parent'
+              'def is_exec(p: Path) -> bool:'
+              '    if "Contents/MacOS" in p.as_posix() or p.suffix in (".sh", ".command"):'
+              '        return True'
+              '    try:'
+              '        hdr = p.read_bytes()[:4]'
+              '        return hdr in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca") or hdr.startswith(b"#!")'
+              '    except OSError:'
+              '        return False'
+              'with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED) as zf:'
+              '    for root, dirs, files in os.walk(src, followlinks=False):'
+              '        rp = Path(root)'
+              '        for name in sorted(dirs) + sorted(files):'
+              '            p = rp / name'
+              '            arc = p.relative_to(base).as_posix()'
+              '            if p.is_symlink():'
+              '                zi = zipfile.ZipInfo(arc)'
+              '                zi.create_system = 3'
+              '                zi.external_attr = (0o120777 << 16)'
+              '                zf.writestr(zi, os.readlink(p).replace("\\", "/").encode("utf-8"))'
+              '            elif p.is_dir():'
+              '                zi = zipfile.ZipInfo(arc + "/")'
+              '                zi.create_system = 3'
+              '                zi.external_attr = (0o040755 << 16)'
+              '                zf.writestr(zi, b"")'
+              '            else:'
+              '                mode = 0o100755 if is_exec(p) else 0o100644'
+              '                zi = zipfile.ZipInfo(arc)'
+              '                zi.create_system = 3'
+              '                zi.external_attr = (mode << 16)'
+              '                zf.writestr(zi, p.read_bytes())'
+            ) -join "`n"
             & python -c $zipPy $env:TARGET_PATH $submitPath
             if ($LASTEXITCODE -ne 0) { throw "Failed to zip .app bundle preserving POSIX modes/symlinks" }
           }
@@ -284,7 +284,8 @@ runs:
           $logFile = Join-Path $workDir 'notary-submit.log'
           $waitMins = 30
           if ($env:WAIT_MINUTES -and ($env:WAIT_MINUTES -as [int]) -gt 0) { $waitMins = [int]$env:WAIT_MINUTES }
-          $proc = Start-Process -FilePath $rc.Source -ArgumentList $submitArgs -NoNewWindow -PassThru -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + '.err')
+          $quotedSubmitArgs = $submitArgs | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }
+          $proc = Start-Process -FilePath $rc.Source -ArgumentList $quotedSubmitArgs -NoNewWindow -PassThru -RedirectStandardOutput $logFile -RedirectStandardError ($logFile + '.err')
           if (-not $proc.WaitForExit($waitMins * 60 * 1000)) {
             try { $proc.Kill() } catch {}
             throw "rcodesign notary-submit timed out after $waitMins minutes"
