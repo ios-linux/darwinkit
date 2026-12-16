@@ -681,7 +681,7 @@ host:
             if args.phone:
                 spawn_cmd += ["--phone", args.phone]
             spawn_cmd += ["spawn", str(built_exec)]
-            spawn_res = run(spawn_cmd, capture=True)
+            spawn_res = subprocess.run(spawn_cmd, text=True, capture_output=True, timeout=60, check=True)
             print(spawn_res.stdout, flush=True)
             if spawn_res.stderr:
                 print(spawn_res.stderr, file=sys.stderr, flush=True)

@@ -37,6 +37,8 @@ if [ "${1:-}" = symbols ]; then
 	if [ -x "$S/payload/tools/launcher/target/release/x86sim" ]; then
 		exec "$S/payload/tools/launcher/target/release/x86sim" symbols "$@"
 	fi
+	echo "darwinkit: this AppImage has no bundled symbols CLI" >&2
+	exit 127
 fi
 case "${1:-}" in
 	-h|--help|help)

@@ -116,6 +116,7 @@ public struct GradleFrameworkProducer: Sendable {
             let resolved = try await XCFrameworkResolver.resolve(
                 xcframeworkURL: resolvePath(expanded, relativeTo: workingDirectory),
                 preferredName: config.name,
+                strictNameMatch: true,
                 bundleID: bundleID,
                 destination: destination,
                 expectedLinkage: config.linkage,
@@ -166,9 +167,7 @@ public struct GradleFrameworkProducer: Sendable {
             autolinkFrameworks: hints.linkedFrameworks,
             autolinkLibraries: hints.linkedLibraries,
             requiresObjCLinkFlag: detected == .static && hints.containsObjCMetadata,
-            forceLoadArchiveURL: (detected == .static && hints.containsObjCMetadata)
-                ? frameworkURL.appendingPathComponent(config.name).standardizedFileURL
-                : nil,
+            forceLoadArchiveURL: nil,
             containsBitcode: hints.containsBitcode
         )
     }

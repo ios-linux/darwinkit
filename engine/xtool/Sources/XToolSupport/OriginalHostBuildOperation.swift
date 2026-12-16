@@ -64,10 +64,16 @@ struct OriginalHostBuildOperation: Sendable {
 
         if schema.resolveBinaryTargets != false {
             let pkgSwiftURL: URL
+            let isExplicitPkg: Bool
             if let explicitPkg = schema.packageSwiftPath, !explicitPkg.isEmpty {
                 pkgSwiftURL = resolveURL(explicitPkg, relativeTo: workingDir)
+                isExplicitPkg = true
             } else {
                 pkgSwiftURL = workingDir.appendingPathComponent("Package.swift")
+                isExplicitPkg = false
+            }
+            if isExplicitPkg && !FileManager.default.fileExists(atPath: pkgSwiftURL.path) {
+                throw Console.Error("xtool.yml (v2): configured packageSwiftPath not found at '\(pkgSwiftURL.path)'.")
             }
             if FileManager.default.fileExists(atPath: pkgSwiftURL.path) {
                 let binaryTargets = try BinaryTargetResolver.parseBinaryTargets(fromPackageSwift: pkgSwiftURL)

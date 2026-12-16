@@ -1,5 +1,4 @@
 import Foundation
-@testable import KMPBuildSupport
 @testable import PackLib
 import Testing
 
@@ -162,6 +161,12 @@ struct XCFrameworkAndLTOTests {
         #expect(throws: Error.self) {
             try BinaryTargetResolver.validateArchiveEntries("/etc/passwd\n")
         }
+        #expect(throws: Error.self) {
+            try BinaryTargetResolver.validateArchiveEntries("C:/Windows/evil.dll\n")
+        }
+        #expect(throws: Error.self) {
+            try BinaryTargetResolver.validateArchiveModeListing("lrwxrwxrwx  3.0 unx        7 tx defN 26-Dec-16 09:00 a -> /tmp\n")
+        }
         #expect(throws: Never.self) {
             try BinaryTargetResolver.validateArchiveEntries("Foo.xcframework/Info.plist\nFoo.xcframework/ios-arm64/Foo.framework/Foo\n")
         }
@@ -251,6 +256,74 @@ struct XCFrameworkAndLTOTests {
         let autoDests = Set(staged.autoStagedResources.map(\.relativeDestination))
         #expect(autoDests.contains("CatLib_UI.bundle"))
         #expect(autoDests.contains("CatLib_Privacy.bundle"))
+    }
+
+    @Test func stagesStaticFrameworkSliceWithPrivacyBundleAndMismatchedTargetName() async throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("xtool-xcfw-staticfw-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let xcfw = tmp.appendingPathComponent("VendorSDK.xcframework", isDirectory: true)
+        let fw = xcfw.appendingPathComponent("ios-arm64-simulator/VendorSDK.framework", isDirectory: true)
+        let resBundle = fw.appendingPathComponent("VendorSDK_Assets.bundle", isDirectory: true)
+        try fm.createDirectory(at: resBundle, withIntermediateDirectories: true)
+        try "hello".write(to: resBundle.appendingPathComponent("info.txt"), atomically: true, encoding: .utf8)
+        try "<plist><dict/></plist>".write(
+            to: fw.appendingPathComponent("PrivacyInfo.xcprivacy"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let infoPlist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+            <key>AvailableLibraries</key>
+            <array><dict>
+                <key>LibraryIdentifier</key><string>ios-arm64-simulator</string>
+                <key>LibraryPath</key><string>VendorSDK.framework</string>
+                <key>SupportedArchitectures</key><array><string>arm64</string></array>
+                <key>SupportedPlatform</key><string>ios</string>
+                <key>SupportedPlatformVariant</key><string>simulator</string>
+            </dict></array>
+        </dict></plist>
+        """
+        try infoPlist.write(to: xcfw.appendingPathComponent("Info.plist"), atomically: true, encoding: .utf8)
+
+        let objData = makeSyntheticMachO64(
+            linkerOptions: [],
+            sectionName: "__objc_catlist",
+            segmentName: "__DATA_CONST"
+        )
+        let arData = makeSyntheticBSDArchive(members: [("VendorCat.o", objData)])
+        try arData.write(to: fw.appendingPathComponent("VendorSDK"))
+
+        let dest = AppleBuildDestination(
+            triple: "arm64-apple-ios17.0-simulator",
+            platform: .iosSimulator,
+            architecture: "arm64",
+            minimumOS: "17.0",
+            sdkRootPath: "/tmp/fake-sdk"
+        )
+        let stageDir = tmp.appendingPathComponent("stage", isDirectory: true)
+        try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
+        let staged = try await XCFrameworkResolver.resolve(
+            xcframeworkURL: xcfw,
+            preferredName: "SPMTargetAlias",
+            strictNameMatch: false,
+            bundleID: "com.example.demo.VendorSDK",
+            destination: dest,
+            stagingDirectory: stageDir
+        )
+
+        #expect(staged.name == "VendorSDK")
+        #expect(staged.linkage == .static)
+        #expect(staged.requiresObjCLinkFlag == true)
+        #expect(staged.forceLoadArchiveURL == nil)
+        let autoDests = Set(staged.autoStagedResources.map(\.relativeDestination))
+        #expect(autoDests.contains("VendorSDK_Assets.bundle"))
+        #expect(autoDests.contains("VendorSDK_Privacy.bundle"))
     }
 
     @Test func originalHostCompilerEmitsLTOObjectPathAutolinksAndObjCForceLoad() {

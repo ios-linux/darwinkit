@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Parser, Debug)]
 #[command(name = "darwinkit symbols", about = "Audit Mach-O .dSYM bundles and upload Crashlytics symbols natively on Linux/Windows")]
@@ -100,7 +101,16 @@ pub fn run(args: &[String]) -> Result<i32> {
     let mut argv = Vec::with_capacity(args.len() + 1);
     argv.push("darwinkit symbols".to_string());
     argv.extend(args.iter().cloned());
-    let cli = SymbolsCli::try_parse_from(argv).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let cli = match SymbolsCli::try_parse_from(argv) {
+        Ok(cli) => cli,
+        Err(e) => {
+            if !e.use_stderr() {
+                print!("{e}");
+                return Ok(0);
+            }
+            return Err(anyhow::anyhow!("{e}"));
+        }
+    };
     match cli.cmd {
         SymbolsCmd::Verify {
             app,
@@ -212,13 +222,15 @@ fn resolve_app_executable(app: &Path) -> Result<PathBuf> {
                     .and_then(|d| d.get("CFBundleExecutable"))
                     .and_then(|v| v.as_string())
                 {
-                    let mac_exec = app.join("Contents/MacOS").join(exec_name);
-                    if mac_exec.is_file() {
-                        return Ok(mac_exec);
-                    }
-                    let ios_exec = app.join(exec_name);
-                    if ios_exec.is_file() {
-                        return Ok(ios_exec);
+                    if is_safe_single_component(exec_name) {
+                        let mac_exec = app.join("Contents/MacOS").join(exec_name);
+                        if mac_exec.is_file() {
+                            return Ok(mac_exec);
+                        }
+                        let ios_exec = app.join(exec_name);
+                        if ios_exec.is_file() {
+                            return Ok(ios_exec);
+                        }
                     }
                 }
             }
@@ -237,6 +249,15 @@ fn resolve_app_executable(app: &Path) -> Result<PathBuf> {
         return Ok(mac_exec);
     }
     bail!("could not locate Mach-O executable inside {}", app.display())
+}
+
+fn is_safe_single_component(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains('\0')
 }
 
 fn resolve_dsym_dwarf_file(dsym: &Path, binary_name: Option<&str>) -> Result<PathBuf> {
@@ -776,7 +797,12 @@ fn parse_dwarf_subprograms(output: &str) -> (Vec<String>, Vec<DwarfFunc>) {
                       cur_linkage: &mut Option<String>,
                       cur_low: &mut Option<u64>,
                       cur_high: &mut Option<u64>| {
-        if let (Some(low), Some(high)) = (*cur_low, *cur_high) {
+        if let (Some(low), Some(raw_high)) = (*cur_low, *cur_high) {
+            let high = if raw_high < low {
+                low.saturating_add(raw_high)
+            } else {
+                raw_high
+            };
             if high > low {
                 let name = cur_linkage
                     .take()
@@ -827,9 +853,7 @@ fn parse_dwarf_subprograms(output: &str) -> (Vec<String>, Vec<DwarfFunc>) {
                 cur_low = parse_hex_in_parens(trimmed);
             } else if trimmed.starts_with("DW_AT_high_pc") {
                 if let Some(val) = parse_hex_in_parens(trimmed) {
-                    if let Some(low) = cur_low {
-                        cur_high = Some(if val < low { low.saturating_add(val) } else { val });
-                    }
+                    cur_high = Some(val);
                 }
             }
         }
@@ -894,6 +918,9 @@ fn parse_debug_line(output: &str, files: &mut Vec<String>) -> Vec<DwarfLine> {
             }
         }
         if trimmed.starts_with("0x") {
+            if trimmed.contains("end_sequence") {
+                continue;
+            }
             let cols: Vec<&str> = trimmed.split_whitespace().collect();
             if cols.len() >= 4 {
                 if let (Some(addr), Ok(line_no), Ok(file_no)) = (
@@ -902,12 +929,13 @@ fn parse_debug_line(output: &str, files: &mut Vec<String>) -> Vec<DwarfLine> {
                     cols[3].parse::<usize>(),
                 ) {
                     if line_no > 0 {
-                        let global_idx = local_files.get(&file_no).copied().unwrap_or(0);
-                        lines.push(DwarfLine {
-                            address: addr,
-                            line: line_no,
-                            file_idx: global_idx,
-                        });
+                        if let Some(&global_idx) = local_files.get(&file_no) {
+                            lines.push(DwarfLine {
+                                address: addr,
+                                line: line_no,
+                                file_idx: global_idx,
+                            });
+                        }
                     }
                 }
             }
@@ -931,8 +959,8 @@ pub fn generate_breakpad_sym(
     let breakpad_id = format!("{clean_uuid}0");
     let code_id = clean_uuid.to_ascii_lowercase();
 
-    // Base VM address of __TEXT (0x100000000 on 64-bit Darwin) so Breakpad RVAs are module-relative.
-    let base_addr = detect_text_vmaddr(dwarf_file).unwrap_or(0x1_0000_0000);
+    // Base VM address of __TEXT for this slice (0x100000000 for 64-bit executables, 0x0 for dylibs).
+    let base_addr = detect_text_vmaddr(dwarf_file, arch).unwrap_or(0);
 
     let di_out = Command::new(dwarfdump)
         .args(["--arch", arch, "--debug-info"])
@@ -1021,37 +1049,108 @@ pub fn generate_breakpad_sym(
     Ok((out, files.len(), funcs.len(), emitted_lines, publics.len()))
 }
 
-fn detect_text_vmaddr(path: &Path) -> Option<u64> {
+fn detect_text_vmaddr(path: &Path, arch: &str) -> Option<u64> {
     let data = fs::read(path).ok()?;
     let slice = if let Some(fat) = macho::Fat::parse(&data) {
-        let first = fat.archs().next()?;
-        data.get(first.offset as usize..(first.offset + first.size) as usize)?
+        let mut chosen = None;
+        for a in fat.archs() {
+            let off = a.offset as usize;
+            let end = off.checked_add(a.size as usize)?;
+            let candidate = data.get(off..end)?;
+            if arch_name(a.cputype) == arch {
+                chosen = Some(candidate);
+                break;
+            }
+            if chosen.is_none() {
+                chosen = Some(candidate);
+            }
+        }
+        chosen?
     } else {
         &data
     };
     let magic = macho::le32(slice, 0)?;
-    if magic != macho::MH_MAGIC_64 {
-        return None;
-    }
+    let (is64, mut off) = match magic {
+        macho::MH_MAGIC_64 => (true, 32usize),
+        macho::MH_MAGIC => (false, 28usize),
+        _ => return None,
+    };
     let ncmds = macho::le32(slice, 16)?;
-    let mut off = 32usize;
     for _ in 0..ncmds {
         let cmd = macho::le32(slice, off)?;
         let cmdsize = macho::le32(slice, off + 4)? as usize;
-        if cmdsize < 8 || off + cmdsize > slice.len() {
+        if cmdsize < 8 || off.checked_add(cmdsize).map_or(true, |end| end > slice.len()) {
             break;
         }
-        if cmd == 0x19 && cmdsize >= 32 {
+        if is64 && cmd == 0x19 && cmdsize >= 32 {
             // LC_SEGMENT_64
             let seg = slice.get(off + 8..off + 24)?;
             let nul = seg.iter().position(|&c| c == 0).unwrap_or(seg.len());
             if &seg[..nul] == b"__TEXT" {
                 return macho::le64(slice, off + 24);
             }
+        } else if !is64 && cmd == 0x01 && cmdsize >= 28 {
+            // LC_SEGMENT (32-bit)
+            let seg = slice.get(off + 8..off + 24)?;
+            let nul = seg.iter().position(|&c| c == 0).unwrap_or(seg.len());
+            if &seg[..nul] == b"__TEXT" {
+                return macho::le32(slice, off + 24).map(u64::from);
+            }
         }
         off += cmdsize;
     }
     None
+}
+
+struct TempDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.path {
+            let _ = fs::remove_dir_all(p);
+        }
+    }
+}
+
+fn unique_nonce() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
+}
+
+fn validate_curl_header_value(label: &str, value: &str) -> Result<()> {
+    if value
+        .chars()
+        .any(|c| matches!(c, '\r' | '\n' | '\0' | '"' | '\\'))
+    {
+        bail!("{label} contains disallowed control or quoting characters");
+    }
+    Ok(())
+}
+
+fn validate_upload_inputs(endpoint: &str, google_app_id: &str, clean_uuid: &str) -> Result<()> {
+    let trimmed = endpoint.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        bail!("Crashlytics --endpoint must start with https:// or http://");
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("Crashlytics --endpoint contains whitespace or control characters");
+    }
+    if google_app_id.is_empty()
+        || google_app_id.contains("..")
+        || google_app_id
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '?' | '#'))
+    {
+        bail!("invalid Firebase GOOGLE_APP_ID '{google_app_id}'");
+    }
+    if clean_uuid.is_empty() || !clean_uuid.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("invalid Mach-O UUID '{clean_uuid}'");
+    }
+    Ok(())
 }
 
 fn gzip_deterministic(raw: &[u8]) -> Result<Vec<u8>> {
@@ -1131,18 +1230,19 @@ fn cmd_upload_crashlytics(
         .context("llvm-dwarfdump / dwarfdump not found on PATH; run actions/setup-toolchain")?;
     let nm_tool = find_llvm_nm();
 
-    let stage_dir = match output_dir {
+    let (stage_dir, _temp_guard) = match output_dir {
         Some(dir) => {
             fs::create_dir_all(&dir)?;
-            dir
+            (dir, TempDirGuard { path: None })
         }
         None => {
             let tmp = std::env::temp_dir().join(format!(
-                "darwinkit-csym-{}",
-                std::process::id()
+                "darwinkit-csym-{}-{}",
+                std::process::id(),
+                unique_nonce()
             ));
             fs::create_dir_all(&tmp)?;
-            tmp
+            (tmp.clone(), TempDirGuard { path: Some(tmp) })
         }
     };
 
@@ -1171,6 +1271,17 @@ fn cmd_upload_crashlytics(
 
         for slice in uuids {
             let clean_uuid = slice.uuid.replace('-', "").to_ascii_uppercase();
+            if clean_uuid.is_empty() || !clean_uuid.chars().all(|c| c.is_ascii_hexdigit()) {
+                bail!("unexpected non-hex Mach-O UUID '{}'", slice.uuid);
+            }
+            if slice.arch.is_empty()
+                || !slice
+                    .arch
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
+                bail!("unexpected Mach-O architecture '{}'", slice.arch);
+            }
             let breakpad_id = format!("{clean_uuid}0");
             let (sym_text, file_count, func_count, line_count, public_count) =
                 generate_breakpad_sym(
@@ -1272,18 +1383,21 @@ fn upload_csym_file(
     api_key: Option<&str>,
     secrets: &[&str],
 ) -> Result<u16> {
-    let base = endpoint.trim_end_matches('/');
+    validate_upload_inputs(endpoint, google_app_id, clean_uuid)?;
+    if let Some(tok) = bearer_token {
+        validate_curl_header_value("Crashlytics bearer token", tok)?;
+    }
+    if let Some(key) = api_key {
+        validate_curl_header_value("Crashlytics API key", key)?;
+    }
+
+    let base = endpoint.trim().trim_end_matches('/');
     let url = format!(
         "{base}/v1/project/-/app/{google_app_id}/upload/breakpad/{}",
         clean_uuid.to_ascii_lowercase()
     );
 
-    // Pass authentication headers via an owner-only temporary curl config file so secrets never appear on argv.
-    let cfg_path = std::env::temp_dir().join(format!(
-        "darwinkit-curl-{}-{}.cfg",
-        std::process::id(),
-        clean_uuid
-    ));
+    // Pass authentication headers via curl stdin (`--config -`) so secrets never appear on argv or on disk.
     let mut cfg = String::new();
     cfg.push_str("header = \"Content-Type: application/gzip\"\n");
     cfg.push_str("header = \"X-CRASHLYTICS-API-CLIENT-TYPE: darwinkit\"\n");
@@ -1298,44 +1412,59 @@ fn upload_csym_file(
         cfg.push_str(&format!("header = \"X-Goog-Api-Key: {key}\"\n"));
         cfg.push_str(&format!("header = \"X-CRASHLYTICS-DEVELOPER-TOKEN: {key}\"\n"));
     }
-    fs::write(&cfg_path, cfg.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o600));
-    }
 
-    let resp_path = std::env::temp_dir().join(format!(
-        "darwinkit-curl-resp-{}-{}.txt",
+    let resp_dir = std::env::temp_dir().join(format!(
+        "darwinkit-curl-resp-{}-{}",
         std::process::id(),
-        clean_uuid
+        unique_nonce()
     ));
+    fs::create_dir_all(&resp_dir)?;
+    let _resp_guard = TempDirGuard {
+        path: Some(resp_dir.clone()),
+    };
+    let resp_path = resp_dir.join("response.txt");
+
     #[cfg(windows)]
     let curl_bin = "curl.exe";
     #[cfg(not(windows))]
     let curl_bin = "curl";
 
-    let out = Command::new(curl_bin)
+    let mut child = Command::new(curl_bin)
         .arg("-sS")
         .arg("--fail-with-body")
+        .arg("--proto")
+        .arg("=https,http")
+        .arg("--proto-redir")
+        .arg("=https,http")
         .arg("-X")
         .arg("PUT")
         .arg("--config")
-        .arg(&cfg_path)
+        .arg("-")
         .arg("--data-binary")
         .arg(format!("@{}", csym_path.display()))
         .arg("-o")
         .arg(&resp_path)
         .arg("-w")
         .arg("%{http_code}")
+        .arg("--")
         .arg(&url)
-        .output();
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("invoking {curl_bin} for Crashlytics upload"))?;
 
-    let _ = fs::remove_file(&cfg_path);
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(cfg.as_bytes())
+            .with_context(|| format!("writing config to {curl_bin} stdin"))?;
+    }
+
+    let out = child
+        .wait_with_output()
+        .with_context(|| format!("waiting on {curl_bin} for Crashlytics upload"))?;
     let body = fs::read_to_string(&resp_path).unwrap_or_default();
-    let _ = fs::remove_file(&resp_path);
 
-    let out = out.with_context(|| format!("invoking {curl_bin} for Crashlytics upload"))?;
     let status_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let status: u16 = status_str.parse().unwrap_or(0);
     let safe_body = redact_secrets(body.trim(), secrets);
@@ -1445,9 +1574,104 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    fn read_http_request(sock: &mut std::net::TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        loop {
+            let n = sock.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let hdr_txt = String::from_utf8_lossy(&raw[..pos + 4]);
+                    for line in hdr_txt.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_length = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(hend) = header_end {
+                if raw.len() >= hend + content_length {
+                    break;
+                }
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
+
+    #[test]
+    fn dwarf_parsers_handle_attribute_order_and_end_sequence() {
+        let di = r#"
+0x00000010: DW_TAG_compile_unit
+              DW_AT_name ("/src/App.swift")
+0x00000020: DW_TAG_subprogram
+              DW_AT_high_pc (0x00000040)
+              DW_AT_low_pc (0x0000000100004000)
+              DW_AT_name ("reorderedFunc")
+"#;
+        let (mut files, funcs) = parse_dwarf_subprograms(di);
+        assert_eq!(funcs.len(), 1);
+        assert_eq!(funcs[0].name, "reorderedFunc");
+        assert_eq!(funcs[0].low_pc, 0x1_0000_4000);
+        assert_eq!(funcs[0].size, 0x40);
+
+        let dl = r#"
+debug_line[0x00000000]
+file_names[  1]:
+           name: "App.swift"
+Address            Line   Column File   ISA Discriminator OpIndex Flags
+------------------ ------ ------ ------ --- ------------- ------- -------------
+0x0000000100004000     12      0      1   0             0       0  is_stmt
+0x0000000100004010     13      0     99   0             0       0  is_stmt
+0x0000000100004040     13      0      1   0             0       0  is_stmt end_sequence
+"#;
+        let lines = parse_debug_line(dl, &mut files);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].address, 0x1_0000_4000);
+        assert_eq!(lines[0].line, 12);
+    }
+
+    #[test]
+    fn help_exits_zero_and_upload_rejects_injection() {
+        assert_eq!(run(&["--help".to_string()]).unwrap(), 0);
+        let dummy = Path::new("/tmp/nonexistent.cSYM");
+        assert!(upload_csym_file(
+            "file:///etc/passwd",
+            "1:123:ios:abc",
+            "DEADBEEF",
+            dummy,
+            Some("tok"),
+            None,
+            &[],
+        )
+        .is_err());
+        assert!(upload_csym_file(
+            "https://example.invalid",
+            "1:123:ios:abc",
+            "DEADBEEF",
+            dummy,
+            Some("bad\nheader = \"X-Injected: 1\""),
+            None,
+            &[],
+        )
+        .is_err());
+    }
+
     #[test]
     fn upload_csym_fails_closed_on_500_and_succeeds_on_200() {
-        let tmp = std::env::temp_dir().join(format!("dk-sym-test-{}.cSYM", std::process::id()));
+        let tmp = std::env::temp_dir().join(format!(
+            "dk-sym-test-{}-{}.cSYM",
+            std::process::id(),
+            unique_nonce()
+        ));
         fs::write(&tmp, gzip_deterministic(b"MODULE mac arm64 DEADBEEF0 App\n").unwrap()).unwrap();
 
         // 200 OK mock server
@@ -1455,9 +1679,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let n = sock.read(&mut buf).unwrap_or(0);
-            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let req = read_http_request(&mut sock);
             let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}");
             req
         });
@@ -1481,8 +1703,7 @@ mod tests {
         let port2 = listener2.local_addr().unwrap().port();
         let handle2 = std::thread::spawn(move || {
             let (mut sock, _) = listener2.accept().unwrap();
-            let mut buf = [0u8; 4096];
-            let _ = sock.read(&mut buf);
+            let _ = read_http_request(&mut sock);
             let _ = sock.write_all(
                 b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 43\r\n\r\n{\"error\":\"rejected key super-secret-key42\"}",
             );

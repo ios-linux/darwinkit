@@ -127,23 +127,26 @@ public enum MachOAutolinkInspector {
             let swapped = magicBE == 0xBEBA_FECA || magicBE == 0xBFBA_FECA
             let count = Int(swapped ? readLE32(slice, at: base + 4) : readBE32(slice, at: base + 4))
             let stride = isFat64 ? 32 : 20
-            guard count > 0, count <= 32, 8 + count * stride <= slice.count else { return }
+            let headerLimit = 8 + count * stride
+            guard count > 0, count <= 32, headerLimit <= slice.count else { return }
             for idx in 0..<count {
                 let entryOff = base + 8 + idx * stride
                 let cpuType = swapped ? readLE32(slice, at: entryOff) : readBE32(slice, at: entryOff)
                 if let targetArchitecture, architectureName(for: cpuType) != targetArchitecture {
                     continue
                 }
-                let off: Int
-                let size: Int
+                let offOpt: Int?
+                let sizeOpt: Int?
                 if isFat64 {
-                    off = Int(swapped ? readLE64(slice, at: entryOff + 8) : readBE64(slice, at: entryOff + 8))
-                    size = Int(swapped ? readLE64(slice, at: entryOff + 16) : readBE64(slice, at: entryOff + 16))
+                    offOpt = Int(exactly: swapped ? readLE64(slice, at: entryOff + 8) : readBE64(slice, at: entryOff + 8))
+                    sizeOpt = Int(exactly: swapped ? readLE64(slice, at: entryOff + 16) : readBE64(slice, at: entryOff + 16))
                 } else {
-                    off = Int(swapped ? readLE32(slice, at: entryOff + 8) : readBE32(slice, at: entryOff + 8))
-                    size = Int(swapped ? readLE32(slice, at: entryOff + 12) : readBE32(slice, at: entryOff + 12))
+                    offOpt = Int(exactly: swapped ? readLE32(slice, at: entryOff + 8) : readBE32(slice, at: entryOff + 8))
+                    sizeOpt = Int(exactly: swapped ? readLE32(slice, at: entryOff + 12) : readBE32(slice, at: entryOff + 12))
                 }
-                guard off >= 0, size > 0, off + size <= slice.count else { continue }
+                guard let off = offOpt, let size = sizeOpt,
+                      off >= headerLimit, off <= slice.count,
+                      size > 0, size <= slice.count - off else { continue }
                 inspectSlice(slice[(base + off)..<(base + off + size)], targetArchitecture: targetArchitecture, into: &hints)
             }
             return
@@ -174,7 +177,7 @@ public enum MachOAutolinkInspector {
             guard bodyEnd <= end else { break }
             var memberName = nameField
             if nameField.hasPrefix("#1/"), let extLen = Int(nameField.dropFirst(3)),
-               extLen >= 0, bodyStart + extLen <= bodyEnd {
+               extLen >= 0, extLen <= bodyEnd - bodyStart {
                 let rawName = slice[bodyStart..<(bodyStart + extLen)]
                 memberName = String(decoding: rawName.prefix(while: { $0 != 0 }), as: UTF8.self)
                 bodyStart += extLen
@@ -558,6 +561,7 @@ public enum XCFrameworkResolver {
             return [resolvedRoot]
         }
         var found: [URL] = []
+        var visited: Set<String> = [resolvedRoot.path]
         var stack: [URL] = [resolvedRoot]
         while let current = stack.popLast() {
             let entries = try fm.contentsOfDirectory(
@@ -570,10 +574,13 @@ public enum XCFrameworkResolver {
                 guard fm.fileExists(atPath: entry.path, isDirectory: &isDir), isDir.boolValue else {
                     continue
                 }
+                let canonical = entry.resolvingSymlinksInPath().standardizedFileURL
                 if entry.pathExtension == "xcframework" {
-                    found.append(entry.standardizedFileURL)
-                } else {
-                    stack.append(entry)
+                    if visited.insert(canonical.path).inserted {
+                        found.append(canonical)
+                    }
+                } else if visited.insert(canonical.path).inserted {
+                    stack.append(canonical)
                 }
             }
         }
@@ -628,6 +635,7 @@ public enum XCFrameworkResolver {
     public static func resolve(
         xcframeworkURL: URL,
         preferredName: String? = nil,
+        strictNameMatch: Bool = false,
         bundleID: String,
         destination: AppleBuildDestination,
         expectedLinkage: PackSchemaBase.FrameworkLinkageMode? = nil,
@@ -666,14 +674,16 @@ public enum XCFrameworkResolver {
 
         if payloadURL.pathExtension == "framework" {
             let inferredName = payloadURL.deletingPathExtension().lastPathComponent
-            let fwName = preferredName ?? inferredName
-            if let preferredName, inferredName != preferredName {
+            if strictNameMatch, let preferredName, inferredName != preferredName {
                 throw StringError(
                     "Invalid framework layout in \(root.path): expected '\(preferredName).framework', found '\(slice.libraryPath)'."
                 )
             }
+            guard isSafeSingleComponent(inferredName) else {
+                throw StringError("Unsafe framework name '\(inferredName)' in '\(root.path)'.")
+            }
             return try await resolveFrameworkSlice(
-                name: fwName,
+                name: inferredName,
                 frameworkURL: payloadURL,
                 sliceDir: sliceDir,
                 bundleID: bundleID,
@@ -684,12 +694,15 @@ public enum XCFrameworkResolver {
         } else if payloadURL.pathExtension == "a" {
             let stem = payloadURL.deletingPathExtension().lastPathComponent
             let strippedStem = stem.hasPrefix("lib") ? String(stem.dropFirst(3)) : stem
-            let libName = preferredName ?? (strippedStem.isEmpty ? root.deletingPathExtension().lastPathComponent : strippedStem)
+            let candidateName = preferredName ?? (strippedStem.isEmpty ? root.deletingPathExtension().lastPathComponent : strippedStem)
+            guard isSafeSingleComponent(candidateName) else {
+                throw StringError("Unsafe static library name '\(candidateName)' in '\(root.path)'.")
+            }
             if expectedLinkage == .dynamic {
-                throw StringError("XCFramework '\(libName)' contains static archive '\(slice.libraryPath)' but xtool.yml requested dynamic linkage.")
+                throw StringError("XCFramework '\(candidateName)' contains static archive '\(slice.libraryPath)' but xtool.yml requested dynamic linkage.")
             }
             return try resolveStaticLibrarySlice(
-                name: libName,
+                name: candidateName,
                 archiveURL: payloadURL,
                 sliceDir: sliceDir,
                 headersRelativePath: slice.headersPath,
@@ -716,8 +729,8 @@ public enum XCFrameworkResolver {
         let detected = try BundleAssembler.detectFrameworkLinkage(
             at: frameworkURL,
             name: name,
-            expectedArchitecture: destination.architecture,
-            expectedSimulator: destination.isSimulator
+            architecture: destination.architecture,
+            expectedIsSimulator: destination.isSimulator
         )
         if let expectedLinkage {
             switch (expectedLinkage, detected) {
@@ -772,15 +785,14 @@ public enum XCFrameworkResolver {
         if detected == .static {
             autoResources = try discoverStaticSliceResources(
                 name: name,
+                bundleID: bundleID,
                 searchDirs: [effectiveFrameworkURL, sliceDir],
                 stagingDirectory: stagingDirectory
             )
         }
 
-        let forceLoadURL: URL? = (detected == .static && hints.containsObjCMetadata)
-            ? effectiveFrameworkURL.appendingPathComponent(name).standardizedFileURL
-            : nil
-
+        // Static frameworks with ObjC metadata are covered cleanly by -ObjC without forcing
+        // unrelated unreferenced objects via -force_load.
         return StagedFramework(
             name: name,
             frameworkURL: effectiveFrameworkURL,
@@ -789,7 +801,7 @@ public enum XCFrameworkResolver {
             autolinkFrameworks: hints.linkedFrameworks,
             autolinkLibraries: hints.linkedLibraries,
             requiresObjCLinkFlag: detected == .static && hints.containsObjCMetadata,
-            forceLoadArchiveURL: forceLoadURL,
+            forceLoadArchiveURL: nil,
             containsBitcode: hints.containsBitcode,
             autoStagedResources: autoResources
         )
@@ -840,6 +852,7 @@ public enum XCFrameworkResolver {
 
         let autoResources = try discoverStaticSliceResources(
             name: name,
+            bundleID: bundleID,
             searchDirs: [sliceDir],
             stagingDirectory: stagingDirectory
         )
@@ -883,9 +896,13 @@ public enum XCFrameworkResolver {
     /// inside a static XCFramework slice so they are automatically staged into `App.app`.
     public static func discoverStaticSliceResources(
         name: String,
+        bundleID: String = "com.example.sdk",
         searchDirs: [URL],
         stagingDirectory: URL
     ) throws -> [BundleResourceCopy] {
+        guard isSafeSingleComponent(name) else {
+            throw StringError("Unsafe framework name '\(name)' for resource staging.")
+        }
         let fm = FileManager.default
         var copies: [BundleResourceCopy] = []
         var seenBundleNames: Set<String> = []
@@ -924,9 +941,10 @@ public enum XCFrameworkResolver {
                 try? fm.removeItem(at: stagedRoot)
                 try fm.createDirectory(at: stagedRoot, withIntermediateDirectories: true)
                 try fm.copyItem(at: privacyURL, to: stagedRoot.appendingPathComponent("PrivacyInfo.xcprivacy"))
+                let privacyBundleID = "\(bundleID).privacy"
                 let plist: [String: Any] = [
                     "CFBundleDevelopmentRegion": "en",
-                    "CFBundleIdentifier": "org.darwinkit.privacy.\(name)",
+                    "CFBundleIdentifier": privacyBundleID,
                     "CFBundleInfoDictionaryVersion": "6.0",
                     "CFBundleName": "\(name)_Privacy",
                     "CFBundlePackageType": "BNDL",
@@ -989,11 +1007,18 @@ public enum XCFrameworkResolver {
     }
 
     private static func isSafeRelativeSubpath(_ value: String) -> Bool {
-        guard !value.isEmpty, !value.hasPrefix("/"), !value.hasPrefix("\\"), !value.contains("\\") else {
+        guard !value.isEmpty, !value.hasPrefix("/"), !value.hasPrefix("\\"),
+              !value.contains("\\"), !value.contains(":"), !value.contains("\0") else {
             return false
         }
         let parts = value.split(separator: "/")
         return !parts.isEmpty && !parts.contains("..") && !parts.contains(".")
+    }
+
+    static func isSafeSingleComponent(_ value: String) -> Bool {
+        !value.isEmpty && value != "." && value != ".."
+            && !value.contains("/") && !value.contains("\\")
+            && !value.contains(":") && !value.contains("\0")
     }
 
     private static func resolvePath(_ raw: String, relativeTo base: URL) -> URL {
@@ -1179,8 +1204,11 @@ public enum BinaryTargetResolver {
                 )
             }
 
-            let sanitizedName = target.name.replacingOccurrences(of: "/", with: "_")
-            let entryDir = cacheRoot.appendingPathComponent("\(sanitizedName)-\(expectedChecksum)", isDirectory: true)
+            guard XCFrameworkResolver.isSafeSingleComponent(target.name) else {
+                throw StringError("SwiftPM binaryTarget name '\(target.name)' must be a single safe path component.")
+            }
+
+            let entryDir = cacheRoot.appendingPathComponent("\(target.name)-\(expectedChecksum)", isDirectory: true)
             let marker = entryDir.appendingPathComponent(".verified")
 
             if fm.fileExists(atPath: marker.path),
@@ -1190,7 +1218,7 @@ public enum BinaryTargetResolver {
             }
 
             try fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-            let staging = cacheRoot.appendingPathComponent(".tmp-\(sanitizedName)-\(UUID().uuidString)", isDirectory: true)
+            let staging = cacheRoot.appendingPathComponent(".tmp-\(target.name)-\(UUID().uuidString)", isDirectory: true)
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: staging) }
 
@@ -1217,13 +1245,17 @@ public enum BinaryTargetResolver {
             }
             try Data("\(expectedChecksum)\n".utf8).write(to: extractDir.appendingPathComponent(".verified"))
 
-            try? fm.removeItem(at: entryDir)
-            do {
-                try fm.moveItem(at: extractDir, to: entryDir)
-            } catch {
-                // Another concurrent build may have populated the exact same checksum directory.
-                if !fm.fileExists(atPath: marker.path) {
-                    throw error
+            if !fm.fileExists(atPath: marker.path) {
+                if fm.fileExists(atPath: entryDir.path) {
+                    try? fm.removeItem(at: entryDir)
+                }
+                do {
+                    try fm.moveItem(at: extractDir, to: entryDir)
+                } catch {
+                    // Another concurrent build may have populated the exact same checksum directory.
+                    if !fm.fileExists(atPath: marker.path) {
+                        throw error
+                    }
                 }
             }
 
@@ -1288,8 +1320,17 @@ public enum BinaryTargetResolver {
     }
 
     private static func extractZipSafely(archive: URL, to destination: URL) async throws {
-        // Validate zip entry names before extracting to prevent zip-slip path traversal.
+        // Pre-scan archive entries (including symlink modes) BEFORE extracting to block symlink zip-slip.
         #if os(Windows)
+        let modeRes = try await Subprocess.run(
+            .name("tar.exe"),
+            arguments: ["-tvf", archive.path],
+            environment: HostToolEnvironment.child(),
+            output: .string(limit: 4 * 1024 * 1024),
+            error: .currentStandardError
+        )
+        try modeRes.checkSuccess()
+        try validateArchiveModeListing(modeRes.standardOutput)
         let listRes = try await Subprocess.run(
             .name("tar.exe"),
             arguments: ["-tf", archive.path],
@@ -1298,7 +1339,7 @@ public enum BinaryTargetResolver {
             error: .currentStandardError
         )
         try listRes.checkSuccess()
-        try validateArchiveEntries(listRes.standardOutput ?? "")
+        try validateArchiveEntries(listRes.standardOutput)
         try await Subprocess.run(
             .name("tar.exe"),
             arguments: ["-xf", archive.path, "-C", destination.path],
@@ -1309,13 +1350,22 @@ public enum BinaryTargetResolver {
         #else
         let listRes = try await Subprocess.run(
             .name("unzip"),
-            arguments: ["-Z1", archive.path],
+            arguments: ["-Z", archive.path],
             environment: HostToolEnvironment.child(),
             output: .string(limit: 4 * 1024 * 1024),
             error: .currentStandardError
         )
         try listRes.checkSuccess()
-        try validateArchiveEntries(listRes.standardOutput ?? "")
+        try validateArchiveModeListing(listRes.standardOutput)
+        let namesRes = try await Subprocess.run(
+            .name("unzip"),
+            arguments: ["-Z1", archive.path],
+            environment: HostToolEnvironment.child(),
+            output: .string(limit: 4 * 1024 * 1024),
+            error: .currentStandardError
+        )
+        try namesRes.checkSuccess()
+        try validateArchiveEntries(namesRes.standardOutput)
         try await Subprocess.run(
             .name("unzip"),
             arguments: ["-qq", "-o", archive.path, "-d", destination.path],
@@ -1327,12 +1377,25 @@ public enum BinaryTargetResolver {
         try BundleAssembler.verifyNoEscapingSymlinks(inside: destination, allowedRoot: destination)
     }
 
+    static func validateArchiveModeListing(_ listing: String) throws {
+        let modeChars = Set<Character>("-rwxstST")
+        for rawLine in listing.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespaces)
+            guard let firstToken = line.split(whereSeparator: \.isWhitespace).first else { continue }
+            if firstToken.count >= 7,
+               firstToken.first == "l",
+               firstToken.dropFirst().allSatisfy({ modeChars.contains($0) }) {
+                throw StringError("Refusing zip archive containing symlink entry before extraction: '\(line)'.")
+            }
+        }
+    }
+
     static func validateArchiveEntries(_ listing: String) throws {
         for rawLine in listing.split(whereSeparator: \.isNewline) {
             let entry = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !entry.isEmpty else { continue }
             let normalized = entry.replacingOccurrences(of: "\\", with: "/")
-            if normalized.hasPrefix("/") || normalized.contains("\0") {
+            if normalized.hasPrefix("/") || normalized.contains("\0") || normalized.contains(":") {
                 throw StringError("Refusing unsafe zip archive entry '\(entry)'.")
             }
             let parts = normalized.split(separator: "/")

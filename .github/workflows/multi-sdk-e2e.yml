@@ -78,6 +78,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
+      # Private draft-release Apple inputs (Xcode SDK & iOS Simulator runtime) require contents: write.
       contents: write
       actions: read
     env:

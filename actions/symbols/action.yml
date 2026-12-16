@@ -176,38 +176,38 @@ runs:
         $dkCmd = Get-Command darwinkit -ErrorAction SilentlyContinue
         if (-not $dkCmd) { $dkCmd = Get-Command x86sim -ErrorAction SilentlyContinue }
         if (-not $dkCmd) { throw "darwinkit/x86sim not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.3 first." }
-        $args = @('symbols')
+        $symArgs = @('symbols')
         if ($env:SYM_MODE -eq 'verify') {
-          $args += @('verify', '--min-cu', $env:SYM_MIN_CU)
-          if ($env:SYM_APP) { $args += @('--app', $env:SYM_APP) }
-          if ($env:SYM_BINARY) { $args += @('--binary', $env:SYM_BINARY) }
-          if ($env:SYM_DSYM) { $args += @('--dsym', $env:SYM_DSYM) }
+          $symArgs += @('verify', '--min-cu', $env:SYM_MIN_CU)
+          if ($env:SYM_APP) { $symArgs += @('--app', $env:SYM_APP) }
+          if ($env:SYM_BINARY) { $symArgs += @('--binary', $env:SYM_BINARY) }
+          if ($env:SYM_DSYM) { $symArgs += @('--dsym', $env:SYM_DSYM) }
           foreach ($item in ($env:SYM_EXPECT_CU -split '[\r\n,]')) {
-            $t = $item.Trim(); if ($t) { $args += @('--expect-cu', $t) }
+            $t = $item.Trim(); if ($t) { $symArgs += @('--expect-cu', $t) }
           }
           foreach ($item in ($env:SYM_BAN_FW -split '[\r\n,]')) {
-            $t = $item.Trim(); if ($t) { $args += @('--ban-framework', $t) }
+            $t = $item.Trim(); if ($t) { $symArgs += @('--ban-framework', $t) }
           }
           foreach ($item in ($env:SYM_BAN_SYM -split '[\r\n,]')) {
-            $t = $item.Trim(); if ($t) { $args += @('--ban-symbol', $t) }
+            $t = $item.Trim(); if ($t) { $symArgs += @('--ban-symbol', $t) }
           }
-          if ($env:SYM_JSON -eq 'true') { $args += '--json' }
+          if ($env:SYM_JSON -eq 'true') { $symArgs += '--json' }
         } elseif ($env:SYM_MODE -eq 'upload-crashlytics') {
-          $args += @('upload-crashlytics', '--dsym', $env:SYM_DSYM, '--endpoint', $env:SYM_ENDPOINT)
-          if ($env:SYM_GOOGLE_APP_ID) { $args += @('--google-app-id', $env:SYM_GOOGLE_APP_ID) }
-          if ($env:SYM_GOOGLE_PLIST) { $args += @('--google-service-info', $env:SYM_GOOGLE_PLIST) }
+          $symArgs += @('upload-crashlytics', '--dsym', $env:SYM_DSYM, '--endpoint', $env:SYM_ENDPOINT)
+          if ($env:SYM_GOOGLE_APP_ID) { $symArgs += @('--google-app-id', $env:SYM_GOOGLE_APP_ID) }
+          if ($env:SYM_GOOGLE_PLIST) { $symArgs += @('--google-service-info', $env:SYM_GOOGLE_PLIST) }
           if ($env:SYM_API_KEY) {
             $env:DARWINKIT_CRASHLYTICS_API_KEY = $env:SYM_API_KEY
-            $args += @('--api-key-env', 'DARWINKIT_CRASHLYTICS_API_KEY')
+            $symArgs += @('--api-key-env', 'DARWINKIT_CRASHLYTICS_API_KEY')
           } elseif ($env:SYM_API_KEY_ENV) {
-            $args += @('--api-key-env', $env:SYM_API_KEY_ENV)
+            $symArgs += @('--api-key-env', $env:SYM_API_KEY_ENV)
           }
-          if ($env:SYM_ACCESS_TOKEN_ENV) { $args += @('--access-token-env', $env:SYM_ACCESS_TOKEN_ENV) }
-          if ($env:SYM_OUTPUT_DIR) { $args += @('--output-dir', $env:SYM_OUTPUT_DIR) }
-          if ($env:SYM_DRY_RUN -eq 'true') { $args += '--dry-run' }
-          if ($env:SYM_JSON -eq 'true') { $args += '--json' }
+          if ($env:SYM_ACCESS_TOKEN_ENV) { $symArgs += @('--access-token-env', $env:SYM_ACCESS_TOKEN_ENV) }
+          if ($env:SYM_OUTPUT_DIR) { $symArgs += @('--output-dir', $env:SYM_OUTPUT_DIR) }
+          if ($env:SYM_DRY_RUN -eq 'true') { $symArgs += '--dry-run' }
+          if ($env:SYM_JSON -eq 'true') { $symArgs += '--json' }
         } else {
           throw "Unsupported symbols mode '$($env:SYM_MODE)'"
         }
-        & $dkCmd.Source @args
+        & $dkCmd.Source @symArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
