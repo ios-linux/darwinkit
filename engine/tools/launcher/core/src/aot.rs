@@ -804,25 +804,39 @@ fn allocate(chunks: &mut [PlanChunk], cfg: &Config) {
     // right-sized (`6x` instead of `12x`, capped per-chunk at `APP_STATIC_CHUNK_CAP` and across all apps at
     // `APP_STATIC_TOTAL_CAP`) so installing a large 3rd-party `.app` + embedded frameworks warms smoothly
     // without evicting core OS shared-cache frameworks (`UIKitCore`, `WebCore`, `QuartzCore`, etc.).
+    // Prioritize main app executables ahead of embedded `.framework`/`.dylib` binaries so embedded
+    // libraries cannot exhaust `APP_STATIC_TOTAL_CAP` before the app's own executable.
+    let mut app_static_indices: Vec<usize> = chunks
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| whole_static(c) && c.src.kind == Kind::App)
+        .map(|(i, _)| i)
+        .collect();
+    app_static_indices.sort_by(|&a, &b| {
+        let is_embedded = |name: &str| name.contains(".framework/") || name.ends_with(".dylib");
+        is_embedded(&chunks[a].src.name)
+            .cmp(&is_embedded(&chunks[b].src.name))
+            .then_with(|| chunks[a].src.name.cmp(&chunks[b].src.name))
+    });
     let mut app_static_used = 0u64;
-    for c in chunks.iter_mut().filter(|c| whole_static(c)) {
-        if c.src.kind == Kind::App {
-            let dense = c.src.code_bytes.saturating_mul(6);
-            let raw_full = align((c.est_full * 9 / 8).max(dense) + (64 << 10));
-            let capped = raw_full.min(APP_STATIC_CHUNK_CAP).max(c.want);
-            let room = APP_STATIC_TOTAL_CAP.saturating_sub(app_static_used);
-            let full = capped.min(c.want.saturating_add(room)).max(c.want);
-            let delta = full.saturating_sub(c.want);
-            app_static_used = app_static_used.saturating_add(full);
-            used += delta;
-            c.want = full;
-        } else {
-            // RAM 13: untrained system apps (Health, News) keep their static floor.
-            let dense = c.src.code_bytes.saturating_mul(12);
-            let full = align((c.est_full * 9 / 8).max(dense) + (64 << 10)).max(c.want);
-            used += full - c.want;
-            c.want = full;
-        }
+    for i in app_static_indices {
+        let c = &mut chunks[i];
+        let dense = c.src.code_bytes.saturating_mul(6);
+        let raw_full = align((c.est_full * 9 / 8).max(dense) + (64 << 10));
+        let capped = raw_full.min(APP_STATIC_CHUNK_CAP).max(c.want);
+        let room = APP_STATIC_TOTAL_CAP.saturating_sub(app_static_used);
+        let full = capped.min(c.want.saturating_add(room)).max(c.want);
+        let delta = full.saturating_sub(c.want);
+        app_static_used = app_static_used.saturating_add(delta);
+        used += delta;
+        c.want = full;
+    }
+    for c in chunks.iter_mut().filter(|c| whole_static(c) && c.src.kind != Kind::App) {
+        // RAM 13: untrained system apps (Health, News) keep their static floor.
+        let dense = c.src.code_bytes.saturating_mul(12);
+        let full = align((c.est_full * 9 / 8).max(dense) + (64 << 10)).max(c.want);
+        used += full - c.want;
+        c.want = full;
     }
     if cfg.scope != "hot" {
         let mut order: Vec<usize> = (0..chunks.len()).collect();
@@ -2518,12 +2532,13 @@ fn find_min_heat_contiguous_window(
         anchors.push(place_limit - size);
     }
     for o in occ {
-        if o.0 + size <= place_limit {
+        if o.0.checked_add(size).is_some_and(|e| e <= place_limit) {
             anchors.push(o.0);
         }
-        let end = o.0.saturating_add(o.1);
-        if end + size <= place_limit {
-            anchors.push(end);
+        if let Some(end) = o.0.checked_add(o.1) {
+            if end.checked_add(size).is_some_and(|e| e <= place_limit) {
+                anchors.push(end);
+            }
         }
     }
     anchors.sort_unstable();
@@ -2896,5 +2911,93 @@ mod tests {
         let (state, why) = chunk_state(&p, &m, &c);
         assert_eq!(state, "stale", "{why:?}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn find_min_heat_contiguous_window_avoids_scattered_evictions_and_overflow() {
+        let mb = 1u64 << 20;
+        let occ = vec![
+            (0, 10 * mb, "hot/A".to_string()),
+            (10 * mb, 10 * mb, "warm/B".to_string()),
+            (20 * mb, 10 * mb, "cold/C".to_string()),
+            (30 * mb, 10 * mb, "cold/D".to_string()),
+            (u64::MAX - 4096, 8192, "edge/E".to_string()),
+        ];
+        let heat = |name: &str, _sz: u64| match name {
+            "hot/A" => 10.0,
+            "warm/B" => 3.0,
+            "cold/C" | "cold/D" => 0.1,
+            _ => 0.0,
+        };
+        let (at, victims) = find_min_heat_contiguous_window(
+            &occ,
+            20 * mb,
+            40 * mb,
+            |n| n != "edge/E",
+            heat,
+            Some(1.0),
+        )
+        .expect("should select contiguous cold/C + cold/D window");
+        assert_eq!(at, 20 * mb);
+        assert_eq!(victims, vec![2, 3]);
+
+        // Reject when best window's avg heat >= max_avg_heat.
+        assert!(find_min_heat_contiguous_window(&occ, 20 * mb, 40 * mb, |n| n != "edge/E", heat, Some(0.05)).is_none());
+    }
+
+    #[test]
+    fn allocate_app_static_prioritizes_main_exe_and_counts_delta_only() {
+        let mb = 1u64 << 20;
+        let mut chunks: Vec<PlanChunk> = (0..5)
+            .map(|idx| PlanChunk {
+                key: format!("fw{idx}"),
+                src: Source {
+                    name: format!("/var/containers/Bundle/Application/X/Demo.app/Frameworks/Huge{idx}.framework/Huge{idx}"),
+                    kind: Kind::App,
+                    ident: format!("fw.{idx}"),
+                    addr: 0x1000 + (idx as u64) * 0x1000,
+                    ranges: vec![],
+                    code_bytes: 20 * mb,
+                },
+                hot: vec![],
+                est_hot: 0,
+                est_full: 120 * mb,
+                want: 0,
+                feature: None,
+                placed_path: None,
+                foreign: false,
+            })
+            .collect();
+        chunks.push(PlanChunk {
+            key: "exe".into(),
+            src: Source {
+                name: "/var/containers/Bundle/Application/X/Demo.app/Demo".into(),
+                kind: Kind::App,
+                ident: "exe.1".into(),
+                addr: 0x10000,
+                ranges: vec![],
+                code_bytes: 8 * mb,
+            },
+            hot: vec![0x10000],
+            est_hot: 16 * mb,
+            est_full: 32 * mb,
+            want: 0,
+            feature: None,
+            placed_path: None,
+            foreign: false,
+        });
+        let cfg = Config { budget_mb: 1600, scope: "hot".into(), ..Config::default() };
+        allocate(&mut chunks, &cfg);
+        let exe = chunks.last().unwrap();
+        // Main executable is prioritized BEFORE the 5 huge embedded frameworks (which total > APP_STATIC_TOTAL_CAP).
+        assert!(exe.want >= 48 * mb, "main exe should get full right-sized static allocation: {}", exe.want);
+        assert!(exe.want <= APP_STATIC_CHUNK_CAP);
+        // Total static delta granted across all 6 App chunks (subtracting exe's hot baseline) equals APP_STATIC_TOTAL_CAP.
+        let hot_baseline = (16 * mb + (16 * mb) / 8 + (64 << 10)).div_ceil(SLOT_ALIGN) * SLOT_ALIGN;
+        let total_delta: u64 = chunks[..5].iter().map(|c| c.want).sum::<u64>() + exe.want.saturating_sub(hot_baseline);
+        assert_eq!(total_delta, APP_STATIC_TOTAL_CAP);
+        for fw in &chunks[..5] {
+            assert!(fw.want <= APP_STATIC_CHUNK_CAP);
+        }
     }
 }

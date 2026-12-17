@@ -1217,6 +1217,9 @@ static void vk_check_all_listeners(void) {
 	// (which holds _olock while sending and releasing a CB) can never deadlock with -dealloc or block CB creation.
 	pthread_mutex_t _plock;
 	wb_pool _cmdPool;
+	// Dedicated leaf lock for _completionQueue / _submissionQueue so vk_cb_done (on vk_reader)
+	// never acquires _olock while -vkFlush may be waiting on g_copied_write_cond under _olock.
+	pthread_mutex_t _cqlock;
 	dispatch_queue_t _submissionQueue;
 	dispatch_queue_t _completionQueue;
 	NSUInteger _gpuPriority;
@@ -2473,6 +2476,9 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 
 		if (nentries > 0) {
 			vk_scan_cb_sync(cb->_cmds.p, cb->_cmds.n, cb->_count, entries, nentries, texs, ntexs);
+			// Pass 1 (wait & push): wait for all in-flight GPU writes to any buffer we read or
+			// partially overwrite BEFORE incrementing _pendingGpuWrites for this CB, preventing
+			// cross-queue AB-BA deadlocks when two queues touch overlapping copied buffers.
 			for (size_t i = 0; i < nentries; i++) {
 				VKMTLBuffer* b = cands[i];
 				// Push ReadSet U (WriteSet \ FullOverwrite) U exposed: full-buffer Clear/DontCare render
@@ -2488,14 +2494,20 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 					pthread_mutex_unlock(&g_copied_lock);
 					[b pushToGPU];
 				}
-				// Pull ONLY WriteSet U exposed on completion (skip synchronous BUF_READ for read-only buffers).
-				if (entries[i].flags & VK_SYNC_WRITE) {
-					if (!cb->_pullCopied) cb->_pullCopied = [[NSMutableArray alloc] init];
-					[cb->_pullCopied addObject:b];
-					pthread_mutex_lock(&g_copied_lock);
-					b->_pendingGpuWrites++;
-					pthread_mutex_unlock(&g_copied_lock);
+			}
+			// Pass 2 (mark pull & pending GPU writes): immediately precedes VKMTL_CB_COMMIT.
+			// Pull ONLY WriteSet U exposed on completion (skip synchronous BUF_READ for read-only buffers).
+			if (g_sock >= 0) {
+				pthread_mutex_lock(&g_copied_lock);
+				for (size_t i = 0; i < nentries; i++) {
+					if (entries[i].flags & VK_SYNC_WRITE) {
+						VKMTLBuffer* b = cands[i];
+						if (!cb->_pullCopied) cb->_pullCopied = [[NSMutableArray alloc] init];
+						[cb->_pullCopied addObject:b];
+						b->_pendingGpuWrites++;
+					}
 				}
+				pthread_mutex_unlock(&g_copied_lock);
 			}
 		}
 		free(entries);
@@ -2675,10 +2687,10 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 	VKTRACE("cb %llu done: status %u", cbid, status);
 	dispatch_queue_t cq = g_completion_queue;
 	if (cb->_queue) {
-		pthread_mutex_lock(&cb->_queue->_olock);
+		pthread_mutex_lock(&cb->_queue->_cqlock);
 		if (cb->_queue->_completionQueue) cq = cb->_queue->_completionQueue;
 		if (cq) dispatch_retain(cq);
-		pthread_mutex_unlock(&cb->_queue->_olock);
+		pthread_mutex_unlock(&cb->_queue->_cqlock);
 	} else if (cq) {
 		dispatch_retain(cq);
 	}
@@ -2704,6 +2716,7 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 	self = [super init];
 	pthread_mutex_init(&_olock, NULL);
 	pthread_mutex_init(&_plock, NULL);
+	pthread_mutex_init(&_cqlock, NULL);
 	wb_pool_init(&_cmdPool);
 	_gpuPriority = 2; // MTLGPUPriorityNormal
 	return self;
@@ -2774,22 +2787,22 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 - (void)setMaxCommandBufferCount:(NSUInteger)n { _max = n; }
 - (NSUInteger)maxCommandBufferCount { return _max; }
 - (void)setSubmissionQueue:(dispatch_queue_t)q {
-	pthread_mutex_lock(&_olock);
+	pthread_mutex_lock(&_cqlock);
 	if (_submissionQueue != q) {
 		if (q) dispatch_retain(q);
 		if (_submissionQueue) dispatch_release(_submissionQueue);
 		_submissionQueue = q;
 	}
-	pthread_mutex_unlock(&_olock);
+	pthread_mutex_unlock(&_cqlock);
 }
 - (void)setCompletionQueue:(dispatch_queue_t)q {
-	pthread_mutex_lock(&_olock);
+	pthread_mutex_lock(&_cqlock);
 	if (_completionQueue != q) {
 		if (q) dispatch_retain(q);
 		if (_completionQueue) dispatch_release(_completionQueue);
 		_completionQueue = q;
 	}
-	pthread_mutex_unlock(&_olock);
+	pthread_mutex_unlock(&_cqlock);
 }
 - (BOOL)setGPUPriority:(NSUInteger)p { _gpuPriority = p; return YES; }
 - (BOOL)setGPUPriority:(NSUInteger)p offset:(unsigned short)o { (void)o; _gpuPriority = p; return YES; }
@@ -2802,6 +2815,7 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 	if (_submissionQueue) { dispatch_release(_submissionQueue); _submissionQueue = nil; }
 	if (_completionQueue) { dispatch_release(_completionQueue); _completionQueue = nil; }
 	wb_pool_drain(&_cmdPool);
+	pthread_mutex_destroy(&_cqlock);
 	pthread_mutex_destroy(&_plock);
 	pthread_mutex_destroy(&_olock);
 	[super dealloc];

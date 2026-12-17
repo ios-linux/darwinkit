@@ -955,9 +955,13 @@ impl Jetsam {
         avail_mb < warn_mb || (total_mb > 0 && avail_mb.saturating_mul(5) < total_mb)
     }
 
-    /// Grace multiplier when host RAM has plenty of headroom (`>= HEADROOM_MB` available), preventing
-    /// unnecessary background app & daemon churn on roomy hosts (e.g., 8+ GB WSL2 / Linux workstations).
+    /// Grace multiplier when host RAM has plenty of headroom (`>= HEADROOM_MB` available) AND is
+    /// not under memory pressure, preventing unnecessary background app & daemon churn on roomy hosts
+    /// while never extending grace on large-RAM hosts whose available fraction dropped below 20%.
     fn headroom_scale(&self, mem_info: Option<(u64, u64)>) -> f64 {
+        if self.under_memory_pressure(mem_info) {
+            return 1.0;
+        }
         match mem_info {
             Some((avail_mb, _)) if avail_mb >= self.cfg.k("HEADROOM_MB").max(0.0) as u64 => 2.0,
             _ => 1.0,
@@ -1779,8 +1783,12 @@ mod tests {
         // 1.2 GB free (< 1536 MB): under pressure, 1x grace.
         assert!(j.under_memory_pressure(Some((1200, 7892))));
         assert_eq!(j.headroom_scale(Some((1200, 7892))), 1.0);
-        // 2.0 GB free out of 16 GB (< 20%): under pressure.
+        // 2.0 GB free out of 16 GB (< 20%): under pressure, 1x grace.
         assert!(j.under_memory_pressure(Some((2000, 16384))));
+        assert_eq!(j.headroom_scale(Some((2000, 16384))), 1.0);
+        // 4.0 GB free out of 32 GB (>= HEADROOM_MB but < 20%): under pressure, must NOT scale grace to 2x.
+        assert!(j.under_memory_pressure(Some((4096, 32768))));
+        assert_eq!(j.headroom_scale(Some((4096, 32768))), 1.0);
         // None (synthetic test worlds): preserves legacy pressure behavior.
         assert!(j.under_memory_pressure(None));
         assert_eq!(j.headroom_scale(None), 1.0);

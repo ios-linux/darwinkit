@@ -721,15 +721,16 @@ fn try_connect_wsl_tcp(offer: &TcpUpgradeOffer) -> Option<std::net::TcpStream> {
     while Instant::now() < deadline {
         attempts += 1;
         let now = Instant::now();
-        let candidates: &[std::net::Ipv4Addr] = if !direct_ips.is_empty() && now < direct_deadline {
-            &direct_ips
-        } else if !loopback_ips.is_empty() {
-            &loopback_ips
-        } else {
-            &direct_ips
-        };
+        let (candidates, phase_deadline): (&[std::net::Ipv4Addr], Instant) =
+            if !direct_ips.is_empty() && now < direct_deadline {
+                (&direct_ips, if loopback_ips.is_empty() { deadline } else { direct_deadline })
+            } else if !loopback_ips.is_empty() {
+                (&loopback_ips, deadline)
+            } else {
+                (&direct_ips, deadline)
+            };
         for &ip in candidates {
-            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+            let Some(rem) = phase_deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
             if rem.is_zero() {
@@ -745,7 +746,7 @@ fn try_connect_wsl_tcp(offer: &TcpUpgradeOffer) -> Option<std::net::TcpStream> {
                 }
             };
             tune_win_tcp_sock(&stream);
-            let Some(rem_io) = deadline.checked_duration_since(Instant::now()) else {
+            let Some(rem_io) = phase_deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
             if rem_io.is_zero() {

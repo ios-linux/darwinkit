@@ -724,21 +724,25 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_KEYDOWN => {
             let vk = wparam as u32;
+            let is_repeat = (lparam & (1isize << 30)) != 0;
             let ctrl_down = GetKeyState(0x11) < 0; // VK_CONTROL
             let shift_down = GetKeyState(0x10) < 0; // VK_SHIFT
             match vk {
-                0x70 => data.shared.send_hid("press home"),     // F1
-                0x71 => data.shared.send_hid("press lock"),     // F2
-                0x72 => data.shared.send_hid("rotate left"),    // F3
-                0x73 => data.shared.send_hid("rotate right"),   // F4
-                0x74 => data.shared.send_hid("shake"),          // F5
-                0x75 => data.shared.send_hid("softkb"),         // F6 (Toggle Software Keyboard)
+                0x70 if !is_repeat => data.shared.send_hid("press home"),     // F1
+                0x71 if !is_repeat => data.shared.send_hid("press lock"),     // F2
+                0x72 if !is_repeat => data.shared.send_hid("rotate left"),    // F3
+                0x73 if !is_repeat => data.shared.send_hid("rotate right"),   // F4
+                0x74 if !is_repeat => data.shared.send_hid("shake"),          // F5
+                0x75 if !is_repeat => data.shared.send_hid("softkb"),         // F6 (Toggle Software Keyboard)
+                0x70..=0x75 => {}
                 0x4B if ctrl_down => {
                     data.suppress_k_keyup = true;
-                    if shift_down {
-                        data.shared.send_hid("hwkb toggle");    // Ctrl+Shift+K (Toggle Hardware Keyboard)
-                    } else {
-                        data.shared.send_hid("softkb");         // Ctrl+K (Toggle Software Keyboard)
+                    if !is_repeat {
+                        if shift_down {
+                            data.shared.send_hid("hwkb toggle");    // Ctrl+Shift+K (Toggle Hardware Keyboard)
+                        } else {
+                            data.shared.send_hid("softkb");         // Ctrl+K (Toggle Software Keyboard)
+                        }
                     }
                 }
                 _ => {
