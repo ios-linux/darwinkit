@@ -455,18 +455,26 @@ impl Live {
         })
     }
 
-    fn should_apply_sched(&self, pid: i32, kind: u8, nice: i32, now_t: f64) -> bool {
+    fn should_apply_sched(&mut self, pid: i32, kind: u8, nice: i32, now_t: f64) -> bool {
         let Some(&(cur_start, cur_threads)) = self.proc_meta.get(&pid) else {
             return true;
         };
-        let Some(&(prev_kind, prev_nice, prev_start, prev_threads, prev_t)) = self.sched_applied.get(&pid) else {
+        let Some(entry) = self.sched_applied.get_mut(&pid) else {
             return true;
         };
-        !(prev_kind == kind
+        let (prev_kind, prev_nice, prev_start, prev_threads, prev_t) = *entry;
+        if prev_kind == kind
             && prev_nice == nice
             && prev_start == cur_start
             && cur_threads <= prev_threads
-            && now_t - prev_t < SCHED_REFRESH_SECS)
+            && now_t - prev_t < SCHED_REFRESH_SECS
+        {
+            if cur_threads < prev_threads {
+                entry.3 = cur_threads;
+            }
+            return false;
+        }
+        true
     }
 
     fn record_sched_applied(&mut self, pid: i32, kind: u8, nice: i32, now_t: f64) {
@@ -480,7 +488,7 @@ impl Live {
     /// remains alive (avoiding ~28 full `/proc` scans during the first minute of boot).
     fn container_ns(&mut self) -> Option<String> {
         let t = now();
-        let cached_valid = self.ns.as_deref().is_some_and(|ns| self.self_ns.as_deref() != Some(ns))
+        let cached_valid = self.ns.as_deref().is_some_and(|ns| self.self_ns.as_deref().is_some_and(|s| s != ns))
             && self.ns_server_alive()
             && t - self.ns_t <= NS_KEEP;
         if !cached_valid {
@@ -1899,10 +1907,14 @@ mod tests {
         live.record_sched_applied(4242, SCHED_KIND_DEPRIORITIZE, 19, 100.0);
         // Same kind/nice/start/threads within 30s -> skip /proc/<pid>/task scan.
         assert!(!live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 110.0));
-        // Fewer threads (thread exited) -> still skip.
+        // Fewer threads (thread exited) -> still skip, and lowers watermark to 3.
         live.proc_meta.insert(4242, (12345, 3));
         assert!(!live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 112.0));
-        // New thread spawned -> reapply immediately.
+        // Thread count rebounds 3 -> 4 (new thread spawned after exit) -> reapply immediately.
+        live.proc_meta.insert(4242, (12345, 4));
+        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 113.0));
+        // Re-record at 4 threads, then spawn 5th -> reapply immediately.
+        live.record_sched_applied(4242, SCHED_KIND_DEPRIORITIZE, 19, 113.0);
         live.proc_meta.insert(4242, (12345, 5));
         assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 114.0));
         // Reset threads back to 4, then check PID reuse (different start_ticks) -> reapply.
@@ -1910,7 +1922,7 @@ mod tests {
         assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 116.0));
         // Original start_ticks, after 30s refresh window -> reapply.
         live.proc_meta.insert(4242, (12345, 4));
-        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 130.5));
+        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 143.5));
         // Different nice level or policy kind -> reapply immediately.
         assert!(live.should_apply_sched(4242, SCHED_KIND_SOFT_NICE, 10, 105.0));
         assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 10, 105.0));

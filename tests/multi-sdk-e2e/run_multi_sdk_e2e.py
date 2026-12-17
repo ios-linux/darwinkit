@@ -784,8 +784,10 @@ int main(void) {
                 "-isysroot", str(sdkroot),
                 "-resource-dir", str(clang_res),
                 "-fobjc-arc",
-                "-fuse-ld=" + ld64,
+                "-fuse-ld=lld",
+                f"--ld-path={ld64}",
                 "-framework", "Foundation",
+                "-framework", "CoreFoundation",
                 "-framework", "EventKit",
                 str(probe_src),
                 "-o", str(probe_bin),
@@ -804,7 +806,7 @@ int main(void) {
             assert "ISSUE65_UID=501 EUID=501 XPC=0" in spawn_def.stdout, (
                 f"Expected default UID/EUID 501 and scrubbed XPC_SERVICE_NAME=0, got:\n{spawn_def.stdout}"
             )
-            assert f"OPEN_RC=-1 OPEN_ERRNO=13 ACCESS_RC=-1 ACCESS_ERRNO=13" in spawn_def.stdout, (
+            assert "ISSUE65_PERM CHMOD_RC=0 OPEN_RC=-1 OPEN_ERRNO=13 ACCESS_RC=-1 ACCESS_ERRNO=13" in spawn_def.stdout, (
                 f"Expected chmod 0000 EACCES (13) on open & access, got:\n{spawn_def.stdout}"
             )
             assert "EK_STATUS=0 " in spawn_def.stdout, (
