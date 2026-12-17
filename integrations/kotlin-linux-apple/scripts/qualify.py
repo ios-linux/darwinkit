@@ -244,7 +244,6 @@ def main() -> None:
         "-Pkotlin.native.disableCompilerDaemon=true",
         "-Pkotlin.native.jvmArgs=-Xmx4g",
         "-Pkotlin.native.binary.enableDebugTransparentStepping=false",
-        "-Pkotlin.disableSwiftPMImport=true",
     ]
     transient_re = re.compile(
         r"Could not resolve|Could not parse POM|status code (429|50[0-4])|Connection reset|Read timed out"
