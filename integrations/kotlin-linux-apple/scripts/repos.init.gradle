@@ -38,6 +38,56 @@ def hasGradlePropInFile = { File f, String key ->
         return false
     }
 }
+def findBuildRoot = { File startDir ->
+    if (startDir == null) return null
+    def cur = startDir.canonicalFile
+    def fallback = cur
+    while (cur != null) {
+        if (new File(cur, 'settings.gradle').isFile() ||
+            new File(cur, 'settings.gradle.kts').isFile() ||
+            new File(cur, 'settings.gradle.dcl').isFile()
+        ) {
+            return cur
+        }
+        cur = cur.parentFile
+    }
+    return fallback
+}
+def hasExplicitSwiftPMImportSetting = { ->
+    def sp = gradle.startParameter
+    if (sp.projectProperties?.containsKey(swiftPMImportKey)) return true
+    def sysKey = "org.gradle.project.${swiftPMImportKey}"
+    if (sp.systemPropertiesArgs?.containsKey(sysKey)) return true
+    if (System.getProperty(sysKey) != null) return true
+    if (System.getenv("ORG_GRADLE_PROJECT_${swiftPMImportKey}") != null) return true
+    if (hasGradlePropInFile(new File(gradle.gradleUserHomeDir, 'gradle.properties'), swiftPMImportKey)) return true
+    def startDir = (sp.projectDir ?: sp.currentDir)?.canonicalFile
+    if (startDir != null) {
+        def rootDir = findBuildRoot(startDir)
+        def cur = startDir
+        while (cur != null) {
+            if (hasGradlePropInFile(new File(cur, 'gradle.properties'), swiftPMImportKey) ||
+                hasGradlePropInFile(new File(cur, 'local.properties'), swiftPMImportKey)
+            ) {
+                return true
+            }
+            if (cur == rootDir) break
+            cur = cur.parentFile
+        }
+    }
+    return false
+}
+// Kotlin 2.4+ SwiftPM import reads kotlin.disableSwiftPMImport via providers.gradleProperty(...)
+// in PropertiesBuildService (which ignores project.extensions.extraProperties, #63). Setting it on
+// gradle.startParameter.projectProperties at init-script top level runs before SettingsPreparer
+// loads GradleProperties so KGP 2.4.20+ actually honors the default on non-macOS hosts while every
+// explicit user override (-P, -Dorg.gradle.project.*, ORG_GRADLE_PROJECT_*, gradle.properties,
+// local.properties) is preserved.
+if (!isMacHost && !hasExplicitSwiftPMImportSetting()) {
+    def mergedProps = new LinkedHashMap<String, String>(gradle.startParameter.projectProperties ?: [:])
+    mergedProps.put(swiftPMImportKey, 'true')
+    gradle.startParameter.projectProperties = mergedProps
+}
 beforeSettings { s ->
     // addOverlay runs second so the overlay stays ahead of the mirror.
     addCentralMirror(s.pluginManagement.repositories)
