@@ -162,10 +162,15 @@ impl Hid {
     /// `swipe` along `at(f)` (f 0..1 the progress, the point normalized)
     pub fn swipe_path(&mut self, ms: f64, hold_ms: f64, edge: Option<&str>, at: impl Fn(f64) -> (f32, f32)) {
         let n = ((ms / 16.0) as i64).max(2);
+        let t0 = std::time::Instant::now();
+        let step_s = (ms / 1000.0 / n as f64).max(0.0);
         let (x, y) = at(0.0);
         self.touch("down", x, y, edge);
         for i in 1..=n {
-            std::thread::sleep(Duration::from_secs_f64((ms / 1000.0 / n as f64).max(0.0)));
+            let target = t0 + Duration::from_secs_f64(step_s * i as f64);
+            if let Some(rem) = target.checked_duration_since(std::time::Instant::now()) {
+                std::thread::sleep(rem);
+            }
             let f = i as f64 / n as f64;
             let (x, y) = at(if hold_ms > 0.0 { 1.0 - (1.0 - f).powi(3) } else { f });
             self.touch("move", x, y, None);
@@ -173,7 +178,10 @@ impl Hid {
         let (x, y) = at(1.0);
         let end = std::time::Instant::now() + Duration::from_secs_f64((hold_ms / 1000.0).max(0.0));
         while std::time::Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(16));
+            let next = (std::time::Instant::now() + Duration::from_millis(16)).min(end);
+            if let Some(rem) = next.checked_duration_since(std::time::Instant::now()) {
+                std::thread::sleep(rem);
+            }
             self.touch("move", x, y, None);
         }
         self.touch("up", x, y, None);
@@ -183,10 +191,15 @@ impl Hid {
     /// 50 ms at the end before lifting, so the gesture ends without a fling.
     pub fn touch2_path(&mut self, ms: f64, n: u64, at: impl Fn(f64) -> (f32, f32, f32, f32)) {
         let n = n.max(1);
+        let t0 = std::time::Instant::now();
+        let step_s = (ms / 1000.0 / n as f64).max(0.0);
         let (x1, y1, x2, y2) = at(0.0);
         self.touch2("down", x1, y1, x2, y2);
         for i in 1..=n {
-            std::thread::sleep(Duration::from_secs_f64((ms / 1000.0 / n as f64).max(0.0)));
+            let target = t0 + Duration::from_secs_f64(step_s * i as f64);
+            if let Some(rem) = target.checked_duration_since(std::time::Instant::now()) {
+                std::thread::sleep(rem);
+            }
             let (x1, y1, x2, y2) = at(i as f64 / n as f64);
             self.touch2("move", x1, y1, x2, y2);
         }

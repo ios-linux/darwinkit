@@ -112,8 +112,8 @@ fn run(a: &[String]) -> Result<i32> {
             let stamp = || std::fs::metadata(&f).and_then(|m| m.modified()).ok();
             let before = stamp();
             hd.send(&a.join(" "));
-            for _ in 0..40 {
-                std::thread::sleep(Duration::from_millis(50));
+            for _ in 0..135 {
+                std::thread::sleep(Duration::from_millis(15));
                 if stamp().is_some_and(|s| Some(s) != before) {
                     break;
                 }
@@ -141,6 +141,5 @@ fn run(a: &[String]) -> Result<i32> {
             }
         }
     }
-    std::thread::sleep(Duration::from_millis(50));
     Ok(0)
 }

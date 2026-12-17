@@ -37,6 +37,9 @@ enum Cmd {
         env: Vec<(String, String)>,
         #[arg(long, default_value_t = 120.0)]
         timeout: f64,
+        /// UID reported to the spawned process (default 501 for user binaries; pass 0 for root)
+        #[arg(long)]
+        uid: Option<u32>,
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, value_name = "PROGRAM [ARGS]")]
         cmd: Vec<String>,
     },
@@ -187,9 +190,12 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             out(&i.answer)
         }
         Cmd::Uninstall { bundle } => out(&x86sim_core::apps::uninstall_at(&dev.dir, &bundle)?),
-        Cmd::Spawn { env: e, timeout, cmd } => {
+        Cmd::Spawn { env: e, timeout, uid, cmd } => {
             env.extend(e.into_iter().map(|(k, v)| (k, json!(v))));
             sc::simctl_child_env(&mut env);
+            if let Some(u) = uid {
+                env.insert("X86SIM_SPAWN_UID".into(), json!(u.to_string()));
+            }
             let st = sc::spawn(&dev, &cmd[0], &cmd[1..], &env, timeout, &mut |b| out_bytes(b), &mut |l| eprintln!("{l}"))?;
             return Ok(sc::spawn_exit(st));
         }

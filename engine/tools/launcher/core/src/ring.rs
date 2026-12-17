@@ -196,7 +196,7 @@ impl Ring {
             return 0;
         }
         self.stamp();
-        u64_at(self.mm.as_ref().unwrap(), 32)
+        atomic_u64_acq(self.mm.as_ref().unwrap(), 32)
     }
 
     /// Every slot's record that holds a frame: (seq, time_ns, age_us), in slot order

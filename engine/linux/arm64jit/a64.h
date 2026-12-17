@@ -344,12 +344,25 @@ constexpr int kHeapTsdSlot = 767;  // guest TSD slot holding gheap_thread_cache(
 struct StubLib { std::string install_name; int fd = -1; size_t size = 0; std::string path; };
 // Builds the arm64 stub dylib for one host library (exports from the cache placeholder's export trie).
 StubLib build_stub_dylib(const std::string &install_name, const std::vector<std::string> &exports);
+// Scoped shared-cache mapping session: keeps the dyld shared cache subfiles mapped across all startup
+// `cache_exports` / `cache_read_words` / `cache_iter_image_paths` / `cache_read_const_mappings` calls and
+// unmaps everything cleanly on scope exit (before `dyld_sim` reserves 0x1C0000000).
+struct CacheSession {
+    explicit CacheSession(const std::string &cache_path);
+    ~CacheSession();
+    CacheSession(const CacheSession &) = delete;
+    CacheSession &operator=(const CacheSession &) = delete;
+};
 // addrs (optional): each export's unslid address (the cache is mapped at its fixed address), ~0 for re-exports.
 std::vector<std::string> cache_exports(const std::string &cache_path, const std::string &image, std::vector<u64> *addrs = nullptr,
                                        u64 *text_lo = nullptr, u64 *text_hi = nullptr);
 // Reads `count` 32-bit words at each virtual address in `addrs` from the dyld shared cache files on disk.
 void cache_read_words(const std::string &cache_path, const std::vector<u64> &addrs, size_t count,
                       std::vector<u32> &out, std::vector<uint8_t> &ok);
+// Iterates every image install path in the dyld shared cache directly from the mapped header (zero per-image pread).
+bool cache_iter_image_paths(const std::string &cache_path, void (*cb)(const char *path, void *ctx), void *ctx);
+// Reads up to `max_n` CONST_DATA (flags & 4) mappings from the shared cache subfiles; returns count written.
+int cache_read_const_mappings(const std::string &cache_path, u64 *lo, u64 *hi, int max_n);
 // Native malloc (malloc.cpp): replaces libsystem_malloc's exports in the mapped cache with thunks to Darling's malloc.
 void native_malloc_prepare(const std::string &cache_path);  // before dyld_sim maps the cache: reads the exports
 void native_malloc_install(GuestThread &t);  // from ___libkernel_init: patches the mapped cache text & invalidates JIT/AOT

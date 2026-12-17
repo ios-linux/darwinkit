@@ -10,6 +10,8 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <map>
+#include <string_view>
+#include <unordered_map>
 #include "macho.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -180,44 +182,127 @@ std::string stub_real_copy(const std::string &install, const std::vector<uint8_t
     return "/Volumes/SystemRoot" + file;
 }
 
+struct MappedCache {
+    struct File { const uint8_t *p; size_t size; };
+    struct Mapping { u64 addr, size; const uint8_t *ptr; };
+    std::string path;
+    std::vector<File> files;
+    std::vector<Mapping> mappings;
+    std::unordered_map<std::string_view, u64> images;
+
+    bool open(const std::string &cache_path, bool fatal_if_missing) {
+        path = cache_path;
+        static const char *suffixes[] = {"", ".01", ".02", ".03", ".04", ".05", ".06", ".07", ".08", ".09", ".10"};
+        static auto *dopen = (int (*)(const char *, int, ...))dsym("open");
+        for (const char *s : suffixes) {
+            int fd = dopen((cache_path + s).c_str(), O_RDONLY);
+            if (fd < 0) break;
+            struct stat st{};
+            if (fstat(fd, &st) != 0 || st.st_size <= 0) { close(fd); break; }
+            void *p = mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+            close(fd);
+            if (p == MAP_FAILED) {
+                if (fatal_if_missing) die("cannot map %s%s", cache_path.c_str(), s);
+                break;
+            }
+            files.push_back({(const uint8_t *)p, (size_t)st.st_size});
+        }
+        if (files.empty()) {
+            if (fatal_if_missing) die("cannot open the shared cache %s", cache_path.c_str());
+            return false;
+        }
+        for (const auto &f : files) {
+            if (f.size < 0x18) continue;
+            uint32_t mo = 0, mc = 0;
+            memcpy(&mo, f.p + 0x10, 4);
+            memcpy(&mc, f.p + 0x14, 4);
+            for (uint32_t i = 0; i < mc; i++) {
+                if ((u64)mo + 32ull * (i + 1) > f.size) break;
+                u64 a = 0, sz = 0, fo = 0;
+                memcpy(&a, f.p + mo + 32 * i, 8);
+                memcpy(&sz, f.p + mo + 32 * i + 8, 8);
+                memcpy(&fo, f.p + mo + 32 * i + 16, 8);
+                if (fo <= f.size && sz <= f.size - fo) {
+                    mappings.push_back({a, sz, f.p + fo});
+                }
+            }
+        }
+        const auto &f0 = files[0];
+        if (f0.size >= 0x1C8) {
+            uint32_t plat = 0;
+            memcpy(&plat, f0.p + 0xD8, 4);  // dyld_cache_header.platform
+            if (plat == 7 || plat == 8 || plat == 9 || plat == 12) g_cache_platform = plat;  // Platforms 2: 12 visionOS
+            uint32_t io = 0, ic = 0;
+            memcpy(&io, f0.p + 0x1C0, 4);
+            memcpy(&ic, f0.p + 0x1C4, 4);
+            if (io && ic && ic < 20000 && (u64)io + (u64)ic * 32ull <= f0.size) {
+                images.reserve(ic);
+                for (uint32_t i = 0; i < ic; i++) {
+                    u64 addr = 0;
+                    uint32_t po = 0;
+                    memcpy(&addr, f0.p + io + (size_t)i * 32, 8);
+                    memcpy(&po, f0.p + io + (size_t)i * 32 + 24, 4);
+                    if (po < f0.size) {
+                        const char *s = (const char *)(f0.p + po);
+                        const void *nul = memchr(s, 0, f0.size - po);
+                        if (nul) images.emplace(std::string_view(s, (const char *)nul - s), addr);
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    const uint8_t *lookup(u64 addr, size_t nbytes = 1) const {
+        for (const auto &m : mappings) {
+            if (addr >= m.addr && addr - m.addr <= m.size && nbytes <= m.size - (addr - m.addr)) {
+                return m.ptr + (addr - m.addr);
+            }
+        }
+        return nullptr;
+    }
+
+    ~MappedCache() {
+        for (const auto &f : files) munmap((void *)f.p, f.size);
+    }
+};
+
+static std::unique_ptr<MappedCache> g_cache_session;
+
+const MappedCache *acquire_cache(const std::string &cache_path, std::unique_ptr<MappedCache> &owned, bool fatal_if_missing) {
+    if (g_cache_session && g_cache_session->path == cache_path && !g_cache_session->files.empty()) {
+        return g_cache_session.get();
+    }
+    owned = std::make_unique<MappedCache>();
+    if (!owned->open(cache_path, fatal_if_missing)) {
+        owned.reset();
+        return nullptr;
+    }
+    return owned.get();
+}
+
 }  // namespace
+
+CacheSession::CacheSession(const std::string &cache_path) {
+    auto c = std::make_unique<MappedCache>();
+    if (c->open(cache_path, false)) g_cache_session = std::move(c);
+}
+
+CacheSession::~CacheSession() {
+    g_cache_session.reset();
+}
 
 std::vector<std::string> cache_exports(const std::string &cache_path, const std::string &image, std::vector<u64> *addrs,
                                        u64 *text_lo, u64 *text_hi) {
-    struct File { const uint8_t *p; size_t size; };
-    std::vector<File> files;
-    static const char *suffixes[] = {"", ".01", ".02", ".03", ".04", ".05", ".06", ".07", ".08", ".09", ".10"};
-    static auto *dopen = (int (*)(const char *, int, ...))dsym("open");
-    for (const char *s : suffixes) {
-        int fd = dopen((cache_path + s).c_str(), O_RDONLY);
-        if (fd < 0) break;
-        struct stat st; fstat(fd, &st);
-        void *p = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        close(fd);
-        if (p == MAP_FAILED) die("cannot map %s%s", cache_path.c_str(), s);
-        files.push_back({(const uint8_t *)p, (size_t)st.st_size});
-    }
-    if (files.empty()) die("cannot open the shared cache %s", cache_path.c_str());
+    std::unique_ptr<MappedCache> owned;
+    const MappedCache *mc = acquire_cache(cache_path, owned, true);
     auto rd = [&](u64 addr) -> const uint8_t * {
-        for (auto &f : files) {
-            uint32_t mo, mc; memcpy(&mo, f.p + 0x10, 4); memcpy(&mc, f.p + 0x14, 4);
-            for (uint32_t i = 0; i < mc; i++) {
-                u64 a, sz, fo; memcpy(&a, f.p + mo + 32 * i, 8); memcpy(&sz, f.p + mo + 32 * i + 8, 8); memcpy(&fo, f.p + mo + 32 * i + 16, 8);
-                if (addr >= a && addr < a + sz) return f.p + fo + (addr - a);
-            }
-        }
+        if (const uint8_t *p = mc->lookup(addr)) return p;
         die("address %#lx is not in the cache", (unsigned long)addr);
     };
-    const uint8_t *h = files[0].p;
-    {
-        uint32_t plat; memcpy(&plat, h + 0xD8, 4);  // dyld_cache_header.platform
-        if (plat == 7 || plat == 8 || plat == 9 || plat == 12) g_cache_platform = plat;  // Platforms 2: 12 visionOS
-    }
-    uint32_t io, ic; memcpy(&io, h + 0x1C0, 4); memcpy(&ic, h + 0x1C4, 4);
     std::vector<std::string> out;
-    for (uint32_t i = 0; i < ic; i++) {
-        u64 addr; uint32_t po; memcpy(&addr, h + io + 32 * i, 8); memcpy(&po, h + io + 32 * i + 24, 4);
-        if (image != (const char *)h + po) continue;
+    if (auto it = mc->images.find(image); it != mc->images.end()) {
+        const u64 addr = it->second;
         auto *mh = (const mach_header_64 *)rd(addr);
         const uint8_t *lc = (const uint8_t *)(mh + 1);
         u64 le = 0; uint32_t toff = 0, tsize = 0;
@@ -232,9 +317,7 @@ std::vector<std::string> cache_exports(const std::string &cache_path, const std:
         std::string prefix;
         walk_trie(t, t + tsize, t, prefix, out, addrs);
         if (addrs) for (u64 &v : *addrs) if (v != ~0ull) v += addr;
-        break;
     }
-    for (auto &f : files) munmap((void *)f.p, f.size);
     if (out.empty()) die("%s: not in the cache or no exports", image.c_str());
     return out;
 }
@@ -244,44 +327,64 @@ void cache_read_words(const std::string &cache_path, const std::vector<u64> &add
     out.assign(addrs.size() * count, 0);
     ok.assign(addrs.size(), 0);
     if (addrs.empty() || count == 0) return;
-    struct File { const uint8_t *p; size_t size; };
-    std::vector<File> files;
-    static const char *suffixes[] = {"", ".01", ".02", ".03", ".04", ".05", ".06", ".07", ".08", ".09", ".10"};
-    static auto *dopen = (int (*)(const char *, int, ...))dsym("open");
-    for (const char *s : suffixes) {
-        int fd = dopen((cache_path + s).c_str(), O_RDONLY);
-        if (fd < 0) break;
-        struct stat st; fstat(fd, &st);
-        void *p = mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-        close(fd);
-        if (p == MAP_FAILED) break;
-        files.push_back({(const uint8_t *)p, (size_t)st.st_size});
-    }
+    std::unique_ptr<MappedCache> owned;
+    const MappedCache *mc = acquire_cache(cache_path, owned, false);
+    if (!mc) return;
     const size_t nbytes = count * sizeof(u32);
     for (size_t idx = 0; idx < addrs.size(); idx++) {
         u64 addr = addrs[idx];
         if (!addr || addr == ~0ull) continue;
-        for (auto &f : files) {
-            if (f.size < 0x18) continue;
-            uint32_t mo, mc; memcpy(&mo, f.p + 0x10, 4); memcpy(&mc, f.p + 0x14, 4);
-            bool found = false;
-            for (uint32_t i = 0; i < mc; i++) {
-                if ((u64)mo + 32ull * (i + 1) > f.size) break;
-                u64 a, sz, fo;
-                memcpy(&a, f.p + mo + 32 * i, 8);
-                memcpy(&sz, f.p + mo + 32 * i + 8, 8);
-                memcpy(&fo, f.p + mo + 32 * i + 16, 8);
-                if (addr >= a && addr + nbytes <= a + sz && fo + (addr - a) + nbytes <= f.size) {
-                    memcpy(&out[idx * count], f.p + fo + (addr - a), nbytes);
-                    ok[idx] = 1;
-                    found = true;
-                    break;
-                }
-            }
-            if (found) break;
+        if (const uint8_t *p = mc->lookup(addr, nbytes)) {
+            memcpy(&out[idx * count], p, nbytes);
+            ok[idx] = 1;
         }
     }
-    for (auto &f : files) munmap((void *)f.p, f.size);
+}
+
+bool cache_iter_image_paths(const std::string &cache_path, void (*cb)(const char *path, void *ctx), void *ctx) {
+    std::unique_ptr<MappedCache> owned;
+    const MappedCache *mc = acquire_cache(cache_path, owned, false);
+    if (!mc || mc->files.empty()) return false;
+    const auto &f0 = mc->files[0];
+    if (f0.size < 0x1C8) return false;
+    uint32_t io = 0, ic = 0;
+    memcpy(&io, f0.p + 0x1C0, 4);
+    memcpy(&ic, f0.p + 0x1C4, 4);
+    if (!io || !ic || ic >= 20000 || (u64)io + (u64)ic * 32ull > f0.size) return false;
+    for (uint32_t i = 0; i < ic; i++) {
+        uint32_t po = 0;
+        memcpy(&po, f0.p + io + (size_t)i * 32 + 24, 4);
+        if (po < f0.size && memchr(f0.p + po, 0, f0.size - po)) {
+            cb((const char *)(f0.p + po), ctx);
+        }
+    }
+    return true;
+}
+
+int cache_read_const_mappings(const std::string &cache_path, u64 *lo, u64 *hi, int max_n) {
+    std::unique_ptr<MappedCache> owned;
+    const MappedCache *mc = acquire_cache(cache_path, owned, false);
+    if (!mc) return 0;
+    int n = 0;
+    const size_t limit = std::min<size_t>(mc->files.size(), 6);
+    for (size_t fi = 0; fi < limit && n < max_n; fi++) {
+        const auto &f = mc->files[fi];
+        if (f.size < 0x140) continue;
+        uint32_t off = 0, cnt = 0;
+        memcpy(&off, f.p + 0x138, 4);
+        memcpy(&cnt, f.p + 0x13C, 4);
+        for (uint32_t i = 0; i < cnt && i < 16 && n < max_n; i++) {
+            if ((u64)off + 56ull * (i + 1) > f.size) break;
+            u64 m[7];
+            memcpy(m, f.p + off + 56 * i, sizeof m);
+            if (m[5] & 4) {
+                lo[n] = m[0];
+                hi[n] = m[0] + m[1];
+                n++;
+            }
+        }
+    }
+    return n;
 }
 
 StubLib build_stub_dylib(const std::string &install, const std::vector<std::string> &exports) {

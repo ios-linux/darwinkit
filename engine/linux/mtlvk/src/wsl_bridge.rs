@@ -42,12 +42,14 @@ const BANNER_TIMEOUT_MS: i32 = 15_000;
 const TCP_HANDSHAKE_TIMEOUT_MS: u64 = 5_000;
 const MAX_BANNER_BYTES: usize = 16 * 1024;
 const POOL_MIN_BYTES: usize = 4 * 1024;
-const POOL_MAX_BYTES: usize = 8 * 1024 * 1024;
+const POOL_LARGE_BYTES: usize = 8 * 1024 * 1024;
+const POOL_MAX_BYTES: usize = 24 * 1024 * 1024;
 const POOL_MAX_SLOTS: usize = 16;
+const POOL_MAX_LARGE_SLOTS: usize = 4;
 
-/// Bounded pool of warm `Vec<u8>` allocations (4 KiB..=8 MiB) so per-frame 1.4-4 MiB
-/// `BUF_WRITE` / `EV_BUF_DATA` payloads reuse already-faulted pages instead of triggering
-/// ~300 `mmap`/`munmap` + TLB-shootdown cycles per second in glibc.
+/// Bounded pool of warm `Vec<u8>` allocations (4 KiB..=24 MiB, with at most 4 large >8 MiB slots)
+/// so both 1.4-4 MiB sub-frames and full 12.6-22.3 MiB 2x/3x/4K `BUF_WRITE` / `EV_BUF_DATA` frames
+/// reuse already-faulted pages instead of triggering `mmap`/`munmap` + TLB-shootdown cycles.
 #[derive(Clone, Default)]
 struct BufPool(Arc<Mutex<Vec<Vec<u8>>>>);
 
@@ -128,13 +130,32 @@ impl BufPool {
         if cap < POOL_MIN_BYTES || cap > POOL_MAX_BYTES {
             return;
         }
+        let is_large = cap > POOL_LARGE_BYTES;
         let evicted = if let Ok(mut guard) = self.0.lock() {
-            if guard.len() < POOL_MAX_SLOTS {
+            let large_count = guard.iter().filter(|v| v.capacity() > POOL_LARGE_BYTES).count();
+            if is_large && large_count >= POOL_MAX_LARGE_SLOTS {
+                if let Some((min_idx, min_cap)) = guard
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.capacity() > POOL_LARGE_BYTES)
+                    .map(|(i, v)| (i, v.capacity()))
+                    .min_by_key(|&(_, c)| c)
+                {
+                    if cap > min_cap {
+                        Some(std::mem::replace(&mut guard[min_idx], buf))
+                    } else {
+                        Some(buf)
+                    }
+                } else {
+                    Some(buf)
+                }
+            } else if guard.len() < POOL_MAX_SLOTS {
                 guard.push(buf);
                 None
             } else if let Some((min_idx, min_cap)) = guard
                 .iter()
                 .enumerate()
+                .filter(|(_, v)| is_large || v.capacity() <= POOL_LARGE_BYTES)
                 .map(|(i, v)| (i, v.capacity()))
                 .min_by_key(|&(_, c)| c)
             {
@@ -1047,5 +1068,27 @@ mod tests {
         assert_eq!(b2.as_ptr(), ptr1);
         assert_eq!(b2.len(), 64 * 1024);
         drop(b2);
+
+        // Full 2x/3x display frame (>8 MiB, <=24 MiB): pooled, reused, and capped at POOL_MAX_LARGE_SLOTS.
+        let frame_sz = 12 * 1024 * 1024;
+        let f1 = pool.take_sized(frame_sz);
+        let fptr = f1.as_ptr();
+        drop(f1);
+        let f2 = pool.take_sized(frame_sz);
+        assert_eq!(f2.as_ptr(), fptr);
+        drop(f2);
+
+        let held: Vec<PooledBuf> = (0..(POOL_MAX_LARGE_SLOTS + 2))
+            .map(|_| pool.take_sized(frame_sz))
+            .collect();
+        drop(held);
+        let large_kept = pool
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|v| v.capacity() > POOL_LARGE_BYTES)
+            .count();
+        assert_eq!(large_kept, POOL_MAX_LARGE_SLOTS);
     }
 }

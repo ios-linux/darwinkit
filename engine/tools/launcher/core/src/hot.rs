@@ -366,17 +366,24 @@ pub fn load(dirs: &[PathBuf], uuid: &str, cache_file: &Path, until: Option<u64>,
             }
             let mut blocks: Vec<(u64, u32)> = m.into_iter().collect();
             blocks.sort_unstable();
-            let mut out = Vec::with_capacity(16 + blocks.len() * 12);
-            out.extend_from_slice(&sig.to_le_bytes());
-            out.extend_from_slice(&(blocks.len() as u64).to_le_bytes());
-            for (d, c) in &blocks {
-                out.extend_from_slice(&d.to_le_bytes());
-                out.extend_from_slice(&c.to_le_bytes());
-            }
             if let Some(p) = cache_file.parent() {
                 std::fs::create_dir_all(p)?;
             }
-            std::fs::write(cache_file, out)?;
+            // Stream directly via BufWriter + atomic rename so large hot-block caches do not duplicate
+            // the entire blocks vector in RAM.
+            let tmp = cache_file.with_extension(format!("tmp.{}", std::process::id()));
+            {
+                use std::io::Write;
+                let mut w = std::io::BufWriter::with_capacity(256 * 1024, std::fs::File::create(&tmp)?);
+                w.write_all(&sig.to_le_bytes())?;
+                w.write_all(&(blocks.len() as u64).to_le_bytes())?;
+                for (d, c) in &blocks {
+                    w.write_all(&d.to_le_bytes())?;
+                    w.write_all(&c.to_le_bytes())?;
+                }
+                w.flush()?;
+            }
+            std::fs::rename(&tmp, cache_file)?;
             blocks
         }
     };

@@ -504,46 +504,52 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
 
     while !stop.load(Ordering::Acquire) {
         let mut sent_any = false;
-        let frame_info = ring.latest_with(|fr, pixels| {
-            let w = fr.w;
-            let h = fr.h;
-            let stride = fr.stride as usize;
-            let row_bytes = (w as usize).saturating_mul(4);
-            let total = row_bytes.saturating_mul(h as usize);
-            if w == 0 || h == 0 || w > MAX_FRAME_DIM || h > MAX_FRAME_DIM || stride < row_bytes {
-                return None;
-            }
-            if stride == row_bytes {
-                if pixels.len() < total {
+        let cur_seq = ring.seq();
+        if cur_seq != 0 && cur_seq != last_seq {
+            let frame_info = ring.latest_with(|fr, pixels| {
+                if fr.seq == last_seq {
                     return None;
                 }
-                packed.clear();
-                packed.extend_from_slice(&pixels[..total]);
-            } else {
-                if pixels.len() < stride.saturating_mul(h as usize) {
+                let w = fr.w;
+                let h = fr.h;
+                let stride = fr.stride as usize;
+                let row_bytes = (w as usize).saturating_mul(4);
+                let total = row_bytes.saturating_mul(h as usize);
+                if w == 0 || h == 0 || w > MAX_FRAME_DIM || h > MAX_FRAME_DIM || stride < row_bytes {
                     return None;
                 }
-                packed.clear();
-                packed.reserve(total);
-                for y in 0..h as usize {
-                    let row_start = y * stride;
-                    packed.extend_from_slice(&pixels[row_start..row_start + row_bytes]);
+                if stride == row_bytes {
+                    if pixels.len() < total {
+                        return None;
+                    }
+                    packed.clear();
+                    packed.extend_from_slice(&pixels[..total]);
+                } else {
+                    if pixels.len() < stride.saturating_mul(h as usize) {
+                        return None;
+                    }
+                    packed.clear();
+                    packed.reserve(total);
+                    for y in 0..h as usize {
+                        let row_start = y * stride;
+                        packed.extend_from_slice(&pixels[row_start..row_start + row_bytes]);
+                    }
                 }
-            }
-            Some((w, h, row_bytes as u32, fr.seq, fr.t_ns))
-        });
+                Some((w, h, row_bytes as u32, fr.seq, fr.t_ns))
+            });
 
-        if let Some(Some((w, h, out_stride, seq, t_ns))) = frame_info {
-            if seq != last_seq {
-                cur_w.store(w, Ordering::Relaxed);
-                cur_h.store(h, Ordering::Relaxed);
-                let hdr = encode_frm1_header(w, h, out_stride, seq, t_ns);
-                if stream.write_all(&hdr).is_err() || stream.write_all(&packed).is_err() {
-                    stop.store(true, Ordering::Release);
-                    break;
+            if let Some(Some((w, h, out_stride, seq, t_ns))) = frame_info {
+                if seq != last_seq {
+                    cur_w.store(w, Ordering::Relaxed);
+                    cur_h.store(h, Ordering::Relaxed);
+                    let hdr = encode_frm1_header(w, h, out_stride, seq, t_ns);
+                    if stream.write_all(&hdr).is_err() || stream.write_all(&packed).is_err() {
+                        stop.store(true, Ordering::Release);
+                        break;
+                    }
+                    last_seq = seq;
+                    sent_any = true;
                 }
-                last_seq = seq;
-                sent_any = true;
             }
         }
 
@@ -941,6 +947,19 @@ mod x11 {
         }
     }
 
+    fn fill_bgra_rect(dst: &mut [u8], cw: usize, x0: usize, y0: usize, x1: usize, y1: usize) {
+        const BG: [u8; 4] = [0x14, 0x12, 0x12, 0xFF];
+        for y in y0..y1 {
+            let start = (y * cw + x0) * 4;
+            let end = (y * cw + x1) * 4;
+            if end <= dst.len() && start < end {
+                for px in dst[start..end].chunks_exact_mut(4) {
+                    px.copy_from_slice(&BG);
+                }
+            }
+        }
+    }
+
     fn blit_scaled_bgra(
         dst: &mut [u8],
         cw: usize,
@@ -950,18 +969,32 @@ mod x11 {
         fh: usize,
         src_stride: usize,
     ) {
-        // Fill charcoal letterbox background (#121214 -> BGRA 0x14, 0x12, 0x12, 0xFF).
-        for px in dst.chunks_exact_mut(4) {
-            px[0] = 0x14;
-            px[1] = 0x12;
-            px[2] = 0x12;
-            px[3] = 0xFF;
-        }
         let (dx, dy, dw, dh) = aspect_fit_rect(cw as u32, ch as u32, fw as u32, fh as u32);
         let (dx, dy, dw, dh) = (dx.max(0) as usize, dy.max(0) as usize, dw as usize, dh as usize);
         if dw == 0 || dh == 0 || fw == 0 || fh == 0 {
+            fill_bgra_rect(dst, cw, 0, 0, cw, ch);
             return;
         }
+        // Only paint letterbox strips instead of clearing and overwriting the entire canvas.
+        if dy > 0 {
+            fill_bgra_rect(dst, cw, 0, 0, cw, dy.min(ch));
+        }
+        let y_end = (dy + dh).min(ch);
+        if y_end < ch {
+            fill_bgra_rect(dst, cw, 0, y_end, cw, ch);
+        }
+        if dx > 0 {
+            fill_bgra_rect(dst, cw, 0, dy, dx.min(cw), y_end);
+        }
+        let x_end = (dx + dw).min(cw);
+        if x_end < cw {
+            fill_bgra_rect(dst, cw, x_end, dy, cw, y_end);
+        }
+        let x_src_bytes: Vec<usize> = if dw == fw {
+            Vec::new()
+        } else {
+            (0..dw).map(|x| ((x * fw) / dw) * 4).collect()
+        };
         for y in 0..dh {
             let sy = (y * fh) / dh;
             let srow = sy * src_stride;
@@ -972,11 +1005,10 @@ mod x11 {
             if dw == fw {
                 dst[drow..drow + dw * 4].copy_from_slice(&src[srow..srow + fw * 4]);
             } else {
-                for x in 0..dw {
-                    let sx = (x * fw) / dw;
-                    let so = srow + sx * 4;
-                    let doff = drow + x * 4;
-                    dst[doff..doff + 4].copy_from_slice(&src[so..so + 4]);
+                let sline = &src[srow..];
+                let dline = &mut dst[drow..drow + dw * 4];
+                for (&sx_b, dpx) in x_src_bytes.iter().zip(dline.chunks_exact_mut(4)) {
+                    dpx.copy_from_slice(&sline[sx_b..sx_b + 4]);
                 }
             }
         }
@@ -1196,8 +1228,17 @@ mod x11 {
                 break;
             }
 
-            if let Some(fr) = ring.latest() {
-                if fr.seq != last_seq {
+            let cur_seq = ring.seq();
+            if cur_seq != 0 && cur_seq != last_seq {
+                let updated = ring.latest_with(|fr, pixels| {
+                    if fr.seq == last_seq {
+                        return None;
+                    }
+                    last_frame.clear();
+                    last_frame.extend_from_slice(pixels);
+                    Some((fr.seq, fr.w, fr.h, fr.stride as usize))
+                });
+                if let Some(Some((seq, w, h, stride))) = updated {
                     if bench_secs.is_some() {
                         let now = Instant::now();
                         if let Some(p) = prev_frame_t {
@@ -1206,11 +1247,10 @@ mod x11 {
                         prev_frame_t = Some(now);
                         bench_frames += 1;
                     }
-                    last_seq = fr.seq;
-                    fw = fr.w;
-                    fh = fr.h;
-                    last_stride = fr.stride as usize;
-                    last_frame = fr.bgra;
+                    last_seq = seq;
+                    fw = w;
+                    fh = h;
+                    last_stride = stride;
                     need_paint = true;
                     fps_frames += 1;
                 }

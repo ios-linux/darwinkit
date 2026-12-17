@@ -24,11 +24,11 @@ fn put(data: &Path, staging_tag: &str, line: &str) -> std::io::Result<()> {
     std::fs::write(&staging, format!("{line}\n"))?;
     let lock = std::fs::OpenOptions::new().create(true).append(true).open(format!("{}.lock", q.display()))?;
     unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
-    for _ in 0..100 {
+    for _ in 0..1000 {
         if !q.exists() {
             break;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
     }
     let r = std::fs::rename(&staging, &q);
     unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
@@ -51,10 +51,10 @@ pub fn request(data: &Path, cmd: &str, kw: &Value, timeout: Duration) -> std::io
     put(data, &format!("{}.{rid}", std::process::id()), &format!("req {rid} {}", Value::Object(req)))?;
     let key = format!("result {rid} ");
     let end = Instant::now() + timeout;
-    let mut d = 0.01f64;
+    let mut d = 0.005f64;
     while Instant::now() < end {
         std::thread::sleep(Duration::from_secs_f64(d));
-        d = (d * 1.5).min(0.2);
+        d = (d * 1.5).min(0.1);
         let Ok(mut f) = std::fs::File::open(&log) else { continue };
         let _ = f.seek(SeekFrom::Start(start));
         let mut b = Vec::new();
