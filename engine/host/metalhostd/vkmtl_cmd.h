@@ -159,6 +159,25 @@ typedef struct {
 	uint8_t  flags;
 } vk_sync_entry;
 
+// Per-pipeline shader buffer write masks returned by mtlvk when VKMTL_CAP_SHADER_WRITE_MASKS is negotiated.
+// Each bit `1u << slot` marks a buffer slot (0..31) that the shader may write.
+typedef struct {
+	uint64_t pipe_id;
+	uint32_t vtx_write_mask;
+	uint32_t frag_write_mask;
+	uint32_t cs_write_mask;
+	uint8_t  writes_unbound;
+} vk_pipe_write_mask;
+
+static inline const vk_pipe_write_mask* vk_sync_find_pipe(
+	const vk_pipe_write_mask* pipes, size_t npipes, uint64_t pipe_id) {
+	if (!pipe_id || !pipes) return NULL;
+	for (size_t i = 0; i < npipes; i++) {
+		if (pipes[i].pipe_id == pipe_id) return &pipes[i];
+	}
+	return NULL;
+}
+
 static inline uint32_t vk_rd_u32(const char* p) {
 	uint32_t v;
 	memcpy(&v, p, 4);
@@ -180,6 +199,16 @@ static inline void vk_sync_mark_buf(vk_sync_entry* bufs, size_t nbufs, uint64_t 
 			}
 			bufs[i].flags |= flags;
 			return;
+		}
+	}
+}
+
+static inline void vk_sync_mark_bound_writes(vk_sync_entry* bufs, size_t nbufs,
+	const uint64_t slots[32], uint32_t write_mask, int all_slots) {
+	for (uint32_t s = 0; s < 32u; s++) {
+		if (!slots[s]) continue;
+		if (all_slots || (write_mask & (1u << s)) != 0u) {
+			vk_sync_mark_buf(bufs, nbufs, slots[s], VK_SYNC_WRITE);
 		}
 	}
 }
@@ -213,10 +242,22 @@ static inline void vk_sync_mark_tex(vk_sync_entry* bufs, size_t nbufs,
 
 // Walks `count` commands in `cmds[0..cmds_len]` (the VKMTL_CB_COMMIT command stream) and sets
 // VK_SYNC_READ / VK_SYNC_WRITE in `bufs[0..nbufs]` for every referenced buffer (directly or via `texs`).
+// When `use_pipe_masks` is non-zero, shader buffer bindings (`C_RE_BUFFER` / `C_CS_BUFFER`) are tracked per
+// encoder slot and marked `VK_SYNC_WRITE` at draws/dispatches only when the bound pipeline's write mask
+// covers that slot (or fail-closed when the pipeline is unknown or `writes_unbound != 0`).
 // Safe on truncated streams (stops cleanly at bounds without out-of-bounds reads).
-static inline void vk_scan_cb_sync(const char* cmds, size_t cmds_len, uint32_t count,
-	vk_sync_entry* bufs, size_t nbufs, const vk_tex_backing* texs, size_t ntexs) {
+static inline void vk_scan_cb_sync_with_pipelines(const char* cmds, size_t cmds_len, uint32_t count,
+	vk_sync_entry* bufs, size_t nbufs, const vk_tex_backing* texs, size_t ntexs,
+	const vk_pipe_write_mask* pipes, size_t npipes, int use_pipe_masks) {
 	if (!nbufs || !cmds) return;
+	uint64_t vtx_bufs[32];
+	uint64_t frag_bufs[32];
+	uint64_t cs_bufs[32];
+	memset(vtx_bufs, 0, sizeof(vtx_bufs));
+	memset(frag_bufs, 0, sizeof(frag_bufs));
+	memset(cs_bufs, 0, sizeof(cs_bufs));
+	uint64_t cur_rps = 0u;
+	uint64_t cur_cps = 0u;
 	size_t off = 0;
 	for (uint32_t ci = 0; ci < count; ci++) {
 		if (cmds_len - off < 8u) break;
@@ -262,6 +303,9 @@ static inline void vk_scan_cb_sync(const char* cmds, size_t cmds_len, uint32_t c
 			}
 			break;
 		case VKMTL_C_RENDER_PASS:
+			memset(vtx_bufs, 0, sizeof(vtx_bufs));
+			memset(frag_bufs, 0, sizeof(frag_bufs));
+			cur_rps = 0u;
 			if (size >= (VKMTL_MAX_COLOR + 2u) * 80u) {
 				int pass_dims_ok = (size >= sizeof(vkmtl_pass));
 				uint64_t rt_w = pass_dims_ok ? vk_rd_u64(body + 800u) : 0u;
@@ -328,10 +372,71 @@ static inline void vk_scan_cb_sync(const char* cmds, size_t cmds_len, uint32_t c
 				}
 			}
 			break;
+		case VKMTL_C_CS_BEGIN:
+		case VKMTL_C_CS_END:
+			memset(cs_bufs, 0, sizeof(cs_bufs));
+			cur_cps = 0u;
+			break;
+		case VKMTL_C_CS_PIPELINE:
+			if (size >= 8u) cur_cps = vk_rd_u64(body + 0u);
+			break;
+		case VKMTL_C_CS_BYTES:
+			if (size >= 4u) {
+				uint32_t idx = vk_rd_u32(body + 0u);
+				if (idx < 32u) cs_bufs[idx] = 0u;
+			}
+			break;
 		case VKMTL_C_CS_BUFFER:
+			if (size >= 8u) {
+				uint64_t bid = vk_rd_u64(body + 0u);
+				if (!use_pipe_masks || size < 20u) {
+					vk_sync_mark_buf(bufs, nbufs, bid, VK_SYNC_READ | VK_SYNC_WRITE);
+				} else {
+					uint32_t idx = vk_rd_u32(body + 16u);
+					if (bid) vk_sync_mark_buf(bufs, nbufs, bid, VK_SYNC_READ);
+					if (idx < 32u) cs_bufs[idx] = bid;
+					else if (bid) vk_sync_mark_buf(bufs, nbufs, bid, VK_SYNC_WRITE);
+				}
+			}
+			break;
+		case VKMTL_C_CS_DISPATCH:
+			if (use_pipe_masks) {
+				const vk_pipe_write_mask* pm = vk_sync_find_pipe(pipes, npipes, cur_cps);
+				int all = (!pm || pm->writes_unbound);
+				vk_sync_mark_bound_writes(bufs, nbufs, cs_bufs, pm ? pm->cs_write_mask : 0u, all);
+			}
+			break;
+		case VKMTL_C_RE_END:
+			memset(vtx_bufs, 0, sizeof(vtx_bufs));
+			memset(frag_bufs, 0, sizeof(frag_bufs));
+			cur_rps = 0u;
+			break;
+		case VKMTL_C_RE_PIPELINE:
+			if (size >= 8u) cur_rps = vk_rd_u64(body + 0u);
+			break;
+		case VKMTL_C_RE_BYTES:
+			if (size >= 8u) {
+				uint32_t stage = vk_rd_u32(body + 0u);
+				uint32_t idx = vk_rd_u32(body + 4u);
+				if (idx < 32u) {
+					if (stage == 0u) vtx_bufs[idx] = 0u;
+					else if (stage == 1u) frag_bufs[idx] = 0u;
+				}
+			}
+			break;
 		case VKMTL_C_RE_BUFFER:
 			if (size >= 8u) {
-				vk_sync_mark_buf(bufs, nbufs, vk_rd_u64(body + 0u), VK_SYNC_READ | VK_SYNC_WRITE);
+				uint64_t bid = vk_rd_u64(body + 0u);
+				if (!use_pipe_masks || size < 24u) {
+					vk_sync_mark_buf(bufs, nbufs, bid, VK_SYNC_READ | VK_SYNC_WRITE);
+				} else {
+					uint32_t stage = vk_rd_u32(body + 16u);
+					uint32_t idx = vk_rd_u32(body + 20u);
+					if (bid) vk_sync_mark_buf(bufs, nbufs, bid, VK_SYNC_READ);
+					if (idx < 32u && stage == 0u) vtx_bufs[idx] = bid;
+					else if (idx < 32u && stage == 1u) frag_bufs[idx] = bid;
+					else if (bid) vk_sync_mark_buf(bufs, nbufs, bid, VK_SYNC_WRITE);
+				}
 			}
 			break;
 		case VKMTL_C_CS_TEXTURE:
@@ -361,15 +466,40 @@ static inline void vk_scan_cb_sync(const char* cmds, size_t cmds_len, uint32_t c
 			if (size >= 8u) {
 				vk_sync_mark_buf(bufs, nbufs, vk_rd_u64(body + 0u), VK_SYNC_READ);
 			}
+			if (use_pipe_masks) {
+				const vk_pipe_write_mask* pm = vk_sync_find_pipe(pipes, npipes, cur_cps);
+				int all = (!pm || pm->writes_unbound);
+				vk_sync_mark_bound_writes(bufs, nbufs, cs_bufs, pm ? pm->cs_write_mask : 0u, all);
+			}
+			break;
+		case VKMTL_C_RE_DRAW:
+			if (use_pipe_masks) {
+				const vk_pipe_write_mask* pm = vk_sync_find_pipe(pipes, npipes, cur_rps);
+				int all = (!pm || pm->writes_unbound);
+				vk_sync_mark_bound_writes(bufs, nbufs, vtx_bufs, pm ? pm->vtx_write_mask : 0u, all);
+				vk_sync_mark_bound_writes(bufs, nbufs, frag_bufs, pm ? pm->frag_write_mask : 0u, all);
+			}
 			break;
 		case VKMTL_C_RE_DRAW_INDEXED:
 			if (size >= 24u) {
 				vk_sync_mark_buf(bufs, nbufs, vk_rd_u64(body + 16u), VK_SYNC_READ);
 			}
+			if (use_pipe_masks) {
+				const vk_pipe_write_mask* pm = vk_sync_find_pipe(pipes, npipes, cur_rps);
+				int all = (!pm || pm->writes_unbound);
+				vk_sync_mark_bound_writes(bufs, nbufs, vtx_bufs, pm ? pm->vtx_write_mask : 0u, all);
+				vk_sync_mark_bound_writes(bufs, nbufs, frag_bufs, pm ? pm->frag_write_mask : 0u, all);
+			}
 			break;
 		case VKMTL_C_RE_DRAW_INDIRECT:
 			if (size >= 16u) {
 				vk_sync_mark_buf(bufs, nbufs, vk_rd_u64(body + 8u), VK_SYNC_READ);
+			}
+			if (use_pipe_masks) {
+				const vk_pipe_write_mask* pm = vk_sync_find_pipe(pipes, npipes, cur_rps);
+				int all = (!pm || pm->writes_unbound);
+				vk_sync_mark_bound_writes(bufs, nbufs, vtx_bufs, pm ? pm->vtx_write_mask : 0u, all);
+				vk_sync_mark_bound_writes(bufs, nbufs, frag_bufs, pm ? pm->frag_write_mask : 0u, all);
 			}
 			break;
 		case VKMTL_C_RE_DRAW_INDEXED_INDIRECT:
@@ -377,10 +507,21 @@ static inline void vk_scan_cb_sync(const char* cmds, size_t cmds_len, uint32_t c
 				vk_sync_mark_buf(bufs, nbufs, vk_rd_u64(body + 8u), VK_SYNC_READ);
 				vk_sync_mark_buf(bufs, nbufs, vk_rd_u64(body + 24u), VK_SYNC_READ);
 			}
+			if (use_pipe_masks) {
+				const vk_pipe_write_mask* pm = vk_sync_find_pipe(pipes, npipes, cur_rps);
+				int all = (!pm || pm->writes_unbound);
+				vk_sync_mark_bound_writes(bufs, nbufs, vtx_bufs, pm ? pm->vtx_write_mask : 0u, all);
+				vk_sync_mark_bound_writes(bufs, nbufs, frag_bufs, pm ? pm->frag_write_mask : 0u, all);
+			}
 			break;
 		default:
 			break;
 		}
 	}
+}
+
+static inline void vk_scan_cb_sync(const char* cmds, size_t cmds_len, uint32_t count,
+	vk_sync_entry* bufs, size_t nbufs, const vk_tex_backing* texs, size_t ntexs) {
+	vk_scan_cb_sync_with_pipelines(cmds, cmds_len, count, bufs, nbufs, texs, ntexs, NULL, 0u, 0);
 }
 #endif

@@ -64,6 +64,7 @@ const BACKGROUND_CPU: &[&str] = &[
     "nanotimekitcomp", "nanotimekitcompaniond",
     "homed", "geod", "navd", "mapssyncd", "rapportd", "dmd", "ScreenTimeAgent", "searchd",
     "corespotlightservice", "corespotlightse", "sharingd", "locationd",
+    "linkd", "callservicesd", "translationd",
 ];
 /// pure streaming-decompression XPC helpers (per-PID private XPC services owned by mobileassetd, never serving app
 /// MachServices) plus background telemetry/provisioning daemons (`biomed`, `provjobd*`, `managedappdistr*`) that can

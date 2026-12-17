@@ -25,6 +25,9 @@
 // mtlvk proactively pushes modified _copied buffer bytes via VKMTL_EV_BUF_DATA ahead of VKMTL_EV_CB_DONE,
 // eliminating the synchronous VKMTL_BUF_READ round-trip per frame over cross-VM bridges.
 #define VKMTL_CAP_PUSH_READBACK 32u
+// mtlvk appends shader buffer write-slot bitmasks to VKMTL_CPS_NEW / VKMTL_RPS_NEW success replies so
+// read-only uniform/vertex buffers skip GPU->CPU readback and never race with concurrent CPU ring writes.
+#define VKMTL_CAP_SHADER_WRITE_MASKS 64u
 
 typedef struct { uint32_t op, size; uint64_t seq; } vkmtl_hdr;
 
@@ -74,12 +77,15 @@ enum {
 	// {u64 id, u64 function, u32 maxTotalThreadsPerThreadgroup, u32 tgSizeIsMultipleOfTEW}
 	//   [x86Sim, optional: u32 hasStageInput, u32 indexType, u32 indexBufferIndex, u32 nlayouts, u32 nattrs, u32 pad,
 	//    nlayouts x vkmtl_vlayout (stride ~0: MTLBufferLayoutStrideDynamic), nattrs x vkmtl_vattr (MTLAttributeFormat)]
-	//   -> {i32 status, u32 threadExecutionWidth, u32 maxTotalThreadsPerThreadgroup, u32 staticThreadgroupMemoryLength, err}
+	//   -> {i32 status, u32 threadExecutionWidth, u32 maxTotalThreadsPerThreadgroup, u32 staticThreadgroupMemoryLength,
+	//       [optional when VKMTL_CAP_SHADER_WRITE_MASKS negotiated & status==0: u32 csWriteMask, u32 flags (bit0=writesUnbound)], err}
 	VKMTL_CPS_NEW = 17,
 	// {u64 id, vkmtl_samplerdesc} -> {i32 status, u32 pad, u64 gpuResourceID}
 	VKMTL_SAMPLER_NEW = 18,
 	// stage 5 (render).
-	// {u64 id, vkmtl_rpsdesc, nlayouts x vkmtl_vlayout, nattrs x vkmtl_vattr} -> {i32 status, u32 pad, err}
+	// {u64 id, vkmtl_rpsdesc, nlayouts x vkmtl_vlayout, nattrs x vkmtl_vattr}
+	//   -> {i32 status, u32 pad,
+	//       [optional when VKMTL_CAP_SHADER_WRITE_MASKS negotiated & status==0: u32 vtxWriteMask, u32 fragWriteMask, u32 flags (bit0=writesUnbound)], err}
 	VKMTL_RPS_NEW = 19,
 	// {u64 id, vkmtl_dssdesc} -> {i32 status, u32 pad}
 	VKMTL_DSS_NEW = 20,
