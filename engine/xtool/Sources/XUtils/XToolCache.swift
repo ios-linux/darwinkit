@@ -7,10 +7,16 @@ package enum XToolCache {
             return URL(fileURLWithPath: tmpdir).appendingPathComponent("sh.xtool")
         }
         #if os(Windows)
-        if let xdgCachePath = env["XDG_CACHE_HOME"], !xdgCachePath.isEmpty {
+        if let xdgCachePath = env.first(where: { $0.key.caseInsensitiveCompare("XDG_CACHE_HOME") == .orderedSame })?.value,
+           !xdgCachePath.isEmpty {
             return URL(fileURLWithPath: xdgCachePath).appendingPathComponent("xtool")
         }
-        if let local = env["LOCALAPPDATA"], !local.isEmpty {
+        if let dkHome = env.first(where: { $0.key.caseInsensitiveCompare("DARWINKIT_HOME") == .orderedSame })?.value,
+           !dkHome.isEmpty {
+            return URL(fileURLWithPath: dkHome).appendingPathComponent("cache/xtool")
+        }
+        if let local = env.first(where: { $0.key.caseInsensitiveCompare("LOCALAPPDATA") == .orderedSame })?.value,
+           !local.isEmpty {
             return URL(fileURLWithPath: local).appendingPathComponent("darwinkit/cache/xtool")
         }
         return FileManager.default.temporaryDirectory.appendingPathComponent("sh.xtool")

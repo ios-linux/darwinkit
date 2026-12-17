@@ -1286,9 +1286,15 @@ public enum BinaryTargetResolver {
         if let override = environment["XTOOL_BINARY_TARGET_CACHE"], !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true)
         }
-        if let xdg = environment["XDG_CACHE_HOME"], !xdg.isEmpty {
+        if let xdg = environment.first(where: { $0.key.caseInsensitiveCompare("XDG_CACHE_HOME") == .orderedSame })?.value,
+           !xdg.isEmpty {
             return URL(fileURLWithPath: xdg, isDirectory: true)
                 .appendingPathComponent("darwinkit/binary-targets", isDirectory: true)
+        }
+        if let dkHome = environment.first(where: { $0.key.caseInsensitiveCompare("DARWINKIT_HOME") == .orderedSame })?.value,
+           !dkHome.isEmpty {
+            return URL(fileURLWithPath: dkHome, isDirectory: true)
+                .appendingPathComponent("cache/binary-targets", isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cache/darwinkit/binary-targets", isDirectory: true)

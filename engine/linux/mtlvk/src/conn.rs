@@ -758,8 +758,34 @@ fn texture_shader_writable(usage: TextureUsage) -> bool {
     usage.is_empty() || usage.contains(TextureUsage::SHADER_WRITE)
 }
 
+/// Per-pipeline shader buffer write masks derived from `metal2vulkan`'s `PipelineInterface`.
+/// Each bit `1u32 << slot` marks a Metal buffer slot (0..31) that the stage may write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PipeBufWriteMask {
+    vtx: u32,
+    frag: u32,
+    cs: u32,
+    writes_unbound: bool,
+}
+
+impl PipeBufWriteMask {
+    const FAIL_CLOSED: Self = Self {
+        vtx: u32::MAX,
+        frag: u32::MAX,
+        cs: u32::MAX,
+        writes_unbound: true,
+    };
+
+    const NONE: Self = Self {
+        vtx: 0,
+        frag: 0,
+        cs: 0,
+        writes_unbound: false,
+    };
+}
+
 /// Per-command-buffer closed reachability sets for selective mirrored/copied buffer synchronization.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 struct CbBufferAccess {
     reads: IdSet,
     writes: IdSet,
@@ -767,6 +793,27 @@ struct CbBufferAccess {
     buf_writes: IdSet,
     /// Buffer-backed texture (or view) IDs written in this CB.
     tex_writes: IdSet,
+    cur_rps: u64,
+    cur_cps: u64,
+    vtx_bufs: [u64; 32],
+    frag_bufs: [u64; 32],
+    cs_bufs: [u64; 32],
+}
+
+impl Default for CbBufferAccess {
+    fn default() -> Self {
+        Self {
+            reads: IdSet::default(),
+            writes: IdSet::default(),
+            buf_writes: IdSet::default(),
+            tex_writes: IdSet::default(),
+            cur_rps: 0,
+            cur_cps: 0,
+            vtx_bufs: [0; 32],
+            frag_bufs: [0; 32],
+            cs_bufs: [0; 32],
+        }
+    }
 }
 
 impl CbBufferAccess {
@@ -775,11 +822,72 @@ impl CbBufferAccess {
         self.writes.clear();
         self.buf_writes.clear();
         self.tex_writes.clear();
+        self.cur_rps = 0;
+        self.cur_cps = 0;
+        self.vtx_bufs = [0; 32];
+        self.frag_bufs = [0; 32];
+        self.cs_bufs = [0; 32];
     }
 }
 
 /// Maximum single `EV_BUF_DATA` proactive readback payload size (larger buffers fall back to `BUF_READ`).
 const MAX_PUSH_READBACK_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum non-proxy buffer size eligible for pre/post diff-based `EV_BUF_DATA` readback.
+/// Captures exact GPU-written byte ranges (e.g. 256-byte luminance outputs inside a 256 KiB ring slab)
+/// so concurrent guest CPU writes to disjoint ring slices are never clobbered.
+const MAX_DIFF_READBACK_BYTES: usize = 2 * 1024 * 1024;
+/// Upper bound on fragmented diff spans before collapsing to the tight bounding box `[first..last)`.
+const MAX_DIFF_SPANS: usize = 128;
+
+/// Returns exact contiguous byte ranges `(start, end)` where `pre[i] != post[i]`.
+/// Never includes unmodified bytes between disjoint spans (unless span count exceeds `MAX_DIFF_SPANS`,
+/// in which case it collapses to the single bounding range `[first_start, last_end)`).
+fn diff_changed_spans(pre: &[u8], post: &[u8]) -> Vec<(usize, usize)> {
+    debug_assert_eq!(pre.len(), post.len());
+    let len = pre.len().min(post.len());
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0usize;
+    let word_end = len & !7usize;
+    while i < len {
+        // Fast-skip matching 8-byte words.
+        if i < word_end {
+            while i < word_end && pre[i..i + 8] == post[i..i + 8] {
+                i += 8;
+            }
+        }
+        while i < len && pre[i] == post[i] {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+        let start = i;
+        while i < len && pre[i] != post[i] {
+            i += 1;
+        }
+        let end = i;
+        spans.push((start, end));
+        if spans.len() > MAX_DIFF_SPANS {
+            let first = spans[0].0;
+            // Find the exact last differing byte in the buffer.
+            let mut last = end;
+            let mut j = len;
+            while j > last {
+                if j >= last + 8 && pre[j - 8..j] == post[j - 8..j] {
+                    j -= 8;
+                    continue;
+                }
+                if pre[j - 1] != post[j - 1] {
+                    last = j;
+                    break;
+                }
+                j -= 1;
+            }
+            return vec![(first, last)];
+        }
+    }
+    spans
+}
 
 /// Per-connection metadata for sound, selective synchronization of host-mirrored buffers (`State::mirrors`).
 ///
@@ -798,9 +906,18 @@ struct BufferSyncTracker {
     tex_backing: IdMap<(u64, bool)>,
     /// Buffers whose `gpuAddress` (or a backing texture's `gpuResourceID`) was observed by the guest.
     exposed: IdSet,
+    /// Live render/compute pipeline ID -> exact shader buffer write masks.
+    pipe_write_masks: IdMap<PipeBufWriteMask>,
+    /// Enabled once any pipeline mask is registered (keeps legacy mask-less callers fail-closed).
+    use_pipe_masks: bool,
 }
 
 impl BufferSyncTracker {
+    fn on_pipe_new(&mut self, id: u64, mask: PipeBufWriteMask) {
+        self.pipe_write_masks.insert(id, mask);
+        self.use_pipe_masks = true;
+    }
+
     fn on_buf_new(&mut self, id: u64) {
         self.exposed.remove(&id);
     }
@@ -830,6 +947,7 @@ impl BufferSyncTracker {
     fn on_obj_del(&mut self, id: u64) {
         self.tex_backing.remove(&id);
         self.exposed.remove(&id);
+        self.pipe_write_masks.remove(&id);
     }
 
     fn backing_buf(&self, tex_id: u64) -> Option<u64> {
@@ -917,6 +1035,14 @@ impl BufferSyncTracker {
         }
     }
 
+    fn mark_bound_slot_writes(access: &mut CbBufferAccess, slots: &[u64; 32], mask: u32, all: bool) {
+        for (slot, &bid) in slots.iter().enumerate() {
+            if bid != 0 && (all || (mask & (1u32 << slot)) != 0) {
+                Self::note_buf_write(access, bid);
+            }
+        }
+    }
+
     /// Classifies one `VKMTL_CB_COMMIT` command's buffer/texture references into `access.reads` and `access.writes`.
     fn record_command(&self, access: &mut CbBufferAccess, kind: u32, body: &[u8]) {
         let mut c = Rd::new(body);
@@ -956,6 +1082,9 @@ impl BufferSyncTracker {
                 self.note_tex_write(access, tex);
             }
             C_RENDER_PASS => {
+                access.vtx_bufs = [0; 32];
+                access.frag_bufs = [0; 32];
+                access.cur_rps = 0;
                 for _ in 0..(MAX_COLOR + 2) {
                     let raw = read_att(&mut c);
                     if raw.tex != 0 {
@@ -969,10 +1098,80 @@ impl BufferSyncTracker {
                     }
                 }
             }
-            C_CS_BUFFER | C_RE_BUFFER => {
+            C_CS_BEGIN | C_CS_END => {
+                access.cs_bufs = [0; 32];
+                access.cur_cps = 0;
+            }
+            C_CS_PIPELINE => {
+                access.cur_cps = c.u64();
+            }
+            C_CS_BYTES => {
+                let idx = c.u32() as usize;
+                if idx < 32 {
+                    access.cs_bufs[idx] = 0;
+                }
+            }
+            C_CS_BUFFER => {
                 let b = c.u64();
-                Self::note_buf_read(access, b);
-                Self::note_buf_write(access, b);
+                if !self.use_pipe_masks || body.len() < 20 {
+                    Self::note_buf_read(access, b);
+                    Self::note_buf_write(access, b);
+                } else {
+                    let _off = c.u64();
+                    let idx = c.u32() as usize;
+                    Self::note_buf_read(access, b);
+                    if idx < 32 {
+                        access.cs_bufs[idx] = b;
+                    } else {
+                        Self::note_buf_write(access, b);
+                    }
+                }
+            }
+            C_CS_DISPATCH => {
+                if self.use_pipe_masks {
+                    let pm = self.pipe_write_masks.get(&access.cur_cps).copied();
+                    let all = pm.is_none_or(|m| m.writes_unbound);
+                    let cs_bufs = access.cs_bufs;
+                    Self::mark_bound_slot_writes(access, &cs_bufs, pm.map_or(0, |m| m.cs), all);
+                }
+            }
+            C_RE_END => {
+                access.vtx_bufs = [0; 32];
+                access.frag_bufs = [0; 32];
+                access.cur_rps = 0;
+            }
+            C_RE_PIPELINE => {
+                access.cur_rps = c.u64();
+            }
+            C_RE_BYTES => {
+                let stage = c.u32();
+                let idx = c.u32() as usize;
+                if idx < 32 {
+                    if stage == 0 {
+                        access.vtx_bufs[idx] = 0;
+                    } else if stage == 1 {
+                        access.frag_bufs[idx] = 0;
+                    }
+                }
+            }
+            C_RE_BUFFER => {
+                let b = c.u64();
+                if !self.use_pipe_masks || body.len() < 24 {
+                    Self::note_buf_read(access, b);
+                    Self::note_buf_write(access, b);
+                } else {
+                    let _off = c.u64();
+                    let stage = c.u32();
+                    let idx = c.u32() as usize;
+                    Self::note_buf_read(access, b);
+                    if idx < 32 && stage == 0 {
+                        access.vtx_bufs[idx] = b;
+                    } else if idx < 32 && stage == 1 {
+                        access.frag_bufs[idx] = b;
+                    } else {
+                        Self::note_buf_write(access, b);
+                    }
+                }
             }
             C_CS_TEXTURE | C_RE_TEXTURE => {
                 self.note_tex_shader(access, c.u64());
@@ -983,14 +1182,46 @@ impl BufferSyncTracker {
             }
             C_CS_DISPATCH_INDIRECT => {
                 Self::note_buf_read(access, c.u64());
+                if self.use_pipe_masks {
+                    let pm = self.pipe_write_masks.get(&access.cur_cps).copied();
+                    let all = pm.is_none_or(|m| m.writes_unbound);
+                    let cs_bufs = access.cs_bufs;
+                    Self::mark_bound_slot_writes(access, &cs_bufs, pm.map_or(0, |m| m.cs), all);
+                }
+            }
+            C_RE_DRAW => {
+                if self.use_pipe_masks {
+                    let pm = self.pipe_write_masks.get(&access.cur_rps).copied();
+                    let all = pm.is_none_or(|m| m.writes_unbound);
+                    let vtx_bufs = access.vtx_bufs;
+                    let frag_bufs = access.frag_bufs;
+                    Self::mark_bound_slot_writes(access, &vtx_bufs, pm.map_or(0, |m| m.vtx), all);
+                    Self::mark_bound_slot_writes(access, &frag_bufs, pm.map_or(0, |m| m.frag), all);
+                }
             }
             C_RE_DRAW_INDEXED => {
                 let _ = c.bytes(4 * 4); // primitive, indexCount, indexType, instanceCount
                 Self::note_buf_read(access, c.u64());
+                if self.use_pipe_masks {
+                    let pm = self.pipe_write_masks.get(&access.cur_rps).copied();
+                    let all = pm.is_none_or(|m| m.writes_unbound);
+                    let vtx_bufs = access.vtx_bufs;
+                    let frag_bufs = access.frag_bufs;
+                    Self::mark_bound_slot_writes(access, &vtx_bufs, pm.map_or(0, |m| m.vtx), all);
+                    Self::mark_bound_slot_writes(access, &frag_bufs, pm.map_or(0, |m| m.frag), all);
+                }
             }
             C_RE_DRAW_INDIRECT => {
                 let _ = c.bytes(2 * 4); // primitive, pad
                 Self::note_buf_read(access, c.u64());
+                if self.use_pipe_masks {
+                    let pm = self.pipe_write_masks.get(&access.cur_rps).copied();
+                    let all = pm.is_none_or(|m| m.writes_unbound);
+                    let vtx_bufs = access.vtx_bufs;
+                    let frag_bufs = access.frag_bufs;
+                    Self::mark_bound_slot_writes(access, &vtx_bufs, pm.map_or(0, |m| m.vtx), all);
+                    Self::mark_bound_slot_writes(access, &frag_bufs, pm.map_or(0, |m| m.frag), all);
+                }
             }
             C_RE_DRAW_INDEXED_INDIRECT => {
                 let _ = c.bytes(2 * 4); // primitive, indexType
@@ -999,6 +1230,14 @@ impl BufferSyncTracker {
                 let indirect_buf = c.u64();
                 Self::note_buf_read(access, index_buf);
                 Self::note_buf_read(access, indirect_buf);
+                if self.use_pipe_masks {
+                    let pm = self.pipe_write_masks.get(&access.cur_rps).copied();
+                    let all = pm.is_none_or(|m| m.writes_unbound);
+                    let vtx_bufs = access.vtx_bufs;
+                    let frag_bufs = access.frag_bufs;
+                    Self::mark_bound_slot_writes(access, &vtx_bufs, pm.map_or(0, |m| m.vtx), all);
+                    Self::mark_bound_slot_writes(access, &frag_bufs, pm.map_or(0, |m| m.frag), all);
+                }
             }
             _ => {}
         }
@@ -1324,6 +1563,8 @@ struct RpsMeta {
     may_write_texture: bool,
     /// True unless `desc.slot_writes()` proves no vertex/fragment texture or buffer slot is writable.
     may_write_any_slot: bool,
+    /// Exact per-stage writable buffer slot bitmasks for selective `_copied` / mirrored buffer sync.
+    buf_write_mask: PipeBufWriteMask,
     /// Compiler-proven live read window for fragment `Buffer[1]` (`uniforms`) on `QuadFastKind != None`.
     frag_buf1: QuadFragBufCheck,
     /// True iff fragment `Buffer[2]` (`lod_bias`) is live in compiled `PipelineInterface`.
@@ -1441,6 +1682,7 @@ fn classify_rps_meta_parts(
         skia_solid: None,
         may_write_texture: true,
         may_write_any_slot: true,
+        buf_write_mask: PipeBufWriteMask::FAIL_CLOSED,
         frag_buf1: QuadFragBufCheck::Whole,
         frag_buf2_used: true,
         vfx_pos_stride48: false,
@@ -1560,23 +1802,78 @@ fn is_unit_or_zero_8(b: &[u8]) -> bool {
     h0 == 0x3c00 && h1 == 0x3c00 && h2 == 0x3c00 && h3 == 0x3c00
 }
 
-/// Returns `(may_write_texture, may_write_any_slot)` from post-lowering
+/// Extracts exact per-stage writable buffer slot bitmasks (`vtx`, `frag`, `cs`, `writes_unbound`)
+/// from a compiled `metal2vulkan` `PipelineInterface`, failing closed on unbound/pointer/unknown writes.
+fn pipeline_buf_write_masks_from_interface(
+    iface: &metal2vulkan::pipeline::PipelineInterface,
+) -> PipeBufWriteMask {
+    let mut vtx = 0u32;
+    let mut frag = 0u32;
+    let mut cs = 0u32;
+    let mut writes_unbound = iface.writes_unbound_resources
+        || iface.needs_pointer_translation
+        || iface.needs_handle_translation
+        || iface.reaches_command_buffers;
+    let mut has_tex_write = !iface.texture_writing_stages.is_empty();
+    for (slot, si) in &iface.slots {
+        match si {
+            SlotInterface::Buffer(bs) => {
+                if bs.access.write || bs.kind != BufferKind::Buffer {
+                    if slot.index < 32 {
+                        match slot.stage {
+                            Stage::Vertex => vtx |= 1u32 << slot.index,
+                            Stage::Fragment => frag |= 1u32 << slot.index,
+                            Stage::Kernel => cs |= 1u32 << slot.index,
+                            _ => writes_unbound = true,
+                        }
+                    } else {
+                        writes_unbound = true;
+                    }
+                }
+            }
+            SlotInterface::Texture(ts) => {
+                if ts.storage || ts.access.write {
+                    has_tex_write = true;
+                }
+            }
+            SlotInterface::Sampler(_) => {}
+            _ => {
+                writes_unbound = true;
+            }
+        }
+    }
+    if iface.writes_memory && vtx == 0 && frag == 0 && cs == 0 && !has_tex_write {
+        writes_unbound = true;
+    }
+    PipeBufWriteMask {
+        vtx,
+        frag,
+        cs,
+        writes_unbound,
+    }
+}
+
+/// Returns `(may_write_texture, may_write_any_slot, buf_write_mask)` from post-lowering
 /// `CompiledPipeline::interface()`. Avoids pre-lowering AIR `slot_writes()` false positives on
 /// unused `device` buffer arguments in `default.metallib` ubershaders while remaining fail-closed.
 fn rps_interface_write_flags_from_compiled(
     compiled: Option<&metal2vulkan::pipeline::RenderPipeline>,
-) -> (bool, bool) {
+) -> (bool, bool, PipeBufWriteMask) {
     let Some(rp) = compiled else {
-        return (true, true);
+        return (true, true, PipeBufWriteMask::FAIL_CLOSED);
     };
     let iface = &rp.interface;
+    let buf_mask = pipeline_buf_write_masks_from_interface(iface);
     let mut may_write_tex = iface.writes_unbound_resources
         || !iface.texture_writing_stages.is_empty()
         || iface.needs_handle_translation
         || iface.reaches_command_buffers;
     let mut may_write_any = may_write_tex
         || iface.writes_memory
-        || iface.needs_pointer_translation;
+        || iface.needs_pointer_translation
+        || buf_mask.writes_unbound
+        || buf_mask.vtx != 0
+        || buf_mask.frag != 0;
     for si in iface.slots.values() {
         match si {
             SlotInterface::Buffer(bs) => {
@@ -1597,7 +1894,7 @@ fn rps_interface_write_flags_from_compiled(
             }
         }
     }
-    (may_write_tex, may_write_any)
+    (may_write_tex, may_write_any, buf_mask)
 }
 
 #[allow(dead_code)]
@@ -1606,7 +1903,8 @@ fn rps_interface_write_flags(
     translator: &metal2vulkan::device::Device,
 ) -> (bool, bool) {
     let compiled = translator.compile_render_pipeline(desc, &Budget::default()).ok();
-    rps_interface_write_flags_from_compiled(compiled.as_ref())
+    let (tex, any, _) = rps_interface_write_flags_from_compiled(compiled.as_ref());
+    (tex, any)
 }
 
 /// Runtime guard verifying QuartzCore's fragment `uniforms` (`Buffer[1]`, 384B) are in pure SDR
@@ -5618,6 +5916,8 @@ pub struct State {
     copied_bufs: IdMap<Buffer>,
     /// True when the peer negotiated `CAP_PUSH_READBACK` in `HELLO`.
     push_readback: bool,
+    /// True when the peer negotiated `CAP_SHADER_WRITE_MASKS` in `HELLO`.
+    shader_write_masks: bool,
     /// x86Sim: selective mirror synchronization metadata (tex_backing + addr_exposed) and reusable per-CB sets.
     sync: BufferSyncTracker,
     cb_access: CbBufferAccess,
@@ -6140,6 +6440,7 @@ impl State {
             mirrors: IdMap::default(),
             copied_bufs: IdMap::default(),
             push_readback: false,
+            shader_write_masks: false,
             sync: BufferSyncTracker::default(),
             cb_access: CbBufferAccess::default(),
             helper,
@@ -6780,6 +7081,7 @@ impl State {
             HELLO => {
                 let (_ver, _pid, client_caps) = (r.u32(), r.u32(), r.u32());
                 self.push_readback = (client_caps & CAP_PUSH_READBACK) != 0;
+                self.shader_write_masks = (client_caps & CAP_SHADER_WRITE_MASKS) != 0;
                 let (dev_name, registry) = device_identity(&self.device);
                 let name = format!("{dev_name} (Vulkan, x86Sim)");
                 let linear_align = [
@@ -6799,9 +7101,10 @@ impl State {
                     | CAP_SURFACE_PITCH
                     | CAP_BROKER_SURFACE_FD
                     | CAP_BROKER_SURFACE_RESET
-                    | CAP_PUSH_READBACK;
+                    | CAP_PUSH_READBACK
+                    | CAP_SHADER_WRITE_MASKS;
                 #[cfg(windows)]
-                let caps = CAP_PUSH_READBACK;
+                let caps = CAP_PUSH_READBACK | CAP_SHADER_WRITE_MASKS;
                 w.u64(registry)
                     .u64(4 << 30)
                     .u64(metal2vulkan_runtime::MAX_BUFFER_LENGTH)
@@ -7156,14 +7459,21 @@ impl State {
                 // x86Sim: an optional stage input descriptor follows (older metalhostd sends none)
                 let stage_input = if r.at < r.b.len() { stage_input_desc(&mut r) } else { Ok(None) };
                 match stage_input.and_then(|si| self.cps_new(id, f, max_total, multiple != 0, si)) {
-                    Ok((tew, max, stat)) => {
+                    Ok((tew, max, stat, mask)) => {
                         w.i32(0).u32(tew).u32(max).u32(stat);
+                        if self.shader_write_masks {
+                            w.u32(mask.cs).u32(u32::from(mask.writes_unbound));
+                        }
                     }
                     Err(e) => {
                         eprintln!("mtlvk: CPS_NEW {id:#x}: {e} (its dispatches are skipped)");
                         self.objs.insert(id, Obj::PsoFailed);
+                        self.sync.on_pipe_new(id, PipeBufWriteMask::NONE);
                         let max = if max_total == 0 { 1024 } else { max_total.min(1024) };
                         w.i32(0).u32(32).u32(max).u32(0);
+                        if self.shader_write_masks {
+                            w.u32(0).u32(0);
+                        }
                     }
                 }
                 Some(w.0)
@@ -7184,13 +7494,20 @@ impl State {
             RPS_NEW => {
                 let id = r.u64();
                 match self.rps_new(id, &mut r) {
-                    Ok(()) => {
+                    Ok(mask) => {
                         w.i32(0).u32(0);
+                        if self.shader_write_masks {
+                            w.u32(mask.vtx).u32(mask.frag).u32(u32::from(mask.writes_unbound));
+                        }
                     }
                     Err(e) => {
                         eprintln!("mtlvk: RPS_NEW {id:#x}: {e} (its draws are skipped)");
                         self.objs.insert(id, Obj::RpsFailed);
+                        self.sync.on_pipe_new(id, PipeBufWriteMask::NONE);
                         w.i32(0).u32(0);
+                        if self.shader_write_masks {
+                            w.u32(0).u32(0).u32(0);
+                        }
                     }
                 }
                 Some(w.0)
@@ -7528,7 +7845,7 @@ impl State {
         Ok(ty)
     }
 
-    fn cps_new(&mut self, id: u64, f: u64, max_total: u32, multiple: bool, stage_input: Option<StageInputDescriptor>) -> Res<(u32, u32, u32)> {
+    fn cps_new(&mut self, id: u64, f: u64, max_total: u32, multiple: bool, stage_input: Option<StageInputDescriptor>) -> Res<(u32, u32, u32, PipeBufWriteMask)> {
         if let Some((_, name)) = self.func_src.get(&f) {
             self.pso_names.insert(id, Arc::from(name.as_str()));
         }
@@ -7544,11 +7861,16 @@ impl State {
         desc.stage_input = stage_input;
         let t0 = std::time::Instant::now();
         let p = self.device.new_compute_pipeline_state(&desc, sampler_ids).map_err(err("new_compute_pipeline_state"))?;
+        let mask = match self.device.translator().compile_compute_pipeline(&desc, &Budget::default()) {
+            Ok(cp) => pipeline_buf_write_masks_from_interface(&cp.interface),
+            Err(_) => PipeBufWriteMask::FAIL_CLOSED,
+        };
         enqueue_pipeline_precompile(PrecompileJob::Compute(p.clone()));
-        let r = (p.thread_execution_width(), p.max_total_threads_per_threadgroup(), p.static_threadgroup_memory_length());
+        let r = (p.thread_execution_width(), p.max_total_threads_per_threadgroup(), p.static_threadgroup_memory_length(), mask);
         if self.log {
-            eprintln!("mtlvk: compute pipeline {id:#x}: width {} max {} static tg {} ({:.1} ms)", r.0, r.1, r.2, t0.elapsed().as_secs_f64() * 1e3);
+            eprintln!("mtlvk: compute pipeline {id:#x}: width {} max {} static tg {} write_mask={:#x} unbound={} ({:.1} ms)", r.0, r.1, r.2, mask.cs, mask.writes_unbound, t0.elapsed().as_secs_f64() * 1e3);
         }
+        self.sync.on_pipe_new(id, mask);
         self.objs.insert(id, Obj::Pso(p));
         Ok(r)
     }
@@ -8039,7 +8361,7 @@ impl State {
         let _ = std::fs::write(format!("{dir}/{id:x}.txt"), t);
     }
 
-    fn rps_new(&mut self, id: u64, r: &mut Rd) -> Res<()> {
+    fn rps_new(&mut self, id: u64, r: &mut Rd) -> Res<PipeBufWriteMask> {
         let (vf, ff) = (r.u64(), r.u64());
         let fname = |f: u64| self.func_src.get(&f).map_or("?", |(_, n)| n.as_str());
         let names: Arc<str> = if ff == 0 { Arc::from(fname(vf)) } else { Arc::from(format!("{}/{}", fname(vf), fname(ff))) };
@@ -8120,7 +8442,7 @@ impl State {
             let compiled_res = self.device.translator().compile_render_pipeline(&desc, &Budget::default());
             let compiled_ref = compiled_res.as_ref().map_err(|e| e.to_string());
             let mut meta = classify_rps_meta(&desc, &names);
-            (meta.may_write_texture, meta.may_write_any_slot) =
+            (meta.may_write_texture, meta.may_write_any_slot, meta.buf_write_mask) =
                 rps_interface_write_flags_from_compiled(compiled_ref.as_ref().ok().copied());
             if meta.quad_kind != QuadFastKind::None {
                 match verify_quad_rps_reflection(
@@ -8370,11 +8692,13 @@ impl State {
             self.elision_pso.insert(id, ei);
         }
         enqueue_pipeline_precompile(PrecompileJob::Render(p.clone()));
+        let mask = meta.buf_write_mask;
         self.rps_has_stencil.insert(id, desc.stencil_format.is_some());
         self.rps_has_depth.insert(id, desc.depth_format.is_some());
         self.rps_meta.insert(id, meta);
+        self.sync.on_pipe_new(id, mask);
         self.objs.insert(id, Obj::Rps(p));
-        Ok(())
+        Ok(mask)
     }
 
     fn dss_new(&mut self, id: u64, r: &mut Rd) -> Res<()> {
@@ -11937,7 +12261,10 @@ impl State {
         };
         // x86Sim (CAP_PUSH_READBACK): proactively stream GPU-written copied buffer ranges ahead of
         // EV_CB_DONE so metalhostd/libvkmtl avoids a synchronous BUF_READ round-trip per frame.
-        let push_readbacks: Vec<(u64, Buffer, u64, u64)> = if track_push {
+        // For non-proxy shader-written shared buffers <= MAX_DIFF_READBACK_BYTES that are idle before
+        // commit, snapshot pre-CB bytes so we emit ONLY the exact byte spans the GPU actually modified
+        // (preventing stale full-buffer EV_BUF_DATA from clobbering concurrent CPU ring-buffer writes).
+        let push_readbacks: Vec<(u64, Buffer, u64, u64, Option<Vec<u8>>)> = if track_push {
             let (_, push_ids) = self.sync.select_sync_ids(&self.cb_access, &self.copied_bufs);
             let mut out_push = Vec::with_capacity(push_ids.len());
             for buf_id in push_ids {
@@ -11957,8 +12284,29 @@ impl State {
                 } else {
                     (0u64, buf.length())
                 };
-                if usize::try_from(len).is_ok_and(|n| n <= MAX_PUSH_READBACK_BYTES) {
-                    out_push.push((buf_id, buf.clone(), off, len));
+                if let Ok(len_u) = usize::try_from(len) {
+                    if len_u <= MAX_PUSH_READBACK_BYTES {
+                        let pre_snapshot = if !can_use_proxy_range
+                            && off == 0
+                            && len_u > 0
+                            && len_u <= MAX_DIFF_READBACK_BYTES
+                            && !self.in_flight_bufs.contains(&buf_id)
+                            && !self.pending_gpu_written_bufs.contains(&buf_id)
+                            && !self.helper_written_bufs.contains(&buf_id)
+                        {
+                            buf.contents().and_then(|ptr| {
+                                let total = buf.length() as usize;
+                                (len_u <= total).then(|| {
+                                    // SAFETY: `buf` is idle (not in `in_flight_bufs`, `pending_gpu_written_bufs`,
+                                    // or `helper_written_bufs`) and `len_u <= buf.length()`.
+                                    unsafe { std::slice::from_raw_parts(ptr.as_ptr(), len_u) }.to_vec()
+                                })
+                            })
+                        } else {
+                            None
+                        };
+                        out_push.push((buf_id, buf.clone(), off, len, pre_snapshot));
+                    }
                 }
             }
             out_push
@@ -12033,7 +12381,39 @@ impl State {
             }
             let ok = matches!(cb.status(), CommandBufferStatus::Completed);
             if ok {
-                for (buf_id, buf, off, len) in &push_readbacks {
+                let emit_buf_data = |buf_id: u64, send_off: u64, slice: &[u8]| {
+                    let send_len = slice.len() as u64;
+                    thread_local! {
+                        static PUSH_READBACK_SCRATCH: std::cell::RefCell<Vec<u8>> =
+                            std::cell::RefCell::new(Vec::new());
+                    }
+                    let need = 32 + slice.len();
+                    PUSH_READBACK_SCRATCH.with(|cell| {
+                        if let Ok(mut frame) = cell.try_borrow_mut() {
+                            frame.clear();
+                            frame.reserve(need);
+                            frame.extend_from_slice(&id.to_le_bytes());
+                            frame.extend_from_slice(&buf_id.to_le_bytes());
+                            frame.extend_from_slice(&send_off.to_le_bytes());
+                            frame.extend_from_slice(&send_len.to_le_bytes());
+                            frame.extend_from_slice(slice);
+                            out(EV_BUF_DATA, 0, &frame);
+                            if frame.capacity() > 8 * 1024 * 1024 {
+                                frame.clear();
+                                frame.shrink_to_fit();
+                            }
+                        } else {
+                            let mut frame = Vec::with_capacity(need);
+                            frame.extend_from_slice(&id.to_le_bytes());
+                            frame.extend_from_slice(&buf_id.to_le_bytes());
+                            frame.extend_from_slice(&send_off.to_le_bytes());
+                            frame.extend_from_slice(&send_len.to_le_bytes());
+                            frame.extend_from_slice(slice);
+                            out(EV_BUF_DATA, 0, &frame);
+                        }
+                    });
+                };
+                for (buf_id, buf, off, len, pre_snapshot) in &push_readbacks {
                     if let Some(ptr) = buf.contents() {
                         let total = buf.length() as usize;
                         let off_u = *off as usize;
@@ -12042,35 +12422,22 @@ impl State {
                             // SAFETY: GPU CB has completed (`add_completed_handler`), `buf` is cloned/alive,
                             // and `off_u..off_u + len_u` is bounds-checked within `buf.length()`.
                             let slice = unsafe { std::slice::from_raw_parts(ptr.as_ptr().add(off_u), len_u) };
-                            thread_local! {
-                                static PUSH_READBACK_SCRATCH: std::cell::RefCell<Vec<u8>> =
-                                    std::cell::RefCell::new(Vec::new());
-                            }
-                            let need = 32 + len_u;
-                            PUSH_READBACK_SCRATCH.with(|cell| {
-                                if let Ok(mut frame) = cell.try_borrow_mut() {
-                                    frame.clear();
-                                    frame.reserve(need);
-                                    frame.extend_from_slice(&id.to_le_bytes());
-                                    frame.extend_from_slice(&buf_id.to_le_bytes());
-                                    frame.extend_from_slice(&off.to_le_bytes());
-                                    frame.extend_from_slice(&len.to_le_bytes());
-                                    frame.extend_from_slice(slice);
-                                    out(EV_BUF_DATA, 0, &frame);
-                                    if frame.capacity() > 8 * 1024 * 1024 {
-                                        frame.clear();
-                                        frame.shrink_to_fit();
+                            if let Some(pre) = pre_snapshot {
+                                if pre.len() == slice.len() {
+                                    let spans = diff_changed_spans(pre, slice);
+                                    if spans.is_empty() {
+                                        // Zero bytes modified on GPU: send a 0-length ack so guest marks
+                                        // the buffer pushed and skips synchronous BUF_READ fallback.
+                                        emit_buf_data(*buf_id, 0, &[]);
+                                    } else {
+                                        for (s, e) in spans {
+                                            emit_buf_data(*buf_id, off + s as u64, &slice[s..e]);
+                                        }
                                     }
-                                } else {
-                                    let mut frame = Vec::with_capacity(need);
-                                    frame.extend_from_slice(&id.to_le_bytes());
-                                    frame.extend_from_slice(&buf_id.to_le_bytes());
-                                    frame.extend_from_slice(&off.to_le_bytes());
-                                    frame.extend_from_slice(&len.to_le_bytes());
-                                    frame.extend_from_slice(slice);
-                                    out(EV_BUF_DATA, 0, &frame);
+                                    continue;
                                 }
-                            });
+                            }
+                            emit_buf_data(*buf_id, *off, slice);
                         }
                     }
                 }
@@ -17044,5 +17411,130 @@ mod tests {
         assert!(done_flag.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(tracker.count(), 0);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn diff_changed_spans_returns_exact_modified_ranges_only() {
+        // Identical 256 KiB ring buffer -> empty spans.
+        let pre = vec![0x5Au8; 262_144];
+        let mut post = pre.clone();
+        assert!(diff_changed_spans(&pre, &post).is_empty());
+
+        // Single 256-byte compute output slice inside a 256 KiB ring -> exactly 1 span.
+        for b in &mut post[143_616..143_872] {
+            *b = 0xA5;
+        }
+        assert_eq!(diff_changed_spans(&pre, &post), vec![(143_616, 143_872)]);
+
+        // Disjoint second slice + odd tail byte -> exact non-overlapping spans, zero unmodified bytes included.
+        post[200_003] = 0x11;
+        post[262_143] = 0xFF;
+        assert_eq!(
+            diff_changed_spans(&pre, &post),
+            vec![(143_616, 143_872), (200_003, 200_004), (262_143, 262_144)]
+        );
+
+        // Adversarial > MAX_DIFF_SPANS checkerboard collapses to tight bounding box [first..last).
+        let pre2 = vec![0u8; 4096];
+        let mut post2 = pre2.clone();
+        for i in (16..2048).step_by(4) {
+            post2[i] = 1;
+        }
+        assert_eq!(diff_changed_spans(&pre2, &post2), vec![(16, 2045)]);
+    }
+
+    #[test]
+    fn buffer_sync_tracker_uses_shader_write_masks_and_fails_closed() {
+        let mut tracker = BufferSyncTracker::default();
+        tracker.on_pipe_new(0x701, PipeBufWriteMask::NONE);
+        tracker.on_pipe_new(
+            0x702,
+            PipeBufWriteMask { vtx: 0, frag: (1 << 2) | (1 << 3), cs: 0, writes_unbound: false },
+        );
+        tracker.on_pipe_new(
+            0x703,
+            PipeBufWriteMask { vtx: 0, frag: 0, cs: 1 << 2, writes_unbound: false },
+        );
+        tracker.on_pipe_new(
+            0x704,
+            PipeBufWriteMask { vtx: 0, frag: 0, cs: 0, writes_unbound: true },
+        );
+
+        let mut access = CbBufferAccess::default();
+        let pass = make_pass_body((0, 0), (0, 0), (0, 0), (0, 0));
+        tracker.record_command(&mut access, C_RENDER_PASS, &pass);
+        // Bind uniform ring 0x501 BEFORE setting read-only RPS 0x701, then draw.
+        let mut w = Wr::default();
+        w.u64(0x501).u64(0).u32(1).u32(1);
+        tracker.record_command(&mut access, C_RE_BUFFER, &w.0);
+        let mut wp = Wr::default();
+        wp.u64(0x701);
+        tracker.record_command(&mut access, C_RE_PIPELINE, &wp.0);
+        let mut wd = Wr::default();
+        wd.u32(3).u32(0).u32(6).u32(1).u32(0).u32(0);
+        tracker.record_command(&mut access, C_RE_DRAW, &wd.0);
+
+        // Bind 0x502 at frag[2], unbind via C_RE_BYTES, bind 0x503 at frag[3], draw with RPS 0x702.
+        let mut w2 = Wr::default();
+        w2.u64(0x502).u64(0).u32(1).u32(2);
+        tracker.record_command(&mut access, C_RE_BUFFER, &w2.0);
+        let mut wb = Wr::default();
+        wb.u32(1).u32(2).u32(4).u32(0).u32(0);
+        tracker.record_command(&mut access, C_RE_BYTES, &wb.0);
+        let mut w3 = Wr::default();
+        w3.u64(0x503).u64(0).u32(1).u32(3);
+        tracker.record_command(&mut access, C_RE_BUFFER, &w3.0);
+        let mut wp2 = Wr::default();
+        wp2.u64(0x702);
+        tracker.record_command(&mut access, C_RE_PIPELINE, &wp2.0);
+        tracker.record_command(&mut access, C_RE_DRAW, &wd.0);
+        tracker.record_command(&mut access, C_RE_END, &[]);
+
+        // Compute encoder: 0x504 at slot 0 (RO), 0x505 at slot 2 (RW) with CPS 0x703.
+        let mut cbeg = Wr::default();
+        cbeg.u32(0).u32(0);
+        tracker.record_command(&mut access, C_CS_BEGIN, &cbeg.0);
+        let mut cp3 = Wr::default();
+        cp3.u64(0x703);
+        tracker.record_command(&mut access, C_CS_PIPELINE, &cp3.0);
+        let mut cs0 = Wr::default();
+        cs0.u64(0x504).u64(0).u32(0).u32(0);
+        let mut cs2 = Wr::default();
+        cs2.u64(0x505).u64(0).u32(2).u32(0);
+        tracker.record_command(&mut access, C_CS_BUFFER, &cs0.0);
+        tracker.record_command(&mut access, C_CS_BUFFER, &cs2.0);
+        let mut disp = Wr::default();
+        disp.u32(1).u32(0).u64(1).u64(1).u64(1).u64(1).u64(1).u64(1);
+        tracker.record_command(&mut access, C_CS_DISPATCH, &disp.0);
+        tracker.record_command(&mut access, C_CS_END, &[]);
+
+        // Unknown pipeline 0x799 and writes_unbound pipeline 0x704 fail closed.
+        tracker.record_command(&mut access, C_CS_BEGIN, &cbeg.0);
+        let mut cp_unk = Wr::default();
+        cp_unk.u64(0x799);
+        tracker.record_command(&mut access, C_CS_PIPELINE, &cp_unk.0);
+        let mut cs_unk = Wr::default();
+        cs_unk.u64(0x506).u64(0).u32(0).u32(0);
+        tracker.record_command(&mut access, C_CS_BUFFER, &cs_unk.0);
+        tracker.record_command(&mut access, C_CS_DISPATCH, &disp.0);
+        tracker.record_command(&mut access, C_CS_END, &[]);
+
+        tracker.record_command(&mut access, C_CS_BEGIN, &cbeg.0);
+        let mut cp_unb = Wr::default();
+        cp_unb.u64(0x704);
+        tracker.record_command(&mut access, C_CS_PIPELINE, &cp_unb.0);
+        let mut cs_unb = Wr::default();
+        cs_unb.u64(0x507).u64(0).u32(0).u32(0);
+        tracker.record_command(&mut access, C_CS_BUFFER, &cs_unb.0);
+        tracker.record_command(&mut access, C_CS_DISPATCH, &disp.0);
+        tracker.record_command(&mut access, C_CS_END, &[]);
+
+        assert!(access.reads.contains(&0x501) && !access.writes.contains(&0x501));
+        assert!(access.reads.contains(&0x502) && !access.writes.contains(&0x502));
+        assert!(access.reads.contains(&0x503) && access.writes.contains(&0x503));
+        assert!(access.reads.contains(&0x504) && !access.writes.contains(&0x504));
+        assert!(access.reads.contains(&0x505) && access.writes.contains(&0x505));
+        assert!(access.reads.contains(&0x506) && access.writes.contains(&0x506));
+        assert!(access.reads.contains(&0x507) && access.writes.contains(&0x507));
     }
 }

@@ -515,6 +515,7 @@ static VKMTLDevice* g_device;
 @end
 
 static _Atomic uint32_t g_copied_count;
+static uint32_t g_server_caps;
 static NSHashTable* g_exposedCopied;      // weak VKMTLBuffer with _copied && _addrExposed
 static pthread_mutex_t g_copied_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_copied_write_cond = PTHREAD_COND_INITIALIZER;
@@ -1690,6 +1691,8 @@ uint32_t vk_constant_values(MTLFunctionConstantValues* cv, wbuf* out) {
 @public
 	NSUInteger _tew, _maxTotal, _staticTG;
 	BOOL _icb;
+	uint32_t _csWriteMask;
+	uint8_t _writesUnbound;
 }
 @end
 @implementation VKMTLComputePipelineState
@@ -1836,7 +1839,11 @@ uint32_t vk_constant_values(MTLFunctionConstantValues* cv, wbuf* out) {
 // ---------------------------------------------------------------------------------------------------------
 // Stage 5: render pipeline states, depth-stencil states, render encoders
 
-@interface VKMTLRenderPipelineState : VKMTLObject
+@interface VKMTLRenderPipelineState : VKMTLObject {
+@public
+	uint32_t _vtxWriteMask, _fragWriteMask;
+	uint8_t _writesUnbound;
+}
 @end
 @implementation VKMTLRenderPipelineState
 - (id<MTLDevice>)device { return (id<MTLDevice>)g_device; }
@@ -2400,6 +2407,8 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 		size_t nentries = 0, cap_entries = 0;
 		vk_tex_backing* texs = NULL;
 		size_t ntexs = 0, cap_texs = 0;
+		vk_pipe_write_mask* pipes = NULL;
+		size_t npipes = 0, cap_pipes = 0;
 
 		NSArray* exposed = nil;
 		pthread_mutex_lock(&g_copied_lock);
@@ -2430,6 +2439,40 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 			VKMTLBuffer* b = nil;
 			if ([o isKindOfClass:[VKMTLBuffer class]]) {
 				b = (VKMTLBuffer*)o;
+			} else if ([o isKindOfClass:[VKMTLRenderPipelineState class]]) {
+				VKMTLRenderPipelineState* p = (VKMTLRenderPipelineState*)o;
+				if (p->_vkid) {
+					size_t pi = 0;
+					for (; pi < npipes && pipes[pi].pipe_id != p->_vkid; pi++) {}
+					if (pi == npipes) {
+						if (npipes == cap_pipes) {
+							cap_pipes = cap_pipes ? cap_pipes * 2u : 8u;
+							pipes = realloc(pipes, cap_pipes * sizeof(*pipes));
+							if (!pipes) abort();
+						}
+						pipes[npipes++] = (vk_pipe_write_mask){
+							p->_vkid, p->_vtxWriteMask, p->_fragWriteMask, 0u, p->_writesUnbound
+						};
+					}
+				}
+				continue;
+			} else if ([o isKindOfClass:[VKMTLComputePipelineState class]]) {
+				VKMTLComputePipelineState* p = (VKMTLComputePipelineState*)o;
+				if (p->_vkid) {
+					size_t pi = 0;
+					for (; pi < npipes && pipes[pi].pipe_id != p->_vkid; pi++) {}
+					if (pi == npipes) {
+						if (npipes == cap_pipes) {
+							cap_pipes = cap_pipes ? cap_pipes * 2u : 8u;
+							pipes = realloc(pipes, cap_pipes * sizeof(*pipes));
+							if (!pipes) abort();
+						}
+						pipes[npipes++] = (vk_pipe_write_mask){
+							p->_vkid, 0u, 0u, p->_csWriteMask, p->_writesUnbound
+						};
+					}
+				}
+				continue;
 			} else if ([o isKindOfClass:[VKMTLTexture class]]) {
 				VKMTLTexture* t = (VKMTLTexture*)o;
 				if (t->_vkid) {
@@ -2475,7 +2518,9 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 		}
 
 		if (nentries > 0) {
-			vk_scan_cb_sync(cb->_cmds.p, cb->_cmds.n, cb->_count, entries, nentries, texs, ntexs);
+			vk_scan_cb_sync_with_pipelines(cb->_cmds.p, cb->_cmds.n, cb->_count,
+				entries, nentries, texs, ntexs, pipes, npipes,
+				(g_server_caps & VKMTL_CAP_SHADER_WRITE_MASKS) != 0u);
 			// Pass 1 (wait & push): wait for all in-flight GPU writes to any buffer we read or
 			// partially overwrite BEFORE incrementing _pendingGpuWrites for this CB, preventing
 			// cross-queue AB-BA deadlocks when two queues touch overlapping copied buffers.
@@ -2512,6 +2557,7 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 		}
 		free(entries);
 		free(texs);
+		free(pipes);
 		[cands release];
 	}
 }
@@ -3586,6 +3632,13 @@ static void vk_put_stage_input(wbuf* b, MTLStageInputOutputDescriptor* sd) {
 	p->_vkid = id_;
 	uint32_t v[3]; memcpy(v, r + 4, 12);
 	p->_tew = v[0]; p->_maxTotal = v[1]; p->_staticTG = v[2]; p->_icb = icb;
+	p->_csWriteMask = ~0u;
+	p->_writesUnbound = 1u;
+	if ((g_server_caps & VKMTL_CAP_SHADER_WRITE_MASKS) != 0u && rs >= 24) {
+		uint32_t wm[2]; memcpy(wm, r + 16, 8);
+		p->_csWriteMask = wm[0];
+		p->_writesUnbound = (wm[1] & 1u) ? 1u : 0u;
+	}
 	p.label = label;
 	free(r);
 	VKTRACE("compute pipeline %llu: %s width %lu max %lu", id_, f.name.UTF8String, (unsigned long)p->_tew, (unsigned long)p->_maxTotal);
@@ -4013,9 +4066,20 @@ static void vk_iosurf_sweep_locked(const IosurfShmTable* shm, uint64_t now_ns, u
 		free(r);
 		return nil;
 	}
+	uint32_t vtxWriteMask = ~0u, fragWriteMask = ~0u;
+	uint8_t writesUnbound = 1u;
+	if ((g_server_caps & VKMTL_CAP_SHADER_WRITE_MASKS) != 0u && rs >= 20) {
+		uint32_t wm[3]; memcpy(wm, r + 8, 12);
+		vtxWriteMask = wm[0];
+		fragWriteMask = wm[1];
+		writesUnbound = (wm[2] & 1u) ? 1u : 0u;
+	}
 	free(r);
 	VKMTLRenderPipelineState* p = [[VKMTLRenderPipelineState alloc] init];
 	p->_vkid = id_;
+	p->_vtxWriteMask = vtxWriteMask;
+	p->_fragWriteMask = fragWriteMask;
+	p->_writesUnbound = writesUnbound;
 	p.label = d.label;
 	VKTRACE("render pipeline %llu: %s/%s", id_, [vf name].UTF8String, ff ? [ff name].UTF8String : "-");
 	return (id<MTLRenderPipelineState>)p;
@@ -4163,7 +4227,7 @@ static void vk_make_device(void) {
 	vk_borrow_device_methods();
 	g_completion_queue = dispatch_queue_create("vkmtl.completion", DISPATCH_QUEUE_SERIAL);
 	if (vk_connect() < 0) return;
-	uint32_t hello[3] = { VKMTL_VERSION, (uint32_t)getpid(), VKMTL_CAP_PUSH_READBACK };
+	uint32_t hello[3] = { VKMTL_VERSION, (uint32_t)getpid(), VKMTL_CAP_PUSH_READBACK | VKMTL_CAP_SHADER_WRITE_MASKS };
 	uint32_t rs = 0;
 	char* r = vk_call(VKMTL_HELLO, hello, sizeof(hello), &rs);
 	if (!r || rs < 32) { VKLOG("mtlvk did not answer HELLO"); free(r); return; }
@@ -4174,6 +4238,7 @@ static void vk_make_device(void) {
 	d->_name = [[NSString alloc] initWithBytes:r + 32 length:MIN(nl, rs - 32) encoding:NSUTF8StringEncoding];
 	uint32_t caps = 0;
 	if (rs >= 36 && nl <= rs - 36) memcpy(&caps, r + 32 + nl, 4);
+	g_server_caps = caps;
 	d->_linearAlignment = 256;
 	if (rs >= 40 && nl <= rs - 40) {
 		uint32_t align = 0;

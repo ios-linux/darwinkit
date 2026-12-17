@@ -574,6 +574,95 @@ static void test_sync_scan_clear_upload_elision(void) {
 	free(b.p);
 }
 
+// Shader write masks keep read-only vertex/fragment/compute uniform ring buffers out of VK_SYNC_WRITE,
+// handle setBuffer-before-setPipelineState ordering, unbind on setBytes, and fail closed on unknown/unbound pipelines.
+static void test_sync_scan_shader_write_masks(void) {
+	wbuf b = { NULL, 0, 0 };
+	uint32_t count = 0;
+
+	// Render pass: bind uniform buf 0x501 BEFORE setting read-only RPS 0x701, then draw.
+	vkmtl_pass pass;
+	memset(&pass, 0, sizeof(pass));
+	CHECK(wb_cmd(&b, VKMTL_C_RENDER_PASS, &pass, sizeof(pass), NULL, 0) == 0); count++;
+	struct { uint64_t b, o; uint32_t st, idx; } rb1 = { 0x501, 0, 1u, 1u };
+	CHECK(wb_cmd(&b, VKMTL_C_RE_BUFFER, &rb1, sizeof(rb1), NULL, 0) == 0); count++;
+	uint64_t rps_ro = 0x701;
+	CHECK(wb_cmd(&b, VKMTL_C_RE_PIPELINE, &rps_ro, sizeof(rps_ro), NULL, 0) == 0); count++;
+	uint32_t draw[6] = { 3, 0, 6, 1, 0, 0 };
+	CHECK(wb_cmd(&b, VKMTL_C_RE_DRAW, draw, sizeof(draw), NULL, 0) == 0); count++;
+
+	// Bind buf 0x502 at frag slot 2, overwrite slot 2 with setFragmentBytes (unbinding 0x502),
+	// bind buf 0x503 at frag slot 3, switch to RPS 0x702 (frag_write_mask = (1<<2)|(1<<3)), and draw.
+	// Only 0x503 must get VK_SYNC_WRITE; 0x502 was unbound before draw!
+	struct { uint64_t b, o; uint32_t st, idx; } rb2 = { 0x502, 0, 1u, 2u };
+	CHECK(wb_cmd(&b, VKMTL_C_RE_BUFFER, &rb2, sizeof(rb2), NULL, 0) == 0); count++;
+	uint32_t rbytes[4] = { 1u, 2u, 4u, 0u };
+	uint32_t dummy = 0;
+	CHECK(wb_cmd(&b, VKMTL_C_RE_BYTES, rbytes, sizeof(rbytes), &dummy, sizeof(dummy)) == 0); count++;
+	struct { uint64_t b, o; uint32_t st, idx; } rb3 = { 0x503, 0, 1u, 3u };
+	CHECK(wb_cmd(&b, VKMTL_C_RE_BUFFER, &rb3, sizeof(rb3), NULL, 0) == 0); count++;
+	uint64_t rps_rw = 0x702;
+	CHECK(wb_cmd(&b, VKMTL_C_RE_PIPELINE, &rps_rw, sizeof(rps_rw), NULL, 0) == 0); count++;
+	CHECK(wb_cmd(&b, VKMTL_C_RE_DRAW, draw, sizeof(draw), NULL, 0) == 0); count++;
+	CHECK(wb_cmd(&b, VKMTL_C_RE_END, NULL, 0, NULL, 0) == 0); count++;
+
+	// Compute encoder: CPS 0x703 writes slot 2 only. Bind 0x504 at slot 0 (RO) and 0x505 at slot 2 (RW).
+	uint32_t cs_begin[2] = { 0u, 0u };
+	CHECK(wb_cmd(&b, VKMTL_C_CS_BEGIN, cs_begin, sizeof(cs_begin), NULL, 0) == 0); count++;
+	uint64_t cps_sel = 0x703;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_PIPELINE, &cps_sel, sizeof(cps_sel), NULL, 0) == 0); count++;
+	uint64_t csb0[3] = { 0x504, 0, 0 };
+	uint64_t csb2[3] = { 0x505, 0, 2 };
+	CHECK(wb_cmd(&b, VKMTL_C_CS_BUFFER, csb0, sizeof(csb0), NULL, 0) == 0); count++;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_BUFFER, csb2, sizeof(csb2), NULL, 0) == 0); count++;
+	uint64_t disp[7] = { 1, 1, 1, 1, 1, 1, 1 };
+	CHECK(wb_cmd(&b, VKMTL_C_CS_DISPATCH, disp, sizeof(disp), NULL, 0) == 0); count++;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_END, NULL, 0, NULL, 0) == 0); count++;
+
+	// Unknown pipeline fail-closed: bind 0x506 at compute slot 0 with unknown CPS 0x799 -> VK_SYNC_WRITE.
+	CHECK(wb_cmd(&b, VKMTL_C_CS_BEGIN, cs_begin, sizeof(cs_begin), NULL, 0) == 0); count++;
+	uint64_t cps_unk = 0x799;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_PIPELINE, &cps_unk, sizeof(cps_unk), NULL, 0) == 0); count++;
+	uint64_t csb_unk[3] = { 0x506, 0, 0 };
+	CHECK(wb_cmd(&b, VKMTL_C_CS_BUFFER, csb_unk, sizeof(csb_unk), NULL, 0) == 0); count++;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_DISPATCH, disp, sizeof(disp), NULL, 0) == 0); count++;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_END, NULL, 0, NULL, 0) == 0); count++;
+
+	// writes_unbound fail-closed: bind 0x507 at compute slot 0 with CPS 0x704 (writes_unbound=1) -> VK_SYNC_WRITE.
+	CHECK(wb_cmd(&b, VKMTL_C_CS_BEGIN, cs_begin, sizeof(cs_begin), NULL, 0) == 0); count++;
+	uint64_t cps_unb = 0x704;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_PIPELINE, &cps_unb, sizeof(cps_unb), NULL, 0) == 0); count++;
+	uint64_t csb_unb[3] = { 0x507, 0, 0 };
+	CHECK(wb_cmd(&b, VKMTL_C_CS_BUFFER, csb_unb, sizeof(csb_unb), NULL, 0) == 0); count++;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_DISPATCH, disp, sizeof(disp), NULL, 0) == 0); count++;
+	CHECK(wb_cmd(&b, VKMTL_C_CS_END, NULL, 0, NULL, 0) == 0); count++;
+
+	vk_pipe_write_mask pipes[4] = {
+		{ 0x701, 0u, 0u, 0u, 0u },
+		{ 0x702, 0u, (1u << 2) | (1u << 3), 0u, 0u },
+		{ 0x703, 0u, 0u, (1u << 2), 0u },
+		{ 0x704, 0u, 0u, 0u, 1u },
+	};
+	vk_sync_entry entries[7] = {
+		{ 0x501, 0u },
+		{ 0x502, 0u },
+		{ 0x503, 0u },
+		{ 0x504, 0u },
+		{ 0x505, 0u },
+		{ 0x506, 0u },
+		{ 0x507, 0u },
+	};
+	vk_scan_cb_sync_with_pipelines(b.p, b.n, count, entries, 7, NULL, 0, pipes, 4, 1);
+	CHECK(entries[0].flags == VK_SYNC_READ);
+	CHECK(entries[1].flags == VK_SYNC_READ);
+	CHECK(entries[2].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	CHECK(entries[3].flags == VK_SYNC_READ);
+	CHECK(entries[4].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	CHECK(entries[5].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	CHECK(entries[6].flags == (VK_SYNC_READ | VK_SYNC_WRITE));
+	free(b.p);
+}
+
 int main(void) {
 	test_in_place_matches_own_list();
 	test_detach_restores_own_list();
@@ -585,6 +674,7 @@ int main(void) {
 	test_sync_scan_writes_and_tex_backing();
 	test_sync_scan_exposed_and_truncated_stream();
 	test_sync_scan_clear_upload_elision();
+	test_sync_scan_shader_write_masks();
 	if (failures) {
 		fprintf(stderr, "vkmtl_cmd_test: %d failure(s)\n", failures);
 		return 1;

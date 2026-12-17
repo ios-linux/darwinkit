@@ -8,6 +8,7 @@ pub const CAP_SURFACE_PITCH: u32 = 4;
 pub const CAP_BROKER_SURFACE_FD: u32 = 8;
 pub const CAP_BROKER_SURFACE_RESET: u32 = 16;
 pub const CAP_PUSH_READBACK: u32 = 32;
+pub const CAP_SHADER_WRITE_MASKS: u32 = 64;
 
 pub const HELLO: u32 = 1;
 pub const BUF_NEW: u32 = 2;
