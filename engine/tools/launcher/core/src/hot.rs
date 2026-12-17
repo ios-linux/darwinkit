@@ -66,19 +66,28 @@ pub fn read_descs(p: &Path) -> Option<Vec<u64>> {
 /// already-cached AOT image hits (`flags == 0`, darwinkit#33).
 fn read_descs_filtered(p: &Path, live_only: bool) -> Option<Vec<u64>> {
     let mut f = std::fs::File::open(p).ok()?;
-    let mut h = [0u8; 160];
-    f.read_exact(&mut h).ok()?;
-    let start = match &h[..8] {
-        b"A64JC06\0" => 160,
-        b"A64JC05\0" => 152,
-        b"A64CK01\0" => 168, // chunk: u64 code_off after the header
-        _ => return None,
-    };
-    let v2_live = live_only && &h[..8] == b"A64JC06\0" && h[48] == 2;
+    let file_len = f.metadata().ok()?.len();
+    let mut h = [0u8; 168];
+    f.read_exact(&mut h[..160]).ok()?;
     let n = u64::from_le_bytes(h[40..48].try_into().unwrap()) as usize;
     if n > 1 << 26 {
         return None;
     }
+    let start = match &h[..8] {
+        b"A64JC06\0" => {
+            // Descriptor-only `.live` / `archive.*.bin` files written by jitcache.cpp use a 160-byte header
+            // (`file_len == 160 + n * 24`), whereas full PersistHeader `.aot`/`.bin` images use 168 bytes (NB=10).
+            if h[48] == 2 || file_len == 160 + (n as u64) * 24 {
+                160
+            } else {
+                168
+            }
+        }
+        b"A64JC05\0" => 152,
+        b"A64CK01\0" => 176, // chunk: 168-byte PersistHeader (NB=10) + u64 code_off
+        _ => return None,
+    };
+    let v2_live = live_only && &h[..8] == b"A64JC06\0" && h[48] == 2;
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut raw = vec![0u8; n * 24];
     f.read_exact(&mut raw).ok()?;

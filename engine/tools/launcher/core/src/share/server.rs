@@ -1368,7 +1368,8 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
     let width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
     // Disable Nagle's algorithm so interactive frames, pongs, and small control messages leave immediately.
     let _ = s.set_nodelay(true);
-    let (tx, rx) = mpsc::sync_channel::<Out>(if both { 10 } else { 6 });
+    // 200ms headroom at 60 FPS so brief browser GC/tab jitter does not trigger H.264 IDR keyframe storms.
+    let (tx, rx) = mpsc::sync_channel::<Out>(if both { 20 } else { 12 });
     // Control messages (hello/state/pong/error/close) travel on their own bounded channel and never
     // block the input-reader loop even if a backgrounded browser tab stalls video writes (darwinkit#48).
     let (ctrl_tx, ctrl_rx) = mpsc::sync_channel::<Out>(32);

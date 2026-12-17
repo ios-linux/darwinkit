@@ -10,9 +10,38 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+fn portable_install_root_from_exe(exe: &Path) -> Option<PathBuf> {
+    let bin_dir = exe.parent()?;
+    if !bin_dir
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bin"))
+    {
+        return None;
+    }
+    let root = bin_dir.parent()?;
+    let norm = root.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    if norm.contains("\\program files") || norm.contains("\\windows") {
+        return None;
+    }
+    if root.join("wsl-runtime").is_dir()
+        || root.join("data").is_dir()
+        || root.join("cache").is_dir()
+        || root.join("logs").is_dir()
+        || root.join("bin").join("mtlvk.exe").is_file()
+    {
+        return Some(root.to_path_buf());
+    }
+    None
+}
+
 pub fn darwinkit_home() -> PathBuf {
     if let Some(h) = std::env::var_os("DARWINKIT_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(h);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(root) = portable_install_root_from_exe(&exe) {
+            return root;
+        }
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
         return PathBuf::from(local).join("darwinkit");
@@ -357,6 +386,38 @@ fn check_posix_root_ready() -> bool {
     find_in_path(&["bash.exe"]).is_some()
 }
 
+fn probe_aot_cache_status(distro: &str) -> (String, Option<String>) {
+    let Ok((rc, out, _)) = wsl2::run_wsl_capture(
+        &[
+            "-d",
+            distro,
+            "-u",
+            "darwinkit",
+            "--",
+            "/usr/local/bin/x86sim",
+            "aot",
+            "status",
+        ],
+        std::time::Duration::from_secs(10),
+    ) else {
+        return ("unknown".to_string(), None);
+    };
+    if rc != 0 {
+        return ("not-configured".to_string(), None);
+    }
+    let image_line = out
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("image "));
+    match image_line {
+        Some(l) if l.contains("(current)") => ("current".to_string(), Some(l.to_string())),
+        Some(l) if l.contains("(stale)") => ("stale".to_string(), Some(l.to_string())),
+        Some(l) if l.contains("(missing)") => ("missing".to_string(), Some(l.to_string())),
+        Some(l) => ("unknown".to_string(), Some(l.to_string())),
+        None => ("not-configured".to_string(), None),
+    }
+}
+
 fn find_clang_exe(home: &Path) -> Option<PathBuf> {
     if let Some(p) = find_in_path(&["clang.exe"]) {
         return Some(p);
@@ -418,6 +479,11 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     } else {
         None
     };
+    let (aot_status, aot_detail) = if wsl_installed {
+        probe_aot_cache_status(&wsl2::distro_name())
+    } else {
+        ("not-installed".to_string(), None)
+    };
     let (has_hw_vulkan, vulkan_adapters) = probe_vulkan_adapters(&home);
     let lavapipe_staged = home.join("lavapipe").join("lvp_icd.json").is_file();
     let posix_bash_ok = check_posix_root_ready();
@@ -455,6 +521,11 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     } else if !posix_root_populated {
         remediations.push("Run `darwinkit setup --ios` to populate the per-user MSYS2 shadow posix-root".to_string());
     }
+    if matches!(aot_status.as_str(), "missing" | "stale") {
+        remediations.push(
+            "Run `darwinkit aot update` to assemble the pre-translated ARM64 AOT image (eliminates cold-JIT stalls on boot & app launches)".to_string(),
+        );
+    }
 
     let report = serde_json::json!({
         "darwinkit_home": home.display().to_string(),
@@ -471,6 +542,8 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
         "wsl_distro": wsl2::distro_name(),
         "wsl_distro_installed": wsl_installed,
         "guest_kernel_probe": kernel_probe,
+        "aot_image_status": aot_status,
+        "aot_image_detail": aot_detail,
         "hardware_vulkan_gpu": has_hw_vulkan,
         "lavapipe_staged": lavapipe_staged,
         "vulkan_adapters": vulkan_adapters,
@@ -542,6 +615,11 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
             vulkan_adapters.len(),
             lavapipe_staged
         );
+        if let Some(detail) = &aot_detail {
+            println!("  AOT code cache    : {aot_status} ({detail})");
+        } else {
+            println!("  AOT code cache    : {aot_status}");
+        }
         println!(
             "  POSIX /bin/sh     : {} (posix-root populated: {}, Audio devices: {}, Edge window: {})",
             if posix_bash_ok { "ready" } else { "missing Git Bash" },

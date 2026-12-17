@@ -9,14 +9,26 @@ use std::path::{Path, PathBuf};
 /// asks `codegen()`, which reads the value from the translator itself, so a launcher built against an older value can't
 /// disagree with the builder (it once showed 0x16 parts as stale while the builder and the image were 0x17).
 pub const CODEGEN_VERSION: u64 = 0x1d;
-/// inline objc (bit 17) and the Apple timebase (bit 18), the defaults; fuse_svc (bit 16) and the strict exclusive
-/// monitor (bit 19) and the inline memory address check (bit 20, X86SIM_A64_MEMCHECK=1) are off.
-pub const FLAGS: u64 = 0x6 << 16;
-/// FLAGS plus the code-shaping flags set in the environment (inherited by the builder): X86SIM_A64_MEMCHECK=1 (bit
-/// 20) builds and names an image with the inline memory address check, for A/B against the default.
+/// fuse_svc (bit 16), inline objc (bit 17), and Apple timebase (bit 18) are all default ON in
+/// linux/arm64jit/jitcache.cpp (`g_build = kCodegenVersion | on(FUSE_SVC, true)<<16 |
+/// on(INLINE_OBJC, true)<<17 | timebase_apple()<<18 ...`); strict exclusive monitor (bit 19)
+/// and inline memory address check (bit 20, X86SIM_A64_MEMCHECK=1) are default off.
+pub const FLAGS: u64 = 0x7 << 16;
+/// FLAGS plus the code-shaping flags set in the environment (inherited by the builder): honors
+/// `X86SIM_A64_FUSE_SVC=0`, `X86SIM_A64_INLINE_OBJC=0`, and `X86SIM_A64_MEMCHECK=1` so the
+/// assembled `<uuid>-<build>.aot` image name always matches `libarm64jit.so`'s `g_build`.
 pub fn flags() -> u64 {
-    let memcheck = std::env::var("X86SIM_A64_MEMCHECK").map(|v| v.trim() == "1").unwrap_or(false);
-    FLAGS | (memcheck as u64) << 20
+    let env_on = |k: &str, dflt: bool| {
+        std::env::var(k)
+            .ok()
+            .map(|v| v.trim() == "1")
+            .unwrap_or(dflt)
+    };
+    let fuse_svc = env_on("X86SIM_A64_FUSE_SVC", true) as u64;
+    let inline_objc = env_on("X86SIM_A64_INLINE_OBJC", true) as u64;
+    let timebase = 1u64;
+    let memcheck = env_on("X86SIM_A64_MEMCHECK", false) as u64;
+    (fuse_svc << 16) | (inline_objc << 17) | (timebase << 18) | (memcheck << 20)
 }
 
 /// What the cache keys hold (jitcache.cpp `x86sim_a64_key_scheme`): 1 codegen, code-shaping flags and placement table;

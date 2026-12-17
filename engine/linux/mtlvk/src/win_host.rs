@@ -695,44 +695,74 @@ fn parse_tcp_upgrade_offer(line: &str) -> Option<TcpUpgradeOffer> {
 fn try_connect_wsl_tcp(offer: &TcpUpgradeOffer) -> Option<std::net::TcpStream> {
     use std::net::{SocketAddr, SocketAddrV4, TcpStream};
     use std::time::{Duration, Instant};
-    // Strict 2,000 ms aggregate budget so Windows always completes well inside Linux's 3,000 ms
-    // accept window before sending the synchronized stdio fallback line.
-    let deadline = Instant::now() + Duration::from_millis(2_000);
-    for &ip in &offer.ips {
+    // Bounded 3,500 ms aggregate budget with 100 ms retry backoff (comfortably inside Linux's
+    // 5,000 ms accept window) so cold WSL2 boots whose vEthernet/localhostForwarding NIC is still
+    // coming online succeed on pass 2-3 instead of falling back to slow stdio pipes.
+    let deadline = Instant::now() + Duration::from_millis(3_500);
+    let mut attempts = 0u32;
+    let mut last_err = String::new();
+    while Instant::now() < deadline {
+        attempts += 1;
+        for &ip in &offer.ips {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if rem.is_zero() {
+                break;
+            }
+            let step_to = rem.min(Duration::from_millis(500));
+            let addr = SocketAddr::V4(SocketAddrV4::new(ip, offer.port));
+            let mut stream = match TcpStream::connect_timeout(&addr, step_to) {
+                Ok(s) => s,
+                Err(e) => {
+                    last_err = format!("{ip}:{} connect: {e}", offer.port);
+                    continue;
+                }
+            };
+            tune_win_tcp_sock(&stream);
+            let Some(rem_io) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if rem_io.is_zero() {
+                break;
+            }
+            let io_to = rem_io.min(Duration::from_millis(500));
+            let _ = stream.set_read_timeout(Some(io_to));
+            let _ = stream.set_write_timeout(Some(io_to));
+            if let Err(e) = stream.write_all(&offer.token).and_then(|_| stream.flush()) {
+                last_err = format!("{ip}:{} token write: {e}", offer.port);
+                continue;
+            }
+            let mut ack = [0u8; 2];
+            match stream.read_exact(&mut ack) {
+                Ok(()) if &ack == b"OK" => {
+                    let _ = stream.set_read_timeout(None);
+                    let _ = stream.set_write_timeout(None);
+                    eprintln!(
+                        "mtlvk (Windows wsl-serve): upgraded data plane to direct hv_netvsc TCP ({ip}:{}, pass {attempts})",
+                        offer.port
+                    );
+                    return Some(stream);
+                }
+                Ok(()) => {
+                    last_err = format!("{ip}:{} unexpected ack {ack:?}", offer.port);
+                }
+                Err(e) => {
+                    last_err = format!("{ip}:{} ack read: {e}", offer.port);
+                }
+            }
+        }
         let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
             break;
         };
-        if rem.is_zero() {
+        if rem <= Duration::from_millis(50) {
             break;
         }
-        let step_to = rem.min(Duration::from_millis(500));
-        let addr = SocketAddr::V4(SocketAddrV4::new(ip, offer.port));
-        let Ok(mut stream) = TcpStream::connect_timeout(&addr, step_to) else {
-            continue;
-        };
-        tune_win_tcp_sock(&stream);
-        let Some(rem_io) = deadline.checked_duration_since(Instant::now()) else {
-            break;
-        };
-        if rem_io.is_zero() {
-            break;
-        }
-        let io_to = rem_io.min(Duration::from_millis(500));
-        let _ = stream.set_read_timeout(Some(io_to));
-        let _ = stream.set_write_timeout(Some(io_to));
-        if stream.write_all(&offer.token).is_ok() && stream.flush().is_ok() {
-            let mut ack = [0u8; 2];
-            if stream.read_exact(&mut ack).is_ok() && &ack == b"OK" {
-                let _ = stream.set_read_timeout(None);
-                let _ = stream.set_write_timeout(None);
-                eprintln!(
-                    "mtlvk (Windows wsl-serve): upgraded data plane to direct hv_netvsc TCP ({ip}:{})",
-                    offer.port
-                );
-                return Some(stream);
-            }
-        }
+        std::thread::sleep(rem.min(Duration::from_millis(100)));
     }
+    eprintln!(
+        "mtlvk (Windows wsl-serve): hv_netvsc TCP upgrade exhausted {attempts} passes ({last_err}); falling back to stdio"
+    );
     None
 }
 
@@ -1039,6 +1069,8 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
     // (serve_wsl_bridge child cleanup & Device::drop VkPipelineCache flush) execute (darwinkit#30).
     let _ = done_rx.recv_timeout(std::time::Duration::from_secs(1));
     crate::conn::shutdown_pipeline_precompile();
+    crate::hang::stop();
+    crate::memstat::stop();
     drop(device);
     Ok(())
 }

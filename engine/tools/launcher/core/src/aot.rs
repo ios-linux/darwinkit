@@ -912,9 +912,14 @@ impl Plan {
 fn chunk_state(p: &Paths, m: &Manifest, c: &PlanChunk) -> (String, Vec<String>) {
     let Some(r) = m.chunks.get(&c.src.name) else { return ("missing".into(), vec![]) };
     if r.key == c.key {
-        let present = r.file.as_ref().is_none_or(|f| p.chunks().join(f).exists());
-        if !present {
-            return ("missing".into(), vec!["chunk file deleted".into()]);
+        if let Some(f) = r.file.as_ref() {
+            let chunk_path = p.chunks().join(f);
+            if !chunk_path.exists() {
+                return ("missing".into(), vec!["chunk file deleted".into()]);
+            }
+            if !ChunkFile::is_intact(&chunk_path) {
+                return ("stale".into(), vec!["chunk file truncated or incompatible header".into()]);
+            }
         }
         // RAM 14: a chunk with training that came out empty is a builder fault, not "nothing to persist": builders with
         // the cold-code interpreter on (2026-11-25 to 11-26) left every runtime's image with libsystem alone
@@ -2069,12 +2074,12 @@ fn shellspawn_up(prefix: &Path) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// Assembly (A64CK01 chunks -> one A64JC06 image). Layout: PersistHeader (160 bytes: magic, uuid, build_id, code_size,
-// n_blocks, prelude_size, n_relocs, n_fastmem, old_bases[9], const_pool_used, n_links), [chunk: u64 code_off],
+// Assembly (A64CK01 chunks -> one A64JC06 image). Layout: PersistHeader (168 bytes: magic, uuid, build_id, code_size,
+// n_blocks, prelude_size, n_relocs, n_fastmem, old_bases[10], const_pool_used, n_links), [chunk: u64 code_off],
 // blocks (24 B), relocs (8 B), fastmem sites (24 B), links (16 B), code, constant pool.
 
-const HDR: usize = 160;
-const NB: usize = 9;
+const HDR: usize = 168;
+const NB: usize = 10;
 
 struct ChunkFile {
     data: memmap2::Mmap,
@@ -2088,6 +2093,44 @@ struct ChunkFile {
 }
 
 impl ChunkFile {
+    /// Lightweight header + file-length integrity check used during planning so a truncated or
+    /// mismatched-ABI `.aotc` chunk is marked stale and rebuilt instead of aborting image assembly.
+    fn is_intact(path: &Path) -> bool {
+        use std::io::Read;
+        let Ok(mut f) = std::fs::File::open(path) else {
+            return false;
+        };
+        let Ok(meta) = f.metadata() else {
+            return false;
+        };
+        let file_len = meta.len() as usize;
+        if file_len < HDR + 8 {
+            return false;
+        }
+        let mut h = [0u8; HDR + 8];
+        if f.read_exact(&mut h).is_err() || &h[..8] != b"A64CK01\0" {
+            return false;
+        }
+        let g = |o: usize| u64::from_le_bytes(h[o..o + 8].try_into().unwrap());
+        let code_off = g(HDR);
+        let code_size = g(32);
+        let n = [g(40), g(56), g(64), g(160)];
+        let pool_used = g(152);
+        if code_off > code_size {
+            return false;
+        }
+        let sz = [24u64, 8, 24, 16];
+        let mut need = (HDR + 8) as u64;
+        for (cnt, elem) in n.iter().zip(sz) {
+            let Some(bytes) = cnt.checked_mul(elem) else { return false };
+            let Some(next) = need.checked_add(bytes) else { return false };
+            need = next;
+        }
+        let Some(next) = need.checked_add(code_size - code_off) else { return false };
+        let Some(end) = next.checked_add(pool_used) else { return false };
+        end <= file_len as u64
+    }
+
     fn open(path: &Path) -> Result<ChunkFile> {
         let f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let data = unsafe { memmap2::Mmap::map(&f)? };
@@ -2099,7 +2142,7 @@ impl ChunkFile {
         for (k, b) in bases.iter_mut().enumerate() {
             *b = g(72 + 8 * k);
         }
-        let cf = ChunkFile { code_off: g(HDR), code_size: g(32), n: [g(40), g(56), g(64), g(152)], prelude: g(48), bases, pool_used: g(144), build: g(24), data };
+        let cf = ChunkFile { code_off: g(HDR), code_size: g(32), n: [g(40), g(56), g(64), g(160)], prelude: g(48), bases, pool_used: g(152), build: g(24), data };
         if cf.code_off > cf.code_size || cf.pool_end() > cf.data.len() {
             bail!("{} is truncated", path.display());
         }
@@ -2209,8 +2252,8 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
     put(&mut hdr, 40, n[0]);
     put(&mut hdr, 56, n[1]);
     put(&mut hdr, 64, n[2]);
-    put(&mut hdr, 152, n[3]);
-    put(&mut hdr, 144, pool.len() as u64);
+    put(&mut hdr, 152, pool.len() as u64);
+    put(&mut hdr, 160, n[3]);
     w.write_all(&hdr)?;
     for s in 0..4 {
         for f in &files {
@@ -2636,5 +2679,39 @@ mod tests {
         // the prefix itself need not exist (Darling makes it), its directory must
         assert_eq!(c.test_prefix, scratch().join("a64testprefix"));
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn chunk_file_hdr168_intact_and_truncated_detection() {
+        let d = std::env::temp_dir().join(format!("x86sim-aot-intact-{}", std::process::id()));
+        let p = Paths::new(&d);
+        std::fs::create_dir_all(p.chunks()).unwrap();
+        let good = p.chunks().join("good.aotc");
+        // Build a minimal valid HDR=168 (NB=10) A64CK01 chunk: 1 block (24B), 16B code, 8B pool.
+        let mut buf = vec![0u8; HDR + 8 + 24 + 16 + 8];
+        buf[..8].copy_from_slice(b"A64CK01\0");
+        buf[32..40].copy_from_slice(&0x1010u64.to_le_bytes()); // code_size
+        buf[40..48].copy_from_slice(&1u64.to_le_bytes()); // n_blocks = 1
+        buf[152..160].copy_from_slice(&8u64.to_le_bytes()); // pool_used = 8
+        buf[160..168].copy_from_slice(&0u64.to_le_bytes()); // n_links = 0
+        buf[HDR..HDR + 8].copy_from_slice(&0x1000u64.to_le_bytes()); // code_off
+        std::fs::write(&good, &buf).unwrap();
+        assert!(ChunkFile::is_intact(&good));
+        let cf = ChunkFile::open(&good).expect("valid HDR=168 chunk");
+        assert_eq!(cf.code_off, 0x1000);
+        assert_eq!(cf.code_size, 0x1010);
+        assert_eq!(cf.pool_used, 8);
+
+        // Truncate by 1 byte -> must fail integrity check and mark chunk stale in chunk_state.
+        let bad = p.chunks().join("bad.aotc");
+        std::fs::write(&bad, &buf[..buf.len() - 1]).unwrap();
+        assert!(!ChunkFile::is_intact(&bad));
+        let src = Source { name: "/usr/lib/libfoo.dylib".into(), kind: Kind::Cache, ident: "u.1".into(), addr: 0x1_8000_0000, ranges: vec![], code_bytes: 0 };
+        let c = PlanChunk { key: "k1".into(), src, hot: vec![], est_hot: 0, est_full: 0, want: 1 << 20, feature: None, placed_path: None, foreign: false };
+        let mut m = Manifest::default();
+        m.chunks.insert(c.src.name.clone(), ChunkRec { name: c.src.name.clone(), key: "k1".into(), file: Some("bad.aotc".into()), state: "built".into(), ..Default::default() });
+        let (state, why) = chunk_state(&p, &m, &c);
+        assert_eq!(state, "stale", "{why:?}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -121,7 +121,9 @@ Agents (read the screen as text, act on elements; same core as the MCP server's 
                        keyboard shows on every focus as on a device; kept across boots). type works either way
 
 Display and input
-  view [DEVICE]        the same as open: the device in the hub
+  view [DEVICE] [--scale F] [--bench-secs N] [--web]
+                       native 60 FPS desktop viewer (X11 direct simfb on Linux, Win32 StretchDIBits over hv_netvsc
+                       on Windows — zero browser/H.264 overhead; falls back to browser hub with --web or headless)
   screenshot [out.png] [divisor]
                        newest frame as PNG (default ./x86sim-<time>.png, full size; an open iPhone Duo: its inner
                        screen, upright)

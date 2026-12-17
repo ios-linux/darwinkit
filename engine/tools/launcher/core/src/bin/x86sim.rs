@@ -68,7 +68,8 @@ fn main() -> ExitCode {
     match first {
         "" | "help" | "-h" | "--help" => {
             println!("{prog} {ver} (Windows native CLI + SimBackend)");
-            println!("Usage: darwinkit <doctor|setup|self-update|uninstall|open|symbols> [ARGS]");
+            println!("Usage: darwinkit <doctor|setup|self-update|uninstall|view|open|symbols> [ARGS]");
+            println!("       darwinkit view [DEVICE] [--start] [--scale F] [--bench-secs N]  (native 60 FPS Win32 viewer)");
             println!("       darwinkit symbols <verify|upload-crashlytics> [ARGS]");
             println!("       x86sim tool <NAME> [ARGS]");
             println!("       x86sim sim-backend <status|import|terminate|kernel-probe|bridge> [ARGS]");
@@ -256,10 +257,19 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         "ax-audit" | "ax-inspect" | "ax-action" => Ok(Done::Exit(ax::main(with(&c[3..], a)))),
         // open URL: on the device (a scheme:...); else the hub
         "open" if a.first().is_some_and(|u| u.contains(':')) => Ok(Done::Exit(ax::main(with("open", a)))),
-        "open" | "gui" | "launcher" | "view" => {
+        "open" | "gui" | "launcher" => {
             serve::main(with("open", a));
             Ok(Done::Code(0))
         }
+        "view" => match x86sim_core::rawview::run_view(&a)? {
+            x86sim_core::rawview::ViewOutcome::Done(code) => Ok(Done::Code(code)),
+            x86sim_core::rawview::ViewOutcome::FallbackWeb => {
+                let web_args: Vec<String> = a.into_iter().filter(|x| x != "--web").collect();
+                serve::main(with("open", web_args));
+                Ok(Done::Code(0))
+            }
+        },
+        "raw-stream" => Ok(Done::Code(x86sim_core::rawview::run_raw_stream(&a)?)),
         "serve" | "share" => {
             name_process("serve");
             serve::main(a);

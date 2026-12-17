@@ -86,7 +86,7 @@ class Engine {
     const p = prefsGet();
     this.codec = p.codec === "jpeg" || !this.canH264 ? "jpeg" : "h264";
     this.quality = p.quality ?? 1;
-    this.fps = p.fps ?? 30;
+    this.fps = (p.v >= 2 && p.fps) ? p.fps : 60;
     this.volume = p.volume ?? 0.8;
     this.duoOK = !!(window.Duo3D && window.Duo3D.supported());
     // desynchronized: frames reach the screen without waiting for the compositor (?nodesync for screenshot tools, which
@@ -140,7 +140,7 @@ class Engine {
     this.fit();
   }
 
-  save() { try { localStorage.setItem("x86sim_prefs", JSON.stringify({ codec: this.codec, quality: this.quality, fps: this.fps, volume: this.volume })); } catch {} }
+  save() { try { localStorage.setItem("x86sim_prefs", JSON.stringify({ v: 2, codec: this.codec, quality: this.quality, fps: this.fps, volume: this.volume })); } catch {} }
   setQuality(q) { this.quality = q; this.save(); this.connect(); }
   setCodec(c) { this.codec = c; this.save(); this.connect(); }
   setFps(f) { this.fps = f; this.save(); this.connect(); }
