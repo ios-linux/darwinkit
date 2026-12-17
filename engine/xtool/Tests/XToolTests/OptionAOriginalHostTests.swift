@@ -1117,3 +1117,132 @@ import Yams
     #expect(OriginalHostCompiler.removingDriverDebugInfoFlags(["-g", "-Xfrontend", "-g", "-DX", "-gline-tables-only", "-Xlinker"])
         == ["-Xfrontend", "-g", "-DX", "-Xlinker"])
 }
+
+@Test func originalHostLinksSubFrameworksAndFiltersHeaderOnlyAutolinkFrameworks() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("xtool-subfw-test-\(UUID().uuidString)", isDirectory: true)
+    let sdkRoot = tmp.appendingPathComponent("iPhoneSimulator26.5.sdk", isDirectory: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    // 1. Standard SDK framework with .tbd
+    let uikitDir = sdkRoot.appendingPathComponent("System/Library/Frameworks/UIKit.framework", isDirectory: true)
+    try fm.createDirectory(at: uikitDir, withIntermediateDirectories: true)
+    try Data("--- !tapi-tbd\n".utf8).write(to: uikitDir.appendingPathComponent("UIKit.tbd"))
+
+    // 2. Xcode 26.5 SubFramework with .tbd (issue #56: UIUtilities)
+    let subFwRoot = sdkRoot.appendingPathComponent("System/Library/SubFrameworks", isDirectory: true)
+    let uiUtilDir = subFwRoot.appendingPathComponent("UIUtilities.framework", isDirectory: true)
+    try fm.createDirectory(at: uiUtilDir, withIntermediateDirectories: true)
+    try Data("--- !tapi-tbd\n".utf8).write(to: uiUtilDir.appendingPathComponent("UIUtilities.tbd"))
+
+    // 3. Header-only SubFramework with NO .tbd and NO Mach-O binary (issue #55)
+    let headerOnlyHeaders = subFwRoot.appendingPathComponent("HeaderOnlyInternal.framework/Headers", isDirectory: true)
+    try fm.createDirectory(at: headerOnlyHeaders, withIntermediateDirectories: true)
+    try Data("// header only\n".utf8).write(to: headerOnlyHeaders.appendingPathComponent("HeaderOnlyInternal.h"))
+
+    let dest = try AppleBuildDestination.resolve(triple: "arm64-apple-ios-simulator", minimumOS: "18.5")
+    let staged = StagedFramework(
+        name: "KiraShared",
+        frameworkURL: tmp.appendingPathComponent("KiraShared.framework"),
+        bundleID: "dev.kira.shared",
+        linkage: .static,
+        staticLibraryURL: tmp.appendingPathComponent("KiraShared.framework/KiraShared"),
+        autolinkFrameworks: ["UIKit", "UIUtilities", "HeaderOnlyInternal", "GhostInternal"]
+    )
+    let req = OriginalHostCompiler.Request(
+        moduleName: "KiraHost",
+        executableName: "KiraHost",
+        destination: dest,
+        configuration: .debug,
+        swiftSources: [tmp.appendingPathComponent("App.swift")],
+        objcSources: [tmp.appendingPathComponent("Bridge.m")],
+        frameworks: [staged],
+        linkedFrameworks: ["ExplicitUserFramework"],
+        outputExecutableURL: tmp.appendingPathComponent("KiraHost")
+    )
+
+    let swiftArgs = OriginalHostCompiler.buildSwiftcArguments(for: req, sdkRoot: sdkRoot.path, objcObjects: [])
+    let swiftLinkArgs = OriginalHostCompiler.buildSwiftLinkObjectsArguments(
+        for: req,
+        sdkRoot: sdkRoot.path,
+        objects: [tmp.appendingPathComponent("host.o")]
+    )
+    let clangLinkArgs = OriginalHostCompiler.buildClangLinkArguments(
+        for: req,
+        sdkRoot: sdkRoot.path,
+        objcObjects: [tmp.appendingPathComponent("host.o")]
+    )
+
+    for linkArgs in [swiftArgs, swiftLinkArgs, clangLinkArgs] {
+        // Issue #56: -F <sdkRoot>/System/Library/SubFrameworks must reach ld64.lld
+        let hasSubFwF = zip(linkArgs, linkArgs.dropFirst()).contains { $0 == "-F" && $1 == subFwRoot.path }
+        #expect(hasSubFwF)
+        // Resolvable SDK + SubFrameworks autolinks and explicit linkedFrameworks are preserved
+        let linked: [String] = zip(linkArgs, linkArgs.dropFirst())
+            .compactMap { $0 == "-framework" ? $1 : nil }
+        #expect(linked.contains("UIKit"))
+        #expect(linked.contains("UIUtilities"))
+        #expect(linked.contains("ExplicitUserFramework"))
+        // Issue #55: header-only or missing LC_LINKER_OPTION frameworks are NOT promoted to hard CLI -framework flags
+        #expect(!linked.contains("HeaderOnlyInternal"))
+        #expect(!linked.contains("GhostInternal"))
+    }
+
+    // Custom -F search directories supplied via extraSwiftFlags / extraLinkerFlags resolve autolinks,
+    // while frontend-only -Xcc -F paths do NOT promote unresolvable linker frameworks.
+    let customXLinkerDir = tmp.appendingPathComponent("custom-xlinker", isDirectory: true)
+    let customFSystemDir = tmp.appendingPathComponent("custom-fsystem", isDirectory: true)
+    let customRawLinkerDir = tmp.appendingPathComponent("custom-raw", isDirectory: true)
+    let frontendOnlyDir = tmp.appendingPathComponent("frontend-only", isDirectory: true)
+    for (dir, name) in [
+        (customXLinkerDir, "VendorA"),
+        (customFSystemDir, "VendorB"),
+        (customRawLinkerDir, "VendorC"),
+        (frontendOnlyDir, "HeadersOnlyVendor"),
+    ] {
+        let fw = dir.appendingPathComponent("\(name).framework", isDirectory: true)
+        try fm.createDirectory(at: fw, withIntermediateDirectories: true)
+        try Data("--- !tapi-tbd\n".utf8).write(to: fw.appendingPathComponent("\(name).tbd"))
+    }
+    let stagedCustom = StagedFramework(
+        name: "KiraShared",
+        frameworkURL: tmp.appendingPathComponent("KiraShared.framework"),
+        bundleID: "dev.kira.shared",
+        linkage: .static,
+        staticLibraryURL: tmp.appendingPathComponent("KiraShared.framework/KiraShared"),
+        autolinkFrameworks: ["VendorA", "VendorB", "VendorC", "HeadersOnlyVendor"]
+    )
+    let reqCustom = OriginalHostCompiler.Request(
+        moduleName: "KiraHost",
+        executableName: "KiraHost",
+        destination: dest,
+        configuration: .debug,
+        swiftSources: [tmp.appendingPathComponent("App.swift")],
+        frameworks: [stagedCustom],
+        extraSwiftFlags: [
+            "-Xlinker", "-F", "-Xlinker", customXLinkerDir.path,
+            "-Fsystem", customFSystemDir.path,
+            "-Xcc", "-F", "-Xcc", frontendOnlyDir.path,
+            "-Xcc", "-F\(frontendOnlyDir.path)",
+        ],
+        extraLinkerFlags: ["-F", customRawLinkerDir.path],
+        outputExecutableURL: tmp.appendingPathComponent("KiraHost")
+    )
+    let customSwiftArgs = OriginalHostCompiler.buildSwiftcArguments(for: reqCustom, sdkRoot: sdkRoot.path, objcObjects: [])
+    let customLinked: [String] = zip(customSwiftArgs, customSwiftArgs.dropFirst())
+        .compactMap { $0 == "-framework" ? $1 : nil }
+    #expect(customLinked.contains("VendorA"))
+    #expect(customLinked.contains("VendorB"))
+    #expect(customLinked.contains("VendorC"))
+    #expect(!customLinked.contains("HeadersOnlyVendor"))
+
+    // Synthetic non-existent sdkRoot stays permissive for autolink frameworks.
+    let syntheticArgs = OriginalHostCompiler.buildSwiftcArguments(
+        for: req,
+        sdkRoot: "/nonexistent/iPhoneSimulator.sdk",
+        objcObjects: []
+    )
+    let syntheticLinked: [String] = zip(syntheticArgs, syntheticArgs.dropFirst())
+        .compactMap { $0 == "-framework" ? $1 : nil }
+    #expect(syntheticLinked.contains("GhostInternal"))
+}

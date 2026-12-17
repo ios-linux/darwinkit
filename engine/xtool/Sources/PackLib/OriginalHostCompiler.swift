@@ -226,8 +226,28 @@ public struct OriginalHostCompiler: Sendable {
         if let platformSwiftLib = request.destination.swiftPlatformLibPath {
             args += ["-L", platformSwiftLib]
         }
+        // Pass <sdkRoot>/System/Library/SubFrameworks to the linker (ld64.lld) as well as the C/ObjC
+        // frontend so Xcode 26.5+ SDK subframeworks such as UIUtilities.framework resolve at link time (#56).
+        let subFrameworks = URL(fileURLWithPath: sdkRoot).appendingPathComponent("System/Library/SubFrameworks")
+        if subFrameworks.dirExists && frameworkSearchDirs.insert(subFrameworks.path).inserted {
+            args += ["-F", subFrameworks.path]
+        }
+        let allSearchDirs = frameworkSearchDirs
+            .union(extractDriverLinkerFrameworkSearchDirs(from: request.extraSwiftFlags))
+            .union(extractRawLinkerFrameworkSearchDirs(from: request.extraLinkerFlags))
         var seenLinkedFrameworks: Set<String> = []
-        for fwName in request.linkedFrameworks + request.frameworks.flatMap(\.autolinkFrameworks) {
+        for fwName in request.linkedFrameworks {
+            if seenLinkedFrameworks.insert(fwName).inserted {
+                args += ["-framework", fwName]
+            }
+        }
+        // Only promote LC_LINKER_OPTION autolink frameworks to explicit CLI -framework flags when
+        // a linkable .tbd/binary exists in the linker's search paths (#55); header-only or internal
+        // frameworks stay as LC_LINKER_OPTION so ld64.lld handles them non-fatally (matching ld64).
+        for fwName in request.frameworks.flatMap(\.autolinkFrameworks) {
+            guard isResolvableLinkFramework(fwName, sdkRoot: sdkRoot, searchDirs: allSearchDirs) else {
+                continue
+            }
             if seenLinkedFrameworks.insert(fwName).inserted {
                 args += ["-framework", fwName]
             }
@@ -278,6 +298,108 @@ public struct OriginalHostCompiler: Sendable {
         zip(flags, flags.dropFirst()).contains { first, second in
             first == "-Xclang-linker" && (second == "-resource-dir" || second.hasPrefix("-resource-dir="))
         }
+    }
+
+    private static func extractRawLinkerFrameworkSearchDirs(from flags: [String]) -> Set<String> {
+        var dirs: Set<String> = []
+        var i = 0
+        while i < flags.count {
+            let f = flags[i]
+            if f == "-F", i + 1 < flags.count {
+                dirs.insert(flags[i + 1])
+                i += 2
+                continue
+            }
+            if f.hasPrefix("-F"), f.count > 2 {
+                dirs.insert(String(f.dropFirst(2)))
+            }
+            i += 1
+        }
+        return dirs
+    }
+
+    private static func extractDriverLinkerFrameworkSearchDirs(from flags: [String]) -> Set<String> {
+        var dirs: Set<String> = []
+        var i = 0
+        while i < flags.count {
+            let f = flags[i]
+            if f == "-Xlinker" || f == "-Xclang-linker" {
+                guard i + 1 < flags.count else { break }
+                let next = flags[i + 1]
+                if next == "-F", i + 3 < flags.count, flags[i + 2] == f {
+                    dirs.insert(flags[i + 3])
+                    i += 4
+                    continue
+                }
+                if next.hasPrefix("-F"), next.count > 2 {
+                    dirs.insert(String(next.dropFirst(2)))
+                } else if f == "-Xclang-linker" {
+                    if next.hasPrefix("-Wl,-F,"), next.count > 7 {
+                        dirs.insert(String(next.dropFirst(7)))
+                    } else if next.hasPrefix("-Wl,-F"), next.count > 6 {
+                        dirs.insert(String(next.dropFirst(6)))
+                    }
+                }
+                i += 2
+                continue
+            }
+            if f == "-Xcc" || f == "-Xfrontend" || f == "-Xllvm" {
+                i += 2
+                continue
+            }
+            if (f == "-F" || f == "-Fsystem"), i + 1 < flags.count {
+                dirs.insert(flags[i + 1])
+                i += 2
+                continue
+            }
+            if f.hasPrefix("-F"), f.count > 2 {
+                dirs.insert(String(f.dropFirst(2)))
+            }
+            i += 1
+        }
+        return dirs
+    }
+
+    /// Returns true if `<name>.framework` has a linkable `.tbd` or Mach-O binary in the linker's
+    /// framework search paths (SDK `System/Library/Frameworks`, `System/Library/SubFrameworks`,
+    /// `Library/Frameworks`, and explicit `-F` directories). When `sdkRoot/System/Library/Frameworks`
+    /// is not present on disk (e.g. synthetic unit-test paths), returns `true` to stay permissive.
+    private static func isResolvableLinkFramework(
+        _ name: String,
+        sdkRoot: String,
+        searchDirs: Set<String>
+    ) -> Bool {
+        let sdkURL = URL(fileURLWithPath: sdkRoot)
+        let sdkFrameworks = sdkURL.appendingPathComponent("System/Library/Frameworks")
+        guard sdkFrameworks.dirExists else {
+            return true
+        }
+        let fm = FileManager.default
+        var candidateDirs: [URL] = [
+            sdkFrameworks,
+            sdkURL.appendingPathComponent("System/Library/SubFrameworks"),
+            sdkURL.appendingPathComponent("Library/Frameworks"),
+        ]
+        for dir in searchDirs {
+            candidateDirs.append(URL(fileURLWithPath: dir))
+        }
+        for dir in candidateDirs {
+            let fwDir = dir.appendingPathComponent("\(name).framework")
+            let candidates = [
+                fwDir.appendingPathComponent("\(name).tbd"),
+                fwDir.appendingPathComponent(name),
+                fwDir.appendingPathComponent("\(name).dylib"),
+                fwDir.appendingPathComponent("Versions/Current/\(name).tbd"),
+                fwDir.appendingPathComponent("Versions/Current/\(name)"),
+            ]
+            for file in candidates {
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: file.path, isDirectory: &isDir), !isDir.boolValue {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     public func compile(_ request: Request) async throws -> URL {
@@ -462,8 +584,23 @@ public struct OriginalHostCompiler: Sendable {
                 }
             }
         }
+        let subFrameworks = URL(fileURLWithPath: sdkRoot).appendingPathComponent("System/Library/SubFrameworks")
+        if subFrameworks.dirExists && frameworkSearchDirs.insert(subFrameworks.path).inserted {
+            args += ["-F", subFrameworks.path]
+        }
+        let allSearchDirs = frameworkSearchDirs.union(
+            extractRawLinkerFrameworkSearchDirs(from: request.extraLinkerFlags)
+        )
         var seenLinkedFrameworks: Set<String> = []
-        for fwName in request.linkedFrameworks + request.frameworks.flatMap(\.autolinkFrameworks) {
+        for fwName in request.linkedFrameworks {
+            if seenLinkedFrameworks.insert(fwName).inserted {
+                args += ["-framework", fwName]
+            }
+        }
+        for fwName in request.frameworks.flatMap(\.autolinkFrameworks) {
+            guard isResolvableLinkFramework(fwName, sdkRoot: sdkRoot, searchDirs: allSearchDirs) else {
+                continue
+            }
             if seenLinkedFrameworks.insert(fwName).inserted {
                 args += ["-framework", fwName]
             }
