@@ -33,11 +33,17 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 /// that page limits it; was 1344 MB, rel32 reach of libarm64jit and glibc); 384 MB of it stays free for
 /// each process's own translations.
 pub const SLAB_MB: u64 = 2000;
-pub const DEFAULT_BUDGET_MB: u64 = SLAB_MB - 384;
-/// Speed 35: slab space a full build leaves for each process's live translations. 2026-11-03: 384 (was 128), the whole
-/// per-process live allowance (code cache = min(image + 384, SLAB_MB) MB): with scope "hot" a full build packed the slab to
-/// 1216 MB and Maps' route (search, place card, directions) aborted "shared code cache full" 3 of 3 times.
-pub const FULL_LIVE_ROOM_MB: u64 = 256;
+pub const DEFAULT_BUDGET_MB: u64 = SLAB_MB - 256;
+/// Speed 35 / v1.1.8: slab space a full build leaves in the main 2000 MB slab for each process's live
+/// translations. Since 2026-11-28, processes past the main slab overflow seamlessly into the 2016 MB
+/// overflow region below `base - 8 MB` (no abort), so keeping 160 MB in the main slab frees +96 MB for
+/// shared OS frameworks & installed apps (`1832 MB` hot-set room) without risking `rel32` overflow.
+pub const FULL_LIVE_ROOM_MB: u64 = 160;
+/// Cap on per-chunk static over-reservation for newly installed `Kind::App` Mach-O chunks (unless hot
+/// profile demand itself exceeds this) so one large third-party app/framework never starves OS frameworks.
+const APP_STATIC_CHUNK_CAP: u64 = 64 << 20;
+/// Cap on total `Kind::App` static reservation across all installed apps inside the shared AOT slab.
+const APP_STATIC_TOTAL_CAP: u64 = 256 << 20;
 /// libarm64jit's per-process code cache: image + PROCESS_ROOM_MB, at least 768 MB, at most SLAB_MB (jit.cpp
 /// code_cache_mb). What a process translates past it goes to the overflow region below the cache (no abort since
 /// 2026-11-28), where its blocks link to image blocks only within rel32 reach.
@@ -794,14 +800,29 @@ fn allocate(chunks: &mut [PlanChunk], cfg: &Config) {
         c.want = if c.hot.is_empty() { 0 } else { align(c.est_hot + c.est_hot / 8 + (64 << 10)) };
         used += c.want;
     }
-    // Speed 31: app-tier chunks get their whole static code (function starts etc.), whatever the scope
+    // Speed 31 / v1.1.8: app-tier chunks get their whole static code (function starts etc.), whatever the scope,
+    // right-sized (`6x` instead of `12x`, capped per-chunk at `APP_STATIC_CHUNK_CAP` and across all apps at
+    // `APP_STATIC_TOTAL_CAP`) so installing a large 3rd-party `.app` + embedded frameworks warms smoothly
+    // without evicting core OS shared-cache frameworks (`UIKitCore`, `WebCore`, `QuartzCore`, etc.).
+    let mut app_static_used = 0u64;
     for c in chunks.iter_mut().filter(|c| whole_static(c)) {
-        // (app code is denser in blocks than the measured cache ratio: Cadence's debug dylib needed ~7x its code)
-        // (RAM 13: untrained system apps too: Health's and News' executables truncated at 3x and 8x their code)
-        let dense = c.src.code_bytes * if c.src.kind == Kind::App { 12 } else { 16 };
-        let full = align((c.est_full * 9 / 8).max(dense) + (64 << 10)).max(c.want);
-        used += full - c.want;
-        c.want = full;
+        if c.src.kind == Kind::App {
+            let dense = c.src.code_bytes.saturating_mul(6);
+            let raw_full = align((c.est_full * 9 / 8).max(dense) + (64 << 10));
+            let capped = raw_full.min(APP_STATIC_CHUNK_CAP).max(c.want);
+            let room = APP_STATIC_TOTAL_CAP.saturating_sub(app_static_used);
+            let full = capped.min(c.want.saturating_add(room)).max(c.want);
+            let delta = full.saturating_sub(c.want);
+            app_static_used = app_static_used.saturating_add(full);
+            used += delta;
+            c.want = full;
+        } else {
+            // RAM 13: untrained system apps (Health, News) keep their static floor.
+            let dense = c.src.code_bytes.saturating_mul(12);
+            let full = align((c.est_full * 9 / 8).max(dense) + (64 << 10)).max(c.want);
+            used += full - c.want;
+            c.want = full;
+        }
     }
     if cfg.scope != "hot" {
         let mut order: Vec<usize> = (0..chunks.len()).collect();
@@ -1490,38 +1511,90 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
         };
         let mut need: Vec<&&PlanChunk> = todo.iter().filter(|c| !slots.contains_key(&c.src.name)).collect();
         need.sort_by_key(|c| std::cmp::Reverse(c.want));
-        // RAM 2 (JIT): a library chunk that finds no room evicts only chunks colder than itself (rank per slot byte);
-        // otherwise it stays out (lazy) until a full build. Before, any new chunk evicted the coldest, and each
-        // feedback update traded more shared libraries for one program's: 420 chunks after the last full build, 66
-        // a day of updates later (Foundation, libobjc, libdispatch out).
+        // v1.1.8: contiguous-window minimum-heat eviction replaces global-coldest single-victim eviction.
+        // Previously, fitting a large chunk into a fragmented slab evicted hundreds of unrelated scattered
+        // chunks (`MobileSafari`, `Photos`, `PosterBoard`, +450 chunks) one by one until holes happened to
+        // coalesce. Now we scan candidate contiguous windows `[cand, cand + size)` anchored at `0` and chunk
+        // ends, preferring non-`Kind::Cache` (tier-protected) victims first, and evict ONLY the minimal-heat
+        // contiguous subset overlapping the winning window.
         let mut lazy: Vec<String> = vec![];
         for c in need {
             let size = c.want;
-            let mine = heat(&c.src.name, size);
-            loop {
-                if let Some(at) = fit(&mut occ, size) {
-                    slots.insert(c.src.name.clone(), (at, size));
-                    occ.push((at, size, c.src.name.clone()));
-                    break;
+            if size > place_limit {
+                if c.src.kind != Kind::App {
+                    lazy.push(c.src.name.clone());
+                    continue;
                 }
-                // evict the coldest library chunk that is not being built now
-                let victim = occ
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, o)| !todo_names.contains(o.2.as_str()) && live_names.get(o.2.as_str()).is_some_and(|c| c.src.kind != Kind::App))
-                    .min_by(|a, b| heat(&a.1 .2, a.1 .1).total_cmp(&heat(&b.1 .2, b.1 .1)))
-                    .map(|(i, _)| i);
-                let victim = victim.filter(|&i| c.src.kind == Kind::App || heat(&occ[i].2, occ[i].1) < mine);
-                let Some(i) = victim else {
-                    if c.src.kind != Kind::App {
-                        lazy.push(c.src.name.clone());
-                        break;
-                    }
-                    bail!("the slab is full ({} MB used) and nothing is left to evict: run a full rebuild (x86sim aot build --full)", place_limit >> 20);
-                };
-                let (_, _, n) = occ.remove(i);
+                bail!("app chunk {} ({} MB) exceeds slab placement limit ({} MB)", c.src.name, size >> 20, place_limit >> 20);
+            }
+            if let Some(at) = fit(&mut occ, size) {
+                slots.insert(c.src.name.clone(), (at, size));
+                occ.push((at, size, c.src.name.clone()));
+                continue;
+            }
+            let mine = heat(&c.src.name, size);
+            let is_app = c.src.kind == Kind::App;
+            let max_avg = (!is_app).then_some(mine);
+            // Pass 1: protect hot OS shared-cache (`Kind::Cache`) chunks when admitting an app chunk.
+            let chosen = if is_app {
+                find_min_heat_contiguous_window(
+                    &occ,
+                    size,
+                    place_limit,
+                    |name| {
+                        !todo_names.contains(name)
+                            && live_names.get(name).is_some_and(|lc| {
+                                lc.src.kind != Kind::App
+                                    && !(lc.src.kind == Kind::Cache && !lc.hot.is_empty())
+                            })
+                    },
+                    |name, sz| heat(name, sz),
+                    None,
+                )
+                .or_else(|| {
+                    find_min_heat_contiguous_window(
+                        &occ,
+                        size,
+                        place_limit,
+                        |name| {
+                            !todo_names.contains(name)
+                                && live_names.get(name).is_some_and(|lc| lc.src.kind != Kind::App)
+                        },
+                        |name, sz| heat(name, sz),
+                        None,
+                    )
+                })
+            } else {
+                find_min_heat_contiguous_window(
+                    &occ,
+                    size,
+                    place_limit,
+                    |name| {
+                        !todo_names.contains(name)
+                            && live_names.get(name).is_some_and(|lc| lc.src.kind != Kind::App)
+                    },
+                    |name, sz| heat(name, sz),
+                    max_avg,
+                )
+            };
+            let Some((at, mut victim_indices)) = chosen else {
+                if !is_app {
+                    lazy.push(c.src.name.clone());
+                    continue;
+                }
+                bail!(
+                    "the slab is full ({} MB used) and nothing is left to evict: run a full rebuild (x86sim aot build --full)",
+                    place_limit >> 20
+                );
+            };
+            // Remove highest index first so indices stay valid.
+            victim_indices.sort_unstable_by(|a, b| b.cmp(a));
+            for idx in victim_indices {
+                let (_, _, n) = occ.remove(idx);
                 evicted.push(n);
             }
+            slots.insert(c.src.name.clone(), (at, size));
+            occ.push((at, size, c.src.name.clone()));
         }
         if !lazy.is_empty() {
             eprintln!("x86sim-aot: slab full, {} library chunks stay lazy (colder than every chunk in the image): {}", lazy.len(), lazy.iter().take(8).cloned().collect::<Vec<_>>().join(", "));
@@ -2424,6 +2497,79 @@ fn first_worker_error(work: &Path) -> Option<String> {
     first
 }
 
+/// Finds the contiguous window `[at, at + size)` inside `[0, place_limit)` whose overlapping
+/// occupied chunks are all `is_evictable` and have the smallest total weighted heat (`sum(heat * sz)`).
+/// When `max_avg_heat` is `Some(limit)`, rejects windows whose evicted weighted heat divided by `size`
+/// is `>= limit` (preserving RAM 2's colder-only guarantee for non-app library chunks).
+fn find_min_heat_contiguous_window(
+    occ: &[(u64, u64, String)],
+    size: u64,
+    place_limit: u64,
+    is_evictable: impl Fn(&str) -> bool,
+    heat: impl Fn(&str, u64) -> f64,
+    max_avg_heat: Option<f64>,
+) -> Option<(u64, Vec<usize>)> {
+    if size == 0 || size > place_limit {
+        return None;
+    }
+    let mut anchors: Vec<u64> = Vec::with_capacity(occ.len() * 2 + 2);
+    anchors.push(0);
+    if place_limit >= size {
+        anchors.push(place_limit - size);
+    }
+    for o in occ {
+        if o.0 + size <= place_limit {
+            anchors.push(o.0);
+        }
+        let end = o.0.saturating_add(o.1);
+        if end + size <= place_limit {
+            anchors.push(end);
+        }
+    }
+    anchors.sort_unstable();
+    anchors.dedup();
+
+    let mut best: Option<(f64, usize, u64, Vec<usize>)> = None;
+    for at in anchors {
+        let end = at + size;
+        let mut victims: Vec<usize> = Vec::new();
+        let mut total_heat = 0.0f64;
+        let mut ok = true;
+        for (idx, o) in occ.iter().enumerate() {
+            let o_end = o.0.saturating_add(o.1);
+            if o_end <= at || o.0 >= end {
+                continue;
+            }
+            if !is_evictable(o.2.as_str()) {
+                ok = false;
+                break;
+            }
+            total_heat += heat(o.2.as_str(), o.1) * (o.1.max(1) as f64);
+            victims.push(idx);
+        }
+        if !ok {
+            continue;
+        }
+        if let Some(limit) = max_avg_heat {
+            let avg_heat = total_heat / (size.max(1) as f64);
+            if avg_heat >= limit {
+                continue;
+            }
+        }
+        let better = match &best {
+            None => true,
+            Some((b_heat, b_cnt, b_at, _)) => {
+                total_heat < *b_heat
+                    || (total_heat == *b_heat && (victims.len() < *b_cnt || (victims.len() == *b_cnt && at < *b_at)))
+            }
+        };
+        if better {
+            best = Some((total_heat, victims.len(), at, victims));
+        }
+    }
+    best.map(|(_, _, at, victims)| (at, victims))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2527,6 +2673,43 @@ mod tests {
         let (merged, clash) = merge_pools(&[&a, &e]);
         assert_eq!(clash, vec![1]);
         assert_eq!(merged, a);
+    }
+
+    #[test]
+    fn contiguous_window_eviction_avoids_fragmentation_cascade() {
+        // 10 contiguous 10 MB chunks filling a 100 MB slab:
+        // chunks 0..3 and 6..9 are hot OS frameworks (heat 100), chunks 4..5 are cold (heat 1).
+        // Inserting a 20 MB chunk must evict ONLY the 2 adjacent cold chunks (4 & 5), never scattered chunks.
+        let mb = 1u64 << 20;
+        let occ: Vec<(u64, u64, String)> = (0..10)
+            .map(|i| (i * 10 * mb, 10 * mb, format!("chunk-{i}")))
+            .collect();
+        let heat = |n: &str, _sz: u64| match n {
+            "chunk-4" | "chunk-5" => 1.0,
+            _ => 100.0,
+        };
+        let (at, victims) = find_min_heat_contiguous_window(
+            &occ,
+            20 * mb,
+            100 * mb,
+            |_| true,
+            heat,
+            Some(50.0),
+        )
+        .expect("should find cold 20 MB window");
+        assert_eq!(at, 40 * mb);
+        assert_eq!(victims, vec![4, 5]);
+
+        // If the only cold chunks are protected (`is_evictable = false`), window must fail when max_avg < 100.
+        let blocked = find_min_heat_contiguous_window(
+            &occ,
+            20 * mb,
+            100 * mb,
+            |n| n != "chunk-4" && n != "chunk-5",
+            heat,
+            Some(50.0),
+        );
+        assert!(blocked.is_none());
     }
 
     #[test]

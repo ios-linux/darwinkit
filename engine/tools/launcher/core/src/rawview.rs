@@ -302,6 +302,26 @@ pub fn apply_hid_command(hid: &mut Hid, line: &str, screen_w: u32, screen_h: u32
             hid.shake();
             true
         }
+        "softkb" => {
+            hid.soft_keyboard_toggle();
+            true
+        }
+        "hwkb" if parts.len() == 2 => match parts[1] {
+            "on" | "connect" => {
+                hid.hw_keyboard(true);
+                true
+            }
+            "off" | "disconnect" => {
+                hid.hw_keyboard(false);
+                true
+            }
+            "toggle" => {
+                let cur = hid.hw_keyboard_connected();
+                hid.hw_keyboard(!cur);
+                true
+            }
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -1036,6 +1056,9 @@ mod x11 {
 
         let mut hid = Hid::new(&inst.sock);
         let mut dragging = false;
+        let mut pending_move: Option<(f32, f32)> = None;
+        let mut last_move_sent = Instant::now() - Duration::from_millis(16);
+        const MOVE_MIN_INTERVAL: Duration = Duration::from_millis(8);
         let mut last_seq = 0u64;
         let mut last_frame: Vec<u8> = Vec::new();
         let mut last_stride = 0usize;
@@ -1096,6 +1119,7 @@ mod x11 {
                         match b.button {
                             1 => {
                                 dragging = true;
+                                pending_move = None;
                                 let edge = hid::edge_at(nx, ny, fw, fh);
                                 hid.touch("down", nx, ny, edge);
                             }
@@ -1109,6 +1133,7 @@ mod x11 {
                         let b = unsafe { &*(&ev as *const XEventRaw as *const XButtonEvent) };
                         if b.button == 1 && dragging {
                             dragging = false;
+                            pending_move = None;
                             let (nx, ny) = to_norm(b.x, b.y, cw, ch, fw, fh);
                             hid.touch("up", nx, ny, None);
                         }
@@ -1117,14 +1142,27 @@ mod x11 {
                         if dragging {
                             let m = unsafe { &*(&ev as *const XEventRaw as *const XMotionEvent) };
                             let (nx, ny) = to_norm(m.x, m.y, cw, ch, fw, fh);
-                            hid.touch("move", nx, ny, None);
+                            // Coalesce high-rate X11 pointer motion (latest-position-wins, <= 120 Hz).
+                            pending_move = Some((nx, ny));
                         }
                     }
                     KEY_PRESS | KEY_RELEASE => {
                         let down = ev.event_type == KEY_PRESS;
                         let ke = unsafe { &mut *(&mut ev as *mut XEventRaw as *mut XKeyEvent) };
                         let ks = unsafe { (x11.lookup_keysym)(ke, 0) };
-                        if down && ks == 0xFFBE {
+                        let ctrl = (ke.state & 0x04) != 0;
+                        let shift = (ke.state & 0x01) != 0;
+                        if ctrl && (ks == 0x6B || ks == 0x4B) {
+                            // Ctrl+K: toggle software keyboard; Ctrl+Shift+K: toggle hardware keyboard.
+                            if down {
+                                if shift {
+                                    let cur = hid.hw_keyboard_connected();
+                                    hid.hw_keyboard(!cur);
+                                } else {
+                                    hid.soft_keyboard_toggle();
+                                }
+                            }
+                        } else if down && ks == 0xFFBE {
                             hid.hold("home", 80); // F1
                         } else if down && ks == 0xFFBF {
                             hid.hold("lock", 80); // F2
@@ -1132,11 +1170,25 @@ mod x11 {
                             hid.rotate(true); // F3
                         } else if down && ks == 0xFFC1 {
                             hid.rotate(false); // F4
+                        } else if down && ks == 0xFFC2 {
+                            hid.shake(); // F5
+                        } else if down && ks == 0xFFC3 {
+                            hid.soft_keyboard_toggle(); // F6
                         } else if let Some(u) = keysym_to_hid_usage(ks) {
                             hid.key(down, u);
                         }
                     }
                     _ => {}
+                }
+            }
+
+            if dragging {
+                if let Some((nx, ny)) = pending_move {
+                    if last_move_sent.elapsed() >= MOVE_MIN_INTERVAL {
+                        pending_move = None;
+                        last_move_sent = Instant::now();
+                        hid.touch("move", nx, ny, None);
+                    }
                 }
             }
 
@@ -1301,6 +1353,10 @@ mod tests {
             assert!(apply_hid_command(&mut hid, "wheel notch 0.0 2.0 0.5 0.5", 393, 852));
             assert!(apply_hid_command(&mut hid, "key down 40", 393, 852));
             assert!(apply_hid_command(&mut hid, "button home down", 393, 852));
+            assert!(apply_hid_command(&mut hid, "softkb", 393, 852));
+            assert!(apply_hid_command(&mut hid, "hwkb off", 393, 852));
+            assert!(apply_hid_command(&mut hid, "hwkb on", 393, 852));
+            assert!(!apply_hid_command(&mut hid, "hwkb bogus", 393, 852));
             assert!(!apply_hid_command(&mut hid, "touch down NaN 0.5", 393, 852));
             assert!(!apply_hid_command(&mut hid, "button bad;cmd down", 393, 852));
         }
@@ -1315,6 +1371,10 @@ mod tests {
                 "wheel notch 0.000 2.000 0.50000 0.50000",
                 "key down 40",
                 "button home down",
+                "key down 0x1ae 0x0c",
+                "key up 0x1ae 0x0c",
+                "hwkb disconnect",
+                "hwkb connect",
             ]
         );
         let _ = std::fs::remove_dir_all(&t);

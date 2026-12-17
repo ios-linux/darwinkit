@@ -692,25 +692,50 @@ fn parse_tcp_upgrade_offer(line: &str) -> Option<TcpUpgradeOffer> {
     Some(TcpUpgradeOffer { port, ips, token })
 }
 
+fn split_direct_and_loopback_ips(ips: &[std::net::Ipv4Addr]) -> (Vec<std::net::Ipv4Addr>, Vec<std::net::Ipv4Addr>) {
+    let mut direct = Vec::new();
+    let mut loopback = Vec::new();
+    for &ip in ips {
+        if ip.is_loopback() {
+            loopback.push(ip);
+        } else {
+            direct.push(ip);
+        }
+    }
+    (direct, loopback)
+}
+
 fn try_connect_wsl_tcp(offer: &TcpUpgradeOffer) -> Option<std::net::TcpStream> {
     use std::net::{SocketAddr, SocketAddrV4, TcpStream};
     use std::time::{Duration, Instant};
-    // Bounded 3,500 ms aggregate budget with 100 ms retry backoff (comfortably inside Linux's
-    // 5,000 ms accept window) so cold WSL2 boots whose vEthernet/localhostForwarding NIC is still
-    // coming online succeed on pass 2-3 instead of falling back to slow stdio pipes.
-    let deadline = Instant::now() + Duration::from_millis(3_500);
+    // Bounded 3,500 ms aggregate budget (comfortably inside Linux's 5,000 ms accept window).
+    // Phase 1 (first 2,200 ms): try ONLY direct `hv_netvsc` (`eth0`, non-loopback) IPs so transient
+    // cold-boot vEthernet route convergence never prematurely locks the session onto WSL2's
+    // `127.0.0.1` `wslrelay` forwarder. Only fall back to loopback after `direct_deadline`.
+    let start = Instant::now();
+    let direct_deadline = start + Duration::from_millis(2_200);
+    let deadline = start + Duration::from_millis(3_500);
+    let (direct_ips, loopback_ips) = split_direct_and_loopback_ips(&offer.ips);
     let mut attempts = 0u32;
     let mut last_err = String::new();
     while Instant::now() < deadline {
         attempts += 1;
-        for &ip in &offer.ips {
+        let now = Instant::now();
+        let candidates: &[std::net::Ipv4Addr] = if !direct_ips.is_empty() && now < direct_deadline {
+            &direct_ips
+        } else if !loopback_ips.is_empty() {
+            &loopback_ips
+        } else {
+            &direct_ips
+        };
+        for &ip in candidates {
             let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
             if rem.is_zero() {
                 break;
             }
-            let step_to = rem.min(Duration::from_millis(500));
+            let step_to = rem.min(Duration::from_millis(450));
             let addr = SocketAddr::V4(SocketAddrV4::new(ip, offer.port));
             let mut stream = match TcpStream::connect_timeout(&addr, step_to) {
                 Ok(s) => s,
@@ -726,7 +751,7 @@ fn try_connect_wsl_tcp(offer: &TcpUpgradeOffer) -> Option<std::net::TcpStream> {
             if rem_io.is_zero() {
                 break;
             }
-            let io_to = rem_io.min(Duration::from_millis(500));
+            let io_to = rem_io.min(Duration::from_millis(450));
             let _ = stream.set_read_timeout(Some(io_to));
             let _ = stream.set_write_timeout(Some(io_to));
             if let Err(e) = stream.write_all(&offer.token).and_then(|_| stream.flush()) {
@@ -738,8 +763,13 @@ fn try_connect_wsl_tcp(offer: &TcpUpgradeOffer) -> Option<std::net::TcpStream> {
                 Ok(()) if &ack == b"OK" => {
                     let _ = stream.set_read_timeout(None);
                     let _ = stream.set_write_timeout(None);
+                    let kind = if ip.is_loopback() {
+                        "wslrelay loopback TCP"
+                    } else {
+                        "direct hv_netvsc TCP"
+                    };
                     eprintln!(
-                        "mtlvk (Windows wsl-serve): upgraded data plane to direct hv_netvsc TCP ({ip}:{}, pass {attempts})",
+                        "mtlvk (Windows wsl-serve): upgraded data plane to {kind} ({ip}:{}, pass {attempts})",
                         offer.port
                     );
                     return Some(stream);
@@ -1233,5 +1263,23 @@ mod tests {
         assert_eq!(b2.as_ptr(), ptr1);
         assert_eq!(b2.len(), 16 * 1024);
         drop(b2);
+    }
+
+    #[test]
+    fn split_direct_and_loopback_prioritizes_hv_netvsc_eth0() {
+        let ips = [
+            std::net::Ipv4Addr::new(127, 0, 0, 1),
+            std::net::Ipv4Addr::new(172, 24, 97, 253),
+            std::net::Ipv4Addr::new(10, 0, 0, 2),
+        ];
+        let (direct, loopback) = split_direct_and_loopback_ips(&ips);
+        assert_eq!(
+            direct,
+            vec![
+                std::net::Ipv4Addr::new(172, 24, 97, 253),
+                std::net::Ipv4Addr::new(10, 0, 0, 2),
+            ]
+        );
+        assert_eq!(loopback, vec![std::net::Ipv4Addr::new(127, 0, 0, 1)]);
     }
 }

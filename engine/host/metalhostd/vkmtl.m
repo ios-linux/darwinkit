@@ -507,6 +507,7 @@ static VKMTLDevice* g_device;
 	BOOL _copied;              // mtlvk holds a copy: selective BUF_WRITE before commits, BUF_READ after writes
 	uint64_t _gpuAddress;      // the buffer's address in mtlvk's (the runtime's) GPU address space
 	_Atomic int _addrExposed;  // sticky: -gpuAddress (or backing texture -gpuResourceID) was observed by guest
+	uint32_t _pendingGpuWrites;// in-flight CBs writing this _copied buffer (guarded by g_copied_lock)
 }
 - (void)vkMarkAddrExposed;
 - (void)pushToGPU;
@@ -516,6 +517,7 @@ static VKMTLDevice* g_device;
 static _Atomic uint32_t g_copied_count;
 static NSHashTable* g_exposedCopied;      // weak VKMTLBuffer with _copied && _addrExposed
 static pthread_mutex_t g_copied_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_copied_write_cond = PTHREAD_COND_INITIALIZER;
 
 // Open-addressed table mapping live _copied buffer _vkid -> non-owning VKMTLBuffer* (under g_copied_lock).
 // Entries are inserted before initial pushToGPU and removed in dealloc BEFORE munmap/_deallocator so
@@ -2477,12 +2479,22 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 				// targets overwrite every pixel on the GPU and skip redundant pre-CB BUF_WRITE uploads.
 				if ((entries[i].flags & VK_SYNC_READ)
 					|| ((entries[i].flags & VK_SYNC_WRITE) && !(entries[i].flags & VK_SYNC_FULL_OVERWRITE))) {
+					// Wait for any in-flight GPU writeback (EV_BUF_DATA / pullFromGPU) to land before
+					// pushing CPU bytes back to Windows mtlvk, preventing pipelined stale/zero clobbers.
+					pthread_mutex_lock(&g_copied_lock);
+					while (b->_pendingGpuWrites > 0 && g_sock >= 0) {
+						pthread_cond_wait(&g_copied_write_cond, &g_copied_lock);
+					}
+					pthread_mutex_unlock(&g_copied_lock);
 					[b pushToGPU];
 				}
 				// Pull ONLY WriteSet U exposed on completion (skip synchronous BUF_READ for read-only buffers).
 				if (entries[i].flags & VK_SYNC_WRITE) {
 					if (!cb->_pullCopied) cb->_pullCopied = [[NSMutableArray alloc] init];
 					[cb->_pullCopied addObject:b];
+					pthread_mutex_lock(&g_copied_lock);
+					b->_pendingGpuWrites++;
+					pthread_mutex_unlock(&g_copied_lock);
 				}
 			}
 		}
@@ -2586,8 +2598,13 @@ static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t 
 	NSArray* pull = _pullCopied;
 	_pullCopied = nil;
 	for (VKMTLBuffer* b in pull) {
-		if (st == MTLCommandBufferStatusCompleted && vk_cb_was_pushed(self, b->_vkid)) continue;
-		[b pullFromGPU];
+		if (st != MTLCommandBufferStatusCompleted || !vk_cb_was_pushed(self, b->_vkid)) {
+			[b pullFromGPU];
+		}
+		pthread_mutex_lock(&g_copied_lock);
+		if (b->_pendingGpuWrites > 0) b->_pendingGpuWrites--;
+		pthread_cond_broadcast(&g_copied_write_cond);
+		pthread_mutex_unlock(&g_copied_lock);
 	}
 	[pull release];
 	if (_pushedBufs && _pushedBufs != _pushedInline) free(_pushedBufs);
@@ -2644,6 +2661,9 @@ static void vk_wake_all_inflight(void) {
 		pthread_mutex_unlock(&cb->_lock);
 	}
 	[cbs release];
+	pthread_mutex_lock(&g_copied_lock);
+	pthread_cond_broadcast(&g_copied_write_cond);
+	pthread_mutex_unlock(&g_copied_lock);
 }
 
 static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double start, double end) {

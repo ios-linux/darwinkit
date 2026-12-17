@@ -163,14 +163,35 @@ pub trait World {
     fn resume(&mut self, _lpid: i64) -> bool {
         false
     }
+    /// host RAM `(available_mb, total_mb)` from `/proc/meminfo` (`None` in synthetic test worlds)
+    fn mem_info_mb(&mut self) -> Option<(u64, u64)> {
+        None
+    }
+}
+
+/// Parses Linux `/proc/meminfo` into `(available_mb, total_mb)`.
+fn parse_meminfo_mb(text: &str) -> Option<(u64, u64)> {
+    let mut avail_kb: Option<u64> = None;
+    let mut total_kb: Option<u64> = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("MemAvailable:") {
+            avail_kb = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok());
+        } else if let Some(rest) = line.strip_prefix("MemTotal:") {
+            total_kb = rest.split_whitespace().next().and_then(|v| v.parse::<u64>().ok());
+        }
+        if avail_kb.is_some() && total_kb.is_some() {
+            break;
+        }
+    }
+    Some((avail_kb? / 1024, total_kb? / 1024))
 }
 
 /// X86SIM_JETSAM_<knob> and its default
 #[rustfmt::skip]
-const KNOBS: [(&str, f64); 13] = [
+const KNOBS: [(&str, f64); 15] = [
     ("EXT", 10.0), ("APP", 30.0), ("LAST", 90.0), ("KEEP", 1.0), ("IDLE", 30.0), ("IDLE_HOT", 600.0), ("MAX", 1800.0),
     ("DIRTY_IDLE", 300.0), ("INPUT", 60.0), ("WARN_EVERY", 10.0), ("UISVC", 60.0), ("INSTANT", 5.0),
-    ("SCENE_SETTLE", SCENE_SETTLE),
+    ("SCENE_SETTLE", SCENE_SETTLE), ("WARN_AVAIL_MB", 1536.0), ("HEADROOM_MB", 3072.0),
 ];
 
 fn env(k: &str) -> Option<String> {
@@ -623,6 +644,11 @@ impl World for Live {
         // SAFETY: kill(2) has no memory preconditions
         i32::try_from(lpid).is_ok_and(|p| p > 0 && unsafe { libc::kill(p, libc::SIGCONT) } == 0)
     }
+
+    fn mem_info_mb(&mut self) -> Option<(u64, u64)> {
+        let txt = std::fs::read_to_string("/proc/meminfo").ok()?;
+        parse_meminfo_mb(&txt)
+    }
 }
 
 #[derive(Default, Debug)]
@@ -919,9 +945,32 @@ impl Jetsam {
         (back, fore)
     }
 
-    /// The simulator's memory-pressure event: touched when an app goes to the background, at most every WARN_EVERY s
-    fn memory_warning(&mut self, now: f64) {
+    /// True when host RAM is genuinely under pressure (`MemAvailable < WARN_AVAIL_MB` or `< 20%` of `MemTotal`).
+    /// Returns `true` when `mem_info` is `None` (synthetic test worlds without `/proc/meminfo`).
+    fn under_memory_pressure(&self, mem_info: Option<(u64, u64)>) -> bool {
+        let Some((avail_mb, total_mb)) = mem_info else {
+            return true;
+        };
+        let warn_mb = self.cfg.k("WARN_AVAIL_MB").max(0.0) as u64;
+        avail_mb < warn_mb || (total_mb > 0 && avail_mb.saturating_mul(5) < total_mb)
+    }
+
+    /// Grace multiplier when host RAM has plenty of headroom (`>= HEADROOM_MB` available), preventing
+    /// unnecessary background app & daemon churn on roomy hosts (e.g., 8+ GB WSL2 / Linux workstations).
+    fn headroom_scale(&self, mem_info: Option<(u64, u64)>) -> f64 {
+        match mem_info {
+            Some((avail_mb, _)) if avail_mb >= self.cfg.k("HEADROOM_MB").max(0.0) as u64 => 2.0,
+            _ => 1.0,
+        }
+    }
+
+    /// The simulator's memory-pressure event: touched when an app goes to the background under genuine
+    /// memory pressure (`MemAvailable < WARN_AVAIL_MB` or `< 20%` of `MemTotal`), at most every `WARN_EVERY` s.
+    fn memory_warning(&mut self, mem_info: Option<(u64, u64)>, now: f64) {
         if !self.cfg.warn || now - self.warned < self.cfg.k("WARN_EVERY") {
+            return;
+        }
+        if !self.under_memory_pressure(mem_info) {
             return;
         }
         self.warned = now;
@@ -1022,6 +1071,8 @@ impl Jetsam {
         let inp = mtime(&self.cfg.data.join("tmp/x86sim-input")).unwrap_or(0.0);
         // (not a UI service, background since, row)
         let mut apps: Vec<(bool, f64, usize)> = vec![];
+        let mem_info = w.mem_info_mb();
+        let headroom = self.headroom_scale(mem_info);
         for &i in judged {
             let r = &rows[i];
             let (back, fore) = self.app_view(r, r.sm.is_some(), r.jm.as_ref(), fs.as_ref(), r.start, now);
@@ -1038,7 +1089,7 @@ impl Jetsam {
                 continue;
             }
             if self.seen[&r.key].bg.is_none() {
-                self.memory_warning(now);
+                self.memory_warning(mem_info, now);
             }
             let st = self.seen.get_mut(&r.key).unwrap();
             let since = *st.bg.get_or_insert(r.sm.as_ref().map_or(now, |m| m.0));
@@ -1056,7 +1107,7 @@ impl Jetsam {
                 (_, true) => "LAST",
                 _ => "APP",
             };
-            let base = self.cfg.k(knob);
+            let base = self.cfg.k(knob) * if st.uisvc { 1.0 } else { headroom };
             let g = self.grace(&r.exe, base);
             // touched or typed while this app was in front: kept INPUT s
             let used = inp != 0.0 && now - inp < self.cfg.k("INPUT") && st.fg_seen >= inp - 2.0 * POLL;
@@ -1713,5 +1764,25 @@ mod tests {
         }));
         j.sweep(&mut w, false, false);
         assert_eq!(w.soft_deprioritized, vec![(2001, 4)]);
+    }
+
+    #[test]
+    fn meminfo_pressure_and_headroom_gating() {
+        let sample = "MemTotal:        8082304 kB\nMemFree:          526336 kB\nMemAvailable:    4505600 kB\n";
+        assert_eq!(parse_meminfo_mb(sample), Some((4400, 7892)));
+
+        let cfg = Config { knobs: KNOBS.into_iter().collect(), warn: true, ..Default::default() };
+        let j = Jetsam::new(cfg, 0.0);
+        // 4.4 GB free out of 7.9 GB: NOT under memory pressure, and gets 2x background grace headroom.
+        assert!(!j.under_memory_pressure(Some((4400, 7892))));
+        assert_eq!(j.headroom_scale(Some((4400, 7892))), 2.0);
+        // 1.2 GB free (< 1536 MB): under pressure, 1x grace.
+        assert!(j.under_memory_pressure(Some((1200, 7892))));
+        assert_eq!(j.headroom_scale(Some((1200, 7892))), 1.0);
+        // 2.0 GB free out of 16 GB (< 20%): under pressure.
+        assert!(j.under_memory_pressure(Some((2000, 16384))));
+        // None (synthetic test worlds): preserves legacy pressure behavior.
+        assert!(j.under_memory_pressure(None));
+        assert_eq!(j.headroom_scale(None), 1.0);
     }
 }

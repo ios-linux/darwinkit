@@ -836,6 +836,14 @@ impl BufferSyncTracker {
         self.tex_backing.get(&tex_id).map(|&(b, _)| b)
     }
 
+    /// Returns all live texture (and view) IDs backed by `buf_id` (both `TexProxy` and `TexOverBuf`).
+    fn textures_backed_by(&self, buf_id: u64) -> Vec<u64> {
+        self.tex_backing
+            .iter()
+            .filter_map(|(&tid, &(b, _))| (b == buf_id).then_some(tid))
+            .collect()
+    }
+
     #[inline]
     fn note_buf_read(access: &mut CbBufferAccess, id: u64) {
         if id != 0 {
@@ -5614,6 +5622,10 @@ pub struct State {
     queue_stats: HashMap<u64, Arc<QueueStat>>,
     /// Inv 148: tail in-flight GPU CB per queue so zero-work CBs can chain `EV_CB_DONE` in FIFO order without `vkQueueSubmit`.
     queue_tails: HashMap<u64, Arc<std::sync::Mutex<Option<Vec<u64>>>>>,
+    /// Tail committed GPU `CommandBuffer` per queue so `BUF_WRITE` can serialize before overwriting an in-flight buffer.
+    queue_last_cb: HashMap<u64, CommandBuffer>,
+    /// Buffer IDs referenced by currently in-flight GPU command buffers (cleared when `in_flight_gpu_cbs == 0`).
+    in_flight_bufs: IdSet,
     empty_cbs_elided: u64,
     pso_names: IdMap<Arc<str>>,
     rps_meta: IdMap<RpsMeta>,
@@ -6104,6 +6116,8 @@ impl State {
             commits: 0,
             queue_stats: HashMap::new(),
             queue_tails: HashMap::new(),
+            queue_last_cb: HashMap::new(),
+            in_flight_bufs: IdSet::default(),
             empty_cbs_elided: 0,
             pso_names: IdMap::default(),
             rps_meta: IdMap::default(),
@@ -6193,11 +6207,40 @@ impl State {
         self.set_tex_alpha_state(id, if val { TexAlphaState::Opaque } else { TexAlphaState::NonOpaque });
     }
 
-    /// Conservatively invalidates `alpha_state` if `buf_id` backs a shared `BrokerPlane`.
+    /// Conservatively invalidates `alpha_state` and `tex_gen_state` for every texture backed by
+    /// `buf_id` — both Linux `BrokerPlane` shared surfaces and Windows `caps=0` `TexProxy`/`TexOverBuf`
+    /// textures (including `< 200k px` glass pills, badges, and Skia layers) so `quad_fast` and subpass
+    /// elision never observe stale opaque alpha or stale texture generations after `BUF_WRITE`.
     fn invalidate_buf_opaque_alpha(&self, buf_id: u64) {
         if let Some(plane) = self.broker_planes.get(&buf_id) {
             plane.alpha_state.store(0, std::sync::atomic::Ordering::Release);
         }
+        let backed = self.sync.textures_backed_by(buf_id);
+        if !backed.is_empty() {
+            let mut tg = self.tex_gen_state.borrow_mut();
+            for tid in backed {
+                self.set_tex_opaque_alpha(tid, false);
+                tg.bump(tid);
+            }
+        }
+    }
+
+    /// Waits for all in-flight guest GPU command buffers on every queue to complete.
+    /// Called only when a host `BUF_WRITE` targets a buffer still referenced by an in-flight CB,
+    /// guaranteeing strict GPU -> CPU -> helper-blit ordering with zero races on `caps=0` transports.
+    fn drain_in_flight_guest_cbs(&mut self) {
+        if self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            self.queue_last_cb.clear();
+            self.in_flight_bufs.clear();
+            self.pending_gpu_written_bufs.clear();
+            return;
+        }
+        let cbs: Vec<CommandBuffer> = self.queue_last_cb.drain().map(|(_, cb)| cb).collect();
+        for cb in cbs {
+            let _ = cb.wait_until_completed();
+        }
+        self.in_flight_bufs.clear();
+        self.pending_gpu_written_bufs.clear();
     }
 
     /// Invalidates `alpha_state` on any writable texture bound in `active_pass` when the active
@@ -6740,6 +6783,8 @@ impl State {
                     let removed_obj = self.objs.remove(&id);
                     self.queue_helper_epoch.remove(&id);
                     self.queue_tails.remove(&id);
+                    self.queue_last_cb.remove(&id);
+                    self.in_flight_bufs.remove(&id);
                     self.pass_content_shadows.retain(|s| s.key.queue != id);
                     self.mirrors.remove(&id);
                     self.copied_bufs.remove(&id);
@@ -6903,8 +6948,17 @@ impl State {
                 let (id, off, len) = (r.u64(), r.u64(), r.u64());
                 let data = r.rest();
                 self.invalidate_buf_opaque_alpha(id);
-                if let Err(e) = self.drain_helper_if_reading(id) {
-                    eprintln!("mtlvk: BUF_WRITE drain_helper: {e}");
+                if self.helper_read_bufs.contains(&id) || self.helper_written_bufs.contains(&id) {
+                    if let Err(e) = self.drain_helper() {
+                        eprintln!("mtlvk: BUF_WRITE drain_helper: {e}");
+                    }
+                }
+                // Serialize before overwriting a buffer still referenced by an in-flight guest GPU CB
+                // (prevents CPU memcpy & async VRAM proxy re-seed from racing with in-flight draws/readbacks).
+                if self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) > 0
+                    && (self.in_flight_bufs.contains(&id) || self.pending_gpu_written_bufs.contains(&id))
+                {
+                    self.drain_in_flight_guest_cbs();
                 }
                 if let Ok(b) = self.buf(id) {
                     if let (Some(c), true) = (b.contents(), off < b.length()) {
@@ -6913,36 +6967,42 @@ impl State {
                         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), c.as_ptr().add(off as usize), n) };
                     }
                     // On Windows (caps = 0 / copied buffers), BUF_WRITE updates backing buffer bytes
-                    // after tex_new_buf created VRAM proxy textures. Re-seed any proxy texture backed
-                    // by this buffer so LoadAction::Load / shader reads never see stale zeros (darwinkit#32).
-                    let proxies_for_buf: Vec<(u64, Texture, Buffer, u64, u64, [u32; 3])> = self
+                    // after tex_new_buf created VRAM proxy textures. Re-seed each unique VRAM proxy
+                    // backed by this buffer so LoadAction::Load / shader reads never see stale zeros.
+                    let mut seen_vram: HashSet<VramKey> = HashSet::new();
+                    let proxies_for_buf: Vec<(u64, Texture, Buffer, u64, u64, [u32; 3], Option<VramKey>)> = self
                         .proxies
                         .iter()
                         .filter_map(|(&tid, p)| {
                             if self.sync.backing_buf(tid) != Some(id) {
                                 return None;
                             }
+                            let key = self.proxy_keys.get(&tid).copied();
+                            if let Some(k) = key {
+                                if !seen_vram.insert(k) {
+                                    return None;
+                                }
+                            }
                             let t = self.tex(tid).ok()?.clone();
                             let size = {
                                 let d = t.descriptor();
                                 [d.width, d.height, 1]
                             };
-                            Some((tid, t, p.buf.clone(), p.offset, p.bpr, size))
+                            Some((tid, t, p.buf.clone(), p.offset, p.bpr, size, key))
                         })
                         .collect();
-                    for (tid, t, pbuf, poff, pbpr, size) in proxies_for_buf {
+                    for (tid, t, pbuf, poff, pbpr, size, key) in proxies_for_buf {
                         let layout = BufferLayout {
                             offset: poff,
                             bytes_per_row: pbpr,
                             bytes_per_image: pbpr.saturating_mul(size[1] as u64),
                         };
-                        let key = self.proxy_keys.get(&tid).copied();
                         if let Err(e) = self.helper_blit_async(Some(id), pbpr.saturating_mul(size[1] as u64), |e| {
                             e.copy_from_buffer(&pbuf, layout, size, &t, place(0, 0, [0; 3]))
                         }) {
                             eprintln!("mtlvk: BUF_WRITE proxy re-seed {tid:#x}: {e}");
                         } else {
-                            self.note_helper_tex_write(tid, key, None);
+                            self.note_helper_tex_write(tid, key, Some(id));
                             self.tex_gen_state.borrow_mut().bump(tid);
                         }
                     }
@@ -10964,6 +11024,8 @@ impl State {
         }
         if self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0 {
             self.pending_gpu_written_bufs.clear();
+            self.in_flight_bufs.clear();
+            self.queue_last_cb.clear();
         }
         let mut cb_gpu_written_bufs = IdSet::default();
         // Pre-index command slices (zero-copy borrow of payload) so render passes can look ahead
@@ -11708,8 +11770,20 @@ impl State {
                 if let (Some(p), Ok(v)) = (self.proxies.get(&tex_id), self.tex(tex_id)) {
                     let desc = v.descriptor();
                     let bpp = uncompressed_bpp(desc.pixel_format);
+                    // On `CAP_PUSH_READBACK` (`track_push`), `EV_BUF_DATA` streams a single contiguous
+                    // 1D byte range `[y0*bpr .. y1*bpr)`. Widen partial-width dirty rects horizontally
+                    // to full scanlines `[0..desc.width, y0..y1)` so `EV_BUF_DATA` never pushes stale
+                    // or zero left/right margin bytes from `p.buf` over valid guest pixels.
+                    let copy_region = match region {
+                        DirtyRegion::Rect { x0, y0, x1, y1 }
+                            if track_push && (x0 > 0 || x1 < desc.width) =>
+                        {
+                            DirtyRegion::Rect { x0: 0, y0, x1: desc.width, y1 }
+                        }
+                        other => other,
+                    };
                     if let Some((origin, size, layout)) = clamped_proxy_copy(
-                        region,
+                        copy_region,
                         desc.width,
                         desc.height,
                         bpp,
@@ -11951,6 +12025,14 @@ impl State {
             })
             .map_err(err("commit"))?;
         self.queue_tails.insert(queue, tail_chain);
+        self.queue_last_cb.insert(queue, cb);
+        if track_sync {
+            self.in_flight_bufs.extend(self.cb_access.reads.iter().copied());
+            self.in_flight_bufs.extend(self.cb_access.writes.iter().copied());
+            self.in_flight_bufs.extend(self.sync.exposed.iter().copied());
+        }
+        self.in_flight_bufs.extend(cb_gpu_written_bufs.iter().copied());
+        self.in_flight_bufs.extend(proxy_ranges.keys().copied());
         #[cfg(feature = "surface-diag")]
         if let (Some(diag), Some(blits)) = (&mut self.surface_diag, writebacks) {
             diag.writeback.count += blits.count;

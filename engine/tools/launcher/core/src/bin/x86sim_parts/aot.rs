@@ -52,19 +52,34 @@ fn fmt_s(s: f64) -> String {
 }
 
 fn run(mut args: Vec<String>) -> Result<()> {
+    // Load configured defaults (`X86SIM_DEVICE`, etc.) even though `x86sim.rs` dispatches `aot` early.
+    x86sim_core::config::apply();
     // a phone brings its iOS version, and with it the cache dir (27.0: the default one, others jc-<build>)
     // --device: a path, a folder (device-a64-qa) or a phone's name ("QA")
     // an existing path is made absolute: it ends up inside Darling under /Volumes/SystemRoot, where a relative
     // "var/device-a64" became "/Volumes/SystemRootvar/device-a64" and launchd_sim aborted on the missing plist
-    let dev = take(&mut args, "--device").map(|d| {
+    let explicit_jc = take(&mut args, "--jc").map(PathBuf::from);
+    let mut dev = take(&mut args, "--device").map(|d| {
         if std::path::Path::new(&d).exists() {
             std::fs::canonicalize(&d).unwrap_or_else(|_| PathBuf::from(&d))
         } else {
             instance::find(&d).map(|i| i.dir).unwrap_or_else(|| PathBuf::from(&d))
         }
     });
+    // When invoked bare (e.g., `darwinkit doctor` -> `x86sim aot status --json`) with neither `--device`
+    // nor `--jc` nor `X86SIM_A64_JITCACHE_DIR`, default to the active/configured simulator device if one
+    // exists so status inspects that device's trained `jc-<build>` hot-set image instead of the legacy
+    // untrained `jitcache` directory.
+    if dev.is_none() && explicit_jc.is_none() && std::env::var_os("X86SIM_A64_JITCACHE_DIR").is_none() {
+        let cfg_dev = x86sim_core::devlife::configured_device();
+        if cfg_dev.join("sim.env").is_file() {
+            dev = Some(cfg_dev);
+        } else if let Some(first) = instance::list().into_iter().next() {
+            dev = Some(first.dir);
+        }
+    }
     let rt = dev.as_deref().map(sim::device_runtime);
-    let jc = take(&mut args, "--jc").map(PathBuf::from).or_else(|| rt.as_deref().map(sim::jc_for)).unwrap_or_else(aot::Paths::default_jc);
+    let jc = explicit_jc.or_else(|| rt.as_deref().map(sim::jc_for)).unwrap_or_else(aot::Paths::default_jc);
     let p = aot::Paths::new(&jc);
     let mut cfg = p.load_config();
     if let (Some(d), Some(r)) = (dev, rt) {

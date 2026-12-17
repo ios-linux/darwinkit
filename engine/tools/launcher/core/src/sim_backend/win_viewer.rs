@@ -7,11 +7,12 @@
 
 use super::wsl2;
 use anyhow::{bail, Context, Result};
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 const FRM1_MAGIC: [u8; 4] = *b"FRM1";
@@ -182,6 +183,7 @@ extern "system" {
     fn KillTimer(hwnd: isize, id: usize) -> i32;
     fn FillRect(hdc: isize, rect: *const Rect, brush: isize) -> i32;
     fn ScreenToClient(hwnd: isize, pt: *mut Point) -> i32;
+    fn GetKeyState(vkey: i32) -> i16;
 }
 
 #[link(name = "gdi32")]
@@ -327,6 +329,7 @@ struct RawStreamOffer {
 struct FrameSlot {
     w: u32,
     h: u32,
+    seq: u64,
     bgra: Vec<u8>,
 }
 
@@ -334,6 +337,93 @@ struct BenchMetrics {
     gaps_ms: Vec<f64>,
     prev_t: Option<Instant>,
     total_bytes: u64,
+}
+
+const HID_QUEUE_CAP: usize = 256;
+const HID_MOVE_MIN_INTERVAL: Duration = Duration::from_millis(8);
+
+#[derive(Default)]
+struct HidQueueState {
+    events: VecDeque<String>,
+    pending_move: Option<(f32, f32)>,
+    closed: bool,
+}
+
+/// Non-blocking off-UI-thread HID command queue with display-paced (~120 Hz) latest-position-wins
+/// `touch move` coalescing so 500–1000 Hz mouse polling never stalls `WndProc` or floods `indigohid`.
+struct HidQueue {
+    state: Mutex<HidQueueState>,
+    cv: Condvar,
+}
+
+impl HidQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(HidQueueState::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn push_event(&self, line: String) {
+        if let Ok(mut st) = self.state.lock() {
+            if st.closed {
+                return;
+            }
+            if line.starts_with("touch up") || line.starts_with("touch down") {
+                // `touch down` / `touch up` carry exact coordinates; drop any superseded intermediate move.
+                st.pending_move = None;
+            }
+            if st.events.len() >= HID_QUEUE_CAP {
+                st.events.pop_front();
+            }
+            st.events.push_back(line);
+            self.cv.notify_one();
+        }
+    }
+
+    fn push_move(&self, nx: f32, ny: f32) {
+        if let Ok(mut st) = self.state.lock() {
+            if st.closed {
+                return;
+            }
+            st.pending_move = Some((nx, ny));
+            self.cv.notify_one();
+        }
+    }
+
+    fn close(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.closed = true;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Pops the next outbound HID command, prioritizing discrete events immediately and pacing
+    /// coalesced `touch move` events to `min_move_interval` (`<= 120 Hz`).
+    fn pop_next(&self, last_move: &mut Instant, min_move_interval: Duration) -> Option<String> {
+        let mut st = self.state.lock().ok()?;
+        loop {
+            if let Some(ev) = st.events.pop_front() {
+                return Some(ev);
+            }
+            if let Some((nx, ny)) = st.pending_move {
+                let elapsed = last_move.elapsed();
+                if elapsed >= min_move_interval || st.closed {
+                    st.pending_move = None;
+                    *last_move = Instant::now();
+                    return Some(format!("touch move {nx:.5} {ny:.5}"));
+                }
+                let wait = min_move_interval.saturating_sub(elapsed);
+                let (guard, _) = self.cv.wait_timeout(st, wait).ok()?;
+                st = guard;
+                continue;
+            }
+            if st.closed {
+                return None;
+            }
+            st = self.cv.wait(st).ok()?;
+        }
+    }
 }
 
 struct SharedViewer {
@@ -344,7 +434,8 @@ struct SharedViewer {
     frames_painted: AtomicU64,
     hwnd: AtomicIsize,
     stop: AtomicBool,
-    hid_tx: Mutex<Option<TcpStream>>,
+    hid_queue: Arc<HidQueue>,
+    hid_shutdown: Mutex<Option<TcpStream>>,
     title_prefix: String,
     transport_label: String,
     fps_last_count: AtomicU64,
@@ -353,12 +444,11 @@ struct SharedViewer {
 
 impl SharedViewer {
     fn send_hid(&self, line: &str) {
-        if let Ok(mut guard) = self.hid_tx.lock() {
-            if let Some(stream) = guard.as_mut() {
-                let _ = stream.write_all(line.as_bytes());
-                let _ = stream.write_all(b"\n");
-            }
-        }
+        self.hid_queue.push_event(line.to_string());
+    }
+
+    fn send_touch_move(&self, nx: f32, ny: f32) {
+        self.hid_queue.push_move(nx, ny);
     }
 }
 
@@ -370,7 +460,12 @@ struct WndData {
     mem_old_bmp: isize,
     mem_w: i32,
     mem_h: i32,
+    paint_w: u32,
+    paint_h: u32,
+    paint_seq: u64,
+    paint_bgra: Vec<u8>,
     dragging: bool,
+    suppress_k_keyup: bool,
     bench_active: bool,
 }
 
@@ -446,64 +541,78 @@ unsafe extern "system" fn wnd_proc(
                     if off != 0 { off } else { hdc }
                 };
 
-                let painted = if let Ok(slot) = data.shared.frame.lock() {
-                    if slot.w > 0 && slot.h > 0 && slot.bgra.len() >= (slot.w as usize) * (slot.h as usize) * 4 {
-                        let (dx, dy, dw, dh) = aspect_fit_rect(cw, ch, slot.w, slot.h);
-                        // Paint dark letterbox bars offscreen so the window only sees the atomic BitBlt.
-                        if dx > 0 {
-                            let left_bar = Rect { left: 0, top: 0, right: dx, bottom: ch };
-                            let right_bar = Rect { left: dx + dw, top: 0, right: cw, bottom: ch };
-                            FillRect(target_dc, &left_bar, data.bg_brush);
-                            FillRect(target_dc, &right_bar, data.bg_brush);
-                        }
-                        if dy > 0 {
-                            let top_bar = Rect { left: 0, top: 0, right: cw, bottom: dy };
-                            let bot_bar = Rect { left: 0, top: dy + dh, right: cw, bottom: ch };
-                            FillRect(target_dc, &top_bar, data.bg_brush);
-                            FillRect(target_dc, &bot_bar, data.bg_brush);
-                        }
-                        let bmi = BitmapInfo {
-                            bmi_header: BitmapInfoHeader {
-                                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                                bi_width: slot.w as i32,
-                                // Negative height => top-down DIB matching simfb BGRA row order.
-                                bi_height: -(slot.h as i32),
-                                bi_planes: 1,
-                                bi_bit_count: 32,
-                                bi_compression: BI_RGB,
-                                bi_size_image: 0,
-                                bi_x_pels_per_meter: 0,
-                                bi_y_pels_per_meter: 0,
-                                bi_clr_used: 0,
-                                bi_clr_important: 0,
-                            },
-                            bmi_colors: [0],
-                        };
-                        if dw == slot.w as i32 && dh == slot.h as i32 {
-                            SetStretchBltMode(target_dc, COLORONCOLOR);
-                        } else {
-                            SetStretchBltMode(target_dc, HALFTONE);
-                            SetBrushOrgEx(target_dc, 0, 0, std::ptr::null_mut());
-                        }
-                        StretchDIBits(
-                            target_dc,
-                            dx,
-                            dy,
-                            dw,
-                            dh,
-                            0,
-                            0,
-                            slot.w as i32,
-                            slot.h as i32,
-                            slot.bgra.as_ptr(),
-                            &bmi,
-                            DIB_RGB_COLORS,
-                            SRCCOPY,
-                        );
-                        true
-                    } else {
-                        false
+                // O(1) lock-free-paint handoff: swap only when a newer frame arrived, then drop the
+                // mutex immediately BEFORE running GDI StretchDIBits/BitBlt so `rx_thread` never stalls.
+                if let Ok(mut slot) = data.shared.frame.lock() {
+                    if slot.seq != data.paint_seq
+                        && slot.w > 0
+                        && slot.h > 0
+                        && slot.bgra.len() >= (slot.w as usize) * (slot.h as usize) * 4
+                    {
+                        std::mem::swap(&mut data.paint_bgra, &mut slot.bgra);
+                        data.paint_w = slot.w;
+                        data.paint_h = slot.h;
+                        data.paint_seq = slot.seq;
                     }
+                }
+
+                let painted = if data.paint_w > 0
+                    && data.paint_h > 0
+                    && data.paint_bgra.len() >= (data.paint_w as usize) * (data.paint_h as usize) * 4
+                {
+                    let (dx, dy, dw, dh) = aspect_fit_rect(cw, ch, data.paint_w, data.paint_h);
+                    // Paint dark letterbox bars offscreen so the window only sees the atomic BitBlt.
+                    if dx > 0 {
+                        let left_bar = Rect { left: 0, top: 0, right: dx, bottom: ch };
+                        let right_bar = Rect { left: dx + dw, top: 0, right: cw, bottom: ch };
+                        FillRect(target_dc, &left_bar, data.bg_brush);
+                        FillRect(target_dc, &right_bar, data.bg_brush);
+                    }
+                    if dy > 0 {
+                        let top_bar = Rect { left: 0, top: 0, right: cw, bottom: dy };
+                        let bot_bar = Rect { left: 0, top: dy + dh, right: cw, bottom: ch };
+                        FillRect(target_dc, &top_bar, data.bg_brush);
+                        FillRect(target_dc, &bot_bar, data.bg_brush);
+                    }
+                    let bmi = BitmapInfo {
+                        bmi_header: BitmapInfoHeader {
+                            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                            bi_width: data.paint_w as i32,
+                            // Negative height => top-down DIB matching simfb BGRA row order.
+                            bi_height: -(data.paint_h as i32),
+                            bi_planes: 1,
+                            bi_bit_count: 32,
+                            bi_compression: BI_RGB,
+                            bi_size_image: 0,
+                            bi_x_pels_per_meter: 0,
+                            bi_y_pels_per_meter: 0,
+                            bi_clr_used: 0,
+                            bi_clr_important: 0,
+                        },
+                        bmi_colors: [0],
+                    };
+                    if dw == data.paint_w as i32 && dh == data.paint_h as i32 {
+                        SetStretchBltMode(target_dc, COLORONCOLOR);
+                    } else {
+                        SetStretchBltMode(target_dc, HALFTONE);
+                        SetBrushOrgEx(target_dc, 0, 0, std::ptr::null_mut());
+                    }
+                    StretchDIBits(
+                        target_dc,
+                        dx,
+                        dy,
+                        dw,
+                        dh,
+                        0,
+                        0,
+                        data.paint_w as i32,
+                        data.paint_h as i32,
+                        data.paint_bgra.as_ptr(),
+                        &bmi,
+                        DIB_RGB_COLORS,
+                        SRCCOPY,
+                    );
+                    true
                 } else {
                     false
                 };
@@ -547,14 +656,17 @@ unsafe extern "system" fn wnd_proc(
                 let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 let mut rc = Rect::default();
                 GetClientRect(hwnd, &mut rc);
-                let (fw, fh) = data
-                    .shared
-                    .frame
-                    .lock()
-                    .map(|s| (s.w, s.h))
-                    .unwrap_or((393, 852));
+                let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
+                    (data.paint_w, data.paint_h)
+                } else {
+                    data.shared
+                        .frame
+                        .lock()
+                        .map(|s| (s.w, s.h))
+                        .unwrap_or((393, 852))
+                };
                 let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
-                data.shared.send_hid(&format!("touch move {nx:.5} {ny:.5}"));
+                data.shared.send_touch_move(nx, ny);
             }
             0
         }
@@ -612,12 +724,23 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_KEYDOWN => {
             let vk = wparam as u32;
+            let ctrl_down = GetKeyState(0x11) < 0; // VK_CONTROL
+            let shift_down = GetKeyState(0x10) < 0; // VK_SHIFT
             match vk {
                 0x70 => data.shared.send_hid("press home"),     // F1
                 0x71 => data.shared.send_hid("press lock"),     // F2
                 0x72 => data.shared.send_hid("rotate left"),    // F3
                 0x73 => data.shared.send_hid("rotate right"),   // F4
                 0x74 => data.shared.send_hid("shake"),          // F5
+                0x75 => data.shared.send_hid("softkb"),         // F6 (Toggle Software Keyboard)
+                0x4B if ctrl_down => {
+                    data.suppress_k_keyup = true;
+                    if shift_down {
+                        data.shared.send_hid("hwkb toggle");    // Ctrl+Shift+K (Toggle Hardware Keyboard)
+                    } else {
+                        data.shared.send_hid("softkb");         // Ctrl+K (Toggle Software Keyboard)
+                    }
+                }
                 _ => {
                     if let Some(usage) = vk_to_hid_usage(vk) {
                         data.shared.send_hid(&format!("key down {usage}"));
@@ -628,6 +751,10 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_KEYUP => {
             let vk = wparam as u32;
+            if vk == 0x4B && data.suppress_k_keyup {
+                data.suppress_k_keyup = false;
+                return 0;
+            }
             if let Some(usage) = vk_to_hid_usage(vk) {
                 data.shared.send_hid(&format!("key up {usage}"));
             }
@@ -776,6 +903,8 @@ pub fn run_view(args: &[String]) -> Result<i32> {
                 println!("  F2                Lock / Power button");
                 println!("  F3 / F4           Rotate Left / Right");
                 println!("  F5                Shake gesture");
+                println!("  F6 / Ctrl+K       Toggle iOS on-screen software keyboard");
+                println!("  Ctrl+Shift+K      Toggle hardware keyboard attachment");
                 println!("  Keyboard          Direct hardware keyboard HID input");
                 return Ok(0);
             }
@@ -884,9 +1013,12 @@ pub fn run_view(args: &[String]) -> Result<i32> {
             return Err(e);
         }
     };
-    let tx_stream = rx_stream
+    let mut tx_stream = rx_stream
         .try_clone()
         .context("cloning raw-stream TCP socket for HID")?;
+    let shutdown_stream = rx_stream
+        .try_clone()
+        .context("cloning raw-stream TCP socket for shutdown")?;
 
     let transport_label = if connected_addr.ip().is_loopback() {
         "loopback TCP".to_string()
@@ -896,10 +1028,12 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     let title_prefix = custom_title
         .unwrap_or_else(|| format!("DarwinKit — {} ({})", offer.device, offer.model));
 
+    let hid_queue = Arc::new(HidQueue::new());
     let shared = Arc::new(SharedViewer {
         frame: Mutex::new(FrameSlot {
             w: offer.width,
             h: offer.height,
+            seq: 0,
             bgra: Vec::new(),
         }),
         metrics: Mutex::new(BenchMetrics {
@@ -912,11 +1046,28 @@ pub fn run_view(args: &[String]) -> Result<i32> {
         frames_painted: AtomicU64::new(0),
         hwnd: AtomicIsize::new(0),
         stop: AtomicBool::new(false),
-        hid_tx: Mutex::new(Some(tx_stream)),
+        hid_queue: Arc::clone(&hid_queue),
+        hid_shutdown: Mutex::new(Some(shutdown_stream)),
         title_prefix: title_prefix.clone(),
         transport_label: transport_label.clone(),
         fps_last_count: AtomicU64::new(0),
         fps_last_tick: Mutex::new(Instant::now()),
+    });
+
+    // Dedicated off-UI-thread HID sender: drains discrete events immediately and paces coalesced
+    // `touch move` events to <= 120 Hz using a single write per command.
+    let tx_queue = Arc::clone(&hid_queue);
+    let tx_thread = std::thread::spawn(move || {
+        let mut last_move = Instant::now() - HID_MOVE_MIN_INTERVAL;
+        let mut line_buf = String::with_capacity(96);
+        while let Some(cmd) = tx_queue.pop_next(&mut last_move, HID_MOVE_MIN_INTERVAL) {
+            line_buf.clear();
+            line_buf.push_str(&cmd);
+            line_buf.push('\n');
+            if tx_stream.write_all(line_buf.as_bytes()).is_err() {
+                break;
+            }
+        }
     });
 
     // Dedicated TCP receiver thread: zero-allocation double-buffered swap into SharedViewer.
@@ -951,6 +1102,7 @@ pub fn run_view(args: &[String]) -> Result<i32> {
             if let Ok(mut slot) = rx_shared.frame.lock() {
                 slot.w = w;
                 slot.h = h;
+                slot.seq = slot.seq.wrapping_add(1);
                 std::mem::swap(&mut slot.bgra, &mut recv_buf);
             }
             rx_shared.frames_rx.fetch_add(1, Ordering::Relaxed);
@@ -984,9 +1136,10 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     let bench_start = Instant::now();
     let win_res = run_win32_window(Arc::clone(&shared), offer.width, offer.height, scale, bench_secs);
 
-    // Tear down TCP + WSL child cleanly so zero orphan processes remain.
+    // Tear down TCP + HID sender + WSL child cleanly so zero orphan processes remain.
     shared.stop.store(true, Ordering::Release);
-    if let Ok(mut g) = shared.hid_tx.lock() {
+    shared.hid_queue.close();
+    if let Ok(mut g) = shared.hid_shutdown.lock() {
         if let Some(s) = g.take() {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
@@ -994,6 +1147,7 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     drop(_child_stdin);
     let _ = child.kill();
     let _ = child.wait();
+    let _ = tx_thread.join();
     let _ = rx_thread.join();
 
     win_res?;
@@ -1139,7 +1293,12 @@ fn run_win32_window(
             mem_old_bmp: 0,
             mem_w: 0,
             mem_h: 0,
+            paint_w: 0,
+            paint_h: 0,
+            paint_seq: 0,
+            paint_bgra: Vec::new(),
             dragging: false,
+            suppress_k_keyup: false,
             bench_active: bench_secs.is_some(),
         }));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, wnd_data as isize);
@@ -1216,5 +1375,33 @@ mod tests {
         assert_eq!(vk_to_hid_usage(0x08), Some(0x2A)); // Backspace
         assert_eq!(vk_to_hid_usage(0x20), Some(0x2C)); // Space
         assert_eq!(vk_to_hid_usage(0x25), Some(0x50)); // Left arrow
+    }
+
+    #[test]
+    fn hid_queue_coalesces_moves_and_preserves_down_up_boundaries() {
+        let q = HidQueue::new();
+        q.push_event("touch down 0.10000 0.20000".to_string());
+        for i in 0..50 {
+            q.push_move(0.1 + (i as f32) * 0.01, 0.2 + (i as f32) * 0.01);
+        }
+        let mut last_move = Instant::now() - Duration::from_secs(1);
+        assert_eq!(
+            q.pop_next(&mut last_move, Duration::from_millis(8)).as_deref(),
+            Some("touch down 0.10000 0.20000")
+        );
+        // All 50 rapid moves coalesce to the final position (0.59, 0.69).
+        assert_eq!(
+            q.pop_next(&mut last_move, Duration::from_millis(8)).as_deref(),
+            Some("touch move 0.59000 0.69000")
+        );
+        // `touch up` clears any pending intermediate move and emits immediately.
+        q.push_move(0.70, 0.80);
+        q.push_event("touch up 0.75000 0.85000".to_string());
+        q.close();
+        assert_eq!(
+            q.pop_next(&mut last_move, Duration::from_millis(8)).as_deref(),
+            Some("touch up 0.75000 0.85000")
+        );
+        assert_eq!(q.pop_next(&mut last_move, Duration::from_millis(8)), None);
     }
 }

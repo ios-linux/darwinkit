@@ -225,6 +225,18 @@ pub fn create(model: &str, os: Option<&str>, name: Option<&str>, log: &mut dyn s
         .set("X86SIM_STATE", state)
         .set("X86SIM_JOBLOG", "1");
     crate::mksimdevice::make(&dev, &[], &env)?;
+    // Default new iOS/iPadOS devices to disconnected hardware keyboard so tapping text fields
+    // immediately opens the on-screen iOS software keyboard while host keyboard input still works
+    // (toggleable live anytime via `x86sim keyboard hardware on|off` or `F6`/`Ctrl+Shift+K`).
+    if m.platform == "ios" {
+        let hwkb = dev.join("data/hwkeyboard");
+        if !hwkb.exists() {
+            if let Some(parent) = hwkb.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&hwkb, "disconnected\n");
+        }
+    }
     Ok(dev)
 }
 

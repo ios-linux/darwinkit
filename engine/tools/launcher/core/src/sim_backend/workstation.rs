@@ -399,7 +399,7 @@ fn probe_aot_cache_status(distro: &str) -> (String, Option<String>) {
             "status",
             "--json",
         ],
-        std::time::Duration::from_secs(10),
+        std::time::Duration::from_secs(25),
     ) else {
         return ("unknown".to_string(), None);
     };
@@ -412,19 +412,28 @@ fn probe_aot_cache_status(distro: &str) -> (String, Option<String>) {
     let image = v.get("image").and_then(|x| x.as_str()).unwrap_or("");
     let present = v.get("image_present").and_then(|x| x.as_bool()).unwrap_or(false);
     let current = v.get("image_current").and_then(|x| x.as_bool()).unwrap_or(false);
+    let mb = v.get("image_mb").and_then(|x| x.as_u64()).unwrap_or(0);
+    let stale = v.get("stale").and_then(|x| x.as_u64()).unwrap_or(0);
+    let missing = v.get("missing").and_then(|x| x.as_u64()).unwrap_or(0);
+    let room_low = v.get("room_low").and_then(|x| x.as_bool()).unwrap_or(false);
     if let Some(mismatch) = v.get("translator_mismatch").and_then(|x| x.as_str()) {
         return ("mismatch".to_string(), Some(mismatch.to_string()));
     }
     if current {
-        let mb = v.get("image_mb").and_then(|x| x.as_u64()).unwrap_or(0);
-        let detail = if mb > 0 {
+        let mut detail = if mb > 0 {
             format!("{image} ({mb} MB)")
         } else {
             image.to_string()
         };
+        if room_low {
+            detail.push_str(" [room_low]");
+        }
         ("current".to_string(), Some(detail))
     } else if present {
-        ("stale".to_string(), Some(format!("{image} (present, not current)")))
+        (
+            "stale".to_string(),
+            Some(format!("{image} ({mb} MB, {stale} stale, {missing} missing)")),
+        )
     } else {
         ("missing".to_string(), Some(format!("{image} (missing)")))
     }

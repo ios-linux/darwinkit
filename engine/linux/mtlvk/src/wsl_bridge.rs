@@ -481,9 +481,11 @@ fn collect_local_ipv4_candidates_once() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
 }
 
 fn collect_local_ipv4_candidates() -> Vec<Ipv4Addr> {
-    // On a cold WSL2 boot, `eth0` can take a few hundred milliseconds to receive its Hyper-V IPv4.
-    // Poll briefly (up to 600 ms) so the offer includes `eth0` instead of falling back to stdio.
-    let wait_deadline = Instant::now() + Duration::from_millis(600);
+    // On a cold WSL2 VM boot, Hyper-V HNS / `hv_netvsc` frequently takes 1.0–2.5 s to assign
+    // `eth0`'s 172.x IPv4 address. Poll up to 3,000 ms (exiting on the first 50 ms tick once
+    // `eth0` is up — zero overhead on warm boots) so the offer carries `eth0` instead of forcing
+    // Windows onto 127.0.0.1 (`wslrelay`), which can stall under >3 MB bursts.
+    let wait_deadline = Instant::now() + Duration::from_millis(3_000);
     let (mut eth0, mut other_priv) = collect_local_ipv4_candidates_once();
     while eth0.is_empty() && Instant::now() < wait_deadline {
         std::thread::sleep(Duration::from_millis(50));
