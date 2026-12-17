@@ -2988,15 +2988,16 @@ mod tests {
         });
         let cfg = Config { budget_mb: 1600, scope: "hot".into(), ..Config::default() };
         allocate(&mut chunks, &cfg);
-        let exe = chunks.last().unwrap();
+        let exe = chunks.iter().find(|c| c.key == "exe").unwrap();
         // Main executable is prioritized BEFORE the 5 huge embedded frameworks (which total > APP_STATIC_TOTAL_CAP).
         assert!(exe.want >= 48 * mb, "main exe should get full right-sized static allocation: {}", exe.want);
         assert!(exe.want <= APP_STATIC_CHUNK_CAP);
         // Total static delta granted across all 6 App chunks (subtracting exe's hot baseline) equals APP_STATIC_TOTAL_CAP.
         let hot_baseline = (16 * mb + (16 * mb) / 8 + (64 << 10)).div_ceil(SLOT_ALIGN) * SLOT_ALIGN;
-        let total_delta: u64 = chunks[..5].iter().map(|c| c.want).sum::<u64>() + exe.want.saturating_sub(hot_baseline);
+        let fw_sum: u64 = chunks.iter().filter(|c| c.key != "exe").map(|c| c.want).sum();
+        let total_delta = fw_sum + exe.want.saturating_sub(hot_baseline);
         assert_eq!(total_delta, APP_STATIC_TOTAL_CAP);
-        for fw in &chunks[..5] {
+        for fw in chunks.iter().filter(|c| c.key != "exe") {
             assert!(fw.want <= APP_STATIC_CHUNK_CAP);
         }
     }
