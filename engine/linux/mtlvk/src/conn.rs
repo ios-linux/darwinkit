@@ -64,6 +64,30 @@ fn cps_write_mask_cache() -> &'static Mutex<HashMap<metal2vulkan::cache::Pipelin
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn cps_write_mask_cache_get_or_insert<K, F>(
+    cache_mutex: &Mutex<HashMap<K, PipeBufWriteMask>>,
+    key: K,
+    compute: F,
+) -> PipeBufWriteMask
+where
+    K: Eq + std::hash::Hash,
+    F: FnOnce() -> PipeBufWriteMask,
+{
+    // Drop the guard before computing so `compute()` runs unlocked and never self-deadlocks
+    // when re-locking to insert (Rust `if let` holds scrutinee temporaries across `else`).
+    let cached = cache_mutex.lock().unwrap().get(&key).copied();
+    if let Some(hit) = cached {
+        return hit;
+    }
+    let computed = compute();
+    let mut cache = cache_mutex.lock().unwrap();
+    if cache.len() >= CPS_WRITE_MASK_CACHE_CAP {
+        cache.clear();
+    }
+    cache.insert(key, computed);
+    computed
+}
+
 enum PrecompileJob {
     Render(RenderPipelineState),
     Compute(ComputePipelineState),
@@ -7874,20 +7898,12 @@ impl State {
         let t0 = std::time::Instant::now();
         let p = self.device.new_compute_pipeline_state(&desc, sampler_ids).map_err(err("new_compute_pipeline_state"))?;
         let cps_key = self.device.translator().compute_pipeline_key(&desc);
-        let mask = if let Some(&cached) = cps_write_mask_cache().lock().unwrap().get(&cps_key) {
-            cached
-        } else {
-            let computed = match self.device.translator().compile_compute_pipeline(&desc, &Budget::default()) {
+        let mask = cps_write_mask_cache_get_or_insert(cps_write_mask_cache(), cps_key, || {
+            match self.device.translator().compile_compute_pipeline(&desc, &Budget::default()) {
                 Ok(cp) => pipeline_buf_write_masks_from_interface(&cp.interface),
                 Err(_) => PipeBufWriteMask::FAIL_CLOSED,
-            };
-            let mut cache = cps_write_mask_cache().lock().unwrap();
-            if cache.len() >= CPS_WRITE_MASK_CACHE_CAP {
-                cache.clear();
             }
-            cache.insert(cps_key, computed);
-            computed
-        };
+        });
         enqueue_pipeline_precompile(PrecompileJob::Compute(p.clone()));
         let r = (p.thread_execution_width(), p.max_total_threads_per_threadgroup(), p.static_threadgroup_memory_length(), mask);
         if self.log {
@@ -17570,5 +17586,34 @@ mod tests {
         assert!(access.reads.contains(&0x505) && access.writes.contains(&0x505));
         assert!(access.reads.contains(&0x506) && access.writes.contains(&0x506));
         assert!(access.reads.contains(&0x507) && access.writes.contains(&0x507));
+    }
+
+    #[test]
+    fn cps_write_mask_cache_miss_and_hit_do_not_deadlock() {
+        let cache = Mutex::new(HashMap::<u64, PipeBufWriteMask>::new());
+        let expected = PipeBufWriteMask {
+            vtx: 0,
+            frag: 0,
+            cs: 1u32 << 2,
+            writes_unbound: false,
+        };
+        let mut calls = 0usize;
+        // Cold miss: must drop lookup guard before calling compute and re-locking to insert.
+        let first = cps_write_mask_cache_get_or_insert(&cache, 42u64, || {
+            calls += 1;
+            // Prove the mutex is NOT held during compute() (try_lock succeeds).
+            assert!(cache.try_lock().is_ok(), "mutex must not be held while compiling CPS");
+            expected
+        });
+        assert_eq!(first, expected);
+        assert_eq!(calls, 1);
+
+        // Warm hit: returns cached mask without invoking compute() again.
+        let second = cps_write_mask_cache_get_or_insert(&cache, 42u64, || {
+            calls += 1;
+            PipeBufWriteMask::FAIL_CLOSED
+        });
+        assert_eq!(second, expected);
+        assert_eq!(calls, 1);
     }
 }
