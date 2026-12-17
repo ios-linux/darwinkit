@@ -31,7 +31,7 @@ For the full module path dispatch the same workflow with full_module=true. It ch
 | ios_simulator_arm64 | iosSimulatorArm64 | iPhoneSimulator 27.2 | arm64, platform 7 (iOS simulator) | link, Mach-O and x86sim runtime markers |
 | ios_x64 | iosX64 | iPhoneSimulator 27.2 | x86_64, platform 7 (iOS simulator) | link and Mach-O only: x86sim runs arm64 simulator binaries, so the Intel slice is not executed |
 
-Each Gradle or cinterop invocation enables exactly one destination, selected by XTOOL_KONAN_TARGET. Build multi-slice projects (for example iosX64 plus iosSimulatorArm64) as separate invocations, each in its own XTOOL_WORK with its own prepare.sh. Any other value is rejected by scripts/sdk.py before Gradle starts.
+Set `XTOOL_KONAN_TARGET` for a single destination (with `SDKROOT`), or `XTOOL_KONAN_TARGETS` (or comma-separated `XTOOL_KONAN_TARGET`, or `all_ios`) with per-platform `IPHONEOS_SDKROOT` and `IPHONESIMULATOR_SDKROOT` (or `XCODE_APP`) to enable multiple Apple targets — including custom Apple cinterops and full-matrix KMP Maven publishing — in a single Gradle invocation. Any unknown target or mixed-platform build with only a single `SDKROOT` is rejected by `scripts/sdk.py` before Gradle starts.
 
 ## Install and run on GitHub Actions
 

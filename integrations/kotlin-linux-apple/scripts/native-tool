@@ -2,35 +2,48 @@
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]]
 base=$(cd "$(dirname "$0")/.." && pwd)
-python3 "$base/scripts/sdk.py" "$SDKROOT" "$XTOOL_KONAN_TARGET" >/dev/null
-case "$XTOOL_KONAN_TARGET" in
-  ios_arm64) triple=arm64-apple-ios${IOS_MIN:-17.0} ;;
-  ios_simulator_arm64) triple=arm64-apple-ios${IOS_MIN:-17.0}-simulator ;;
-  ios_x64) triple=x86_64-apple-ios${IOS_MIN:-17.0}-simulator ;;
-  *) exit 2 ;;
-esac
 # The staged Xcode toolchain supplies the builtin headers paired with its SDK.
 export CLANG_RESOURCE_DIR="$APPLE_TOOLCHAIN/lib/swift/clang"
 test -r "$CLANG_RESOURCE_DIR/include/float.h"
-flags=(-target "$triple" -isysroot "$SDKROOT" -iframework "$SDKROOT/System/Library/Frameworks")
-if [[ -d "$SDKROOT/System/Library/SubFrameworks" ]]; then flags+=(-iframework "$SDKROOT/System/Library/SubFrameworks"); fi
 tool=$1
 shift
+
 case "$tool" in
- # Plain C libraries use the intrinsic headers shipped with the executing compiler.
- clang-c) exec "$LLVM_HOME/bin/clang" "${flags[@]}" "$@" ;;
- # ObjC SDK module maps reference the builtin modules from the staged Xcode.
- clang) exec "$LLVM_HOME/bin/clang" -resource-dir "$CLANG_RESOURCE_DIR" "${flags[@]}" "$@" ;;
- cinterop)
-   options=()
-   for flag in "${flags[@]}"; do options+=(-compiler-option "$flag"); done
-   exec "$XTOOL_WORK/kn/bin/cinterop" -target "$XTOOL_KONAN_TARGET" "${options[@]}" "$@" ;;
  gradle)
+   raw_targets=$(python3 "$base/scripts/sdk.py" --parse-targets)
+   mapfile -t targets <<< "$raw_targets"
+   (( ${#targets[@]} > 0 ))
+   for target in "${targets[@]}"; do
+     t_sdk=$(python3 "$base/scripts/sdk.py" --resolve-sdk "$target")
+     python3 "$base/scripts/sdk.py" "$t_sdk" "$target" >/dev/null
+   done
    wrapper=$1
    shift
    export PATH="$APPLE_TOOLCHAIN/bin:$PATH"
    exec "$wrapper" --no-daemon --no-configuration-cache --no-build-cache -I "$base/scripts/repos.init.gradle" \
      "-Pkotlin.native.home=$XTOOL_WORK/kn" "-Pkotlin.native.cacheKind=none" \
      "-Pkotlin.native.binary.enableDebugTransparentStepping=false" "$@" ;;
+ clang-c|clang|cinterop)
+   target=$(python3 "$base/scripts/sdk.py" --single-target "native-tool $tool")
+   t_sdk=$(XTOOL_KONAN_TARGETS="$target" XTOOL_KONAN_TARGET="$target" python3 "$base/scripts/sdk.py" --resolve-sdk "$target")
+   python3 "$base/scripts/sdk.py" "$t_sdk" "$target" >/dev/null
+   case "$target" in
+     ios_arm64) triple=arm64-apple-ios${IOS_MIN:-17.0} ;;
+     ios_simulator_arm64) triple=arm64-apple-ios${IOS_MIN:-17.0}-simulator ;;
+     ios_x64) triple=x86_64-apple-ios${IOS_MIN:-17.0}-simulator ;;
+     *) exit 2 ;;
+   esac
+   flags=(-target "$triple" -isysroot "$t_sdk" -iframework "$t_sdk/System/Library/Frameworks")
+   if [[ -d "$t_sdk/System/Library/SubFrameworks" ]]; then flags+=(-iframework "$t_sdk/System/Library/SubFrameworks"); fi
+   case "$tool" in
+     # Plain C libraries use the intrinsic headers shipped with the executing compiler.
+     clang-c) exec "$LLVM_HOME/bin/clang" "${flags[@]}" "$@" ;;
+     # ObjC SDK module maps reference the builtin modules from the staged Xcode.
+     clang) exec "$LLVM_HOME/bin/clang" -resource-dir "$CLANG_RESOURCE_DIR" "${flags[@]}" "$@" ;;
+     cinterop)
+       options=()
+       for flag in "${flags[@]}"; do options+=(-compiler-option "$flag"); done
+       exec "$XTOOL_WORK/kn/bin/cinterop" -target "$target" "${options[@]}" "$@" ;;
+   esac ;;
  *) exit 2 ;;
 esac

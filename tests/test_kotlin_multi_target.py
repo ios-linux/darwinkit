@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Unit & regression tests for Issue #60 (multi-target KMP Apple cinterop & publishing)."""
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tarfile
+import tempfile
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+KLA_ROOT = REPO_ROOT / "integrations/kotlin-linux-apple"
+sys.path.insert(0, str(KLA_ROOT / "scripts"))
+
+import native_tool  # noqa: E402
+import prepare  # noqa: E402
+import sdk  # noqa: E402
+
+
+def _make_fake_sdk(root: Path, canonical: str, version: str = "27.2", with_subframeworks: bool = True) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "SDKSettings.json").write_text(
+        json.dumps({"CanonicalName": canonical, "Version": version}),
+        encoding="utf-8",
+    )
+    (root / "System/Library/Frameworks").mkdir(parents=True, exist_ok=True)
+    if with_subframeworks:
+        (root / "System/Library/SubFrameworks").mkdir(parents=True, exist_ok=True)
+    return root
+
+
+def _make_fake_toolchain(root: Path) -> Path:
+    (root / "bin").mkdir(parents=True, exist_ok=True)
+    (root / "lib/swift/clang/include").mkdir(parents=True, exist_ok=True)
+    (root / "lib/swift/clang/include/float.h").write_text("/* float.h */\n", encoding="utf-8")
+    (root / "lib/swift/clang/include/stddef.h").write_text("/* stddef.h */\n", encoding="utf-8")
+    return root
+
+
+class TestSdkTargetParsingAndResolution(unittest.TestCase):
+    def test_parse_targets_single_multi_all_ios_and_precedence(self) -> None:
+        self.assertEqual(sdk.parse_targets(env={"XTOOL_KONAN_TARGET": "ios_arm64"}), ["ios_arm64"])
+        self.assertEqual(
+            sdk.parse_targets(env={"XTOOL_KONAN_TARGET": "ios_arm64, ios_simulator_arm64 , ios_arm64"}),
+            ["ios_arm64", "ios_simulator_arm64"],
+        )
+        self.assertEqual(
+            sdk.parse_targets(env={"XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64", "XTOOL_KONAN_TARGET": "ios_x64"}),
+            ["ios_arm64", "ios_simulator_arm64"],
+        )
+        self.assertEqual(
+            sdk.parse_targets(env={"XTOOL_KONAN_TARGETS": "all_ios"}),
+            ["ios_arm64", "ios_simulator_arm64", "ios_x64"],
+        )
+        self.assertEqual(
+            sdk.parse_targets(env={"XTOOL_KONAN_TARGETS": "  ", "XTOOL_KONAN_TARGET": "ios_x64"}),
+            ["ios_x64"],
+        )
+
+    def test_parse_targets_rejects_empty_and_unknown(self) -> None:
+        with self.assertRaises(ValueError):
+            sdk.parse_targets(env={})
+        with self.assertRaises(ValueError):
+            sdk.parse_targets(env={"XTOOL_KONAN_TARGET": " , "})
+        with self.assertRaises(ValueError):
+            sdk.parse_targets(env={"XTOOL_KONAN_TARGETS": "ios_arm64,macos_arm64"})
+
+    def test_resolve_sdk_per_platform_and_refuse_mixed_single_sdkroot(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            ios_sdk = _make_fake_sdk(base / "iPhoneOS27.2.sdk", "iphoneos27.2")
+            sim_sdk = _make_fake_sdk(base / "iPhoneSimulator27.2.sdk", "iphonesimulator27.2")
+
+            env_multi = {
+                "XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64",
+                "IPHONEOS_SDKROOT": str(ios_sdk),
+                "IPHONESIMULATOR_SDKROOT": str(sim_sdk),
+            }
+            self.assertEqual(
+                sdk.resolve_sdk_for_target("ios_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env_multi),
+                ios_sdk.resolve(),
+            )
+            self.assertEqual(
+                sdk.resolve_sdk_for_target("ios_simulator_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env_multi),
+                sim_sdk.resolve(),
+            )
+            self.assertEqual(sdk.validate_sdk(ios_sdk, "ios_arm64", env={}), "27.2")
+            self.assertEqual(sdk.validate_sdk(sim_sdk, "ios_simulator_arm64", env={}), "27.2")
+            with self.assertRaises(ValueError):
+                sdk.validate_sdk(sim_sdk, "ios_arm64", env={})
+            with self.assertRaises(ValueError):
+                sdk.validate_sdk(ios_sdk, "ios_simulator_arm64", env={})
+
+            # Mixed platforms with ONLY SDKROOT must fail loudly for BOTH platforms
+            env_mixed_only_sdkroot = {
+                "XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64",
+                "SDKROOT": str(ios_sdk),
+            }
+            with self.assertRaises(ValueError):
+                sdk.resolve_sdk_for_target("ios_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env_mixed_only_sdkroot)
+            with self.assertRaises(ValueError):
+                sdk.resolve_sdk_for_target("ios_simulator_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env_mixed_only_sdkroot)
+
+            # Single-platform multi-target (ios_simulator_arm64 + ios_x64) CAN share SDKROOT
+            env_sim_pair = {
+                "XTOOL_KONAN_TARGETS": "ios_simulator_arm64,ios_x64",
+                "SDKROOT": str(sim_sdk),
+            }
+            self.assertEqual(
+                sdk.resolve_sdk_for_target("ios_simulator_arm64", ["ios_simulator_arm64", "ios_x64"], env=env_sim_pair),
+                sim_sdk.resolve(),
+            )
+            self.assertEqual(
+                sdk.resolve_sdk_for_target("ios_x64", ["ios_simulator_arm64", "ios_x64"], env=env_sim_pair),
+                sim_sdk.resolve(),
+            )
+
+            # Windows Swift Export: XTOOL_APPLE_SDKROOT overrides Windows SDKROOT
+            win_sdk = base / "Windows.sdk"
+            win_sdk.mkdir()
+            env_win_se = {
+                "XTOOL_KONAN_TARGET": "ios_simulator_arm64",
+                "SDKROOT": str(win_sdk),
+                "XTOOL_APPLE_SDKROOT": str(sim_sdk),
+            }
+            self.assertEqual(
+                sdk.resolve_sdk_for_target("ios_simulator_arm64", ["ios_simulator_arm64"], env=env_win_se),
+                sim_sdk.resolve(),
+            )
+
+    def test_resolve_sdk_xcode_app_autodiscovery(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            xcode = Path(td) / "Xcode.app"
+            # Verify numeric version comparison (18.0 > 9.0, 27.2 > 18.0) rather than lexicographic
+            _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS9.0.sdk", "iphoneos9.0", "9.0")
+            _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk", "iphoneos18.0", "18.0")
+            ios_new = _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.2.sdk", "iphoneos27.2", "27.2")
+            sim_unver = _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk", "iphonesimulator27.2", "27.2")
+            env = {
+                "XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64",
+                "XCODE_APP": str(xcode),
+            }
+            self.assertEqual(sdk.resolve_sdk_for_target("ios_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env), ios_new.resolve())
+            self.assertEqual(sdk.resolve_sdk_for_target("ios_simulator_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env), sim_unver.resolve())
+
+    def test_resolve_single_target_precedence_and_narrowing(self) -> None:
+        # Single-target XTOOL_KONAN_TARGETS wins over a stale leftover XTOOL_KONAN_TARGET
+        self.assertEqual(
+            sdk.resolve_single_target("clang", env={"XTOOL_KONAN_TARGETS": "ios_arm64", "XTOOL_KONAN_TARGET": "ios_x64"}),
+            "ios_arm64",
+        )
+        # Multi-target XTOOL_KONAN_TARGETS allows trimming/narrowing with XTOOL_KONAN_TARGET inside the set
+        self.assertEqual(
+            sdk.resolve_single_target(
+                "clang",
+                env={"XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64", "XTOOL_KONAN_TARGET": " ios_arm64 "},
+            ),
+            "ios_arm64",
+        )
+        # Narrowing to a target OUTSIDE XTOOL_KONAN_TARGETS must fail loudly
+        with self.assertRaises(ValueError):
+            sdk.resolve_single_target(
+                "cinterop",
+                env={"XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64", "XTOOL_KONAN_TARGET": "ios_x64"},
+            )
+        # Whitespace-only XTOOL_KONAN_TARGET with multi-target XTOOL_KONAN_TARGETS must fail loudly
+        with self.assertRaises(ValueError):
+            sdk.resolve_single_target(
+                "cinterop",
+                env={"XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64", "XTOOL_KONAN_TARGET": "   "},
+            )
+
+
+class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
+    def test_overlay_darwin_targets_from_tar_and_konan_properties(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            tar_path = base / "kotlin-native-prebuilt-macos-aarch64-2.4.20.tar.gz"
+            with tarfile.open(tar_path, "w:gz") as tf:
+                for rel in (
+                    "kn/konan/targets/ios_arm64/included/a.txt",
+                    "kn/klib/platform/ios_arm64/Foundation/manifest",
+                    "kn/klib/common/stdlib/default/targets/ios_arm64/included/b.txt",
+                    "kn/konan/targets/ios_simulator_arm64/included/a.txt",
+                    "kn/klib/platform/ios_simulator_arm64/UIKit/manifest",
+                    "kn/klib/common/stdlib/default/targets/ios_simulator_arm64/included/b.txt",
+                    "kn/konan/targets/macos_arm64/should_not_extract.txt",
+                ):
+                    data = f"payload:{rel}".encode("utf-8")
+                    info = tarfile.TarInfo(name=rel)
+                    info.size = len(data)
+                    tf.addfile(info, io.BytesIO(data))
+
+            dest_kn = base / "kn"
+            dest_kn.mkdir()
+            prepare.overlay_darwin_targets_from_tar(tar_path, dest_kn, ["ios_arm64", "ios_simulator_arm64"])
+            self.assertTrue((dest_kn / "konan/targets/ios_arm64/included/a.txt").is_file())
+            self.assertTrue((dest_kn / "klib/platform/ios_simulator_arm64/UIKit/manifest").is_file())
+            self.assertFalse((dest_kn / "konan/targets/macos_arm64/should_not_extract.txt").exists())
+
+            # Backwards-compatible single-target wrapper still works
+            dest_single = base / "kn_single"
+            dest_single.mkdir()
+            prepare.overlay_darwin_target_from_tar(tar_path, dest_single, "ios_arm64")
+            self.assertTrue((dest_single / "klib/platform/ios_arm64/Foundation/manifest").is_file())
+            self.assertFalse((dest_single / "klib/platform/ios_simulator_arm64/UIKit/manifest").exists())
+
+            # konan.properties writes additionalToolsDir once and per-target blocks for each target
+            ios_sdk = base / "iPhoneOS27.2.sdk"
+            sim_sdk = base / "iPhoneSimulator27.2.sdk"
+            tc = base / "apple-tc"
+            for d in (ios_sdk, sim_sdk, tc):
+                d.mkdir()
+            props = prepare.build_konan_properties_addition(
+                host_key="linux_x64",
+                apple_tc=tc,
+                targets=["ios_arm64", "ios_simulator_arm64"],
+                sdk_roots={"ios_arm64": ios_sdk, "ios_simulator_arm64": sim_sdk},
+                sdk_versions={"ios_arm64": "27.2", "ios_simulator_arm64": "27.2"},
+                ios_min="17.0",
+            )
+            self.assertEqual(props.count("additionalToolsDir.linux_x64="), 1)
+            self.assertIn(f"targetSysRoot.ios_arm64={prepare.prop_path(ios_sdk)}", props)
+            self.assertIn(f"targetSysRoot.ios_simulator_arm64={prepare.prop_path(sim_sdk)}", props)
+            self.assertIn("targetToolchain.linux_x64-ios_arm64=", props)
+            self.assertIn("targetToolchain.linux_x64-ios_simulator_arm64=", props)
+            self.assertNotIn("\\", props)
+
+    def test_native_tool_multi_target_gradle_and_single_target_clang(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            ios_sdk = _make_fake_sdk(base / "iPhoneOS27.2.sdk", "iphoneos27.2")
+            sim_sdk = _make_fake_sdk(base / "iPhoneSimulator27.2.sdk", "iphonesimulator27.2")
+            tc = _make_fake_toolchain(base / "apple-tc")
+            llvm = base / "llvm"
+            (llvm / "bin").mkdir(parents=True)
+            work = base / "work"
+            work.mkdir()
+
+            base_env = {
+                "XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64",
+                "IPHONEOS_SDKROOT": str(ios_sdk),
+                "IPHONESIMULATOR_SDKROOT": str(sim_sdk),
+                "APPLE_TOOLCHAIN": str(tc),
+                "LLVM_HOME": str(llvm),
+                "XTOOL_WORK": str(work),
+                "PATH": os.environ.get("PATH", ""),
+            }
+
+            # gradle accepts multi-target with NO SDKROOT set and respects is_win PATH separator
+            cmd, out_env = native_tool.build_command(
+                ["native_tool.py", "gradle", "./gradlew", "stageVerificationPublications"],
+                env=base_env,
+                is_win=False,
+            )
+            self.assertEqual(cmd[0], "./gradlew")
+            self.assertIn("stageVerificationPublications", cmd)
+            self.assertIn("CLANG_RESOURCE_DIR", out_env)
+            self.assertTrue(out_env["PATH"].startswith(f"{tc.resolve() / 'bin'}:"))
+
+            _, out_env_win = native_tool.build_command(
+                ["native_tool.py", "gradle", "gradlew.bat", "stageVerificationPublications"],
+                env=base_env,
+                is_win=True,
+            )
+            self.assertTrue(out_env_win["PATH"].startswith(f"{tc.resolve() / 'bin'};"))
+
+            # clang/cinterop rejects ambiguous multi-target when XTOOL_KONAN_TARGET is not narrowed
+            with self.assertRaises(ValueError):
+                native_tool.build_command(["native_tool.py", "clang", "-c", "foo.m"], env=base_env, is_win=False)
+
+            # clang succeeds when XTOOL_KONAN_TARGET narrows to a single target even if XTOOL_KONAN_TARGETS is multi
+            narrow_env = dict(base_env, XTOOL_KONAN_TARGET="ios_arm64")
+            cmd_c, _ = native_tool.build_command(["native_tool.py", "clang", "-c", "foo.m"], env=narrow_env, is_win=False)
+            self.assertIn("arm64-apple-ios17.0", cmd_c)
+            self.assertIn(str(ios_sdk.resolve()), cmd_c)
+
+            narrow_sim = dict(base_env, XTOOL_KONAN_TARGET="ios_simulator_arm64")
+            cmd_s, _ = native_tool.build_command(["native_tool.py", "cinterop", "-def", "a.def"], env=narrow_sim, is_win=False)
+            self.assertIn("ios_simulator_arm64", cmd_s)
+            self.assertIn(str(sim_sdk.resolve()), cmd_s)
+
+
+class TestKotlinPatchHunkCounts(unittest.TestCase):
+    def test_all_patch_hunk_headers_match_actual_line_counts(self) -> None:
+        hunk_re = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+        patches = sorted(KLA_ROOT.glob("*.patch"))
+        self.assertGreaterEqual(len(patches), 6)
+        for patch_path in patches:
+            lines = patch_path.read_text(encoding="utf-8").splitlines()
+            i = 0
+            hunks = 0
+            file_delta = 0
+            while i < len(lines):
+                if lines[i].startswith("--- "):
+                    file_delta = 0
+                    i += 1
+                    continue
+                m = hunk_re.match(lines[i])
+                if not m:
+                    i += 1
+                    continue
+                hunks += 1
+                old_start = int(m.group(1))
+                exp_old = int(m.group(2)) if m.group(2) is not None else 1
+                new_start = int(m.group(3))
+                exp_new = int(m.group(4)) if m.group(4) is not None else 1
+                self.assertEqual(
+                    new_start,
+                    old_start + file_delta,
+                    f"{patch_path.name} hunk #{hunks} cumulative +new_start offset mismatch",
+                )
+                got_old = 0
+                got_new = 0
+                i += 1
+                while i < len(lines) and not lines[i].startswith(("@@ ", "--- ", "+++ ")):
+                    ln = lines[i]
+                    if ln.startswith("-"):
+                        got_old += 1
+                    elif ln.startswith("+"):
+                        got_new += 1
+                    elif ln.startswith(" ") or ln == "":
+                        got_old += 1
+                        got_new += 1
+                    i += 1
+                self.assertEqual(
+                    (got_old, got_new),
+                    (exp_old, exp_new),
+                    f"{patch_path.name} hunk #{hunks} count mismatch",
+                )
+                file_delta += got_new - got_old
+            self.assertGreater(hunks, 0, f"{patch_path.name} contained no hunks")
+
+
+if __name__ == "__main__":
+    unittest.main()

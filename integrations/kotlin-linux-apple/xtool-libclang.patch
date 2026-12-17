@@ -1,19 +1,22 @@
 --- a/native/utils/src/org/jetbrains/kotlin/konan/target/ClangArgs.kt
 +++ b/native/utils/src/org/jetbrains/kotlin/konan/target/ClangArgs.kt
-@@ -72,2 +72,6 @@
+@@ -72,2 +72,9 @@
      private val binDir = "$absoluteTargetToolchain/bin"
 +    private val xtoolResource = if (!forJni && configurables is AppleConfigurables &&
-+            (HostManager.host == KonanTarget.LINUX_X64 || HostManager.host == KonanTarget.MINGW_X64) && target.name == System.getenv("XTOOL_KONAN_TARGET"))
++            (HostManager.host == KonanTarget.LINUX_X64 || HostManager.host == KonanTarget.MINGW_X64) &&
++            (target == KonanTarget.IOS_ARM64 || target == KonanTarget.IOS_SIMULATOR_ARM64 || target == KonanTarget.IOS_X64) &&
++            (System.getenv("XTOOL_KONAN_TARGETS")?.takeIf { it.isNotBlank() } ?: System.getenv("XTOOL_KONAN_TARGET"))
++                ?.split(',')?.any { val t = it.trim(); t == target.name || t == "all_ios" } == true)
 +        "$absoluteTargetToolchain/lib/swift/clang" else null
 +
      // TODO: Use buildList
-@@ -87,2 +91,3 @@
+@@ -87,2 +94,3 @@
          }
 +        xtoolResource?.let { add(listOf("-resource-dir", it, "-isystem", "$it/include")) }
          add(listOf("-fno-stack-protector"))
-@@ -203,4 +208,4 @@
+@@ -203,4 +211,4 @@
              // TODO: Revise after update to LLVM 10.
 -            listOf("-isystem", "$absoluteLlvmHome/lib/clang/${configurables.llvmVersion}/include")
 +            if (xtoolResource != null) emptyList() else listOf("-isystem", "$absoluteLlvmHome/lib/clang/${configurables.llvmVersion}/include")
-
+ 
      /**

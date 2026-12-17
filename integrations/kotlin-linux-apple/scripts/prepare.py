@@ -12,10 +12,12 @@ import time
 import urllib.request
 import zipfile
 
-# Reuse pure-Python Maven downloader from patch-compiler/compile.py
+# Reuse pure-Python Maven downloader from patch-compiler/compile.py and target/SDK helpers from sdk.py
 _BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BASE / "patch-compiler"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compile import fetch_maven  # noqa: E402
+import sdk as sdk_mod  # noqa: E402
 
 
 def sha256_file(path: Path) -> str:
@@ -129,22 +131,33 @@ def extract_host_archive(archive: Path, dest_kn: Path) -> None:
     shutil.rmtree(_win_long_path(extract_tmp), ignore_errors=True)
 
 
-def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str) -> None:
-    """Selectively extract only the 3 target subtrees from macos-aarch64 tar.gz into kn/."""
-    wanted_prefixes = (
-        f"konan/targets/{target}/",
-        f"klib/platform/{target}/",
-        f"klib/common/stdlib/default/targets/{target}/",
-    )
+def overlay_darwin_targets_from_tar(darwin_tar: Path, dest_kn: Path, targets: list[str] | tuple[str, ...]) -> None:
+    """Selectively extract the 3 target subtrees for all requested Apple targets in a single tar pass."""
+    target_list = list(dict.fromkeys(targets))
+    if not target_list:
+        raise ValueError("overlay_darwin_targets_from_tar requires at least one target")
+    prefix_by_target = {
+        t: (
+            f"konan/targets/{t}/",
+            f"klib/platform/{t}/",
+            f"klib/common/stdlib/default/targets/{t}/",
+        )
+        for t in target_list
+    }
     dest_root = dest_kn.resolve()
-    extracted = 0
+    extracted = {t: 0 for t in target_list}
     with tarfile.open(darwin_tar, "r:gz") as tf:
         for member in tf:
             parts = member.name.lstrip("./").split("/", 1)
             if len(parts) < 2:
                 continue
             rel = parts[1].replace("\\", "/")
-            if not any(rel == p.rstrip("/") or rel.startswith(p) for p in wanted_prefixes):
+            matched_target = None
+            for t, prefixes in prefix_by_target.items():
+                if any(rel == p.rstrip("/") or rel.startswith(p) for p in prefixes):
+                    matched_target = t
+                    break
+            if matched_target is None:
                 continue
             dst = dest_kn / rel
             _ensure_within(dest_root, dst, member.name)
@@ -156,7 +169,7 @@ def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str)
                 os.makedirs(parent_lp, exist_ok=True)
                 with tf.extractfile(member) as src, open(dst_lp, "wb") as out:
                     shutil.copyfileobj(src, out)
-                extracted += 1
+                extracted[matched_target] += 1
             elif member.issym():
                 link_norm = member.linkname.replace("\\", "/")
                 if link_norm.startswith("/") or (len(link_norm) >= 2 and link_norm[1] == ":"):
@@ -171,9 +184,39 @@ def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str)
                     os.symlink(member.linkname, dst_lp)
                 except OSError:
                     pass
-    if extracted == 0:
-        raise RuntimeError(f"Extracted 0 files for target {target} from {darwin_tar.name}")
-    print(f"Merged {extracted} Apple target files for {target} into {dest_kn}", flush=True)
+    for t in target_list:
+        if extracted[t] == 0:
+            raise RuntimeError(f"Extracted 0 files for target {t} from {darwin_tar.name}")
+    summary = ", ".join(f"{t}={extracted[t]}" for t in target_list)
+    print(f"Merged Apple target files ({summary}) into {dest_kn}", flush=True)
+
+
+def overlay_darwin_target_from_tar(darwin_tar: Path, dest_kn: Path, target: str) -> None:
+    """Backwards-compatible single-target wrapper around overlay_darwin_targets_from_tar."""
+    overlay_darwin_targets_from_tar(darwin_tar, dest_kn, [target])
+
+
+def build_konan_properties_addition(
+    host_key: str,
+    apple_tc: Path,
+    targets: list[str],
+    sdk_roots: dict[str, Path],
+    sdk_versions: dict[str, str],
+    ios_min: str,
+) -> str:
+    lines = [
+        "",
+        f"# darwinkit {host_key} Apple cross-compilation properties (forward slashes for Java .properties)",
+        f"additionalToolsDir.{host_key}={prop_path(apple_tc)}",
+    ]
+    for target in targets:
+        lines.extend([
+            f"targetSysRoot.{target}={prop_path(sdk_roots[target])}",
+            f"targetToolchain.{host_key}-{target}={prop_path(apple_tc)}",
+            f"osVersionMin.{target}={ios_min}",
+            f"sdkVersion.{target}={sdk_versions[target]}",
+        ])
+    return "\n".join(lines) + "\n"
 
 
 def prop_path(p: Path) -> str:
@@ -185,8 +228,10 @@ def main() -> None:
     base = _BASE
     work = Path(os.environ["XTOOL_WORK"]).resolve()
     version = os.environ["KOTLIN_VERSION"]
-    target = os.environ["XTOOL_KONAN_TARGET"]
-    sdkroot = Path(os.environ["SDKROOT"]).resolve()
+    try:
+        targets = sdk_mod.parse_targets()
+    except ValueError as exc:
+        sys.exit(str(exc))
     apple_tc = Path(os.environ["APPLE_TOOLCHAIN"]).resolve()
     llvm_home = Path(os.environ["LLVM_HOME"]).resolve()
     ios_min = os.environ.get("IOS_MIN", "17.0")
@@ -201,12 +246,20 @@ def main() -> None:
     if not releases.is_file():
         sys.exit(f"Missing release manifest: {releases}")
 
-    sdk_version = subprocess.check_output(
-        [sys.executable, str(base / "scripts/sdk.py"), str(sdkroot), target],
-        text=True,
-    ).strip()
+    sdk_roots: dict[str, Path] = {}
+    sdk_versions: dict[str, str] = {}
+    for target in targets:
+        try:
+            t_sdk = sdk_mod.resolve_sdk_for_target(target, targets)
+            if not t_sdk.is_dir():
+                sys.exit(f"Missing required SDK directory for {target}: {t_sdk}")
+            t_ver = sdk_mod.validate_sdk(t_sdk, target)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        sdk_roots[target] = t_sdk
+        sdk_versions[target] = t_ver
 
-    for d in (llvm_home, sdkroot, apple_tc):
+    for d in (llvm_home, apple_tc):
         if not d.is_dir():
             sys.exit(f"Missing required directory: {d}")
     ext = ".exe" if is_win else ""
@@ -244,7 +297,7 @@ def main() -> None:
 
     kn_dir = work / "kn"
     extract_host_archive(host_archive, kn_dir)
-    overlay_darwin_target_from_tar(darwin_archive, kn_dir, target)
+    overlay_darwin_targets_from_tar(darwin_archive, kn_dir, targets)
 
     # Fetch and SHA-256-verify the two Maven release modules for the local Gradle overlay repository.
     pins = {}
@@ -275,18 +328,19 @@ def main() -> None:
     )
 
     props_file = kn_dir / "konan/konan.properties"
-    addition = (
-        f"\n# darwinkit {host_key} Apple cross-compilation properties (forward slashes for Java .properties)\n"
-        f"targetSysRoot.{target}={prop_path(sdkroot)}\n"
-        f"targetToolchain.{host_key}-{target}={prop_path(apple_tc)}\n"
-        f"additionalToolsDir.{host_key}={prop_path(apple_tc)}\n"
-        f"osVersionMin.{target}={ios_min}\n"
-        f"sdkVersion.{target}={sdk_version}\n"
+    addition = build_konan_properties_addition(
+        host_key=host_key,
+        apple_tc=apple_tc,
+        targets=targets,
+        sdk_roots=sdk_roots,
+        sdk_versions=sdk_versions,
+        ios_min=ios_min,
     )
     with props_file.open("a", encoding="utf-8", newline="\n") as f:
         f.write(addition)
 
-    print(f"Prepared patched Kotlin/Native ({host_key} -> {target}, SDK {sdk_version}) at {kn_dir}", flush=True)
+    target_desc = ", ".join(f"{t} (SDK {sdk_versions[t]})" for t in targets)
+    print(f"Prepared patched Kotlin/Native ({host_key} -> {target_desc}) at {kn_dir}", flush=True)
 
 
 if __name__ == "__main__":

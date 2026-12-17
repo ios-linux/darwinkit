@@ -53,9 +53,85 @@ jobs:
         run: |
           python3 scripts/check-free-runner-policy.py
           python3 scripts/validate-repo-contracts.py
+          python3 -m unittest discover -s tests -p 'test_kotlin_multi_target.py' -v
           bash scripts/install-skills.sh --dest "$RUNNER_TEMP/installed-skills"
           python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloIOSLinux
           python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloMacOSLinux
+
+      - name: Verify kotlin-linux-apple multi-target HostManager patches (2.4.20 & 2.5.0, issue #60)
+        run: |
+          set -euo pipefail
+          kla="$GITHUB_WORKSPACE/integrations/kotlin-linux-apple"
+          for ver in 2.4.20 2.5.0; do
+            work="$RUNNER_TEMP/kmp-patch-$ver"
+            rm -rf "$work" && mkdir -p "$work/probe-deps" "$work/fake-kn/konan/lib"
+            KOTLIN_VERSION="$ver" XTOOL_WORK="$work" "$kla/scripts/build-fast.sh"
+            test -s "$work/patched-utils.jar"
+
+            # Fetch pinned runtime JARs from Maven (SHA-256 verified) to run overlay.py ABI check + HostManager reflection
+            for comp in kotlin-native-utils kotlin-stdlib kotlin-util-io; do
+              fname="$comp-$ver.jar"
+              bash "$kla/scripts/fetch-maven.sh" "org/jetbrains/kotlin/$comp/$ver/$fname" "$work/probe-deps/$fname"
+              if grep -qF "  $fname" "$kla/release-maven.sha256"; then
+                (cd "$work/probe-deps" && grep -F "  $fname" "$kla/release-maven.sha256" | sha256sum -c -)
+              else
+                (cd "$work/probe-deps" && grep -F "  $fname" "$kla/patch-compiler/dependencies.sha256" | sha256sum -c -)
+              fi
+            done
+
+            # Verify patched-utils.jar contains the expected overlaid families and introduced zero new *Kt.class files
+            python3 - "$work/patched-utils.jar" "$work/probe-deps/kotlin-native-utils-$ver.jar" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              patched = set(n for n in zf.namelist() if n.endswith(".class"))
+          with zipfile.ZipFile(sys.argv[2]) as zf:
+              upstream = set(n for n in zf.namelist() if n.endswith(".class"))
+          required = {
+              "org/jetbrains/kotlin/konan/target/HostManager.class",
+              "org/jetbrains/kotlin/konan/target/AppleConfigurablesImpl$XcodePartsProvider$Xtool.class",
+              "org/jetbrains/kotlin/konan/target/ClangArgs.class",
+          }
+          missing = required - patched
+          assert not missing, f"Missing expected patched classes: {sorted(missing)}"
+          new_kt = sorted(c for c in (patched - upstream) if c.endswith("Kt.class"))
+          assert not new_kt, f"Patch introduced unexpected top-level *Kt.class files: {new_kt}"
+          print(f"Verified {len(patched)} patched class entries (zero new *Kt.class files)")
+          PY
+
+            # Run real overlay.py (which enforces javap ABI compatibility) against a copy of kotlin-native-utils
+            cp "$work/probe-deps/kotlin-native-utils-$ver.jar" "$work/fake-kn/konan/lib/kotlin-native-compiler-embeddable.jar"
+            cp "$work/probe-deps/kotlin-native-utils-$ver.jar" "$work/probe-deps/overlay-target.jar"
+            python3 "$kla/scripts/overlay.py" "$work/patched-utils.jar" "$work/fake-kn" "$work/probe-deps/overlay-target.jar"
+
+            cat > "$work/ProbeHostManager.java" <<'JAVA'
+          import org.jetbrains.kotlin.konan.target.HostManager;
+          import org.jetbrains.kotlin.konan.target.KonanTarget;
+          public class ProbeHostManager {
+            public static void main(String[] args) {
+              HostManager hm = new HostManager();
+              boolean arm = hm.isEnabled(KonanTarget.IOS_ARM64.INSTANCE);
+              boolean sim = hm.isEnabled(KonanTarget.IOS_SIMULATOR_ARM64.INSTANCE);
+              boolean x64 = hm.isEnabled(KonanTarget.IOS_X64.INSTANCE);
+              boolean mac = hm.isEnabled(KonanTarget.MACOS_ARM64.INSTANCE);
+              System.out.println("arm=" + arm + " sim=" + sim + " x64=" + x64 + " mac=" + mac);
+              String expect = args[0];
+              String got = (arm ? "1" : "0") + (sim ? "1" : "0") + (x64 ? "1" : "0") + (mac ? "1" : "0");
+              if (!got.equals(expect)) {
+                throw new AssertionError("Expected " + expect + " got " + got);
+              }
+            }
+          }
+          JAVA
+            cp="$work/probe-deps/overlay-target.jar:$work/probe-deps/kotlin-stdlib-$ver.jar:$work/probe-deps/kotlin-util-io-$ver.jar"
+            javac -cp "$cp" "$work/ProbeHostManager.java"
+            run_cp="$work:$cp"
+            env -u XTOOL_KONAN_TARGET -u XTOOL_KONAN_TARGETS java -cp "$run_cp" ProbeHostManager 0000
+            env -u XTOOL_KONAN_TARGETS XTOOL_KONAN_TARGET=ios_arm64 java -cp "$run_cp" ProbeHostManager 1000
+            env -u XTOOL_KONAN_TARGET XTOOL_KONAN_TARGETS=ios_arm64,ios_simulator_arm64 java -cp "$run_cp" ProbeHostManager 1100
+            env -u XTOOL_KONAN_TARGETS XTOOL_KONAN_TARGET="ios_arm64, ios_simulator_arm64" java -cp "$run_cp" ProbeHostManager 1100
+            env -u XTOOL_KONAN_TARGET XTOOL_KONAN_TARGETS=all_ios java -cp "$run_cp" ProbeHostManager 1110
+            echo "Kotlin $ver overlay.py ABI + HostManager multi-target reflection probe PASSED"
+          done
 
       - name: Verify bundled x86sim runtime components (JIT, mtlvk, lavapipe, darlingserver)
         run: |
