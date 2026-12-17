@@ -622,8 +622,21 @@ public struct OriginalHostCompiler: Sendable {
                 args += ["-framework", fwName]
             }
         }
+        let candidateFrameworkDirs = resolvableFrameworkSearchDirs(sdkRoot: sdkRoot, searchDirs: allSearchDirs)
+        var resolvableCache: [String: Bool] = [:]
         for fwName in request.frameworks.flatMap(\.autolinkFrameworks) {
-            guard isResolvableLinkFramework(fwName, sdkRoot: sdkRoot, searchDirs: allSearchDirs) else {
+            if seenLinkedFrameworks.contains(fwName) {
+                continue
+            }
+            let resolvable: Bool
+            if let cached = resolvableCache[fwName] {
+                resolvable = cached
+            } else {
+                let found = isResolvableLinkFramework(fwName, candidateDirs: candidateFrameworkDirs)
+                resolvableCache[fwName] = found
+                resolvable = found
+            }
+            guard resolvable else {
                 continue
             }
             if seenLinkedFrameworks.insert(fwName).inserted {
