@@ -66,19 +66,31 @@ pub fn read_descs(p: &Path) -> Option<Vec<u64>> {
 /// already-cached AOT image hits (`flags == 0`, darwinkit#33).
 fn read_descs_filtered(p: &Path, live_only: bool) -> Option<Vec<u64>> {
     let mut f = std::fs::File::open(p).ok()?;
-    let mut h = [0u8; 160];
-    f.read_exact(&mut h).ok()?;
-    let start = match &h[..8] {
-        b"A64JC06\0" => 160,
-        b"A64JC05\0" => 152,
-        b"A64CK01\0" => 168, // chunk: u64 code_off after the header
-        _ => return None,
-    };
-    let v2_live = live_only && &h[..8] == b"A64JC06\0" && h[48] == 2;
+    let file_len = f.metadata().ok()?.len();
+    let mut h = [0u8; 168];
+    f.read_exact(&mut h[..160]).ok()?;
     let n = u64::from_le_bytes(h[40..48].try_into().unwrap()) as usize;
     if n > 1 << 26 {
         return None;
     }
+    let start = match &h[..8] {
+        b"A64JC06\0" => {
+            // Descriptor-only `.live` / `archive.*.bin` files written by jitcache.cpp use a 160-byte header
+            // (`file_len == 160 + n * 24`), whereas full PersistHeader `.aot`/`.bin` images use 168 bytes (NB=10).
+            if file_len == 160 + (n as u64) * 24 {
+                160
+            } else {
+                168
+            }
+        }
+        b"A64JC05\0" => 152,
+        b"A64CK01\0" => 176, // chunk: 168-byte PersistHeader (NB=10) + u64 code_off
+        _ => return None,
+    };
+    let v2_live = live_only
+        && &h[..8] == b"A64JC06\0"
+        && start == 160
+        && u64::from_le_bytes(h[48..56].try_into().unwrap()) == 2;
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut raw = vec![0u8; n * 24];
     f.read_exact(&mut raw).ok()?;
@@ -428,5 +440,17 @@ mod tests {
         assert_eq!(read_descs(&p).unwrap(), vec![0x1000, 0x2000]);
         assert_eq!(read_descs_filtered(&p, true).unwrap(), vec![0x2000]);
         let _ = std::fs::remove_file(&p);
+
+        // Full 168-byte PersistHeader image whose prelude_size low byte happens to be 2 must read at offset 168.
+        let p_img = std::env::temp_dir().join(format!("dk-hot-full-168-{}.bin", std::process::id()));
+        let mut img = vec![0u8; 168 + 24 + 64];
+        img[..8].copy_from_slice(b"A64JC06\0");
+        img[40..48].copy_from_slice(&1u64.to_le_bytes());
+        img[48..56].copy_from_slice(&0x1002u64.to_le_bytes()); // prelude_size low byte == 2
+        img[168..176].copy_from_slice(&0x3000u64.to_le_bytes());
+        std::fs::write(&p_img, &img).unwrap();
+        assert_eq!(read_descs(&p_img).unwrap(), vec![0x3000]);
+        assert_eq!(read_descs_filtered(&p_img, true).unwrap(), vec![0x3000]);
+        let _ = std::fs::remove_file(&p_img);
     }
 }

@@ -39,7 +39,7 @@ const SOCK_BUF_BYTES: i32 = 4 * 1024 * 1024;
 const HOST_TX_QUEUE_CAP: usize = 512;
 const CLIENT_TX_QUEUE_CAP: usize = 512;
 const BANNER_TIMEOUT_MS: i32 = 15_000;
-const TCP_HANDSHAKE_TIMEOUT_MS: u64 = 3_000;
+const TCP_HANDSHAKE_TIMEOUT_MS: u64 = 5_000;
 const MAX_BANNER_BYTES: usize = 16 * 1024;
 const POOL_MIN_BYTES: usize = 4 * 1024;
 const POOL_MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -441,7 +441,7 @@ fn tune_sock_buffers(fd: i32) {
     }
 }
 
-fn collect_local_ipv4_candidates() -> Vec<Ipv4Addr> {
+fn collect_local_ipv4_candidates_once() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
     let mut eth0 = Vec::new();
     let mut other_priv = Vec::new();
     let mut addrs: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -477,6 +477,21 @@ fn collect_local_ipv4_candidates() -> Vec<Ipv4Addr> {
         }
         unsafe { libc::freeifaddrs(addrs) };
     }
+    (eth0, other_priv)
+}
+
+fn collect_local_ipv4_candidates() -> Vec<Ipv4Addr> {
+    // On a cold WSL2 boot, `eth0` can take a few hundred milliseconds to receive its Hyper-V IPv4.
+    // Poll briefly (up to 600 ms) so the offer includes `eth0` instead of falling back to stdio.
+    let wait_deadline = Instant::now() + Duration::from_millis(600);
+    let (mut eth0, mut other_priv) = collect_local_ipv4_candidates_once();
+    while eth0.is_empty() && Instant::now() < wait_deadline {
+        std::thread::sleep(Duration::from_millis(50));
+        let (e, o) = collect_local_ipv4_candidates_once();
+        eth0 = e;
+        other_priv = o;
+    }
+    eth0.truncate(7);
     let mut out = Vec::new();
     out.extend(eth0);
     let lo = Ipv4Addr::LOCALHOST;
@@ -728,6 +743,7 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
     crate::bufstate::init(sock_path, &banner.name);
     crate::start_idle_exit(
         sock_path.to_string(),
+        true,
         #[cfg(feature = "surface-diag")]
         None,
     );

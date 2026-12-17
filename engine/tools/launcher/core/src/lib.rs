@@ -172,6 +172,8 @@ pub mod prompts;
 #[cfg(unix)]
 pub mod profile;
 #[cfg(unix)]
+pub mod rawview;
+#[cfg(unix)]
 pub mod record;
 /// Screenshots that point at elements: marks (outlines with refs), one element cropped
 #[cfg(unix)]

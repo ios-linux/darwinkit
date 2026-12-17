@@ -9,6 +9,8 @@ pub mod socket_bridge;
 #[cfg(windows)]
 pub mod whpx;
 #[cfg(windows)]
+pub mod win_viewer;
+#[cfg(windows)]
 pub mod workstation;
 #[cfg(windows)]
 pub mod wsl2;
@@ -117,6 +119,9 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
         }
         if first == "uninstall" {
             return workstation::run_uninstall(&args[1..]);
+        }
+        if first == "view" {
+            return win_viewer::run_view(&args[1..]);
         }
         if first == "open" {
             let sub_args = &args[1..];

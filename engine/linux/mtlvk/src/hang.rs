@@ -158,9 +158,24 @@ pub fn done(token: u64, ok: bool) {
     }
 }
 
+static STOP: AtomicBool = AtomicBool::new(false);
+static WATCH_HANDLE: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
+
+/// Stops the watchdog thread and joins it so its `Device` clone drops cleanly on shutdown
+/// (allowing `DeviceCore::drop` to flush `VkPipelineCache` to disk).
+pub fn stop() {
+    STOP.store(true, Ordering::Release);
+    if let Ok(mut g) = WATCH_HANDLE.lock() {
+        if let Some(h) = g.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Logs the Vulkan driver once, and starts the watchdog: the device's loss always (issue #39: MTLVK_HANG_SECS=0 hid it
 /// too), late command buffers unless MTLVK_HANG_SECS=0.
 pub fn start(device: Device) {
+    STOP.store(false, Ordering::Release);
     log_driver(&device);
     let limit = secs();
     let late_on = limit > 0.0;
@@ -175,10 +190,13 @@ pub fn start(device: Device) {
             if summary_on { "on" } else { "off, set MTLVK_HANG_SUMMARY=1 to enable" }
         );
     }
-    let _ = std::thread::Builder::new().name("hang-watch".into()).spawn(move || {
+    if let Ok(handle) = std::thread::Builder::new().name("hang-watch".into()).spawn(move || {
         let mut loss_logged = false;
-        loop {
-            std::thread::sleep(Duration::from_millis(500));
+        while !STOP.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(250));
+            if STOP.load(Ordering::Acquire) {
+                break;
+            }
             if !loss_logged {
                 if let Some(loss) = device.loss() {
                     loss_logged = true;
@@ -231,7 +249,11 @@ pub fn start(device: Device) {
                 eprintln!("mtlvk hang:   ... and {} more", late.len() - 6);
             }
         }
-    });
+    }) {
+        if let Ok(mut g) = WATCH_HANDLE.lock() {
+            *g = Some(handle);
+        }
+    }
 }
 
 fn log_driver(device: &Device) {

@@ -141,17 +141,46 @@ pub fn gauges_summary(device: &metal2vulkan_runtime::Device) -> String {
     format!("rt: {:?}", device.counters().gauges())
 }
 
+static MEMSTAT_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static MEMSTAT_HANDLE: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+/// Stops the MTLVK_MEMSTATS thread so its `Device` clone drops cleanly on shutdown.
+pub fn stop() {
+    MEMSTAT_STOP.store(true, std::sync::atomic::Ordering::Release);
+    if let Ok(mut g) = MEMSTAT_HANDLE.lock() {
+        if let Some(h) = g.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Starts the MTLVK_MEMSTATS thread.
 pub fn start(device: metal2vulkan_runtime::Device) {
     let Some(secs) = std::env::var("MTLVK_MEMSTATS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|s| *s > 0.0) else { return };
-    let _ = std::thread::Builder::new().name("memstats".into()).spawn(move || loop {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        eprintln!("mtlvk mem: t {t} | {} | {} | {} | {}", smaps_summary(), malloc_summary(), budget_summary(&device), gauges_summary(&device));
-        #[cfg(unix)]
-        crate::conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        prof_dump_on_request();
-        std::thread::sleep(std::time::Duration::from_secs_f64(secs));
-    });
+    MEMSTAT_STOP.store(false, std::sync::atomic::Ordering::Release);
+    let step = std::time::Duration::from_millis(250);
+    let interval = std::time::Duration::from_secs_f64(secs);
+    if let Ok(handle) = std::thread::Builder::new().name("memstats".into()).spawn(move || {
+        while !MEMSTAT_STOP.load(std::sync::atomic::Ordering::Acquire) {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            eprintln!("mtlvk mem: t {t} | {} | {} | {} | {}", smaps_summary(), malloc_summary(), budget_summary(&device), gauges_summary(&device));
+            #[cfg(unix)]
+            crate::conn::STATS_REQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            prof_dump_on_request();
+            let deadline = std::time::Instant::now() + interval;
+            while !MEMSTAT_STOP.load(std::sync::atomic::Ordering::Acquire) {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                std::thread::sleep(rem.min(step));
+            }
+        }
+    }) {
+        if let Ok(mut g) = MEMSTAT_HANDLE.lock() {
+            *g = Some(handle);
+        }
+    }
 }
 
 /// x86Sim RAM 10: with jemalloc preloaded with prof:true, a heap profile now (jemalloc's `prof.dump`) when the file

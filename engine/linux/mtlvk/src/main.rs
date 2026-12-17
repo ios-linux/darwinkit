@@ -146,6 +146,99 @@ fn renice_llvmpipe_workers(_nice: i32) -> usize {
     0
 }
 
+fn is_portable_windows_root(root: &std::path::Path) -> bool {
+    let norm = root.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    !norm.contains("\\program files") && !norm.contains("\\windows")
+}
+
+/// Resolves ordered candidate directories for `metal2vulkan-runtime`'s on-disk SPIR-V +
+/// `VkPipelineCache`. On Windows, prefers `DARWINKIT_HOME\cache` and portable `<install_root>\cache`
+/// ahead of `LOCALAPPDATA` so portable `D:\` installs write 0 bytes to `C:\` even with zero env vars.
+/// On Linux/Unix, checks `XDG_CACHE_HOME`, `HOME/.cache`, and `X86SIM_SCRATCH` (headless CI fallback).
+fn pipeline_cache_candidates(
+    explicit: Option<std::ffi::OsString>,
+    darwinkit_home: Option<std::ffi::OsString>,
+    exe_path: Option<std::path::PathBuf>,
+    xdg_cache: Option<std::ffi::OsString>,
+    local_appdata: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    scratch: Option<std::ffi::OsString>,
+    is_windows: bool,
+) -> Vec<std::path::PathBuf> {
+    if let Some(e) = explicit.filter(|v| !v.is_empty()) {
+        if e == "0" {
+            return Vec::new();
+        }
+        return vec![std::path::PathBuf::from(e)];
+    }
+    let mut out = Vec::new();
+    let mut push = |p: std::path::PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    if is_windows {
+        if let Some(h) = darwinkit_home.filter(|v| !v.is_empty()) {
+            push(std::path::PathBuf::from(h).join("cache").join("metal2vulkan-rt"));
+        }
+        if let Some(exe) = exe_path {
+            if let Some(bin_dir) = exe.parent() {
+                if bin_dir
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bin"))
+                {
+                    if let Some(root) = bin_dir.parent() {
+                        if is_portable_windows_root(root) {
+                            push(root.join("cache").join("metal2vulkan-rt"));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(x) = xdg_cache.filter(|v| !v.is_empty()) {
+            push(std::path::PathBuf::from(x).join("metal2vulkan-rt"));
+        }
+        if let Some(l) = local_appdata.filter(|v| !v.is_empty()) {
+            push(std::path::PathBuf::from(l).join("darwinkit").join("cache").join("metal2vulkan-rt"));
+        }
+        if let Some(u) = userprofile.filter(|v| !v.is_empty()) {
+            push(std::path::PathBuf::from(u).join(".cache").join("metal2vulkan-rt"));
+        }
+    } else {
+        if let Some(x) = xdg_cache.filter(|v| !v.is_empty()) {
+            push(std::path::PathBuf::from(x).join("metal2vulkan-rt"));
+        }
+        if let Some(h) = home.filter(|v| !v.is_empty()) {
+            push(std::path::PathBuf::from(h).join(".cache").join("metal2vulkan-rt"));
+        }
+        if let Some(s) = scratch.filter(|v| !v.is_empty()) {
+            push(std::path::PathBuf::from(s).join("metal2vulkan-rt"));
+        }
+    }
+    out
+}
+
+fn default_pipeline_cache_dir() -> Option<std::path::PathBuf> {
+    let cands = pipeline_cache_candidates(
+        std::env::var_os("MTLVK_PIPELINE_CACHE"),
+        std::env::var_os("DARWINKIT_HOME"),
+        std::env::current_exe().ok(),
+        std::env::var_os("XDG_CACHE_HOME"),
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        std::env::var_os("X86SIM_SCRATCH"),
+        cfg!(windows),
+    );
+    for d in cands {
+        if std::fs::create_dir_all(&d).is_ok() {
+            return Some(d);
+        }
+    }
+    None
+}
+
 fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Result<(Device, gpus::Gpu), String> {
     use metal2vulkan_runtime::{DeviceOptions, Instance};
     gpus::prepare_loader(false);
@@ -171,29 +264,23 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     let mut o = DeviceOptions::with_surface_diagnostics(surface_diag);
     #[cfg(not(feature = "surface-diag"))]
     let mut o = DeviceOptions::default();
-    let dir = std::env::var_os("MTLVK_PIPELINE_CACHE").map(std::path::PathBuf::from).or_else(|| {
-        let base = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".cache")))?;
-        Some(base.join("metal2vulkan-rt"))
-    });
+    let dir = default_pipeline_cache_dir();
     // Ensure Mesa's on-disk shader cache (critical for Lavapipe LLVM NIR->x86 persistence across
     // warm boots & multi-app sessions) is always persisted beside MTLVK_PIPELINE_CACHE with a 512M cap.
     if let Some(ref d) = dir {
-        if d.as_os_str() != "0" {
-            if std::env::var_os("MESA_SHADER_CACHE_DIR").is_none() {
-                if let Some(parent) = d.parent() {
-                    let mesa_dir = parent.join("mesa-shader-cache");
-                    let _ = std::fs::create_dir_all(&mesa_dir);
-                    std::env::set_var("MESA_SHADER_CACHE_DIR", &mesa_dir);
-                }
-            }
-            if std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE").is_none() {
-                std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "512M");
+        eprintln!("mtlvk: pipeline cache {}", d.display());
+        if std::env::var_os("MESA_SHADER_CACHE_DIR").is_none() {
+            if let Some(parent) = d.parent() {
+                let mesa_dir = parent.join("mesa-shader-cache");
+                let _ = std::fs::create_dir_all(&mesa_dir);
+                std::env::set_var("MESA_SHADER_CACHE_DIR", &mesa_dir);
             }
         }
+        if std::env::var_os("MESA_SHADER_CACHE_MAX_SIZE").is_none() {
+            std::env::set_var("MESA_SHADER_CACHE_MAX_SIZE", "512M");
+        }
     }
-    if dir.as_deref().is_some_and(|d| d.as_os_str() != "0") {
-        o.pipeline_cache_dir = dir;
-    }
+    o.pipeline_cache_dir = dir;
     o.pipeline_cache_cap = std::env::var("MTLVK_PIPELINE_CACHE_MB").ok().and_then(|v| v.parse::<u64>().ok()).map(|mb| mb << 20);
     o.disable_timestamps = disable_timestamps_for(
         gpu.kind,
@@ -239,6 +326,21 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
 /// for every pipeline; after a boot and nine apps NVIDIA's command memory (memstat nvctl-small) stayed at 21 MB, where
 /// the old runtime's spares grew it to 126 MB.
 #[cfg(unix)]
+static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(unix)]
+static TRIM_HANDLE: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+#[cfg(unix)]
+fn stop_trim() {
+    SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
+    if let Ok(mut g) = TRIM_HANDLE.lock() {
+        if let Some(h) = g.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(unix)]
 fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
     let every = std::env::var("MTLVK_TRIM_EVERY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0);
     if every <= 0.0 {
@@ -248,19 +350,34 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
     let file_trim_mb = std::env::var("MTLVK_FILETRIM").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(8);
     let pipeline_idle = std::env::var("MTLVK_PIPELINE_IDLE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(300.0);
     let pipeline_idle = (pipeline_idle > 0.0).then(|| std::time::Duration::from_secs_f64(pipeline_idle));
-    let _ = std::thread::Builder::new().name("trim".into()).spawn(move || {
+    let interval = std::time::Duration::from_secs_f64(every);
+    let step = std::time::Duration::from_millis(250);
+    if let Ok(handle) = std::thread::Builder::new().name("trim".into()).spawn(move || {
         let mut last_malloc_trim = std::time::Instant::now();
         let mut ft = memstat::FileTrim::new(file_trim_mb << 10);
         // Lavapipe lazily spawns its worker threads on first draw/init; catch them promptly at
         // 250ms and 1s instead of waiting the full 5s trim interval during boot.
         if let Some(nice) = llvmpipe_nice {
             for delay_ms in [250u64, 750u64] {
+                if SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 let _ = renice_llvmpipe_workers(nice);
             }
         }
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs_f64(every));
+        while !SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+            let deadline = std::time::Instant::now() + interval;
+            while !SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+                let rem = deadline.saturating_duration_since(std::time::Instant::now());
+                if rem.is_zero() {
+                    break;
+                }
+                std::thread::sleep(rem.min(step));
+            }
+            if SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
             if let Some(nice) = llvmpipe_nice {
                 let _ = renice_llvmpipe_workers(nice);
             }
@@ -293,7 +410,11 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
                 }
             }
         }
-    });
+    }) {
+        if let Ok(mut g) = TRIM_HANDLE.lock() {
+            *g = Some(handle);
+        }
+    }
 }
 
 /// Client connections being served (metalhostd's, one per phone process that renders).
@@ -312,16 +433,46 @@ impl Drop for ConnGuard {
     }
 }
 
-/// Darlingservers (one per running phone) whose environment names `sock` as their phone's mtlvk.
+/// Darlingservers (running phones) and in-flight `x86sim-boot` processes whose environment names
+/// `sock` as their phone's mtlvk (`X86SIM_MTLVK_SOCKET` or `A64_MTLVK_SOCKET`), so `idle-exit`
+/// never tears down a shared bridge out from under a newly booting phone during `stop` -> `start`.
 #[cfg(unix)]
 fn phone_users(sock: &str) -> usize {
-    let want = format!("X86SIM_MTLVK_SOCKET={sock}");
+    let want_ds = format!("X86SIM_MTLVK_SOCKET={sock}");
+    let want_boot = format!("A64_MTLVK_SOCKET={sock}");
     // Load 1: also a path naming the same socket through another root (a symlinked var dir), compared resolved
-    let canon = |p: &std::path::Path| -> Option<std::path::PathBuf> { std::fs::canonicalize(p).ok().or_else(|| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?))) };
+    let canon = |p: &std::path::Path| -> Option<std::path::PathBuf> {
+        std::fs::canonicalize(p)
+            .ok()
+            .or_else(|| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?)))
+    };
     let mine = canon(std::path::Path::new(sock));
-    let same = |kv: &[u8]| kv == want.as_bytes() || kv.strip_prefix(b"X86SIM_MTLVK_SOCKET=").is_some_and(|v| mine.is_some() && canon(std::path::Path::new(std::ffi::OsStr::from_bytes(v))) == mine);
+    let matches_key = |kv: &[u8], exact: &[u8], prefix: &[u8]| {
+        kv == exact
+            || kv
+                .strip_prefix(prefix)
+                .is_some_and(|v| mine.is_some() && canon(std::path::Path::new(std::ffi::OsStr::from_bytes(v))) == mine)
+    };
     let rd = |p: &std::path::Path, f: &str| std::fs::read(p.join(f)).unwrap_or_default();
-    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|e| rd(&e.path(), "comm") == b"darlingserver\n").filter(|e| rd(&e.path(), "environ").split(|b| *b == 0).any(same)).count()
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let comm = rd(&e.path(), "comm");
+            if comm == b"darlingserver\n" {
+                rd(&e.path(), "environ")
+                    .split(|b| *b == 0)
+                    .any(|kv| matches_key(kv, want_ds.as_bytes(), b"X86SIM_MTLVK_SOCKET="))
+            } else if comm == b"x86sim-boot\n" {
+                rd(&e.path(), "environ")
+                    .split(|b| *b == 0)
+                    .any(|kv| matches_key(kv, want_boot.as_bytes(), b"A64_MTLVK_SOCKET="))
+            } else {
+                false
+            }
+        })
+        .count()
 }
 
 /// x86Sim RAM 5: an mtlvk lives as long as its phones. Every stop path (launcher GUI, x86sim-aot, the boot's
@@ -332,7 +483,7 @@ fn phone_users(sock: &str) -> usize {
 /// darlingserver exists ~1 s after mtlvk, and a restart's new darlingserver names the socket before its old one is
 /// gone or within seconds). The socket is unlinked first, so a boot that looks for it starts a fresh mtlvk.
 #[cfg(unix)]
-fn start_idle_exit(sock: String, #[cfg(feature = "surface-diag")] diag_device: Option<Device>) {
+fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag")] mut diag_device: Option<Device>) {
     let secs = std::env::var("MTLVK_IDLE_EXIT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(30.0);
     if secs <= 0.0 {
         return;
@@ -360,10 +511,16 @@ fn start_idle_exit(sock: String, #[cfg(feature = "surface-diag")] diag_device: O
             if CONNS.load(std::sync::atomic::Ordering::SeqCst) == 0 {
                 eprintln!("mtlvk: no phone and no connection for {secs} s: exiting (MTLVK_IDLE_EXIT)");
                 #[cfg(feature = "surface-diag")]
-                if let Some(device) = &diag_device {
+                if let Some(device) = diag_device.take() {
                     device.log_surface_diagnostics(true);
+                    drop(device);
                 }
-                std::process::exit(0);
+                if hard_exit {
+                    std::process::exit(0);
+                }
+                // Signal main accept loop to exit cleanly so DeviceCore::drop flushes VkPipelineCache.
+                SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
+                return;
             }
         }
     });
@@ -600,24 +757,41 @@ fn main() {
         });
         eprintln!("mtlvk: listening on {path}");
         bufstate::init(&path, &name);
+        let _ = listener.set_nonblocking(true);
         start_idle_exit(
             path.clone(),
+            false,
             #[cfg(feature = "surface-diag")]
             surface_diag.then(|| device.clone()),
         );
+        use std::os::unix::io::AsRawFd;
         let is_cpu = gpu.kind == "cpu";
-        for (n, stream) in listener.incoming().enumerate() {
-            match stream {
-                Ok(s) => {
+        let mut n = 0usize;
+        while !SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+            let mut pfd = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: valid single pollfd on live listener fd; 250 ms timeout wakes immediately on connect.
+            let prc = unsafe { libc::poll(&mut pfd, 1, 250) };
+            if prc <= 0 {
+                continue;
+            }
+            match listener.accept() {
+                Ok((s, _)) => {
+                    let _ = s.set_nonblocking(false);
+                    let id = n;
+                    n += 1;
                     let device = device.clone();
                     // counted until the thread ends, a panic included (the guard drops on unwind or if spawn fails)
                     let guard = ConnGuard::new();
                     std::thread::Builder::new()
-                        .name(format!("conn{n}"))
+                        .name(format!("conn{id}"))
                         .spawn(move || {
                             let _g = guard;
                             conn::serve(
-                                n,
+                                id,
                                 device,
                                 is_cpu,
                                 s,
@@ -627,9 +801,20 @@ fn main() {
                         })
                         .ok();
                 }
-                Err(e) => eprintln!("mtlvk: accept: {e}"),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => {
+                    eprintln!("mtlvk: accept: {e}");
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
             }
         }
+        // Clean shutdown: join background threads holding Device clones so DeviceCore::drop
+        // persists VkPipelineCache to disk before exit.
+        conn::shutdown_pipeline_precompile();
+        stop_trim();
+        hang::stop();
+        memstat::stop();
+        drop(device);
     }
 }
 
@@ -637,8 +822,42 @@ fn main() {
 mod main_tests {
     use super::{
         disable_timestamps_for, group_run_nanos_for, llvmpipe_nice_for, llvmpipe_threads_for,
-        prefer_general_layout_for, texture_pool_bytes_for,
+        pipeline_cache_candidates, prefer_general_layout_for, texture_pool_bytes_for,
     };
+
+    #[test]
+    fn pipeline_cache_candidates_prefers_portable_root_on_windows_and_xdg_on_linux() {
+        use std::ffi::OsString;
+        use std::path::PathBuf;
+        // Windows portable install on D:/ with zero env vars avoids C:/LOCALAPPDATA
+        let win = pipeline_cache_candidates(
+            None,
+            None,
+            Some(PathBuf::from("D:/darwinkit/bin/mtlvk.exe")),
+            None,
+            Some(OsString::from("C:/Users/dev/AppData/Local")),
+            None,
+            Some(OsString::from("C:/Users/dev")),
+            None,
+            true,
+        );
+        assert_eq!(win[0], PathBuf::from("D:/darwinkit").join("cache").join("metal2vulkan-rt"));
+        // Explicit "0" disables cache on both OSes
+        assert!(pipeline_cache_candidates(Some(OsString::from("0")), None, None, None, None, None, None, None, true).is_empty());
+        // Linux headless CI fallback uses X86SIM_SCRATCH when HOME & XDG_CACHE_HOME are unset
+        let lin = pipeline_cache_candidates(
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(OsString::from("/tmp/x86sim-scratch")),
+            false,
+        );
+        assert_eq!(lin, vec![PathBuf::from("/tmp/x86sim-scratch").join("metal2vulkan-rt")]);
+    }
 
     #[test]
     fn disable_timestamps_defaults_on_for_cpu_and_honors_env_override() {

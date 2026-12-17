@@ -78,7 +78,7 @@ fn prepare_vhdx_dir(dir: &Path) -> Result<()> {
 }
 
 /// Runs a `wsl.exe` command with a hard timeout so transient WSL/HCS hangs fail cleanly.
-fn run_wsl_capture(args: &[&str], timeout: Duration) -> Result<(i32, String, String)> {
+pub(crate) fn run_wsl_capture(args: &[&str], timeout: Duration) -> Result<(i32, String, String)> {
     let wsl = find_wsl_exe()?;
     let mut child = Command::new(&wsl)
         .args(args)
