@@ -208,12 +208,11 @@ jobs:
           grep -Fx "PROBE[:sub] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
           rm -f "$work/gradle-home/gradle.properties"
 
-          # 7. Explicit subproject gradle.properties override MUST prevent init script from injecting true on :sub
-          # (Gradle 9 does not load subproject gradle.properties into extraProperties, so :sub stays null while : gets true.)
+          # 7. Explicit subproject gradle.properties override MUST apply only to :sub
           printf 'kotlin.disableSwiftPMImport=false\n' > "$work/proj/sub/gradle.properties"
           run_probe
           grep -Fx "PROBE[:] ownExtra=true gradleProp=null kgpResolved=true" "$work/probe.out"
-          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=null kgpResolved=null" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=false gradleProp=null kgpResolved=false" "$work/probe.out"
           rm -f "$work/proj/sub/gradle.properties"
 
           # 8. Explicit subproject local.properties override MUST apply only to :sub
