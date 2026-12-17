@@ -344,10 +344,10 @@ static TRIM_HANDLE: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std:
 #[cfg(unix)]
 fn stop_trim() {
     SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
-    if let Ok(mut done) = SHUTDOWN_LOCK.lock() {
-        *done = true;
-        SHUTDOWN_CV.notify_all();
-    }
+    let mut done = SHUTDOWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    *done = true;
+    SHUTDOWN_CV.notify_all();
+    drop(done);
     if let Ok(mut g) = TRIM_HANDLE.lock() {
         if let Some(h) = g.take() {
             let _ = h.join();
@@ -360,14 +360,19 @@ fn sleep_or_shutdown(dur: std::time::Duration) -> bool {
     if SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
         return true;
     }
-    if let Ok(guard) = SHUTDOWN_LOCK.lock() {
-        if *guard {
-            return true;
+    let deadline = std::time::Instant::now() + dur;
+    let mut guard = SHUTDOWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    while !*guard && !SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            break;
         }
-        let (guard, _) = SHUTDOWN_CV.wait_timeout(guard, dur).unwrap_or_else(|e| e.into_inner());
-        return *guard || SHUTDOWN.load(std::sync::atomic::Ordering::Acquire);
+        guard = SHUTDOWN_CV
+            .wait_timeout(guard, rem)
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
     }
-    SHUTDOWN.load(std::sync::atomic::Ordering::Acquire)
+    *guard || SHUTDOWN.load(std::sync::atomic::Ordering::Acquire)
 }
 
 #[cfg(unix)]

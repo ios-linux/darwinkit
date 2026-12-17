@@ -385,7 +385,7 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
             }
         }
         let p = prefix.join(dst);
-        if host || !p.is_file() || same_meta(&inst, &p) {
+        if host || !p.is_file() || (!force && !is_kqueue && same_meta(&inst, &p)) {
             continue;
         }
         if let Ok(i) = std::fs::read(&inst) {

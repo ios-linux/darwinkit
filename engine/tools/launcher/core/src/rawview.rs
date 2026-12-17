@@ -1093,6 +1093,7 @@ mod x11 {
         const MOVE_MIN_INTERVAL: Duration = Duration::from_millis(8);
         let mut last_seq = 0u64;
         let mut last_frame: Vec<u8> = Vec::new();
+        let mut staging_frame: Vec<u8> = Vec::new();
         let mut last_stride = 0usize;
         let mut canvas: Vec<u8> = vec![0u8; (cw as usize) * (ch as usize) * 4];
         let mut fps_frames = 0u32;
@@ -1234,11 +1235,12 @@ mod x11 {
                     if fr.seq == last_seq {
                         return None;
                     }
-                    last_frame.clear();
-                    last_frame.extend_from_slice(pixels);
+                    staging_frame.clear();
+                    staging_frame.extend_from_slice(pixels);
                     Some((fr.seq, fr.w, fr.h, fr.stride as usize))
                 });
                 if let Some(Some((seq, w, h, stride))) = updated {
+                    std::mem::swap(&mut last_frame, &mut staging_frame);
                     if bench_secs.is_some() {
                         let now = Instant::now();
                         if let Some(p) = prev_frame_t {

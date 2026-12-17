@@ -171,29 +171,41 @@ pub fn scale_bgra_to_i420_into(plan: &ScalePlan, px: &[u8], y_out: &mut Vec<u8>,
     y_out.resize(w * h, 0);
     u_out.resize(cw * ch, 0);
     v_out.resize(cw * ch, 0);
-    for cy in 0..ch {
+    let write_block = |cx: usize, cy: usize, y_out: &mut [u8], u_out: &mut [u8], v_out: &mut [u8]| {
+        let xo0 = cx * 2;
+        let xo1 = xo0 + 1;
         let yo0 = cy * 2;
         let yo1 = yo0 + 1;
-        let (y_top, y_rest) = y_out[yo0 * w..(yo0 + 2) * w].split_at_mut(w);
-        let y_bot = &mut y_rest[..w];
-        let u_row = &mut u_out[cy * cw..(cy + 1) * cw];
-        let v_row = &mut v_out[cy * cw..(cy + 1) * cw];
-        for cx in 0..cw {
-            let xo0 = cx * 2;
-            let xo1 = xo0 + 1;
-            let (r00, g00, b00) = plan.sample_rgb(px, xo0, yo0);
-            let (r10, g10, b10) = plan.sample_rgb(px, xo1, yo0);
-            let (r01, g01, b01) = plan.sample_rgb(px, xo0, yo1);
-            let (r11, g11, b11) = plan.sample_rgb(px, xo1, yo1);
-            y_top[xo0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16) as u8;
-            y_top[xo1] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16) as u8;
-            y_bot[xo0] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16) as u8;
-            y_bot[xo1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16) as u8;
-            let r = (r00 + r10 + r01 + r11) / 4;
-            let g = (g00 + g10 + g01 + g11) / 4;
-            let b = (b00 + b10 + b01 + b11) / 4;
-            u_row[cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
-            v_row[cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+        let (r00, g00, b00) = plan.sample_rgb(px, xo0, yo0);
+        let (r10, g10, b10) = plan.sample_rgb(px, xo1, yo0);
+        let (r01, g01, b01) = plan.sample_rgb(px, xo0, yo1);
+        let (r11, g11, b11) = plan.sample_rgb(px, xo1, yo1);
+        y_out[yo0 * w + xo0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16) as u8;
+        y_out[yo0 * w + xo1] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16) as u8;
+        y_out[yo1 * w + xo0] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16) as u8;
+        y_out[yo1 * w + xo1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16) as u8;
+        let r = (r00 + r10 + r01 + r11) / 4;
+        let g = (g00 + g10 + g01 + g11) / 4;
+        let b = (b00 + b10 + b01 + b11) / 4;
+        u_out[cy * cw + cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+        v_out[cy * cw + cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+    };
+    if plan.rot % 180 == 90 {
+        // Tile 8 chroma rows (= 16 output rows) with cx outer so landscape reads walk framebuffer rows sequentially.
+        const TILE_CY: usize = 8;
+        for first_cy in (0..ch).step_by(TILE_CY) {
+            let last_cy = (first_cy + TILE_CY).min(ch);
+            for cx in 0..cw {
+                for cy in first_cy..last_cy {
+                    write_block(cx, cy, y_out, u_out, v_out);
+                }
+            }
+        }
+    } else {
+        for cy in 0..ch {
+            for cx in 0..cw {
+                write_block(cx, cy, y_out, u_out, v_out);
+            }
         }
     }
 }

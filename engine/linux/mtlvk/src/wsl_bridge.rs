@@ -96,11 +96,14 @@ impl BufPool {
                 pool: None,
             };
         }
+        let is_large_req = len > POOL_LARGE_BYTES;
         let recycled = self.0.lock().ok().and_then(|mut guard| {
             let best = guard
                 .iter()
                 .enumerate()
-                .filter(|(_, v)| v.capacity() >= len)
+                .filter(|(_, v)| {
+                    v.capacity() >= len && (is_large_req || v.capacity() <= POOL_LARGE_BYTES)
+                })
                 .min_by_key(|(_, v)| v.capacity())
                 .map(|(i, _)| i);
             best.map(|idx| guard.swap_remove(idx))
@@ -1090,5 +1093,10 @@ mod tests {
             .filter(|v| v.capacity() > POOL_LARGE_BYTES)
             .count();
         assert_eq!(large_kept, POOL_MAX_LARGE_SLOTS);
+
+        // Small requests must not steal >8 MiB large frame slots.
+        let small_req = pool.take_sized(4096);
+        assert!(small_req.buf.capacity() <= POOL_LARGE_BYTES);
+        drop(small_req);
     }
 }

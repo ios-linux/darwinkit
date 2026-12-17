@@ -203,7 +203,7 @@ struct MappedCache {
             close(fd);
             if (p == MAP_FAILED) {
                 if (fatal_if_missing) die("cannot map %s%s", cache_path.c_str(), s);
-                break;
+                return false;
             }
             files.push_back({(const uint8_t *)p, (size_t)st.st_size});
         }
@@ -256,9 +256,12 @@ struct MappedCache {
     const uint8_t *lookup(u64 addr, size_t nbytes = 1) const {
         for (const auto &m : mappings) {
             if (addr >= m.addr && addr - m.addr <= m.size && nbytes <= m.size - (addr - m.addr)) {
-                const u64 off = m.file_off + (addr - m.addr);
-                if (off <= m.file_size && nbytes <= m.file_size - off) {
-                    return m.file_base + off;
+                const u64 rel = addr - m.addr;
+                if (rel <= m.file_size - m.file_off) {
+                    const u64 off = m.file_off + rel;
+                    if (nbytes <= m.file_size - off) {
+                        return m.file_base + off;
+                    }
                 }
             }
         }

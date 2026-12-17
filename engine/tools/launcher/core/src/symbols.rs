@@ -347,12 +347,13 @@ pub fn inspect_macho_headers_native(path: &Path) -> Result<(Vec<UuidSlice>, Vec<
     let mut empty_syms = BTreeSet::new();
 
     let mut read_thin_headers_at = |f: &mut fs::File, offset: u64, slice_size: u64| -> Result<()> {
-        if offset.saturating_add(32) > file_len || slice_size < 28 {
+        let avail = file_len.saturating_sub(offset).min(slice_size);
+        if avail < 28 {
             return Ok(());
         }
         f.seek(SeekFrom::Start(offset))?;
         let mut hdr = [0u8; 32];
-        let to_read = (slice_size as usize).min(32);
+        let to_read = (avail as usize).min(32);
         f.read_exact(&mut hdr[..to_read])?;
         let Some(magic) = macho::le32(&hdr[..to_read], 0) else { return Ok(()) };
         let hdr_size = match magic {
@@ -364,8 +365,8 @@ pub fn inspect_macho_headers_native(path: &Path) -> Result<(Vec<UuidSlice>, Vec<
             return Ok(());
         }
         let sizeofcmds = macho::le32(&hdr, 20).unwrap_or(0) as usize;
-        // Cap header buffer at 16 MiB (sanity bound against corrupt headers) and slice bounds.
-        let total = hdr_size.saturating_add(sizeofcmds).min(slice_size as usize).min(16 * 1024 * 1024);
+        // Cap header buffer at remaining file/slice bytes and 16 MiB sanity bound against corrupt headers.
+        let total = hdr_size.saturating_add(sizeofcmds).min(avail as usize).min(16 * 1024 * 1024);
         let mut buf = vec![0u8; total];
         buf[..hdr_size].copy_from_slice(&hdr[..hdr_size]);
         if total > hdr_size {

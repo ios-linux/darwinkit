@@ -1498,14 +1498,19 @@ static void start_file_trim() {
         const double cooldown_ms = (ce && *ce ? atoi(ce) : 30) * 1e3;
         const char *fe = getenv("X86SIM_A64_FDTRIM");
         const int fd_secs = fe && *fe ? atoi(fe) : (secs < 45 ? 45 : secs);
-        const int max_idle_tick = (te && *te) ? tick : std::max(tick, 12);
+        const int cap_window = fd_secs > 0 ? std::min(secs, fd_secs) : secs;
+        const int max_idle_tick = (te && *te) ? tick : std::max(tick, std::min(12, cap_window));
         int cur_tick = tick;
         double c0 = cpu(), w0 = now(), fc0 = c0, fw0 = w0, last_trim = 0, last_active = 0;
         for (;;) {
             sleep(cur_tick);
-            const double c1 = cpu(), w1 = now(), busy = pct(c1 - c0, w1 - w0);
+            const double c1 = cpu(), w1 = now(), dcpu = c1 - c0, busy = pct(dcpu, w1 - w0);
             c0 = c1; w0 = w1;
-            if (busy >= 5.0) last_active = w1;
+            const bool burst = busy >= 5.0 || dcpu >= 150.0;
+            if (burst) {
+                last_active = w1;
+                cur_tick = tick;
+            }
             if (fd_secs > 0 && w1 - fw0 >= fd_secs * 1e3 - 100) {
                 if (pct(c1 - fc0, w1 - fw0) < 3.0 && (last_active == 0 || w1 - last_active >= cooldown_ms))
                     fastdispatch_trim();
@@ -1525,13 +1530,13 @@ static void start_file_trim() {
             // still runs fault back in from the page cache: minor faults).
             const bool busy_settled = settle_kb > 0 && busy >= 25.0 && grew < 1024 && r - base >= 2 * settle_kb &&
                                       w1 - last_trim >= 60e3;
-            const bool quiet_ready = busy < 3.0 && (last_active == 0 || cooldown_ms <= 0 || w1 - last_active >= cooldown_ms);
+            const bool quiet_ready = busy < 3.0 && !burst && (last_active == 0 || cooldown_ms <= 0 || w1 - last_active >= cooldown_ms);
             if (!quiet_ready && !settled && !busy_settled) {
                 cur_tick = tick;
                 continue;
             }
             if (r < 0 || r - base < 2048) {
-                if (busy < 1.0 && grew < 1024) cur_tick = std::min(cur_tick * 2, max_idle_tick);
+                if (busy < 1.0 && !burst && grew < 1024) cur_tick = std::min(cur_tick * 2, max_idle_tick);
                 else cur_tick = tick;
                 continue;
             }
