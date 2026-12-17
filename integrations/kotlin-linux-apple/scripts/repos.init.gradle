@@ -61,7 +61,8 @@ def hasExplicitSwiftPMImportSetting = { ->
     if (System.getProperty(sysKey) != null) return true
     if (System.getenv("ORG_GRADLE_PROJECT_${swiftPMImportKey}") != null) return true
     if (hasGradlePropInFile(new File(gradle.gradleUserHomeDir, 'gradle.properties'), swiftPMImportKey)) return true
-    def startDir = (sp.projectDir ?: sp.currentDir)?.canonicalFile
+    def rawStartDir = (sp.metaClass.hasProperty(sp, 'projectDir') ? sp.projectDir : null) ?: sp.currentDir
+    def startDir = rawStartDir?.canonicalFile
     if (startDir != null) {
         def rootDir = findBuildRoot(startDir)
         def cur = startDir

@@ -163,42 +163,42 @@ jobs:
               XTOOL_WORK="$work" \
               KOTLIN_VERSION="2.4.20" \
               "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
-                --init-script "$kla/scripts/repos.init.gradle" printProp "$@"
+                --init-script "$kla/scripts/repos.init.gradle" printProp "$@" 2>&1 | tee "$work/probe.out"
           }
           # 1. Default (no -P, no properties files): providers.gradleProperty MUST return true
-          out=$(run_probe)
-          echo "$out" | grep -Fx "PROBE_GRADLE_PROP=true"
-          echo "$out" | grep -Fx "PROBE_FIND_PROP=true"
+          run_probe
+          grep -Fx "PROBE_GRADLE_PROP=true" "$work/probe.out"
+          grep -Fx "PROBE_FIND_PROP=true" "$work/probe.out"
 
           # 2. Explicit CLI -P override MUST win
-          out=$(run_probe -Pkotlin.disableSwiftPMImport=false)
-          echo "$out" | grep -Fx "PROBE_GRADLE_PROP=false"
+          run_probe -Pkotlin.disableSwiftPMImport=false
+          grep -Fx "PROBE_GRADLE_PROP=false" "$work/probe.out"
 
           # 3. Explicit -Dorg.gradle.project.* override MUST win
-          out=$(run_probe -Dorg.gradle.project.kotlin.disableSwiftPMImport=false)
-          echo "$out" | grep -Fx "PROBE_GRADLE_PROP=false"
+          run_probe -Dorg.gradle.project.kotlin.disableSwiftPMImport=false
+          grep -Fx "PROBE_GRADLE_PROP=false" "$work/probe.out"
 
           # 4. Explicit root gradle.properties override MUST win
           printf 'kotlin.disableSwiftPMImport=false\n' > "$work/proj/gradle.properties"
-          out=$(run_probe)
-          echo "$out" | grep -Fx "PROBE_GRADLE_PROP=false"
+          run_probe
+          grep -Fx "PROBE_GRADLE_PROP=false" "$work/probe.out"
           rm -f "$work/proj/gradle.properties"
 
           # 5. Explicit root local.properties override MUST prevent init script from injecting true
           printf 'kotlin.disableSwiftPMImport=false\n' > "$work/proj/local.properties"
-          out=$(run_probe)
-          echo "$out" | grep -Fx "PROBE_GRADLE_PROP=null"
-          echo "$out" | grep -Fx "PROBE_FIND_PROP=null"
+          run_probe
+          grep -Fx "PROBE_GRADLE_PROP=null" "$work/probe.out"
+          grep -Fx "PROBE_FIND_PROP=null" "$work/probe.out"
           rm -f "$work/proj/local.properties"
 
           # 6. Explicit ORG_GRADLE_PROJECT_* env override MUST win
-          out=$(env "ORG_GRADLE_PROJECT_kotlin.disableSwiftPMImport=false" \
+          env "ORG_GRADLE_PROJECT_kotlin.disableSwiftPMImport=false" \
             GRADLE_USER_HOME="$work/gradle-home" \
             XTOOL_WORK="$work" \
             KOTLIN_VERSION="2.4.20" \
             "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
-              --init-script "$kla/scripts/repos.init.gradle" printProp)
-          echo "$out" | grep -Fx "PROBE_GRADLE_PROP=false"
+              --init-script "$kla/scripts/repos.init.gradle" printProp 2>&1 | tee "$work/probe.out"
+          grep -Fx "PROBE_GRADLE_PROP=false" "$work/probe.out"
           echo "Gradle 9.7.1 repos.init.gradle kotlin.disableSwiftPMImport probe PASSED"
 
       - name: Verify bundled x86sim runtime components (JIT, mtlvk, lavapipe, darlingserver)
