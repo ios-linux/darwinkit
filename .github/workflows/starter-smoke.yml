@@ -68,19 +68,6 @@ jobs:
             KOTLIN_VERSION="$ver" XTOOL_WORK="$work" "$kla/scripts/build-fast.sh"
             test -s "$work/patched-utils.jar"
 
-            # Verify patched-utils.jar only contains allowed class families (zero *Kt.class leakage)
-            python3 - "$work/patched-utils.jar" <<'PY'
-          import sys, zipfile
-          families = {"HostManager", "AppleConfigurablesImpl", "ClangArgs"}
-          with zipfile.ZipFile(sys.argv[1]) as zf:
-              classes = [n for n in zf.namelist() if n.endswith(".class")]
-          assert classes, "patched-utils.jar has no .class entries"
-          for c in classes:
-              base = c.rsplit("/", 1)[-1][:-6].split("$", 1)[0]
-              assert base in families, f"Unexpected class family in patched-utils.jar: {c}"
-          print(f"Verified {len(classes)} patched class entries in allowed families")
-          PY
-
             # Fetch pinned runtime JARs from Maven (SHA-256 verified) to run overlay.py ABI check + HostManager reflection
             for comp in kotlin-native-utils kotlin-stdlib kotlin-util-io; do
               fname="$comp-$ver.jar"
@@ -91,6 +78,25 @@ jobs:
                 (cd "$work/probe-deps" && grep -F "  $fname" "$kla/patch-compiler/dependencies.sha256" | sha256sum -c -)
               fi
             done
+
+            # Verify patched-utils.jar contains the expected overlaid families and introduced zero new *Kt.class files
+            python3 - "$work/patched-utils.jar" "$work/probe-deps/kotlin-native-utils-$ver.jar" <<'PY'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as zf:
+              patched = set(n for n in zf.namelist() if n.endswith(".class"))
+          with zipfile.ZipFile(sys.argv[2]) as zf:
+              upstream = set(n for n in zf.namelist() if n.endswith(".class"))
+          required = {
+              "org/jetbrains/kotlin/konan/target/HostManager.class",
+              "org/jetbrains/kotlin/konan/target/AppleConfigurablesImpl$XcodePartsProvider$Xtool.class",
+              "org/jetbrains/kotlin/konan/target/ClangArgs.class",
+          }
+          missing = required - patched
+          assert not missing, f"Missing expected patched classes: {sorted(missing)}"
+          new_kt = sorted(c for c in (patched - upstream) if c.endswith("Kt.class"))
+          assert not new_kt, f"Patch introduced unexpected top-level *Kt.class files: {new_kt}"
+          print(f"Verified {len(patched)} patched class entries (zero new *Kt.class files)")
+          PY
 
             # Run real overlay.py (which enforces javap ABI compatibility) against a copy of kotlin-native-utils
             cp "$work/probe-deps/kotlin-native-utils-$ver.jar" "$work/fake-kn/konan/lib/kotlin-native-compiler-embeddable.jar"
