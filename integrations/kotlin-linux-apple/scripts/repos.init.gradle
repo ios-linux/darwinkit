@@ -26,6 +26,18 @@ def addCentralMirror = { repos ->
     repos.remove(mirror)
     repos.addFirst(mirror)
 }
+def isMacHost = (System.getProperty('os.name') ?: '').toLowerCase(java.util.Locale.ROOT).contains('mac')
+def swiftPMImportKey = 'kotlin.disableSwiftPMImport'
+def hasGradlePropInFile = { File f, String key ->
+    if (f == null || !f.isFile()) return false
+    try {
+        def props = new java.util.Properties()
+        f.withInputStream { props.load(it) }
+        return props.containsKey(key)
+    } catch (Throwable ignored) {
+        return false
+    }
+}
 beforeSettings { s ->
     // addOverlay runs second so the overlay stays ahead of the mirror.
     addCentralMirror(s.pluginManagement.repositories)
@@ -44,6 +56,19 @@ gradle.settingsEvaluated { s ->
     useProjectRepos = s.dependencyResolutionManagement.repositoriesMode.get().name() == 'PREFER_PROJECT'
 }
 gradle.beforeProject { p ->
+    // Kotlin 2.4+ SwiftPM import relies on xcodebuild for swiftImportLdDump/<sdk>/<arch>.ld, which is
+    // skipped on Linux/Windows hosts yet still read by KotlinNativeLink for link*TestIosSimulatorArm64 (#58).
+    // KGP's PropertiesBuildService reads project.extensions.extraProperties ahead of providers.gradleProperty
+    // and local.properties, while p.hasProperty(...) (populated by Gradle 8 & 9 before beforeProject from
+    // -P, -Dorg.gradle.project.*, ORG_GRADLE_PROJECT_*, and all gradle.properties files) plus local.properties
+    // checks preserve every explicit user override.
+    if (!isMacHost &&
+        !p.hasProperty(swiftPMImportKey) &&
+        !hasGradlePropInFile(new File(p.rootDir, 'local.properties'), swiftPMImportKey) &&
+        !hasGradlePropInFile(new File(p.projectDir, 'local.properties'), swiftPMImportKey)
+    ) {
+        p.extensions.extraProperties.set(swiftPMImportKey, 'true')
+    }
     addOverlay(p.buildscript.repositories)
     if (useProjectRepos) {
         // Adding a project repository to an empty container would suppress settings repositories.
