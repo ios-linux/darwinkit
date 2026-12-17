@@ -133,7 +133,7 @@ jobs:
             echo "Kotlin $ver overlay.py ABI + HostManager multi-target reflection probe PASSED"
           done
 
-      - name: Verify repos.init.gradle sets kotlin.disableSwiftPMImport on root & subprojects in Gradle 9.7.1 (issue #63)
+      - name: "Verify repos.init.gradle sets kotlin.disableSwiftPMImport on root & subprojects in Gradle 9.7.1 (issue #63)"
         run: |
           set -euo pipefail
           kla="$GITHUB_WORKSPACE/integrations/kotlin-linux-apple"
@@ -177,19 +177,19 @@ jobs:
 
           # 2. Explicit CLI -P override MUST win on both root & :sub
           run_probe -Pkotlin.disableSwiftPMImport=false
-          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
-          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
 
           # 3. Explicit -Dorg.gradle.project.* override MUST win on both root & :sub
           run_probe -Dorg.gradle.project.kotlin.disableSwiftPMImport=false
-          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
-          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
 
           # 4. Explicit root gradle.properties override MUST win on both root & :sub
           printf 'kotlin.disableSwiftPMImport=false\n' > "$work/proj/gradle.properties"
           run_probe
-          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
-          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
           rm -f "$work/proj/gradle.properties"
 
           # 5. Explicit root local.properties override MUST prevent init script from injecting true on both root & :sub
@@ -206,21 +206,21 @@ jobs:
             KOTLIN_VERSION="2.4.20" \
             "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
               --init-script "$kla/scripts/repos.init.gradle" :printProp :sub:printProp 2>&1 | tee "$work/probe.out"
-          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
-          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
 
           # 7. Explicit GRADLE_USER_HOME/gradle.properties override MUST win on both root & :sub
           printf 'kotlin.disableSwiftPMImport=false\n' > "$work/gradle-home/gradle.properties"
           run_probe
-          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
-          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=false gradleProp=false kgpResolved=false" "$work/probe.out"
           rm -f "$work/gradle-home/gradle.properties"
 
           # 8. Explicit subproject gradle.properties override MUST apply only to :sub
           printf 'kotlin.disableSwiftPMImport=false\n' > "$work/proj/sub/gradle.properties"
           run_probe
           grep -Fx "PROBE[:] ownExtra=true gradleProp=null kgpResolved=true" "$work/probe.out"
-          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=null kgpResolved=null" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=false gradleProp=null kgpResolved=false" "$work/probe.out"
           rm -f "$work/proj/sub/gradle.properties"
 
           # 9. Explicit subproject local.properties override MUST apply only to :sub
