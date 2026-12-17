@@ -58,7 +58,7 @@ runs:
         [[ -n "$API_KEY_P8_B64" ]] && echo "::add-mask::$API_KEY_P8_B64"
 
         if ! command -v rcodesign >/dev/null 2>&1; then
-          echo "::error::rcodesign not found on PATH. Run ios-linux/darwinkit/actions/setup-toolchain@v1.1.6 first."
+          echo "::error::rcodesign not found on PATH. Run ios-linux/darwinkit/actions/setup-toolchain@v1.1.7 first."
           exit 1
         fi
         if [[ ! -e "$TARGET_PATH" ]]; then
