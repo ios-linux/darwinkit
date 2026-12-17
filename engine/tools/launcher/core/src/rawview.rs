@@ -26,12 +26,12 @@ const MAX_FRAME_DIM: u32 = 8192;
 const ACCEPT_TIMEOUT: Duration = Duration::from_secs(15);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// Outcome of `run_view` on Unix: `Done(code)` when handled natively, or `FallbackWeb` when
-/// `--web` was requested or no X11 display is available.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Outcome of `run_view` on Unix: `Done(code)` when handled natively, or `FallbackWeb(device)`
+/// when `--web` was requested or no X11 display is available.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewOutcome {
     Done(i32),
-    FallbackWeb,
+    FallbackWeb(Option<String>),
 }
 
 pub fn encode_frm1_header(w: u32, h: u32, stride: u32, seq: u64, t_ns: u64) -> [u8; FRM1_HDR_LEN] {
@@ -57,7 +57,7 @@ pub fn decode_frm1_header(hdr: &[u8; FRM1_HDR_LEN]) -> Option<(u32, u32, u32, u6
     if w == 0 || h == 0 || w > MAX_FRAME_DIM || h > MAX_FRAME_DIM {
         return None;
     }
-    if stride < w.saturating_mul(4) {
+    if stride != w.saturating_mul(4) {
         return None;
     }
     Some((w, h, stride, seq, t_ns))
@@ -71,7 +71,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     for (&x, &y) in a.iter().zip(b.iter()) {
         diff |= x ^ y;
     }
-    diff == 0
+    std::hint::black_box(diff) == 0
 }
 
 fn random_token_hex() -> Result<String> {
@@ -103,7 +103,7 @@ fn snapshot_local_ipv4s() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
             if family == libc::AF_INET {
                 let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
                 let ip = Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
-                if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_link_local() {
+                if ip.is_private() {
                     let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_string_lossy();
                     if name.starts_with("eth") {
                         if !eth.contains(&ip) {
@@ -149,6 +149,15 @@ fn pick_viewer_device(explicit: Option<&str>) -> Result<Instance> {
             return Ok(i);
         }
         bail!("no device '{key}' (run `x86sim device list`)");
+    }
+    // Honor explicit `--phone NAME` (`X86SIM_PHONE_GIVEN=1`) set by `x86sim.rs`.
+    if std::env::var("X86SIM_PHONE_GIVEN").as_deref() == Ok("1") {
+        if let Some(dir) = std::env::var_os("X86SIM_DEVICE").filter(|v| !v.is_empty()) {
+            let p = std::path::PathBuf::from(dir);
+            if p.join("sim.env").is_file() {
+                return Ok(instance::load(&p));
+            }
+        }
     }
     // Prefer the first currently running or starting device.
     let summaries = instance::summaries_unprobed(0);
@@ -303,6 +312,9 @@ pub fn apply_hid_command(hid: &mut Hid, line: &str, screen_w: u32, screen_h: u32
 /// accepts one token-authenticated TCP viewer over direct `hv_netvsc`, streams packed raw BGRA frames
 /// (`FRM1`), and forwards full-duplex HID commands directly to `simhid.sock`.
 pub fn run_raw_stream(args: &[String]) -> Result<i32> {
+    // Ignore SIGPIPE so TCP viewer close or simulator restart (simhid.sock EPIPE) returns an
+    // io::Error and unwinds cleanly instead of killing the process with signal 13.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     let mut device_arg: Option<String> = None;
     let mut listen_addr = "0.0.0.0:0".to_string();
     let mut i = 0;
@@ -376,15 +388,32 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
         }
     });
 
-    // Accept one authenticated client within ACCEPT_TIMEOUT.
+    // Accept one authenticated client within ACCEPT_TIMEOUT, keeping listener alive across
+    // stray probes / failed auth attempts (up to 8 rejections).
     listener.set_nonblocking(true)?;
     let accept_deadline = Instant::now() + ACCEPT_TIMEOUT;
+    let mut rejected = 0u32;
     let mut stream = loop {
         if stop.load(Ordering::Acquire) {
             return Ok(0);
         }
         match listener.accept() {
-            Ok((s, _peer)) => break s,
+            Ok((mut s, _peer)) => {
+                let _ = s.set_nonblocking(false);
+                let _ = s.set_nodelay(true);
+                let _ = s.set_read_timeout(Some(AUTH_TIMEOUT));
+                let _ = s.set_write_timeout(Some(Duration::from_secs(2)));
+                let mut got_tok = [0u8; 64];
+                if s.read_exact(&mut got_tok).is_ok() && ct_eq(&got_tok, token.as_bytes()) {
+                    if s.write_all(b"OK\n").is_ok() && s.flush().is_ok() {
+                        break s;
+                    }
+                }
+                rejected += 1;
+                if rejected >= 8 {
+                    bail!("raw-stream aborted after {rejected} rejected handshake attempts");
+                }
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 if Instant::now() >= accept_deadline {
                     bail!("timed out waiting for viewer connection on port {local_port}");
@@ -396,22 +425,8 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
     };
     drop(listener);
 
-    stream.set_nonblocking(false)?;
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(AUTH_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
-    let mut got_tok = [0u8; 64];
-    stream
-        .read_exact(&mut got_tok)
-        .context("reading raw-stream auth token")?;
-    if !ct_eq(&got_tok, token.as_bytes()) {
-        bail!("raw-stream auth token mismatch");
-    }
-    stream.write_all(b"OK\n")?;
-    stream.flush()?;
-
-    // Clear read timeout for long-lived full-duplex HID input stream.
+    // Short read timeout so HID reader thread checks `stop` periodically.
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
 
     let cur_w = Arc::new(AtomicU32::new(init_w.max(1)));
@@ -596,7 +611,7 @@ pub fn run_view(args: &[String]) -> Result<ViewOutcome> {
     }
 
     if force_web {
-        return Ok(ViewOutcome::FallbackWeb);
+        return Ok(ViewOutcome::FallbackWeb(device_arg));
     }
 
     let inst = pick_viewer_device(device_arg.as_deref())?;
@@ -609,7 +624,7 @@ pub fn run_view(args: &[String]) -> Result<ViewOutcome> {
         }
     }
     if !has_display {
-        return Ok(ViewOutcome::FallbackWeb);
+        return Ok(ViewOutcome::FallbackWeb(device_arg));
     }
 
     match x11::run_native_x11(&inst, scale, bench_secs) {
@@ -619,7 +634,7 @@ pub fn run_view(args: &[String]) -> Result<ViewOutcome> {
                 return Err(e);
             }
             eprintln!("x86sim view: native X11 unavailable ({e:#}); falling back to browser hub");
-            Ok(ViewOutcome::FallbackWeb)
+            Ok(ViewOutcome::FallbackWeb(device_arg))
         }
     }
 }
@@ -679,6 +694,7 @@ fn run_ring_bench(inst: &Instance, secs: u64) -> Result<i32> {
 }
 
 /// Minimal dynamic `dlopen("libX11.so.6")` native X11 60 FPS viewer (zero compile-time X11 link dep).
+#[allow(dead_code)]
 mod x11 {
     use super::*;
 
@@ -969,6 +985,8 @@ mod x11 {
     }
 
     pub fn run_native_x11(inst: &Instance, scale: f64, bench_secs: Option<u64>) -> Result<i32> {
+        // Ignore SIGPIPE so simhid.sock reconnects cleanly if the simulator restarts while viewing.
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
         let x11 = LibX11::load()?;
         let dpy = unsafe { (x11.open_display)(std::ptr::null()) };
         if dpy.is_null() {
@@ -1054,14 +1072,14 @@ mod x11 {
                 match ev.event_type {
                     CLIENT_MESSAGE => {
                         let cm = unsafe { &*(&ev as *const XEventRaw as *const XClientMessageEvent) };
-                        if cm.data_l[0] == wm_del {
+                        if cm.format == 32 && cm.data_l[0] == wm_del {
                             running = false;
                         }
                     }
                     CONFIGURE_NOTIFY => {
                         let cfg = unsafe { &*(&ev as *const XEventRaw as *const XConfigureEvent) };
-                        let nw = cfg.width.max(1) as u32;
-                        let nh = cfg.height.max(1) as u32;
+                        let nw = (cfg.width.max(1) as u32).min(MAX_FRAME_DIM);
+                        let nh = (cfg.height.max(1) as u32).min(MAX_FRAME_DIM);
                         if nw != cw || nh != ch {
                             cw = nw;
                             ch = nh;
@@ -1081,7 +1099,7 @@ mod x11 {
                                 let edge = hid::edge_at(nx, ny, fw, fh);
                                 hid.touch("down", nx, ny, edge);
                             }
-                            3 => hid.press("home"),
+                            3 => hid.hold("home", 80),
                             4 => hid.wheel(WheelUnit::Notch, 0.0, -3.0, nx, ny),
                             5 => hid.wheel(WheelUnit::Notch, 0.0, 3.0, nx, ny),
                             _ => {}
@@ -1107,9 +1125,9 @@ mod x11 {
                         let ke = unsafe { &mut *(&mut ev as *mut XEventRaw as *mut XKeyEvent) };
                         let ks = unsafe { (x11.lookup_keysym)(ke, 0) };
                         if down && ks == 0xFFBE {
-                            hid.press("home"); // F1
+                            hid.hold("home", 80); // F1
                         } else if down && ks == 0xFFBF {
-                            hid.press("lock"); // F2
+                            hid.hold("lock", 80); // F2
                         } else if down && ks == 0xFFC0 {
                             hid.rotate(true); // F3
                         } else if down && ks == 0xFFC1 {
@@ -1128,11 +1146,14 @@ mod x11 {
 
             if let Some(fr) = ring.latest() {
                 if fr.seq != last_seq {
-                    let now = Instant::now();
-                    if let Some(p) = prev_frame_t {
-                        bench_gaps_ms.push(now.duration_since(p).as_secs_f64() * 1000.0);
+                    if bench_secs.is_some() {
+                        let now = Instant::now();
+                        if let Some(p) = prev_frame_t {
+                            bench_gaps_ms.push(now.duration_since(p).as_secs_f64() * 1000.0);
+                        }
+                        prev_frame_t = Some(now);
+                        bench_frames += 1;
                     }
-                    prev_frame_t = Some(now);
                     last_seq = fr.seq;
                     fw = fr.w;
                     fh = fr.h;
@@ -1140,7 +1161,6 @@ mod x11 {
                     last_frame = fr.bgra;
                     need_paint = true;
                     fps_frames += 1;
-                    bench_frames += 1;
                 }
             }
 

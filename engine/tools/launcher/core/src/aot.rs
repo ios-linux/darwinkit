@@ -2103,8 +2103,8 @@ impl ChunkFile {
         let Ok(meta) = f.metadata() else {
             return false;
         };
-        let file_len = meta.len() as usize;
-        if file_len < HDR + 8 {
+        let file_len = meta.len();
+        if file_len < (HDR + 8) as u64 {
             return false;
         }
         let mut h = [0u8; HDR + 8];
@@ -2128,7 +2128,7 @@ impl ChunkFile {
         }
         let Some(next) = need.checked_add(code_size - code_off) else { return false };
         let Some(end) = next.checked_add(pool_used) else { return false };
-        end <= file_len as u64
+        end <= file_len
     }
 
     fn open(path: &Path) -> Result<ChunkFile> {

@@ -35,8 +35,6 @@ const WM_ERASEBKGND: u32 = 0x0014;
 const WM_NCDESTROY: u32 = 0x0082;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
-const WM_SYSKEYDOWN: u32 = 0x0104;
-const WM_SYSKEYUP: u32 = 0x0105;
 const WM_TIMER: u32 = 0x0113;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -55,6 +53,7 @@ const SRCCOPY: u32 = 0x00CC_0020;
 const COLORONCOLOR: i32 = 3;
 const HALFTONE: i32 = 4;
 
+#[allow(dead_code)]
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Point {
@@ -62,6 +61,7 @@ struct Point {
     y: i32,
 }
 
+#[allow(dead_code)]
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct Rect {
@@ -71,6 +71,7 @@ struct Rect {
     bottom: i32,
 }
 
+#[allow(dead_code)]
 #[repr(C)]
 struct WndClassExW {
     cb_size: u32,
@@ -87,6 +88,7 @@ struct WndClassExW {
     h_icon_sm: isize,
 }
 
+#[allow(dead_code)]
 #[repr(C)]
 #[derive(Default)]
 struct Msg {
@@ -98,6 +100,7 @@ struct Msg {
     pt: Point,
 }
 
+#[allow(dead_code)]
 #[repr(C)]
 struct PaintStruct {
     hdc: isize,
@@ -108,6 +111,7 @@ struct PaintStruct {
     rgb_reserved: [u8; 32],
 }
 
+#[allow(dead_code)]
 #[repr(C)]
 struct BitmapInfoHeader {
     bi_size: u32,
@@ -123,6 +127,7 @@ struct BitmapInfoHeader {
     bi_clr_important: u32,
 }
 
+#[allow(dead_code)]
 #[repr(C)]
 struct BitmapInfo {
     bmi_header: BitmapInfoHeader,
@@ -307,7 +312,6 @@ struct RawStreamOffer {
 struct FrameSlot {
     w: u32,
     h: u32,
-    seq: u64,
     bgra: Vec<u8>,
 }
 
@@ -320,6 +324,7 @@ struct BenchMetrics {
 struct SharedViewer {
     frame: Mutex<FrameSlot>,
     metrics: Mutex<BenchMetrics>,
+    bench_enabled: bool,
     frames_rx: AtomicU64,
     frames_painted: AtomicU64,
     hwnd: AtomicIsize,
@@ -533,7 +538,7 @@ unsafe extern "system" fn wnd_proc(
                 .send_hid(&format!("wheel notch 0.000 {notches:.3} {nx:.5} {ny:.5}"));
             0
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
+        WM_KEYDOWN => {
             let vk = wparam as u32;
             match vk {
                 0x70 => data.shared.send_hid("press home"),     // F1
@@ -549,7 +554,7 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
-        WM_KEYUP | WM_SYSKEYUP => {
+        WM_KEYUP => {
             let vk = wparam as u32;
             if let Some(usage) = vk_to_hid_usage(vk) {
                 data.shared.send_hid(&format!("key up {usage}"));
@@ -608,8 +613,8 @@ unsafe extern "system" fn wnd_proc(
             if data.bench_active {
                 KillTimer(hwnd, TIMER_BENCH_ID);
             }
-            data.shared.hwnd.store(0, Ordering::Release);
-            data.shared.stop.store(true, Ordering::Release);
+            data.shared.hwnd.store(0, Ordering::SeqCst);
+            data.shared.stop.store(true, Ordering::SeqCst);
             PostQuitMessage(0);
             0
         }
@@ -621,14 +626,28 @@ unsafe extern "system" fn wnd_proc(
     }
 }
 
+fn is_allowed_bridge_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(_) => false,
+    }
+}
+
 fn connect_raw_stream(offer: &RawStreamOffer) -> Result<(TcpStream, SocketAddr)> {
+    let candidates: Vec<IpAddr> = offer
+        .addrs
+        .iter()
+        .filter_map(|raw| raw.parse::<IpAddr>().ok())
+        .filter(|ip| is_allowed_bridge_ip(*ip))
+        .take(8)
+        .collect();
+    if candidates.is_empty() {
+        bail!("raw-stream offer contained no allowed private/loopback IPv4 addresses");
+    }
     let deadline = Instant::now() + Duration::from_secs(6);
     let mut last_err = String::new();
     while Instant::now() < deadline {
-        for raw_ip in &offer.addrs {
-            let Ok(ip) = raw_ip.parse::<IpAddr>() else {
-                continue;
-            };
+        for &ip in &candidates {
             let addr = SocketAddr::new(ip, offer.port);
             match TcpStream::connect_timeout(&addr, Duration::from_millis(500)) {
                 Ok(mut s) => {
@@ -809,7 +828,6 @@ pub fn run_view(args: &[String]) -> Result<i32> {
         frame: Mutex::new(FrameSlot {
             w: offer.width,
             h: offer.height,
-            seq: 0,
             bgra: Vec::new(),
         }),
         metrics: Mutex::new(BenchMetrics {
@@ -817,6 +835,7 @@ pub fn run_view(args: &[String]) -> Result<i32> {
             prev_t: None,
             total_bytes: 0,
         }),
+        bench_enabled: bench_secs.is_some(),
         frames_rx: AtomicU64::new(0),
         frames_painted: AtomicU64::new(0),
         hwnd: AtomicIsize::new(0),
@@ -833,7 +852,7 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     let rx_thread = std::thread::spawn(move || {
         let mut hdr = [0u8; FRM1_HDR_LEN];
         let mut recv_buf: Vec<u8> = Vec::new();
-        while !rx_shared.stop.load(Ordering::Acquire) {
+        while !rx_shared.stop.load(Ordering::SeqCst) {
             match rx_stream.read_exact(&mut hdr) {
                 Ok(()) => {}
                 Err(e)
@@ -846,7 +865,7 @@ pub fn run_view(args: &[String]) -> Result<i32> {
                 }
                 Err(_) => break,
             }
-            let Some((w, h, stride, seq, _t_ns)) = decode_frm1_header(&hdr) else {
+            let Some((w, h, stride, _seq, _t_ns)) = decode_frm1_header(&hdr) else {
                 break;
             };
             let need = (stride as usize).saturating_mul(h as usize);
@@ -857,31 +876,32 @@ pub fn run_view(args: &[String]) -> Result<i32> {
                 break;
             }
 
-            let now = Instant::now();
             if let Ok(mut slot) = rx_shared.frame.lock() {
                 slot.w = w;
                 slot.h = h;
-                slot.seq = seq;
                 std::mem::swap(&mut slot.bgra, &mut recv_buf);
             }
             rx_shared.frames_rx.fetch_add(1, Ordering::Relaxed);
-            if let Ok(mut m) = rx_shared.metrics.lock() {
-                if let Some(prev) = m.prev_t {
-                    m.gaps_ms.push(now.duration_since(prev).as_secs_f64() * 1000.0);
+            if rx_shared.bench_enabled {
+                let now = Instant::now();
+                if let Ok(mut m) = rx_shared.metrics.lock() {
+                    if let Some(prev) = m.prev_t {
+                        m.gaps_ms.push(now.duration_since(prev).as_secs_f64() * 1000.0);
+                    }
+                    m.prev_t = Some(now);
+                    m.total_bytes = m.total_bytes.saturating_add((FRM1_HDR_LEN + need) as u64);
                 }
-                m.prev_t = Some(now);
-                m.total_bytes = m.total_bytes.saturating_add((FRM1_HDR_LEN + need) as u64);
             }
 
-            let h_val = rx_shared.hwnd.load(Ordering::Acquire);
+            let h_val = rx_shared.hwnd.load(Ordering::SeqCst);
             if h_val != 0 {
                 unsafe {
                     InvalidateRect(h_val, std::ptr::null(), 0);
                 }
             }
         }
-        rx_shared.stop.store(true, Ordering::Release);
-        let h_val = rx_shared.hwnd.load(Ordering::Acquire);
+        rx_shared.stop.store(true, Ordering::SeqCst);
+        let h_val = rx_shared.hwnd.load(Ordering::SeqCst);
         if h_val != 0 {
             unsafe {
                 PostMessageW(h_val, WM_APP_STREAM_EOF, 0, 0);
@@ -984,7 +1004,7 @@ fn run_win32_window(
             h_instance: hinst,
             h_icon: 0,
             h_cursor: LoadCursorW(0, IDC_ARROW as *const u16),
-            hbr_background: bg_brush,
+            hbr_background: 0,
             lpsz_menu_name: std::ptr::null(),
             lpsz_class_name: class_name.as_ptr(),
             h_icon_sm: 0,
@@ -1046,7 +1066,10 @@ fn run_win32_window(
             bench_active: bench_secs.is_some(),
         }));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, wnd_data as isize);
-        shared.hwnd.store(hwnd, Ordering::Release);
+        shared.hwnd.store(hwnd, Ordering::SeqCst);
+        if shared.stop.load(Ordering::SeqCst) {
+            PostMessageW(hwnd, WM_APP_STREAM_EOF, 0, 0);
+        }
 
         SetTimer(hwnd, TIMER_FPS_ID, 500, 0);
         if let Some(secs) = bench_secs {
@@ -1063,8 +1086,12 @@ fn run_win32_window(
             DispatchMessageW(&msg);
         }
 
-        shared.hwnd.store(0, Ordering::Release);
-        // Safe cleanup: HWND is already destroyed and GWLP_USERDATA cleared in WM_NCDESTROY.
+        shared.hwnd.store(0, Ordering::SeqCst);
+        // Guard against abnormal GetMessageW exit (-1 or external WM_QUIT) before WM_NCDESTROY.
+        if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DestroyWindow(hwnd);
+        }
         let boxed = Box::from_raw(wnd_data);
         DeleteObject(boxed.bg_brush);
     }

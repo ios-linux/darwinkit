@@ -397,24 +397,36 @@ fn probe_aot_cache_status(distro: &str) -> (String, Option<String>) {
             "/usr/local/bin/x86sim",
             "aot",
             "status",
+            "--json",
         ],
         std::time::Duration::from_secs(10),
     ) else {
         return ("unknown".to_string(), None);
     };
-    if rc != 0 {
+    if rc != 0 && rc != 2 {
         return ("not-configured".to_string(), None);
     }
-    let image_line = out
-        .lines()
-        .map(str::trim)
-        .find(|l| l.starts_with("image "));
-    match image_line {
-        Some(l) if l.contains("(current)") => ("current".to_string(), Some(l.to_string())),
-        Some(l) if l.contains("(stale)") => ("stale".to_string(), Some(l.to_string())),
-        Some(l) if l.contains("(missing)") => ("missing".to_string(), Some(l.to_string())),
-        Some(l) => ("unknown".to_string(), Some(l.to_string())),
-        None => ("not-configured".to_string(), None),
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) else {
+        return ("unknown".to_string(), None);
+    };
+    let image = v.get("image").and_then(|x| x.as_str()).unwrap_or("");
+    let present = v.get("image_present").and_then(|x| x.as_bool()).unwrap_or(false);
+    let current = v.get("image_current").and_then(|x| x.as_bool()).unwrap_or(false);
+    if let Some(mismatch) = v.get("translator_mismatch").and_then(|x| x.as_str()) {
+        return ("mismatch".to_string(), Some(mismatch.to_string()));
+    }
+    if current {
+        let mb = v.get("image_mb").and_then(|x| x.as_u64()).unwrap_or(0);
+        let detail = if mb > 0 {
+            format!("{image} ({mb} MB)")
+        } else {
+            image.to_string()
+        };
+        ("current".to_string(), Some(detail))
+    } else if present {
+        ("stale".to_string(), Some(format!("{image} (present, not current)")))
+    } else {
+        ("missing".to_string(), Some(format!("{image} (missing)")))
     }
 }
 
@@ -521,7 +533,7 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     } else if !posix_root_populated {
         remediations.push("Run `darwinkit setup --ios` to populate the per-user MSYS2 shadow posix-root".to_string());
     }
-    if matches!(aot_status.as_str(), "missing" | "stale") {
+    if matches!(aot_status.as_str(), "missing" | "stale" | "mismatch") {
         remediations.push(
             "Run `darwinkit aot update` to assemble the pre-translated ARM64 AOT image (eliminates cold-JIT stalls on boot & app launches)".to_string(),
         );

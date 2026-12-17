@@ -263,8 +263,8 @@ fn run(c: &str, a: Vec<String>, picked: bool, ring_given: bool) -> Result<Done> 
         }
         "view" => match x86sim_core::rawview::run_view(&a)? {
             x86sim_core::rawview::ViewOutcome::Done(code) => Ok(Done::Code(code)),
-            x86sim_core::rawview::ViewOutcome::FallbackWeb => {
-                let web_args: Vec<String> = a.into_iter().filter(|x| x != "--web").collect();
+            x86sim_core::rawview::ViewOutcome::FallbackWeb(dev) => {
+                let web_args = dev.into_iter().collect();
                 serve::main(with("open", web_args));
                 Ok(Done::Code(0))
             }

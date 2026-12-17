@@ -453,7 +453,7 @@ fn phone_users(sock: &str) -> usize {
 /// darlingserver exists ~1 s after mtlvk, and a restart's new darlingserver names the socket before its old one is
 /// gone or within seconds). The socket is unlinked first, so a boot that looks for it starts a fresh mtlvk.
 #[cfg(unix)]
-fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag")] diag_device: Option<Device>) {
+fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag")] mut diag_device: Option<Device>) {
     let secs = std::env::var("MTLVK_IDLE_EXIT").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(30.0);
     if secs <= 0.0 {
         return;
@@ -481,8 +481,9 @@ fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag"
             if CONNS.load(std::sync::atomic::Ordering::SeqCst) == 0 {
                 eprintln!("mtlvk: no phone and no connection for {secs} s: exiting (MTLVK_IDLE_EXIT)");
                 #[cfg(feature = "surface-diag")]
-                if let Some(device) = &diag_device {
+                if let Some(device) = diag_device.take() {
                     device.log_surface_diagnostics(true);
+                    drop(device);
                 }
                 if hard_exit {
                     std::process::exit(0);
@@ -733,9 +734,20 @@ fn main() {
             #[cfg(feature = "surface-diag")]
             surface_diag.then(|| device.clone()),
         );
+        use std::os::unix::io::AsRawFd;
         let is_cpu = gpu.kind == "cpu";
         let mut n = 0usize;
         while !SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+            let mut pfd = libc::pollfd {
+                fd: listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: valid single pollfd on live listener fd; 250 ms timeout wakes immediately on connect.
+            let prc = unsafe { libc::poll(&mut pfd, 1, 250) };
+            if prc <= 0 {
+                continue;
+            }
             match listener.accept() {
                 Ok((s, _)) => {
                     let _ = s.set_nonblocking(false);
@@ -759,9 +771,7 @@ fn main() {
                         })
                         .ok();
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) => {
                     eprintln!("mtlvk: accept: {e}");
                     std::thread::sleep(std::time::Duration::from_millis(100));
