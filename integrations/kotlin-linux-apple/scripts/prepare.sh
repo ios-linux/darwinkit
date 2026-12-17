@@ -6,7 +6,8 @@ cd "$XTOOL_WORK"
 [[ "$KOTLIN_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]
 releases="$base/public-tool-inputs/kotlin-$KOTLIN_VERSION.sha256"
 test -s "$releases"
-mapfile -t targets < <(python3 "$base/scripts/sdk.py" --parse-targets)
+raw_targets=$(python3 "$base/scripts/sdk.py" --parse-targets)
+mapfile -t targets <<< "$raw_targets"
 (( ${#targets[@]} > 0 ))
 for dir in "$LLVM_HOME" "$APPLE_TOOLCHAIN"; do
   [[ -d "$dir" && "$dir" =~ ^/[a-zA-Z0-9_./+-]+$ ]]

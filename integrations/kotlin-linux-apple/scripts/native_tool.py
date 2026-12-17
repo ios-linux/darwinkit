@@ -30,17 +30,7 @@ def _run_cmd(cmd: list[str], env: dict[str, str]) -> subprocess.CompletedProcess
 
 
 def _resolve_single_target(tool: str, env: Mapping[str, str]) -> str:
-    raw_single = (env.get("XTOOL_KONAN_TARGET") or "").strip()
-    if raw_single and "," not in raw_single and raw_single != "all_ios":
-        parsed = sdk_mod.parse_targets(raw=raw_single, env=env)
-        return parsed[0]
-    parsed = sdk_mod.parse_targets(env=env)
-    if len(parsed) != 1:
-        raise ValueError(
-            f"native_tool.py {tool} requires a single target; set XTOOL_KONAN_TARGET=<target> "
-            f"(currently resolved: {', '.join(parsed)})"
-        )
-    return parsed[0]
+    return sdk_mod.resolve_single_target(f"native_tool.py {tool}", env=env)
 
 
 def build_command(
@@ -80,7 +70,8 @@ def build_command(
         gradle_args = rest[1:]
         # Case-insensitive PATH update on Windows so child Gradle/Konan inherits APPLE_TOOLCHAIN/bin first.
         path_key = next((k for k in out_env if k.lower() == "path"), "PATH")
-        out_env[path_key] = f"{apple_tc / 'bin'}{os.pathsep}{out_env.get(path_key, '')}"
+        path_sep = ";" if win else ":"
+        out_env[path_key] = f"{apple_tc / 'bin'}{path_sep}{out_env.get(path_key, '')}"
         cmd = [
             wrapper,
             "--no-daemon",

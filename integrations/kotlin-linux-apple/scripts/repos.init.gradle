@@ -138,12 +138,21 @@ gradle.beforeProject { p ->
                 ? ['XTOOL_IOS_SDKROOT', 'IPHONEOS_SDKROOT', 'IPHONEOS_SDK']
                 : ['XTOOL_IOS_SIMULATOR_SDKROOT', 'IPHONESIMULATOR_SDKROOT', 'IPHONESIMULATOR_SDK']
             String path = envKeys.findResult { k -> def v = System.getenv(k)?.trim(); v ? v : null }
-            if (!path) path = konanProps.getProperty("targetSysRoot.${konanName}")?.trim()
             if (!path && singlePlatform) {
                 path = System.getenv('XTOOL_APPLE_SDKROOT')?.trim() ?: System.getenv('SDKROOT')?.trim()
             }
             if (!path) {
                 path = resolveXcodeSdk(konanName == 'ios_arm64' ? 'iPhoneOS' : 'iPhoneSimulator')
+            }
+            if (!path) {
+                def kpCand = konanProps.getProperty("targetSysRoot.${konanName}")?.trim()
+                if (kpCand) {
+                    def kpDir = new File(kpCand)
+                    // Filter stock JetBrains relative dependency tokens; only accept concrete staged SDK dirs.
+                    if (kpDir.isAbsolute() && kpDir.isDirectory()) {
+                        path = kpDir.path
+                    }
+                }
             }
             if (!path) {
                 throw new GradleException("No Apple SDK root resolved for target '${konanName}'. Set IPHONEOS_SDKROOT / IPHONESIMULATOR_SDKROOT (or XCODE_APP) or run prepare.py/prepare.sh for all requested targets.")

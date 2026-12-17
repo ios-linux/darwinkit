@@ -173,11 +173,54 @@ def validate_sdk(
     return version
 
 
+def resolve_single_target(tool: str, env: Mapping[str, str] | None = None) -> str:
+    """Resolve a single target for single-slice CLI tools (clang-c, clang, cinterop).
+
+    Precedence:
+    - If XTOOL_KONAN_TARGETS is non-blank:
+      - 1 target -> return it directly (ignoring any stale leftover XTOOL_KONAN_TARGET).
+      - >1 targets -> require XTOOL_KONAN_TARGET to narrow to a single target that is a
+        member of the resolved XTOOL_KONAN_TARGETS set.
+    - Otherwise parse XTOOL_KONAN_TARGET and require exactly 1 target.
+    """
+    src_env = os.environ if env is None else env
+    raw_multi = (src_env.get("XTOOL_KONAN_TARGETS") or "").strip()
+    if raw_multi:
+        allowed = parse_targets(raw=raw_multi, env=src_env)
+        if len(allowed) == 1:
+            return allowed[0]
+        raw_single = (src_env.get("XTOOL_KONAN_TARGET") or "").strip()
+        if not raw_single:
+            raise ValueError(
+                f"{tool} requires a single target; set XTOOL_KONAN_TARGET to one of: {', '.join(allowed)}"
+            )
+        narrowed = parse_targets(raw=raw_single, env=src_env)
+        if len(narrowed) != 1:
+            raise ValueError(
+                f"{tool} requires a single target in XTOOL_KONAN_TARGET (got: {', '.join(narrowed)})"
+            )
+        if narrowed[0] not in allowed:
+            raise ValueError(
+                f"XTOOL_KONAN_TARGET={narrowed[0]!r} is not in XTOOL_KONAN_TARGETS ({', '.join(allowed)})"
+            )
+        return narrowed[0]
+    parsed = parse_targets(env=src_env)
+    if len(parsed) != 1:
+        raise ValueError(
+            f"{tool} requires a single target; set XTOOL_KONAN_TARGET=<target> "
+            f"(currently resolved: {', '.join(parsed)})"
+        )
+    return parsed[0]
+
+
 def _cli(argv: list[str]) -> int:
     try:
         if len(argv) == 2 and argv[1] == "--parse-targets":
             for t in parse_targets():
                 print(t)
+            return 0
+        if len(argv) == 3 and argv[1] == "--single-target":
+            print(resolve_single_target(argv[2]))
             return 0
         if len(argv) == 3 and argv[1] == "--resolve-sdk":
             print(resolve_sdk_for_target(argv[2]))
@@ -186,7 +229,10 @@ def _cli(argv: list[str]) -> int:
             root, target = argv[1], argv[2]
             print(validate_sdk(root, target))
             return 0
-        sys.exit("Usage: sdk.py <sdkroot> <target> | sdk.py --parse-targets | sdk.py --resolve-sdk <target>")
+        sys.exit(
+            "Usage: sdk.py <sdkroot> <target> | sdk.py --parse-targets "
+            "| sdk.py --single-target <tool> | sdk.py --resolve-sdk <target>"
+        )
     except ValueError as exc:
         sys.exit(str(exc))
 

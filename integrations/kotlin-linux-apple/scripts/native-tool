@@ -8,24 +8,10 @@ test -r "$CLANG_RESOURCE_DIR/include/float.h"
 tool=$1
 shift
 
-resolve_single_target() {
-  local raw=${XTOOL_KONAN_TARGET:-}
-  if [[ -n "$raw" && "$raw" != *,* && "$raw" != "all_ios" ]]; then
-    printf '%s\n' "$raw"
-    return 0
-  fi
-  local -a parsed=()
-  mapfile -t parsed < <(python3 "$base/scripts/sdk.py" --parse-targets)
-  if (( ${#parsed[@]} != 1 )); then
-    echo "native-tool $tool requires a single target; set XTOOL_KONAN_TARGET=<target>" >&2
-    exit 2
-  fi
-  printf '%s\n' "${parsed[0]}"
-}
-
 case "$tool" in
  gradle)
-   mapfile -t targets < <(python3 "$base/scripts/sdk.py" --parse-targets)
+   raw_targets=$(python3 "$base/scripts/sdk.py" --parse-targets)
+   mapfile -t targets <<< "$raw_targets"
    (( ${#targets[@]} > 0 ))
    for target in "${targets[@]}"; do
      t_sdk=$(python3 "$base/scripts/sdk.py" --resolve-sdk "$target")
@@ -38,7 +24,7 @@ case "$tool" in
      "-Pkotlin.native.home=$XTOOL_WORK/kn" "-Pkotlin.native.cacheKind=none" \
      "-Pkotlin.native.binary.enableDebugTransparentStepping=false" "$@" ;;
  clang-c|clang|cinterop)
-   target=$(resolve_single_target)
+   target=$(python3 "$base/scripts/sdk.py" --single-target "native-tool $tool")
    t_sdk=$(XTOOL_KONAN_TARGETS="$target" XTOOL_KONAN_TARGET="$target" python3 "$base/scripts/sdk.py" --resolve-sdk "$target")
    python3 "$base/scripts/sdk.py" "$t_sdk" "$target" >/dev/null
    case "$target" in

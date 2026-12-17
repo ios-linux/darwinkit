@@ -21,7 +21,7 @@ Use this skill whenever building an iOS app (`arm64-apple-ios-simulator` or `arm
 3. Build for your stack:
    - **SwiftPM / `xtool.yml`:** `TERM=dumb xtool dev build --triple arm64-apple-ios-simulator` (or `arm64-apple-ios`).
    - **Xcode `.xcodeproj` / `.xcworkspace`:** `x86sim dev setup swiftbuild` once, then `x86sim tool xcodebuild -workspace App.xcworkspace -scheme App -sdk iphonesimulator build`.
-   - **KMP / Compose Multiplatform:** Build `iosSimulatorArm64` / `iosArm64` / `iosX64` framework via `kotlin-linux-apple` (set `XTOOL_KONAN_TARGET` to one of `ios_simulator_arm64`, `ios_arm64`, `ios_x64` per invocation; `ios_x64` uses the iPhoneSimulator SDK and is verified at link/Mach-O level only, since x86sim executes arm64 simulator binaries), then link/package via `xtool` (`export XTOOL_CASE_INSENSITIVE_SOURCESETS=1` if source sets mix case).
+   - **KMP / Compose Multiplatform:** Build `iosSimulatorArm64` / `iosArm64` / `iosX64` framework or publish multi-target KMP artifacts via `kotlin-linux-apple` (set `XTOOL_KONAN_TARGET` for a single destination with `SDKROOT`, or `XTOOL_KONAN_TARGETS=ios_arm64,ios_simulator_arm64` / `all_ios` with per-platform `IPHONEOS_SDKROOT` and `IPHONESIMULATOR_SDKROOT` to run custom Apple cinterops and full-matrix KMP publishing in a single Gradle invocation; `ios_x64` uses the iPhoneSimulator SDK and is verified at link/Mach-O level only, since x86sim executes arm64 simulator binaries), then link/package via `xtool` (`export XTOOL_CASE_INSENSITIVE_SOURCESETS=1` if source sets mix case).
 4. Sign with `rcodesign sign MyApp.app` (ad-hoc) or `rcodesign sign --p12-file cert.p12 --p12-password "$APPLE_P12_PASSWORD" MyApp.app`.
 
 ### B. Boot & Run Headlessly in `x86sim` on Ubuntu 24.04

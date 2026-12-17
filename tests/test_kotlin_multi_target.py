@@ -93,11 +93,13 @@ class TestSdkTargetParsingAndResolution(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sdk.validate_sdk(ios_sdk, "ios_simulator_arm64", env={})
 
-            # Mixed platforms with ONLY SDKROOT must fail loudly instead of cross-contaminating SDKs
+            # Mixed platforms with ONLY SDKROOT must fail loudly for BOTH platforms
             env_mixed_only_sdkroot = {
                 "XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64",
                 "SDKROOT": str(ios_sdk),
             }
+            with self.assertRaises(ValueError):
+                sdk.resolve_sdk_for_target("ios_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env_mixed_only_sdkroot)
             with self.assertRaises(ValueError):
                 sdk.resolve_sdk_for_target("ios_simulator_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env_mixed_only_sdkroot)
 
@@ -131,15 +133,44 @@ class TestSdkTargetParsingAndResolution(unittest.TestCase):
     def test_resolve_sdk_xcode_app_autodiscovery(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             xcode = Path(td) / "Xcode.app"
+            # Verify numeric version comparison (18.0 > 9.0, 27.2 > 18.0) rather than lexicographic
+            _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS9.0.sdk", "iphoneos9.0", "9.0")
             _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS18.0.sdk", "iphoneos18.0", "18.0")
             ios_new = _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS27.2.sdk", "iphoneos27.2", "27.2")
-            sim_new = _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.2.sdk", "iphonesimulator27.2", "27.2")
+            sim_unver = _make_fake_sdk(xcode / "Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk", "iphonesimulator27.2", "27.2")
             env = {
                 "XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64",
                 "XCODE_APP": str(xcode),
             }
             self.assertEqual(sdk.resolve_sdk_for_target("ios_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env), ios_new.resolve())
-            self.assertEqual(sdk.resolve_sdk_for_target("ios_simulator_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env), sim_new.resolve())
+            self.assertEqual(sdk.resolve_sdk_for_target("ios_simulator_arm64", ["ios_arm64", "ios_simulator_arm64"], env=env), sim_unver.resolve())
+
+    def test_resolve_single_target_precedence_and_narrowing(self) -> None:
+        # Single-target XTOOL_KONAN_TARGETS wins over a stale leftover XTOOL_KONAN_TARGET
+        self.assertEqual(
+            sdk.resolve_single_target("clang", env={"XTOOL_KONAN_TARGETS": "ios_arm64", "XTOOL_KONAN_TARGET": "ios_x64"}),
+            "ios_arm64",
+        )
+        # Multi-target XTOOL_KONAN_TARGETS allows trimming/narrowing with XTOOL_KONAN_TARGET inside the set
+        self.assertEqual(
+            sdk.resolve_single_target(
+                "clang",
+                env={"XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64", "XTOOL_KONAN_TARGET": " ios_arm64 "},
+            ),
+            "ios_arm64",
+        )
+        # Narrowing to a target OUTSIDE XTOOL_KONAN_TARGETS must fail loudly
+        with self.assertRaises(ValueError):
+            sdk.resolve_single_target(
+                "cinterop",
+                env={"XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64", "XTOOL_KONAN_TARGET": "ios_x64"},
+            )
+        # Whitespace-only XTOOL_KONAN_TARGET with multi-target XTOOL_KONAN_TARGETS must fail loudly
+        with self.assertRaises(ValueError):
+            sdk.resolve_single_target(
+                "cinterop",
+                env={"XTOOL_KONAN_TARGETS": "ios_arm64,ios_simulator_arm64", "XTOOL_KONAN_TARGET": "   "},
+            )
 
 
 class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
@@ -218,7 +249,7 @@ class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
                 "PATH": os.environ.get("PATH", ""),
             }
 
-            # gradle accepts multi-target with NO SDKROOT set
+            # gradle accepts multi-target with NO SDKROOT set and respects is_win PATH separator
             cmd, out_env = native_tool.build_command(
                 ["native_tool.py", "gradle", "./gradlew", "stageVerificationPublications"],
                 env=base_env,
@@ -227,6 +258,14 @@ class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
             self.assertEqual(cmd[0], "./gradlew")
             self.assertIn("stageVerificationPublications", cmd)
             self.assertIn("CLANG_RESOURCE_DIR", out_env)
+            self.assertTrue(out_env["PATH"].startswith(f"{tc.resolve() / 'bin'}:"))
+
+            _, out_env_win = native_tool.build_command(
+                ["native_tool.py", "gradle", "gradlew.bat", "stageVerificationPublications"],
+                env=base_env,
+                is_win=True,
+            )
+            self.assertTrue(out_env_win["PATH"].startswith(f"{tc.resolve() / 'bin'};"))
 
             # clang/cinterop rejects ambiguous multi-target when XTOOL_KONAN_TARGET is not narrowed
             with self.assertRaises(ValueError):
@@ -253,14 +292,26 @@ class TestKotlinPatchHunkCounts(unittest.TestCase):
             lines = patch_path.read_text(encoding="utf-8").splitlines()
             i = 0
             hunks = 0
+            file_delta = 0
             while i < len(lines):
+                if lines[i].startswith("--- "):
+                    file_delta = 0
+                    i += 1
+                    continue
                 m = hunk_re.match(lines[i])
                 if not m:
                     i += 1
                     continue
                 hunks += 1
+                old_start = int(m.group(1))
                 exp_old = int(m.group(2)) if m.group(2) is not None else 1
+                new_start = int(m.group(3))
                 exp_new = int(m.group(4)) if m.group(4) is not None else 1
+                self.assertEqual(
+                    new_start,
+                    old_start + file_delta,
+                    f"{patch_path.name} hunk #{hunks} cumulative +new_start offset mismatch",
+                )
                 got_old = 0
                 got_new = 0
                 i += 1
@@ -279,6 +330,7 @@ class TestKotlinPatchHunkCounts(unittest.TestCase):
                     (exp_old, exp_new),
                     f"{patch_path.name} hunk #{hunks} count mismatch",
                 )
+                file_delta += got_new - got_old
             self.assertGreater(hunks, 0, f"{patch_path.name} contained no hunks")
 
 
