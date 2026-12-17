@@ -187,9 +187,24 @@ extern "system" {
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateSolidBrush(color: u32) -> isize;
+    fn CreateCompatibleDC(hdc: isize) -> isize;
+    fn DeleteDC(hdc: isize) -> i32;
+    fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
+    fn SelectObject(hdc: isize, h: isize) -> isize;
     fn DeleteObject(obj: isize) -> i32;
     fn SetStretchBltMode(hdc: isize, mode: i32) -> i32;
     fn SetBrushOrgEx(hdc: isize, x: i32, y: i32, pt: *mut Point) -> i32;
+    fn BitBlt(
+        hdc: isize,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        hdc_src: isize,
+        x1: i32,
+        y1: i32,
+        rop: u32,
+    ) -> i32;
     fn StretchDIBits(
         hdc: isize,
         x_dest: i32,
@@ -350,8 +365,57 @@ impl SharedViewer {
 struct WndData {
     shared: Arc<SharedViewer>,
     bg_brush: isize,
+    mem_dc: isize,
+    mem_bmp: isize,
+    mem_old_bmp: isize,
+    mem_w: i32,
+    mem_h: i32,
     dragging: bool,
     bench_active: bool,
+}
+
+impl WndData {
+    /// Ensures an offscreen GDI backbuffer matching `(cw, ch)` exists so `WM_PAINT` presents
+    /// atomically in one `BitBlt` with zero flicker or mid-scanout GDI flash.
+    unsafe fn ensure_backbuffer(&mut self, hdc: isize, cw: i32, ch: i32) -> isize {
+        if self.mem_dc != 0 && self.mem_bmp != 0 && self.mem_w == cw && self.mem_h == ch {
+            return self.mem_dc;
+        }
+        self.free_backbuffer();
+        let dc = CreateCompatibleDC(hdc);
+        if dc == 0 {
+            return 0;
+        }
+        let bmp = CreateCompatibleBitmap(hdc, cw, ch);
+        if bmp == 0 {
+            DeleteDC(dc);
+            return 0;
+        }
+        let old = SelectObject(dc, bmp);
+        self.mem_dc = dc;
+        self.mem_bmp = bmp;
+        self.mem_old_bmp = old;
+        self.mem_w = cw;
+        self.mem_h = ch;
+        dc
+    }
+
+    unsafe fn free_backbuffer(&mut self) {
+        if self.mem_dc != 0 {
+            if self.mem_old_bmp != 0 {
+                SelectObject(self.mem_dc, self.mem_old_bmp);
+                self.mem_old_bmp = 0;
+            }
+            if self.mem_bmp != 0 {
+                DeleteObject(self.mem_bmp);
+                self.mem_bmp = 0;
+            }
+            DeleteDC(self.mem_dc);
+            self.mem_dc = 0;
+        }
+        self.mem_w = 0;
+        self.mem_h = 0;
+    }
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -377,21 +441,26 @@ unsafe extern "system" fn wnd_proc(
                 let cw = (rc.right - rc.left).max(1);
                 let ch = (rc.bottom - rc.top).max(1);
 
+                let target_dc = {
+                    let off = data.ensure_backbuffer(hdc, cw, ch);
+                    if off != 0 { off } else { hdc }
+                };
+
                 let painted = if let Ok(slot) = data.shared.frame.lock() {
                     if slot.w > 0 && slot.h > 0 && slot.bgra.len() >= (slot.w as usize) * (slot.h as usize) * 4 {
                         let (dx, dy, dw, dh) = aspect_fit_rect(cw, ch, slot.w, slot.h);
-                        // Paint dark letterbox bars only outside the destination rect (zero flicker).
+                        // Paint dark letterbox bars offscreen so the window only sees the atomic BitBlt.
                         if dx > 0 {
                             let left_bar = Rect { left: 0, top: 0, right: dx, bottom: ch };
                             let right_bar = Rect { left: dx + dw, top: 0, right: cw, bottom: ch };
-                            FillRect(hdc, &left_bar, data.bg_brush);
-                            FillRect(hdc, &right_bar, data.bg_brush);
+                            FillRect(target_dc, &left_bar, data.bg_brush);
+                            FillRect(target_dc, &right_bar, data.bg_brush);
                         }
                         if dy > 0 {
                             let top_bar = Rect { left: 0, top: 0, right: cw, bottom: dy };
                             let bot_bar = Rect { left: 0, top: dy + dh, right: cw, bottom: ch };
-                            FillRect(hdc, &top_bar, data.bg_brush);
-                            FillRect(hdc, &bot_bar, data.bg_brush);
+                            FillRect(target_dc, &top_bar, data.bg_brush);
+                            FillRect(target_dc, &bot_bar, data.bg_brush);
                         }
                         let bmi = BitmapInfo {
                             bmi_header: BitmapInfoHeader {
@@ -411,13 +480,13 @@ unsafe extern "system" fn wnd_proc(
                             bmi_colors: [0],
                         };
                         if dw == slot.w as i32 && dh == slot.h as i32 {
-                            SetStretchBltMode(hdc, COLORONCOLOR);
+                            SetStretchBltMode(target_dc, COLORONCOLOR);
                         } else {
-                            SetStretchBltMode(hdc, HALFTONE);
-                            SetBrushOrgEx(hdc, 0, 0, std::ptr::null_mut());
+                            SetStretchBltMode(target_dc, HALFTONE);
+                            SetBrushOrgEx(target_dc, 0, 0, std::ptr::null_mut());
                         }
                         StretchDIBits(
-                            hdc,
+                            target_dc,
                             dx,
                             dy,
                             dw,
@@ -442,7 +511,10 @@ unsafe extern "system" fn wnd_proc(
                 if painted {
                     data.shared.frames_painted.fetch_add(1, Ordering::Relaxed);
                 } else {
-                    FillRect(hdc, &rc, data.bg_brush);
+                    FillRect(target_dc, &rc, data.bg_brush);
+                }
+                if target_dc != hdc {
+                    BitBlt(hdc, 0, 0, cw, ch, target_dc, 0, 0, SRCCOPY);
                 }
                 EndPaint(hwnd, &ps);
             }
@@ -1062,6 +1134,11 @@ fn run_win32_window(
         let wnd_data = Box::into_raw(Box::new(WndData {
             shared: Arc::clone(&shared),
             bg_brush,
+            mem_dc: 0,
+            mem_bmp: 0,
+            mem_old_bmp: 0,
+            mem_w: 0,
+            mem_h: 0,
             dragging: false,
             bench_active: bench_secs.is_some(),
         }));
@@ -1092,7 +1169,8 @@ fn run_win32_window(
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             DestroyWindow(hwnd);
         }
-        let boxed = Box::from_raw(wnd_data);
+        let mut boxed = Box::from_raw(wnd_data);
+        boxed.free_backbuffer();
         DeleteObject(boxed.bg_brush);
     }
     Ok(())

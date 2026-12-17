@@ -433,16 +433,46 @@ impl Drop for ConnGuard {
     }
 }
 
-/// Darlingservers (one per running phone) whose environment names `sock` as their phone's mtlvk.
+/// Darlingservers (running phones) and in-flight `x86sim-boot` processes whose environment names
+/// `sock` as their phone's mtlvk (`X86SIM_MTLVK_SOCKET` or `A64_MTLVK_SOCKET`), so `idle-exit`
+/// never tears down a shared bridge out from under a newly booting phone during `stop` -> `start`.
 #[cfg(unix)]
 fn phone_users(sock: &str) -> usize {
-    let want = format!("X86SIM_MTLVK_SOCKET={sock}");
+    let want_ds = format!("X86SIM_MTLVK_SOCKET={sock}");
+    let want_boot = format!("A64_MTLVK_SOCKET={sock}");
     // Load 1: also a path naming the same socket through another root (a symlinked var dir), compared resolved
-    let canon = |p: &std::path::Path| -> Option<std::path::PathBuf> { std::fs::canonicalize(p).ok().or_else(|| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?))) };
+    let canon = |p: &std::path::Path| -> Option<std::path::PathBuf> {
+        std::fs::canonicalize(p)
+            .ok()
+            .or_else(|| Some(std::fs::canonicalize(p.parent()?).ok()?.join(p.file_name()?)))
+    };
     let mine = canon(std::path::Path::new(sock));
-    let same = |kv: &[u8]| kv == want.as_bytes() || kv.strip_prefix(b"X86SIM_MTLVK_SOCKET=").is_some_and(|v| mine.is_some() && canon(std::path::Path::new(std::ffi::OsStr::from_bytes(v))) == mine);
+    let matches_key = |kv: &[u8], exact: &[u8], prefix: &[u8]| {
+        kv == exact
+            || kv
+                .strip_prefix(prefix)
+                .is_some_and(|v| mine.is_some() && canon(std::path::Path::new(std::ffi::OsStr::from_bytes(v))) == mine)
+    };
     let rd = |p: &std::path::Path, f: &str| std::fs::read(p.join(f)).unwrap_or_default();
-    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|e| rd(&e.path(), "comm") == b"darlingserver\n").filter(|e| rd(&e.path(), "environ").split(|b| *b == 0).any(same)).count()
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let comm = rd(&e.path(), "comm");
+            if comm == b"darlingserver\n" {
+                rd(&e.path(), "environ")
+                    .split(|b| *b == 0)
+                    .any(|kv| matches_key(kv, want_ds.as_bytes(), b"X86SIM_MTLVK_SOCKET="))
+            } else if comm == b"x86sim-boot\n" {
+                rd(&e.path(), "environ")
+                    .split(|b| *b == 0)
+                    .any(|kv| matches_key(kv, want_boot.as_bytes(), b"A64_MTLVK_SOCKET="))
+            } else {
+                false
+            }
+        })
+        .count()
 }
 
 /// x86Sim RAM 5: an mtlvk lives as long as its phones. Every stop path (launcher GUI, x86sim-aot, the boot's
