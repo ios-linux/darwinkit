@@ -89,19 +89,6 @@ def main() -> None:
         # Case-insensitive PATH update on Windows so child Gradle/Konan inherits APPLE_TOOLCHAIN/bin first.
         path_key = next((k for k in env if k.lower() == "path"), "PATH")
         env[path_key] = f"{apple_tc / 'bin'}{os.pathsep}{env.get(path_key, '')}"
-        extra_props = []
-        has_spm_prop = any(
-            a.startswith((
-                "-Pkotlin.disableSwiftPMImport=",
-                "-P=kotlin.disableSwiftPMImport=",
-                "--project-prop=kotlin.disableSwiftPMImport=",
-                "-Dorg.gradle.project.kotlin.disableSwiftPMImport=",
-                "kotlin.disableSwiftPMImport=",
-            ))
-            for a in gradle_args
-        )
-        if sys.platform != "darwin" and not has_spm_prop:
-            extra_props.append("-Pkotlin.disableSwiftPMImport=true")
         cmd = [
             wrapper,
             "--no-daemon",
@@ -111,7 +98,6 @@ def main() -> None:
             f"-Pkotlin.native.home={work / 'kn'}",
             "-Pkotlin.native.cacheKind=none",
             "-Pkotlin.native.binary.enableDebugTransparentStepping=false",
-            *extra_props,
             *gradle_args,
         ]
     else:

@@ -29,20 +29,8 @@ case "$tool" in
    wrapper=$1
    shift
    export PATH="$APPLE_TOOLCHAIN/bin:$PATH"
-   extra_props=()
-   if [[ "$(uname -s)" != "Darwin" ]]; then
-     has_spm_prop=0
-     for arg in "$@"; do
-       case "$arg" in
-         -Pkotlin.disableSwiftPMImport=*|-P=kotlin.disableSwiftPMImport=*|--project-prop=kotlin.disableSwiftPMImport=*|-Dorg.gradle.project.kotlin.disableSwiftPMImport=*|kotlin.disableSwiftPMImport=*) has_spm_prop=1 ;;
-       esac
-     done
-     if [[ "$has_spm_prop" == "0" ]]; then
-       extra_props+=("-Pkotlin.disableSwiftPMImport=true")
-     fi
-   fi
    exec "$wrapper" --no-daemon --no-configuration-cache --no-build-cache -I "$base/scripts/repos.init.gradle" \
      "-Pkotlin.native.home=$XTOOL_WORK/kn" "-Pkotlin.native.cacheKind=none" \
-     "-Pkotlin.native.binary.enableDebugTransparentStepping=false" "${extra_props[@]}" "$@" ;;
+     "-Pkotlin.native.binary.enableDebugTransparentStepping=false" "$@" ;;
  *) exit 2 ;;
 esac

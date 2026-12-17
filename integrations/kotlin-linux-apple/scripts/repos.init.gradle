@@ -27,6 +27,7 @@ def addCentralMirror = { repos ->
     repos.addFirst(mirror)
 }
 def isMacHost = (System.getProperty('os.name') ?: '').toLowerCase(java.util.Locale.ROOT).contains('mac')
+def swiftPMImportKey = 'kotlin.disableSwiftPMImport'
 def hasGradlePropInFile = { File f, String key ->
     if (f == null || !f.isFile()) return false
     try {
@@ -37,27 +38,31 @@ def hasGradlePropInFile = { File f, String key ->
         return false
     }
 }
-beforeSettings { s ->
-    // Kotlin 2.4+ SwiftPM import invokes xcodebuild to produce build/kotlin/swiftImportLdDump/<sdk>/<arch>.ld,
-    // which is skipped on Linux/Windows hosts yet still read by KotlinNativeLink for link*TestIosSimulatorArm64 (#58).
-    // Default kotlin.disableSwiftPMImport=true on non-macOS hosts unless the user explicitly configured it.
-    if (!isMacHost) {
-        def key = 'kotlin.disableSwiftPMImport'
-        def startProps = s.gradle.startParameter.projectProperties
-        def explicit = startProps.containsKey(key) ||
-            System.getProperty('org.gradle.project.' + key) != null ||
-            hasGradlePropInFile(new File(s.rootDir, 'gradle.properties'), key) ||
-            hasGradlePropInFile(new File(s.gradle.gradleUserHomeDir, 'gradle.properties'), key)
-        if (!explicit) {
-            try {
-                def updated = new LinkedHashMap(startProps)
-                updated.put(key, 'true')
-                s.gradle.startParameter.projectProperties = updated
-            } catch (Throwable ignored) {
-                // Fallback to beforeProject extraProperties below if Gradle locks startParameter.
-            }
+// Kotlin 2.4+ SwiftPM import invokes xcodebuild to produce build/kotlin/swiftImportLdDump/<sdk>/<arch>.ld,
+// which is skipped on Linux/Windows hosts yet still read by KotlinNativeLink for link*TestIosSimulatorArm64 (#58).
+// Top-level init script runs BEFORE Gradle's PropertiesLoadingSettingsProcessor snapshots startParameter
+// into GradleProperties, so providers.gradleProperty('kotlin.disableSwiftPMImport') observes the default
+// on Gradle 8 & 9 unless explicitly set by CLI (-P/-D), ORG_GRADLE_PROJECT_*, gradle.properties, or local.properties.
+if (!isMacHost) {
+    def startProps = gradle.startParameter.projectProperties
+    def startDir = gradle.startParameter.projectDir ?: gradle.startParameter.currentDir
+    def explicit = startProps.containsKey(swiftPMImportKey) ||
+        System.getProperty('org.gradle.project.' + swiftPMImportKey) != null ||
+        System.getenv('ORG_GRADLE_PROJECT_' + swiftPMImportKey) != null ||
+        hasGradlePropInFile(new File(startDir, 'gradle.properties'), swiftPMImportKey) ||
+        hasGradlePropInFile(new File(startDir, 'local.properties'), swiftPMImportKey) ||
+        hasGradlePropInFile(new File(gradle.gradleUserHomeDir, 'gradle.properties'), swiftPMImportKey)
+    if (!explicit) {
+        try {
+            def updated = new LinkedHashMap(startProps)
+            updated.put(swiftPMImportKey, 'true')
+            gradle.startParameter.projectProperties = updated
+        } catch (Throwable ignored) {
+            // Fallback to beforeProject extraProperties below if Gradle locks startParameter.
         }
     }
+}
+beforeSettings { s ->
     // addOverlay runs second so the overlay stays ahead of the mirror.
     addCentralMirror(s.pluginManagement.repositories)
     addOverlay(s.pluginManagement.repositories)
@@ -75,8 +80,12 @@ gradle.settingsEvaluated { s ->
     useProjectRepos = s.dependencyResolutionManagement.repositoriesMode.get().name() == 'PREFER_PROJECT'
 }
 gradle.beforeProject { p ->
-    if (!isMacHost && !p.hasProperty('kotlin.disableSwiftPMImport')) {
-        p.extensions.extraProperties.set('kotlin.disableSwiftPMImport', 'true')
+    if (!isMacHost &&
+        !p.hasProperty(swiftPMImportKey) &&
+        !hasGradlePropInFile(new File(p.rootDir, 'local.properties'), swiftPMImportKey) &&
+        !hasGradlePropInFile(new File(p.projectDir, 'local.properties'), swiftPMImportKey)
+    ) {
+        p.extensions.extraProperties.set(swiftPMImportKey, 'true')
     }
     addOverlay(p.buildscript.repositories)
     if (useProjectRepos) {
