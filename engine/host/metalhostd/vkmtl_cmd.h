@@ -178,16 +178,6 @@ static inline const vk_pipe_write_mask* vk_sync_find_pipe(
 	return NULL;
 }
 
-static inline void vk_sync_mark_bound_writes(vk_sync_entry* bufs, size_t nbufs,
-	const uint64_t slots[32], uint32_t write_mask, int all_slots) {
-	for (uint32_t s = 0; s < 32u; s++) {
-		if (!slots[s]) continue;
-		if (all_slots || (write_mask & (1u << s)) != 0u) {
-			vk_sync_mark_buf(bufs, nbufs, slots[s], VK_SYNC_WRITE);
-		}
-	}
-}
-
 static inline uint32_t vk_rd_u32(const char* p) {
 	uint32_t v;
 	memcpy(&v, p, 4);
@@ -209,6 +199,16 @@ static inline void vk_sync_mark_buf(vk_sync_entry* bufs, size_t nbufs, uint64_t 
 			}
 			bufs[i].flags |= flags;
 			return;
+		}
+	}
+}
+
+static inline void vk_sync_mark_bound_writes(vk_sync_entry* bufs, size_t nbufs,
+	const uint64_t slots[32], uint32_t write_mask, int all_slots) {
+	for (uint32_t s = 0; s < 32u; s++) {
+		if (!slots[s]) continue;
+		if (all_slots || (write_mask & (1u << s)) != 0u) {
+			vk_sync_mark_buf(bufs, nbufs, slots[s], VK_SYNC_WRITE);
 		}
 	}
 }

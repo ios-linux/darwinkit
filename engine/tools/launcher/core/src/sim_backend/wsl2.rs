@@ -441,7 +441,31 @@ where
     false
 }
 
-/// Stops any `mtlvk-proxy` or Linux `mtlvk` daemon listening on `HOST_GPU_GUEST_SOCK` and unlinks
+fn has_custom_mtlvk_socket_from<I>(vars: I) -> bool
+where
+    I: IntoIterator<Item = (String, String)>,
+{
+    vars.into_iter()
+        .any(|(k, v)| k.eq_ignore_ascii_case("A64_MTLVK_SOCKET") && !v.trim().is_empty())
+}
+
+fn is_mtlvk_binary_cmdline(cmdline: &str) -> bool {
+    let Some(argv0) = cmdline.split('\0').next() else {
+        return false;
+    };
+    argv0 == "mtlvk" || argv0.ends_with("/mtlvk")
+}
+
+fn is_mtlvk_stdio_bridge_cmdline(cmdline: &str) -> bool {
+    let mut parts = cmdline.split('\0');
+    let Some(argv0) = parts.next() else {
+        return false;
+    };
+    let argv1 = parts.next();
+    (argv0 == "mtlvk" || argv0.ends_with("/mtlvk")) && argv1 == Some("stdio-bridge")
+}
+
+/// Stops any `mtlvk stdio-bridge` or Linux `mtlvk` daemon listening on `HOST_GPU_GUEST_SOCK` and unlinks
 /// stale socket/pid/gpu/state files so CPU fallback never shows stale GPU metadata, a leftover
 /// Linux Lavapipe daemon never hijacks future GPU boots, and `darwinkit stop` frees 100% of VRAM.
 fn teardown_host_gpu_bridge(distro: &str) {
@@ -460,7 +484,7 @@ fn teardown_host_gpu_bridge(distro: &str) {
                 &["-d", distro, "-u", "darwinkit", "--", "cat", &cmd_path],
                 Duration::from_secs(5),
             ) {
-                if cmdline.contains("mtlvk-proxy") || cmdline.contains("/mtlvk") {
+                if is_mtlvk_binary_cmdline(&cmdline) {
                     let _ = run_wsl_capture(
                         &["-d", distro, "-u", "darwinkit", "--", "kill", pid],
                         Duration::from_secs(5),
@@ -488,7 +512,9 @@ fn teardown_host_gpu_bridge(distro: &str) {
 }
 
 fn any_simulator_running(distro: &str) -> bool {
-    matches!(
+    // Fail-safe: return `false` only when `pgrep` cleanly exits 1 (no matching processes).
+    // Any transient WSL error/timeout returns `true` so we never tear down a live bridge blindly.
+    !matches!(
         run_wsl_capture(
             &[
                 "-d",
@@ -502,7 +528,7 @@ fn any_simulator_running(distro: &str) -> bool {
             ],
             Duration::from_secs(5),
         ),
-        Ok((0, _, _))
+        Ok((1, _, _))
     )
 }
 
@@ -517,16 +543,16 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
     }
     if host_gpu_bridge_disabled_from(std::env::vars()) {
         // Explicit CPU fallback (DARWINKIT_HOST_GPU=0 / DARWINKIT_HOST_MTLVK_EXE=0 / MTLVK_DEVICE_ID=cpu):
-        // unless the caller supplied a custom A64_MTLVK_SOCKET, clear any existing host GPU bridge and
-        // stale mtlvk-host.gpu metadata so Linux llvmpipe starts cleanly and reports honestly.
-        if !std::env::var_os("A64_MTLVK_SOCKET").is_some_and(|v| !v.is_empty()) {
+        // unless the caller supplied a custom A64_MTLVK_SOCKET or another simulator is actively running,
+        // clear any idle host GPU bridge and stale mtlvk-host.gpu metadata so Linux llvmpipe starts cleanly.
+        if !has_custom_mtlvk_socket_from(std::env::vars()) && !any_simulator_running(distro) {
             teardown_host_gpu_bridge(distro);
         }
         return None;
     }
     let mtlvk_exe = auto_host_mtlvk_win_path()?;
 
-    // Fast path: reuse existing live Windows host-GPU bridge socket (verify pid is `mtlvk-proxy`,
+    // Fast path: reuse existing live Windows host-GPU bridge socket (verify argv is `mtlvk stdio-bridge`,
     // never a leftover Linux `llvmpipe` `mtlvk` daemon from a prior CPU-fallback boot!).
     let pid_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid");
     let gpu_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu");
@@ -554,7 +580,7 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
                         &["-d", distro, "-u", "darwinkit", "--", "cat", &cmd_path],
                         Duration::from_secs(5),
                     ),
-                    Ok((0, ref cmd, _)) if cmd.contains("mtlvk-proxy")
+                    Ok((0, ref cmd, _)) if is_mtlvk_stdio_bridge_cmdline(cmd)
                 )
                 && matches!(
                     run_wsl_capture(
@@ -615,7 +641,7 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
             Duration::from_secs(5),
         ) {
             if let Ok((0, _, _)) = run_wsl_capture(
-                &["-d", distro, "-u", "darwinkit", "--", "test", "-f", &gpu_file],
+                &["-d", distro, "-u", "darwinkit", "--", "test", "-s", &gpu_file],
                 Duration::from_secs(5),
             ) {
                 return Some(HOST_GPU_GUEST_SOCK.to_string());
@@ -797,5 +823,21 @@ mod tests {
         assert!(command_stops_device(&["--phone".into(), "local-rtx-dev".into(), "stop".into()]));
         assert!(!command_stops_device(&["start".into(), "local-rtx-dev".into()]));
         assert!(command_needs_gpu_bridge(&["--phone".into(), "local-rtx-dev".into(), "start".into()]));
+
+        // Host bridge vs Linux Lavapipe daemon vs unrelated process cmdline matching.
+        assert!(is_mtlvk_stdio_bridge_cmdline(
+            "/opt/darwinkit/usr/share/x86sim/payload/linux/mtlvk/target/release/mtlvk\0stdio-bridge\0/var/lib/darwinkit/data/var/mtlvk-host.sock\0"
+        ));
+        assert!(!is_mtlvk_stdio_bridge_cmdline(
+            "/var/lib/darwinkit/data/linux/mtlvk/target/release/mtlvk\0/var/lib/darwinkit/data/var/mtlvk-host.sock\0"
+        ));
+        assert!(is_mtlvk_binary_cmdline(
+            "/var/lib/darwinkit/data/linux/mtlvk/target/release/mtlvk\0/var/lib/darwinkit/data/var/mtlvk-host.sock\0"
+        ));
+        assert!(!is_mtlvk_binary_cmdline(
+            "/usr/bin/tail\0-f\0/var/lib/darwinkit/data/var/mtlvk-host.log\0"
+        ));
+        assert!(has_custom_mtlvk_socket_from(vec![("a64_mtlvk_socket".into(), " /tmp/s ".into())]));
+        assert!(!has_custom_mtlvk_socket_from(vec![("A64_MTLVK_SOCKET".into(), "   ".into())]));
     }
 }

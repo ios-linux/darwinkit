@@ -57,6 +57,13 @@ fn rps_analysis_cache() -> &'static Mutex<HashMap<RpsCacheKey, CachedRpsAnalysis
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+const CPS_WRITE_MASK_CACHE_CAP: usize = 4096;
+
+fn cps_write_mask_cache() -> &'static Mutex<HashMap<metal2vulkan::cache::PipelineKey, PipeBufWriteMask>> {
+    static CACHE: OnceLock<Mutex<HashMap<metal2vulkan::cache::PipelineKey, PipeBufWriteMask>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 enum PrecompileJob {
     Render(RenderPipelineState),
     Compute(ComputePipelineState),
@@ -847,13 +854,10 @@ fn diff_changed_spans(pre: &[u8], post: &[u8]) -> Vec<(usize, usize)> {
     let len = pre.len().min(post.len());
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut i = 0usize;
-    let word_end = len & !7usize;
     while i < len {
-        // Fast-skip matching 8-byte words.
-        if i < word_end {
-            while i < word_end && pre[i..i + 8] == post[i..i + 8] {
-                i += 8;
-            }
+        // Fast-skip matching 8-byte chunks at any byte alignment.
+        while i + 8 <= len && pre[i..i + 8] == post[i..i + 8] {
+            i += 8;
         }
         while i < len && pre[i] == post[i] {
             i += 1;
@@ -908,14 +912,18 @@ struct BufferSyncTracker {
     exposed: IdSet,
     /// Live render/compute pipeline ID -> exact shader buffer write masks.
     pipe_write_masks: IdMap<PipeBufWriteMask>,
-    /// Enabled once any pipeline mask is registered (keeps legacy mask-less callers fail-closed).
+    /// Enabled from `HELLO` when the peer negotiates `CAP_SHADER_WRITE_MASKS` or does not use
+    /// `CAP_PUSH_READBACK` (keeps legacy `CAP_PUSH_READBACK`-only clients in exact sync with server).
     use_pipe_masks: bool,
 }
 
 impl BufferSyncTracker {
+    fn set_use_pipe_masks(&mut self, enabled: bool) {
+        self.use_pipe_masks = enabled;
+    }
+
     fn on_pipe_new(&mut self, id: u64, mask: PipeBufWriteMask) {
         self.pipe_write_masks.insert(id, mask);
-        self.use_pipe_masks = true;
     }
 
     fn on_buf_new(&mut self, id: u64) {
@@ -7082,6 +7090,10 @@ impl State {
                 let (_ver, _pid, client_caps) = (r.u32(), r.u32(), r.u32());
                 self.push_readback = (client_caps & CAP_PUSH_READBACK) != 0;
                 self.shader_write_masks = (client_caps & CAP_SHADER_WRITE_MASKS) != 0;
+                // Keep CAP_PUSH_READBACK peers in strict agreement from CB #1: legacy push-readback
+                // clients without CAP_SHADER_WRITE_MASKS stay conservative, while negotiated peers
+                // and non-push Linux mirror peers use exact per-slot shader write masks immediately.
+                self.sync.set_use_pipe_masks(self.shader_write_masks || !self.push_readback);
                 let (dev_name, registry) = device_identity(&self.device);
                 let name = format!("{dev_name} (Vulkan, x86Sim)");
                 let linear_align = [
@@ -7861,9 +7873,20 @@ impl State {
         desc.stage_input = stage_input;
         let t0 = std::time::Instant::now();
         let p = self.device.new_compute_pipeline_state(&desc, sampler_ids).map_err(err("new_compute_pipeline_state"))?;
-        let mask = match self.device.translator().compile_compute_pipeline(&desc, &Budget::default()) {
-            Ok(cp) => pipeline_buf_write_masks_from_interface(&cp.interface),
-            Err(_) => PipeBufWriteMask::FAIL_CLOSED,
+        let cps_key = self.device.translator().compute_pipeline_key(&desc);
+        let mask = if let Some(&cached) = cps_write_mask_cache().lock().unwrap().get(&cps_key) {
+            cached
+        } else {
+            let computed = match self.device.translator().compile_compute_pipeline(&desc, &Budget::default()) {
+                Ok(cp) => pipeline_buf_write_masks_from_interface(&cp.interface),
+                Err(_) => PipeBufWriteMask::FAIL_CLOSED,
+            };
+            let mut cache = cps_write_mask_cache().lock().unwrap();
+            if cache.len() >= CPS_WRITE_MASK_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(cps_key, computed);
+            computed
         };
         enqueue_pipeline_precompile(PrecompileJob::Compute(p.clone()));
         let r = (p.thread_execution_width(), p.max_total_threads_per_threadgroup(), p.static_threadgroup_memory_length(), mask);
@@ -12286,19 +12309,29 @@ impl State {
                 };
                 if let Ok(len_u) = usize::try_from(len) {
                     if len_u <= MAX_PUSH_READBACK_BYTES {
+                        // Only diff buffers guaranteed to have been uploaded via pre-CB `pushToGPU` and idle
+                        // across all prior in-flight CBs. Exclude any buffer written through a texture
+                        // (`tex_writes`) because small `< 200k px` IOSurface `TexOverBuf` Clear/DontCare
+                        // render targets elide pre-CB `pushToGPU` (`VK_SYNC_FULL_OVERWRITE`), leaving host
+                        // bytes stale relative to guest CPU pixels.
+                        let has_tex_write_on_buf = self
+                            .cb_access
+                            .tex_writes
+                            .iter()
+                            .any(|&tid| self.sync.backing_buf(tid) == Some(buf_id));
                         let pre_snapshot = if !can_use_proxy_range
+                            && !has_tex_write_on_buf
                             && off == 0
                             && len_u > 0
                             && len_u <= MAX_DIFF_READBACK_BYTES
                             && !self.in_flight_bufs.contains(&buf_id)
-                            && !self.pending_gpu_written_bufs.contains(&buf_id)
                             && !self.helper_written_bufs.contains(&buf_id)
                         {
                             buf.contents().and_then(|ptr| {
                                 let total = buf.length() as usize;
                                 (len_u <= total).then(|| {
-                                    // SAFETY: `buf` is idle (not in `in_flight_bufs`, `pending_gpu_written_bufs`,
-                                    // or `helper_written_bufs`) and `len_u <= buf.length()`.
+                                    // SAFETY: `buf` is idle across prior in-flight CBs (`!in_flight_bufs`,
+                                    // `!helper_written_bufs`) and `len_u <= buf.length()`.
                                     unsafe { std::slice::from_raw_parts(ptr.as_ptr(), len_u) }.to_vec()
                                 })
                             })
@@ -17446,6 +17479,7 @@ mod tests {
     #[test]
     fn buffer_sync_tracker_uses_shader_write_masks_and_fails_closed() {
         let mut tracker = BufferSyncTracker::default();
+        tracker.set_use_pipe_masks(true);
         tracker.on_pipe_new(0x701, PipeBufWriteMask::NONE);
         tracker.on_pipe_new(
             0x702,

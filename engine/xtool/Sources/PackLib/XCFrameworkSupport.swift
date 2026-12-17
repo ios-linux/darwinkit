@@ -1283,21 +1283,42 @@ public enum BinaryTargetResolver {
     private static func defaultCacheDirectory(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL {
-        if let override = environment["XTOOL_BINARY_TARGET_CACHE"], !override.isEmpty {
+        #if os(Windows)
+        let winEnv: (String) -> String? = { key in
+            environment.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })?.value
+        }
+        if let override = winEnv("XTOOL_BINARY_TARGET_CACHE"), !override.isEmpty {
             return URL(fileURLWithPath: override, isDirectory: true)
         }
-        if let xdg = environment.first(where: { $0.key.caseInsensitiveCompare("XDG_CACHE_HOME") == .orderedSame })?.value,
-           !xdg.isEmpty {
+        if let dkHome = winEnv("DARWINKIT_HOME"), !dkHome.isEmpty {
+            return URL(fileURLWithPath: dkHome, isDirectory: true)
+                .appendingPathComponent("cache/binary-targets", isDirectory: true)
+        }
+        if let xdg = winEnv("XDG_CACHE_HOME"), !xdg.isEmpty {
             return URL(fileURLWithPath: xdg, isDirectory: true)
                 .appendingPathComponent("darwinkit/binary-targets", isDirectory: true)
         }
-        if let dkHome = environment.first(where: { $0.key.caseInsensitiveCompare("DARWINKIT_HOME") == .orderedSame })?.value,
-           !dkHome.isEmpty {
+        if let local = winEnv("LOCALAPPDATA"), !local.isEmpty {
+            return URL(fileURLWithPath: local, isDirectory: true)
+                .appendingPathComponent("darwinkit/cache/binary-targets", isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".cache/darwinkit/binary-targets", isDirectory: true)
+        #else
+        if let override = environment["XTOOL_BINARY_TARGET_CACHE"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        if let xdg = environment["XDG_CACHE_HOME"], !xdg.isEmpty {
+            return URL(fileURLWithPath: xdg, isDirectory: true)
+                .appendingPathComponent("darwinkit/binary-targets", isDirectory: true)
+        }
+        if let dkHome = environment["DARWINKIT_HOME"], !dkHome.isEmpty {
             return URL(fileURLWithPath: dkHome, isDirectory: true)
                 .appendingPathComponent("cache/binary-targets", isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cache/darwinkit/binary-targets", isDirectory: true)
+        #endif
     }
 
     private static func fetchArchive(from rawURL: String, to destination: URL) async throws {
