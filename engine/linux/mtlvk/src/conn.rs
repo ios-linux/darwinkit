@@ -836,6 +836,14 @@ impl BufferSyncTracker {
         self.tex_backing.get(&tex_id).map(|&(b, _)| b)
     }
 
+    /// Returns all live texture (and view) IDs backed by `buf_id` (both `TexProxy` and `TexOverBuf`).
+    fn textures_backed_by(&self, buf_id: u64) -> Vec<u64> {
+        self.tex_backing
+            .iter()
+            .filter_map(|(&tid, &(b, _))| (b == buf_id).then_some(tid))
+            .collect()
+    }
+
     #[inline]
     fn note_buf_read(access: &mut CbBufferAccess, id: u64) {
         if id != 0 {
@@ -5541,6 +5549,63 @@ struct PendingHelper {
     bytes: u64,
 }
 
+/// Tracks in-flight GPU command buffers + their completion-handler host readback phase.
+/// `count()` is lock-free (`AtomicUsize`) for hot-path checks, while `wait_zero()` blocks until
+/// every submitted CB has finished GPU execution AND its completion handler has finished reading
+/// host-visible `buf.contents()` (`dumps`, `to_host_mirrors`, `push_readbacks`).
+struct InFlightTracker {
+    atomic: std::sync::atomic::AtomicUsize,
+    lock: std::sync::Mutex<usize>,
+    cv: std::sync::Condvar,
+}
+
+impl InFlightTracker {
+    fn new() -> Self {
+        Self {
+            atomic: std::sync::atomic::AtomicUsize::new(0),
+            lock: std::sync::Mutex::new(0),
+            cv: std::sync::Condvar::new(),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.atomic.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn inc(&self) {
+        let mut g = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *g += 1;
+        self.atomic.store(*g, std::sync::atomic::Ordering::Release);
+    }
+
+    fn dec(&self) {
+        let mut g = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *g = g.saturating_sub(1);
+        self.atomic.store(*g, std::sync::atomic::Ordering::Release);
+        if *g == 0 {
+            self.cv.notify_all();
+        }
+    }
+
+    fn wait_zero(&self) {
+        if self.count() == 0 {
+            return;
+        }
+        let mut g = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *g > 0 {
+            g = self.cv.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
+struct InFlightGuard(Arc<InFlightTracker>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.dec();
+    }
+}
+
 pub struct State {
     device: Device,
     #[cfg(feature = "surface-diag")]
@@ -5587,7 +5652,7 @@ pub struct State {
     /// views of a proxied texture count as it (`proxy_views`).
     vram_targets: bool,
     is_cpu: bool,
-    in_flight_gpu_cbs: Arc<std::sync::atomic::AtomicUsize>,
+    in_flight_gpu_cbs: Arc<InFlightTracker>,
     proxies: IdMap<Proxy>,
     /// the set-1 index each texture or sampler object holds (given back when the last handle referencing it drops)
     idx: IdMap<Arc<HeldIndex>>,
@@ -5614,6 +5679,12 @@ pub struct State {
     queue_stats: HashMap<u64, Arc<QueueStat>>,
     /// Inv 148: tail in-flight GPU CB per queue so zero-work CBs can chain `EV_CB_DONE` in FIFO order without `vkQueueSubmit`.
     queue_tails: HashMap<u64, Arc<std::sync::Mutex<Option<Vec<u64>>>>>,
+    /// Tail committed GPU `CommandBuffer` per queue so `BUF_WRITE` can serialize before overwriting an in-flight buffer.
+    queue_last_cb: HashMap<u64, CommandBuffer>,
+    /// Tail CBs detached from queues deleted via `OBJ_DEL` while still in flight.
+    orphaned_in_flight_cbs: Vec<CommandBuffer>,
+    /// Buffer IDs referenced by currently in-flight GPU command buffers (cleared when `in_flight_gpu_cbs == 0`).
+    in_flight_bufs: IdSet,
     empty_cbs_elided: u64,
     pso_names: IdMap<Arc<str>>,
     rps_meta: IdMap<RpsMeta>,
@@ -6087,7 +6158,7 @@ impl State {
             func_src: IdMap::default(),
             vram_targets,
             is_cpu,
-            in_flight_gpu_cbs: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            in_flight_gpu_cbs: Arc::new(InFlightTracker::new()),
             proxies: IdMap::default(),
             idx: IdMap::default(),
             proxy_views: IdMap::default(),
@@ -6104,6 +6175,9 @@ impl State {
             commits: 0,
             queue_stats: HashMap::new(),
             queue_tails: HashMap::new(),
+            queue_last_cb: HashMap::new(),
+            orphaned_in_flight_cbs: Vec::new(),
+            in_flight_bufs: IdSet::default(),
             empty_cbs_elided: 0,
             pso_names: IdMap::default(),
             rps_meta: IdMap::default(),
@@ -6193,11 +6267,51 @@ impl State {
         self.set_tex_alpha_state(id, if val { TexAlphaState::Opaque } else { TexAlphaState::NonOpaque });
     }
 
-    /// Conservatively invalidates `alpha_state` if `buf_id` backs a shared `BrokerPlane`.
+    /// Conservatively invalidates `alpha_state` and `tex_gen_state` for every texture backed by
+    /// `buf_id` — both Linux `BrokerPlane` shared surfaces and Windows `caps=0` `TexProxy`/`TexOverBuf`
+    /// textures (including `< 200k px` glass pills, badges, and Skia layers) so `quad_fast` and subpass
+    /// elision never observe stale opaque alpha or stale texture generations after `BUF_WRITE`.
     fn invalidate_buf_opaque_alpha(&self, buf_id: u64) {
         if let Some(plane) = self.broker_planes.get(&buf_id) {
             plane.alpha_state.store(0, std::sync::atomic::Ordering::Release);
         }
+        let backed = self.sync.textures_backed_by(buf_id);
+        if !backed.is_empty() {
+            let mut tg = self.tex_gen_state.borrow_mut();
+            for tid in backed {
+                self.set_tex_opaque_alpha(tid, false);
+                tg.bump(tid);
+            }
+        }
+    }
+
+    /// Waits for all in-flight guest GPU command buffers on every queue (including deleted queues)
+    /// AND their completion-handler host readbacks (`to_host_mirrors` / `push_readbacks`) to finish.
+    /// Called only when a host `BUF_WRITE` targets a buffer still referenced by an in-flight CB,
+    /// guaranteeing strict GPU -> readback -> CPU -> helper-blit ordering with zero races on `caps=0`.
+    fn drain_in_flight_guest_cbs(&mut self) {
+        if self.in_flight_gpu_cbs.count() == 0 {
+            self.queue_last_cb.clear();
+            self.orphaned_in_flight_cbs.clear();
+            self.in_flight_bufs.clear();
+            self.pending_gpu_written_bufs.clear();
+            return;
+        }
+        let cbs: Vec<CommandBuffer> = self
+            .queue_last_cb
+            .drain()
+            .map(|(_, cb)| cb)
+            .chain(self.orphaned_in_flight_cbs.drain(..))
+            .collect();
+        for cb in cbs {
+            let _ = cb.wait_until_completed();
+        }
+        // Also wait for every completion handler to finish reading `buf.contents()` (`to_host_mirrors`
+        // and `push_readbacks`), because `wait_until_completed()` returns on GPU fence signal before
+        // the completion-handler thread finishes its CPU readback slice.
+        self.in_flight_gpu_cbs.wait_zero();
+        self.in_flight_bufs.clear();
+        self.pending_gpu_written_bufs.clear();
     }
 
     /// Invalidates `alpha_state` on any writable texture bound in `active_pass` when the active
@@ -6740,6 +6854,12 @@ impl State {
                     let removed_obj = self.objs.remove(&id);
                     self.queue_helper_epoch.remove(&id);
                     self.queue_tails.remove(&id);
+                    if let Some(cb) = self.queue_last_cb.remove(&id) {
+                        if self.in_flight_gpu_cbs.count() > 0 {
+                            self.orphaned_in_flight_cbs.push(cb);
+                        }
+                    }
+                    self.in_flight_bufs.remove(&id);
                     self.pass_content_shadows.retain(|s| s.key.queue != id);
                     self.mirrors.remove(&id);
                     self.copied_bufs.remove(&id);
@@ -6798,7 +6918,7 @@ impl State {
                         && !has_children
                         && !was_helper_written
                         && !was_backing_buf
-                        && self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0
+                        && self.in_flight_gpu_cbs.count() == 0
                     {
                         // TexPrivate is already pooled safely by metal2vulkan-runtime's retirement-gated
                         // device-wide TexturePool; only pool TexShared here when zero GPU CBs are in-flight
@@ -6903,8 +7023,21 @@ impl State {
                 let (id, off, len) = (r.u64(), r.u64(), r.u64());
                 let data = r.rest();
                 self.invalidate_buf_opaque_alpha(id);
-                if let Err(e) = self.drain_helper_if_reading(id) {
-                    eprintln!("mtlvk: BUF_WRITE drain_helper: {e}");
+                if self.helper_read_bufs.contains(&id) || self.helper_written_bufs.contains(&id) {
+                    if let Err(e) = self.drain_helper() {
+                        eprintln!("mtlvk: BUF_WRITE drain_helper: {e}");
+                    }
+                }
+                // Serialize before overwriting a buffer still referenced by an in-flight guest GPU CB
+                // (prevents CPU memcpy & async VRAM proxy re-seed from racing with in-flight draws/readbacks).
+                // When neither push-readback nor mirror tracking is active (`!push_readback && mirrors.is_empty()`),
+                // `in_flight_bufs` does not record buffer reads, so conservatively drain whenever any CB is in flight.
+                if self.in_flight_gpu_cbs.count() > 0
+                    && (self.in_flight_bufs.contains(&id)
+                        || self.pending_gpu_written_bufs.contains(&id)
+                        || (!self.push_readback && self.mirrors.is_empty()))
+                {
+                    self.drain_in_flight_guest_cbs();
                 }
                 if let Ok(b) = self.buf(id) {
                     if let (Some(c), true) = (b.contents(), off < b.length()) {
@@ -6913,36 +7046,42 @@ impl State {
                         unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), c.as_ptr().add(off as usize), n) };
                     }
                     // On Windows (caps = 0 / copied buffers), BUF_WRITE updates backing buffer bytes
-                    // after tex_new_buf created VRAM proxy textures. Re-seed any proxy texture backed
-                    // by this buffer so LoadAction::Load / shader reads never see stale zeros (darwinkit#32).
-                    let proxies_for_buf: Vec<(u64, Texture, Buffer, u64, u64, [u32; 3])> = self
+                    // after tex_new_buf created VRAM proxy textures. Re-seed each unique VRAM proxy
+                    // backed by this buffer so LoadAction::Load / shader reads never see stale zeros.
+                    let mut seen_vram: HashSet<VramKey> = HashSet::new();
+                    let proxies_for_buf: Vec<(u64, Texture, Buffer, u64, u64, [u32; 3], Option<VramKey>)> = self
                         .proxies
                         .iter()
                         .filter_map(|(&tid, p)| {
                             if self.sync.backing_buf(tid) != Some(id) {
                                 return None;
                             }
+                            let key = self.proxy_keys.get(&tid).copied();
+                            if let Some(k) = key {
+                                if !seen_vram.insert(k) {
+                                    return None;
+                                }
+                            }
                             let t = self.tex(tid).ok()?.clone();
                             let size = {
                                 let d = t.descriptor();
                                 [d.width, d.height, 1]
                             };
-                            Some((tid, t, p.buf.clone(), p.offset, p.bpr, size))
+                            Some((tid, t, p.buf.clone(), p.offset, p.bpr, size, key))
                         })
                         .collect();
-                    for (tid, t, pbuf, poff, pbpr, size) in proxies_for_buf {
+                    for (tid, t, pbuf, poff, pbpr, size, key) in proxies_for_buf {
                         let layout = BufferLayout {
                             offset: poff,
                             bytes_per_row: pbpr,
                             bytes_per_image: pbpr.saturating_mul(size[1] as u64),
                         };
-                        let key = self.proxy_keys.get(&tid).copied();
                         if let Err(e) = self.helper_blit_async(Some(id), pbpr.saturating_mul(size[1] as u64), |e| {
                             e.copy_from_buffer(&pbuf, layout, size, &t, place(0, 0, [0; 3]))
                         }) {
                             eprintln!("mtlvk: BUF_WRITE proxy re-seed {tid:#x}: {e}");
                         } else {
-                            self.note_helper_tex_write(tid, key, None);
+                            self.note_helper_tex_write(tid, key, Some(id));
                             self.tex_gen_state.borrow_mut().bump(tid);
                         }
                     }
@@ -10557,7 +10696,7 @@ impl State {
                     && !pass_opened
                     && !*cb_has_gpu_work
                     && !cb_has_unsignaled_wait
-                    && self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0;
+                    && self.in_flight_gpu_cbs.count() == 0;
                 let allow_cpu_premul = conn_gpu_idle && pending_clear.is_none();
                 let effective_min_pixels = if allow_cpu_premul { 16_384 } else { min_pixels };
                 if let Some(plan) = self.try_decode_1to1_blit(
@@ -10643,7 +10782,7 @@ impl State {
                                 && KNOBS.cpu_premul_blit
                                 && !cb_has_unsignaled_wait
                                 && !cb_gpu_touched_all
-                                && self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0
+                                && self.in_flight_gpu_cbs.count() == 0
                                 && !cb_gpu_touched_roots.contains(&src_root)
                                 && !cb_gpu_touched_roots.contains(&dst_root);
                             if !(cpu_strips_ok
@@ -10962,8 +11101,11 @@ impl State {
         if track_sync {
             self.cb_access.clear();
         }
-        if self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        if self.in_flight_gpu_cbs.count() == 0 {
             self.pending_gpu_written_bufs.clear();
+            self.in_flight_bufs.clear();
+            self.queue_last_cb.clear();
+            self.orphaned_in_flight_cbs.clear();
         }
         let mut cb_gpu_written_bufs = IdSet::default();
         // Pre-index command slices (zero-copy borrow of payload) so render passes can look ahead
@@ -11162,7 +11304,7 @@ impl State {
                                         && !cb_has_gpu_work
                                         && !cb_has_unsignaled_wait
                                         && pass.color_attachments[0].load_action != LoadAction::Clear
-                                        && self.in_flight_gpu_cbs.load(std::sync::atomic::Ordering::Acquire) == 0;
+                                        && self.in_flight_gpu_cbs.count() == 0;
                                     let head_min_blit_px: u64 =
                                         if head_allow_cpu_premul { 16_384 } else { 65_536 };
                                     let head_splits_unbounded = KNOBS.scoped_render_area
@@ -11708,8 +11850,20 @@ impl State {
                 if let (Some(p), Ok(v)) = (self.proxies.get(&tex_id), self.tex(tex_id)) {
                     let desc = v.descriptor();
                     let bpp = uncompressed_bpp(desc.pixel_format);
+                    // On `CAP_PUSH_READBACK` (`track_push`), `EV_BUF_DATA` streams a single contiguous
+                    // 1D byte range `[y0*bpr .. y1*bpr)`. Widen partial-width dirty rects horizontally
+                    // to full scanlines `[0..desc.width, y0..y1)` so `EV_BUF_DATA` never pushes stale
+                    // or zero left/right margin bytes from `p.buf` over valid guest pixels.
+                    let copy_region = match region {
+                        DirtyRegion::Rect { x0, y0, x1, y1 }
+                            if track_push && x0 < x1 && x0 < desc.width && (x0 > 0 || x1 < desc.width) =>
+                        {
+                            DirtyRegion::Rect { x0: 0, y0, x1: desc.width, y1 }
+                        }
+                        other => other,
+                    };
                     if let Some((origin, size, layout)) = clamped_proxy_copy(
-                        region,
+                        copy_region,
                         desc.width,
                         desc.height,
                         bpp,
@@ -11846,12 +12000,14 @@ impl State {
         // cleaned up on error paths below if either call fails.
         let token = if hang_on { crate::hang::committed(self.conn, id, sum) } else { 0 };
         let in_flight = self.in_flight_gpu_cbs.clone();
-        in_flight.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        in_flight.inc();
         let in_flight_done = in_flight.clone();
         let tail_chain: Arc<std::sync::Mutex<Option<Vec<u64>>>> = Arc::new(std::sync::Mutex::new(Some(Vec::new())));
         let tail_chain_done = tail_chain.clone();
         cb.add_completed_handler(move |cb: &CommandBuffer| {
-            in_flight_done.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            // Keep `in_flight` elevated until `dumps`, `to_host_mirrors`, and `push_readbacks` have
+            // finished reading `buf.contents()`, preventing concurrent `BUF_WRITE` overwrites/UB.
+            let in_flight_guard = InFlightGuard(in_flight_done.clone());
             // GPU execution has already retired; release the submission epoch before any blocking socket/file I/O.
             drop(flight);
             qstat.cbs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -11919,6 +12075,8 @@ impl State {
                     }
                 }
             }
+            // All host-visible buffer reads (`dumps`, `to_host_mirrors`, `push_readbacks`) are complete.
+            drop(in_flight_guard);
             let ev = encode_cb_done(
                 id,
                 if ok { 4 } else { 5 },
@@ -11936,7 +12094,7 @@ impl State {
             }
         })
         .inspect_err(|_| {
-            in_flight.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            in_flight.dec();
             crate::hang::done(token, false);
         })
         .map_err(err("completed handler"))?;
@@ -11946,11 +12104,19 @@ impl State {
         // a commit that fails runs no handler: its entry goes now
         cb.commit()
             .inspect_err(|_| {
-                in_flight.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                in_flight.dec();
                 crate::hang::done(token, false);
             })
             .map_err(err("commit"))?;
         self.queue_tails.insert(queue, tail_chain);
+        self.queue_last_cb.insert(queue, cb);
+        if track_sync {
+            self.in_flight_bufs.extend(self.cb_access.reads.iter().copied());
+            self.in_flight_bufs.extend(self.cb_access.writes.iter().copied());
+            self.in_flight_bufs.extend(self.sync.exposed.iter().copied());
+        }
+        self.in_flight_bufs.extend(cb_gpu_written_bufs.iter().copied());
+        self.in_flight_bufs.extend(proxy_ranges.keys().copied());
         #[cfg(feature = "surface-diag")]
         if let (Some(diag), Some(blits)) = (&mut self.surface_diag, writebacks) {
             diag.writeback.count += blits.count;
@@ -16857,5 +17023,26 @@ mod tests {
         assert_eq!(State::peek_coalescible_load_pass(&build_rp_body(0x42, 1, 1, 0, 0x88, 804, 1748), 0x42, 804, 1748, 804, 1748), Err(2));
         assert_eq!(State::peek_coalescible_load_pass(&ok, 0x42, 402, 874, 804, 1748), Err(3));
         assert_eq!(State::peek_coalescible_load_pass(&ok_default_dims, 0x42, 402, 874, 804, 1748), Err(3));
+    }
+
+    #[test]
+    fn in_flight_tracker_waits_for_guard_drop() {
+        let tracker = Arc::new(InFlightTracker::new());
+        assert_eq!(tracker.count(), 0);
+        tracker.wait_zero();
+        tracker.inc();
+        assert_eq!(tracker.count(), 1);
+        let t2 = tracker.clone();
+        let done_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done2 = done_flag.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard = InFlightGuard(t2);
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            done2.store(true, std::sync::atomic::Ordering::Release);
+        });
+        tracker.wait_zero();
+        assert!(done_flag.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(tracker.count(), 0);
+        handle.join().unwrap();
     }
 }
