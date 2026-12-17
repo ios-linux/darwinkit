@@ -79,13 +79,87 @@ gradle.beforeProject { p ->
         }
     }
     p.plugins.withId('org.jetbrains.kotlin.multiplatform') { plugin ->
-        def selected = System.getenv('XTOOL_KONAN_TARGET')
-        def sdk = new File(System.getenv('XTOOL_APPLE_SDKROOT') ?: System.getenv('SDKROOT'))
-        def flags = ['-iframework', new File(sdk,'System/Library/Frameworks').path]
-        def sub = new File(sdk,'System/Library/SubFrameworks')
-        if (sub.isDirectory()) flags.addAll(['-iframework', sub.path])
+        def rawTargets = System.getenv('XTOOL_KONAN_TARGETS')?.trim()
+        if (!rawTargets) rawTargets = System.getenv('XTOOL_KONAN_TARGET')?.trim()
+        if (!rawTargets) {
+            throw new GradleException('Neither XTOOL_KONAN_TARGETS nor XTOOL_KONAN_TARGET is set')
+        }
+        def supported = ['ios_arm64', 'ios_simulator_arm64', 'ios_x64'] as Set
+        def selectedTargets = new LinkedHashSet<String>()
+        rawTargets.split(',').each { tok ->
+            def name = tok.trim()
+            if (!name) return
+            if (name == 'all_ios') {
+                selectedTargets.addAll(['ios_arm64', 'ios_simulator_arm64', 'ios_x64'])
+            } else if (supported.contains(name)) {
+                selectedTargets.add(name)
+            } else {
+                throw new GradleException("Unsupported XTOOL_KONAN_TARGET(S) entry '${name}'; supported: ios_arm64, ios_simulator_arm64, ios_x64, all_ios")
+            }
+        }
+        if (selectedTargets.isEmpty()) {
+            throw new GradleException('No valid targets in XTOOL_KONAN_TARGETS / XTOOL_KONAN_TARGET')
+        }
+        def konanProps = new java.util.Properties()
+        def xtoolWork = System.getenv('XTOOL_WORK')?.trim()
+        if (xtoolWork) {
+            def kpFile = new File(xtoolWork, 'kn/konan/konan.properties')
+            if (kpFile.isFile()) kpFile.withInputStream { konanProps.load(it) }
+        }
+        def platforms = selectedTargets.collect { it == 'ios_arm64' ? 'iphoneos' : 'iphonesimulator' } as Set
+        def singlePlatform = platforms.size() == 1
+        def resolveXcodeSdk = { String platDir ->
+            def xcodeApp = System.getenv('XCODE_APP')?.trim()
+            if (!xcodeApp) return null
+            def sdksDir = new File(xcodeApp, "Contents/Developer/Platforms/${platDir}.platform/Developer/SDKs")
+            if (!sdksDir.isDirectory()) return null
+            def pattern = java.util.regex.Pattern.compile("${java.util.regex.Pattern.quote(platDir)}([0-9]+(?:\\.[0-9]+)*)\\.sdk")
+            def versioned = sdksDir.listFiles()?.findAll { it.isDirectory() && pattern.matcher(it.name).matches() } ?: []
+            if (!versioned.isEmpty()) {
+                versioned.sort { a, b ->
+                    def ma = pattern.matcher(a.name); ma.matches()
+                    def mb = pattern.matcher(b.name); mb.matches()
+                    def pa = ma.group(1).split('\\.').collect { it.toInteger() }
+                    def pb = mb.group(1).split('\\.').collect { it.toInteger() }
+                    def len = Math.max(pa.size(), pb.size())
+                    for (int i = 0; i < len; i++) {
+                        int cmp = (i < pb.size() ? pb[i] : 0) <=> (i < pa.size() ? pa[i] : 0)
+                        if (cmp != 0) return cmp
+                    }
+                    return 0
+                }
+                return versioned[0].path
+            }
+            def unversioned = new File(sdksDir, "${platDir}.sdk")
+            return unversioned.isDirectory() ? unversioned.path : null
+        }
+        def resolveSdkForTarget = { String konanName ->
+            def envKeys = (konanName == 'ios_arm64')
+                ? ['XTOOL_IOS_SDKROOT', 'IPHONEOS_SDKROOT', 'IPHONEOS_SDK']
+                : ['XTOOL_IOS_SIMULATOR_SDKROOT', 'IPHONESIMULATOR_SDKROOT', 'IPHONESIMULATOR_SDK']
+            String path = envKeys.findResult { k -> def v = System.getenv(k)?.trim(); v ? v : null }
+            if (!path) path = konanProps.getProperty("targetSysRoot.${konanName}")?.trim()
+            if (!path && singlePlatform) {
+                path = System.getenv('XTOOL_APPLE_SDKROOT')?.trim() ?: System.getenv('SDKROOT')?.trim()
+            }
+            if (!path) {
+                path = resolveXcodeSdk(konanName == 'ios_arm64' ? 'iPhoneOS' : 'iPhoneSimulator')
+            }
+            if (!path) {
+                throw new GradleException("No Apple SDK root resolved for target '${konanName}'. Set IPHONEOS_SDKROOT / IPHONESIMULATOR_SDKROOT (or XCODE_APP) or run prepare.py/prepare.sh for all requested targets.")
+            }
+            def dir = new File(path)
+            if (!dir.isDirectory()) {
+                throw new GradleException("Resolved Apple SDK root for '${konanName}' does not exist: ${dir}")
+            }
+            return dir
+        }
         p.extensions.getByName('kotlin').targets.configureEach { t ->
-            if (t.hasProperty('konanTarget') && t.konanTarget.name == selected) {
+            if (t.hasProperty('konanTarget') && selectedTargets.contains(t.konanTarget.name)) {
+                def sdk = resolveSdkForTarget(t.konanTarget.name)
+                def flags = ['-iframework', new File(sdk, 'System/Library/Frameworks').path]
+                def sub = new File(sdk, 'System/Library/SubFrameworks')
+                if (sub.isDirectory()) flags.addAll(['-iframework', sub.path])
                 t.binaries.matching { it.buildType.name == 'DEBUG' }.configureEach { binary ->
                     binary.binaryOption('enableDebugTransparentStepping', 'false')
                 }
@@ -97,9 +171,11 @@ gradle.beforeProject { p ->
         def loader = plugin.class.classLoader
         def managerType = loader.loadClass('org.jetbrains.kotlin.konan.target.HostManager')
         def manager = managerType.getDeclaredConstructor().newInstance()
-        def target = manager.targetByName(System.getenv('XTOOL_KONAN_TARGET'))
-        if (!manager.isEnabled(target)) {
-            throw new GradleException("KGP resolved an unpatched HostManager in " + p.path)
+        selectedTargets.each { targetName ->
+            def target = manager.targetByName(targetName)
+            if (!manager.isEnabled(target)) {
+                throw new GradleException("KGP resolved an unpatched HostManager in ${p.path} (target '${targetName}' disabled)")
+            }
         }
         if (System.getenv('XTOOL_CASE_INSENSITIVE_SOURCESETS') == '1') {
             def resolveCaseInsensitive = { File root, File targetDir ->
