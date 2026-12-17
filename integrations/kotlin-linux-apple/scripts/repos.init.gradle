@@ -67,7 +67,7 @@ gradle.beforeProject { p ->
     // user/root gradle.properties), subproject gradle.properties, and local.properties instead.
     if (!isMacHost &&
         !p.extensions.extraProperties.has(swiftPMImportKey) &&
-        !p.providers.gradleProperty(swiftPMImportKey).isPresent &&
+        !p.providers.gradleProperty(swiftPMImportKey).isPresent() &&
         !hasGradlePropInFile(new File(p.projectDir, 'gradle.properties'), swiftPMImportKey) &&
         !hasGradlePropInFile(new File(p.rootDir, 'local.properties'), swiftPMImportKey) &&
         !hasGradlePropInFile(new File(p.projectDir, 'local.properties'), swiftPMImportKey)

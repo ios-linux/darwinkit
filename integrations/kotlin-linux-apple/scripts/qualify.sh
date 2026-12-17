@@ -102,8 +102,7 @@ python3 "$base/scripts/macho.py" standalone/check.kexe "$platform" --arch "$arch
 # The fixture alone resolves Maven Central through Google's mirror (see repos.init.gradle).
 gradle=(env XTOOL_FIXTURE_CENTRAL_MIRROR=1 "$tool" gradle "${GRADLE_BIN:-gradle}" -p "$PWD/fixture" --console=plain --no-build-cache \
   -Dorg.gradle.jvmargs=-Xmx2g -Pkotlin.native.disableCompilerDaemon=true \
-  -Pkotlin.native.jvmArgs=-Xmx4g -Pkotlin.native.binary.enableDebugTransparentStepping=false \
-  -Pkotlin.disableSwiftPMImport=true)
+  -Pkotlin.native.jvmArgs=-Xmx4g -Pkotlin.native.binary.enableDebugTransparentStepping=false)
 gradle_ok=0
 for attempt in 1 2 3; do
   if "${gradle[@]}" ":app-shared:linkDebugFramework$suffix" ":app-shared:linkDynamicDebugFramework$suffix" >gradle.log 2>&1; then
