@@ -2978,7 +2978,7 @@ mod tests {
                 ranges: vec![],
                 code_bytes: 8 * mb,
             },
-            hot: vec![0x10000],
+            hot: vec![(0x10000, 1)],
             est_hot: 16 * mb,
             est_full: 32 * mb,
             want: 0,
