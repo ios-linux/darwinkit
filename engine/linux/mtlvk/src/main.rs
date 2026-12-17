@@ -125,24 +125,31 @@ fn tune_llvmpipe_threads() {
 }
 
 #[cfg(unix)]
-fn renice_llvmpipe_workers(nice: i32) -> usize {
+fn renice_llvmpipe_workers(nice: i32, reniced: &mut std::collections::HashSet<libc::id_t>) -> usize {
     let mut updated = 0usize;
     let Ok(rd) = std::fs::read_dir("/proc/self/task") else { return 0 };
+    let mut live = std::collections::HashSet::new();
     for entry in rd.flatten() {
         let Ok(tid) = entry.file_name().to_string_lossy().parse::<libc::id_t>() else { continue };
+        live.insert(tid);
+        if reniced.contains(&tid) {
+            continue;
+        }
         let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) else { continue };
         if comm.trim_end().starts_with("llvmpipe") {
             // SAFETY: raising a thread's own nice value (1..=19) requires no privileges.
             if unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, nice) } == 0 {
+                reniced.insert(tid);
                 updated += 1;
             }
         }
     }
+    reniced.retain(|tid| live.contains(tid));
     updated
 }
 
 #[cfg(windows)]
-fn renice_llvmpipe_workers(_nice: i32) -> usize {
+fn renice_llvmpipe_workers(_nice: i32, _seen: &mut std::collections::HashSet<u32>) -> usize {
     0
 }
 
@@ -328,16 +335,39 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
 #[cfg(unix)]
 static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(unix)]
+static SHUTDOWN_LOCK: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+#[cfg(unix)]
+static SHUTDOWN_CV: std::sync::Condvar = std::sync::Condvar::new();
+#[cfg(unix)]
 static TRIM_HANDLE: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
 
 #[cfg(unix)]
 fn stop_trim() {
     SHUTDOWN.store(true, std::sync::atomic::Ordering::Release);
+    if let Ok(mut done) = SHUTDOWN_LOCK.lock() {
+        *done = true;
+        SHUTDOWN_CV.notify_all();
+    }
     if let Ok(mut g) = TRIM_HANDLE.lock() {
         if let Some(h) = g.take() {
             let _ = h.join();
         }
     }
+}
+
+#[cfg(unix)]
+fn sleep_or_shutdown(dur: std::time::Duration) -> bool {
+    if SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+        return true;
+    }
+    if let Ok(guard) = SHUTDOWN_LOCK.lock() {
+        if *guard {
+            return true;
+        }
+        let (guard, _) = SHUTDOWN_CV.wait_timeout(guard, dur).unwrap_or_else(|e| e.into_inner());
+        return *guard || SHUTDOWN.load(std::sync::atomic::Ordering::Acquire);
+    }
+    SHUTDOWN.load(std::sync::atomic::Ordering::Acquire)
 }
 
 #[cfg(unix)]
@@ -351,35 +381,23 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
     let pipeline_idle = std::env::var("MTLVK_PIPELINE_IDLE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(300.0);
     let pipeline_idle = (pipeline_idle > 0.0).then(|| std::time::Duration::from_secs_f64(pipeline_idle));
     let interval = std::time::Duration::from_secs_f64(every);
-    let step = std::time::Duration::from_millis(250);
     if let Ok(handle) = std::thread::Builder::new().name("trim".into()).spawn(move || {
         let mut last_malloc_trim = std::time::Instant::now();
         let mut ft = memstat::FileTrim::new(file_trim_mb << 10);
+        let mut reniced_tids = std::collections::HashSet::new();
         // Lavapipe lazily spawns its worker threads on first draw/init; catch them promptly at
         // 250ms and 1s instead of waiting the full 5s trim interval during boot.
         if let Some(nice) = llvmpipe_nice {
             for delay_ms in [250u64, 750u64] {
-                if SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
+                if sleep_or_shutdown(std::time::Duration::from_millis(delay_ms)) {
                     return;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                let _ = renice_llvmpipe_workers(nice);
+                let _ = renice_llvmpipe_workers(nice, &mut reniced_tids);
             }
         }
-        while !SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
-            let deadline = std::time::Instant::now() + interval;
-            while !SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
-                let rem = deadline.saturating_duration_since(std::time::Instant::now());
-                if rem.is_zero() {
-                    break;
-                }
-                std::thread::sleep(rem.min(step));
-            }
-            if SHUTDOWN.load(std::sync::atomic::Ordering::Acquire) {
-                break;
-            }
+        while !sleep_or_shutdown(interval) {
             if let Some(nice) = llvmpipe_nice {
-                let _ = renice_llvmpipe_workers(nice);
+                let _ = renice_llvmpipe_workers(nice, &mut reniced_tids);
             }
             let mut quiet = false;
             if let Some(idle) = pipeline_idle {
@@ -739,7 +757,8 @@ fn main() {
         }
         let llvmpipe_nice = llvmpipe_nice_for(gpu.kind, std::env::var("MTLVK_LLVMPIPE_NICE").ok().as_deref());
         if let Some(nice) = llvmpipe_nice {
-            let n = renice_llvmpipe_workers(nice);
+            let mut init_reniced = std::collections::HashSet::new();
+            let n = renice_llvmpipe_workers(nice, &mut init_reniced);
             eprintln!("mtlvk: llvmpipe worker nice +{nice} enabled ({n} threads reniced at init, MTLVK_LLVMPIPE_NICE)");
         }
         hang::start(device.clone());

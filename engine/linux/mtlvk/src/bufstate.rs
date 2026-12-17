@@ -13,6 +13,12 @@ use std::time::Instant;
 pub static DIRECT: AtomicU64 = AtomicU64::new(0);
 pub static UDMABUF: AtomicU64 = AtomicU64::new(0);
 pub static MIRRORED: AtomicU64 = AtomicU64::new(0);
+static LAST_WRITE_MS: AtomicU64 = AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
+}
 
 struct Info {
     path: Option<PathBuf>,
@@ -45,6 +51,10 @@ pub fn set_udmabuf(state: String) {
 
 pub fn imported(as_udmabuf: bool) {
     if as_udmabuf { &UDMABUF } else { &DIRECT }.fetch_add(1, Relaxed);
+    let last = LAST_WRITE_MS.load(Relaxed);
+    if last != 0 && now_ms().saturating_sub(last) < 1000 {
+        return;
+    }
     let mut i = info().lock().unwrap();
     write(&mut i, false);
 }
@@ -70,6 +80,7 @@ fn write(i: &mut Info, now: bool) {
         return;
     }
     i.written = Some(Instant::now());
+    LAST_WRITE_MS.store(now_ms(), Relaxed);
     let j = format!(
         "{{\"gpu\":{},\"udmabuf\":{},\"direct\":{},\"udmabuf_buffers\":{},\"mirrored\":{},\"mirror_reason\":{}}}",
         json_str(&i.gpu),

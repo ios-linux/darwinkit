@@ -159,6 +159,9 @@ FreeBlock *refill(int c, uint32_t want, uint32_t *got) {
     *got = n;
     return head;
 }
+static_assert(kClasses <= 64, "g_scavenge_dirty bitmask requires kClasses <= 64");
+static std::atomic<uint64_t> g_scavenge_dirty{0};
+
 void flush(int c, uint32_t keep) {
     Cache &tc = t_cache;
     FreeBlock *list = nullptr; uint32_t n = 0;
@@ -166,8 +169,13 @@ void flush(int c, uint32_t keep) {
     if (!list) return;
     FreeBlock *tail = list; while (tail->next) tail = tail->next;
     Global &g = g_global[c];
-    std::lock_guard l(g.mu);
-    tail->next = g.free; g.free = list; g.nfree += n;
+    bool mark_dirty = false;
+    {
+        std::lock_guard l(g.mu);
+        tail->next = g.free; g.free = list; g.nfree += n;
+        mark_dirty = g.nfree * g_class_size[c] >= (256u << 10) && g.nfree >= g.scavenged_at + g.scavenged_at / 4;
+    }
+    if (mark_dirty) g_scavenge_dirty.fetch_or(1ull << c, std::memory_order_release);
 }
 void Cache::detach() {
     for (int c = 0; c < kClasses; c++) flush(c, 0);
@@ -221,7 +229,18 @@ void start_scavenger() {
         // RPC socket: there is none, so it aborted (__darling_thread_rpc_socket) instead of exiting.
         sigset_t all, old; sigfillset(&all);
         pthread_sigmask(SIG_SETMASK, &all, &old);
-        std::thread([] { g_non_darling_thread = true; for (;;) { sleep(5); for (int c = 0; c < kClasses; c++) scavenge(c); } }).detach();
+        std::thread([] {
+            g_non_darling_thread = true;
+            for (;;) {
+                sleep(5);
+                uint64_t dirty = g_scavenge_dirty.exchange(0, std::memory_order_acq_rel);
+                while (dirty) {
+                    int c = __builtin_ctzll(dirty);
+                    dirty &= dirty - 1;
+                    scavenge(c);
+                }
+            }
+        }).detach();
         pthread_sigmask(SIG_SETMASK, &old, nullptr);
     });
 }

@@ -681,8 +681,23 @@ std::optional<uint32_t> blwatch_read_code(u64 a) {
 // Mapped but not readable (an execute-only page: a protection key, see host.cpp on_fault) is read directly, as before.
 static std::atomic<u64> g_code_unmap_gen{1};
 void guest_code_invalidate_unmap() { g_code_unmap_gen.fetch_add(1, std::memory_order_release); }
+static std::atomic<pid_t> g_cached_pid{0};
+static pid_t cached_pid() {
+    pid_t p = g_cached_pid.load(std::memory_order_relaxed);
+    if (__builtin_expect(p == 0, 0)) {
+        static std::once_flag atfork_once;
+        std::call_once(atfork_once, [] {
+            pthread_atfork(nullptr, nullptr, [] { g_cached_pid.store(0, std::memory_order_relaxed); });
+        });
+        p = getpid();
+        g_cached_pid.store(p, std::memory_order_relaxed);
+    }
+    return p;
+}
 static thread_local u64 t_code_page __attribute__((tls_model("initial-exec"))) = ~0ull;
 static thread_local u64 t_code_gen __attribute__((tls_model("initial-exec"))) = 0;
+static thread_local u64 t_const_page __attribute__((tls_model("initial-exec"))) = ~0ull;
+static thread_local u64 t_const_gen __attribute__((tls_model("initial-exec"))) = 0;
 static bool code_unmapped(u64 a) {
     unsigned char v;
     return mincore(reinterpret_cast<void *>(a & GuestThread::kTbi & ~0xfffull), 1, &v) != 0 && errno == ENOMEM;
@@ -693,7 +708,7 @@ std::optional<uint32_t> guest_code_word(u64 a) {
     if (__builtin_expect(p != t_code_page || gen != t_code_gen, 0)) {
         uint32_t w;
         iovec l{&w, 4}, r{reinterpret_cast<void *>(a & GuestThread::kTbi), 4};
-        if (process_vm_readv(getpid(), &l, 1, &r, 1, 0) != 4) {
+        if (process_vm_readv(cached_pid(), &l, 1, &r, 1, 0) != 4) {
             if (code_unmapped(a)) return std::nullopt;
             return GuestThread::rd<uint32_t>(a);
         }
@@ -739,9 +754,17 @@ struct Forward final : Dynarmic::A64::UserCallbacks {
     std::optional<u64> MemoryReadConstant64(u64 a) override {
         constexpr u64 lo = 0x180000000ull, hi = 0x300000000ull;  // jitcache.cpp kCacheLo / kCacheHi
         if (a < lo || a + 8 > hi || (a & 7)) return std::nullopt;
+        const u64 p = a >> 12;
+        const u64 gen = g_code_unmap_gen.load(std::memory_order_acquire);
         u64 v = 0;
-        iovec l{&v, 8}, r{(void *)a, 8};
-        if (process_vm_readv(getpid(), &l, 1, &r, 1, 0) != 8) return std::nullopt;
+        if (__builtin_expect(p == t_const_page && gen == t_const_gen, 1)) {
+            __builtin_memcpy(&v, (const void *)a, 8);
+        } else {
+            iovec l{&v, 8}, r{(void *)a, 8};
+            if (process_vm_readv(cached_pid(), &l, 1, &r, 1, 0) != 8) return std::nullopt;
+            t_const_page = p;
+            t_const_gen = gen;
+        }
         if (v < lo || v >= hi) return std::nullopt;
         return v;
     }

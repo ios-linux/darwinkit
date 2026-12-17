@@ -1436,20 +1436,27 @@ static void cow_diff_once() {
 // processes at home). An idle process drops it (same as ClearFastDispatchTable: empty = zero bytes; entries are read
 // as one 16-byte access in shared mode, so a reader sees the entry or a miss). Under the shared emitter lock, which
 // GetBlock's fill holds. The next wakeup refills what it runs. X86SIM_A64_FDTRIM=0: off.
-static void fastdispatch_trim_locked(void *) {
+static void fastdispatch_trim_locked(void *arg) {
+    const auto *ranges = static_cast<const std::vector<std::pair<u64, u64>> *>(arg);
+    for (const auto &[a, b] : *ranges) {
+        madvise((void *)a, b - a, MADV_DONTNEED);
+    }
+}
+static void fastdispatch_trim() {
+    static const bool on = !(getenv("X86SIM_A64_FDTRIM") && atoi(getenv("X86SIM_A64_FDTRIM")) == 0);
+    if (!on) return;
+    // Scan /proc/self/maps outside the shared JIT emitter lock so file I/O never stalls active JIT threads.
+    std::vector<std::pair<u64, u64>> ranges;
     if (FILE *f = fopen("/proc/self/maps", "r")) {
         char l[512];
         while (fgets(l, sizeof l, f)) {
             unsigned long a, b;
             if (!strstr(l, "[anon:a64:fastdispatch]") || sscanf(l, "%lx-%lx", &a, &b) != 2) continue;
-            madvise((void *)a, b - a, MADV_DONTNEED);
+            ranges.emplace_back(a, b);
         }
         fclose(f);
     }
-}
-static void fastdispatch_trim() {
-    static const bool on = !(getenv("X86SIM_A64_FDTRIM") && atoi(getenv("X86SIM_A64_FDTRIM")) == 0);
-    if (on) with_shared_code_lock(fastdispatch_trim_locked, nullptr);
+    if (!ranges.empty()) with_shared_code_lock(fastdispatch_trim_locked, &ranges);
 }
 static void start_file_trim() {
     if (const char *c = getenv("X86SIM_A64_COWDIFF"); c && atoi(c) > 0) {
@@ -1491,9 +1498,11 @@ static void start_file_trim() {
         const double cooldown_ms = (ce && *ce ? atoi(ce) : 30) * 1e3;
         const char *fe = getenv("X86SIM_A64_FDTRIM");
         const int fd_secs = fe && *fe ? atoi(fe) : (secs < 45 ? 45 : secs);
+        const int max_idle_tick = (te && *te) ? tick : std::max(tick, 12);
+        int cur_tick = tick;
         double c0 = cpu(), w0 = now(), fc0 = c0, fw0 = w0, last_trim = 0, last_active = 0;
         for (;;) {
-            sleep(tick);
+            sleep(cur_tick);
             const double c1 = cpu(), w1 = now(), busy = pct(c1 - c0, w1 - w0);
             c0 = c1; w0 = w1;
             if (busy >= 5.0) last_active = w1;
@@ -1517,8 +1526,16 @@ static void start_file_trim() {
             const bool busy_settled = settle_kb > 0 && busy >= 25.0 && grew < 1024 && r - base >= 2 * settle_kb &&
                                       w1 - last_trim >= 60e3;
             const bool quiet_ready = busy < 3.0 && (last_active == 0 || cooldown_ms <= 0 || w1 - last_active >= cooldown_ms);
-            if (!quiet_ready && !settled && !busy_settled) continue;
-            if (r < 0 || r - base < 2048) continue;
+            if (!quiet_ready && !settled && !busy_settled) {
+                cur_tick = tick;
+                continue;
+            }
+            if (r < 0 || r - base < 2048) {
+                if (busy < 1.0 && grew < 1024) cur_tick = std::min(cur_tick * 2, max_idle_tick);
+                else cur_tick = tick;
+                continue;
+            }
+            cur_tick = tick;
             timespec t0, t1;
             clock_gettime(CLOCK_MONOTONIC, &t0);
             file_trim_once();

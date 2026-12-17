@@ -184,7 +184,7 @@ std::string stub_real_copy(const std::string &install, const std::vector<uint8_t
 
 struct MappedCache {
     struct File { const uint8_t *p; size_t size; };
-    struct Mapping { u64 addr, size; const uint8_t *ptr; };
+    struct Mapping { u64 addr, size, file_off; const uint8_t *file_base; size_t file_size; };
     std::string path;
     std::vector<File> files;
     std::vector<Mapping> mappings;
@@ -222,8 +222,8 @@ struct MappedCache {
                 memcpy(&a, f.p + mo + 32 * i, 8);
                 memcpy(&sz, f.p + mo + 32 * i + 8, 8);
                 memcpy(&fo, f.p + mo + 32 * i + 16, 8);
-                if (fo <= f.size && sz <= f.size - fo) {
-                    mappings.push_back({a, sz, f.p + fo});
+                if (fo <= f.size) {
+                    mappings.push_back({a, sz, fo, f.p, f.size});
                 }
             }
         }
@@ -256,7 +256,10 @@ struct MappedCache {
     const uint8_t *lookup(u64 addr, size_t nbytes = 1) const {
         for (const auto &m : mappings) {
             if (addr >= m.addr && addr - m.addr <= m.size && nbytes <= m.size - (addr - m.addr)) {
-                return m.ptr + (addr - m.addr);
+                const u64 off = m.file_off + (addr - m.addr);
+                if (off <= m.file_size && nbytes <= m.file_size - off) {
+                    return m.file_base + off;
+                }
             }
         }
         return nullptr;

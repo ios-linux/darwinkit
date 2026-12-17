@@ -179,12 +179,24 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
 /// X86SIM_A64_*, and taking those pulled the other running phones into this scope (stopping this phone then killed
 /// them too). A process that ends during the scan is skipped (issue #122).
 pub fn join_scope(prefix: &Path, udid: &str) {
+    use std::collections::HashSet;
+    use std::os::unix::fs::MetadataExt;
     let Some(cg) = Proc(std::process::id()).cgroup() else { return };
     let procs = format!("/sys/fs/cgroup{cg}/cgroup.procs");
+    let in_scope: HashSet<u32> = std::fs::read_to_string(&procs)
+        .map(|s| s.lines().filter_map(|l| l.trim().parse::<u32>().ok()).collect())
+        .unwrap_or_default();
+    let my_uid = unsafe { libc::geteuid() };
     let pre = prefix.to_string_lossy();
     let want = [format!("DPREFIX={pre}"), format!("A64_DPREFIX={pre}"), format!("__mldr_sockpath={pre}/.darlingserver.sock"), format!("SIMULATOR_UDID={udid}")];
     let want = if udid.is_empty() { &want[..3] } else { &want[..] };
     for p in Proc::all() {
+        if in_scope.contains(&p.0) {
+            continue;
+        }
+        if std::fs::metadata(format!("/proc/{}", p.0)).ok().is_some_and(|m| m.uid() != my_uid) {
+            continue;
+        }
         let mine = (p.comm() == "darlingserver" && p.argv().get(1).is_some_and(|a| *a == pre)) || p.env().iter().any(|kv| want.contains(kv));
         if mine && std::fs::write(&procs, p.0.to_string()).is_err() && std::fs::metadata(&procs).is_err() {
             return;

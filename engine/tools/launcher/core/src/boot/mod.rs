@@ -782,11 +782,11 @@ impl Boot {
             let _ = prep::drop_prefs(&prefs.join(".GlobalPreferences.plist"), &[], Some("com.apple.gms."));
         }
         // the services' sockets before the first guest looks for them
-        for _ in 0..20 {
+        for _ in 0..100 {
             if st.join("simaudio.sock").exists() && (self.cfg.var("X86SIM_MDNS") == "0" || st.join("mDNSResponder").exists()) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 

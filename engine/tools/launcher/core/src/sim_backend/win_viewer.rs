@@ -464,6 +464,8 @@ struct WndData {
     paint_h: u32,
     paint_seq: u64,
     paint_bgra: Vec<u8>,
+    last_paint: Option<Instant>,
+    used_fast_stretch: bool,
     dragging: bool,
     suppress_k_keyup: bool,
     bench_active: bool,
@@ -591,11 +593,19 @@ unsafe extern "system" fn wnd_proc(
                         },
                         bmi_colors: [0],
                     };
-                    if dw == data.paint_w as i32 && dh == data.paint_h as i32 {
+                    let now = Instant::now();
+                    let in_motion = data
+                        .last_paint
+                        .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(50));
+                    data.last_paint = Some(now);
+                    let is_1to1 = dw == data.paint_w as i32 && dh == data.paint_h as i32;
+                    if is_1to1 || in_motion {
                         SetStretchBltMode(target_dc, COLORONCOLOR);
+                        data.used_fast_stretch = !is_1to1;
                     } else {
                         SetStretchBltMode(target_dc, HALFTONE);
                         SetBrushOrgEx(target_dc, 0, 0, std::ptr::null_mut());
+                        data.used_fast_stretch = false;
                     }
                     StretchDIBits(
                         target_dc,
@@ -638,12 +648,15 @@ unsafe extern "system" fn wnd_proc(
             let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut rc = Rect::default();
             GetClientRect(hwnd, &mut rc);
-            let (fw, fh) = data
-                .shared
-                .frame
-                .lock()
-                .map(|s| (s.w, s.h))
-                .unwrap_or((393, 852));
+            let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
+                (data.paint_w, data.paint_h)
+            } else {
+                data.shared
+                    .frame
+                    .lock()
+                    .map(|s| (s.w, s.h))
+                    .unwrap_or((393, 852))
+            };
             let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
             data.dragging = true;
             SetCapture(hwnd);
@@ -676,12 +689,15 @@ unsafe extern "system" fn wnd_proc(
                 let my = ((lparam >> 16) & 0xFFFF) as i16 as i32;
                 let mut rc = Rect::default();
                 GetClientRect(hwnd, &mut rc);
-                let (fw, fh) = data
-                    .shared
-                    .frame
-                    .lock()
-                    .map(|s| (s.w, s.h))
-                    .unwrap_or((393, 852));
+                let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
+                    (data.paint_w, data.paint_h)
+                } else {
+                    data.shared
+                        .frame
+                        .lock()
+                        .map(|s| (s.w, s.h))
+                        .unwrap_or((393, 852))
+                };
                 let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
                 data.dragging = false;
                 ReleaseCapture();
@@ -709,12 +725,15 @@ unsafe extern "system" fn wnd_proc(
             ScreenToClient(hwnd, &mut pt);
             let mut rc = Rect::default();
             GetClientRect(hwnd, &mut rc);
-            let (fw, fh) = data
-                .shared
-                .frame
-                .lock()
-                .map(|s| (s.w, s.h))
-                .unwrap_or((393, 852));
+            let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
+                (data.paint_w, data.paint_h)
+            } else {
+                data.shared
+                    .frame
+                    .lock()
+                    .map(|s| (s.w, s.h))
+                    .unwrap_or((393, 852))
+            };
             let (nx, ny) = client_to_norm(pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
             // Positive HID wheel dy scrolls down (content moves up); Win32 negative delta = wheel down.
             let notches = -delta * 3.0;
@@ -781,12 +800,23 @@ unsafe extern "system" fn wnd_proc(
                     .unwrap_or(0.5)
                     .max(0.05);
                 let fps = (cur.saturating_sub(prev) as f64) / dt;
-                let (fw, fh) = data
-                    .shared
-                    .frame
-                    .lock()
-                    .map(|s| (s.w, s.h))
-                    .unwrap_or((0, 0));
+                let (fw, fh) = if data.paint_w > 0 && data.paint_h > 0 {
+                    (data.paint_w, data.paint_h)
+                } else {
+                    data.shared
+                        .frame
+                        .lock()
+                        .map(|s| (s.w, s.h))
+                        .unwrap_or((0, 0))
+                };
+                if data.used_fast_stretch
+                    && data
+                        .last_paint
+                        .is_some_and(|prev| now.duration_since(prev) >= Duration::from_millis(80))
+                {
+                    data.used_fast_stretch = false;
+                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                }
                 let title = if fw > 0 && fh > 0 {
                     format!(
                         "{} · {}x{} · {:.1} FPS · {}",
@@ -1301,6 +1331,8 @@ fn run_win32_window(
             paint_h: 0,
             paint_seq: 0,
             paint_bgra: Vec::new(),
+            last_paint: None,
+            used_fast_stretch: false,
             dragging: false,
             suppress_k_keyup: false,
             bench_active: bench_secs.is_some(),
