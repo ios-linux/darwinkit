@@ -133,12 +133,12 @@ jobs:
             echo "Kotlin $ver overlay.py ABI + HostManager multi-target reflection probe PASSED"
           done
 
-      - name: Verify repos.init.gradle sets kotlin.disableSwiftPMImport via Gradle 9.7.1 providers.gradleProperty (issue #63)
+      - name: Verify repos.init.gradle sets kotlin.disableSwiftPMImport on root & subprojects in Gradle 9.7.1 (issue #63)
         run: |
           set -euo pipefail
           kla="$GITHUB_WORKSPACE/integrations/kotlin-linux-apple"
           work="$RUNNER_TEMP/issue63-gradle971"
-          rm -rf "$work" && mkdir -p "$work/proj" "$work/gradle-home"
+          rm -rf "$work" && mkdir -p "$work/proj/sub" "$work/gradle-home"
           read -r expected_sha url < "$kla/public-tool-inputs/gradle-9.7.1.sha256"
           curl -fsSL "$url" -o "$work/gradle-9.7.1-bin.zip"
           printf '%s  %s\n' "$expected_sha" "$work/gradle-9.7.1-bin.zip" | sha256sum -c -
@@ -146,14 +146,19 @@ jobs:
           gradle_bin="$work/gradle/gradle-9.7.1/bin/gradle"
           cat > "$work/proj/settings.gradle.kts" <<'KTS'
           rootProject.name = "issue63-probe"
+          include(":sub")
           KTS
           cat > "$work/proj/build.gradle.kts" <<'KTS'
-          tasks.register("printProp") {
-              val gp = providers.gradleProperty("kotlin.disableSwiftPMImport").orNull
-              val fp = project.findProperty("kotlin.disableSwiftPMImport")?.toString()
-              doLast {
-                  println("PROBE_GRADLE_PROP=$gp")
-                  println("PROBE_FIND_PROP=$fp")
+          val key = "kotlin.disableSwiftPMImport"
+          allprojects {
+              tasks.register("printProp") {
+                  val ownExtra = if (extensions.extraProperties.has(key)) extensions.extraProperties.get(key)?.toString() else null
+                  val gp = providers.gradleProperty(key).orNull
+                  val kgpResolved = ownExtra ?: gp
+                  val projPath = path
+                  doLast {
+                      println("PROBE[$projPath] ownExtra=$ownExtra gradleProp=$gp kgpResolved=$kgpResolved")
+                  }
               }
           }
           KTS
@@ -163,43 +168,47 @@ jobs:
               XTOOL_WORK="$work" \
               KOTLIN_VERSION="2.4.20" \
               "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
-                --init-script "$kla/scripts/repos.init.gradle" printProp "$@" 2>&1 | tee "$work/probe.out"
+                --init-script "$kla/scripts/repos.init.gradle" :printProp :sub:printProp "$@" 2>&1 | tee "$work/probe.out"
           }
-          # 1. Default (no -P, no properties files): providers.gradleProperty MUST return true
+          # 1. Default (multi-module root + :sub): BOTH root and subproject ownExtra MUST be true (KGP PropertiesBuildService!)
           run_probe
-          grep -Fx "PROBE_GRADLE_PROP=true" "$work/probe.out"
-          grep -Fx "PROBE_FIND_PROP=true" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=true gradleProp=null kgpResolved=true" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=true gradleProp=null kgpResolved=true" "$work/probe.out"
 
-          # 2. Explicit CLI -P override MUST win
+          # 2. Explicit CLI -P override MUST win on both root & :sub
           run_probe -Pkotlin.disableSwiftPMImport=false
-          grep -Fx "PROBE_GRADLE_PROP=false" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
 
-          # 3. Explicit -Dorg.gradle.project.* override MUST win
+          # 3. Explicit -Dorg.gradle.project.* override MUST win on both root & :sub
           run_probe -Dorg.gradle.project.kotlin.disableSwiftPMImport=false
-          grep -Fx "PROBE_GRADLE_PROP=false" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
 
-          # 4. Explicit root gradle.properties override MUST win
+          # 4. Explicit root gradle.properties override MUST win on both root & :sub
           printf 'kotlin.disableSwiftPMImport=false\n' > "$work/proj/gradle.properties"
           run_probe
-          grep -Fx "PROBE_GRADLE_PROP=false" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
           rm -f "$work/proj/gradle.properties"
 
-          # 5. Explicit root local.properties override MUST prevent init script from injecting true
+          # 5. Explicit root local.properties override MUST prevent init script from injecting true on both root & :sub
           printf 'kotlin.disableSwiftPMImport=false\n' > "$work/proj/local.properties"
           run_probe
-          grep -Fx "PROBE_GRADLE_PROP=null" "$work/probe.out"
-          grep -Fx "PROBE_FIND_PROP=null" "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=null gradleProp=null kgpResolved=null" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=null kgpResolved=null" "$work/probe.out"
           rm -f "$work/proj/local.properties"
 
-          # 6. Explicit ORG_GRADLE_PROJECT_* env override MUST win
+          # 6. Explicit ORG_GRADLE_PROJECT_* env override MUST win on both root & :sub
           env "ORG_GRADLE_PROJECT_kotlin.disableSwiftPMImport=false" \
             GRADLE_USER_HOME="$work/gradle-home" \
             XTOOL_WORK="$work" \
             KOTLIN_VERSION="2.4.20" \
             "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
-              --init-script "$kla/scripts/repos.init.gradle" printProp 2>&1 | tee "$work/probe.out"
-          grep -Fx "PROBE_GRADLE_PROP=false" "$work/probe.out"
-          echo "Gradle 9.7.1 repos.init.gradle kotlin.disableSwiftPMImport probe PASSED"
+              --init-script "$kla/scripts/repos.init.gradle" :printProp :sub:printProp 2>&1 | tee "$work/probe.out"
+          grep -Fx "PROBE[:] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          grep -Fx "PROBE[:sub] ownExtra=null gradleProp=false kgpResolved=false" "$work/probe.out"
+          echo "Gradle 9.7.1 multi-module repos.init.gradle kotlin.disableSwiftPMImport probe PASSED"
 
       - name: Verify bundled x86sim runtime components (JIT, mtlvk, lavapipe, darlingserver)
         run: |
