@@ -100,7 +100,7 @@ runs:
         fi
         dk_bin="${DARWINKIT_BIN:-$(command -v darwinkit || command -v x86sim || true)}"
         if [[ -z "$dk_bin" ]]; then
-          echo "::error::darwinkit/x86sim not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.7 first."
+          echo "::error::darwinkit/x86sim not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.8 first."
           exit 1
         fi
         args=(symbols)
@@ -181,7 +181,7 @@ runs:
           if (-not $dkCmd) { $dkCmd = Get-Command x86sim -ErrorAction SilentlyContinue }
           if ($dkCmd) { $dkExe = $dkCmd.Source }
         }
-        if (-not $dkExe) { throw "darwinkit/x86sim not found via DARWINKIT_BIN or PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.7 first." }
+        if (-not $dkExe) { throw "darwinkit/x86sim not found via DARWINKIT_BIN or PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.1.8 first." }
         $symArgs = @('symbols')
         if ($env:SYM_MODE -eq 'verify') {
           $symArgs += @('verify', '--min-cu', $env:SYM_MIN_CU)

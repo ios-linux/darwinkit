@@ -16,9 +16,9 @@ All Linux toolchain binaries are published as **public GitHub Release assets wit
 
 | Tool | Public Release Tag | Asset & Download URL | Pinned SHA-256 | Source Revision |
 |---|---|---|---|---|
-| **`darwinkit` (Linux)** *(unified AppImage: x86Sim engine + xtool CLI; what `actions/setup-toolchain` installs on Ubuntu)* | [`v1.1.7`](https://github.com/ios-linux/darwinkit/releases/tag/v1.1.7) | [`darwinkit-1.1.7-x86_64.AppImage`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.7/darwinkit-1.1.7-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.7/SHA256SUMS) | `5d852cae923c10c1b5d7f16bf8ab30c601fa84cf661e64ae359f0314e9429f4f` | `engine/` of this repository |
-| **`darwinkit` (Windows)** *(portable native bundle: `darwinkit.exe`, `x86sim.exe`, `xtool.exe`, `actool.exe`, `darwinkit-pkgtools.exe`, `mtlvk.exe`)* | [`v1.1.7`](https://github.com/ios-linux/darwinkit/releases/tag/v1.1.7) | [`darwinkit-1.1.7-windows-x86_64.zip`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.7/darwinkit-1.1.7-windows-x86_64.zip) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.7/SHA256SUMS) | `2f48821ddb237ef312e40c983679ac77c7f8396df5e95d8f4783a9d3c21193de` | `engine/` of this repository (`windows-2025`) |
-| **`darwinkit-simrootfs` (Windows)** *(on-demand simulator runtime + unified Linux 6.12.28 `bzImage` + bundled Mesa 26.2.5 Lavapipe)* | [`v1.1.7`](https://github.com/ios-linux/darwinkit/releases/tag/v1.1.7) | [`darwinkit-simrootfs-1.1.7-x86_64.tar.zst`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.7/darwinkit-simrootfs-1.1.7-x86_64.tar.zst) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.7/SHA256SUMS) | `afff9135f1171aaaa054bcf73ea9e2eed13ea00393118f1c8585a3804acd0093` | `engine/build/release/simrootfs.sh` |
+| **`darwinkit` (Linux)** *(unified AppImage: x86Sim engine + xtool CLI; what `actions/setup-toolchain` installs on Ubuntu)* | [`v1.1.8`](https://github.com/ios-linux/darwinkit/releases/tag/v1.1.8) | [`darwinkit-1.1.8-x86_64.AppImage`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.8/darwinkit-1.1.8-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.8/SHA256SUMS) | `37938bc58e7f73230b79c6e9a4ceeb2b7bdd0e42a4ec993ece24866a0ed32f6f` | `engine/` of this repository |
+| **`darwinkit` (Windows)** *(portable native bundle: `darwinkit.exe`, `x86sim.exe`, `xtool.exe`, `actool.exe`, `darwinkit-pkgtools.exe`, `mtlvk.exe`)* | [`v1.1.8`](https://github.com/ios-linux/darwinkit/releases/tag/v1.1.8) | [`darwinkit-1.1.8-windows-x86_64.zip`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.8/darwinkit-1.1.8-windows-x86_64.zip) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.8/SHA256SUMS) | `c581b9a788d0d338e7a0d6d6ea0c8b1939f32fdd0ee9f172176afff5f8bb97ab` | `engine/` of this repository (`windows-2025`) |
+| **`darwinkit-simrootfs` (Windows)** *(on-demand simulator runtime + unified Linux 6.12.28 `bzImage` + bundled Mesa 26.2.5 Lavapipe)* | [`v1.1.8`](https://github.com/ios-linux/darwinkit/releases/tag/v1.1.8) | [`darwinkit-simrootfs-1.1.8-x86_64.tar.zst`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.8/darwinkit-simrootfs-1.1.8-x86_64.tar.zst) + [`SHA256SUMS`](https://github.com/ios-linux/darwinkit/releases/download/v1.1.8/SHA256SUMS) | `781c368ddb227bc8d469b3a444c8ae957a37fab59e9c122747af05df4e5145c7` | `engine/build/release/simrootfs.sh` |
 | **`xtool`** *(legacy standalone AppImage, superseded by `darwinkit` v1.0.0; published on the frozen `ios-linux/ios-on-linux`)* | [`xtool-280c93a8c`](https://github.com/ios-linux/ios-on-linux/releases/tag/xtool-280c93a8c) | [`xtool-x86_64.AppImage`](https://github.com/ios-linux/ios-on-linux/releases/download/xtool-280c93a8c/xtool-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/ios-on-linux/releases/download/xtool-280c93a8c/SHA256SUMS) | `1284b002e34b00788b5929f49d836d69dc8c92c39ff02deb9bc387f78a15c7c2` | `ios-linux/xtool@280c93a8c2` |
 | **`x86sim`** *(legacy standalone AppImage, superseded by `darwinkit` v1.0.0; published on the frozen `ios-linux/ios-on-linux`)* | [`v0.11.0-wave-l.3`](https://github.com/ios-linux/ios-on-linux/releases/tag/v0.11.0-wave-l.3) | [`x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage`](https://github.com/ios-linux/ios-on-linux/releases/download/v0.11.0-wave-l.3/x86sim-0.11.0-279-g1938d6aa-x86_64.AppImage) + [`SHA256SUMS`](https://github.com/ios-linux/ios-on-linux/releases/download/v0.11.0-wave-l.3/SHA256SUMS) | `f367ba354f276716f21f2559b3674176104b773133eda95317026f0c9803e46b` | `ios-linux/x86sim@1938d6aa55` *(kCodegen `0x5f`)* |
 | **`rcodesign`** *(Mach-O / `.app` / `.dmg` / `.pkg` signer & notarizer)* | `apple-codesign/0.29.0` | `apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz` | `dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002` | `0.29.0` |
@@ -63,7 +63,7 @@ All Linux toolchain binaries are published as **public GitHub Release assets wit
 ```yaml
 jobs:
   build-ios:
-    uses: ios-linux/darwinkit/.github/workflows/build-ios-linux.yml@v1.1.7
+    uses: ios-linux/darwinkit/.github/workflows/build-ios-linux.yml@v1.1.8
     with:
       app_path: examples/HelloIOSLinux
       platform: ios-simulator   # or 'ios' for arm64-apple-ios device builds
@@ -86,13 +86,13 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
-      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.1.7
+      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.1.8
         with:
           install_xtool: 'true'
           install_x86sim: 'false'   # set 'true' if using x86sim tool xcodebuild
           install_rcodesign: 'true'
 
-      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@v1.1.7
+      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@v1.1.8
         with:
           platform: ios-simulator   # or 'ios' / 'all'
           sdk_mode: xcode-archive
@@ -133,7 +133,7 @@ jobs:
 jobs:
   run-ios:
     needs: build-ios
-    uses: ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@v1.1.7
+    uses: ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@v1.1.8
     with:
       app_artifact_name: ios-app-bundle
       bundle_id: org.ioslinux.hello-ios-linux
@@ -204,7 +204,7 @@ Supports **`aarch64-apple-darwin` (Apple Silicon)**, **`x86_64-apple-darwin` (In
 ```yaml
 jobs:
   build-macos:
-    uses: ios-linux/darwinkit/.github/workflows/build-macos-linux.yml@v1.1.7
+    uses: ios-linux/darwinkit/.github/workflows/build-macos-linux.yml@v1.1.8
     with:
       app_name: HelloMacOSLinux
       bundle_id: org.ioslinux.hello-macos-linux
@@ -230,13 +230,13 @@ jobs:
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
 
-      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.1.7
+      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.1.8
         with:
           install_xtool: 'false'        # set 'true' if building Swift with xcode-archive
           install_rcodesign: 'true'
           install_packaging_tools: 'true'
 
-      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@v1.1.7
+      - uses: ios-linux/darwinkit/actions/setup-apple-sdk@v1.1.8
         with:
           platform: macos
           sdk_mode: apple-clt           # or 'xcode-archive' with xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}
@@ -262,7 +262,7 @@ jobs:
 
       - name: Assemble Universal .app, sign with rcodesign, package UDIF .dmg & product .pkg
         id: pkg
-        uses: ios-linux/darwinkit/actions/package-macos@v1.1.7
+        uses: ios-linux/darwinkit/actions/package-macos@v1.1.8
         with:
           app_name: MyDesktopApp
           volume_name: MyDesktopApp     # optional; defaults to app_name[:27]
@@ -283,7 +283,7 @@ jobs:
           installer_p12_password: ${{ secrets.APPLE_INSTALLER_P12_PASSWORD }}
 
       - name: Notarize & staple UDIF .dmg on Linux (zero macOS runners!)
-        uses: ios-linux/darwinkit/actions/notarize-macos@v1.1.7
+        uses: ios-linux/darwinkit/actions/notarize-macos@v1.1.8
         with:
           path: ${{ steps.pkg.outputs.dmg_path }}   # supports .app, UDIF .dmg, or .pkg
           api_key_p8_base64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
@@ -348,7 +348,7 @@ jobs:
 4. **Signing & Notarization Secrets (Developer ID via `rcodesign`):**
    - `APPLE_P12_BASE64` / `APPLE_P12_PASSWORD`: Developer ID Application `.p12` (signs `.app` and UDIF `.dmg`).
    - `APPLE_INSTALLER_P12_BASE64` / `APPLE_INSTALLER_P12_PASSWORD`: Developer ID Installer `.p12` (signs flat component and product `.pkg`).
-   - `ASC_API_KEY_P8_BASE64`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`: App Store Connect API key for `actions/notarize-macos@v1.1.7`.
+   - `ASC_API_KEY_P8_BASE64`, `ASC_API_KEY_ID`, `ASC_API_ISSUER_ID`: App Store Connect API key for `actions/notarize-macos@v1.1.8`.
    - Always scrub temporary `.p12`, `.p8`, `.json`, and SDK staging directories in `if: always()`.
 
 ---
@@ -376,10 +376,10 @@ curl -fsSL https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/in
 |---|---|---|
 | `/usr/include/stdint.h:26:10: fatal error: 'bits/libc-header-start.h' file not found` | Clang fell back to Ubuntu host glibc `/usr/include` because `-isysroot` / `--sysroot` was missing or lacked `stdint.h`. | Run `actions/setup-apple-sdk` (always passes both `-isysroot "$SDKROOT" --sysroot="$SDKROOT"` and includes `stdint.h` even in `nosdk` mode). |
 | `fatal error: 'Security/Security.h' file not found` (or `AppKit/AppKit.h`, `ServiceManagement/ServiceManagement.h`) | Using `sdk_mode: nosdk`, which intentionally excludes proprietary macOS frameworks. | Switch to `sdk_mode: apple-clt` + `accept_apple_clt_license: 'true'` (zero secrets!) or `sdk_mode: xcode-archive` (`XCODE_SDK_TAR_ZST_URL`). Check [`docs/nosdk-coverage.json`](docs/nosdk-coverage.json). |
-| `ld64.lld: error: could not load TAPI file ... unknown architecture arm64e.x1-macos` | Xcode 26/27 `.tbd` files include `arm64e.x1-*` sub-arch tokens unknown to Ubuntu 24.04 `lld-18`. | Use `actions/setup-apple-sdk@v1.1.7`, which automatically normalizes `arm64e.x*` tokens in staged `.tbd` stubs for `lld-18`. |
+| `ld64.lld: error: could not load TAPI file ... unknown architecture arm64e.x1-macos` | Xcode 26/27 `.tbd` files include `arm64e.x1-*` sub-arch tokens unknown to Ubuntu 24.04 `lld-18`. | Use `actions/setup-apple-sdk@v1.1.8`, which automatically normalizes `arm64e.x*` tokens in staged `.tbd` stubs for `lld-18`. |
 | `ld64.lld: error: unable to find library -lSystem` or `-lbsm` / `-framework Security` | Missing Darwin `.tbd` link stubs in sysroot, or Cargo linker not forwarding `-isysroot` + `-fuse-ld=lld`. | Use `actions/setup-apple-sdk` (exports `CARGO_TARGET_*_LINKER` wrapper with `-isysroot "$MACOSX_SDKROOT" -fuse-ld=lld` and `AR_*=llvm-ar-18`). |
 | `error: 'ARC' / '@autoreleasepool' undeclared` in `.m` build | Objective-C ARC flag omitted in `cc-rs` / Clang. | Pass `-fobjc-arc` (`cc::Build::new().flag("-fobjc-arc")`). |
-| `ghcr.io/ios-linux/qualification-xtool-ci: not found` | Legacy private org GHCR package reference used from an external repository. | Use `actions/setup-toolchain@v1.1.7`, or the public release asset `https://github.com/ios-linux/darwinkit/releases/download/v1.1.7/darwinkit-1.1.7-x86_64.AppImage` (`AppRun xtool …`). |
+| `ghcr.io/ios-linux/qualification-xtool-ci: not found` | Legacy private org GHCR package reference used from an external repository. | Use `actions/setup-toolchain@v1.1.8`, or the public release asset `https://github.com/ios-linux/darwinkit/releases/download/v1.1.8/darwinkit-1.1.8-x86_64.AppImage` (`AppRun xtool …`). |
 | `git` or `curl` fails with TLS/HTTP2 symbol error inside `xtool` steps | The legacy standalone `xtool` AppImage put its bundled `libnghttp2` in `LD_LIBRARY_PATH`, which leaked into child host `git`/`curl`. | Use darwinkit's `actions/setup-toolchain`: its `xtool` runs from the unified AppImage through its `$ORIGIN` RUNPATH and leaves `LD_LIBRARY_PATH` untouched, so no wrappers are needed. |
 | `x86sim` fails to start on `ubuntu-24.04` (`Operation not permitted` / userns) | Ubuntu 24.04 AppArmor restricts unprivileged user namespaces by default. | Run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` before `x86sim start` (and restore in `if: always()`). |
 | `x86sim wait home` times out or app exits with `SIGKILL` | Default boot watchdog fired during cold JIT boot or `LP_NUM_THREADS` oversubscribed 4-vCPU runner. | Export `A64_BOOTWATCH=0 X86SIM_NO_AUTO_AOT=1 X86SIM_APP_AOT=0 A64_DROP=com.apple.PosterBoard`; keep default Lavapipe threads (`LP_NUM_THREADS=1` for multi-device). |
