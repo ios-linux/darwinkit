@@ -232,9 +232,9 @@ public struct OriginalHostCompiler: Sendable {
         if subFrameworks.dirExists && frameworkSearchDirs.insert(subFrameworks.path).inserted {
             args += ["-F", subFrameworks.path]
         }
-        let allSearchDirs = frameworkSearchDirs.union(
-            extractFrameworkSearchDirs(from: request.extraSwiftFlags + request.extraLinkerFlags)
-        )
+        let allSearchDirs = frameworkSearchDirs
+            .union(extractDriverLinkerFrameworkSearchDirs(from: request.extraSwiftFlags))
+            .union(extractRawLinkerFrameworkSearchDirs(from: request.extraLinkerFlags))
         var seenLinkedFrameworks: Set<String> = []
         for fwName in request.linkedFrameworks {
             if seenLinkedFrameworks.insert(fwName).inserted {
@@ -300,12 +300,54 @@ public struct OriginalHostCompiler: Sendable {
         }
     }
 
-    private static func extractFrameworkSearchDirs(from flags: [String]) -> Set<String> {
+    private static func extractRawLinkerFrameworkSearchDirs(from flags: [String]) -> Set<String> {
         var dirs: Set<String> = []
         var i = 0
         while i < flags.count {
             let f = flags[i]
             if f == "-F", i + 1 < flags.count {
+                dirs.insert(flags[i + 1])
+                i += 2
+                continue
+            }
+            if f.hasPrefix("-F"), f.count > 2 {
+                dirs.insert(String(f.dropFirst(2)))
+            }
+            i += 1
+        }
+        return dirs
+    }
+
+    private static func extractDriverLinkerFrameworkSearchDirs(from flags: [String]) -> Set<String> {
+        var dirs: Set<String> = []
+        var i = 0
+        while i < flags.count {
+            let f = flags[i]
+            if f == "-Xlinker" || f == "-Xclang-linker" {
+                guard i + 1 < flags.count else { break }
+                let next = flags[i + 1]
+                if next == "-F", i + 3 < flags.count, flags[i + 2] == f {
+                    dirs.insert(flags[i + 3])
+                    i += 4
+                    continue
+                }
+                if next.hasPrefix("-F"), next.count > 2 {
+                    dirs.insert(String(next.dropFirst(2)))
+                } else if f == "-Xclang-linker" {
+                    if next.hasPrefix("-Wl,-F,"), next.count > 7 {
+                        dirs.insert(String(next.dropFirst(7)))
+                    } else if next.hasPrefix("-Wl,-F"), next.count > 6 {
+                        dirs.insert(String(next.dropFirst(6)))
+                    }
+                }
+                i += 2
+                continue
+            }
+            if f == "-Xcc" || f == "-Xfrontend" || f == "-Xllvm" {
+                i += 2
+                continue
+            }
+            if (f == "-F" || f == "-Fsystem"), i + 1 < flags.count {
                 dirs.insert(flags[i + 1])
                 i += 2
                 continue
@@ -547,7 +589,7 @@ public struct OriginalHostCompiler: Sendable {
             args += ["-F", subFrameworks.path]
         }
         let allSearchDirs = frameworkSearchDirs.union(
-            extractFrameworkSearchDirs(from: request.extraLinkerFlags)
+            extractRawLinkerFrameworkSearchDirs(from: request.extraLinkerFlags)
         )
         var seenLinkedFrameworks: Set<String> = []
         for fwName in request.linkedFrameworks {
