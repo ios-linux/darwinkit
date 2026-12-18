@@ -507,6 +507,22 @@ struct MultiSDKAppMain {
         print("MULTISDK_RES=\\(resBanner):PRIVACY=\\(privacyExists)")
         print("MULTISDK_EK_STATUS=\\(EKEventStore.authorizationStatus(for: .event).rawValue)")
 
+        // darwinkit#72: verify foreground installed .app enforces POSIX 0555 read-only dir (EACCES=13)
+        let roDir = "/tmp/issue72-ro-\\(getpid())"
+        let roFile = "\\(roDir)/probe.tmp"
+        let mkRc = mkdir(roDir, 0o700)
+        let cmRc = chmod(roDir, 0o555)
+        errno = 0
+        let fp = fopen(roFile, "w")
+        let roErr = (fp == nil) ? errno : 0
+        if let f = fp {
+            fclose(f)
+            unlink(roFile)
+        }
+        _ = chmod(roDir, 0o700)
+        _ = rmdir(roDir)
+        print("ISSUE72_RODIR MK=\\(mkRc) CM=\\(cmRc) OPEN_OK=\\(fp != nil ? 1 : 0) ERRNO=\\(roErr)")
+
         guard kmpGreeting == "KMP_OK_42",
               kmpSum == 42,
               catResult == "CAT_OK:hello",
@@ -712,7 +728,41 @@ host:
             assert "MULTISDK_ALL_PASS" in launch_res.stdout, (
                 f"MultiSDKApp failed on x86sim:\nSTDOUT:\n{launch_res.stdout}\nSTDERR:\n{launch_res.stderr}"
             )
-            print("MultiSDKApp installed & executed cleanly on x86sim with all 5 SDK integrations passing!", flush=True)
+            assert "ISSUE72_RODIR MK=0 CM=0 OPEN_OK=0 ERRNO=13" in launch_res.stdout, (
+                f"Issue #72 failed: installed foreground .app bypassed chmod 0555 dir (expected EACCES=13):\n{launch_res.stdout}"
+            )
+            print("MultiSDKApp installed & executed cleanly on x86sim (all 5 SDKs + Issue #72 chmod 0555 EACCES verified)!", flush=True)
+
+            print("== 6b. Verifying Issue #69 (x86sim privacy calendar-add write-only EventKit parity)", flush=True)
+            for action, svc, expected_ek in [
+                ("grant", "calendar-add", "4"),
+                ("grant", "calendar", "3"),
+                ("revoke", "calendar-add", "2"),
+                ("reset", "calendar-add", "0"),
+            ]:
+                priv_res = subprocess.run(
+                    sim_base + ["privacy", action, svc, "com.darwinkit.e2e.multisdk"],
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                assert priv_res.returncode == 0, (
+                    f"x86sim privacy {action} {svc} failed (rc={priv_res.returncode}): {priv_res.stderr}"
+                )
+                ek_launch = subprocess.run(
+                    sim_base + ["launch", "--console", "--console-secs", "12", "com.darwinkit.e2e.multisdk"],
+                    text=True,
+                    capture_output=True,
+                    timeout=60,
+                )
+                print(f"[#69 {action} {svc}] -> {ek_launch.stdout.strip()}", flush=True)
+                assert ek_launch.returncode == 0, (
+                    f"x86sim launch after privacy {action} {svc} failed (rc={ek_launch.returncode}): {ek_launch.stderr}"
+                )
+                assert f"MULTISDK_EK_STATUS={expected_ek}" in ek_launch.stdout, (
+                    f"Issue #69 failed for `{action} {svc}`: expected MULTISDK_EK_STATUS={expected_ek}, got:\n{ek_launch.stdout}"
+                )
+            print("Issue #69 verified cleanly on live booted x86sim (calendar-add -> 4, calendar -> 3, revoke -> 2, reset -> 0)!", flush=True)
 
             print("== 7. Verifying Issue #65 (x86sim spawn UID 501 / POSIX 0000 / --uid 0 / EventKit TCC)", flush=True)
             probe_src = scratch / "issue65_probe.m"
