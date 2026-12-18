@@ -84,8 +84,9 @@ void check_pending() {
     g_pend.dst = 0;
 }
 
-// Decodes src (at_block_buffer_t) into rgba (w*h*4, rows top to bottom). False: not handled here.
-bool decode(GuestThread &t, u64 enc, u64 src, u64 dst, u64 flags, std::vector<uint8_t> &rgba, u64 *texel_fmt) {
+// Decodes src (at_block_buffer_t) directly into `direct_out` (when non-null, tightly packed & unflipped)
+// or into `rgba` (w*h*4, rows top to bottom). False: not handled here.
+bool decode(GuestThread &t, u64 enc, u64 src, u64 dst, u64 flags, uint8_t *direct_out, std::vector<uint8_t> &rgba, u64 *texel_fmt) {
     if (flags & (1u << 5)) return false;  // sRGB->linear on decode
     const u64 tf = t.call(g_get_texel_format, {enc}) & 0xffffffffu;
     const u64 bf = t.call(g_get_block_format, {enc}) & 0xffffffffu;
@@ -100,15 +101,19 @@ bool decode(GuestThread &t, u64 enc, u64 src, u64 dst, u64 flags, std::vector<ui
     if (brow < (u64)nbx * 16) return false;
     astcenc_context *c = ctx_for(bx, by);
     if (!c) return false;
-    std::vector<uint8_t> packed;
+    thread_local std::vector<uint8_t> packed;
     const uint8_t *data = (const uint8_t *)(blocks & GuestThread::kTbi);
     if (brow != (u64)nbx * 16) {  // astcenc wants the blocks packed
         packed.resize((size_t)nbx * nby * 16);
         for (unsigned r = 0; r < nby; r++) memcpy(&packed[(size_t)r * nbx * 16], data + r * brow, (size_t)nbx * 16);
         data = packed.data();
     }
-    rgba.resize((size_t)w * h * 4);
-    void *slices[1] = {rgba.data()};
+    uint8_t *dst_ptr = direct_out;
+    if (!dst_ptr) {
+        rgba.resize((size_t)w * h * 4);
+        dst_ptr = rgba.data();
+    }
+    void *slices[1] = {dst_ptr};
     astcenc_image img{w, h, 1, ASTCENC_TYPE_U8, slices};
     const astcenc_swizzle sw = tf == 6 ? astcenc_swizzle{ASTCENC_SWZ_B, ASTCENC_SWZ_G, ASTCENC_SWZ_R, ASTCENC_SWZ_A}
                                        : astcenc_swizzle{ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
@@ -150,23 +155,26 @@ void astc_step(GuestThread &t) {
     if (m == 2) check_pending();
     if (m) {
         const u64 enc = t.x(0), src = t.x(1), dst = t.x(2), flags = t.x(3);
-        std::vector<uint8_t> rgba;
+        const u32 w0 = GuestThread::rd<u32>(dst + 8), h0 = GuestThread::rd<u32>(dst + 12);
+        const u64 out0 = GuestThread::rd<u64>(dst) & GuestThread::kTbi, row0 = GuestThread::rd<u64>(dst + 24);
+        const bool flip = (flags & (1u << 4)) != 0;
+        uint8_t *direct = (m == 1 && !flip && out0 && row0 == (u64)w0 * 4) ? reinterpret_cast<uint8_t *>(out0) : nullptr;
+        thread_local std::vector<uint8_t> t_rgba;
         u64 tf = 0;
-        if (decode(t, enc, src, dst, flags, rgba, &tf)) {
-            const u32 w = GuestThread::rd<u32>(dst + 8), h = GuestThread::rd<u32>(dst + 12);
-            const u64 out = GuestThread::rd<u64>(dst) & GuestThread::kTbi, row = GuestThread::rd<u64>(dst + 24);
+        if (decode(t, enc, src, dst, flags, direct, t_rgba, &tf)) {
             if (m == 1) {
-                const bool flip = flags & (1u << 4);  // texel region bottom to top
-                for (u32 y = 0; y < h; y++)
-                    memcpy((void *)(out + (u64)(flip ? h - 1 - y : y) * row), &rgba[(size_t)y * w * 4], (size_t)w * 4);
-                if (g_native++ % 64 == 0) logf("astc: native decode %ux%u (%lu so far)", w, h, (unsigned long)g_native.load());
+                if (!direct) {
+                    for (u32 y = 0; y < h0; y++)
+                        memcpy((void *)(out0 + (u64)(flip ? h0 - 1 - y : y) * row0), &t_rgba[(size_t)y * w0 * 4], (size_t)w0 * 4);
+                }
+                if (g_native++ % 64 == 0) logf("astc: native decode %ux%u (%lu so far)", w0, h0, (unsigned long)g_native.load());
                 t.set_x(0, 0);  // at_error_success
                 t.jit->SetPC(t.x(30));
                 return;
             }
-            if (!(flags & (1u << 4))) {  // verify (unflipped only): compare after libate wrote it
+            if (!flip) {  // verify (unflipped only): compare after libate wrote it
                 std::lock_guard<std::mutex> l(g_pend_mu);
-                g_pend = {out, row, w, h, std::move(rgba)};
+                g_pend = {out0, row0, w0, h0, t_rgba};
             }
         } else if (g_fallback++ % 64 == 0) {
             logf("astc: libate decode (format not handled natively), %lu so far", (unsigned long)g_fallback.load());

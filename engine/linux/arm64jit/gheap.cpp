@@ -52,6 +52,13 @@ uint8_t g_chunk_class[(kHi - kLo) / kChunk];  // 0: not a small chunk; else clas
 struct FreeBlock { FreeBlock *next; u64 magic; };
 // Freed small blocks carry a marker in their second word: a second free of the same block is reported (with the
 // guest backtrace) and ignored instead of corrupting the free lists.
+// The marker can also be data. The first 16 bytes of a free block (list link and marker) are readable guest memory,
+// and a guest that reads a block just freed (Apple's allocator leaves zeros there) can copy them into a live block:
+// a SwiftUI app on iOS 26.5, at every launch (ForEach over _VariadicView_Children: the 104-byte frame of the
+// subscript's read coroutine got the first 16 bytes of a Swift object deallocated just before). Freeing that live
+// block printed "gheap: double free" with a 128-frame backtrace and leaked it. A free block is zero after its header
+// (zero on free, Speed 13), so a block with the marker and anything else in its body is live and is freed as usual
+// (marked_free). The guest-code fast paths compare only the marker and leave a match to gh_free: they need no change.
 constexpr u64 kFreeMagic = 0x5f2c8e1d0a7b4f63ull;
 struct Global {
     std::mutex mu;
@@ -166,7 +173,17 @@ static std::atomic<uint64_t> g_scavenge_dirty{0};
 void flush(int c, uint32_t keep) {
     Cache &tc = t_cache;
     FreeBlock *list = nullptr; uint32_t n = 0;
-    while (tc.count[c] > keep) { FreeBlock *b = tc.head[c]; tc.head[c] = b->next; b->next = list; list = b; tc.count[c]--; n++; }
+    const u64 sz = g_class_size[c];
+    const bool release_pages = g_zero && g_release_min && sz > 0x1000;
+    while (tc.count[c] > keep) {
+        FreeBlock *b = tc.head[c]; tc.head[c] = b->next;
+        if (release_pages) {
+            const u64 p = (u64)b;
+            const u64 ps = (p + sizeof(FreeBlock) + 0xfff) & ~0xfffull, pe = (p + sz) & ~0xfffull;
+            if (pe >= ps + g_release_min) madvise((void *)ps, pe - ps, MADV_DONTNEED);
+        }
+        b->next = list; list = b; tc.count[c]--; n++;
+    }
     if (!list) return;
     FreeBlock *tail = list; while (tail->next) tail = tail->next;
     Global &g = g_global[c];
@@ -271,7 +288,7 @@ void *small_alloc(int c) {
         uint32_t got;
         // Speed 10: the batch starts at one block and doubles per refill up to about 16 KB (it was always ~16 KB:
         // a thread that used a class once kept the rest touched and idle, up to 64 KB for the 32 KB class)
-        const uint32_t full = limit_for(c) / 2 + 1, want = std::min<uint32_t>(full, 1u << tc.fills[c]);
+        const uint32_t full = g_limit[c] / 2 + 1, want = std::min<uint32_t>(full, 1u << tc.fills[c]);
         if (want < full) tc.fills[c]++;
         b = refill(c, want, &got);
         if (!b) return nullptr;
@@ -345,13 +362,22 @@ void *gh_calloc(size_t n, size_t s) {
     if (p && !g_zero && t <= kMaxSmall) memset(p, 0, t);
     return p;
 }
+// Whether the small block p (class c), whose second word is the free marker, is a free block: its body is zero
+// (zero on free). Without zero on free (X86SIM_A64_GHEAP_ZERO=0) there is no telling, and the marker decides.
+static bool marked_free(const void *p, int c) {
+    if (!g_zero) return true;
+    const u64 *w = (const u64 *)p;
+    for (uint32_t k = 2; k < g_class_size[c] / 8; k++)
+        if (w[k]) return false;
+    return true;
+}
 void gh_free(void *p) {
     if (!p) return;
     int c = class_of_ptr((u64)p);
     if (__builtin_expect(c >= 0, 1)) {
         Cache &tc = t_cache;
         auto *b = (FreeBlock *)p;
-        if (__builtin_expect(b->magic == kFreeMagic, 0)) {
+        if (__builtin_expect(b->magic == kFreeMagic, 0) && marked_free(p, c)) {
             static std::atomic<int> reported{0};
             if (reported++ < 20) {
                 logf("gheap: double free of %p (class size %u)", p, g_class_size[c]);
@@ -359,10 +385,15 @@ void gh_free(void *p) {
             }
             return;
         }
-        if (g_zero) zero_block((u64)p, g_class_size[c]);
+        if (g_zero) {
+            // Keep hot thread-local alloc/free churn off MADV_DONTNEED (avoids mmap_lock + TLB shootdowns);
+            // interior pages of large small-classes are released when flushing to the global list (or scavenging).
+            if (tc.count[c] + 1 > g_limit[c]) zero_block((u64)p, g_class_size[c]);
+            else memset((void *)p, 0, g_class_size[c]);
+        }
         b->magic = kFreeMagic;
         b->next = tc.head[c]; tc.head[c] = b;
-        if (++tc.count[c] > limit_for(c)) flush(c, limit_for(c) / 2);
+        if (++tc.count[c] > g_limit[c]) flush(c, g_limit[c] / 2);
         return;
     }
     if ((u64)p >= kLo && (u64)p < kHi) {

@@ -8,12 +8,14 @@
 // LC_ID_DYLIB from the loader's mach header; the rest of matchesPath (strlen/memcmp, PseudoDylib) is Apple's code.
 // X86SIM_A64_DYLD_NATIVE=0 leaves dyld_sim alone.
 #include "a64.h"
+#include <algorithm>
 #include "macho.h"
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 namespace a64 {
 
@@ -153,10 +155,205 @@ int matches(u64 ld, const char *path, size_t plen, u64 ph) {
 }
 }  // namespace
 
+// Perf 23: dyld4::APIs::findImageMappedAt native sorted disjoint segment index (x86sim#650).
+namespace {
+struct LoopWord { uint32_t v, mask; };
+// 27.2's block_invoke_2 from the loop head; branch and call targets masked
+constexpr LoopWord kLoopC[] = {
+    {0xb9404288u, ~0u}, {0x6b17011fu, ~0u}, {0x54000001u, 0xff00001fu}, {0xf94002d5u, ~0u}, {0x79400aa8u, ~0u},
+    {0x53010508u, ~0u}, {0x3941c269u, ~0u}, {0x6b09011fu, ~0u}, {0x54000001u, 0xff00001fu}, {0xa9017fffu, ~0u},
+    {0xf9401a62u, ~0u}, {0x39003fffu, ~0u}, {0x910063e3u, ~0u}, {0x910043e4u, ~0u}, {0x91003fe5u, ~0u},
+    {0xaa1503e0u, ~0u}, {0xaa1403e1u, ~0u}, {0x94000000u, 0xfc000000u}, {0x35000000u, 0xff00001fu},
+    {0x910022d6u, ~0u}, {0xf1002318u, ~0u}, {0x54000001u, 0xff00001fu}, {0x14000000u, 0xfc000000u},
+};
+u64 g_loop_c = 0;
+u64 find_loop_masked(u64 slide, const LoopWord *w, size_t n) {
+    for (u64 a = kSearchLo; a + 4 * n < kSearchHi; a += 4) {
+        const auto *q = (const uint32_t *)(slide + a);
+        size_t i = 0;
+        for (; i < n; i++)
+            if ((q[i] & w[i].mask) != w[i].v) break;
+        if (i == n) return slide + a;
+    }
+    return 0;
+}
+struct Seg { u64 start, size; uint8_t prot; };
+struct LdSegs { u64 mh = 0, f = 0; int8_t state = 0; std::vector<Seg> segs; };
+std::mutex g_seg_mu;
+std::unordered_map<u64, LdSegs> g_segs;
+bool read_segs(u64 mh, std::vector<Seg> &out) {
+    out.clear();
+    uint32_t h[8];
+    if (!safe_read(mh, h, sizeof h)) return false;
+    const uint32_t ncmds = h[4], size = h[5];
+    if (size > (1u << 20)) return false;
+    std::string lcs(size, 0);
+    if (size && !safe_read(mh + 0x20, lcs.data(), size)) return false;
+    u64 text = 0;
+    bool have_text = false;
+    struct Raw { u64 vm, vs; uint8_t prot; };
+    std::vector<Raw> raw;
+    for (uint32_t i = 0, off = 0; i < ncmds; i++) {
+        if (off + 8 > size) return false;
+        uint32_t cmd, csize;
+        memcpy(&cmd, &lcs[off], 4), memcpy(&csize, &lcs[off + 4], 4);
+        if (csize < 8 || csize > size - off) return false;
+        if (cmd == 0x1) return false;
+        if (cmd == 0x19) {
+            if (csize < 0x48) return false;
+            u64 vm, vs;
+            uint32_t initprot;
+            memcpy(&vm, &lcs[off + 0x18], 8), memcpy(&vs, &lcs[off + 0x20], 8), memcpy(&initprot, &lcs[off + 0x3c], 4);
+            const char *name = &lcs[off + 8];
+            if (!have_text && strnlen(name, 16) == 6 && !memcmp(name, "__TEXT", 6)) text = vm, have_text = true;
+            raw.push_back({vm, vs, (uint8_t)initprot});
+        }
+        off += csize;
+    }
+    const u64 slide = mh - text;
+    for (const Raw &s : raw) out.push_back({s.vm + slide, s.vs, s.prot});
+    return true;
+}
+LdSegs &segs_of(u64 ld) {
+    const u64 mh = *(const u64 *)(ld + 0x20), f = *(const u64 *)(ld + 0x28);
+    LdSegs &e = g_segs[ld];
+    if (e.mh != mh || e.f != f || !e.state) {
+        e.mh = mh, e.f = f;
+        e.state = read_segs(mh, e.segs) ? 1 : -1;
+    }
+    return e;
+}
+struct Iv { u64 start, end, ld, cur; uint8_t prot; };
+struct Index {
+    u64 vec = 0, count = 0;
+    uint32_t gen = 0;
+    bool ok = false, built = false;
+    std::vector<Iv> ivs;
+    std::vector<std::pair<u64, u64>> slow;
+};
+Index g_idx;
+const bool g_find_verify = getenv("X86SIM_A64_DYLD_FIND_VERIFY") && atoi(getenv("X86SIM_A64_DYLD_FIND_VERIFY")) != 0;
+u64 walk(u64 vec, u64 count, u64 addr, uint8_t hidden) {
+    for (u64 i = 0; i < count; i++) {
+        const u64 ld = *(const u64 *)(vec + 8 * i);
+        if (((*(const uint16_t *)(ld + 4) >> 1) & 1) != hidden) continue;
+        if (*(const uint32_t *)ld != kJitLoaderMagic) return ~0ull;
+        if (addr < *(const u64 *)(ld + 0x20)) continue;
+        if (*(const u64 *)(ld + 0x68)) return ~0ull;
+        const LdSegs &e = segs_of(ld);
+        if (e.state < 0) return ~0ull;
+        for (const Seg &sg : e.segs)
+            if (sg.start <= addr && addr < sg.start + sg.size) return ld;
+    }
+    return 0;
+}
+const bool g_find_index = !(getenv("X86SIM_A64_DYLD_FIND_INDEX") && atoi(getenv("X86SIM_A64_DYLD_FIND_INDEX")) == 0);
+const Index &index_for(u64 vec, u64 count, uint32_t gen) {
+    if (g_idx.built && g_idx.vec == vec && g_idx.count == count && g_idx.gen == gen) return g_idx;
+    g_idx = Index{};
+    g_idx.vec = vec, g_idx.count = count, g_idx.gen = gen, g_idx.built = true;
+    for (u64 i = 0; i < count; i++) {
+        const u64 cur = vec + 8 * i, ld = *(const u64 *)cur;
+        if (*(const uint32_t *)ld != kJitLoaderMagic || *(const u64 *)(ld + 0x68)) return g_idx;
+        const LdSegs &e = segs_of(ld);
+        if (e.state < 0) return g_idx;
+        const u64 mh = *(const u64 *)(ld + 0x20);
+        for (const Seg &sg : e.segs)
+            if (sg.size && sg.start + sg.size > mh) g_idx.ivs.push_back({sg.start, sg.start + sg.size, ld, cur, sg.prot});
+    }
+    std::sort(g_idx.ivs.begin(), g_idx.ivs.end(), [](const Iv &a, const Iv &b) { return a.start < b.start; });
+    std::vector<Iv> clean;
+    for (size_t i = 0; i < g_idx.ivs.size();) {
+        size_t j = i + 1;
+        u64 end = g_idx.ivs[i].end;
+        while (j < g_idx.ivs.size() && g_idx.ivs[j].start < end) end = std::max(end, g_idx.ivs[j].end), j++;
+        if (j == i + 1) clean.push_back(g_idx.ivs[i]);
+        else g_idx.slow.push_back({g_idx.ivs[i].start, end});
+        i = j;
+    }
+    g_idx.ivs.swap(clean);
+    g_idx.ok = true;
+    return g_idx;
+}
+}  // namespace
+
 std::optional<uint32_t> dyld_scan_read_code(u64 a) {
     if (a == g_loop_a && a) return 0xd4000001u | (kDyldScanSvcA << 5);
     if (a == g_loop_b && a) return 0xd4000001u | (kDyldScanSvcB << 5);
+    if (a == g_loop_c && a) return 0xd4000001u | (kDyldFindSvc << 5);
     return std::nullopt;
+}
+
+void dyld_find_step(GuestThread &t) {
+    const u64 head = g_loop_c;
+    const u64 state = t.x(20), blk = t.x(19);
+    const uint32_t gen = (uint32_t)t.x(23);
+    const u64 addr = *(const u64 *)(blk + 0x30);
+    const uint8_t hidden = *(const uint8_t *)(blk + 0x70);
+    u64 cur = t.x(22), left = t.x(24);
+    auto guest = [&](u64 pc) { t.set_x(22, cur), t.set_x(24, left), t.jit->SetPC(pc); };
+    std::lock_guard<std::mutex> lk(g_seg_mu);
+    const u64 vec = *(const u64 *)(state + 0x28), count = *(const u64 *)(state + 0x30);
+    if (g_find_index && cur == vec && left == 8 * count && count && *(const uint32_t *)(state + 0x40) == gen) {
+        const Index &ix = index_for(vec, count, gen);
+        auto in_slow = [&] {
+            auto r = std::upper_bound(ix.slow.begin(), ix.slow.end(), addr,
+                                      [](u64 a, const std::pair<u64, u64> &v) { return a < v.first; });
+            return r != ix.slow.begin() && addr < (--r)->second;
+        };
+        if (ix.ok && !in_slow()) {
+            auto it = std::upper_bound(ix.ivs.begin(), ix.ivs.end(), addr, [](u64 a, const Iv &v) { return a < v.start; });
+            const Iv *hit = nullptr;
+            if (it != ix.ivs.begin()) {
+                const Iv &v = *std::prev(it);
+                if (addr < v.end && addr >= *(const u64 *)(v.ld + 0x20) && ((*(const uint16_t *)(v.ld + 4) >> 1) & 1) == hidden)
+                    hit = &v;
+            }
+            if (g_find_verify) {
+                const u64 w = walk(vec, count, addr, hidden);
+                if (w != ~0ull && w != (hit ? hit->ld : 0))
+                    logf("dyld_sim findImageMappedAt: index %#llx, walk %#llx for %#llx", (unsigned long long)(hit ? hit->ld : 0),
+                         (unsigned long long)w, (unsigned long long)addr);
+            }
+            if (hit) {
+                const u64 sp = t.sp();
+                *(u64 *)(sp + 0x18) = hit->start;
+                *(u64 *)(sp + 0x10) = hit->end - hit->start;
+                *(uint8_t *)(sp + 0xf) = hit->prot;
+                t.set_x(21, hit->ld);
+                cur = hit->cur, left = 8 * count - (hit->cur - vec);
+                return guest(head + 0x64);
+            }
+            cur = vec + 8 * count, left = 0;
+            return guest(head + 0xfc);
+        }
+    }
+    for (;;) {
+        if (*(const uint32_t *)(state + 0x40) != gen) return guest(head + 0x5c);
+        const u64 ld = *(const u64 *)cur;
+        if (((*(const uint16_t *)(ld + 4) >> 1) & 1) == hidden) {
+            if (*(const uint32_t *)ld != kJitLoaderMagic) return guest(head + 0xc);
+            const u64 mh = *(const u64 *)(ld + 0x20);
+            if (addr >= mh) {
+                if (*(const u64 *)(ld + 0x68)) return guest(head + 0xc);
+                const LdSegs &e = segs_of(ld);
+                if (e.state < 0) return guest(head + 0xc);
+                for (const Seg &s : e.segs) {
+                    if (s.start <= addr && addr < s.start + s.size) {
+                        const u64 sp = t.sp();
+                        *(u64 *)(sp + 0x18) = s.start;
+                        *(u64 *)(sp + 0x10) = s.size;
+                        *(uint8_t *)(sp + 0xf) = s.prot;
+                        t.set_x(21, ld);
+                        return guest(head + 0x64);
+                    }
+                }
+            }
+        }
+        cur += 8;
+        left -= 8;
+        if (!left) return guest(head + 0xfc);
+    }
 }
 
 // loop A: x25 state (vector at +0x28, generation +0x40), x26 cursor, w27 generation, x28 bytes left, x21 path,
@@ -236,6 +433,10 @@ void dyld_sim_patches(u64 slide) {
         g_loop_a = find_loop(slide, kLoopA, sizeof kLoopA / 4);
         g_loop_b = find_loop(slide, kLoopB, sizeof kLoopB / 4);
         if (!g_loop_a || !g_loop_b) logf("dyld_sim loader scan: loops not found (%#llx %#llx)", (unsigned long long)g_loop_a, (unsigned long long)g_loop_b);
+    }
+    if (const char *e = getenv("X86SIM_A64_DYLD_FIND"); !e || atoi(e) != 0) {
+        g_loop_c = find_loop_masked(slide, kLoopC, sizeof kLoopC / sizeof kLoopC[0]);
+        if (!g_loop_c) logf("dyld_sim findImageMappedAt scan: loop not found; not replaced");
     }
     patch_overridden(slide);
     if (const char *e = getenv("X86SIM_A64_DYLD_NATIVE"); e && atoi(e) == 0) return;

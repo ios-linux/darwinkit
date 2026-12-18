@@ -80,11 +80,10 @@ bool stats_on() {
     return on;
 }
 
-bool safe_read(u64 a, void *dst, size_t n) {
+bool dyld_safe_read(u64 a, void *dst, size_t n) {
     a &= GuestThread::kTbi;
     if (!a) return false;
-    iovec l{dst, n}, r{(void *)a, n};
-    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
+    return a64::safe_read(a, dst, n);
 }
 
 bool can_emulate(u32 w) {
@@ -197,7 +196,7 @@ std::shared_ptr<const Snapshot> g_snap;
 std::shared_ptr<const ImageMeta> parse_image_meta(u64 mh) {
     mh &= GuestThread::kTbi;
     mach_header_64 hdr{};
-    if (!mh || !safe_read(mh, &hdr, sizeof hdr) || hdr.magic != MH_MAGIC_64) return nullptr;
+    if (!mh || !dyld_safe_read(mh, &hdr, sizeof hdr) || hdr.magic != MH_MAGIC_64) return nullptr;
     if (hdr.sizeofcmds == 0 || hdr.sizeofcmds > (4u << 20) || hdr.ncmds > 4096) return nullptr;
     std::vector<uint8_t> buf(hdr.sizeofcmds);
     if (!safe_read(mh + sizeof(mach_header_64), buf.data(), buf.size())) return nullptr;
@@ -480,7 +479,7 @@ void dyldapi_install(GuestThread &t) {
                 continue;
             }
             u32 w = 0;
-            if (!safe_read(a, &w, 4) || !can_emulate(w)) {
+            if (!dyld_safe_read(a, &w, 4) || !can_emulate(w)) {
                 if (stats_on()) logf("dyldapi: skip %s at %#lx (word %#x)", kSlotExport[k], (unsigned long)a, w);
                 continue;
             }
@@ -595,7 +594,7 @@ void dyldapi_step(GuestThread &t, u32 swi) {
     if (!handled) {
         if (g_orig[slot] == 0 && g_entry[slot]) {
             u32 w = 0;
-            if (safe_read(g_entry[slot], &w, 4)) g_orig[slot] = w;
+            if (dyld_safe_read(g_entry[slot], &w, 4)) g_orig[slot] = w;
         }
         fallback_exec(t, slot);
         return;

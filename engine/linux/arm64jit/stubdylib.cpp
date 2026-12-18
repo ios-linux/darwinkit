@@ -299,7 +299,7 @@ CacheSession::~CacheSession() {
 }
 
 std::vector<std::string> cache_exports(const std::string &cache_path, const std::string &image, std::vector<u64> *addrs,
-                                       u64 *text_lo, u64 *text_hi) {
+                                       u64 *text_lo, u64 *text_hi, bool optional) {
     std::unique_ptr<MappedCache> owned;
     const MappedCache *mc = acquire_cache(cache_path, owned, true);
     auto rd = [&](u64 addr) -> const uint8_t * {
@@ -324,7 +324,7 @@ std::vector<std::string> cache_exports(const std::string &cache_path, const std:
         walk_trie(t, t + tsize, t, prefix, out, addrs);
         if (addrs) for (u64 &v : *addrs) if (v != ~0ull) v += addr;
     }
-    if (out.empty()) die("%s: not in the cache or no exports", image.c_str());
+    if (out.empty() && !optional) die("%s: not in the cache or no exports", image.c_str());
     return out;
 }
 

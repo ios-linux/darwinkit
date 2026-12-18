@@ -442,14 +442,11 @@ void resume(const std::map<int, int> &acts, int dflt) {
 
 // ---- memory ----------------------------------------------------------------------------------------------------------
 size_t read_mem(u64 a, uint8_t *o, size_t n) {
-    iovec l{o, n}, r{(void *)a, n};
-    ssize_t k = process_vm_readv(getpid(), &l, 1, &r, 1, 0);
-    if (k == (ssize_t)n) return n;
+    if (safe_read(a, o, n)) return n;
     size_t done = 0;  // up to the first unreadable page
     while (done < n) {
         const size_t c = std::min<size_t>(n - done, 0x1000 - ((a + done) & 0xfff));
-        iovec l2{o + done, c}, r2{(void *)(a + done), c};
-        if (process_vm_readv(getpid(), &l2, 1, &r2, 1, 0) != (ssize_t)c) break;
+        if (!safe_read(a + done, o + done, c)) break;
         done += c;
     }
     return done;
@@ -457,10 +454,7 @@ size_t read_mem(u64 a, uint8_t *o, size_t n) {
 bool write_mem(u64 a, const uint8_t *p, size_t n) {
     static int memfd = open("/proc/self/mem", O_RDWR | O_CLOEXEC);  // writes read-only (code) pages too
     bool ok = memfd >= 0 && pwrite(memfd, p, n, (off_t)a) == (ssize_t)n;
-    if (!ok) {
-        iovec l{(void *)p, n}, r{(void *)a, n};
-        ok = process_vm_writev(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
-    }
+    if (!ok) ok = safe_write(a, p, n);
     if (ok) dbg_invalidate(a & ~3ull, ((a & 3) + n + 3) & ~3ull);  // code written by the debugger
     return ok;
 }
