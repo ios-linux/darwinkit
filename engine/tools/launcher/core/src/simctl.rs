@@ -649,6 +649,108 @@ pub fn prepare_spawn_env(env: &Map<String, Value>, is_host_binary: bool) -> Map<
     out
 }
 
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_bundle_component(s: &str) -> String {
+    let mut out: String = s
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .collect();
+    let trimmed = out.trim_matches('-').to_string();
+    out = if trimmed.is_empty() { "bin".to_string() } else { trimmed };
+    if out.len() > 40 {
+        out.truncate(40);
+    }
+    out
+}
+
+/// Stages a host binary inside `<data_dir>/tmp/` for `x86sim spawn`:
+/// - By default, stages inside a per-invocation `<data_dir>/tmp/x86sim-spawn-<rand>.app/<exe>` bundle with
+///   either the binary's sibling `Info.plist` or a minimal unconfigured `Info.plist` (`CFBundleIdentifier`,
+///   `CFBundleExecutable`, `CFBundlePackageType=APPL`, zero privacy usage descriptions) so iOS `tccd` resolves
+///   a fresh bundle identity and returns `kTCCAccessPreflightUnknown` / `EKAuthorizationStatusNotDetermined (0)`
+///   instead of failing closed with `Denied (2)` (darwinkit#65).
+/// - Set `X86SIM_SPAWN_NO_BUNDLE=1` to opt out and stage as a flat file.
+fn stage_spawn_binary(data_dir: &Path, prog: &Path, env: &Map<String, Value>) -> Result<(String, PathBuf, bool)> {
+    use std::os::unix::fs::PermissionsExt;
+    let rand = rand_hex(8);
+    let exe_name = prog
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "spawned".to_string());
+    let no_bundle = env.get("X86SIM_SPAWN_NO_BUNDLE").and_then(Value::as_str) == Some("1")
+        || std::env::var("X86SIM_SPAWN_NO_BUNDLE").as_deref() == Ok("1");
+    if no_bundle {
+        let rel = format!("tmp/x86sim-spawn-{rand}-{exe_name}");
+        let local = data_dir.join(&rel);
+        std::fs::copy(prog, &local).with_context(|| format!("x86sim spawn: {}", prog.display()))?;
+        let _ = std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755));
+        return Ok((rel, local, false));
+    }
+
+    let bundle_rel = format!("tmp/x86sim-spawn-{rand}.app");
+    let bundle_dir = data_dir.join(&bundle_rel);
+    std::fs::create_dir_all(&bundle_dir).with_context(|| format!("x86sim spawn: create {}", bundle_dir.display()))?;
+    let _ = std::fs::set_permissions(&bundle_dir, std::fs::Permissions::from_mode(0o755));
+
+    let local_exe = bundle_dir.join(&exe_name);
+    if let Err(e) = std::fs::copy(prog, &local_exe) {
+        let _ = std::fs::remove_dir_all(&bundle_dir);
+        return Err(e).with_context(|| format!("x86sim spawn: {}", prog.display()));
+    }
+    let _ = std::fs::set_permissions(&local_exe, std::fs::Permissions::from_mode(0o755));
+
+    let dst_plist = bundle_dir.join("Info.plist");
+    let sibling_plist = prog.parent().map(|p| p.join("Info.plist")).filter(|p| p.is_file());
+    let plist_res = if let Some(src_plist) = sibling_plist {
+        std::fs::copy(&src_plist, &dst_plist).map(|_| ())
+    } else {
+        let stem = prog
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| exe_name.clone());
+        let bid = format!("com.darwinkit.spawn.{}.{}", sanitize_bundle_component(&stem), rand);
+        let xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \t<key>CFBundleIdentifier</key>\n\
+             \t<string>{}</string>\n\
+             \t<key>CFBundleExecutable</key>\n\
+             \t<string>{}</string>\n\
+             \t<key>CFBundlePackageType</key>\n\
+             \t<string>APPL</string>\n\
+             </dict>\n\
+             </plist>\n",
+            xml_escape(&bid),
+            xml_escape(&exe_name),
+        );
+        std::fs::write(&dst_plist, xml)
+    };
+    if let Err(e) = plist_res {
+        let _ = std::fs::remove_dir_all(&bundle_dir);
+        return Err(e).with_context(|| format!("x86sim spawn: write {}", dst_plist.display()));
+    }
+    let _ = std::fs::set_permissions(&dst_plist, std::fs::Permissions::from_mode(0o644));
+
+    Ok((format!("{bundle_rel}/{exe_name}"), bundle_dir, true))
+}
+
 /// simctl spawn: a program file here is copied into the device's tmp and run; otherwise `prog` is the runtime's (a
 /// path in its root, or a name in its PATH, e.g. `spawn log stream`). Its wait status (run_in_device).
 pub fn spawn(dev: &Dev, prog: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
@@ -660,14 +762,14 @@ pub fn spawn(dev: &Dev, prog: &str, args: &[String], env: &Map<String, Value>, t
         let spawn_env = prepare_spawn_env(env, false);
         return run_in_device(dev, &path, args, &spawn_env, timeout, out, err);
     }
-    let rel = format!("tmp/x86sim-spawn-{}-{}", rand_hex(8), Path::new(prog).file_name().unwrap_or_default().to_string_lossy());
-    let local = dev.data().join(&rel);
-    std::fs::copy(prog, &local).with_context(|| format!("x86sim spawn: {prog}"))?;
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755));
+    let (rel, cleanup, is_dir) = stage_spawn_binary(&dev.data(), Path::new(prog), env)?;
     let spawn_env = prepare_spawn_env(env, true);
     let r = run_in_device(dev, &rel, args, &spawn_env, timeout, out, err);
-    let _ = std::fs::remove_file(&local);
+    if is_dir {
+        let _ = std::fs::remove_dir_all(&cleanup);
+    } else {
+        let _ = std::fs::remove_file(&cleanup);
+    }
     r
 }
 
@@ -976,6 +1078,54 @@ mod tests {
         let overridden = prepare_spawn_env(&explicit, true);
         assert_eq!(overridden.get("X86SIM_SPAWN_UID"), Some(&json!("0")));
         assert_eq!(overridden.get("XPC_SERVICE_NAME"), Some(&json!("com.example.custom")));
+    }
+
+    #[test]
+    fn spawn_stages_temp_app_bundle_and_preserves_sibling_plist() {
+        let root = tmp("spawnstage");
+        let data = root.join("data");
+        std::fs::create_dir_all(data.join("tmp")).unwrap();
+        let src_dir = root.join("src");
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        // 1. Bare executable (with XML-special char) gets a temporary .app bundle + minimal unconfigured Info.plist
+        let bare = src_dir.join("test&1.kexe");
+        std::fs::write(&bare, b"macho").unwrap();
+        let (rel, cleanup, is_dir) = stage_spawn_binary(&data, &bare, &Map::new()).unwrap();
+        assert!(is_dir);
+        assert!(rel.starts_with("tmp/x86sim-spawn-") && rel.ends_with(".app/test&1.kexe"), "rel={rel}");
+        assert!(data.join(&rel).is_file());
+        let pl = plist::Value::from_file(cleanup.join("Info.plist")).unwrap();
+        let dict = pl.as_dictionary().unwrap();
+        let bid = dict.get("CFBundleIdentifier").and_then(|v| v.as_string()).unwrap();
+        assert!(bid.starts_with("com.darwinkit.spawn.test-1."), "bid={bid}");
+        assert_eq!(dict.get("CFBundleExecutable").and_then(|v| v.as_string()), Some("test&1.kexe"));
+        assert_eq!(dict.get("CFBundlePackageType").and_then(|v| v.as_string()), Some("APPL"));
+        assert!(dict.get("NSCalendarsFullAccessUsageDescription").is_none());
+        std::fs::remove_dir_all(&cleanup).unwrap();
+
+        // 2. Sibling Info.plist is preserved verbatim
+        let bundled_dir = root.join("Custom.app");
+        std::fs::create_dir_all(&bundled_dir).unwrap();
+        let bundled_exe = bundled_dir.join("Custom");
+        std::fs::write(&bundled_exe, b"macho").unwrap();
+        let custom_plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.custom</string></dict></plist>";
+        std::fs::write(bundled_dir.join("Info.plist"), custom_plist).unwrap();
+        let (_, cleanup2, is_dir2) = stage_spawn_binary(&data, &bundled_exe, &Map::new()).unwrap();
+        assert!(is_dir2);
+        assert_eq!(std::fs::read_to_string(cleanup2.join("Info.plist")).unwrap(), custom_plist);
+        std::fs::remove_dir_all(&cleanup2).unwrap();
+
+        // 3. Explicit X86SIM_SPAWN_NO_BUNDLE=1 opt-out stages flat file
+        let mut flat_env = Map::new();
+        flat_env.insert("X86SIM_SPAWN_NO_BUNDLE".into(), json!("1"));
+        let (rel3, cleanup3, is_dir3) = stage_spawn_binary(&data, &bare, &flat_env).unwrap();
+        assert!(!is_dir3);
+        assert!(rel3.ends_with("-test&1.kexe"));
+        assert!(cleanup3.is_file());
+        std::fs::remove_file(&cleanup3).unwrap();
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     // appinfo_dict: Apple's keys from host/openurl's answer + the bundle's files (CFBundleName from an XML

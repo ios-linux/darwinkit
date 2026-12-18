@@ -724,47 +724,37 @@ host:
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
-extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
-extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
-extern char **environ;
-
-int main(int argc, char **argv) {
+int main(void) {
     @autoreleasepool {
-        const char *tag = (argc > 1) ? argv[1] : "BARE";
         uid_t uid = getuid();
         uid_t euid = geteuid();
         const char *xpc = getenv("XPC_SERVICE_NAME");
-        printf("ISSUE65_UID=%u EUID=%u XPC=%s TAG=%s\\n", (unsigned)uid, (unsigned)euid, xpc ? xpc : "(null)", tag);
+        printf("ISSUE65_UID=%u EUID=%u XPC=%s\\n", (unsigned)uid, (unsigned)euid, xpc ? xpc : "(null)");
 
-        if (strcmp(tag, "BARE") == 0) {
-            char path[128];
-            snprintf(path, sizeof(path), "/tmp/issue65-perm-%d.tmp", (int)getpid());
-            int wfd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
-            if (wfd >= 0) {
-                (void)write(wfd, "secret", 6);
-                close(wfd);
-            }
-            int cm_rc = chmod(path, 0000);
-            errno = 0;
-            int rfd = open(path, O_RDONLY);
-            int open_err = (rfd < 0) ? errno : 0;
-            if (rfd >= 0) close(rfd);
-            errno = 0;
-            int acc_rc = access(path, R_OK);
-            int acc_err = (acc_rc < 0) ? errno : 0;
-            (void)chmod(path, 0600);
-            (void)unlink(path);
-            printf("ISSUE65_PERM CHMOD_RC=%d OPEN_RC=%d OPEN_ERRNO=%d ACCESS_RC=%d ACCESS_ERRNO=%d\\n",
-                   cm_rc, rfd, open_err, acc_rc, acc_err);
+        char path[128];
+        snprintf(path, sizeof(path), "/tmp/issue65-perm-%d.tmp", (int)getpid());
+        int wfd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        if (wfd >= 0) {
+            (void)write(wfd, "secret", 6);
+            close(wfd);
         }
+        int cm_rc = chmod(path, 0000);
+        errno = 0;
+        int rfd = open(path, O_RDONLY);
+        int open_err = (rfd < 0) ? errno : 0;
+        if (rfd >= 0) close(rfd);
+        errno = 0;
+        int acc_rc = access(path, R_OK);
+        int acc_err = (acc_rc < 0) ? errno : 0;
+        (void)chmod(path, 0600);
+        (void)unlink(path);
+        printf("ISSUE65_PERM CHMOD_RC=%d OPEN_RC=%d OPEN_ERRNO=%d ACCESS_RC=%d ACCESS_ERRNO=%d\\n",
+               cm_rc, rfd, open_err, acc_rc, acc_err);
 
         EKAuthorizationStatus ek = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
         int tcc_cal = -999, tcc_addr = -999, tcc_rem = -999;
@@ -777,64 +767,16 @@ int main(int argc, char **argv) {
                 tcc_rem = pf(CFSTR("kTCCServiceReminders"), NULL);
             }
         }
-        uint32_t cs_flags = 0;
-        errno = 0;
-        int cs_rc = csops(getpid(), 0 /* CS_OPS_STATUS */, &cs_flags, sizeof(cs_flags));
-        int cs_err = (cs_rc < 0) ? errno : 0;
-        unsigned char idbuf[512] = {0};
-        errno = 0;
-        int id_rc = csops(getpid(), 11 /* CS_OPS_IDENTITY */, idbuf, sizeof(idbuf) - 1);
-        int id_err = (id_rc < 0) ? errno : 0;
-        const char *cs_ident = (id_rc == 0) ? (const char *)(idbuf + 8) : "(err)";
-        char pidpath[1024] = {0};
-        int pp_rc = proc_pidpath((int)getpid(), pidpath, sizeof(pidpath));
+        id cal_usage = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSCalendarsFullAccessUsageDescription"];
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"(nil)";
-        printf("ISSUE65_TCC TAG=%s EK_STATUS=%ld TCC_CAL=%d TCC_ADDR=%d TCC_REM=%d CS_FLAGS=0x%x CS_IDENT=%s BID=%s\\n",
-               tag, (long)ek, tcc_cal, tcc_addr, tcc_rem, cs_flags, cs_ident, bid.UTF8String);
+        printf("ISSUE65_TCC EK_STATUS=%ld TCC_CAL=%d TCC_ADDR=%d TCC_REM=%d UNCONFIGURED=%d BID=%s\\n",
+               (long)ek, tcc_cal, tcc_addr, tcc_rem, cal_usage == nil ? 1 : 0, bid.UTF8String);
         fflush(stdout);
-
-        if (strcmp(tag, "BARE") == 0 && argc == 1) {
-            // Probe C: re-exec self inside a fresh temp .app bundle with minimal Info.plist (not installed via LS)
-            NSString *bdir = [NSString stringWithFormat:@"/tmp/issue65-temp-%d.app", (int)getpid()];
-            NSString *bexe = [bdir stringByAppendingPathComponent:@"issue65_probe"];
-            NSString *bplist = [bdir stringByAppendingPathComponent:@"Info.plist"];
-            NSFileManager *fm = [NSFileManager defaultManager];
-            [fm createDirectoryAtPath:bdir withIntermediateDirectories:YES attributes:nil error:nil];
-            [fm copyItemAtPath:[NSString stringWithUTF8String:pidpath] toPath:bexe error:nil];
-            chmod(bexe.UTF8String, 0755);
-            NSString *plistXml = @"<?xml version=\\"1.0\\" encoding=\\"UTF-8\\"?>\\n"
-                                  "<!DOCTYPE plist PUBLIC \\"-//Apple//DTD PLIST 1.0//EN\\" \\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\\">\\n"
-                                  "<plist version=\\"1.0\\"><dict>"
-                                  "<key>CFBundleIdentifier</key><string>com.darwinkit.spawn.issue65probe</string>"
-                                  "<key>CFBundleExecutable</key><string>issue65_probe</string>"
-                                  "<key>CFBundlePackageType</key><string>APPL</string>"
-                                  "</dict></plist>\\n";
-            [plistXml writeToFile:bplist atomically:YES encoding:NSUTF8StringEncoding error:nil];
-            char *cav[] = { (char *)bexe.UTF8String, (char *)"TEMP_APP", NULL };
-            pid_t cpid = 0;
-            if (posix_spawn(&cpid, bexe.UTF8String, NULL, NULL, cav, environ) == 0) {
-                int st = 0;
-                waitpid(cpid, &st, 0);
-            }
-            [fm removeItemAtPath:bdir error:nil];
-        }
     }
     return 0;
 }
 """,
             )
-            min_plist = scratch / "issue65_info.plist"
-            write_text(
-                min_plist,
-                """<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.darwinkit.spawn.issue65sect</string>
-<key>CFBundleExecutable</key><string>issue65_probe_sect</string>
-</dict></plist>
-""",
-            )
-            probe_sect = scratch / "issue65_probe_sect"
             run([
                 clang,
                 "-target", "arm64-apple-ios17.0-simulator",
@@ -849,22 +791,8 @@ int main(int argc, char **argv) {
                 str(probe_src),
                 "-o", str(probe_bin),
             ])
-            run([
-                clang,
-                "-target", "arm64-apple-ios17.0-simulator",
-                "-isysroot", str(sdkroot),
-                "-resource-dir", str(clang_res),
-                "-fobjc-arc",
-                "-fuse-ld=lld",
-                f"--ld-path={ld64}",
-                "-Wl,-sectcreate,__TEXT,__info_plist," + str(min_plist),
-                "-framework", "Foundation",
-                "-framework", "CoreFoundation",
-                "-framework", "EventKit",
-                str(probe_src),
-                "-o", str(probe_sect),
-            ])
-            # 7a: default `x86sim spawn` runs as UID/EUID 501 with POSIX 0000 enforcement & scrubbed XPC_SERVICE_NAME
+            # 7a: default `x86sim spawn` runs as UID/EUID 501 with POSIX 0000 enforcement, scrubbed XPC_SERVICE_NAME,
+            #     and unconfigured temp .app bundle so EventKit/TCC reports NotDetermined (0) / Unknown (2).
             spawn_def = subprocess.run(
                 sim_base + ["spawn", "--timeout", "60", str(probe_bin)],
                 text=True,
@@ -881,19 +809,13 @@ int main(int argc, char **argv) {
             assert "ISSUE65_PERM CHMOD_RC=0 OPEN_RC=-1 OPEN_ERRNO=13 ACCESS_RC=-1 ACCESS_ERRNO=13" in spawn_def.stdout, (
                 f"Expected chmod 0000 EACCES (13) on open & access, got:\n{spawn_def.stdout}"
             )
-
-            # 7a-sect: probe with embedded __TEXT,__info_plist
-            spawn_sect = subprocess.run(
-                sim_base + ["spawn", "--timeout", "60", str(probe_sect), "SECT_PLIST"],
-                text=True,
-                capture_output=True,
-                timeout=90,
+            assert "ISSUE65_TCC EK_STATUS=0 TCC_CAL=2 TCC_ADDR=2 TCC_REM=2 UNCONFIGURED=1 " in spawn_def.stdout, (
+                f"Expected EKAuthorizationStatusNotDetermined (0) & TCC Unknown (2) for fresh unconfigured binary (darwinkit#65B), got:\n{spawn_def.stdout}"
             )
-            print(spawn_sect.stdout, flush=True)
 
             # 7b: explicit `--uid 0` override preserves root UID/EUID 0
             spawn_root = subprocess.run(
-                sim_base + ["spawn", "--uid", "0", "--timeout", "60", str(probe_bin), "ROOT"],
+                sim_base + ["spawn", "--uid", "0", "--timeout", "60", str(probe_bin)],
                 text=True,
                 capture_output=True,
                 timeout=90,
@@ -904,10 +826,6 @@ int main(int argc, char **argv) {
             assert spawn_root.returncode == 0, f"x86sim spawn --uid 0 failed (rc={spawn_root.returncode})"
             assert "ISSUE65_UID=0 EUID=0 XPC=0" in spawn_root.stdout, (
                 f"Expected --uid 0 override to report UID/EUID 0, got:\n{spawn_root.stdout}"
-            )
-
-            assert "EK_STATUS=0 " in spawn_def.stdout, (
-                f"Expected EKAuthorizationStatusNotDetermined (0) for fresh binary (darwinkit#65B), got:\n{spawn_def.stdout}\nSECT:\n{spawn_sect.stdout}"
             )
             print("Issue #65 verified cleanly on live booted x86sim (UID 501, chmod 0000 EACCES, --uid 0, EventKit NotDetermined)!", flush=True)
 
