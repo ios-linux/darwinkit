@@ -2350,6 +2350,7 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
     }
     // code: each chunk's bytes at its slot, absolute embeds rebased to the first chunk's bases, holes zero
     let mut at = 0u64;
+    let mut code_buf: Vec<u8> = Vec::new();
     for f in &files {
         // slot headroom: a hole (sparse file; reads back as zeros) instead of written zeros
         if at < f.code_off {
@@ -2358,7 +2359,8 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
             at = f.code_off;
         }
         let (co, cl) = f.code();
-        let mut code = f.data[co..co + cl].to_vec();
+        code_buf.clear();
+        code_buf.extend_from_slice(&f.data[co..co + cl]);
         let (ro, rl) = f.sect(1);
         for e in f.data[ro..ro + rl].as_chunks::<8>().0 {
             let off = u32::from_le_bytes(e[..4].try_into().unwrap()) as u64;
@@ -2367,10 +2369,16 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
                 continue;
             }
             let i = (off - f.code_off) as usize;
-            let v = u64::from_le_bytes(code[i..i + 8].try_into().unwrap()).wrapping_add(f0.bases[kind].wrapping_sub(f.bases[kind]));
-            code[i..i + 8].copy_from_slice(&v.to_le_bytes());
+            let v = u64::from_le_bytes(code_buf[i..i + 8].try_into().unwrap()).wrapping_add(f0.bases[kind].wrapping_sub(f.bases[kind]));
+            code_buf[i..i + 8].copy_from_slice(&v.to_le_bytes());
         }
-        w.write_all(&code)?;
+        w.write_all(&code_buf)?;
+        #[cfg(target_os = "linux")]
+        // SAFETY: `f.data` is an immutable file-backed mmap; MADV_DONTNEED drops clean page-cache pages
+        // immediately after streaming so assembling dozens of chunks does not inflate peak RSS.
+        unsafe {
+            libc::madvise(f.data.as_ptr() as *mut libc::c_void, f.data.len(), libc::MADV_DONTNEED);
+        }
         at += cl as u64;
     }
     w.write_all(&pool)?;

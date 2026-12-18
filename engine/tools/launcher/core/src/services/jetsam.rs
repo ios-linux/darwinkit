@@ -402,30 +402,103 @@ fn proc_pids() -> Vec<String> {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|p| p.parse::<u32>().is_ok()).collect()
 }
 
+const SCHED_KIND_DEPRIORITIZE: u8 = 1;
+const SCHED_KIND_SOFT_NICE: u8 = 2;
+const SCHED_KIND_BG_IDLE: u8 = 3;
+const SCHED_REFRESH_SECS: f64 = 30.0;
+
 /// The phone: /proc, the container's marks, openurl's answers, SIGKILL
 pub struct Live {
     cfg: Config,
     boot: f64,
     clk: f64,
-    start: f64,
+    self_ns: Option<String>,
     ns: Option<String>,
+    ns_server: Option<(String, String)>,
     ns_t: f64,
+    /// Linux pid -> (start_ticks, num_threads) captured on the latest `procs()` sweep.
+    proc_meta: HashMap<i32, (u64, i64)>,
+    /// Linux pid -> (sched_kind, nice, start_ticks, num_threads, applied_at) to avoid rescanning
+    /// `/proc/<pid>/task` on every 2s sweep when thread count & identity are unchanged.
+    sched_applied: HashMap<i32, (u8, i32, u64, i64, f64)>,
 }
 
 impl Live {
-    pub fn new(cfg: Config, start: f64) -> Live {
+    pub fn new(cfg: Config, _start: f64) -> Live {
         let up: f64 = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next()?.parse().ok()).unwrap_or(0.0);
         // SAFETY: sysconf has no preconditions
         let clk = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-        Live { cfg, boot: now() - up, clk, start, ns: None, ns_t: 0.0 }
+        let self_ns = std::fs::read_link("/proc/self/ns/pid").ok().map(|p| p.to_string_lossy().into_owned());
+        Live {
+            cfg,
+            boot: now() - up,
+            clk,
+            self_ns,
+            ns: None,
+            ns_server: None,
+            ns_t: 0.0,
+            proc_meta: HashMap::new(),
+            sched_applied: HashMap::new(),
+        }
+    }
+
+    fn ns_server_alive(&self) -> bool {
+        let Some((pid, start_ticks)) = self.ns_server.as_ref() else {
+            return false;
+        };
+        let Ok(st) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        stat_fields(&st).is_some_and(|f| {
+            f.first().is_some_and(|&s| s != "Z" && s != "X")
+                && f.get(19).copied() == Some(start_ticks.as_str())
+        })
+    }
+
+    fn should_apply_sched(&mut self, pid: i32, kind: u8, nice: i32, now_t: f64) -> bool {
+        let Some(&(cur_start, cur_threads)) = self.proc_meta.get(&pid) else {
+            return true;
+        };
+        let Some(entry) = self.sched_applied.get_mut(&pid) else {
+            return true;
+        };
+        let (prev_kind, prev_nice, prev_start, prev_threads, prev_t) = *entry;
+        if prev_kind == kind
+            && prev_nice == nice
+            && prev_start == cur_start
+            && cur_threads <= prev_threads
+            && now_t - prev_t < SCHED_REFRESH_SECS
+        {
+            if cur_threads < prev_threads {
+                entry.3 = cur_threads;
+            }
+            return false;
+        }
+        true
+    }
+
+    fn record_sched_applied(&mut self, pid: i32, kind: u8, nice: i32, now_t: f64) {
+        if let Some(&(cur_start, cur_threads)) = self.proc_meta.get(&pid) {
+            self.sched_applied.insert(pid, (kind, nice, cur_start, cur_threads, now_t));
+        }
     }
 
     /// The pid namespace of this prefix's container (most of its darlingserver's children are in it: several phones'
-    /// Darling pids overlap). Kept NS_KEEP s once found, rescanned every sweep in the first minute (Idle 1).
+    /// Darling pids overlap). Kept NS_KEEP s once a distinct container namespace is confirmed and its darlingserver
+    /// remains alive (avoiding ~28 full `/proc` scans during the first minute of boot).
     fn container_ns(&mut self) -> Option<String> {
         let t = now();
-        if self.ns.is_none() || t - self.ns_t > NS_KEEP || t - self.start < NS_KEEP {
-            self.ns = self.container_ns_scan();
+        let cached_valid = self.ns.as_deref().is_some_and(|ns| self.self_ns.as_deref().is_some_and(|s| s != ns))
+            && self.ns_server_alive()
+            && t - self.ns_t <= NS_KEEP;
+        if !cached_valid {
+            if let Some((ns, spid, sstart)) = self.container_ns_scan() {
+                self.ns = Some(ns);
+                self.ns_server = Some((spid, sstart));
+            } else {
+                self.ns = None;
+                self.ns_server = None;
+            }
             self.ns_t = t;
         }
         self.ns.clone()
@@ -441,29 +514,36 @@ impl Live {
         }
     }
 
-    fn container_ns_scan(&self) -> Option<String> {
+    fn container_ns_scan(&self) -> Option<(String, String, String)> {
         let prefix = realpath(&self.cfg.prefix);
-        let mut servers: Vec<String> = Vec::new();
+        let mut servers: Vec<(String, String)> = Vec::new();
         let mut kids: HashMap<String, Vec<String>> = HashMap::new();
         for p in proc_pids() {
             let Ok(st) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
-            let Some(ppid) = stat_fields(&st).and_then(|f| f.get(1).map(|s| s.to_string())) else { continue };
+            let Some(fields) = stat_fields(&st) else { continue };
+            let Some(ppid) = fields.get(1).map(|s| s.to_string()) else { continue };
             kids.entry(ppid).or_default().push(p.clone());
             if std::fs::read_to_string(format!("/proc/{p}/comm")).is_ok_and(|c| c.trim() == "darlingserver") {
                 let cmd = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
                 if cmd.split(|&b| b == 0).nth(1).is_some_and(|a| realpath(&String::from_utf8_lossy(a)) == prefix) {
-                    servers.push(p);
+                    let sstart = fields.get(19).copied().unwrap_or_default().to_string();
+                    servers.push((p, sstart));
                 }
             }
         }
-        let mut count: IndexMap<String, usize> = IndexMap::new();
-        for k in servers.iter().flat_map(|s| kids.get(s).into_iter().flatten()) {
-            if let Ok(ns) = std::fs::read_link(format!("/proc/{k}/ns/pid")) {
-                *count.entry(ns.to_string_lossy().into_owned()).or_default() += 1;
+        let mut count: IndexMap<String, (usize, String, String)> = IndexMap::new();
+        for (spid, sstart) in &servers {
+            for k in kids.get(spid).into_iter().flatten() {
+                if let Ok(ns) = std::fs::read_link(format!("/proc/{k}/ns/pid")) {
+                    let entry = count
+                        .entry(ns.to_string_lossy().into_owned())
+                        .or_insert_with(|| (0, spid.clone(), sstart.clone()));
+                    entry.0 += 1;
+                }
             }
         }
         // the first of the largest (max_by_key keeps the last)
-        count.into_iter().rev().max_by_key(|c| c.1).map(|c| c.0)
+        count.into_iter().rev().max_by_key(|c| c.1.0).map(|(ns, (_, spid, sstart))| (ns, spid, sstart))
     }
 }
 
@@ -474,6 +554,7 @@ impl World for Live {
 
     fn procs(&mut self) -> Procs {
         let mut out: IndexMap<i64, Proc> = IndexMap::new();
+        self.proc_meta.clear();
         let want = self.container_ns();
         for p in proc_pids() {
             if let Some(w) = &want {
@@ -496,8 +577,12 @@ impl World for Live {
             }
             let n = |s: &str| s.parse::<i64>().ok();
             let (Some(t0), Some(ut), Some(stt), Some(dpid), Some(lpid)) = (n(st[19]), n(st[11]), n(st[12]), n(ns[ns.len() - 1]), n(&p)) else { continue };
+            if let (Ok(pid_i32), Some(threads)) = (i32::try_from(lpid), n(st[17])) {
+                self.proc_meta.insert(pid_i32, (t0 as u64, threads));
+            }
             out.insert(dpid, Proc { lpid, exe, start: self.boot + t0 as f64 / self.clk, cpu: (ut + stt) as f64 / self.clk });
         }
+        self.sched_applied.retain(|pid, _| self.proc_meta.contains_key(pid));
         out.into_iter().collect()
     }
 
@@ -540,6 +625,10 @@ impl World for Live {
         if pid <= 0 {
             return;
         }
+        let now_t = now();
+        if !self.should_apply_sched(pid, SCHED_KIND_DEPRIORITIZE, 19, now_t) {
+            return;
+        }
         // Apply to every thread in /proc/<pid>/task so multi-threaded extractors (STExtractionService) yield all workers.
         let mut tids: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/task"))
             .into_iter()
@@ -560,6 +649,7 @@ impl World for Live {
                 libc::sched_setscheduler(tid, libc::SCHED_IDLE, &param);
             }
         }
+        self.record_sched_applied(pid, SCHED_KIND_DEPRIORITIZE, 19, now_t);
     }
 
     fn deprioritize_nice(&mut self, lpid: i64, nice: i32) {
@@ -568,6 +658,10 @@ impl World for Live {
             return;
         }
         let nice = nice.clamp(1, 19);
+        let now_t = now();
+        if !self.should_apply_sched(pid, SCHED_KIND_SOFT_NICE, nice, now_t) {
+            return;
+        }
         let mut tids: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/task"))
             .into_iter()
             .flatten()
@@ -584,11 +678,16 @@ impl World for Live {
                 libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, nice);
             }
         }
+        self.record_sched_applied(pid, SCHED_KIND_SOFT_NICE, nice, now_t);
     }
 
     fn set_sched_idle(&mut self, lpid: i64) {
         let Ok(pid) = i32::try_from(lpid) else { return };
         if pid <= 0 {
+            return;
+        }
+        let now_t = now();
+        if !self.should_apply_sched(pid, SCHED_KIND_BG_IDLE, 0, now_t) {
             return;
         }
         let mut tids: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/task"))
@@ -609,6 +708,7 @@ impl World for Live {
                 libc::sched_setscheduler(tid, libc::SCHED_IDLE, &param);
             }
         }
+        self.record_sched_applied(pid, SCHED_KIND_BG_IDLE, 0, now_t);
     }
 
     fn restore_sched_other(&mut self, lpid: i64) {
@@ -616,6 +716,7 @@ impl World for Live {
         if pid <= 0 {
             return;
         }
+        self.sched_applied.remove(&pid);
         let mut tids: Vec<i32> = std::fs::read_dir(format!("/proc/{pid}/task"))
             .into_iter()
             .flatten()
@@ -1793,5 +1894,37 @@ mod tests {
         // None (synthetic test worlds): preserves legacy pressure behavior.
         assert!(j.under_memory_pressure(None));
         assert_eq!(j.headroom_scale(None), 1.0);
+    }
+
+    #[test]
+    fn live_sched_cache_skips_unchanged_and_invalidates_on_thread_or_pid_change() {
+        let mut live = Live::new(Config::default(), 0.0);
+        // Without proc_meta entry: never skips.
+        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 100.0));
+
+        // Populate proc_meta (start_ticks=12345, num_threads=4) and record application.
+        live.proc_meta.insert(4242, (12345, 4));
+        live.record_sched_applied(4242, SCHED_KIND_DEPRIORITIZE, 19, 100.0);
+        // Same kind/nice/start/threads within 30s -> skip /proc/<pid>/task scan.
+        assert!(!live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 110.0));
+        // Fewer threads (thread exited) -> still skip, and lowers watermark to 3.
+        live.proc_meta.insert(4242, (12345, 3));
+        assert!(!live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 112.0));
+        // Thread count rebounds 3 -> 4 (new thread spawned after exit) -> reapply immediately.
+        live.proc_meta.insert(4242, (12345, 4));
+        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 113.0));
+        // Re-record at 4 threads, then spawn 5th -> reapply immediately.
+        live.record_sched_applied(4242, SCHED_KIND_DEPRIORITIZE, 19, 113.0);
+        live.proc_meta.insert(4242, (12345, 5));
+        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 114.0));
+        // Reset threads back to 4, then check PID reuse (different start_ticks) -> reapply.
+        live.proc_meta.insert(4242, (99999, 4));
+        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 116.0));
+        // Original start_ticks, after 30s refresh window -> reapply.
+        live.proc_meta.insert(4242, (12345, 4));
+        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 19, 143.5));
+        // Different nice level or policy kind -> reapply immediately.
+        assert!(live.should_apply_sched(4242, SCHED_KIND_SOFT_NICE, 10, 105.0));
+        assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 10, 105.0));
     }
 }

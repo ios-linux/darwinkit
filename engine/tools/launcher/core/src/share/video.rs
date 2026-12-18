@@ -77,15 +77,146 @@ pub fn out_size(fw: u32, fh: u32, rot: u32, max_w: u32) -> (u32, u32) {
     (w & !1, (h & !1).max(2))
 }
 
-/// The frame upright, scaled to `ow` x `oh` with an area filter (up to 4 x 4 samples a pixel: small text stays legible)
-pub fn scale(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32) -> Rgb {
-    let (fw, fh, stride) = (f.w as usize, f.h as usize, f.stride as usize);
-    let (ow_, oh_) = (ow as usize, oh as usize);
-    // 1:1 unrotated fast-path: direct BGRA -> RGB row copy without sample-index tables.
-    if rot % 360 == 0 && ow_ == fw && oh_ == fh {
-        let mut out = vec![0u8; ow_ * oh_ * 3];
+/// Cached area-filter sample index plan for `(fw, fh, stride, rot, ow, oh)` so steady-state
+/// streaming reuses the byte-offset tables instead of allocating 4 index Vecs on every frame.
+#[derive(Clone, Debug)]
+pub struct ScalePlan {
+    fw: usize,
+    fh: usize,
+    stride: usize,
+    rot: u32,
+    ow: usize,
+    oh: usize,
+    kx: usize,
+    ky: usize,
+    col: Vec<usize>,
+    row: Vec<usize>,
+}
+
+impl ScalePlan {
+    pub fn matches(&self, fw: u32, fh: u32, stride: u32, rot: u32, ow: u32, oh: u32) -> bool {
+        self.fw == fw as usize
+            && self.fh == fh as usize
+            && self.stride == stride as usize
+            && self.rot == rot % 360
+            && self.ow == ow as usize
+            && self.oh == oh as usize
+    }
+
+    pub fn build(fw: u32, fh: u32, stride: u32, rot: u32, ow: u32, oh: u32) -> Self {
+        let (fw, fh, stride) = (fw as usize, fh as usize, stride as usize);
+        let (ow, oh) = (ow as usize, oh as usize);
+        let rot = rot % 360;
+        let (uw, uh) = if rot % 180 == 90 { (fh, fw) } else { (fw, fh) };
+        let kx = uw.div_ceil(ow).clamp(1, 4);
+        let ky = uh.div_ceil(oh).clamp(1, 4);
+        let axis = |n_out: usize, n_up: usize, k: usize| -> Vec<usize> {
+            let mut v = Vec::with_capacity(n_out * k);
+            for o in 0..n_out {
+                for s in 0..k {
+                    let p = ((o as f64 + (s as f64 + 0.5) / k as f64) * n_up as f64 / n_out as f64) as usize;
+                    v.push(p.min(n_up - 1));
+                }
+            }
+            v
+        };
+        let ux = axis(ow, uw, kx);
+        let uy = axis(oh, uh, ky);
+        let (col, row): (Vec<usize>, Vec<usize>) = match rot {
+            270 => (ux.iter().map(|&x| (fh - 1 - x) * stride).collect(), uy.iter().map(|&y| y * 4).collect()),
+            90 => (ux.iter().map(|&x| x * stride).collect(), uy.iter().map(|&y| (fw - 1 - y) * 4).collect()),
+            180 => (ux.iter().map(|&x| (fw - 1 - x) * 4).collect(), uy.iter().map(|&y| (fh - 1 - y) * stride).collect()),
+            _ => (ux.iter().map(|&x| x * 4).collect(), uy.iter().map(|&y| y * stride).collect()),
+        };
+        Self { fw, fh, stride, rot, ow, oh, kx, ky, col, row }
+    }
+
+    #[inline(always)]
+    fn sample_rgb(&self, px: &[u8], xo: usize, yo: usize) -> (i32, i32, i32) {
+        let rows = &self.row[yo * self.ky..(yo + 1) * self.ky];
+        let cols = &self.col[xo * self.kx..(xo + 1) * self.kx];
+        let n = (self.kx * self.ky) as u32;
+        let (mut b, mut g, mut r) = (0u32, 0u32, 0u32);
+        if self.rot % 180 == 90 {
+            for &ro in cols {
+                for &co in rows {
+                    let o = ro + co;
+                    b += px[o] as u32;
+                    g += px[o + 1] as u32;
+                    r += px[o + 2] as u32;
+                }
+            }
+        } else {
+            for &ro in rows {
+                for &co in cols {
+                    let o = ro + co;
+                    b += px[o] as u32;
+                    g += px[o + 1] as u32;
+                    r += px[o + 2] as u32;
+                }
+            }
+        }
+        (((r + n / 2) / n) as i32, ((g + n / 2) / n) as i32, ((b + n / 2) / n) as i32)
+    }
+}
+
+/// Fused area-scaled & rotated BGRA -> BT.601 limited-range I420 directly into reusable planes.
+/// Produces bit-identical Y/U/V planes to `scale(f, px, rot, ow, oh).i420()` with zero per-frame
+/// intermediate RGB or plane allocations.
+pub fn scale_bgra_to_i420_into(plan: &ScalePlan, px: &[u8], y_out: &mut Vec<u8>, u_out: &mut Vec<u8>, v_out: &mut Vec<u8>) {
+    let (w, h) = (plan.ow, plan.oh);
+    debug_assert!(w % 2 == 0 && h % 2 == 0, "scale_bgra_to_i420_into requires even dimensions");
+    let cw = w / 2;
+    let ch = h / 2;
+    y_out.resize(w * h, 0);
+    u_out.resize(cw * ch, 0);
+    v_out.resize(cw * ch, 0);
+    let write_block = |cx: usize, cy: usize, y_out: &mut [u8], u_out: &mut [u8], v_out: &mut [u8]| {
+        let xo0 = cx * 2;
+        let xo1 = xo0 + 1;
+        let yo0 = cy * 2;
+        let yo1 = yo0 + 1;
+        let (r00, g00, b00) = plan.sample_rgb(px, xo0, yo0);
+        let (r10, g10, b10) = plan.sample_rgb(px, xo1, yo0);
+        let (r01, g01, b01) = plan.sample_rgb(px, xo0, yo1);
+        let (r11, g11, b11) = plan.sample_rgb(px, xo1, yo1);
+        y_out[yo0 * w + xo0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16) as u8;
+        y_out[yo0 * w + xo1] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16) as u8;
+        y_out[yo1 * w + xo0] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16) as u8;
+        y_out[yo1 * w + xo1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16) as u8;
+        let r = (r00 + r10 + r01 + r11) / 4;
+        let g = (g00 + g10 + g01 + g11) / 4;
+        let b = (b00 + b10 + b01 + b11) / 4;
+        u_out[cy * cw + cx] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+        v_out[cy * cw + cx] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+    };
+    if plan.rot % 180 == 90 {
+        // Tile 8 chroma rows (= 16 output rows) with cx outer so landscape reads walk framebuffer rows sequentially.
+        const TILE_CY: usize = 8;
+        for first_cy in (0..ch).step_by(TILE_CY) {
+            let last_cy = (first_cy + TILE_CY).min(ch);
+            for cx in 0..cw {
+                for cy in first_cy..last_cy {
+                    write_block(cx, cy, y_out, u_out, v_out);
+                }
+            }
+        }
+    } else {
+        for cy in 0..ch {
+            for cx in 0..cw {
+                write_block(cx, cy, y_out, u_out, v_out);
+            }
+        }
+    }
+}
+
+/// Area-scaled & rotated BGRA -> RGB into a reusable buffer (for JPEG mode).
+pub fn scale_bgra_to_rgb_into(plan: &ScalePlan, px: &[u8], out: &mut Vec<u8>) {
+    let (ow_, oh_) = (plan.ow, plan.oh);
+    out.resize(ow_ * oh_ * 3, 0);
+    if plan.rot == 0 && ow_ == plan.fw && oh_ == plan.fh {
         for y in 0..oh_ {
-            let src = &px[y * stride..y * stride + ow_ * 4];
+            let src = &px[y * plan.stride..y * plan.stride + ow_ * 4];
             let dst = &mut out[y * ow_ * 3..(y + 1) * ow_ * 3];
             for (sp, dp) in src.chunks_exact(4).zip(dst.chunks_exact_mut(3)) {
                 dp[0] = sp[2];
@@ -93,34 +224,9 @@ pub fn scale(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32) -> Rgb {
                 dp[2] = sp[0];
             }
         }
-        return Rgb { w: ow, h: oh, px: out };
+        return;
     }
-    // upright width / height in framebuffer pixels
-    let (uw, uh) = if rot % 180 == 90 { (fh, fw) } else { (fw, fh) };
-    let kx = uw.div_ceil(ow_).clamp(1, 4);
-    let ky = uh.div_ceil(oh_).clamp(1, 4);
-    // the upright sample positions along each axis (pixel indices in the upright picture)
-    let axis = |n_out: usize, n_up: usize, k: usize| -> Vec<usize> {
-        let mut v = Vec::with_capacity(n_out * k);
-        for o in 0..n_out {
-            for s in 0..k {
-                let p = ((o as f64 + (s as f64 + 0.5) / k as f64) * n_up as f64 / n_out as f64) as usize;
-                v.push(p.min(n_up - 1));
-            }
-        }
-        v
-    };
-    let ux = axis(ow_, uw, kx);
-    let uy = axis(oh_, uh, ky);
-    // byte offsets: an upright x / y becomes a framebuffer column or row depending on the turn (Frame::png's mapping)
-    let (col, row): (Vec<usize>, Vec<usize>) = match rot % 360 {
-        270 => (ux.iter().map(|&x| (fh - 1 - x) * stride).collect(), uy.iter().map(|&y| y * 4).collect()),
-        90 => (ux.iter().map(|&x| x * stride).collect(), uy.iter().map(|&y| (fw - 1 - y) * 4).collect()),
-        180 => (ux.iter().map(|&x| (fw - 1 - x) * 4).collect(), uy.iter().map(|&y| (fh - 1 - y) * stride).collect()),
-        _ => (ux.iter().map(|&x| x * 4).collect(), uy.iter().map(|&y| y * stride).collect()),
-    };
-    let n = (kx * ky) as u32;
-    let mut out = vec![0u8; ow_ * oh_ * 3];
+    let n = (plan.kx * plan.ky) as u32;
     let sample = |rows: &[usize], cols: &[usize], dst: &mut [u8]| {
         let (mut b, mut g, mut r) = (0u32, 0u32, 0u32);
         for &ro in rows {
@@ -135,28 +241,33 @@ pub fn scale(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32) -> Rgb {
         dst[1] = ((g + n / 2) / n) as u8;
         dst[2] = ((b + n / 2) / n) as u8;
     };
-    if rot % 180 == 90 {
-        // Adjacent output rows sample adjacent framebuffer columns on a turned panel.
-        // Tiling keeps writes local while visiting the source in framebuffer row order.
+    if plan.rot % 180 == 90 {
         const TILE_ROWS: usize = 16;
         for first_y in (0..oh_).step_by(TILE_ROWS) {
             let last_y = (first_y + TILE_ROWS).min(oh_);
-            for (xo, source_rows) in col.chunks_exact(kx).enumerate() {
+            for (xo, source_rows) in plan.col.chunks_exact(plan.kx).enumerate() {
                 for yo in first_y..last_y {
-                    let source_cols = &row[yo * ky..(yo + 1) * ky];
+                    let source_cols = &plan.row[yo * plan.ky..(yo + 1) * plan.ky];
                     let d = (yo * ow_ + xo) * 3;
                     sample(source_rows, source_cols, &mut out[d..d + 3]);
                 }
             }
         }
     } else {
-        for (yo, rows) in row.chunks_exact(ky).enumerate() {
+        for (yo, rows) in plan.row.chunks_exact(plan.ky).enumerate() {
             let line = &mut out[yo * ow_ * 3..(yo + 1) * ow_ * 3];
-            for (cols, dst) in col.chunks_exact(kx).zip(line.chunks_exact_mut(3)) {
+            for (cols, dst) in plan.col.chunks_exact(plan.kx).zip(line.chunks_exact_mut(3)) {
                 sample(rows, cols, dst);
             }
         }
     }
+}
+
+/// The frame upright, scaled to `ow` x `oh` with an area filter (up to 4 x 4 samples a pixel: small text stays legible)
+pub fn scale(f: &Frame, px: &[u8], rot: u32, ow: u32, oh: u32) -> Rgb {
+    let plan = ScalePlan::build(f.w, f.h, f.stride, rot, ow, oh);
+    let mut out = Vec::new();
+    scale_bgra_to_rgb_into(&plan, px, &mut out);
     Rgb { w: ow, h: oh, px: out }
 }
 
@@ -378,7 +489,8 @@ impl Streamer {
         let mut tgt = target_of(&inst, which, &mut orient);
         let mut ring = Ring::new(&tgt.ring);
         let mut enc: Option<(openh264::encoder::Encoder, (u32, u32))> = None;
-        let (mut y_buf, mut u_buf, mut v_buf) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut y_buf, mut u_buf, mut v_buf, mut rgb_buf) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut scale_plan: Option<ScalePlan> = None;
         let mut sent_seq = 0u64;
         let mut next_enc = Instant::now();
         let mut last_check = Instant::now();
@@ -442,16 +554,27 @@ impl Streamer {
             let (max_w, rot) = (self.key.width, tgt.rot);
             let started = Instant::now();
             enum Captured {
-                Rgb(Rgb),
+                Rgb(u32, u32),
                 I420(u32, u32),
             }
             let Some((captured, fseq, t_ns)) = ring.latest_with(|f, px| {
                 let (ow, oh) = out_size(f.w, f.h, rot, max_w);
-                if codec == Codec::H264 && rot % 360 == 0 && ow == f.w && oh == f.h && ow % 2 == 0 && oh % 2 == 0 {
-                    bgra_to_i420_into(f, px, &mut y_buf, &mut u_buf, &mut v_buf);
+                if codec == Codec::H264 && ow % 2 == 0 && oh % 2 == 0 {
+                    if rot % 360 == 0 && ow == f.w && oh == f.h {
+                        bgra_to_i420_into(f, px, &mut y_buf, &mut u_buf, &mut v_buf);
+                    } else {
+                        if !scale_plan.as_ref().is_some_and(|p| p.matches(f.w, f.h, f.stride, rot, ow, oh)) {
+                            scale_plan = Some(ScalePlan::build(f.w, f.h, f.stride, rot, ow, oh));
+                        }
+                        scale_bgra_to_i420_into(scale_plan.as_ref().unwrap(), px, &mut y_buf, &mut u_buf, &mut v_buf);
+                    }
                     (Captured::I420(ow, oh), f.seq, f.t_ns)
                 } else {
-                    (Captured::Rgb(scale(f, px, rot, ow, oh)), f.seq, f.t_ns)
+                    if !scale_plan.as_ref().is_some_and(|p| p.matches(f.w, f.h, f.stride, rot, ow, oh)) {
+                        scale_plan = Some(ScalePlan::build(f.w, f.h, f.stride, rot, ow, oh));
+                    }
+                    scale_bgra_to_rgb_into(scale_plan.as_ref().unwrap(), px, &mut rgb_buf);
+                    (Captured::Rgb(ow, oh), f.seq, f.t_ns)
                 }
             }) else {
                 std::thread::sleep(Duration::from_millis(5));
@@ -462,15 +585,13 @@ impl Streamer {
             next_enc = (next_enc + min_gap).max(started + min_gap / 2);
             let t_us = if t_ns > 0 { t_ns / 1000 } else { t0.elapsed().as_micros() as u64 };
             let (out_w, out_h, pkt, key) = match (codec, captured) {
-                (Codec::Jpeg, Captured::Rgb(rgb)) => {
+                (Codec::Jpeg, Captured::Rgb(w, h)) => {
                     let q = [55, 72, 88][self.key.quality.min(2) as usize];
-                    (rgb.w, rgb.h, packet(2 + kind_add, true, rgb.w, rgb.h, t_us, &rgb.jpeg(q)), true)
+                    let mut jpg = Vec::new();
+                    let _ = jpeg_encoder::Encoder::new(&mut jpg, q).encode(&rgb_buf, w as u16, h as u16, jpeg_encoder::ColorType::Rgb);
+                    (w, h, packet(2 + kind_add, true, w, h, t_us, &jpg), true)
                 }
-                (Codec::H264, cap) => {
-                    let (w, h) = match &cap {
-                        Captured::I420(w, h) => (*w, *h),
-                        Captured::Rgb(rgb) => (rgb.w, rgb.h),
-                    };
+                (Codec::H264, Captured::I420(w, h)) => {
                     if enc.as_ref().map(|e| e.1) != Some((w, h)) {
                         enc = new_encoder(w, h, self.key.quality, self.key.fps).map(|e| (e, (w, h)));
                         self.want_key.store(true, Ordering::Relaxed);
@@ -482,15 +603,7 @@ impl Streamer {
                     if self.want_key.swap(false, Ordering::Relaxed) {
                         e.force_intra_frame();
                     }
-                    let owned_yuv;
-                    let (y_slice, u_slice, v_slice): (&[u8], &[u8], &[u8]) = match cap {
-                        Captured::I420(_, _) => (&y_buf, &u_buf, &v_buf),
-                        Captured::Rgb(rgb) => {
-                            owned_yuv = rgb.i420();
-                            (&owned_yuv.0, &owned_yuv.1, &owned_yuv.2)
-                        }
-                    };
-                    let yuv = openh264::formats::YUVSlices::new((y_slice, u_slice, v_slice), (w as usize, h as usize), (w as usize, w as usize / 2, w as usize / 2));
+                    let yuv = openh264::formats::YUVSlices::new((&y_buf, &u_buf, &v_buf), (w as usize, h as usize), (w as usize, w as usize / 2, w as usize / 2));
                     match e.encode_at(&yuv, openh264::Timestamp::from_millis(t0.elapsed().as_millis() as u64)) {
                         Ok(bs) => {
                             let ft = bs.frame_type();
@@ -639,6 +752,32 @@ mod tests {
         assert_eq!(y_fast, y_ref);
         assert_eq!(u_fast, u_ref);
         assert_eq!(v_fast, v_ref);
+    }
+
+    #[test]
+    fn scale_bgra_to_i420_matches_scale_i420_all_rotations() {
+        let (w, h, stride) = (36u32, 24u32, 160u32);
+        let f = Frame { w, h, stride, seq: 9, t_ns: 0, bgra: vec![] };
+        let mut px = vec![0u8; (stride * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let o = (y * stride + x * 4) as usize;
+                px[o] = ((x * 19 + y * 11) % 256) as u8;
+                px[o + 1] = ((x * 7 + y * 23 + 33) % 256) as u8;
+                px[o + 2] = ((x * 29 + y * 5 + 17) % 256) as u8;
+                px[o + 3] = 255;
+            }
+        }
+        let (mut y_buf, mut u_buf, mut v_buf) = (Vec::new(), Vec::new(), Vec::new());
+        for rot in [0u32, 90, 180, 270] {
+            let (ow, oh) = out_size(w, h, rot, 16);
+            let (y_ref, u_ref, v_ref) = scale(&f, &px, rot, ow, oh).i420();
+            let plan = ScalePlan::build(w, h, stride, rot, ow, oh);
+            scale_bgra_to_i420_into(&plan, &px, &mut y_buf, &mut u_buf, &mut v_buf);
+            assert_eq!(y_buf, y_ref, "Y mismatch at rot={rot}");
+            assert_eq!(u_buf, u_ref, "U mismatch at rot={rot}");
+            assert_eq!(v_buf, v_ref, "V mismatch at rot={rot}");
+        }
     }
 
     #[test]

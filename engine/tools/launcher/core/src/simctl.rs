@@ -617,7 +617,7 @@ pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, V
             err(&format!("x86sim spawn: still running after {} s (pid {})", timeout as i64, r["pid"]));
             break None;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(15));
     };
     let _ = std::fs::remove_file(&outf);
     let _ = std::fs::remove_file(&exitf);
@@ -633,6 +633,22 @@ pub fn spawn_exit(st: Option<i32>) -> i32 {
     }
 }
 
+/// Builds the environment passed to `host/openurl` for `simctl spawn`:
+/// - Scrubs `openurl`'s inherited `XPC_SERVICE_NAME` / `XPC_FLAGS` so spawned processes do not masquerade as
+///   `com.x86sim.openurl` when talking to XPC / TCC services (darwinkit#65).
+/// - Defaults user-supplied host binaries to `X86SIM_SPAWN_UID=501` (matching macOS `xcrun simctl spawn`, where
+///   `getuid()/geteuid() == 501` and POSIX mode bits like `chmod 0000` are enforced) unless the caller explicitly
+///   sets `X86SIM_SPAWN_UID` (e.g. `--uid 0`).
+pub fn prepare_spawn_env(env: &Map<String, Value>, is_host_binary: bool) -> Map<String, Value> {
+    let mut out = env.clone();
+    out.entry("XPC_SERVICE_NAME".to_string()).or_insert_with(|| json!("0"));
+    out.entry("XPC_FLAGS".to_string()).or_insert_with(|| json!("0x0"));
+    if is_host_binary {
+        out.entry("X86SIM_SPAWN_UID".to_string()).or_insert_with(|| json!("501"));
+    }
+    out
+}
+
 /// simctl spawn: a program file here is copied into the device's tmp and run; otherwise `prog` is the runtime's (a
 /// path in its root, or a name in its PATH, e.g. `spawn log stream`). Its wait status (run_in_device).
 pub fn spawn(dev: &Dev, prog: &str, args: &[String], env: &Map<String, Value>, timeout: f64, out: &mut dyn FnMut(&[u8]), err: &mut dyn FnMut(&str)) -> Result<Option<i32>> {
@@ -641,14 +657,16 @@ pub fn spawn(dev: &Dev, prog: &str, args: &[String], env: &Map<String, Value>, t
         std::fs::metadata(&envf).with_context(|| format!("x86sim spawn: {}", envf.display()))?;
         let root = dev.sim_env("SIMULATOR_ROOT").unwrap_or_default();
         let path = runtime_program(&root, prog).ok_or_else(|| fail(2, format!("x86sim spawn: no {prog} here or in the simulator")))?;
-        return run_in_device(dev, &path, args, env, timeout, out, err);
+        let spawn_env = prepare_spawn_env(env, false);
+        return run_in_device(dev, &path, args, &spawn_env, timeout, out, err);
     }
     let rel = format!("tmp/x86sim-spawn-{}-{}", rand_hex(8), Path::new(prog).file_name().unwrap_or_default().to_string_lossy());
     let local = dev.data().join(&rel);
     std::fs::copy(prog, &local).with_context(|| format!("x86sim spawn: {prog}"))?;
     use std::os::unix::fs::PermissionsExt;
     let _ = std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755));
-    let r = run_in_device(dev, &rel, args, env, timeout, out, err);
+    let spawn_env = prepare_spawn_env(env, true);
+    let r = run_in_device(dev, &rel, args, &spawn_env, timeout, out, err);
     let _ = std::fs::remove_file(&local);
     r
 }
@@ -937,6 +955,27 @@ mod tests {
         assert_eq!(runtime_program(&root, "/usr/bin/../libexec/testmanagerd"), None);
         assert_eq!(runtime_program(&rs, "log"), None);
         std::fs::remove_dir_all(r).unwrap();
+    }
+
+    #[test]
+    fn spawn_env_defaults_and_overrides() {
+        let base = Map::new();
+        let host_env = prepare_spawn_env(&base, true);
+        assert_eq!(host_env.get("X86SIM_SPAWN_UID"), Some(&json!("501")));
+        assert_eq!(host_env.get("XPC_SERVICE_NAME"), Some(&json!("0")));
+        assert_eq!(host_env.get("XPC_FLAGS"), Some(&json!("0x0")));
+
+        let rt_env = prepare_spawn_env(&base, false);
+        assert_eq!(rt_env.get("X86SIM_SPAWN_UID"), None);
+        assert_eq!(rt_env.get("XPC_SERVICE_NAME"), Some(&json!("0")));
+        assert_eq!(rt_env.get("XPC_FLAGS"), Some(&json!("0x0")));
+
+        let mut explicit = Map::new();
+        explicit.insert("X86SIM_SPAWN_UID".into(), json!("0"));
+        explicit.insert("XPC_SERVICE_NAME".into(), json!("com.example.custom"));
+        let overridden = prepare_spawn_env(&explicit, true);
+        assert_eq!(overridden.get("X86SIM_SPAWN_UID"), Some(&json!("0")));
+        assert_eq!(overridden.get("XPC_SERVICE_NAME"), Some(&json!("com.example.custom")));
     }
 
     // appinfo_dict: Apple's keys from host/openurl's answer + the bundle's files (CFBundleName from an XML

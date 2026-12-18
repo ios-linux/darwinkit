@@ -115,7 +115,7 @@ pub(crate) fn run_wsl_capture(args: &[&str], timeout: Duration) -> Result<(i32, 
             let _ = child.wait();
             bail!("wsl.exe {:?} timed out after {}s", args, timeout.as_secs());
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(10));
     };
 
     let out_bytes = out_thread.join().unwrap_or_default();
@@ -532,6 +532,21 @@ fn any_simulator_running(distro: &str) -> bool {
     )
 }
 
+/// Single-invocation POSIX shell probe for an already-running Windows host-GPU bridge inside WSL2.
+/// Parameters: `$1` = socket path, `$2` = pid file, `$3` = gpu metadata file.
+/// Prints raw NUL-separated `/proc/$pid/cmdline` on success so the caller verifies `mtlvk stdio-bridge`.
+const PROBE_LIVE_HOST_GPU_BRIDGE_SH: &str = concat!(
+    "test -S \"$1\" && test -s \"$3\" && ",
+    "pid=$(tr -d ' \\t\\r\\n' < \"$2\" 2>/dev/null) && ",
+    "case \"$pid\" in ''|*[!0-9]*) exit 1 ;; esac && ",
+    "kill -0 \"$pid\" 2>/dev/null && ",
+    "cat \"/proc/$pid/cmdline\" 2>/dev/null"
+);
+
+/// Single-invocation POSIX shell readiness probe during cold host-GPU bridge startup.
+/// Parameters: `$1` = socket path, `$2` = gpu metadata file.
+const PROBE_READY_HOST_GPU_BRIDGE_SH: &str = "test -S \"$1\" && test -s \"$2\"";
+
 /// Ensures the detached Windows-owned `mtlvk.exe wsl-serve` hardware GPU daemon is running and
 /// listening at `HOST_GPU_GUEST_SOCK` inside `darwinkit-runtime`.
 ///
@@ -552,46 +567,31 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
     }
     let mtlvk_exe = auto_host_mtlvk_win_path()?;
 
-    // Fast path: reuse existing live Windows host-GPU bridge socket (verify argv is `mtlvk stdio-bridge`,
-    // never a leftover Linux `llvmpipe` `mtlvk` daemon from a prior CPU-fallback boot!).
+    // Fast path: reuse existing live Windows host-GPU bridge socket in ONE `wsl.exe -e /bin/sh -c`
+    // round-trip instead of 5 sequential `wsl.exe` spawns (saves ~300-600ms per Windows command).
+    // Verifies socket + gpu metadata + live pid + `mtlvk stdio-bridge` argv (never a leftover Linux
+    // `llvmpipe` `mtlvk` daemon from a prior CPU-fallback boot!).
     let pid_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid");
     let gpu_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu");
-    if let Ok((0, _, _)) = run_wsl_capture(
-        &["-d", distro, "-u", "darwinkit", "--", "test", "-S", HOST_GPU_GUEST_SOCK],
+    if let Ok((0, cmd, _)) = run_wsl_capture(
+        &[
+            "-d",
+            distro,
+            "-u",
+            "darwinkit",
+            "-e",
+            "/bin/sh",
+            "-c",
+            PROBE_LIVE_HOST_GPU_BRIDGE_SH,
+            "_",
+            HOST_GPU_GUEST_SOCK,
+            &pid_file,
+            &gpu_file,
+        ],
         Duration::from_secs(5),
     ) {
-        if let Ok((0, pid_out, _)) = run_wsl_capture(
-            &["-d", distro, "-u", "darwinkit", "--", "cat", &pid_file],
-            Duration::from_secs(5),
-        ) {
-            let pid = pid_out.trim();
-            let cmd_path = format!("/proc/{pid}/cmdline");
-            if !pid.is_empty()
-                && pid.bytes().all(|b| b.is_ascii_digit())
-                && matches!(
-                    run_wsl_capture(
-                        &["-d", distro, "-u", "darwinkit", "--", "kill", "-0", pid],
-                        Duration::from_secs(5),
-                    ),
-                    Ok((0, _, _))
-                )
-                && matches!(
-                    run_wsl_capture(
-                        &["-d", distro, "-u", "darwinkit", "--", "cat", &cmd_path],
-                        Duration::from_secs(5),
-                    ),
-                    Ok((0, ref cmd, _)) if is_mtlvk_stdio_bridge_cmdline(cmd)
-                )
-                && matches!(
-                    run_wsl_capture(
-                        &["-d", distro, "-u", "darwinkit", "--", "test", "-s", &gpu_file],
-                        Duration::from_secs(5),
-                    ),
-                    Ok((0, _, _))
-                )
-            {
-                return Some(HOST_GPU_GUEST_SOCK.to_string());
-            }
+        if is_mtlvk_stdio_bridge_cmdline(&cmd) {
+            return Some(HOST_GPU_GUEST_SOCK.to_string());
         }
     }
 
@@ -633,21 +633,28 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
         return None;
     }
 
-    // Poll directly with `test -S` up to 15s (zero `sh -c` quoting; handles cold Optimus dGPU wake).
+    // Poll socket + gpu metadata in a single `-e /bin/sh -c` call up to 15s (handles cold Optimus dGPU wake).
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
         if let Ok((0, _, _)) = run_wsl_capture(
-            &["-d", distro, "-u", "darwinkit", "--", "test", "-S", HOST_GPU_GUEST_SOCK],
+            &[
+                "-d",
+                distro,
+                "-u",
+                "darwinkit",
+                "-e",
+                "/bin/sh",
+                "-c",
+                PROBE_READY_HOST_GPU_BRIDGE_SH,
+                "_",
+                HOST_GPU_GUEST_SOCK,
+                &gpu_file,
+            ],
             Duration::from_secs(5),
         ) {
-            if let Ok((0, _, _)) = run_wsl_capture(
-                &["-d", distro, "-u", "darwinkit", "--", "test", "-s", &gpu_file],
-                Duration::from_secs(5),
-            ) {
-                return Some(HOST_GPU_GUEST_SOCK.to_string());
-            }
+            return Some(HOST_GPU_GUEST_SOCK.to_string());
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(50));
     }
     None
 }
@@ -839,5 +846,8 @@ mod tests {
         ));
         assert!(has_custom_mtlvk_socket_from(vec![("a64_mtlvk_socket".into(), " /tmp/s ".into())]));
         assert!(!has_custom_mtlvk_socket_from(vec![("A64_MTLVK_SOCKET".into(), "   ".into())]));
+        assert!(PROBE_LIVE_HOST_GPU_BRIDGE_SH.contains("test -S \"$1\""));
+        assert!(PROBE_LIVE_HOST_GPU_BRIDGE_SH.contains("/proc/$pid/cmdline"));
+        assert!(PROBE_READY_HOST_GPU_BRIDGE_SH.contains("test -s \"$2\""));
     }
 }

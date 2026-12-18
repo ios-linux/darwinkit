@@ -332,6 +332,73 @@ pub fn inspect_macho_native(path: &Path) -> Result<(Vec<UuidSlice>, Vec<String>,
     inspect_macho_bytes(&data)
 }
 
+/// Reads only Mach-O headers & load commands (LC_UUID and LC_LOAD_*DYLIB) via targeted seeks/reads,
+/// avoiding slurping 100+ MB DWARF or __TEXT segments into RAM when symbol tables are not needed.
+pub fn inspect_macho_headers_native(path: &Path) -> Result<(Vec<UuidSlice>, Vec<String>)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path).with_context(|| format!("opening Mach-O {}", path.display()))?;
+    let file_len = f.metadata()?.len();
+    let mut prefix = [0u8; 4096];
+    let n = f.read(&mut prefix)?;
+    let head = &prefix[..n];
+
+    let mut uuids = Vec::new();
+    let mut dylibs = BTreeSet::new();
+    let mut empty_syms = BTreeSet::new();
+
+    let mut read_thin_headers_at = |f: &mut fs::File, offset: u64, slice_size: u64| -> Result<()> {
+        let avail = file_len.saturating_sub(offset).min(slice_size);
+        if avail < 28 {
+            return Ok(());
+        }
+        f.seek(SeekFrom::Start(offset))?;
+        let mut hdr = [0u8; 32];
+        let to_read = (avail as usize).min(32);
+        f.read_exact(&mut hdr[..to_read])?;
+        let Some(magic) = macho::le32(&hdr[..to_read], 0) else { return Ok(()) };
+        let hdr_size = match magic {
+            macho::MH_MAGIC_64 => 32usize,
+            macho::MH_MAGIC => 28usize,
+            _ => return Ok(()),
+        };
+        if to_read < hdr_size {
+            return Ok(());
+        }
+        let sizeofcmds = macho::le32(&hdr, 20).unwrap_or(0) as usize;
+        // Cap header buffer at remaining file/slice bytes and 16 MiB sanity bound against corrupt headers.
+        let total = hdr_size.saturating_add(sizeofcmds).min(avail as usize).min(16 * 1024 * 1024);
+        let mut buf = vec![0u8; total];
+        buf[..hdr_size].copy_from_slice(&hdr[..hdr_size]);
+        if total > hdr_size {
+            f.seek(SeekFrom::Start(offset + hdr_size as u64))?;
+            f.read_exact(&mut buf[hdr_size..total])?;
+        }
+        inspect_thin_macho_opts(&buf, &mut uuids, &mut dylibs, &mut empty_syms, false);
+        Ok(())
+    };
+
+    // Check FAT header (FAT_MAGIC / FAT_CIGAM / FAT_MAGIC_64 / FAT_CIGAM_64) using macho::Fat::parse.
+    if let Some(magic_be) = head.get(0..4).map(|b| u32::from_be_bytes(b.try_into().unwrap())) {
+        if magic_be == 0xcafe_babe || magic_be == 0xcafe_babf {
+            let nfat = head.get(4..8).map(|b| u32::from_be_bytes(b.try_into().unwrap())).unwrap_or(0) as usize;
+            let entry_sz = if magic_be == 0xcafe_babf { 32usize } else { 20usize };
+            let fat_hdr_len = 8usize.saturating_add(nfat.saturating_mul(entry_sz)).min(file_len as usize).min(1024 * 1024);
+            let mut fat_buf = vec![0u8; fat_hdr_len];
+            f.seek(SeekFrom::Start(0))?;
+            f.read_exact(&mut fat_buf)?;
+            if let Some(fat) = macho::Fat::parse(&fat_buf) {
+                for a in fat.archs() {
+                    read_thin_headers_at(&mut f, a.offset, a.size)?;
+                }
+                return Ok((uuids, dylibs.into_iter().collect()));
+            }
+        }
+    }
+
+    read_thin_headers_at(&mut f, 0, file_len)?;
+    Ok((uuids, dylibs.into_iter().collect()))
+}
+
 fn arch_name(cputype: u32) -> &'static str {
     match cputype {
         0x0100_000c => "arm64",
@@ -368,6 +435,16 @@ fn inspect_thin_macho(
     uuids: &mut Vec<UuidSlice>,
     dylibs: &mut BTreeSet<String>,
     syms: &mut BTreeSet<String>,
+) {
+    inspect_thin_macho_opts(b, uuids, dylibs, syms, true);
+}
+
+fn inspect_thin_macho_opts(
+    b: &[u8],
+    uuids: &mut Vec<UuidSlice>,
+    dylibs: &mut BTreeSet<String>,
+    syms: &mut BTreeSet<String>,
+    parse_symtab: bool,
 ) {
     let Some(magic) = macho::le32(b, 0) else {
         return;
@@ -423,7 +500,7 @@ fn inspect_thin_macho(
                     }
                 }
             }
-            0x02 if cmdsize >= 24 => {
+            0x02 if parse_symtab && cmdsize >= 24 => {
                 // LC_SYMTAB
                 let symoff = macho::le32(b, off + 8).unwrap_or(0) as usize;
                 let nsyms = macho::le32(b, off + 12).unwrap_or(0) as usize;
@@ -453,6 +530,11 @@ fn inspect_thin_macho(
 }
 
 fn read_uuids(path: &Path, dwarfdump: Option<&Path>) -> Result<Vec<UuidSlice>> {
+    if let Ok((native, _)) = inspect_macho_headers_native(path) {
+        if !native.is_empty() {
+            return Ok(native);
+        }
+    }
     if let Some(dd) = dwarfdump {
         let out = Command::new(dd)
             .arg("--uuid")
@@ -563,15 +645,28 @@ fn cmd_verify(
         ));
     }
 
-    // DWARF compile unit & statistics verification via llvm-dwarfdump
+    // DWARF compile unit & statistics verification via llvm-dwarfdump (run concurrently)
     let mut compile_units: Vec<String> = Vec::new();
     let mut stats_ok = false;
     if let Some(dd) = &dwarfdump {
-        let cu_out = Command::new(dd)
-            .args(["--debug-info", "--recurse-depth=1"])
-            .arg(&dsym_dwarf)
-            .output()
-            .with_context(|| format!("running {} --debug-info", dd.display()))?;
+        let (cu_res, stats_res) = std::thread::scope(|s| {
+            let h_cu = s.spawn(|| {
+                Command::new(dd)
+                    .args(["--debug-info", "--recurse-depth=1"])
+                    .arg(&dsym_dwarf)
+                    .output()
+                    .with_context(|| format!("running {} --debug-info", dd.display()))
+            });
+            let h_stats = s.spawn(|| {
+                Command::new(dd)
+                    .arg("--statistics")
+                    .arg(&dsym_dwarf)
+                    .output()
+                    .with_context(|| format!("running {} --statistics", dd.display()))
+            });
+            (h_cu.join().expect("dwarfdump --debug-info thread panicked"), h_stats.join().expect("dwarfdump --statistics thread panicked"))
+        });
+        let cu_out = cu_res?;
         if !cu_out.status.success() {
             errors.push(format!(
                 "llvm-dwarfdump --debug-info failed: {}",
@@ -581,11 +676,7 @@ fn cmd_verify(
             compile_units = parse_compile_unit_names(&String::from_utf8_lossy(&cu_out.stdout));
         }
 
-        let stats_out = Command::new(dd)
-            .arg("--statistics")
-            .arg(&dsym_dwarf)
-            .output()
-            .with_context(|| format!("running {} --statistics", dd.display()))?;
+        let stats_out = stats_res?;
         if stats_out.status.success() {
             let txt = String::from_utf8_lossy(&stats_out.stdout);
             stats_ok = txt.contains("version") || txt.contains("source functions") || txt.contains("inlined functions");
@@ -642,11 +733,15 @@ fn cmd_verify(
     let nm_tool = find_llvm_nm();
 
     for bin in &scan_binaries {
-        if let Ok((_, dylibs, syms)) = inspect_macho_native(bin) {
-            all_dylibs.extend(dylibs);
-            all_symbols.extend(syms);
-        }
-        if !ban_symbol.is_empty() {
+        if ban_symbol.is_empty() {
+            if let Ok((_, dylibs)) = inspect_macho_headers_native(bin) {
+                all_dylibs.extend(dylibs);
+            }
+        } else {
+            if let Ok((_, dylibs, syms)) = inspect_macho_native(bin) {
+                all_dylibs.extend(dylibs);
+                all_symbols.extend(syms);
+            }
             if let Some(nm) = &nm_tool {
                 if let Ok(out) = Command::new(nm).arg(bin).output() {
                     if out.status.success() {

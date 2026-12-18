@@ -712,6 +712,123 @@ host:
             )
             print("MultiSDKApp installed & executed cleanly on x86sim with all 5 SDK integrations passing!", flush=True)
 
+            print("== 7. Verifying Issue #65 (x86sim spawn UID 501 / POSIX 0000 / --uid 0 / EventKit TCC)", flush=True)
+            probe_src = scratch / "issue65_probe.m"
+            probe_bin = scratch / "issue65_probe"
+            write_text(
+                probe_src,
+                """#import <Foundation/Foundation.h>
+#import <EventKit/EventKit.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+
+int main(void) {
+    @autoreleasepool {
+        uid_t uid = getuid();
+        uid_t euid = geteuid();
+        const char *xpc = getenv("XPC_SERVICE_NAME");
+        printf("ISSUE65_UID=%u EUID=%u XPC=%s\\n", (unsigned)uid, (unsigned)euid, xpc ? xpc : "(null)");
+
+        char path[128];
+        snprintf(path, sizeof(path), "/tmp/issue65-perm-%d.tmp", (int)getpid());
+        int wfd = open(path, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+        if (wfd >= 0) {
+            (void)write(wfd, "secret", 6);
+            close(wfd);
+        }
+        int cm_rc = chmod(path, 0000);
+        errno = 0;
+        int rfd = open(path, O_RDONLY);
+        int open_err = (rfd < 0) ? errno : 0;
+        if (rfd >= 0) close(rfd);
+        errno = 0;
+        int acc_rc = access(path, R_OK);
+        int acc_err = (acc_rc < 0) ? errno : 0;
+        (void)chmod(path, 0600);
+        (void)unlink(path);
+        printf("ISSUE65_PERM CHMOD_RC=%d OPEN_RC=%d OPEN_ERRNO=%d ACCESS_RC=%d ACCESS_ERRNO=%d\\n",
+               cm_rc, rfd, open_err, acc_rc, acc_err);
+
+        EKAuthorizationStatus ek = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
+        int tcc_pf = -999;
+        void *h = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_NOW);
+        if (h) {
+            int (*pf)(CFStringRef, CFDictionaryRef) = (int (*)(CFStringRef, CFDictionaryRef))dlsym(h, "TCCAccessPreflight");
+            if (pf) {
+                tcc_pf = pf(CFSTR("kTCCServiceCalendar"), NULL);
+            }
+        }
+        uint32_t cs_flags = 0;
+        errno = 0;
+        int cs_rc = csops(getpid(), 0 /* CS_OPS_STATUS */, &cs_flags, sizeof(cs_flags));
+        int cs_err = (cs_rc < 0) ? errno : 0;
+        NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"(nil)";
+        printf("ISSUE65_TCC EK_STATUS=%ld TCC_PREFLIGHT=%d CS_RC=%d CS_ERR=%d CS_FLAGS=0x%x BID=%s\\n",
+               (long)ek, tcc_pf, cs_rc, cs_err, cs_flags, bid.UTF8String);
+        fflush(stdout);
+    }
+    return 0;
+}
+""",
+            )
+            run([
+                clang,
+                "-target", "arm64-apple-ios17.0-simulator",
+                "-isysroot", str(sdkroot),
+                "-resource-dir", str(clang_res),
+                "-fobjc-arc",
+                "-fuse-ld=lld",
+                f"--ld-path={ld64}",
+                "-framework", "Foundation",
+                "-framework", "CoreFoundation",
+                "-framework", "EventKit",
+                str(probe_src),
+                "-o", str(probe_bin),
+            ])
+            # 7a: default `x86sim spawn` runs as UID/EUID 501 with POSIX 0000 enforcement & scrubbed XPC_SERVICE_NAME
+            spawn_def = subprocess.run(
+                sim_base + ["spawn", "--timeout", "60", str(probe_bin)],
+                text=True,
+                capture_output=True,
+                timeout=90,
+            )
+            print(spawn_def.stdout, flush=True)
+            if spawn_def.stderr:
+                print(spawn_def.stderr, file=sys.stderr, flush=True)
+            assert spawn_def.returncode == 0, f"x86sim spawn (default) failed (rc={spawn_def.returncode})"
+            assert "ISSUE65_UID=501 EUID=501 XPC=0" in spawn_def.stdout, (
+                f"Expected default UID/EUID 501 and scrubbed XPC_SERVICE_NAME=0, got:\n{spawn_def.stdout}"
+            )
+            assert "ISSUE65_PERM CHMOD_RC=0 OPEN_RC=-1 OPEN_ERRNO=13 ACCESS_RC=-1 ACCESS_ERRNO=13" in spawn_def.stdout, (
+                f"Expected chmod 0000 EACCES (13) on open & access, got:\n{spawn_def.stdout}"
+            )
+            assert "EK_STATUS=0 " in spawn_def.stdout, (
+                f"Expected EKAuthorizationStatusNotDetermined (0) for fresh binary (darwinkit#65B), got:\n{spawn_def.stdout}"
+            )
+
+            # 7b: explicit `--uid 0` override preserves root UID/EUID 0
+            spawn_root = subprocess.run(
+                sim_base + ["spawn", "--uid", "0", "--timeout", "60", str(probe_bin)],
+                text=True,
+                capture_output=True,
+                timeout=90,
+            )
+            print(spawn_root.stdout, flush=True)
+            if spawn_root.stderr:
+                print(spawn_root.stderr, file=sys.stderr, flush=True)
+            assert spawn_root.returncode == 0, f"x86sim spawn --uid 0 failed (rc={spawn_root.returncode})"
+            assert "ISSUE65_UID=0 EUID=0 XPC=0" in spawn_root.stdout, (
+                f"Expected --uid 0 override to report UID/EUID 0, got:\n{spawn_root.stdout}"
+            )
+            print("Issue #65 verified cleanly on live booted x86sim (UID 501, chmod 0000 EACCES, --uid 0, EventKit NotDetermined)!", flush=True)
+
     print("MULTI-SDK E2E QUALIFICATION PASSED 100%", flush=True)
     return 0
 

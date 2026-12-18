@@ -244,8 +244,21 @@ public struct OriginalHostCompiler: Sendable {
         // Only promote LC_LINKER_OPTION autolink frameworks to explicit CLI -framework flags when
         // a linkable .tbd/binary exists in the linker's search paths (#55); header-only or internal
         // frameworks stay as LC_LINKER_OPTION so ld64.lld handles them non-fatally (matching ld64).
+        let candidateFrameworkDirs = resolvableFrameworkSearchDirs(sdkRoot: sdkRoot, searchDirs: allSearchDirs)
+        var resolvableCache: [String: Bool] = [:]
         for fwName in request.frameworks.flatMap(\.autolinkFrameworks) {
-            guard isResolvableLinkFramework(fwName, sdkRoot: sdkRoot, searchDirs: allSearchDirs) else {
+            if seenLinkedFrameworks.contains(fwName) {
+                continue
+            }
+            let resolvable: Bool
+            if let cached = resolvableCache[fwName] {
+                resolvable = cached
+            } else {
+                let found = isResolvableLinkFramework(fwName, candidateDirs: candidateFrameworkDirs)
+                resolvableCache[fwName] = found
+                resolvable = found
+            }
+            guard resolvable else {
                 continue
             }
             if seenLinkedFrameworks.insert(fwName).inserted {
@@ -360,29 +373,40 @@ public struct OriginalHostCompiler: Sendable {
         return dirs
     }
 
-    /// Returns true if `<name>.framework` has a linkable `.tbd` or Mach-O binary in the linker's
-    /// framework search paths (SDK `System/Library/Frameworks`, `System/Library/SubFrameworks`,
-    /// `Library/Frameworks`, and explicit `-F` directories). When `sdkRoot/System/Library/Frameworks`
-    /// is not present on disk (e.g. synthetic unit-test paths), returns `true` to stay permissive.
-    private static func isResolvableLinkFramework(
-        _ name: String,
+    /// Precomputes the candidate framework directories for `isResolvableLinkFramework`; returns `nil`
+    /// when `sdkRoot/System/Library/Frameworks` is absent (synthetic unit-test paths stay permissive).
+    private static func resolvableFrameworkSearchDirs(
         sdkRoot: String,
         searchDirs: Set<String>
-    ) -> Bool {
+    ) -> [URL]? {
         let sdkURL = URL(fileURLWithPath: sdkRoot)
         let sdkFrameworks = sdkURL.appendingPathComponent("System/Library/Frameworks")
         guard sdkFrameworks.dirExists else {
-            return true
+            return nil
         }
-        let fm = FileManager.default
         var candidateDirs: [URL] = [
             sdkFrameworks,
             sdkURL.appendingPathComponent("System/Library/SubFrameworks"),
             sdkURL.appendingPathComponent("Library/Frameworks"),
         ]
-        for dir in searchDirs {
+        for dir in searchDirs.sorted() {
             candidateDirs.append(URL(fileURLWithPath: dir))
         }
+        return candidateDirs
+    }
+
+    /// Returns true if `<name>.framework` has a linkable `.tbd` or Mach-O binary in the linker's
+    /// framework search paths (SDK `System/Library/Frameworks`, `System/Library/SubFrameworks`,
+    /// `Library/Frameworks`, and explicit `-F` directories). When `candidateDirs` is `nil`
+    /// (e.g. synthetic unit-test paths), returns `true` to stay permissive.
+    private static func isResolvableLinkFramework(
+        _ name: String,
+        candidateDirs: [URL]?
+    ) -> Bool {
+        guard let candidateDirs else {
+            return true
+        }
+        let fm = FileManager.default
         for dir in candidateDirs {
             let fwDir = dir.appendingPathComponent("\(name).framework")
             let candidates = [
@@ -420,18 +444,19 @@ public struct OriginalHostCompiler: Sendable {
             return try await linkWithDebugObjects(request, sdkRoot: sdkRoot, directory: directory)
         }
 
-        var objcObjects: [URL] = []
         if !request.objcSources.isEmpty && !request.swiftSources.isEmpty {
             let objDir = try TemporaryDirectory(name: "xtool-mixed-host-objs")
             return try await compileAndLinkMixedHost(request, sdkRoot: sdkRoot, directory: objDir.url, emitDebugInfo: request.configuration != .release)
         }
         if !request.objcSources.isEmpty {
             let objDir = try TemporaryDirectory(name: "xtool-objc-objs")
-            for (idx, src) in request.objcSources.enumerated() {
-                let objURL = objDir.url.appendingPathComponent("host-\(idx).o")
-                try await compileObjCSource(src, to: objURL, request: request, sdkRoot: sdkRoot)
-                objcObjects.append(objURL)
-            }
+            let objcObjects = try await compileObjCSources(
+                request.objcSources,
+                in: objDir.url,
+                prefix: "host",
+                request: request,
+                sdkRoot: sdkRoot
+            )
             return try await linkHost(request: request, sdkRoot: sdkRoot, objcObjects: objcObjects)
         }
 
@@ -597,8 +622,21 @@ public struct OriginalHostCompiler: Sendable {
                 args += ["-framework", fwName]
             }
         }
+        let candidateFrameworkDirs = resolvableFrameworkSearchDirs(sdkRoot: sdkRoot, searchDirs: allSearchDirs)
+        var resolvableCache: [String: Bool] = [:]
         for fwName in request.frameworks.flatMap(\.autolinkFrameworks) {
-            guard isResolvableLinkFramework(fwName, sdkRoot: sdkRoot, searchDirs: allSearchDirs) else {
+            if seenLinkedFrameworks.contains(fwName) {
+                continue
+            }
+            let resolvable: Bool
+            if let cached = resolvableCache[fwName] {
+                resolvable = cached
+            } else {
+                let found = isResolvableLinkFramework(fwName, candidateDirs: candidateFrameworkDirs)
+                resolvableCache[fwName] = found
+                resolvable = found
+            }
+            guard resolvable else {
                 continue
             }
             if seenLinkedFrameworks.insert(fwName).inserted {
@@ -652,17 +690,15 @@ public struct OriginalHostCompiler: Sendable {
         ).checkSuccess()
 
         var objects = [swiftObject]
-        for (index, source) in request.objcSources.enumerated() {
-            let object = directory.appendingPathComponent("host-objc-\(index).o")
-            try await compileObjCSource(
-                source,
-                to: object,
-                request: request,
-                sdkRoot: sdkRoot,
-                generatedHeaderDir: generatedHeader?.deletingLastPathComponent()
-            )
-            objects.append(object)
-        }
+        let compiledObjC = try await compileObjCSources(
+            request.objcSources,
+            in: directory,
+            prefix: "host-objc",
+            request: request,
+            sdkRoot: sdkRoot,
+            generatedHeaderDir: generatedHeader?.deletingLastPathComponent()
+        )
+        objects.append(contentsOf: compiledObjC)
         let linkArgs = Self.buildSwiftLinkObjectsArguments(for: request, sdkRoot: sdkRoot, objects: objects)
         try await Subprocess.run(
             .path(swiftc),
@@ -678,12 +714,13 @@ public struct OriginalHostCompiler: Sendable {
         let ltoDir = directory.appendingPathComponent("lto-objects", isDirectory: true)
         try FileManager.default.createDirectory(at: ltoDir, withIntermediateDirectories: true)
         if request.swiftSources.isEmpty {
-            var objcObjects: [URL] = []
-            for (index, source) in request.objcSources.enumerated() {
-                let object = directory.appendingPathComponent("host-objc-\(index).o")
-                try await compileObjCSource(source, to: object, request: request, sdkRoot: sdkRoot)
-                objcObjects.append(object)
-            }
+            let objcObjects = try await compileObjCSources(
+                request.objcSources,
+                in: directory,
+                prefix: "host-objc",
+                request: request,
+                sdkRoot: sdkRoot
+            )
             return try await linkHost(request: request, sdkRoot: sdkRoot, objcObjects: objcObjects)
         }
         return try await compileAndLinkMixedHost(request, sdkRoot: sdkRoot, directory: directory, emitDebugInfo: true)
@@ -765,14 +802,83 @@ public struct OriginalHostCompiler: Sendable {
         return args
     }
 
+    /// Compiles multiple Objective-C sources concurrently (bounded by CPU count, max 8) while
+    /// preserving deterministic object ordering by source index.
+    private func compileObjCSources(
+        _ sources: [URL],
+        in directory: URL,
+        prefix: String,
+        request: Request,
+        sdkRoot: String,
+        generatedHeaderDir: URL? = nil
+    ) async throws -> [URL] {
+        guard !sources.isEmpty else { return [] }
+        let clangPath = try await BuildSettings.clangURL()
+        if sources.count == 1 {
+            let objURL = directory.appendingPathComponent("\(prefix)-0.o")
+            try await compileObjCSource(
+                sources[0],
+                to: objURL,
+                clangPath: clangPath,
+                request: request,
+                sdkRoot: sdkRoot,
+                generatedHeaderDir: generatedHeaderDir
+            )
+            return [objURL]
+        }
+        let maxJobs = max(1, min(ProcessInfo.processInfo.activeProcessorCount, 8))
+        var ordered = Array<URL?>(repeating: nil, count: sources.count)
+        try await withThrowingTaskGroup(of: (Int, URL).self) { group in
+            var nextIdx = 0
+            for _ in 0..<min(maxJobs, sources.count) {
+                let idx = nextIdx
+                let src = sources[idx]
+                let objURL = directory.appendingPathComponent("\(prefix)-\(idx).o")
+                nextIdx += 1
+                group.addTask {
+                    try await self.compileObjCSource(
+                        src,
+                        to: objURL,
+                        clangPath: clangPath,
+                        request: request,
+                        sdkRoot: sdkRoot,
+                        generatedHeaderDir: generatedHeaderDir
+                    )
+                    return (idx, objURL)
+                }
+            }
+            for try await (idx, objURL) in group {
+                ordered[idx] = objURL
+                if nextIdx < sources.count {
+                    let cur = nextIdx
+                    let src = sources[cur]
+                    let nextObjURL = directory.appendingPathComponent("\(prefix)-\(cur).o")
+                    nextIdx += 1
+                    group.addTask {
+                        try await self.compileObjCSource(
+                            src,
+                            to: nextObjURL,
+                            clangPath: clangPath,
+                            request: request,
+                            sdkRoot: sdkRoot,
+                            generatedHeaderDir: generatedHeaderDir
+                        )
+                        return (cur, nextObjURL)
+                    }
+                }
+            }
+        }
+        return ordered.compactMap { $0 }
+    }
+
     private func compileObjCSource(
         _ source: URL,
         to objectURL: URL,
+        clangPath: FilePath,
         request: Request,
         sdkRoot: String,
         generatedHeaderDir: URL? = nil
     ) async throws {
-        let clangPath = try await BuildSettings.clangURL()
         let args = Self.buildObjCCompileArguments(
             for: source,
             to: objectURL,

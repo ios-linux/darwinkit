@@ -1092,6 +1092,7 @@ static Handler timebase_handler(const std::string &n) {
 // domain is uid 0, and a non-root launchd refused to bootstrap any job. X86SIM_A64_AX_EUID overrides (0: as before).
 static u64 g_ax_lo, g_ax_hi;
 static bool g_nonroot_euid = false;
+static u64 g_spawn_uid = 0;
 void ax_euid_prepare(const std::string &cache, const std::string &exe) {
     cache_exports(cache, "/usr/lib/libAccessibility.dylib", nullptr, &g_ax_lo, &g_ax_hi);
     const size_t slash = exe.rfind('/');
@@ -1099,6 +1100,11 @@ void ax_euid_prepare(const std::string &cache, const std::string &exe) {
     // fileproviderd denies all IPCs when geteuid() == 0 ("Running as euid 0. We will keep running, but deny all IPCs."),
     // which breaks PHPicker item transfer (Cocoa 4099 / 0-byte reads) and FileProvider domains under Darling.
     g_nonroot_euid = strcmp(base, "fileproviderd") == 0;
+    // darwinkit#65: `x86sim spawn` sets X86SIM_SPAWN_UID=501 (overridable via --uid 0) so user-spawned binaries
+    // observe non-root getuid()/geteuid() matching macOS `xcrun simctl spawn`.
+    if (const char *su = getenv("X86SIM_SPAWN_UID"); su && *su) {
+        g_spawn_uid = strtoull(su, nullptr, 10);
+    }
 }
 static void h_geteuid(GuestThread &t, u32) {
     static const u64 ax = [] { const char *e = getenv("X86SIM_A64_AX_EUID"); return e ? strtoull(e, nullptr, 10) : 501ull; }();
@@ -1106,7 +1112,14 @@ static void h_geteuid(GuestThread &t, u32) {
     const u64 lr = t.x(30);
     if (ax && lr >= g_ax_lo && lr < g_ax_hi) { t.set_x(0, ax); return; }
     const u64 real = dgeteuid ? (u64)dgeteuid() : 0;
+    if (g_spawn_uid && real == 0) { t.set_x(0, g_spawn_uid); return; }
     if (ax && g_nonroot_euid && real == 0) { t.set_x(0, ax); return; }
+    t.set_x(0, real);
+}
+static void h_getuid(GuestThread &t, u32) {
+    static auto *dgetuid = (uid_t (*)())dsym("getuid");
+    const u64 real = dgetuid ? (u64)dgetuid() : 0;
+    if (g_spawn_uid && real == 0) { t.set_x(0, g_spawn_uid); return; }
     t.set_x(0, real);
 }
 
@@ -1445,7 +1458,7 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
     if (Handler h = timebase_handler(n)) return h;  // (the *_kernel variants with their renamed native)
     if (ren != renamed.end()) return h_generic;
     static const std::map<std::string, Handler> special = {
-        {"____chkstk_darwin", h_noop}, {"_thread_chkstk_darwin", h_noop}, {"_geteuid", h_geteuid},
+        {"____chkstk_darwin", h_noop}, {"_thread_chkstk_darwin", h_noop}, {"_geteuid", h_geteuid}, {"_getuid", h_getuid},
         {"___mac_syscall", h_mac_syscall}, {"___sandbox_ms", h_mac_syscall},
         {"_task_info", h_task_info},
         {"_task_for_pid", h_task_for_pid}, {"_task_read_for_pid", h_task_for_pid}, {"_task_inspect_for_pid", h_task_for_pid},

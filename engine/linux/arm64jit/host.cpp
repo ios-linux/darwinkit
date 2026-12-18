@@ -199,41 +199,40 @@ static thread_local int tl_open_fd = -1;
 // and still finds the file. The libsystem stub dylibs are answered before this (stub_fd_for_path).
 // X86SIM_A64_DYLD_HIDE_CACHED=0 shows those files to dyld_sim again.
 static std::string g_sim_root;
-static std::unordered_set<std::string> g_cached_paths;
+// Dual-seed 128-bit FNV-1a hash of each shared-cache image path, stored in a flat sorted vector (~56 KB total,
+// 1 allocation, zero per-image pread syscalls or std::string heap nodes across ~45 resident guest processes).
+static std::vector<std::pair<u64, u64>> g_cached_path_hashes;
+static std::pair<u64, u64> hash_cached_path(const char *s) {
+    u64 h1 = 14695981039346656037ull;
+    u64 h2 = 0x9e3779b97f4a7c15ull;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h1 = (h1 ^ *p) * 1099511628211ull;
+        h2 = (h2 ^ ((u64)*p + 0x517cc1b727220a95ull)) * 0x100000001b3ull;
+        h2 ^= h2 >> 29;
+    }
+    return {h1, h2};
+}
 static void load_cached_paths(const std::string &cache, const std::string &root) {
     if (const char *e = getenv("X86SIM_A64_DYLD_HIDE_CACHED"); e && atoi(e) == 0) return;
-    int fd = d_open(cache.c_str(), O_RDONLY);
-    if (fd < 0) return;
-    uint8_t h[0x200];
-    if (pread(fd, h, sizeof h, 0) == (ssize_t)sizeof h) {
-        uint32_t io, ic;  // dyld_cache_header.imagesOffset / imagesCount (0x1c0 / 0x1c4)
-        memcpy(&io, h + 0x1c0, 4);
-        memcpy(&ic, h + 0x1c4, 4);
-        if (io && ic && ic < 20000) {
-            std::vector<uint8_t> raw((size_t)ic * 32);
-            if (pread(fd, raw.data(), raw.size(), io) == (ssize_t)raw.size()) {
-                g_cached_paths.reserve(ic);
-                for (uint32_t i = 0; i < ic; i++) {
-                    uint32_t po;  // dyld_cache_image_info.pathFileOffset
-                    memcpy(&po, raw.data() + (size_t)i * 32 + 24, 4);
-                    char p[512];
-                    ssize_t n = pread(fd, p, sizeof p - 1, po);
-                    if (n <= 0) continue;
-                    p[n] = 0;
-                    g_cached_paths.emplace(p);
-                }
-            }
-        }
+    g_cached_path_hashes.clear();
+    g_cached_path_hashes.reserve(4096);
+    cache_iter_image_paths(cache, [](const char *p, void *ctx) {
+        auto *v = static_cast<std::vector<std::pair<u64, u64>> *>(ctx);
+        v->push_back(hash_cached_path(p));
+    }, &g_cached_path_hashes);
+    if (!g_cached_path_hashes.empty()) {
+        std::sort(g_cached_path_hashes.begin(), g_cached_path_hashes.end());
+        g_cached_path_hashes.erase(std::unique(g_cached_path_hashes.begin(), g_cached_path_hashes.end()), g_cached_path_hashes.end());
+        g_cached_path_hashes.shrink_to_fit();
+        g_sim_root = root;
     }
-    close(fd);
-    if (!g_cached_paths.empty()) g_sim_root = root;
 }
 // path names a shared-cache image under the runtime root (the cache's own copy is used, not this file)
 static bool dyld_hides(const char *path) {
     if (g_sim_root.empty() || strncmp(path, g_sim_root.c_str(), g_sim_root.size()) != 0) return false;
     const char *rel = path + g_sim_root.size();
     while (rel[0] == '/' && rel[1] == '/') rel++;
-    return *rel == '/' && g_cached_paths.count(rel);
+    return *rel == '/' && std::binary_search(g_cached_path_hashes.begin(), g_cached_path_hashes.end(), hash_cached_path(rel));
 }
 static void set_guest_errno(int e) {
     static auto *derr = (int *(*)())dsym("__error");
@@ -595,19 +594,7 @@ static struct sigaction g_old_segv, g_old_bus;
 static u64 g_const_lo[8], g_const_hi[8];
 static int g_nconst;
 static void read_const_mappings(const std::string &cache) {
-    static const char *suffixes[] = {"", ".01", ".02", ".03", ".04", ".05"};
-    for (const char *sfx : suffixes) {
-        int fd = d_open((cache + sfx).c_str(), O_RDONLY);
-        if (fd < 0) break;
-        uint8_t h[0x400]; uint32_t off = 0, cnt = 0;
-        if (pread(fd, h, sizeof h, 0) == (ssize_t)sizeof h) { memcpy(&off, h + 0x138, 4); memcpy(&cnt, h + 0x13c, 4); }
-        for (uint32_t i = 0; i < cnt && i < 16 && g_nconst < 8; i++) {
-            u64 m[7];
-            if (pread(fd, m, sizeof m, off + 56 * i) != (ssize_t)sizeof m) break;
-            if (m[5] & 4) { g_const_lo[g_nconst] = m[0]; g_const_hi[g_nconst++] = m[0] + m[1]; }
-        }
-        close(fd);
-    }
+    g_nconst = cache_read_const_mappings(cache, g_const_lo, g_const_hi, 8);
 }
 static bool in_const_data(u64 a) {
     for (int i = 0; i < g_nconst; i++) if (a >= g_const_lo[i] && a < g_const_hi[i]) return true;
@@ -1449,20 +1436,27 @@ static void cow_diff_once() {
 // processes at home). An idle process drops it (same as ClearFastDispatchTable: empty = zero bytes; entries are read
 // as one 16-byte access in shared mode, so a reader sees the entry or a miss). Under the shared emitter lock, which
 // GetBlock's fill holds. The next wakeup refills what it runs. X86SIM_A64_FDTRIM=0: off.
-static void fastdispatch_trim_locked(void *) {
+static void fastdispatch_trim_locked(void *arg) {
+    const auto *ranges = static_cast<const std::vector<std::pair<u64, u64>> *>(arg);
+    for (const auto &[a, b] : *ranges) {
+        madvise((void *)a, b - a, MADV_DONTNEED);
+    }
+}
+static void fastdispatch_trim() {
+    static const bool on = !(getenv("X86SIM_A64_FDTRIM") && atoi(getenv("X86SIM_A64_FDTRIM")) == 0);
+    if (!on) return;
+    // Scan /proc/self/maps outside the shared JIT emitter lock so file I/O never stalls active JIT threads.
+    std::vector<std::pair<u64, u64>> ranges;
     if (FILE *f = fopen("/proc/self/maps", "r")) {
         char l[512];
         while (fgets(l, sizeof l, f)) {
             unsigned long a, b;
             if (!strstr(l, "[anon:a64:fastdispatch]") || sscanf(l, "%lx-%lx", &a, &b) != 2) continue;
-            madvise((void *)a, b - a, MADV_DONTNEED);
+            ranges.emplace_back(a, b);
         }
         fclose(f);
     }
-}
-static void fastdispatch_trim() {
-    static const bool on = !(getenv("X86SIM_A64_FDTRIM") && atoi(getenv("X86SIM_A64_FDTRIM")) == 0);
-    if (on) with_shared_code_lock(fastdispatch_trim_locked, nullptr);
+    if (!ranges.empty()) with_shared_code_lock(fastdispatch_trim_locked, &ranges);
 }
 static void start_file_trim() {
     if (const char *c = getenv("X86SIM_A64_COWDIFF"); c && atoi(c) > 0) {
@@ -1504,12 +1498,19 @@ static void start_file_trim() {
         const double cooldown_ms = (ce && *ce ? atoi(ce) : 30) * 1e3;
         const char *fe = getenv("X86SIM_A64_FDTRIM");
         const int fd_secs = fe && *fe ? atoi(fe) : (secs < 45 ? 45 : secs);
+        const int cap_window = fd_secs > 0 ? std::min(secs, fd_secs) : secs;
+        const int max_idle_tick = (te && *te) ? tick : std::max(tick, std::min(12, cap_window));
+        int cur_tick = tick;
         double c0 = cpu(), w0 = now(), fc0 = c0, fw0 = w0, last_trim = 0, last_active = 0;
         for (;;) {
-            sleep(tick);
-            const double c1 = cpu(), w1 = now(), busy = pct(c1 - c0, w1 - w0);
+            sleep(cur_tick);
+            const double c1 = cpu(), w1 = now(), dcpu = c1 - c0, busy = pct(dcpu, w1 - w0);
             c0 = c1; w0 = w1;
-            if (busy >= 5.0) last_active = w1;
+            const bool burst = busy >= 5.0 || dcpu >= 150.0;
+            if (burst) {
+                last_active = w1;
+                cur_tick = tick;
+            }
             if (fd_secs > 0 && w1 - fw0 >= fd_secs * 1e3 - 100) {
                 if (pct(c1 - fc0, w1 - fw0) < 3.0 && (last_active == 0 || w1 - last_active >= cooldown_ms))
                     fastdispatch_trim();
@@ -1529,9 +1530,17 @@ static void start_file_trim() {
             // still runs fault back in from the page cache: minor faults).
             const bool busy_settled = settle_kb > 0 && busy >= 25.0 && grew < 1024 && r - base >= 2 * settle_kb &&
                                       w1 - last_trim >= 60e3;
-            const bool quiet_ready = busy < 3.0 && (last_active == 0 || cooldown_ms <= 0 || w1 - last_active >= cooldown_ms);
-            if (!quiet_ready && !settled && !busy_settled) continue;
-            if (r < 0 || r - base < 2048) continue;
+            const bool quiet_ready = busy < 3.0 && !burst && (last_active == 0 || cooldown_ms <= 0 || w1 - last_active >= cooldown_ms);
+            if (!quiet_ready && !settled && !busy_settled) {
+                cur_tick = tick;
+                continue;
+            }
+            if (r < 0 || r - base < 2048) {
+                if (busy < 1.0 && !burst && grew < 1024) cur_tick = std::min(cur_tick * 2, max_idle_tick);
+                else cur_tick = tick;
+                continue;
+            }
+            cur_tick = tick;
             timespec t0, t1;
             clock_gettime(CLOCK_MONOTONIC, &t0);
             file_trim_once();
@@ -1748,20 +1757,25 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     genv.push_back(nullptr);
 
     // Stub dylibs for the host libraries, from the cache placeholders' export tries.
+    // Reuse one CacheSession across all startup cache reads so the multi-GB subcache files are
+    // opened, mmapped, and unmapped once per process instead of ~24 times.
     std::string cache = cache_dir + "/dyld_sim_shared_cache_arm64";
-    for (const char *lib : {"kernel", "platform", "pthread"}) {
-        std::string path = std::string("/usr/lib/system/libsystem_") + lib + ".dylib";
-        build_stub_dylib(path, cache_exports(cache, path));
+    {
+        CacheSession cache_session(cache);
+        for (const char *lib : {"kernel", "platform", "pthread"}) {
+            std::string path = std::string("/usr/lib/system/libsystem_") + lib + ".dylib";
+            build_stub_dylib(path, cache_exports(cache, path));
+        }
+        native_malloc_prepare(cache);
+        native_objc_prepare(cache);
+        astc_prepare(cache);  // Speed 31: libate's ASTC decode entry (astc.cpp)
+        lzfse_prepare(cache);  // Speed 32: libcompression's LZFSE buffer decode entries (lzfse.cpp)
+        dyldapi_prepare(cache);  // native cached Mach-O segment/unwind/section lookup for libdyld.dylib (dyldapi.cpp)
+        ax_euid_prepare(cache, exe);  // libAccessibility, fileproviderd, & X86SIM_SPAWN_UID (handlers.cpp)
+        jitcache_prepare(cache, exe);
+        read_const_mappings(cache);
+        load_cached_paths(cache, root);  // Perf 1: on-disk copies of cache images hidden from dyld_sim
     }
-    native_malloc_prepare(cache);
-    native_objc_prepare(cache);
-    astc_prepare(cache);  // Speed 31: libate's ASTC decode entry (astc.cpp)
-    lzfse_prepare(cache);  // Speed 32: libcompression's LZFSE buffer decode entries (lzfse.cpp)
-    dyldapi_prepare(cache);  // native cached Mach-O segment/unwind/section lookup for libdyld.dylib (dyldapi.cpp)
-    ax_euid_prepare(cache, exe);  // libAccessibility & fileproviderd root check (handlers.cpp h_geteuid)
-    jitcache_prepare(cache, exe);
-    read_const_mappings(cache);
-    load_cached_paths(cache, root);  // Perf 1: on-disk copies of cache images hidden from dyld_sim
     double t_stubs = ms_since(g_t0);
 
     // Keep the cache's fixed range free for dyld_sim's MAP_FIXED mappings (RAM 13: and placed files up to 0x300000000).
@@ -1805,6 +1819,26 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     gsample_start(&t);
     install_fault_report();
     double t_setup = ms_since(g_t0);
+    // darwinkit#65: when `x86sim spawn` requests a non-root UID (default 501 for user binaries), drop Linux
+    // CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH before entering guest code so POSIX mode bits (e.g. chmod 0000 ->
+    // EACCES) are enforced identically to macOS `xcrun simctl spawn` while owner chmod/unlink still succeed.
+    if (const char *su = getenv("X86SIM_SPAWN_UID"); su && *su && strtoull(su, nullptr, 10) != 0) {
+        constexpr int kCapDacOverride = 1;
+        constexpr int kCapDacReadSearch = 2;
+        constexpr uint32_t kMask = (1u << kCapDacOverride) | (1u << kCapDacReadSearch);
+        (void)prctl(PR_CAPBSET_DROP, kCapDacOverride, 0, 0, 0);
+        (void)prctl(PR_CAPBSET_DROP, kCapDacReadSearch, 0, 0, 0);
+        struct CapHeader { uint32_t version; int pid; };
+        struct CapData { uint32_t effective; uint32_t permitted; uint32_t inheritable; };
+        CapHeader hdr{0x20080522u /* _LINUX_CAPABILITY_VERSION_3 */, 0};
+        CapData data[2]{};
+        if (syscall(SYS_capget, &hdr, data) == 0) {
+            data[0].effective &= ~kMask;
+            data[0].permitted &= ~kMask;
+            data[0].inheritable &= ~kMask;
+            (void)syscall(SYS_capset, &hdr, data);
+        }
+    }
     svc_bench(t);
     u64 glue = 0;
     u64 args[9] = {(u64)argc, gargv, genvp, gapple, main_exe.mh, dyld.mh, dyld.slide, helpers, (u64)&glue};

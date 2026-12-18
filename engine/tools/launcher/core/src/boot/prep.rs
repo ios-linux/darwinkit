@@ -346,36 +346,46 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
     if mtime(&rpc).zip(mtime(&ds)).is_some_and(|(r, d)| r > d) {
         warn!("prefix heal: {} is older than its RPC table: rebuild it (ninja -C {} darlingserver)", ds.display(), b.display());
     }
+    let same_meta = |a: &Path, b: &Path| -> bool {
+        let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
+        ma.len() == mb.len() && ma.modified().ok().zip(mb.modified().ok()).is_some_and(|(ta, tb)| ta == tb)
+    };
     let mut kern_new = None;
     for (src, dst) in PIECES {
         let (built, inst) = (b.join(src), lower.join(dst));
-        let Ok(mut bytes) = std::fs::read(&built) else {
-            warn!("prefix heal: no build output {src} (not built?)");
-            continue;
-        };
-        if dst.ends_with("libkqueue_sim.dylib") {
-            let Some(t) = sim_platform(bytes) else { continue };
-            bytes = t;
-        }
         let host = dst.starts_with("..");
-        if std::fs::read(&inst).ok().as_deref() != Some(&bytes[..]) {
-            let mut new = force || mtime(&inst).is_none_or(|i| mtime(&built).is_some_and(|m| m > i));
-            if host {
-                new = kern_new.unwrap_or(new);
+        let is_kqueue = dst.ends_with("libkqueue_sim.dylib");
+        // Fast-path on warm boots: if size + mtime match (and not force/libkqueue_sim retag),
+        // skip reading multi-MB Darling binaries from disk twice.
+        let need_lower = force || is_kqueue || !same_meta(&built, &inst);
+        if need_lower {
+            let Ok(mut bytes) = std::fs::read(&built) else {
+                warn!("prefix heal: no build output {src} (not built?)");
+                continue;
+            };
+            if is_kqueue {
+                let Some(t) = sim_platform(bytes) else { continue };
+                bytes = t;
             }
-            if dst.ends_with("libsystem_kernel.dylib") {
-                kern_new = Some(new);
-            }
-            if new {
-                if let Err(e) = install(&bytes, mtime(&built), &inst) {
-                    warn!("prefix heal: {}: {e:#}", inst.display());
+            if std::fs::read(&inst).ok().as_deref() != Some(&bytes[..]) {
+                let mut new = force || mtime(&inst).is_none_or(|i| mtime(&built).is_some_and(|m| m > i));
+                if host {
+                    new = kern_new.unwrap_or(new);
                 }
-            } else {
-                info!("prefix heal: kept the installed {} (newer than this checkout's build)", Path::new(dst).file_name().unwrap_or_default().to_string_lossy());
+                if dst.ends_with("libsystem_kernel.dylib") {
+                    kern_new = Some(new);
+                }
+                if new {
+                    if let Err(e) = install(&bytes, mtime(&built), &inst) {
+                        warn!("prefix heal: {}: {e:#}", inst.display());
+                    }
+                } else {
+                    info!("prefix heal: kept the installed {} (newer than this checkout's build)", Path::new(dst).file_name().unwrap_or_default().to_string_lossy());
+                }
             }
         }
         let p = prefix.join(dst);
-        if host || !p.is_file() {
+        if host || !p.is_file() || (!force && !is_kqueue && same_meta(&inst, &p)) {
             continue;
         }
         if let Ok(i) = std::fs::read(&inst) {
