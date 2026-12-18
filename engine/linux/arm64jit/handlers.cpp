@@ -1141,8 +1141,9 @@ void ax_euid_prepare(const std::string &cache, const std::string &exe) {
     g_nonroot_euid = strcmp(base, "fileproviderd") == 0;
     // darwinkit#65: `x86sim spawn` sets X86SIM_SPAWN_UID=501 (overridable via --uid 0) so user-spawned binaries
     // observe non-root getuid()/geteuid() matching macOS `xcrun simctl spawn`.
-    if (const char *su = getenv("X86SIM_SPAWN_UID"); su && *su) {
-        g_spawn_uid = strtoull(su, nullptr, 10);
+    uint32_t parsed_uid = 0;
+    if (parse_spawn_uid(getenv("X86SIM_SPAWN_UID"), parsed_uid)) {
+        g_spawn_uid = parsed_uid;
     }
 }
 static void h_geteuid(GuestThread &t, u32) {

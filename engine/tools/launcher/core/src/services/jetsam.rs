@@ -1022,6 +1022,7 @@ fn is_spawn_staged_app(exe: &str) -> bool {
 pub fn is_soft_background_cpu(exe: &str) -> bool {
     !exe.contains(".app/")
         && !exe.contains(".appex/")
+        && !is_spawn_staged_app(exe)
         && !is_background_cpu(exe)
         && !is_extraction_helper(exe)
         && !INTERACTIVE_CRITICAL.contains(&name_of(exe))
@@ -1220,14 +1221,24 @@ impl Jetsam {
                 rows.push(Row { dpid, lpid: p.lpid, exe: p.exe, start: p.start, key, sm, jm, idle });
             }
         }
+        // Issue #71: exempt all `x86sim spawn` staged host binaries (both `.app` bundles under
+        // `/tmp/x86sim-spawn-*`, `X86SIM_SPAWN_NO_BUNDLE=1` flat files, and `com.darwinkit.spawn.*`
+        // bundles) from app reclamation, daemon idle-exit, SIGSTOP pausing, and CPU deprioritization.
+        let mut spawn_keys: HashSet<Key> = HashSet::new();
+        for r in &rows {
+            if is_spawn_staged_app(&r.exe)
+                || (r.exe.contains(".app/") && self.bundle_id(&r.exe).is_some_and(|b| b.starts_with("com.darwinkit.spawn.")))
+            {
+                spawn_keys.insert(r.key);
+            }
+        }
         let mut app_rows: Vec<usize> = (0..rows.len())
             .filter(|&i| {
-                let exe = &rows[i].exe;
-                exe.contains(".app/")
-                    && !exe.contains(".appex/")
-                    && !has_any(exe, NEVER)
-                    && !is_spawn_staged_app(exe)
-                    && !self.bundle_id(exe).is_some_and(|b| b.starts_with("com.darwinkit.spawn."))
+                let r = &rows[i];
+                r.exe.contains(".app/")
+                    && !r.exe.contains(".appex/")
+                    && !has_any(&r.exe, NEVER)
+                    && !spawn_keys.contains(&r.key)
             })
             .collect();
         // issue #60: no app is reclaimed while a UI test's runner lives (Apple's simulator has no jetsam in a test)
@@ -1341,6 +1352,9 @@ impl Jetsam {
         let host_apps = app_rows.iter().any(|&i| !has_any(&rows[i].exe, UISVC));
         let keep_passkit = self.cfg.enable_passkit || fg_passkit;
         for r in &rows {
+            if spawn_keys.contains(&r.key) {
+                continue;
+            }
             if self.cfg.bg_cpu && !status && !testing {
                 if fg_app
                     && bg_app_keys.contains(&r.key)
@@ -2044,12 +2058,18 @@ mod tests {
             now: f64,
             procs: Procs,
             front: Front,
+            jmarks: Marks,
             idled: Vec<i64>,
+            deprioritized: Vec<i64>,
+            soft_deprioritized: Vec<(i64, i32)>,
+            paused: Vec<i64>,
         }
         impl World for SpawnWorld {
             fn now(&mut self) -> f64 { self.now }
             fn procs(&mut self) -> Procs { self.procs.clone() }
-            fn marks(&mut self, _: bool) -> Marks { Marks::new() }
+            fn marks(&mut self, jetsam: bool) -> Marks {
+                if jetsam { self.jmarks.clone() } else { Marks::new() }
+            }
             fn ask_front(&mut self, _: &[i64]) {}
             fn front_state(&mut self) -> Option<Front> { Some(self.front.clone()) }
             fn wait_front(&mut self, _: &[i64], _: &[(i64, String)]) -> Option<Front> { Some(self.front.clone()) }
@@ -2057,22 +2077,62 @@ mod tests {
             fn kill(&mut self, _: i64) -> bool { true }
             fn set_sched_idle(&mut self, lpid: i64) { self.idled.push(lpid); }
             fn restore_sched_other(&mut self, _: i64) {}
+            fn deprioritize(&mut self, lpid: i64) { self.deprioritized.push(lpid); }
+            fn deprioritize_nice(&mut self, lpid: i64, nice: i32) { self.soft_deprioritized.push((lpid, nice)); }
+            fn pause(&mut self, lpid: i64) -> bool { self.paused.push(lpid); true }
         }
+        // Create a real temp bundle outside `/tmp/x86sim-spawn-` to exercise the `com.darwinkit.spawn.*` plist fallback.
+        let tmp_dir = std::env::temp_dir().join(format!("x86sim-jetsam-spawn-test-{}", std::process::id()));
+        let custom_bundle = tmp_dir.join("CustomSpawn.app");
+        std::fs::create_dir_all(&custom_bundle).unwrap();
+        let plist_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.darwinkit.spawn.demo.1234</string></dict></plist>";
+        std::fs::write(custom_bundle.join("Info.plist"), plist_xml).unwrap();
+        let custom_exe = format!("{VIEW}{}/demo", custom_bundle.display());
+
+        let flat_exe = "/Volumes/SystemRoot/tmp/dev/data/tmp/x86sim-spawn-f00ba7-test.kexe";
+        assert!(!is_soft_background_cpu(flat_exe));
+
         let cfg = Config {
             knobs: KNOBS.into_iter().collect(),
             bg_cpu: true,
+            bg_pause: true,
+            soft_nice: 10,
+            daemons: true,
             ..Default::default()
         };
         let mut j = Jetsam::new(cfg, 0.0);
         let mut w = SpawnWorld {
             now: 100.0,
             procs: vec![
+                // 1) Bundled `x86sim spawn` test.kexe
                 (101, Proc {
                     lpid: 5101,
                     exe: "/Volumes/SystemRoot/tmp/dev/data/tmp/x86sim-spawn-a1b2c3.app/test.kexe".into(),
                     start: 10.0,
                     cpu: 42.0,
                 }),
+                // 2) Flat `X86SIM_SPAWN_NO_BUNDLE=1` binary with idle-exit jetsam mark
+                (103, Proc {
+                    lpid: 5103,
+                    exe: flat_exe.into(),
+                    start: 10.0,
+                    cpu: 1.0,
+                }),
+                // 3) Staged binary whose basename collides with PASSKIT_DAEMONS/BACKGROUND_CPU (`passd`)
+                (104, Proc {
+                    lpid: 5104,
+                    exe: "/Volumes/SystemRoot/tmp/dev/data/tmp/x86sim-spawn-d4e5f6.app/passd".into(),
+                    start: 10.0,
+                    cpu: 1.0,
+                }),
+                // 4) Custom path bundle matched by `CFBundleIdentifier = com.darwinkit.spawn.*`
+                (105, Proc {
+                    lpid: 5105,
+                    exe: custom_exe,
+                    start: 10.0,
+                    cpu: 1.0,
+                }),
+                // Foreground UIKit app (enables fg_app so bg_pause, soft_nice, and bg_app_idle all arm)
                 (102, Proc {
                     lpid: 5102,
                     exe: "/var/containers/Bundle/Application/X/Foreground.app/Foreground".into(),
@@ -2083,17 +2143,27 @@ mod tests {
             front: Front {
                 front: Some("com.apple.springboard".into()),
                 layout: Some(["com.apple.springboard".to_string()].into_iter().collect()),
-                pids: [(101, (0, 4, 0)), (102, (1, 4, 1))].into_iter().collect(),
+                pids: [(101, (0, 4, 0)), (102, (1, 4, 1)), (104, (0, 4, 0)), (105, (0, 4, 0))].into_iter().collect(),
                 dumps: HashMap::new(),
             },
+            jmarks: [(103, (15.0, vec![0, 3]))].into_iter().collect(),
             idled: vec![],
+            deprioritized: vec![],
+            soft_deprioritized: vec![],
+            paused: vec![],
         };
-        // Sweep across >600s (well past LAST/APP grace): spawned test.kexe must never be SIGKILLed or SCHED_IDLE-demoted.
+        let exempt_lpids = [5101i64, 5103, 5104, 5105];
         for t in [100.0, 200.0, 400.0, 700.0] {
             w.now = t;
             let killed = j.sweep(&mut w, false, false);
-            assert!(!killed.contains(&5101), "spawned test.kexe killed at t={t}: {killed:?}");
-            assert!(!w.idled.contains(&5101), "spawned test.kexe demoted to SCHED_IDLE at t={t}");
+            for pid in exempt_lpids {
+                assert!(!killed.contains(&pid), "spawned pid {pid} killed at t={t}: {killed:?}");
+                assert!(!w.idled.contains(&pid), "spawned pid {pid} SCHED_IDLE-demoted at t={t}");
+                assert!(!w.deprioritized.contains(&pid), "spawned pid {pid} deprioritized at t={t}");
+                assert!(!w.soft_deprioritized.iter().any(|&(p, _)| p == pid), "spawned pid {pid} soft-niced at t={t}");
+                assert!(!w.paused.contains(&pid), "spawned pid {pid} SIGSTOP-paused at t={t}");
+            }
         }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

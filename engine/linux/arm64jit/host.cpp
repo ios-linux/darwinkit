@@ -1857,20 +1857,13 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     //      explicitly requests root capabilities),
     // so POSIX mode bits (e.g. chmod 0000 files, chmod 0555 read-only directories) return EACCES identically to
     // real iOS Simulator UID 501 while owner chmod/unlink still succeed.
-    const char *su = getenv("X86SIM_SPAWN_UID");
-    bool explicit_root = false;
-    bool spawn_nonroot = false;
-    if (su && *su) {
-        char *end = nullptr;
-        const unsigned long long parsed_uid = strtoull(su, &end, 10);
-        if (end != su && *end == '\0') {
-            explicit_root = (parsed_uid == 0);
-            spawn_nonroot = (parsed_uid != 0);
-        }
-    }
-    const bool is_user_app = (exe.find("/Containers/Bundle/Application/") != std::string::npos
-                           || exe.find("/containers/Bundle/Application/") != std::string::npos)
-                          && exe.find(".app/") != std::string::npos;
+    uint32_t parsed_uid = 0;
+    const bool has_spawn_uid = parse_spawn_uid(getenv("X86SIM_SPAWN_UID"), parsed_uid);
+    const bool explicit_root = has_spawn_uid && parsed_uid == 0;
+    const bool spawn_nonroot = has_spawn_uid && parsed_uid != 0;
+    size_t app_root = exe.find("/Containers/Bundle/Application/");
+    if (app_root == std::string::npos) app_root = exe.find("/containers/Bundle/Application/");
+    const bool is_user_app = app_root != std::string::npos && exe.find(".app/", app_root) != std::string::npos;
     if (spawn_nonroot || (is_user_app && !explicit_root)) {
         constexpr int kCapDacOverride = 1;
         constexpr int kCapDacReadSearch = 2;
