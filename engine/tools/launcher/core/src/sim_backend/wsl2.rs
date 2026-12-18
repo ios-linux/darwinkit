@@ -449,6 +449,7 @@ where
         .any(|(k, v)| k.eq_ignore_ascii_case("A64_MTLVK_SOCKET") && !v.trim().is_empty())
 }
 
+#[cfg(test)]
 fn is_mtlvk_binary_cmdline(cmdline: &str) -> bool {
     let Some(argv0) = cmdline.split('\0').next() else {
         return false;
@@ -466,47 +467,24 @@ fn is_mtlvk_stdio_bridge_cmdline(cmdline: &str) -> bool {
 }
 
 /// Stops any `mtlvk stdio-bridge` or Linux `mtlvk` daemon listening on `HOST_GPU_GUEST_SOCK` and unlinks
-/// stale socket/pid/gpu/state files so CPU fallback never shows stale GPU metadata, a leftover
-/// Linux Lavapipe daemon never hijacks future GPU boots, and `darwinkit stop` frees 100% of VRAM.
+/// stale socket/pid/gpu/state files in a single `wsl.exe` invocation (eliminating 4 serial WSL spawns).
 fn teardown_host_gpu_bridge(distro: &str) {
     let pid_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid");
     let gpu_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu");
     let state_file = format!("{HOST_GPU_GUEST_SOCK}.state");
-    if let Ok((0, pid_out, _)) = run_wsl_capture(
-        &["-d", distro, "-u", "darwinkit", "--", "cat", &pid_file],
-        Duration::from_secs(5),
-    ) {
-        let pid = pid_out.trim();
-        if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) {
-            let cmd_path = format!("/proc/{pid}/cmdline");
-            // Read /proc/<pid>/cmdline safely without shell quoting (`cat` returns NUL-separated argv).
-            if let Ok((0, cmdline, _)) = run_wsl_capture(
-                &["-d", distro, "-u", "darwinkit", "--", "cat", &cmd_path],
-                Duration::from_secs(5),
-            ) {
-                if is_mtlvk_binary_cmdline(&cmdline) {
-                    let _ = run_wsl_capture(
-                        &["-d", distro, "-u", "darwinkit", "--", "kill", pid],
-                        Duration::from_secs(5),
-                    );
-                }
-            }
-        }
-    }
+    let script = format!(
+        "if [ -f '{pid_file}' ]; then \
+           pid=$(head -n 1 '{pid_file}' | tr -d ' \\t\\r\\n'); \
+           case \"$pid\" in ''|*[!0-9]*) pid='' ;; esac; \
+           if [ -n \"$pid\" ] && [ -r \"/proc/$pid/cmdline\" ]; then \
+             argv0=$(tr '\\0' '\\n' < \"/proc/$pid/cmdline\" | head -n 1); \
+             case \"$argv0\" in mtlvk|*/mtlvk) kill \"$pid\" 2>/dev/null || true ;; esac; \
+           fi; \
+         fi; \
+         rm -f '{HOST_GPU_GUEST_SOCK}' '{gpu_file}' '{pid_file}' '{state_file}'"
+    );
     let _ = run_wsl_capture(
-        &[
-            "-d",
-            distro,
-            "-u",
-            "darwinkit",
-            "--",
-            "rm",
-            "-f",
-            HOST_GPU_GUEST_SOCK,
-            &gpu_file,
-            &pid_file,
-            &state_file,
-        ],
+        &["-d", distro, "-u", "darwinkit", "--", "/bin/sh", "-c", &script],
         Duration::from_secs(5),
     );
 }

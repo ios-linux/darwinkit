@@ -55,25 +55,27 @@ struct BufPool(Arc<Mutex<Vec<Vec<u8>>>>);
 
 struct PooledBuf {
     buf: Vec<u8>,
+    len: usize,
     pool: Option<BufPool>,
 }
 
 impl PooledBuf {
     fn from_vec(buf: Vec<u8>) -> Self {
-        Self { buf, pool: None }
+        let len = buf.len();
+        Self { buf, len, pool: None }
     }
 }
 
 impl std::ops::Deref for PooledBuf {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.buf
+        &self.buf[..self.len]
     }
 }
 
 impl std::ops::DerefMut for PooledBuf {
     fn deref_mut(&mut self) -> &mut [u8] {
-        &mut self.buf
+        &mut self.buf[..self.len]
     }
 }
 
@@ -87,12 +89,13 @@ impl Drop for PooledBuf {
 }
 
 impl BufPool {
-    /// Returns a buffer of length `len`, reusing a warm pooled allocation when available.
-    /// Callers MUST overwrite all `len` bytes (e.g. via `read_exact`) before reading.
+    /// Returns a buffer slice of length `len`, reusing a warm pooled allocation without re-zeroing
+    /// already-initialized pages. Callers MUST overwrite all `len` bytes before reading.
     fn take_sized(&self, len: usize) -> PooledBuf {
         if len < POOL_MIN_BYTES || len > POOL_MAX_BYTES {
             return PooledBuf {
                 buf: vec![0u8; len],
+                len,
                 pool: None,
             };
         }
@@ -113,17 +116,17 @@ impl BufPool {
             None => {
                 return PooledBuf {
                     buf: vec![0u8; len],
+                    len,
                     pool: Some(self.clone()),
                 };
             }
         };
         if buf.len() < len {
             buf.resize(len, 0);
-        } else {
-            buf.truncate(len);
         }
         PooledBuf {
             buf,
+            len,
             pool: Some(self.clone()),
         }
     }
@@ -855,11 +858,23 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
     let rx_bytes_r = rx_bytes_stat.clone();
     let rx_msgs_r = rx_msgs_stat.clone();
     let sock_cleanup = sock_path.to_string();
+    let sock_meta = std::fs::metadata(&sock_cleanup).ok().map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino())
+    });
     let cleanup_and_exit = move |child: &mut Option<Child>, code: i32| -> ! {
-        let _ = std::fs::remove_file(&sock_cleanup);
-        let _ = std::fs::remove_file(Path::new(&sock_cleanup).with_extension("pid"));
-        let _ = std::fs::remove_file(Path::new(&sock_cleanup).with_extension("gpu"));
-        let _ = std::fs::remove_file(format!("{sock_cleanup}.state"));
+        let same_sock = sock_meta.is_some_and(|want| {
+            std::fs::metadata(&sock_cleanup).ok().is_some_and(|m| {
+                use std::os::unix::fs::MetadataExt;
+                (m.dev(), m.ino()) == want
+            })
+        });
+        if same_sock {
+            let _ = std::fs::remove_file(&sock_cleanup);
+            let _ = std::fs::remove_file(Path::new(&sock_cleanup).with_extension("pid"));
+            let _ = std::fs::remove_file(Path::new(&sock_cleanup).with_extension("gpu"));
+            let _ = std::fs::remove_file(format!("{sock_cleanup}.state"));
+        }
         if let Some(c) = child.as_mut() {
             let _ = c.kill();
             let _ = c.wait();
@@ -895,22 +910,22 @@ fn serve_bridge_io<R: Read + Send + 'static, W: Write + Send + 'static>(
                 }
                 match kind {
                     MUX_DATA => {
-                        let sender_opt = conns_rx.lock().unwrap().get(&conn_id).cloned();
+                        let sender_opt = conns_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&conn_id).cloned();
                         if let Some(tx) = sender_opt {
                             match tx.try_send(payload) {
                                 Ok(()) => {}
                                 Err(mpsc::TrySendError::Full(_)) => {
                                     eprintln!("mtlvk: wconn{conn_id}: client stalled (reply queue full); disconnecting");
-                                    conns_rx.lock().unwrap().remove(&conn_id);
+                                    conns_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&conn_id);
                                 }
                                 Err(mpsc::TrySendError::Disconnected(_)) => {
-                                    conns_rx.lock().unwrap().remove(&conn_id);
+                                    conns_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&conn_id);
                                 }
                             }
                         }
                     }
                     MUX_CLOSE => {
-                        conns_rx.lock().unwrap().remove(&conn_id);
+                        conns_rx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&conn_id);
                     }
                     _ => {}
                 }

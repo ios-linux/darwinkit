@@ -610,34 +610,50 @@ static unsigned long hex(const char *p, const char **end) {  // no locale/TLS (s
     if (end) *end = p;
     return v;
 }
-// Fatal-fault report: the mapping (from /proc/self/maps, read with raw syscalls into a static buffer) of an address.
+// Fatal-fault report: the mapping (from /proc/self/maps, streamed with raw syscalls in a 4 KB stack buffer so
+// concurrent faults never race on a 1 MB static buffer and normal processes do not carry 1 MB BSS bloat).
 static void maps_line(u64 a, char *out, size_t n) {
-    static char buf[1 << 20];
     out[0] = 0;
     int fd = (int)syscall(SYS_open, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
-    long len = 0, r;
-    while (len < (long)sizeof buf - 1 && (r = syscall(SYS_read, fd, buf + len, sizeof buf - 1 - len)) > 0) len += r;
-    syscall(SYS_close, fd);
-    buf[len] = 0;
-    for (char *l = buf; *l;) {
-        char *e = strchr(l, '\n');
-        if (e) *e = 0;
-        const char *q;
-        unsigned long lo = hex(l, &q), hi = hex(*q == '-' ? q + 1 : q, &q);
-        if (a >= lo && a < hi) {
-            // "lo-hi perms offset ...": report the file offset (= ELF vaddr for these libraries' segments)
-            while (*q == ' ') q++;
-            while (*q && *q != ' ') q++;
-            while (*q == ' ') q++;
-            unsigned long off = hex(q, nullptr);
-            const char *path = strrchr(l, ' ');
-            snprintf(out, n, "%s+%#lx", path ? path + 1 : "?", (unsigned long)(a - lo + off));
-            return;
+    char buf[4096];
+    size_t carry = 0;
+    for (;;) {
+        long r = syscall(SYS_read, fd, buf + carry, sizeof buf - 1 - carry);
+        if (r <= 0 && carry == 0) break;
+        size_t total = carry + (r > 0 ? (size_t)r : 0);
+        buf[total] = 0;
+        char *l = buf;
+        while (l < buf + total) {
+            char *e = (char *)memchr(l, '\n', (size_t)((buf + total) - l));
+            if (!e && r > 0) {
+                if (l > buf) break;  // partial line: carry to next read
+                e = buf + total;     // single line > 4 KB: process truncated prefix
+            }
+            if (e) *e = 0;
+            const char *q;
+            unsigned long lo = hex(l, &q), hi = hex(*q == '-' ? q + 1 : q, &q);
+            if (a >= lo && a < hi) {
+                while (*q == ' ') q++;
+                while (*q && *q != ' ') q++;
+                while (*q == ' ') q++;
+                unsigned long off = hex(q, nullptr);
+                const char *path = strrchr(l, ' ');
+                snprintf(out, n, "%s+%#lx", path ? path + 1 : "?", (unsigned long)(a - lo + off));
+                syscall(SYS_close, fd);
+                return;
+            }
+            if (!e || e >= buf + total) {
+                l = buf + total;
+                break;
+            }
+            l = e + 1;
         }
-        if (!e) break;
-        l = e + 1;
+        carry = (size_t)((buf + total) - l);
+        if (carry > 0 && l > buf) memmove(buf, l, carry);
+        if (r <= 0) break;
     }
+    syscall(SYS_close, fd);
 }
 // Frame-pointer walk of the native stack (Darling's libraries keep rbp frames); stops at an unreadable frame.
 static void native_backtrace(ucontext_t *ctx) {
@@ -800,9 +816,10 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
     // GitHub issue #2: a store into the guard below this thread's guest stack is a guest stack overflow (runaway
     // recursion). Fatal, as on a device; reported as such (the backtrace is the recursion's frames).
     if (GuestThread *t = GuestThread::current(); t && (sig == SIGSEGV || sig == SIGBUS) && t->in_stack_guard((u64)si->si_addr)) {
+        const u64 gpc_ovf = t->jit ? t->jit->GetPC() : 0;
         logf("guest stack overflow: addr %p below the thread's stack %#lx-%#lx (guest sp %#lx pc %#lx, rip %#llx); killing pid %d",
              si->si_addr, (unsigned long)t->stack_base, (unsigned long)(t->stack_base + t->stack_size), (unsigned long)t->sp(),
-             (unsigned long)t->jit->GetPC(), (unsigned long long)rip, (int)getpid());
+             (unsigned long)gpc_ovf, (unsigned long long)rip, (int)getpid());
         guest_backtrace(*t);
         die_with_signal(SIGBUS);  // XNU: SIGBUS (the guard page has no access)
     }
@@ -811,13 +828,16 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
     char buf[256];
     int n = snprintf(buf, sizeof buf, "signal %d code %d addr %p rip %#llx err %#llx\n", sig, si->si_code, si->si_addr,
                      (unsigned long long)ctx->uc_mcontext.gregs[REG_RIP], (unsigned long long)ctx->uc_mcontext.gregs[REG_ERR]);
-    if (n > 0 && buf[n - 1] == '\n') buf[n - 1] = 0;
+    if (n > 0) {
+        size_t len = std::min<size_t>((size_t)n, sizeof buf - 1);
+        if (len > 0 && buf[len - 1] == '\n') buf[len - 1] = 0;
+    }
     logf("%s", buf);
     {
         char m[256];
         maps_line((u64)si->si_addr, m, sizeof m);
         logf("  fault addr in %s", m[0] ? m : "(unmapped)");
-        if (GuestThread *t = GuestThread::current()) {
+        if (GuestThread *t = GuestThread::current(); t && t->jit) {
             maps_line(t->jit->GetPC(), m, sizeof m);
             logf("  guest pc in %s", m[0] ? m : "(unmapped)");
             maps_line(t->x(30), m, sizeof m);
@@ -828,7 +848,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
         auto *ip = (const uint8_t *)ctx->uc_mcontext.gregs[REG_RIP];
         logf("rip bytes %02x %02x %02x %02x %02x %02x", ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
     }
-    if (GuestThread *t = GuestThread::current()) {
+    if (GuestThread *t = GuestThread::current(); t && t->jit) {
         logf("guest pc %#lx lr %#lx sp %#lx x0 %#lx x1 %#lx x8 %#lx", (unsigned long)t->jit->GetPC(), (unsigned long)t->x(30),
              (unsigned long)t->sp(), (unsigned long)t->x(0), (unsigned long)t->x(1), (unsigned long)t->x(8));
         logf("  x19 %#lx x20 %#lx x21 %#lx x22 %#lx host r12 %#llx r13 %#llx",
@@ -838,9 +858,13 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
         // Speed 28: every register and the guest code from the block's PC (JIT-written code is gone with the process)
         {
             char b[1024];
-            int n = 0;
-            for (int i = 0; i < 31; i++) n += snprintf(b + n, sizeof b - n, "%sx%d %#lx", i % 8 ? " " : "", i, (unsigned long)t->x(i)),
-                                         (i % 8 == 7 || i == 30) ? (logf("  %s", b), n = 0) : 0;
+            size_t pos = 0;
+            b[0] = 0;
+            for (int i = 0; i < 31; i++) {
+                int w = snprintf(b + pos, sizeof b - pos, "%sx%d %#lx", i % 8 ? " " : "", i, (unsigned long)t->x(i));
+                if (w > 0) pos = std::min(pos + (size_t)w, sizeof b - 1);
+                if (i % 8 == 7 || i == 30) { logf("  %s", b); pos = 0; b[0] = 0; }
+            }
             u32 w[48]{};
             struct iovec lo{w, sizeof w}, re{reinterpret_cast<void*>(t->jit->GetPC() & ~3ull), sizeof w};
             if (syscall(SYS_process_vm_readv, getpid(), &lo, 1, &re, 1, 0) == (ssize_t)sizeof w)
@@ -848,7 +872,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
                     logf("  code +%#x: %08x %08x %08x %08x %08x %08x %08x %08x", i * 4, w[i], w[i + 1], w[i + 2], w[i + 3], w[i + 4], w[i + 5], w[i + 6], w[i + 7]);
         }
     }
-    if (GuestThread *t = GuestThread::current(); t && si->si_code != SEGV_ACCERR) { logf("  pc in %s, in thunk %s", where(t->jit->GetPC()).c_str(), t->in_thunk >= 0 ? g_thunks[t->in_thunk].name.c_str() : "-"); guest_backtrace(*t); }
+    if (GuestThread *t = GuestThread::current(); t && t->jit && si->si_code != SEGV_ACCERR) { logf("  pc in %s, in thunk %s", where(t->jit->GetPC()).c_str(), t->in_thunk >= 0 ? g_thunks[t->in_thunk].name.c_str() : "-"); guest_backtrace(*t); }
     peek();
     if (gsig) {  // a guest fault (translated or interpreted code), no guest handler
         logf("guest fault at pc %#lx %s (signal %d): no guest handler, killing pid %d", (unsigned long)gpc, where(gpc).c_str(),
@@ -1171,6 +1195,7 @@ static bool present_file_chunks(int pm, u64 a, u64 b, std::vector<u64> &out) {
     return true;
 }
 std::shared_mutex g_cache_prot_mu;
+std::atomic<u64> g_cache_prot_gen{1};
 bool with_shared_code_lock(void (*fn)(void *), void *arg);  // jit.cpp
 static long rss_file_kb() {
     long v = -1;
@@ -1268,12 +1293,12 @@ static void file_trim_once() {
         }
     };
     // RAM 6: the dyld cache's __DATA_CONST / __AUTH_CONST (max protection read-write, mapped read-only): ~50-140 MB of
-    // clean fault-around file pages per UI process, never written here (0 anonymous pages in them at home). A write
-    // needs an mprotect / vm_protect (or a map over them) first; every guest call that can do that holds
-    // g_cache_prot_mu shared (handlers.cpp h_cachelock), so with it held exclusive the read-only VMAs found now stay
-    // read-only until the pages are dropped. Present file pages only (a COW'd page is anonymous and kept).
+    // clean fault-around file pages per UI process, never written here (0 anonymous pages in them at home).
+    // Collect candidate read-only VMAs and run PAGEMAP_SCAN OUTSIDE g_cache_prot_mu so guest mmap/mprotect/vm_allocate
+    // never stalls behind a full /proc/self/maps scan; acquire g_cache_prot_mu strictly per 2 MB step and abort this
+    // pass immediately if g_cache_prot_gen advanced (any protection/map change occurred since the snapshot).
     if (cache_const_trim()) {
-        std::unique_lock g(g_cache_prot_mu);
+        const u64 gen0 = g_cache_prot_gen.load(std::memory_order_acquire);
         std::vector<V> w;
         if (FILE *f = fopen("/proc/self/maps", "r")) {
             static std::map<std::string, std::vector<std::pair<u64, u64>>> rw;
@@ -1305,7 +1330,9 @@ static void file_trim_once() {
             fclose(f);
         }
         std::vector<u64> cs;
+        bool aborted = false;
         for (const V &m : w) {
+            if (aborted || g_cache_prot_gen.load(std::memory_order_acquire) != gen0) break;
             st.ok = true;
             const bool scanned = present_file_chunks(pm, m.a, m.b, cs);
             size_t k = 0;
@@ -1315,6 +1342,11 @@ static void file_trim_once() {
                     s = cs[k++];
                 }
                 st.s = s; st.e = std::min(m.b, (s | 0x1fffff) + 1);
+                std::unique_lock g(g_cache_prot_mu);
+                if (g_cache_prot_gen.load(std::memory_order_acquire) != gen0) {
+                    aborted = true;
+                    break;
+                }
                 if (m.kind == 4) { std::lock_guard t(g_text_patch_mu); step(&st); }
                 else step(&st);
             }
@@ -1819,10 +1851,20 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     gsample_start(&t);
     install_fault_report();
     double t_setup = ms_since(g_t0);
-    // darwinkit#65: when `x86sim spawn` requests a non-root UID (default 501 for user binaries), drop Linux
-    // CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH before entering guest code so POSIX mode bits (e.g. chmod 0000 ->
-    // EACCES) are enforced identically to macOS `xcrun simctl spawn` while owner chmod/unlink still succeed.
-    if (const char *su = getenv("X86SIM_SPAWN_UID"); su && *su && strtoull(su, nullptr, 10) != 0) {
+    // darwinkit#65 / #72: drop Linux CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH before entering guest code for:
+    //   1) `x86sim spawn` processes requesting a non-root UID (default 501 for user binaries), and
+    //   2) installed user `.app` bundles under `/Containers/Bundle/Application/` (unless X86SIM_SPAWN_UID=0
+    //      explicitly requests root capabilities),
+    // so POSIX mode bits (e.g. chmod 0000 files, chmod 0555 read-only directories) return EACCES identically to
+    // real iOS Simulator UID 501 while owner chmod/unlink still succeed.
+    uint32_t parsed_uid = 0;
+    const bool has_spawn_uid = parse_spawn_uid(getenv("X86SIM_SPAWN_UID"), parsed_uid);
+    const bool explicit_root = has_spawn_uid && parsed_uid == 0;
+    const bool spawn_nonroot = has_spawn_uid && parsed_uid != 0;
+    size_t app_root = exe.find("/Containers/Bundle/Application/");
+    if (app_root == std::string::npos) app_root = exe.find("/containers/Bundle/Application/");
+    const bool is_user_app = app_root != std::string::npos && exe.find(".app/", app_root) != std::string::npos;
+    if (spawn_nonroot || (is_user_app && !explicit_root)) {
         constexpr int kCapDacOverride = 1;
         constexpr int kCapDacReadSearch = 2;
         constexpr uint32_t kMask = (1u << kCapDacOverride) | (1u << kCapDacReadSearch);

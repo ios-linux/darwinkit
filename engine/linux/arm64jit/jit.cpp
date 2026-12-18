@@ -667,7 +667,12 @@ std::optional<uint32_t> blwatch_read_code(u64 a) {
         if (w == a) return 0xD4000001u | (kBlWatchSvc << 5);
     if (blwatch_named_init()) {
         static std::atomic<u32> calls{0};
-        if (!g_bw_named.empty() && (calls.fetch_add(1, std::memory_order_relaxed) & 4095) == 0) blwatch_named_resolve();
+        if ((calls.fetch_add(1, std::memory_order_relaxed) & 4095) == 0) {
+            bool need = false;
+            { std::lock_guard l(g_bw_mu); need = !g_bw_named.empty(); }
+            if (need) blwatch_named_resolve();
+        }
+        std::lock_guard l(g_bw_mu);
         for (u64 w : g_bw_named_sites)
             if (w == a) return 0xD4000001u | (kBlWatchSvc << 5);
     }
@@ -984,9 +989,9 @@ GuestThread::GuestThread() {
     c.interpret_threshold = [] {
         if (const char *e = getenv("X86SIM_A64_INTERP")) return (size_t)std::max(0, atoi(e));
         const char *exe = getenv("X86SIM_A64_EXE");
-        const bool user_app = exe && strstr(exe, ".app/") && !strstr(exe, ".appex/") &&
-                              strncmp(exe, "/System/", 8) != 0 && strncmp(exe, "/Applications/", 14) != 0 &&
-                              strncmp(exe, "/Library/", 9) != 0;
+        // X86SIM_A64_EXE is a Linux host path (e.g. .../RuntimeRoot/Applications/Maps.app/Maps for system apps,
+        // .../Containers/Bundle/Application/<UUID>/Foo.app/Foo for installed 3rd-party apps).
+        const bool user_app = exe && strstr(exe, "/Containers/Bundle/Application/") && !strstr(exe, ".appex/");
         const bool interactive_ui = exe && (strstr(exe, "/Preferences") || strstr(exe, "/SpringBoard") ||
                                             strstr(exe, "/kbd") || strstr(exe, "/InputUI"));
         if (user_app || interactive_ui) {
@@ -1038,7 +1043,8 @@ GuestThread::GuestThread() {
     c.dyld_main_sdk_ptr = dyldapi_main_sdk_ptr();
     // Per-thread caches (X86SIM_A64_SHARED=0): a full cache is cleared, which also drops its block metadata (in
     // glibc malloc, ~3x the code). 16 MB bounds a thread at ~60 MB.
-    c.code_cache_size = (getenv("X86SIM_A64_CODECACHE_MB") ? atoi(getenv("X86SIM_A64_CODECACHE_MB")) : 16) << 20;
+    const int cc_mb = std::clamp(getenv("X86SIM_A64_CODECACHE_MB") ? atoi(getenv("X86SIM_A64_CODECACHE_MB")) : 16, 1, 2000);
+    c.code_cache_size = (size_t)cc_mb << 20;
     static const bool rss_debug = getenv("X86SIM_A64_RSS") != nullptr;
     auto rss = [] { long v = 0; if (FILE *f = fopen("/proc/self/statm", "r")) { long a, b, c2; if (fscanf(f, "%ld %ld %ld", &a, &b, &c2) == 3) v = (b - c2) * 4; fclose(f); } return v; };
     long before = rss_debug ? rss() : 0;
@@ -1621,9 +1627,11 @@ void guest_backtrace(GuestThread &t) {
     logf("  lr %#lx %s", (unsigned long)t.x(30), fmt_where(t.x(30)).c_str());
     // x86Sim: deep enough to reach main (x86sim test names a crash's frame as Xcode does: the main executable's)
     for (int k = 0; k < 128 && fp > 0x10000 && !(fp & 7); k++) {
-        u64 ret = GuestThread::rd<u64>(fp + 8);
+        u64 frame[2]{};
+        struct iovec lo{frame, sizeof frame}, re{reinterpret_cast<void *>(fp & GuestThread::kTbi), sizeof frame};
+        if (syscall(SYS_process_vm_readv, getpid(), &lo, 1, &re, 1, 0) != (ssize_t)sizeof frame) break;
+        const u64 next = frame[0], ret = frame[1];
         logf("  #%d %#lx %s", k, (unsigned long)ret, fmt_where(ret).c_str());
-        u64 next = GuestThread::rd<u64>(fp);
         if (next <= fp) break;
         fp = next;
     }
@@ -1751,19 +1759,20 @@ void logf(const char *fmt, ...) {
     // a char array, not std::string: lines logged during exit (after static destructors) went to a file named by
     // the freed string's bytes in the cwd
     static char path[512];
-    static bool init;
+    static std::once_flag path_once;
     // the log file's Linux path (/proc/self/fd of the first Darling open), for g_log_linux_path threads
     static char lpath[512];
     static std::atomic<bool> lpath_set{false};
-    if (!init && !g_non_darling_thread) {
-        init = true;
-        if (const char *dir = getenv("X86SIM_A64_LOG")) {
-            static auto *dmkdir = (int (*)(const char *, int))dsym("mkdir");
-            const char *exe = getenv("X86SIM_A64_EXE");
-            const char *b = exe ? strrchr(exe, '/') : nullptr;
-            if (dmkdir) dmkdir(dir, 0777);
-            snprintf(path, sizeof path, "%s/%s.%d.log", dir, b ? b + 1 : "guest", (int)getpid());
-        }
+    if (!g_non_darling_thread) {
+        std::call_once(path_once, [] {
+            if (const char *dir = getenv("X86SIM_A64_LOG")) {
+                static auto *dmkdir = (int (*)(const char *, int))dsym("mkdir");
+                const char *exe = getenv("X86SIM_A64_EXE");
+                const char *b = exe ? strrchr(exe, '/') : nullptr;
+                if (dmkdir) dmkdir(dir, 0777);
+                snprintf(path, sizeof path, "%s/%s.%d.log", dir, b ? b + 1 : "guest", (int)getpid());
+            }
+        });
     }
     if (path[0] && !g_non_darling_thread) {  // Darling's open/write abort on a thread Darling does not know
         static auto *dopen = (int (*)(const char *, int, ...))dsym("open");

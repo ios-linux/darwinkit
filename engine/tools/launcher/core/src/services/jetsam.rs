@@ -32,7 +32,6 @@ const CPU_WIN: f64 = 10.0;
 const RELAUNCH: f64 = 60.0;
 /// a launching app has no scene yet: the scene signal counts once the process is this old
 const SCENE_SETTLE: f64 = 20.0;
-const NS_KEEP: f64 = 60.0;
 const VIEW: &str = "/Volumes/SystemRoot";
 
 /// daemons every app launch / the home screen talks to
@@ -418,6 +417,9 @@ pub struct Live {
     ns_t: f64,
     /// Linux pid -> (start_ticks, num_threads) captured on the latest `procs()` sweep.
     proc_meta: HashMap<i32, (u64, i64)>,
+    /// Linux pid -> (start_ticks, comm, darling_pid, exe) cached to skip `/proc/<p>/status` and
+    /// `/proc/<p>/cmdline` reads on unchanged container processes across 2s sweeps.
+    proc_id_cache: HashMap<i32, (u64, String, i64, String)>,
     /// Linux pid -> (sched_kind, nice, start_ticks, num_threads, applied_at) to avoid rescanning
     /// `/proc/<pid>/task` on every 2s sweep when thread count & identity are unchanged.
     sched_applied: HashMap<i32, (u8, i32, u64, i64, f64)>,
@@ -438,6 +440,7 @@ impl Live {
             ns_server: None,
             ns_t: 0.0,
             proc_meta: HashMap::new(),
+            proc_id_cache: HashMap::new(),
             sched_applied: HashMap::new(),
         }
     }
@@ -484,14 +487,13 @@ impl Live {
     }
 
     /// The pid namespace of this prefix's container (most of its darlingserver's children are in it: several phones'
-    /// Darling pids overlap). Kept NS_KEEP s once a distinct container namespace is confirmed and its darlingserver
-    /// remains alive (avoiding ~28 full `/proc` scans during the first minute of boot).
+    /// Darling pids overlap). Kept as long as the cached container namespace is distinct from host and its
+    /// darlingserver remains alive (avoiding periodic full `/proc` scans every 60s).
     fn container_ns(&mut self) -> Option<String> {
-        let t = now();
         let cached_valid = self.ns.as_deref().is_some_and(|ns| self.self_ns.as_deref().is_some_and(|s| s != ns))
-            && self.ns_server_alive()
-            && t - self.ns_t <= NS_KEEP;
+            && self.ns_server_alive();
         if !cached_valid {
+            let t = now();
             if let Some((ns, spid, sstart)) = self.container_ns_scan() {
                 self.ns = Some(ns);
                 self.ns_server = Some((spid, sstart));
@@ -555,33 +557,61 @@ impl World for Live {
     fn procs(&mut self) -> Procs {
         let mut out: IndexMap<i64, Proc> = IndexMap::new();
         self.proc_meta.clear();
-        let want = self.container_ns();
+        // Fail closed when the container pid namespace is not yet resolved so jetsam can never
+        // scan, SIGSTOP, or SIGKILL processes belonging to unrelated host containers/phones.
+        let Some(want) = self.container_ns() else {
+            self.proc_id_cache.clear();
+            self.sched_applied.clear();
+            return Vec::new();
+        };
         for p in proc_pids() {
-            if let Some(w) = &want {
-                if !std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|ns| ns.to_string_lossy() == w.as_str()) {
-                    continue;
-                }
-            }
-            let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status")) else { continue };
-            let ns: Vec<&str> = status.lines().find_map(|l| l.strip_prefix("NSpid:")).map(|l| l.split_whitespace().collect()).unwrap_or_default();
-            if ns.len() < 2 {
+            if !std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|ns| ns.to_string_lossy() == want.as_str()) {
                 continue;
             }
-            let Ok(cmd) = std::fs::read(format!("/proc/{p}/cmdline")) else { continue };
-            let exe = cmdline_exe(&cmd);
-            let Ok(st) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
-            let Some(st) = stat_fields(&st).filter(|f| f.len() > 19) else { continue };
+            let Ok(st_raw) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
+            let comm = st_raw
+                .find('(')
+                .and_then(|l| st_raw.rfind(')').filter(|&r| r > l).map(|r| &st_raw[l + 1..r]))
+                .unwrap_or("");
+            let Some(st) = stat_fields(&st_raw).filter(|f| f.len() > 19) else { continue };
             // a zombie is not a process to reclaim (its empty cmdline once had "" killed every 2 s)
             if st[0] == "Z" || st[0] == "X" {
                 continue;
             }
             let n = |s: &str| s.parse::<i64>().ok();
-            let (Some(t0), Some(ut), Some(stt), Some(dpid), Some(lpid)) = (n(st[19]), n(st[11]), n(st[12]), n(ns[ns.len() - 1]), n(&p)) else { continue };
-            if let (Ok(pid_i32), Some(threads)) = (i32::try_from(lpid), n(st[17])) {
-                self.proc_meta.insert(pid_i32, (t0 as u64, threads));
+            let (Some(t0), Some(ut), Some(stt), Some(lpid)) = (n(st[19]), n(st[11]), n(st[12]), n(&p)) else { continue };
+            let pid_i32 = i32::try_from(lpid).ok();
+            let (dpid, exe) = if let Some((c_dpid, c_exe)) = pid_i32
+                .and_then(|pid| self.proc_id_cache.get(&pid))
+                .filter(|(c_t0, c_comm, _, _)| *c_t0 == t0 as u64 && c_comm == comm)
+                .map(|(_, _, d, e)| (*d, e.clone()))
+            {
+                (c_dpid, c_exe)
+            } else {
+                let Ok(status) = std::fs::read_to_string(format!("/proc/{p}/status")) else { continue };
+                let ns: Vec<&str> = status.lines().find_map(|l| l.strip_prefix("NSpid:")).map(|l| l.split_whitespace().collect()).unwrap_or_default();
+                if ns.len() < 2 {
+                    continue;
+                }
+                let Some(dpid) = n(ns[ns.len() - 1]) else { continue };
+                let Ok(cmd) = std::fs::read(format!("/proc/{p}/cmdline")) else { continue };
+                let exe = cmdline_exe(&cmd);
+                let transient = exe.is_empty() || exe.ends_with("/xpcproxy") || exe.ends_with("/mldr");
+                if let Some(pid) = pid_i32 {
+                    if !transient {
+                        self.proc_id_cache.insert(pid, (t0 as u64, comm.to_string(), dpid, exe.clone()));
+                    } else {
+                        self.proc_id_cache.remove(&pid);
+                    }
+                }
+                (dpid, exe)
+            };
+            if let (Some(pid), Some(threads)) = (pid_i32, n(st[17])) {
+                self.proc_meta.insert(pid, (t0 as u64, threads));
             }
             out.insert(dpid, Proc { lpid, exe, start: self.boot + t0 as f64 / self.clk, cpu: (ut + stt) as f64 / self.clk });
         }
+        self.proc_id_cache.retain(|pid, _| self.proc_meta.contains_key(pid));
         self.sched_applied.retain(|pid, _| self.proc_meta.contains_key(pid));
         out.into_iter().collect()
     }
@@ -836,26 +866,55 @@ fn contains_passkit_entitlement(bytes: &[u8]) -> bool {
         .any(|key| memchr::memmem::find(bytes, key.as_bytes()).is_some())
 }
 
-/// Scans a single 64-bit Mach-O image for `__TEXT,__entitlements` or `LC_CODE_SIGNATURE` XML/DER entitlement blobs
-/// containing PassKit / Apple Pay / FinanceKit keys.
-fn macho_has_passkit_entitlements(b: &[u8]) -> bool {
+/// Reads a bounded slice at `offset` from an open file without `mmap` (immune to `SIGBUS` if truncated).
+fn read_file_range(file: &mut std::fs::File, offset: u64, len: usize, max_len: usize) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    if len == 0 || len > max_len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = vec![0u8; len];
+    let mut read = 0usize;
+    while read < len {
+        let n = file.read(&mut buf[read..]).ok()?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    buf.truncate(read);
+    (!buf.is_empty()).then_some(buf)
+}
+
+/// Scans a 64-bit Mach-O slice at `slice_off` (bounded to `slice_len`) in `file` for PassKit entitlements
+/// without mapping the whole binary into memory.
+fn macho_file_has_passkit_entitlements(file: &mut std::fs::File, slice_off: u64, slice_len: u64, allow_fat: bool) -> bool {
     const MH_MAGIC_64: u32 = 0xfeed_facf;
     const FAT_MAGIC: u32 = 0xcafe_babe;
     const LC_SEGMENT_64: u32 = 0x19;
     const LC_CODE_SIGNATURE: u32 = 0x1d;
-    let rd32le = |off: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?)) };
-    let rd32be = |off: usize| -> Option<u32> { Some(u32::from_be_bytes(b.get(off..off + 4)?.try_into().ok()?)) };
+    const MAX_CMDS: usize = 4 * 1024 * 1024;
+    const MAX_BLOB: usize = 2 * 1024 * 1024;
 
-    // Handle universal/fat binaries by scanning each slice.
-    if rd32be(0) == Some(FAT_MAGIC) {
-        if let Some(nfat) = rd32be(4) {
-            for i in 0..(nfat as usize).min(16) {
-                let entry = 8 + i * 20;
-                if let (Some(off), Some(size)) = (rd32be(entry + 8), rd32be(entry + 12)) {
-                    if let Some(slice) = b.get(off as usize..(off as usize).saturating_add(size as usize)) {
-                        if macho_has_passkit_entitlements(slice) {
-                            return true;
-                        }
+    let Some(hdr) = read_file_range(file, slice_off, 32.min(slice_len as usize), 32) else { return false };
+    if hdr.len() < 8 {
+        return false;
+    }
+    let rd32be = |b: &[u8], off: usize| -> Option<u32> { Some(u32::from_be_bytes(b.get(off..off + 4)?.try_into().ok()?)) };
+    let rd32le = |b: &[u8], off: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?)) };
+
+    if allow_fat && slice_off == 0 && rd32be(&hdr, 0) == Some(FAT_MAGIC) {
+        let nfat = rd32be(&hdr, 4).unwrap_or(0).min(16) as usize;
+        let min_slice_off = 8u64 + (nfat as u64) * 20;
+        if let Some(fat) = read_file_range(file, 8, nfat * 20, 16 * 20) {
+            for i in 0..nfat {
+                let e = i * 20;
+                if let (Some(off), Some(sz)) = (rd32be(&fat, e + 8), rd32be(&fat, e + 12)) {
+                    if (off as u64) >= min_slice_off
+                        && (off as u64).saturating_add(sz as u64) <= slice_len
+                        && macho_file_has_passkit_entitlements(file, off as u64, sz as u64, false)
+                    {
+                        return true;
                     }
                 }
             }
@@ -863,33 +922,32 @@ fn macho_has_passkit_entitlements(b: &[u8]) -> bool {
         return false;
     }
 
-    if rd32le(0) != Some(MH_MAGIC_64) {
+    if hdr.len() < 32 || rd32le(&hdr, 0) != Some(MH_MAGIC_64) {
         return false;
     }
-    let Some(ncmds) = rd32le(16) else { return false };
-    let Some(sizeofcmds) = rd32le(20) else { return false };
-    let end = 32usize.saturating_add(sizeofcmds as usize).min(b.len());
-    let mut off = 32usize;
+    let (Some(ncmds), Some(sizeofcmds)) = (rd32le(&hdr, 16), rd32le(&hdr, 20)) else { return false };
+    let cmds_len = (sizeofcmds as usize).min(slice_len.saturating_sub(32) as usize).min(MAX_CMDS);
+    let Some(cmds) = read_file_range(file, slice_off + 32, cmds_len, MAX_CMDS) else { return false };
+    let mut off = 0usize;
     for _ in 0..ncmds {
-        let (Some(cmd), Some(cmdsize)) = (rd32le(off), rd32le(off + 4)) else { break };
+        let (Some(cmd), Some(cmdsize)) = (rd32le(&cmds, off), rd32le(&cmds, off + 4)) else { break };
         let cs = cmdsize as usize;
-        if cs < 8 || off.saturating_add(cs) > end {
+        if cs < 8 || off.saturating_add(cs) > cmds.len() {
             break;
         }
         match cmd {
             LC_SEGMENT_64 => {
-                if let Some(nsects) = rd32le(off + 64) {
+                if let Some(nsects) = rd32le(&cmds, off + 64) {
                     for s in 0..nsects as usize {
                         let so = off + 72 + s * 80;
                         if so + 80 > off + cs {
                             break;
                         }
-                        let sectname = &b[so..so + 16];
-                        if sectname.starts_with(b"__entitlements\0") {
-                            let size = u64::from_le_bytes(b[so + 40..so + 48].try_into().unwrap_or([0; 8])) as usize;
-                            let foff = rd32le(so + 48).unwrap_or(0) as usize;
-                            if let Some(blob) = b.get(foff..foff.saturating_add(size)) {
-                                if contains_passkit_entitlement(blob) {
+                        if cmds[so..so + 16].starts_with(b"__entitlements\0") {
+                            let size = u64::from_le_bytes(cmds[so + 40..so + 48].try_into().unwrap_or([0; 8])) as usize;
+                            let foff = rd32le(&cmds, so + 48).unwrap_or(0) as u64;
+                            if let Some(blob) = read_file_range(file, slice_off.saturating_add(foff), size, MAX_BLOB) {
+                                if contains_passkit_entitlement(&blob) {
                                     return true;
                                 }
                             }
@@ -898,28 +956,22 @@ fn macho_has_passkit_entitlements(b: &[u8]) -> bool {
                 }
             }
             LC_CODE_SIGNATURE => {
-                if let (Some(dataoff), Some(datasize)) = (rd32le(off + 8), rd32le(off + 12)) {
-                    let sig_off = dataoff as usize;
-                    let sig_end = sig_off.saturating_add(datasize as usize);
-                    if let Some(sig) = b.get(sig_off..sig_end) {
-                        let srd32be = |o: usize| -> Option<u32> {
-                            Some(u32::from_be_bytes(sig.get(o..o + 4)?.try_into().ok()?))
-                        };
-                        if srd32be(0) == Some(0xfade_0cc0) {
-                            let count = srd32be(8).unwrap_or(0) as usize;
+                if let (Some(dataoff), Some(datasize)) = (rd32le(&cmds, off + 8), rd32le(&cmds, off + 12)) {
+                    if let Some(sig) = read_file_range(file, slice_off.saturating_add(dataoff as u64), datasize as usize, MAX_BLOB) {
+                        if rd32be(&sig, 0) == Some(0xfade_0cc0) {
+                            let count = rd32be(&sig, 8).unwrap_or(0) as usize;
                             for i in 0..count.min(sig.len() / 8) {
                                 let e = 12 + i * 8;
-                                let Some(slot) = srd32be(e) else { break };
-                                // Slot 5 = XML entitlements (0xfade7171), Slot 7 = DER entitlements (0xfade7172)
+                                let Some(slot) = rd32be(&sig, e) else { break };
                                 if slot != 5 && slot != 7 {
                                     continue;
                                 }
-                                let Some(bo) = srd32be(e + 4).map(|v| v as usize) else { continue };
-                                let magic = srd32be(bo);
+                                let Some(bo) = rd32be(&sig, e + 4).map(|v| v as usize) else { continue };
+                                let magic = rd32be(&sig, bo);
                                 if magic != Some(0xfade_7171) && magic != Some(0xfade_7172) {
                                     continue;
                                 }
-                                let Some(blen) = srd32be(bo + 4).map(|v| v as usize) else { continue };
+                                let Some(blen) = rd32be(&sig, bo + 4).map(|v| v as usize) else { continue };
                                 if let Some(body) = sig.get(bo.saturating_add(8)..bo.saturating_add(blen)) {
                                     if contains_passkit_entitlement(body) {
                                         return true;
@@ -940,10 +992,9 @@ fn macho_has_passkit_entitlements(b: &[u8]) -> bool {
 /// Inspects a foreground `.app` executable (and any bundle `.xcent` / `.entitlements` plist beside it) for
 /// PassKit / Apple Pay / FinanceKit entitlements.
 pub fn app_has_passkit_entitlements(exe_path: &Path) -> bool {
-    if let Ok(file) = std::fs::File::open(exe_path) {
-        // SAFETY: read-only mapping of an immutable app bundle executable for Mach-O header/signature inspection.
-        if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
-            if macho_has_passkit_entitlements(&map) {
+    if let Ok(mut file) = std::fs::File::open(exe_path) {
+        if let Ok(md) = file.metadata() {
+            if macho_file_has_passkit_entitlements(&mut file, 0, md.len(), true) {
                 return true;
             }
         }
@@ -960,10 +1011,18 @@ pub fn app_has_passkit_entitlements(exe_path: &Path) -> bool {
     false
 }
 
+/// True when `exe` is a host CLI/test binary staged into a temporary `.app` bundle by `x86sim spawn`
+/// (`<data>/tmp/x86sim-spawn-<rand>.app/<exe>`, darwinkit#65 / #71). Such binaries have no FrontBoard
+/// scene and must never be reclaimed or `SCHED_IDLE`-demoted by Jetsam.
+fn is_spawn_staged_app(exe: &str) -> bool {
+    exe.contains("/tmp/x86sim-spawn-")
+}
+
 /// True when `exe` is a secondary non-interactive daemon safe to run at SCHED_OTHER nice +N while a foreground app runs.
 pub fn is_soft_background_cpu(exe: &str) -> bool {
     !exe.contains(".app/")
         && !exe.contains(".appex/")
+        && !is_spawn_staged_app(exe)
         && !is_background_cpu(exe)
         && !is_extraction_helper(exe)
         && !INTERACTIVE_CRITICAL.contains(&name_of(exe))
@@ -1143,6 +1202,15 @@ impl Jetsam {
         self.soft_deprioritized.retain(|k| live.contains(k));
         self.bg_app_idle.retain(|k| live.contains(k));
         self.paused.retain(|k| live.contains(k));
+        if self.plists.len() > 256 {
+            self.plists.clear();
+        }
+        if self.runner.len() > 256 {
+            self.runner.clear();
+        }
+        if self.passkit_apps.len() > 256 {
+            self.passkit_apps.clear();
+        }
         let mut rows = vec![];
         for (dpid, p) in procs {
             let key = (dpid, p.start.to_bits());
@@ -1153,7 +1221,26 @@ impl Jetsam {
                 rows.push(Row { dpid, lpid: p.lpid, exe: p.exe, start: p.start, key, sm, jm, idle });
             }
         }
-        let mut app_rows: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].exe.contains(".app/") && !rows[i].exe.contains(".appex/") && !has_any(&rows[i].exe, NEVER)).collect();
+        // Issue #71: exempt all `x86sim spawn` staged host binaries (both `.app` bundles under
+        // `/tmp/x86sim-spawn-*`, `X86SIM_SPAWN_NO_BUNDLE=1` flat files, and `com.darwinkit.spawn.*`
+        // bundles) from app reclamation, daemon idle-exit, SIGSTOP pausing, and CPU deprioritization.
+        let mut spawn_keys: HashSet<Key> = HashSet::new();
+        for r in &rows {
+            if is_spawn_staged_app(&r.exe)
+                || (r.exe.contains(".app/") && self.bundle_id(&r.exe).is_some_and(|b| b.starts_with("com.darwinkit.spawn.")))
+            {
+                spawn_keys.insert(r.key);
+            }
+        }
+        let mut app_rows: Vec<usize> = (0..rows.len())
+            .filter(|&i| {
+                let r = &rows[i];
+                r.exe.contains(".app/")
+                    && !r.exe.contains(".appex/")
+                    && !has_any(&r.exe, NEVER)
+                    && !spawn_keys.contains(&r.key)
+            })
+            .collect();
         // issue #60: no app is reclaimed while a UI test's runner lives (Apple's simulator has no jetsam in a test)
         let runners: Vec<usize> = app_rows.iter().copied().filter(|&i| self.test_runner(&rows[i].exe)).collect();
         app_rows.retain(|i| !runners.contains(i));
@@ -1162,7 +1249,7 @@ impl Jetsam {
         let mut fg_passkit = false;
         if testing {
             for &i in &app_rows {
-                self.seen.get_mut(&rows[i].key).unwrap().bg = None;
+                self.seen.entry(rows[i].key).or_default().bg = None;
                 if self.uses_passkit(&rows[i].exe) {
                     fg_passkit = true;
                 }
@@ -1184,7 +1271,7 @@ impl Jetsam {
             let (back, fore) = self.app_view(r, r.sm.is_some(), r.jm.as_ref(), fs.as_ref(), r.start, now);
             let uisvc = has_any(&r.exe, UISVC);
             if back.is_empty() || !fore.is_empty() {
-                let st = self.seen.get_mut(&r.key).unwrap();
+                let st = self.seen.entry(r.key).or_default();
                 (st.bg, st.fg_seen) = (None, now);
                 if !uisvc {
                     fg_app = true;
@@ -1194,10 +1281,10 @@ impl Jetsam {
                 }
                 continue;
             }
-            if self.seen[&r.key].bg.is_none() {
+            if self.seen.get(&r.key).is_none_or(|s| s.bg.is_none()) {
                 self.memory_warning(mem_info, now);
             }
-            let st = self.seen.get_mut(&r.key).unwrap();
+            let st = self.seen.entry(r.key).or_default();
             let since = *st.bg.get_or_insert(r.sm.as_ref().map_or(now, |m| m.0));
             st.why = back.join(", ");
             st.uisvc |= uisvc;
@@ -1207,7 +1294,8 @@ impl Jetsam {
         apps.sort_by(|a, b| (b.0, b.1).partial_cmp(&(a.0, a.1)).unwrap_or(std::cmp::Ordering::Equal));
         let mut due: Vec<(usize, String)> = vec![];
         for (n, &(_, since, i)) in apps.iter().enumerate() {
-            let (r, st) = (&rows[i], &self.seen[&rows[i].key]);
+            let r = &rows[i];
+            let Some(st) = self.seen.get(&r.key) else { continue };
             let knob = match (st.uisvc, (n as f64) < self.cfg.k("KEEP")) {
                 (true, _) => "UISVC",
                 (_, true) => "LAST",
@@ -1243,7 +1331,7 @@ impl Jetsam {
                 if !fore.is_empty() || back.is_empty() {
                     let what = if fore.is_empty() { "no background signal any more".into() } else { format!("foreground ({})", fore.join(", ")) };
                     info!("kept {} (pid {}): {what}", name_of(&r.exe), r.dpid);
-                    self.seen.get_mut(&r.key).unwrap().bg = None;
+                    self.seen.entry(r.key).or_default().bg = None;
                     continue;
                 }
                 // killed on RunningBoard's view alone: its full state, for the log
@@ -1264,6 +1352,9 @@ impl Jetsam {
         let host_apps = app_rows.iter().any(|&i| !has_any(&rows[i].exe, UISVC));
         let keep_passkit = self.cfg.enable_passkit || fg_passkit;
         for r in &rows {
+            if spawn_keys.contains(&r.key) {
+                continue;
+            }
             if self.cfg.bg_cpu && !status && !testing {
                 if fg_app
                     && bg_app_keys.contains(&r.key)
@@ -1317,7 +1408,7 @@ impl Jetsam {
             if r.exe.contains(".app/") || !self.cfg.daemons || self.cfg.resident.contains(name) || dirty & 1 == 0 || !idle_exit {
                 continue;
             }
-            let st = self.seen.get_mut(&r.key).unwrap();
+            let st = self.seen.entry(r.key).or_default();
             if !r.idle || (dirty & 4 != 0 && !self.cfg.dirty_ok.contains(name)) {
                 st.clean = None;
                 continue;
@@ -1353,6 +1444,26 @@ impl Jetsam {
         }
         done
     }
+    /// Resumes any daemons currently SIGSTOP-paused by this jetsam instance (used on graceful shutdown).
+    pub fn resume_all_paused(&mut self, w: &mut dyn World) {
+        if self.paused.is_empty() {
+            return;
+        }
+        let procs = w.procs();
+        for (dpid, p) in procs {
+            let key = (dpid, p.start.to_bits());
+            if self.paused.remove(&key) {
+                let _ = w.resume(p.lpid);
+            }
+        }
+        self.paused.clear();
+    }
+}
+
+static JETSAM_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn jetsam_sig_handler(_: libc::c_int) {
+    JETSAM_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// `x86sim ctl jetsam [--once] [-v] [--status]`
@@ -1375,12 +1486,25 @@ pub fn run(once: bool, verbose: bool, status: bool) -> anyhow::Result<()> {
         j.sweep(&mut w, false, true);
         return Ok(());
     }
+    JETSAM_STOP.store(false, std::sync::atomic::Ordering::Relaxed);
+    // SAFETY: async-signal-safe atomic store handler installed for graceful SIGSTOP cleanup on exit.
+    unsafe {
+        libc::signal(libc::SIGTERM, jetsam_sig_handler as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGINT, jetsam_sig_handler as *const () as libc::sighandler_t);
+    }
     loop {
         j.sweep(&mut w, verbose, false);
-        if once {
+        if once || JETSAM_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+            j.resume_all_paused(&mut w);
             return Ok(());
         }
-        std::thread::sleep(Duration::from_secs_f64(POLL));
+        for _ in 0..10 {
+            if JETSAM_STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                j.resume_all_paused(&mut w);
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
 }
 
@@ -1926,5 +2050,120 @@ mod tests {
         // Different nice level or policy kind -> reapply immediately.
         assert!(live.should_apply_sched(4242, SCHED_KIND_SOFT_NICE, 10, 105.0));
         assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 10, 105.0));
+    }
+
+    #[test]
+    fn spawn_staged_app_is_never_reclaimed_or_demoted() {
+        struct SpawnWorld {
+            now: f64,
+            procs: Procs,
+            front: Front,
+            jmarks: Marks,
+            idled: Vec<i64>,
+            deprioritized: Vec<i64>,
+            soft_deprioritized: Vec<(i64, i32)>,
+            paused: Vec<i64>,
+        }
+        impl World for SpawnWorld {
+            fn now(&mut self) -> f64 { self.now }
+            fn procs(&mut self) -> Procs { self.procs.clone() }
+            fn marks(&mut self, jetsam: bool) -> Marks {
+                if jetsam { self.jmarks.clone() } else { Marks::new() }
+            }
+            fn ask_front(&mut self, _: &[i64]) {}
+            fn front_state(&mut self) -> Option<Front> { Some(self.front.clone()) }
+            fn wait_front(&mut self, _: &[i64], _: &[(i64, String)]) -> Option<Front> { Some(self.front.clone()) }
+            fn start_of(&mut self, _: i64) -> f64 { 0.0 }
+            fn kill(&mut self, _: i64) -> bool { true }
+            fn set_sched_idle(&mut self, lpid: i64) { self.idled.push(lpid); }
+            fn restore_sched_other(&mut self, _: i64) {}
+            fn deprioritize(&mut self, lpid: i64) { self.deprioritized.push(lpid); }
+            fn deprioritize_nice(&mut self, lpid: i64, nice: i32) { self.soft_deprioritized.push((lpid, nice)); }
+            fn pause(&mut self, lpid: i64) -> bool { self.paused.push(lpid); true }
+        }
+        // Create a real temp bundle outside `/tmp/x86sim-spawn-` to exercise the `com.darwinkit.spawn.*` plist fallback.
+        let tmp_dir = std::env::temp_dir().join(format!("x86sim-jetsam-spawn-test-{}", std::process::id()));
+        let custom_bundle = tmp_dir.join("CustomSpawn.app");
+        std::fs::create_dir_all(&custom_bundle).unwrap();
+        let plist_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.darwinkit.spawn.demo.1234</string></dict></plist>";
+        std::fs::write(custom_bundle.join("Info.plist"), plist_xml).unwrap();
+        let custom_exe = format!("{VIEW}{}/demo", custom_bundle.display());
+
+        let flat_exe = "/Volumes/SystemRoot/tmp/dev/data/tmp/x86sim-spawn-f00ba7-test.kexe";
+        assert!(!is_soft_background_cpu(flat_exe));
+
+        let cfg = Config {
+            knobs: KNOBS.into_iter().collect(),
+            bg_cpu: true,
+            bg_pause: true,
+            soft_nice: 10,
+            daemons: true,
+            ..Default::default()
+        };
+        let mut j = Jetsam::new(cfg, 0.0);
+        let mut w = SpawnWorld {
+            now: 100.0,
+            procs: vec![
+                // 1) Bundled `x86sim spawn` test.kexe
+                (101, Proc {
+                    lpid: 5101,
+                    exe: "/Volumes/SystemRoot/tmp/dev/data/tmp/x86sim-spawn-a1b2c3.app/test.kexe".into(),
+                    start: 10.0,
+                    cpu: 42.0,
+                }),
+                // 2) Flat `X86SIM_SPAWN_NO_BUNDLE=1` binary with idle-exit jetsam mark
+                (103, Proc {
+                    lpid: 5103,
+                    exe: flat_exe.into(),
+                    start: 10.0,
+                    cpu: 1.0,
+                }),
+                // 3) Staged binary whose basename collides with PASSKIT_DAEMONS/BACKGROUND_CPU (`passd`)
+                (104, Proc {
+                    lpid: 5104,
+                    exe: "/Volumes/SystemRoot/tmp/dev/data/tmp/x86sim-spawn-d4e5f6.app/passd".into(),
+                    start: 10.0,
+                    cpu: 1.0,
+                }),
+                // 4) Custom path bundle matched by `CFBundleIdentifier = com.darwinkit.spawn.*`
+                (105, Proc {
+                    lpid: 5105,
+                    exe: custom_exe,
+                    start: 10.0,
+                    cpu: 1.0,
+                }),
+                // Foreground UIKit app (enables fg_app so bg_pause, soft_nice, and bg_app_idle all arm)
+                (102, Proc {
+                    lpid: 5102,
+                    exe: "/var/containers/Bundle/Application/X/Foreground.app/Foreground".into(),
+                    start: 20.0,
+                    cpu: 5.0,
+                }),
+            ],
+            front: Front {
+                front: Some("com.apple.springboard".into()),
+                layout: Some(["com.apple.springboard".to_string()].into_iter().collect()),
+                pids: [(101, (0, 4, 0)), (102, (1, 4, 1)), (104, (0, 4, 0)), (105, (0, 4, 0))].into_iter().collect(),
+                dumps: HashMap::new(),
+            },
+            jmarks: [(103, (15.0, vec![0, 3]))].into_iter().collect(),
+            idled: vec![],
+            deprioritized: vec![],
+            soft_deprioritized: vec![],
+            paused: vec![],
+        };
+        let exempt_lpids = [5101i64, 5103, 5104, 5105];
+        for t in [100.0, 200.0, 400.0, 700.0] {
+            w.now = t;
+            let killed = j.sweep(&mut w, false, false);
+            for pid in exempt_lpids {
+                assert!(!killed.contains(&pid), "spawned pid {pid} killed at t={t}: {killed:?}");
+                assert!(!w.idled.contains(&pid), "spawned pid {pid} SCHED_IDLE-demoted at t={t}");
+                assert!(!w.deprioritized.contains(&pid), "spawned pid {pid} deprioritized at t={t}");
+                assert!(!w.soft_deprioritized.iter().any(|&(p, _)| p == pid), "spawned pid {pid} soft-niced at t={t}");
+                assert!(!w.paused.contains(&pid), "spawned pid {pid} SIGSTOP-paused at t={t}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

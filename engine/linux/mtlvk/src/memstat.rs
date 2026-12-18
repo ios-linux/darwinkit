@@ -245,21 +245,30 @@ impl FileTrim {
     pub fn new(grow_kb: u64) -> Self {
         FileTrim { last_cpu: cpu_ticks(), base_kb: 0, grow_kb, last_kb: 0, steady: 0 }
     }
-    /// Returns (RssFile before, after) in KiB when it trimmed.
-    pub fn tick(&mut self, secs: f64) -> Option<(u64, u64)> {
+    /// Samples CPU utilization over `secs` without trimming file pages.
+    pub fn sample_busy(&mut self, secs: f64) -> f64 {
         let cpu = cpu_ticks();
         // SAFETY: plain libc call.
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
-        let busy = (cpu.saturating_sub(self.last_cpu)) as f64 / hz / secs;
+        let busy = (cpu.saturating_sub(self.last_cpu)) as f64 / hz / secs.max(0.001);
         self.last_cpu = cpu;
+        busy
+    }
+    /// Returns (RssFile before, after) in KiB when it trimmed.
+    /// When `idle_only` is true (Lavapipe CPU rendering), skips trimming while busy (`busy >= 0.03`)
+    /// so active 4-vCPU software rasterization never suffers 30s `/proc/self/smaps` + page-fault spikes.
+    pub fn tick_ex(&mut self, secs: f64, idle_only: bool, out_busy: &mut f64) -> Option<(u64, u64)> {
+        let busy = self.sample_busy(secs);
+        *out_busy = busy;
         let now = rss_file_kb();
         self.steady = if now.abs_diff(self.last_kb) < 1024 { self.steady + 1 } else { 0 };
         self.last_kb = now;
-        if (busy >= 0.03 && self.steady < STEADY_TICKS) || now < self.base_kb + self.grow_kb {
+        let too_busy = if idle_only { busy >= 0.03 } else { busy >= 0.03 && self.steady < STEADY_TICKS };
+        if too_busy || now < self.base_kb.saturating_add(self.grow_kb) {
             self.base_kb = self.base_kb.min(now);
             return None;
         }
-        trim_file_pages();
+        trim_file_pages(idle_only);
         let after = rss_file_kb();
         self.base_kb = after;
         self.last_kb = after;
@@ -268,7 +277,7 @@ impl FileTrim {
     }
 }
 #[cfg(unix)]
-fn trim_file_pages() {
+fn trim_file_pages(skip_lavapipe_rodata: bool) {
     let Ok(s) = std::fs::read_to_string("/proc/self/smaps") else { return };
     let mut cur: Option<(usize, usize)> = None;
     let mut rss = 0u64;
@@ -285,10 +294,19 @@ fn trim_file_pages() {
         if let Some((a, b)) = first.split_once('-').filter(|(a, _)| a.chars().all(|c| c.is_ascii_hexdigit())) {
             let perms = it.next().unwrap_or("");
             let path = it.nth(3).unwrap_or("");
-            // Skip executable mappings ('x') so libLLVM.so / libvulkan_lvp.so hot code pages are not
-            // evicted every 30s (preventing recurring minor page-fault bursts during Lavapipe draws).
-            let ok =
-                perms.len() == 4 && !perms.contains('w') && !perms.contains('x') && perms.ends_with('p') && path.starts_with('/') && !path.starts_with("/dev/") && !path.starts_with("/memfd:") && !l.ends_with("(deleted)");
+            let hot_lvp = skip_lavapipe_rodata
+                && (path.contains("libLLVM") || path.contains("libvulkan_lvp") || path.contains("libgallium"));
+            // Skip executable mappings ('x') and hot Lavapipe .rodata tables so software draws do not
+            // hit recurring minor page-fault bursts.
+            let ok = !hot_lvp
+                && perms.len() == 4
+                && !perms.contains('w')
+                && !perms.contains('x')
+                && perms.ends_with('p')
+                && path.starts_with('/')
+                && !path.starts_with("/dev/")
+                && !path.starts_with("/memfd:")
+                && !l.ends_with("(deleted)");
             cur = match (ok, usize::from_str_radix(a, 16), usize::from_str_radix(b, 16)) {
                 (true, Ok(a), Ok(b)) => Some((a, b)),
                 _ => None,

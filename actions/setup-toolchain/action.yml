@@ -108,16 +108,69 @@ runs:
         LEGACY_INPUTS: ${{ inputs.xtool_release_url }}${{ inputs.xtool_sha256 }}${{ inputs.x86sim_release_url }}${{ inputs.x86sim_appimage_name }}${{ inputs.x86sim_sha256 }}
       run: |
         set -euo pipefail
+        tools="$RUNNER_TEMP/darwinkit-tools"
+        bin="$tools/bin"
+        mkdir -p "$bin"
+
+        if [[ -n "$LEGACY_INPUTS" ]]; then
+          echo "::warning::setup-toolchain: xtool_* / x86sim_* inputs are deprecated and ignored; darwinkit ships both in one AppImage (darwinkit_release_url, darwinkit_appimage_name, darwinkit_sha256). See MIGRATION.md."
+        fi
+
+        # Start independent archive downloads in parallel with apt-get install (overlaps network + dpkg I/O)
+        dl_pids=()
+        dl_labels=()
+        start_dl() {
+          local label=$1 dest=$2 url=$3
+          curl -fsSL --retry 3 -o "$dest" "$url" &
+          dl_pids+=("$!")
+          dl_labels+=("$label")
+        }
+
+        dk_pkg="$tools/darwinkit-pkg"
+        if [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
+          [[ "$DARWINKIT_APPIMAGE_NAME" =~ ^[A-Za-z0-9._+-]+\.AppImage$ ]] || { echo "::error::invalid darwinkit_appimage_name: $DARWINKIT_APPIMAGE_NAME"; exit 1; }
+          [[ "$DARWINKIT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::darwinkit_sha256 must be a 64-digit hex SHA-256 (got: $DARWINKIT_SHA256)"; exit 1; }
+          mkdir -p "$dk_pkg"
+          start_dl "$DARWINKIT_APPIMAGE_NAME" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" "$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME"
+          start_dl "SHA256SUMS" "$dk_pkg/SHA256SUMS" "$DARWINKIT_RELEASE_URL/SHA256SUMS"
+        fi
+
+        rc_tgz="$tools/rcodesign.tar.gz"
+        if [[ "$INSTALL_RCODESIGN" == "true" ]]; then
+          start_dl "rcodesign" "$rc_tgz" \
+            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
+        fi
+
+        pt_dir="$tools/pkg-tools"
+        if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
+          mkdir -p "$pt_dir"
+          start_dl "macos-pkg-tools" "$pt_dir/macos-pkg-tools-x86_64.tar.gz" "$PKG_TOOLS_RELEASE_URL/macos-pkg-tools-x86_64.tar.gz"
+          start_dl "macos-pkg-tools SHA256SUMS" "$pt_dir/SHA256SUMS" "$PKG_TOOLS_RELEASE_URL/SHA256SUMS"
+        fi
+
+        # Only invoke apt-get for packages not already installed on the runner image
         pkgs=(clang-18 lld-18 lld llvm-18 squashfs-tools zstd zip unzip python3-yaml)
         if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
           pkgs+=(hfsprogs)
         fi
-        sudo apt-get -o Acquire::Retries=3 update -qq
-        sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends "${pkgs[@]}"
+        missing_pkgs=()
+        for p in "${pkgs[@]}"; do
+          if ! dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
+            missing_pkgs+=("$p")
+          fi
+        done
+        if [[ "${#missing_pkgs[@]}" -gt 0 ]]; then
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends "${missing_pkgs[@]}"
+        fi
 
-        tools="$RUNNER_TEMP/darwinkit-tools"
-        bin="$tools/bin"
-        mkdir -p "$bin"
+        # Wait for all parallel downloads and fail clearly if any failed
+        for idx in "${!dl_pids[@]}"; do
+          if ! wait "${dl_pids[$idx]}"; then
+            echo "::error::Failed to download ${dl_labels[$idx]}"
+            exit 1
+          fi
+        done
 
         # Stable unversioned aliases for LLVM 18 cross & DWARF/symbol tools (darwinkit#43)
         ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
@@ -136,20 +189,10 @@ runs:
           ln -sf /usr/bin/llvm-libtool-darwin-18 "$bin/llvm-libtool-darwin"
         fi
 
-        if [[ -n "$LEGACY_INPUTS" ]]; then
-          echo "::warning::setup-toolchain: xtool_* / x86sim_* inputs are deprecated and ignored; darwinkit ships both in one AppImage (darwinkit_release_url, darwinkit_appimage_name, darwinkit_sha256). See MIGRATION.md."
-        fi
-
         dk_dir=""
         x86sim_dir=""
         if [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
-          [[ "$DARWINKIT_APPIMAGE_NAME" =~ ^[A-Za-z0-9._+-]+\.AppImage$ ]] || { echo "::error::invalid darwinkit_appimage_name: $DARWINKIT_APPIMAGE_NAME"; exit 1; }
-          [[ "$DARWINKIT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::darwinkit_sha256 must be a 64-digit hex SHA-256 (got: $DARWINKIT_SHA256)"; exit 1; }
-          dk_pkg="$tools/darwinkit-pkg"
           dk_dir="$tools/darwinkit"
-          mkdir -p "$dk_pkg"
-          curl -fsSL --retry 3 -o "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" "$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME"
-          curl -fsSL --retry 3 -o "$dk_pkg/SHA256SUMS" "$DARWINKIT_RELEASE_URL/SHA256SUMS"
           (
             cd "$dk_pkg"
             # the pinned digest is authoritative; the release's SHA256SUMS must agree with it
@@ -215,9 +258,6 @@ runs:
         fi
 
         if [[ "$INSTALL_RCODESIGN" == "true" ]]; then
-          rc_tgz="$tools/rcodesign.tar.gz"
-          curl -fsSL --retry 3 -o "$rc_tgz" \
-            "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz"
           printf 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  %s\n' "$rc_tgz" | sha256sum -c -
           tar -xzf "$rc_tgz" --strip-components=1 -C "$bin" --wildcards '*/rcodesign'
           chmod 755 "$bin/rcodesign"
@@ -227,15 +267,14 @@ runs:
         fi
 
         if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
-          pt_dir="$tools/pkg-tools"
-          mkdir -p "$pt_dir"
-          curl -fsSL --retry 3 -o "$pt_dir/macos-pkg-tools-x86_64.tar.gz" "$PKG_TOOLS_RELEASE_URL/macos-pkg-tools-x86_64.tar.gz"
-          curl -fsSL --retry 3 -o "$pt_dir/SHA256SUMS" "$PKG_TOOLS_RELEASE_URL/SHA256SUMS"
           (
             cd "$pt_dir"
-            sha256sum --check SHA256SUMS
             if [[ -n "$PKG_TOOLS_SHA256" ]]; then
               printf '%s  macos-pkg-tools-x86_64.tar.gz\n' "$PKG_TOOLS_SHA256" | sha256sum -c -
+              grep -Fx "$PKG_TOOLS_SHA256  macos-pkg-tools-x86_64.tar.gz" SHA256SUMS >/dev/null \
+                || { echo "::error::macos-pkg-tools SHA256SUMS mismatch with pinned digest"; exit 1; }
+            else
+              sha256sum --check SHA256SUMS
             fi
           )
           tar -xzf "$pt_dir/macos-pkg-tools-x86_64.tar.gz" --strip-components=1 -C "$bin"
@@ -265,6 +304,7 @@ runs:
         DARWINKIT_SIMROOTFS_SHA256: ${{ inputs.darwinkit_simrootfs_sha256 }}
       run: |
         $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
         $tools = Join-Path $env:RUNNER_TEMP 'darwinkit-tools'
         $bin = Join-Path $tools 'bin'
         New-Item -ItemType Directory -Force -Path $bin | Out-Null
@@ -283,6 +323,24 @@ runs:
           Copy-Item -Force (Join-Path $llvmBin 'llvm-dwarfdump.exe') (Join-Path $bin 'dwarfdump.exe')
         }
 
+        function Start-CurlDownload([string]$Label, [string]$OutPath, [string]$Url) {
+          $psi = [System.Diagnostics.ProcessStartInfo]::new('curl.exe')
+          $psi.UseShellExecute = $false
+          foreach ($arg in @('-fsSL', '--retry', '3', '-o', $OutPath, $Url)) {
+            [void]$psi.ArgumentList.Add($arg)
+          }
+          $p = [System.Diagnostics.Process]::Start($psi)
+          return @{ Label = $Label; Proc = $p }
+        }
+        function Wait-CurlDownloads($Jobs) {
+          foreach ($j in $Jobs) {
+            $j.Proc.WaitForExit()
+            if ($j.Proc.ExitCode -ne 0) {
+              throw "Failed to download $($j.Label) (curl exit $($j.Proc.ExitCode))"
+            }
+          }
+        }
+
         $dkWinDir = ''
         $wantWinBundle = ($env:INSTALL_XTOOL -eq 'true') -or ($env:INSTALL_X86SIM -eq 'true') -or ($env:INSTALL_PACKAGING_TOOLS -eq 'true')
         if ($wantWinBundle -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_WINDOWS_SHA256)) {
@@ -292,27 +350,58 @@ runs:
           if ($env:DARWINKIT_WINDOWS_SHA256 -notmatch '^[0-9a-f]{64}$') {
             throw "darwinkit_windows_sha256 must be a 64-digit hex SHA-256 (got: $($env:DARWINKIT_WINDOWS_SHA256))"
           }
+          $wantSimRootfs = ($env:INSTALL_X86SIM -eq 'true') -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_SIMROOTFS_SHA256)
+          if ($wantSimRootfs) {
+            if ($env:DARWINKIT_SIMROOTFS_NAME -notmatch '^[A-Za-z0-9._+-]+\.tar\.zst$') {
+              throw "Invalid darwinkit_simrootfs_name: $($env:DARWINKIT_SIMROOTFS_NAME)"
+            }
+            if ($env:DARWINKIT_SIMROOTFS_SHA256 -notmatch '^[0-9a-f]{64}$') {
+              throw "darwinkit_simrootfs_sha256 must be a 64-digit hex SHA-256"
+            }
+          }
           $dkPkg = Join-Path $tools 'darwinkit-win-pkg'
           $dkWinDir = Join-Path $tools 'darwinkit-win'
           if (Test-Path $dkPkg) { Remove-Item -Recurse -Force $dkPkg }
           if (Test-Path $dkWinDir) { Remove-Item -Recurse -Force $dkWinDir }
-          New-Item -ItemType Directory -Force -Path $dkPkg | Out-Null
+          New-Item -ItemType Directory -Force -Path $dkPkg, $dkWinDir | Out-Null
           $zipPath = Join-Path $dkPkg $env:DARWINKIT_WINDOWS_ZIP_NAME
           $sumsPath = Join-Path $dkPkg 'SHA256SUMS'
-          & curl.exe -fsSL --retry 3 -o $zipPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_WINDOWS_ZIP_NAME)"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download $($env:DARWINKIT_WINDOWS_ZIP_NAME)" }
-          & curl.exe -fsSL --retry 3 -o $sumsPath "$($env:DARWINKIT_RELEASE_URL)/SHA256SUMS"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download SHA256SUMS" }
+          $dlJobs = @(
+            (Start-CurlDownload $env:DARWINKIT_WINDOWS_ZIP_NAME $zipPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_WINDOWS_ZIP_NAME)"),
+            (Start-CurlDownload 'SHA256SUMS' $sumsPath "$($env:DARWINKIT_RELEASE_URL)/SHA256SUMS")
+          )
+          $simPath = ''
+          if ($wantSimRootfs) {
+            $simDir = Join-Path $tools 'darwinkit-simrootfs'
+            New-Item -ItemType Directory -Force -Path $simDir | Out-Null
+            $simPath = Join-Path $simDir $env:DARWINKIT_SIMROOTFS_NAME
+            $dlJobs += (Start-CurlDownload $env:DARWINKIT_SIMROOTFS_NAME $simPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_SIMROOTFS_NAME)")
+          }
+          Wait-CurlDownloads $dlJobs
+          $sumsLines = Get-Content -Path $sumsPath
           $actual = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
           if ($actual -ne $env:DARWINKIT_WINDOWS_SHA256) {
             throw "Windows bundle SHA-256 mismatch: expected $($env:DARWINKIT_WINDOWS_SHA256), got $actual"
           }
           $expectedLine = "$($env:DARWINKIT_WINDOWS_SHA256)  $($env:DARWINKIT_WINDOWS_ZIP_NAME)"
-          $sumsLines = Get-Content -Path $sumsPath
           if ($sumsLines -notcontains $expectedLine) {
             throw "Release SHA256SUMS does not list $($env:DARWINKIT_WINDOWS_ZIP_NAME) with pinned digest"
           }
-          Expand-Archive -Path $zipPath -DestinationPath $dkWinDir -Force
+          & tar.exe -xf $zipPath -C $dkWinDir
+          if ($LASTEXITCODE -ne 0) {
+            Expand-Archive -Path $zipPath -DestinationPath $dkWinDir -Force
+          }
+          if ($wantSimRootfs) {
+            $simActual = (Get-FileHash -Algorithm SHA256 $simPath).Hash.ToLowerInvariant()
+            if ($simActual -ne $env:DARWINKIT_SIMROOTFS_SHA256) {
+              throw "simrootfs SHA-256 mismatch: expected $($env:DARWINKIT_SIMROOTFS_SHA256), got $simActual"
+            }
+            $simExpectedLine = "$($env:DARWINKIT_SIMROOTFS_SHA256)  $($env:DARWINKIT_SIMROOTFS_NAME)"
+            if ($sumsLines -notcontains $simExpectedLine) {
+              throw "Release SHA256SUMS does not list $($env:DARWINKIT_SIMROOTFS_NAME) with pinned digest"
+            }
+            Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_SIMROOTFS_PATH=$simPath"
+          }
           Remove-Item -Recurse -Force $dkPkg
           $winBundleBin = Join-Path $dkWinDir 'bin'
           if (Test-Path $winBundleBin) {
@@ -344,32 +433,6 @@ runs:
             & $xs --version
             if ($LASTEXITCODE -ne 0) { throw "x86sim.exe --version failed" }
           }
-          if (($env:INSTALL_X86SIM -eq 'true') -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_SIMROOTFS_SHA256)) {
-            if ($env:DARWINKIT_SIMROOTFS_NAME -notmatch '^[A-Za-z0-9._+-]+\.tar\.zst$') {
-              throw "Invalid darwinkit_simrootfs_name: $($env:DARWINKIT_SIMROOTFS_NAME)"
-            }
-            if ($env:DARWINKIT_SIMROOTFS_SHA256 -notmatch '^[0-9a-f]{64}$') {
-              throw "darwinkit_simrootfs_sha256 must be a 64-digit hex SHA-256"
-            }
-            $simDir = Join-Path $tools 'darwinkit-simrootfs'
-            New-Item -ItemType Directory -Force -Path $simDir | Out-Null
-            $simPath = Join-Path $simDir $env:DARWINKIT_SIMROOTFS_NAME
-            $simSums = Join-Path $simDir 'SHA256SUMS'
-            & curl.exe -fsSL --retry 3 -o $simPath "$($env:DARWINKIT_RELEASE_URL)/$($env:DARWINKIT_SIMROOTFS_NAME)"
-            if ($LASTEXITCODE -ne 0) { throw "Failed to download $($env:DARWINKIT_SIMROOTFS_NAME)" }
-            & curl.exe -fsSL --retry 3 -o $simSums "$($env:DARWINKIT_RELEASE_URL)/SHA256SUMS"
-            if ($LASTEXITCODE -ne 0) { throw "Failed to download SHA256SUMS for simrootfs" }
-            $simActual = (Get-FileHash -Algorithm SHA256 $simPath).Hash.ToLowerInvariant()
-            if ($simActual -ne $env:DARWINKIT_SIMROOTFS_SHA256) {
-              throw "simrootfs SHA-256 mismatch: expected $($env:DARWINKIT_SIMROOTFS_SHA256), got $simActual"
-            }
-            $simExpectedLine = "$($env:DARWINKIT_SIMROOTFS_SHA256)  $($env:DARWINKIT_SIMROOTFS_NAME)"
-            if ((Get-Content -Path $simSums) -notcontains $simExpectedLine) {
-              throw "Release SHA256SUMS does not list $($env:DARWINKIT_SIMROOTFS_NAME) with pinned digest"
-            }
-            Remove-Item -Force -ErrorAction SilentlyContinue $simSums
-            Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_SIMROOTFS_PATH=$simPath"
-          }
         }
 
         if ($env:INSTALL_RCODESIGN -eq 'true') {
@@ -389,7 +452,11 @@ runs:
             if ($actual -ne $rcSha) { throw "rcodesign SHA-256 mismatch: got $actual, expected $rcSha" }
             $rcStage = Join-Path $tools 'rcodesign-stage'
             if (Test-Path $rcStage) { Remove-Item -Recurse -Force $rcStage }
-            Expand-Archive -Path $rcZip -DestinationPath $rcStage -Force
+            New-Item -ItemType Directory -Force -Path $rcStage | Out-Null
+            & tar.exe -xf $rcZip -C $rcStage
+            if ($LASTEXITCODE -ne 0) {
+              Expand-Archive -Path $rcZip -DestinationPath $rcStage -Force
+            }
             $rcExe = Get-ChildItem -Path $rcStage -Recurse -Filter 'rcodesign.exe' | Select-Object -First 1 -ExpandProperty FullName
             if (-not $rcExe) { throw "rcodesign.exe missing from archive" }
             Copy-Item $rcExe (Join-Path $bin 'rcodesign.exe') -Force
@@ -422,9 +489,16 @@ runs:
               Copy-Item $pkgSrc $dst -Force
             }
             foreach ($alias in @('llvm-lipo.exe', 'lipo.exe', 'libtool.exe', 'mkbom.exe')) {
-              Copy-Item $dst (Join-Path $bin $alias) -Force
+              $aliasPath = Join-Path $bin $alias
+              if (Test-Path $aliasPath) { Remove-Item -Force $aliasPath }
+              try {
+                New-Item -ItemType HardLink -Path $aliasPath -Target $dst -ErrorAction Stop | Out-Null
+              } catch {
+                Copy-Item $dst $aliasPath -Force
+              }
             }
             & $dst --version
+            if ($LASTEXITCODE -ne 0) { throw "darwinkit-pkgtools.exe --version failed" }
           } elseif ($env:INSTALL_PACKAGING_TOOLS -eq 'true') {
             throw "Windows install_packaging_tools requires darwinkit-pkgtools.exe on PATH or pkg_tools_local_bin"
           }

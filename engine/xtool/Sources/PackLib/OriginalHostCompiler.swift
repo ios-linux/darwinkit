@@ -656,8 +656,8 @@ public struct OriginalHostCompiler: Sendable {
             let ltoDir = symDir.appendingPathComponent("lto-objects", isDirectory: true).standardizedFileURL
             args += ["-Xlinker", "-object_path_lto", "-Xlinker", ltoDir.path]
         }
-        args += ["-Wl,-rpath,@executable_path/Frameworks"]
-        args += request.extraLinkerFlags.flatMap { ["-Wl,\($0)"] }
+        args += ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks"]
+        args += request.extraLinkerFlags.flatMap { ["-Xlinker", $0] }
         args += objcObjects.map { $0.standardizedFileURL.path }
         args += ["-o", request.outputExecutableURL.standardizedFileURL.path]
         return args
@@ -762,13 +762,17 @@ public struct OriginalHostCompiler: Sendable {
             }
         }
         var frameworkSearchDirs: Set<String> = []
+        var seenModuleMaps: Set<String> = []
         for fw in request.frameworks {
             if let swiftExport = fw.swiftExport {
                 for hdrDir in swiftExport.headerSearchPaths where seenHeaderDirs.insert(hdrDir.standardizedFileURL.path).inserted {
                     args += ["-I", hdrDir.standardizedFileURL.path]
                 }
                 for mapFile in swiftExport.moduleMapPaths {
-                    args.append("-fmodule-map-file=\(mapFile.standardizedFileURL.path)")
+                    let mp = mapFile.standardizedFileURL.path
+                    if seenModuleMaps.insert(mp).inserted {
+                        args.append("-fmodule-map-file=\(mp)")
+                    }
                 }
                 continue
             }
@@ -776,7 +780,10 @@ public struct OriginalHostCompiler: Sendable {
                 args += ["-I", hdrDir.standardizedFileURL.path]
             }
             for mapFile in fw.moduleMapPaths {
-                args.append("-fmodule-map-file=\(mapFile.standardizedFileURL.path)")
+                let mp = mapFile.standardizedFileURL.path
+                if seenModuleMaps.insert(mp).inserted {
+                    args.append("-fmodule-map-file=\(mp)")
+                }
             }
             if fw.staticLibraryURL != nil {
                 continue
@@ -789,6 +796,11 @@ public struct OriginalHostCompiler: Sendable {
         if let prefixHeader = request.prefixHeader {
             args += ["-include", prefixHeader.path]
         }
+        if request.configuration == .release {
+            args.append("-Os")
+        } else {
+            args.append("-g")
+        }
         if let ltoMode = request.lto?.lowercased() {
             if ltoMode == "thin" {
                 args.append("-flto=thin")
@@ -797,7 +809,7 @@ public struct OriginalHostCompiler: Sendable {
             }
         }
         args += request.extraObjCFlags
-        if request.symbolObjectsDirectory != nil { args.append("-g") }
+        if request.symbolObjectsDirectory != nil && request.configuration == .release { args.append("-g") }
         args += ["-c", source.standardizedFileURL.path, "-o", objectURL.standardizedFileURL.path]
         return args
     }

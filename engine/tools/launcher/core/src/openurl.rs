@@ -22,40 +22,62 @@ fn put(data: &Path, staging_tag: &str, line: &str) -> std::io::Result<()> {
     let q = queue(data);
     let staging = PathBuf::from(format!("{}.new.{staging_tag}", q.display()));
     std::fs::write(&staging, format!("{line}\n"))?;
-    let lock = std::fs::OpenOptions::new().create(true).append(true).open(format!("{}.lock", q.display()))?;
+    let lock = match std::fs::OpenOptions::new().create(true).append(true).open(format!("{}.lock", q.display())) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = std::fs::remove_file(&staging);
+            return Err(e);
+        }
+    };
     unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
+    let mut drained = false;
     for _ in 0..1000 {
         if !q.exists() {
+            drained = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let r = std::fs::rename(&staging, &q);
+    let r = if drained {
+        std::fs::rename(&staging, &q)
+    } else {
+        let _ = std::fs::remove_file(&staging);
+        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "openurl queue remained busy for 10s"))
+    };
+    if r.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
     unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
     r
 }
 
 /// Opens a URL as `simctl openurl` does ("app <bundle id>": an app, also one the home screen doesn't show)
 pub fn enqueue(data: &Path, line: &str) -> std::io::Result<()> {
-    put(data, &std::process::id().to_string(), line)
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    put(data, &format!("{}.{seq}", std::process::id()), line)
 }
 
 /// One request (`cmd` plus the fields of `kw`, an object) and its answer; None when none came in `timeout`.
-/// Most answers come within tens of ms: polled fast first, backing off to 0.2 s.
+/// Most answers come within tens of ms: polled fast first, backing off to 0.1 s.
 pub fn request(data: &Path, cmd: &str, kw: &Value, timeout: Duration) -> std::io::Result<Option<Value>> {
     let mut req = kw.as_object().cloned().unwrap_or_default();
     req.insert("cmd".into(), Value::String(cmd.into()));
     let rid = crate::share::random_token()[..12].to_string();
     let log = log(data);
-    let start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+    let mut start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
     put(data, &format!("{}.{rid}", std::process::id()), &format!("req {rid} {}", Value::Object(req)))?;
     let key = format!("result {rid} ");
     let end = Instant::now() + timeout;
-    let mut d = 0.005f64;
+    let mut d = 0.002f64;
     while Instant::now() < end {
         std::thread::sleep(Duration::from_secs_f64(d));
         d = (d * 1.5).min(0.1);
         let Ok(mut f) = std::fs::File::open(&log) else { continue };
+        if f.metadata().is_ok_and(|m| m.len() < start) {
+            start = 0;
+        }
         let _ = f.seek(SeekFrom::Start(start));
         let mut b = Vec::new();
         let _ = f.read_to_end(&mut b);

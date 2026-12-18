@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub struct Hid {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     sock: Option<UnixStream>,
     /// Models 2: touches go to another display: (SFB display id, its native rotation); x, y given upright
     pub display: Option<(u32, u32)>,

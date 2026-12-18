@@ -2,6 +2,7 @@
 """Construct a destination-specific executable view of a staged Xcode toolchain (Linux + Windows)."""
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -132,11 +133,22 @@ def main() -> None:
                 src = Path(ld64_override).resolve()
             else:
                 src = llvm_bin / llvm_name
+                if not (src.is_file() and os.access(src, os.X_OK)):
+                    cands = [llvm_name, "llvm-dsymutil"] if name == "dsymutil" else [llvm_name]
+                    for cand in cands:
+                        p = llvm_bin / cand
+                        if p.is_file() and os.access(p, os.X_OK):
+                            src = p
+                            break
+                        w = shutil.which(cand)
+                        if w:
+                            src = Path(w).resolve()
+                            break
             if not src.is_file() or not os.access(src, os.X_OK):
                 sys.exit(f"Missing executable tool: {src}")
             dst = dest_bin / name
             if name in ("ld", "libtool", "strip"):
-                dst.write_text(f"#!/usr/bin/env bash\nexec '{src}' \"$@\"\n", encoding="utf-8")
+                dst.write_text(f"#!/usr/bin/env bash\nexec {shlex.quote(str(src))} \"$@\"\n", encoding="utf-8")
                 dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             else:
                 os.symlink(src, dst)

@@ -16,6 +16,14 @@ pub(super) struct BrokerPlane {
 }
 
 impl BrokerPlane {
+    pub(super) fn inc_in_flight_gpu_ops(&self) {}
+
+    pub(super) fn dec_in_flight_gpu_ops(&self) {}
+
+    pub(super) fn has_in_flight_gpu_ops(&self) -> bool {
+        false
+    }
+
     #[allow(dead_code)]
     pub(super) fn lookup(_key: (u64, u64)) -> Option<Arc<Self>> {
         None

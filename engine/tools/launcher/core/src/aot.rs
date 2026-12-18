@@ -1412,7 +1412,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
     let reslot = |c: &PlanChunk, r: Option<&ChunkRec>| -> bool {
         match r {
             Some(r) if r.slot_size >= c.want && r.slot_size > 0 => false,
-            Some(r) if r.slot_size > 0 && r.state != "truncated" => false,
+            Some(r) if r.slot_size > 0 && r.state != "truncated" && c.src.kind != Kind::App && c.est_hot + c.est_hot / 8 <= r.slot_size => false,
             // Perf 22: a truncated library chunk rebuilt for feedback (.live blocks it lacks) moves to a slot its
             // hot set fits: in its own slot the rebuild dropped them again (the slot was sized for the first build's
             // training), so its processes translated the same blocks live on every start (Settings: 3.4K blocks a
@@ -1504,8 +1504,14 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
         if !clash.is_empty() {
             eprintln!("x86sim-aot: {} chunks had overlapping slots: moved", clash.len());
         }
+        // Precompute each chunk's summed hot weight once so eviction scans are O(log N) per anchor
+        // instead of re-summing millions of hot descriptors on every candidate window.
+        let raw_heat: HashMap<&str, u64> = live_names
+            .iter()
+            .map(|(&n, c)| (n, c.hot.iter().map(|h| h.1 as u64).sum::<u64>()))
+            .collect();
         let heat = |n: &str, size: u64| -> f64 {
-            let h: u64 = live_names.get(n).map(|c| c.hot.iter().map(|h| h.1 as u64).sum()).unwrap_or(0);
+            let h = raw_heat.get(n).copied().unwrap_or(0);
             h as f64 / size.max(1) as f64
         };
         // 2026-11-28: a new slot never ends past FULL_LIVE_ROOM_MB below the slab end, as a full build and re-admitted
@@ -1549,7 +1555,9 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
             let mine = heat(&c.src.name, size);
             let is_app = c.src.kind == Kind::App;
             let max_avg = (!is_app).then_some(mine);
-            // Pass 1: protect hot OS shared-cache (`Kind::Cache`) chunks when admitting an app chunk.
+            // Pass 1: protect hot OS shared-cache (`Kind::Cache`) and `Kind::App` chunks when admitting an app chunk.
+            // Pass 1.5: under multi-app load, evict older/non-todo `Kind::App` chunks BEFORE evicting hot OS `Kind::Cache` frameworks.
+            // Pass 2: final fallback allowing hot `Kind::Cache` frameworks (never evicting `todo_names`).
             let chosen = if is_app {
                 find_min_heat_contiguous_window(
                     &occ,
@@ -1572,8 +1580,20 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
                         place_limit,
                         |name| {
                             !todo_names.contains(name)
-                                && live_names.get(name).is_some_and(|lc| lc.src.kind != Kind::App)
+                                && live_names.get(name).is_some_and(|lc| {
+                                    !(lc.src.kind == Kind::Cache && !lc.hot.is_empty())
+                                })
                         },
+                        |name, sz| heat(name, sz),
+                        None,
+                    )
+                })
+                .or_else(|| {
+                    find_min_heat_contiguous_window(
+                        &occ,
+                        size,
+                        place_limit,
+                        |name| !todo_names.contains(name),
                         |name, sz| heat(name, sz),
                         None,
                     )
@@ -2534,14 +2554,20 @@ fn find_min_heat_contiguous_window(
     if size == 0 || size > place_limit {
         return None;
     }
-    let mut anchors: Vec<u64> = Vec::with_capacity(occ.len() * 2 + 2);
+    let mut anchors: Vec<u64> = Vec::with_capacity(occ.len() * 3 + 2);
     anchors.push(0);
     if place_limit >= size {
-        anchors.push(place_limit - size);
+        anchors.push((place_limit - size) & !(SLOT_ALIGN - 1));
     }
     for o in occ {
         if o.0.checked_add(size).is_some_and(|e| e <= place_limit) {
             anchors.push(o.0);
+        }
+        if o.0 >= size {
+            let left = (o.0 - size) & !(SLOT_ALIGN - 1);
+            if left.checked_add(size).is_some_and(|e| e <= place_limit) {
+                anchors.push(left);
+            }
         }
         if let Some(end) = o.0.checked_add(o.1) {
             if end.checked_add(size).is_some_and(|e| e <= place_limit) {
@@ -2552,16 +2578,18 @@ fn find_min_heat_contiguous_window(
     anchors.sort_unstable();
     anchors.dedup();
 
+    // `occ` is sorted by `o.0` with non-overlapping intervals: binary search the first overlapping slot
+    // and break as soon as `o.0 >= end` for O(log N + K) per anchor instead of O(N).
     let mut best: Option<(f64, usize, u64, Vec<usize>)> = None;
     for at in anchors {
         let end = at + size;
         let mut victims: Vec<usize> = Vec::new();
         let mut total_heat = 0.0f64;
         let mut ok = true;
-        for (idx, o) in occ.iter().enumerate() {
-            let o_end = o.0.saturating_add(o.1);
-            if o_end <= at || o.0 >= end {
-                continue;
+        let start_idx = occ.partition_point(|o| o.0.saturating_add(o.1) <= at);
+        for (idx, o) in occ.iter().enumerate().skip(start_idx) {
+            if o.0 >= end {
+                break;
             }
             if !is_evictable(o.2.as_str()) {
                 ok = false;

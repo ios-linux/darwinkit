@@ -123,15 +123,17 @@ fn snapshot_local_ipv4s() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
 }
 
 fn collect_local_ipv4_candidates() -> Vec<String> {
-    let mut eth = Vec::new();
-    let mut other = Vec::new();
-    let deadline = Instant::now() + Duration::from_millis(600);
-    loop {
-        (eth, other) = snapshot_local_ipv4s();
-        if !eth.is_empty() || Instant::now() >= deadline {
-            break;
+    let (mut eth, mut other) = snapshot_local_ipv4s();
+    // Only retry briefly if no non-loopback IPv4 interface is up yet (avoid 600ms spin on enp*/wlan* Linux hosts).
+    if eth.is_empty() && other.is_empty() {
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(40));
+            (eth, other) = snapshot_local_ipv4s();
+            if !eth.is_empty() || !other.is_empty() {
+                break;
+            }
         }
-        std::thread::sleep(Duration::from_millis(50));
     }
     eth.extend(other);
     eth.truncate(7);
@@ -501,13 +503,19 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
     // Reusable packed-frame buffer (zero per-frame heap churn).
     let mut packed: Vec<u8> = Vec::new();
     let mut last_seq: u64 = 0;
+    let mut last_gen: Option<(u64, u64)> = None;
 
     while !stop.load(Ordering::Acquire) {
         let mut sent_any = false;
         let cur_seq = ring.seq();
-        if cur_seq != 0 && cur_seq != last_seq {
+        let cur_gen = ring.generation();
+        if cur_gen != last_gen {
+            last_gen = cur_gen;
+            last_seq = 0;
+        }
+        if cur_seq > last_seq {
             let frame_info = ring.latest_with(|fr, pixels| {
-                if fr.seq == last_seq {
+                if fr.seq <= last_seq {
                     return None;
                 }
                 let w = fr.w;
@@ -539,7 +547,7 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
             });
 
             if let Some(Some((w, h, out_stride, seq, t_ns))) = frame_info {
-                if seq != last_seq {
+                if seq > last_seq {
                     cur_w.store(w, Ordering::Relaxed);
                     cur_h.store(h, Ordering::Relaxed);
                     let hdr = encode_frm1_header(w, h, out_stride, seq, t_ns);
@@ -968,6 +976,7 @@ mod x11 {
         fw: usize,
         fh: usize,
         src_stride: usize,
+        x_src_cache: &mut (usize, usize, Vec<usize>),
     ) {
         let (dx, dy, dw, dh) = aspect_fit_rect(cw as u32, ch as u32, fw as u32, fh as u32);
         let (dx, dy, dw, dh) = (dx.max(0) as usize, dy.max(0) as usize, dw as usize, dh as usize);
@@ -990,11 +999,12 @@ mod x11 {
         if x_end < cw {
             fill_bgra_rect(dst, cw, x_end, dy, cw, y_end);
         }
-        let x_src_bytes: Vec<usize> = if dw == fw {
-            Vec::new()
-        } else {
-            (0..dw).map(|x| ((x * fw) / dw) * 4).collect()
-        };
+        if dw != fw && (x_src_cache.0 != dw || x_src_cache.1 != fw || x_src_cache.2.len() != dw) {
+            x_src_cache.0 = dw;
+            x_src_cache.1 = fw;
+            x_src_cache.2.clear();
+            x_src_cache.2.extend((0..dw).map(|x| ((x * fw) / dw) * 4));
+        }
         for y in 0..dh {
             let sy = (y * fh) / dh;
             let srow = sy * src_stride;
@@ -1007,7 +1017,7 @@ mod x11 {
             } else {
                 let sline = &src[srow..];
                 let dline = &mut dst[drow..drow + dw * 4];
-                for (&sx_b, dpx) in x_src_bytes.iter().zip(dline.chunks_exact_mut(4)) {
+                for (&sx_b, dpx) in x_src_cache.2.iter().zip(dline.chunks_exact_mut(4)) {
                     dpx.copy_from_slice(&sline[sx_b..sx_b + 4]);
                 }
             }
@@ -1089,11 +1099,13 @@ mod x11 {
         let mut hid = Hid::new(&inst.sock);
         let mut dragging = false;
         let mut pending_move: Option<(f32, f32)> = None;
-        let mut last_move_sent = Instant::now() - Duration::from_millis(16);
+        let mut last_move_sent: Option<Instant> = None;
         const MOVE_MIN_INTERVAL: Duration = Duration::from_millis(8);
         let mut last_seq = 0u64;
+        let mut last_gen = ring.generation();
         let mut last_frame: Vec<u8> = Vec::new();
         let mut staging_frame: Vec<u8> = Vec::new();
+        let mut x_src_cache: (usize, usize, Vec<usize>) = (0, 0, Vec::new());
         let mut last_stride = 0usize;
         let mut canvas: Vec<u8> = vec![0u8; (cw as usize) * (ch as usize) * 4];
         let mut fps_frames = 0u32;
@@ -1217,9 +1229,9 @@ mod x11 {
 
             if dragging {
                 if let Some((nx, ny)) = pending_move {
-                    if last_move_sent.elapsed() >= MOVE_MIN_INTERVAL {
+                    if last_move_sent.is_none_or(|t| t.elapsed() >= MOVE_MIN_INTERVAL) {
                         pending_move = None;
-                        last_move_sent = Instant::now();
+                        last_move_sent = Some(Instant::now());
                         hid.touch("move", nx, ny, None);
                     }
                 }
@@ -1230,9 +1242,14 @@ mod x11 {
             }
 
             let cur_seq = ring.seq();
-            if cur_seq != 0 && cur_seq != last_seq {
+            let cur_gen = ring.generation();
+            if cur_gen != last_gen {
+                last_gen = cur_gen;
+                last_seq = 0;
+            }
+            if cur_seq > last_seq {
                 let updated = ring.latest_with(|fr, pixels| {
-                    if fr.seq == last_seq {
+                    if fr.seq <= last_seq {
                         return None;
                     }
                     staging_frame.clear();
@@ -1267,6 +1284,7 @@ mod x11 {
                     fw as usize,
                     fh as usize,
                     last_stride,
+                    &mut x_src_cache,
                 );
                 let img = unsafe {
                     (x11.create_image)(

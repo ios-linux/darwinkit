@@ -420,6 +420,7 @@ void jitcache_try_load(Dynarmic::A64::Jit::SharedCode &shared) {
         if (f && fscanf(f, "%llx", &want) != 1) want = 0;
         if (f) fclose(f);
         if (!want) {
+            mkdir(g_dir.c_str(), 0755);
             const std::string tmp = hp + ".tmp." + std::to_string(getpid());
             if (FILE *w = fopen(tmp.c_str(), "w")) { fprintf(w, "%016llx\n", (unsigned long long)stub_code_hash()); fclose(w); }
             if (link(tmp.c_str(), hp.c_str()) != 0 && (f = fopen(hp.c_str(), "r"))) { if (fscanf(f, "%llx", &want) != 1) want = 0; fclose(f); }
@@ -506,7 +507,7 @@ struct LiveEnt {
     u32 flags, age;
 };
 static std::mutex g_live_mu;
-static std::unordered_map<u64, LiveEnt> *g_live_set;  // this session's view (file entries aged once + what it used)
+static bool g_live_aged_once = false;
 static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
     if (!live_on()) return;
     const u64 n = Dynarmic::A64::Jit::GetSharedStats(sc).blocks;
@@ -514,34 +515,38 @@ static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
     std::lock_guard lk(g_live_mu);
     g_live_saved = n;
     std::string path = g_path.substr(0, g_path.size() - 4) + ".live";
-    if (!g_live_set) {
-        g_live_set = new std::unordered_map<u64, LiveEnt>;
-        if (FILE *f = fopen(path.c_str(), "rb")) {
-            uint8_t h[160];
-            u64 m = 0;
-            if (fread(h, 1, 160, f) == 160 && !memcmp(h, "A64JC06", 8) && (memcpy(&m, h + 40, 8), m < (1u << 26))) {
-                const bool v2 = h[48] == 2;
-                g_live_set->reserve(m);
-                uint8_t e[24];
-                for (u64 i = 0; i < m && fread(e, 1, 24, f) == 24; i++) {
-                    u64 x;
-                    LiveEnt le{1, 0};
-                    memcpy(&x, e, 8);
-                    if (v2) memcpy(&le, e + 8, 8);
-                    le.age++;  // one more session; reset below for what this one uses
-                    if (le.age <= kLiveKeep) (*g_live_set)[x] = le;
-                }
+    // Build and drop the descriptor merge map per save rather than keeping a ~24-30 MB
+    // unordered_map permanently resident in every simulator process between 5-minute saves.
+    const bool age_now = !g_live_aged_once;
+    std::unordered_map<u64, LiveEnt> live_set;
+    if (FILE *f = fopen(path.c_str(), "rb")) {
+        uint8_t h[160];
+        u64 m = 0;
+        if (fread(h, 1, 160, f) == 160 && !memcmp(h, "A64JC06", 8) && (memcpy(&m, h + 40, 8), m < (1u << 26))) {
+            const bool v2 = h[48] == 2;
+            live_set.reserve(m);
+            uint8_t e[24];
+            for (u64 i = 0; i < m && fread(e, 1, 24, f) == 24; i++) {
+                u64 x;
+                LiveEnt le{1, 0};
+                memcpy(&x, e, 8);
+                if (v2) memcpy(&le, e + 8, 8);
+                if (age_now) le.age++;  // age prior-session entries once per process
+                if (le.age <= kLiveKeep) live_set[x] = le;
             }
-            fclose(f);
         }
+        fclose(f);
     }
-    for (u64 d : Dynarmic::A64::Jit::GetDynamicDescriptors(sc, kCacheLo, kCacheHi)) (*g_live_set)[d] = {1, 0};
+    for (u64 d : Dynarmic::A64::Jit::GetDynamicDescriptors(sc, kCacheLo, kCacheHi)) live_set[d] = {1, 0};
     for (u64 d : Dynarmic::A64::Jit::GetUsedImageDescriptors(sc, kCacheLo, kCacheHi)) {
-        auto [it, fresh] = g_live_set->try_emplace(d, LiveEnt{0, 0});
+        auto [it, fresh] = live_set.try_emplace(d, LiveEnt{0, 0});
         if (!fresh) it->second.age = 0;
     }
-    std::vector<std::pair<u64, LiveEnt>> d(g_live_set->begin(), g_live_set->end());
+    std::vector<std::pair<u64, LiveEnt>> d(live_set.begin(), live_set.end());
+    live_set.clear();
+    live_set.rehash(0);
     std::sort(d.begin(), d.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    mkdir(g_dir.c_str(), 0755);
     const std::string tmp = path + ".tmp." + std::to_string(getpid());
     FILE *f = fopen(tmp.c_str(), "wb");
     if (!f) return;
@@ -562,11 +567,14 @@ static void save_live(Dynarmic::A64::Jit::SharedCode &sc, const char *why) {
         live_n += le.flags & 1;
         cur += le.age == 0;
     }
-    const bool ok = fclose(f) == 0;
-    if (ok && rename(tmp.c_str(), path.c_str()) == 0)
+    const bool write_ok = !ferror(f);
+    const bool ok = fclose(f) == 0 && write_ok;
+    if (ok && rename(tmp.c_str(), path.c_str()) == 0) {
+        g_live_aged_once = true;
         logf("jitcache: %s live save: %zu descriptors (%zu used this session, %zu ever translated live) to %s", why, d.size(), cur, live_n, path.c_str());
-    else
+    } else {
         unlink(tmp.c_str());
+    }
 }
 
 static bool autosave_on() {
@@ -877,7 +885,8 @@ void jitcache_aot_build(GuestThread &t) {
         }
         closedir(d);
     }
-    const u64 limit = (u64)(getenv("X86SIM_A64_CODECACHE_MB") ? atoi(getenv("X86SIM_A64_CODECACHE_MB")) : 256) * 7 / 8 << 20;
+    const u64 cc_mb = (u64)std::clamp(getenv("X86SIM_A64_CODECACHE_MB") ? atoi(getenv("X86SIM_A64_CODECACHE_MB")) : 256, 1, 2000);
+    const u64 limit = (cc_mb * 7 / 8) << 20;
     if (!g_place.empty()) logf("aot: mapped %d of %zu placed files", placement_map_all(), g_place.size());
     size_t done = 0;
     for (u64 ld : descs) {

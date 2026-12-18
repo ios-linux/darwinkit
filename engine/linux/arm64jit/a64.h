@@ -4,7 +4,9 @@
 // It initializes normally with Darling's libSystem, then dlopens this ELF library through Darling's elfcalls and calls
 // a64_host_main(). Guest and host share one identity-mapped address space: guest pointer == host pointer.
 #pragma once
+#include <cerrno>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -268,6 +270,17 @@ void tb_convert_qos_changes(void *list, int n);  // kevent_qos_s timer changes: 
 u64 tb_ns_to_ticks(u64 ns);
 void gsample_start(GuestThread *t);
 void gsample_forget(GuestThread *t);  // X86SIM_A64_GSAMPLE (jit.cpp)
+// Strict parser for X86SIM_SPAWN_UID (non-empty ASCII decimal in [0, UINT32_MAX]; rejects whitespace/signs/overflow).
+inline bool parse_spawn_uid(const char *su, uint32_t &out) {
+    if (!su || *su < '0' || *su > '9') return false;
+    errno = 0;
+    char *end = nullptr;
+    const unsigned long long v = std::strtoull(su, &end, 10);
+    if (errno == ERANGE || end == su || *end != '\0' || v > UINT32_MAX) return false;
+    out = static_cast<uint32_t>(v);
+    return true;
+}
+
 // Generic handlers: integer/pointer/fp arguments straight through (x0-x7 -> rdi..r9 + stack, d0-d7 -> xmm0-7).
 void h_generic(GuestThread &t, u32 i);
 void h_generic_bool(GuestThread &t, u32 i);  // bool result: zero-extend al
@@ -377,6 +390,7 @@ void jitcache_save_on_exit();
 // vm_map, vm_remap, vm_allocate); exclusive while the file trim drops clean pages of the dyld cache's writable-max
 // (read-only now) mappings, so no write can land between its pagemap check and the MADV_DONTNEED.
 extern std::shared_mutex g_cache_prot_mu;
+extern std::atomic<u64> g_cache_prot_gen;
 extern std::mutex g_text_patch_mu;  // RAM 4: held while libarm64jit patches guest __TEXT (host.cpp file trim)
 extern thread_local bool g_non_darling_thread;  // logf: stderr only (plain std::thread, e.g. the cache saver)
 extern thread_local bool g_log_linux_path;      // with it: logf also to the log file, by plain Linux calls

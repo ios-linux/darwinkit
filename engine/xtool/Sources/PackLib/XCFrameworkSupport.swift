@@ -107,16 +107,17 @@ public enum MachOAutolinkInspector {
     private static func inspectSlice(
         _ slice: Data.SubSequence,
         targetArchitecture: String?,
-        into hints: inout AutolinkHints
+        into hints: inout AutolinkHints,
+        depth: Int = 0
     ) {
-        guard slice.count >= 8 else { return }
+        guard depth < 8, slice.count >= 8 else { return }
         if isLLVMGenericBitcode(slice) {
             hints.containsBitcode = true
             return
         }
         let archiveMagic = Data("!<arch>\n".utf8)
         if slice.prefix(8) == archiveMagic {
-            inspectArchive(slice, targetArchitecture: targetArchitecture, into: &hints)
+            inspectArchive(slice, targetArchitecture: targetArchitecture, into: &hints, depth: depth + 1)
             return
         }
         let base = slice.startIndex
@@ -147,7 +148,7 @@ public enum MachOAutolinkInspector {
                 guard let off = offOpt, let size = sizeOpt,
                       off >= headerLimit, off <= slice.count,
                       size > 0, size <= slice.count - off else { continue }
-                inspectSlice(slice[(base + off)..<(base + off + size)], targetArchitecture: targetArchitecture, into: &hints)
+                inspectSlice(slice[(base + off)..<(base + off + size)], targetArchitecture: targetArchitecture, into: &hints, depth: depth + 1)
             }
             return
         }
@@ -157,8 +158,10 @@ public enum MachOAutolinkInspector {
     private static func inspectArchive(
         _ slice: Data.SubSequence,
         targetArchitecture: String?,
-        into hints: inout AutolinkHints
+        into hints: inout AutolinkHints,
+        depth: Int = 0
     ) {
+        guard depth < 8 else { return }
         var cursor = slice.startIndex + 8
         let end = slice.endIndex
         while cursor + 60 <= end {
@@ -173,8 +176,8 @@ public enum MachOAutolinkInspector {
                 .trimmingCharacters(in: .whitespaces)
             guard let memberSize = Int(sizeStr), memberSize >= 0 else { break }
             var bodyStart = cursor + 60
-            let bodyEnd = bodyStart + memberSize
-            guard bodyEnd <= end else { break }
+            let (bodyEnd, overflow) = bodyStart.addingReportingOverflow(memberSize)
+            guard !overflow, bodyEnd <= end else { break }
             var memberName = nameField
             if nameField.hasPrefix("#1/"), let extLen = Int(nameField.dropFirst(3)),
                extLen >= 0, extLen <= bodyEnd - bodyStart {
@@ -187,7 +190,7 @@ public enum MachOAutolinkInspector {
                 continue
             }
             if bodyStart < bodyEnd {
-                inspectSlice(slice[bodyStart..<bodyEnd], targetArchitecture: targetArchitecture, into: &hints)
+                inspectSlice(slice[bodyStart..<bodyEnd], targetArchitecture: targetArchitecture, into: &hints, depth: depth + 1)
             }
         }
     }
@@ -612,6 +615,8 @@ public enum XCFrameworkResolver {
     private static func wildcardMatches(pattern: String, text: String) -> Bool {
         let p = Array(pattern)
         let t = Array(text)
+        if p.isEmpty { return t.isEmpty }
+        if t.isEmpty { return p.allSatisfy { $0 == "*" } }
         var dp = Array(repeating: Array(repeating: false, count: t.count + 1), count: p.count + 1)
         dp[0][0] = true
         for i in 1...p.count where p[i - 1] == "*" {

@@ -187,7 +187,8 @@ Apps (as xcrun simctl install/uninstall/launch)
                        a scenario (City Run, Freeway Drive, ...) or a route between waypoints (default 20 m/s, 1 s)
   privacy grant|revoke|reset SERVICE [BUNDLEID]
                        app permissions without a prompt (as simctl privacy): location, location-always, calendar,
-                       contacts, photos, microphone, motion, reminders, siri, camera, homekit, all
+                       calendar-add, contacts, contacts-limited, photos, photos-add, media-library, microphone,
+                       motion, reminders, siri, camera, homekit, all
   addmedia FILE...     add photos/videos to the Photos library (as simctl addmedia)
   addcontact GIVEN [--family NAME] [--phone NUM] [--email ADDR]
                        add a contact to the Contacts store (CNContactStore)

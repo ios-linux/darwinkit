@@ -174,22 +174,49 @@ fn service(cfg: &Cfg, st: &Path, name: &str, args: &[&std::ffi::OsStr], extra: &
     }
 }
 
-/// Ends the boot's host services (jetsam, mDNS, simaudio, the FoundationModels relay), also an mDNS server whose
-/// pidfile a later boot overwrote (two from the day before still served var/run-a64)
+/// POSIX single-quote escaping so paths with spaces, quotes, or `$` are safe inside `sh -c`.
+fn sh_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Ends the boot's host services (jetsam, mDNS, simaudio, the FoundationModels relay), also any orphaned
+/// service whose pidfile a later boot overwrote, and removes stale service sockets so the next boot does not race.
 fn stop_services(st: &Path) {
-    for (pid, sock) in [("jetsam", None), ("mdns", Some("mDNSResponder")), ("simaudio", Some("simaudio-tap.sock")), ("fmrelay", None)] {
+    for (pid, socks) in [
+        ("jetsam", &[][..]),
+        ("mdns", &["mDNSResponder"][..]),
+        ("simaudio", &["simaudio.sock", "simaudio-tap.sock"][..]),
+        ("fmrelay", &["fmrelay.sock"][..]),
+    ] {
         proc::end_pidfile(&st.join(format!("{pid}.pid")), "x86sim-ctl");
-        if let Some(s) = sock {
+        for s in socks {
             let _ = std::fs::remove_file(st.join(s));
         }
     }
-    let mine = st.join("mDNSResponder");
+    let st_mdns = st.join("mDNSResponder");
+    let st_audio = st.join("simaudio.sock");
+    let st_fm = st.join("fmrelay.sock");
     for p in Proc::all().filter(|p| p.comm() == "x86sim-ctl") {
         let a = p.argv();
-        if let [_, _, tool, sock] = a.as_slice() {
-            if tool == "mdnsresponder" && same_path(Path::new(sock), &mine) {
-                proc::kill(p.0, libc::SIGTERM);
-            }
+        let matches = match a.as_slice() {
+            [_, _, tool, sock] if tool == "mdnsresponder" => same_path(Path::new(sock), &st_mdns),
+            [_, _, tool, sock] if tool == "simaudio" => same_path(Path::new(sock), &st_audio),
+            [_, _, tool, sock, ..] if tool == "fmrelay" => same_path(Path::new(sock), &st_fm),
+            [_, _, tool] if tool == "jetsam" => p.var("X86SIM_STATE").is_some_and(|s| same_path(Path::new(&s), st)),
+            _ => false,
+        };
+        if matches {
+            proc::kill(p.0, libc::SIGTERM);
         }
     }
 }
@@ -374,6 +401,11 @@ impl Boot {
             }
         }
         crate::log::to_file("prefetch", &st.join("prefetch.log"), false);
+        // Stop any earlier boot of this device (and its mtlvk-watch thread) BEFORE starting/reusing
+        // the GPU helper so an old boot's teardown cannot race and unlink the new mtlvk socket.
+        let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
+        container::stop(&darling, &dev, &st, &prefix);
+        stop_services(&st);
         let mtlvk_bin = self.gpu_helper(&st, &prefix, &scratch);
         if self.platform == "xros" && !self.metal() {
             return Err(fail(1, "x86sim boot: visionOS needs Metal (X86SIM_METAL=all and a working mtlvk); not booting without it"));
@@ -405,9 +437,6 @@ impl Boot {
         for s in ["", ".1", ".2"] {
             let _ = std::fs::remove_file(format!("{}{s}", lsim_log.display()));
         }
-        let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
-        container::stop(&darling, &dev, &st, &prefix);
-        stop_services(&st);
         self.write_prefix(&root, &dev, &prefix);
         self.slim_park(&dev, &prefix, &f)?;
         let senv = sim_env(&dev);
@@ -423,7 +452,13 @@ impl Boot {
         // Speed 14: the early set (pages in first-touch order up to ~home) is read in that order here, outside the
         // IO-capped scope: ~1-2 s of sequential reads instead of ~10-20 s at 40 MB/s. The rest (prefetch.hot) stays a
         // capped readahead inside the scope. A64_PREFETCH_EARLY_CAPPED=1: the early set capped too.
-        let prefetch = self.cfg.var("A64_PREFETCH") != "0";
+        // On ephemeral GitHub Actions runners (cold VM per job), skip recording prefetch profiles by default
+        // unless explicitly requested via A64_PREFETCH=1.
+        let prefetch = if self.cfg.is_set("A64_PREFETCH") {
+            self.cfg.var("A64_PREFETCH") != "0"
+        } else {
+            std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        };
         let mut hot = vec![st.join("prefetch.early"), st.join("prefetch.hot")];
         if prefetch && self.cfg.var("A64_PREFETCH_EARLY_CAPPED") != "1" && hot[0].exists() {
             let early = hot.remove(0);
@@ -460,9 +495,7 @@ impl Boot {
         copy_launchd_log(&lsim_log, &st.join("launchd.log"));
         summary(&st, &prefix);
         if !self.keep {
-            container::stop(&darling, &dev, &st, &prefix);
-            mtlvk::stop_all(&st, Some(&prefix));
-            stop_services(&st);
+            let _ = stop(&dev, &st, &prefix, false);
             return Ok(0);
         }
         // the container runs: it holds its slot itself
@@ -797,21 +830,24 @@ impl Boot {
         // mksimdevice seeds Apple's SampleContent into <device>/data/Media, while assetsd and Photos read
         // /var/mobile/Media inside Darling: linked when missing, empty, or a link (an older prefix's library is kept)
         std::fs::create_dir_all(dev.join("data/Media"))?;
+        let media_src = sh_quote(&format!("{DV}{}/data/Media", dev.display()));
         pre += &format!(
-            r#"mkdir -p /var/mobile; if [ -L /var/mobile/Media ]; then rm -f /var/mobile/Media; elif [ -d /var/mobile/Media ] && [ -z "$(ls -A /var/mobile/Media 2>/dev/null)" ]; then rmdir /var/mobile/Media; fi; [ -e /var/mobile/Media ] || ln -s "{DV}{}/data/Media" /var/mobile/Media; "#,
-            dev.display()
+            r#"mkdir -p /var/mobile; if [ -L /var/mobile/Media ]; then rm -f /var/mobile/Media; elif [ -d /var/mobile/Media ] && [ -z "$(ls -A /var/mobile/Media 2>/dev/null)" ]; then rmdir /var/mobile/Media; fi; [ -e /var/mobile/Media ] || ln -s {media_src} /var/mobile/Media; "#
         );
         if self.cfg.var("X86SIM_MDNS") != "0" {
-            pre += &format!("ln -sf '{DV}{}/mDNSResponder' /var/run/mDNSResponder; ", st.display());
+            let mdns_src = sh_quote(&format!("{DV}{}/mDNSResponder", st.display()));
+            pre += &format!("ln -sf {mdns_src} /var/run/mDNSResponder; ");
         }
         if !fm_mac.is_empty() {
-            pre += &format!("ln -sf '{DV}{}/fmrelay.sock' /var/run/x86sim-fmrelay.sock; ", st.display());
+            let fm_src = sh_quote(&format!("{DV}{}/fmrelay.sock", st.display()));
+            pre += &format!("ln -sf {fm_src} /var/run/x86sim-fmrelay.sock; ");
         }
         // the phone's own time zone (x86sim timezone ZONE: <device>/timezone), else the host's (as a Mac's simulator)
         let host_tz = std::fs::canonicalize("/etc/localtime").ok().and_then(|p| p.to_string_lossy().split_once("/zoneinfo/").map(|(_, z)| z.to_string()));
         let own = std::fs::read_to_string(dev.join("timezone")).ok().map(|s| s.trim().to_string()).filter(|z| !z.is_empty() && Path::new("/usr/share/zoneinfo").join(z).exists());
         if let Some(tz) = own.or(host_tz).filter(|z| Path::new("/usr/share/zoneinfo").join(z).is_file()) {
-            pre += &format!("ln -sf '/usr/share/zoneinfo/{tz}' /private/etc/localtime; ");
+            let tz_src = sh_quote(&format!("/usr/share/zoneinfo/{tz}"));
+            pre += &format!("ln -sf {tz_src} /private/etc/localtime; ");
         }
         // Inv 148: default X86SIM_OS_LOG=off silences system daemons (avoiding diagnosticd/logd firehose storms during
         // interactive typing/focus) while keeping installed apps' OSLogStore working; X86SIM_OS_LOG=on restores full
@@ -828,13 +864,13 @@ impl Boot {
         if self.platform != "ios" || self.cfg.var("A64_BOOTSTRAP_DONE") == "1" {
             pre += "SIMHOST_BOOTSTRAP_DONE=1 ";
         }
-        let envs: String = senv.iter().map(|l| format!("\"{l}\" ")).collect();
+        let envs: String = senv.iter().map(|l| format!("{} ", sh_quote(l))).collect();
+        let simhost_bin = sh_quote(&format!("{DV}{}/host/simhost/simhost", root.display()));
+        let launchd_bin = sh_quote(&format!("{DV}{}/sbin/launchd_sim", self.runtime.display()));
+        let boot_plist = sh_quote(&format!("{DV}{}/data/var/run/launchd_bootstrap.plist", dev.display()));
         let cmd = format!(
-            "{pre}exec \"{DV}{}/host/simhost/simhost\" /usr/bin/env {envs}{} \"{DV}{}/sbin/launchd_sim\" \"{DV}{}/data/var/run/launchd_bootstrap.plist\"\n",
-            root.display(),
+            "{pre}exec {simhost_bin} /usr/bin/env {envs}{} {launchd_bin} {boot_plist}\n",
             self.cfg.var("A64_ENV"),
-            self.runtime.display(),
-            dev.display()
         );
         let f = st.join("simhost.cmd");
         std::fs::write(&f, cmd)?;
@@ -905,14 +941,21 @@ impl Boot {
             // Launch 1: only once the phone is idle (its scope used under half a core over 5 s; at most 5 min more): the
             // check reads the image, its index and every training profile (~7 CPU s, GBs of IO) and landed in the
             // middle of any app opened ~1.5 min after boot
-            let stat = container::darlingserver(&prefix).and_then(|d| Proc(d).cgroup()).map(|cg| format!("/sys/fs/cgroup{cg}/cpu.stat"));
+            let Some(ds_pid) = container::darlingserver(&prefix) else { return };
+            let stat = Proc(ds_pid).cgroup().map(|cg| format!("/sys/fs/cgroup{cg}/cpu.stat"));
             let usage = || stat.as_ref().and_then(|s| std::fs::read_to_string(s).ok()?.lines().find_map(|l| l.strip_prefix("usage_usec ")?.trim().parse::<u64>().ok()));
             for _ in 0..60 {
+                if !proc::is(ds_pid, "darlingserver") {
+                    return;
+                }
                 let Some(u0) = usage() else { break };
                 std::thread::sleep(Duration::from_secs(5));
                 if usage().unwrap_or(u0).saturating_sub(u0) < 2_500_000 {
                     break;
                 }
+            }
+            if !proc::is(ds_pid, "darlingserver") {
+                return;
             }
             if jc.join("aot").is_dir() {
                 let f = jc.join("aot/resident.txt");
@@ -926,9 +969,10 @@ impl Boot {
             }
             let run = |args: &[&str], log: &str| {
                 let Ok(out) = std::fs::File::create(st.join(log)) else { return };
+                let Ok(out2) = out.try_clone() else { return };
                 let mut c = Command::new("nice");
                 c.args(["-n", "19", "ionice", "-c", "3"]).arg(&aot).arg("aot").arg("--jc").arg(&jc).arg("--device").arg(&dev).args(args);
-                let _ = c.env_clear().envs(&env).stdin(Stdio::null()).stdout(out.try_clone().expect("log")).stderr(out).status();
+                let _ = c.env_clear().envs(&env).stdin(Stdio::null()).stdout(out2).stderr(out).status();
             };
             run(&["maintain"], "aot-maintain.log");
             run(&["status"], "aot-status.txt");

@@ -977,6 +977,29 @@ fn verify_zip_sha256(zip_path: &Path, sums_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Prepends the Windows extended-length prefix (`\\?\` or `\\?\UNC\`) when `path` is absolute and
+/// approaches or exceeds MAX_PATH (260 chars), normalizing `/` to `\` first because Win32 `\\?\`
+/// disables path separator normalization.
+fn long_path(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if raw.starts_with(r"\\?\") || raw.len() < 240 {
+        return path.to_path_buf();
+    }
+    let norm = if raw.contains('/') {
+        raw.replace('/', r"\")
+    } else {
+        raw.into_owned()
+    };
+    let bytes = norm.as_bytes();
+    if let Some(rest) = norm.strip_prefix(r"\\") {
+        PathBuf::from(format!(r"\\?\UNC\{rest}"))
+    } else if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        PathBuf::from(format!(r"\\?\{norm}"))
+    } else {
+        path.to_path_buf()
+    }
+}
+
 /// Runs `darwinkit self-update --bundle-zip <path> [--sha256sums <file>]`.
 /// Atomically stages the new bundle version into `<DARWINKIT_HOME>\app\<version>` and updates
 /// `VERSION` with rollback on extraction error.
@@ -1033,7 +1056,7 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
     impl Drop for StageCleanup {
         fn drop(&mut self) {
             if let Some(p) = self.0.take() {
-                let _ = std::fs::remove_dir_all(p);
+                let _ = std::fs::remove_dir_all(long_path(&p));
             }
         }
     }
@@ -1046,7 +1069,7 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
         let Some(rel) = entry.enclosed_name().map(PathBuf::from) else {
             bail!("unsafe path inside update archive: {:?}", entry.name());
         };
-        let dst = stage.join(&rel);
+        let dst = long_path(&stage.join(&rel));
         if entry.is_dir() {
             std::fs::create_dir_all(&dst)?;
         } else {
@@ -1076,7 +1099,7 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
         std::fs::create_dir_all(p)?;
     }
     if target.exists() {
-        let _ = std::fs::remove_dir_all(&target);
+        let _ = std::fs::remove_dir_all(long_path(&target));
     }
     std::fs::rename(&stage, &target)?;
     cleanup.0 = None;
@@ -1109,14 +1132,34 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
         let src_dir = target.join(payload_dir);
         if src_dir.is_dir() {
             let dst_dir = home.join(payload_dir);
-            if dst_dir.exists() {
-                let _ = std::fs::remove_dir_all(&dst_dir);
+            let staged_new = home.join(format!("{payload_dir}.new-{}", std::process::id()));
+            let staged_old = home.join(format!("{payload_dir}.old-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(long_path(&staged_new));
+            let _ = std::fs::remove_dir_all(long_path(&staged_old));
+            if let Err(e) = copy_payload_tree(&src_dir, &staged_new) {
+                let _ = std::fs::remove_dir_all(long_path(&staged_new));
+                return Err(e);
             }
-            copy_payload_tree(&src_dir, &dst_dir)?;
+            if dst_dir.exists() {
+                let _ = std::fs::rename(long_path(&dst_dir), long_path(&staged_old));
+            }
+            if let Err(e) = std::fs::rename(long_path(&staged_new), long_path(&dst_dir)) {
+                if staged_old.exists() && !dst_dir.exists() {
+                    let _ = std::fs::rename(long_path(&staged_old), long_path(&dst_dir));
+                }
+                let _ = std::fs::remove_dir_all(long_path(&staged_new));
+                return Err(e).with_context(|| format!("swapping payload dir {}", dst_dir.display()));
+            }
+            let _ = std::fs::remove_dir_all(long_path(&staged_old));
         }
     }
 
-    std::fs::write(home.join("VERSION"), format!("{ver}\n"))?;
+    let ver_tmp = home.join(format!("VERSION.{}.tmp", std::process::id()));
+    std::fs::write(&ver_tmp, format!("{ver}\n"))?;
+    if let Err(e) = std::fs::rename(&ver_tmp, home.join("VERSION")) {
+        let _ = std::fs::remove_file(&ver_tmp);
+        return Err(e).context("activating VERSION file");
+    }
     println!(
         "darwinkit self-update: activated version {ver} from {}",
         target.display()
@@ -1125,14 +1168,16 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
 }
 
 fn copy_payload_tree(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)?.flatten() {
-        let s = entry.path();
+    let src_lp = long_path(src);
+    let dst_lp = long_path(dst);
+    std::fs::create_dir_all(&dst_lp)?;
+    for entry in std::fs::read_dir(&src_lp)?.flatten() {
+        let s = long_path(&entry.path());
         let meta = std::fs::symlink_metadata(&s)?;
         if meta.file_type().is_symlink() {
             continue;
         }
-        let d = dst.join(entry.file_name());
+        let d = long_path(&dst_lp.join(entry.file_name()));
         if meta.is_dir() {
             copy_payload_tree(&s, &d)?;
         } else if meta.is_file() {
@@ -1186,6 +1231,20 @@ pub fn run_uninstall(args: &[String]) -> Result<i32> {
             .status();
     }
 
+    // Stop any running host `mtlvk.exe` launched from this DarwinKit installation so its binary
+    // is unlocked before directory removal (strictly matched by full executable path).
+    let mtlvk_exe = bin_dir.join("mtlvk.exe");
+    if mtlvk_exe.is_file() {
+        let ps_stop = "$target = $env:DARWINKIT_UNINSTALL_MTLVK; Get-Process -Name mtlvk -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $target } | Stop-Process -Force -ErrorAction SilentlyContinue";
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", ps_stop])
+            .env("DARWINKIT_UNINSTALL_MTLVK", &mtlvk_exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
     if purge_data {
         let (wsl_ok, _) = wsl2::is_wsl2_functional();
         if wsl_ok && wsl2::is_distro_installed().unwrap_or(false) {
@@ -1216,7 +1275,7 @@ pub fn run_uninstall(args: &[String]) -> Result<i32> {
     for sub in subdirs {
         let p = home.join(sub);
         if p.exists() {
-            let _ = std::fs::remove_dir_all(&p);
+            let _ = std::fs::remove_dir_all(long_path(&p));
         }
     }
     let _ = std::fs::remove_file(home.join("VERSION"));
@@ -1280,5 +1339,38 @@ mod tests {
     fn darwinkit_home_honors_env_override() {
         let p = darwinkit_home();
         assert!(!p.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn long_path_prefixes_deep_and_spaced_windows_paths() {
+        let short = Path::new(r"C:\Users\Dev User\darwinkit\bin");
+        assert_eq!(long_path(short), short);
+
+        let deep = format!(r"C:\Users\Dev User\My Projects\{}\app.exe", "segment with spaces\\".repeat(16));
+        assert!(deep.len() > 260);
+        let lp = long_path(Path::new(&deep));
+        assert_eq!(lp.to_string_lossy(), format!(r"\\?\{deep}"));
+        // Idempotent when already prefixed
+        assert_eq!(long_path(&lp), lp);
+
+        let unc = format!(r"\\fileserver\share with spaces\{}\bin.exe", "nested\\".repeat(40));
+        assert!(unc.len() > 260);
+        assert_eq!(
+            long_path(Path::new(&unc)).to_string_lossy(),
+            format!(r"\\?\UNC\{}", &unc[2..])
+        );
+
+        // Forward slashes normalized to backslashes before applying \\?\
+        let fwd = format!("C:/Users/Dev User/{}/app.exe", "sub dir/".repeat(32));
+        assert!(fwd.len() > 260);
+        assert_eq!(
+            long_path(Path::new(&fwd)).to_string_lossy(),
+            format!(r"\\?\{}", fwd.replace('/', r"\"))
+        );
+
+        // Drive-relative paths (`C:foo\bar`) must NOT receive `\\?\`
+        let drive_rel = format!(r"C:relative\{}\app.exe", "nested\\".repeat(40));
+        assert!(drive_rel.len() > 260);
+        assert_eq!(long_path(Path::new(&drive_rel)), Path::new(&drive_rel));
     }
 }

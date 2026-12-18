@@ -30,12 +30,15 @@ const IDC_ARROW: usize = 32512;
 
 const WM_DESTROY: u32 = 0x0002;
 const WM_SIZE: u32 = 0x0005;
+const WM_KILLFOCUS: u32 = 0x0008;
 const WM_PAINT: u32 = 0x000F;
 const WM_CLOSE: u32 = 0x0010;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_NCDESTROY: u32 = 0x0082;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_KEYUP: u32 = 0x0101;
+const WM_SYSKEYDOWN: u32 = 0x0104;
+const WM_SYSKEYUP: u32 = 0x0105;
 const WM_TIMER: u32 = 0x0113;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_LBUTTONDOWN: u32 = 0x0201;
@@ -191,11 +194,17 @@ extern "system" {
     fn CreateSolidBrush(color: u32) -> isize;
     fn CreateCompatibleDC(hdc: isize) -> isize;
     fn DeleteDC(hdc: isize) -> i32;
-    fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
+    fn CreateDIBSection(
+        hdc: isize,
+        pbmi: *const BitmapInfo,
+        usage: u32,
+        ppv_bits: *mut *mut u8,
+        h_section: isize,
+        offset: u32,
+    ) -> isize;
     fn SelectObject(hdc: isize, h: isize) -> isize;
     fn DeleteObject(obj: isize) -> i32;
     fn SetStretchBltMode(hdc: isize, mode: i32) -> i32;
-    fn SetBrushOrgEx(hdc: isize, x: i32, y: i32, pt: *mut Point) -> i32;
     fn BitBlt(
         hdc: isize,
         x: i32,
@@ -400,17 +409,17 @@ impl HidQueue {
 
     /// Pops the next outbound HID command, prioritizing discrete events immediately and pacing
     /// coalesced `touch move` events to `min_move_interval` (`<= 120 Hz`).
-    fn pop_next(&self, last_move: &mut Instant, min_move_interval: Duration) -> Option<String> {
+    fn pop_next(&self, last_move: &mut Option<Instant>, min_move_interval: Duration) -> Option<String> {
         let mut st = self.state.lock().ok()?;
         loop {
             if let Some(ev) = st.events.pop_front() {
                 return Some(ev);
             }
             if let Some((nx, ny)) = st.pending_move {
-                let elapsed = last_move.elapsed();
+                let elapsed = last_move.map_or(min_move_interval, |t| t.elapsed());
                 if elapsed >= min_move_interval || st.closed {
                     st.pending_move = None;
-                    *last_move = Instant::now();
+                    *last_move = Some(Instant::now());
                     return Some(format!("touch move {nx:.5} {ny:.5}"));
                 }
                 let wait = min_move_interval.saturating_sub(elapsed);
@@ -452,30 +461,146 @@ impl SharedViewer {
     }
 }
 
+const BG_BGRA: u32 = u32::from_le_bytes([0x14, 0x12, 0x12, 0xFF]); // #121214
+const HGDI_ERROR: isize = -1;
+
+/// Scales/copies top-down BGRA `src (fw x fh)` into top-down 32-bit BGRA `dst (cw x ch)` at
+/// `(dx, dy, dw, dh)` using fast fixed-point bilinear interpolation and fills all letterbox margins
+/// (including odd 1px right/bottom margins) with `BG_BGRA`. Eliminates slow GDI `HALFTONE` stalls.
+fn render_frame_to_dib(
+    dst: &mut [u32],
+    cw: usize,
+    ch: usize,
+    src: &[u8],
+    fw: usize,
+    fh: usize,
+    dx: usize,
+    dy: usize,
+    dw: usize,
+    dh: usize,
+) {
+    if cw == 0 || ch == 0 || dst.len() < cw * ch {
+        return;
+    }
+    let dx = dx.min(cw);
+    let dy = dy.min(ch);
+    // Fill top and bottom letterbox bands (handles odd-pixel margins where dy + dh < ch).
+    if dy > 0 {
+        dst[..dy * cw].fill(BG_BGRA);
+    }
+    let bot_start = dy.saturating_add(dh).min(ch);
+    if bot_start < ch {
+        dst[bot_start * cw..ch * cw].fill(BG_BGRA);
+    }
+    if fw == 0 || fh == 0 || dw == 0 || dh == 0 || src.len() < fw * fh * 4 {
+        dst[..cw * ch].fill(BG_BGRA);
+        return;
+    }
+    let right_start = dx.saturating_add(dw).min(cw);
+    let draw_w = right_start.saturating_sub(dx);
+    let draw_h = bot_start.saturating_sub(dy);
+
+    if draw_w == fw && draw_h == fh {
+        for y in 0..draw_h {
+            let row = &mut dst[(dy + y) * cw..(dy + y + 1) * cw];
+            if dx > 0 {
+                row[..dx].fill(BG_BGRA);
+            }
+            if right_start < cw {
+                row[right_start..].fill(BG_BGRA);
+            }
+            let srow = &src[y * fw * 4..(y + 1) * fw * 4];
+            for (dpx, spx) in row[dx..right_start].iter_mut().zip(srow.chunks_exact(4)) {
+                *dpx = u32::from_le_bytes([spx[0], spx[1], spx[2], 0xFF]);
+            }
+        }
+        return;
+    }
+
+    // Precompute horizontal 16.16 fixed-point sample coordinates once per frame.
+    let mut x_coords: Vec<(usize, usize, u32)> = Vec::with_capacity(draw_w);
+    let max_x = fw - 1;
+    let x_step = if draw_w > 1 {
+        (((fw as u64) << 16) / draw_w as u64) as u32
+    } else {
+        0
+    };
+    let mut x_acc = x_step / 2;
+    for _ in 0..draw_w {
+        let x0 = ((x_acc >> 16) as usize).min(max_x);
+        let x1 = (x0 + 1).min(max_x);
+        let fx = (x_acc & 0xFFFF) >> 8; // 0..=255
+        x_coords.push((x0 * 4, x1 * 4, fx));
+        x_acc = x_acc.saturating_add(x_step);
+    }
+
+    let max_y = fh - 1;
+    let y_step = if draw_h > 1 {
+        (((fh as u64) << 16) / draw_h as u64) as u32
+    } else {
+        0
+    };
+    let mut y_acc = y_step / 2;
+    let src_stride = fw * 4;
+    for y in 0..draw_h {
+        let row = &mut dst[(dy + y) * cw..(dy + y + 1) * cw];
+        if dx > 0 {
+            row[..dx].fill(BG_BGRA);
+        }
+        if right_start < cw {
+            row[right_start..].fill(BG_BGRA);
+        }
+        let y0 = ((y_acc >> 16) as usize).min(max_y);
+        let y1 = (y0 + 1).min(max_y);
+        let fy = (y_acc & 0xFFFF) >> 8;
+        let iy = 256 - fy;
+        let r0 = &src[y0 * src_stride..(y0 + 1) * src_stride];
+        let r1 = &src[y1 * src_stride..(y1 + 1) * src_stride];
+        for (dpx, &(ox0, ox1, fx)) in row[dx..right_start].iter_mut().zip(x_coords.iter()) {
+            let ix = 256 - fx;
+            let w00 = ix * iy;
+            let w10 = fx * iy;
+            let w01 = ix * fy;
+            let w11 = fx * fy;
+            let b = ((r0[ox0] as u32 * w00 + r0[ox1] as u32 * w10 + r1[ox0] as u32 * w01 + r1[ox1] as u32 * w11 + 32768) >> 16) as u8;
+            let g = ((r0[ox0 + 1] as u32 * w00 + r0[ox1 + 1] as u32 * w10 + r1[ox0 + 1] as u32 * w01 + r1[ox1 + 1] as u32 * w11 + 32768) >> 16) as u8;
+            let r = ((r0[ox0 + 2] as u32 * w00 + r0[ox1 + 2] as u32 * w10 + r1[ox0 + 2] as u32 * w01 + r1[ox1 + 2] as u32 * w11 + 32768) >> 16) as u8;
+            *dpx = u32::from_le_bytes([b, g, r, 0xFF]);
+        }
+        y_acc = y_acc.saturating_add(y_step);
+    }
+}
+
 struct WndData {
     shared: Arc<SharedViewer>,
     bg_brush: isize,
     mem_dc: isize,
     mem_bmp: isize,
     mem_old_bmp: isize,
+    mem_bits: *mut u8,
     mem_w: i32,
     mem_h: i32,
     paint_w: u32,
     paint_h: u32,
     paint_seq: u64,
     paint_bgra: Vec<u8>,
-    last_paint: Option<Instant>,
-    used_fast_stretch: bool,
+    rendered_seq: u64,
+    rendered_w: i32,
+    rendered_h: i32,
     dragging: bool,
+    last_nx: f32,
+    last_ny: f32,
+    pressed_keys: Vec<u32>,
     suppress_k_keyup: bool,
     bench_active: bool,
 }
 
 impl WndData {
-    /// Ensures an offscreen GDI backbuffer matching `(cw, ch)` exists so `WM_PAINT` presents
-    /// atomically in one `BitBlt` with zero flicker or mid-scanout GDI flash.
+    /// Ensures an offscreen top-down 32-bit `CreateDIBSection` matching `(cw, ch)` exists so
+    /// `WM_PAINT` scales in fast Rust SIMD/bilinear (~1 ms, zero GDI HALFTONE stall) and presents
+    /// atomically in one `BitBlt` with zero flicker.
     unsafe fn ensure_backbuffer(&mut self, hdc: isize, cw: i32, ch: i32) -> isize {
-        if self.mem_dc != 0 && self.mem_bmp != 0 && self.mem_w == cw && self.mem_h == ch {
+        if self.mem_dc != 0 && self.mem_bmp != 0 && !self.mem_bits.is_null() && self.mem_w == cw && self.mem_h == ch {
             return self.mem_dc;
         }
         self.free_backbuffer();
@@ -483,17 +608,46 @@ impl WndData {
         if dc == 0 {
             return 0;
         }
-        let bmp = CreateCompatibleBitmap(hdc, cw, ch);
-        if bmp == 0 {
+        let bmi = BitmapInfo {
+            bmi_header: BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: cw,
+                bi_height: -ch, // top-down DIB
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: BI_RGB,
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            },
+            bmi_colors: [0],
+        };
+        let mut bits: *mut u8 = std::ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits, 0, 0);
+        if bmp == 0 || bits.is_null() {
+            if bmp != 0 {
+                DeleteObject(bmp);
+            }
             DeleteDC(dc);
             return 0;
         }
         let old = SelectObject(dc, bmp);
+        if old == 0 || old == HGDI_ERROR {
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            return 0;
+        }
         self.mem_dc = dc;
         self.mem_bmp = bmp;
         self.mem_old_bmp = old;
+        self.mem_bits = bits;
         self.mem_w = cw;
         self.mem_h = ch;
+        self.rendered_seq = 0;
+        self.rendered_w = 0;
+        self.rendered_h = 0;
         dc
     }
 
@@ -510,8 +664,12 @@ impl WndData {
             DeleteDC(self.mem_dc);
             self.mem_dc = 0;
         }
+        self.mem_bits = std::ptr::null_mut();
         self.mem_w = 0;
         self.mem_h = 0;
+        self.rendered_seq = 0;
+        self.rendered_w = 0;
+        self.rendered_h = 0;
     }
 }
 
@@ -563,65 +721,79 @@ unsafe extern "system" fn wnd_proc(
                     && data.paint_bgra.len() >= (data.paint_w as usize) * (data.paint_h as usize) * 4
                 {
                     let (dx, dy, dw, dh) = aspect_fit_rect(cw, ch, data.paint_w, data.paint_h);
-                    // Paint dark letterbox bars offscreen so the window only sees the atomic BitBlt.
-                    if dx > 0 {
-                        let left_bar = Rect { left: 0, top: 0, right: dx, bottom: ch };
-                        let right_bar = Rect { left: dx + dw, top: 0, right: cw, bottom: ch };
-                        FillRect(target_dc, &left_bar, data.bg_brush);
-                        FillRect(target_dc, &right_bar, data.bg_brush);
-                    }
-                    if dy > 0 {
-                        let top_bar = Rect { left: 0, top: 0, right: cw, bottom: dy };
-                        let bot_bar = Rect { left: 0, top: dy + dh, right: cw, bottom: ch };
-                        FillRect(target_dc, &top_bar, data.bg_brush);
-                        FillRect(target_dc, &bot_bar, data.bg_brush);
-                    }
-                    let bmi = BitmapInfo {
-                        bmi_header: BitmapInfoHeader {
-                            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                            bi_width: data.paint_w as i32,
-                            // Negative height => top-down DIB matching simfb BGRA row order.
-                            bi_height: -(data.paint_h as i32),
-                            bi_planes: 1,
-                            bi_bit_count: 32,
-                            bi_compression: BI_RGB,
-                            bi_size_image: 0,
-                            bi_x_pels_per_meter: 0,
-                            bi_y_pels_per_meter: 0,
-                            bi_clr_used: 0,
-                            bi_clr_important: 0,
-                        },
-                        bmi_colors: [0],
-                    };
-                    let now = Instant::now();
-                    let in_motion = data
-                        .last_paint
-                        .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(50));
-                    data.last_paint = Some(now);
-                    let is_1to1 = dw == data.paint_w as i32 && dh == data.paint_h as i32;
-                    if is_1to1 || in_motion {
-                        SetStretchBltMode(target_dc, COLORONCOLOR);
-                        data.used_fast_stretch = !is_1to1;
+                    if target_dc != hdc && !data.mem_bits.is_null() {
+                        if data.rendered_seq != data.paint_seq || data.rendered_w != cw || data.rendered_h != ch {
+                            let dst = std::slice::from_raw_parts_mut(
+                                data.mem_bits as *mut u32,
+                                (cw as usize) * (ch as usize),
+                            );
+                            render_frame_to_dib(
+                                dst,
+                                cw as usize,
+                                ch as usize,
+                                &data.paint_bgra,
+                                data.paint_w as usize,
+                                data.paint_h as usize,
+                                dx.max(0) as usize,
+                                dy.max(0) as usize,
+                                dw.max(0) as usize,
+                                dh.max(0) as usize,
+                            );
+                            data.rendered_seq = data.paint_seq;
+                            data.rendered_w = cw;
+                            data.rendered_h = ch;
+                        }
                     } else {
-                        SetStretchBltMode(target_dc, HALFTONE);
-                        SetBrushOrgEx(target_dc, 0, 0, std::ptr::null_mut());
-                        data.used_fast_stretch = false;
+                        // Fallback if CreateDIBSection failed: direct COLORONCOLOR StretchDIBits + full-margin letterbox.
+                        if dx > 0 {
+                            let left_bar = Rect { left: 0, top: 0, right: dx, bottom: ch };
+                            FillRect(target_dc, &left_bar, data.bg_brush);
+                        }
+                        if dx + dw < cw {
+                            let right_bar = Rect { left: dx + dw, top: 0, right: cw, bottom: ch };
+                            FillRect(target_dc, &right_bar, data.bg_brush);
+                        }
+                        if dy > 0 {
+                            let top_bar = Rect { left: 0, top: 0, right: cw, bottom: dy };
+                            FillRect(target_dc, &top_bar, data.bg_brush);
+                        }
+                        if dy + dh < ch {
+                            let bot_bar = Rect { left: 0, top: dy + dh, right: cw, bottom: ch };
+                            FillRect(target_dc, &bot_bar, data.bg_brush);
+                        }
+                        let bmi = BitmapInfo {
+                            bmi_header: BitmapInfoHeader {
+                                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                                bi_width: data.paint_w as i32,
+                                bi_height: -(data.paint_h as i32),
+                                bi_planes: 1,
+                                bi_bit_count: 32,
+                                bi_compression: BI_RGB,
+                                bi_size_image: 0,
+                                bi_x_pels_per_meter: 0,
+                                bi_y_pels_per_meter: 0,
+                                bi_clr_used: 0,
+                                bi_clr_important: 0,
+                            },
+                            bmi_colors: [0],
+                        };
+                        SetStretchBltMode(target_dc, COLORONCOLOR);
+                        StretchDIBits(
+                            target_dc,
+                            dx,
+                            dy,
+                            dw,
+                            dh,
+                            0,
+                            0,
+                            data.paint_w as i32,
+                            data.paint_h as i32,
+                            data.paint_bgra.as_ptr(),
+                            &bmi,
+                            DIB_RGB_COLORS,
+                            SRCCOPY,
+                        );
                     }
-                    StretchDIBits(
-                        target_dc,
-                        dx,
-                        dy,
-                        dw,
-                        dh,
-                        0,
-                        0,
-                        data.paint_w as i32,
-                        data.paint_h as i32,
-                        data.paint_bgra.as_ptr(),
-                        &bmi,
-                        DIB_RGB_COLORS,
-                        SRCCOPY,
-                    );
                     true
                 } else {
                     false
@@ -659,6 +831,8 @@ unsafe extern "system" fn wnd_proc(
             };
             let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
             data.dragging = true;
+            data.last_nx = nx;
+            data.last_ny = ny;
             SetCapture(hwnd);
             data.shared.send_hid(&format!("touch down {nx:.5} {ny:.5}"));
             0
@@ -679,6 +853,8 @@ unsafe extern "system" fn wnd_proc(
                         .unwrap_or((393, 852))
                 };
                 let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
+                data.last_nx = nx;
+                data.last_ny = ny;
                 data.shared.send_touch_move(nx, ny);
             }
             0
@@ -700,6 +876,8 @@ unsafe extern "system" fn wnd_proc(
                 };
                 let (nx, ny) = client_to_norm(mx, my, rc.right - rc.left, rc.bottom - rc.top, fw, fh);
                 data.dragging = false;
+                data.last_nx = nx;
+                data.last_ny = ny;
                 ReleaseCapture();
                 data.shared.send_hid(&format!("touch up {nx:.5} {ny:.5}"));
             }
@@ -708,8 +886,22 @@ unsafe extern "system" fn wnd_proc(
         WM_CAPTURECHANGED => {
             if data.dragging {
                 data.dragging = false;
-                data.shared.send_hid("touch up 0.50000 0.50000");
+                data.shared
+                    .send_hid(&format!("touch up {:.5} {:.5}", data.last_nx, data.last_ny));
             }
+            0
+        }
+        WM_KILLFOCUS => {
+            if data.dragging {
+                data.dragging = false;
+                ReleaseCapture();
+                data.shared
+                    .send_hid(&format!("touch up {:.5} {:.5}", data.last_nx, data.last_ny));
+            }
+            for usage in data.pressed_keys.drain(..) {
+                data.shared.send_hid(&format!("key up {usage}"));
+            }
+            data.suppress_k_keyup = false;
             0
         }
         WM_RBUTTONDOWN => {
@@ -741,7 +933,7 @@ unsafe extern "system" fn wnd_proc(
                 .send_hid(&format!("wheel notch 0.000 {notches:.3} {nx:.5} {ny:.5}"));
             0
         }
-        WM_KEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam as u32;
             let is_repeat = (lparam & (1isize << 30)) != 0;
             let ctrl_down = GetKeyState(0x11) < 0; // VK_CONTROL
@@ -765,20 +957,30 @@ unsafe extern "system" fn wnd_proc(
                     }
                 }
                 _ => {
-                    if let Some(usage) = vk_to_hid_usage(vk) {
-                        data.shared.send_hid(&format!("key down {usage}"));
+                    if !is_repeat {
+                        if let Some(usage) = vk_to_hid_usage(vk) {
+                            if !data.pressed_keys.contains(&usage) {
+                                data.pressed_keys.push(usage);
+                            }
+                            data.shared.send_hid(&format!("key down {usage}"));
+                        }
                     }
                 }
             }
+            if msg == WM_SYSKEYDOWN && vk == 0x73 && GetKeyState(0x12) < 0 {
+                // Allow Alt+F4 to close the window via DefWindowProcW.
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             0
         }
-        WM_KEYUP => {
+        WM_KEYUP | WM_SYSKEYUP => {
             let vk = wparam as u32;
             if vk == 0x4B && data.suppress_k_keyup {
                 data.suppress_k_keyup = false;
                 return 0;
             }
             if let Some(usage) = vk_to_hid_usage(vk) {
+                data.pressed_keys.retain(|&u| u != usage);
                 data.shared.send_hid(&format!("key up {usage}"));
             }
             0
@@ -786,7 +988,7 @@ unsafe extern "system" fn wnd_proc(
         WM_TIMER => {
             if wparam == TIMER_FPS_ID {
                 let now = Instant::now();
-                let cur = data.shared.frames_rx.load(Ordering::Relaxed);
+                let cur = data.shared.frames_painted.load(Ordering::Relaxed);
                 let prev = data.shared.fps_last_count.swap(cur, Ordering::Relaxed);
                 let dt = data
                     .shared
@@ -809,14 +1011,6 @@ unsafe extern "system" fn wnd_proc(
                         .map(|s| (s.w, s.h))
                         .unwrap_or((0, 0))
                 };
-                if data.used_fast_stretch
-                    && data
-                        .last_paint
-                        .is_some_and(|prev| now.duration_since(prev) >= Duration::from_millis(80))
-                {
-                    data.used_fast_stretch = false;
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
-                }
                 let title = if fw > 0 && fh > 0 {
                     format!(
                         "{} · {}x{} · {:.1} FPS · {}",
@@ -1092,7 +1286,7 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     // `touch move` events to <= 120 Hz using a single write per command.
     let tx_queue = Arc::clone(&hid_queue);
     let tx_thread = std::thread::spawn(move || {
-        let mut last_move = Instant::now() - HID_MOVE_MIN_INTERVAL;
+        let mut last_move: Option<Instant> = None;
         let mut line_buf = String::with_capacity(96);
         while let Some(cmd) = tx_queue.pop_next(&mut last_move, HID_MOVE_MIN_INTERVAL) {
             line_buf.clear();
@@ -1104,23 +1298,41 @@ pub fn run_view(args: &[String]) -> Result<i32> {
         }
     });
 
+    /// Reads exactly `buf.len()` bytes without losing partial progress on read timeouts (`WouldBlock`/`TimedOut`),
+    /// preventing `FRM1` stream desynchronization when a timeout lands mid-header or mid-frame.
+    fn read_full_resumable(stream: &mut TcpStream, buf: &mut [u8], stop: &AtomicBool) -> bool {
+        let mut off = 0usize;
+        while off < buf.len() {
+            if stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            match stream.read(&mut buf[off..]) {
+                Ok(0) => return false,
+                Ok(n) => off += n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
     // Dedicated TCP receiver thread: zero-allocation double-buffered swap into SharedViewer.
     let rx_shared = Arc::clone(&shared);
     let rx_thread = std::thread::spawn(move || {
         let mut hdr = [0u8; FRM1_HDR_LEN];
         let mut recv_buf: Vec<u8> = Vec::new();
         while !rx_shared.stop.load(Ordering::SeqCst) {
-            match rx_stream.read_exact(&mut hdr) {
-                Ok(()) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
-                {
-                    continue;
-                }
-                Err(_) => break,
+            if !read_full_resumable(&mut rx_stream, &mut hdr, &rx_shared.stop) {
+                break;
             }
             let Some((w, h, stride, _seq, _t_ns)) = decode_frm1_header(&hdr) else {
                 break;
@@ -1129,7 +1341,7 @@ pub fn run_view(args: &[String]) -> Result<i32> {
             if recv_buf.len() != need {
                 recv_buf.resize(need, 0);
             }
-            if rx_stream.read_exact(&mut recv_buf).is_err() {
+            if !read_full_resumable(&mut rx_stream, &mut recv_buf, &rx_shared.stop) {
                 break;
             }
 
@@ -1325,15 +1537,20 @@ fn run_win32_window(
             mem_dc: 0,
             mem_bmp: 0,
             mem_old_bmp: 0,
+            mem_bits: std::ptr::null_mut(),
             mem_w: 0,
             mem_h: 0,
             paint_w: 0,
             paint_h: 0,
             paint_seq: 0,
             paint_bgra: Vec::new(),
-            last_paint: None,
-            used_fast_stretch: false,
+            rendered_seq: 0,
+            rendered_w: 0,
+            rendered_h: 0,
             dragging: false,
+            last_nx: 0.5,
+            last_ny: 0.5,
+            pressed_keys: Vec::new(),
             suppress_k_keyup: false,
             bench_active: bench_secs.is_some(),
         }));
@@ -1420,7 +1637,7 @@ mod tests {
         for i in 0..50 {
             q.push_move(0.1 + (i as f32) * 0.01, 0.2 + (i as f32) * 0.01);
         }
-        let mut last_move = Instant::now() - Duration::from_secs(1);
+        let mut last_move: Option<Instant> = None;
         assert_eq!(
             q.pop_next(&mut last_move, Duration::from_millis(8)).as_deref(),
             Some("touch down 0.10000 0.20000")
@@ -1439,5 +1656,22 @@ mod tests {
             Some("touch up 0.75000 0.85000")
         );
         assert_eq!(q.pop_next(&mut last_move, Duration::from_millis(8)), None);
+    }
+
+    #[test]
+    fn render_frame_to_dib_fills_odd_letterbox_and_scales_cleanly() {
+        // 2x2 solid red BGRA frame rendered into 5x5 client area at dx=0, dy=0, dw=4, dh=4
+        // -> rightmost column (x=4) and bottom row (y=4) must be filled with BG_BGRA (no 1px garbage).
+        let red_px = [0u8, 0, 255, 255];
+        let src: Vec<u8> = (0..4).flat_map(|_| red_px).collect();
+        let mut dst = vec![0xDEAD_BEEFu32; 25];
+        render_frame_to_dib(&mut dst, 5, 5, &src, 2, 2, 0, 0, 4, 4);
+        let red_u32 = u32::from_le_bytes([0, 0, 255, 255]);
+        for y in 0..5 {
+            for x in 0..5 {
+                let want = if x < 4 && y < 4 { red_u32 } else { BG_BGRA };
+                assert_eq!(dst[y * 5 + x], want, "pixel ({x},{y})");
+            }
+        }
     }
 }

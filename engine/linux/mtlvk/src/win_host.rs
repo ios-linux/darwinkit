@@ -379,42 +379,46 @@ const SOCK_BUF_BYTES: i32 = 4 * 1024 * 1024;
 const OUT_QUEUE_CAP: usize = 512;
 const MAX_OFFER_BYTES: usize = 16 * 1024;
 const POOL_MIN_BYTES: usize = 4 * 1024;
-const POOL_MAX_BYTES: usize = 8 * 1024 * 1024;
+const POOL_LARGE_BYTES: usize = 8 * 1024 * 1024;
+const POOL_MAX_BYTES: usize = 24 * 1024 * 1024;
 const POOL_MAX_SLOTS: usize = 16;
+const POOL_MAX_LARGE_SLOTS: usize = 4;
 
-/// Bounded pool of warm `Vec<u8>` allocations (4 KiB..=8 MiB) so per-frame 1.4-4 MiB
-/// `BUF_WRITE` / `EV_BUF_DATA` payloads reuse already-committed pages instead of triggering
-/// repeated `VirtualAlloc`/`VirtualFree` syscalls per frame.
+/// Bounded pool of warm `Vec<u8>` allocations (4 KiB..=24 MiB, matching `wsl_bridge.rs`) so
+/// per-frame 1x/2x/3x `BUF_WRITE` / `EV_BUF_DATA` payloads reuse already-committed pages with
+/// zero `memset` and zero repeated `VirtualAlloc`/`VirtualFree` syscalls per frame.
 #[derive(Clone, Default)]
 struct BufPool(Arc<Mutex<Vec<Vec<u8>>>>);
 
 struct PooledBuf {
     buf: Vec<u8>,
+    len: usize,
     pool: Option<BufPool>,
 }
 
 impl PooledBuf {
     fn from_vec(buf: Vec<u8>) -> Self {
-        Self { buf, pool: None }
+        let len = buf.len();
+        Self { buf, len, pool: None }
     }
 }
 
 impl AsRef<[u8]> for PooledBuf {
     fn as_ref(&self) -> &[u8] {
-        &self.buf
+        &self.buf[..self.len]
     }
 }
 
 impl std::ops::Deref for PooledBuf {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
-        &self.buf
+        &self.buf[..self.len]
     }
 }
 
 impl std::ops::DerefMut for PooledBuf {
     fn deref_mut(&mut self) -> &mut [u8] {
-        &mut self.buf
+        &mut self.buf[..self.len]
     }
 }
 
@@ -428,20 +432,24 @@ impl Drop for PooledBuf {
 }
 
 impl BufPool {
-    /// Returns a buffer of length `len`, reusing a warm pooled allocation when available.
-    /// Callers MUST overwrite all `len` bytes (e.g. via `read_exact`) before reading.
+    /// Returns a buffer slice of length `len`, reusing a warm pooled allocation without re-zeroing
+    /// already-initialized pages. Callers MUST overwrite all `len` bytes before reading.
     fn take_sized(&self, len: usize) -> PooledBuf {
         if len < POOL_MIN_BYTES || len > POOL_MAX_BYTES {
             return PooledBuf {
                 buf: vec![0u8; len],
+                len,
                 pool: None,
             };
         }
+        let is_large_req = len > POOL_LARGE_BYTES;
         let recycled = self.0.lock().ok().and_then(|mut guard| {
             let best = guard
                 .iter()
                 .enumerate()
-                .filter(|(_, v)| v.capacity() >= len)
+                .filter(|(_, v)| {
+                    v.capacity() >= len && (is_large_req || v.capacity() <= POOL_LARGE_BYTES)
+                })
                 .min_by_key(|(_, v)| v.capacity())
                 .map(|(i, _)| i);
             best.map(|idx| guard.swap_remove(idx))
@@ -451,49 +459,17 @@ impl BufPool {
             None => {
                 return PooledBuf {
                     buf: vec![0u8; len],
+                    len,
                     pool: Some(self.clone()),
                 };
             }
         };
         if buf.len() < len {
             buf.resize(len, 0);
-        } else {
-            buf.truncate(len);
         }
         PooledBuf {
             buf,
-            pool: Some(self.clone()),
-        }
-    }
-
-    fn take_empty(&self, cap: usize) -> PooledBuf {
-        if cap < POOL_MIN_BYTES || cap > POOL_MAX_BYTES {
-            return PooledBuf {
-                buf: Vec::with_capacity(cap),
-                pool: None,
-            };
-        }
-        let recycled = self.0.lock().ok().and_then(|mut guard| {
-            let best = guard
-                .iter()
-                .enumerate()
-                .filter(|(_, v)| v.capacity() >= cap)
-                .min_by_key(|(_, v)| v.capacity())
-                .map(|(i, _)| i);
-            best.map(|idx| guard.swap_remove(idx))
-        });
-        let mut buf = match recycled {
-            Some(v) => v,
-            None => {
-                return PooledBuf {
-                    buf: Vec::with_capacity(cap),
-                    pool: Some(self.clone()),
-                };
-            }
-        };
-        buf.clear();
-        PooledBuf {
-            buf,
+            len,
             pool: Some(self.clone()),
         }
     }
@@ -503,8 +479,26 @@ impl BufPool {
         if cap < POOL_MIN_BYTES || cap > POOL_MAX_BYTES {
             return;
         }
+        let is_large = cap > POOL_LARGE_BYTES;
         let evicted = if let Ok(mut guard) = self.0.lock() {
-            if guard.len() < POOL_MAX_SLOTS {
+            let large_count = guard.iter().filter(|v| v.capacity() > POOL_LARGE_BYTES).count();
+            if is_large && large_count >= POOL_MAX_LARGE_SLOTS {
+                if let Some((min_idx, min_cap)) = guard
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.capacity() > POOL_LARGE_BYTES)
+                    .map(|(i, v)| (i, v.capacity()))
+                    .min_by_key(|&(_, c)| c)
+                {
+                    if cap > min_cap {
+                        Some(std::mem::replace(&mut guard[min_idx], buf))
+                    } else {
+                        Some(buf)
+                    }
+                } else {
+                    Some(buf)
+                }
+            } else if guard.len() < POOL_MAX_SLOTS {
                 guard.push(buf);
                 None
             } else if let Some((min_idx, min_cap)) = guard
@@ -563,11 +557,11 @@ fn encode_vkmtl_frame(op: u32, seq: u64, payload: &[u8]) -> Vec<u8> {
 }
 
 fn encode_vkmtl_frame_pooled(pool: &BufPool, op: u32, seq: u64, payload: &[u8]) -> PooledBuf {
-    let mut out = pool.take_empty(16 + payload.len());
-    out.buf.extend_from_slice(&op.to_le_bytes());
-    out.buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    out.buf.extend_from_slice(&seq.to_le_bytes());
-    out.buf.extend_from_slice(payload);
+    let mut out = pool.take_sized(16 + payload.len());
+    out[0..4].copy_from_slice(&op.to_le_bytes());
+    out[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+    out[8..16].copy_from_slice(&seq.to_le_bytes());
+    out[16..].copy_from_slice(payload);
     out
 }
 

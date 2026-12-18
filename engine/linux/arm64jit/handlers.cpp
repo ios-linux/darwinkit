@@ -1102,8 +1102,9 @@ void ax_euid_prepare(const std::string &cache, const std::string &exe) {
     g_nonroot_euid = strcmp(base, "fileproviderd") == 0;
     // darwinkit#65: `x86sim spawn` sets X86SIM_SPAWN_UID=501 (overridable via --uid 0) so user-spawned binaries
     // observe non-root getuid()/geteuid() matching macOS `xcrun simctl spawn`.
-    if (const char *su = getenv("X86SIM_SPAWN_UID"); su && *su) {
-        g_spawn_uid = strtoull(su, nullptr, 10);
+    uint32_t parsed_uid = 0;
+    if (parse_spawn_uid(getenv("X86SIM_SPAWN_UID"), parsed_uid)) {
+        g_spawn_uid = parsed_uid;
     }
 }
 static void h_geteuid(GuestThread &t, u32) {
@@ -1377,7 +1378,13 @@ bool special_needs_native(const std::string &n) {
 static void icache_invalidate(GuestThread &t, u64 a, u64 n) {
     static const bool off = getenv("X86SIM_A64_ICACHE_NATIVE") && atoi(getenv("X86SIM_A64_ICACHE_NATIVE")) == 0;
     if (!n || !t.jit || off) return;
-    const u64 lo = a & ~u64(63), hi = (a + n + 63) & ~u64(63);
+    const u64 lo = a & ~u64(63);
+    if (a > UINT64_MAX - 63 || n > UINT64_MAX - 63 - a) {
+        t.jit->ClearCache();
+        return;
+    }
+    const u64 hi = (a + n + 63) & ~u64(63);
+    if (hi <= lo) return;
     if (getenv("X86SIM_A64_ICLOG")) logf("sys_icache_invalidate %#lx +%#lx", (unsigned long)a, (unsigned long)n);
     t.jit->InvalidateCacheRange(lo, hi - lo);
 }
@@ -1390,9 +1397,16 @@ static void h_cache_control(GuestThread &t, u32) {
     t.set_x(0, fn == 1 || fn == 2 ? 0 : 45);
 }
 
-// RAM 6: see g_cache_prot_mu (host.cpp file trim)
+// RAM 6: see g_cache_prot_mu & g_cache_prot_gen (host.cpp file trim).
+// Bump generation on BOTH entry and exit while holding shared_lock(g_cache_prot_mu), so any
+// overlapping /proc/self/maps snapshot in file_trim_once() is guaranteed to see gen != gen0
+// when it later acquires unique_lock(g_cache_prot_mu).
 template <Handler H> static void h_cachelock(GuestThread &t, u32 i) {
     std::shared_lock g(g_cache_prot_mu);
+    struct GenBump {
+        GenBump() { g_cache_prot_gen.fetch_add(1, std::memory_order_acq_rel); }
+        ~GenBump() { g_cache_prot_gen.fetch_add(1, std::memory_order_release); }
+    } bump;
     H(t, i);
 }
 // Inv 151 (#60): mirror guest fd 2 (stderr) writes during exception unwind into a64-<app>.<pid>.log

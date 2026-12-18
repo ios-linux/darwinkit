@@ -178,11 +178,11 @@ pub fn start(device: Device) {
     STOP.store(false, Ordering::Release);
     log_driver(&device);
     let limit = secs();
-    let late_on = limit > 0.0;
+    let late_on = limit.is_finite() && limit > 0.0;
     ON.store(late_on, Ordering::Relaxed);
     let summary_on = late_on && summary_flag(std::env::var("MTLVK_HANG_SUMMARY").ok().as_deref());
     SUMMARY_ON.store(summary_on, Ordering::Relaxed);
-    let limit = Duration::from_secs_f64(limit.max(0.0));
+    let limit = Duration::from_secs_f64(if late_on { limit } else { 0.0 });
     if late_on {
         eprintln!(
             "mtlvk: command buffers not complete {:.1} s after commit are logged (MTLVK_HANG_SECS; per-command summary {})",
@@ -227,26 +227,39 @@ pub fn start(device: Device) {
                 }
                 continue;
             }
-            let mut flight = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
-            let total = flight.len();
-            let late: Vec<u64> = flight.iter().filter(|(_, f)| !f.reported && f.at.elapsed() >= limit).map(|(t, _)| *t).collect();
-            if late.is_empty() {
+            // Snapshot late command buffers under lock, mark reported, and drop `FLIGHT` BEFORE
+            // formatting summaries or doing stderr I/O so active commits/completions never stall.
+            let (total, late_total, samples) = {
+                let mut flight = FLIGHT.lock().unwrap_or_else(|e| e.into_inner());
+                let total = flight.len();
+                let late_keys: Vec<u64> = flight
+                    .iter()
+                    .filter(|(_, f)| !f.reported && f.at.elapsed() >= limit)
+                    .map(|(t, _)| *t)
+                    .collect();
+                let mut samples: Vec<(usize, u64, f64, Option<Summary>)> = Vec::new();
+                for (i, t) in late_keys.iter().enumerate() {
+                    if let Some(f) = flight.get_mut(t) {
+                        f.reported = true;
+                        if i < 6 {
+                            samples.push((f.conn, f.cb, f.at.elapsed().as_secs_f64(), f.summary.take()));
+                        }
+                    }
+                }
+                (total, late_keys.len(), samples)
+            };
+            if late_total == 0 {
                 continue;
             }
-            eprintln!("mtlvk hang: {} command buffer(s) not complete after {:.1} s ({total} in flight):", late.len(), limit.as_secs_f64());
-            for (i, t) in late.iter().enumerate() {
-                let f = flight.get_mut(t).unwrap();
-                f.reported = true;
-                if i < 6 {
-                    let detail = f
-                        .summary
-                        .as_ref()
-                        .map_or_else(|| "(summary off; set MTLVK_HANG_SUMMARY=1)".to_string(), Summary::line);
-                    eprintln!("mtlvk hang:   conn{} cb {:#x}, committed {:.1} s ago: {detail}", f.conn, f.cb, f.at.elapsed().as_secs_f64());
-                }
+            eprintln!("mtlvk hang: {late_total} command buffer(s) not complete after {:.1} s ({total} in flight):", limit.as_secs_f64());
+            for (conn, cb, age_s, summary) in samples {
+                let detail = summary
+                    .as_ref()
+                    .map_or_else(|| "(summary off; set MTLVK_HANG_SUMMARY=1)".to_string(), Summary::line);
+                eprintln!("mtlvk hang:   conn{conn} cb {cb:#x}, committed {age_s:.1} s ago: {detail}");
             }
-            if late.len() > 6 {
-                eprintln!("mtlvk hang:   ... and {} more", late.len() - 6);
+            if late_total > 6 {
+                eprintln!("mtlvk hang:   ... and {} more", late_total - 6);
             }
         }
     }) {

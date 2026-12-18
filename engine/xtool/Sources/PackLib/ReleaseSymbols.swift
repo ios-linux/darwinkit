@@ -52,15 +52,9 @@ package enum ReleaseSymbols {
             .path(.init(tool.path)),
             arguments: [executable.standardizedFileURL.path, "-o", staged.standardizedFileURL.path],
             environment: HostToolEnvironment.child(),
-            output: .string(limit: 4 * 1024 * 1024),
-            error: .string(limit: 4 * 1024 * 1024)
+            output: .currentStandardOutput,
+            error: .currentStandardError
         )
-        if !res.standardOutput.isEmpty {
-            try? FileHandle.standardOutput.write(contentsOf: Data(res.standardOutput.utf8))
-        }
-        if !res.standardError.isEmpty {
-            try? FileHandle.standardError.write(contentsOf: Data(res.standardError.utf8))
-        }
         try res.checkSuccess()
         let dwarf = staged.appendingPathComponent("Contents/Resources/DWARF").appendingPathComponent(executable.lastPathComponent)
         try MachOUUID.verify(executable: MachOUUID.read(from: executable), symbols: MachOUUID.read(from: dwarf))

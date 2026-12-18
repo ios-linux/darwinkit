@@ -1071,61 +1071,79 @@ pub fn generate_breakpad_sym(
     // Base VM address of __TEXT for this slice (0x100000000 for 64-bit executables, 0x0 for dylibs).
     let base_addr = detect_text_vmaddr(dwarf_file, arch).unwrap_or(0);
 
-    let di_out = Command::new(dwarfdump)
-        .args(["--arch", arch, "--debug-info"])
-        .arg(dwarf_file)
-        .output()
-        .with_context(|| format!("running {} --debug-info", dwarfdump.display()))?;
-    if !di_out.status.success() {
-        bail!(
-            "{} --arch {} --debug-info failed ({}): {}",
-            dwarfdump.display(),
-            arch,
-            di_out.status,
-            String::from_utf8_lossy(&di_out.stderr).trim()
-        );
-    }
-    let (mut files, funcs) = parse_dwarf_subprograms(&String::from_utf8_lossy(&di_out.stdout));
-
-    let dl_out = Command::new(dwarfdump)
-        .args(["--arch", arch, "--debug-line"])
-        .arg(dwarf_file)
-        .output()
-        .with_context(|| format!("running {} --debug-line", dwarfdump.display()))?;
-    if !dl_out.status.success() {
-        bail!(
-            "{} --arch {} --debug-line failed ({}): {}",
-            dwarfdump.display(),
-            arch,
-            dl_out.status,
-            String::from_utf8_lossy(&dl_out.stderr).trim()
-        );
-    }
-    let line_entries = parse_debug_line(&String::from_utf8_lossy(&dl_out.stdout), &mut files);
-
-    // Collect PUBLIC symbols from llvm-nm if available.
-    let mut publics: Vec<(u64, String)> = Vec::new();
-    if let Some(nm) = nm_tool {
-        if let Ok(nm_out) = Command::new(nm)
-            .args(["--arch", arch, "--defined-only", "--no-sort"])
-            .arg(dwarf_file)
-            .output()
-        {
-            if nm_out.status.success() {
-                for line in String::from_utf8_lossy(&nm_out.stdout).lines() {
-                    let cols: Vec<&str> = line.split_whitespace().collect();
-                    if cols.len() >= 3 {
-                        if let Ok(addr) = u64::from_str_radix(cols[0], 16) {
-                            let sym = cols[2..].join(" ");
-                            if !sym.is_empty() && addr >= base_addr {
-                                publics.push((addr - base_addr, sym));
+    // Run `--debug-info`, `--debug-line`, and `llvm-nm` concurrently to cut dSYM conversion wall time.
+    let (di_res, dl_res, publics) = std::thread::scope(|scope| {
+        let di_handle = scope.spawn(|| {
+            let out = Command::new(dwarfdump)
+                .args(["--arch", arch, "--debug-info"])
+                .arg(dwarf_file)
+                .output()
+                .with_context(|| format!("running {} --debug-info", dwarfdump.display()))?;
+            if !out.status.success() {
+                bail!(
+                    "{} --arch {} --debug-info failed ({}): {}",
+                    dwarfdump.display(),
+                    arch,
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(out.stdout)
+        });
+        let dl_handle = scope.spawn(|| {
+            let out = Command::new(dwarfdump)
+                .args(["--arch", arch, "--debug-line"])
+                .arg(dwarf_file)
+                .output()
+                .with_context(|| format!("running {} --debug-line", dwarfdump.display()))?;
+            if !out.status.success() {
+                bail!(
+                    "{} --arch {} --debug-line failed ({}): {}",
+                    dwarfdump.display(),
+                    arch,
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(out.stdout)
+        });
+        let nm_handle = scope.spawn(|| -> Vec<(u64, String)> {
+            let mut publics = Vec::new();
+            let Some(nm) = nm_tool else { return publics };
+            if let Ok(nm_out) = Command::new(nm)
+                .args(["--arch", arch, "--defined-only", "--no-sort"])
+                .arg(dwarf_file)
+                .output()
+            {
+                if nm_out.status.success() {
+                    for line in String::from_utf8_lossy(&nm_out.stdout).lines() {
+                        let cols: Vec<&str> = line.split_whitespace().collect();
+                        if cols.len() >= 3 {
+                            if let Ok(addr) = u64::from_str_radix(cols[0], 16) {
+                                let sym = cols[2..].join(" ");
+                                if !sym.is_empty() && addr >= base_addr {
+                                    publics.push((addr - base_addr, sym));
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-    }
+            publics
+        });
+        let di_res = di_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("debug-info thread panicked")));
+        let dl_res = dl_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("debug-line thread panicked")));
+        let publics = nm_handle.join().unwrap_or_default();
+        (di_res, dl_res, publics)
+    });
+    let di_stdout = di_res?;
+    let dl_stdout = dl_res?;
+    let (mut files, funcs) = parse_dwarf_subprograms(&String::from_utf8_lossy(&di_stdout));
+    drop(di_stdout);
+    let line_entries = parse_debug_line(&String::from_utf8_lossy(&dl_stdout), &mut files);
+    drop(dl_stdout);
+
+    let mut publics = publics;
     publics.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     publics.dedup();
 
@@ -1169,51 +1187,68 @@ pub fn generate_breakpad_sym(
 }
 
 fn detect_text_vmaddr(path: &Path, arch: &str) -> Option<u64> {
-    let data = fs::read(path).ok()?;
-    let slice = if let Some(fat) = macho::Fat::parse(&data) {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    let head_len = file_len.min(4096) as usize;
+    let mut head = vec![0u8; head_len];
+    file.read_exact(&mut head).ok()?;
+    let slice_off: u64 = if let Some(fat) = macho::Fat::parse(&head) {
         let mut chosen = None;
         for a in fat.archs() {
-            let off = a.offset as usize;
-            let end = off.checked_add(a.size as usize)?;
-            let candidate = data.get(off..end)?;
             if arch_name(a.cputype) == arch {
-                chosen = Some(candidate);
+                chosen = Some(a.offset as u64);
                 break;
             }
             if chosen.is_none() {
-                chosen = Some(candidate);
+                chosen = Some(a.offset as u64);
             }
         }
         chosen?
     } else {
-        &data
+        0
     };
-    let magic = macho::le32(slice, 0)?;
-    let (is64, mut off) = match magic {
+    if slice_off > file_len {
+        return None;
+    }
+    file.seek(SeekFrom::Start(slice_off)).ok()?;
+    let mut mh = [0u8; 32];
+    file.read_exact(&mut mh).ok()?;
+    let magic = macho::le32(&mh, 0)?;
+    let (is64, hdr_len) = match magic {
         macho::MH_MAGIC_64 => (true, 32usize),
         macho::MH_MAGIC => (false, 28usize),
         _ => return None,
     };
-    let ncmds = macho::le32(slice, 16)?;
+    let ncmds = macho::le32(&mh, 16)?;
+    let sizeofcmds = (macho::le32(&mh, 20)? as usize).min(4 * 1024 * 1024);
+    let cmds_off = slice_off.checked_add(hdr_len as u64)?;
+    if cmds_off.checked_add(sizeofcmds as u64).is_none_or(|end| end > file_len) {
+        return None;
+    }
+    file.seek(SeekFrom::Start(cmds_off)).ok()?;
+    let mut cmds = vec![0u8; sizeofcmds];
+    file.read_exact(&mut cmds).ok()?;
+    let mut off = 0usize;
     for _ in 0..ncmds {
-        let cmd = macho::le32(slice, off)?;
-        let cmdsize = macho::le32(slice, off + 4)? as usize;
-        if cmdsize < 8 || off.checked_add(cmdsize).map_or(true, |end| end > slice.len()) {
+        let cmd = macho::le32(&cmds, off)?;
+        let cmdsize = macho::le32(&cmds, off + 4)? as usize;
+        if cmdsize < 8 || off.checked_add(cmdsize).is_none_or(|end| end > cmds.len()) {
             break;
         }
         if is64 && cmd == 0x19 && cmdsize >= 32 {
             // LC_SEGMENT_64
-            let seg = slice.get(off + 8..off + 24)?;
+            let seg = cmds.get(off + 8..off + 24)?;
             let nul = seg.iter().position(|&c| c == 0).unwrap_or(seg.len());
             if &seg[..nul] == b"__TEXT" {
-                return macho::le64(slice, off + 24);
+                return macho::le64(&cmds, off + 24);
             }
         } else if !is64 && cmd == 0x01 && cmdsize >= 28 {
             // LC_SEGMENT (32-bit)
-            let seg = slice.get(off + 8..off + 24)?;
+            let seg = cmds.get(off + 8..off + 24)?;
             let nul = seg.iter().position(|&c| c == 0).unwrap_or(seg.len());
             if &seg[..nul] == b"__TEXT" {
-                return macho::le32(slice, off + 24).map(u64::from);
+                return macho::le32(&cmds, off + 24).map(u64::from);
             }
         }
         off += cmdsize;
@@ -1234,10 +1269,14 @@ impl Drop for TempDirGuard {
 }
 
 fn unique_nonce() -> u128 {
-    SystemTime::now()
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
-        .unwrap_or(0)
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed) as u128;
+    (nanos << 16) ^ seq
 }
 
 fn validate_curl_header_value(label: &str, value: &str) -> Result<()> {
