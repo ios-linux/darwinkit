@@ -15,27 +15,15 @@
 #include "macho.h"
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
-#include <sys/uio.h>
 #include <unistd.h>
 
 namespace a64 {
 
 namespace {
 
-bool uleb_checked(const uint8_t *&p, const uint8_t *end, u64 *out) {
-    u64 r = 0;
-    int s = 0;
-    while (p < end && s < 64) {
-        uint8_t c = *p++;
-        r |= (u64)(c & 0x7f) << s;
-        if (c < 0x80) {
-            *out = r;
-            return true;
-        }
-        s += 7;
-    }
-    return false;
+u64 uleb(const uint8_t *&p) {
+    u64 r = 0; int s = 0;
+    for (;;) { uint8_t c = *p++; r |= (u64)(c & 0x7f) << s; s += 7; if (c < 0x80) return r; }
 }
 void put_uleb(std::vector<uint8_t> &o, u64 v) {
     do { uint8_t c = v & 0x7f; v >>= 7; if (v) c |= 0x80; o.push_back(c); } while (v);
@@ -43,39 +31,23 @@ void put_uleb(std::vector<uint8_t> &o, u64 v) {
 size_t uleb_len(u64 v) { size_t n = 1; while (v >= 0x80) { v >>= 7; n++; } return n; }
 
 void walk_trie(const uint8_t *start, const uint8_t *end, const uint8_t *p, std::string &prefix, std::vector<std::string> &out,
-               std::vector<u64> *values = nullptr, int depth = 0) {
-    if (depth > 128 || p < start || p >= end) return;
-    u64 ts = 0;
-    if (!uleb_checked(p, end, &ts)) return;
-    if (ts > (u64)(end - p)) return;
+               std::vector<u64> *values = nullptr) {
+    if (p >= end) return;
+    u64 ts = uleb(p);
     if (ts) {
         out.push_back(prefix);
-        if (values) {
-            const uint8_t *q = p, *qend = p + ts;
-            u64 fl = 0, val = 0;
-            if (uleb_checked(q, qend, &fl)) {
-                if (fl & 8 /* reexport */) values->push_back(~0ull);
-                else if (uleb_checked(q, qend, &val)) values->push_back(val);
-                else values->push_back(0);
-            } else {
-                values->push_back(0);
-            }
-        }
+        if (values) { const uint8_t *q = p; u64 fl = uleb(q); values->push_back(fl & 8 /* reexport */ ? ~0ull : uleb(q)); }
     }
     p += ts;
-    if (p >= end) return;
     uint8_t n = *p++;
-    for (uint8_t i = 0; i < n && p < end; i++) {
+    for (uint8_t i = 0; i < n; i++) {
         const char *s = (const char *)p;
-        const void *nul = memchr(p, 0, (size_t)(end - p));
-        if (!nul) return;
-        size_t len = (size_t)((const uint8_t *)nul - p);
+        size_t len = strlen(s);
         p += len + 1;
-        u64 off = 0;
-        if (!uleb_checked(p, end, &off) || off >= (u64)(end - start)) return;
+        u64 off = uleb(p);
         size_t keep = prefix.size();
         prefix.append(s, len);
-        walk_trie(start, end, start + off, prefix, out, values, depth + 1);
+        walk_trie(start, end, start + off, prefix, out, values);
         prefix.resize(keep);
     }
 }
@@ -509,23 +481,8 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
         entries.push_back({d.name, 0, text_size + dseg.size()});
         // Tables of per-library state start empty in the guest (its own libc/libdispatch fill them through the
         // native _os_alloc_once); copying Darling's would hand the guest the host libraries' state.
-        if (d.name == "__os_alloc_once_table" || d.name == "_port_obj_table") {
-            dseg.insert(dseg.end(), size, 0);
-        } else {
-            // Copy fault-safely via process_vm_readv so a symbol near the end of Darling's __DATA segment
-            // never over-reads into an unmapped guard page (zero-filling any unreadable tail).
-            const size_t base_off = dseg.size();
-            dseg.resize(base_off + size, 0);
-            struct iovec lo{dseg.data() + base_off, size};
-            struct iovec re{const_cast<void *>(d.src), size};
-            ssize_t got = syscall(SYS_process_vm_readv, getpid(), &lo, 1, &re, 1, 0);
-            if (got < 0 && (errno == EPERM || errno == EACCES || errno == ENOSYS)) {
-                // Fallback only if ptrace/process_vm_readv is restricted by seccomp/Yama; never on EFAULT.
-                const uintptr_t addr = (uintptr_t)d.src;
-                const size_t page_rem = 4096 - (addr & 4095);
-                memcpy(dseg.data() + base_off, d.src, std::min(size, page_rem));
-            }
-        }
+        if (d.name == "__os_alloc_once_table" || d.name == "_port_obj_table") dseg.insert(dseg.end(), size, 0);
+        else dseg.insert(dseg.end(), (const uint8_t *)d.src, (const uint8_t *)d.src + size);
     }
     u64 data_size = (dseg.size() + kPage - 1) & ~(kPage - 1);
     if (!data_size) data_size = kPage;

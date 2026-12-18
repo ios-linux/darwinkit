@@ -270,12 +270,8 @@ static u64 reserve_low(u64 len) {
 }
 static u64 reserve_aligned_span(u64 size, u64 mask, u64 keep) {
     if (!size || size > kLowEnd) return 0;
-    const u64 m = mask | 0x3fff;
-    // Round up to a true power of two even if the guest passed a non-contiguous mask.
-    const unsigned lz = (unsigned)__builtin_clzll(m);
-    if (lz == 0) return 0;
-    const u64 align = 1ull << (64 - lz);
-    if (align > kLowEnd - size) return 0;
+    u64 align = (mask | 0x3fff) + 1;
+    if (!align || align > kLowEnd - size) return 0;
     // reserve_low() rounds len up to 16 KB; use the same rounded size for `end` so the trailing 4-12 KB
     // overhang of non-16K requests is unmapped instead of leaked as a permanent PROT_NONE VMA.
     u64 req = (size + align + 0x3fff) & ~0x3fffull;
@@ -339,63 +335,34 @@ struct a64_procmap_query {
     uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
     uint64_t vma_name_addr, build_id_addr;
 };
-struct ProcmapFd {
-    std::shared_mutex mu;
-    int fd = -1;
-    long pid = 0;
-    std::atomic<bool> unsupported{false};
-
-    int ioctl_query(a64_procmap_query *q) {
-        constexpr unsigned long kProcmapQuery = 0xc0686611ul;  // _IOWR('f', 17, struct procmap_query): 104 bytes
-        static_assert(sizeof(a64_procmap_query) == 104, "procmap_query layout");
-        if (unsupported.load(std::memory_order_relaxed)) return -1;
-        const long cur_pid = syscall(SYS_getpid);
-        for (int attempt = 0; attempt < 2; attempt++) {
-            bool need_reopen = false;
-            int bad_fd = -1;
-            {
-                std::shared_lock lk(mu);
-                if (fd >= 0 && pid == cur_pid) {
-                    if (ioctl(fd, kProcmapQuery, q) == 0) return 0;
-                    const int err = errno;
-                    if (err == ENOENT) return 1;
-                    // On first attempt, reopen if daemon closefrom() closed or reused the cached fd.
-                    if (attempt == 0 && (err == EBADF || err == ENOTTY || err == EINVAL || err == EOPNOTSUPP)) {
-                        need_reopen = true;
-                        bad_fd = fd;
-                    } else {
-                        if (err == ENOTTY || err == EINVAL || err == ENOSYS || err == EOPNOTSUPP) {
-                            unsupported.store(true, std::memory_order_relaxed);
-                        }
-                        return -1;
-                    }
-                }
-            }
-            std::unique_lock lk(mu);
-            if (fd < 0 || pid != cur_pid || (need_reopen && fd == bad_fd)) {
-                int nf = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-                if (nf < 0) return -1;
-                // Only close an inherited parent fd (pid != cur_pid); never close a guest-reused fd.
-                if (fd >= 0 && fd != nf && pid != cur_pid) close(fd);
-                fd = nf;
-                pid = cur_pid;
-            }
-        }
-        return -1;
-    }
-};
-static ProcmapFd g_procmap_fd;
-
 static int clip_unmap_query(u64 a, u64 *endp) {
+    constexpr unsigned long kProcmapQuery = 0xc0686611ul;  // _IOWR('f', 17, struct procmap_query): 104 bytes
+    static_assert(sizeof(a64_procmap_query) == 104, "procmap_query layout");
+    static std::atomic<int> fd{-1};
+    static std::atomic<long> fd_pid{0};
+    static std::atomic<bool> unsupported{false};
+    if (unsupported.load(std::memory_order_relaxed)) return -1;
+    const long pid = syscall(SYS_getpid);  // a forked child must not query its parent's maps through an inherited fd
+    int f = fd.load(std::memory_order_acquire);
+    if (f < 0 || fd_pid.load(std::memory_order_acquire) != pid) {
+        int nf = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+        if (nf < 0) return -1;
+        fd_pid.store(pid, std::memory_order_release);
+        int old = fd.exchange(nf, std::memory_order_acq_rel);
+        if (old >= 0 && old != nf) close(old);  // (another thread's, or the parent's descriptor in a child)
+        f = nf;
+    }
     u64 end = *endp, at = a;
     for (int guard = 0; guard < 64 && at < end; guard++) {
         a64_procmap_query q = {};
         q.size = sizeof q;
         q.query_flags = 0x10;  // PROCMAP_QUERY_COVERING_OR_NEXT_VMA
         q.query_addr = at;
-        const int rc = g_procmap_fd.ioctl_query(&q);
-        if (rc == 1) break;
-        if (rc < 0) return -1;
+        if (ioctl(f, kProcmapQuery, &q) != 0) {
+            if (errno == ENOENT) break;  // nothing at or above `at`
+            if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) unsupported.store(true, std::memory_order_relaxed);
+            return -1;
+        }
         const u64 lo = q.vma_start, hi = q.vma_end;
         if (lo >= end) break;
         if (lo > a && q.inode != 0) { end = lo; break; }  // a file mapping (or memfd, shm) that starts inside
@@ -556,15 +523,9 @@ static void h_madvise(GuestThread &t, u32 i) {
 // (MINCORE_INCORE if any 4K piece is resident, as XNU reports a page; errors as Linux gives them: ENOMEM unmapped).
 static void h_mincore(GuestThread &t, u32 i) {
     const u64 gp = 0x4000, a = t.x(0), n = t.x(1);
-    uint8_t *vec = (uint8_t *)(t.x(2) & GuestThread::kTbi);
-    if (!n || n > (1ull << 36) || a > UINT64_MAX - n - gp) {
-        if (!n) { t.set_x(0, 0); return; }
-        t.set_x(0, 0); t.set_x(1, 1);
-        h_generic(t, i);
-        return;
-    }
+    uint8_t *vec = (uint8_t *)t.x(2);
     const u64 lo = a & ~(gp - 1), hi = (a + n + gp - 1) & ~(gp - 1);
-    if (hi <= lo) { t.set_x(0, 0); return; }
+    if (!n || hi <= lo) { t.set_x(0, 0); return; }
     const u64 pages4 = (hi - lo) >> 12;
     uint8_t small[256];
     std::vector<uint8_t> big;
@@ -1215,12 +1176,30 @@ struct SelfVma {
     uint8_t perms;  // bit 0: R, bit 1: W, bit 2: X, bit 3: shared
 };
 static int self_vma_query_procmap(u64 addr, SelfVma *out) {
+    constexpr unsigned long kProcmapQuery = 0xc0686611ul;
+    static std::atomic<int> fd{-1};
+    static std::atomic<long> fd_pid{0};
+    static std::atomic<bool> unsupported{false};
+    if (unsupported.load(std::memory_order_relaxed)) return -1;
+    const long pid = syscall(SYS_getpid);
+    int f = fd.load(std::memory_order_acquire);
+    if (f < 0 || fd_pid.load(std::memory_order_acquire) != pid) {
+        int nf = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+        if (nf < 0) return -1;
+        fd_pid.store(pid, std::memory_order_release);
+        int old = fd.exchange(nf, std::memory_order_acq_rel);
+        if (old >= 0 && old != nf) close(old);
+        f = nf;
+    }
     a64_procmap_query q = {};
     q.size = sizeof q;
     q.query_flags = 0x10;  // PROCMAP_QUERY_COVERING_OR_NEXT_VMA
     q.query_addr = addr;
-    const int rc = g_procmap_fd.ioctl_query(&q);
-    if (rc != 0) return rc;
+    if (ioctl(f, kProcmapQuery, &q) != 0) {
+        if (errno == ENOENT) return 1;  // no VMA at or above addr
+        if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) unsupported.store(true, std::memory_order_relaxed);
+        return -1;
+    }
     if (q.vma_start >= 0x800000000000ull) return 1;  // skip [vsyscall]
     out->lo = q.vma_start;
     out->hi = q.vma_end;
@@ -1520,10 +1499,10 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
         {"_mach_vm_map", h_cachelock<h_vm_map>}, {"_vm_map", h_cachelock<h_vm_map>}, {"_mach_vm_remap", h_cachelock<h_vm_remap>},
         {"_vm_remap", h_cachelock<h_vm_remap>}, {"_mach_vm_remap_new", h_cachelock<h_vm_remap>},
         {"_vm_remap_new", h_cachelock<h_vm_remap>}, {"_mach_vm_allocate", h_cachelock<h_vm_allocate>},
-        {"_vm_allocate", h_cachelock<h_vm_allocate>}, {"_mmap", h_cachelock<h_mmap>}, {"_munmap", h_cachelock<h_munmap>}, {"___munmap", h_cachelock<h_munmap>},
+        {"_vm_allocate", h_cachelock<h_vm_allocate>}, {"_mmap", h_cachelock<h_mmap>}, {"_munmap", h_munmap}, {"___munmap", h_munmap},
         {"_madvise", h_madvise}, {"___madvise", h_madvise}, {"_mincore", h_mincore},
         {"_mach_vm_behavior_set", h_behavior_set}, {"_vm_behavior_set", h_behavior_set},
-        {"_mach_vm_deallocate", h_cachelock<h_vm_deallocate>}, {"_vm_deallocate", h_cachelock<h_vm_deallocate>}, {"___mmap", h_cachelock<h_mmap>},
+        {"_mach_vm_deallocate", h_vm_deallocate}, {"_vm_deallocate", h_vm_deallocate}, {"___mmap", h_cachelock<h_mmap>},
         {"_mach_vm_region", h_mach_vm_region}, {"_vm_region", h_mach_vm_region}, {"_vm_region_64", h_mach_vm_region},
         {"_mprotect", h_cachelock<h_generic>}, {"___mprotect", h_cachelock<h_generic>},
         {"_mach_vm_protect", h_cachelock<h_generic>}, {"_vm_protect", h_cachelock<h_generic>},

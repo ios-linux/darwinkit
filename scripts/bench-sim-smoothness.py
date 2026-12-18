@@ -619,6 +619,50 @@ def measure_active_cadence(x86sim_bin: str, dev: str, mode: str, ring: str, secs
     }
 
 
+def _dump_boot_diagnostics(dev: str) -> None:
+    """Dump launcher, mtlvk, darling, and guest logs on boot failure for root-cause analysis."""
+    import glob
+
+    data_root = os.environ.get("X86SIM_DATA") or os.path.expanduser("~/.local/share/x86sim")
+    cache_root = os.environ.get("X86SIM_CACHE") or os.path.expanduser("~/.cache/x86sim")
+    print(f"\n=== BOOT FAILURE DIAGNOSTICS ({dev}) ===", flush=True)
+    for label, cmd in [
+        ("ps aux", ["ps", "aux"]),
+        ("ls /dev/shm", ["ls", "-la", "/dev/shm"]),
+        ("ls run dir", ["ls", "-la", os.path.join(data_root, "var")]),
+        ("ls cache dir", ["ls", "-la", cache_root]),
+    ]:
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        print(f"--- {label} (rc={res.returncode}) ---\n{(res.stdout + res.stderr)[-4000:]}", flush=True)
+
+    patterns = [
+        os.path.join(cache_root, "launcher-boot-*.log"),
+        os.path.join(cache_root, "userns-*.log"),
+        os.path.join(data_root, "var", "run-a64*", "lsim.out"),
+        os.path.join(data_root, "var", "run-a64*", "mtlvk*.log"),
+        os.path.join(data_root, "var", "run-a64*", "launchd.log"),
+        os.path.join(data_root, "var", "run-a64*", "simhost.cmd"),
+        os.path.join(data_root, "var", "run-a64*", "jetsam.log"),
+        os.path.join(data_root, "var", "device-a64*", "sim.env"),
+        os.path.join(cache_root, "a64prefix*", "private", "var", "tmp", "com.apple.CoreSimulator.SimDevice.*", "launchd.log"),
+        os.path.join(cache_root, "a64prefix*", "private", "var", "tmp", "x86sim-a64", "*.log"),
+    ]
+    seen: set[str] = set()
+    for pat in patterns:
+        for path in sorted(glob.glob(pat))[:16]:
+            if path in seen or not os.path.isfile(path):
+                continue
+            seen.add(path)
+            try:
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                text = f"<unreadable: {exc}>"
+            if len(text) > 3000:
+                text = text[:1000] + "\n...[truncated]...\n" + text[-2000:]
+            print(f"--- FILE: {path} ---\n{text}", flush=True)
+    print("=== END BOOT FAILURE DIAGNOSTICS ===\n", flush=True)
+
+
 def _boot_device(x86sim_bin: str, dev: str) -> dict[str, object]:
     peak_anon = 0
     peak_swap = 0
@@ -641,6 +685,9 @@ def _boot_device(x86sim_bin: str, dev: str) -> dict[str, object]:
         t_start = round(time.monotonic() - t0, 3)
         subprocess.run([x86sim_bin, "--phone", dev, "wait", "home", "600"], check=True, timeout=660)
         t_home = round(time.monotonic() - t0, 3)
+    except Exception:
+        _dump_boot_diagnostics(dev)
+        raise
     finally:
         stop_mem = True
         th.join(timeout=2)
