@@ -611,7 +611,7 @@ runs:
                 $IPHONEOS_SDKROOT = Read-SdkKey 'arm64-apple-ios'
                 $IPHONESIMULATOR_SDKROOT = Read-SdkKey 'arm64-apple-ios-simulator'
               }
-              if ($stage -and (Test-Path $stage)) {
+              if ($stage -and ($MACOSX_SDKROOT -or $IPHONEOS_SDKROOT -or $IPHONESIMULATOR_SDKROOT) -and (Test-Path $stage)) {
                 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
               }
             }

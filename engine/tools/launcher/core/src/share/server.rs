@@ -316,16 +316,23 @@ fn stream_upload(s: &mut TcpStream, req: &mut Req) -> anyhow::Result<std::path::
     let dir = crate::aot::scratch().join(format!("upload-{}", &random_token()[..12]));
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(&name);
-    let mut f = std::fs::File::create(&path)?;
-    f.write_all(&req.body)?;
-    let mut left = req.big - req.body.len();
-    let end = Instant::now() + Duration::from_secs(600);
-    let mut buf = vec![0u8; 1 << 20];
-    while left > 0 {
-        let n = Deadline { s, end }.read(&mut buf[..left.min(1 << 20)])?;
-        anyhow::ensure!(n > 0, "the upload ended early");
-        f.write_all(&buf[..n])?;
-        left -= n;
+    let res = (|| -> anyhow::Result<()> {
+        let mut f = std::fs::File::create(&path)?;
+        f.write_all(&req.body)?;
+        let mut left = req.big.saturating_sub(req.body.len());
+        let end = Instant::now() + Duration::from_secs(600);
+        let mut buf = vec![0u8; 1 << 20];
+        while left > 0 {
+            let n = Deadline { s, end }.read(&mut buf[..left.min(1 << 20)])?;
+            anyhow::ensure!(n > 0, "the upload ended early");
+            f.write_all(&buf[..n])?;
+            left -= n;
+        }
+        Ok(())
+    })();
+    if let Err(e) = res {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
     }
     req.body.clear();
     Ok(path)
@@ -1155,7 +1162,8 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
                         Some(super::AgentKind::Devices) => json!("agent-devices"),
                         None => json!(r.role),
                     };
-                    json!({"id": &r.token[..6], "role": role, "phone": r.phone, "expires": r.expires, "label": r.label})
+                    let id_short: String = r.token.chars().take(6).collect();
+                    json!({"id": id_short, "role": role, "phone": r.phone, "expires": r.expires, "label": r.label})
                 })
                 .collect();
             json_resp(&mut s, 200, &Value::Array(v))
@@ -1690,7 +1698,32 @@ impl Input {
                         }
                         self.hid.button(n, d);
                     }
-                    None => self.hid.hold(n, v["ms"].as_u64().unwrap_or(100).min(10_000)),
+                    None => {
+                        let ms = v["ms"].as_u64().unwrap_or(100).min(10_000);
+                        // Spawn bounded detached hold thread so a 10s hold never stalls the WS control loop.
+                        static ACTIVE_HOLDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                        if ACTIVE_HOLDS.fetch_add(1, std::sync::atomic::Ordering::AcqRel) < 8 {
+                            let sock = self.hid.path.clone();
+                            let btn = n.to_string();
+                            let spawned = std::thread::Builder::new().name("ws-hid-hold".into()).spawn(move || {
+                                struct Guard;
+                                impl Drop for Guard {
+                                    fn drop(&mut self) {
+                                        ACTIVE_HOLDS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                                    }
+                                }
+                                let _g = Guard;
+                                Hid::new(&sock).hold(&btn, ms);
+                            });
+                            if spawned.is_err() {
+                                ACTIVE_HOLDS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                                return Err("failed to spawn button hold".into());
+                            }
+                        } else {
+                            ACTIVE_HOLDS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                            return Err("too many concurrent button holds".into());
+                        }
+                    }
                 }
             }
             "crown" => self.hid.crown(f("d").clamp(-2000.0, 2000.0)),

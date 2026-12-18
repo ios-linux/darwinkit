@@ -423,7 +423,7 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
                     }
                 }
             }
-            let mut cpu_busy = 0.0f64;
+            let mut cpu_busy = f64::INFINITY;
             if file_trim_mb > 0 {
                 if let Some((before, after)) = ft.tick_ex(every, is_cpu, &mut cpu_busy) {
                     quiet = true;
@@ -431,6 +431,8 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
                         eprintln!("mtlvk trim: file pages {} -> {} MB", before >> 10, after >> 10);
                     }
                 }
+            } else {
+                cpu_busy = ft.sample_busy(every);
             }
             // glibc keeps freed pages of its arenas (an app's pipelines and command logs, gone with it); give back
             // free pages when idle (avoiding multi-ms arena lock stalls on active 4-vCPU Lavapipe rendering).

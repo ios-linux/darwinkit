@@ -351,6 +351,8 @@ struct ProcmapFd {
         if (unsupported.load(std::memory_order_relaxed)) return -1;
         const long cur_pid = syscall(SYS_getpid);
         for (int attempt = 0; attempt < 2; attempt++) {
+            bool need_reopen = false;
+            int bad_fd = -1;
             {
                 std::shared_lock lk(mu);
                 if (fd >= 0 && pid == cur_pid) {
@@ -359,7 +361,8 @@ struct ProcmapFd {
                     if (err == ENOENT) return 1;
                     // On first attempt, reopen if daemon closefrom() closed or reused the cached fd.
                     if (attempt == 0 && (err == EBADF || err == ENOTTY || err == EINVAL || err == EOPNOTSUPP)) {
-                        // Fall through to exclusive reopen below.
+                        need_reopen = true;
+                        bad_fd = fd;
                     } else {
                         if (err == ENOTTY || err == EINVAL || err == ENOSYS || err == EOPNOTSUPP) {
                             unsupported.store(true, std::memory_order_relaxed);
@@ -369,10 +372,11 @@ struct ProcmapFd {
                 }
             }
             std::unique_lock lk(mu);
-            if (attempt > 0 || fd < 0 || pid != cur_pid) {
+            if (fd < 0 || pid != cur_pid || (need_reopen && fd == bad_fd)) {
                 int nf = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
                 if (nf < 0) return -1;
-                if (fd >= 0 && fd != nf && attempt == 0 && pid != cur_pid) close(fd);
+                // Only close an inherited parent fd (pid != cur_pid); never close a guest-reused fd.
+                if (fd >= 0 && fd != nf && pid != cur_pid) close(fd);
                 fd = nf;
                 pid = cur_pid;
             }
@@ -1395,7 +1399,7 @@ static void icache_invalidate(GuestThread &t, u64 a, u64 n) {
     static const bool off = getenv("X86SIM_A64_ICACHE_NATIVE") && atoi(getenv("X86SIM_A64_ICACHE_NATIVE")) == 0;
     if (!n || !t.jit || off) return;
     const u64 lo = a & ~u64(63);
-    if (n > UINT64_MAX - a - 63) {
+    if (a > UINT64_MAX - 63 || n > UINT64_MAX - 63 - a) {
         t.jit->ClearCache();
         return;
     }
@@ -1413,10 +1417,16 @@ static void h_cache_control(GuestThread &t, u32) {
     t.set_x(0, fn == 1 || fn == 2 ? 0 : 45);
 }
 
-// RAM 6: see g_cache_prot_mu & g_cache_prot_gen (host.cpp file trim)
+// RAM 6: see g_cache_prot_mu & g_cache_prot_gen (host.cpp file trim).
+// Bump generation on BOTH entry and exit while holding shared_lock(g_cache_prot_mu), so any
+// overlapping /proc/self/maps snapshot in file_trim_once() is guaranteed to see gen != gen0
+// when it later acquires unique_lock(g_cache_prot_mu).
 template <Handler H> static void h_cachelock(GuestThread &t, u32 i) {
     std::shared_lock g(g_cache_prot_mu);
-    g_cache_prot_gen.fetch_add(1, std::memory_order_release);
+    struct GenBump {
+        GenBump() { g_cache_prot_gen.fetch_add(1, std::memory_order_acq_rel); }
+        ~GenBump() { g_cache_prot_gen.fetch_add(1, std::memory_order_release); }
+    } bump;
     H(t, i);
 }
 // Inv 151 (#60): mirror guest fd 2 (stderr) writes during exception unwind into a64-<app>.<pid>.log
@@ -1509,10 +1519,10 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
         {"_mach_vm_map", h_cachelock<h_vm_map>}, {"_vm_map", h_cachelock<h_vm_map>}, {"_mach_vm_remap", h_cachelock<h_vm_remap>},
         {"_vm_remap", h_cachelock<h_vm_remap>}, {"_mach_vm_remap_new", h_cachelock<h_vm_remap>},
         {"_vm_remap_new", h_cachelock<h_vm_remap>}, {"_mach_vm_allocate", h_cachelock<h_vm_allocate>},
-        {"_vm_allocate", h_cachelock<h_vm_allocate>}, {"_mmap", h_cachelock<h_mmap>}, {"_munmap", h_munmap}, {"___munmap", h_munmap},
+        {"_vm_allocate", h_cachelock<h_vm_allocate>}, {"_mmap", h_cachelock<h_mmap>}, {"_munmap", h_cachelock<h_munmap>}, {"___munmap", h_cachelock<h_munmap>},
         {"_madvise", h_madvise}, {"___madvise", h_madvise}, {"_mincore", h_mincore},
         {"_mach_vm_behavior_set", h_behavior_set}, {"_vm_behavior_set", h_behavior_set},
-        {"_mach_vm_deallocate", h_vm_deallocate}, {"_vm_deallocate", h_vm_deallocate}, {"___mmap", h_cachelock<h_mmap>},
+        {"_mach_vm_deallocate", h_cachelock<h_vm_deallocate>}, {"_vm_deallocate", h_cachelock<h_vm_deallocate>}, {"___mmap", h_cachelock<h_mmap>},
         {"_mach_vm_region", h_mach_vm_region}, {"_vm_region", h_mach_vm_region}, {"_vm_region_64", h_mach_vm_region},
         {"_mprotect", h_cachelock<h_generic>}, {"___mprotect", h_cachelock<h_generic>},
         {"_mach_vm_protect", h_cachelock<h_generic>}, {"_vm_protect", h_cachelock<h_generic>},

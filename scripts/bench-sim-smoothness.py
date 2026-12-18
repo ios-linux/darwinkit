@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import mmap
 import os
@@ -155,6 +156,64 @@ def _read_proc_cpu_ticks() -> dict[int, tuple[str, int]]:
     return out
 
 
+def snapshot_resources(stage: str) -> dict[str, object]:
+    """Capture 5-state CI resource profile (processes, threads, open FDs, AnonPages/Swap, mtlvk RSS/FDs)."""
+    anon_mb, swap_mb = read_meminfo_mb()
+    sim_procs = 0
+    sim_threads = 0
+    sim_fds = 0
+    sim_rss_kb = 0
+    mtlvk_rss_mb = 0
+    mtlvk_threads = 0
+    mtlvk_fds = 0
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+            if not cmd:
+                continue
+            argv0 = os.path.basename(cmd.split(b"\x00", 1)[0].decode("utf-8", errors="replace"))
+            is_sim = argv0 in ("arm64host", "darlingserver", "mtlvk", "x86sim") or b"x86sim" in cmd or b"darling" in cmd
+            if not is_sim:
+                continue
+            status = open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="replace").read()
+            rss_kb = 0
+            threads = 0
+            for line in status.splitlines():
+                if line.startswith("VmRSS:"):
+                    rss_kb = int(line.split()[1])
+                elif line.startswith("Threads:"):
+                    threads = int(line.split()[1])
+            try:
+                fds = len(os.listdir(f"/proc/{pid}/fd"))
+            except OSError:
+                fds = 0
+            sim_procs += 1
+            sim_threads += threads
+            sim_fds += fds
+            sim_rss_kb += rss_kb
+            if argv0 == "mtlvk":
+                mtlvk_rss_mb += rss_kb // 1024
+                mtlvk_threads += threads
+                mtlvk_fds += fds
+        except (OSError, ValueError):
+            continue
+    return {
+        "stage": stage,
+        "anon_mb": anon_mb,
+        "swap_mb": swap_mb,
+        "sim_procs": sim_procs,
+        "sim_rss_mb": sim_rss_kb // 1024,
+        "sim_threads": sim_threads,
+        "sim_fds": sim_fds,
+        "mtlvk_rss_mb": mtlvk_rss_mb,
+        "mtlvk_threads": mtlvk_threads,
+        "mtlvk_fds": mtlvk_fds,
+    }
+
+
 def measure_idle_cpu(window_s: float = 15.0) -> dict[str, object]:
     clk = os.sysconf("SC_CLK_TCK")
     cpus = os.cpu_count() or 1
@@ -281,8 +340,11 @@ def _summarize_dts(dts: list[float]) -> dict[str, object]:
 def measure_touch_to_frame(x86sim_bin: str, dev: str, ring: str, trials: int = 8) -> dict[str, object]:
     latencies: list[float] = []
     with open(ring, "r+b") as f:
-        mm = mmap.mmap(f.fileno(), HDR_LEN, access=mmap.ACCESS_WRITE)
+        ring_size = os.fstat(f.fileno()).st_size
+        mm = mmap.mmap(f.fileno(), ring_size, access=mmap.ACCESS_WRITE)
         try:
+            nslots = min(struct.unpack_from("<I", mm, 8)[0], (HDR_LEN - 64) // 32)
+            slot_bytes = struct.unpack_from("<I", mm, 12)[0]
             w = struct.unpack_from("<I", mm, WIDTH_AT)[0] or 402
             h = struct.unpack_from("<I", mm, HEIGHT_AT)[0] or 874
             x_r = str(int(w * 0.85))
@@ -415,8 +477,11 @@ def measure_settings_and_keyboard(x86sim_bin: str, dev: str, ring: str) -> dict[
 def measure_active_cadence(x86sim_bin: str, dev: str, mode: str, ring: str, secs: int) -> dict[str, object]:
     children: list[subprocess.Popen[bytes]] = []
     with open(ring, "r+b") as f:
-        mm = mmap.mmap(f.fileno(), HDR_LEN, access=mmap.ACCESS_WRITE)
+        ring_size = os.fstat(f.fileno()).st_size
+        mm = mmap.mmap(f.fileno(), ring_size, access=mmap.ACCESS_WRITE)
         try:
+            nslots = min(struct.unpack_from("<I", mm, 8)[0], (HDR_LEN - 64) // 32)
+            slot_bytes = struct.unpack_from("<I", mm, 12)[0]
             w = struct.unpack_from("<I", mm, WIDTH_AT)[0] or 402
             h = struct.unpack_from("<I", mm, HEIGHT_AT)[0] or 874
             x_right = str(int(w * 0.85))
@@ -442,6 +507,9 @@ def measure_active_cadence(x86sim_bin: str, dev: str, mode: str, ring: str, secs
             swipes_err = 0
             peak_anon_mb = 0
             peak_swap_mb = 0
+            recent_hashes: list[bytes] = []
+            oscillation_events = 0
+            frames_hashed = 0
 
             while time.monotonic() < t_end:
                 now = time.monotonic()
@@ -478,6 +546,29 @@ def measure_active_cadence(x86sim_bin: str, dev: str, mode: str, ring: str, secs
                 seq = struct.unpack_from("<Q", mm, SEQ_AT)[0]
                 if last_seq is not None and seq > last_seq:
                     stamps.append((now, seq - last_seq))
+                    # Fast sampled frame hash to detect A-B-A-B temporal flicker oscillations.
+                    latest = struct.unpack_from("<I", mm, 40)[0]
+                    if nslots > 0 and latest < nslots and slot_bytes >= 4096:
+                        base = HDR_LEN + latest * slot_bytes
+                        if base + slot_bytes <= ring_size:
+                            step = max(4096, slot_bytes // 64)
+                            h_obj = hashlib.blake2b(digest_size=8)
+                            for off in range(base, base + slot_bytes - 64, step):
+                                h_obj.update(mm[off : off + 64])
+                            # Re-check seq so torn reads don't look like oscillations.
+                            if struct.unpack_from("<Q", mm, SEQ_AT)[0] == seq:
+                                dig = h_obj.digest()
+                                frames_hashed += 1
+                                recent_hashes.append(dig)
+                                if len(recent_hashes) > 4:
+                                    recent_hashes.pop(0)
+                                if (
+                                    len(recent_hashes) == 4
+                                    and recent_hashes[0] == recent_hashes[2]
+                                    and recent_hashes[1] == recent_hashes[3]
+                                    and recent_hashes[0] != recent_hashes[1]
+                                ):
+                                    oscillation_events += 1
                 last_seq = seq
                 time.sleep(0.004)
         finally:
@@ -514,6 +605,8 @@ def measure_active_cadence(x86sim_bin: str, dev: str, mode: str, ring: str, secs
         "swipes_err": swipes_err,
         "peak_anon_mb": peak_anon_mb,
         "swap_used_mb": peak_swap_mb,
+        "frames_hashed": frames_hashed,
+        "oscillation_events": oscillation_events,
         "faults": mtlvk_stats["faults"],
         "mtlvk": mtlvk_stats,
     }
@@ -574,9 +667,12 @@ def main() -> int:
     )
     subprocess.run([x86sim_bin, "fidelity", args.dev, "1x"], check=True)
 
+    resources_5state: list[dict[str, object]] = []
+
     print("[1/7] Cold boot (1x)...", flush=True)
     cold_boot = _boot_device(x86sim_bin, args.dev)
     print("  cold_boot:", json.dumps(cold_boot), flush=True)
+    resources_5state.append(snapshot_resources("1_post_cold_boot"))
 
     ring = find_ring(args.dev)
     if not ring:
@@ -586,6 +682,7 @@ def main() -> int:
     print(f"[2/7] Idle CPU measurement ({args.idle_secs}s)...", flush=True)
     idle_cpu = measure_idle_cpu(args.idle_secs)
     print("  idle_cpu:", json.dumps(idle_cpu), flush=True)
+    resources_5state.append(snapshot_resources("2_idle_home"))
 
     print("[3/7] Touch-to-frame latency (1x)...", flush=True)
     touch_1x = measure_touch_to_frame(x86sim_bin, args.dev, ring, trials=8)
@@ -594,10 +691,12 @@ def main() -> int:
     print("[4/7] Cold Settings launch + keyboard interaction (1x)...", flush=True)
     settings_1x = measure_settings_and_keyboard(x86sim_bin, args.dev, ring)
     print("  settings_1x:", json.dumps(settings_1x), flush=True)
+    resources_5state.append(snapshot_resources("3_settings_ui"))
 
     print(f"[5/7] Sustained active cadence 1x ({args.secs}s)...", flush=True)
     cadence_1x = measure_active_cadence(x86sim_bin, args.dev, "1x", ring, args.secs)
     print("  cadence_1x:", json.dumps(cadence_1x), flush=True)
+    resources_5state.append(snapshot_resources("4_active_cadence_1x"))
 
     print("[6/7] Warm boot (fast / 2x Retina)...", flush=True)
     t_stop = time.monotonic()
@@ -619,6 +718,8 @@ def main() -> int:
 
     # Clean shutdown & delete
     subprocess.run([x86sim_bin, "device", "delete", args.dev, "--stop"], capture_output=True, timeout=180)
+    time.sleep(1.0)
+    resources_5state.append(snapshot_resources("5_post_stop"))
 
     report = {
         "arm": args.arm_label,
@@ -631,6 +732,7 @@ def main() -> int:
         "settings_and_keyboard_1x": settings_1x,
         "cadence_1x": cadence_1x,
         "cadence_fast": cadence_fast,
+        "resources_5state": resources_5state,
     }
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)

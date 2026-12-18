@@ -97,11 +97,25 @@ pub fn start(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool
     cmd.arg(&sock).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log);
     let pid = proc::spawn_detached(&mut cmd, true, false).ok()?;
     let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
+    let p = proc::Proc(pid);
+    let mut seen_mtlvk = false;
     for _ in 0..500 {
         if sock.exists() {
             return Some(pid);
         }
-        if !proc::is(pid, "mtlvk") {
+        // Check actual process liveness before execve completes; once comm transitions to "mtlvk",
+        // any later comm change or exit means the spawned helper died.
+        // SAFETY: kill(pid, 0) only probes process existence.
+        let exists = unsafe {
+            libc::kill(pid as libc::pid_t, 0) == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        };
+        if !exists || p.zombie() {
+            return None;
+        }
+        if p.comm() == "mtlvk" {
+            seen_mtlvk = true;
+        } else if seen_mtlvk {
             return None;
         }
         std::thread::sleep(Duration::from_millis(10));

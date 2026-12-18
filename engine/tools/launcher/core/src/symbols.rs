@@ -1208,6 +1208,9 @@ fn detect_text_vmaddr(path: &Path, arch: &str) -> Option<u64> {
     } else {
         0
     };
+    if slice_off > file_len {
+        return None;
+    }
     file.seek(SeekFrom::Start(slice_off)).ok()?;
     let mut mh = [0u8; 32];
     file.read_exact(&mut mh).ok()?;
@@ -1219,7 +1222,11 @@ fn detect_text_vmaddr(path: &Path, arch: &str) -> Option<u64> {
     };
     let ncmds = macho::le32(&mh, 16)?;
     let sizeofcmds = (macho::le32(&mh, 20)? as usize).min(4 * 1024 * 1024);
-    file.seek(SeekFrom::Start(slice_off + hdr_len as u64)).ok()?;
+    let cmds_off = slice_off.checked_add(hdr_len as u64)?;
+    if cmds_off.checked_add(sizeofcmds as u64).is_none_or(|end| end > file_len) {
+        return None;
+    }
+    file.seek(SeekFrom::Start(cmds_off)).ok()?;
     let mut cmds = vec![0u8; sizeofcmds];
     file.read_exact(&mut cmds).ok()?;
     let mut off = 0usize;

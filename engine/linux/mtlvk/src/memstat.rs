@@ -245,21 +245,26 @@ impl FileTrim {
     pub fn new(grow_kb: u64) -> Self {
         FileTrim { last_cpu: cpu_ticks(), base_kb: 0, grow_kb, last_kb: 0, steady: 0 }
     }
-    /// Returns (RssFile before, after) in KiB when it trimmed.
-    /// When `idle_only` is true (Lavapipe CPU rendering), skips trimming while busy (`busy >= 0.03`)
-    /// so active 4-vCPU software rasterization never suffers 30s `/proc/self/smaps` + page-fault spikes.
-    pub fn tick_ex(&mut self, secs: f64, idle_only: bool, out_busy: &mut f64) -> Option<(u64, u64)> {
+    /// Samples CPU utilization over `secs` without trimming file pages.
+    pub fn sample_busy(&mut self, secs: f64) -> f64 {
         let cpu = cpu_ticks();
         // SAFETY: plain libc call.
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as f64;
         let busy = (cpu.saturating_sub(self.last_cpu)) as f64 / hz / secs.max(0.001);
-        *out_busy = busy;
         self.last_cpu = cpu;
+        busy
+    }
+    /// Returns (RssFile before, after) in KiB when it trimmed.
+    /// When `idle_only` is true (Lavapipe CPU rendering), skips trimming while busy (`busy >= 0.03`)
+    /// so active 4-vCPU software rasterization never suffers 30s `/proc/self/smaps` + page-fault spikes.
+    pub fn tick_ex(&mut self, secs: f64, idle_only: bool, out_busy: &mut f64) -> Option<(u64, u64)> {
+        let busy = self.sample_busy(secs);
+        *out_busy = busy;
         let now = rss_file_kb();
         self.steady = if now.abs_diff(self.last_kb) < 1024 { self.steady + 1 } else { 0 };
         self.last_kb = now;
         let too_busy = if idle_only { busy >= 0.03 } else { busy >= 0.03 && self.steady < STEADY_TICKS };
-        if too_busy || now < self.base_kb + self.grow_kb {
+        if too_busy || now < self.base_kb.saturating_add(self.grow_kb) {
             self.base_kb = self.base_kb.min(now);
             return None;
         }

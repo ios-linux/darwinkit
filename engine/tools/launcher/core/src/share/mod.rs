@@ -72,14 +72,30 @@ pub fn save_tokens(t: &[TokenRec]) {
     write_private(&p, serde_json::to_string_pretty(t).unwrap_or_default().as_bytes());
 }
 
-/// `data` into `p` through a 0600 temporary file and a rename (a tmp file left over keeps its old mode: 0600 in any case)
+/// `data` into `p` through a unique 0600 temporary file and an atomic rename.
 pub(crate) fn write_private(p: &std::path::Path, data: &[u8]) {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let tmp = p.with_extension("tmp");
-    if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp) {
-        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
-        let _ = f.write_all(data);
-        let _ = std::fs::rename(&tmp, p);
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("state");
+    let tmp = p.with_file_name(format!(".{fname}.{}.{n}.tmp", std::process::id()));
+    let res = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            f.write_all(data)?;
+            f.sync_data()
+        });
+    if res.is_ok() {
+        if std::fs::rename(&tmp, p).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

@@ -2,6 +2,7 @@
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 import os
+import re
 import sys
 import subprocess
 
@@ -16,6 +17,8 @@ with ZipFile(patched) as source:
 assert prefix + "AppleConfigurablesImpl$XcodePartsProvider$Xtool.class" in classes
 
 CHECK_NAMES = sorted(families | {"HostManager$Companion"})
+FQ_TO_NAME = {(prefix + name).replace("/", "."): name for name in CHECK_NAMES}
+CLASS_HDR_RE = re.compile(r"\b(?:class|interface|enum)\s+([^\s<{]+)")
 
 def api_all(path):
     fq_names = [(prefix + name).replace("/", ".") for name in CHECK_NAMES]
@@ -23,20 +26,23 @@ def api_all(path):
         ["javap", "-classpath", str(path), "-protected", "-s", *fq_names],
         text=True,
     )
-    # Split javap output into per-class descriptor sets.
+    # Split javap output into per-class descriptor sets by exact declared class name.
     per_class = {name: set() for name in CHECK_NAMES}
+    seen = set()
     cur = None
     lines = output.splitlines()
     for i, line in enumerate(lines):
         s = line.strip()
-        if "class " in s and s.endswith("{"):
-            for name in CHECK_NAMES:
-                fq = (prefix + name).replace("/", ".")
-                if fq in s:
-                    cur = name
-                    break
+        if s.endswith("{"):
+            m = CLASS_HDR_RE.search(s)
+            if m and m.group(1) in FQ_TO_NAME:
+                cur = FQ_TO_NAME[m.group(1)]
+                seen.add(cur)
         elif cur is not None and s.startswith("descriptor:") and i > 0:
             per_class[cur].add((lines[i - 1].strip(), s))
+    missing_classes = set(CHECK_NAMES) - seen
+    if missing_classes:
+        raise ValueError(f"javap output for {path.name} missing classes: {sorted(missing_classes)}")
     return per_class
 
 PATCHED_API = api_all(patched)

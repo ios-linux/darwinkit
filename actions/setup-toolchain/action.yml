@@ -324,7 +324,12 @@ runs:
         }
 
         function Start-CurlDownload([string]$Label, [string]$OutPath, [string]$Url) {
-          $p = Start-Process -FilePath 'curl.exe' -ArgumentList @('-fsSL', '--retry', '3', '-o', $OutPath, $Url) -NoNewWindow -PassThru
+          $psi = [System.Diagnostics.ProcessStartInfo]::new('curl.exe')
+          $psi.UseShellExecute = $false
+          foreach ($arg in @('-fsSL', '--retry', '3', '-o', $OutPath, $Url)) {
+            [void]$psi.ArgumentList.Add($arg)
+          }
+          $p = [System.Diagnostics.Process]::Start($psi)
           return @{ Label = $Label; Proc = $p }
         }
         function Wait-CurlDownloads($Jobs) {

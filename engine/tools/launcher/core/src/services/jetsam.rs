@@ -417,9 +417,9 @@ pub struct Live {
     ns_t: f64,
     /// Linux pid -> (start_ticks, num_threads) captured on the latest `procs()` sweep.
     proc_meta: HashMap<i32, (u64, i64)>,
-    /// Linux pid -> (start_ticks, darling_pid, exe) cached to skip `/proc/<p>/status` and `/proc/<p>/cmdline`
-    /// reads on unchanged container processes across 2s sweeps.
-    proc_id_cache: HashMap<i32, (u64, i64, String)>,
+    /// Linux pid -> (start_ticks, comm, darling_pid, exe) cached to skip `/proc/<p>/status` and
+    /// `/proc/<p>/cmdline` reads on unchanged container processes across 2s sweeps.
+    proc_id_cache: HashMap<i32, (u64, String, i64, String)>,
     /// Linux pid -> (sched_kind, nice, start_ticks, num_threads, applied_at) to avoid rescanning
     /// `/proc/<pid>/task` on every 2s sweep when thread count & identity are unchanged.
     sched_applied: HashMap<i32, (u8, i32, u64, i64, f64)>,
@@ -568,8 +568,12 @@ impl World for Live {
             if !std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|ns| ns.to_string_lossy() == want.as_str()) {
                 continue;
             }
-            let Ok(st) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
-            let Some(st) = stat_fields(&st).filter(|f| f.len() > 19) else { continue };
+            let Ok(st_raw) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
+            let comm = st_raw
+                .find('(')
+                .and_then(|l| st_raw.rfind(')').filter(|&r| r > l).map(|r| &st_raw[l + 1..r]))
+                .unwrap_or("");
+            let Some(st) = stat_fields(&st_raw).filter(|f| f.len() > 19) else { continue };
             // a zombie is not a process to reclaim (its empty cmdline once had "" killed every 2 s)
             if st[0] == "Z" || st[0] == "X" {
                 continue;
@@ -579,8 +583,8 @@ impl World for Live {
             let pid_i32 = i32::try_from(lpid).ok();
             let (dpid, exe) = if let Some((c_dpid, c_exe)) = pid_i32
                 .and_then(|pid| self.proc_id_cache.get(&pid))
-                .filter(|(c_t0, _, _)| *c_t0 == t0 as u64)
-                .map(|(_, d, e)| (*d, e.clone()))
+                .filter(|(c_t0, c_comm, _, _)| *c_t0 == t0 as u64 && c_comm == comm)
+                .map(|(_, _, d, e)| (*d, e.clone()))
             {
                 (c_dpid, c_exe)
             } else {
@@ -592,8 +596,13 @@ impl World for Live {
                 let Some(dpid) = n(ns[ns.len() - 1]) else { continue };
                 let Ok(cmd) = std::fs::read(format!("/proc/{p}/cmdline")) else { continue };
                 let exe = cmdline_exe(&cmd);
+                let transient = exe.is_empty() || exe.ends_with("/xpcproxy") || exe.ends_with("/mldr");
                 if let Some(pid) = pid_i32 {
-                    self.proc_id_cache.insert(pid, (t0 as u64, dpid, exe.clone()));
+                    if !transient {
+                        self.proc_id_cache.insert(pid, (t0 as u64, comm.to_string(), dpid, exe.clone()));
+                    } else {
+                        self.proc_id_cache.remove(&pid);
+                    }
                 }
                 (dpid, exe)
             };
@@ -879,7 +888,7 @@ fn read_file_range(file: &mut std::fs::File, offset: u64, len: usize, max_len: u
 
 /// Scans a 64-bit Mach-O slice at `slice_off` (bounded to `slice_len`) in `file` for PassKit entitlements
 /// without mapping the whole binary into memory.
-fn macho_file_has_passkit_entitlements(file: &mut std::fs::File, slice_off: u64, slice_len: u64) -> bool {
+fn macho_file_has_passkit_entitlements(file: &mut std::fs::File, slice_off: u64, slice_len: u64, allow_fat: bool) -> bool {
     const MH_MAGIC_64: u32 = 0xfeed_facf;
     const FAT_MAGIC: u32 = 0xcafe_babe;
     const LC_SEGMENT_64: u32 = 0x19;
@@ -894,14 +903,16 @@ fn macho_file_has_passkit_entitlements(file: &mut std::fs::File, slice_off: u64,
     let rd32be = |b: &[u8], off: usize| -> Option<u32> { Some(u32::from_be_bytes(b.get(off..off + 4)?.try_into().ok()?)) };
     let rd32le = |b: &[u8], off: usize| -> Option<u32> { Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?)) };
 
-    if slice_off == 0 && rd32be(&hdr, 0) == Some(FAT_MAGIC) {
+    if allow_fat && slice_off == 0 && rd32be(&hdr, 0) == Some(FAT_MAGIC) {
         let nfat = rd32be(&hdr, 4).unwrap_or(0).min(16) as usize;
+        let min_slice_off = 8u64 + (nfat as u64) * 20;
         if let Some(fat) = read_file_range(file, 8, nfat * 20, 16 * 20) {
             for i in 0..nfat {
                 let e = i * 20;
                 if let (Some(off), Some(sz)) = (rd32be(&fat, e + 8), rd32be(&fat, e + 12)) {
-                    if (off as u64).saturating_add(sz as u64) <= slice_len
-                        && macho_file_has_passkit_entitlements(file, off as u64, sz as u64)
+                    if (off as u64) >= min_slice_off
+                        && (off as u64).saturating_add(sz as u64) <= slice_len
+                        && macho_file_has_passkit_entitlements(file, off as u64, sz as u64, false)
                     {
                         return true;
                     }
@@ -983,7 +994,7 @@ fn macho_file_has_passkit_entitlements(file: &mut std::fs::File, slice_off: u64,
 pub fn app_has_passkit_entitlements(exe_path: &Path) -> bool {
     if let Ok(mut file) = std::fs::File::open(exe_path) {
         if let Ok(md) = file.metadata() {
-            if macho_file_has_passkit_entitlements(&mut file, 0, md.len()) {
+            if macho_file_has_passkit_entitlements(&mut file, 0, md.len(), true) {
                 return true;
             }
         }

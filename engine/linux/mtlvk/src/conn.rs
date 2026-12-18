@@ -7226,12 +7226,6 @@ impl State {
                             self.orphaned_in_flight_cbs.push(cb);
                         }
                     }
-                    if self.in_flight_gpu_cbs.count() > 0 {
-                        self.in_flight_buf_counts
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .remove(&id);
-                    }
                     self.pass_content_shadows.retain(|s| s.key.queue != id);
                     self.seen_shadow_keys.retain(|k| k.queue != id);
                     self.mirrors.remove(&id);
@@ -12667,6 +12661,9 @@ impl State {
                 }
             }
             // All host-visible buffer reads (`dumps`, `to_host_mirrors`, `push_readbacks`) are complete.
+            // Drop per-buffer refcounts BEFORE decrementing `in_flight_gpu_cbs` and sending `EV_CB_DONE`,
+            // so a subsequent commit/BUF_WRITE on the main thread can never race with our decrement.
+            drop(_buf_ref_guard);
             drop(in_flight_guard);
             let ev = encode_cb_done(
                 id,

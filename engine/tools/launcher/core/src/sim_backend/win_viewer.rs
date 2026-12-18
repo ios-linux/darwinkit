@@ -482,11 +482,13 @@ fn render_frame_to_dib(
     if cw == 0 || ch == 0 || dst.len() < cw * ch {
         return;
     }
+    let dx = dx.min(cw);
+    let dy = dy.min(ch);
     // Fill top and bottom letterbox bands (handles odd-pixel margins where dy + dh < ch).
     if dy > 0 {
         dst[..dy * cw].fill(BG_BGRA);
     }
-    let bot_start = (dy + dh).min(ch);
+    let bot_start = dy.saturating_add(dh).min(ch);
     if bot_start < ch {
         dst[bot_start * cw..ch * cw].fill(BG_BGRA);
     }
@@ -494,7 +496,7 @@ fn render_frame_to_dib(
         dst[..cw * ch].fill(BG_BGRA);
         return;
     }
-    let right_start = (dx + dw).min(cw);
+    let right_start = dx.saturating_add(dw).min(cw);
     let draw_w = right_start.saturating_sub(dx);
     let draw_h = bot_start.saturating_sub(dy);
 

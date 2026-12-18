@@ -449,6 +449,7 @@ where
         .any(|(k, v)| k.eq_ignore_ascii_case("A64_MTLVK_SOCKET") && !v.trim().is_empty())
 }
 
+#[cfg(test)]
 fn is_mtlvk_binary_cmdline(cmdline: &str) -> bool {
     let Some(argv0) = cmdline.split('\0').next() else {
         return false;
@@ -473,7 +474,8 @@ fn teardown_host_gpu_bridge(distro: &str) {
     let state_file = format!("{HOST_GPU_GUEST_SOCK}.state");
     let script = format!(
         "if [ -f '{pid_file}' ]; then \
-           pid=$(tr -cd '0-9' < '{pid_file}'); \
+           pid=$(head -n 1 '{pid_file}' | tr -d ' \\t\\r\\n'); \
+           case \"$pid\" in ''|*[!0-9]*) pid='' ;; esac; \
            if [ -n \"$pid\" ] && [ -r \"/proc/$pid/cmdline\" ]; then \
              argv0=$(tr '\\0' '\\n' < \"/proc/$pid/cmdline\" | head -n 1); \
              case \"$argv0\" in mtlvk|*/mtlvk) kill \"$pid\" 2>/dev/null || true ;; esac; \

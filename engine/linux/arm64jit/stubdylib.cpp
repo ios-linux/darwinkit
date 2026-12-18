@@ -519,8 +519,8 @@ StubLib build_stub_dylib(const std::string &install, const std::vector<std::stri
             struct iovec lo{dseg.data() + base_off, size};
             struct iovec re{const_cast<void *>(d.src), size};
             ssize_t got = syscall(SYS_process_vm_readv, getpid(), &lo, 1, &re, 1, 0);
-            if (got < 0) {
-                // Fallback if ptrace/process_vm_readv is restricted: clamp to current page end.
+            if (got < 0 && (errno == EPERM || errno == EACCES || errno == ENOSYS)) {
+                // Fallback only if ptrace/process_vm_readv is restricted by seccomp/Yama; never on EFAULT.
                 const uintptr_t addr = (uintptr_t)d.src;
                 const size_t page_rem = 4096 - (addr & 4095);
                 memcpy(dseg.data() + base_off, d.src, std::min(size, page_rem));

@@ -263,8 +263,9 @@ struct OriginalHostBuildOperation: Sendable {
             workingDir: workingDir
         )
 
-        let executable = destination.isMacOS
-            ? bundleURL.appendingPathComponent("Contents/MacOS/\(executableName)")
+        let macOSExecutable = bundleURL.appendingPathComponent("Contents/MacOS/\(executableName)")
+        let executable = FileManager.default.fileExists(atPath: macOSExecutable.path)
+            ? macOSExecutable
             : bundleURL.appendingPathComponent(executableName)
         try await ReleaseSymbols.publish(for: executable, bundle: bundleURL, tool: symbolTool)
         if let receiptPath {

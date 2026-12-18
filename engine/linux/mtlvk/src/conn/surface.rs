@@ -136,11 +136,16 @@ impl BrokerPlane {
         };
         let mut cache = self.derived_views.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(entry) = cache.get(&key) {
-            // Another thread raced us and populated the view; drop ours and return the cached one.
+            // Another thread raced us and populated the view; drop our texture BEFORE releasing its descriptor index.
+            let winner = entry.texture.clone();
+            drop(cache);
+            drop(texture);
             drop(index.map(|i| HeldIndex(IndexClass::Texture, i)));
-            return Ok(Some(entry.texture.clone()));
+            return Ok(Some(winner));
         }
         if cache.len() >= MAX_BROKER_DERIVED_VIEWS {
+            drop(cache);
+            drop(texture);
             drop(index.map(|i| HeldIndex(IndexClass::Texture, i)));
             return Ok(None);
         }

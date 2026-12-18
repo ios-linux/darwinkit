@@ -1593,10 +1593,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
                         &occ,
                         size,
                         place_limit,
-                        |name| {
-                            !todo_names.contains(name)
-                                && live_names.get(name).is_some_and(|lc| lc.src.kind != Kind::App)
-                        },
+                        |name| !todo_names.contains(name),
                         |name, sz| heat(name, sz),
                         None,
                     )
