@@ -12458,6 +12458,8 @@ impl State {
                                 .or_insert((start, end));
                             written_proxy_roots.insert(tex_id);
                         }
+                        cb_gpu_touched_roots.insert(tex_id);
+                        cb_gpu_touched_roots.insert(p.buf_id);
                         planned.push((v, p, origin, size, layout));
                     }
                 }
