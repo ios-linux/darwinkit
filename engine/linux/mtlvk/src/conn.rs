@@ -132,10 +132,10 @@ fn enqueue_pipeline_precompile(job: PrecompileJob) {
             .spawn(move || {
                 #[cfg(unix)]
                 unsafe {
-                    // Nice +4 (above llvmpipe's default +5) so background LLVM JIT cannot be
-                    // priority-inverted behind llvmpipe workers while a foreground draw waits on it.
+                    // Nice +10 (below llvmpipe's +5) so speculative background LLVM JIT never
+                    // steals CPU cores from active Lavapipe frame rasterization.
                     let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-                    libc::setpriority(libc::PRIO_PROCESS, tid, 4);
+                    libc::setpriority(libc::PRIO_PROCESS, tid, 10);
                 }
                 while let Ok(j) = rx.recv() {
                     match j {
@@ -5890,10 +5890,6 @@ struct InFlightTracker {
     cv: std::sync::Condvar,
 }
 
-/// Process-global count of in-flight GPU command buffers across ALL connections so CPU SIMD
-/// broker blits on connection B never race with an active GPU rasterizer on connection A.
-static GLOBAL_IN_FLIGHT_GPU_CBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 impl InFlightTracker {
     fn new() -> Self {
         Self {
@@ -5908,7 +5904,6 @@ impl InFlightTracker {
     }
 
     fn inc(&self) {
-        GLOBAL_IN_FLIGHT_GPU_CBS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let mut g = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *g += 1;
         self.atomic.store(*g, std::sync::atomic::Ordering::Release);
@@ -5921,12 +5916,6 @@ impl InFlightTracker {
         if *g == 0 {
             self.cv.notify_all();
         }
-        drop(g);
-        let _ = GLOBAL_IN_FLIGHT_GPU_CBS.fetch_update(
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-            |v| Some(v.saturating_sub(1)),
-        );
     }
 
     fn wait_zero(&self) {
@@ -10300,7 +10289,12 @@ impl State {
         let (Some(sp), Some(dp)) = (self.broker_planes.get(&src_id), self.broker_planes.get(&dst_id)) else {
             return false;
         };
-        if sp.key == dp.key || sp.buffer.contents().is_none() || dp.buffer.contents().is_none() {
+        if sp.key == dp.key
+            || sp.has_in_flight_gpu_ops()
+            || dp.has_in_flight_gpu_ops()
+            || sp.buffer.contents().is_none()
+            || dp.buffer.contents().is_none()
+        {
             return false;
         }
         let (Ok(st), Ok(dt)) = (self.tex(src_id), self.tex(dst_id)) else {
@@ -11150,8 +11144,7 @@ impl State {
                     && !pass_opened
                     && !*cb_has_gpu_work
                     && !cb_has_unsignaled_wait
-                    && self.in_flight_gpu_cbs.count() == 0
-                    && GLOBAL_IN_FLIGHT_GPU_CBS.load(std::sync::atomic::Ordering::Acquire) == 0;
+                    && self.in_flight_gpu_cbs.count() == 0;
                 let allow_cpu_premul = conn_gpu_idle && pending_clear.is_none();
                 let effective_min_pixels = if allow_cpu_premul { 16_384 } else { min_pixels };
                 if let Some(plan) = self.try_decode_1to1_blit(
@@ -11238,7 +11231,6 @@ impl State {
                                 && !cb_has_unsignaled_wait
                                 && !cb_gpu_touched_all
                                 && self.in_flight_gpu_cbs.count() == 0
-                                && GLOBAL_IN_FLIGHT_GPU_CBS.load(std::sync::atomic::Ordering::Acquire) == 0
                                 && !cb_gpu_touched_roots.contains(&src_root)
                                 && !cb_gpu_touched_roots.contains(&dst_root);
                             if !(cpu_strips_ok
@@ -12540,6 +12532,14 @@ impl State {
         }
         let buf_counts_done = buf_counts_ref.clone();
         let cb_tracked_bufs_err = cb_tracked_bufs.clone();
+        // Track per-surface in-flight GPU ops across connections so CPU SIMD broker blits on
+        // sibling connections (e.g. backboardd compositing double-buffered IOSurfaces at 2x)
+        // never race with active GPU work on the SAME surface and never stall on unrelated surfaces.
+        let cb_tracked_planes = self.collect_cb_broker_planes(&cmds, &cb_gpu_touched_roots, &cb_tracked_bufs);
+        for plane in &cb_tracked_planes {
+            plane.inc_in_flight_gpu_ops();
+        }
+        let cb_tracked_planes_err = cb_tracked_planes.clone();
         let in_flight = self.in_flight_gpu_cbs.clone();
         in_flight.inc();
         let in_flight_done = in_flight.clone();
@@ -12549,6 +12549,16 @@ impl State {
             // Keep `in_flight` elevated until `dumps`, `to_host_mirrors`, and `push_readbacks` have
             // finished reading `buf.contents()`, preventing concurrent `BUF_WRITE` overwrites/UB.
             let in_flight_guard = InFlightGuard(in_flight_done.clone());
+            // Release per-surface GPU refcounts once this CB finishes (via drop guard).
+            struct PlaneRefGuard(Vec<Arc<surface::BrokerPlane>>);
+            impl Drop for PlaneRefGuard {
+                fn drop(&mut self) {
+                    for plane in &self.0 {
+                        plane.dec_in_flight_gpu_ops();
+                    }
+                }
+            }
+            let _plane_ref_guard = PlaneRefGuard(cb_tracked_planes);
             // Release per-buffer in-flight refcounts after GPU + readback copies finish (via drop guard).
             struct BufRefGuard {
                 map: Arc<Mutex<IdMap<u32>>>,
@@ -12661,9 +12671,10 @@ impl State {
                 }
             }
             // All host-visible buffer reads (`dumps`, `to_host_mirrors`, `push_readbacks`) are complete.
-            // Drop per-buffer refcounts BEFORE decrementing `in_flight_gpu_cbs` and sending `EV_CB_DONE`,
-            // so a subsequent commit/BUF_WRITE on the main thread can never race with our decrement.
+            // Drop per-buffer & per-surface refcounts BEFORE decrementing `in_flight_gpu_cbs` and sending `EV_CB_DONE`,
+            // so a subsequent commit/BUF_WRITE/CPU broker blit can never race with our decrement.
             drop(_buf_ref_guard);
+            drop(_plane_ref_guard);
             drop(in_flight_guard);
             let ev = encode_cb_done(
                 id,
@@ -12694,6 +12705,9 @@ impl State {
                     }
                 }
             }
+            for plane in &cb_tracked_planes_err {
+                plane.dec_in_flight_gpu_ops();
+            }
             in_flight.dec();
             crate::hang::done(token, false);
         })
@@ -12716,6 +12730,9 @@ impl State {
                         }
                     }
                 }
+                for plane in &cb_tracked_planes_err {
+                    plane.dec_in_flight_gpu_ops();
+                }
                 in_flight.dec();
                 crate::hang::done(token, false);
             })
@@ -12729,6 +12746,78 @@ impl State {
             diag.writeback.unknown_bytes += blits.unknown_bytes;
         }
         Ok(())
+    }
+
+    /// Visits every texture/buffer object ID referenced by `cmds` for per-surface GPU tracking.
+    fn for_each_cmd_resource_id(cmds: &[(u32, &[u8])], mut note: impl FnMut(u64)) {
+        for &(kind, body) in cmds {
+            let mut c = Rd::new(body);
+            match kind {
+                C_COPY_BB => {
+                    let (src, _so, dst) = (c.u64(), c.u64(), c.u64());
+                    note(src);
+                    note(dst);
+                }
+                C_COPY_BT => {
+                    let src = c.u64();
+                    let _ = c.bytes(6 * 8);
+                    let dst = c.u64();
+                    note(src);
+                    note(dst);
+                }
+                C_COPY_TB | C_COPY_TT => {
+                    let src = c.u64();
+                    let _ = c.bytes(8 + 6 * 8);
+                    let dst = c.u64();
+                    note(src);
+                    note(dst);
+                }
+                C_FILL | C_MIPMAPS | C_CS_BUFFER | C_RE_BUFFER | C_CS_TEXTURE | C_RE_TEXTURE
+                | C_CS_USE | C_RE_USE => {
+                    note(c.u64());
+                }
+                C_RENDER_PASS => {
+                    for _ in 0..(MAX_COLOR + 2) {
+                        let raw = read_att(&mut c);
+                        note(raw.tex);
+                        note(raw.resolve_tex);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Collects the unique `BrokerPlane`s referenced by a GPU command buffer so cross-connection
+    /// CPU SIMD broker blits skip ONLY the specific shared surfaces currently in flight on GPU.
+    fn collect_cb_broker_planes(
+        &self,
+        cmds: &[(u32, &[u8])],
+        cb_gpu_touched_roots: &IdSet,
+        cb_tracked_bufs: &[u64],
+    ) -> Vec<Arc<surface::BrokerPlane>> {
+        if self.broker_planes.is_empty() {
+            return Vec::new();
+        }
+        let mut planes: Vec<Arc<surface::BrokerPlane>> = Vec::new();
+        let mut note = |id: u64| {
+            if id == 0 {
+                return;
+            }
+            if let Some(plane) = self.broker_planes.get(&id) {
+                if !planes.iter().any(|p| p.key == plane.key) {
+                    planes.push(plane.clone());
+                }
+            }
+        };
+        for &id in cb_gpu_touched_roots {
+            note(id);
+        }
+        for &id in cb_tracked_bufs {
+            note(id);
+        }
+        Self::for_each_cmd_resource_id(cmds, note);
+        planes
     }
 
     /// x86Sim (issue #37): what one command adds to its command buffer's summary (`crate::hang`), read from the
@@ -17822,5 +17911,52 @@ mod tests {
         });
         assert_eq!(second, expected);
         assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn for_each_cmd_resource_id_extracts_copy_texture_and_render_pass_ids() {
+        let mut copy_tt = Wr::default();
+        copy_tt.u64(0x101);
+        for _ in 0..7 {
+            copy_tt.u64(0);
+        }
+        copy_tt.u64(0x102);
+
+        let mut copy_bt = Wr::default();
+        copy_bt.u64(0x201);
+        for _ in 0..6 {
+            copy_bt.u64(0);
+        }
+        copy_bt.u64(0x202);
+
+        let mut re_tex = Wr::default();
+        re_tex.u64(0x301).u32(0).u32(0);
+
+        let mut rp = Wr::default();
+        for i in 0..(MAX_COLOR + 2) {
+            // RawAtt wire layout: tex(u64), level/slice/plane/load/store/pad (6*u32),
+            // clear(4*f64), resolve_tex(u64), resolve_level(u32), resolve_slice(u32)
+            let tex = if i == 0 { 0x401u64 } else { 0u64 };
+            let rtex = if i == 0 { 0x402u64 } else { 0u64 };
+            rp.u64(tex).u32(0).u32(0).u32(0).u32(0).u32(1).u32(0);
+            for _ in 0..4 {
+                rp.u64(0);
+            }
+            rp.u64(rtex).u32(0).u32(0);
+        }
+
+        let cmds: Vec<(u32, &[u8])> = vec![
+            (C_COPY_TT, &copy_tt.0),
+            (C_COPY_BT, &copy_bt.0),
+            (C_RE_TEXTURE, &re_tex.0),
+            (C_RENDER_PASS, &rp.0),
+        ];
+        let mut seen = Vec::new();
+        State::for_each_cmd_resource_id(&cmds, |id| {
+            if id != 0 {
+                seen.push(id);
+            }
+        });
+        assert_eq!(seen, vec![0x101, 0x102, 0x201, 0x202, 0x301, 0x401, 0x402]);
     }
 }

@@ -36,6 +36,10 @@ pub(super) struct BrokerPlane {
     /// Cross-connection lock-free packed `TexAlphaState` for mip 0 / slice 0:
     /// `0` = `NonOpaque`, `1` = `Opaque`, or `(x0)|(y0<<16)|(x1<<32)|(y1<<48)` = `OpaqueWithHole`.
     pub(super) alpha_state: std::sync::atomic::AtomicU64,
+    /// Cross-connection count of in-flight GPU command buffers currently reading or writing this
+    /// shared surface across any connection (guards CPU SIMD broker blits per-surface without
+    /// falsely stalling unrelated double-buffered IOSurfaces).
+    pub(super) in_flight_gpu_ops: std::sync::atomic::AtomicU32,
     _index: Option<Arc<HeldIndex>>,
 }
 
@@ -83,6 +87,22 @@ fn view_compatible(root: &TextureDescriptor, root_pitch: u64, desc: TextureDescr
 }
 
 impl BrokerPlane {
+    pub(super) fn inc_in_flight_gpu_ops(&self) {
+        self.in_flight_gpu_ops.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    pub(super) fn dec_in_flight_gpu_ops(&self) {
+        let _ = self.in_flight_gpu_ops.fetch_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |v| Some(v.saturating_sub(1)),
+        );
+    }
+
+    pub(super) fn has_in_flight_gpu_ops(&self) -> bool {
+        self.in_flight_gpu_ops.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
+
     pub(super) fn lookup(key: FileKey) -> Option<Arc<Self>> {
         SURFACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).and_then(Weak::upgrade)
     }
@@ -557,6 +577,7 @@ impl State {
             texture: t.clone(),
             pitch,
             alpha_state: std::sync::atomic::AtomicU64::new(0),
+            in_flight_gpu_ops: std::sync::atomic::AtomicU32::new(0),
             _index: self.idx.remove(&id),
         });
         {
@@ -676,6 +697,7 @@ impl State {
                 texture: t.clone(),
                 pitch,
                 alpha_state: std::sync::atomic::AtomicU64::new(0),
+                in_flight_gpu_ops: std::sync::atomic::AtomicU32::new(0),
                 _index: self.idx.remove(&id),
             });
             SURFACES.lock().unwrap().insert(key, Arc::downgrade(&plane));
