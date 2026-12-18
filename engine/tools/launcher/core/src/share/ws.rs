@@ -35,15 +35,22 @@ pub fn read(s: &mut impl Read) -> std::io::Result<Msg> {
             read_full(s, &mut h)?;
         }
         let fin = h[0] & 0x80 != 0;
+        let rsv = h[0] & 0x70;
         let op = h[0] & 0x0f;
         let bad = |m: &str| Err(std::io::Error::new(std::io::ErrorKind::InvalidData, m.to_string()));
-        // a client's frames are masked (RFC 6455 5.1); only the defined opcodes; a continuation only after a first
-        // fragment, a new data frame only when none is open
+        // RFC 6455: no negotiated extensions -> RSV bits must be 0; client frames must be masked;
+        // only defined opcodes; control frames (op >= 8) must not be fragmented.
+        if rsv != 0 {
+            return bad("non-zero reserved bits");
+        }
         if h[1] & 0x80 == 0 {
             return bad("unmasked client frame");
         }
         if !matches!(op, 0 | 1 | 2 | 8 | 9 | 0xa) {
             return bad("reserved opcode");
+        }
+        if op >= 8 && !fin {
+            return bad("fragmented control frame");
         }
         if (op == 0 && first_op.is_none()) || (matches!(op, 1 | 2) && first_op.is_some()) {
             return bad("bad fragment sequence");
@@ -57,8 +64,14 @@ pub fn read(s: &mut impl Read) -> std::io::Result<Msg> {
             let mut b = [0u8; 8];
             read_full(s, &mut b)?;
             len = u64::from_be_bytes(b);
+            if len & (1u64 << 63) != 0 {
+                return bad("invalid 64-bit length");
+            }
         }
-        if len as usize > MAX_MESSAGE || data.len() + len as usize > MAX_MESSAGE {
+        if op >= 8 && len > 125 {
+            return bad("control frame payload > 125");
+        }
+        if len > MAX_MESSAGE as u64 || data.len().saturating_add(len as usize) > MAX_MESSAGE {
             return bad("message too large");
         }
         let mut mask = [0u8; 4];
@@ -93,7 +106,10 @@ fn read_full(s: &mut impl Read, mut b: &mut [u8]) -> std::io::Result<()> {
     while !b.is_empty() {
         match s.read(b) {
             Ok(0) => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => b = &mut b[n..],
+            Ok(n) => {
+                tries = 0;
+                b = &mut b[n..];
+            }
             Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {
                 tries += 1;
                 if tries > 30 {

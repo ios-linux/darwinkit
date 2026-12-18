@@ -84,7 +84,7 @@ fn view_compatible(root: &TextureDescriptor, root_pitch: u64, desc: TextureDescr
 
 impl BrokerPlane {
     pub(super) fn lookup(key: FileKey) -> Option<Arc<Self>> {
-        SURFACES.lock().unwrap().get(&key).and_then(Weak::upgrade)
+        SURFACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).and_then(Weak::upgrade)
     }
 
     pub(super) fn root_descriptor(&self) -> &TextureDescriptor {
@@ -101,13 +101,17 @@ impl BrokerPlane {
     /// back to an uncached connection-owned view.
     pub(super) fn cached_derived_view(&self, desc: TextureDescriptor) -> Res<Option<Texture>> {
         let key = broker_view_key(&desc);
-        let mut cache = self.derived_views.lock().unwrap();
-        if let Some(entry) = cache.get(&key) {
-            return Ok(Some(entry.texture.clone()));
+        {
+            let cache = self.derived_views.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(entry) = cache.get(&key) {
+                return Ok(Some(entry.texture.clone()));
+            }
+            if cache.len() >= MAX_BROKER_DERIVED_VIEWS {
+                return Ok(None);
+            }
         }
-        if cache.len() >= MAX_BROKER_DERIVED_VIEWS {
-            return Ok(None);
-        }
+        // Perform Vulkan image view creation outside `derived_views` mutex so sibling connections
+        // reading existing views never block behind `vkCreateImageView`.
         let usage = self.texture.descriptor().usage;
         let index = if texture_reached(desc.pixel_format, usage) {
             Some(take_index(IndexClass::Texture)?)
@@ -130,6 +134,16 @@ impl BrokerPlane {
                 return Err(err("broker surface view")(e));
             }
         };
+        let mut cache = self.derived_views.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = cache.get(&key) {
+            // Another thread raced us and populated the view; drop ours and return the cached one.
+            drop(index.map(|i| HeldIndex(IndexClass::Texture, i)));
+            return Ok(Some(entry.texture.clone()));
+        }
+        if cache.len() >= MAX_BROKER_DERIVED_VIEWS {
+            drop(index.map(|i| HeldIndex(IndexClass::Texture, i)));
+            return Ok(None);
+        }
         cache.insert(
             key,
             CachedBrokerView {

@@ -75,12 +75,12 @@ where
 {
     // Drop the guard before computing so `compute()` runs unlocked and never self-deadlocks
     // when re-locking to insert (Rust `if let` holds scrutinee temporaries across `else`).
-    let cached = cache_mutex.lock().unwrap().get(&key).copied();
+    let cached = cache_mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key).copied();
     if let Some(hit) = cached {
         return hit;
     }
     let computed = compute();
-    let mut cache = cache_mutex.lock().unwrap();
+    let mut cache = cache_mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if cache.len() >= CPS_WRITE_MASK_CACHE_CAP {
         cache.clear();
     }
@@ -132,9 +132,10 @@ fn enqueue_pipeline_precompile(job: PrecompileJob) {
             .spawn(move || {
                 #[cfg(unix)]
                 unsafe {
-                    // Nice +10 so background LLVM JIT never steals CPU from active frames.
+                    // Nice +4 (above llvmpipe's default +5) so background LLVM JIT cannot be
+                    // priority-inverted behind llvmpipe workers while a foreground draw waits on it.
                     let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-                    libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+                    libc::setpriority(libc::PRIO_PROCESS, tid, 4);
                 }
                 while let Ok(j) = rx.recv() {
                     match j {
@@ -5889,6 +5890,10 @@ struct InFlightTracker {
     cv: std::sync::Condvar,
 }
 
+/// Process-global count of in-flight GPU command buffers across ALL connections so CPU SIMD
+/// broker blits on connection B never race with an active GPU rasterizer on connection A.
+static GLOBAL_IN_FLIGHT_GPU_CBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 impl InFlightTracker {
     fn new() -> Self {
         Self {
@@ -5903,6 +5908,7 @@ impl InFlightTracker {
     }
 
     fn inc(&self) {
+        GLOBAL_IN_FLIGHT_GPU_CBS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         let mut g = self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         *g += 1;
         self.atomic.store(*g, std::sync::atomic::Ordering::Release);
@@ -5915,6 +5921,12 @@ impl InFlightTracker {
         if *g == 0 {
             self.cv.notify_all();
         }
+        drop(g);
+        let _ = GLOBAL_IN_FLIGHT_GPU_CBS.fetch_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |v| Some(v.saturating_sub(1)),
+        );
     }
 
     fn wait_zero(&self) {
@@ -6015,8 +6027,9 @@ pub struct State {
     queue_last_cb: HashMap<u64, CommandBuffer>,
     /// Tail CBs detached from queues deleted via `OBJ_DEL` while still in flight.
     orphaned_in_flight_cbs: Vec<CommandBuffer>,
-    /// Buffer IDs referenced by currently in-flight GPU command buffers (cleared when `in_flight_gpu_cbs == 0`).
-    in_flight_bufs: IdSet,
+    /// Per-buffer reference counts for currently in-flight GPU command buffers (decremented on each
+    /// CB's completion so pipelined frames release individual buffers immediately without an idle bubble).
+    in_flight_buf_counts: Arc<Mutex<IdMap<u32>>>,
     empty_cbs_elided: u64,
     pso_names: IdMap<Arc<str>>,
     rps_meta: IdMap<RpsMeta>,
@@ -6197,6 +6210,13 @@ impl Drop for State {
         #[cfg(feature = "surface-diag")]
         if let Some(diag) = &self.surface_diag {
             diag.report(self.conn, true);
+        }
+        // Unblock any in-flight CB waiting on a per-connection SharedEvent so its FlightGuard
+        // retires from global INDICES and its resource clones drop cleanly on client disconnect.
+        for obj in self.objs.values() {
+            if let Obj::Event(ev) = obj {
+                ev.set_signaled_value(u64::MAX);
+            }
         }
         self.objs.clear();
         self.proxies.clear();
@@ -6510,7 +6530,7 @@ impl State {
             queue_tails: HashMap::new(),
             queue_last_cb: HashMap::new(),
             orphaned_in_flight_cbs: Vec::new(),
-            in_flight_bufs: IdSet::default(),
+            in_flight_buf_counts: Arc::new(Mutex::new(IdMap::default())),
             empty_cbs_elided: 0,
             pso_names: IdMap::default(),
             rps_meta: IdMap::default(),
@@ -6626,7 +6646,10 @@ impl State {
         if self.in_flight_gpu_cbs.count() == 0 {
             self.queue_last_cb.clear();
             self.orphaned_in_flight_cbs.clear();
-            self.in_flight_bufs.clear();
+            self.in_flight_buf_counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
             self.pending_gpu_written_bufs.clear();
             return;
         }
@@ -6643,7 +6666,10 @@ impl State {
         // and `push_readbacks`), because `wait_until_completed()` returns on GPU fence signal before
         // the completion-handler thread finishes its CPU readback slice.
         self.in_flight_gpu_cbs.wait_zero();
-        self.in_flight_bufs.clear();
+        self.in_flight_buf_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         self.pending_gpu_written_bufs.clear();
     }
 
@@ -7173,6 +7199,7 @@ impl State {
                 Some(w.0)
             }
             OBJ_DEL => {
+                self.reap_completed_helper();
                 let mut flush_helper = false;
                 for id in obj_del_ids(&mut r) {
                     if !flush_helper && self.pending_helper.is_some() {
@@ -7192,14 +7219,21 @@ impl State {
                     }
                     let removed_obj = self.objs.remove(&id);
                     self.queue_helper_epoch.remove(&id);
+                    self.queue_stats.remove(&id);
                     self.queue_tails.remove(&id);
                     if let Some(cb) = self.queue_last_cb.remove(&id) {
                         if self.in_flight_gpu_cbs.count() > 0 {
                             self.orphaned_in_flight_cbs.push(cb);
                         }
                     }
-                    self.in_flight_bufs.remove(&id);
+                    if self.in_flight_gpu_cbs.count() > 0 {
+                        self.in_flight_buf_counts
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .remove(&id);
+                    }
                     self.pass_content_shadows.retain(|s| s.key.queue != id);
+                    self.seen_shadow_keys.retain(|k| k.queue != id);
                     self.mirrors.remove(&id);
                     self.copied_bufs.remove(&id);
                     let was_proxy = self.proxies.remove(&id).is_some();
@@ -7372,9 +7406,9 @@ impl State {
                 // When neither push-readback nor mirror tracking is active (`!push_readback && mirrors.is_empty()`),
                 // `in_flight_bufs` does not record buffer reads, so conservatively drain whenever any CB is in flight.
                 if self.in_flight_gpu_cbs.count() > 0
-                    && (self.in_flight_bufs.contains(&id)
+                    && (self.buf_is_in_flight(id)
                         || self.pending_gpu_written_bufs.contains(&id)
-                        || (!self.push_readback && self.mirrors.is_empty()))
+                        || (!(self.push_readback && !self.copied_bufs.is_empty()) && self.mirrors.is_empty()))
                 {
                     self.drain_in_flight_guest_cbs();
                 }
@@ -7707,7 +7741,12 @@ impl State {
             if length > 0 {
                 let map_off = off & !(PAGE - 1);
                 let delta = off - map_off;
-                let map_len = ((delta + length + PAGE - 1) & !(PAGE - 1)) as usize;
+                let map_len_u64 = delta
+                    .checked_add(length)
+                    .and_then(|v| v.checked_add(PAGE - 1))
+                    .ok_or_else(|| format!("buf_new map_len overflow: off={off} length={length}"))?
+                    & !(PAGE - 1);
+                let map_len = usize::try_from(map_len_u64).map_err(|_| "buf_new map_len too large".to_string())?;
                 // SAFETY: mapping a memfd we were given for one-shot seeding; unmapped when `m` drops.
                 let base = unsafe { libc::mmap(std::ptr::null_mut(), map_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), map_off as libc::off_t) };
                 if base != libc::MAP_FAILED {
@@ -7759,7 +7798,12 @@ impl State {
         }
         let map_off = off & !(PAGE - 1);
         let delta = off - map_off;
-        let map_len = ((delta + length.max(1) + PAGE - 1) & !(PAGE - 1)) as usize;
+        let map_len_u64 = delta
+            .checked_add(length.max(1))
+            .and_then(|v| v.checked_add(PAGE - 1))
+            .ok_or_else(|| format!("buf_new map_len overflow: off={off} length={length}"))?
+            & !(PAGE - 1);
+        let map_len = usize::try_from(map_len_u64).map_err(|_| "buf_new map_len too large".to_string())?;
         // SAFETY: mapping a memfd we were given.
         let base = unsafe { libc::mmap(std::ptr::null_mut(), map_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), map_off as libc::off_t) };
         if base == libc::MAP_FAILED {
@@ -8282,18 +8326,16 @@ impl State {
             _ => return Err(format!("no texture {parent:#x}")),
         };
         let root = *self.proxy_views.get(&parent).unwrap_or(&parent);
-        if self.proxies.contains_key(&root) {
-            self.proxy_views.insert(id, root);
-        }
         let view_root = *self.tex_view_parent.get(&parent).unwrap_or(&parent);
-        if self.helper_written_tex.contains(&parent) || self.helper_written_tex.contains(&root) {
-            if !self.helper_written_tex.contains(&id) {
-                self.helper_written_tex.push(id);
-            }
-        }
         let pf = PixelFormat::try_from(pf).map_err(err("pixel format"))?;
         let tt = TextureType::try_from(ttype).map_err(err("texture type"))?;
-        let (levels, slices) = (l0 as u32..(l0 + ln) as u32, s0 as u32..(s0 + sn) as u32);
+        let l_end = l0.checked_add(ln).ok_or_else(|| "tex_view level range overflow".to_string())?;
+        let s_end = s0.checked_add(sn).ok_or_else(|| "tex_view slice range overflow".to_string())?;
+        let l0_u32 = u32::try_from(l0).map_err(|_| "tex_view level out of range".to_string())?;
+        let l_end_u32 = u32::try_from(l_end).map_err(|_| "tex_view level end out of range".to_string())?;
+        let s0_u32 = u32::try_from(s0).map_err(|_| "tex_view slice out of range".to_string())?;
+        let s_end_u32 = u32::try_from(s_end).map_err(|_| "tex_view slice end out of range".to_string())?;
+        let (levels, slices) = (l0_u32..l_end_u32, s0_u32..s_end_u32);
         let swz = if has_swizzle != 0 { Some(swizzle_channels(sw)?) } else { None };
         let parent_plane = self.broker_planes.get(&parent).cloned();
         let v = if is_identity_texture_view(t.descriptor(), pf, tt, l0, ln, s0, sn, swz) {
@@ -8332,6 +8374,14 @@ impl State {
                 None => t.new_texture_view(pf, tt, levels, slices, i).map_err(err("new_texture_view")),
             })?
         };
+        if self.proxies.contains_key(&root) {
+            self.proxy_views.insert(id, root);
+        }
+        if self.helper_written_tex.contains(&parent) || self.helper_written_tex.contains(&root) {
+            if !self.helper_written_tex.contains(&id) {
+                self.helper_written_tex.push(id);
+            }
+        }
         if self.log {
             eprintln!("mtlvk: texture view {id:#x} of {parent:#x}: {pf:?} {tt:?} levels {l0}+{ln} slices {s0}+{sn}");
         }
@@ -8450,6 +8500,9 @@ impl State {
             let mut vd = VertexDescriptor::new();
             for _ in 0..nl {
                 let (index, stride, step, rate) = (r.u32(), r.u32(), r.u32(), r.u32());
+                if r.short {
+                    return Err("truncated RPS_NEW vertex layouts".into());
+                }
                 let mut l = VertexBufferLayoutDescriptor::new(Some(stride));
                 l.step_function = VertexStepFunction::try_from(step).map_err(err("step function"))?;
                 l.step_rate = rate;
@@ -8457,6 +8510,9 @@ impl State {
             }
             for _ in 0..na {
                 let (index, format, offset, bi) = (r.u32(), r.u32(), r.u32(), r.u32());
+                if r.short {
+                    return Err("truncated RPS_NEW vertex attributes".into());
+                }
                 let f = VertexFormat::try_from(format).map_err(err("vertex format"))?;
                 vd.attributes.insert(index, VertexAttributeDescriptor::new(f, offset, bi));
             }
@@ -8472,7 +8528,7 @@ impl State {
         );
         let cached_analysis = rps_analysis_cache()
             .lock()
-            .unwrap()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&cache_key)
             .cloned();
         let (mut meta, cached_elision, compiled_once) = if let Some(hit) = cached_analysis {
@@ -8845,9 +8901,41 @@ impl State {
         Ok(())
     }
 
+    /// Returns true when `buf_id` is still referenced by at least one unretired GPU CB on this connection.
+    fn buf_is_in_flight(&self, buf_id: u64) -> bool {
+        if self.in_flight_gpu_cbs.count() == 0 {
+            return false;
+        }
+        self.in_flight_buf_counts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&buf_id)
+            .copied()
+            .unwrap_or(0)
+            > 0
+    }
+
+    /// Reaps completed async helper tracking vectors so long soaks do not grow `helper_written_*`
+    /// or `helper_read_bufs` without bound.
+    fn reap_completed_helper(&mut self) {
+        if self.pending_helper.is_none()
+            && self
+                .last_helper_cb
+                .as_ref()
+                .is_some_and(|cb| matches!(cb.status(), CommandBufferStatus::Completed))
+        {
+            self.last_helper_cb = None;
+            self.helper_read_bufs.clear();
+            self.helper_written_tex.clear();
+            self.helper_written_vram.clear();
+            self.helper_written_bufs.clear();
+        }
+    }
+
     /// Commits any coalesced async helper blit encoder without waiting on the CPU, advancing
     /// `helper_epoch` so subsequent guest-queue `cb_commit`s wait in GPU order.
     fn flush_helper(&mut self) -> Res<()> {
+        self.reap_completed_helper();
         let Some(PendingHelper { enc, cb, .. }) = self.pending_helper.take() else {
             return Ok(());
         };
@@ -8870,6 +8958,7 @@ impl State {
         est_bytes: u64,
         f: impl FnOnce(&mut BlitCommandEncoder) -> Result<(), metal2vulkan_runtime::Error>,
     ) -> Res<()> {
+        self.reap_completed_helper();
         if self.pending_helper.is_none() {
             let cb = self.helper.command_buffer().map_err(err("command buffer"))?;
             let enc = cb.blit_command_encoder().map_err(err("blit encoder"))?;
@@ -9035,10 +9124,14 @@ impl State {
     }
 
     fn tex_getbytes(&mut self, r: &mut Rd) -> Res<Vec<u8>> {
+        const MAX_GETBYTES_LEN: u64 = 256 * 1024 * 1024;
         let id = r.u64();
         let region = Self::region(r);
         let (level, slice) = (r.u32(), r.u32());
         let (bpr, bpi, len) = (r.u64(), r.u64(), r.u64());
+        if r.short || len > MAX_GETBYTES_LEN {
+            return Err(format!("invalid TEX_GETBYTES len {len}"));
+        }
         if let Some(b) = self.sync.backing_buf(id) {
             self.drain_helper_if_reading(b)?;
             if let Some(m) = self.mirrors.get(&b) {
@@ -9054,7 +9147,11 @@ impl State {
                 if self.log {
                     eprintln!("mtlvk: get_bytes direct: {e}; staging");
                 }
-                let bpi = if bpi == 0 { bpr * region.size[1] as u64 } else { bpi };
+                let bpi = if bpi == 0 {
+                    bpr.checked_mul(region.size[1] as u64).ok_or_else(|| "tex_getbytes bpi overflow".to_string())?
+                } else {
+                    bpi
+                };
                 let staging = own_buffer(&self.device, len)?;
                 let layout = BufferLayout { offset: 0, bytes_per_row: bpr, bytes_per_image: bpi };
                 self.helper_blit(|enc| enc.copy_from_texture_to_buffer(&t, place(slice as u64, level as u64, region.origin), region.size, &staging, layout))?;
@@ -11059,7 +11156,8 @@ impl State {
                     && !pass_opened
                     && !*cb_has_gpu_work
                     && !cb_has_unsignaled_wait
-                    && self.in_flight_gpu_cbs.count() == 0;
+                    && self.in_flight_gpu_cbs.count() == 0
+                    && GLOBAL_IN_FLIGHT_GPU_CBS.load(std::sync::atomic::Ordering::Acquire) == 0;
                 let allow_cpu_premul = conn_gpu_idle && pending_clear.is_none();
                 let effective_min_pixels = if allow_cpu_premul { 16_384 } else { min_pixels };
                 if let Some(plan) = self.try_decode_1to1_blit(
@@ -11146,6 +11244,7 @@ impl State {
                                 && !cb_has_unsignaled_wait
                                 && !cb_gpu_touched_all
                                 && self.in_flight_gpu_cbs.count() == 0
+                                && GLOBAL_IN_FLIGHT_GPU_CBS.load(std::sync::atomic::Ordering::Acquire) == 0
                                 && !cb_gpu_touched_roots.contains(&src_root)
                                 && !cb_gpu_touched_roots.contains(&dst_root);
                             if !(cpu_strips_ok
@@ -11299,6 +11398,11 @@ impl State {
                         pending_clear = None;
                     }
                     *cb_has_gpu_work = true;
+                    {
+                        let tg = self.tex_gen_state.borrow();
+                        cb_gpu_touched_roots.insert(tg.root_of(plan.src_id));
+                        cb_gpu_touched_roots.insert(tg.root_of(active_pass.color0_id));
+                    }
                     let mut be = cb.blit_command_encoder().map_err(err("blit encoder"))?;
                     let src_tex = self.tex(plan.src_id)?;
                     let dst_tex = self.tex(active_pass.color0_id)?;
@@ -11378,6 +11482,9 @@ impl State {
                 let mut re = Box::new(re_res?);
                 *rp_count += 1;
                 *cb_has_gpu_work = true;
+                if active_pass.color0_id != 0 {
+                    cb_gpu_touched_roots.insert(self.tex_gen_state.borrow().root_of(active_pass.color0_id));
+                }
                 pending_clear = None;
                 pass.color_attachments[0].load_action = LoadAction::Load;
                 active_pass.scissor = None;
@@ -11413,6 +11520,9 @@ impl State {
             clear_enc.end_encoding();
             *rp_count += 1;
             *cb_has_gpu_work = true;
+            if active_pass.color0_id != 0 {
+                cb_gpu_touched_roots.insert(self.tex_gen_state.borrow().root_of(active_pass.color0_id));
+            }
         }
         let captured_alpha = active_pass.pass_alpha;
         let pending_shadow = active_pass.pending_shadow_capture.take();
@@ -11420,6 +11530,7 @@ impl State {
         if let Some((shadow_key, dst_id)) = pending_shadow {
             if self.capture_pass_shadow(cb, dst_id, shadow_key, captured_alpha) {
                 *cb_has_gpu_work = true;
+                cb_gpu_touched_roots.insert(self.tex_gen_state.borrow().root_of(dst_id));
             }
         }
         Ok(())
@@ -11430,10 +11541,12 @@ impl State {
             Some(Obj::Queue(q)) => q.clone(),
             _ => return Err(format!("no queue {queue:#x}")),
         };
-        let flight = begin_flight();
         let t_recv = (*TIMING).then(std::time::Instant::now);
         let count = r.u32();
         r.u32();
+        if r.short || (count as usize) > r.b.len().saturating_sub(r.at) / 8 {
+            return Err(format!("invalid command count {count}"));
+        }
         self.flush_helper()?;
         let cb: CommandBuffer = q.command_buffer().map_err(err("command buffer"))?;
         let mut cb_has_gpu_work = false;
@@ -11466,7 +11579,10 @@ impl State {
         }
         if self.in_flight_gpu_cbs.count() == 0 {
             self.pending_gpu_written_bufs.clear();
-            self.in_flight_bufs.clear();
+            self.in_flight_buf_counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
             self.queue_last_cb.clear();
             self.orphaned_in_flight_cbs.clear();
         }
@@ -11957,6 +12073,7 @@ impl State {
                                     self.sync.record_command(&mut self.cb_access, pk, pb);
                                 }
                             }
+                            let hap_color0 = hap.color0_id;
                             self.execute_quad_fast_pass(
                                 &cb,
                                 id,
@@ -11971,12 +12088,11 @@ impl State {
                                 &mut cb_gpu_touched_roots,
                                 cb_gpu_touched_all,
                             )?;
-                            if hap.color0_id != 0 {
-                                let hroot = self.tex_gen_state.borrow().root_of(hap.color0_id);
+                            if hap_color0 != 0 {
+                                let hroot = self.tex_gen_state.borrow().root_of(hap_color0);
                                 cb_gpu_touched_roots.insert(hroot);
                             }
                             self.collect_pass_read_roots(&cmds, hs, he, &mut cb_gpu_touched_roots);
-                            self.finalize_active_pass(&mut hap);
                         }
                         for &(ps, pe) in &pass_ranges {
                             for &(pk, pb) in &cmds[ps..=pe] {
@@ -11989,6 +12105,7 @@ impl State {
                             }
                         }
                         active_pass = ap;
+                        let pass_color0 = active_pass.color0_id;
                         self.execute_quad_fast_pass(
                             &cb,
                             id,
@@ -12003,8 +12120,8 @@ impl State {
                             &mut cb_gpu_touched_roots,
                             cb_gpu_touched_all,
                         )?;
-                        if active_pass.color0_id != 0 {
-                            let proot = self.tex_gen_state.borrow().root_of(active_pass.color0_id);
+                        if pass_color0 != 0 {
+                            let proot = self.tex_gen_state.borrow().root_of(pass_color0);
                             cb_gpu_touched_roots.insert(proot);
                         }
                         for &(ps, pe) in &pass_ranges {
@@ -12340,7 +12457,7 @@ impl State {
                             && off == 0
                             && len_u > 0
                             && len_u <= MAX_DIFF_READBACK_BYTES
-                            && !self.in_flight_bufs.contains(&buf_id)
+                            && !self.buf_is_in_flight(buf_id)
                             && !self.helper_written_bufs.contains(&buf_id)
                         {
                             buf.contents().and_then(|ptr| {
@@ -12387,15 +12504,48 @@ impl State {
                 let ev = encode_cb_done(id, 4, 0, 0.0, 0.0);
                 out(EV_CB_DONE, 0, &ev);
             }
-            drop(flight);
             return Ok(());
         }
+        let flight = begin_flight();
         let qstat_start = std::time::Instant::now();
         let t_commit = (*TIMING).then(|| std::sync::Arc::new(std::sync::OnceLock::<std::time::Instant>::new()));
         let t_commit2 = t_commit.clone();
         // Noted before add_completed_handler/commit: avoids per-CB Arc<OnceLock<u64>> allocation;
         // cleaned up on error paths below if either call fails.
         let token = if hang_on { crate::hang::committed(self.conn, id, sum) } else { 0 };
+        // Collect unique buffer IDs referenced by this CB so completion releases only this CB's
+        // references (enabling per-buffer pre_snapshot diffing & non-stalling BUF_WRITE under pipelining).
+        let mut cb_tracked_bufs: Vec<u64> = Vec::new();
+        {
+            let mut seen = IdSet::default();
+            if track_sync {
+                for &b in self
+                    .cb_access
+                    .reads
+                    .iter()
+                    .chain(self.cb_access.writes.iter())
+                    .chain(self.sync.exposed.iter())
+                {
+                    if seen.insert(b) {
+                        cb_tracked_bufs.push(b);
+                    }
+                }
+            }
+            for &b in cb_gpu_written_bufs.iter().chain(proxy_ranges.keys()) {
+                if seen.insert(b) {
+                    cb_tracked_bufs.push(b);
+                }
+            }
+        }
+        let buf_counts_ref = self.in_flight_buf_counts.clone();
+        if !cb_tracked_bufs.is_empty() {
+            let mut m = buf_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for &b in &cb_tracked_bufs {
+                *m.entry(b).or_insert(0) += 1;
+            }
+        }
+        let buf_counts_done = buf_counts_ref.clone();
+        let cb_tracked_bufs_err = cb_tracked_bufs.clone();
         let in_flight = self.in_flight_gpu_cbs.clone();
         in_flight.inc();
         let in_flight_done = in_flight.clone();
@@ -12405,6 +12555,31 @@ impl State {
             // Keep `in_flight` elevated until `dumps`, `to_host_mirrors`, and `push_readbacks` have
             // finished reading `buf.contents()`, preventing concurrent `BUF_WRITE` overwrites/UB.
             let in_flight_guard = InFlightGuard(in_flight_done.clone());
+            // Release per-buffer in-flight refcounts after GPU + readback copies finish (via drop guard).
+            struct BufRefGuard {
+                map: Arc<Mutex<IdMap<u32>>>,
+                ids: Vec<u64>,
+            }
+            impl Drop for BufRefGuard {
+                fn drop(&mut self) {
+                    if !self.ids.is_empty() {
+                        let mut m = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        for &b in &self.ids {
+                            if let Some(c) = m.get_mut(&b) {
+                                if *c <= 1 {
+                                    m.remove(&b);
+                                } else {
+                                    *c -= 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _buf_ref_guard = BufRefGuard {
+                map: buf_counts_done,
+                ids: cb_tracked_bufs,
+            };
             // GPU execution has already retired; release the submission epoch before any blocking socket/file I/O.
             drop(flight);
             qstat.cbs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -12510,6 +12685,18 @@ impl State {
             }
         })
         .inspect_err(|_| {
+            if !cb_tracked_bufs_err.is_empty() {
+                let mut m = buf_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                for &b in &cb_tracked_bufs_err {
+                    if let Some(c) = m.get_mut(&b) {
+                        if *c <= 1 {
+                            m.remove(&b);
+                        } else {
+                            *c -= 1;
+                        }
+                    }
+                }
+            }
             in_flight.dec();
             crate::hang::done(token, false);
         })
@@ -12520,19 +12707,24 @@ impl State {
         // a commit that fails runs no handler: its entry goes now
         cb.commit()
             .inspect_err(|_| {
+                if !cb_tracked_bufs_err.is_empty() {
+                    let mut m = buf_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for &b in &cb_tracked_bufs_err {
+                        if let Some(c) = m.get_mut(&b) {
+                            if *c <= 1 {
+                                m.remove(&b);
+                            } else {
+                                *c -= 1;
+                            }
+                        }
+                    }
+                }
                 in_flight.dec();
                 crate::hang::done(token, false);
             })
             .map_err(err("commit"))?;
         self.queue_tails.insert(queue, tail_chain);
         self.queue_last_cb.insert(queue, cb);
-        if track_sync {
-            self.in_flight_bufs.extend(self.cb_access.reads.iter().copied());
-            self.in_flight_bufs.extend(self.cb_access.writes.iter().copied());
-            self.in_flight_bufs.extend(self.sync.exposed.iter().copied());
-        }
-        self.in_flight_bufs.extend(cb_gpu_written_bufs.iter().copied());
-        self.in_flight_bufs.extend(proxy_ranges.keys().copied());
         #[cfg(feature = "surface-diag")]
         if let (Some(diag), Some(blits)) = (&mut self.surface_diag, writebacks) {
             diag.writeback.count += blits.count;
@@ -12706,6 +12898,7 @@ impl State {
                 let origin = origin3(c.u64(), c.u64(), c.u64());
                 let size = origin3(c.u64(), c.u64(), c.u64());
                 let (d, dof, bpr, bpi) = (c.u64(), c.u64(), c.u64(), c.u64());
+                self.invalidate_buf_opaque_alpha(d);
                 let layout = BufferLayout { offset: dof, bytes_per_row: bpr, bytes_per_image: bpi };
                 enc.copy_from_texture_to_buffer(self.tex(s)?, place(slice, level, origin), size, self.buf(d)?, layout).map_err(err("copy texture to buffer"))?;
             }
@@ -12731,8 +12924,9 @@ impl State {
             }
             C_FILL => {
                 let (b, start, len, v) = (c.u64(), c.u64(), c.u64(), c.u32());
+                let end = start.checked_add(len).ok_or_else(|| "fill_buffer range overflow".to_string())?;
                 self.invalidate_buf_opaque_alpha(b);
-                enc.fill_buffer(self.buf(b)?, start..start + len, v as u8).map_err(err("fill"))?;
+                enc.fill_buffer(self.buf(b)?, start..end, v as u8).map_err(err("fill"))?;
             }
             _ => {
                 let t = c.u64();
@@ -12823,9 +13017,13 @@ impl State {
             }
             C_CS_USE => {
                 let (res, raw_usage, is_tex) = (c.u64(), c.u32(), c.u32());
-                if is_tex != 0 && (raw_usage & 2) != 0 {
-                    self.set_tex_opaque_alpha(res, false);
-                    self.tex_gen_state.borrow_mut().bump(res);
+                if (raw_usage & 2) != 0 {
+                    if is_tex != 0 {
+                        self.set_tex_opaque_alpha(res, false);
+                        self.tex_gen_state.borrow_mut().bump(res);
+                    } else {
+                        self.invalidate_buf_opaque_alpha(res);
+                    }
                 }
                 let usage = resource_usage(raw_usage);
                 let r = if is_tex != 0 { Resource::Texture(self.tex(res)?) } else { Resource::Buffer(self.buf(res)?) };
@@ -13336,9 +13534,13 @@ impl State {
             }
             C_RE_USE => {
                 let (res, raw_usage, is_tex) = (c.u64(), c.u32(), c.u32());
-                if is_tex != 0 && (raw_usage & 2) != 0 {
-                    self.set_tex_opaque_alpha(res, false);
-                    self.tex_gen_state.borrow_mut().bump(res);
+                if (raw_usage & 2) != 0 {
+                    if is_tex != 0 {
+                        self.set_tex_opaque_alpha(res, false);
+                        self.tex_gen_state.borrow_mut().bump(res);
+                    } else {
+                        self.invalidate_buf_opaque_alpha(res);
+                    }
                 }
                 let usage = resource_usage(raw_usage);
                 let r = if is_tex != 0 { Resource::Texture(self.tex(res)?) } else { Resource::Buffer(self.buf(res)?) };
@@ -13358,8 +13560,8 @@ impl State {
         let min_dims: Cell<Option<(u32, u32)>> = Cell::new(None);
         let note_dims = |t: &Texture, level: u32| {
             let d = t.descriptor();
-            let w = (d.width >> level).max(1);
-            let h = (d.height >> level).max(1);
+            let w = d.width.checked_shr(level).unwrap_or(0).max(1);
+            let h = d.height.checked_shr(level).unwrap_or(0).max(1);
             min_dims.set(Some(match min_dims.get() {
                 Some((mw, mh)) => (mw.min(w), mh.min(h)),
                 None => (w, h),
@@ -13913,10 +14115,18 @@ pub fn serve(
     stream: UnixStream,
     #[cfg(feature = "surface-diag")] surface_diag: bool,
 ) {
-    let writer = Arc::new(Mutex::new(stream.try_clone().expect("clone stream")));
+    let cloned = match stream.try_clone() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("mtlvk: conn{n}: clone stream: {e}");
+            return;
+        }
+    };
+    let writer = Arc::new(Mutex::new(cloned));
     let event_writer = writer.clone();
     let out: Sink = Arc::new(move |op, seq, payload: &[u8]| {
-        let _ = write_frame(&mut *event_writer.lock().unwrap(), op, seq, payload);
+        let mut g = event_writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = write_frame(&mut *g, op, seq, payload);
     });
     let mut state = match State::new_for_gpu(device, out.clone(), is_cpu) {
         Ok(s) => s,

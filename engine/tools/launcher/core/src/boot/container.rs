@@ -41,13 +41,14 @@ pub fn launchers(darling: &Path, dev: &Path, st: &Path, prefix: &Path) -> Vec<u3
 }
 
 /// This prefix's darlingserver and the pid-1 launchd of its namespace (Darling processes run under mldr; this
-/// prefix's when its mount table has the prefix overlay mounted at exactly the prefix)
+/// prefix's when its mount table has the prefix overlay mounted at exactly the prefix; mountinfo escapes spaces as `\040`)
 fn leftovers(prefix: &Path) -> Vec<u32> {
     let pre = prefix.to_string_lossy();
+    let pre_mi = pre.replace('\\', "\\134").replace(' ', "\\040").replace('\t', "\\011");
     Proc::all()
         .filter(|p| match p.comm().as_str() {
             "darlingserver" => p.argv().get(1).is_some_and(|a| *a == pre),
-            "mldr" => p.status("NSpid").is_some_and(|v| v.split_whitespace().last() == Some("1")) && p.mountinfo().lines().any(|l| l.split(' ').nth(4) == Some(&pre)),
+            "mldr" => p.status("NSpid").is_some_and(|v| v.split_whitespace().last() == Some("1")) && p.mountinfo().lines().any(|l| l.split(' ').nth(4) == Some(pre_mi.as_str())),
             _ => false,
         })
         .map(|p| p.0)
@@ -58,10 +59,18 @@ fn leftovers(prefix: &Path) -> Vec<u32> {
 pub fn stop(darling: &Path, dev: &Path, st: &Path, prefix: &Path) {
     let pids = launchers(darling, dev, st, prefix);
     if !pids.is_empty() {
-        pids.iter().for_each(|p| proc::kill(*p, libc::SIGKILL));
-        // the setuid darling launchers (real uid 0) refuse the user's signal; they exit with their container (a cached
-        // sudo only: an unattended password prompt, repeated, trips faillock)
-        let _ = Command::new("sudo").args(["-n", "kill", "-9"]).args(pids.iter().map(u32::to_string)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let mut need_sudo = Vec::new();
+        for &p in &pids {
+            // SAFETY: kill(2) with SIGKILL has no memory preconditions.
+            let rc = unsafe { libc::kill(p as libc::pid_t, libc::SIGKILL) };
+            if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+                need_sudo.push(p);
+            }
+        }
+        // Only invoke cached sudo when a setuid darling launcher refused our unprivileged signal (EPERM).
+        if !need_sudo.is_empty() {
+            let _ = Command::new("sudo").args(["-n", "kill", "-9"]).args(need_sudo.iter().map(u32::to_string)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
     }
     // an earlier boot of this device (its 90 s AOT check, its watcher) outlived the stop and the launcher showed the
     // phone "starting" while one ran: those of this device end (not this process), with their children but an mtlvk
@@ -162,9 +171,11 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
     }
     p("IOWeight=10".into());
     p(format!("CPUWeight={weight}"));
-    p(format!("IOReadBandwidthMax={dev} {io}"));
-    p(format!("IOWriteBandwidthMax={dev} {io}"));
-    p(format!("IOReadIOPSMax={dev} {iops}"));
+    if dev.starts_with("/dev/") {
+        p(format!("IOReadBandwidthMax={dev} {io}"));
+        p(format!("IOWriteBandwidthMax={dev} {io}"));
+        p(format!("IOReadIOPSMax={dev} {iops}"));
+    }
     if !var("X86SIM_MEM_MAX").is_empty() {
         p(format!("MemoryMax={}", var("X86SIM_MEM_MAX")));
     }

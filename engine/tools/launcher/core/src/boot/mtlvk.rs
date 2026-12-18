@@ -87,20 +87,34 @@ pub fn stop_all(state: &Path, own_prefix: Option<&Path>) {
 }
 
 /// Starts a helper on `base`.sock (log appended or new), not as this process's child: a stop that ends an earlier
-/// boot's children must not take a helper other phones started sharing. Waits up to 5 s for its socket.
+/// boot's children must not take a helper other phones started sharing. Waits up to 5 s for its socket (exiting
+/// immediately if the spawned process dies on startup).
 pub fn start(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool) -> Option<u32> {
+    let sock = with(base, "sock");
+    let _ = std::fs::remove_file(&sock);
     let log = std::fs::OpenOptions::new().create(true).write(true).append(append_log).truncate(!append_log).open(with(base, "log")).ok()?;
     let mut cmd = Command::new(bin);
-    cmd.arg(with(base, "sock")).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log);
+    cmd.arg(&sock).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log);
     let pid = proc::spawn_detached(&mut cmd, true, false).ok()?;
     let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
-    for _ in 0..1500 {
-        if with(base, "sock").exists() {
-            break;
+    for _ in 0..500 {
+        if sock.exists() {
+            return Some(pid);
+        }
+        if !proc::is(pid, "mtlvk") {
+            return None;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    Some(pid)
+    sock.exists().then_some(pid)
+}
+
+fn try_lock_base(base: &Path) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let f = std::fs::OpenOptions::new().create(true).write(true).open(with(base, "lock")).ok()?;
+    // SAFETY: f is a valid open file descriptor; LOCK_EX | LOCK_NB is non-blocking advisory flock.
+    let rc = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    (rc == 0).then_some(f)
 }
 
 /// Load 1: the helper comes back if it goes while the phone runs. An mtlvk that ended under a running phone (a stop
@@ -127,11 +141,17 @@ pub fn watch(bin: &Path, base: &Path, prefix: &Path, env: &[(String, String)], l
         if live(base).is_some() {
             continue;
         }
-        if Proc(ds).var("X86SIM_MTLVK_SOCKET").as_deref() != Some(&*sock.to_string_lossy()) {
+        if !Proc(ds).var("X86SIM_MTLVK_SOCKET").is_some_and(|v| proc::same_path(Path::new(&v), &sock)) {
             return;
         }
         // a boot of this state dir may be starting one right now
         std::thread::sleep(Duration::from_millis(300));
+        if live(base).is_some() {
+            continue;
+        }
+        let Some(_guard) = try_lock_base(base) else {
+            continue;
+        };
         if live(base).is_some() {
             continue;
         }

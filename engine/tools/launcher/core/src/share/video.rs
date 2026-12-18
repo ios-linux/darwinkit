@@ -492,6 +492,8 @@ impl Streamer {
         let (mut y_buf, mut u_buf, mut v_buf, mut rgb_buf) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         let mut scale_plan: Option<ScalePlan> = None;
         let mut sent_seq = 0u64;
+        let mut last_ring_gen: Option<(u64, u64)> = None;
+        let mut last_idr = Instant::now().checked_sub(Duration::from_secs(2)).unwrap_or_else(Instant::now);
         let mut next_enc = Instant::now();
         let mut last_check = Instant::now();
         let mut idle_since: Option<Instant> = None;
@@ -527,9 +529,16 @@ impl Streamer {
                     self.want_key.store(true, Ordering::Relaxed);
                 }
             }
-            let want_key = self.want_key.load(Ordering::Relaxed);
+            let want_key_raw = self.want_key.load(Ordering::Relaxed);
+            // Rate-limit IDR keyframe storms when a single slow subscriber's queue stays full.
+            let want_key = want_key_raw && (sent_seq == 0 || last_idr.elapsed() >= Duration::from_millis(500));
             let seq = ring.seq();
-            let pending = seq != 0 && (seq != sent_seq || want_key);
+            let cur_gen = ring.generation();
+            if cur_gen != last_ring_gen {
+                last_ring_gen = cur_gen;
+                sent_seq = 0;
+            }
+            let pending = seq > sent_seq || (seq != 0 && want_key);
             if !pending {
                 // a still screen: after a motion burst, the last picture is encoded again (an H.264 P frame of the
                 // same input sharpens what the bit budget blurred), then nothing runs until the next frame
@@ -600,8 +609,9 @@ impl Streamer {
                         std::thread::sleep(Duration::from_millis(200));
                         continue;
                     };
-                    if self.want_key.swap(false, Ordering::Relaxed) {
+                    if want_key && self.want_key.swap(false, Ordering::Relaxed) {
                         e.force_intra_frame();
+                        last_idr = Instant::now();
                     }
                     let yuv = openh264::formats::YUVSlices::new((&y_buf, &u_buf, &v_buf), (w as usize, h as usize), (w as usize, w as usize / 2, w as usize / 2));
                     match e.encode_at(&yuv, openh264::Timestamp::from_millis(t0.elapsed().as_millis() as u64)) {

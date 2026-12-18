@@ -146,10 +146,11 @@ FreeBlock *refill(int c, uint32_t want, uint32_t *got) {
         if (g.carve + sz > g.carve_end) {
             u64 a = reserve_aligned(kChunk, kChunk - 1);
             if (!a || mprotect((void *)a, kChunk, PROT_READ | PROT_WRITE)) {
+                if (a) munmap((void *)a, kChunk);
                 logf("gheap: no chunk for class %d (reserve %#lx, errno %d)", c, (unsigned long)a, errno);
                 break;
             }
-            g_chunk_class[(a - kLo) / kChunk] = (uint8_t)(c + 1);
+            __atomic_store_n(&g_chunk_class[(a - kLo) / kChunk], (uint8_t)(c + 1), __ATOMIC_RELEASE);
             g.carve = a; g.carve_end = a + kChunk; g.chunks++;
             start_scavenger();
         }
@@ -260,7 +261,7 @@ inline void zero_block(u64 p, u64 sz) {
 
 inline int class_of_ptr(u64 p) {
     if (p < kLo || p >= kHi) return -1;
-    return (int)g_chunk_class[(p - kLo) / kChunk] - 1;
+    return (int)__atomic_load_n(&g_chunk_class[(p - kLo) / kChunk], __ATOMIC_ACQUIRE) - 1;
 }
 
 void *small_alloc(int c) {
@@ -284,6 +285,7 @@ void *large_alloc(size_t size, size_t align) {
     u64 len = (size + 0x3fff) & ~0x3fffull;
     u64 a = reserve_aligned(len, align > 0x4000 ? align - 1 : 0);
     if (!a || mprotect((void *)a, len, PROT_READ | PROT_WRITE)) {
+        if (a) munmap((void *)a, len);
         logf("gheap: large allocation of %zu bytes (align %zu) failed (reserve %#lx, errno %d)", size, align, (unsigned long)a, errno);
         return nullptr;
     }
@@ -375,8 +377,8 @@ void gh_free(void *p) {
         return;
     }
     if (d.size && d.size(p)) { d.free(p); return; }
-    static int warned;
-    if (!warned++) logf("gheap: free(%p): not a heap block (ignored)", p);
+    static std::atomic<int> warned{0};
+    if (warned.exchange(1, std::memory_order_relaxed) == 0) logf("gheap: free(%p): not a heap block (ignored)", p);
 }
 void *gh_realloc(void *p, size_t size) {
     if (!p) return gh_malloc(size);
@@ -406,16 +408,19 @@ void gheap_fork_unlock() {
 
 void gheap_stats() {
     u64 chunks = 0, freeb = 0; std::string top;
-    std::vector<std::pair<u64, int>> v;
+    struct ClassSnap { u64 chunks; u64 nfree; int c; };
+    std::vector<ClassSnap> v;
     for (int c = 0; c < kClasses; c++) {
         std::lock_guard l(g_global[c].mu);
         chunks += g_global[c].chunks; freeb += g_global[c].nfree * g_class_size[c];
-        if (g_global[c].chunks) v.push_back({g_global[c].chunks, c});
+        if (g_global[c].chunks) v.push_back({g_global[c].chunks, g_global[c].nfree, c});
     }
-    std::sort(v.rbegin(), v.rend());
+    std::sort(v.begin(), v.end(), [](const ClassSnap &a, const ClassSnap &b) {
+        return a.chunks != b.chunks ? a.chunks > b.chunks : a.c > b.c;
+    });
     for (size_t k = 0; k < v.size() && k < 8; k++) {
-        const Global &g = g_global[v[k].second];
-        char b[64]; snprintf(b, sizeof b, " %u:%lu/%.1f", g_class_size[v[k].second], (unsigned long)g.chunks, g.nfree * g_class_size[v[k].second] / 1048576.0);
+        char b[64];
+        snprintf(b, sizeof b, " %u:%lu/%.1f", g_class_size[v[k].c], (unsigned long)v[k].chunks, v[k].nfree * g_class_size[v[k].c] / 1048576.0);
         top += b;
     }
     u64 lb, ln, cached = 0; int nc = 0;

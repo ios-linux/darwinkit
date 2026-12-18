@@ -377,6 +377,7 @@ void jitcache_save_on_exit();
 // vm_map, vm_remap, vm_allocate); exclusive while the file trim drops clean pages of the dyld cache's writable-max
 // (read-only now) mappings, so no write can land between its pagemap check and the MADV_DONTNEED.
 extern std::shared_mutex g_cache_prot_mu;
+extern std::atomic<u64> g_cache_prot_gen;
 extern std::mutex g_text_patch_mu;  // RAM 4: held while libarm64jit patches guest __TEXT (host.cpp file trim)
 extern thread_local bool g_non_darling_thread;  // logf: stderr only (plain std::thread, e.g. the cache saver)
 extern thread_local bool g_log_linux_path;      // with it: logf also to the log file, by plain Linux calls

@@ -28,11 +28,13 @@ impl Frame {
     /// the right / bottom edge averaged over the pixels it has)
     pub fn png_reduced(&self, rot: u32, div: u32) -> anyhow::Result<Vec<u8>> {
         let (ow, oh, rgb) = self.rgb(rot, div);
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity((ow * oh).max(4096));
         {
             let mut e = png::Encoder::new(&mut out, ow as u32, oh as u32);
             e.set_color(png::ColorType::Rgb);
             e.set_depth(png::BitDepth::Eight);
+            e.set_compression(png::Compression::Fast);
+            e.set_filter(png::Filter::Sub);
             e.write_header()?.write_image_data(&rgb)?;
         }
         Ok(out)
@@ -41,20 +43,39 @@ impl Frame {
     /// (width, height, RGB rows) of the frame turned by `rot` and reduced by `div` (png_reduced)
     pub fn rgb(&self, rot: u32, div: u32) -> (usize, usize, Vec<u8>) {
         let (w, h, s) = (self.w as usize, self.h as usize, self.stride as usize);
-        let px = |x: usize, y: usize| {
-            let o = y * s + x * 4;
-            [self.bgra[o + 2], self.bgra[o + 1], self.bgra[o]]
-        };
+        if w == 0 || h == 0 || s < w.saturating_mul(4) || self.bgra.len() < s.saturating_mul(h) {
+            return (0, 0, Vec::new());
+        }
+        let rot = rot % 360;
         let (ow, oh) = if rot % 180 == 90 { (h, w) } else { (w, h) };
-        let mut rgb = Vec::with_capacity(ow * oh * 3);
-        for yo in 0..oh {
-            for xo in 0..ow {
-                rgb.extend_from_slice(&match rot % 360 {
-                    270 => px(yo, h - 1 - xo),
-                    90 => px(w - 1 - yo, xo),
-                    180 => px(w - 1 - xo, h - 1 - yo),
-                    _ => px(xo, yo),
-                });
+        let mut rgb = vec![0u8; ow * oh * 3];
+        if rot == 0 {
+            for y in 0..h {
+                let src_row = &self.bgra[y * s..y * s + w * 4];
+                let dst_row = &mut rgb[y * w * 3..(y + 1) * w * 3];
+                for (px, dst) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3)) {
+                    dst[0] = px[2];
+                    dst[1] = px[1];
+                    dst[2] = px[0];
+                }
+            }
+        } else {
+            let px = |x: usize, y: usize| {
+                let o = y * s + x * 4;
+                [self.bgra[o + 2], self.bgra[o + 1], self.bgra[o]]
+            };
+            let mut dst_off = 0usize;
+            for yo in 0..oh {
+                for xo in 0..ow {
+                    let p = match rot {
+                        270 => px(yo, h - 1 - xo),
+                        90 => px(w - 1 - yo, xo),
+                        180 => px(w - 1 - xo, h - 1 - yo),
+                        _ => px(xo, yo),
+                    };
+                    rgb[dst_off..dst_off + 3].copy_from_slice(&p);
+                    dst_off += 3;
+                }
             }
         }
         if div <= 1 {
@@ -196,7 +217,12 @@ impl Ring {
             return 0;
         }
         self.stamp();
-        atomic_u64_acq(self.mm.as_ref().unwrap(), 32)
+        self.mm.as_ref().map_or(0, |mm| atomic_u64_acq(mm, 32))
+    }
+
+    /// Ring file identity `(dev, ino)` of the currently mapped ring (changes if the ring is recreated).
+    pub fn generation(&self) -> Option<(u64, u64)> {
+        self.ino
     }
 
     /// Every slot's record that holds a frame: (seq, time_ns, age_us), in slot order
@@ -218,18 +244,36 @@ impl Ring {
     }
 
     pub fn latest(&mut self) -> Option<Frame> {
+        self.latest_with(|f, px| Frame {
+            w: f.w,
+            h: f.h,
+            stride: f.stride,
+            seq: f.seq,
+            t_ns: f.t_ns,
+            bgra: px.to_vec(),
+        })
+    }
+
+    /// Share: runs `f` on the newest slot in place, without copying the frame (a Frame whose `bgra` is empty; the pixels
+    /// are the slice), and returns its result if the slot was not rewritten meanwhile (retries up to 4 times on torn/stale reads).
+    pub fn latest_with<R>(&mut self, mut f: impl FnMut(&Frame, &[u8]) -> R) -> Option<R> {
         if !self.open() {
             return None;
         }
         self.stamp();
         self.take_held();
-        let mm = self.mm.as_ref().unwrap();
-        if &mm[..4] != b"SFBR" {
+        let mm = self.mm.as_ref()?;
+        if mm.len() < HDR || &mm[..4] != b"SFBR" {
             return None;
         }
-        let nslots = u32_at(mm, 8) as usize;
-        let slot_bytes = u32_at(mm, 12) as usize;
+        let max_slots = (HDR - 64) / 32;
+        let nslots = (atomic_u32_acq(mm, 8) as usize).min(max_slots);
+        let slot_bytes = atomic_u32_acq(mm, 12) as usize;
+        if nslots == 0 || slot_bytes == 0 {
+            return None;
+        }
         for _ in 0..4 {
+            // Read global seq BEFORE latest slot index so a racing publish cannot yield a regressed slot.
             let seq = atomic_u64_acq(mm, 32);
             let latest = atomic_u32_acq(mm, 40) as usize;
             if seq == 0 || latest >= nslots {
@@ -239,53 +283,28 @@ impl Ring {
             let sseq = atomic_u64_acq(mm, o);
             let t_ns = atomic_u64_acq(mm, o + 8);
             let (w, h, stride) = (atomic_u32_acq(mm, o + 16), atomic_u32_acq(mm, o + 20), atomic_u32_acq(mm, o + 24));
-            if sseq == 0 || (stride as usize) * (h as usize) > slot_bytes {
+            if sseq == 0 || sseq < seq || w == 0 || h == 0 {
                 continue;
             }
-            let base = HDR + latest * slot_bytes;
-            let end = base + stride as usize * h as usize;
+            let Some(min_stride) = (w as usize).checked_mul(4) else { continue };
+            let Some(frame_bytes) = (stride as usize).checked_mul(h as usize) else { continue };
+            if (stride as usize) < min_stride || frame_bytes > slot_bytes {
+                continue;
+            }
+            let Some(slot_off) = latest.checked_mul(slot_bytes) else { continue };
+            let Some(base) = HDR.checked_add(slot_off) else { continue };
+            let Some(end) = base.checked_add(frame_bytes) else { continue };
             if end > mm.len() {
                 return None;
             }
-            let bgra = mm[base..end].to_vec();
+            let fr = Frame { w, h, stride, seq: sseq, t_ns, bgra: Vec::new() };
+            let r = f(&fr, &mm[base..end]);
             std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
             if atomic_u64_acq(mm, o) == sseq {
-                return Some(Frame { w, h, stride, seq: sseq, t_ns, bgra });
+                return Some(r);
             }
         }
         None
-    }
-
-    /// Share: runs `f` on the newest slot in place, without copying the frame (a Frame whose `bgra` is empty; the pixels
-    /// are the slice), and returns its result if the slot was not rewritten meanwhile (a torn read gives None).
-    pub fn latest_with<R>(&mut self, f: impl FnOnce(&Frame, &[u8]) -> R) -> Option<R> {
-        if !self.open() {
-            return None;
-        }
-        self.stamp();
-        self.take_held();
-        let mm = self.mm.as_ref().unwrap();
-        if &mm[..4] != b"SFBR" {
-            return None;
-        }
-        let nslots = atomic_u32_acq(mm, 8) as usize;
-        let slot_bytes = atomic_u32_acq(mm, 12) as usize;
-        let latest = atomic_u32_acq(mm, 40) as usize;
-        if atomic_u64_acq(mm, 32) == 0 || latest >= nslots {
-            return None;
-        }
-        let o = 64 + 32 * latest;
-        let sseq = atomic_u64_acq(mm, o);
-        let (w, h, stride) = (atomic_u32_acq(mm, o + 16), atomic_u32_acq(mm, o + 20), atomic_u32_acq(mm, o + 24));
-        let base = HDR + latest * slot_bytes;
-        let end = base + stride as usize * h as usize;
-        if sseq == 0 || (stride as usize) * (h as usize) > slot_bytes || end > mm.len() || (stride as usize) < w as usize * 4 {
-            return None;
-        }
-        let fr = Frame { w, h, stride, seq: sseq, t_ns: atomic_u64_acq(mm, o + 8), bgra: Vec::new() };
-        let r = f(&fr, &mm[base..end]);
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-        (atomic_u64_acq(mm, o) == sseq).then_some(r)
     }
 
     /// Blocks until seq differs from `seq`, the ring is recreated, or `timeout` passes.
@@ -311,13 +330,16 @@ impl Ring {
         if !self.map_header_rw() {
             return false;
         }
-        let fx = self.fx.as_mut().unwrap();
+        let Some(fx) = self.fx.as_mut() else { return false };
         let addr = unsafe { fx.as_mut_ptr().add(32) } as *mut u32;
         let ts = libc::timespec { tv_sec: d.as_secs() as libc::time_t, tv_nsec: d.subsec_nanos() as libc::c_long };
-        unsafe {
-            libc::syscall(libc::SYS_futex, addr, 0 as libc::c_int /* FUTEX_WAIT */, (seq & 0xffff_ffff) as u32, &ts as *const libc::timespec, std::ptr::null::<u32>(), 0u32);
+        let rc = unsafe {
+            libc::syscall(libc::SYS_futex, addr, 0 as libc::c_int /* FUTEX_WAIT */, (seq & 0xffff_ffff) as u32, &ts as *const libc::timespec, std::ptr::null::<u32>(), 0u32)
+        };
+        if rc == 0 {
+            return true;
         }
-        true
+        matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EAGAIN | libc::EINTR | libc::ETIMEDOUT))
     }
 
     /// The launcher's home test on the newest frame published after `after_unix_s`: not the boot logo (~98% dark)
@@ -326,6 +348,9 @@ impl Ring {
     /// screen with its white logo by its share of dark pixels alone.
     pub fn home_frame(&mut self, after_unix_s: f64, tvos: bool) -> bool {
         let Some(f) = self.latest() else { return false };
+        if f.w == 0 || f.h == 0 || (f.stride as usize) < (f.w as usize).saturating_mul(4) || f.bgra.len() < (f.stride as usize).saturating_mul(f.h as usize) {
+            return false;
+        }
         if (f.t_ns as f64) / 1e9 < after_unix_s {
             return false;
         }
@@ -387,7 +412,14 @@ pub fn parse_dump(b: &[u8]) -> Option<Frame> {
         return None;
     }
     let (w, h, stride, seq) = (u32_at(b, 0), u32_at(b, 4), u32_at(b, 8), u32_at(b, 12));
-    let end = (16 + stride as usize * h as usize).min(b.len());
+    if w == 0 || h == 0 || (stride as usize) < (w as usize).checked_mul(4)? {
+        return None;
+    }
+    let need = (stride as usize).checked_mul(h as usize)?;
+    let end = 16usize.checked_add(need)?;
+    if end > b.len() {
+        return None;
+    }
     Some(Frame { w, h, stride, seq: seq as u64, t_ns: 0, bgra: b[16..end].to_vec() })
 }
 

@@ -363,8 +363,10 @@ pub fn location_cmd(dev: &Dev, a: &[String], stdin: &mut dyn Read) -> Result<Opt
 }
 
 /// simctl privacy's services
-pub const PRIVACY_SERVICES: &[&str] =
-    &["all", "location", "location-always", "calendar", "contacts", "contacts-limited", "photos", "photos-add", "media-library", "microphone", "motion", "reminders", "siri", "camera", "homekit"];
+pub const PRIVACY_SERVICES: &[&str] = &[
+    "all", "location", "location-always", "calendar", "calendar-add", "contacts", "contacts-limited",
+    "photos", "photos-add", "media-library", "microphone", "motion", "reminders", "siri", "camera", "homekit",
+];
 
 /// `x86sim privacy grant|revoke|reset SERVICE [BUNDLEID]` (as simctl privacy), its arguments checked
 pub fn privacy_cmd(dev: &Dev, a: &[String]) -> Result<()> {
@@ -669,38 +671,57 @@ fn sanitize_bundle_component(s: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
         .collect();
-    let trimmed = out.trim_matches('-').to_string();
-    out = if trimmed.is_empty() { "bin".to_string() } else { trimmed };
     if out.len() > 40 {
         out.truncate(40);
     }
-    out
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "bin".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Stages a host binary inside `<data_dir>/tmp/` for `x86sim spawn`:
 /// - By default, stages inside a per-invocation `<data_dir>/tmp/x86sim-spawn-<rand>.app/<exe>` bundle with
-///   either the binary's sibling `Info.plist` or a minimal unconfigured `Info.plist` (`CFBundleIdentifier`,
+///   either a matching `.app` sibling `Info.plist` or a minimal unconfigured `Info.plist` (`CFBundleIdentifier`,
 ///   `CFBundleExecutable`, `CFBundlePackageType=APPL`, zero privacy usage descriptions) so iOS `tccd` resolves
 ///   a fresh bundle identity and returns `kTCCAccessPreflightUnknown` / `EKAuthorizationStatusNotDetermined (0)`
 ///   instead of failing closed with `Denied (2)` (darwinkit#65).
-/// - Set `X86SIM_SPAWN_NO_BUNDLE=1` to opt out and stage as a flat file.
+/// - Set `X86SIM_SPAWN_NO_BUNDLE=1` to opt out and stage as a flat file (`X86SIM_SPAWN_NO_BUNDLE=0` in `env`
+///   overrides a host `=1`).
 fn stage_spawn_binary(data_dir: &Path, prog: &Path, env: &Map<String, Value>) -> Result<(String, PathBuf, bool)> {
     use std::os::unix::fs::PermissionsExt;
     let rand = rand_hex(8);
-    let exe_name = prog
+    let raw_name = prog
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "spawned".to_string());
-    let no_bundle = env.get("X86SIM_SPAWN_NO_BUNDLE").and_then(Value::as_str) == Some("1")
-        || std::env::var("X86SIM_SPAWN_NO_BUNDLE").as_deref() == Ok("1");
+    let no_bundle = env
+        .get("X86SIM_SPAWN_NO_BUNDLE")
+        .and_then(Value::as_str)
+        .map(|v| v == "1")
+        .unwrap_or_else(|| std::env::var("X86SIM_SPAWN_NO_BUNDLE").as_deref() == Ok("1"));
     if no_bundle {
-        let rel = format!("tmp/x86sim-spawn-{rand}-{exe_name}");
+        let tmp_dir = data_dir.join("tmp");
+        std::fs::create_dir_all(&tmp_dir).with_context(|| format!("x86sim spawn: create {}", tmp_dir.display()))?;
+        let rel = format!("tmp/x86sim-spawn-{rand}-{raw_name}");
         let local = data_dir.join(&rel);
-        std::fs::copy(prog, &local).with_context(|| format!("x86sim spawn: {}", prog.display()))?;
+        if let Err(e) = std::fs::copy(prog, &local) {
+            let _ = std::fs::remove_file(&local);
+            return Err(e).with_context(|| format!("x86sim spawn: {}", prog.display()));
+        }
         let _ = std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755));
         return Ok((rel, local, false));
     }
+
+    // Avoid colliding with `<bundle_dir>/Info.plist` if the binary itself is named `Info.plist`.
+    let exe_name = if raw_name.eq_ignore_ascii_case("Info.plist") {
+        "spawned".to_string()
+    } else {
+        raw_name
+    };
 
     let bundle_rel = format!("tmp/x86sim-spawn-{rand}.app");
     let bundle_dir = data_dir.join(&bundle_rel);
@@ -715,7 +736,21 @@ fn stage_spawn_binary(data_dir: &Path, prog: &Path, env: &Map<String, Value>) ->
     let _ = std::fs::set_permissions(&local_exe, std::fs::Permissions::from_mode(0o755));
 
     let dst_plist = bundle_dir.join("Info.plist");
-    let sibling_plist = prog.parent().map(|p| p.join("Info.plist")).filter(|p| p.is_file());
+    // Only adopt a sibling Info.plist when `prog` lives directly inside a `.app` bundle and its
+    // `CFBundleExecutable` matches `exe_name` (or is absent), avoiding unrelated sibling plists.
+    let sibling_plist = prog
+        .parent()
+        .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("app")))
+        .map(|p| p.join("Info.plist"))
+        .filter(|p| {
+            p.is_file()
+                && !prog.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Info.plist"))
+                && crate::mksimdevice::read_dict(p).is_some_and(|d| {
+                    d.get("CFBundleExecutable")
+                        .and_then(plist::Value::as_string)
+                        .is_none_or(|e| e == exe_name)
+                })
+        });
     let plist_res = if let Some(src_plist) = sibling_plist {
         std::fs::copy(&src_plist, &dst_plist).map(|_| ())
     } else {
@@ -1155,6 +1190,23 @@ mod tests {
         assert_eq!(r["DataContainer"], format!("file://{c}/"));
         assert_eq!(r["GroupContainers"], json!({"group.example": "file:///g%20x/"}));
         assert!(r.get("CFBundleShortVersionString").is_none());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn privacy_services_include_calendar_add() {
+        assert!(PRIVACY_SERVICES.contains(&"calendar"));
+        assert!(PRIVACY_SERVICES.contains(&"calendar-add"));
+        assert!(PRIVACY_SERVICES.contains(&"photos-add"));
+        assert!(PRIVACY_SERVICES.contains(&"contacts-limited"));
+        // Reject grant without bundle id (exit code 2), reject unknown service (exit code 2)
+        let d = tmp("privacy_args");
+        let dev = Dev::new(&d);
+        let err_missing_bid = privacy_cmd(&dev, &["grant".into(), "calendar-add".into()]).unwrap_err();
+        assert_eq!(code(&err_missing_bid), 2);
+        let err_bad_svc = privacy_cmd(&dev, &["grant".into(), "not-a-service".into(), "com.example.app".into()]).unwrap_err();
+        assert_eq!(code(&err_bad_svc), 2);
+        assert!(err_bad_svc.to_string().contains("calendar-add"));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

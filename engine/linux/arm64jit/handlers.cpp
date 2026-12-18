@@ -270,8 +270,12 @@ static u64 reserve_low(u64 len) {
 }
 static u64 reserve_aligned_span(u64 size, u64 mask, u64 keep) {
     if (!size || size > kLowEnd) return 0;
-    u64 align = (mask | 0x3fff) + 1;
-    if (!align || align > kLowEnd - size) return 0;
+    const u64 m = mask | 0x3fff;
+    // Round up to a true power of two even if the guest passed a non-contiguous mask.
+    const unsigned lz = (unsigned)__builtin_clzll(m);
+    if (lz == 0) return 0;
+    const u64 align = 1ull << (64 - lz);
+    if (align > kLowEnd - size) return 0;
     // reserve_low() rounds len up to 16 KB; use the same rounded size for `end` so the trailing 4-12 KB
     // overhang of non-16K requests is unmapped instead of leaked as a permanent PROT_NONE VMA.
     u64 req = (size + align + 0x3fff) & ~0x3fffull;
@@ -335,34 +339,59 @@ struct a64_procmap_query {
     uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
     uint64_t vma_name_addr, build_id_addr;
 };
-static int clip_unmap_query(u64 a, u64 *endp) {
-    constexpr unsigned long kProcmapQuery = 0xc0686611ul;  // _IOWR('f', 17, struct procmap_query): 104 bytes
-    static_assert(sizeof(a64_procmap_query) == 104, "procmap_query layout");
-    static std::atomic<int> fd{-1};
-    static std::atomic<long> fd_pid{0};
-    static std::atomic<bool> unsupported{false};
-    if (unsupported.load(std::memory_order_relaxed)) return -1;
-    const long pid = syscall(SYS_getpid);  // a forked child must not query its parent's maps through an inherited fd
-    int f = fd.load(std::memory_order_acquire);
-    if (f < 0 || fd_pid.load(std::memory_order_acquire) != pid) {
-        int nf = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-        if (nf < 0) return -1;
-        fd_pid.store(pid, std::memory_order_release);
-        int old = fd.exchange(nf, std::memory_order_acq_rel);
-        if (old >= 0 && old != nf) close(old);  // (another thread's, or the parent's descriptor in a child)
-        f = nf;
+struct ProcmapFd {
+    std::shared_mutex mu;
+    int fd = -1;
+    long pid = 0;
+    std::atomic<bool> unsupported{false};
+
+    int ioctl_query(a64_procmap_query *q) {
+        constexpr unsigned long kProcmapQuery = 0xc0686611ul;  // _IOWR('f', 17, struct procmap_query): 104 bytes
+        static_assert(sizeof(a64_procmap_query) == 104, "procmap_query layout");
+        if (unsupported.load(std::memory_order_relaxed)) return -1;
+        const long cur_pid = syscall(SYS_getpid);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            {
+                std::shared_lock lk(mu);
+                if (fd >= 0 && pid == cur_pid) {
+                    if (ioctl(fd, kProcmapQuery, q) == 0) return 0;
+                    const int err = errno;
+                    if (err == ENOENT) return 1;
+                    // On first attempt, reopen if daemon closefrom() closed or reused the cached fd.
+                    if (attempt == 0 && (err == EBADF || err == ENOTTY || err == EINVAL || err == EOPNOTSUPP)) {
+                        // Fall through to exclusive reopen below.
+                    } else {
+                        if (err == ENOTTY || err == EINVAL || err == ENOSYS || err == EOPNOTSUPP) {
+                            unsupported.store(true, std::memory_order_relaxed);
+                        }
+                        return -1;
+                    }
+                }
+            }
+            std::unique_lock lk(mu);
+            if (attempt > 0 || fd < 0 || pid != cur_pid) {
+                int nf = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+                if (nf < 0) return -1;
+                if (fd >= 0 && fd != nf && attempt == 0 && pid != cur_pid) close(fd);
+                fd = nf;
+                pid = cur_pid;
+            }
+        }
+        return -1;
     }
+};
+static ProcmapFd g_procmap_fd;
+
+static int clip_unmap_query(u64 a, u64 *endp) {
     u64 end = *endp, at = a;
     for (int guard = 0; guard < 64 && at < end; guard++) {
         a64_procmap_query q = {};
         q.size = sizeof q;
         q.query_flags = 0x10;  // PROCMAP_QUERY_COVERING_OR_NEXT_VMA
         q.query_addr = at;
-        if (ioctl(f, kProcmapQuery, &q) != 0) {
-            if (errno == ENOENT) break;  // nothing at or above `at`
-            if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) unsupported.store(true, std::memory_order_relaxed);
-            return -1;
-        }
+        const int rc = g_procmap_fd.ioctl_query(&q);
+        if (rc == 1) break;
+        if (rc < 0) return -1;
         const u64 lo = q.vma_start, hi = q.vma_end;
         if (lo >= end) break;
         if (lo > a && q.inode != 0) { end = lo; break; }  // a file mapping (or memfd, shm) that starts inside
@@ -523,9 +552,15 @@ static void h_madvise(GuestThread &t, u32 i) {
 // (MINCORE_INCORE if any 4K piece is resident, as XNU reports a page; errors as Linux gives them: ENOMEM unmapped).
 static void h_mincore(GuestThread &t, u32 i) {
     const u64 gp = 0x4000, a = t.x(0), n = t.x(1);
-    uint8_t *vec = (uint8_t *)t.x(2);
+    uint8_t *vec = (uint8_t *)(t.x(2) & GuestThread::kTbi);
+    if (!n || n > (1ull << 36) || a > UINT64_MAX - n - gp) {
+        if (!n) { t.set_x(0, 0); return; }
+        t.set_x(0, 0); t.set_x(1, 1);
+        h_generic(t, i);
+        return;
+    }
     const u64 lo = a & ~(gp - 1), hi = (a + n + gp - 1) & ~(gp - 1);
-    if (!n || hi <= lo) { t.set_x(0, 0); return; }
+    if (hi <= lo) { t.set_x(0, 0); return; }
     const u64 pages4 = (hi - lo) >> 12;
     uint8_t small[256];
     std::vector<uint8_t> big;
@@ -1175,30 +1210,12 @@ struct SelfVma {
     uint8_t perms;  // bit 0: R, bit 1: W, bit 2: X, bit 3: shared
 };
 static int self_vma_query_procmap(u64 addr, SelfVma *out) {
-    constexpr unsigned long kProcmapQuery = 0xc0686611ul;
-    static std::atomic<int> fd{-1};
-    static std::atomic<long> fd_pid{0};
-    static std::atomic<bool> unsupported{false};
-    if (unsupported.load(std::memory_order_relaxed)) return -1;
-    const long pid = syscall(SYS_getpid);
-    int f = fd.load(std::memory_order_acquire);
-    if (f < 0 || fd_pid.load(std::memory_order_acquire) != pid) {
-        int nf = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
-        if (nf < 0) return -1;
-        fd_pid.store(pid, std::memory_order_release);
-        int old = fd.exchange(nf, std::memory_order_acq_rel);
-        if (old >= 0 && old != nf) close(old);
-        f = nf;
-    }
     a64_procmap_query q = {};
     q.size = sizeof q;
     q.query_flags = 0x10;  // PROCMAP_QUERY_COVERING_OR_NEXT_VMA
     q.query_addr = addr;
-    if (ioctl(f, kProcmapQuery, &q) != 0) {
-        if (errno == ENOENT) return 1;  // no VMA at or above addr
-        if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP) unsupported.store(true, std::memory_order_relaxed);
-        return -1;
-    }
+    const int rc = g_procmap_fd.ioctl_query(&q);
+    if (rc != 0) return rc;
     if (q.vma_start >= 0x800000000000ull) return 1;  // skip [vsyscall]
     out->lo = q.vma_start;
     out->hi = q.vma_end;
@@ -1377,7 +1394,13 @@ bool special_needs_native(const std::string &n) {
 static void icache_invalidate(GuestThread &t, u64 a, u64 n) {
     static const bool off = getenv("X86SIM_A64_ICACHE_NATIVE") && atoi(getenv("X86SIM_A64_ICACHE_NATIVE")) == 0;
     if (!n || !t.jit || off) return;
-    const u64 lo = a & ~u64(63), hi = (a + n + 63) & ~u64(63);
+    const u64 lo = a & ~u64(63);
+    if (n > UINT64_MAX - a - 63) {
+        t.jit->ClearCache();
+        return;
+    }
+    const u64 hi = (a + n + 63) & ~u64(63);
+    if (hi <= lo) return;
     if (getenv("X86SIM_A64_ICLOG")) logf("sys_icache_invalidate %#lx +%#lx", (unsigned long)a, (unsigned long)n);
     t.jit->InvalidateCacheRange(lo, hi - lo);
 }
@@ -1390,9 +1413,10 @@ static void h_cache_control(GuestThread &t, u32) {
     t.set_x(0, fn == 1 || fn == 2 ? 0 : 45);
 }
 
-// RAM 6: see g_cache_prot_mu (host.cpp file trim)
+// RAM 6: see g_cache_prot_mu & g_cache_prot_gen (host.cpp file trim)
 template <Handler H> static void h_cachelock(GuestThread &t, u32 i) {
     std::shared_lock g(g_cache_prot_mu);
+    g_cache_prot_gen.fetch_add(1, std::memory_order_release);
     H(t, i);
 }
 // Inv 151 (#60): mirror guest fd 2 (stderr) writes during exception unwind into a64-<app>.<pid>.log

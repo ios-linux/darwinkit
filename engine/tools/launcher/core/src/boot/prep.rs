@@ -292,9 +292,12 @@ fn sim_platform(mut b: Vec<u8>) -> Option<Vec<u8>> {
     if u32at(&b, 0)? != 0xFEED_FACF {
         return None;
     }
-    let (mut off, mut done) = (32, false);
+    let (mut off, mut done) = (32usize, false);
     for _ in 0..u32at(&b, 16)? {
         let (cmd, size) = (u32at(&b, off)?, u32at(&b, off + 4)? as usize);
+        if size < 8 || off.saturating_add(size) > b.len() {
+            return None;
+        }
         if cmd == 0x32 {
             let minos: u32 = 14 << 16;
             for (i, v) in [7, minos, minos].into_iter().enumerate() {
@@ -311,17 +314,26 @@ fn mtime(p: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// Copy + rename (running processes keep their mapping), with the source's mtime (the age check compares build times)
-fn install(bytes: &[u8], when: Option<std::time::SystemTime>, dst: &Path) -> Result<()> {
+/// Copy + rename (running processes keep their mapping), preserving permissions & source mtime (the age check compares build times)
+fn install(bytes: &[u8], when: Option<std::time::SystemTime>, mode: Option<u32>, dst: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     std::fs::create_dir_all(dst.parent().unwrap_or(Path::new("/")))?;
     let tmp = PathBuf::from(format!("{}.heal.{}", dst.display(), std::process::id()));
     std::fs::write(&tmp, bytes)?;
+    if let Some(m) = mode {
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m & 0o777));
+    }
     if let Some(t) = when {
         std::fs::File::options().write(true).open(&tmp)?.set_modified(t)?;
     }
     std::fs::rename(&tmp, dst)?;
     info!("prefix heal: installed {}", dst.display());
     Ok(())
+}
+
+fn file_mode(p: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).ok().map(|m| m.permissions().mode())
 }
 
 /// Makes the Darling pieces a boot uses match our build, so a recreated prefix can't lose fixes again (2026-11-01: the
@@ -342,6 +354,9 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
         ("src/external/darlingserver/darlingserver", "../../bin/darlingserver"),
     ];
     let b = root.join("external/darling/build");
+    if !b.is_dir() {
+        return;
+    }
     let (rpc, ds) = (root.join("external/darling/src/external/darlingserver/scripts/generate-rpc-wrappers.py"), b.join(PIECES[4].0));
     if mtime(&rpc).zip(mtime(&ds)).is_some_and(|(r, d)| r > d) {
         warn!("prefix heal: {} is older than its RPC table: rebuild it (ninja -C {} darlingserver)", ds.display(), b.display());
@@ -355,9 +370,8 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
         let (built, inst) = (b.join(src), lower.join(dst));
         let host = dst.starts_with("..");
         let is_kqueue = dst.ends_with("libkqueue_sim.dylib");
-        // Fast-path on warm boots: if size + mtime match (and not force/libkqueue_sim retag),
-        // skip reading multi-MB Darling binaries from disk twice.
-        let need_lower = force || is_kqueue || !same_meta(&built, &inst);
+        // Fast-path on warm boots: if size + mtime match, skip reading multi-MB Darling binaries from disk twice.
+        let need_lower = force || !same_meta(&built, &inst);
         if need_lower {
             let Ok(mut bytes) = std::fs::read(&built) else {
                 warn!("prefix heal: no build output {src} (not built?)");
@@ -376,7 +390,8 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
                     kern_new = Some(new);
                 }
                 if new {
-                    if let Err(e) = install(&bytes, mtime(&built), &inst) {
+                    let mode = file_mode(&built).or_else(|| host.then_some(0o755));
+                    if let Err(e) = install(&bytes, mtime(&built), mode, &inst) {
                         warn!("prefix heal: {}: {e:#}", inst.display());
                     }
                 } else {
@@ -385,12 +400,12 @@ pub fn heal(root: &Path, lower: &Path, prefix: &Path, force: bool) {
             }
         }
         let p = prefix.join(dst);
-        if host || !p.is_file() || (!force && !is_kqueue && same_meta(&inst, &p)) {
+        if host || !p.is_file() || (!force && same_meta(&inst, &p)) {
             continue;
         }
         if let Ok(i) = std::fs::read(&inst) {
             if std::fs::read(&p).ok().as_deref() != Some(&i[..]) {
-                let _ = install(&i, mtime(&inst), &p);
+                let _ = install(&i, mtime(&inst), file_mode(&inst), &p);
             }
         }
     }

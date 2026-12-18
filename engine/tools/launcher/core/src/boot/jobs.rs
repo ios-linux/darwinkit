@@ -308,7 +308,7 @@ const TV_UI: &str = "com.apple.installcoordinationd com.apple.backboardd com.app
     com.apple.accountsd com.apple.amsaccountsd com.apple.devicecheckd com.apple.gamed com.apple.linkd
     com.apple.backgroundassets.user com.apple.videosubscriptionsd com.apple.managedconfiguration.profiled
     com.apple.akd com.apple.intelligencecontextd com.apple.audio.systemsoundserver-simd";
-const TV_UI_SLIM: &str = "com.apple.backboardd com.apple.Pineboard com.apple.TextInput.kbd com.apple.FileCoordination";
+const TV_UI_SLIM: &str = "com.apple.installcoordinationd com.apple.backboardd com.apple.Pineboard com.apple.TextInput.kbd com.apple.FileCoordination";
 // corespotlightd (watchOS, on demand, sdkcov P7): the watch's Spotlight index (com.apple.spotlight.IndexAgent; no
 // searchd on watchOS). Intents keeps donated interactions there: without it INInteraction.delete(with:) /
 // deleteAll failed (IntentsErrorDomain 1904 / 1902) and INRelevantShortcutStore.setRelevantShortcuts with
@@ -346,7 +346,7 @@ const WATCH_UI: &str = "com.apple.installcoordinationd com.apple.backboardd com.
     com.apple.remindd com.apple.mediaremoted com.apple.gamed com.apple.linkd
     com.apple.telephonyutilities.callservicesd com.apple.corespotlightd com.apple.itunescloudd com.apple.shazamd
     com.apple.akd com.apple.intelligencecontextd";
-const WATCH_UI_SLIM: &str = "com.apple.backboardd com.apple.Carousel com.apple.TextInput.kbd com.apple.FileCoordination
+const WATCH_UI_SLIM: &str = "com.apple.installcoordinationd com.apple.backboardd com.apple.Carousel com.apple.TextInput.kbd com.apple.FileCoordination
     com.apple.nanoregistryd com.apple.nanotimekitd";
 // Platforms 2: visionOS. SurfBoard is its SpringBoard; vhmdd (the simulator's virtual head-mounted display,
 // com.apple.vhmdd-sim) and wakeboardd (the hmd presentable / post-process server) put the room on the screen;
@@ -393,7 +393,7 @@ const XR_UI: &str = "com.apple.togetherd com.apple.installcoordinationd com.appl
     com.apple.eligibilityd com.apple.telephonyutilities.callservicesd com.apple.videosubscriptionsd
     com.apple.shazamd com.apple.WebBookmarks.webbookmarksd com.apple.medialibraryd com.apple.backgroundassets.user
     com.apple.itunescloudd com.apple.biomed com.apple.akd com.apple.intelligencecontextd";
-const XR_UI_SLIM: &str = "com.apple.backboardd com.apple.SurfBoard com.apple.vhmdd com.apple.wakeboardd com.apple.RealityEnvironment
+const XR_UI_SLIM: &str = "com.apple.installcoordinationd com.apple.backboardd com.apple.SurfBoard com.apple.vhmdd com.apple.wakeboardd com.apple.RealityEnvironment
     com.apple.TextInput.kbd com.apple.FileCoordination";
 // No fpsim2host on tvOS / watchOS: their FileProvider has no FPSimulatorSupportInterface (no Files app), so it exited 1
 // at every boot. visionOS's has it, and fileproviderd needs the sim2host service there too: without it every sim2host
@@ -455,7 +455,11 @@ pub fn features(dev: &Path) -> Features {
     // which PosterKit keys by the screen. A phone made from another model's data (every new phone copies the main
     // phone's) has none for its own screen and its home was black. Such a boot runs the wallpaper's jobs once:
     // PosterBoard renders and saves this screen's snapshot, later boots find it and stay without.
-    let once = on.get("wallpaper") == Some(&false) && !has_snapshot(dev);
+    // On ephemeral GitHub Actions runners (cold VM per job), skip the one-shot PosterBoard seed unless
+    // explicitly requested via A64_WALLPAPER_SEED=1 (saves ~207 MB PSS and cold arm64 JIT CPU during CI boot).
+    let skip_ci_seed = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+        && std::env::var("A64_WALLPAPER_SEED").as_deref() != Ok("1");
+    let once = !skip_ci_seed && on.get("wallpaper") == Some(&false) && !has_snapshot(dev);
     if once {
         on.insert("wallpaper", true);
     }

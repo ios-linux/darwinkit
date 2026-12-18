@@ -92,20 +92,28 @@ fn read_descs_filtered(p: &Path, live_only: bool) -> Option<Vec<u64>> {
         && start == 160
         && u64::from_le_bytes(h[48..56].try_into().unwrap()) == 2;
     f.seek(SeekFrom::Start(start)).ok()?;
-    let mut raw = vec![0u8; n * 24];
-    f.read_exact(&mut raw).ok()?;
-    if v2_live {
-        Some(
-            (0..n)
-                .filter_map(|i| {
-                    let flags = u32::from_le_bytes(raw[i * 24 + 8..i * 24 + 12].try_into().unwrap());
-                    (flags & 1 != 0).then(|| u64::from_le_bytes(raw[i * 24..i * 24 + 8].try_into().unwrap()))
-                })
-                .collect(),
-        )
-    } else {
-        Some((0..n).map(|i| u64::from_le_bytes(raw[i * 24..i * 24 + 8].try_into().unwrap())).collect())
+    // Stream in 256 KiB chunks (10,922 entries) instead of allocating a temporary `n * 24` buffer
+    // (which peaked at ~1.6 GB on large training files).
+    const CHUNK_ENTRIES: usize = 10_922;
+    let mut raw = vec![0u8; CHUNK_ENTRIES.min(n) * 24];
+    let mut out = Vec::with_capacity(if v2_live { n / 2 } else { n });
+    let mut rem = n;
+    while rem > 0 {
+        let take = rem.min(CHUNK_ENTRIES);
+        let buf = &mut raw[..take * 24];
+        f.read_exact(buf).ok()?;
+        for rec in buf.chunks_exact(24) {
+            if v2_live {
+                let flags = u32::from_le_bytes(rec[8..12].try_into().unwrap());
+                if flags & 1 == 0 {
+                    continue;
+                }
+            }
+            out.push(u64::from_le_bytes(rec[0..8].try_into().unwrap()));
+        }
+        rem -= take;
     }
+    Some(out)
 }
 
 fn signature(files: &[PathBuf]) -> u64 {
@@ -296,7 +304,8 @@ pub fn read_shipped(p: &Path, uuid: &str) -> Vec<(u64, u32)> {
         return vec![];
     }
     let n = u64::from_le_bytes(b[40..48].try_into().unwrap()) as usize;
-    let mut v = Vec::with_capacity(n);
+    let cap = n.min(b.len().saturating_sub(48) / 2);
+    let mut v = Vec::with_capacity(cap);
     let (mut i, mut prev) = (48usize, 0u64);
     let rd = |i: &mut usize| -> Option<u64> {
         let mut x = 0u64;
@@ -341,7 +350,8 @@ pub fn load(dirs: &[PathBuf], uuid: &str, cache_file: &Path, until: Option<u64>,
             return None;
         }
         let n = u64::from_le_bytes(h[8..16].try_into().unwrap()) as usize;
-        if std::fs::metadata(cache_file).ok()?.len() != 16 + n as u64 * 12 {
+        let expected_len = (n as u64).checked_mul(12).and_then(|v| v.checked_add(16))?;
+        if std::fs::metadata(cache_file).ok()?.len() != expected_len {
             return None;
         }
         let mut v = Vec::with_capacity(n);

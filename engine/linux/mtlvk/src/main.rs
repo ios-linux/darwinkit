@@ -377,18 +377,27 @@ fn sleep_or_shutdown(dur: std::time::Duration) -> bool {
 
 #[cfg(unix)]
 fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
-    let every = std::env::var("MTLVK_TRIM_EVERY").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(5.0);
+    let every = std::env::var("MTLVK_TRIM_EVERY")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(5.0);
     if every <= 0.0 {
         return;
     }
     let log = std::env::var_os("MTLVK_MEMSTATS").is_some();
     let file_trim_mb = std::env::var("MTLVK_FILETRIM").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(8);
-    let pipeline_idle = std::env::var("MTLVK_PIPELINE_IDLE").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(300.0);
+    let pipeline_idle = std::env::var("MTLVK_PIPELINE_IDLE")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(300.0);
     let pipeline_idle = (pipeline_idle > 0.0).then(|| std::time::Duration::from_secs_f64(pipeline_idle));
     let interval = std::time::Duration::from_secs_f64(every);
+    let is_cpu = llvmpipe_nice.is_some();
     if let Ok(handle) = std::thread::Builder::new().name("trim".into()).spawn(move || {
         let mut last_malloc_trim = std::time::Instant::now();
-        let mut ft = memstat::FileTrim::new(file_trim_mb << 10);
+        let mut ft = memstat::FileTrim::new(file_trim_mb.saturating_mul(1024));
         let mut reniced_tids = std::collections::HashSet::new();
         // Lavapipe lazily spawns its worker threads on first draw/init; catch them promptly at
         // 250ms and 1s instead of waiting the full 5s trim interval during boot.
@@ -414,8 +423,9 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
                     }
                 }
             }
+            let mut cpu_busy = 0.0f64;
             if file_trim_mb > 0 {
-                if let Some((before, after)) = ft.tick(every) {
+                if let Some((before, after)) = ft.tick_ex(every, is_cpu, &mut cpu_busy) {
                     quiet = true;
                     if log {
                         eprintln!("mtlvk trim: file pages {} -> {} MB", before >> 10, after >> 10);
@@ -423,8 +433,9 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
                 }
             }
             // glibc keeps freed pages of its arenas (an app's pipelines and command logs, gone with it); give back
-            // the whole free pages after a quiet trim and at least every minute.
-            if quiet || last_malloc_trim.elapsed().as_secs() >= 60 {
+            // free pages when idle (avoiding multi-ms arena lock stalls on active 4-vCPU Lavapipe rendering).
+            let idle_for_trim = !is_cpu || CONNS.load(std::sync::atomic::Ordering::Relaxed) == 0 || cpu_busy < 0.05;
+            if idle_for_trim && (quiet || last_malloc_trim.elapsed().as_secs() >= 60) {
                 last_malloc_trim = std::time::Instant::now();
                 // SAFETY: plain libc call.
                 let malloc = unsafe { libc::malloc_trim(0) != 0 };
@@ -805,6 +816,15 @@ fn main() {
             match listener.accept() {
                 Ok((s, _)) => {
                     let _ = s.set_nonblocking(false);
+                    // Tune Unix socket send/recv buffers to 4 MiB so large EV_BUF_DATA / TEX_GETBYTES
+                    // replies do not stall GPU completion threads waiting on the peer to drain.
+                    let buf_sz: libc::c_int = 4 * 1024 * 1024;
+                    let fd = s.as_raw_fd();
+                    // SAFETY: valid live Unix socket fd and properly sized c_int option value.
+                    unsafe {
+                        let _ = libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDBUF, (&buf_sz as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+                        let _ = libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_RCVBUF, (&buf_sz as *const libc::c_int).cast(), std::mem::size_of::<libc::c_int>() as libc::socklen_t);
+                    }
                     let id = n;
                     n += 1;
                     let device = device.clone();

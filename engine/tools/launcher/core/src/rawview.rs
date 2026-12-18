@@ -501,13 +501,19 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
     // Reusable packed-frame buffer (zero per-frame heap churn).
     let mut packed: Vec<u8> = Vec::new();
     let mut last_seq: u64 = 0;
+    let mut last_gen: Option<(u64, u64)> = None;
 
     while !stop.load(Ordering::Acquire) {
         let mut sent_any = false;
         let cur_seq = ring.seq();
-        if cur_seq != 0 && cur_seq != last_seq {
+        let cur_gen = ring.generation();
+        if cur_gen != last_gen {
+            last_gen = cur_gen;
+            last_seq = 0;
+        }
+        if cur_seq > last_seq {
             let frame_info = ring.latest_with(|fr, pixels| {
-                if fr.seq == last_seq {
+                if fr.seq <= last_seq {
                     return None;
                 }
                 let w = fr.w;
@@ -539,7 +545,7 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
             });
 
             if let Some(Some((w, h, out_stride, seq, t_ns))) = frame_info {
-                if seq != last_seq {
+                if seq > last_seq {
                     cur_w.store(w, Ordering::Relaxed);
                     cur_h.store(h, Ordering::Relaxed);
                     let hdr = encode_frm1_header(w, h, out_stride, seq, t_ns);

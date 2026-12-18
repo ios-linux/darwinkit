@@ -13,9 +13,20 @@ with Path(sys.argv[1]).open("rb") as archive:
     if section_table < 64 or entry_size != 64 or count == 0:
         raise ValueError("Invalid ELF section table")
     end = section_table + entry_size * count
-    archive.seek(end - entry_size)
-    offset, size = struct.unpack_from("<QQ", archive.read(entry_size), 24)
-    payload = max(end, offset + size)
+    payload = end
+    archive.seek(section_table)
+    table = archive.read(entry_size * count)
+    if len(table) != entry_size * count:
+        raise ValueError("Truncated ELF section table")
+    SHT_NOBITS = 8
+    for i in range(count):
+        base = i * entry_size
+        (sh_type,) = struct.unpack_from("<I", table, base + 4)
+        if sh_type == SHT_NOBITS:
+            continue
+        offset, size = struct.unpack_from("<QQ", table, base + 24)
+        if offset + size > payload:
+            payload = offset + size
     archive.seek(payload)
     if archive.read(4) != b"hsqs":
         raise ValueError("SquashFS signature missing after ELF")

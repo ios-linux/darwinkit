@@ -204,7 +204,8 @@ static NSDictionary* privacy(NSDictionary* q) {
 	BOOL grant = [act isEqual:@"grant"], reset = [act isEqual:@"reset"];
 	if (!grant && !reset && ![act isEqual:@"revoke"]) return @{ @"ok": @NO, @"error": @"action: grant, revoke or reset" };
 	if (!reset && ![bid isKindOfClass:NSString.class]) return @{ @"ok": @NO, @"error": @"grant / revoke need a bundle identifier" };
-	NSDictionary* tcc = @{ @"calendar": @"kTCCServiceCalendar", @"contacts": @"kTCCServiceAddressBook", @"contacts-limited": @"kTCCServiceAddressBook",
+	NSDictionary* tcc = @{ @"calendar": @"kTCCServiceCalendar", @"calendar-add": @"kTCCServiceCalendar",
+		@"contacts": @"kTCCServiceAddressBook", @"contacts-limited": @"kTCCServiceAddressBook",
 		@"photos": @"kTCCServicePhotos", @"photos-add": @"kTCCServicePhotosAdd", @"media-library": @"kTCCServiceMediaLibrary",
 		@"microphone": @"kTCCServiceMicrophone", @"motion": @"kTCCServiceMotion", @"reminders": @"kTCCServiceReminders",
 		@"siri": @"kTCCServiceSiri", @"camera": @"kTCCServiceCamera", @"homekit": @"kTCCServiceWillow" };
@@ -232,10 +233,11 @@ static NSDictionary* privacy(NSDictionary* q) {
 			if (reset) {
 				ok = bid ? resetf(k, (__bridge CFStringRef)bid) : resetAll(k);
 			} else if (setOpts) {
-				// auth_value: 0 denied, 2 allowed (full access), 3 limited (contacts-limited). Passing auth_value
+				// auth_value: 0 denied, 2 allowed (full access), 3 limited (contacts-limited),
+				// 4 add/modify added (calendar-add -> EKAuthorizationStatusWriteOnly on iOS 17+). Passing auth_value
 				// through TCCAccessSetForBundleIdWithOptions uses TCC's v2 SPI so versioned services (Photos,
 				// Calendar, AddressBook) record auth_version=2, which PHPhotoLibrary/EKEventStore require on iOS 14+.
-				int val = !grant ? 0 : [s isEqual:@"contacts-limited"] ? 3 : 2;
+				int val = !grant ? 0 : [s isEqual:@"contacts-limited"] ? 3 : [s isEqual:@"calendar-add"] ? 4 : 2;
 				ok = setOpts(k, (__bridge CFStringRef)bid, grant, (__bridge CFDictionaryRef)@{ @"auth_value": @(val) });
 			} else {
 				ok = setf(k, (__bridge CFStringRef)bid, grant);

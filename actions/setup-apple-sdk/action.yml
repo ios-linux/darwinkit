@@ -151,11 +151,12 @@ runs:
             archive="$stage/sdk-archive"
             curl -fsSL --retry 2 "$XCODE_SDK_URL" -o "$archive"
             mkdir -p "$stage/extracted"
-            if zstd -t "$archive" >/dev/null 2>&1; then
-              tar --zstd -xf "$archive" -C "$stage/extracted"
-            elif file "$archive" | grep -qi 'gzip'; then
+            magic=$(od -An -tx1 -N6 "$archive" 2>/dev/null | tr -d ' \n' || true)
+            if [[ "$magic" == 28b52ffd* ]]; then
+              tar -I 'zstd -d -T0' -xf "$archive" -C "$stage/extracted"
+            elif [[ "$magic" == 1f8b* ]]; then
               tar -xzf "$archive" -C "$stage/extracted"
-            elif file "$archive" | grep -qi 'xz'; then
+            elif [[ "$magic" == fd377a585a00* ]]; then
               tar -xJf "$archive" -C "$stage/extracted"
             else
               tar -xf "$archive" -C "$stage/extracted"
@@ -227,7 +228,19 @@ runs:
               # archive the SDK is 7 levels down (Contents/Developer/Platforms/X.platform/Developer/SDKs/X<ver>.sdk)
               # Xcode's X<ver>.sdk is a symlink to X.sdk (the real folder); a slim archive has the real X<ver>.sdk
               find_sdk_dir() {
-                local pat=$1 found
+                local pat=$1 found="" canon_dir
+                for canon_dir in \
+                  "${xcode_app:+$xcode_app/Contents/Developer/Platforms/${pat}.platform/Developer/SDKs}" \
+                  "$search_root/Contents/Developer/Platforms/${pat}.platform/Developer/SDKs" \
+                  "$search_root"; do
+                  [[ -n "$canon_dir" && -d "$canon_dir" ]] || continue
+                  found=$(find "$canon_dir" -maxdepth 1 \( -type d -o -type l \) -name "${pat}[0-9]*.sdk" | sort -V | tail -n 1 || true)
+                  [[ -n "$found" && -d "$found" ]] || found=$(find "$canon_dir" -maxdepth 1 \( -type d -o -type l \) -name "${pat}.sdk" | head -n 1 || true)
+                  if [[ -n "$found" && -d "$found" ]]; then
+                    echo "$found"
+                    return 0
+                  fi
+                done
                 found=$(find "$search_root" -maxdepth 8 \( -type d -o -type l \) -name "${pat}[0-9]*.sdk" | sort -V | tail -n 1 || true)
                 [[ -n "$found" && -d "$found" ]] || found=$(find "$search_root" -maxdepth 8 \( -type d -o -type l \) -name "${pat}.sdk" | head -n 1 || true)
                 [[ -n "$found" && -d "$found" ]] && echo "$found"
@@ -296,13 +309,20 @@ runs:
         # Normalize Xcode 26/27 .tbd sub-architecture tokens (e.g. arm64e.x1-macos) so Ubuntu 24.04 lld-18
         # can parse Apple TAPI v4 stubs cleanly without "unknown architecture" errors.
         if [[ "$mode" != "nosdk" ]]; then
-          python3 - "$MACOSX_SDKROOT" "$IPHONEOS_SDKROOT" "$IPHONESIMULATOR_SDKROOT" <<'PY'
-        import os, re, stat, sys
+          norm_roots=()
+          case "$PLATFORM" in
+            macos)         norm_roots=("$MACOSX_SDKROOT") ;;
+            ios)           norm_roots=("$IPHONEOS_SDKROOT") ;;
+            ios-simulator) norm_roots=("$IPHONESIMULATOR_SDKROOT") ;;
+            *)             norm_roots=("$MACOSX_SDKROOT" "$IPHONEOS_SDKROOT" "$IPHONESIMULATOR_SDKROOT") ;;
+          esac
+          python3 - "${norm_roots[@]}" <<'PY'
+        import concurrent.futures, os, re, stat, sys
         pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")
         pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")
         pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-([a-z0-9-]+)\s*\]")
-        patched = 0
         seen = set()
+        tbds = []
         for root in sys.argv[1:]:
             if not root or not os.path.isdir(root):
                 continue
@@ -312,28 +332,33 @@ runs:
             seen.add(real)
             for dirpath, _, filenames in os.walk(real):
                 for fn in filenames:
-                    if not fn.endswith(".tbd"):
-                        continue
-                    fp = os.path.join(dirpath, fn)
-                    if os.path.islink(fp):
-                        continue
-                    try:
-                        raw = open(fp, "r", encoding="utf-8", errors="surrogateescape").read()
-                    except OSError:
-                        continue
-                    if "arm64e." not in raw:
-                        continue
-                    new = pat_tail.sub("", raw)
-                    new = pat_head.sub("", new)
-                    new = pat_sole.sub(r"[ arm64e-\1 ]", new)
-                    if new != raw:
-                        # Xcode's SDK files are read-only, and xtool's copy / the archive keep the mode (darwinkit#6)
-                        mode = os.stat(fp).st_mode
-                        if not mode & stat.S_IWUSR:
-                            os.chmod(fp, stat.S_IMODE(mode) | stat.S_IWUSR)
-                        with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out:
-                            out.write(new)
-                        patched += 1
+                    if fn.endswith(".tbd"):
+                        fp = os.path.join(dirpath, fn)
+                        if not os.path.islink(fp):
+                            tbds.append(fp)
+
+        def _patch(fp: str) -> int:
+            try:
+                with open(fp, "r", encoding="utf-8", errors="surrogateescape") as inp:
+                    raw = inp.read()
+            except OSError:
+                return 0
+            if "arm64e." not in raw:
+                return 0
+            new = pat_sole.sub(r"[ arm64e-\1 ]", pat_head.sub("", pat_tail.sub("", raw)))
+            if new == raw:
+                return 0
+            # Xcode's SDK files are read-only, and xtool's copy / the archive keep the mode (darwinkit#6)
+            mode = os.stat(fp).st_mode
+            if not mode & stat.S_IWUSR:
+                os.chmod(fp, stat.S_IMODE(mode) | stat.S_IWUSR)
+            with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out:
+                out.write(new)
+            return 1
+
+        workers = min(16, (os.cpu_count() or 4) * 2)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            patched = sum(ex.map(_patch, tbds))
         print(f"Normalized {patched} Apple .tbd stub(s) for lld-18 TAPI compatibility.")
         PY
         fi
@@ -488,6 +513,7 @@ runs:
         SWIFT_TOOLCHAIN_SHA256: ${{ inputs.swift_toolchain_sha256 }}
       run: |
         $ErrorActionPreference = 'Stop'
+        $ProgressPreference = 'SilentlyContinue'
         $actionRoot = (Resolve-Path $env:ACTION_ROOT).Path
         $verRe = '^[0-9]+\.[0-9]+(\.[0-9]+)?$'
         if ($env:MACOS_MIN -notmatch $verRe) { throw "macos_deployment_target must look like 13.0 or 15.0" }
@@ -518,6 +544,7 @@ runs:
 
         switch ($mode) {
           'xcode-archive' {
+            $stage = ''
             $searchRoot = ''
             if (-not [string]::IsNullOrWhiteSpace($env:XCODE_APP_IN)) {
               if (-not (Test-Path (Join-Path $env:XCODE_APP_IN 'Contents\Developer'))) {
@@ -584,9 +611,23 @@ runs:
                 $IPHONEOS_SDKROOT = Read-SdkKey 'arm64-apple-ios'
                 $IPHONESIMULATOR_SDKROOT = Read-SdkKey 'arm64-apple-ios-simulator'
               }
+              if ($stage -and (Test-Path $stage)) {
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
+              }
             }
             if (-not $MACOSX_SDKROOT -and -not $IPHONEOS_SDKROOT -and -not $IPHONESIMULATOR_SDKROOT) {
               function Find-SdkDir([string]$Pat) {
+                $candDirs = @()
+                if ($xcodeApp) { $candDirs += (Join-Path $xcodeApp "Contents\Developer\Platforms\$Pat.platform\Developer\SDKs") }
+                $candDirs += (Join-Path $searchRoot "Contents\Developer\Platforms\$Pat.platform\Developer\SDKs")
+                $candDirs += $searchRoot
+                foreach ($cd in $candDirs) {
+                  if (-not (Test-Path $cd)) { continue }
+                  $verMatches = Get-ChildItem -Path $cd -Directory -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue | Sort-Object Name
+                  if ($verMatches) { return ($verMatches | Select-Object -Last 1).FullName }
+                  $plain = Get-ChildItem -Path $cd -Directory -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue | Select-Object -First 1
+                  if ($plain) { return $plain.FullName }
+                }
                 $verMatches = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue | Sort-Object Name
                 if ($verMatches) { return ($verMatches | Select-Object -Last 1).FullName }
                 $plain = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -643,35 +684,45 @@ runs:
 
         # Normalize Xcode 26/27 .tbd sub-architecture tokens (arm64e.x1-macos) for LLD compatibility
         if ($mode -ne 'nosdk') {
+          $normRoots = switch ($env:PLATFORM) {
+            'macos' { @($MACOSX_SDKROOT) }
+            'ios' { @($IPHONEOS_SDKROOT) }
+            'ios-simulator' { @($IPHONESIMULATOR_SDKROOT) }
+            default { @($MACOSX_SDKROOT, $IPHONEOS_SDKROOT, $IPHONESIMULATOR_SDKROOT) }
+          }
           $normPy = @(
-            'import os, re, stat, sys'
+            'import concurrent.futures, os, re, stat, sys'
             'pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")'
             'pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")'
             'pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-([a-z0-9-]+)\s*\]")'
             'def _lp(p): return ("\\\\?\\" + os.path.abspath(p)) if (os.name == "nt" and not p.startswith("\\\\?\\")) else p'
-            'patched = 0'
             'seen = set()'
+            'tbds = []'
             'for root in sys.argv[1:]:'
             '    if not root or not os.path.isdir(_lp(root)): continue'
-            '    real = os.path.realpath(root)'
+            '    real = os.path.realpath(_lp(root))'
             '    if real in seen: continue'
             '    seen.add(real)'
             '    for dp, _, fns in os.walk(_lp(real)):'
             '        for fn in fns:'
-            '            if not fn.endswith(".tbd"): continue'
-            '            fp = os.path.join(dp, fn)'
-            '            if os.path.islink(fp): continue'
-            '            try: raw = open(fp, "r", encoding="utf-8", errors="surrogateescape").read()'
-            '            except OSError: continue'
-            '            if "arm64e." not in raw: continue'
-            '            new = pat_sole.sub(r"[ arm64e-\1 ]", pat_head.sub("", pat_tail.sub("", raw)))'
-            '            if new != raw:'
-            '                os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)'
-            '                with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out: out.write(new)'
-            '                patched += 1'
+            '            if fn.endswith(".tbd"):'
+            '                fp = os.path.join(dp, fn)'
+            '                if not os.path.islink(fp): tbds.append(fp)'
+            'def _patch(fp):'
+            '    try:'
+            '        with open(fp, "r", encoding="utf-8", errors="surrogateescape") as inp: raw = inp.read()'
+            '    except OSError: return 0'
+            '    if "arm64e." not in raw: return 0'
+            '    new = pat_sole.sub(r"[ arm64e-\1 ]", pat_head.sub("", pat_tail.sub("", raw)))'
+            '    if new == raw: return 0'
+            '    os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)'
+            '    with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out: out.write(new)'
+            '    return 1'
+            'with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, (os.cpu_count() or 4) * 2)) as ex:'
+            '    patched = sum(ex.map(_patch, tbds))'
             'print(f"Normalized {patched} Apple .tbd stub(s) for lld TAPI compatibility.")'
           ) -join "`n"
-          & python -c $normPy $MACOSX_SDKROOT $IPHONEOS_SDKROOT $IPHONESIMULATOR_SDKROOT
+          & python -c $normPy @normRoots
           if ($LASTEXITCODE -ne 0) { throw "tbd normalization failed" }
         }
 

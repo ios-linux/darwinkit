@@ -31,7 +31,7 @@ const STALE_ACTIVITIES: [(&str, &[&str]); 1] = [("com.apple.searchd", &["com.app
 /// every iOS app capability on demand. X86SIM_EAGER=1, X86SIM_LAUNCH_EVENTS=1, or listing a job in X86SIM_EAGER_JOBS
 /// restores Apple's LaunchEvents as shipped.
 #[rustfmt::skip]
-const QUIET_LAUNCH_EVENTS: [&str; 36] = [
+const QUIET_LAUNCH_EVENTS: [&str; 41] = [
     "com.apple.mobileassetd", "com.apple.assetsubscriptiond", "com.apple.TextInput.kbd", "com.apple.fontservicesd",
     "com.apple.accessibility.axassetsd", "com.apple.assistantd", "com.apple.corespeechd", "com.apple.assistant_cdmd",
     "com.apple.sirittsd", "com.apple.siriinferenced", "com.apple.siriknowledged", "com.apple.siriactionsd",
@@ -39,9 +39,11 @@ const QUIET_LAUNCH_EVENTS: [&str; 36] = [
     "com.apple.itunescloudd", "com.apple.searchd", "com.apple.corespotlightservice", "com.apple.mediaanalysisd",
     "com.apple.UsageTrackingAgent", "com.apple.WebBookmarks.webbookmarksd", "com.apple.contactsd",
     // Additional background daemons whose LaunchEvents timers/notifyd triggers contend with SpringBoard/mtlvk on 4-vCPU runners:
-    "com.apple.homed", "com.apple.rapportd", "com.apple.geod", "com.apple.navd", "com.apple.mapssyncd",
-    "com.apple.cloudd", "com.apple.dmd", "com.apple.ScreenTimeAgent", "com.apple.callservicesd",
+    "com.apple.homed", "com.apple.rapportd", "com.apple.geod", "com.apple.navd", "com.apple.Maps.mapssyncd",
+    "com.apple.cloudd", "com.apple.dmd", "com.apple.ScreenTimeAgent", "com.apple.telephonyutilities.callservicesd",
     "com.apple.managedappdistributiond", "com.apple.locationd", "com.apple.calaccessd",
+    "com.apple.nanotimekitcompaniond", "com.apple.mediaremoted", "com.apple.linkd", "com.apple.translationd",
+    "com.apple.videosubscriptionsd",
 ];
 
 /// Background MobileAsset daemons whose on-demand MachServices startup triggers ~870 MB of unsolicited Apple CDN
@@ -614,7 +616,20 @@ fn copy_missing(from: &Path, to: &Path) -> Result<()> {
         } else if dst.symlink_metadata().is_err() {
             std::fs::copy(&src, &dst)?;
             let md = std::fs::metadata(&src)?;
-            std::fs::File::options().write(true).open(&dst)?.set_times(std::fs::FileTimes::new().set_accessed(md.accessed()?).set_modified(md.modified()?))?;
+            if let Ok(times) = md.accessed().and_then(|a| Ok(std::fs::FileTimes::new().set_accessed(a).set_modified(md.modified()?))) {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = md.permissions().mode();
+                let need_w = mode & 0o200 == 0;
+                if need_w {
+                    let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode | 0o200));
+                }
+                if let Ok(f) = std::fs::File::options().write(true).open(&dst) {
+                    let _ = f.set_times(times);
+                }
+                if need_w {
+                    let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(mode));
+                }
+            }
         }
     }
     Ok(())
@@ -1104,7 +1119,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         sim.put("IOSURFACE_REMOTE_EMULATED", "1".into());
     }
     // metalhostd runs in the simulator: simshim skips sim2host framing for com.apple.metal.simulator*
-    if !metal.is_empty() {
+    if !metal.is_empty() && metal != "0" {
         sim.put("X86SIM_METAL_IN_SIM", "1".into());
     }
     // Wave 23B Rank 1 (opt-in): direct in-process libvkmtl.dylib bypassing metalhostd + MTLSimDriver + Mach IPC.
