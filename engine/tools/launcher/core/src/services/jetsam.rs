@@ -1011,6 +1011,13 @@ pub fn app_has_passkit_entitlements(exe_path: &Path) -> bool {
     false
 }
 
+/// True when `exe` is a host CLI/test binary staged into a temporary `.app` bundle by `x86sim spawn`
+/// (`<data>/tmp/x86sim-spawn-<rand>.app/<exe>`, darwinkit#65 / #71). Such binaries have no FrontBoard
+/// scene and must never be reclaimed or `SCHED_IDLE`-demoted by Jetsam.
+fn is_spawn_staged_app(exe: &str) -> bool {
+    exe.contains("/tmp/x86sim-spawn-")
+}
+
 /// True when `exe` is a secondary non-interactive daemon safe to run at SCHED_OTHER nice +N while a foreground app runs.
 pub fn is_soft_background_cpu(exe: &str) -> bool {
     !exe.contains(".app/")
@@ -1213,7 +1220,16 @@ impl Jetsam {
                 rows.push(Row { dpid, lpid: p.lpid, exe: p.exe, start: p.start, key, sm, jm, idle });
             }
         }
-        let mut app_rows: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].exe.contains(".app/") && !rows[i].exe.contains(".appex/") && !has_any(&rows[i].exe, NEVER)).collect();
+        let mut app_rows: Vec<usize> = (0..rows.len())
+            .filter(|&i| {
+                let exe = &rows[i].exe;
+                exe.contains(".app/")
+                    && !exe.contains(".appex/")
+                    && !has_any(exe, NEVER)
+                    && !is_spawn_staged_app(exe)
+                    && !self.bundle_id(exe).is_some_and(|b| b.starts_with("com.darwinkit.spawn."))
+            })
+            .collect();
         // issue #60: no app is reclaimed while a UI test's runner lives (Apple's simulator has no jetsam in a test)
         let runners: Vec<usize> = app_rows.iter().copied().filter(|&i| self.test_runner(&rows[i].exe)).collect();
         app_rows.retain(|i| !runners.contains(i));
@@ -2020,5 +2036,64 @@ mod tests {
         // Different nice level or policy kind -> reapply immediately.
         assert!(live.should_apply_sched(4242, SCHED_KIND_SOFT_NICE, 10, 105.0));
         assert!(live.should_apply_sched(4242, SCHED_KIND_DEPRIORITIZE, 10, 105.0));
+    }
+
+    #[test]
+    fn spawn_staged_app_is_never_reclaimed_or_demoted() {
+        struct SpawnWorld {
+            now: f64,
+            procs: Procs,
+            front: Front,
+            idled: Vec<i64>,
+        }
+        impl World for SpawnWorld {
+            fn now(&mut self) -> f64 { self.now }
+            fn procs(&mut self) -> Procs { self.procs.clone() }
+            fn marks(&mut self, _: bool) -> Marks { Marks::new() }
+            fn ask_front(&mut self, _: &[i64]) {}
+            fn front_state(&mut self) -> Option<Front> { Some(self.front.clone()) }
+            fn wait_front(&mut self, _: &[i64], _: &[(i64, String)]) -> Option<Front> { Some(self.front.clone()) }
+            fn start_of(&mut self, _: i64) -> f64 { 0.0 }
+            fn kill(&mut self, _: i64) -> bool { true }
+            fn set_sched_idle(&mut self, lpid: i64) { self.idled.push(lpid); }
+            fn restore_sched_other(&mut self, _: i64) {}
+        }
+        let cfg = Config {
+            knobs: KNOBS.into_iter().collect(),
+            bg_cpu: true,
+            ..Default::default()
+        };
+        let mut j = Jetsam::new(cfg, 0.0);
+        let mut w = SpawnWorld {
+            now: 100.0,
+            procs: vec![
+                (101, Proc {
+                    lpid: 5101,
+                    exe: "/Volumes/SystemRoot/tmp/dev/data/tmp/x86sim-spawn-a1b2c3.app/test.kexe".into(),
+                    start: 10.0,
+                    cpu: 42.0,
+                }),
+                (102, Proc {
+                    lpid: 5102,
+                    exe: "/var/containers/Bundle/Application/X/Foreground.app/Foreground".into(),
+                    start: 20.0,
+                    cpu: 5.0,
+                }),
+            ],
+            front: Front {
+                front: Some("com.apple.springboard".into()),
+                layout: Some(["com.apple.springboard".to_string()].into_iter().collect()),
+                pids: [(101, (0, 4, 0)), (102, (1, 4, 1))].into_iter().collect(),
+                dumps: HashMap::new(),
+            },
+            idled: vec![],
+        };
+        // Sweep across >600s (well past LAST/APP grace): spawned test.kexe must never be SIGKILLed or SCHED_IDLE-demoted.
+        for t in [100.0, 200.0, 400.0, 700.0] {
+            w.now = t;
+            let killed = j.sweep(&mut w, false, false);
+            assert!(!killed.contains(&5101), "spawned test.kexe killed at t={t}: {killed:?}");
+            assert!(!w.idled.contains(&5101), "spawned test.kexe demoted to SCHED_IDLE at t={t}");
+        }
     }
 }

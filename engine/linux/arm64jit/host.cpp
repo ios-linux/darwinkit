@@ -1851,10 +1851,27 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     gsample_start(&t);
     install_fault_report();
     double t_setup = ms_since(g_t0);
-    // darwinkit#65: when `x86sim spawn` requests a non-root UID (default 501 for user binaries), drop Linux
-    // CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH before entering guest code so POSIX mode bits (e.g. chmod 0000 ->
-    // EACCES) are enforced identically to macOS `xcrun simctl spawn` while owner chmod/unlink still succeed.
-    if (const char *su = getenv("X86SIM_SPAWN_UID"); su && *su && strtoull(su, nullptr, 10) != 0) {
+    // darwinkit#65 / #72: drop Linux CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH before entering guest code for:
+    //   1) `x86sim spawn` processes requesting a non-root UID (default 501 for user binaries), and
+    //   2) installed user `.app` bundles under `/Containers/Bundle/Application/` (unless X86SIM_SPAWN_UID=0
+    //      explicitly requests root capabilities),
+    // so POSIX mode bits (e.g. chmod 0000 files, chmod 0555 read-only directories) return EACCES identically to
+    // real iOS Simulator UID 501 while owner chmod/unlink still succeed.
+    const char *su = getenv("X86SIM_SPAWN_UID");
+    bool explicit_root = false;
+    bool spawn_nonroot = false;
+    if (su && *su) {
+        char *end = nullptr;
+        const unsigned long long parsed_uid = strtoull(su, &end, 10);
+        if (end != su && *end == '\0') {
+            explicit_root = (parsed_uid == 0);
+            spawn_nonroot = (parsed_uid != 0);
+        }
+    }
+    const bool is_user_app = (exe.find("/Containers/Bundle/Application/") != std::string::npos
+                           || exe.find("/containers/Bundle/Application/") != std::string::npos)
+                          && exe.find(".app/") != std::string::npos;
+    if (spawn_nonroot || (is_user_app && !explicit_root)) {
         constexpr int kCapDacOverride = 1;
         constexpr int kCapDacReadSearch = 2;
         constexpr uint32_t kMask = (1u << kCapDacOverride) | (1u << kCapDacReadSearch);
