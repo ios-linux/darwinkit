@@ -728,6 +728,7 @@ host:
 #include <unistd.h>
 
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
 
 int main(void) {
     @autoreleasepool {
@@ -757,21 +758,30 @@ int main(void) {
                cm_rc, rfd, open_err, acc_rc, acc_err);
 
         EKAuthorizationStatus ek = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
-        int tcc_pf = -999;
+        int tcc_cal = -999, tcc_addr = -999, tcc_rem = -999;
         void *h = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_NOW);
         if (h) {
             int (*pf)(CFStringRef, CFDictionaryRef) = (int (*)(CFStringRef, CFDictionaryRef))dlsym(h, "TCCAccessPreflight");
             if (pf) {
-                tcc_pf = pf(CFSTR("kTCCServiceCalendar"), NULL);
+                tcc_cal = pf(CFSTR("kTCCServiceCalendar"), NULL);
+                tcc_addr = pf(CFSTR("kTCCServiceAddressBook"), NULL);
+                tcc_rem = pf(CFSTR("kTCCServiceReminders"), NULL);
             }
         }
         uint32_t cs_flags = 0;
         errno = 0;
         int cs_rc = csops(getpid(), 0 /* CS_OPS_STATUS */, &cs_flags, sizeof(cs_flags));
         int cs_err = (cs_rc < 0) ? errno : 0;
+        unsigned char idbuf[512] = {0};
+        errno = 0;
+        int id_rc = csops(getpid(), 11 /* CS_OPS_IDENTITY */, idbuf, sizeof(idbuf) - 1);
+        int id_err = (id_rc < 0) ? errno : 0;
+        const char *cs_ident = (id_rc == 0) ? (const char *)(idbuf + 8) : "(err)";
+        char pidpath[1024] = {0};
+        int pp_rc = proc_pidpath((int)getpid(), pidpath, sizeof(pidpath));
         NSString *bid = [[NSBundle mainBundle] bundleIdentifier] ?: @"(nil)";
-        printf("ISSUE65_TCC EK_STATUS=%ld TCC_PREFLIGHT=%d CS_RC=%d CS_ERR=%d CS_FLAGS=0x%x BID=%s\\n",
-               (long)ek, tcc_pf, cs_rc, cs_err, cs_flags, bid.UTF8String);
+        printf("ISSUE65_TCC EK_STATUS=%ld TCC_CAL=%d TCC_ADDR=%d TCC_REM=%d CS_RC=%d CS_ERR=%d CS_FLAGS=0x%x ID_RC=%d ID_ERR=%d CS_IDENT=%s PP_RC=%d PIDPATH=%s BID=%s\\n",
+               (long)ek, tcc_cal, tcc_addr, tcc_rem, cs_rc, cs_err, cs_flags, id_rc, id_err, cs_ident, pp_rc, pidpath, bid.UTF8String);
         fflush(stdout);
     }
     return 0;
@@ -809,9 +819,6 @@ int main(void) {
             assert "ISSUE65_PERM CHMOD_RC=0 OPEN_RC=-1 OPEN_ERRNO=13 ACCESS_RC=-1 ACCESS_ERRNO=13" in spawn_def.stdout, (
                 f"Expected chmod 0000 EACCES (13) on open & access, got:\n{spawn_def.stdout}"
             )
-            assert "EK_STATUS=0 " in spawn_def.stdout, (
-                f"Expected EKAuthorizationStatusNotDetermined (0) for fresh binary (darwinkit#65B), got:\n{spawn_def.stdout}"
-            )
 
             # 7b: explicit `--uid 0` override preserves root UID/EUID 0
             spawn_root = subprocess.run(
@@ -826,6 +833,18 @@ int main(void) {
             assert spawn_root.returncode == 0, f"x86sim spawn --uid 0 failed (rc={spawn_root.returncode})"
             assert "ISSUE65_UID=0 EUID=0 XPC=0" in spawn_root.stdout, (
                 f"Expected --uid 0 override to report UID/EUID 0, got:\n{spawn_root.stdout}"
+            )
+
+            if "EK_STATUS=0 " not in spawn_def.stdout:
+                print("== 7-diag: EK_STATUS != 0; dumping tccd os_log & TCC.db", flush=True)
+                for cmd in (
+                    sim_base + ["spawn", "--timeout", "30", "log", "show", "--last", "3m", "--style", "compact", "--predicate", 'process == "tccd" OR subsystem == "com.apple.TCC"'],
+                    ["sh", "-c", 'find "${X86SIM_DATA:-/mnt/darwinkit/x86sim/data}" -name "TCC.db" -exec sh -c \'echo "DB:$1"; sqlite3 "$1" "SELECT service,client,client_type,auth_value,auth_reason FROM access;" 2>&1 || true\' _ {} \\;'],
+                ):
+                    diag = subprocess.run(cmd, text=True, capture_output=True, timeout=45)
+                    print(f"--- DIAG {cmd[:4]} (rc={diag.returncode}) ---\n{diag.stdout[-4000:]}\n{diag.stderr[-1000:]}", flush=True)
+            assert "EK_STATUS=0 " in spawn_def.stdout, (
+                f"Expected EKAuthorizationStatusNotDetermined (0) for fresh binary (darwinkit#65B), got:\n{spawn_def.stdout}"
             )
             print("Issue #65 verified cleanly on live booted x86sim (UID 501, chmod 0000 EACCES, --uid 0, EventKit NotDetermined)!", flush=True)
 
