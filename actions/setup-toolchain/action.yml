@@ -33,31 +33,31 @@ inputs:
   darwinkit_release_url:
     description: Base URL of the darwinkit release (the unified AppImage, Windows bundle, simrootfs + SHA256SUMS)
     required: false
-    default: https://github.com/ios-linux/darwinkit/releases/download/v1.1.9
+    default: https://github.com/ios-linux/darwinkit/releases/download/v1.1.10
   darwinkit_appimage_name:
     description: File name of the unified darwinkit AppImage (x86Sim engine + xtool)
     required: false
-    default: darwinkit-1.1.9-x86_64.AppImage
+    default: darwinkit-1.1.10-x86_64.AppImage
   darwinkit_sha256:
     description: Expected SHA-256 digest of the darwinkit AppImage
     required: false
-    default: 3772385ebc2fc1bb4df0014e3701760854f30362756f3c2fe0ee0f1ce98603f3
+    default: 411d1b8a500c3e179f664b33de621e8acda998af7677a7888522d98b2bdaadd9
   darwinkit_windows_zip_name:
     description: File name of the native Windows portable bundle zip
     required: false
-    default: darwinkit-1.1.9-windows-x86_64.zip
+    default: darwinkit-1.1.10-windows-x86_64.zip
   darwinkit_windows_sha256:
     description: Expected SHA-256 digest of the native Windows portable bundle zip (empty on legacy Linux-only tags)
     required: false
-    default: 967c6df57657f750cf1d45dd3d12433d294e41304f233fcc1d750d245fe0a75b
+    default: 8bce54efbeb3252099b6492f246e84b8c9d6a2b46f6e6dd6f0b9c4f2e362f0a7
   darwinkit_simrootfs_name:
     description: File name of the Windows on-demand simulator runtime rootfs archive
     required: false
-    default: darwinkit-simrootfs-1.1.9-x86_64.tar.zst
+    default: darwinkit-simrootfs-1.1.10-x86_64.tar.zst
   darwinkit_simrootfs_sha256:
     description: Expected SHA-256 digest of the Windows on-demand simulator runtime rootfs archive
     required: false
-    default: 373a701f4f0111daeddf4c9a789669cbeb324101b03d87d897c5216d564432ea
+    default: fb964ff66303bf77f0f8a002f0a1e26e78d851aef4cb7dff26772c1eb70d9fcf
   xtool_release_url:
     description: Deprecated (ios-on-linux). xtool ships inside the darwinkit AppImage; a value only produces a warning.
     required: false

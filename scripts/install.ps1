@@ -18,7 +18,7 @@ irm https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/install.p
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = 'v1.1.9',
+    [string]$Version = 'v1.1.10',
     [string]$InstallDir = $(if ($env:DARWINKIT_HOME) { $env:DARWINKIT_HOME } else { Join-Path $env:LOCALAPPDATA 'darwinkit' }),
     [string]$LocalZip = '',
     [string]$Sha256Sums = '',
