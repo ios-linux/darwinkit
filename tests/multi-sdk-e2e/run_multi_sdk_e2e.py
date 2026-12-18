@@ -474,6 +474,7 @@ let package = Package(
             write_text(
                 app_dir / "Sources" / "App.swift",
                 """import Foundation
+import EventKit
 import ComposeApp
 import CatKit
 import CLibKit
@@ -504,6 +505,7 @@ struct MultiSDKAppMain {
         print("MULTISDK_DYN=\\(dynTag)")
         print("MULTISDK_REMOTE=\\(remoteTag)")
         print("MULTISDK_RES=\\(resBanner):PRIVACY=\\(privacyExists)")
+        print("MULTISDK_EK_STATUS=\\(EKEventStore.authorizationStatus(for: .event).rawValue)")
 
         guard kmpGreeting == "KMP_OK_42",
               kmpSum == 42,
@@ -836,13 +838,13 @@ int main(void) {
             )
 
             if "EK_STATUS=0 " not in spawn_def.stdout:
-                print("== 7-diag: EK_STATUS != 0; dumping tccd os_log & TCC.db", flush=True)
+                print("== 7-diag: EK_STATUS != 0; dumping tccd os_log (--info --debug) & TCC.db", flush=True)
                 for cmd in (
-                    sim_base + ["spawn", "--timeout", "30", "log", "show", "--last", "3m", "--style", "compact", "--predicate", 'process == "tccd" OR subsystem == "com.apple.TCC"'],
+                    sim_base + ["spawn", "--timeout", "30", "log", "show", "--last", "3m", "--info", "--debug", "--style", "compact", "--predicate", 'process == "tccd" OR subsystem == "com.apple.TCC"'],
                     ["sh", "-c", 'find "${X86SIM_DATA:-/mnt/darwinkit/x86sim/data}" -name "TCC.db" -exec sh -c \'echo "DB:$1"; sqlite3 "$1" "SELECT service,client,client_type,auth_value,auth_reason FROM access;" 2>&1 || true\' _ {} \\;'],
                 ):
                     diag = subprocess.run(cmd, text=True, capture_output=True, timeout=45)
-                    print(f"--- DIAG {cmd[:4]} (rc={diag.returncode}) ---\n{diag.stdout[-4000:]}\n{diag.stderr[-1000:]}", flush=True)
+                    print(f"--- DIAG {cmd[:4]} (rc={diag.returncode}) ---\n{diag.stdout[-8000:]}\n{diag.stderr[-1000:]}", flush=True)
             assert "EK_STATUS=0 " in spawn_def.stdout, (
                 f"Expected EKAuthorizationStatusNotDetermined (0) for fresh binary (darwinkit#65B), got:\n{spawn_def.stdout}"
             )
