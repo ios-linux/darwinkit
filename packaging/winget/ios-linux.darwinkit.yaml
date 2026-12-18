@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
 PackageIdentifier: ios-linux.darwinkit
-PackageVersion: 1.1.8
+PackageVersion: 1.1.9
 PackageLocale: en-US
 Publisher: ios-linux
 PublisherUrl: https://github.com/ios-linux/darwinkit
@@ -36,7 +36,7 @@ NestedInstallerFiles:
     PortableCommandAlias: mtlvk
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/ios-linux/darwinkit/releases/download/v1.1.8/darwinkit-1.1.8-windows-x86_64.zip
-    InstallerSha256: c581b9a788d0d338e7a0d6d6ea0c8b1939f32fdd0ee9f172176afff5f8bb97ab
+    InstallerUrl: https://github.com/ios-linux/darwinkit/releases/download/v1.1.9/darwinkit-1.1.9-windows-x86_64.zip
+    InstallerSha256: 967c6df57657f750cf1d45dd3d12433d294e41304f233fcc1d750d245fe0a75b
 ManifestType: singleton
 ManifestVersion: 1.6.0
