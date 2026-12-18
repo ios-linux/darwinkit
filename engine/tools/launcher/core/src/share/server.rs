@@ -1713,7 +1713,7 @@ impl Input {
                                     }
                                 }
                                 let _g = Guard;
-                                Hid::new(&sock).hold(&btn, ms);
+                                Hid::new(&sock).press_for(&btn, ms);
                             });
                             if spawned.is_err() {
                                 ACTIVE_HOLDS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);

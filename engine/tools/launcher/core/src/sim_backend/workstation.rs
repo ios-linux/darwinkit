@@ -978,16 +978,23 @@ fn verify_zip_sha256(zip_path: &Path, sums_path: &Path) -> Result<()> {
 }
 
 /// Prepends the Windows extended-length prefix (`\\?\` or `\\?\UNC\`) when `path` is absolute and
-/// approaches or exceeds MAX_PATH (260 chars), enabling deep bundle/SDK paths without Win32 errors.
+/// approaches or exceeds MAX_PATH (260 chars), normalizing `/` to `\` first because Win32 `\\?\`
+/// disables path separator normalization.
 fn long_path(path: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if s.starts_with(r"\\?\") || s.len() < 240 {
+    let raw = path.to_string_lossy();
+    if raw.starts_with(r"\\?\") || raw.len() < 240 {
         return path.to_path_buf();
     }
-    if let Some(rest) = s.strip_prefix(r"\\") {
+    let norm = if raw.contains('/') {
+        raw.replace('/', r"\")
+    } else {
+        raw.into_owned()
+    };
+    let bytes = norm.as_bytes();
+    if let Some(rest) = norm.strip_prefix(r"\\") {
         PathBuf::from(format!(r"\\?\UNC\{rest}"))
-    } else if s.as_bytes().get(1) == Some(&b':') {
-        PathBuf::from(format!(r"\\?\{s}"))
+    } else if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\' {
+        PathBuf::from(format!(r"\\?\{norm}"))
     } else {
         path.to_path_buf()
     }
@@ -1049,7 +1056,7 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
     impl Drop for StageCleanup {
         fn drop(&mut self) {
             if let Some(p) = self.0.take() {
-                let _ = std::fs::remove_dir_all(p);
+                let _ = std::fs::remove_dir_all(long_path(&p));
             }
         }
     }
@@ -1092,7 +1099,7 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
         std::fs::create_dir_all(p)?;
     }
     if target.exists() {
-        let _ = std::fs::remove_dir_all(&target);
+        let _ = std::fs::remove_dir_all(long_path(&target));
     }
     std::fs::rename(&stage, &target)?;
     cleanup.0 = None;
@@ -1129,7 +1136,10 @@ pub fn run_self_update(args: &[String]) -> Result<i32> {
             let staged_old = home.join(format!("{payload_dir}.old-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(long_path(&staged_new));
             let _ = std::fs::remove_dir_all(long_path(&staged_old));
-            copy_payload_tree(&src_dir, &staged_new)?;
+            if let Err(e) = copy_payload_tree(&src_dir, &staged_new) {
+                let _ = std::fs::remove_dir_all(long_path(&staged_new));
+                return Err(e);
+            }
             if dst_dir.exists() {
                 let _ = std::fs::rename(long_path(&dst_dir), long_path(&staged_old));
             }
@@ -1162,12 +1172,12 @@ fn copy_payload_tree(src: &Path, dst: &Path) -> Result<()> {
     let dst_lp = long_path(dst);
     std::fs::create_dir_all(&dst_lp)?;
     for entry in std::fs::read_dir(&src_lp)?.flatten() {
-        let s = entry.path();
+        let s = long_path(&entry.path());
         let meta = std::fs::symlink_metadata(&s)?;
         if meta.file_type().is_symlink() {
             continue;
         }
-        let d = dst_lp.join(entry.file_name());
+        let d = long_path(&dst_lp.join(entry.file_name()));
         if meta.is_dir() {
             copy_payload_tree(&s, &d)?;
         } else if meta.is_file() {
@@ -1259,27 +1269,13 @@ pub fn run_uninstall(args: &[String]) -> Result<i32> {
         "posix-root",
         "downloads",
     ];
-    // Stop any running host `mtlvk.exe` launched from this DarwinKit installation so its binary
-    // is unlocked before directory removal (strictly matched by full executable path).
-    let mtlvk_exe = bin_dir.join("mtlvk.exe");
-    if mtlvk_exe.is_file() {
-        let ps_stop = "$target = $env:DARWINKIT_UNINSTALL_MTLVK; Get-Process -Name mtlvk -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $target } | Stop-Process -Force -ErrorAction SilentlyContinue";
-        let _ = Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", ps_stop])
-            .env("DARWINKIT_UNINSTALL_MTLVK", &mtlvk_exe)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-
     if purge_data {
         subdirs.extend(["data", "cache", "wsl-runtime"]);
     }
     for sub in subdirs {
         let p = home.join(sub);
         if p.exists() {
-            let _ = std::fs::remove_dir_all(&p);
+            let _ = std::fs::remove_dir_all(long_path(&p));
         }
     }
     let _ = std::fs::remove_file(home.join("VERSION"));
@@ -1363,5 +1359,18 @@ mod tests {
             long_path(Path::new(&unc)).to_string_lossy(),
             format!(r"\\?\UNC\{}", &unc[2..])
         );
+
+        // Forward slashes normalized to backslashes before applying \\?\
+        let fwd = format!("C:/Users/Dev User/{}/app.exe", "sub dir/".repeat(32));
+        assert!(fwd.len() > 260);
+        assert_eq!(
+            long_path(Path::new(&fwd)).to_string_lossy(),
+            format!(r"\\?\{}", fwd.replace('/', r"\"))
+        );
+
+        // Drive-relative paths (`C:foo\bar`) must NOT receive `\\?\`
+        let drive_rel = format!(r"C:relative\{}\app.exe", "nested\\".repeat(40));
+        assert!(drive_rel.len() > 260);
+        assert_eq!(long_path(Path::new(&drive_rel)), Path::new(&drive_rel));
     }
 }

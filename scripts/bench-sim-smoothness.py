@@ -166,19 +166,29 @@ def snapshot_resources(stage: str) -> dict[str, object]:
     mtlvk_rss_mb = 0
     mtlvk_threads = 0
     mtlvk_fds = 0
+    skip_pids = {os.getpid(), os.getppid()}
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         pid = int(entry)
+        if pid in skip_pids:
+            continue
         try:
-            cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+            with open(f"/proc/{pid}/cmdline", "rb") as fp:
+                cmd = fp.read()
             if not cmd:
                 continue
             argv0 = os.path.basename(cmd.split(b"\x00", 1)[0].decode("utf-8", errors="replace"))
-            is_sim = argv0 in ("arm64host", "darlingserver", "mtlvk", "x86sim") or b"x86sim" in cmd or b"darling" in cmd
-            if not is_sim:
+            exe_base = ""
+            try:
+                exe_base = os.path.basename(os.readlink(f"/proc/{pid}/exe"))
+            except OSError:
+                pass
+            sim_names = ("arm64host", "darlingserver", "mtlvk", "x86sim", "mldr")
+            if argv0 not in sim_names and exe_base not in sim_names:
                 continue
-            status = open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="replace").read()
+            with open(f"/proc/{pid}/status", "r", encoding="utf-8", errors="replace") as fp:
+                status = fp.read()
             rss_kb = 0
             threads = 0
             for line in status.splitlines():
@@ -340,11 +350,8 @@ def _summarize_dts(dts: list[float]) -> dict[str, object]:
 def measure_touch_to_frame(x86sim_bin: str, dev: str, ring: str, trials: int = 8) -> dict[str, object]:
     latencies: list[float] = []
     with open(ring, "r+b") as f:
-        ring_size = os.fstat(f.fileno()).st_size
-        mm = mmap.mmap(f.fileno(), ring_size, access=mmap.ACCESS_WRITE)
+        mm = mmap.mmap(f.fileno(), HDR_LEN, access=mmap.ACCESS_WRITE)
         try:
-            nslots = min(struct.unpack_from("<I", mm, 8)[0], (HDR_LEN - 64) // 32)
-            slot_bytes = struct.unpack_from("<I", mm, 12)[0]
             w = struct.unpack_from("<I", mm, WIDTH_AT)[0] or 402
             h = struct.unpack_from("<I", mm, HEIGHT_AT)[0] or 874
             x_r = str(int(w * 0.85))
