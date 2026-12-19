@@ -15,6 +15,7 @@ mod bufstate;
 mod conn;
 mod gpus;
 mod hang;
+mod keepalive;
 mod memstat;
 mod proto;
 mod udmabuf;
@@ -267,9 +268,11 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     let gpu = all.swap_remove(pick);
     eprintln!("mtlvk: GPU {} ({}, {}, {}) id {} [asked: {want}]", gpu.name, gpu.kind, gpu.driver, gpu.pci(), gpu.uuid);
     let physical = physical.swap_remove(pick);
+    if let Ok(c) = physical.check() {
+        eprintln!("mtlvk: colour attachment reads ([[color(n)]]): {}", fetch_form(&c));
+    }
     #[cfg(feature = "surface-diag")]
-    let mut o = DeviceOptions::with_surface_diagnostics(surface_diag);
-    #[cfg(not(feature = "surface-diag"))]
+    let _ = surface_diag;
     let mut o = DeviceOptions::default();
     let dir = default_pipeline_cache_dir();
     // Ensure Mesa's on-disk shader cache (critical for Lavapipe LLVM NIR->x86 persistence across
@@ -317,6 +320,18 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
     conn::grant_indices(&device)?;
     Ok((device, gpu))
+}
+
+/// How the runtime reads a fragment function's colour attachment on a device of capabilities `c`.
+fn fetch_form(c: &metal2vulkan_runtime::floor::Capabilities) -> &'static str {
+    match (c.tile_image_color_read, c.feedback_loop, c.raster_order) {
+        (true, ..) => "coherent tile images, ordered within a draw",
+        (_, true, _) => {
+            "the feedback loop; list draws drawn one primitive at a time, ordered (layered and multisampled passes: unordered within a draw)"
+        }
+        (_, _, true) => "render pass objects, in place where the target allows, in rasterization order",
+        _ => "render pass objects, in place where the target allows; list draws drawn one primitive at a time, ordered",
+    }
 }
 
 /// x86Sim RAM 2/8/14: every MTLVK_TRIM_EVERY seconds (default 5; 0 = never), give back what this process holds and
@@ -548,7 +563,11 @@ fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag"
                 eprintln!("mtlvk: no phone and no connection for {secs} s: exiting (MTLVK_IDLE_EXIT)");
                 #[cfg(feature = "surface-diag")]
                 if let Some(device) = diag_device.take() {
-                    device.log_surface_diagnostics(true);
+                    let m = device.counters().metrics();
+                    eprintln!(
+                        "{{\"event\":\"mtlvk_surface_over\",\"pid\":{},\"final\":true,\"over_copies\":{},\"over_copy_bytes\":{},\"over_copies_imported\":{},\"over_copy_bytes_imported\":{}}}",
+                        std::process::id(), m.over_copies, m.over_copy_bytes, m.over_copies_imported, m.over_copy_bytes_imported
+                    );
                     drop(device);
                 }
                 if hard_exit {
@@ -589,17 +608,29 @@ fn tune_malloc() {
 fn tune_malloc() {}
 
 /// A selftest's verdict on stdout and as the exit code.
+/// On Unix, uses `_exit` after flushing stdout/stderr so Vulkan driver worker threads do not race
+/// libc atexit destructors (upstream x86sim #467).
 fn exit_with(what: &str, r: Result<(), String>) -> ! {
-    match r {
+    use std::io::Write;
+    let code = match r {
         Ok(()) => {
             println!("{what}: PASS");
-            std::process::exit(0)
+            0
         }
         Err(e) => {
             println!("{what}: FAIL: {e}");
-            std::process::exit(1)
+            1
         }
+    };
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    // SAFETY: process termination after flushing stdio.
+    unsafe {
+        libc::_exit(code);
     }
+    #[cfg(not(unix))]
+    std::process::exit(code)
 }
 
 fn main() {
@@ -620,7 +651,7 @@ fn main() {
         let _ = writeln!(
             std::io::stdout(),
             "mtlvk {ver} (Metal-to-Vulkan host GPU daemon)\n\
-             Usage: mtlvk [--list-gpus | selftest | <bind-addr>]\n\
+             Usage: mtlvk [--list-gpus | --floor | selftest | selftest-compute | <bind-addr>]\n\
              \x20      mtlvk --help | --version"
         );
         std::process::exit(0);
@@ -635,6 +666,15 @@ fn main() {
     }
     if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
         std::process::exit(match gpus::list() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("mtlvk: {e}");
+                1
+            }
+        });
+    }
+    if matches!(arg.as_deref(), Some("--floor" | "floor")) {
+        std::process::exit(match gpus::floor() {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("mtlvk: {e}");
@@ -782,6 +822,7 @@ fn main() {
         hang::start(device.clone());
         memstat::start(device.clone());
         start_trim(device.clone(), llvmpipe_nice);
+        keepalive::start(device.clone(), &gpu.driver, &CONNS);
         let path = arg.unwrap_or_else(|| DEFAULT_SOCKET.to_string());
         let _ = std::fs::remove_file(&path);
         if let Some(dir) = std::path::Path::new(&path).parent() {
@@ -856,6 +897,7 @@ fn main() {
         }
         // Clean shutdown: join background threads holding Device clones so DeviceCore::drop
         // persists VkPipelineCache to disk before exit.
+        keepalive::stop();
         conn::shutdown_pipeline_precompile();
         stop_trim();
         hang::stop();
