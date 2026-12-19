@@ -390,6 +390,28 @@ fn unwind_entries(b: &[u8], base: u64, out: &mut Vec<u64>) {
     }
 }
 
+/// For callers that only need load commands, e.g. AOT planning on every boot (#417).
+/// Don't copy the executable's code and data into memory to get its metadata.
+pub(crate) fn read_header(mut input: impl std::io::Read) -> std::io::Result<Option<Header>> {
+    use std::io::Read;
+    let mut data = Vec::with_capacity(4096);
+    if input.by_ref().take(32).read_to_end(&mut data)? == 32 && u32le(&data, 0) == MH_MAGIC_64 {
+        let size = u32le(&data, 20);
+        input.by_ref().take(size as u64).read_to_end(&mut data)?;
+        // Header::parse walks ncmds. Only rely on sizeofcmds if the walk agrees.
+        if let Some(mut cmds) = LoadCommands::new(&data) {
+            let complete = cmds.all(|c| c.size >= 8 && c.off.saturating_add(c.size) <= data.len());
+            if complete && cmds.left == 0 && cmds.off == data.len() {
+                return Ok(Header::parse(&data));
+            }
+        }
+    }
+    // Keep the existing slice selection for fat files and the full reader for
+    // unusual headers, including files with an understated sizeofcmds.
+    input.read_to_end(&mut data)?;
+    Ok(FileImage::parse(&data).map(|img| img.header))
+}
+
 /// A standalone Mach-O file's arm64 slice, addressed by its own vmaddrs.
 pub struct FileImage<'a> {
     pub slice: &'a [u8],

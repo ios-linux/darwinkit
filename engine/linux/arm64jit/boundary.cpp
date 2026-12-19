@@ -79,6 +79,11 @@ static TsdMode classify_thunk_tsd(const std::string &name) {
 u32 add_thunk(const std::string &name, Handler fn, const void *native, int nfixed) {
     std::lock_guard<std::mutex> lock(g_thunks_mu);
     u32 i = (u32)g_thunks.size();
+    if (i == kXnuSvc) {  // svc #0x80 is the guest's own XNU syscall (a64.h kXnuSvc), not a thunk of ours
+        g_thunks.push_back({"<xnu syscall>", h_xnu_syscall, nullptr, 0, TsdMode::Full});
+        emit_stub(&g_stub_page[2 * i], i);
+        i++;
+    }
     if (i >= kMaxThunks) die("too many thunks");
     g_thunks.push_back({name, fn, native, nfixed, classify_thunk_tsd(name)});
     emit_stub(&g_stub_page[2 * i], i);

@@ -163,13 +163,18 @@ pub fn last_restart(dir: &Path) -> Option<(f64, String)> {
 /// restarted boot). Within the cooldown a phone that stalls again is left as it is, for a look. A64_STALL_CORES=1 also
 /// takes cores of fork children stuck on a futex (a single thread in __futex_wait: launchd's spawn children were): the
 /// registers name the lock; their signal handlers may swallow one signal, so QUIT, then ABRT, then SEGV.
-pub fn guard(dev: &Path, st: &Path, prefix: &Path) {
+pub fn guard(dev: &Path, st: &Path, prefix: &Path, at_home: impl FnOnce()) {
     let inst = instance::load(dev);
     crate::log::to_file("bootwatch", &st.join("bootwatch.log"), true);
     let _c = crate::log::component("bootwatch");
     let v = watch(&inst, std::env::var("A64_STALL_TEST").is_ok_and(|v| v == "1"));
     tracing::debug!("{v:?}");
-    let Verdict::Stalled(why) = v else { return };
+    let Verdict::Stalled(why) = v else {
+        if v == Verdict::Home {
+            at_home();
+        }
+        return;
+    };
     if restarted_recently(dev) {
         return tracing::warn!("{}: stalled again ({why}), within {:.0} s of the last restart: left as it is", inst.name, env_s("A64_STALL_COOLDOWN", 600.0));
     }

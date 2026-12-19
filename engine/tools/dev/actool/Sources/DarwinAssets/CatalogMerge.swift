@@ -494,15 +494,27 @@ public enum CatalogMerge {
         return false
     }
 
+    nonisolated(unsafe) private static let svgTagRe = try? NSRegularExpression(
+        pattern: "<svg\\b[^>]*>", options: [.caseInsensitive, .dotMatchesLineSeparators])
+    nonisolated(unsafe) private static let svgUnitRe = try? NSRegularExpression(
+        pattern: "(\\b(?:width|height)\\s*=\\s*[\"']\\s*[0-9]+(?:\\.[0-9]+)?)(?:dp|dip|sp)(\\s*[\"'])",
+        options: [.caseInsensitive])
+    nonisolated(unsafe) private static let svgViewBoxRe = try? NSRegularExpression(
+        pattern: "\\bviewBox\\s*=", options: [.caseInsensitive])
+    nonisolated(unsafe) private static let svgViewportWidthRe = try? NSRegularExpression(
+        pattern: "\\bviewportWidth\\s*=\\s*[\"']\\s*([0-9]+(?:\\.[0-9]+)?)\\s*[\"']",
+        options: [.caseInsensitive])
+    nonisolated(unsafe) private static let svgViewportHeightRe = try? NSRegularExpression(
+        pattern: "\\bviewportHeight\\s*=\\s*[\"']\\s*([0-9]+(?:\\.[0-9]+)?)\\s*[\"']",
+        options: [.caseInsensitive])
+
     /// Normalizes Android-authored / non-CSS root `<svg>` intrinsic sizing attributes on a staged
     /// catalog copy so AssetKit can determine its intrinsic size, matching Apple's `actool`:
     /// - Converts `dp` / `dip` / `sp` length suffixes on `width` and `height` to `px`.
     /// - Synthesizes `viewBox="0 0 <vw> <vh>"` from `viewportWidth` / `viewportHeight` when `viewBox` is absent.
     private static func normalizeSVGIntrinsicSize(at url: URL) {
-        guard var text = try? String(contentsOf: url, encoding: .utf8) else { return }
-        guard let svgRe = try? NSRegularExpression(pattern: "<svg\\b[^>]*>", options: [.caseInsensitive, .dotMatchesLineSeparators]) else {
-            return
-        }
+        guard var text = try? String(contentsOf: url, encoding: .utf8),
+              let svgRe = svgTagRe else { return }
         let fullNS = text as NSString
         guard let match = svgRe.firstMatch(in: text, range: NSRange(location: 0, length: fullNS.length)),
               let tagRange = Range(match.range, in: text) else {
@@ -512,10 +524,7 @@ public enum CatalogMerge {
         var tag = origTag
 
         // 1. Convert Android dp/dip/sp units on width/height attributes to CSS px (1:1 pt/px).
-        if let unitRe = try? NSRegularExpression(
-            pattern: "(\\b(?:width|height)\\s*=\\s*[\"']\\s*[0-9]+(?:\\.[0-9]+)?)(?:dp|dip|sp)(\\s*[\"'])",
-            options: [.caseInsensitive]
-        ) {
+        if let unitRe = svgUnitRe {
             let ns = tag as NSString
             tag = unitRe.stringByReplacingMatches(
                 in: tag,
@@ -525,19 +534,17 @@ public enum CatalogMerge {
         }
 
         // 2. If viewBox is absent, synthesize it from viewportWidth / viewportHeight (Android VectorDrawable exports).
-        let hasViewBox = tag.range(of: "\\bviewBox\\s*=", options: [.regularExpression, .caseInsensitive]) != nil
+        let tagNS = tag as NSString
+        let hasViewBox = svgViewBoxRe?.firstMatch(in: tag, range: NSRange(location: 0, length: tagNS.length)) != nil
         if !hasViewBox {
-            func numericAttr(_ name: String) -> String? {
-                guard let re = try? NSRegularExpression(
-                    pattern: "\\b\(name)\\s*=\\s*[\"']\\s*([0-9]+(?:\\.[0-9]+)?)\\s*[\"']",
-                    options: [.caseInsensitive]
-                ) else { return nil }
+            func numericAttr(_ re: NSRegularExpression?) -> String? {
+                guard let re else { return nil }
                 let ns = tag as NSString
                 guard let m = re.firstMatch(in: tag, range: NSRange(location: 0, length: ns.length)),
                       let r = Range(m.range(at: 1), in: tag) else { return nil }
                 return String(tag[r])
             }
-            if let vw = numericAttr("viewportWidth"), let vh = numericAttr("viewportHeight"),
+            if let vw = numericAttr(svgViewportWidthRe), let vh = numericAttr(svgViewportHeightRe),
                let vwNum = Double(vw), let vhNum = Double(vh), vwNum > 0, vhNum > 0 {
                 let insertIdx = tag.hasSuffix("/>")
                     ? tag.index(tag.endIndex, offsetBy: -2)

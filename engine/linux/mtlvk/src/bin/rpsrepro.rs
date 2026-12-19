@@ -1,7 +1,7 @@
 //! x86Sim: replay a render pipeline mtlvk refused (var/metal/failed/<id>-{vert,frag}.metallib) through
 //! metal2vulkan's compiler, with its full error. Usage:
 //!   rpsrepro <profile.json> <vert.metallib> <frag.metallib|-> [I:FORMAT_RAW ...] [samples=N]
-use metal2vulkan::device::{Device, DeviceDescription, DevicePolicy};
+use metal2vulkan::device::{Device, DeviceDescription};
 use metal2vulkan::library::Library;
 use metal2vulkan::metal::PixelFormat;
 use metal2vulkan::pipeline::{ColorAttachmentDescriptor, FunctionDescriptor, RenderPipelineDescriptor, StageSource};
@@ -16,7 +16,7 @@ fn func(path: &str) -> FunctionDescriptor {
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let profile = std::fs::read_to_string(&a[0]).expect("profile");
-    let dev = Device::from_queries(DeviceDescription::from_khronos_json(&profile, None).expect("profile"), DevicePolicy::default()).expect("device");
+    let dev = Device::from_queries(DeviceDescription::from_khronos_json(&profile, None).expect("profile")).expect("device");
     let mut d = RenderPipelineDescriptor::new(StageSource::Function(func(&a[1])));
     if a[2] != "-" {
         d.fragment = Some(StageSource::Function(func(&a[2])));

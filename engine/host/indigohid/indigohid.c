@@ -135,7 +135,11 @@ static struct screen* screen_by_id(unsigned id) {
 static void read_display_caps(void) {
 	nscreens = 1;
 	screens[0] = (struct screen){ .id = 1, .target = IND_TGT_TOUCH, .builtin = 1 };
-	snprintf(screens[0].uid, sizeof screens[0].uid, "x86Sim-main-display");
+	// iOS 26.x backboardd rejects built-in digitizer events with non-nil displayUUID unless displayUID is "PurpleMain".
+	const char* rv = getenv("SIMULATOR_RUNTIME_VERSION");
+	int major = rv ? atoi(rv) : 0;
+	snprintf(screens[0].uid, sizeof screens[0].uid,
+		(major > 0 && major < 27) ? "PurpleMain" : "x86Sim-main-display");
 	const char* cp = getenv("SIMULATOR_CAPABILITIES");
 	CFDictionaryRef caps = NULL;
 	if (cp) {

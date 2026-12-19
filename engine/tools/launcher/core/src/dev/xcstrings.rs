@@ -543,7 +543,7 @@ fn compile(input: &str, outdir: &str, format: &str, languages: &[String], binary
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| Crash(format!("{}: {e}", p.display())))?;
         let v = J::Obj(data).plist()?;
         let bytes = if binary { super::pyplist::binary(&v) } else { super::pyplist::xml(&v).map_or_else(|| crash("strings can't contain control characters; use bytes instead"), Ok)? };
-        std::fs::write(&p, bytes).map_err(|e| Crash(format!("{}: {e}", p.display())))?;
+        write_if_changed(&p, &bytes)?;
     }
     Ok(failed)
 }
@@ -746,8 +746,18 @@ fn generate_symbols(input: &str, outdir: &str, language: &[String]) -> R<i32> {
     let st = stem(input);
     let text = swift_symbols(&read_json(input)?, &name, &st)?;
     let p = Path::new(outdir).join(format!("GeneratedStringSymbols_{st}.swift"));
-    std::fs::write(&p, text).map_err(|e| Crash(format!("{}: {e}", p.display())))?;
+    write_if_changed(&p, text.as_bytes())?;
     Ok(0)
+}
+
+/// #242: write output only when file contents actually changed so incremental build mtimes stay clean.
+fn write_if_changed(p: &Path, data: &[u8]) -> R<()> {
+    if std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == data.len() as u64)
+        && std::fs::read(p).is_ok_and(|cur| cur == data)
+    {
+        return Ok(());
+    }
+    std::fs::write(p, data).map_err(|e| Crash(format!("{}: {e}", p.display())))
 }
 
 /// `x86sim tool xcstringstool ARGS`

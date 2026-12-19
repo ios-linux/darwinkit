@@ -207,6 +207,8 @@ constexpr u32 kSwiftTypeSvc = 0xfffc;
 // "svc #0xfffb" / "#0xfffa": dyld_sim's loaded-loader scans (dyldsim.cpp), substituted by MemoryReadCode.
 constexpr u32 kDyldScanSvcA = 0xfffb, kDyldScanSvcB = 0xfffa;
 std::optional<u32> dyld_scan_read_code(u64 a);
+// "svc #0xfff8": dyld_sim's findImageMappedAt loader scan (dyldsim.cpp), substituted by MemoryReadCode.
+constexpr u32 kDyldFindSvc = 0xfff8;
 // "svc #0xfff0": Speed 31, entry of libate's at_encoder_decompress_texels (astc.cpp), substituted by MemoryReadCode.
 constexpr u32 kAstcSvc = 0xfff0;
 // "svc #0xffef" / "#0xffee": Speed 32, entries of libcompression's compression_decode_buffer / lzfse_decode_buffer
@@ -245,6 +247,7 @@ void emit_stub(uint32_t *at, u32 index);  // writes "svc #index; ret" at a guest
 void boundary_init();
 void dyld_sim_patches(u64 slide);  // dyldsim.cpp: native shortcuts in dyld_sim (after mapping, before it runs)
 void dyld_scan_step(GuestThread &t, bool loop_b);
+void dyld_find_step(GuestThread &t);
 void astc_step(GuestThread &t);
 void lzfse_step(GuestThread &t, bool lzfse_entry);
 void lzfse_stream_step(GuestThread &t, u32 swi);
@@ -288,6 +291,14 @@ void h_variadic(GuestThread &t, u32 i);      // fixed args in registers, the res
 void h_noop(GuestThread &t, u32 i);           // leaves every register as it is (___chkstk_darwin)
 void h_zero(GuestThread &t, u32 i);           // returns 0 (__libkernel_init and friends: native side is initialized)
 void h_missing(GuestThread &t, u32 i);        // not provided by Darling: logs once, returns -1/ENOSYS
+// "svc #0x80": the guest's own XNU system call (x16 = number), never a thunk's stub: add_thunk keeps number 0x80 for
+// h_xnu_syscall (handlers.cpp).
+constexpr u32 kXnuSvc = 0x80;
+void h_xnu_syscall(GuestThread &t, u32 i);
+// Fork-safe, async-signal-safe process-local memory read/write (jit.cpp): uses process_vm_readv/writev with
+// SYS_getpid and falls back to /proc/self/mem when PID-namespace / non-dumpable returns ESRCH/EPERM/ENOSYS.
+bool safe_read(u64 addr, void *buf, size_t n);
+bool safe_write(u64 addr, const void *buf, size_t n);
 
 // Native -> guest: a native function pointer that runs guest function pc on the calling thread's Jit.
 const void *guest_callable(u64 pc);
@@ -367,8 +378,9 @@ struct CacheSession {
     CacheSession &operator=(const CacheSession &) = delete;
 };
 // addrs (optional): each export's unslid address (the cache is mapped at its fixed address), ~0 for re-exports.
+// An image not in the cache is fatal unless `optional` (then: no exports, text_lo / text_hi left as they were).
 std::vector<std::string> cache_exports(const std::string &cache_path, const std::string &image, std::vector<u64> *addrs = nullptr,
-                                       u64 *text_lo = nullptr, u64 *text_hi = nullptr);
+                                       u64 *text_lo = nullptr, u64 *text_hi = nullptr, bool optional = false);
 // Reads `count` 32-bit words at each virtual address in `addrs` from the dyld shared cache files on disk.
 void cache_read_words(const std::string &cache_path, const std::vector<u64> &addrs, size_t count,
                       std::vector<u32> &out, std::vector<uint8_t> &ok);

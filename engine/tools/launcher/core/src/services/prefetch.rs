@@ -1,8 +1,10 @@
 //! Boot prefetch: the boot's hot file pages (the AOT image, the dyld cache) are often evicted between boots and then
 //! come back as thousands of small faults. `record` saves which ranges a boot had mapped in (pagemap); the next boot
-//! reads them back sequentially (`read`, in first-touch order) or asks the kernel for them (`apply`). A FILE ending in
-//! "/" stands for every mapped file under it; files whose size changed since the record are skipped.
+//! reads them back sequentially (`read`, in first-touch order; the boot's early read leaves out ranges already in the
+//! page cache, `warm_early`) or asks the kernel for them (`apply`). A FILE ending in "/" stands for every mapped file
+//! under it; files whose size changed since the record are skipped.
 use super::realpath;
+use crate::instance::Instance;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -30,8 +32,30 @@ fn page() -> u64 {
     (unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).max(4096) as u64
 }
 
-/// Each file (in the order first wanted) with one byte per page: 1 = present in some process's mapping of it
+/// The processes to sample (#392): every one for a standalone record; for a boot (`boot`), its phone's alone
+/// (other phones' mappings would prefetch their apps at this phone's next boot).
+fn sources(boot: Option<&Instance>) -> Vec<u32> {
+    let Some(inst) = boot else {
+        return crate::boot::proc::Proc::all().map(|p| p.0).collect();
+    };
+    let scope_pids = crate::boot::container::darlingserver(&inst.prefix)
+        .and_then(|ds| crate::boot::proc::Proc(ds).cgroup())
+        .and_then(|cg| {
+            let s = std::fs::read_to_string(format!("/sys/fs/cgroup{cg}/cgroup.procs")).ok()?;
+            Some(s.lines().filter_map(|l| l.trim().parse::<u32>().ok()).collect::<Vec<_>>())
+        });
+    match (scope_pids, crate::devlife::launchd_pid(&inst.dir)) {
+        (Some(pids), Some(l)) if pids.contains(&l) => pids,
+        _ => crate::appstate::phone_pids(inst, &crate::appstate::scan()),
+    }
+}
+
+/// Each file (in the order first wanted) with one byte per page: 1 = present in a sampled process's mapping of it
 pub fn used_pages(paths: &[String]) -> Vec<(String, Vec<u8>)> {
+    used_pages_for(paths, None)
+}
+
+fn used_pages_for(paths: &[String], boot: Option<&Instance>) -> Vec<(String, Vec<u8>)> {
     let pg = page();
     let mut used: Vec<(String, Vec<u8>)> = vec![];
     // mapped path -> index in `used`
@@ -44,7 +68,8 @@ pub fn used_pages(paths: &[String]) -> Vec<(String, Vec<u8>)> {
         at.insert(realpath(p), i);
     }
     let dirs: Vec<String> = paths.iter().filter(|p| p.ends_with('/')).map(|p| realpath(p) + "/").collect();
-    for pid in std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()) {
+    let mut buf = Vec::new();
+    for pid in sources(boot) {
         let Ok(maps) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else { continue };
         let mut pm: Option<Option<File>> = None;
         for l in maps.lines() {
@@ -67,13 +92,17 @@ pub fn used_pages(paths: &[String]) -> Vec<(String, Vec<u8>)> {
             let hex = |s: &str| u64::from_str_radix(s, 16).ok();
             let (Some((lo, hi)), Some(off)) = (range.split_once('-').and_then(|(a, b)| Some((hex(a)?, hex(b)?))), hex(off)) else { continue };
             let Some(pmf) = pm.get_or_insert_with(|| File::open(format!("/proc/{pid}/pagemap")).ok()) else { break };
-            let mut buf = vec![0u8; ((hi - lo) / pg * 8) as usize];
-            if pmf.read_exact_at(&mut buf, lo / pg * 8).is_err() {
+            let len = ((hi - lo) / pg * 8) as usize;
+            if buf.len() < len {
+                buf.resize(len, 0);
+            }
+            let slice = &mut buf[..len];
+            if pmf.read_exact_at(slice, lo / pg * 8).is_err() {
                 continue;
             }
             let (o, mask) = ((off / pg) as usize, &mut used[i].1);
             // bit 63: present
-            for (j, _) in buf.as_chunks::<8>().0.iter().enumerate().filter(|(_, c)| c[7] >> 7 == 1) {
+            for (j, _) in slice.as_chunks::<8>().0.iter().enumerate().filter(|(_, c)| c[7] >> 7 == 1) {
                 if mask.len() <= o + j {
                     mask.resize(o + j + 1, 0);
                 }
@@ -120,7 +149,11 @@ fn write_hot(hot: &str, out: &[Entry]) -> std::io::Result<()> {
 }
 
 pub fn record(hot: &str, files: &[String]) -> std::io::Result<()> {
-    let out: Vec<Entry> = used_pages(&existing(files))
+    record_for(hot, files, None)
+}
+
+pub(crate) fn record_for(hot: &str, files: &[String], boot: Option<&Instance>) -> std::io::Result<()> {
+    let out: Vec<Entry> = used_pages_for(&existing(files), boot)
         .into_iter()
         .filter_map(|(path, mask)| {
             let size = std::fs::metadata(&path).ok()?.len();
@@ -129,29 +162,43 @@ pub fn record(hot: &str, files: &[String]) -> std::io::Result<()> {
             Some(Entry { path, size, ranges, timed: vec![] })
         })
         .collect();
+    if boot.is_some() && out.iter().all(|e| e.ranges.is_empty()) {
+        return Ok(());
+    }
     write_hot(hot, &out)
 }
 
 /// (step, the pages first present then) of one file
 type Steps = Vec<(u64, Vec<u8>)>;
 
+/// Reuse the current mask in place instead of allocating another one per shared cache file and sample.
+fn first_touches(seen: &mut Vec<u8>, mask: &mut [u8]) -> bool {
+    seen.resize(seen.len().max(mask.len()), 0);
+    let mut any = false;
+    for (old, m) in seen.iter_mut().zip(mask) {
+        *m &= !*old;
+        *old |= *m;
+        any |= *m != 0;
+    }
+    any
+}
+
 /// As record, sampled every `step` s for `secs` s: each range with the time it was first seen
 pub fn record_seq(hot: &str, secs: f64, step: f64, files: &[String]) -> std::io::Result<()> {
+    record_seq_for(hot, secs, step, files, None)
+}
+
+pub(crate) fn record_seq_for(hot: &str, secs: f64, step: f64, files: &[String], boot: Option<&Instance>) -> std::io::Result<()> {
     let files = existing(files);
     let mut seen: HashMap<String, Vec<u8>> = HashMap::new();
-    // per path, in the order they first had pages: (step, pages first present then)
     let mut first: Vec<(String, Steps)> = vec![];
     let t0 = Instant::now();
     loop {
         let t = t0.elapsed().as_secs_f64();
-        for (p, mask) in used_pages(&files) {
-            let s = seen.entry(p.clone()).or_default();
-            let new: Vec<u8> = mask.iter().enumerate().map(|(i, c)| c & !s.get(i).unwrap_or(&0)).collect();
-            if !new.contains(&1) {
+        for (p, mut new) in used_pages_for(&files, boot) {
+            if !first_touches(seen.entry(p.clone()).or_default(), &mut new) {
                 continue;
             }
-            s.resize(s.len().max(mask.len()), 0);
-            s.iter_mut().zip(&mask).for_each(|(a, b)| *a |= b);
             match first.iter_mut().find(|f| f.0 == p) {
                 Some(f) => f.1.push(((t / step) as u64, new)),
                 None => first.push((p, vec![((t / step) as u64, new)])),
@@ -173,6 +220,9 @@ pub fn record_seq(hot: &str, secs: f64, step: f64, files: &[String]) -> std::io:
         })
         .collect();
     let total: u64 = out.iter().flat_map(|e| &e.ranges).map(|r| r[1] - r[0]).sum();
+    if boot.is_some() && total == 0 {
+        return Ok(());
+    }
     tracing::info!("{} files, {} MB by {secs:.0} s", out.len(), total >> 20);
     write_hot(hot, &out)
 }
@@ -185,14 +235,64 @@ fn open_entries(hot: &str) -> Option<Vec<(File, Entry)>> {
 
 /// `read`: the ranges read in first-touch order; the bytes read (None: no readable hot file)
 pub fn read_ordered(hot: &str) -> Option<u64> {
-    let files = open_entries(hot)?;
-    let mut work: Vec<(f64, usize, u64, u64)> = vec![];
-    for (i, (_, e)) in files.iter().enumerate() {
-        if e.timed.is_empty() {
-            work.extend(e.ranges.iter().map(|r| (0.0, i, r[0], r[1])));
-        } else {
-            work.extend(e.timed.iter().map(|r| (r.2, i, r.0, r.1)));
+    read_ranges(hot, |_, _| None)
+}
+
+/// The boot's early read (#407): as `read_ordered`, skipping ranges whose pages are already resident
+/// in the page cache via `mincore()`.
+pub(crate) fn warm_early(hot: &str) -> Option<u64> {
+    read_ranges(hot, resident_pages)
+}
+
+fn resident_pages(f: &File, size: u64) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let pg = page();
+    if size < 1 << 20 || size.div_ceil(pg) > 1 << 22 {
+        return None;
+    }
+    let m = f.metadata().ok()?;
+    // Linux (5.2+) answers mincore for a file the caller may not write with every page resident: only our own files.
+    // SAFETY: geteuid has no preconditions.
+    if !m.is_file() || m.len() != size || m.uid() != unsafe { libc::geteuid() } {
+        return None;
+    }
+    let mut pages = vec![0u8; size.div_ceil(pg) as usize];
+    // SAFETY: never access the file through this PROT_NONE mapping; mincore writes 1 byte per page.
+    unsafe {
+        let addr = libc::mmap(std::ptr::null_mut(), size as usize, libc::PROT_NONE, libc::MAP_PRIVATE, f.as_raw_fd(), 0);
+        if addr == libc::MAP_FAILED {
+            return None;
         }
+        let ok = libc::mincore(addr, size as usize, pages.as_mut_ptr()) == 0;
+        libc::munmap(addr, size as usize);
+        ok.then_some(pages)
+    }
+}
+
+fn read_ranges(hot: &str, resident: impl Fn(&File, u64) -> Option<Vec<u8>>) -> Option<u64> {
+    let files = open_entries(hot)?;
+    let pg = page();
+    let mut work: Vec<(f64, usize, u64, u64)> = vec![];
+    for (i, (f, e)) in files.iter().enumerate() {
+        let pages = resident(f, e.size);
+        let mut add = |a: u64, b: u64, t: f64| {
+            let span = (a / pg) as usize..b.div_ceil(pg) as usize;
+            if !pages.as_ref().and_then(|p| p.get(span)).is_some_and(|v| v.iter().all(|x| x & 1 != 0)) {
+                work.push((t, i, a, b));
+            }
+        };
+        if e.timed.is_empty() {
+            for &[a, b] in &e.ranges {
+                add(a, b, 0.0);
+            }
+        } else {
+            for &(a, b, t) in &e.timed {
+                add(a, b, t);
+            }
+        }
+    }
+    if work.is_empty() {
+        return Some(0);
     }
     work.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
     let (mut total, mut buf) = (0u64, vec![0u8; 1 << 20]);
@@ -226,6 +326,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_touches_handle_unmaps_remaps_and_new_pages() {
+        let mut seen = vec![];
+        for (mut mask, want) in [
+            (vec![1, 0, 1], vec![1, 0, 1]),
+            (vec![1], vec![0]),
+            (vec![], vec![]),
+            (vec![0, 1, 1, 1], vec![0, 1, 0, 1]),
+        ] {
+            assert_eq!(first_touches(&mut seen, &mut mask), want.contains(&1));
+            assert_eq!(mask, want);
+        }
+        assert_eq!(seen, [1, 1, 1, 1]);
+    }
+
+    #[test]
     fn ranges_merge_close_runs() {
         let pg = 4096;
         let mut m = vec![0u8; 64];
@@ -236,5 +351,51 @@ mod tests {
         // cut at the file's size; a run past it is dropped
         assert_eq!(ranges_of(&m, 41 * pg - 100, pg), vec![[0, 6 * pg], [40 * pg, 41 * pg - 100]]);
         assert_eq!(ranges_of(&m, 2 * pg, pg), vec![[0, 2 * pg]]);
+    }
+
+    #[test]
+    fn boot_prefetch_skips_only_fully_resident_ranges() {
+        let dir = std::env::temp_dir().join(format!("x86sim-warm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("image");
+        let hot = dir.join("hot");
+        let hot = hot.to_str().unwrap();
+        let pg = page();
+        let size = 2 * pg + 1;
+        std::fs::write(&path, vec![0; size as usize]).unwrap();
+        let mut e = Entry {
+            path: path.display().to_string(),
+            size,
+            ranges: vec![[0, pg], [pg, size]],
+            timed: vec![(pg, size, 0.0), (0, pg, 1.0)],
+        };
+        for _ in 0..2 {
+            write_hot(hot, std::slice::from_ref(&e)).unwrap();
+            assert_eq!(read_ordered(hot), Some(size));
+            assert_eq!(read_ranges(hot, |_, _| Some(vec![1, 1, 1])), Some(0));
+            assert_eq!(read_ranges(hot, |_, _| Some(vec![3, 1, 2])), Some(pg + 1));
+            assert_eq!(read_ranges(hot, |_, _| Some(vec![1])), Some(pg + 1));
+            assert_eq!(read_ranges(hot, |_, _| None), Some(size));
+            e.timed.clear();
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn resident_pages_only_for_own_files_at_their_size() {
+        let dir = std::env::temp_dir().join(format!("x86sim-resident-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let (big, small) = (dir.join("big"), dir.join("small"));
+        let size = (1 << 20) + 1;
+        std::fs::write(&big, vec![7u8; size as usize]).unwrap();
+        std::fs::write(&small, [7u8; 4096]).unwrap();
+        let f = File::open(&big).unwrap();
+        let pages = resident_pages(&f, size).unwrap();
+        assert_eq!(pages.len() as u64, size.div_ceil(page()));
+        assert_eq!(resident_pages(&f, size - 1), None);
+        assert_eq!(resident_pages(&File::open(&small).unwrap(), 4096), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

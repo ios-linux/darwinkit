@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use plist::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const REQUIRED: &str = "CFBundleIdentifier CFBundleExecutable CFBundleName CFBundleShortVersionString CFBundleVersion CFBundlePackageType \
@@ -97,6 +97,71 @@ fn rcodesign_out(rc: &Path, args: &[&str], f: &Path) -> Result<(bool, Vec<u8>, S
     Ok((o.status.success(), o.stdout, String::from_utf8_lossy(&o.stderr).into_owned()))
 }
 
+/// Pre-runs `rcodesign verify` concurrently across frameworks, app executable, and extensions
+/// (up to `min(len, nproc, 8)` workers) so validation output order stays identical while overlapping
+/// signature verification (#245).
+fn verify_executables_parallel(app: &Path, rc: &Path) -> Result<std::collections::HashMap<PathBuf, (bool, String)>> {
+    let mut targets: Vec<PathBuf> = vec![];
+    for fw in super::glob_dir(&app.join("Frameworks"), "", ".framework") {
+        let fi = dict(&fw.join("Info.plist")).unwrap_or_default();
+        if s(&fi, "CFBundlePackageType") == "FMWK" {
+            let fexe = fw.join(s(&fi, "CFBundleExecutable"));
+            if fexe.is_file() {
+                targets.push(fexe);
+            }
+        }
+    }
+    if app.join("embedded.mobileprovision").exists() {
+        if let Ok(info) = dict(&app.join("Info.plist")) {
+            let exe = app.join(s(&info, "CFBundleExecutable"));
+            if exe.is_file() {
+                targets.push(exe);
+            }
+        }
+    }
+    for appex in super::glob_dir(&app.join("PlugIns"), "", ".appex") {
+        if appex.join("embedded.mobileprovision").exists() {
+            if let Ok(a) = dict(&appex.join("Info.plist")) {
+                let exe = appex.join(s(&a, "CFBundleExecutable"));
+                if exe.is_file() {
+                    targets.push(exe);
+                }
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    targets.retain(|p| seen.insert(p.clone()));
+    let mut verified = std::collections::HashMap::with_capacity(targets.len());
+    if targets.len() <= 1 {
+        for t in targets {
+            let (ok, _, err) = rcodesign_out(rc, &["verify"], &t)?;
+            verified.insert(t, (ok, err));
+        }
+        return Ok(verified);
+    }
+    let workers = targets
+        .len()
+        .min(std::thread::available_parallelism().map_or(4, |n| n.get()))
+        .min(8);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out: std::sync::Mutex<Vec<Option<Result<(PathBuf, bool, String)>>>> = std::sync::Mutex::new((0..targets.len()).map(|_| None).collect());
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            sc.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(t) = targets.get(i) else { break };
+                let r = rcodesign_out(rc, &["verify"], t).map(|(ok, _, err)| (t.clone(), ok, err));
+                out.lock().unwrap()[i] = Some(r);
+            });
+        }
+    });
+    for entry in out.into_inner().unwrap().into_iter().flatten() {
+        let (path, ok, err) = entry?;
+        verified.insert(path, (ok, err));
+    }
+    Ok(verified)
+}
+
 /// What one bundle's signature is checked against: its profile's team, grants and certificates
 struct Signed<'a> {
     rc: &'a Path,
@@ -107,11 +172,18 @@ struct Signed<'a> {
     app_id: &'a str,
     /// "" for the app, "appex X.appex: " for an extension
     label: String,
+    verified: &'a std::collections::HashMap<PathBuf, (bool, String)>,
 }
 
 fn seals(c: &mut Checks, g: &Signed) -> Result<()> {
     let granted = g.prov.get("Entitlements").and_then(Value::as_dictionary).cloned().unwrap_or_default();
-    let (ok, _, err) = rcodesign_out(g.rc, &["verify"], g.exe)?;
+    let (ok, err) = match g.verified.get(g.exe) {
+        Some((ok, err)) => (*ok, err.clone()),
+        None => {
+            let (ok, _, err) = rcodesign_out(g.rc, &["verify"], g.exe)?;
+            (ok, err)
+        }
+    };
     let name = g.exe.file_name().unwrap().to_string_lossy();
     let tail: String = err.trim().chars().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect();
     c.check(ok, format!("{}rcodesign verify {name}{}", g.label, if ok { String::new() } else { format!(": {tail}") }));
@@ -217,6 +289,7 @@ fn app_store_profile(p: &plist::Dictionary) -> bool {
 }
 
 fn check_app(c: &mut Checks, app: &Path, rc: &Path) -> Result<()> {
+    let verified = verify_executables_parallel(app, rc)?;
     let nested: Vec<String> =
         super::glob_dir(&app.join("PlugIns"), "", ".appex").into_iter().filter(|a| a.join("Frameworks").exists()).map(|a| a.file_name().unwrap().to_string_lossy().into_owned()).collect();
     c.check(nested.is_empty(), format!("app extensions carry no Frameworks/ (ITMS-90206){}", if nested.is_empty() { String::new() } else { format!(": {}", nested.join(", ")) }));
@@ -225,7 +298,11 @@ fn check_app(c: &mut Checks, app: &Path, rc: &Path) -> Result<()> {
     for fw in super::glob_dir(&app.join("Frameworks"), "", ".framework") {
         let fi = dict(&fw.join("Info.plist")).unwrap_or_default();
         let fexe = fw.join(s(&fi, "CFBundleExecutable"));
-        let ok = s(&fi, "CFBundlePackageType") == "FMWK" && fexe.is_file() && rcodesign_out(rc, &["verify"], &fexe)?.0;
+        let sig_ok = match verified.get(&fexe) {
+            Some((ok, _)) => *ok,
+            None => fexe.is_file() && rcodesign_out(rc, &["verify"], &fexe)?.0,
+        };
+        let ok = s(&fi, "CFBundlePackageType") == "FMWK" && fexe.is_file() && sig_ok;
         c.check(ok, format!("framework {}: FMWK Info.plist, signed executable", fw.file_name().unwrap().to_string_lossy()));
     }
 
@@ -347,11 +424,11 @@ fn check_app(c: &mut Checks, app: &Path, rc: &Path) -> Result<()> {
         if s(&prov, "TeamName") == "omarchy-apple-dev TEST" {
             println!("note TEST identity: structure only; Apple rejects this signature");
         }
-        seals(c, &Signed { rc, root: app, exe: &exe, prov: &prov, team: &team, app_id: &app_id, label: String::new() })?;
+        seals(c, &Signed { rc, root: app, exe: &exe, prov: &prov, team: &team, app_id: &app_id, label: String::new(), verified: &verified })?;
     }
 
     for appex in super::glob_dir(&app.join("PlugIns"), "", ".appex") {
-        check_appex(c, &info, &appex, rc)?;
+        check_appex(c, &info, &appex, rc, &verified)?;
     }
     Ok(())
 }
@@ -375,7 +452,7 @@ fn rel_dirs(d: &Path) -> Vec<String> {
     out
 }
 
-fn check_appex(c: &mut Checks, info: &plist::Dictionary, appex: &Path, rc: &Path) -> Result<()> {
+fn check_appex(c: &mut Checks, info: &plist::Dictionary, appex: &Path, rc: &Path, verified: &std::collections::HashMap<PathBuf, (bool, String)>) -> Result<()> {
     let n = appex.file_name().unwrap().to_string_lossy().into_owned();
     let a = dict(&appex.join("Info.plist"))?;
     c.check(s(&a, "DTPlatformName") == "iphoneos" && a.get("DTXcode") == info.get("DTXcode"), format!("appex {n}: build-environment keys (ITMS-90507)"));
@@ -405,7 +482,7 @@ fn check_appex(c: &mut Checks, info: &plist::Dictionary, appex: &Path, rc: &Path
     c.check(app_store_profile(&prov), format!("appex {n}: App Store profile"));
     let ident = s(&a, "CFBundleIdentifier");
     c.check(app_id == format!("{team}.{ident}") || app_id == format!("{team}.*"), format!("appex {n}: profile app id {app_id} covers {}", show(a.get("CFBundleIdentifier"))));
-    seals(c, &Signed { rc, root: appex, exe: &exe, prov: &prov, team: &team, app_id: &app_id, label })
+    seals(c, &Signed { rc, root: appex, exe: &exe, prov: &prov, team: &team, app_id: &app_id, label, verified })
 }
 
 /// Validates IPA; the exit status: 0 when every check passed, else 1

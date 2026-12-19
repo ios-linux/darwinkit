@@ -10,13 +10,14 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include "fp16conv.h"
 
 namespace a64 {
 
 namespace {
 using V = Dynarmic::A64::Vector;
-inline float h2f(uint16_t h) { _Float16 f; memcpy(&f, &h, 2); return (float)f; }
-inline uint16_t f2h(float x) { _Float16 f = (_Float16)x; uint16_t h; memcpy(&h, &f, 2); return h; }
+using fp16conv::h2f;  // exact (integer arithmetic, fp16conv.h)
+using fp16conv::f2h;  // round to nearest even
 inline uint16_t lane(const V &v, int i) { return (uint16_t)(v[i / 4] >> (16 * (i % 4))); }
 inline void set_lane(V &v, int i, uint16_t h) {
     u64 &w = v[i / 4]; int s = 16 * (i % 4);
@@ -35,10 +36,9 @@ inline uint16_t qnan(uint16_t a, uint16_t b) {
 // without being one, so rounding binary64's (round-to-nearest) value once more in m gives the correctly rounded half.
 // (binary32 is enough for round-to-nearest only: its rounding before a directed one is visible.)
 inline uint16_t d2h(double x, int m) {
-    const _Float16 f = (_Float16)x;
-    uint16_t h; memcpy(&h, &f, 2);
+    const uint16_t h = fp16conv::d2h_rn(x);
     if (m == 0 || std::isnan(x)) return h;
-    const double back = (double)f;
+    const double back = (double)h2f(h);
     if (back == x) return h;
     const bool want_up = m == 1 || (m == 3 && x < 0);  // the result must not be below x (RP; RZ of a negative)
     if (want_up ? back > x : back < x) return h;       // round-to-nearest already went the right way
@@ -83,7 +83,7 @@ inline uint16_t fma_h(uint16_t d, uint16_t x, uint16_t y, int m) {
         if (pz && iszero_h(d) && ps == (d >> 15)) return ps ? 0x8000 : 0;
         return m == 2 ? 0x8000 : 0;
     }
-    if (m && std::isfinite(r) && (double)(_Float16)r == r) {
+    if (m && std::isfinite(r) && (double)h2f(fp16conv::d2h_rn(r)) == r) {
         const double b = r - p, e = (p - (r - b)) + (a - b);
         if (e != 0) r = std::nextafter(r, e > 0 ? INFINITY : -INFINITY);
     }

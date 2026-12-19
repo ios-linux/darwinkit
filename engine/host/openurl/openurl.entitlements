@@ -73,6 +73,8 @@
 	<true/>
 	<key>com.apple.accessibility.api</key>
 	<true/>
+	<key>com.apple.private.alarmkit.authorizationManager</key>
+	<true/>
 	<key>com.apple.private.security.delete.all</key>
 	<true/>
 </dict>

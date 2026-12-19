@@ -516,7 +516,7 @@ pub fn survive_status(from: &str, say: Say) {
 mod tests {
     use super::*;
 
-    const EXP: &str = "epoch=6,darwinTools=1.2.0-x86sim.1,oam=1.4.1";
+    const EXP: &str = "epoch=7,darwinTools=1.3.0,oam=1.5.0-x86sim.4";
     const STALE: &str = "epoch=3,darwinTools=1.0.0,oam=1.3.0";
 
     fn tmp(name: &str) -> PathBuf {

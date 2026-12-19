@@ -256,19 +256,16 @@ jobs:
           git config --global url."https://github.com/".insteadOf "ssh://git@github.com/" --add
           git submodule sync
           [ "$B_MTLVK" != true ] || git submodule update --init --depth 1 --jobs 8 external/metal2vulkan
-          [ "$B_ARM64JIT" != true ] || git submodule update --init --recursive --depth 1 --jobs 8 external/dynarmic
+          [ "$B_ARM64JIT" != true ] || build/submodules.sh --depth 1 --jobs 8 external/dynarmic
           if [ "$B_DARLING" = true ]; then
             # Darling's ICU keeps its data archive (icudt78l.dat.xz) in Git LFS: the checkout must run the LFS filter
             git lfs install
-            # Darling's 158 nested submodules name x86sim/* forks that are not public; every pinned commit is in
-            # darlinghq's public repositories (checked for all 158 when darwinkit was assembled) and the checkout is by
-            # the pinned SHA, so the tree is the same. The longest insteadOf wins, so these beat the generic ones above.
-            for from in https://github.com/x86sim/ git@github.com:x86sim/ ssh://git@github.com/x86sim/; do
-              git config --global --add url."https://github.com/darlinghq/".insteadOf "$from"
-            done
-            # five second-level forks have no darlinghq copy: their pinned commits are in the original projects
+            # All x86sim/* Darling forks referenced by x86sim/darling@a2d769f7fe are public; only five second-level
+            # third-party forks remain absent on x86sim/* and must fall back to their upstream repositories.
             while read -r fork origin; do
               git config --global --add url."https://github.com/$origin".insteadOf "https://github.com/x86sim/$fork"
+              git config --global --add url."https://github.com/$origin".insteadOf "git@github.com:x86sim/$fork"
+              git config --global --add url."https://github.com/$origin".insteadOf "ssh://git@github.com/x86sim/$fork"
             done <<'EOF'
           ctest-bvdberg.git bvdberg/ctest.git
           mruby.git mruby/mruby.git
@@ -277,7 +274,7 @@ jobs:
           linenoise.git antirez/linenoise.git
           EOF
             git submodule sync --recursive external/darling
-            git submodule update --init --recursive --depth 1 --jobs 8 external/darling
+            build/submodules.sh --depth 1 --jobs 8 external/darling   # without the nested ones nothing builds
           fi
           du -sh external/*
 

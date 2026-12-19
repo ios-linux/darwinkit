@@ -129,8 +129,12 @@ static id jsonable(id o, int depth) {
 		for (NSString *k in @[@"title", @"activityType", @"uuid", @"parentID", @"start", @"finish", @"attachments"])
 			d[k] = jsonable(kv(o, k), depth + 1);
 	} else if ([o isKindOfClass:NSClassFromString(@"XCTAttachment")] || [cls containsString:@"Attachment"]) {
-		for (NSString *k in @[@"name", @"uniformTypeIdentifier", @"lifetime", @"timestamp", @"userInfo", @"payload"])
-			d[k] = jsonable(kv(o, k), depth + 1);
+		// #414: avoid 6 KVC exceptions per pending XCTAttachmentFutureMetadata placeholder during UI tests.
+		BOOL pending = [cls isEqualToString:@"XCTAttachmentFutureMetadata"];
+		for (NSString *k in @[@"name", @"uniformTypeIdentifier", @"lifetime", @"timestamp", @"userInfo", @"payload"]) {
+			id value = pending && ![o respondsToSelector:NSSelectorFromString(k)] ? nil : kv(o, k);
+			d[k] = jsonable(value, depth + 1);
+		}
 	} else {
 		d[@"description"] = [o description] ?: @"";
 	}

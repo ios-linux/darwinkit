@@ -9,6 +9,8 @@ pub const CAP_BROKER_SURFACE_FD: u32 = 8;
 pub const CAP_BROKER_SURFACE_RESET: u32 = 16;
 pub const CAP_PUSH_READBACK: u32 = 32;
 pub const CAP_SHADER_WRITE_MASKS: u32 = 64;
+/// HELLO cap bit: server accepts C_TOUCH (60) resource-reachability closure commands.
+pub const CAP_TOUCH: u32 = 128;
 
 pub const HELLO: u32 = 1;
 pub const BUF_NEW: u32 = 2;
@@ -92,6 +94,9 @@ pub const C_RE_VIEWPORTS: u32 = 52;
 pub const C_RE_SCISSORS: u32 = 53;
 /// The last render encoder command: a new one takes the next number and moves this.
 pub const C_RE_LAST: u32 = C_RE_SCISSORS;
+/// {u32 count, u32 pad, u64 ids[count]}: buffers and textures the command buffer's shaders may reach
+/// without a command naming them (an argument buffer's, a used heap's).
+pub const C_TOUCH: u32 = 60;
 
 pub const MAX_COLOR: usize = 8;
 

@@ -31,8 +31,9 @@ const STALE_ACTIVITIES: [(&str, &[&str]); 1] = [("com.apple.searchd", &["com.app
 /// every iOS app capability on demand. X86SIM_EAGER=1, X86SIM_LAUNCH_EVENTS=1, or listing a job in X86SIM_EAGER_JOBS
 /// restores Apple's LaunchEvents as shipped.
 #[rustfmt::skip]
-const QUIET_LAUNCH_EVENTS: [&str; 41] = [
+const QUIET_LAUNCH_EVENTS: [&str; 42] = [
     "com.apple.mobileassetd", "com.apple.assetsubscriptiond", "com.apple.TextInput.kbd", "com.apple.fontservicesd",
+    "com.apple.iconservices.iconservicesagent",
     "com.apple.accessibility.axassetsd", "com.apple.assistantd", "com.apple.corespeechd", "com.apple.assistant_cdmd",
     "com.apple.sirittsd", "com.apple.siriinferenced", "com.apple.siriknowledged", "com.apple.siriactionsd",
     "com.apple.passd", "com.apple.financed", "com.apple.biomed", "com.apple.assetsd", "com.apple.medialibraryd",
@@ -1083,7 +1084,20 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     sim.put("X86SIM_A64_DEBUG_DIR", env.val("X86SIM_A64_DEBUG_DIR").map(String::from).unwrap_or_else(|| crate::rundir::run_dir().display().to_string()));
     // launchd jobs only see Bootstrap.Child: the JIT's flags and its scratch dir go through it
     for (k, v) in &env.0 {
-        if (k.starts_with("X86SIM_A64_") && k != "X86SIM_A64_EXE" && k != "X86SIM_A64_LOG") || ["SIMFB_HZ", "SIMFB_FILE_WRITE", "X86SIM_SCRATCH", "X86SIM_OSLOG", "X86SIM_OSLOG_DIR"].contains(&k.as_str()) {
+        if (k.starts_with("X86SIM_A64_") && k != "X86SIM_A64_EXE" && k != "X86SIM_A64_LOG")
+            || [
+                "SIMFB_HZ",
+                "SIMFB_FILE_WRITE",
+                "SIMFB_MAX_INFLIGHT",
+                "SIMFB_BEGIN_WAIT_MS",
+                "SIMFB_RING_IDLE_MS",
+                "DARLING_RPC_SPIN",
+                "X86SIM_SCRATCH",
+                "X86SIM_OSLOG",
+                "X86SIM_OSLOG_DIR",
+            ]
+            .contains(&k.as_str())
+        {
             sim.put(k, v.clone());
         }
     }

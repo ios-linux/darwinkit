@@ -89,8 +89,23 @@ pub fn setup(say: Say) -> Result<i32> {
         download(pins::get("sdkfree_toolset"), &tmp.0.join("t.tar.gz"), say)?;
         sh(Command::new("tar").arg("-xzf").arg(tmp.0.join("t.tar.gz")).arg("-C").arg(&tmp.0))?;
         std::fs::create_dir_all(h.join("toolset"))?;
-        for b in ["ld64.lld", "dsymutil"] {
-            install(&tmp.0.join("bin").join(b), &h.join("toolset").join(b), 0o755)?;
+        if tmp.0.join("bin/llvm").is_file() {
+            let llvm = h.join("toolset/llvm");
+            install(&tmp.0.join("bin/llvm"), &llvm, 0o755)?;
+            // #528: raise PT_GNU_STACK p_memsz to 8 MiB on static musl ELF64 tools so ThinLTO workers
+            // do not overflow musl's 128 KiB default thread stack.
+            raise_elf_gnu_stack(&llvm)?;
+            for b in ["ld64.lld", "dsymutil", "lipo", "llvm-objcopy"] {
+                let dst = h.join("toolset").join(b);
+                let _ = std::fs::remove_file(&dst);
+                std::os::unix::fs::symlink("llvm", &dst)?;
+            }
+        } else {
+            for b in ["ld64.lld", "dsymutil"] {
+                let dst = h.join("toolset").join(b);
+                install(&tmp.0.join("bin").join(b), &dst, 0o755)?;
+                raise_elf_gnu_stack(&dst)?;
+            }
         }
     }
     say("== 2. Objective-C runtime headers (public source, pinned commit)");
@@ -1002,6 +1017,60 @@ fn remove_block(text: &str, start: &str) -> Option<String> {
     None
 }
 
+/// Raises `PT_GNU_STACK` `p_memsz` to 8 MiB on static or musl-linked ELF64 LE executables (#528).
+/// Leaves non-ELF, glibc-linked, or already >= 8 MiB binaries untouched.
+fn raise_elf_gnu_stack(path: &Path) -> Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    const TARGET_STACK: u64 = 8 << 20;
+    const PT_INTERP: u32 = 3;
+    const PT_GNU_STACK: u32 = 0x6474_e551;
+
+    let data = std::fs::read(path)?;
+    if data.len() < 64 || &data[0..6] != b"\x7fELF\x02\x01" {
+        return Ok(());
+    }
+    let u16le = |o: usize| u16::from_le_bytes(data[o..o + 2].try_into().unwrap());
+    let u32le = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+    let u64le = |o: usize| u64::from_le_bytes(data[o..o + 8].try_into().unwrap());
+    let table = u64le(32) as usize;
+    let stride = u16le(54) as usize;
+    let count = u16le(56) as usize;
+    if table < 64 || table > data.len() || stride < 56 || count > (data.len() - table) / stride {
+        return Ok(());
+    }
+    let mut stack_off: Option<usize> = None;
+    for i in 0..count {
+        let h = table + i * stride;
+        match u32le(h) {
+            PT_INTERP => {
+                let start = u64le(h + 8) as usize;
+                let len = u64le(h + 32) as usize;
+                let Some(end) = start.checked_add(len).filter(|&e| e <= data.len()) else { return Ok(()) };
+                let bytes = &data[start..end];
+                if bytes.last() != Some(&0) {
+                    return Ok(());
+                }
+                let interp = std::str::from_utf8(bytes.split(|&b| b == 0).next().unwrap_or(&[])).unwrap_or("");
+                if !interp.rsplit('/').next().is_some_and(|n| n.starts_with("ld-musl-")) {
+                    return Ok(());
+                }
+            }
+            PT_GNU_STACK => {
+                if u64le(h + 40) < TARGET_STACK {
+                    stack_off = Some(h + 40);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(off) = stack_off {
+        let mut f = std::fs::OpenOptions::new().write(true).open(path)?;
+        f.seek(SeekFrom::Start(off as u64))?;
+        f.write_all(&TARGET_STACK.to_le_bytes())?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1018,6 +1087,49 @@ mod tests {
         assert_eq!(remove_block("a struct X { b { c } } d", "struct X").unwrap(), "a  d");
         assert!(remove_block("a", "b").is_none());
         assert!(remove_block("x { unclosed", "x").is_none());
+    }
+
+    #[test]
+    fn elf_gnu_stack_patch_only_musl_and_static() {
+        let t = tmp("elfstack");
+        let make = |interp: Option<&str>, mib: u64| -> Vec<u8> {
+            let n = if interp.is_some() { 2usize } else { 1 };
+            let mut b = vec![0u8; 64 + 56 * n];
+            b[0..6].copy_from_slice(b"\x7fELF\x02\x01");
+            b[32..40].copy_from_slice(&64u64.to_le_bytes());
+            b[54..56].copy_from_slice(&56u16.to_le_bytes());
+            b[56..58].copy_from_slice(&(n as u16).to_le_bytes());
+            b[64..68].copy_from_slice(&0x6474_e551u32.to_le_bytes());
+            b[104..112].copy_from_slice(&(mib << 20).to_le_bytes());
+            if let Some(s) = interp {
+                let off = b.len() as u64;
+                b.extend_from_slice(s.as_bytes());
+                b.push(0);
+                b[120..124].copy_from_slice(&3u32.to_le_bytes());
+                b[128..136].copy_from_slice(&off.to_le_bytes());
+                b[152..160].copy_from_slice(&((s.len() + 1) as u64).to_le_bytes());
+            }
+            b
+        };
+        let p = t.join("tool");
+        // static ELF with 0 stack -> patched to 8 MiB
+        std::fs::write(&p, make(None, 0)).unwrap();
+        raise_elf_gnu_stack(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), make(None, 8));
+        // musl ELF with 0 stack -> patched to 8 MiB
+        std::fs::write(&p, make(Some("/lib/ld-musl-x86_64.so.1"), 0)).unwrap();
+        raise_elf_gnu_stack(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), make(Some("/lib/ld-musl-x86_64.so.1"), 8));
+        // glibc ELF & already >= 8 MiB -> untouched
+        let glibc = make(Some("/lib64/ld-linux-x86-64.so.2"), 0);
+        std::fs::write(&p, &glibc).unwrap();
+        raise_elf_gnu_stack(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), glibc);
+        let big = make(None, 12);
+        std::fs::write(&p, &big).unwrap();
+        raise_elf_gnu_stack(&p).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), big);
+        std::fs::remove_dir_all(&t).unwrap();
     }
 
     // the fork's test_sdkfree_*: features.py, mk-core.py, mk-conc.py

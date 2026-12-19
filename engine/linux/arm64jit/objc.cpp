@@ -182,6 +182,7 @@ void h_objc_msgSend(GuestThread &t, u32) {
 }  // namespace
 
 static u64 g_bks_text, g_bks_hi;  // BackBoardServices' __TEXT in this runtime's cache (sim_service_patches)
+static u64 g_rb_text, g_rb_hi;    // RenderBox's __TEXT in this runtime's cache (sim_service_patches)
 static u64 g_objc_text_lo, g_objc_text_hi;  // libobjc's __TEXT (objc_cache_gc_guard)
 static u64 g_dyld_text_lo, g_dyld_text_hi;  // libdyld's __TEXT (for _tlv_get_addr probe dump)
 static std::vector<std::pair<std::string, u64>> g_arc_dump_syms;
@@ -202,6 +203,9 @@ static bool parse_arc_reg_suffix(const std::string &name, const char *prefix, in
 void native_objc_prepare(const std::string &cache_path) {
     cache_exports(cache_path, "/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices", nullptr,
                   &g_bks_text, &g_bks_hi);
+    // optional: a runtime whose cache has no RenderBox (tvOS, visionOS) runs unpatched, not killed
+    cache_exports(cache_path, "/System/Library/PrivateFrameworks/RenderBox.framework/RenderBox", nullptr,
+                  &g_rb_text, &g_rb_hi, /*optional=*/true);
     std::vector<u64> objc_addrs;
     auto objc_names = cache_exports(cache_path, "/usr/lib/libobjc.A.dylib", &objc_addrs, &g_objc_text_lo, &g_objc_text_hi);
     std::vector<u64> dyld_addrs;
@@ -803,14 +807,65 @@ static u64 find_ui_sensor_connect() {
         }
     return n == 1 ? hit : g_bks_text + kUISensorConnect;
 }
-void sim_service_patches(GuestThread &t) {
-    if (const char *e = getenv("X86SIM_A64_UISENSOR"); e && atoi(e) == 1) return;
-    if (!g_bks_text) {
-        logf("patch BKS UI sensor connect: BackBoardServices not in the cache; not patched");
+// x86sim#333/#335: raise RenderBox RB::ImageProvider::wait_for_phase() GPU timeout (2000 -> 30000 ms) so cold
+// Metal shader compilation doesn't make SwiftUI.ImageRenderer return blank [0,0,0,0]. X86SIM_A64_RB_TIMEOUT_MS=0 disables.
+static u64 find_rb_image_provider_gpu_timeout() {
+    if (!g_rb_text || g_rb_hi <= g_rb_text + 48) return 0;
+    u64 hit = 0;
+    int n = 0;
+    for (u64 a = g_rb_text + 36; a + 12 <= g_rb_hi; a += 4) {
+        const auto *w = (const uint32_t *)a;
+        if (w[0] != 0x52884808u || w[1] != 0x72a001e8u || w[2] != 0x9b0802e8u) continue;
+        const uint32_t adrp = w[-9], add = w[-8];
+        if ((adrp & 0x9f00001fu) != 0x90000009u || (add & 0xffc003ffu) != 0x91000129u) continue;
+        const int64_t imm21 = (int64_t)((((adrp >> 5) & 0x7ffffu) << 2) | ((adrp >> 29) & 3u));
+        const int64_t sext = (imm21 << 43) >> 43;
+        const u64 page = ((a - 36) & ~0xfffull) + ((u64)sext << 12);
+        const u64 gpu_va = page + ((add >> 10) & 0xfffu);
+        if ((gpu_va & 7u) != 0 || gpu_va < g_rb_text + 8 || gpu_va + 16 > g_rb_hi) continue;
+        const auto *tbl = (const uint64_t *)(gpu_va - 8);
+        if (tbl[0] != 250 || tbl[1] != 2000 || tbl[2] != 5000) continue;
+        hit = gpu_va;
+        n++;
+    }
+    return n == 1 ? hit : 0;
+}
+
+static void patch_rb_image_provider_timeout() {
+    u64 timeout_ms = 30000;
+    if (const char *e = getenv("X86SIM_A64_RB_TIMEOUT_MS")) {
+        long v = atol(e);
+        if (v <= 0) return;
+        timeout_ms = (u64)v;
+    }
+    u64 gpu_va = find_rb_image_provider_gpu_timeout();
+    if (!gpu_va) return;
+    u64 page = gpu_va & ~0xfffull;
+    u64 len = ((gpu_va + 16 + 0xfff) & ~0xfffull) - page;
+    std::lock_guard g(g_text_patch_mu);
+    if (mprotect((void *)page, len, PROT_READ | PROT_WRITE | PROT_EXEC)) {
+        logf("patch RenderBox ImageProvider timeout: mprotect %#lx failed", (unsigned long)page);
         return;
     }
-    // sub sp, sp, #0xb0 -> mov x0, #0
-    patch_return(t, find_ui_sensor_connect(), 0xd102c3ffu, 0xd2800000u, "BKS UI sensor connect -> nil");
+    auto *slot = (uint64_t *)gpu_va;
+    slot[0] = timeout_ms;
+    if (timeout_ms > slot[1]) slot[1] = timeout_ms;
+    mprotect((void *)page, len, PROT_READ | PROT_EXEC);
+    if (getenv("X86SIM_A64_STATS"))
+        logf("patch RenderBox ImageProvider GPU timeout 2000 -> %llu ms at %#lx",
+             (unsigned long long)timeout_ms, (unsigned long)gpu_va);
+}
+
+void sim_service_patches(GuestThread &t) {
+    if (const char *e = getenv("X86SIM_A64_UISENSOR"); !e || atoi(e) != 1) {
+        if (!g_bks_text) {
+            logf("patch BKS UI sensor connect: BackBoardServices not in the cache; not patched");
+        } else {
+            // sub sp, sp, #0xb0 -> mov x0, #0
+            patch_return(t, find_ui_sensor_connect(), 0xd102c3ffu, 0xd2800000u, "BKS UI sensor connect -> nil");
+        }
+    }
+    patch_rb_image_provider_timeout();
 }
 
 void native_objc_configure_jit(Dynarmic::A64::UserConfig &c) {
@@ -861,8 +916,7 @@ namespace {
 static bool exc_safe_read(u64 addr, void *buf, size_t n) {
     addr &= GuestThread::kTbi;
     if (addr < 0x10000ull || addr >= 0x800000000000ull) return false;
-    iovec l{buf, n}, r{(void *)addr, n};
-    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
+    return safe_read(addr, buf, n);
 }
 
 static void exc_read_cstr(u64 addr, char *out, size_t cap) {

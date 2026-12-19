@@ -402,6 +402,7 @@ struct Sub {
 pub struct Streamer {
     key: StreamKey,
     subs: Mutex<Vec<Sub>>,
+    sub_count: std::sync::atomic::AtomicUsize,
     want_key: AtomicBool,
     /// frames sent / encoded (for the status page)
     pub stats: Mutex<StreamStats>,
@@ -434,20 +435,32 @@ pub fn join(inst: &Instance, key: StreamKey, tx: SyncSender<Out>) -> (Arc<Stream
     let s = h
         .entry(key.clone())
         .or_insert_with(|| {
-            let s = Arc::new(Streamer { key: key.clone(), subs: Mutex::new(vec![]), want_key: AtomicBool::new(true), stats: Default::default() });
+            let s = Arc::new(Streamer {
+                key: key.clone(),
+                subs: Mutex::new(vec![]),
+                sub_count: std::sync::atomic::AtomicUsize::new(0),
+                want_key: AtomicBool::new(true),
+                stats: Default::default(),
+            });
             let (s2, inst2) = (s.clone(), inst.clone());
             std::thread::Builder::new().name(format!("stream-{}", key.phone)).spawn(move || s2.run(inst2)).ok();
             s
         })
         .clone();
-    s.subs.lock().unwrap().push(Sub { id, tx, waiting_key: true });
+    {
+        let mut subs = s.subs.lock().unwrap();
+        subs.push(Sub { id, tx, waiting_key: true });
+        s.sub_count.store(subs.len(), Ordering::Release);
+    }
     s.want_key.store(true, Ordering::Relaxed);
     (s, id)
 }
 
 impl Streamer {
     pub fn leave(&self, id: u64) {
-        self.subs.lock().unwrap().retain(|s| s.id != id);
+        let mut subs = self.subs.lock().unwrap();
+        subs.retain(|s| s.id != id);
+        self.sub_count.store(subs.len(), Ordering::Release);
     }
 
     /// A viewer asks for a key frame (its decoder lost its place)
@@ -477,6 +490,7 @@ impl Streamer {
                 Err(TrySendError::Disconnected(_)) => false,
             }
         });
+        self.sub_count.store(subs.len(), Ordering::Release);
         if lost {
             self.want_key.store(true, Ordering::Relaxed);
         }
@@ -502,10 +516,12 @@ impl Streamer {
         let t0 = Instant::now();
         let min_gap = Duration::from_micros(1_000_000 / self.key.fps.clamp(1, 120) as u64);
         loop {
-            // no viewer for a while: the stream ends (a new viewer starts a new one)
-            {
+            // Lock-free subscriber count check avoids acquiring hub()/subs/stats mutexes 10x/s while idle.
+            let n_fast = self.sub_count.load(Ordering::Acquire);
+            if n_fast == 0 {
                 let mut h = hub().lock().unwrap();
                 let n = self.subs.lock().unwrap().len();
+                self.sub_count.store(n, Ordering::Release);
                 self.stats.lock().unwrap().viewers = n;
                 if n == 0 {
                     let since = *empty_since.get_or_insert_with(Instant::now);
@@ -516,6 +532,8 @@ impl Streamer {
                 } else {
                     empty_since = None;
                 }
+            } else {
+                empty_since = None;
             }
             if last_check.elapsed() > Duration::from_millis(400) {
                 last_check = Instant::now();
@@ -622,7 +640,15 @@ impl Streamer {
                                 continue;
                             }
                             let key = matches!(ft, openh264::encoder::FrameType::IDR | openh264::encoder::FrameType::I);
-                            (w, h, packet(1 + kind_add, key, w, h, t_us, &bs.to_vec()), key)
+                            // Write header + Annex-B bitstream into one Vec directly (eliminating bs.to_vec() double-copy).
+                            let mut pkt = Vec::with_capacity(HDR_LEN + 65536);
+                            pkt.push(1 + kind_add);
+                            pkt.push(key as u8);
+                            pkt.extend_from_slice(&(w as u16).to_le_bytes());
+                            pkt.extend_from_slice(&(h as u16).to_le_bytes());
+                            pkt.extend_from_slice(&t_us.to_le_bytes());
+                            bs.write_vec(&mut pkt);
+                            (w, h, pkt, key)
                         }
                         Err(_) => {
                             enc = None;
@@ -639,6 +665,7 @@ impl Streamer {
             let len = pkt.len();
             self.broadcast(pkt, key);
             let mut st = self.stats.lock().unwrap();
+            st.viewers = self.sub_count.load(Ordering::Relaxed);
             st.frames += 1;
             st.bytes += len as u64;
             st.last_encode_ms = started.elapsed().as_secs_f64() * 1000.0;

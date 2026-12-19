@@ -15,6 +15,7 @@
 // libraries, then runs _dyld_sim_prepare() and main under the JIT on this (the main) thread. dyld_sim maps the
 // runtime's prebuilt shared cache itself (fixed at 0x1C0000000) through the SyscallHelpers table we hand it.
 #include "a64.h"
+#include "fastdispatch_trim.h"
 namespace Dynarmic::Backend { bool IsJitCodeAddress(unsigned long host_pc); }
 #include "macho.h"
 #include <cerrno>
@@ -162,19 +163,23 @@ static void map_commpage() {
     constexpr u64 kBase = 0xFFFFFC000ull;
     auto *p = (uint8_t *)mmap((void *)kBase, 0x4000, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
     if (p != (uint8_t *)kBase) { logf("warning: cannot map the arm64 commpage at %#lx", (unsigned long)kBase); return; }
-    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
-    if (ncpu > 255) ncpu = 255;
+    // libdispatch sizes its per-CPU magazines by _COMM_PAGE_LOGICAL_CPUS and indexes them by _os_cpu_number() (the
+    // host CPU id), so the max counts come from CONF, as darlingserver's hw.logicalcpu_max does. With ONLN, an LXC on
+    // CPUs 0-2,4,6,8-9,12 got 8 magazines and launchd_sim indexed magazine 12 at boot (SIGSEGV).
+    long ncpu = std::min(sysconf(_SC_NPROCESSORS_ONLN), 255L);
+    long nmax = std::min(std::max(ncpu, sysconf(_SC_NPROCESSORS_CONF)), 255L);
     memcpy(p, "commpage 64-bit", 16);
     u64 caps = 0x00000020 /* kCache64 */ | 0x100 /* kHasNeon */ | 0x400 /* kHasVfp */ | 0x2000 /* kHasFMA */ |
                0x01000000 /* kHasARMv8Crypto */ | 0x02000000 /* kHasARMv81Atomics */ | 0x04000000 /* kHasARMv8Crc32 */ |
-               ((u64)ncpu << 16);
+               ((u64)nmax << 16);
     memcpy(p + 0x10, &caps, 8);
     uint16_t ver = 3; memcpy(p + 0x1E, &ver, 2);
     uint32_t caps32 = (uint32_t)caps; memcpy(p + 0x20, &caps32, 4);
-    p[0x22] = (uint8_t)ncpu;
+    p[0x22] = (uint8_t)nmax;
     p[0x24] = 14; p[0x25] = 14;  // user page shift 32/64: 16K
     uint16_t line = 64; memcpy(p + 0x26, &line, 2);
-    p[0x34] = p[0x35] = p[0x36] = (uint8_t)ncpu;
+    p[0x34] = (uint8_t)ncpu;
+    p[0x35] = p[0x36] = (uint8_t)nmax;
     p[0x37] = 14;
     u64 mem = (u64)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE); memcpy(p + 0x38, &mem, 8);
     uint32_t family = 0x1b588bb3; memcpy(p + 0x80, &family, 4);  // CPUFAMILY_ARM_FIRESTORM_ICESTORM (M1)
@@ -435,6 +440,10 @@ static const char *dyld_version() {  // first called from guest code: g_dyld_mh 
     }();
     return v.empty() ? nullptr : v.c_str();
 }
+// atlas.cpp: the compact image info ("atlas") macOS's dyld publishes for a simulator process
+void atlas_set_paths(const std::string &root, const std::string &cache);
+void atlas_publish(u64 *infos, uint32_t count, u64 dyld_mh, const std::string &dyld_path);
+bool atlas_wanted(u64 n, const u64 *paths);
 u64 a64_all_image_infos() {
     u64 *src = g_all_image_infos;
     memcpy(g_dbg_infos, src, sizeof g_dbg_infos);
@@ -444,8 +453,7 @@ u64 a64_all_image_infos() {
     if (g_main_mh) { g_dbg_array[0] = g_main_mh; g_dbg_array[1] = (u64)g_main_path.c_str(); g_dbg_array[2] = 0; k = 1; }
     for (uint32_t i = 0; arr && i < n && k < 8192; i++) {
         u64 e[3];
-        iovec l{e, sizeof e}, r{(void *)(arr + 24 * i), sizeof e};
-        if (process_vm_readv(getpid(), &l, 1, &r, 1, 0) != (ssize_t)sizeof e) break;
+        if (!safe_read(arr + 24 * i, e, sizeof e)) break;
         if (e[0] == g_main_mh) continue;
         memcpy(&g_dbg_array[3 * k++], e, sizeof e);
     }
@@ -457,6 +465,7 @@ u64 a64_all_image_infos() {
     if (!p[6]) p[6] = (u64)dyld_version();  // dyldVersion
     if (!p[24]) p[24] = (u64)"/usr/lib/dyld";  // dyldPath
     p[13] = (u64)p;  // dyldAllImageInfosAddress: else lldb "relocates" dyld by the difference
+    atlas_publish(p, k, g_dyld_mh, g_dyld_path);  // compact_dyld_image_info: the atlas (atlas.cpp)
     return (u64)p;
 }
 u64 a64_main_header() { return g_main_mh; }
@@ -466,10 +475,7 @@ bool a64_is_guest_exec_header(u64 lo, u64 hi) {
 }
 // x86sim profile (prof.cpp): the loaded images (mach header, Darwin path), the main executable first
 void a64_image_list(std::vector<std::pair<u64, std::string>> &out) {
-    auto rd = [](u64 a, void *to, size_t n) {
-        iovec l{to, n}, r{(void *)a, n};
-        return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
-    };
+    auto rd = [](u64 a, void *to, size_t n) { return safe_read(a, to, n); };
     if (g_main_mh) out.push_back({g_main_mh, g_main_path});
     if (g_dyld_mh && !g_dyld_path.empty()) out.push_back({g_dyld_mh, g_dyld_path});
     const uint32_t n = (uint32_t)(g_all_image_infos[0] >> 32);
@@ -500,6 +506,12 @@ void a64_raw_image_entries(u64 &gen, u32 &count, u64 &arr_ptr, u64 &main_mh, u64
 // notifier (lldb's breakpoint) runs as dyld's notification(mode, count, dyld_image_info[]) would
 static void h_helper_image_list_changes(GuestThread &t, u32) {
     g_dyld_image_gen.fetch_add(1, std::memory_order_release);
+    // Publish compact image info ("atlas") into dyld_sim's struct once Dyld.framework is loaded.
+    if (atlas_wanted((uint32_t)t.x(1), (const u64 *)t.x(3))) {
+        const u64 *p = (const u64 *)a64_all_image_infos();
+        g_all_image_infos[39] = p[39];  // compact_dyld_image_info_size, _addr
+        g_all_image_infos[38] = p[38];
+    }
     if (!g_dbg_on.load(std::memory_order_relaxed) || !g_dbg_notifier || !dbg_bp_active(g_dbg_notifier)) return;
     const u64 n = (uint32_t)t.x(1);
     const u64 *mh = (const u64 *)t.x(2), *paths = (const u64 *)t.x(3);
@@ -663,8 +675,7 @@ static void native_backtrace(ucontext_t *ctx) {
     logf("  native #0 %#lx %s", (unsigned long)rip, m);
     for (int i = 1; i < 24 && fp && !(fp & 7); i++) {
         u64 frame[2];
-        struct iovec local{frame, sizeof frame}, remote{(void *)fp, sizeof frame};
-        if (syscall(SYS_process_vm_readv, getpid(), &local, 1, &remote, 1, 0) != (long)sizeof frame || !frame[1]) break;
+        if (!safe_read(fp, frame, sizeof frame) || !frame[1]) break;
         maps_line(frame[1], m, sizeof m);
         logf("  native #%d %#lx %s", i, (unsigned long)frame[1], m);
         if (frame[0] <= fp) break;
@@ -866,8 +877,7 @@ static void on_fault(int sig, siginfo_t *si, void *uc) {
                 if (i % 8 == 7 || i == 30) { logf("  %s", b); pos = 0; b[0] = 0; }
             }
             u32 w[48]{};
-            struct iovec lo{w, sizeof w}, re{reinterpret_cast<void*>(t->jit->GetPC() & ~3ull), sizeof w};
-            if (syscall(SYS_process_vm_readv, getpid(), &lo, 1, &re, 1, 0) == (ssize_t)sizeof w)
+            if (safe_read(t->jit->GetPC() & GuestThread::kTbi & ~3ull, w, sizeof w))
                 for (int i = 0; i < 48; i += 8)
                     logf("  code +%#x: %08x %08x %08x %08x %08x %08x %08x %08x", i * 4, w[i], w[i + 1], w[i + 2], w[i + 3], w[i + 4], w[i + 5], w[i + 6], w[i + 7]);
         }
@@ -1477,15 +1487,11 @@ static void fastdispatch_trim_locked(void *arg) {
 static void fastdispatch_trim() {
     static const bool on = !(getenv("X86SIM_A64_FDTRIM") && atoi(getenv("X86SIM_A64_FDTRIM")) == 0);
     if (!on) return;
-    // Scan /proc/self/maps outside the shared JIT emitter lock so file I/O never stalls active JIT threads.
+    // Scan /proc/self/maps (via PROCMAP_QUERY fast-path when cached) outside the shared JIT emitter lock.
+    static FastDispatchTrim table;
     std::vector<std::pair<u64, u64>> ranges;
-    if (FILE *f = fopen("/proc/self/maps", "r")) {
-        char l[512];
-        while (fgets(l, sizeof l, f)) {
-            unsigned long a, b;
-            if (!strstr(l, "[anon:a64:fastdispatch]") || sscanf(l, "%lx-%lx", &a, &b) != 2) continue;
-            ranges.emplace_back(a, b);
-        }
+    if (FILE *f = fopen("/proc/self/maps", "re")) {
+        table.find(f, ranges);
         fclose(f);
     }
     if (!ranges.empty()) with_shared_code_lock(fastdispatch_trim_locked, &ranges);
@@ -1805,6 +1811,7 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
         dyldapi_prepare(cache);  // native cached Mach-O segment/unwind/section lookup for libdyld.dylib (dyldapi.cpp)
         ax_euid_prepare(cache, exe);  // libAccessibility, fileproviderd, & X86SIM_SPAWN_UID (handlers.cpp)
         jitcache_prepare(cache, exe);
+        atlas_set_paths(root, cache);
         read_const_mappings(cache);
         load_cached_paths(cache, root);  // Perf 1: on-disk copies of cache images hidden from dyld_sim
     }

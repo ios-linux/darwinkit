@@ -1344,7 +1344,7 @@ pub fn drop_other_images(p: &Paths, keep: &str) {
     let Ok(rd) = std::fs::read_dir(&p.jc) else { return };
     for e in rd.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with(keep) || n.contains(".tmp.") || n.len() <= 40 || n.as_bytes()[32] != b'-' {
+        if n.starts_with(keep) || n.contains(".tmp.") || n.ends_with(".lock") || n.len() <= 40 || n.as_bytes()[32] != b'-' {
             continue;
         }
         if n.ends_with(".aot") || n.contains(".aot.") {

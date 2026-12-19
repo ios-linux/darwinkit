@@ -267,16 +267,25 @@ bool guest_sync_signal(GuestThread &t, int sig, int code, u64 addr, u64 pc, u64 
 
 extern "C" void a64_call_on_stack(void (*fn)(void *), void *arg, void *stack_top);  // callconv.S
 namespace {
-struct FaultCall { GuestThread *t; int sig; bool changed, switched; };
+struct FaultCall { GuestThread *t; int sig; bool changed, switched; unsigned long mask; };
+// rt_sigprocmask without glibc's filtering (its sigprocmask leaves its own internal signals alone)
+void raw_mask(int how, const unsigned long *set, unsigned long *old) { syscall(SYS_rt_sigprocmask, how, set, old, sizeof(unsigned long)); }
 void fault_call(void *p) {
     auto *f = (FaultCall *)p;
     // Off the Linux sigaltstack now (Darling's, which this SA_ONSTACK handler runs on): a signal during the guest's
     // handler (suspension, a timer) would build its frame over this handler's at the top of that stack. Off for the
     // handler; such a signal goes on the current stack instead.
+    // Every signal stays blocked across the stack+sigaltstack switches so a GC thread_suspend timer cannot land on
+    // the altstack while we are off it and overwrite this handler's frames (x86sim#231).
     stack_t old{}, off{};
     off.ss_flags = SS_DISABLE;
     const bool alt = f->switched && sigaltstack(nullptr, &old) == 0 && !(old.ss_flags & SS_DISABLE) && sigaltstack(&off, nullptr) == 0;
+    if (f->switched) raw_mask(SIG_SETMASK, &f->mask, nullptr);
     f->changed = deliver_one(*f->t, f->sig);
+    if (f->switched) {
+        const unsigned long all = ~0ul;
+        raw_mask(SIG_SETMASK, &all, nullptr);
+    }
     if (alt) { old.ss_flags = 0; sigaltstack(&old, nullptr); }
 }
 }  // namespace
@@ -295,9 +304,19 @@ int guest_fault_now(GuestThread &t, int sig, int code, u64 addr, u64 pc, uint32_
     // the guest's handler (and the native calls it makes) runs on the interrupted thread's stack below its red zone,
     // not on the 48 KB Linux sigaltstack this handler is on (when it is: else right here)
     const u64 irsp = (u64)uc->uc_mcontext.gregs[REG_RSP], here = (u64)__builtin_frame_address(0);
-    FaultCall f{&t, sig, false, !(here < irsp && irsp - here < (1u << 20))};
-    if (f.switched) a64_call_on_stack(fault_call, &f, (void *)((irsp - 256) & ~15ull));
-    else fault_call(&f);
+    if (!in_jit && t.in_thunk >= 0 && (u32)t.in_thunk < thunk_count()) {
+        logf("guest signal %d (code %d) at pc %#lx (native code of thunk %s) addr %#lx args %#lx %#lx %#lx %#lx %#lx "
+             "lr %#lx %s: the guest's handler runs", sig, code, (unsigned long)pc, g_thunks[t.in_thunk].name.c_str(),
+             (unsigned long)addr, (unsigned long)t.x(0), (unsigned long)t.x(1), (unsigned long)t.x(2),
+             (unsigned long)t.x(3), (unsigned long)t.x(4), (unsigned long)t.x(30), where(t.x(30)).c_str());
+    }
+    FaultCall f{&t, sig, false, !(here < irsp && irsp - here < (1u << 20)), 0};
+    if (f.switched) {
+        const unsigned long all = ~0ul;
+        raw_mask(SIG_SETMASK, &all, &f.mask);
+        a64_call_on_stack(fault_call, &f, (void *)((irsp - 256) & ~15ull));
+        raw_mask(SIG_SETMASK, &f.mask, nullptr);
+    } else fault_call(&f);
     // rare, and what a crash or a runtime's fault handling (NullReferenceException) went through: one line each
     logf("guest signal %d (code %d) at pc %#lx addr %#lx%s: handler %s%s", sig, code, (unsigned long)pc, (unsigned long)addr,
          in_jit ? "" : " (not translated code)", f.changed ? "changed the context, resuming at pc " : "returned, retrying",
@@ -310,8 +329,7 @@ int guest_fault_now(GuestThread &t, int sig, int code, u64 addr, u64 pc, uint32_
 // code keeps no host->guest map per instruction.
 namespace {
 bool read_insn(u64 pc, uint32_t *w) {
-    iovec l{w, 4}, r{(void *)pc, 4};
-    return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == 4;
+    return safe_read(pc & GuestThread::kTbi, w, 4);
 }
 int64_t sext(u64 v, int bits) { return (int64_t)(v << (64 - bits)) >> (64 - bits); }
 // effective address, size, 1 read / 2 write / 3 either; false: not a (faulting) memory access

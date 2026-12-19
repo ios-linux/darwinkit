@@ -13,6 +13,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+/// The GPU a boot asks for: `MTLVK_DEVICE_ID` when explicitly given, else the phone's own setting
+/// (`BootSettings::gpu`); `None` for auto (#669).
+pub fn device_id(given: &str, setting: &str) -> Option<String> {
+    Some(given)
+        .filter(|v| !v.is_empty())
+        .or(Some(setting).filter(|v| !matches!(*v, "" | "auto")))
+        .map(str::to_string)
+}
+
 /// The helper's key for a GPU choice: MTLVK_DEVICE_ID (the launcher's per-device GPU setting, BootSettings::gpu: auto,
 /// cpu, or a GPU's "<deviceUUID>,<vendor>:<device>"; linux/mtlvk/src/gpus.rs), else MTLVK_DEVICE=<n> (the n-th, in the
 /// Vulkan loader's order). auto: plain mtlvk.sock. A phone switched to another GPU never reuses (or stops) the helper
@@ -37,19 +46,28 @@ pub fn live(base: &Path) -> Option<u32> {
     proc::pidfile(&with(base, "pid")).filter(|p| proc::is(*p, "mtlvk") && with(base, "sock").exists())
 }
 
-/// How many phones render through `sock`, besides the one in `own_prefix` (its darlingserver, and its boots)
+/// How many phones render through `sock`, besides the one in `own_prefix` (deduplicated by resolved prefix).
 pub fn users(sock: &Path, own_prefix: Option<&Path>) -> usize {
     let mine = |pre: &str| own_prefix.is_some_and(|o| Path::new(pre) == o);
-    Proc::all()
-        .filter(|p| match p.comm().as_str() {
+    let me = std::process::id();
+    let prefixes: std::collections::HashSet<PathBuf> = Proc::all()
+        .filter_map(|p| match p.comm().as_str() {
             "darlingserver" => {
-                let argv = p.argv();
-                !argv.get(1).is_some_and(|pre| mine(pre)) && p.var("X86SIM_MTLVK_SOCKET").is_some_and(|v| proc::same_path(Path::new(&v), sock))
+                let pre = p.argv().get(1)?.clone();
+                p.var("X86SIM_MTLVK_SOCKET")
+                    .is_some_and(|v| proc::same_path(Path::new(&v), sock))
+                    .then_some(pre)
             }
-            super::COMM => !p.var("A64_DPREFIX").is_some_and(|pre| mine(&pre)) && p.var("A64_MTLVK_SOCKET").is_some_and(|v| proc::same_path(Path::new(&v), sock)),
-            _ => false,
+            super::COMM if p.0 != me => p
+                .var("A64_MTLVK_SOCKET")
+                .is_some_and(|v| proc::same_path(Path::new(&v), sock))
+                .then(|| p.var("A64_DPREFIX").unwrap_or_else(|| format!("boot {}", p.0))),
+            _ => None,
         })
-        .count()
+        .filter(|pre| !mine(pre))
+        .map(|pre| proc::realpath(Path::new(&pre)))
+        .collect();
+    prefixes.len()
 }
 
 /// Ends the helper of `base` unless another phone uses it; its files go. `own_prefix`: the phone being stopped or
@@ -86,20 +104,67 @@ pub fn stop_all(state: &Path, own_prefix: Option<&Path>) {
     }
 }
 
-/// Starts a helper on `base`.sock (log appended or new), not as this process's child: a stop that ends an earlier
-/// boot's children must not take a helper other phones started sharing. Waits up to 5 s for its socket (exiting
-/// immediately if the spawned process dies on startup).
+/// Phone-specific variables stripped from a shared `mtlvk` helper's environment so stopping or
+/// probing the phone that spawned `mtlvk` does not misattribute the shared helper (#316/#293).
+const PHONE_VARS: &[&str] = &[
+    "A64_DEVICE",
+    "X86SIM_DEVICE",
+    "X86SIM_STATE",
+    "DPREFIX",
+    "X86SIM_DPREFIX",
+    "A64_DPREFIX",
+    "__mldr_sockpath",
+    "SIMULATOR_UDID",
+];
+
+/// Max wait for `mtlvk` to bind its socket (30s covers cold Mesa Dozen/D3D12 startup on WSL2;
+/// exits immediately if the spawned helper dies or fails to start).
+const START_WAIT: Duration = Duration::from_secs(30);
+
+fn scope_unit_name(base: &Path) -> String {
+    let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "mtlvk".into());
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() % 1_000_000).unwrap_or(0);
+    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    format!("x86sim-{name}-{}-{ms}", std::process::id())
+}
+
+/// Starts a helper on `base`.sock in its own `x86sim.slice` systemd scope when available (so shared
+/// GPU memory is never billed against a single phone's `MemoryMax`, #316), falling back to direct
+/// spawn if systemd refuses the scope. Preserves fast-fail `kill(0)` + `seen_mtlvk` liveness probe.
 pub fn start(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool) -> Option<u32> {
+    let shared: Vec<_> = env.iter().filter(|(k, _)| !PHONE_VARS.contains(&k.as_str())).cloned().collect();
+    let in_scope = crate::sim::user_systemd();
+    spawn_once(bin, base, &shared, append_log, in_scope)
+        .or_else(|| if in_scope { spawn_once(bin, base, &shared, true, false) } else { None })
+}
+
+fn spawn_once(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool, in_scope: bool) -> Option<u32> {
     let sock = with(base, "sock");
     let _ = std::fs::remove_file(&sock);
     let log = std::fs::OpenOptions::new().create(true).write(true).append(append_log).truncate(!append_log).open(with(base, "log")).ok()?;
-    let mut cmd = Command::new(bin);
+    let mut cmd = if in_scope {
+        let mut c = Command::new("systemd-run");
+        c.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={}", scope_unit_name(base)), "--slice=x86sim.slice", "--"]).arg(bin);
+        c
+    } else {
+        Command::new(bin)
+    };
     cmd.arg(&sock).env_clear().envs(env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null()).stdout(log.try_clone().ok()?).stderr(log);
+    if in_scope {
+        for k in ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+            if !env.iter().any(|(e, _)| e == k) {
+                if let Some(v) = std::env::var_os(k) {
+                    cmd.env(k, v);
+                }
+            }
+        }
+    }
     let pid = proc::spawn_detached(&mut cmd, true, false).ok()?;
     let _ = std::fs::write(with(base, "pid"), format!("{pid}\n"));
     let p = proc::Proc(pid);
     let mut seen_mtlvk = false;
-    for _ in 0..500 {
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < START_WAIT {
         if sock.exists() {
             return Some(pid);
         }
@@ -121,6 +186,18 @@ pub fn start(bin: &Path, base: &Path, env: &[(String, String)], append_log: bool
         std::thread::sleep(Duration::from_millis(10));
     }
     sock.exists().then_some(pid)
+}
+
+/// Blocking exclusive flock on `base.lock` so concurrent boots serialize helper start checks (#316).
+pub fn lock(base: &Path) -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let f = std::fs::OpenOptions::new().create(true).write(true).open(with(base, "lock")).ok()?;
+    // SAFETY: f is a valid open file descriptor; LOCK_EX is blocking advisory flock.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+        Some(f)
+    } else {
+        None
+    }
 }
 
 fn try_lock_base(base: &Path) -> Option<std::fs::File> {

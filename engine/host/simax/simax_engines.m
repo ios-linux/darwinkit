@@ -98,7 +98,7 @@ void simax_engines_screen_reader(void) {
 		const char* path = _dyld_get_image_name(i);
 		NSString* eng = nil;
 		if (path && strstr(path, "/Flutter.framework/Flutter")) eng = @"flutter";
-		else if (path && strstr(path, "/UnityFramework.framework/UnityFramework")) eng = @"unity";
+		// #658: do not spoof VoiceOver in UnityFramework (native plugins then turn taps into focus moves; simax_unity uses IL2CPP).
 		else if (mh == unreal) eng = @"unreal";
 		else if (mh == godot) eng = @"godot";
 		if (!eng || mh->magic != MH_MAGIC_64) continue;

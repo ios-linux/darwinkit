@@ -173,9 +173,15 @@ impl Build {
         let rd = path::join(&self.toolchain, "usr/lib/swift");
         add(&["-target", &self.triple(s), "-sdk", &self.sdkroot, "-resource-dir", &rd, "-module-name", &s.get("SWIFT_MODULE_NAME")]);
         add(&["-module-cache-path", &s.get("MODULE_CACHE_DIR"), "-Xfrontend", "-enable-cross-import-overlays", "-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "XCTest"]);
+        // #225: preserve SWIFT_VERSION 4.2 (pods like flutter_tts rely on 4.2 APIs that break under 4).
         let ver = s.get("SWIFT_VERSION");
-        let major = ver.split('.').next().filter(|m| matches!(*m, "4" | "5" | "6")).unwrap_or("5");
-        add(&["-swift-version", major]);
+        let trimmed = ver.trim();
+        let sv = if trimmed == "4.2" || trimmed.starts_with("4.2.") {
+            "4.2"
+        } else {
+            trimmed.split('.').next().filter(|m| matches!(*m, "4" | "5" | "6")).unwrap_or("5")
+        };
+        add(&["-swift-version", sv]);
         let opt = Some(s.get("SWIFT_OPTIMIZATION_LEVEL")).filter(|o| !o.is_empty()).unwrap_or_else(|| if debug(&self.cfg) { "-Onone" } else { "-O" }.into());
         add(&[&opt]);
         if opt == "-Onone" && s.yes("GCC_GENERATE_DEBUGGING_SYMBOLS", true) {

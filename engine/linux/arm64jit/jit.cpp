@@ -9,6 +9,7 @@
 #include "a64.h"
 #include <atomic>
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <unordered_map>
 #include <map>
@@ -17,6 +18,7 @@
 #include <cstring>
 #include <csignal>
 #include <pthread.h>
+#include <sys/ioctl.h>
 #include <sys/uio.h>
 #include <malloc.h>
 #include <sched.h>
@@ -170,8 +172,7 @@ void gsample_start(GuestThread *t) {
         g_non_darling_thread = true;
         auto rd = [](u64 a) -> u64 {
             u64 v = 0;
-            struct iovec lo{&v, 8}, re{reinterpret_cast<void *>(a), 8};
-            return syscall(SYS_process_vm_readv, getpid(), &lo, 1, &re, 1, 0) == 8 ? v : 0;
+            return safe_read(a, &v, 8) ? v : 0;
         };
         std::map<std::vector<u64>, u32> counts;
         std::map<u64, u32> incl;
@@ -300,10 +301,9 @@ static void gbt_forget(GuestThread *t) {
     std::lock_guard l(g_gbt_mu);
     g_gbt_threads.erase(std::remove_if(g_gbt_threads.begin(), g_gbt_threads.end(), [t](const GbtEnt &e) { return e.t == t; }), g_gbt_threads.end());
 }
-// guest memory that may be unmapped: pread of /proc/self/mem (process_vm_readv with the namespace pid failed here)
+// guest memory that may be unmapped: fork-safe safe_read (process_vm_readv + /proc/self/mem fallback)
 static bool gbt_rd(u64 a, void *buf, size_t n) {
-    static int fd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-    return fd >= 0 && pread(fd, buf, n, (off_t)(a & GuestThread::kTbi)) == (ssize_t)n;
+    return safe_read(a & GuestThread::kTbi, buf, n);
 }
 static std::string gbt_procline(const std::string &proc, const char *what) {
     std::string r;
@@ -683,30 +683,303 @@ std::optional<uint32_t> blwatch_read_code(u64 a) {
 // to unmapped memory (a NULL or freed function pointer) gives no word, and dynarmic's block raises NoExecuteFault
 // there (ExceptionRaised: SIGSEGV for the guest) instead of the translator faulting in libarm64jit (fatal).
 }  // namespace
+// Fork-safe, async-signal-safe process-local memory read/write helper.
+// Uses typed process_vm_readv/writev (all 6 args in registers; never variadic syscall(), where
+// passing 32-bit `0` as the 7th arg on stack leaves garbage in upper 32 bits of flags -> EINVAL).
+// Inside a PID namespace or after setuid/caps drop where process_vm_readv returns ESRCH/EPERM/ENOSYS,
+// latches per-PID fallback to /proc/self/mem with VMA permission verification (PROCMAP_QUERY on
+// Linux >= 6.11, /proc/self/maps scan on older kernels). Never caches /proc FDs across calls because
+// guest daemons (launchd_sim, etc.) close all inherited FDs at startup.
+namespace {
+struct ProcmapQueryAbi {
+    uint64_t size, query_flags, query_addr, vma_start, vma_end, vma_flags, vma_page_size, vma_offset, inode;
+    uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
+    uint64_t vma_name_addr, build_id_addr;
+};
+static_assert(sizeof(ProcmapQueryAbi) == 104);
+constexpr unsigned long kJitProcmapQuery = 0xc0686611ul;
+
+std::atomic<pid_t> g_vm_readv_blocked_pid{0};
+std::atomic<bool> g_procmap_unsupported{false};
+
+int open_cloexec(const char *path, int flags) {
+    int fd;
+    do { fd = open(path, flags | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
+    return fd;
+}
+
+// Returns +1 if [addr, addr+len) is fully covered by VMAs (writing intersected r/w/x flags to
+// `flags_out`), 0 if any gap exists, -1 if PROCMAP_QUERY is unavailable on this kernel.
+int procmap_vma_flags(u64 addr, size_t len, uint64_t &flags_out) {
+    if (g_procmap_unsupported.load(std::memory_order_relaxed)) return -1;
+    const int mfd = open_cloexec("/proc/self/maps", O_RDONLY);
+    if (mfd < 0) return -1;
+    u64 cur = addr;
+    const u64 end = addr + len;
+    uint64_t perms = ~0ull;
+    int rc = 1;
+    while (cur < end) {
+        ProcmapQueryAbi q{};
+        q.size = sizeof q;
+        q.query_addr = cur;
+        int r;
+        do { r = ioctl(mfd, kJitProcmapQuery, &q); } while (r < 0 && errno == EINTR);
+        if (r != 0) {
+            if (errno == ENOENT) { rc = 0; break; }
+            if (errno == ENOTTY || errno == EINVAL || errno == ENOSYS || errno == EOPNOTSUPP)
+                g_procmap_unsupported.store(true, std::memory_order_relaxed);
+            rc = -1;
+            break;
+        }
+        if (cur < q.vma_start || q.vma_end <= cur) { rc = 0; break; }
+        perms &= q.vma_flags;
+        cur = q.vma_end;
+    }
+    close(mfd);
+    if (rc == 1) flags_out = perms;
+    return rc;
+}
+
+// Async-signal-safe, fork-safe /proc/self/maps fallback for kernels < 6.11 without PROCMAP_QUERY
+// (e.g. Ubuntu 24.04 kernel 6.8, WSL2 6.6): verifies that [addr, addr+len) is completely covered
+// by contiguous VMAs and outputs the intersection of their r/w/x bits (0x01=r, 0x02=w, 0x04=x).
+bool maps_range_perms(u64 addr, size_t len, uint8_t &perms_out) {
+    const int fd = open_cloexec("/proc/self/maps", O_RDONLY);
+    if (fd < 0) return false;
+    u64 cur = addr;
+    const u64 end = addr + len;
+    uint8_t perms = 0x07;
+    char buf[4096];
+    char line[512];
+    size_t lpos = 0;
+    auto parse_hex = [](const char *&p, const char *e, u64 &out) -> bool {
+        u64 v = 0;
+        const char *start = p;
+        while (p < e) {
+            char c = *p;
+            u64 d;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = 10 + (c - 'a');
+            else if (c >= 'A' && c <= 'F') d = 10 + (c - 'A');
+            else break;
+            v = (v << 4) | d;
+            ++p;
+        }
+        out = v;
+        return p > start;
+    };
+    bool done = false;
+    for (;;) {
+        const ssize_t r = read(fd, buf, sizeof buf);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        for (ssize_t i = 0; i < r && !done; ++i) {
+            const char c = buf[i];
+            if (c == '\n') {
+                if (lpos > 0) {
+                    const char *p = line, *e = line + lpos;
+                    u64 lo = 0, hi = 0;
+                    if (parse_hex(p, e, lo) && p < e && *p == '-' && (++p, parse_hex(p, e, hi)) &&
+                        p + 4 < e && *p == ' ') {
+                        const uint8_t vma_p = static_cast<uint8_t>((p[1] == 'r' ? 0x01 : 0) |
+                                                                   (p[2] == 'w' ? 0x02 : 0) |
+                                                                   (p[3] == 'x' ? 0x04 : 0));
+                        if (lo > cur) {
+                            done = true;  // gap before cur
+                        } else if (hi > cur) {
+                            perms &= vma_p;
+                            if (hi >= end) {
+                                cur = end;
+                                done = true;
+                            } else {
+                                cur = hi;
+                            }
+                        }
+                    }
+                }
+                lpos = 0;
+            } else if (lpos < sizeof line) {
+                line[lpos++] = c;
+            }
+        }
+        if (done) break;
+    }
+    close(fd);
+    if (cur < end) return false;
+    perms_out = perms;
+    return true;
+}
+
+bool query_range_perms(u64 addr, size_t len, uint8_t &perms_out) {
+    uint64_t vma_flags = 0;
+    const int pm = procmap_vma_flags(addr, len, vma_flags);
+    if (pm == 0) return false;
+    if (pm == 1) {
+        perms_out = static_cast<uint8_t>(vma_flags & 0x07);
+        return true;
+    }
+    return maps_range_perms(addr, len, perms_out);
+}
+
+bool pread_proc_mem(u64 addr, void *buf, size_t n) {
+    const int fd = open_cloexec("/proc/self/mem", O_RDONLY);
+    if (fd < 0) return false;
+    size_t done = 0;
+    int saved_err = 0;
+    while (done < n) {
+        const ssize_t r = pread(fd, static_cast<char *>(buf) + done, n - done,
+                                static_cast<off_t>(addr + done));
+        if (r > 0) {
+            done += static_cast<size_t>(r);
+            continue;
+        }
+        if (r < 0 && errno == EINTR) continue;
+        saved_err = (r < 0) ? errno : EFAULT;
+        break;
+    }
+    close(fd);
+    if (done != n) {
+        errno = saved_err ? saved_err : EFAULT;
+        return false;
+    }
+    return true;
+}
+
+bool pwrite_proc_mem(u64 addr, const void *buf, size_t n) {
+    const int fd = open_cloexec("/proc/self/mem", O_RDWR);
+    if (fd < 0) return false;
+    size_t done = 0;
+    int saved_err = 0;
+    while (done < n) {
+        const ssize_t r = pwrite(fd, static_cast<const char *>(buf) + done, n - done,
+                                 static_cast<off_t>(addr + done));
+        if (r > 0) {
+            done += static_cast<size_t>(r);
+            continue;
+        }
+        if (r < 0 && errno == EINTR) continue;
+        saved_err = (r < 0) ? errno : EFAULT;
+        break;
+    }
+    close(fd);
+    if (done != n) {
+        errno = saved_err ? saved_err : EFAULT;
+        return false;
+    }
+    return true;
+}
+}  // namespace
+
+bool safe_read(u64 addr, void *buf, size_t n) {
+    if (!n) return true;
+    if (!addr || n > static_cast<size_t>(std::numeric_limits<off_t>::max()) ||
+        addr > static_cast<u64>(std::numeric_limits<off_t>::max()) - n) {
+        errno = EFAULT;
+        return false;
+    }
+    const pid_t pid = static_cast<pid_t>(syscall(SYS_getpid));
+    if (__builtin_expect(g_vm_readv_blocked_pid.load(std::memory_order_relaxed) != pid, 1)) {
+        iovec l{buf, n}, r{reinterpret_cast<void *>(addr), n};
+        const ssize_t k = process_vm_readv(pid, &l, 1, &r, 1, 0);
+        if (k == static_cast<ssize_t>(n)) return true;
+        if (k >= 0) {
+            errno = EFAULT;
+            return false;
+        }
+        if (errno != ESRCH && errno != EPERM && errno != ENOSYS) return false;
+        g_vm_readv_blocked_pid.store(pid, std::memory_order_relaxed);
+    }
+    // /proc/self/mem pread bypasses PROT_NONE via FOLL_FORCE; require verified readable VMA first.
+    uint8_t perms = 0;
+    if (!query_range_perms(addr, n, perms) || !(perms & /*PROCMAP_QUERY_VMA_READABLE=*/0x01)) {
+        errno = EFAULT;
+        return false;
+    }
+    return pread_proc_mem(addr, buf, n);
+}
+
+bool safe_write(u64 addr, const void *buf, size_t n) {
+    if (!n) return true;
+    if (!addr || n > static_cast<size_t>(std::numeric_limits<off_t>::max()) ||
+        addr > static_cast<u64>(std::numeric_limits<off_t>::max()) - n) {
+        errno = EFAULT;
+        return false;
+    }
+    const pid_t pid = static_cast<pid_t>(syscall(SYS_getpid));
+    if (__builtin_expect(g_vm_readv_blocked_pid.load(std::memory_order_relaxed) != pid, 1)) {
+        iovec l{const_cast<void *>(buf), n}, r{reinterpret_cast<void *>(addr), n};
+        const ssize_t k = process_vm_writev(pid, &l, 1, &r, 1, 0);
+        if (k == static_cast<ssize_t>(n)) return true;
+        if (k >= 0) {
+            errno = EFAULT;
+            return false;
+        }
+        if (errno != ESRCH && errno != EPERM && errno != ENOSYS) return false;
+        g_vm_readv_blocked_pid.store(pid, std::memory_order_relaxed);
+    }
+    // /proc/self/mem pwrite bypasses PROT_READ/PROT_NONE via FOLL_FORCE; require verified writable VMA first.
+    uint8_t perms = 0;
+    if (!query_range_perms(addr, n, perms) || !(perms & /*PROCMAP_QUERY_VMA_WRITABLE=*/0x02)) {
+        errno = EFAULT;
+        return false;
+    }
+    return pwrite_proc_mem(addr, buf, n);
+}
+
 // Mapped but not readable (an execute-only page: a protection key, see host.cpp on_fault) is read directly, as before.
 static std::atomic<u64> g_code_unmap_gen{1};
 void guest_code_invalidate_unmap() { g_code_unmap_gen.fetch_add(1, std::memory_order_release); }
-static thread_local u64 t_code_page __attribute__((tls_model("initial-exec"))) = ~0ull;
+static constexpr size_t kCodePageCacheSize = 8;  // power of 2: avoids thrashing on cross-page blocks
+static thread_local u64 t_code_pages[kCodePageCacheSize] __attribute__((tls_model("initial-exec"))) = {
+    ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
 static thread_local u64 t_code_gen __attribute__((tls_model("initial-exec"))) = 0;
 static bool code_unmapped(u64 a) {
     unsigned char v;
     return mincore(reinterpret_cast<void *>(a & GuestThread::kTbi & ~0xfffull), 1, &v) != 0 && errno == ENOMEM;
 }
 std::optional<uint32_t> guest_code_word(u64 a) {
-    const u64 p = (a & GuestThread::kTbi) >> 12;
+    const u64 ua = a & GuestThread::kTbi;
+    const u64 p = ua >> 12;
     const u64 gen = g_code_unmap_gen.load(std::memory_order_acquire);
-    if (__builtin_expect(p != t_code_page || gen != t_code_gen, 0)) {
-        uint32_t w;
-        iovec l{&w, 4}, r{reinterpret_cast<void *>(a & GuestThread::kTbi), 4};
-        if (process_vm_readv(getpid(), &l, 1, &r, 1, 0) != 4) {
-            if (code_unmapped(a)) return std::nullopt;
-            return GuestThread::rd<uint32_t>(a);
-        }
-        t_code_page = p;
+    if (__builtin_expect(gen != t_code_gen, 0)) {
+        for (size_t i = 0; i < kCodePageCacheSize; i++) t_code_pages[i] = ~0ull;
         t_code_gen = gen;
+    }
+    const bool single_page = (ua & 0xfffull) <= 0xffcull;
+    if (__builtin_expect(!single_page || t_code_pages[p & (kCodePageCacheSize - 1)] != p, 0)) {
+        if (!ua) return std::nullopt;
+        uint32_t w = 0;
+        const pid_t pid = static_cast<pid_t>(syscall(SYS_getpid));
+        bool blocked = g_vm_readv_blocked_pid.load(std::memory_order_relaxed) == pid;
+        if (!blocked) {
+            iovec l{&w, 4}, r{reinterpret_cast<void *>(ua), 4};
+            const ssize_t k = process_vm_readv(pid, &l, 1, &r, 1, 0);
+            if (k == 4) {
+                if (single_page) t_code_pages[p & (kCodePageCacheSize - 1)] = p;
+                return w;
+            }
+            if (k < 0 && (errno == ESRCH || errno == EPERM || errno == ENOSYS)) {
+                g_vm_readv_blocked_pid.store(pid, std::memory_order_relaxed);
+                blocked = true;
+            } else {
+                if (code_unmapped(ua)) return std::nullopt;
+                if (!single_page && code_unmapped(ua + 3)) return std::nullopt;
+                return GuestThread::rd<uint32_t>(ua);
+            }
+        }
+        // PID-namespace / non-dumpable fallback: verify covering VMA(s) have R or X, then read via /proc/self/mem.
+        uint8_t perms = 0;
+        if (!query_range_perms(ua, 4, perms) || !(perms & /*R|X=*/0x05)) return std::nullopt;
+        if (!pread_proc_mem(ua, &w, 4)) return std::nullopt;
+        if (single_page && (perms & /*R=*/0x01)) {
+            t_code_pages[p & (kCodePageCacheSize - 1)] = p;
+        }
         return w;
     }
-    return GuestThread::rd<uint32_t>(a);
+    return GuestThread::rd<uint32_t>(ua);
 }
 namespace {
 
@@ -745,8 +1018,7 @@ struct Forward final : Dynarmic::A64::UserCallbacks {
         constexpr u64 lo = 0x180000000ull, hi = 0x300000000ull;  // jitcache.cpp kCacheLo / kCacheHi
         if (a < lo || a + 8 > hi || (a & 7)) return std::nullopt;
         u64 v = 0;
-        iovec l{&v, 8}, r{(void *)a, 8};
-        if (process_vm_readv(getpid(), &l, 1, &r, 1, 0) != 8) return std::nullopt;
+        if (!safe_read(a, &v, 8)) return std::nullopt;
         if (v < lo || v >= hi) return std::nullopt;
         return v;
     }
@@ -1250,6 +1522,7 @@ void GuestThread::CallSVC(uint32_t swi) {
     if (swi == kSwiftConfSvc) { swiftconf_step(*this); return; }
     if (swi == kSwiftConfVerifySvc) { swiftconf_verify(*this); return; }
     if (swi == kDyldScanSvcA || swi == kDyldScanSvcB) { dyld_scan_step(*this, swi == kDyldScanSvcB); return; }
+    if (swi == kDyldFindSvc) { dyld_find_step(*this); return; }
     if (swi == kSwiftTypeSvc) { swifttype_step(*this); return; }
     if (swi == kAstcSvc) { astc_step(*this); return; }
     if (swi == kLzfseSvcA || swi == kLzfseSvcB) { lzfse_step(*this, swi == kLzfseSvcB); return; }
@@ -1296,10 +1569,7 @@ void GuestThread::CallSVC(uint32_t swi) {
     }
     if (swi == kAgOutSetSvc || swi == kAgOutGetSvc) {
         static const u64 want = strtoull(getenv("X86SIM_A64_AGOUT"), nullptr, 16);
-        auto rdv = [](u64 a, void *buf, size_t n) {
-            iovec l{buf, n}, r{(void *)a, n};
-            return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
-        };
+        auto rdv = [](u64 a, void *buf, size_t n) { return safe_read(a, buf, n); };
         u64 key = 0, top = ~0ull, st = 0, w[14] = {};
         rdv(kAgKeyVar, &key, 8);
         if (key < kGuestTsdSlots) st = tsd[key] & ~1ull;
@@ -1390,14 +1660,13 @@ void GuestThread::CallSVC(uint32_t swi) {
             // the string through process_vm_readv: a pointer-looking value that isn't a mapped string (a call whose
             // name matched but takes no path) faults there with EFAULT, not here (it killed the traced process)
             auto str = [](u64 p, char (&b)[201]) {
-                struct iovec l = {b, 200}, r = {(void *)p, 200};
-                ssize_t n = syscall(SYS_process_vm_readv, getpid(), &l, 1, &r, 1, 0);
-                if (n <= 0) {   // the 200 bytes may cross into an unmapped page: the bytes up to it
-                    r.iov_len = l.iov_len = 0x1000 - (p & 0xfff) < 200 ? 0x1000 - (p & 0xfff) : 200;
-                    n = syscall(SYS_process_vm_readv, getpid(), &l, 1, &r, 1, 0);
+                size_t len = 200;
+                if (!safe_read(p, b, len)) {
+                    len = 0x1000 - (p & 0xfff) < 200 ? 0x1000 - (p & 0xfff) : 200;
+                    if (!safe_read(p, b, len)) { b[0] = 0; return false; }
                 }
-                b[n > 0 ? n : 0] = 0;
-                return n > 0;
+                b[len] = 0;
+                return len > 0;
             };
             char sb[201];
             if (at_form && uptr(x(1)) && str(x(1), sb))
@@ -1628,8 +1897,7 @@ void guest_backtrace(GuestThread &t) {
     // x86Sim: deep enough to reach main (x86sim test names a crash's frame as Xcode does: the main executable's)
     for (int k = 0; k < 128 && fp > 0x10000 && !(fp & 7); k++) {
         u64 frame[2]{};
-        struct iovec lo{frame, sizeof frame}, re{reinterpret_cast<void *>(fp & GuestThread::kTbi), sizeof frame};
-        if (syscall(SYS_process_vm_readv, getpid(), &lo, 1, &re, 1, 0) != (ssize_t)sizeof frame) break;
+        if (!safe_read(fp & GuestThread::kTbi, frame, sizeof frame)) break;
         const u64 next = frame[0], ret = frame[1];
         logf("  #%d %#lx %s", k, (unsigned long)ret, fmt_where(ret).c_str());
         if (next <= fp) break;

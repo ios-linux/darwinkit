@@ -131,17 +131,16 @@ static pthread_mutex_t g_send_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Atomic uint64_t g_seq = 1;
 static _Atomic uint64_t g_next_id = 1;
 
-typedef struct pending { uint64_t seq; void* data; uint32_t size; int done; struct pending* next; } pending;
+typedef struct pending { uint64_t seq; void* data; uint32_t size; int done; pthread_cond_t cond; struct pending* next; } pending;
 static pending* g_pending;
 static pthread_mutex_t g_plock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t g_pcond = PTHREAD_COND_INITIALIZER;
 
 static uint64_t vk_new_id(void) { return atomic_fetch_add(&g_next_id, 1); }
 
 typedef struct {
 	int fd;
 	size_t pos, len;
-	unsigned char buf[4096];
+	unsigned char buf[65536];
 } vk_rbuf;
 
 static int rbuf_read_all(vk_rbuf* rb, void* dst, size_t n) {
@@ -249,15 +248,17 @@ static void vk_send(uint32_t op, const void* payload, uint32_t size) { vk_send_s
 
 // Sends a request and waits for its reply. Returns the reply payload (malloc'd; caller frees) or NULL.
 static void* vk_call_fd(uint32_t op, const void* payload, uint32_t size, int fd, uint32_t* out_size) {
-	pending p = { atomic_fetch_add(&g_seq, 1), NULL, 0, 0, NULL };
+	pending p = { atomic_fetch_add(&g_seq, 1), NULL, 0, 0, PTHREAD_COND_INITIALIZER, NULL };
+	pthread_cond_init(&p.cond, NULL);
 	pthread_mutex_lock(&g_plock);
 	p.next = g_pending; g_pending = &p;
 	pthread_mutex_unlock(&g_plock);
 	vk_send_seq(op, p.seq, payload, size, fd);
 	pthread_mutex_lock(&g_plock);
-	while (!p.done && g_sock >= 0) pthread_cond_wait(&g_pcond, &g_plock);
+	while (!p.done && g_sock >= 0) pthread_cond_wait(&p.cond, &g_plock);
 	for (pending** pp = &g_pending; *pp; pp = &(*pp)->next) if (*pp == &p) { *pp = p.next; break; }
 	pthread_mutex_unlock(&g_plock);
+	pthread_cond_destroy(&p.cond);
 	if (out_size) *out_size = p.size;
 	return p.data;
 }
@@ -327,8 +328,13 @@ static void* vk_reader(void* arg) {
 		if (h.size && rbuf_read_all(&rb, data, h.size) < 0) { free(data); break; }
 		if (h.op & VKMTL_REPLY) {
 			pthread_mutex_lock(&g_plock);
-			for (pending* p = g_pending; p; p = p->next) if (p->seq == h.seq) { p->data = data; p->size = h.size; p->done = 1; data = NULL; break; }
-			pthread_cond_broadcast(&g_pcond);
+			for (pending* p = g_pending; p; p = p->next) {
+				if (p->seq == h.seq) {
+					p->data = data; p->size = h.size; p->done = 1; data = NULL;
+					pthread_cond_signal(&p->cond);
+					break;
+				}
+			}
 			pthread_mutex_unlock(&g_plock);
 			free(data);
 		} else if (h.op == VKMTL_EV_CB_DONE && h.size >= 32) {
@@ -351,7 +357,7 @@ static void* vk_reader(void* arg) {
 	if (!g_direct_mode && !getenv("X86SIM_VKMTL_KEEP_ON_LOSS")) dispatch_async(dispatch_get_main_queue(), ^{ exit(2); });
 	pthread_mutex_lock(&g_plock);
 	g_sock = -1;
-	pthread_cond_broadcast(&g_pcond);
+	for (pending* p = g_pending; p; p = p->next) pthread_cond_signal(&p->cond);
 	pthread_mutex_unlock(&g_plock);
 	vk_wake_all_inflight();
 	return NULL;
@@ -1268,6 +1274,7 @@ typedef NS_ENUM(int, VKCBState) { VKCBRecording, VKCBCommitted, VKCBDone };
 	NSUInteger _protectionOptions;
 }
 - (void)vkSend;
+- (void)vkCountSurfaces;
 - (void)addCommand:(uint32_t)kind data:(const void*)d size:(uint32_t)n;
 - (void)addCommand:(uint32_t)kind prefix:(const void*)p size:(uint32_t)pn body:(const void*)d length:(size_t)n;
 - (void)appendCommands:(const void*)d size:(size_t)n count:(uint32_t)count;
@@ -2373,6 +2380,9 @@ static _Atomic uint32_t* vk_pending(void) {
 	if (!g_inflight) g_inflight = [[NSMutableDictionary alloc] init];
 	g_inflight[@(_vkid)] = self;
 	pthread_mutex_unlock(&g_inflight_lock);
+	// #309/#343: count IOSurfaces at commit time (before scheduled handlers and enqueue wait) so a
+	// concurrent CPU reader's IOSurfaceLock cannot observe the surface before GPU work is tracked.
+	[self vkCountSurfaces];
 	// x86Sim: scheduled handlers run before the command buffer goes to mtlvk. Run after it, a fast completion (on the
 	// completion queue) could call the completed handlers first: MTLSimImplementation then sent the client "completed"
 	// (message 101, the client drops the command buffer's ref) before "scheduled" (100), and the client crashed looking
@@ -2562,8 +2572,9 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 	}
 }
 
-// to mtlvk (the queue's _olock held: in enqueue order)
-- (void)vkSend {
+// implicit IOSurface sync: counts once for each IOSurface under a texture this command buffer uses,
+// until finishWithStatus (called at commit: everything is encoded, #309/#343).
+- (void)vkCountSurfaces {
 	_Atomic uint32_t* pend = vk_pending();
 	if (pend) for (id o in _keep) {
 		if (![o isKindOfClass:[VKMTLTexture class]]) continue;
@@ -2588,6 +2599,9 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 		_surfs[_nsurfs++] = sid;
 		atomic_fetch_add(&pend[sid % IOSURF_PENDING_N], 1);
 	}
+}
+// to mtlvk (the queue's _olock held: in enqueue order)
+- (void)vkSend {
 	vk_prepare_copied_sync(self);
 	struct { uint64_t queue, cb; uint32_t count, pad; } prefix = { _queue->_vkid, _vkid, _count, 0 };
 	_Static_assert(sizeof(prefix) == 24, "CB_COMMIT prefix wire size");

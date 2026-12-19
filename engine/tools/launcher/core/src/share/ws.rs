@@ -123,22 +123,38 @@ fn read_full(s: &mut impl Read, mut b: &mut [u8]) -> std::io::Result<()> {
 }
 
 pub fn write(s: &mut impl Write, op: u8, payload: &[u8]) -> std::io::Result<()> {
-    // Coalesce the RFC 6455 header and payload into a single write_all call so TCP never splits
-    // the 2-10 byte header from the body (avoiding Nagle + Delayed-ACK ~40 ms stalls).
+    // Write the 2-10 byte RFC 6455 header + payload via `write_vectored` (zero heap alloc / zero
+    // payload copy while keeping header + body coalesced into a single TCP write).
+    use std::io::IoSlice;
     let n = payload.len();
-    let mut frame = Vec::with_capacity(10 + n);
-    frame.push(0x80 | op);
-    if n < 126 {
-        frame.push(n as u8);
+    let mut hdr = [0u8; 10];
+    hdr[0] = 0x80 | op;
+    let hlen = if n < 126 {
+        hdr[1] = n as u8;
+        2
     } else if n < 65536 {
-        frame.push(126);
-        frame.extend_from_slice(&(n as u16).to_be_bytes());
+        hdr[1] = 126;
+        hdr[2..4].copy_from_slice(&(n as u16).to_be_bytes());
+        4
     } else {
-        frame.push(127);
-        frame.extend_from_slice(&(n as u64).to_be_bytes());
+        hdr[1] = 127;
+        hdr[2..10].copy_from_slice(&(n as u64).to_be_bytes());
+        10
+    };
+    if payload.is_empty() {
+        return s.write_all(&hdr[..hlen]);
     }
-    frame.extend_from_slice(payload);
-    s.write_all(&frame)
+    let mut slices = [IoSlice::new(&hdr[..hlen]), IoSlice::new(payload)];
+    let mut pending = &mut slices[..];
+    while !pending.is_empty() {
+        match s.write_vectored(pending) {
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(w) => IoSlice::advance_slices(&mut pending, w),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

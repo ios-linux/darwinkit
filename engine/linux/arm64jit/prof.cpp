@@ -59,8 +59,7 @@ u64 now_ns() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (u64)ts.
 
 u64 rd64(u64 a) {
     u64 v = 0;
-    iovec lo{&v, 8}, re{reinterpret_cast<void *>(a), 8};
-    return syscall(SYS_process_vm_readv, getpid(), &lo, 1, &re, 1, 0) == 8 ? v : 0;
+    return safe_read(a, &v, 8) ? v : 0;
 }
 
 // the guest's state of one thread, as one "S" line's tail (registry lock held)
