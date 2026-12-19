@@ -344,13 +344,19 @@ fn build_for(dir: &Path, defines: &[String], sim: bool, install: bool, say: Say)
         simulator: sim,
     };
     settings::info_plist(&ios, &ios.join("Runner/Info.plist"), &stage.join("icon.plist"), &bundle.join("Info.plist"), &keys)?;
-    // the rest of the Copy Bundle Resources phase, at its project path (an X.lproj kept): storyboards are compiled
-    // above, asset catalogs by actool
+    // #226: Copy Bundle Resources land flat at the bundle root (preserving only an `*.lproj` parent
+    // directory), matching Xcode and avoiding `Runner.app/Runner/` directory collisions with the binary.
     for rel in resources.iter().filter(|r| !r.ends_with(".storyboard") && !r.ends_with(".xcassets")) {
         let src = ios.join(rel);
         if src.is_file() {
-            std::fs::create_dir_all(bundle.join(rel).parent().unwrap())?;
-            std::fs::copy(&src, bundle.join(rel))?;
+            let rel_path = Path::new(rel);
+            let file_name = rel_path.file_name().unwrap();
+            let dst = match rel_path.parent().and_then(|p| p.file_name()).filter(|d| d.to_string_lossy().ends_with(".lproj")) {
+                Some(lproj) => bundle.join(lproj).join(file_name),
+                None => bundle.join(file_name),
+            };
+            std::fs::create_dir_all(dst.parent().unwrap())?;
+            std::fs::copy(&src, &dst)?;
         }
     }
     // the launch screen Info.plist names must be one of them, or the app launches to a black screen

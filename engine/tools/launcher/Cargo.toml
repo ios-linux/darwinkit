@@ -10,3 +10,6 @@ license = "GPL-3.0-or-later"
 [profile.release]
 opt-level = 3
 debug = false
+lto = "thin"
+codegen-units = 1
+strip = true

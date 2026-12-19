@@ -1,4 +1,11 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 package struct TemporaryDirectory: ~Copyable {
     private static let debugTmp = ProcessInfo.processInfo.environment["XTL_DEBUG_TMP"] != nil
@@ -98,8 +105,11 @@ private struct TemporaryDirectoryRoot {
     }
 
     private static func claimDirectory(in url: URL) throws -> URL {
-        // create a lockfile + tmpdir. while we hold the lock, other instaces of
+        // create a lockfile + tmpdir. while we hold the lock, other instances of
         // xtool will not delete the directory during their prune step.
+        //
+        // the lock must be close-on-exec (#533): otherwise child processes inherit it,
+        // and any that outlive us keep the directory locked forever.
 
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
 
@@ -112,10 +122,10 @@ private struct TemporaryDirectoryRoot {
             let fd = try FileDescriptor.open(
                 FilePath(lockFile.path),
                 .writeOnly,
-                options: [.create, .exclusiveLock],
+                options: [.create, .exclusiveLock, .closeOnExec],
                 permissions: [.ownerReadWrite, .groupRead, .otherRead],
             )
-            #else
+            #elseif os(Windows)
             let fd = try FileDescriptor.open(
                 FilePath(lockFile.path),
                 .writeOnly,
@@ -123,8 +133,27 @@ private struct TemporaryDirectoryRoot {
                 permissions: [.ownerReadWrite, .groupRead, .otherRead],
             )
             guard try fd.tryLock(mode: .exclusive) else {
+                try? fd.close()
+                continue
+            }
+            #else
+            let fd = try FileDescriptor.open(
+                FilePath(lockFile.path),
+                .writeOnly,
+                options: [.create, .closeOnExec],
+                permissions: [.ownerReadWrite, .groupRead, .otherRead],
+            )
+            guard try fd.tryLock(mode: .exclusive) else {
                 // someone else raced us and claimed the right to prune between when we created the file and
                 // when we tried to lock it
+                try? fd.close()
+                continue
+            }
+            #endif
+            #if !os(Windows)
+            guard isLinked(fd, at: lockFile.path) else {
+                // a pruner removed the lock file between open and lock, so our lock protects nothing
+                try? fd.close()
                 continue
             }
             #endif
@@ -133,6 +162,16 @@ private struct TemporaryDirectoryRoot {
         }
         throw Errors.tmpdirClaimFailed(url)
     }
+
+    #if !os(Windows)
+    /// Whether `fd` refers to the file currently at `path`.
+    private static func isLinked(_ fd: FileDescriptor, at path: String) -> Bool {
+        var opened = stat()
+        var linked = stat()
+        guard fstat(fd.rawValue, &opened) == 0, stat(path, &linked) == 0 else { return false }
+        return opened.st_dev == linked.st_dev && opened.st_ino == linked.st_ino
+    }
+    #endif
 
     private static func pruneOrphans(in url: URL) {
         guard let children = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
@@ -145,8 +184,19 @@ private struct TemporaryDirectoryRoot {
                     try? FileManager.default.removeItem(at: lock)
                     continue
                 }
-                guard basename.hasPrefix("pid-") && basename.hasSuffix(".lock") else { continue }
+                guard basename.hasPrefix("pid-") else { continue }
+                guard basename.hasSuffix(".lock") else {
+                    // a directory without a lock is unowned
+                    if !FileManager.default.fileExists(atPath: lock.path + ".lock") {
+                        try? FileManager.default.removeItem(at: lock)
+                    }
+                    continue
+                }
+                #if os(Windows)
                 let lockFD = try FileDescriptor.open(FilePath(lock.path), .readWrite)
+                #else
+                let lockFD = try FileDescriptor.open(FilePath(lock.path), .readWrite, options: .closeOnExec)
+                #endif
                 defer { try? lockFD.close() }
                 if try lockFD.tryLock(mode: .exclusive) {
                     // we must remove the directory first. if we instead removed the lock first,

@@ -252,13 +252,28 @@ pub fn import_rootfs(archive: &Path, install_dir: &Path) -> Result<()> {
             .spawn()
             .with_context(|| format!("spawning {} --import {}", wsl.display(), distro))?;
 
-        let mut stdin = child.stdin.take().context("missing stdin pipe for wsl --import")?;
-        let file = std::fs::File::open(archive)
-            .with_context(|| format!("opening {}", archive.display()))?;
-        let mut decoder = zstd::stream::read::Decoder::new(file)
+        let mut stdin = std::io::BufWriter::with_capacity(
+            1 << 20,
+            child.stdin.take().context("missing stdin pipe for wsl --import")?,
+        );
+        let file = std::io::BufReader::with_capacity(
+            1 << 20,
+            std::fs::File::open(archive)
+                .with_context(|| format!("opening {}", archive.display()))?,
+        );
+        let mut decoder = zstd::stream::read::Decoder::with_buffer(file)
             .with_context(|| format!("initializing zstd decoder for {}", archive.display()))?;
-        let copy_res = std::io::copy(&mut decoder, &mut stdin);
-        let _ = stdin.flush();
+        let mut buf = vec![0u8; 1 << 20];
+        let copy_res: std::io::Result<()> = (|| {
+            loop {
+                let n = std::io::Read::read(&mut decoder, &mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                stdin.write_all(&buf[..n])?;
+            }
+            stdin.flush()
+        })();
         drop(stdin);
 
         let status = child.wait()?;
@@ -524,6 +539,8 @@ const PROBE_LIVE_HOST_GPU_BRIDGE_SH: &str = concat!(
 /// Single-invocation POSIX shell readiness probe during cold host-GPU bridge startup.
 /// Parameters: `$1` = socket path, `$2` = gpu metadata file.
 const PROBE_READY_HOST_GPU_BRIDGE_SH: &str = "test -S \"$1\" && test -s \"$2\"";
+const WAIT_READY_HOST_GPU_BRIDGE_SH: &str =
+    "i=0; while [ \"$i\" -lt 300 ]; do if test -S \"$1\" && test -s \"$2\"; then exit 0; fi; sleep 0.05; i=$((i+1)); done; exit 1";
 
 /// Ensures the detached Windows-owned `mtlvk.exe wsl-serve` hardware GPU daemon is running and
 /// listening at `HOST_GPU_GUEST_SOCK` inside `darwinkit-runtime`.
@@ -611,28 +628,25 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
         return None;
     }
 
-    // Poll socket + gpu metadata in a single `-e /bin/sh -c` call up to 15s (handles cold Optimus dGPU wake).
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while Instant::now() < deadline {
-        if let Ok((0, _, _)) = run_wsl_capture(
-            &[
-                "-d",
-                distro,
-                "-u",
-                "darwinkit",
-                "-e",
-                "/bin/sh",
-                "-c",
-                PROBE_READY_HOST_GPU_BRIDGE_SH,
-                "_",
-                HOST_GPU_GUEST_SOCK,
-                &gpu_file,
-            ],
-            Duration::from_secs(5),
-        ) {
-            return Some(HOST_GPU_GUEST_SOCK.to_string());
-        }
-        std::thread::sleep(Duration::from_millis(50));
+    // Wait for socket + gpu metadata inside a single `wsl.exe` invocation (eliminates up to 300
+    // Windows process spawns every 50 ms during cold Optimus dGPU wake).
+    if let Ok((0, _, _)) = run_wsl_capture(
+        &[
+            "-d",
+            distro,
+            "-u",
+            "darwinkit",
+            "-e",
+            "/bin/sh",
+            "-c",
+            WAIT_READY_HOST_GPU_BRIDGE_SH,
+            "_",
+            HOST_GPU_GUEST_SOCK,
+            &gpu_file,
+        ],
+        Duration::from_secs(18),
+    ) {
+        return Some(HOST_GPU_GUEST_SOCK.to_string());
     }
     None
 }

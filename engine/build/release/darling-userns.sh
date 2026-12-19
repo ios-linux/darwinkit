@@ -22,34 +22,30 @@ holder() {
 # outlives app versions with the same Darling build (the updater installs new ones, AppRun keeps the newest two): its
 # link went on naming the version that started it, and once that one was removed every boot failed ("nsenter: failed
 # to execute /opt/x86sim/darling/bin/darling"). Same build id, same tree.
+# Phones started at the same time run this concurrently (#376): serialize relink + holder creation
+# under flock, replace the symlink atomically via rename, and close fd 9 before exec nsenter.
 mkdir -p "$O/x86sim"
-ln -sfn "$TREE" "$O/x86sim/darling"
+if command -v flock > /dev/null 2>&1; then exec 9> "$C/userns-$ID.lock"; flock 9; fi
+relink() {
+	[ -L "$2" ] && [ "$(readlink "$2")" = "$1" ] && return 0
+	ln -sfn "$1" "$2.$$" && mv -Tf "$2.$$" "$2"
+}
+relink "$TREE" "$O/x86sim/darling"
 if ! p=$(holder); then
-	# Serialize holder creation so concurrent `darling` invocations (e.g. parallel
-	# `CompileMetalFile` tasks) never spawn two competing user namespaces and overwrite
-	# $PIDF while another process already launched a container inside the first holder.
-	(
-		if command -v flock >/dev/null 2>&1; then
-			exec 9>"$C/userns-$ID.lock"
-			flock 9
-		fi
-		if ! holder >/dev/null; then
-			: > "$O/x86sim/.holder-$ID"
-			rm -f "$PIDF"
-			# the holder outlives this command: it must not keep what it inherited open. From the AppImage that is an fd on
-			# its FUSE mount (and the runtime's pipe), so the AppImage process and its /tmp/.mount_* stayed for as long as
-			# the holder lived. bash (cli/x86sim needs it anyway): sh may be dash, which cannot name fds above 9.
-			setsid unshare -r -m bash -c 'for f in /proc/$$/fd/*; do f=${f##*/}; [ "$f" -gt 2 ] && eval "exec $f>&-"; done
-				mount --bind "$1" /opt && echo $$ > "$2" && exec sleep 2147483647' sh "$O" "$PIDF" \
-				< /dev/null > "$C/userns-$ID.log" 2>&1 &
-			i=0
-			until holder >/dev/null; do
-				i=$((i + 1))
-				[ $i -lt 50 ] || { echo "darling (userns): no namespace holder, see $C/userns-$ID.log" >&2; exit 1; }
-				sleep 0.1
-			done
-		fi
-	) || exit 1
-	p=$(holder) || { echo "darling (userns): no namespace holder, see $C/userns-$ID.log" >&2; exit 1; }
+	: > "$O/x86sim/.holder-$ID"
+	rm -f "$PIDF"
+	# the holder outlives this command: it must not keep what it inherited open. From the AppImage that is an fd on
+	# its FUSE mount (and the runtime's pipe), so the AppImage process and its /tmp/.mount_* stayed for as long as
+	# the holder lived. bash (cli/x86sim needs it anyway): sh may be dash, which cannot name fds above 9.
+	setsid unshare -r -m bash -c 'for f in /proc/$$/fd/*; do f=${f##*/}; [ "$f" -gt 2 ] && eval "exec $f>&-"; done
+		mount --bind "$1" /opt && echo $$ > "$2" && exec sleep 2147483647' sh "$O" "$PIDF" \
+		< /dev/null > "$C/userns-$ID.log" 2>&1 &
+	i=0
+	until p=$(holder); do
+		i=$((i + 1))
+		[ $i -lt 50 ] || { echo "darling (userns): no namespace holder, see $C/userns-$ID.log" >&2; exit 1; }
+		sleep 0.1
+	done
 fi
+exec 9>&-
 exec nsenter --preserve-credentials -t "$p" -U -m -- /opt/x86sim/darling/bin/darling "$@"

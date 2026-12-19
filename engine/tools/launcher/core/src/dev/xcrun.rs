@@ -55,6 +55,9 @@ trait Look {
         None
     }
     fn is_dir(&self, p: &Path) -> bool;
+    fn is_file(&self, _p: &Path) -> bool {
+        false
+    }
 }
 
 struct Host;
@@ -115,6 +118,9 @@ impl Look for Host {
     }
     fn is_dir(&self, p: &Path) -> bool {
         p.is_dir()
+    }
+    fn is_file(&self, p: &Path) -> bool {
+        p.is_file()
     }
 }
 
@@ -229,6 +235,11 @@ fn general(args: &[String], l: &dyn Look) -> Do {
         }
     });
     let path_of = |sdk: &str| sdk_path(&bundle, platform_of(sdk).map_or("iPhoneOS", |p| p.0));
+    let platform_usrbin = |sdk: &str, name: &str| {
+        let plat = platform_of(sdk).map_or("iPhoneOS", |p| p.0);
+        let p = join_slash(&bundle, &format!("Developer/Platforms/{plat}.platform/Developer/usr/bin/{name}"));
+        l.is_file(&p).then_some(p)
+    };
     // inside a build (Xcode sets SDKROOT to the SDK's path or name) xcrun follows it
     let mut sdk = match l.env("SDKROOT") {
         Some(r) if r.starts_with('/') || r.contains('/') || r.contains('\\') => {
@@ -239,17 +250,25 @@ fn general(args: &[String], l: &dyn Look) -> Do {
         None => "iphoneos".into(),
     };
     let clang = || l.shim("clang-darwin.d/clang").unwrap_or_else(|| "clang".into());
-    // xcrun reads all its options before it acts: `--show-sdk-path --sdk iphonesimulator` (Dart's objective_c hook)
-    // names the simulator SDK as `--sdk iphonesimulator --show-sdk-path` does
-    let (mut rest, mut action, mut find) = (vec![], None::<&str>, None::<String>);
+    // xcrun reads all its own options before the first positional tool name (`--show-sdk-path --sdk iphonesimulator`
+    // stays supported), then stops option parsing once the tool name is seen so flags like `xcrun swift --version`
+    // or `xcrun ibtool --sdk ...` go to the tool verbatim (#234).
+    let (mut rest, mut action, mut find, mut seen_tool) = (vec![], None::<&str>, None::<String>, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        if seen_tool {
+            rest.push(a.clone());
+            continue;
+        }
         match a.as_str() {
             "--sdk" | "-sdk" => sdk = it.next().cloned().unwrap_or_default(),
             "--version" => return Do::Out("xcrun version 71.".into(), 0),
             "--show-sdk-path" | "--show-sdk-version" | "--show-sdk-platform-version" => action = Some(a.as_str()),
             "--find" | "-f" => find = Some(it.next().cloned().unwrap_or_default()),
-            _ => rest.push(a.clone()),
+            _ => {
+                seen_tool = true;
+                rest.push(a.clone());
+            }
         }
     }
     match action {
@@ -283,12 +302,13 @@ fn general(args: &[String], l: &dyn Look) -> Do {
             };
         }
         if matches!(n.as_str(), "metal" | "metallib" | "plutil" | "PlistBuddy" | "actool" | "ibtool" | "momc" | "xcstringstool" | "xcodebuild" | "xcode-select" | "rcodesign") {
-            if let Some(p) = l.bundled(&n).or_else(|| l.which(&n)) {
+            if let Some(p) = l.bundled(&n).or_else(|| platform_usrbin(&sdk, &n)).or_else(|| l.which(&n)) {
                 return Do::Out(p.display().to_string(), 0);
             }
         }
         return match l
             .shim(&n)
+            .or_else(|| platform_usrbin(&sdk, &n))
             .or_else(|| l.which(&format!("llvm-{}", n.replace('_', "-"))))
             .or_else(|| l.which(&n))
             .or_else(|| l.bundled(&n))
@@ -313,6 +333,34 @@ fn general(args: &[String], l: &dyn Look) -> Do {
             a.extend(rest.iter().cloned());
             Do::Exec(clang(), a)
         }
+        "swiftc" | "swift-frontend" => {
+            // #237: cross-compile for the picked Apple SDK instead of emitting a host Linux/Windows binary.
+            let Some(bin) = l.which(tool) else {
+                return Do::Err(format!("xcrun: unable to find utility \"{tool}\""), 1);
+            };
+            let mut extra = vec![];
+            if !rest.iter().any(|x| matches!(x.as_str(), "-target" | "--target") || x.starts_with("-target=") || x.starts_with("--target=")) {
+                extra.extend(["-target".to_string(), format!("arm64-apple-{}", platform_of(&sdk).map_or("ios", |p| p.1))]);
+            }
+            if !rest.iter().any(|x| matches!(x.as_str(), "-sdk" | "-isysroot") || x.starts_with("-sdk=")) {
+                extra.extend(["-sdk".to_string(), path_of(&sdk).display().to_string()]);
+            }
+            let rdir = join_slash(&bundle, "Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift");
+            if l.is_dir(&rdir) && !rest.iter().any(|x| x == "-resource-dir" || x.starts_with("-resource-dir=")) {
+                extra.extend(["-resource-dir".to_string(), rdir.display().to_string()]);
+            }
+            // swift-frontend keys frontend/modulewrap mode strictly on argv[1].
+            let mut a = Vec::with_capacity(extra.len() + rest.len());
+            if rest.first().is_some_and(|x| matches!(x.as_str(), "-frontend" | "-modulewrap")) {
+                a.push(rest[0].clone());
+                a.extend(extra);
+                a.extend(rest[1..].iter().cloned());
+            } else {
+                a.extend(extra);
+                a.extend(rest.iter().cloned());
+            }
+            Do::Exec(bin, a)
+        }
         "codesign" => Do::Status(0),
         "metal" => {
             let mut a = vec!["-sdk".to_string(), sdk];
@@ -320,7 +368,7 @@ fn general(args: &[String], l: &dyn Look) -> Do {
             Do::Tool("metal", a)
         }
         "metallib" => Do::Tool("metallib", rest.to_vec()),
-        t => match l.shim(t).or_else(|| l.which(&format!("llvm-{}", t.replace('_', "-")))) {
+        t => match l.shim(t).or_else(|| platform_usrbin(&sdk, t)).or_else(|| l.which(&format!("llvm-{}", t.replace('_', "-")))) {
             Some(p) => Do::Exec(p, rest.to_vec()),
             None => Do::Exec(t.into(), rest.to_vec()),
         },
@@ -619,7 +667,7 @@ mod tests {
             matches!(n, "strip" | "clang-darwin.d/clang").then(|| PathBuf::from(format!("/fl/{n}")))
         }
         fn which(&self, n: &str) -> Option<PathBuf> {
-            matches!(n, "llvm-strip" | "llvm-ar" | "llvm-install-name-tool" | "ar").then(|| PathBuf::from(format!("/usr/bin/{n}")))
+            matches!(n, "llvm-strip" | "llvm-ar" | "llvm-install-name-tool" | "ar" | "swiftc" | "swift-frontend").then(|| PathBuf::from(format!("/usr/bin/{n}")))
         }
         fn version(&self, f: &Path) -> Option<String> {
             f.starts_with("/b/Developer/Platforms/iPhoneSimulator.platform").then(|| "27.2".into())
@@ -686,8 +734,12 @@ mod tests {
         assert_eq!(g("strip -x a"), exec("/fl/strip", "-x a"));
         assert_eq!(g("install_name_tool -id x a"), exec("/usr/bin/llvm-install-name-tool", "-id x a"));
         assert_eq!(g("swift build -c release"), exec("swift", "build -c release"));
-        // (its options anywhere on the line, after the tool too, as the fork's shell loop took them)
-        assert_eq!(g("swift --version"), out("xcrun version 71."));
+        // #234: flags after the tool name belong to the tool, not xcrun
+        assert_eq!(g("swift --version"), exec("swift", "--version"));
+        assert_eq!(g("ibtool --sdk /s --version"), exec("ibtool", "--sdk /s --version"));
+        // #237: swiftc / swift-frontend cross-compile for the picked SDK (preserving -frontend at argv[1])
+        assert_eq!(g("--sdk iphonesimulator swiftc a.swift"), exec("/usr/bin/swiftc", &format!("-target arm64-apple-ios-simulator -sdk {SIM} a.swift")));
+        assert_eq!(g("--sdk iphonesimulator swift-frontend -frontend -c a.swift"), exec("/usr/bin/swift-frontend", &format!("-frontend -target arm64-apple-ios-simulator -sdk {SIM} -c a.swift")));
         // Missing SDK and missing clang fail honestly with exit code 1 instead of printing bogus paths
         assert!(matches!(general(&v("--show-sdk-path"), &EmptyHost), Do::Err(_, 1)));
         assert!(matches!(general(&v("-f clang"), &EmptyHost), Do::Err(_, 1)));

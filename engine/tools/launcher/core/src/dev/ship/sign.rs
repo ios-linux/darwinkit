@@ -511,8 +511,85 @@ fn run(mut c: Command) -> Result<()> {
     Ok(())
 }
 
+fn sign_jobs() -> Result<usize> {
+    let default = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6).max(1);
+    match std::env::var("SIGN_JOBS") {
+        Ok(v) if !v.is_empty() => {
+            let n: usize = v.trim().parse().ok().filter(|&n| n >= 1).with_context(|| format!("SIGN_JOBS must be a positive integer (got {v:?})"))?;
+            Ok(n)
+        }
+        _ => Ok(default),
+    }
+}
+
+/// Runs independent signing commands in parallel (bounded by `SIGN_JOBS`), printing stderr in input
+/// order and failing fast on the first signing error (#245).
+fn run_parallel(cmds: Vec<Command>) -> Result<()> {
+    if cmds.len() <= 1 {
+        for c in cmds {
+            run(c)?;
+        }
+        return Ok(());
+    }
+    let workers = sign_jobs()?.min(cmds.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let results: std::sync::Mutex<Vec<Option<(String, Result<()>)>>> = std::sync::Mutex::new((0..cmds.len()).map(|_| None).collect());
+    let cmds = std::sync::Mutex::new(cmds.into_iter().map(Some).collect::<Vec<_>>());
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| loop {
+                if failed.load(std::sync::atomic::Ordering::Acquire) {
+                    break;
+                }
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let cmd = {
+                    let mut g = cmds.lock().unwrap();
+                    if i >= g.len() {
+                        break;
+                    }
+                    g[i].take()
+                };
+                let Some(mut c) = cmd else { break };
+                let label = c.get_args().last().unwrap_or_default().to_string_lossy().into_owned();
+                let res = match c.stdin(std::process::Stdio::null()).output() {
+                    Ok(o) => {
+                        let out = String::from_utf8_lossy(&o.stderr).into_owned();
+                        if o.status.success() {
+                            (out, Ok(()))
+                        } else {
+                            failed.store(true, std::sync::atomic::Ordering::Release);
+                            (out, Err(anyhow::anyhow!("{label:?} failed ({})", o.status)))
+                        }
+                    }
+                    Err(e) => {
+                        failed.store(true, std::sync::atomic::Ordering::Release);
+                        (String::new(), Err(anyhow::Error::from(e).context(format!("{:?}", c.get_program()))))
+                    }
+                };
+                results.lock().unwrap()[i] = Some(res);
+            });
+        }
+    });
+    let mut first_err: Option<anyhow::Error> = None;
+    for entry in results.into_inner().unwrap().into_iter().flatten() {
+        if !entry.0.is_empty() {
+            eprint!("{}", entry.0);
+        }
+        if first_err.is_none() {
+            if let Err(e) = entry.1 {
+                first_err = Some(e);
+            }
+        }
+    }
+    if let Some(e) = first_err {
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Signs APP inside-out with the identity in SIGN_DIR (key.pem, cert.der, entitlements.plist, <Ext>-entitlements.plist):
-/// each framework, each extension with its own entitlements, then the app, so its seal covers signed nested code
+/// each framework and extension in parallel, then the outer app so its seal covers signed nested code (#245).
 pub fn sign_app(app: &Path, sign_dir: &Path, team: &str) -> Result<()> {
     let rc = rcodesign()?;
     let base = |target: &Path, ent: Option<PathBuf>| {
@@ -524,13 +601,15 @@ pub fn sign_app(app: &Path, sign_dir: &Path, team: &str) -> Result<()> {
         c.arg(target);
         c
     };
-    for fw in super::glob_dir(&app.join("Frameworks"), "", ".framework") {
-        run(base(&fw, None))?;
-    }
+    let mut nested_cmds: Vec<Command> = super::glob_dir(&app.join("Frameworks"), "", ".framework")
+        .into_iter()
+        .map(|fw| base(&fw, None))
+        .collect();
     for appex in super::stamp::bundles(app).into_iter().skip(1) {
         let ent = sign_dir.join(format!("{}-entitlements.plist", appex.file_stem().unwrap().to_string_lossy()));
-        run(base(&appex, Some(ent)))?;
+        nested_cmds.push(base(&appex, Some(ent)));
     }
+    run_parallel(nested_cmds)?;
     run(base(app, Some(sign_dir.join("entitlements.plist"))))
 }
 
@@ -554,11 +633,15 @@ pub fn sign_dev(app: &Path, ipa: &Path, dev: &Path) -> Result<()> {
     };
     let mut nested = super::glob_dir(&app.join("Frameworks"), "", ".framework");
     nested.extend(super::glob_dir(&app.join("Frameworks"), "", ".dylib"));
-    for f in nested {
-        let mut c = signer();
-        c.arg(&f);
-        run(c)?;
-    }
+    let nested_cmds: Vec<Command> = nested
+        .into_iter()
+        .map(|f| {
+            let mut c = signer();
+            c.arg(&f);
+            c
+        })
+        .collect();
+    run_parallel(nested_cmds)?;
     for b in super::stamp::bundles(&app).into_iter().skip(1).chain([app.clone()]) {
         let id = dict(&b.join("Info.plist"))?.get("CFBundleIdentifier").and_then(Value::as_string).context("no CFBundleIdentifier")?.to_string();
         let prof = dev.join(format!("{id}.mobileprovision"));

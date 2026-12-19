@@ -119,18 +119,31 @@ struct OriginalHostBuildOperation: Sendable {
             )
             stagedFrameworks.append(staged)
         }
-        for item in discoveredXCFrameworks {
-            let fwName = item.name ?? item.url.deletingPathExtension().lastPathComponent
-            let fwBundleID = allocatedIDs[fwName] ?? "\(appBundleID).\(fwName)"
-            d.out.print("Resolving XCFramework '\(fwName)' for \(destination.clangTriple)...")
-            let staged = try await XCFrameworkResolver.resolve(
-                xcframeworkURL: item.url,
-                preferredName: item.name,
-                bundleID: fwBundleID,
-                destination: destination,
-                stagingDirectory: xcframeworkStage
-            )
-            stagedFrameworks.append(staged)
+        if !discoveredXCFrameworks.isEmpty {
+            let resolvedDiscovered: [(Int, StagedFramework)] = try await withThrowingTaskGroup(of: (Int, StagedFramework).self) { group in
+                for (index, item) in discoveredXCFrameworks.enumerated() {
+                    let fwName = item.name ?? item.url.deletingPathExtension().lastPathComponent
+                    let fwBundleID = allocatedIDs[fwName] ?? "\(appBundleID).\(fwName)"
+                    d.out.print("Resolving XCFramework '\(fwName)' for \(destination.clangTriple)...")
+                    group.addTask {
+                        let staged = try await XCFrameworkResolver.resolve(
+                            xcframeworkURL: item.url,
+                            preferredName: item.name,
+                            bundleID: fwBundleID,
+                            destination: destination,
+                            stagingDirectory: xcframeworkStage
+                        )
+                        return (index, staged)
+                    }
+                }
+                var collected: [(Int, StagedFramework)] = []
+                collected.reserveCapacity(discoveredXCFrameworks.count)
+                for try await entry in group {
+                    collected.append(entry)
+                }
+                return collected
+            }
+            stagedFrameworks.append(contentsOf: resolvedDiscovered.sorted { $0.0 < $1.0 }.map(\.1))
         }
 
         if frameworkOnly {
@@ -182,7 +195,14 @@ struct OriginalHostBuildOperation: Sendable {
             try FileManager.default.createDirectory(at: objectDir, withIntermediateDirectories: false)
             request.symbolObjectsDirectory = objectDir
         }
-        _ = try await compiler.compile(request)
+        let resourceTmp = buildTmp.url.appendingPathComponent("resources-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: resourceTmp, withIntermediateDirectories: false)
+        let resourceCompiler = NativeResourceCompiler(destination: destination, module: moduleName)
+        let compileRequest = request
+        // Overlap native resource compilation (actool/ibtool/strings) with Swift/ObjC compilation.
+        async let compiledResourcesTask = resourceCompiler.compile(host, workingDir: workingDir, temporaryDir: resourceTmp)
+        async let compiledBinaryTask = compiler.compile(compileRequest)
+        let (compiledResources, _) = try await (compiledResourcesTask, compiledBinaryTask)
 
         return try await assembleAndSign(
             product: product,
@@ -195,6 +215,7 @@ struct OriginalHostBuildOperation: Sendable {
             host: host,
             hostSourcePaths: (swiftSources + objcSources).map(\.path),
             stagedFrameworks: stagedFrameworks,
+            resources: compiledResources,
             workingDir: workingDir,
             temporaryDir: buildTmp.url
         )
@@ -212,11 +233,10 @@ struct OriginalHostBuildOperation: Sendable {
         host: PackSchema.OriginalHost,
         hostSourcePaths: [String],
         stagedFrameworks: [StagedFramework],
+        resources: NativeResourceCompiler.Output,
         workingDir: URL,
         temporaryDir: URL
     ) async throws -> URL {
-        let resources = try await NativeResourceCompiler(destination: destination, module: moduleName)
-            .compile(host, workingDir: workingDir, temporaryDir: temporaryDir)
         let resourceCopies = try buildResourceCopies(
             stagedFrameworks: stagedFrameworks,
             schema: schema,

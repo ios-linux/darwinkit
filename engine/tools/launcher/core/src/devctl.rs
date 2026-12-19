@@ -574,10 +574,8 @@ impl Ctx<'_, '_> {
         }
         let _ = std::fs::remove_dir_all(dev.join("LaunchDaemons"));
         crate::devlife::regenerate(&dev, &repo_root()).context("x86sim")?;
-        // the pre-translated code of apps that were only on this device goes at the next upkeep; prune now (best effort)
-        if crate::aot::bin().exists() {
-            let _ = crate::aot::tool("aot").arg("--device").arg(&dev).args(["app", "prune"]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-        }
+        // #713: skip synchronous `aot app prune` on erase (avoids rewriting ~4.1 GB of shared AOT image);
+        // the next app install or AOT upkeep drops stale rows lazily.
         self.out(&format!("erased {} (its next boot is a first boot)", dev.display()));
         Ok(())
     }

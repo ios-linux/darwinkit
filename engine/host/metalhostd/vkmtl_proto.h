@@ -28,6 +28,8 @@
 // mtlvk appends shader buffer write-slot bitmasks to VKMTL_CPS_NEW / VKMTL_RPS_NEW success replies so
 // read-only uniform/vertex buffers skip GPU->CPU readback and never race with concurrent CPU ring writes.
 #define VKMTL_CAP_SHADER_WRITE_MASKS 64u
+// mtlvk accepts VKMTL_C_TOUCH records listing resources reached indirectly (argument buffers / heaps, #330).
+#define VKMTL_CAP_TOUCH 128u
 
 typedef struct { uint32_t op, size; uint64_t seq; } vkmtl_hdr;
 
@@ -213,6 +215,8 @@ enum {
 	                                       //  u64 indirectBuffer, u64 indirectOffset}
 	VKMTL_C_RE_VIEWPORTS = 52,  // {u32 count, u32 pad, f64 viewport[count][6]}  (x, y, w, h, znear, zfar each; [[viewport_array_index]])
 	VKMTL_C_RE_SCISSORS = 53,   // {u32 count, u32 pad, u64 rect[count][4]}
+	// #330: {u32 count, u32 pad, u64 ids[count]} resources reached indirectly (argument buffers, heaps)
+	VKMTL_C_TOUCH = 60,
 };
 
 // VKMTL_RPS_NEW

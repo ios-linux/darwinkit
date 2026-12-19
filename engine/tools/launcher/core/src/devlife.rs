@@ -27,21 +27,31 @@ fn read(p: impl AsRef<Path>) -> Option<String> {
 
 /// The device's launchd_sim is alive (as the launcher's Monitor finds it)
 pub fn running(dev: &Path) -> bool {
+    launchd_pid(dev).is_some()
+}
+
+/// What the command line of the launchd_sim of the device folder `dir` (as written, or resolved) holds: its bootstrap
+/// plist in the Darling view
+pub(crate) fn launchd_marker(dir: impl std::fmt::Display) -> String {
+    format!("/Volumes/SystemRoot{dir}/data/var/run/launchd_bootstrap.plist")
+}
+
+/// The home marker is a hint. A cloned device can have its template's pid,
+/// a restarted device its last boot's, and the kernel can reuse a pid.
+/// Check the same comm and bootstrap path as in the full scan every time.
+pub(crate) fn launchd_pid(dev: &Path) -> Option<u32> {
     let real = realpath(dev);
-    let marks: Vec<String> = [real.as_path(), dev].iter().map(|d| format!("/Volumes/SystemRoot{}/data/var/run/launchd_bootstrap.plist", d.display())).collect();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return false };
-    for e in rd.flatten() {
-        let n = e.file_name();
-        let Some(pid) = n.to_str().filter(|s| s.bytes().all(|b| b.is_ascii_digit())) else { continue };
-        if !read(format!("/proc/{pid}/comm")).is_some_and(|c| c.trim() == "launchd_sim") {
-            continue;
-        }
-        let Some(cl) = read(format!("/proc/{pid}/cmdline")) else { continue };
-        if marks.iter().any(|m| cl.contains(m.as_str())) {
-            return true;
-        }
-    }
-    false
+    let marks = [real.as_path(), dev].map(|d| launchd_marker(d.display()));
+    let matches = |pid: &u32| {
+        read(format!("/proc/{pid}/comm")).is_some_and(|c| c.trim() == "launchd_sim")
+            && read(format!("/proc/{pid}/cmdline")).is_some_and(|cl| marks.iter().any(|m| cl.contains(m.as_str())))
+    };
+    let hint = crate::boot::proc::pidfile(&crate::instance::home_marker(dev));
+    resolve_launchd(hint, matches, || crate::boot::proc::Proc::all().map(|p| p.0))
+}
+
+fn resolve_launchd<I: Iterator<Item = u32>>(hint: Option<u32>, matches: impl Fn(&u32) -> bool, all: impl FnOnce() -> I) -> Option<u32> {
+    hint.filter(&matches).or_else(|| all().find(matches))
 }
 
 fn ppid_of(pid: i64) -> Option<i64> {
@@ -51,7 +61,8 @@ fn ppid_of(pid: i64) -> Option<i64> {
 
 /// Pids of anything booting, running or stopping the device: a process whose environment names it in A64_DEVICE
 /// (relative: against its cwd; a boot always has it, crate::boot), or -1 for its launchd_sim. This process and its
-/// ancestors never count.
+/// ancestors never count, nor does a GPU helper (mtlvk): one phone's boot starts it, every phone on that GPU shares it
+/// and it outlives that phone (#293).
 pub fn boot_processes(dev: &Path) -> Vec<i64> {
     let real = realpath(dev);
     let mut mine = std::collections::HashSet::new();
@@ -64,7 +75,7 @@ pub fn boot_processes(dev: &Path) -> Vec<i64> {
     if let Ok(rd) = std::fs::read_dir("/proc") {
         for e in rd.flatten() {
             let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i64>().ok()) else { continue };
-            if mine.contains(&pid) {
+            if mine.contains(&pid) || read(format!("/proc/{pid}/comm")).is_some_and(|c| c.trim() == "mtlvk") {
                 continue;
             }
             let Ok(env) = std::fs::read(format!("/proc/{pid}/environ")) else { continue };

@@ -123,11 +123,15 @@ static void surfFree(Surf* s) {
 	iosurf_shm_unpublish(s->shmSlot);
 	s->shmSlot = NULL;
 	[gByID removeObjectForKey:@(s->id)];
-	if (s->nsSrc) { dispatch_source_cancel(s->nsSrc); dispatch_release(s->nsSrc); }
 	if (s->port) {
 		[gByPort removeObjectForKey:@(s->port)];
-		mach_port_mod_refs(mach_task_self(), s->port, MACH_PORT_RIGHT_RECEIVE, -1);
+		// #640: release the receive right inside the source's cancel handler so the port
+		// never vanishes while libdispatch is still monitoring it.
+		mach_port_t port = s->port;
+		if (s->nsSrc) dispatch_source_set_cancel_handler(s->nsSrc, ^{ mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1); });
+		else mach_port_mod_refs(mach_task_self(), port, MACH_PORT_RIGHT_RECEIVE, -1);
 	}
+	if (s->nsSrc) { dispatch_source_cancel(s->nsSrc); dispatch_release(s->nsSrc); }
 	bool canPool = !s->clientMem &&
 	    (!gPending || atomic_load(&gPending[s->id % IOSURF_PENDING_N]) == 0);
 	if (!canPool || !parkGPUPlane(s)) {

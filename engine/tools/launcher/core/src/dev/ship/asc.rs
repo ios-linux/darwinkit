@@ -275,14 +275,54 @@ pub fn upload(ipa: &Path) -> Result<()> {
             "relationships": {"buildUpload": rel("buildUploads", &upload_id)}}}),
     )?;
     let ops = file["attributes"]["uploadOperations"].as_array().cloned().unwrap_or_default();
-    for op in &ops {
-        let (off, len) = (op["offset"].as_u64().unwrap_or(0) as usize, op["length"].as_u64().unwrap_or(0) as usize);
-        let mut cfg = format!("url = {}\nrequest = {}\nmax-time = 600\n", q(op["url"].as_str().unwrap_or_default()), q(op["method"].as_str().unwrap_or("PUT")));
-        for h in op["requestHeaders"].as_array().into_iter().flatten() {
-            cfg += &format!("header = {}\n", q(&format!("{}: {}", h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default())));
+    // #245: upload multi-part PUTs concurrently (up to 4 workers), aborting pending parts on first failure.
+    if ops.len() <= 1 {
+        for op in &ops {
+            let (off, len) = (op["offset"].as_u64().unwrap_or(0) as usize, op["length"].as_u64().unwrap_or(0) as usize);
+            let mut cfg = format!("url = {}\nrequest = {}\nmax-time = 600\n", q(op["url"].as_str().unwrap_or_default()), q(op["method"].as_str().unwrap_or("PUT")));
+            for h in op["requestHeaders"].as_array().into_iter().flatten() {
+                cfg += &format!("header = {}\n", q(&format!("{}: {}", h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default())));
+            }
+            let (code, out) = curl(&cfg, Some(data.get(off..off + len).context("an upload operation past the file's end")?))?;
+            ensure!((200..300).contains(&code), "upload part at {off}: HTTP {code}\n{}", String::from_utf8_lossy(&out));
         }
-        let (code, out) = curl(&cfg, Some(data.get(off..off + len).context("an upload operation past the file's end")?))?;
-        ensure!((200..300).contains(&code), "upload part at {off}: HTTP {code}\n{}", String::from_utf8_lossy(&out));
+    } else {
+        let workers = ops.len().min(4);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let first_err: std::sync::Mutex<Option<anyhow::Error>> = std::sync::Mutex::new(None);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    if failed.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(op) = ops.get(idx) else { break };
+                    let (off, len) = (op["offset"].as_u64().unwrap_or(0) as usize, op["length"].as_u64().unwrap_or(0) as usize);
+                    let res: Result<()> = (|| {
+                        let mut cfg = format!("url = {}\nrequest = {}\nmax-time = 600\n", q(op["url"].as_str().unwrap_or_default()), q(op["method"].as_str().unwrap_or("PUT")));
+                        for h in op["requestHeaders"].as_array().into_iter().flatten() {
+                            cfg += &format!("header = {}\n", q(&format!("{}: {}", h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default())));
+                        }
+                        let (code, out) = curl(&cfg, Some(data.get(off..off + len).context("an upload operation past the file's end")?))?;
+                        ensure!((200..300).contains(&code), "upload part at {off}: HTTP {code}\n{}", String::from_utf8_lossy(&out));
+                        Ok(())
+                    })();
+                    if let Err(e) = res {
+                        failed.store(true, std::sync::atomic::Ordering::Release);
+                        let mut g = first_err.lock().unwrap();
+                        if g.is_none() {
+                            *g = Some(e);
+                        }
+                        break;
+                    }
+                });
+            }
+        });
+        if let Some(e) = first_err.into_inner().unwrap() {
+            return Err(e);
+        }
     }
     println!("uploaded {} bytes in {} part(s)", data.len(), ops.len());
     let fid = file["id"].as_str().unwrap_or_default();
@@ -415,25 +455,71 @@ pub fn publish(target: &Path, notes_path: &Path) -> Result<()> {
         api.call("PATCH", &format!("/v1/appStoreVersions/{vid}"), Some(json!({"data": {"type": "appStoreVersions", "id": vid, "relationships": {"build": rel("builds", bid)}}})))?;
         println!("build {bid} #{build} attached");
     }
+    // #245: precompute localization plan, dispatch changed PATCH calls concurrently (max 4 workers),
+    // and print every locale's outcome in deterministic input order.
     let (mut used, mut missing) = (BTreeSet::new(), vec![]);
+    struct LocPlan {
+        locale: String,
+        removed: Vec<char>,
+        patch: Option<(String, String)>, // (lid, clean)
+    }
+    let mut plans: Vec<LocPlan> = vec![];
     for loc in api.list(&format!("/v1/appStoreVersions/{vid}/appStoreVersionLocalizations?limit=200"))? {
-        let locale = loc["attributes"]["locale"].as_str().unwrap_or_default();
-        let Some((key, text)) = note_for(locale, &notes) else {
-            missing.push(locale.to_string());
+        let locale = loc["attributes"]["locale"].as_str().unwrap_or_default().to_string();
+        let Some((key, text)) = note_for(&locale, &notes) else {
+            missing.push(locale);
             continue;
         };
         used.insert(key.to_string());
-        let (clean, removed) = strip_emoji(text, locale)?;
-        if !removed.is_empty() {
-            println!("  {locale}: stripped {} symbol kind(s): {}", removed.len(), removed.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "));
+        let (clean, removed) = strip_emoji(text, &locale)?;
+        let patch = if loc["attributes"]["whatsNew"].as_str() == Some(clean.as_str()) {
+            None
+        } else {
+            Some((loc["id"].as_str().unwrap_or_default().to_string(), clean))
+        };
+        plans.push(LocPlan { locale, removed, patch });
+    }
+    let to_patch: Vec<usize> = plans.iter().enumerate().filter(|(_, p)| p.patch.is_some()).map(|(i, _)| i).collect();
+    let patch_res: std::sync::Mutex<Vec<Option<Result<()>>>> = std::sync::Mutex::new((0..plans.len()).map(|_| None).collect());
+    if !to_patch.is_empty() {
+        let workers = to_patch.len().min(4);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&idx) = to_patch.get(k) else { break };
+                    let (lid, clean) = plans[idx].patch.as_ref().unwrap();
+                    let r = api
+                        .call("PATCH", &format!("/v1/appStoreVersionLocalizations/{lid}"), Some(json!({"data": {"type": "appStoreVersionLocalizations", "id": lid, "attributes": {"whatsNew": clean}}})))
+                        .map(|_| ());
+                    patch_res.lock().unwrap()[idx] = Some(r);
+                });
+            }
+        });
+    }
+    let mut patch_res = patch_res.into_inner().unwrap();
+    let mut first_patch_err: Option<anyhow::Error> = None;
+    for (idx, p) in plans.iter().enumerate() {
+        if !p.removed.is_empty() {
+            println!("  {}: stripped {} symbol kind(s): {}", p.locale, p.removed.len(), p.removed.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" "));
         }
-        if loc["attributes"]["whatsNew"].as_str() == Some(clean.as_str()) {
-            println!("  {locale}: whatsNew already up to date");
-            continue;
+        match &p.patch {
+            None => println!("  {}: whatsNew already up to date", p.locale),
+            Some((_, clean)) => match patch_res[idx].take() {
+                Some(Ok(())) => println!("  {}: whatsNew set ({} chars)", p.locale, clean.chars().count()),
+                Some(Err(e)) => {
+                    eprintln!("  {}: PATCH failed: {e}", p.locale);
+                    if first_patch_err.is_none() {
+                        first_patch_err = Some(e);
+                    }
+                }
+                None => {}
+            },
         }
-        let lid = loc["id"].as_str().unwrap_or_default();
-        api.call("PATCH", &format!("/v1/appStoreVersionLocalizations/{lid}"), Some(json!({"data": {"type": "appStoreVersionLocalizations", "id": lid, "attributes": {"whatsNew": clean}}})))?;
-        println!("  {locale}: whatsNew set ({} chars)", clean.chars().count());
+    }
+    if let Some(e) = first_patch_err {
+        return Err(e);
     }
     let unused: BTreeSet<&str> = notes.iter().map(|(k, _)| k.as_str()).filter(|k| !used.contains(*k)).collect();
     if !unused.is_empty() {

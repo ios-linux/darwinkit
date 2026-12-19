@@ -72,11 +72,12 @@ public actor RCodesignSigner: Signer {
         proc.arguments = ["extract", "--data", "entitlements", executable.path]
         let outPipe = Pipe()
         proc.standardOutput = outPipe
-        proc.standardError = Pipe()
+        proc.standardError = FileHandle.nullDevice
         try proc.run()
+        // Drain stdout before waitUntilExit() to avoid pipe-buffer deadlock on Windows.
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else { return nil }
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
         return data.isEmpty ? nil : data
         #endif
     }
@@ -147,11 +148,14 @@ public actor RCodesignSigner: Signer {
         proc.executableURL = URL(fileURLWithPath: rcodesign)
         proc.arguments = args
         let errPipe = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
         proc.standardError = errPipe
         try proc.run()
+        // Drain stderr before waitUntilExit() to avoid pipe-buffer deadlock on Windows.
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
-            let detail = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let detail = String(decoding: errData, as: UTF8.self)
             throw Error.rcodesignFailed(proc.terminationStatus, detail.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }

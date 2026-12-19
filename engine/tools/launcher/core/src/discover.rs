@@ -166,24 +166,31 @@ pub fn placed_source(p: &Placement, path: &Path) -> Result<Option<PlacedFile>> {
     } else if md.len() != p.fsize || md.mtime() as u64 != p.mtime {
         return Ok(None); // libarm64jit would not place it either
     }
-    let data = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let Some(img) = FileImage::parse(&data) else { return Ok(None) };
+    // #417: app identity needs full-file content hash; runtime placements only need the Mach-O header
+    let is_app = is_app_key(&p.key);
+    let ctx = || format!("reading {}", path.display());
+    let data = is_app.then(|| std::fs::read(path)).transpose().with_context(ctx)?;
+    let header = match data.as_deref() {
+        Some(bytes) => FileImage::parse(bytes).map(|img| img.header),
+        None => std::fs::File::open(path).and_then(crate::macho::read_header).with_context(ctx)?,
+    };
+    let Some(header) = header else { return Ok(None) };
     if let Some((want_uuid, _)) = uuid_key {
-        if img.header.uuid.map(|u| hex(&u)).as_deref() != Some(want_uuid) {
+        if header.uuid.map(|u| hex(&u)).as_deref() != Some(want_uuid) {
             return Ok(None);
         }
     }
     // 2026-11-29: a test bundle's .dSYM DWARF file (MH_DSYM) is placed when something maps it (symbolication), and
     // its __TEXT sections keep the code flags with no bytes: every update's builder failed on it, twice. By file type,
     // not by path: no code to translate in anything dyld does not load and run
-    if !img.header.is_loadable() {
+    if !header.is_loadable() {
         return Ok(None);
     }
-    let base = img.header.base();
-    let ranges: Vec<(u64, u64)> = img.header.code_ranges().iter().map(|&(lo, hi)| (p.addr + lo - base, p.addr + hi - base)).collect();
+    let base = header.base();
+    let ranges: Vec<(u64, u64)> = header.code_ranges().iter().map(|&(lo, hi)| (p.addr + lo - base, p.addr + hi - base)).collect();
     let code_bytes = ranges.iter().map(|r| r.1 - r.0).sum();
-    let mut ident = img.header.uuid.map(|u| hex(&u)).unwrap_or_else(|| format!("{}:{}", p.fsize, p.mtime));
-    if is_app_key(&p.key) {
+    let mut ident = header.uuid.map(|u| hex(&u)).unwrap_or_else(|| format!("{}:{}", p.fsize, p.mtime));
+    if let Some(data) = data {
         // Speed 31: app files are rebuilt by developers without a UUID change (debug builds): key by content too
         let mut h = crate::key::Fnv64::new();
         h.bytes(&data);
@@ -192,7 +199,7 @@ pub fn placed_source(p: &Placement, path: &Path) -> Result<Option<PlacedFile>> {
     Ok(Some(PlacedFile {
         source: Source {
             name: p.key.clone(),
-            kind: if is_app_key(&p.key) { Kind::App } else { Kind::Placed },
+            kind: if is_app { Kind::App } else { Kind::Placed },
             ident,
             addr: p.addr,
             ranges,

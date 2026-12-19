@@ -208,7 +208,8 @@ static NSDictionary* privacy(NSDictionary* q) {
 		@"contacts": @"kTCCServiceAddressBook", @"contacts-limited": @"kTCCServiceAddressBook",
 		@"photos": @"kTCCServicePhotos", @"photos-add": @"kTCCServicePhotosAdd", @"media-library": @"kTCCServiceMediaLibrary",
 		@"microphone": @"kTCCServiceMicrophone", @"motion": @"kTCCServiceMotion", @"reminders": @"kTCCServiceReminders",
-		@"siri": @"kTCCServiceSiri", @"camera": @"kTCCServiceCamera", @"homekit": @"kTCCServiceWillow" };
+		@"siri": @"kTCCServiceSiri", @"camera": @"kTCCServiceCamera", @"homekit": @"kTCCServiceWillow",
+		@"passes": @"kTCCServicePKPassLibraryBackgroundAddPasses" };
 	NSArray* svcs = [svc isEqual:@"all"] ? @[ @"location", @"calendar", @"contacts", @"photos", @"photos-add",
 		@"media-library", @"microphone", @"motion", @"reminders", @"siri", @"camera", @"homekit" ] : @[ svc ?: @"" ];
 	NSMutableArray* done = [NSMutableArray new];
@@ -221,6 +222,13 @@ static NSDictionary* privacy(NSDictionary* q) {
 			// CLAuthorizationStatus: 0 not determined, 2 denied, 3 always, 4 when in use
 			int st = reset ? 0 : !grant ? 2 : [s isEqual:@"location-always"] ? 3 : 4;
 			if (bid) MSG(void, id, SEL, int, id)(cl, set, st, bid);
+		} else if ([s isEqual:@"alarmkit"]) {
+			// #549: AlarmKit authorization store in mobiletimerd (AuthorizationState: 0 not determined, 1 denied, 2 authorized).
+			if (!bid) return @{ @"ok": @NO, @"error": @"alarmkit: reset needs a bundle identifier" };
+			dlopen("/System/Library/Frameworks/AlarmKit.framework/AlarmKit", RTLD_NOW);
+			NSError* e = nil;
+			if (!MSG(BOOL, id, SEL, id, id, NSError**)([NSClassFromString(@"_TtC8AlarmKit18AlarmAuthorization") new], sel_getUid("setWithState:bundleID:error:"), @(reset ? 0 : grant ? 2 : 1), bid, &e))
+				return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"AlarmKit refused %@: %@", bid, e] };
 		} else if (tcc[s]) {
 			void* h = dlopen("/System/Library/PrivateFrameworks/TCC.framework/TCC", RTLD_NOW);
 			int (*setf)(CFStringRef, CFStringRef, Boolean) = h ? dlsym(h, "TCCAccessSetForBundleId") : NULL;

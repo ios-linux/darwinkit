@@ -159,7 +159,8 @@ let prepared = try CatalogMerge.prepare(
     includeAllAppIcons: includeAllAppIcons)
 let (source, singleSizeBundle) = try SingleSizeIcon.expandIfNeeded(
     catalog: prepared.catalog, appIcon: appIcon,
-    idioms: options["--target-device"] ?? ["iphone", "ipad"])
+    idioms: options["--target-device"] ?? ["iphone", "ipad"],
+    inPlace: true)
 defer {
     for url in Set([prepared.catalog, source]) {
         try? FileManager.default.removeItem(at: url.deletingLastPathComponent())

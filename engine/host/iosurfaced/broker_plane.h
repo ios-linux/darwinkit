@@ -298,6 +298,36 @@ static int64_t brokerNowSec(void) {
 	return 0;
 }
 
+static dispatch_source_t brokerPoolTimer;
+static bool brokerPoolTimerArmed;
+static void brokerPoolEvictExpired(int64_t now);
+
+static void brokerPoolSyncTimer(void) {
+	if (brokerPoolCount == 0) {
+		if (brokerPoolTimer && brokerPoolTimerArmed) {
+			dispatch_source_set_timer(brokerPoolTimer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+			brokerPoolTimerArmed = false;
+		}
+		return;
+	}
+	if (!brokerPoolTimer) {
+		brokerPoolTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+		if (!brokerPoolTimer) return;
+		dispatch_source_set_event_handler(brokerPoolTimer, ^{
+			brokerPoolTimerArmed = false;
+			brokerPoolEvictExpired(brokerNowSec());
+			brokerPoolSyncTimer();
+		});
+		dispatch_resume(brokerPoolTimer);
+	}
+	int64_t now = brokerNowSec();
+	int64_t due = brokerPool[0].parkedSec + BROKER_POOL_IDLE_SEC;
+	int64_t delaySec = due > now ? (due - now) : 1;
+	dispatch_source_set_timer(brokerPoolTimer, dispatch_time(DISPATCH_TIME_NOW, delaySec * NSEC_PER_SEC),
+	                          DISPATCH_TIME_FOREVER, 1 * NSEC_PER_SEC);
+	brokerPoolTimerArmed = true;
+}
+
 static void brokerPoolDropAt(size_t idx, bool notifyGpu) {
 	BrokerPoolEntry e = brokerPool[idx];
 	if (idx + 1 < brokerPoolCount) {
@@ -312,6 +342,7 @@ static void brokerPoolDropAt(size_t idx, bool notifyGpu) {
 
 static void brokerPoolClear(bool notifyGpu) {
 	while (brokerPoolCount > 0) brokerPoolDropAt(brokerPoolCount - 1, notifyGpu);
+	brokerPoolSyncTimer();
 }
 
 static void brokerPoolEvictExpired(int64_t now) {
@@ -339,6 +370,7 @@ static bool parkGPUPlane(Surf* s) {
 		brokerPoolDropAt(0, true);
 	}
 	if (brokerPoolCount >= BROKER_POOL_MAX || brokerPoolBytes + s->mapsize > BROKER_POOL_MAX_BYTES) {
+		brokerPoolSyncTimer();
 		return false;
 	}
 	BrokerPoolEntry e = {
@@ -355,6 +387,7 @@ static bool parkGPUPlane(Surf* s) {
 	};
 	brokerPool[brokerPoolCount++] = e;
 	brokerPoolBytes += e.mapsize;
+	brokerPoolSyncTimer();
 	s->gpuObject = 0;
 	s->memory = NULL;
 	s->mem = NULL;
@@ -381,6 +414,7 @@ static bool takePooledGPUPlane(Surf* s, uint32_t format, uint32_t inBpr, uint64_
 		}
 		brokerPoolCount--;
 		brokerPoolBytes -= e.mapsize;
+		brokerPoolSyncTimer();
 		memset(e.mem, 0, e.mapsize);
 		if (!sendGPU(VKMTL_TEX_RESET_SURFACE, 0, &e.gpuObject, sizeof(e.gpuObject))) {
 			if (e.memory) xpc_release(e.memory);

@@ -21,11 +21,13 @@ import PNG
 // share the form. Classic appiconsets that list every size are left untouched
 // (the classic multi-rendition car is what those apps have always shipped).
 public enum SingleSizeIcon {
-    /// Returns `catalog` itself, or an expanded copy under a temporary
-    /// directory when it contains single-size appiconsets, plus the primary
-    /// icon's bundle (`--app-icon` name) or nil. `idioms` are actool's
+    /// Returns `catalog` itself (mutated in place when `inPlace` is true), or an expanded
+    /// copy under a temporary directory when it contains single-size appiconsets, plus the
+    /// primary icon's bundle (`--app-icon` name) or nil. `idioms` are actool's
     /// `--target-device` values.
-    public static func expandIfNeeded(catalog: URL, appIcon: String?, idioms: [String]) throws -> (URL, AppIconBundle?) {
+    public static func expandIfNeeded(
+        catalog: URL, appIcon: String?, idioms: [String], inPlace: Bool = false
+    ) throws -> (URL, AppIconBundle?) {
         let fm = FileManager.default
         var single: [(set: URL, images: [[String: Any]], base: String)] = []
         for iconSet in try fm.contentsOfDirectory(at: catalog, includingPropertiesForKeys: nil)
@@ -49,10 +51,15 @@ public enum SingleSizeIcon {
         }
         guard !single.isEmpty else { return (catalog, nil) }
 
-        // Copy the merged catalog once, replacing every single-size set.
-        let work = fm.temporaryDirectory.appendingPathComponent("xcassets-\(UUID().uuidString)")
-        let expanded = work.appendingPathComponent(catalog.lastPathComponent)
-        try fm.copyItem(at: catalog, to: expanded)
+        let expanded: URL
+        if inPlace {
+            expanded = catalog
+        } else {
+            // Copy the catalog once when caller did not hand us a disposable staging copy.
+            let work = fm.temporaryDirectory.appendingPathComponent("xcassets-\(UUID().uuidString)")
+            expanded = work.appendingPathComponent(catalog.lastPathComponent)
+            try fm.copyItem(at: catalog, to: expanded)
+        }
 
         var primaryBundle: AppIconBundle?
         for item in single {
@@ -88,7 +95,6 @@ public enum SingleSizeIcon {
     ) throws -> AppIconBundle {
         let sourceURL = set.appendingPathComponent(baseFilename)
         let decoded = try PNGSource.decodeBGRA(Data(contentsOf: sourceURL))
-        let pixels = straightRGBA(premultipliedBGRA: decoded.bgra8)
 
         // Loose PNGs Apple writes for this form: the home-screen sizes.
         var loose: [LooseFile] = []
@@ -97,13 +103,16 @@ public enum SingleSizeIcon {
         ]
         for spec in looseSpecs {
             let side = Int((spec.points * Double(spec.scale)).rounded())
-            let down = downsampleRGBA(pixels, from: Int(decoded.width), to: side)
+            // Downsample directly from premultiplied BGRA8 (avoids a 1M-pixel un-premultiply +
+            // re-premultiply round-trip) and delete the temporary PNG after reading.
+            let down = downsamplePremultipliedBGRA(decoded.bgra8, from: Int(decoded.width), to: side)
             let image = PNG.Image(
                 packing: down, size: (side, side),
                 layout: .init(format: .rgba8(palette: [], fill: nil)))
             let file = FileManager.default.temporaryDirectory
                 .appendingPathComponent("icon-\(UUID().uuidString)-\(spec.file)")
-            try image.compress(path: file.path, level: 9)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try image.compress(path: file.path, level: 4)
             let data = try Data(contentsOf: file)
             loose.append(LooseFile(name: spec.file, data: data))
         }
@@ -122,6 +131,46 @@ public enum SingleSizeIcon {
             primaryIconName: name,
             infoPlistAdditions: additions,
             looseFiles: loose)
+    }
+
+    /// Area-average downsample directly from premultiplied 8-bit BGRA pixels into straight RGBA.
+    /// Avoids un-premultiplying and immediately re-premultiplying every source pixel.
+    static func downsamplePremultipliedBGRA(
+        _ bgra: [UInt8], from n: Int, to m: Int
+    ) -> [PNG.RGBA<UInt8>] {
+        var out: [PNG.RGBA<UInt8>] = []
+        out.reserveCapacity(m * m)
+        bgra.withUnsafeBufferPointer { ptr in
+            for y in 0..<m {
+                let y0 = y * n / m, y1 = max(y0 + 1, (y + 1) * n / m)
+                for x in 0..<m {
+                    let x0 = x * n / m, x1 = max(x0 + 1, (x + 1) * n / m)
+                    var r = 0, g = 0, b = 0, a = 0, count = 0
+                    for sy in y0..<y1 {
+                        var off = (sy * n + x0) * 4
+                        let end = (sy * n + x1) * 4
+                        while off < end {
+                            b += Int(ptr[off])
+                            g += Int(ptr[off + 1])
+                            r += Int(ptr[off + 2])
+                            a += Int(ptr[off + 3])
+                            count += 1
+                            off += 4
+                        }
+                    }
+                    let outAlpha = a / count
+                    if outAlpha == 0 || a == 0 {
+                        out.append(PNG.RGBA(0, 0, 0, 0))
+                    } else {
+                        let outR = UInt8(min(255, (r * 255) / a))
+                        let outG = UInt8(min(255, (g * 255) / a))
+                        let outB = UInt8(min(255, (b * 255) / a))
+                        out.append(PNG.RGBA(outR, outG, outB, UInt8(outAlpha)))
+                    }
+                }
+            }
+        }
+        return out
     }
 
     /// Un-premultiplies 8-bit BGRA pixels into straight RGBA for the

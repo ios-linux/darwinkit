@@ -129,8 +129,10 @@ pub fn stop(darling: &Path, dev: &Path, st: &Path, prefix: &Path) {
 /// so a change applies to the devices already running). X86SIM_DEVICE_SWAP (auto|on|off): may the devices' memory go
 /// to swap (core limits::device_swap: zram yes, a disk no). Delegate=yes: the scope owns its controllers so the
 /// cgroup.procs joins below work. Without a systemd user manager the command runs as it is, uncapped.
-pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]) -> Command {
-    let io = Some(var("X86SIM_IO_MAX")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40M".into());
+/// `booting`: with `X86SIM_IO_BOOT_MAX` set (default `400M` on headless hosts, else opt-in), a boot's scope reads and
+/// writes at that higher cap until Home, when `settle_io` puts it back to `X86SIM_IO_MAX` (#627/#709).
+pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr], booting: bool) -> Command {
+    let io = io_max(var);
     let plain = || {
         let mut c = Command::new(argv[0]);
         c.args(&argv[1..]);
@@ -155,11 +157,8 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
     } else {
         ctl(&["MemoryMax=infinity".into(), "MemorySwapMax=infinity".into()]);
     }
-    let dev = Some(var("X86SIM_IO_DEV")).filter(|v| !v.is_empty()).unwrap_or_else(|| {
-        let out = Command::new("df").arg("--output=source").arg(crate::aot::repo_root()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-        out.lines().last().unwrap_or("").trim().to_string()
-    });
-    let iops = Some(var("X86SIM_IO_IOPS")).filter(|v| !v.is_empty()).unwrap_or_else(|| "4000".into());
+    let dev = io_dev(var);
+    let iops = io_iops(var);
     let weight = Some(var("X86SIM_CPU_WEIGHT")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40".into());
     let mut c = Command::new("systemd-run");
     c.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={unit}"), "--slice=x86sim.slice", "-p", "Delegate=yes"]);
@@ -171,9 +170,11 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
     }
     p("IOWeight=10".into());
     p(format!("CPUWeight={weight}"));
+    let rate = if booting { io_boot_max(var) } else { io };
     if dev.starts_with("/dev/") {
-        p(format!("IOReadBandwidthMax={dev} {io}"));
-        p(format!("IOWriteBandwidthMax={dev} {io}"));
+        for kv in io_cap(&dev, &rate) {
+            p(kv);
+        }
         p(format!("IOReadIOPSMax={dev} {iops}"));
     }
     if !var("X86SIM_MEM_MAX").is_empty() {
@@ -182,6 +183,135 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
     p(format!("MemorySwapMax={swap}"));
     c.arg("--").args(argv);
     c
+}
+
+fn io_max(var: &dyn Fn(&str) -> String) -> String {
+    Some(var("X86SIM_IO_MAX")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40M".into())
+}
+
+fn io_iops(var: &dyn Fn(&str) -> String) -> String {
+    Some(var("X86SIM_IO_IOPS")).filter(|v| !v.is_empty()).unwrap_or_else(|| "4000".into())
+}
+
+fn io_cap(dev: &str, rate: &str) -> [String; 2] {
+    [format!("IOReadBandwidthMax={dev} {rate}"), format!("IOWriteBandwidthMax={dev} {rate}")]
+}
+
+fn lifted(lift: &str, steady: String) -> String {
+    match (crate::limits::size_mb(lift), crate::limits::size_mb(&steady)) {
+        _ if lift.is_empty() => steady,
+        (Some(l), Some(s)) if s > l => steady,
+        _ => lift.into(),
+    }
+}
+
+/// Cap while booting (#627/#709): `X86SIM_IO_BOOT_MAX` when set (defaults to `400M` on headless hosts)
+/// and higher than steady `X86SIM_IO_MAX`, else steady.
+fn io_boot_max(var: &dyn Fn(&str) -> String) -> String {
+    let raw = var("X86SIM_IO_BOOT_MAX");
+    let effective = if !raw.is_empty() {
+        raw
+    } else if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        "400M".into()
+    } else {
+        String::new()
+    };
+    lifted(&effective, io_max(var))
+}
+
+fn io_dev(var: &dyn Fn(&str) -> String) -> String {
+    Some(var("X86SIM_IO_DEV")).filter(|v| !v.is_empty()).unwrap_or_else(|| {
+        let out = Command::new("df").arg("--output=source").arg(crate::aot::repo_root()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        out.lines().last().unwrap_or("").trim().to_string()
+    })
+}
+
+/// Records the phone's systemd scope unit in `<st>/scope.unit` so `settle_io` and `lift_io` can tune it.
+pub fn record_scope(st: &Path, unit: &str) {
+    let _ = std::fs::write(st.join("scope.unit"), format!("{unit}.scope\n"));
+}
+
+pub fn scope_unit(st: &Path) -> Option<String> {
+    std::fs::read_to_string(st.join("scope.unit")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// Steady-state IO properties to apply once Home is reached (returns `None` when boot cap == steady cap or no scope).
+pub fn settle_props(var: &dyn Fn(&str) -> String) -> Option<Vec<String>> {
+    let io = io_max(var);
+    if io == "0" || !crate::sim::user_systemd() {
+        return None;
+    }
+    if io_boot_max(var) == io {
+        return None;
+    }
+    let dev = io_dev(var);
+    if !dev.starts_with("/dev/") {
+        return None;
+    }
+    Some(io_cap(&dev, &io).to_vec())
+}
+
+fn set_props(unit: &str, props: &[String]) -> Command {
+    let mut c = Command::new("systemctl");
+    c.args(["--user", "set-property", "--runtime", unit]).args(props).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c
+}
+
+/// Restores a phone scope's steady IO bandwidth cap once it reaches Home (#627/#709).
+pub fn settle_io(unit: &str, props: &[String]) {
+    if set_props(unit, props).status().is_ok_and(|s| s.success()) {
+        tracing::debug!("{unit}: settled boot IO cap ({})", props.join(", "));
+    }
+}
+
+/// Lifts a phone scope's disk cap to `X86SIM_IO_TEST_MAX` / `X86SIM_IO_TEST_IOPS` while a UI test holds `lock`,
+/// spawning a detached `flock -x` restore so caps always return when the last test runner exits (#707).
+#[allow(dead_code)]
+pub fn lift_io(dev: &Path, st: &Path, lock: &Path) -> Option<(String, String)> {
+    let unit = scope_unit(st)?;
+    if !crate::sim::user_systemd() {
+        return None;
+    }
+    let cfg = crate::config::source(None, &crate::limits::device_vars(dev)).ok()?;
+    let var = |k: &str| cfg.all.get(k).cloned().unwrap_or_default();
+    let (io, iops) = (io_max(&var), io_iops(&var));
+    if io == "0" {
+        return None;
+    }
+    let test_io = {
+        let v = var("X86SIM_IO_TEST_MAX");
+        if v.is_empty() { "400M".into() } else { v }
+    };
+    let test_iops = {
+        let v = var("X86SIM_IO_TEST_IOPS");
+        if v.is_empty() { "40000".into() } else { v }
+    };
+    let up = (lifted(&test_io, io.clone()), lifted(&test_iops, iops.clone()));
+    if up == (io.clone(), iops.clone()) {
+        return None;
+    }
+    let dev_blk = io_dev(&var);
+    if !dev_blk.starts_with("/dev/") {
+        return None;
+    }
+    let mk_props = |r: &str, ip: &str| {
+        let mut p = io_cap(&dev_blk, r).to_vec();
+        p.push(format!("IOReadIOPSMax={dev_blk} {ip}"));
+        p
+    };
+    let set_back = set_props(&unit, &mk_props(&io, &iops));
+    let mut back = Command::new("flock");
+    back.arg("-x").arg(lock).arg(set_back.get_program()).args(set_back.get_args()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Err(e) = proc::spawn_detached(&mut back, true, false) {
+        tracing::warn!("{unit}: no disk cap lift for UI test (flock: {e})");
+        return None;
+    }
+    if !set_props(&unit, &mk_props(&up.0, &up.1)).status().is_ok_and(|s| s.success()) {
+        tracing::warn!("{unit}: could not lift disk cap for UI test");
+        return None;
+    }
+    tracing::debug!("{unit}: disk cap {} / {} IOPS during UI test (restores to {} / {})", up.0, up.1, io, iops);
+    Some(up)
 }
 
 /// Moves this phone's processes that run outside its scope into it (the one this process runs in), so MemoryMax

@@ -118,8 +118,11 @@ pub(crate) fn files(d: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// `cp -a`: modes, links and times kept
+/// `cp -a --reflink=auto`: modes, links, and times kept; uses CoW reflinks when supported (#245).
 pub(crate) fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    if Command::new("cp").args(["-a", "--reflink=auto"]).arg(from).arg(to).status().is_ok_and(|s| s.success()) {
+        return Ok(());
+    }
     super::setup::pods::sh(Command::new("cp").arg("-a").arg(from).arg(to))
 }
 

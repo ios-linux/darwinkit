@@ -89,8 +89,17 @@ pub fn setup(say: Say) -> Result<i32> {
         download(pins::get("sdkfree_toolset"), &tmp.0.join("t.tar.gz"), say)?;
         sh(Command::new("tar").arg("-xzf").arg(tmp.0.join("t.tar.gz")).arg("-C").arg(&tmp.0))?;
         std::fs::create_dir_all(h.join("toolset"))?;
-        for b in ["ld64.lld", "dsymutil"] {
-            install(&tmp.0.join("bin").join(b), &h.join("toolset").join(b), 0o755)?;
+        if tmp.0.join("bin/llvm").is_file() {
+            install(&tmp.0.join("bin/llvm"), &h.join("toolset/llvm"), 0o755)?;
+            for b in ["ld64.lld", "dsymutil", "lipo", "llvm-objcopy"] {
+                let dst = h.join("toolset").join(b);
+                let _ = std::fs::remove_file(&dst);
+                std::os::unix::fs::symlink("llvm", &dst)?;
+            }
+        } else {
+            for b in ["ld64.lld", "dsymutil"] {
+                install(&tmp.0.join("bin").join(b), &h.join("toolset").join(b), 0o755)?;
+            }
         }
     }
     say("== 2. Objective-C runtime headers (public source, pinned commit)");

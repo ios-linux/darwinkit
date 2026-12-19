@@ -28,8 +28,8 @@ P=$S/payload
 DEST=$OUT/destdir/opt/x86sim/darling
 mkdir -p "$DL"
 
-IPSW_VER=3.1.741
-IPSW_SHA=${IPSW_SHA:-992a93c708861c14118ebd69c3493d2f5d0af08f57fb345839630ece3e227b20}
+IPSW_VER=3.1.763
+IPSW_SHA=${IPSW_SHA:-9276aae126aecb53bbcb30c66c893dde2f796e39e1a8d2ad4aee22b9ef8acea2}
 SZ_VER=2604
 SZ_SHA=${SZ_SHA:-fc0327ba27e89bd086cf426dff17d77de582953cdbbc10a6576540a06853ffcd}
 RCS_VER=0.29.0
@@ -66,8 +66,13 @@ echo "$VERSION" > "$S/VERSION"
 
 echo "== Darling (installed by the setup wizard into /opt/x86sim)"
 cp -a "$DEST" "$S/darling"
-# libarm64jit.so keeps .symtab: the launcher reads kCodegenVersion from its g_build symbol (core/src/key.rs)
-strip --strip-debug "$S/darling/libexec/darling/usr/libexec/darling/libarm64jit.so" "$S/darling/bin/darlingserver" 2>/dev/null || true
+# Strip debug sections across all Linux ELF binaries/shared libraries in Darling (using --strip-debug so
+# libarm64jit.so keeps its .symtab for g_build / kCodegenVersion read by core/src/key.rs).
+find "$S/darling" -type f \( -perm /111 -o -name '*.so*' \) | while IFS= read -r elf; do
+	[ -L "$elf" ] && continue
+	[ "$(od -An -tx1 -N4 "$elf" 2>/dev/null | tr -d ' \n')" = "7f454c46" ] || continue
+	strip --strip-debug "$elf" 2>/dev/null || true
+done
 # content id: a new AppImage reinstalls Darling (one password prompt) only when Darling itself changed
 DID=$(cd "$S/darling" && find . -type f -o -type l | LC_ALL=C sort | while read -r f; do
 	if [ -L "$f" ]; then echo "$f -> $(readlink "$f")"; else echo "$f $(stat -c %a "$f") $(sha256sum < "$f" | cut -c1-16)"; fi

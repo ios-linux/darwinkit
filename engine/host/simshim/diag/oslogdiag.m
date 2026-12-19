@@ -22,6 +22,11 @@ extern void _os_log_impl(void* dso, os_log_t log, os_log_type_t type, const char
 extern void _os_log_error_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size);
 extern void _os_log_fault_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size);
 extern void _os_log_debug_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size);
+// #435: aliases without not_tail_called so musttail branches directly to libtrace keeping caller's x30 sender.
+extern void real_os_log_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size) __asm__("__os_log_impl");
+extern void real_os_log_error_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size) __asm__("__os_log_error_impl");
+extern void real_os_log_fault_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size) __asm__("__os_log_fault_impl");
+extern void real_os_log_debug_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size) __asm__("__os_log_debug_impl");
 
 static int enabled = -1, fd = -1;
 static __thread int busy;
@@ -173,27 +178,40 @@ static void emit(os_log_t log, os_log_type_t type, const char* fmt, uint8_t* buf
 	busy = 0;
 }
 
+// #435: tail-call libtrace so x30 retains the real caller image instead of libsimshim.dylib.
 static void d_impl(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size)
 {
-	emit(log, type, format, buf, size);
-	if (!on()) _os_log_impl(dso, log, type, format, buf, size); // the real one crashes on a forced-enabled log
+	if (on()) {
+		emit(log, type, format, buf, size);
+		return;
+	}
+	__attribute__((musttail)) return real_os_log_impl(dso, log, type, format, buf, size);
 }
 DYLD_INTERPOSE(d_impl, _os_log_impl)
 static void d_error(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size)
 {
-	emit(log, OS_LOG_TYPE_ERROR, format, buf, size);
-	if (!on()) _os_log_error_impl(dso, log, type, format, buf, size); // the real one crashes on a forced-enabled log
+	if (on()) {
+		emit(log, OS_LOG_TYPE_ERROR, format, buf, size);
+		return;
+	}
+	__attribute__((musttail)) return real_os_log_error_impl(dso, log, type, format, buf, size);
 }
 DYLD_INTERPOSE(d_error, _os_log_error_impl)
 static void d_fault(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size)
 {
-	emit(log, OS_LOG_TYPE_FAULT, format, buf, size);
-	if (!on()) _os_log_fault_impl(dso, log, type, format, buf, size); // the real one crashes on a forced-enabled log
+	if (on()) {
+		emit(log, OS_LOG_TYPE_FAULT, format, buf, size);
+		return;
+	}
+	__attribute__((musttail)) return real_os_log_fault_impl(dso, log, type, format, buf, size);
 }
 DYLD_INTERPOSE(d_fault, _os_log_fault_impl)
 static void d_debug(void* dso, os_log_t log, os_log_type_t type, const char* format, uint8_t* buf, uint32_t size)
 {
-	emit(log, type, format, buf, size);
-	if (!on()) _os_log_debug_impl(dso, log, type, format, buf, size); // the real one crashes on a forced-enabled log
+	if (on()) {
+		emit(log, type, format, buf, size);
+		return;
+	}
+	__attribute__((musttail)) return real_os_log_debug_impl(dso, log, type, format, buf, size);
 }
 DYLD_INTERPOSE(d_debug, _os_log_debug_impl)

@@ -59,7 +59,7 @@ RUN cd libtatsu \
     && make install \
     && make install DESTDIR=/prefix
 
-ADD --keep-git-dir=true https://github.com/libimobiledevice/libimobiledevice.git#master /libimobiledevice
+ADD --keep-git-dir=true https://github.com/libimobiledevice/libimobiledevice.git#1.4.0 /libimobiledevice
 
 RUN cd libimobiledevice \
     && ./autogen.sh --prefix /usr --without-cython \
