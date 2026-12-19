@@ -112,10 +112,20 @@ fn precompile_worker() -> &'static Mutex<PrecompileWorker> {
     })
 }
 
+static PRECOMPILE_CPU_ICD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Records whether the active Vulkan device is a software CPU ICD (e.g. Mesa Lavapipe) so
+/// background precompilation defaults to 1 worker instead of contending with CPU rasterizer
+/// threads and doubling LLVM malloc arenas.
+pub(crate) fn set_cpu_icd(is_cpu: bool) {
+    PRECOMPILE_CPU_ICD.store(is_cpu, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Low-priority background worker pool that calls `finish_pipeline()` right after `RPS_NEW`/`CPS_NEW`
 /// so Lavapipe's LLVM NIR->x86 JIT overlaps with UIKit/XPC setup instead of stalling first-draw
 /// inside `cb_commit`. Controlled by `MTLVK_ASYNC_PRECOMPILE` (default ON; `0` disables) and
-/// `MTLVK_PRECOMPILE_THREADS` (default 2 on >=4 vCPU hosts, 1 otherwise; clamped 1..=4).
+/// `MTLVK_PRECOMPILE_THREADS` (default 1 on CPU Vulkan ICDs, 2 on >=4 vCPU hardware GPUs; clamped 1..=4).
 fn enqueue_pipeline_precompile(job: PrecompileJob) {
     let mut guard = match precompile_worker().lock() {
         Ok(g) => g,
@@ -133,7 +143,9 @@ fn enqueue_pipeline_precompile(job: PrecompileJob) {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or_else(|| {
-                if std::thread::available_parallelism().map_or(1, |n| n.get()) >= 4 {
+                if !PRECOMPILE_CPU_ICD.load(std::sync::atomic::Ordering::Relaxed)
+                    && std::thread::available_parallelism().map_or(1, |n| n.get()) >= 4
+                {
                     2
                 } else {
                     1
@@ -859,6 +871,32 @@ struct Mirror {
     /// x86Sim (#351/#647): bytes last copied to the GPU (`MTLVK_MIRROR_CHANGED`), compared against
     /// the GPU buffer on `to_host` so only GPU-modified 4-byte words are stored back.
     sent: Arc<Mutex<Vec<u8>>>,
+    /// Number of in-flight operations expecting `to_host()` to diff against `sent`.
+    /// Large (> 64 KiB) `sent` shadow buffers are released once this drops back to 0.
+    in_flight_snapshots: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// RAII token for a `Mirror` snapshot taken before GPU work that will call `to_host()`.
+/// Dropping without calling `to_host()` (e.g. on encode/commit error) still releases the
+/// snapshot count and frees large idle `sent` shadow buffers.
+struct MirrorSnapshot {
+    mirror: Mirror,
+    consumed: bool,
+}
+
+impl MirrorSnapshot {
+    fn to_host(mut self) {
+        self.consumed = true;
+        self.mirror.to_host_and_release();
+    }
+}
+
+impl Drop for MirrorSnapshot {
+    fn drop(&mut self) {
+        if !self.consumed {
+            self.mirror.release_snapshot();
+        }
+    }
 }
 
 /// x86Sim (#351): cache-line comparison unit for `Mirror::to_host`; within a changed chunk, only
@@ -876,57 +914,117 @@ static MIRROR_THREADS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| 
         .clamp(1, 16)
 });
 
+/// Maximum shadow `sent` buffer capacity retained across `to_host` calls (64 KiB); larger shadow
+/// buffers are released immediately after diffing so `mtlvk` never hoards dead host RAM.
+const MIRROR_KEEP_SENT_MAX: usize = 64 << 10;
+
 impl Mirror {
+    /// Copies guest shared pages into the GPU mirror buffer without allocating a `sent` shadow
+    /// snapshot (used for read-only uploads where `to_host()` will not be called).
     fn to_gpu(&self) {
         let Some(c) = self.buffer.contents() else { return };
-        if !*MIRROR_CHANGED {
-            // SAFETY: both ranges are `len` bytes of live mappings.
-            unsafe { std::ptr::copy_nonoverlapping(self.ptr as *const u8, c.as_ptr(), self.len) };
-            return;
-        }
-        // Read shared host pages once into `sent` in 64 KiB cache-resident blocks, then copy from
-        // `sent` to the GPU buffer so both agree byte-for-byte even under concurrent guest writes.
-        let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        sent.resize(self.len, 0);
-        const BLOCK: usize = 64 << 10;
-        let mut at = 0usize;
-        while at < self.len {
-            let n = BLOCK.min(self.len - at);
-            // SAFETY: `at..at + n` lies inside the host mapping, `sent`, and GPU buffer, each `len` bytes.
-            unsafe {
-                std::ptr::copy_nonoverlapping((self.ptr as *const u8).add(at), sent.as_mut_ptr().add(at), n);
-                std::ptr::copy_nonoverlapping(sent.as_ptr().add(at), c.as_ptr().add(at), n);
+        // SAFETY: both ranges are `len` bytes of live mappings.
+        unsafe { std::ptr::copy_nonoverlapping(self.ptr as *const u8, c.as_ptr(), self.len) };
+    }
+
+    /// Copies guest shared pages into the GPU mirror buffer AND records a byte-identical snapshot
+    /// in `sent` (when `MTLVK_MIRROR_CHANGED` is enabled) so `to_host()` stores back only
+    /// GPU-modified 4-byte words without clobbering concurrent guest CPU writes (#351).
+    fn to_gpu_snapshot(&self) -> MirrorSnapshot {
+        self.in_flight_snapshots.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if let Some(c) = self.buffer.contents() {
+            if !*MIRROR_CHANGED {
+                // SAFETY: both ranges are `len` bytes of live mappings.
+                unsafe { std::ptr::copy_nonoverlapping(self.ptr as *const u8, c.as_ptr(), self.len) };
+            } else {
+                // Read shared host pages once into `sent` in 64 KiB cache-resident blocks, then copy from
+                // `sent` to the GPU buffer so both agree byte-for-byte even under concurrent guest writes.
+                let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                sent.resize(self.len, 0);
+                const BLOCK: usize = 64 << 10;
+                let mut at = 0usize;
+                while at < self.len {
+                    let n = BLOCK.min(self.len - at);
+                    // SAFETY: `at..at + n` lies inside the host mapping, `sent`, and GPU buffer, each `len` bytes.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping((self.ptr as *const u8).add(at), sent.as_mut_ptr().add(at), n);
+                        std::ptr::copy_nonoverlapping(sent.as_ptr().add(at), c.as_ptr().add(at), n);
+                    }
+                    at += n;
+                }
             }
-            at += n;
+        }
+        MirrorSnapshot { mirror: self.clone(), consumed: false }
+    }
+
+    /// Snapshots the current GPU mirror bytes into `sent` before a GPU-write-only command buffer
+    /// (where `to_gpu_snapshot` was skipped) so `to_host()` still writes back only GPU-modified words.
+    fn snapshot_gpu(&self) -> MirrorSnapshot {
+        self.in_flight_snapshots.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if *MIRROR_CHANGED {
+            if let Some(c) = self.buffer.contents() {
+                let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                sent.resize(self.len, 0);
+                // SAFETY: both `c` and `sent` hold `self.len` live bytes.
+                unsafe { std::ptr::copy_nonoverlapping(c.as_ptr() as *const u8, sent.as_mut_ptr(), self.len) };
+            }
+        }
+        MirrorSnapshot { mirror: self.clone(), consumed: false }
+    }
+
+    fn release_snapshot(&self) {
+        let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.in_flight_snapshots.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
+            && sent.capacity() > MIRROR_KEEP_SENT_MAX
+        {
+            *sent = Vec::new();
         }
     }
 
-    fn to_host(&self) {
-        let Some(c) = self.buffer.contents() else { return };
-        let sent = if *MIRROR_CHANGED {
-            Some(self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
-        } else {
-            None
+    fn to_host_and_release(&self) {
+        struct ReleaseOnUnwind<'a>(&'a Mirror);
+        impl Drop for ReleaseOnUnwind<'_> {
+            fn drop(&mut self) {
+                self.0.release_snapshot();
+            }
+        }
+        let mut unwind = Some(ReleaseOnUnwind(self));
+        let Some(c) = self.buffer.contents() else {
+            return;
         };
-        let Some(mut sent) = sent.filter(|s| s.len() == self.len) else {
+        if !*MIRROR_CHANGED {
             // SAFETY: both ranges are `len` bytes of live mappings.
             unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), self.ptr as *mut u8, self.len) };
             return;
-        };
-        // SAFETY: the GPU buffer's `len` bytes; host pages are updated via raw stores below.
-        let gpu = unsafe { std::slice::from_raw_parts(c.as_ptr() as *const u8, self.len) };
-        let parts = if self.len >= MIRROR_PAR_MIN { *MIRROR_THREADS } else { 1 };
-        if parts <= 1 {
-            to_host_range(gpu, &mut sent, self.ptr);
-            return;
         }
-        let per = self.len.div_ceil(parts).next_multiple_of(MIRROR_CHUNK);
-        std::thread::scope(|sc| {
-            for (k, (g, s)) in gpu.chunks(per).zip(sent.chunks_mut(per)).enumerate() {
-                let host = self.ptr + k * per;
-                sc.spawn(move || to_host_range(g, s, host));
+        let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sent.len() != self.len {
+            // SAFETY: both ranges are `len` bytes of live mappings.
+            unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), self.ptr as *mut u8, self.len) };
+        } else {
+            // SAFETY: the GPU buffer's `len` bytes; host pages are updated via raw stores below.
+            let gpu = unsafe { std::slice::from_raw_parts(c.as_ptr() as *const u8, self.len) };
+            let parts = if self.len >= MIRROR_PAR_MIN { *MIRROR_THREADS } else { 1 };
+            if parts <= 1 {
+                to_host_range(gpu, &mut sent, self.ptr);
+            } else {
+                let per = self.len.div_ceil(parts).next_multiple_of(MIRROR_CHUNK);
+                std::thread::scope(|sc| {
+                    for (k, (g, s)) in gpu.chunks(per).zip(sent.chunks_mut(per)).enumerate() {
+                        let host = self.ptr + k * per;
+                        sc.spawn(move || to_host_range(g, s, host));
+                    }
+                });
             }
-        });
+        }
+        // Normal path: release under the already-held `sent` lock (no second mutex acquisition)
+        // and disarm the unwind guard so `in_flight_snapshots` is decremented exactly once.
+        std::mem::forget(unwind.take());
+        if self.in_flight_snapshots.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
+            && sent.capacity() > MIRROR_KEEP_SENT_MAX
+        {
+            *sent = Vec::new();
+        }
     }
 }
 
@@ -8290,6 +8388,7 @@ impl State {
                 ptr: ptr as usize,
                 len: length as usize,
                 sent: Arc::new(Mutex::new(Vec::new())),
+                in_flight_snapshots: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             };
             m.to_gpu();
             self.objs.insert(id, Obj::Buf(b));
@@ -9545,10 +9644,12 @@ impl State {
         self.tex_gen_state.borrow_mut().bump(id);
         let backing_buf = self.sync.backing_buf(id);
         let backed_mirror = backing_buf.and_then(|b| self.mirrors.get(&b)).cloned();
-        if let (Some(b), Some(m)) = (backing_buf, &backed_mirror) {
+        let backed_snapshot = if let (Some(b), Some(m)) = (backing_buf, &backed_mirror) {
             self.drain_helper_if_reading(b)?;
-            m.to_gpu();
-        }
+            Some(m.to_gpu_snapshot())
+        } else {
+            None
+        };
         let t = self.tex(id)?.clone();
         if t.descriptor().storage_mode != StorageMode::Private {
             self.drain_helper_if_tex(id)?;
@@ -9640,8 +9741,8 @@ impl State {
                     self.mark(id);
                 }
             }
-            if let Some(m) = &backed_mirror {
-                m.to_host();
+            if let Some(snap) = backed_snapshot {
+                snap.to_host();
             }
         }
         res
@@ -12960,15 +13061,28 @@ impl State {
         }
         // x86Sim: selective mirror sync — copy to_gpu only for (ReadSet ∪ WriteSet ∪ exposed) and to_host
         // only for (WriteSet ∪ exposed), skipping untouched mirrors and read-only to_host copies.
-        let to_host_mirrors: Vec<Mirror> = if track_mirrors {
+        let to_host_mirrors: Vec<MirrorSnapshot> = if track_mirrors {
             let (to_gpu_ids, to_host_ids) = self.sync.select_sync_ids(&self.cb_access, &self.mirrors);
-            for mid in to_gpu_ids {
+            let mut snaps = Vec::with_capacity(to_host_ids.len());
+            for &mid in &to_gpu_ids {
                 self.drain_helper_if_reading(mid)?;
                 if let Some(m) = self.mirrors.get(&mid) {
-                    m.to_gpu();
+                    if to_host_ids.contains(&mid) {
+                        snaps.push(m.to_gpu_snapshot());
+                    } else {
+                        m.to_gpu();
+                    }
                 }
             }
-            to_host_ids.into_iter().filter_map(|mid| self.mirrors.get(&mid).cloned()).collect()
+            for &mid in &to_host_ids {
+                if !to_gpu_ids.contains(&mid) {
+                    self.drain_helper_if_reading(mid)?;
+                    if let Some(m) = self.mirrors.get(&mid) {
+                        snaps.push(m.snapshot_gpu());
+                    }
+                }
+            }
+            snaps
         } else {
             Vec::new()
         };
@@ -13185,8 +13299,8 @@ impl State {
                     let _ = std::fs::write(name, unsafe { std::slice::from_raw_parts(c.as_ptr(), b.length() as usize) });
                 }
             }
-            for m in &to_host_mirrors {
-                m.to_host();
+            for snap in to_host_mirrors {
+                snap.to_host();
             }
             let ok = matches!(cb.status(), CommandBufferStatus::Completed);
             if ok {

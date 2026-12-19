@@ -86,6 +86,27 @@ fn prefer_general_layout_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
     }
 }
 
+/// Disables `VK_EXT_graphics_pipeline_library` on CPU Vulkan devices (Mesa Lavapipe) by default
+/// unless `MTLVK_GPL=1`: Lavapipe GPL keeps 3 `VkPipeline` objects (front/back/linked) resident
+/// per render content and skips cross-stage VS/FS LLVM optimization.
+fn disable_pipeline_libraries_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
+    match env_val {
+        Some("1") => false,
+        Some("0") => true,
+        _ => gpu_kind == "cpu",
+    }
+}
+
+/// Enables time-based idle Vulkan memory eviction (250 ms, 32 MiB long cap) on CPU Vulkan devices
+/// by default unless `MTLVK_COMPACT_IDLE=0`, avoiding 256 MiB / 1024-event host RAM hoarding.
+fn compact_idle_memory_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
+    match env_val {
+        Some("1") => true,
+        Some("0") => false,
+        _ => gpu_kind == "cpu",
+    }
+}
+
 /// Nice value applied to `llvmpipe-*` software-rasterizer worker threads on CPU devices so
 /// unprivileged `darlingserver` and foreground app UI/XPC threads keep scheduling priority over
 /// background tile shading (MTLVK_LLVMPIPE_NICE, default 5 on CPU devices; 0 disables).
@@ -317,6 +338,21 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     if o.prefer_general_layout {
         eprintln!("mtlvk: VK_IMAGE_LAYOUT_GENERAL home/transfer layout enabled (MTLVK_GENERAL_LAYOUT or CPU device)");
     }
+    o.disable_pipeline_libraries = disable_pipeline_libraries_for(
+        gpu.kind,
+        std::env::var("MTLVK_GPL").ok().as_deref(),
+    );
+    if o.disable_pipeline_libraries {
+        eprintln!("mtlvk: graphics pipeline libraries disabled for monolithic LLVM pipelines (MTLVK_GPL=0 or CPU device)");
+    }
+    o.compact_idle_memory = compact_idle_memory_for(
+        gpu.kind,
+        std::env::var("MTLVK_COMPACT_IDLE").ok().as_deref(),
+    );
+    if o.compact_idle_memory {
+        eprintln!("mtlvk: compact idle memory eviction enabled (MTLVK_COMPACT_IDLE=1 or CPU device)");
+    }
+    conn::set_cpu_icd(gpu.kind == "cpu");
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
     conn::grant_indices(&device)?;
     Ok((device, gpu))
@@ -909,8 +945,9 @@ fn main() {
 #[cfg(test)]
 mod main_tests {
     use super::{
-        disable_timestamps_for, group_run_nanos_for, llvmpipe_nice_for, llvmpipe_threads_for,
-        pipeline_cache_candidates, prefer_general_layout_for, texture_pool_bytes_for,
+        compact_idle_memory_for, disable_pipeline_libraries_for, disable_timestamps_for,
+        group_run_nanos_for, llvmpipe_nice_for, llvmpipe_threads_for, pipeline_cache_candidates,
+        prefer_general_layout_for, texture_pool_bytes_for,
     };
 
     #[test]
@@ -982,6 +1019,24 @@ mod main_tests {
         assert!(!prefer_general_layout_for("integrated", None));
         assert!(!prefer_general_layout_for("cpu", Some("0")));
         assert!(prefer_general_layout_for("discrete", Some("1")));
+    }
+
+    #[test]
+    fn disable_pipeline_libraries_defaults_on_for_cpu_and_honors_env_override() {
+        assert!(disable_pipeline_libraries_for("cpu", None));
+        assert!(!disable_pipeline_libraries_for("discrete", None));
+        assert!(!disable_pipeline_libraries_for("integrated", None));
+        assert!(!disable_pipeline_libraries_for("cpu", Some("1")));
+        assert!(disable_pipeline_libraries_for("discrete", Some("0")));
+    }
+
+    #[test]
+    fn compact_idle_memory_defaults_on_for_cpu_and_honors_env_override() {
+        assert!(compact_idle_memory_for("cpu", None));
+        assert!(!compact_idle_memory_for("discrete", None));
+        assert!(!compact_idle_memory_for("integrated", None));
+        assert!(!compact_idle_memory_for("cpu", Some("0")));
+        assert!(compact_idle_memory_for("discrete", Some("1")));
     }
 
     #[test]
