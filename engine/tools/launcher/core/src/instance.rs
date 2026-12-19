@@ -623,6 +623,10 @@ fn scan() -> HashMap<u32, ProcRow> {
         let stat = read(&format!("/proc/{pid}/stat"));
         let Some(rest) = stat.rsplit(')').next() else { continue };
         let f: Vec<&str> = rest.split_whitespace().collect();
+        // #634: ignore zombies so an unwaited boot child cannot keep a stopped phone marked "starting"
+        if f.first().copied() == Some("Z") {
+            continue;
+        }
         let ppid = f.get(1).and_then(|x| x.parse().ok()).unwrap_or(0);
         let ticks = f.get(11).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0) + f.get(12).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
         let start_ticks = f.get(19).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
@@ -958,7 +962,12 @@ fn start_one(inst: &Instance, others: &[Status], mtlvk_wait: Option<&Path>) -> R
             cmd.env("A64_MTLVK_WAIT", std::fs::canonicalize(w).unwrap_or_else(|_| w.to_path_buf()));
         }
     }
-    let pid = cmd.spawn().context("starting x86sim ctl boot")?.id();
+    let mut child = cmd.spawn().context("starting x86sim ctl boot")?;
+    let pid = child.id();
+    // #634: reap the started boot child so a long-lived caller (hub/launcher) never leaves a zombie behind
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     tracing::debug!(device = %inst.name, pid, log = %boot_log(inst).display(), "boot started");
     Ok(pid)
 }

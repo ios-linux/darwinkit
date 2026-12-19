@@ -13,13 +13,13 @@ import XKit // HTTPClient, stdoutSafe
 import XUtils // System.File{Path,Descriptor}
 
 // swiftlint:disable:next type_body_length
-struct SDKBuilder {
-    enum Arch: String {
+struct SDKBuilder: Sendable {
+    enum Arch: String, Sendable {
         case x86_64
         case aarch64
     }
 
-    enum Input {
+    enum Input: Sendable {
         case xip(String)
         case app(String)
 
@@ -60,7 +60,7 @@ struct SDKBuilder {
         }
     }
 
-    enum Mode {
+    enum Mode: Sendable {
         /// Create a slim SDK with just the files that this version of xtool uses
         case buildSlim
         /// Create an SDK that retains a full copy of Xcode.app/Contents/Developer.
@@ -83,17 +83,17 @@ struct SDKBuilder {
     let mode: Mode
 
     // bump this when the sdk builder logic changes
-    static let sdkEpoch = 6
+    static let sdkEpoch = 7
 
     // tag from https://github.com/xtool-org/darwin-tools-linux-llvm
-    static let darwinToolsVersion = "1.1.0"
+    static let darwinToolsVersion = "1.3.0"
     // tag from https://github.com/ios-linux/OpenAppleMacros
     static let oamVersion = "1.5.0-x86sim.4"
 
     /// SHA-256 of each pinned release asset above (update with the versions): a download that differs is refused
     static let tarballSHA256: [String: String] = [
-        "toolset-x86_64.tar.gz": "a5166f2d56ac45707e5ef2f3c20a41a94af8ef0c0456354224dd08656e874188",
-        "toolset-aarch64.tar.gz": "a6fc628a1db47ff6f209d32e66aec72eb77112d3f0b1ac1fcf5f6af7f34a9d08",
+        "toolset-x86_64.tar.gz": "e37978bd0a652a4656d3b9ddebafb1003fce4c978c01fe24e326b259e6ab4b0c",
+        "toolset-aarch64.tar.gz": "2beb201d19c075fd18b009e698c99aaf286f263de1c0c84710a7901e73f87b70",
         "OpenAppleMacrosServer-x86_64.tar.gz": "34c2f809d47bdcb149eecd6c91c764e7a85858943c30b686b52180d36660fb16",
         "OpenAppleMacrosServer-aarch64.tar.gz": "86952dcd94a181f92005db5af445a48005c55afab40388efcb9e465a2164a91f",
     ]
@@ -113,14 +113,11 @@ struct SDKBuilder {
             withIntermediateDirectories: true
         )
 
-        // TODO: parallelize these three steps
-        // we need to synchronize progress reporting though
-
-        try await installMacros(in: output)
-
-        try await installToolset(in: output)
-
-        let sdkDefinition = try await installDeveloper(in: output)
+        // Run the three independent SDK stages (macros, toolset, Xcode Developer tree) concurrently.
+        async let macrosTask: Void = installMacros(in: output)
+        async let toolsetTask: Void = installToolset(in: output)
+        async let developerTask = installDeveloper(in: output)
+        let (_, _, sdkDefinition) = try await (macrosTask, toolsetTask, developerTask)
 
         d.out.print("[Writing metadata]")
         try """
@@ -340,19 +337,35 @@ struct SDKBuilder {
             envOverride: "XTL_TOOLSET_TARBALL",
         )
 
+        // Raise PT_GNU_STACK p_memsz to 8 MiB on static musl ELF64 tools (ld64.lld, dsymutil, lipo,
+        // llvm-lib, llvm-objcopy) so ThinLTO workers don't overflow musl's 128 KiB thread stack (#528).
+        try ELFStack.raise(inDirectory: toolsetDir.appending(path: "bin"))
+
         // swift-build assumes we have an Apple-flavored librarian for Apple platforms
         // (https://github.com/swiftlang/swift-build/blob/b2433e74e/Sources/SWBCore/SpecImplementations/Tools/LinkerTools.swift#L1735)
-        // but allows us to override this assumption if we explicitly provide the name llvm-lib (look a few lines above in that file)
-        try FileManager.default.moveItem(
-            at: toolsetDir.appending(path: "bin/libtool"),
-            to: toolsetDir.appending(path: "bin/llvm-lib")
-        )
+        // but allows us to override this assumption if we explicitly provide the name llvm-lib.
+        // darwin-tools-linux-llvm >= 1.3.0 ships bin/llvm-lib directly; older tarballs shipped bin/libtool.
+        let libtool = toolsetDir.appending(path: "bin/libtool")
+        let llvmLib = toolsetDir.appending(path: "bin/llvm-lib")
+        if FileManager.default.fileExists(atPath: libtool.path),
+           !FileManager.default.fileExists(atPath: llvmLib.path) {
+            try FileManager.default.moveItem(at: libtool, to: llvmLib)
+        }
 
         let ld64 = toolsetDir.appending(path: "bin/ld64.lld")
         let origBins = toolsetDir.appending(path: "bin/orig")
         let origLD64 = origBins.appending(path: "ld64.lld")
         try FileManager.default.createDirectory(at: origBins, withIntermediateDirectories: false)
-        try FileManager.default.moveItem(at: ld64, to: origLD64)
+        // In v1.3.0+ multicall archives, bin/ld64.lld is a relative symlink (`-> llvm`). Moving it
+        // verbatim into bin/orig/ would dangle (`bin/orig/llvm` does not exist), so rewrite relative
+        // symlink targets one level up (`../llvm`).
+        if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: ld64.path) {
+            try FileManager.default.removeItem(at: ld64)
+            let adjusted = target.hasPrefix("/") ? target : "../\(target)"
+            try FileManager.default.createSymbolicLink(atPath: origLD64.path, withDestinationPath: adjusted)
+        } else {
+            try FileManager.default.moveItem(at: ld64, to: origLD64)
+        }
 
         // this terrible hack works around the fact that lld doesn't support the -r option,
         // which merges multiple object files into one (used by SPM's SWB backend to combine
@@ -1804,3 +1817,72 @@ struct SDKEntry {
         }),
     ])
 }
+
+#if !os(Windows)
+// The static musl tools ship with a zero PT_GNU_STACK size. ThinLTO workers in ld64.lld
+// can overflow musl's 128 KiB default thread stack, so raise p_memsz to 8 MiB (#528).
+enum ELFStack {
+    private static let size: UInt64 = 8 << 20
+
+    static func raise(inDirectory directory: URL) throws {
+        let manager = FileManager.default
+        for url in try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            // Visit regular ELF files once, skipping symlinks to the multi-call llvm binary.
+            let attributes = try manager.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { continue }
+            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            guard let offset = stackSizeOffset(in: data) else { continue }
+
+            let originalMode = (attributes[.posixPermissions] as? NSNumber)?.intValue
+            let needsWrite = originalMode.map { ($0 & 0o200) == 0 } ?? false
+            if needsWrite, let originalMode {
+                try manager.setAttributes([.posixPermissions: originalMode | 0o200], ofItemAtPath: url.path)
+            }
+            defer {
+                if needsWrite, let originalMode {
+                    try? manager.setAttributes([.posixPermissions: originalMode], ofItemAtPath: url.path)
+                }
+            }
+            let file = try FileHandle(forWritingTo: url)
+            defer { try? file.close() }
+            try file.seek(toOffset: UInt64(offset))
+            try file.write(contentsOf: withUnsafeBytes(of: size.littleEndian) { Data($0) })
+        }
+    }
+
+    /// Locate p_memsz in an ELF64 little-endian program header table.
+    private static func stackSizeOffset(in data: Data) -> Int? {
+        func load<T: FixedWidthInteger>(_ offset: Int, as type: T.Type) -> T {
+            data.withUnsafeBytes { T(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: T.self)) }
+        }
+        guard data.count >= 64, data.starts(with: [0x7f, 0x45, 0x4c, 0x46, 2, 1]) else { return nil }
+        let table = load(32, as: UInt64.self)
+        let stride = Int(load(54, as: UInt16.self))
+        let count = Int(load(56, as: UInt16.self))
+        guard table >= 64, table <= UInt64(data.count), stride >= 56,
+              count <= (data.count - Int(table)) / stride else { return nil }
+
+        var stack: Int?
+        for index in 0..<count {
+            let header = Int(table) + index * stride
+            switch load(header, as: UInt32.self) {
+            case 3: // PT_INTERP can follow PT_GNU_STACK. Leave glibc and unknown loaders alone.
+                let start = load(header + 8, as: UInt64.self)
+                let length = load(header + 32, as: UInt64.self)
+                guard start <= UInt64(data.count), length <= UInt64(data.count) - start else { return nil }
+                let bytes = data[Int(start)..<Int(start + length)]
+                guard bytes.last == 0 else { return nil }
+                let path = String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
+                guard path.split(separator: "/").last?.hasPrefix("ld-musl-") == true else { return nil }
+            case 0x6474_e551: // PT_GNU_STACK
+                if load(header + 40, as: UInt64.self) < size {
+                    stack = header + 40
+                }
+            default:
+                continue
+            }
+        }
+        return stack
+    }
+}
+#endif

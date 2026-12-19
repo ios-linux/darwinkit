@@ -488,7 +488,7 @@ static uint64_t wall_ns(void) { struct timespec ts; clock_gettime(CLOCK_REALTIME
 // latest one is read while the screen is still. After RING_IDLE_MS without a frame (a still home screen, the Duo's
 // hidden screen) the other slots go back to the system (MADV_REMOVE frees a shared tmpfs range; a later write takes new
 // zeroed pages): idle cost one frame per display. SIMFB_RING_IDLE_MS (default 1500; 0 = never trim).
-#define RING_IDLE_MS_DEFAULT 15000
+#define RING_IDLE_MS_DEFAULT 1500
 static long ring_madvise_remove(void* addr, size_t len) {
 	return linux_syscall3(28 /* madvise */, (long)addr, (long)len, 9 /* MADV_REMOVE */);
 }
@@ -502,6 +502,12 @@ static void ring_trim_tick(void) {   // on dump_q (the only writer of slots)
 		uint8_t want_mask = (uint8_t)(((1u << RING_SLOTS) - 1u) & ~(1u << latest));
 		if ((D->ring_trimmed_mask & want_mask) == want_mask) continue;
 		long r = 0;
+		// GitHub #309: a slot's record seq goes to 0 before its pages are removed, so a reader still on it
+		// sees it rewritten (its seq check after reading) instead of taking zeroed rows.
+		for (uint32_t k = 0; k < RING_SLOTS; k++)
+			if (k != latest && !(D->ring_trimmed_mask & (1u << k)))
+				atomic_store_explicit(&D->ring->slots[k].seq, 0, memory_order_relaxed);
+		atomic_thread_fence(memory_order_seq_cst);
 		for (uint32_t k = 0; k < RING_SLOTS; k++)
 			if (k != latest && !(D->ring_trimmed_mask & (1u << k))) {
 				r |= ring_madvise_remove((char*)D->ring + RING_HDR + k * D->ring_slot_bytes, D->ring_slot_bytes);
@@ -679,15 +685,25 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 	return true;
 }
 
-static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool avoid_sync) {   // on dump_q
+// #693: copy large frames (>= 4 MiB) in 4 parallel slices across libdispatch global workers.
+#define COPY_SLICES 4
+static void copy_frame(char* dst, const char* src, size_t n) {
+	if (n < (4u << 20)) { memcpy(dst, src, n); return; }
+	size_t part = ((n / COPY_SLICES) + 4095) & ~(size_t)4095;
+	dispatch_apply(COPY_SLICES, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^(size_t i) {
+		size_t at = i * part;
+		if (at < n) memcpy(dst + at, src + at, at + part <= n ? part : n - at);
+	});
+}
+
+static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool synced) {   // on dump_q
 	struct disp* D = sc->d ?: &disps[0];
-	if (lazy_hold(D, sc, s, submit_ns, avoid_sync)) return;
+	if (lazy_hold(D, sc, s, submit_ns, synced)) return;
 	uint64_t t0 = now_ns();
-	// P6-3a: normal presents already waited for GPU completion via gpu_done_upto(); pass
-	// kIOSurfaceLockAvoidSync so iosurfaced skips redundant gPending polling. Watchdog fallback
-	// passes avoid_sync=false to keep synchronous IOSurfaceLock.
-	uint32_t lock_opts = kIOSurfaceLockReadOnly | (avoid_sync ? SIMFB_IOSURFACE_LOCK_AVOID_SYNC : 0u);
-	if (IOSurfaceLock(s, lock_opts, NULL) != 0) return;
+	// #693: when synced == true, every GPU command buffer committed before SwapSubmit has already completed,
+	// so IOSurfaceLock has nothing to wait for; skipping IOSurfaceLock/IOSurfaceUnlock eliminates two IPC
+	// round trips to iosurfaced (~1.45 ms/frame). Watchdog fallback (synced == false) still locks synchronously.
+	if (!synced && IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL) != 0) return;
 	uint32_t w = (uint32_t)IOSurfaceGetWidth(s), h = (uint32_t)IOSurfaceGetHeight(s), stride = (uint32_t)IOSurfaceGetBytesPerRow(s);
 	uint64_t seq = ++sc->seq;
 	ring_open(D, stride, h);
@@ -701,7 +717,7 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool av
 	struct ring_slot* cur = ring && ring->seq ? &ring->slots[atomic_load_explicit(&ring->latest, memory_order_relaxed)] : NULL;
 	if (check_same && cur && cur->width == w && cur->height == h && cur->stride == stride && (size_t)stride * h <= ring_slot_bytes &&
 	    same_frame(&D->probe, (char*)ring + RING_HDR + (size_t)(cur - ring->slots) * ring_slot_bytes, IOSurfaceGetBaseAddress(s), stride, h)) {
-		IOSurfaceUnlock(s, lock_opts, NULL);
+		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
 		D->dense_streak = 0;
 		D->dense_probe_tick = 0;
 		if (now_ns() - D->ring_pub_ns >= 1000000000ull) {
@@ -726,11 +742,11 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool av
 		const char* src = IOSurfaceGetBaseAddress(s);
 		size_t bytes = (size_t)stride * h;
 		if (!reuse) {
-			memcpy(dst, src, bytes);
+			copy_frame(dst, src, bytes);
 			D->dense_streak = 0;
 			D->dense_probe_tick = 0;
 		} else if (D->dense_streak >= 2 && (++D->dense_probe_tick & 7u) != 0) {
-			memcpy(dst, src, bytes);
+			copy_frame(dst, src, bytes);
 		} else {
 			size_t copied = update_frame_slot_counted(dst, src, bytes);
 			if (copied * 4 >= bytes * 3) {
@@ -748,7 +764,7 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool av
 		atomic_store_explicit(&ring->latest, slot, memory_order_release);
 		atomic_store_explicit(&ring->seq, D->ring_frames, memory_order_release);
 		ring_woke(ring_wake((void*)&ring->seq));
-		IOSurfaceUnlock(s, lock_opts, NULL);
+		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
 		// the file (display 1 only): at most every 2 s, from the ring; the timer writes a newer last frame later
 		if (D == &disps[0] && file_write_enabled()) {
 			if (now_ns() - file_last_ns >= 2000000000ull) file_from_ring();
@@ -761,7 +777,7 @@ static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool av
 		}
 	} else {   // no ring: every frame to the file, as before (display 1)
 		if (D == &disps[0]) file_write(IOSurfaceGetBaseAddress(s), w, h, stride, seq);
-		IOSurfaceUnlock(s, lock_opts, NULL);
+		if (!synced) IOSurfaceUnlock(s, kIOSurfaceLockReadOnly, NULL);
 	}
 	uint64_t dt = now_ns() - t0;
 	if (ring) {

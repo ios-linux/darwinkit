@@ -24,6 +24,7 @@
 #include <objc/runtime.h>
 #include <os/log.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <sched.h>
 #include <semaphore.h>
 #include <sqlite3.h>
@@ -34,6 +35,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <libkern/OSByteOrder.h>
 #include <libkern/OSCacheControl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -151,6 +153,110 @@ static int shim_csops(pid_t pid, unsigned int ops, void* useraddr, size_t usersi
 	return csops(pid, ops, useraddr, usersize);
 }
 DYLD_INTERPOSE(shim_csops, csops)
+
+// #471: installd reads a bundle's entitlements via _sim_load_entitlements_blob, which only inspects
+// __TEXT,__entitlements. Device builds and x86Sim/darwinkit simulator builds carry entitlements in
+// LC_CODE_SIGNATURE (slot 5, magic 0xfade7171); fall back to that blob when the section is missing.
+extern int _sim_load_entitlements_blob(const char* path, void* buf, size_t size) __attribute__((weak_import));
+static int shim_signature_entitlements(const char* path, uint8_t* buf, size_t size)
+{
+	int fd = open(path, O_RDONLY), r = -2;
+	uint32_t h[8], magic;
+	uint64_t base = 0;
+	uint8_t* cmds = NULL;
+	if (fd < 0)
+		return -2;
+	if (pread(fd, &magic, 4, 0) != 4)
+		goto out;
+	if (magic == 0xbebafeca) { // fat (big-endian): first arch, matching real function
+		if (pread(fd, h, 28, 0) != 28)
+			goto out;
+		base = OSSwapBigToHostInt32(h[4]);
+	}
+	if (pread(fd, h, 32, base) != 32 || h[0] != 0xfeedfacf || h[5] > (1 << 20))
+		goto out;
+	uint32_t ncmds = h[4], sizeofcmds = h[5], csoff = 0, cssize = 0;
+	cmds = malloc(sizeofcmds);
+	if (!cmds || pread(fd, cmds, sizeofcmds, base + 32) != (ssize_t) sizeofcmds)
+		goto out;
+	for (uint32_t i = 0, at = 0; i < ncmds && at + 8 <= sizeofcmds; i++) {
+		uint32_t lc_cmd, lc_size;
+		memcpy(&lc_cmd, cmds + at, 4);
+		memcpy(&lc_size, cmds + at + 4, 4);
+		if (lc_size < 8 || lc_size > sizeofcmds - at)
+			break;
+		if (lc_cmd == 0x1d /* LC_CODE_SIGNATURE */ && lc_size >= 16) {
+			memcpy(&csoff, cmds + at + 8, 4);
+			memcpy(&cssize, cmds + at + 12, 4);
+			break;
+		}
+		at += lc_size;
+	}
+	uint32_t sb[3];
+	if (cssize < 12 || pread(fd, sb, 12, base + csoff) != 12 || OSSwapBigToHostInt32(sb[0]) != 0xfade0cc0)
+		goto out;
+	uint32_t sb_len = OSSwapBigToHostInt32(sb[1]);
+	if (sb_len < 12 || sb_len > cssize)
+		goto out;
+	uint32_t count = OSSwapBigToHostInt32(sb[2]);
+	for (uint32_t i = 0; i < count && i < 64 && 12u + 8u * (i + 1u) <= sb_len; i++) {
+		uint32_t ix[2], blob[2];
+		if (pread(fd, ix, 8, base + csoff + 12 + 8 * i) != 8)
+			goto out;
+		if (OSSwapBigToHostInt32(ix[0]) != 5 /* CSSLOT_ENTITLEMENTS */)
+			continue;
+		uint32_t off = OSSwapBigToHostInt32(ix[1]);
+		if (off > sb_len || sb_len - off < 8 || pread(fd, blob, 8, base + csoff + off) != 8 || OSSwapBigToHostInt32(blob[0]) != 0xfade7171)
+			goto out;
+		uint32_t len = OSSwapBigToHostInt32(blob[1]);
+		if (len <= 8 || len > sb_len - off)
+			goto out;
+		if (size < len) {
+			if (size >= 8)
+				memcpy(buf, blob, 8);
+			errno = ERANGE;
+			r = -1;
+		} else
+			r = pread(fd, buf, len, base + csoff + off) == (ssize_t) len ? 0 : -2;
+		break;
+	}
+out:
+	free(cmds);
+	close(fd);
+	return r;
+}
+static int shim_sim_load_entitlements_blob(const char* path, void* buf, size_t size)
+{
+	if (!_sim_load_entitlements_blob)
+		return (!path || !buf) ? -2 : shim_signature_entitlements(path, buf, size);
+	int r = _sim_load_entitlements_blob(path, buf, size), e = errno;
+	if (r != -2 || !path || !buf)
+		return r;
+	int s = shim_signature_entitlements(path, buf, size);
+	if (s == -2)
+		errno = e;
+	return s == -2 ? r : s;
+}
+DYLD_INTERPOSE(shim_sim_load_entitlements_blob, _sim_load_entitlements_blob)
+
+// #688: match Apple's simulator where getpwuid(getuid()) returns NULL (no NSFileOwnerAccountName).
+static struct passwd* shim_getpwuid(uid_t uid)
+{
+	if (uid == getuid())
+		return NULL;
+	return getpwuid(uid);
+}
+DYLD_INTERPOSE(shim_getpwuid, getpwuid)
+static int shim_getpwuid_r(uid_t uid, struct passwd* pw, char* buf, size_t len, struct passwd** result)
+{
+	if (uid == getuid()) {
+		if (result)
+			*result = NULL;
+		return 0;
+	}
+	return getpwuid_r(uid, pw, buf, len, result);
+}
+DYLD_INTERPOSE(shim_getpwuid_r, getpwuid_r)
 
 // Diagnostics: print every Objective-C exception's name and reason to stderr (os_log may be
 // off), then throw it as usual

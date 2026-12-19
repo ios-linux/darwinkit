@@ -40,28 +40,47 @@ enum AssetSymbols {
         return properties["provides-namespace"] as? Bool ?? false
     }
 
+    /// Splits a name into words matching Apple's actool / AssetKit PR #14:
+    /// non-alphanumeric separators, lower->upper ("myColor"), before the last capital of an
+    /// acronym followed by lowercase ("HTTPServer" -> HTTP, Server), and between letters and digits.
     static func words(_ name: String) -> [String] {
         var result: [String] = []
-        var current = ""
-        for ch in name {
-            if !ch.isLetter && !ch.isNumber {
-                if !current.isEmpty {
-                    result.append(current)
-                    current = ""
-                }
-            } else {
-                // Match Apple's actool camel-casing: a letter immediately following a digit begins a new word
-                // (e.g. "ic_20px_route_planning_train" -> "ic20PxRoutePlanningTrain").
-                if let prev = current.last, prev.isNumber && ch.isLetter {
-                    result.append(current)
-                    current = String(ch)
-                } else {
-                    current.append(ch)
-                }
-            }
+        var current: [Character] = []
+        let chars = Array(name)
+        func flush() {
+            if !current.isEmpty { result.append(String(current)) }
+            current = []
         }
-        if !current.isEmpty { result.append(current) }
+        for (i, ch) in chars.enumerated() {
+            guard ch.isLetter || ch.isNumber else {
+                flush()
+                continue
+            }
+            if let prev = current.last {
+                let next = i + 1 < chars.count ? chars[i + 1] : nil
+                let breaks =
+                    (prev.isLowercase && ch.isUppercase)
+                    || (prev.isUppercase && ch.isUppercase && next?.isLowercase == true)
+                    || (prev.isLetter && ch.isNumber)
+                    || (prev.isNumber && ch.isLetter)
+                if breaks { flush() }
+            }
+            current.append(ch)
+        }
+        flush()
         return result
+    }
+
+    private static func isUncased(_ word: String) -> Bool {
+        !word.contains(where: \.isLowercase)
+    }
+
+    private static func strippingSuffix(_ parts: [String]) -> [String] {
+        var out = parts
+        while out.count > 1, ["color", "image"].contains(out[out.count - 1].lowercased()) {
+            out.removeLast()
+        }
+        return out
     }
 
     private static let swiftKeywords: Set<String> = [
@@ -76,13 +95,19 @@ enum AssetSymbols {
         "Any", "as", "await", "false", "is", "nil", "self", "Self", "super", "throws", "true", "try",
     ]
 
-    /// "Dot" -> "dot", "brand-blue" -> "brandBlue", "URL" -> "url".
+    /// "Dot" -> "dot", "brand-blue" -> "brandBlue", "HTTPServer" -> "httpServer", "URL" -> "url",
+    /// "AccentColor" -> "accent".
     static func swiftName(_ name: String) -> String {
-        let parts = words(name)
+        let parts = strippingSuffix(words(name))
         guard let first = parts.first else { return "_" }
-        let head = first == first.uppercased() ? first.lowercased() : first.prefix(1).lowercased() + first.dropFirst()
-        let name = head + parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
-        return name.first?.isNumber == true ? "_" + name : name
+        let ident: String
+        if parts.allSatisfy(isUncased) && parts.count > 1 {
+            ident = parts.joined(separator: "_")
+        } else {
+            let head = isUncased(first) ? first.lowercased() : first.prefix(1).lowercased() + first.dropFirst()
+            ident = head + parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        }
+        return ident.first?.isNumber == true ? "_" + ident : ident
     }
 
     static func escapedSwiftName(_ name: String) -> String {
@@ -90,9 +115,16 @@ enum AssetSymbols {
         return swiftKeywords.contains(ident) ? "`\(ident)`" : ident
     }
 
-    /// "Dot" -> "Dot", "brand-blue" -> "BrandBlue".
+    /// "Dot" -> "Dot", "brand-blue" -> "BrandBlue" (ASCII-only for Objective-C identifiers).
     static func objcName(_ name: String) -> String {
-        words(name).map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        let parts = name.split(separator: "/", omittingEmptySubsequences: false).flatMap { words(String($0)) }
+        let raw: String
+        if parts.count > 1, parts.allSatisfy(isUncased) {
+            raw = "_" + parts.joined(separator: "_")
+        } else {
+            raw = parts.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        }
+        return String(String.UnicodeScalarView(raw.unicodeScalars.filter(\.isASCII)))
     }
 
     private static func uniqueBySwiftName(_ assets: [Asset]) -> [Asset] {

@@ -592,6 +592,8 @@ static bool is_self_task_port(uint32_t port) {
     if (!port) return false;
     static auto *task_self = (unsigned *)dsym("mach_task_self_");
     if (task_self && port == *task_self) return true;
+    static auto *is_self = (unsigned (*)(uint32_t))dsym("mach_task_is_self");
+    if (is_self && is_self(port) != 0) return true;
     static auto *pft = (int (*)(unsigned, int *))dsym("pid_for_task");
     static auto *dgetpid = (int (*)())dsym("getpid");
     if (!pft || !dgetpid) return false;
@@ -852,10 +854,7 @@ static void h_kill_like(GuestThread &t, u32 i) {
         // aborting thread (guest TSD) and the 0x80 bytes it points to (low bit cleared), plus the frame words of an
         // AttributeGraph UpdateStack chain (count +104, buffer +96 or inline +32, previous link scanned from the dump)
         if (const char *e = getenv("X86SIM_A64_ABORT_TSD")) {
-            auto rdv = [](u64 a, void *buf, size_t n) {
-                iovec l{buf, n}, r{(void *)a, n};
-                return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
-            };
+            auto rdv = [](u64 a, void *buf, size_t n) { return safe_read(a, buf, n); };
             u64 key = 0, ka = strtoull(e, nullptr, 16);
             rdv(ka, &key, 8);
             u64 v = key < GuestThread::kGuestTsdSlots ? t.tsd[key] : 0;
@@ -884,10 +883,7 @@ static void h_kill_like(GuestThread &t, u32 i) {
         // X86SIM_A64_ABORT_STRINGS=1: C strings pointed to from the aborting thread's stack (the formatted abort
         // message usually sits in a caller's frame); memory is read with process_vm_readv, so bad pointers are skipped
         if (getenv("X86SIM_A64_ABORT_STRINGS")) {
-            auto rd = [](u64 a, void *buf, size_t n) {
-                iovec l{buf, n}, r{(void *)a, n};
-                return process_vm_readv(getpid(), &l, 1, &r, 1, 0) == (ssize_t)n;
-            };
+            auto rd = [](u64 a, void *buf, size_t n) { return safe_read(a, buf, n); };
             int shown = 0;
             for (u64 o = 0; o < 0x8000 && shown < 40; o += 8) {
                 u64 v;
@@ -1355,17 +1351,184 @@ static void h_task_for_pid(GuestThread &t, u32 i) {
 // Guard against self-task suspension deadlock (e.g. task_suspend on a self read/inspect/control port).
 static void h_task_suspend(GuestThread &t, u32 i) {
     if (is_self_task_port((uint32_t)t.x(0))) {
-        t.set_x(0, 4);  // KERN_INVALID_ARGUMENT (matches XNU on non-control read ports; avoids self-deadlock)
+        t.set_x(0, 5);  // KERN_FAILURE (avoids suspending calling thread forever)
         return;
     }
     h_generic(t, i);
+}
+static void h_task_suspend2(GuestThread &t, u32 i) {  // task_suspend2(task, task_suspension_token_t *)
+    if (is_self_task_port((uint32_t)t.x(0))) {
+        if (uint32_t *token = (uint32_t *)t.x(1)) *token = 0;  // MACH_PORT_NULL
+        t.set_x(0, 5);  // KERN_FAILURE
+        return;
+    }
+    h_generic(t, i);
+}
+
+// x86sim#267: open_dprotected_np and its openat / guarded forms with an unreadable path pointer return EFAULT
+// cleanly instead of faulting inside Darling's native strcmp.
+template <int PathArg, Handler H> static void h_path_efault(GuestThread &t, u32 i) {
+    const u64 p = t.x(PathArg);
+    char c = 0;
+    if (p && !safe_read(p, &c, 1)) {
+        const int err = errno;
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1) < 8)
+            logf("%s: path %#lx is not readable (errno %d, lr %#lx %s): EFAULT", g_thunks[i].name.c_str(),
+                 (unsigned long)p, err, (unsigned long)t.x(30), where(t.x(30)).c_str());
+        *g_darwin->error() = EFAULT;
+        t.set_x(0, ~0ull);
+        return;
+    }
+    H(t, i);
+}
+template <bool Variadic> static void h_openat_dprotected(GuestThread &t, u32 i) {
+    t.set_x(3, Variadic ? t.stack_slot(0) : t.x(5));
+    h_generic(t, i);
+}
+// x86sim#576: shared_region_check_np(uint64_t *start) stores sharedCacheBaseAddress (dyld_all_image_infos[22]).
+static void h_shared_region_check(GuestThread &t, u32) {
+    const u64 infos = a64_all_image_infos(), base = infos ? ((const u64 *)infos)[22] : 0;
+    const int e = !base ? EINVAL : !safe_write(t.x(0), &base, 8) ? EFAULT : 0;
+    if (e) *g_darwin->error() = e;
+    t.set_x(0, e ? ~0ull : 0);
+}
+
+// x86sim#292: a guest's own raw XNU system call ("svc #0x80", x16 = syscall number).
+namespace {
+struct XnuRoute { int n; const char *names[2]; };
+constexpr XnuRoute kBsdRoutes[] = {
+    {1, {"___exit", "__exit"}}, {37, {"___kill", "_kill"}}, {46, {"___sigaction", nullptr}},
+    {48, {"_sigprocmask", nullptr}}, {53, {"___sigaltstack", "_sigaltstack"}}, {73, {"___munmap", "_munmap"}},
+    {74, {"___mprotect", "_mprotect"}}, {75, {"___madvise", "_madvise"}}, {78, {"_mincore", nullptr}},
+    {197, {"___mmap", "_mmap"}}, {294, {"___shared_region_check_np", nullptr}}, {328, {"___pthread_kill", nullptr}},
+    {329, {"___pthread_sigmask", "_pthread_sigmask"}}, {331, {"___disable_threadsignal", nullptr}},
+    {363, {"_kevent", nullptr}}, {369, {"_kevent64", nullptr}}, {374, {"_kevent_qos", nullptr}},
+    {375, {"_kevent_id", nullptr}}, {521, {"___abort_with_payload", "_abort_with_payload"}},
+};
+constexpr XnuRoute kMachTraps[] = {
+    {-3, {"_mach_absolute_time_kernel", "_mach_absolute_time"}}, {-4, {"_mach_continuous_time_kernel", "_mach_continuous_time"}},
+    {-10, {"_mach_vm_allocate", "__kernelrpc_mach_vm_allocate_trap"}}, {-11, {"__kernelrpc_mach_vm_purgable_control_trap", nullptr}},
+    {-12, {"_mach_vm_deallocate", "__kernelrpc_mach_vm_deallocate_trap"}}, {-14, {"_mach_vm_protect", "__kernelrpc_mach_vm_protect_trap"}},
+    {-15, {"__kernelrpc_mach_vm_map_trap", nullptr}}, {-16, {"__kernelrpc_mach_port_allocate_trap", nullptr}},
+    {-18, {"__kernelrpc_mach_port_deallocate_trap", nullptr}}, {-19, {"__kernelrpc_mach_port_mod_refs_trap", nullptr}},
+    {-20, {"__kernelrpc_mach_port_move_member_trap", nullptr}}, {-21, {"__kernelrpc_mach_port_insert_right_trap", nullptr}},
+    {-22, {"__kernelrpc_mach_port_insert_member_trap", nullptr}}, {-23, {"__kernelrpc_mach_port_extract_member_trap", nullptr}},
+    {-24, {"__kernelrpc_mach_port_construct_trap", nullptr}}, {-25, {"__kernelrpc_mach_port_destruct_trap", nullptr}},
+    {-26, {"_mach_reply_port", nullptr}}, {-27, {"_thread_self_trap", nullptr}}, {-28, {"_task_self_trap", nullptr}},
+    {-29, {"_host_self_trap", nullptr}}, {-31, {"_mach_msg_trap", nullptr}}, {-33, {"_semaphore_signal_trap", nullptr}},
+    {-34, {"_semaphore_signal_all_trap", nullptr}}, {-35, {"_semaphore_signal_thread_trap", nullptr}},
+    {-36, {"_semaphore_wait_trap", nullptr}}, {-37, {"_semaphore_wait_signal_trap", nullptr}},
+    {-38, {"_semaphore_timedwait_trap", nullptr}}, {-39, {"_semaphore_timedwait_signal_trap", nullptr}},
+    {-40, {"__kernelrpc_mach_port_get_attributes_trap", nullptr}}, {-41, {"__kernelrpc_mach_port_guard_trap", nullptr}},
+    {-42, {"__kernelrpc_mach_port_unguard_trap", nullptr}}, {-43, {"_mach_generate_activity_id", nullptr}},
+    {-44, {"_task_name_for_pid", nullptr}}, {-45, {"_task_for_pid", nullptr}}, {-46, {"_pid_for_task", nullptr}},
+    {-50, {"_thread_get_special_reply_port", nullptr}}, {-59, {"_swtch_pri", nullptr}}, {-60, {"_swtch", nullptr}},
+    {-61, {"_syscall_thread_switch", nullptr}}, {-62, {"_clock_sleep_trap", nullptr}},
+    {-70, {"_host_create_mach_voucher_trap", nullptr}}, {-72, {"_mach_voucher_extract_attr_recipe_trap", nullptr}},
+    {-76, {"__kernelrpc_mach_port_type_trap", nullptr}}, {-77, {"__kernelrpc_mach_port_request_notification_trap", nullptr}},
+    {-89, {"_mach_timebase_info_trap", nullptr}}, {-90, {"_mach_wait_until", nullptr}}, {-91, {"_mk_timer_create", nullptr}},
+    {-92, {"_mk_timer_destroy", nullptr}}, {-93, {"_mk_timer_arm", nullptr}}, {-94, {"_mk_timer_cancel", nullptr}},
+    {-95, {"_mk_timer_arm_leeway", nullptr}},
+};
+constexpr int kXnuBsdMax = 640, kXnuMachMax = 128;
+std::atomic<u32> g_xnu_route[kXnuBsdMax + kXnuMachMax];
+std::atomic<uint64_t> g_xnu_seen[(kXnuBsdMax + kXnuMachMax + 63) / 64];
+
+u32 xnu_route(long n) {
+    const int slot = n >= 0 ? (int)n : kXnuBsdMax - 1 - (int)n;
+    u32 v = g_xnu_route[slot].load(std::memory_order_relaxed);
+    if (!v) {
+        const char *const *names = nullptr;
+        for (const auto &r : kBsdRoutes) if (n >= 0 && r.n == n) names = r.names;
+        for (const auto &r : kMachTraps) if (n < 0 && r.n == n) names = r.names;
+        v = ~0u;
+        for (int k = 0; names && k < 2 && v == ~0u && names[k]; k++)
+            for (u32 i = 0, m = thunk_count(); i < m; i++)
+                if (g_thunks[i].name == names[k]) { v = i + 1; break; }
+        g_xnu_route[slot].store(v, std::memory_order_relaxed);
+    }
+    return v == ~0u ? ~0u : v - 1;
+}
+}  // namespace
+
+void h_xnu_syscall(GuestThread &t, u32) {
+    const u64 pc = t.jit->GetPC();
+    long n = (long)t.x(16);
+    u64 a[8];
+    for (int k = 0; k < 8; k++) a[k] = t.x(k);
+    const bool indirect = n == 0;
+    if (indirect) {
+        n = (long)a[0];
+        for (int k = 0; k < 7; k++) a[k] = a[k + 1];
+        a[7] = t.stack_slot(0);
+    }
+    const bool mach = n < 0 && !indirect;
+    const bool known = mach ? n > -kXnuMachMax : n > 0 && n < kXnuBsdMax;
+    if (known) {
+        const int slot = n >= 0 ? (int)n : kXnuBsdMax - 1 - (int)n;
+        const uint64_t bit = 1ull << (slot & 63);
+        if (!(g_xnu_seen[slot >> 6].fetch_or(bit, std::memory_order_relaxed) & bit))
+            logf("xnu syscall %ld%s (svc #0x80 at %#lx %s, lr %#lx %s)", n, indirect ? " (indirect)" : mach ? " (Mach trap)" : "",
+                 (unsigned long)(pc - 4), where(pc - 4).c_str(), (unsigned long)t.x(30), where(t.x(30)).c_str());
+    } else {
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1) < 8)
+            logf("xnu syscall %#lx (svc #0x80 at %#lx %s): no such call, %s", (unsigned long)n, (unsigned long)(pc - 4),
+                 where(pc - 4).c_str(), mach ? "KERN_INVALID_ARGUMENT" : "ENOSYS");
+    }
+    u64 keep[18];
+    for (int k = 1; k < 18; k++) keep[k] = t.x(k);
+    // Only v0..v7 (vec[0..15]) need preservation across a64_ncall: routed thunks execute native x86-64 code
+    // without touching guest v8..v31.
+    u64 vkeep[16];
+    for (int k = 0; k < 16; k++) vkeep[k] = t.st.vec[k];
+    const u32 nzcv = t.jit->GetPstate();
+    int *err = g_darwin->error();
+    const int errno0 = *err;
+    *err = 0;
+    u64 r0 = 0, r1 = keep[1];
+    int e = 0;
+    const u32 th = known ? xnu_route(n) : ~0u;
+    if (th != ~0u) {
+        for (int k = 0; k < 8; k++) t.set_x(k, a[k]);
+        g_thunks[th].fn(t, th);
+        if (t.jit->GetPC() != pc) { *err = errno0; return; }
+        r0 = t.x(0); r1 = mach ? keep[1] : 0;
+        if (!mach && (int32_t)r0 == -1 && *err) e = *err;
+    } else if (mach) {
+        r0 = 4;  // KERN_INVALID_ARGUMENT
+    } else if (!known) {
+        e = ENOSYS;
+    } else {
+        static const void *sys = dsym("syscall");
+        if (!sys) e = ENOSYS;
+        else {
+            u64 ints[16] = {(u64)n};
+            for (int k = 0; k < 8; k++) ints[k + 1] = a[k];
+            int fds[2] = {-1, -1};
+            if (n == 42) ints[1] = (u64)fds;
+            u64 fps[8] = {};
+            NRet r;
+            a64_ncall(sys, ints, fps, &r);
+            r0 = r.rax; r1 = r.rdx;
+            if ((int32_t)r0 == -1 && *err) e = *err;
+            else if (n == 42) { r0 = (u32)fds[0]; r1 = (u32)fds[1]; }
+        }
+    }
+    *err = errno0;
+    for (int k = 2; k < 18; k++) if (k != 16) t.set_x(k, keep[k]);
+    for (int k = 0; k < 16; k++) t.st.vec[k] = vkeep[k];
+    t.set_x(0, e ? (u64)e : r0);
+    t.set_x(1, e ? 0 : r1);
+    if (!mach) t.jit->SetPstate(e ? nzcv | 0x20000000u : nzcv & ~0x20000000u);
 }
 
 // Special handlers that don't use g_thunks[i].native (everything else does)
 bool special_needs_native(const std::string &n) {
     static const char *own[] = {"___libkernel_init", "_pthread_create_with_workgroup_np", "__simple_dprintf", "__simple_vdprintf",
                                 "__simple_sprintf", "__simple_vsprintf", "__simple_esprintf", "__simple_vesprintf",
-                                "____chkstk_darwin", "_thread_chkstk_darwin"};
+                                "____chkstk_darwin", "_thread_chkstk_darwin", "___shared_region_check_np"};
     for (const char *o : own) if (n == o) return false;
     return true;
 }
@@ -1456,7 +1619,14 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
         {"_shmsys", 1}, {"_open_dprotected_np", 4}, {"_openat_dprotected_np", 5}, {"_guarded_open_np", 4},
         {"_guarded_open_dprotected_np", 6}, {"_panic", 1},
     };
-    if (auto it = variadic.find(n); it != variadic.end()) { *nfixed = it->second; return h_variadic; }
+    if (auto it = variadic.find(n); it != variadic.end()) {
+        *nfixed = it->second;
+        if (n == "_open_dprotected_np" || n == "_guarded_open_np" || n == "_guarded_open_dprotected_np") return h_path_efault<0, h_variadic>;
+        if (n == "_openat_dprotected_np") { *native_name = "openat"; return h_path_efault<1, h_openat_dprotected<true>>; }
+        return h_variadic;
+    }
+    if (n == "___open_dprotected_np" || n == "___guarded_open_np" || n == "___guarded_open_dprotected_np") return h_path_efault<0, h_generic>;
+    if (n == "___openat_dprotected_np") { *native_name = "openat"; return h_path_efault<1, h_openat_dprotected<false>>; }
     // Darling (x86_64) keeps the 32-bit-inode structs under the plain names; arm64 only has the 64-bit ones.
     static const std::map<std::string, const char *> renamed = {
         {"_stat", "stat$INODE64"}, {"_fstat", "fstat$INODE64"}, {"_lstat", "lstat$INODE64"}, {"_fstatat", "fstatat$INODE64"},
@@ -1474,9 +1644,9 @@ Handler special_handler(const std::string &n, int *nfixed, const char **native_n
     static const std::map<std::string, Handler> special = {
         {"____chkstk_darwin", h_noop}, {"_thread_chkstk_darwin", h_noop}, {"_geteuid", h_geteuid}, {"_getuid", h_getuid},
         {"___mac_syscall", h_mac_syscall}, {"___sandbox_ms", h_mac_syscall},
-        {"_task_info", h_task_info},
+        {"_task_info", h_task_info}, {"___shared_region_check_np", h_shared_region_check},
         {"_task_for_pid", h_task_for_pid}, {"_task_read_for_pid", h_task_for_pid}, {"_task_inspect_for_pid", h_task_for_pid},
-        {"_task_suspend", h_task_suspend}, {"_task_suspend2", h_task_suspend},
+        {"_task_suspend", h_task_suspend}, {"_task_suspend2", h_task_suspend2},
         {"_sys_icache_invalidate", h_icache_invalidate}, {"_sys_cache_control", h_cache_control}, {"_sys_dcache_flush", h_noop},
         {"___libkernel_init", h_libkernel_init}, {"___libkernel_platform_init", h_zero}, {"___libkernel_voucher_init", h_zero},
         {"___libkernel_init_after_boot_tasks", h_zero}, {"___libplatform_init", h_zero}, {"___pthread_init", h_zero},

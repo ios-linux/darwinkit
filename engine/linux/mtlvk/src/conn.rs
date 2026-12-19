@@ -95,8 +95,9 @@ enum PrecompileJob {
 
 struct PrecompileWorker {
     tx: Option<mpsc::SyncSender<PrecompileJob>>,
-    join: Option<std::thread::JoinHandle<()>>,
+    joins: Vec<std::thread::JoinHandle<()>>,
     stopped: bool,
+    dropped: u64,
 }
 
 fn precompile_worker() -> &'static Mutex<PrecompileWorker> {
@@ -104,15 +105,27 @@ fn precompile_worker() -> &'static Mutex<PrecompileWorker> {
     WORKER.get_or_init(|| {
         Mutex::new(PrecompileWorker {
             tx: None,
-            join: None,
+            joins: Vec::new(),
             stopped: false,
+            dropped: 0,
         })
     })
 }
 
-/// Low-priority background worker that calls `finish_pipeline()` right after `RPS_NEW`/`CPS_NEW`
+static PRECOMPILE_CPU_ICD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Records whether the active Vulkan device is a software CPU ICD (e.g. Mesa Lavapipe) so
+/// background precompilation defaults to 1 worker instead of contending with CPU rasterizer
+/// threads and doubling LLVM malloc arenas.
+pub(crate) fn set_cpu_icd(is_cpu: bool) {
+    PRECOMPILE_CPU_ICD.store(is_cpu, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Low-priority background worker pool that calls `finish_pipeline()` right after `RPS_NEW`/`CPS_NEW`
 /// so Lavapipe's LLVM NIR->x86 JIT overlaps with UIKit/XPC setup instead of stalling first-draw
-/// inside `cb_commit`. Controlled by `MTLVK_ASYNC_PRECOMPILE` (default ON; `0` disables).
+/// inside `cb_commit`. Controlled by `MTLVK_ASYNC_PRECOMPILE` (default ON; `0` disables) and
+/// `MTLVK_PRECOMPILE_THREADS` (default 1 on CPU Vulkan ICDs, 2 on >=4 vCPU hardware GPUs; clamped 1..=4).
 fn enqueue_pipeline_precompile(job: PrecompileJob) {
     let mut guard = match precompile_worker().lock() {
         Ok(g) => g,
@@ -126,56 +139,87 @@ fn enqueue_pipeline_precompile(job: PrecompileJob) {
             guard.stopped = true;
             return;
         }
-        let (tx, rx) = mpsc::sync_channel::<PrecompileJob>(64);
-        match std::thread::Builder::new()
-            .name("mtlvk-precompile".into())
-            .spawn(move || {
-                #[cfg(unix)]
-                unsafe {
-                    // Nice +10 (below llvmpipe's +5) so speculative background LLVM JIT never
-                    // steals CPU cores from active Lavapipe frame rasterization.
-                    let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-                    libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+        let n_workers = std::env::var("MTLVK_PRECOMPILE_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or_else(|| {
+                if !PRECOMPILE_CPU_ICD.load(std::sync::atomic::Ordering::Relaxed)
+                    && std::thread::available_parallelism().map_or(1, |n| n.get()) >= 4
+                {
+                    2
+                } else {
+                    1
                 }
-                while let Ok(j) = rx.recv() {
-                    match j {
-                        PrecompileJob::Render(p) => {
-                            let _ = p.finish_pipeline();
-                        }
-                        PrecompileJob::Compute(p) => {
-                            let _ = p.finish_pipeline();
+            })
+            .clamp(1, 4);
+        let (tx, rx) = mpsc::sync_channel::<PrecompileJob>(256);
+        let rx = Arc::new(Mutex::new(rx));
+        let mut joins = Vec::with_capacity(n_workers);
+        for idx in 0..n_workers {
+            let rx_worker = Arc::clone(&rx);
+            match std::thread::Builder::new()
+                .name(format!("mtlvk-precompile-{idx}"))
+                .spawn(move || {
+                    #[cfg(unix)]
+                    unsafe {
+                        // Nice +10 (below llvmpipe's +5) so speculative background LLVM JIT never
+                        // steals CPU cores from active Lavapipe frame rasterization.
+                        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
+                        libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+                    }
+                    loop {
+                        let next = {
+                            let Ok(lock) = rx_worker.lock() else { break };
+                            lock.recv()
+                        };
+                        let Ok(j) = next else { break };
+                        match j {
+                            PrecompileJob::Render(p) => {
+                                let _ = p.finish_pipeline();
+                            }
+                            PrecompileJob::Compute(p) => {
+                                let _ = p.finish_pipeline();
+                            }
                         }
                     }
-                }
-            }) {
-            Ok(join) => {
-                guard.tx = Some(tx);
-                guard.join = Some(join);
+                }) {
+                Ok(join) => joins.push(join),
+                Err(_) => break,
             }
-            Err(_) => {
-                guard.stopped = true;
-                return;
+        }
+        if joins.is_empty() {
+            guard.stopped = true;
+            return;
+        }
+        guard.tx = Some(tx);
+        guard.joins = joins;
+    }
+    if let Some(tx) = guard.tx.as_ref() {
+        if let Err(mpsc::TrySendError::Full(_)) = tx.try_send(job) {
+            guard.dropped += 1;
+            if guard.dropped == 1 || guard.dropped % 64 == 0 {
+                eprintln!(
+                    "mtlvk: precompile queue full (cap=256, dropped={}); falling back to first-draw compile",
+                    guard.dropped
+                );
             }
         }
     }
-    if let Some(tx) = guard.tx.as_ref() {
-        let _ = tx.try_send(job);
-    }
 }
 
-/// Closes the precompile queue and joins the worker so queued pipeline handles cannot keep
+/// Closes the precompile queue and joins all workers so queued pipeline handles cannot keep
 /// `DeviceCore` alive past shutdown (ensuring `VkPipelineCache` flushes cleanly on exit).
 #[allow(dead_code)]
 pub(crate) fn shutdown_pipeline_precompile() {
-    let join = {
+    let joins = {
         let Ok(mut guard) = precompile_worker().lock() else {
             return;
         };
         guard.stopped = true;
         guard.tx.take();
-        guard.join.take()
+        std::mem::take(&mut guard.joins)
     };
-    if let Some(handle) = join {
+    for handle in joins {
         let _ = handle.join();
     }
 }
@@ -415,6 +459,70 @@ struct HeldIndex(IndexClass, u32);
 impl Drop for HeldIndex {
     fn drop(&mut self) {
         release_index(self.0, self.1);
+    }
+}
+
+/// Canonical sampler descriptor key scoped to the owning `VkDevice` handle (safe across both
+/// multi-connection single-device daemons and multi-device parallel unit tests).
+type SamplerKey = (ash::vk::Device, [u32; 13]);
+
+/// x86Sim (#295/#300): sampler states are shared by descriptor across connections on the same
+/// device so multiple phones/SpringBoard/apps reuse the same set-1 sampler index and `gpuResourceID`
+/// instead of exhausting the 3,999-entry sampler table.
+struct SharedSampler {
+    state: SamplerState,
+    index: u32,
+    holders: u32,
+}
+
+static SAMPLERS: std::sync::LazyLock<Mutex<HashMap<SamplerKey, SharedSampler>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn shared_samplers() -> std::sync::MutexGuard<'static, HashMap<SamplerKey, SharedSampler>> {
+    SAMPLERS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn take_sampler(key: SamplerKey, make: impl FnOnce(u32) -> Result<SamplerState, String>) -> Res<SamplerState> {
+    let mut all = shared_samplers();
+    if let Some(s) = all.get_mut(&key) {
+        s.holders += 1;
+        return Ok(s.state.clone());
+    }
+    let index = take_index(IndexClass::Sampler)?;
+    match make(index) {
+        Ok(state) => {
+            all.insert(
+                key,
+                SharedSampler {
+                    state: state.clone(),
+                    index,
+                    holders: 1,
+                },
+            );
+            Ok(state)
+        }
+        Err(e) => {
+            drop(all);
+            release_unused_index(IndexClass::Sampler, index);
+            Err(e)
+        }
+    }
+}
+
+fn give_sampler(key: &SamplerKey) {
+    let gone = {
+        let mut all = shared_samplers();
+        let Some(s) = all.get_mut(key) else { return };
+        s.holders -= 1;
+        if s.holders > 0 {
+            return;
+        }
+        all.remove(key)
+    };
+    if let Some(s) = gone {
+        let index = s.index;
+        drop(s);
+        release_index(IndexClass::Sampler, index);
     }
 }
 
@@ -760,20 +868,191 @@ struct Mirror {
     _map: Arc<Mapping>,
     ptr: usize,
     len: usize,
+    /// x86Sim (#351/#647): bytes last copied to the GPU (`MTLVK_MIRROR_CHANGED`), compared against
+    /// the GPU buffer on `to_host` so only GPU-modified 4-byte words are stored back.
+    sent: Arc<Mutex<Vec<u8>>>,
+    /// Number of in-flight operations expecting `to_host()` to diff against `sent`.
+    /// Large (> 64 KiB) `sent` shadow buffers are released once this drops back to 0.
+    in_flight_snapshots: Arc<std::sync::atomic::AtomicUsize>,
 }
 
-impl Mirror {
-    fn to_gpu(&self) {
-        if let Some(c) = self.buffer.contents() {
-            // SAFETY: both ranges are `len` bytes of live mappings.
-            unsafe { std::ptr::copy_nonoverlapping(self.ptr as *const u8, c.as_ptr(), self.len) };
+/// RAII token for a `Mirror` snapshot taken before GPU work that will call `to_host()`.
+/// Dropping without calling `to_host()` (e.g. on encode/commit error) still releases the
+/// snapshot count and frees large idle `sent` shadow buffers.
+struct MirrorSnapshot {
+    mirror: Mirror,
+    consumed: bool,
+}
+
+impl MirrorSnapshot {
+    fn to_host(mut self) {
+        self.consumed = true;
+        self.mirror.to_host_and_release();
+    }
+}
+
+impl Drop for MirrorSnapshot {
+    fn drop(&mut self) {
+        if !self.consumed {
+            self.mirror.release_snapshot();
         }
     }
-    fn to_host(&self) {
+}
+
+/// x86Sim (#351): cache-line comparison unit for `Mirror::to_host`; within a changed chunk, only
+/// modified 4-byte words are stored back to shared host pages.
+const MIRROR_CHUNK: usize = 64;
+/// x86Sim (#647): mirrors of at least 2 MiB are diffed back across threads (`MTLVK_MIRROR_THREADS`, default 4).
+const MIRROR_PAR_MIN: usize = 2 << 20;
+static MIRROR_CHANGED: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var("MTLVK_MIRROR_CHANGED").ok().as_deref() != Some("0"));
+static MIRROR_THREADS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+    std::env::var("MTLVK_MIRROR_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4)
+        .clamp(1, 16)
+});
+
+/// Maximum shadow `sent` buffer capacity retained across `to_host` calls (64 KiB); larger shadow
+/// buffers are released immediately after diffing so `mtlvk` never hoards dead host RAM.
+const MIRROR_KEEP_SENT_MAX: usize = 64 << 10;
+
+impl Mirror {
+    /// Copies guest shared pages into the GPU mirror buffer without allocating a `sent` shadow
+    /// snapshot (used for read-only uploads where `to_host()` will not be called).
+    fn to_gpu(&self) {
+        let Some(c) = self.buffer.contents() else { return };
+        // SAFETY: both ranges are `len` bytes of live mappings.
+        unsafe { std::ptr::copy_nonoverlapping(self.ptr as *const u8, c.as_ptr(), self.len) };
+    }
+
+    /// Copies guest shared pages into the GPU mirror buffer AND records a byte-identical snapshot
+    /// in `sent` (when `MTLVK_MIRROR_CHANGED` is enabled) so `to_host()` stores back only
+    /// GPU-modified 4-byte words without clobbering concurrent guest CPU writes (#351).
+    fn to_gpu_snapshot(&self) -> MirrorSnapshot {
+        self.in_flight_snapshots.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         if let Some(c) = self.buffer.contents() {
-            // SAFETY: as above.
-            unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), self.ptr as *mut u8, self.len) };
+            if !*MIRROR_CHANGED {
+                // SAFETY: both ranges are `len` bytes of live mappings.
+                unsafe { std::ptr::copy_nonoverlapping(self.ptr as *const u8, c.as_ptr(), self.len) };
+            } else {
+                // Read shared host pages once into `sent` in 64 KiB cache-resident blocks, then copy from
+                // `sent` to the GPU buffer so both agree byte-for-byte even under concurrent guest writes.
+                let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                sent.resize(self.len, 0);
+                const BLOCK: usize = 64 << 10;
+                let mut at = 0usize;
+                while at < self.len {
+                    let n = BLOCK.min(self.len - at);
+                    // SAFETY: `at..at + n` lies inside the host mapping, `sent`, and GPU buffer, each `len` bytes.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping((self.ptr as *const u8).add(at), sent.as_mut_ptr().add(at), n);
+                        std::ptr::copy_nonoverlapping(sent.as_ptr().add(at), c.as_ptr().add(at), n);
+                    }
+                    at += n;
+                }
+            }
         }
+        MirrorSnapshot { mirror: self.clone(), consumed: false }
+    }
+
+    /// Snapshots the current GPU mirror bytes into `sent` before a GPU-write-only command buffer
+    /// (where `to_gpu_snapshot` was skipped) so `to_host()` still writes back only GPU-modified words.
+    fn snapshot_gpu(&self) -> MirrorSnapshot {
+        self.in_flight_snapshots.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        if *MIRROR_CHANGED {
+            if let Some(c) = self.buffer.contents() {
+                let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                sent.resize(self.len, 0);
+                // SAFETY: both `c` and `sent` hold `self.len` live bytes.
+                unsafe { std::ptr::copy_nonoverlapping(c.as_ptr() as *const u8, sent.as_mut_ptr(), self.len) };
+            }
+        }
+        MirrorSnapshot { mirror: self.clone(), consumed: false }
+    }
+
+    fn release_snapshot(&self) {
+        let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.in_flight_snapshots.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
+            && sent.capacity() > MIRROR_KEEP_SENT_MAX
+        {
+            *sent = Vec::new();
+        }
+    }
+
+    fn to_host_and_release(&self) {
+        struct ReleaseOnUnwind<'a>(&'a Mirror);
+        impl Drop for ReleaseOnUnwind<'_> {
+            fn drop(&mut self) {
+                self.0.release_snapshot();
+            }
+        }
+        let mut unwind = Some(ReleaseOnUnwind(self));
+        let Some(c) = self.buffer.contents() else {
+            return;
+        };
+        if !*MIRROR_CHANGED {
+            // SAFETY: both ranges are `len` bytes of live mappings.
+            unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), self.ptr as *mut u8, self.len) };
+            return;
+        }
+        let mut sent = self.sent.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sent.len() != self.len {
+            // SAFETY: both ranges are `len` bytes of live mappings.
+            unsafe { std::ptr::copy_nonoverlapping(c.as_ptr(), self.ptr as *mut u8, self.len) };
+        } else {
+            // SAFETY: the GPU buffer's `len` bytes; host pages are updated via raw stores below.
+            let gpu = unsafe { std::slice::from_raw_parts(c.as_ptr() as *const u8, self.len) };
+            let parts = if self.len >= MIRROR_PAR_MIN { *MIRROR_THREADS } else { 1 };
+            if parts <= 1 {
+                to_host_range(gpu, &mut sent, self.ptr);
+            } else {
+                let per = self.len.div_ceil(parts).next_multiple_of(MIRROR_CHUNK);
+                std::thread::scope(|sc| {
+                    for (k, (g, s)) in gpu.chunks(per).zip(sent.chunks_mut(per)).enumerate() {
+                        let host = self.ptr + k * per;
+                        sc.spawn(move || to_host_range(g, s, host));
+                    }
+                });
+            }
+        }
+        // Normal path: release under the already-held `sent` lock (no second mutex acquisition)
+        // and disarm the unwind guard so `in_flight_snapshots` is decremented exactly once.
+        std::mem::forget(unwind.take());
+        if self.in_flight_snapshots.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
+            && sent.capacity() > MIRROR_KEEP_SENT_MAX
+        {
+            *sent = Vec::new();
+        }
+    }
+}
+
+fn to_host_range(gpu: &[u8], sent: &mut [u8], host: usize) {
+    let host = host as *mut u8;
+    let mut at = 0usize;
+    while at < gpu.len() {
+        let end = (at + MIRROR_CHUNK).min(gpu.len());
+        let (g, s) = (&gpu[at..end], &mut sent[at..end]);
+        if g != &*s {
+            let mut i = 0usize;
+            while i + 4 <= g.len() {
+                let w = u32::from_ne_bytes(g[i..i + 4].try_into().unwrap());
+                if w != u32::from_ne_bytes(s[i..i + 4].try_into().unwrap()) {
+                    // SAFETY: `at + i..at + i + 4` lies within this range of the host mapping.
+                    unsafe { std::ptr::write_unaligned(host.add(at + i) as *mut u32, w) };
+                }
+                i += 4;
+            }
+            for j in i..g.len() {
+                if g[j] != s[j] {
+                    // SAFETY: `at + j` lies within this range of the host mapping.
+                    unsafe { *host.add(at + j) = g[j] };
+                }
+            }
+            s.copy_from_slice(g);
+        }
+        at = end;
     }
 }
 
@@ -871,15 +1150,56 @@ const MAX_DIFF_READBACK_BYTES: usize = 2 * 1024 * 1024;
 /// Upper bound on fragmented diff spans before collapsing to the tight bounding box `[first..last)`.
 const MAX_DIFF_SPANS: usize = 128;
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn skip_equal_avx2(pre: &[u8], post: &[u8], mut i: usize) -> usize {
+    use std::arch::x86_64::*;
+    let len = pre.len().min(post.len());
+    while i + 32 <= len {
+        let a = _mm256_loadu_si256(pre.as_ptr().add(i) as *const __m256i);
+        let b = _mm256_loadu_si256(post.as_ptr().add(i) as *const __m256i);
+        let eq = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32;
+        if eq != u32::MAX {
+            return i + (!eq).trailing_zeros() as usize;
+        }
+        i += 32;
+    }
+    i
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn rfind_diff_avx2(pre: &[u8], post: &[u8], lower: usize, mut j: usize) -> usize {
+    use std::arch::x86_64::*;
+    while j >= lower + 32 {
+        let start = j - 32;
+        let a = _mm256_loadu_si256(pre.as_ptr().add(start) as *const __m256i);
+        let b = _mm256_loadu_si256(post.as_ptr().add(start) as *const __m256i);
+        let eq = _mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32;
+        if eq != u32::MAX {
+            return j - (!eq).leading_zeros() as usize;
+        }
+        j = start;
+    }
+    j
+}
+
 /// Returns exact contiguous byte ranges `(start, end)` where `pre[i] != post[i]`.
 /// Never includes unmodified bytes between disjoint spans (unless span count exceeds `MAX_DIFF_SPANS`,
 /// in which case it collapses to the single bounding range `[first_start, last_end)`).
 fn diff_changed_spans(pre: &[u8], post: &[u8]) -> Vec<(usize, usize)> {
     debug_assert_eq!(pre.len(), post.len());
     let len = pre.len().min(post.len());
+    #[cfg(target_arch = "x86_64")]
+    let has_avx2 = std::is_x86_feature_detected!("avx2");
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut i = 0usize;
     while i < len {
+        #[cfg(target_arch = "x86_64")]
+        if has_avx2 && i + 32 <= len {
+            // SAFETY: `avx2` runtime-checked above; `i <= len` and `len <= pre.len().min(post.len())`.
+            i = unsafe { skip_equal_avx2(pre, post, i) };
+        }
         // Fast-skip matching 8-byte chunks at any byte alignment.
         while i + 8 <= len && pre[i..i + 8] == post[i..i + 8] {
             i += 8;
@@ -901,6 +1221,11 @@ fn diff_changed_spans(pre: &[u8], post: &[u8]) -> Vec<(usize, usize)> {
             // Find the exact last differing byte in the buffer.
             let mut last = end;
             let mut j = len;
+            #[cfg(target_arch = "x86_64")]
+            if has_avx2 && j >= last + 32 {
+                // SAFETY: `avx2` runtime-checked above; `last <= j <= len`.
+                j = unsafe { rfind_diff_avx2(pre, post, last, j) };
+            }
             while j > last {
                 if j >= last + 8 && pre[j - 8..j] == post[j - 8..j] {
                     j -= 8;
@@ -1270,6 +1595,23 @@ impl BufferSyncTracker {
                     let frag_bufs = access.frag_bufs;
                     Self::mark_bound_slot_writes(access, &vtx_bufs, pm.map_or(0, |m| m.vtx), all);
                     Self::mark_bound_slot_writes(access, &frag_bufs, pm.map_or(0, |m| m.frag), all);
+                }
+            }
+            C_TOUCH => {
+                let n = c.u32();
+                c.u32();
+                for _ in 0..n {
+                    let res = c.u64();
+                    if res != 0 {
+                        if let Some((backing, _)) = self.tex_backing.get(&res).copied() {
+                            Self::note_buf_read(access, backing);
+                            access.writes.insert(backing);
+                            access.tex_writes.insert(res);
+                        } else {
+                            Self::note_buf_read(access, res);
+                            Self::note_buf_write(access, res);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -1844,8 +2186,9 @@ fn pipeline_buf_write_masks_from_interface(
     let mut frag = 0u32;
     let mut cs = 0u32;
     let mut writes_unbound = iface.writes_unbound_resources
-        || iface.needs_pointer_translation
-        || iface.needs_handle_translation
+        || iface.reaches_unbound_handles
+        || iface.handle_image_writes
+        || iface.unbound_storage_textures
         || iface.reaches_command_buffers;
     let mut has_tex_write = !iface.texture_writing_stages.is_empty();
     for (slot, si) in &iface.slots {
@@ -1899,11 +2242,12 @@ fn rps_interface_write_flags_from_compiled(
     let buf_mask = pipeline_buf_write_masks_from_interface(iface);
     let mut may_write_tex = iface.writes_unbound_resources
         || !iface.texture_writing_stages.is_empty()
-        || iface.needs_handle_translation
+        || iface.reaches_unbound_handles
+        || iface.handle_image_writes
+        || iface.unbound_storage_textures
         || iface.reaches_command_buffers;
     let mut may_write_any = may_write_tex
         || iface.writes_memory
-        || iface.needs_pointer_translation
         || buf_mask.writes_unbound
         || buf_mask.vtx != 0
         || buf_mask.frag != 0;
@@ -2198,7 +2542,9 @@ fn verify_skia_solid_quad_rps(
         || iface.writes_unbound_resources
         || iface.writes_memory
         || !iface.texture_writing_stages.is_empty()
-        || iface.needs_handle_translation
+        || iface.reaches_unbound_handles
+        || iface.handle_image_writes
+        || iface.unbound_storage_textures
         || iface.reaches_command_buffers
     {
         return Err("unsafe live interface".into());
@@ -2217,11 +2563,8 @@ fn verify_skia_solid_quad_rps(
             rp.vertex_input.attributes.len()
         ));
     }
-    if vstage.constant_blob.is_some()
-        || fstage.constant_blob.is_some()
-        || !fstage.rounded_colors.is_empty()
-    {
-        return Err("constant_blob or rounded_colors present".into());
+    if !fstage.rounded_colors.is_empty() {
+        return Err("rounded_colors present".into());
     }
     let mut has_vbuf0 = false;
     let mut has_vbuf0_extra = false;
@@ -4288,7 +4631,9 @@ fn verify_fixed_lpf_quad_rps(
         || iface.writes_unbound_resources
         || iface.writes_memory
         || !iface.texture_writing_stages.is_empty()
-        || iface.needs_handle_translation
+        || iface.reaches_unbound_handles
+        || iface.handle_image_writes
+        || iface.unbound_storage_textures
         || iface.reaches_command_buffers
     {
         return Err("unsafe live interface".into());
@@ -4316,8 +4661,8 @@ fn verify_fixed_lpf_quad_rps(
                 && a.format == metal2vulkan::vk::Format::R16G16B16A16_SFLOAT
         })
         .map(|a| a.location);
-    if vstage.constant_blob.is_some() || fstage.constant_blob.is_some() || !fstage.rounded_colors.is_empty() {
-        return Err("constant_blob or rounded_colors present".into());
+    if !fstage.rounded_colors.is_empty() {
+        return Err("rounded_colors present".into());
     }
 
     let mut has_vbuf2 = false;
@@ -4598,7 +4943,6 @@ fn decode_quad_verts(vb: &[u8], ib: &[u8], index_type: IndexType) -> Option<[Qua
             }
             out
         }
-        _ => return None,
     };
     // Accept standard 2-triangle quad index layouts `[a,b,c, c,d,a]` or `[a,b,c, a,c,d]`, both
     // sharing diagonal `(a, c)` and opposite corners `(b, d)`.
@@ -5142,6 +5486,11 @@ unsafe fn premul_src_over_row_avx2(dst: &mut [u8], src: &[u8]) {
     let c255 = _mm256_set1_epi16(255);
     let c128 = _mm256_set1_epi16(128);
     let alpha_mask = _mm256_set1_epi32(0xff00_0000u32 as i32);
+    // Single-uop vpshufb per unpacked half replaces 4 pshufhw/pshuflw port-5 shuffles.
+    let alpha_shuf = _mm256_setr_epi8(
+        6, 7, 6, 7, 6, 7, 6, 7, 14, 15, 14, 15, 14, 15, 14, 15,
+        6, 7, 6, 7, 6, 7, 6, 7, 14, 15, 14, 15, 14, 15, 14, 15,
+    );
     while off + 32 <= len {
         let sp = src.as_ptr().add(off) as *const __m256i;
         let dp = dst.as_mut_ptr().add(off) as *mut __m256i;
@@ -5160,8 +5509,8 @@ unsafe fn premul_src_over_row_avx2(dst: &mut [u8], src: &[u8]) {
         let s_hi = _mm256_unpackhi_epi8(s, zero);
         let d_lo = _mm256_unpacklo_epi8(d, zero);
         let d_hi = _mm256_unpackhi_epi8(d, zero);
-        let a_lo = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(s_lo, 0xFF), 0xFF);
-        let a_hi = _mm256_shufflehi_epi16(_mm256_shufflelo_epi16(s_hi, 0xFF), 0xFF);
+        let a_lo = _mm256_shuffle_epi8(s_lo, alpha_shuf);
+        let a_hi = _mm256_shuffle_epi8(s_hi, alpha_shuf);
         let inv_lo = _mm256_sub_epi16(c255, a_lo);
         let inv_hi = _mm256_sub_epi16(c255, a_hi);
         let t_lo = _mm256_add_epi16(_mm256_mullo_epi16(d_lo, inv_lo), c128);
@@ -5178,15 +5527,92 @@ unsafe fn premul_src_over_row_avx2(dst: &mut [u8], src: &[u8]) {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512bw,avx2")]
+unsafe fn premul_src_over_row_avx512bw(dst: &mut [u8], src: &[u8]) {
+    use std::arch::x86_64::*;
+    let len = dst.len().min(src.len());
+    let mut off = 0usize;
+    let zero = _mm512_setzero_si512();
+    let c255 = _mm512_set1_epi16(255);
+    let c128 = _mm512_set1_epi16(128);
+    let alpha_mask = _mm512_set1_epi32(0xff00_0000u32 as i32);
+    let alpha_shuf = _mm512_broadcast_i32x4(_mm_setr_epi8(
+        6, 7, 6, 7, 6, 7, 6, 7, 14, 15, 14, 15, 14, 15, 14, 15,
+    ));
+    while off + 64 <= len {
+        let sp = src.as_ptr().add(off) as *const __m512i;
+        let dp = dst.as_mut_ptr().add(off) as *mut __m512i;
+        let s = _mm512_loadu_si512(sp);
+        if _mm512_test_epi8_mask(s, s) == 0 {
+            off += 64;
+            continue;
+        }
+        if _mm512_test_epi32_mask(_mm512_andnot_si512(s, alpha_mask), alpha_mask) == 0 {
+            _mm512_storeu_si512(dp, s);
+            off += 64;
+            continue;
+        }
+        let d = _mm512_loadu_si512(dp);
+        let s_lo = _mm512_unpacklo_epi8(s, zero);
+        let s_hi = _mm512_unpackhi_epi8(s, zero);
+        let d_lo = _mm512_unpacklo_epi8(d, zero);
+        let d_hi = _mm512_unpackhi_epi8(d, zero);
+        let a_lo = _mm512_shuffle_epi8(s_lo, alpha_shuf);
+        let a_hi = _mm512_shuffle_epi8(s_hi, alpha_shuf);
+        let inv_lo = _mm512_sub_epi16(c255, a_lo);
+        let inv_hi = _mm512_sub_epi16(c255, a_hi);
+        let t_lo = _mm512_add_epi16(_mm512_mullo_epi16(d_lo, inv_lo), c128);
+        let t_hi = _mm512_add_epi16(_mm512_mullo_epi16(d_hi, inv_hi), c128);
+        let out_lo = _mm512_srli_epi16(_mm512_add_epi16(t_lo, _mm512_srli_epi16(t_lo, 8)), 8);
+        let out_hi = _mm512_srli_epi16(_mm512_add_epi16(t_hi, _mm512_srli_epi16(t_hi, 8)), 8);
+        let scaled_d = _mm512_packus_epi16(out_lo, out_hi);
+        let res = _mm512_adds_epu8(s, scaled_d);
+        _mm512_storeu_si512(dp, res);
+        off += 64;
+    }
+    if off < len {
+        premul_src_over_row_avx2(&mut dst[off..len], &src[off..len]);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PremulKernel {
+    Scalar,
+    #[cfg(target_arch = "x86_64")]
+    Avx2,
+    #[cfg(target_arch = "x86_64")]
+    Avx512Bw,
+}
+
+#[inline]
+fn select_premul_kernel() -> PremulKernel {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::is_x86_feature_detected!("avx512bw") && std::is_x86_feature_detected!("avx2") {
+            return PremulKernel::Avx512Bw;
+        }
+        if std::is_x86_feature_detected!("avx2") {
+            return PremulKernel::Avx2;
+        }
+    }
+    PremulKernel::Scalar
+}
+
+#[inline]
+fn premul_src_over_row_with(kernel: PremulKernel, dst: &mut [u8], src: &[u8]) {
+    match kernel {
+        PremulKernel::Scalar => premul_src_over_row_scalar(dst, src),
+        #[cfg(target_arch = "x86_64")]
+        PremulKernel::Avx2 => unsafe { premul_src_over_row_avx2(dst, src) },
+        #[cfg(target_arch = "x86_64")]
+        PremulKernel::Avx512Bw => unsafe { premul_src_over_row_avx512bw(dst, src) },
+    }
+}
+
 #[inline]
 fn premul_src_over_row(dst: &mut [u8], src: &[u8]) {
-    #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("avx2") {
-        // SAFETY: `avx2` feature checked at runtime; `dst` and `src` are valid non-overlapping slices.
-        unsafe { premul_src_over_row_avx2(dst, src) };
-        return;
-    }
-    premul_src_over_row_scalar(dst, src);
+    premul_src_over_row_with(select_premul_kernel(), dst, src);
 }
 
 /// Blends or copies a 1:1 UNORM8 4-bpp rect between non-aliasing host-mapped linear buffers.
@@ -5211,15 +5637,35 @@ unsafe fn linear_rect_blit(
     }
     let dx_bytes = (dst_x as usize) * 4;
     let sx_bytes = (src_x as usize) * 4;
-    for row in 0..(height as usize) {
-        let dptr = dst_base.add((dst_y as usize + row) * dst_pitch + dx_bytes);
-        let sptr = src_base.add((src_y as usize + row) * src_pitch + sx_bytes);
-        let dslice = std::slice::from_raw_parts_mut(dptr, row_bytes);
-        let sslice = std::slice::from_raw_parts(sptr, row_bytes);
+    // Full-width tight contiguous fast path: single flat pass avoids row loop overhead and
+    // unlocks single-call memcpy / full-buffer SIMD prefetching.
+    if dst_pitch == row_bytes && src_pitch == row_bytes && dx_bytes == 0 && sx_bytes == 0 {
+        let total_bytes = row_bytes * (height as usize);
+        let dptr = dst_base.add((dst_y as usize) * dst_pitch);
+        let sptr = src_base.add((src_y as usize) * src_pitch);
+        let dslice = std::slice::from_raw_parts_mut(dptr, total_bytes);
+        let sslice = std::slice::from_raw_parts(sptr, total_bytes);
         if premul_blend {
             premul_src_over_row(dslice, sslice);
         } else {
             dslice.copy_from_slice(sslice);
+        }
+        return;
+    }
+    if premul_blend {
+        let kernel = select_premul_kernel();
+        for row in 0..(height as usize) {
+            let dptr = dst_base.add((dst_y as usize + row) * dst_pitch + dx_bytes);
+            let sptr = src_base.add((src_y as usize + row) * src_pitch + sx_bytes);
+            let dslice = std::slice::from_raw_parts_mut(dptr, row_bytes);
+            let sslice = std::slice::from_raw_parts(sptr, row_bytes);
+            premul_src_over_row_with(kernel, dslice, sslice);
+        }
+    } else {
+        for row in 0..(height as usize) {
+            let dptr = dst_base.add((dst_y as usize + row) * dst_pitch + dx_bytes);
+            let sptr = src_base.add((src_y as usize + row) * src_pitch + sx_bytes);
+            std::ptr::copy_nonoverlapping(sptr, dptr, row_bytes);
         }
     }
 }
@@ -5473,8 +5919,9 @@ fn build_elision_pso_info(
         || iface.writes_unbound_resources
         || iface.writes_memory
         || !iface.texture_writing_stages.is_empty()
-        || iface.needs_pointer_translation
-        || iface.needs_handle_translation
+        || iface.reaches_unbound_handles
+        || iface.handle_image_writes
+        || iface.unbound_storage_textures
         || iface.reaches_command_buffers
     {
         return None;
@@ -5800,8 +6247,13 @@ struct ProxyBlits {
 impl ProxyBlits {
     fn record(&mut self, texture: &Texture) {
         self.count += 1;
-        if let Some(bytes) = texture.surface_diagnostic_blit_bytes() {
-            self.bytes += bytes;
+        let desc = texture.descriptor();
+        let bpp = uncompressed_bpp(desc.pixel_format);
+        if bpp > 0 {
+            self.bytes += u64::from(desc.width)
+                .saturating_mul(u64::from(desc.height))
+                .saturating_mul(u64::from(desc.depth.max(1)))
+                .saturating_mul(bpp);
         } else {
             self.unknown_bytes += 1;
         }
@@ -6000,8 +6452,10 @@ pub struct State {
     is_cpu: bool,
     in_flight_gpu_cbs: Arc<InFlightTracker>,
     proxies: IdMap<Proxy>,
-    /// the set-1 index each texture or sampler object holds (given back when the last handle referencing it drops)
+    /// the set-1 index each texture object holds (given back when the last handle referencing it drops)
     idx: IdMap<Arc<HeldIndex>>,
+    /// Descriptor keys for live sampler IDs shared via `SAMPLERS`.
+    sampler_keys: IdMap<SamplerKey>,
     proxy_views: IdMap<u64>,
     shared_vram: HashMap<VramKey, Texture>,
     /// x86Sim RAM 2: the `shared_vram` key of each proxied texture: the VRAM texture goes with the last proxy of its
@@ -6037,6 +6491,10 @@ pub struct State {
     /// Per-buffer reference counts for currently in-flight GPU command buffers (decremented on each
     /// CB's completion so pipelined frames release individual buffers immediately without an idle bubble).
     in_flight_buf_counts: Arc<Mutex<IdMap<u32>>>,
+    /// Lock-free hint avoiding `in_flight_buf_counts.lock().clear()` when already empty.
+    in_flight_buf_counts_nonempty: Arc<std::sync::atomic::AtomicBool>,
+    /// Reusable command-index scratch vector across `cb_commit` calls (always kept empty between calls).
+    cmds_scratch: Vec<(u32, &'static [u8])>,
     empty_cbs_elided: u64,
     pso_names: IdMap<Arc<str>>,
     rps_meta: IdMap<RpsMeta>,
@@ -6226,6 +6684,9 @@ impl Drop for State {
             }
         }
         self.objs.clear();
+        for (_, key) in self.sampler_keys.drain() {
+            give_sampler(&key);
+        }
         self.proxies.clear();
         self.shared_vram.clear();
         self.idx.clear();
@@ -6366,18 +6827,14 @@ impl State {
         #[cfg(feature = "surface-diag")]
         if let Some(diag) = &self.surface_diag {
             diag.report(self.conn, false);
-            self.device.log_surface_diagnostics(false);
-            // The runtime owns mtlvk_surface_over and its per-cause rows. The zero-copy bridge's own totals keep a
-            // separate event so a capture cannot mistake them for the runtime's over-buffer dump.
             eprintln!(
                 concat!(
                     "{{\"event\":\"mtlvk_surface_zero_copy\",\"pid\":{},\"conn\":{},\"final\":false,",
                     "\"fresh_host_textures\":{},\"unpublished_textures_staged\":{},",
-                    "\"over_copies_imported_in\":{},\"over_copy_bytes_imported_in\":{},",
-                    "\"over_copies_imported_out\":{},\"over_copy_bytes_imported_out\":{}}}"
+                    "\"over_copies_imported\":{},\"over_copy_bytes_imported\":{}}}"
                 ),
                 std::process::id(), self.conn, m.fresh_host_textures, m.unpublished_textures_staged,
-                m.over_copies_imported_in, m.over_copy_bytes_imported_in, m.over_copies_imported_out, m.over_copy_bytes_imported_out
+                m.over_copies_imported, m.over_copy_bytes_imported
             );
         }
     }
@@ -6521,6 +6978,7 @@ impl State {
             in_flight_gpu_cbs: Arc::new(InFlightTracker::new()),
             proxies: IdMap::default(),
             idx: IdMap::default(),
+            sampler_keys: IdMap::default(),
             proxy_views: IdMap::default(),
             shared_vram: HashMap::new(),
             proxy_keys: IdMap::default(),
@@ -6539,6 +6997,8 @@ impl State {
             queue_last_cb: HashMap::new(),
             orphaned_in_flight_cbs: Vec::new(),
             in_flight_buf_counts: Arc::new(Mutex::new(IdMap::default())),
+            in_flight_buf_counts_nonempty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cmds_scratch: Vec::new(),
             empty_cbs_elided: 0,
             pso_names: IdMap::default(),
             rps_meta: IdMap::default(),
@@ -6654,10 +7114,15 @@ impl State {
         if self.in_flight_gpu_cbs.count() == 0 {
             self.queue_last_cb.clear();
             self.orphaned_in_flight_cbs.clear();
-            self.in_flight_buf_counts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
+            if self
+                .in_flight_buf_counts_nonempty
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                self.in_flight_buf_counts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
+            }
             self.pending_gpu_written_bufs.clear();
             return;
         }
@@ -6674,10 +7139,15 @@ impl State {
         // and `push_readbacks`), because `wait_until_completed()` returns on GPU fence signal before
         // the completion-handler thread finishes its CPU readback slice.
         self.in_flight_gpu_cbs.wait_zero();
-        self.in_flight_buf_counts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        if self
+            .in_flight_buf_counts_nonempty
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.in_flight_buf_counts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+        }
         self.pending_gpu_written_bufs.clear();
     }
 
@@ -7083,6 +7553,23 @@ impl State {
         }
     }
 
+    /// `C_TOUCH`: a buffer or texture reached indirectly (argument buffer or heap).
+    /// Writable proxy textures are marked dirty for copy-back at CB end; deleted IDs are ignored.
+    fn touch(&self, id: u64) {
+        match self.objs.get(&id) {
+            Some(Obj::Buf(_)) => {
+                let _ = self.buf(id);
+            }
+            Some(Obj::Tex(t)) => {
+                if texture_shader_writable(t.descriptor().usage) {
+                    self.mark(id);
+                }
+                let _ = self.tex(id);
+            }
+            _ => {}
+        }
+    }
+
     fn buf(&self, id: u64) -> Res<&Buffer> {
         match self.objs.get(&id) {
             Some(Obj::Buf(b)) => Ok(b),
@@ -7172,9 +7659,10 @@ impl State {
                     | CAP_BROKER_SURFACE_FD
                     | CAP_BROKER_SURFACE_RESET
                     | CAP_PUSH_READBACK
-                    | CAP_SHADER_WRITE_MASKS;
+                    | CAP_SHADER_WRITE_MASKS
+                    | CAP_TOUCH;
                 #[cfg(windows)]
-                let caps = CAP_PUSH_READBACK | CAP_SHADER_WRITE_MASKS;
+                let caps = CAP_PUSH_READBACK | CAP_SHADER_WRITE_MASKS | CAP_TOUCH;
                 w.u64(registry)
                     .u64(4 << 30)
                     .u64(metal2vulkan_runtime::MAX_BUFFER_LENGTH)
@@ -7226,6 +7714,9 @@ impl State {
                         }
                     }
                     let removed_obj = self.objs.remove(&id);
+                    if let Some(key) = self.sampler_keys.remove(&id) {
+                        give_sampler(&key);
+                    }
                     self.queue_helper_epoch.remove(&id);
                     self.queue_stats.remove(&id);
                     self.queue_tails.remove(&id);
@@ -7756,8 +8247,10 @@ impl State {
                     let map = Arc::new(Mapping { base: base.cast(), len: map_len });
                     // SAFETY: inside the mapping.
                     let ptr = unsafe { map.base.add(delta as usize) };
-                    let m = Mirror { buffer: b.clone(), _map: map, ptr: ptr as usize, len: length as usize };
-                    m.to_gpu();
+                    if let Some(c) = b.contents() {
+                        // SAFETY: both ranges are `length` bytes of live mappings.
+                        unsafe { std::ptr::copy_nonoverlapping(ptr, c.as_ptr(), length as usize) };
+                    }
                 }
             }
             self.objs.insert(id, Obj::Buf(b));
@@ -7888,11 +8381,18 @@ impl State {
             }
         }
         let b = own_buffer(&self.device, length)?;
-        let m = Mirror { buffer: b.clone(), _map: map, ptr: ptr as usize, len: length as usize };
-        m.to_gpu();
-        self.objs.insert(id, Obj::Buf(b));
-        self.kinds.insert(id, (if shared { Kind::BufMirror } else { Kind::BufCopy }, length));
         if shared {
+            let m = Mirror {
+                buffer: b.clone(),
+                _map: map,
+                ptr: ptr as usize,
+                len: length as usize,
+                sent: Arc::new(Mutex::new(Vec::new())),
+                in_flight_snapshots: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            };
+            m.to_gpu();
+            self.objs.insert(id, Obj::Buf(b));
+            self.kinds.insert(id, (Kind::BufMirror, length));
             if let Some(plane) = alias_plane {
                 self.broker_plane_aliases.insert(id, plane);
             }
@@ -7903,6 +8403,12 @@ impl State {
             self.mirrors.insert(id, m);
             Ok(false)
         } else {
+            if let Some(c) = b.contents() {
+                // SAFETY: both ranges are `length` bytes of live mappings.
+                unsafe { std::ptr::copy_nonoverlapping(ptr, c.as_ptr(), length as usize) };
+            }
+            self.objs.insert(id, Obj::Buf(b));
+            self.kinds.insert(id, (Kind::BufCopy, length));
             // a snapshot: metalhostd's pages are not these; it copies with BUF_WRITE/BUF_READ
             Ok(true)
         }
@@ -7973,31 +8479,64 @@ impl State {
 
     fn sampler_new(&mut self, id: u64, r: &mut Rd) -> Res<u64> {
         let mut d = SamplerDescriptor::new();
-        d.min_filter = SamplerMinMagFilter::try_from(r.u32()).map_err(err("min filter"))?;
-        d.mag_filter = SamplerMinMagFilter::try_from(r.u32()).map_err(err("mag filter"))?;
-        d.mip_filter = SamplerMipFilter::try_from(r.u32()).map_err(err("mip filter"))?;
-        d.s_address_mode = SamplerAddressMode::try_from(r.u32()).map_err(err("s address"))?;
-        d.t_address_mode = SamplerAddressMode::try_from(r.u32()).map_err(err("t address"))?;
-        d.r_address_mode = SamplerAddressMode::try_from(r.u32()).map_err(err("r address"))?;
-        d.border_color = SamplerBorderColor::try_from(r.u32()).map_err(err("border colour"))?;
-        d.normalized_coordinates = r.u32() != 0;
-        d.lod_min_clamp = r.f32();
-        d.lod_max_clamp = r.f32();
-        d.lod_average = r.u32() != 0;
-        d.max_anisotropy = r.u32().max(1);
-        d.compare_function = CompareFunction::try_from(r.u32()).map_err(err("compare function"))?;
-        let index = take_index(IndexClass::Sampler)?;
-        let s = match self.device.new_sampler_state(&d, index) {
-            Ok(s) => s,
-            Err(e) => {
-                release_unused_index(IndexClass::Sampler, index);
-                return Err(format!("new_sampler_state: {e}"));
-            }
-        };
+        let w0 = r.u32();
+        let w1 = r.u32();
+        let w2 = r.u32();
+        let w3 = r.u32();
+        let w4 = r.u32();
+        let w5 = r.u32();
+        let w6 = r.u32();
+        let w7 = r.u32();
+        let w8 = r.f32();
+        let w9 = r.f32();
+        let w10 = r.u32();
+        let w11 = r.u32();
+        let w12 = r.u32();
+        if r.short {
+            return Err("truncated SAMPLER_NEW".into());
+        }
+        d.min_filter = SamplerMinMagFilter::try_from(w0).map_err(err("min filter"))?;
+        d.mag_filter = SamplerMinMagFilter::try_from(w1).map_err(err("mag filter"))?;
+        d.mip_filter = SamplerMipFilter::try_from(w2).map_err(err("mip filter"))?;
+        d.s_address_mode = SamplerAddressMode::try_from(w3).map_err(err("s address"))?;
+        d.t_address_mode = SamplerAddressMode::try_from(w4).map_err(err("t address"))?;
+        d.r_address_mode = SamplerAddressMode::try_from(w5).map_err(err("r address"))?;
+        d.border_color = SamplerBorderColor::try_from(w6).map_err(err("border colour"))?;
+        d.normalized_coordinates = w7 != 0;
+        d.lod_min_clamp = w8;
+        d.lod_max_clamp = w9;
+        d.lod_average = w10 != 0;
+        d.max_anisotropy = w11.max(1);
+        d.compare_function = CompareFunction::try_from(w12).map_err(err("compare function"))?;
+        let key: SamplerKey = (
+            self.device.raw().device.handle(),
+            [
+                w0,
+                w1,
+                w2,
+                w3,
+                w4,
+                w5,
+                w6,
+                u32::from(d.normalized_coordinates),
+                d.lod_min_clamp.to_bits(),
+                d.lod_max_clamp.to_bits(),
+                u32::from(d.lod_average),
+                d.max_anisotropy,
+                w12,
+            ],
+        );
+        let s = take_sampler(key, |index| {
+            self.device
+                .new_sampler_state(&d, index)
+                .map_err(|e| format!("new_sampler_state: {e}"))
+        })?;
         let rid = s.gpu_resource_id().to_bits();
         self.objs.insert(id, Obj::Sampler(s));
         self.tex_gen_state.borrow_mut().on_obj_new(id);
-        self.hold_index(id, IndexClass::Sampler, Some(index));
+        if let Some(old) = self.sampler_keys.insert(id, key) {
+            give_sampler(&old);
+        }
         Ok(rid)
     }
 
@@ -8929,7 +9468,11 @@ impl State {
 
     /// Returns true when `buf_id` is still referenced by at least one unretired GPU CB on this connection.
     fn buf_is_in_flight(&self, buf_id: u64) -> bool {
-        if self.in_flight_gpu_cbs.count() == 0 {
+        if self.in_flight_gpu_cbs.count() == 0
+            || !self
+                .in_flight_buf_counts_nonempty
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
             return false;
         }
         self.in_flight_buf_counts
@@ -9101,10 +9644,12 @@ impl State {
         self.tex_gen_state.borrow_mut().bump(id);
         let backing_buf = self.sync.backing_buf(id);
         let backed_mirror = backing_buf.and_then(|b| self.mirrors.get(&b)).cloned();
-        if let (Some(b), Some(m)) = (backing_buf, &backed_mirror) {
+        let backed_snapshot = if let (Some(b), Some(m)) = (backing_buf, &backed_mirror) {
             self.drain_helper_if_reading(b)?;
-            m.to_gpu();
-        }
+            Some(m.to_gpu_snapshot())
+        } else {
+            None
+        };
         let t = self.tex(id)?.clone();
         if t.descriptor().storage_mode != StorageMode::Private {
             self.drain_helper_if_tex(id)?;
@@ -9196,8 +9741,8 @@ impl State {
                     self.mark(id);
                 }
             }
-            if let Some(m) = &backed_mirror {
-                m.to_host();
+            if let Some(snap) = backed_snapshot {
+                snap.to_host();
             }
         }
         res
@@ -11662,17 +12207,26 @@ impl State {
         }
         if self.in_flight_gpu_cbs.count() == 0 {
             self.pending_gpu_written_bufs.clear();
-            self.in_flight_buf_counts
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
+            if self
+                .in_flight_buf_counts_nonempty
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                self.in_flight_buf_counts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
+            }
             self.queue_last_cb.clear();
             self.orphaned_in_flight_cbs.clear();
         }
         let mut cb_gpu_written_bufs = IdSet::default();
-        // Pre-index command slices (zero-copy borrow of payload) so render passes can look ahead
-        // for drawless Load-only pass elision and Stage B quad fast-paths.
-        let mut cmds: Vec<(u32, &[u8])> = Vec::with_capacity(count as usize);
+        // Pre-index command slices (zero-copy borrow of payload), reusing `self.cmds_scratch`'s
+        // heap allocation across `cb_commit` calls without any `unsafe`.
+        let mut cmds: Vec<(u32, &[u8])> = std::mem::take(&mut self.cmds_scratch)
+            .into_iter()
+            .map(|_| unreachable!())
+            .collect();
+        cmds.reserve(count as usize);
         for _ in 0..count {
             let (kind, size) = (r.u32(), r.u32());
             let body = r.bytes(size as usize);
@@ -12396,6 +12950,25 @@ impl State {
                         cb.encode_wait_for_event(ev.as_event(), v).map_err(err("wait"))?;
                     }
                 }
+                C_TOUCH => {
+                    let n = c.u32();
+                    c.u32();
+                    for _ in 0..n {
+                        let rid = c.u64();
+                        if rid != 0 {
+                            self.touch(rid);
+                            if (KNOBS.quad_blit_bypass || KNOBS.elide_unchanged_subpass)
+                                && matches!(self.objs.get(&rid), Some(Obj::Buf(_)))
+                            {
+                                cb_gpu_written_bufs.insert(rid);
+                                self.pending_gpu_written_bufs.insert(rid);
+                            }
+                        }
+                    }
+                    if c.short {
+                        return Err("truncated touch list".into());
+                    }
+                }
                 k => return Err(format!("unknown command {k}")),
             }
             cmd_idx += 1;
@@ -12488,15 +13061,28 @@ impl State {
         }
         // x86Sim: selective mirror sync — copy to_gpu only for (ReadSet ∪ WriteSet ∪ exposed) and to_host
         // only for (WriteSet ∪ exposed), skipping untouched mirrors and read-only to_host copies.
-        let to_host_mirrors: Vec<Mirror> = if track_mirrors {
+        let to_host_mirrors: Vec<MirrorSnapshot> = if track_mirrors {
             let (to_gpu_ids, to_host_ids) = self.sync.select_sync_ids(&self.cb_access, &self.mirrors);
-            for mid in to_gpu_ids {
+            let mut snaps = Vec::with_capacity(to_host_ids.len());
+            for &mid in &to_gpu_ids {
                 self.drain_helper_if_reading(mid)?;
                 if let Some(m) = self.mirrors.get(&mid) {
-                    m.to_gpu();
+                    if to_host_ids.contains(&mid) {
+                        snaps.push(m.to_gpu_snapshot());
+                    } else {
+                        m.to_gpu();
+                    }
                 }
             }
-            to_host_ids.into_iter().filter_map(|mid| self.mirrors.get(&mid).cloned()).collect()
+            for &mid in &to_host_ids {
+                if !to_gpu_ids.contains(&mid) {
+                    self.drain_helper_if_reading(mid)?;
+                    if let Some(m) = self.mirrors.get(&mid) {
+                        snaps.push(m.snapshot_gpu());
+                    }
+                }
+            }
+            snaps
         } else {
             Vec::new()
         };
@@ -12589,6 +13175,11 @@ impl State {
                 let ev = encode_cb_done(id, 4, 0, 0.0, 0.0);
                 out(EV_CB_DONE, 0, &ev);
             }
+            cmds.clear();
+            if cmds.capacity() > 4096 {
+                cmds.shrink_to(4096);
+            }
+            self.cmds_scratch = cmds.into_iter().map(|_| unreachable!()).collect();
             return Ok(());
         }
         let flight = begin_flight();
@@ -12623,18 +13214,26 @@ impl State {
             }
         }
         let buf_counts_ref = self.in_flight_buf_counts.clone();
+        let buf_counts_nonempty_ref = self.in_flight_buf_counts_nonempty.clone();
         if !cb_tracked_bufs.is_empty() {
             let mut m = buf_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for &b in &cb_tracked_bufs {
                 *m.entry(b).or_insert(0) += 1;
             }
+            buf_counts_nonempty_ref.store(true, std::sync::atomic::Ordering::Release);
         }
         let buf_counts_done = buf_counts_ref.clone();
+        let buf_counts_nonempty_done = buf_counts_nonempty_ref.clone();
         let cb_tracked_bufs_err = cb_tracked_bufs.clone();
         // Track per-surface in-flight GPU ops across connections so CPU SIMD broker blits on
         // sibling connections (e.g. backboardd compositing double-buffered IOSurfaces at 2x)
         // never race with active GPU work on the SAME surface and never stall on unrelated surfaces.
         let cb_tracked_planes = self.collect_cb_broker_planes(&cmds, &cb_gpu_touched_roots, &cb_tracked_bufs);
+        cmds.clear();
+        if cmds.capacity() > 4096 {
+            cmds.shrink_to(4096);
+        }
+        self.cmds_scratch = cmds.into_iter().map(|_| unreachable!()).collect();
         for plane in &cb_tracked_planes {
             plane.inc_in_flight_gpu_ops();
         }
@@ -12653,6 +13252,7 @@ impl State {
             // Release per-buffer in-flight refcounts after GPU + readback copies finish (via drop guard).
             struct BufRefGuard {
                 map: Arc<Mutex<IdMap<u32>>>,
+                nonempty: Arc<std::sync::atomic::AtomicBool>,
                 ids: Vec<u64>,
             }
             impl Drop for BufRefGuard {
@@ -12668,11 +13268,15 @@ impl State {
                                 }
                             }
                         }
+                        if m.is_empty() {
+                            self.nonempty.store(false, std::sync::atomic::Ordering::Release);
+                        }
                     }
                 }
             }
             let _buf_ref_guard = BufRefGuard {
                 map: buf_counts_done,
+                nonempty: buf_counts_nonempty_done,
                 ids: cb_tracked_bufs,
             };
             // GPU execution has already retired; release the submission epoch before any blocking socket/file I/O.
@@ -12695,8 +13299,8 @@ impl State {
                     let _ = std::fs::write(name, unsafe { std::slice::from_raw_parts(c.as_ptr(), b.length() as usize) });
                 }
             }
-            for m in &to_host_mirrors {
-                m.to_host();
+            for snap in to_host_mirrors {
+                snap.to_host();
             }
             let ok = matches!(cb.status(), CommandBufferStatus::Completed);
             if ok {
@@ -12795,6 +13399,9 @@ impl State {
                         }
                     }
                 }
+                if m.is_empty() {
+                    buf_counts_nonempty_ref.store(false, std::sync::atomic::Ordering::Release);
+                }
             }
             for plane in &cb_tracked_planes_err {
                 plane.dec_in_flight_gpu_ops();
@@ -12819,6 +13426,9 @@ impl State {
                                 *c -= 1;
                             }
                         }
+                    }
+                    if m.is_empty() {
+                        buf_counts_nonempty_ref.store(false, std::sync::atomic::Ordering::Release);
                     }
                 }
                 for plane in &cb_tracked_planes_err {
@@ -14213,6 +14823,7 @@ fn payload_storage<'a>(cached: &'a mut Vec<u8>, temporary: &'a mut Vec<u8>, size
 
 // Caller holds the connection writer across the complete frame, including short writes.
 #[cfg(unix)]
+#[allow(dead_code)]
 fn write_frame(writer: &mut impl Write, op: u32, seq: u64, payload: &[u8]) -> io::Result<()> {
     let mut header = [0; 16];
     header[..4].copy_from_slice(&op.to_le_bytes());
@@ -14303,6 +14914,192 @@ pub fn serve_channel<B: AsRef<[u8]>>(
     eprintln!("mtlvk: conn{n}: closed");
 }
 
+/// x86Sim (#300): non-blocking Unix socket writer so completion-handler callbacks (`EV_CB_DONE`,
+/// `EV_BUF_DATA`) and synchronous replies never stall the runtime's completion thread on a slow
+/// client. Zero-alloc `sendmsg(MSG_DONTWAIT)` fast path when nothing is queued; overflows into a
+/// bounded per-connection writer thread (`OUTBOX_MAX = 256 MiB`). `flush_and_call()` drains queued
+/// bytes and serializes `SCM_RIGHTS` replies (`surface::send_reply`) so fd-bearing messages never
+/// interleave mid-frame with async events.
+#[cfg(unix)]
+struct Outbox {
+    fd: RawFd,
+    q: Mutex<OutboxQ>,
+    more: std::sync::Condvar,
+    drained: std::sync::Condvar,
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct OutboxQ {
+    queued: VecDeque<Vec<u8>>,
+    bytes: usize,
+    busy: bool,
+    closed: bool,
+}
+
+#[cfg(unix)]
+const OUTBOX_MAX: usize = 256 << 20;
+
+#[cfg(unix)]
+impl Outbox {
+    fn new(fd: RawFd) -> Self {
+        Self {
+            fd,
+            q: Mutex::new(OutboxQ::default()),
+            more: std::sync::Condvar::new(),
+            drained: std::sync::Condvar::new(),
+        }
+    }
+
+    fn send_frame(&self, conn: usize, op: u32, seq: u64, payload: &[u8]) {
+        let mut hdr = [0u8; 16];
+        hdr[..4].copy_from_slice(&op.to_le_bytes());
+        hdr[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        hdr[8..16].copy_from_slice(&seq.to_le_bytes());
+        let total = 16 + payload.len();
+
+        let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if q.closed {
+            return;
+        }
+        let mut at = 0usize;
+        if !q.busy && q.queued.is_empty() {
+            while at < total {
+                let mut iovs = [
+                    libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 },
+                    libc::iovec { iov_base: std::ptr::null_mut(), iov_len: 0 },
+                ];
+                let iov_len = if at < 16 {
+                    iovs[0] = libc::iovec {
+                        iov_base: hdr[at..].as_ptr() as *mut libc::c_void,
+                        iov_len: 16 - at,
+                    };
+                    if payload.is_empty() {
+                        1
+                    } else {
+                        iovs[1] = libc::iovec {
+                            iov_base: payload.as_ptr() as *mut libc::c_void,
+                            iov_len: payload.len(),
+                        };
+                        2
+                    }
+                } else {
+                    iovs[0] = libc::iovec {
+                        iov_base: payload[at - 16..].as_ptr() as *mut libc::c_void,
+                        iov_len: total - at,
+                    };
+                    1
+                };
+                // SAFETY: `self.fd` stays open while `Outbox` lives; `iovs` points to stack `hdr` and `payload`.
+                let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+                msg.msg_iov = iovs.as_mut_ptr();
+                msg.msg_iovlen = iov_len;
+                let n = unsafe { libc::sendmsg(self.fd, &msg, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+                if n > 0 {
+                    at += n as usize;
+                    continue;
+                }
+                let e = io::Error::last_os_error();
+                match e.kind() {
+                    io::ErrorKind::Interrupted => continue,
+                    io::ErrorKind::WouldBlock => break,
+                    _ => {
+                        q.closed = true;
+                        self.drained.notify_all();
+                        self.more.notify_one();
+                        return;
+                    }
+                }
+            }
+            if at == total {
+                return;
+            }
+        }
+        let mut rest = Vec::with_capacity(total - at);
+        if at < 16 {
+            rest.extend_from_slice(&hdr[at..]);
+            rest.extend_from_slice(payload);
+        } else {
+            rest.extend_from_slice(&payload[at - 16..]);
+        }
+        q.bytes += rest.len();
+        q.queued.push_back(rest);
+        if q.bytes > OUTBOX_MAX {
+            eprintln!("mtlvk: conn{conn}: client read nothing of {} MB sent: cut off", q.bytes >> 20);
+            q.closed = true;
+            q.queued.clear();
+            q.bytes = 0;
+            // SAFETY: connection socket stays open until `serve()` returns after joining writer.
+            unsafe { libc::shutdown(self.fd, libc::SHUT_RDWR) };
+            self.drained.notify_all();
+        }
+        self.more.notify_one();
+    }
+
+    /// Waits until all queued async frames have finished writing, then runs `f` under the queue
+    /// lock so `SCM_RIGHTS` frames never interleave with `send_frame()`.
+    fn flush_and_call<R>(&self, f: impl FnOnce() -> R) -> Option<R> {
+        let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while (!q.queued.is_empty() || q.busy) && !q.closed {
+            q = self.drained.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        if q.closed {
+            return None;
+        }
+        Some(f())
+    }
+
+    fn close(&self) {
+        let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.closed = true;
+        q.queued.clear();
+        q.bytes = 0;
+        // SAFETY: connection socket stays open while `Outbox` lives.
+        unsafe { libc::shutdown(self.fd, libc::SHUT_RDWR) };
+        self.drained.notify_all();
+        self.more.notify_one();
+    }
+
+    fn write_queued(&self, mut stream: UnixStream, conn: usize) {
+        let mut q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            while q.queued.is_empty() && !q.closed {
+                q = self.more.wait(q).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            if q.closed {
+                self.drained.notify_all();
+                return;
+            }
+            let took: Vec<Vec<u8>> = q.queued.drain(..).collect();
+            q.bytes = 0;
+            q.busy = true;
+            drop(q);
+            let t0 = std::time::Instant::now();
+            let ok = took.iter().all(|m| stream.write_all(m).is_ok());
+            let waited = t0.elapsed();
+            if waited.as_secs_f64() >= 1.0 {
+                eprintln!(
+                    "mtlvk: conn{conn}: client took {:.1} s to read its replies ({})",
+                    waited.as_secs_f64(),
+                    if ok { "read" } else { "gone" }
+                );
+            }
+            q = self.q.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            q.busy = false;
+            if !ok {
+                q.closed = true;
+                q.queued.clear();
+                q.bytes = 0;
+                self.drained.notify_all();
+                return;
+            }
+            if q.queued.is_empty() {
+                self.drained.notify_all();
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 pub fn serve(
     n: usize,
@@ -14311,18 +15108,51 @@ pub fn serve(
     stream: UnixStream,
     #[cfg(feature = "surface-diag")] surface_diag: bool,
 ) {
-    let cloned = match stream.try_clone() {
+    let writer_stream = match stream.try_clone() {
         Ok(s) => s,
         Err(e) => {
             eprintln!("mtlvk: conn{n}: clone stream: {e}");
             return;
         }
     };
-    let writer = Arc::new(Mutex::new(cloned));
-    let event_writer = writer.clone();
+    let mut surface_stream = match stream.try_clone() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("mtlvk: conn{n}: clone stream for surface: {e}");
+            return;
+        }
+    };
+    let outbox = Arc::new(Outbox::new(stream.as_raw_fd()));
+    let writer_box = Arc::clone(&outbox);
+    let writer_thread = match std::thread::Builder::new()
+        .name(format!("mtlvk-out-{n}"))
+        .spawn(move || writer_box.write_queued(writer_stream, n))
+    {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mtlvk: conn{n}: outbox thread spawn failed: {e}");
+            return;
+        }
+    };
+    struct OutboxGuard {
+        outbox: Arc<Outbox>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for OutboxGuard {
+        fn drop(&mut self) {
+            self.outbox.close();
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+    let _outbox_guard = OutboxGuard {
+        outbox: Arc::clone(&outbox),
+        thread: Some(writer_thread),
+    };
+    let event_box = Arc::clone(&outbox);
     let out: Sink = Arc::new(move |op, seq, payload: &[u8]| {
-        let mut g = event_writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _ = write_frame(&mut *g, op, seq, payload);
+        event_box.send_frame(n, op, seq, payload);
     });
     let mut state = match State::new_for_gpu(device, out.clone(), is_cpu) {
         Ok(s) => s,
@@ -14372,7 +15202,12 @@ pub fn serve(
             state.print_stats();
         }
         if let Some(result) = surface::dispatch(op, seq, passed.is_some(), || state.alloc_surface(payload)) {
-            if seq != 0 && surface::send_reply(&mut writer.lock().unwrap(), seq, result).is_err() {
+            if seq != 0
+                && !matches!(
+                    outbox.flush_and_call(|| surface::send_reply(&mut surface_stream, seq, result)),
+                    Some(Ok(()))
+                )
+            {
                 return;
             }
             continue;
@@ -17896,6 +18731,97 @@ mod tests {
             post2[i] = 1;
         }
         assert_eq!(diff_changed_spans(&pre2, &post2), vec![(16, 2045)]);
+
+        // Exercise every alignment offset mod 32 for both forward skip and reverse collapse.
+        for off in 0..67usize {
+            let mut p = vec![0x33u8; 256];
+            let mut q = p.clone();
+            q[off] = 0x77;
+            q[255 - off] = 0x88;
+            let expected = if off == 255 - off {
+                vec![(off, off + 1)]
+            } else if off + 1 == 255 - off {
+                vec![(off, 255 - off + 1)]
+            } else {
+                vec![(off, off + 1), (255 - off, 255 - off + 1)]
+            };
+            assert_eq!(diff_changed_spans(&p, &q), expected, "offset {off}");
+
+            // Collapse path (> MAX_DIFF_SPANS) with exact tail byte at every alignment mod 32.
+            p.resize(2048, 0);
+            let mut q2 = p.clone();
+            for k in (off..off + 600).step_by(2) {
+                q2[k] = 9;
+            }
+            let tail = 2047 - off;
+            q2[tail] = 5;
+            assert_eq!(diff_changed_spans(&p, &q2), vec![(off, tail + 1)], "collapse offset {off}");
+        }
+    }
+
+    #[test]
+    fn premul_src_over_simd_matches_scalar_across_lengths_and_alpha_patterns() {
+        // Test lengths spanning scalar tails, AVX2 32-byte blocks, and AVX-512BW 64-byte blocks.
+        for n_px in [0usize, 1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 64, 131] {
+            let len = n_px * 4;
+            let mut base_dst = vec![0u8; len];
+            let mut src = vec![0u8; len];
+            for px in 0..n_px {
+                base_dst[px * 4] = ((px * 37 + 13) & 0xff) as u8;
+                base_dst[px * 4 + 1] = ((px * 53 + 71) & 0xff) as u8;
+                base_dst[px * 4 + 2] = ((px * 97 + 19) & 0xff) as u8;
+                base_dst[px * 4 + 3] = ((px * 29 + 5) & 0xff) as u8;
+                // Mix transparent, opaque, partial, and super-luminous (src > alpha) pixels.
+                match px % 5 {
+                    0 => src[px * 4..px * 4 + 4].copy_from_slice(&[0, 0, 0, 0]),
+                    1 => src[px * 4..px * 4 + 4].copy_from_slice(&[200, 150, 100, 255]),
+                    2 => src[px * 4..px * 4 + 4].copy_from_slice(&[30, 40, 50, 0]),
+                    3 => src[px * 4..px * 4 + 4].copy_from_slice(&[250, 240, 230, 128]),
+                    _ => {
+                        let a = ((px * 17 + 1) & 0xff) as u8;
+                        src[px * 4] = ((px * 11) & 0xff) as u8;
+                        src[px * 4 + 1] = ((px * 23) & 0xff) as u8;
+                        src[px * 4 + 2] = ((px * 41) & 0xff) as u8;
+                        src[px * 4 + 3] = a;
+                    }
+                }
+            }
+            let mut expected = base_dst.clone();
+            premul_src_over_row_scalar(&mut expected, &src);
+
+            let mut got = base_dst.clone();
+            premul_src_over_row(&mut got, &src);
+            assert_eq!(got, expected, "dispatch mismatch for n_px={n_px}");
+
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx2") {
+                let mut got_avx2 = base_dst.clone();
+                unsafe { premul_src_over_row_avx2(&mut got_avx2, &src) };
+                assert_eq!(got_avx2, expected, "avx2 mismatch for n_px={n_px}");
+            }
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx512bw") && std::is_x86_feature_detected!("avx2") {
+                let mut got_512 = base_dst.clone();
+                unsafe { premul_src_over_row_avx512bw(&mut got_512, &src) };
+                assert_eq!(got_512, expected, "avx512bw mismatch for n_px={n_px}");
+            }
+        }
+    }
+
+    #[test]
+    fn to_host_range_preserves_unmodified_host_words_and_writes_changed_words() {
+        let mut host = vec![0xAAu8; 256];
+        let mut sent = vec![0x11u8; 256];
+        let mut gpu = sent.clone();
+        // GPU modifies word at byte 4..8 and odd tail at byte 253.
+        gpu[4..8].copy_from_slice(&[1, 2, 3, 4]);
+        gpu[253] = 0x99;
+        to_host_range(&gpu, &mut sent, host.as_mut_ptr() as usize);
+        assert_eq!(&host[0..4], &[0xAA; 4], "untouched word in changed chunk preserved");
+        assert_eq!(&host[4..8], &[1, 2, 3, 4], "GPU-modified word written");
+        assert_eq!(&host[8..252], &[0xAA; 244], "untouched chunks/words preserved");
+        assert_eq!(host[253], 0x99, "GPU-modified tail word written");
+        assert_eq!(sent, gpu, "snapshot updated to match GPU buffer");
     }
 
     #[test]

@@ -501,6 +501,7 @@ fn render_frame_to_dib(
     let draw_h = bot_start.saturating_sub(dy);
 
     if draw_w == fw && draw_h == fh {
+        let row_bytes = fw * 4;
         for y in 0..draw_h {
             let row = &mut dst[(dy + y) * cw..(dy + y + 1) * cw];
             if dx > 0 {
@@ -509,66 +510,85 @@ fn render_frame_to_dib(
             if right_start < cw {
                 row[right_start..].fill(BG_BGRA);
             }
-            let srow = &src[y * fw * 4..(y + 1) * fw * 4];
-            for (dpx, spx) in row[dx..right_start].iter_mut().zip(srow.chunks_exact(4)) {
-                *dpx = u32::from_le_bytes([spx[0], spx[1], spx[2], 0xFF]);
+            let srow = &src[y * row_bytes..(y + 1) * row_bytes];
+            // SAFETY: `BI_RGB` 32bpp DIBs ignore alpha in `BitBlt(..., SRCCOPY)`; `row[dx..right_start]`
+            // has `draw_w == fw` `u32` elements (`row_bytes` bytes) and does not overlap `srow`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    srow.as_ptr(),
+                    row[dx..right_start].as_mut_ptr() as *mut u8,
+                    row_bytes,
+                );
             }
         }
         return;
     }
 
-    // Precompute horizontal 16.16 fixed-point sample coordinates once per frame.
-    let mut x_coords: Vec<(usize, usize, u32)> = Vec::with_capacity(draw_w);
-    let max_x = fw - 1;
-    let x_step = if draw_w > 1 {
-        (((fw as u64) << 16) / draw_w as u64) as u32
-    } else {
-        0
-    };
-    let mut x_acc = x_step / 2;
-    for _ in 0..draw_w {
-        let x0 = ((x_acc >> 16) as usize).min(max_x);
-        let x1 = (x0 + 1).min(max_x);
-        let fx = (x_acc & 0xFFFF) >> 8; // 0..=255
-        x_coords.push((x0 * 4, x1 * 4, fx));
-        x_acc = x_acc.saturating_add(x_step);
+    // Reuse cached horizontal 16.16 fixed-point sample table across frames of identical (fw, draw_w).
+    thread_local! {
+        static X_COORDS_CACHE: std::cell::RefCell<(usize, usize, Vec<(usize, usize, u32)>)> =
+            const { std::cell::RefCell::new((0, 0, Vec::new())) };
     }
+    X_COORDS_CACHE.with(|cache| {
+        let mut guard = cache.borrow_mut();
+        if guard.0 != fw || guard.1 != draw_w || guard.2.len() != draw_w {
+            guard.2.clear();
+            guard.2.reserve(draw_w);
+            let max_x = fw - 1;
+            let x_step = if draw_w > 1 {
+                (((fw as u64) << 16) / draw_w as u64) as u32
+            } else {
+                0
+            };
+            let mut x_acc = x_step / 2;
+            for _ in 0..draw_w {
+                let x0 = ((x_acc >> 16) as usize).min(max_x);
+                let x1 = (x0 + 1).min(max_x);
+                let fx = (x_acc & 0xFFFF) >> 8; // 0..=255
+                guard.2.push((x0 * 4, x1 * 4, fx));
+                x_acc = x_acc.saturating_add(x_step);
+            }
+            guard.0 = fw;
+            guard.1 = draw_w;
+        }
+        let x_coords = &guard.2;
 
-    let max_y = fh - 1;
-    let y_step = if draw_h > 1 {
-        (((fh as u64) << 16) / draw_h as u64) as u32
-    } else {
-        0
-    };
-    let mut y_acc = y_step / 2;
-    let src_stride = fw * 4;
-    for y in 0..draw_h {
-        let row = &mut dst[(dy + y) * cw..(dy + y + 1) * cw];
-        if dx > 0 {
-            row[..dx].fill(BG_BGRA);
+        let max_y = fh - 1;
+        let y_step = if draw_h > 1 {
+            (((fh as u64) << 16) / draw_h as u64) as u32
+        } else {
+            0
+        };
+        let mut y_acc = y_step / 2;
+        let src_stride = fw * 4;
+        for y in 0..draw_h {
+            let row = &mut dst[(dy + y) * cw..(dy + y + 1) * cw];
+            if dx > 0 {
+                row[..dx].fill(BG_BGRA);
+            }
+            if right_start < cw {
+                row[right_start..].fill(BG_BGRA);
+            }
+            let y0 = ((y_acc >> 16) as usize).min(max_y);
+            let y1 = (y0 + 1).min(max_y);
+            let fy = (y_acc & 0xFFFF) >> 8;
+            let iy = 256 - fy;
+            let r0 = &src[y0 * src_stride..(y0 + 1) * src_stride];
+            let r1 = &src[y1 * src_stride..(y1 + 1) * src_stride];
+            for (dpx, &(ox0, ox1, fx)) in row[dx..right_start].iter_mut().zip(x_coords.iter()) {
+                let ix = 256 - fx;
+                let w00 = ix * iy;
+                let w10 = fx * iy;
+                let w01 = ix * fy;
+                let w11 = fx * fy;
+                let b = ((r0[ox0] as u32 * w00 + r0[ox1] as u32 * w10 + r1[ox0] as u32 * w01 + r1[ox1] as u32 * w11 + 32768) >> 16) as u8;
+                let g = ((r0[ox0 + 1] as u32 * w00 + r0[ox1 + 1] as u32 * w10 + r1[ox0 + 1] as u32 * w01 + r1[ox1 + 1] as u32 * w11 + 32768) >> 16) as u8;
+                let r = ((r0[ox0 + 2] as u32 * w00 + r0[ox1 + 2] as u32 * w10 + r1[ox0 + 2] as u32 * w01 + r1[ox1 + 2] as u32 * w11 + 32768) >> 16) as u8;
+                *dpx = u32::from_le_bytes([b, g, r, 0xFF]);
+            }
+            y_acc = y_acc.saturating_add(y_step);
         }
-        if right_start < cw {
-            row[right_start..].fill(BG_BGRA);
-        }
-        let y0 = ((y_acc >> 16) as usize).min(max_y);
-        let y1 = (y0 + 1).min(max_y);
-        let fy = (y_acc & 0xFFFF) >> 8;
-        let iy = 256 - fy;
-        let r0 = &src[y0 * src_stride..(y0 + 1) * src_stride];
-        let r1 = &src[y1 * src_stride..(y1 + 1) * src_stride];
-        for (dpx, &(ox0, ox1, fx)) in row[dx..right_start].iter_mut().zip(x_coords.iter()) {
-            let ix = 256 - fx;
-            let w00 = ix * iy;
-            let w10 = fx * iy;
-            let w01 = ix * fy;
-            let w11 = fx * fy;
-            let b = ((r0[ox0] as u32 * w00 + r0[ox1] as u32 * w10 + r1[ox0] as u32 * w01 + r1[ox1] as u32 * w11 + 32768) >> 16) as u8;
-            let g = ((r0[ox0 + 1] as u32 * w00 + r0[ox1 + 1] as u32 * w10 + r1[ox0 + 1] as u32 * w01 + r1[ox1 + 1] as u32 * w11 + 32768) >> 16) as u8;
-            let r = ((r0[ox0 + 2] as u32 * w00 + r0[ox1 + 2] as u32 * w10 + r1[ox0 + 2] as u32 * w01 + r1[ox1 + 2] as u32 * w11 + 32768) >> 16) as u8;
-            *dpx = u32::from_le_bytes([b, g, r, 0xFF]);
-        }
-        y_acc = y_acc.saturating_add(y_step);
-    }
+    });
 }
 
 struct WndData {

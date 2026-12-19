@@ -118,19 +118,13 @@ pub fn install_at(dev: &Path, input: &str) -> Result<Installed> {
     r
 }
 
-/// Uninstalls an app from a running device (simctl uninstall); the app tier's placement and image drop it too
+/// Uninstalls an app from a running device (simctl uninstall).
+/// #713: skips rewriting the ~4.1 GB shared AOT image/index on uninstall; the next app install
+/// or upkeep pass drops stale rows lazily.
 pub fn uninstall_at(dev: &Path, bundle_id: &str) -> Result<String> {
     crate::simctl::need_booted(&Dev::new(dev))?;
     let data = dev.join("data");
-    let answer = line_request(&data, &format!("uninstall {bundle_id}"), |l| l.starts_with(&format!("uninstall {bundle_id}:")), 60)?;
-    let Some(jc) = app_aot_jc(dev).filter(|j| j.join("placement.txt").is_file()) else { return Ok(answer) };
-    match aot_update(dev, &jc, &["prune".as_ref(), data.as_os_str()]) {
-        Some(l) => Ok(format!("{answer}\n{l}")),
-        None => {
-            eprintln!("x86sim uninstall: AOT update after uninstall failed; placement and image unchanged");
-            Ok(answer)
-        }
-    }
+    line_request(&data, &format!("uninstall {bundle_id}"), |l| l.starts_with(&format!("uninstall {bundle_id}:")), 60)
 }
 
 /// Installs an app on a running phone (install_at)

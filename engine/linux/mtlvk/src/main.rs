@@ -15,6 +15,7 @@ mod bufstate;
 mod conn;
 mod gpus;
 mod hang;
+mod keepalive;
 mod memstat;
 mod proto;
 mod udmabuf;
@@ -83,6 +84,34 @@ fn prefer_general_layout_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
         Some("0") => false,
         _ => gpu_kind == "cpu",
     }
+}
+
+/// Disables `VK_EXT_graphics_pipeline_library` on CPU Vulkan devices (Mesa Lavapipe) by default
+/// unless `MTLVK_GPL=1`: Lavapipe GPL keeps 3 `VkPipeline` objects (front/back/linked) resident
+/// per render content and skips cross-stage VS/FS LLVM optimization.
+fn disable_pipeline_libraries_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
+    match env_val {
+        Some("1") => false,
+        Some("0") => true,
+        _ => gpu_kind == "cpu",
+    }
+}
+
+/// Enables time-based idle Vulkan memory eviction (250 ms, 32 MiB long cap) on CPU Vulkan devices
+/// by default unless `MTLVK_COMPACT_IDLE=0`, avoiding 256 MiB / 1024-event host RAM hoarding.
+fn compact_idle_memory_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
+    match env_val {
+        Some("1") => true,
+        Some("0") => false,
+        _ => gpu_kind == "cpu",
+    }
+}
+
+/// Compact idle-trim CPU utilization threshold on CPU Vulkan ICDs (25% of one core = 6.25% on a
+/// 4-vCPU runner): strictly skips active Lavapipe rendering (~100%–350%) while reliably firing
+/// `malloc_trim(0)` at idle Home (~6%–16%) to reclaim cold-boot LLVM compiler arenas.
+fn idle_for_malloc_trim(is_cpu: bool, conns: usize, cpu_busy: f64) -> bool {
+    !is_cpu || conns == 0 || cpu_busy < 0.25
 }
 
 /// Nice value applied to `llvmpipe-*` software-rasterizer worker threads on CPU devices so
@@ -267,9 +296,11 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     let gpu = all.swap_remove(pick);
     eprintln!("mtlvk: GPU {} ({}, {}, {}) id {} [asked: {want}]", gpu.name, gpu.kind, gpu.driver, gpu.pci(), gpu.uuid);
     let physical = physical.swap_remove(pick);
+    if let Ok(c) = physical.check() {
+        eprintln!("mtlvk: colour attachment reads ([[color(n)]]): {}", fetch_form(&c));
+    }
     #[cfg(feature = "surface-diag")]
-    let mut o = DeviceOptions::with_surface_diagnostics(surface_diag);
-    #[cfg(not(feature = "surface-diag"))]
+    let _ = surface_diag;
     let mut o = DeviceOptions::default();
     let dir = default_pipeline_cache_dir();
     // Ensure Mesa's on-disk shader cache (critical for Lavapipe LLVM NIR->x86 persistence across
@@ -314,9 +345,36 @@ fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Resu
     if o.prefer_general_layout {
         eprintln!("mtlvk: VK_IMAGE_LAYOUT_GENERAL home/transfer layout enabled (MTLVK_GENERAL_LAYOUT or CPU device)");
     }
+    o.disable_pipeline_libraries = disable_pipeline_libraries_for(
+        gpu.kind,
+        std::env::var("MTLVK_GPL").ok().as_deref(),
+    );
+    if o.disable_pipeline_libraries {
+        eprintln!("mtlvk: graphics pipeline libraries disabled for monolithic LLVM pipelines (MTLVK_GPL=0 or CPU device)");
+    }
+    o.compact_idle_memory = compact_idle_memory_for(
+        gpu.kind,
+        std::env::var("MTLVK_COMPACT_IDLE").ok().as_deref(),
+    );
+    if o.compact_idle_memory {
+        eprintln!("mtlvk: compact idle memory eviction enabled (MTLVK_COMPACT_IDLE=1 or CPU device)");
+    }
+    conn::set_cpu_icd(gpu.kind == "cpu");
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
     conn::grant_indices(&device)?;
     Ok((device, gpu))
+}
+
+/// How the runtime reads a fragment function's colour attachment on a device of capabilities `c`.
+fn fetch_form(c: &metal2vulkan_runtime::floor::Capabilities) -> &'static str {
+    match (c.tile_image_color_read, c.feedback_loop, c.raster_order) {
+        (true, ..) => "coherent tile images, ordered within a draw",
+        (_, true, _) => {
+            "the feedback loop; list draws drawn one primitive at a time, ordered (layered and multisampled passes: unordered within a draw)"
+        }
+        (_, _, true) => "render pass objects, in place where the target allows, in rasterization order",
+        _ => "render pass objects, in place where the target allows; list draws drawn one primitive at a time, ordered",
+    }
 }
 
 /// x86Sim RAM 2/8/14: every MTLVK_TRIM_EVERY seconds (default 5; 0 = never), give back what this process holds and
@@ -436,7 +494,8 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
             }
             // glibc keeps freed pages of its arenas (an app's pipelines and command logs, gone with it); give back
             // free pages when idle (avoiding multi-ms arena lock stalls on active 4-vCPU Lavapipe rendering).
-            let idle_for_trim = !is_cpu || CONNS.load(std::sync::atomic::Ordering::Relaxed) == 0 || cpu_busy < 0.05;
+            let idle_for_trim =
+                idle_for_malloc_trim(is_cpu, CONNS.load(std::sync::atomic::Ordering::Relaxed), cpu_busy);
             if idle_for_trim && (quiet || last_malloc_trim.elapsed().as_secs() >= 60) {
                 last_malloc_trim = std::time::Instant::now();
                 // SAFETY: plain libc call.
@@ -548,7 +607,11 @@ fn start_idle_exit(sock: String, hard_exit: bool, #[cfg(feature = "surface-diag"
                 eprintln!("mtlvk: no phone and no connection for {secs} s: exiting (MTLVK_IDLE_EXIT)");
                 #[cfg(feature = "surface-diag")]
                 if let Some(device) = diag_device.take() {
-                    device.log_surface_diagnostics(true);
+                    let m = device.counters().metrics();
+                    eprintln!(
+                        "{{\"event\":\"mtlvk_surface_over\",\"pid\":{},\"final\":true,\"over_copies\":{},\"over_copy_bytes\":{},\"over_copies_imported\":{},\"over_copy_bytes_imported\":{}}}",
+                        std::process::id(), m.over_copies, m.over_copy_bytes, m.over_copies_imported, m.over_copy_bytes_imported
+                    );
                     drop(device);
                 }
                 if hard_exit {
@@ -589,17 +652,29 @@ fn tune_malloc() {
 fn tune_malloc() {}
 
 /// A selftest's verdict on stdout and as the exit code.
+/// On Unix, uses `_exit` after flushing stdout/stderr so Vulkan driver worker threads do not race
+/// libc atexit destructors (upstream x86sim #467).
 fn exit_with(what: &str, r: Result<(), String>) -> ! {
-    match r {
+    use std::io::Write;
+    let code = match r {
         Ok(()) => {
             println!("{what}: PASS");
-            std::process::exit(0)
+            0
         }
         Err(e) => {
             println!("{what}: FAIL: {e}");
-            std::process::exit(1)
+            1
         }
+    };
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    // SAFETY: process termination after flushing stdio.
+    unsafe {
+        libc::_exit(code);
     }
+    #[cfg(not(unix))]
+    std::process::exit(code)
 }
 
 fn main() {
@@ -620,7 +695,7 @@ fn main() {
         let _ = writeln!(
             std::io::stdout(),
             "mtlvk {ver} (Metal-to-Vulkan host GPU daemon)\n\
-             Usage: mtlvk [--list-gpus | selftest | <bind-addr>]\n\
+             Usage: mtlvk [--list-gpus | --floor | selftest | selftest-compute | <bind-addr>]\n\
              \x20      mtlvk --help | --version"
         );
         std::process::exit(0);
@@ -635,6 +710,15 @@ fn main() {
     }
     if matches!(arg.as_deref(), Some("--list-gpus" | "list-gpus")) {
         std::process::exit(match gpus::list() {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("mtlvk: {e}");
+                1
+            }
+        });
+    }
+    if matches!(arg.as_deref(), Some("--floor" | "floor")) {
+        std::process::exit(match gpus::floor() {
             Ok(()) => 0,
             Err(e) => {
                 eprintln!("mtlvk: {e}");
@@ -782,6 +866,7 @@ fn main() {
         hang::start(device.clone());
         memstat::start(device.clone());
         start_trim(device.clone(), llvmpipe_nice);
+        keepalive::start(device.clone(), &gpu.driver, &CONNS);
         let path = arg.unwrap_or_else(|| DEFAULT_SOCKET.to_string());
         let _ = std::fs::remove_file(&path);
         if let Some(dir) = std::path::Path::new(&path).parent() {
@@ -856,6 +941,7 @@ fn main() {
         }
         // Clean shutdown: join background threads holding Device clones so DeviceCore::drop
         // persists VkPipelineCache to disk before exit.
+        keepalive::stop();
         conn::shutdown_pipeline_precompile();
         stop_trim();
         hang::stop();
@@ -867,7 +953,8 @@ fn main() {
 #[cfg(test)]
 mod main_tests {
     use super::{
-        disable_timestamps_for, group_run_nanos_for, llvmpipe_nice_for, llvmpipe_threads_for,
+        compact_idle_memory_for, disable_pipeline_libraries_for, disable_timestamps_for,
+        group_run_nanos_for, idle_for_malloc_trim, llvmpipe_nice_for, llvmpipe_threads_for,
         pipeline_cache_candidates, prefer_general_layout_for, texture_pool_bytes_for,
     };
 
@@ -940,6 +1027,33 @@ mod main_tests {
         assert!(!prefer_general_layout_for("integrated", None));
         assert!(!prefer_general_layout_for("cpu", Some("0")));
         assert!(prefer_general_layout_for("discrete", Some("1")));
+    }
+
+    #[test]
+    fn disable_pipeline_libraries_defaults_on_for_cpu_and_honors_env_override() {
+        assert!(disable_pipeline_libraries_for("cpu", None));
+        assert!(!disable_pipeline_libraries_for("discrete", None));
+        assert!(!disable_pipeline_libraries_for("integrated", None));
+        assert!(!disable_pipeline_libraries_for("cpu", Some("1")));
+        assert!(disable_pipeline_libraries_for("discrete", Some("0")));
+    }
+
+    #[test]
+    fn compact_idle_memory_defaults_on_for_cpu_and_honors_env_override() {
+        assert!(compact_idle_memory_for("cpu", None));
+        assert!(!compact_idle_memory_for("discrete", None));
+        assert!(!compact_idle_memory_for("integrated", None));
+        assert!(!compact_idle_memory_for("cpu", Some("0")));
+        assert!(compact_idle_memory_for("discrete", Some("1")));
+    }
+
+    #[test]
+    fn idle_for_malloc_trim_reclaims_at_idle_home_and_skips_active_rendering() {
+        assert!(idle_for_malloc_trim(false, 3, 2.5));
+        assert!(idle_for_malloc_trim(true, 0, 0.9));
+        assert!(idle_for_malloc_trim(true, 3, 0.16));
+        assert!(!idle_for_malloc_trim(true, 3, 0.25));
+        assert!(!idle_for_malloc_trim(true, 3, 1.8));
     }
 
     #[test]

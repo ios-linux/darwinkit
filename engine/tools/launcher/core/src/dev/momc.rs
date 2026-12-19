@@ -939,6 +939,12 @@ fn parse_args(argv: &[String]) -> Result<Opts, i32> {
 }
 
 fn write(p: &Path, data: &[u8]) -> R<()> {
+    // #242: preserve mtime when bytes are unchanged so incremental Ninja/SwiftBuild skips downstream recompiles.
+    if std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() == data.len() as u64)
+        && std::fs::read(p).is_ok_and(|cur| cur == data)
+    {
+        return Ok(());
+    }
     std::fs::write(p, data).map_err(|e| Stop::Crash(format!("{}: {e}", p.display())))
 }
 
@@ -1032,33 +1038,9 @@ fn short_class(e: &Entity) -> String {
 }
 
 fn header(fname: &str) -> String {
-    #[cfg(unix)]
-    let (mon, mday, year2) = {
-        let t = unsafe { libc::time(std::ptr::null_mut()) };
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        unsafe { libc::localtime_r(&t, &mut tm) };
-        (tm.tm_mon + 1, tm.tm_mday, tm.tm_year % 100)
-    };
-    #[cfg(not(unix))]
-    let (mon, mday, year2) = {
-        // Howard Hinnant civil-from-days UTC calculation (zero libc dependency on Windows)
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
-        let z = secs.div_euclid(86_400) + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = (z - era * 146_097) as u64;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let y = (yoe as i64) + era * 400;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = (doy - (153 * mp + 2) / 5 + 1) as i32;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 } as i32;
-        let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
-        (m, d, year % 100)
-    };
+    // #242: omit wall-clock date so generated Swift headers remain byte-stable across days.
     format!(
-        "//\n//  {fname}\n//  \n//\n//  Created by {FULL_NAME} on {mon}/{mday}/{year2:02}.\n//\n//  This file was automatically generated and should not be edited.\n//\n\n",
+        "//\n//  {fname}\n//  \n//\n//  Created by {FULL_NAME}.\n//\n//  This file was automatically generated and should not be edited.\n//\n\n",
     )
 }
 

@@ -2,8 +2,8 @@ import Foundation
 import Subprocess
 import XUtils
 
-package struct NativeResourceCompiler {
-    package struct Output {
+package struct NativeResourceCompiler: Sendable {
+    package struct Output: Sendable {
         package var copies: [BundleResourceCopy] = []
         package var partialInfoData: Data?
     }
@@ -28,19 +28,58 @@ package struct NativeResourceCompiler {
         let catalogs = try (host.assetCatalogs ?? []).map {
             try input($0, extension: "xcassets", directory: true, relativeTo: workingDir)
         }
-        if !catalogs.isEmpty {
-            output = try await compileAssets(catalogs, icon: host.appIcon, in: temporaryDir)
-        } else if host.appIcon != nil {
+        if catalogs.isEmpty && host.appIcon != nil {
             throw StringError("host.appIcon requires host.assetCatalogs.")
         }
-        for path in host.storyboards ?? [] {
-            let source = try input(path, extension: "storyboard", directory: false, relativeTo: workingDir)
-            output.copies.append(try await compileStoryboard(source, in: temporaryDir))
+        let storyboardSources = try (host.storyboards ?? []).map {
+            try input($0, extension: "storyboard", directory: false, relativeTo: workingDir)
         }
-        for path in host.stringsFiles ?? [] {
-            let source = try input(path, extension: "strings", directory: false, relativeTo: workingDir)
-            output.copies.append(try compileStrings(source, overrides: host.stringsOverrides ?? [:], in: temporaryDir))
+        let stringsSources = try (host.stringsFiles ?? []).map {
+            try input($0, extension: "strings", directory: false, relativeTo: workingDir)
         }
+        let overrides = host.stringsOverrides ?? [:]
+
+        // Compile asset catalogs, storyboards, and strings concurrently while preserving deterministic output order.
+        async let assetsTask: Output? = catalogs.isEmpty
+            ? nil
+            : try await compileAssets(catalogs, icon: host.appIcon, in: temporaryDir)
+        async let storyboardsTask: [BundleResourceCopy] = storyboardSources.isEmpty
+            ? []
+            : try await withThrowingTaskGroup(of: (Int, BundleResourceCopy).self) { group in
+                for (index, source) in storyboardSources.enumerated() {
+                    group.addTask {
+                        (index, try await self.compileStoryboard(source, in: temporaryDir))
+                    }
+                }
+                var collected: [(Int, BundleResourceCopy)] = []
+                collected.reserveCapacity(storyboardSources.count)
+                for try await item in group {
+                    collected.append(item)
+                }
+                return collected.sorted { $0.0 < $1.0 }.map(\.1)
+            }
+        async let stringsTask: [BundleResourceCopy] = stringsSources.isEmpty
+            ? []
+            : try await withThrowingTaskGroup(of: (Int, BundleResourceCopy).self) { group in
+                for (index, source) in stringsSources.enumerated() {
+                    group.addTask {
+                        (index, try self.compileStrings(source, overrides: overrides, in: temporaryDir))
+                    }
+                }
+                var collected: [(Int, BundleResourceCopy)] = []
+                collected.reserveCapacity(stringsSources.count)
+                for try await item in group {
+                    collected.append(item)
+                }
+                return collected.sorted { $0.0 < $1.0 }.map(\.1)
+            }
+
+        let (assetsOut, storyboardCopies, stringsCopies) = try await (assetsTask, storyboardsTask, stringsTask)
+        if let assetsOut {
+            output = assetsOut
+        }
+        output.copies.append(contentsOf: storyboardCopies)
+        output.copies.append(contentsOf: stringsCopies)
         return output
     }
 

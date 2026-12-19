@@ -209,33 +209,87 @@ fn arm64_home(say: Say) -> Result<PathBuf> {
     })
 }
 
-/// A copy of the Linux distribution with the iOS runtimes of the macOS one
+/// A copy of the Linux distribution with the iOS runtimes (`ios_arm64`, `ios_simulator_arm64`, `ios_x64`)
+/// of the macOS one; locked via flock and upgrades older caches lacking `ios_x64` in place (#243).
 fn distribution(version: &str, say: Say) -> Result<PathBuf> {
+    use std::os::unix::io::AsRawFd;
+    const TARGETS: [&str; 3] = ["ios_arm64", "ios_simulator_arm64", "ios_x64"];
     let linux = if std::env::consts::ARCH == "aarch64" { arm64_home(say)? } else { home().join(format!(".konan/kotlin-native-prebuilt-linux-x86_64-{version}")) };
     anyhow::ensure!(linux.is_dir(), "Kotlin/Native {version} is not in ~/.konan: Gradle downloads it on its first iOS build");
-    cached(&cache().join(format!("kotlin-native-{version}")), |p| {
-        say(&format!("[kmp] Kotlin/Native {version}: the iOS runtime of its macOS distribution, from Maven Central (about 300 MB, once)"));
-        let tgz = cache().join(format!("kotlin-native-macos-{version}.tar.gz"));
-        let url = format!("{MAVEN}/org/jetbrains/kotlin/kotlin-native-prebuilt/{version}/kotlin-native-prebuilt-{version}-macos-x86_64.tar.gz");
-        let mut c = Command::new("curl");
-        c.args(["-fsSL", "--retry", "3", "-o"]).arg(&tgz).arg(&url);
-        if super::super::stream(c, say)? != 0 {
-            let _ = std::fs::remove_file(&tgz);
-            bail!("download failed: {url}");
-        }
-        let _ = std::fs::remove_dir(p);
-        let r = sh(Command::new("cp").arg("-al").arg(&linux).arg(p)).with_context(|| format!("could not copy {} into {}", linux.display(), cache().display())).and_then(|_| {
-            let top = format!("kotlin-native-prebuilt-macos-x86_64-{version}");
-            sh(Command::new("tar").arg("-xzf").arg(&tgz).args(["--strip-components=1", "-C"]).arg(p).args(["ios_arm64", "ios_simulator_arm64"].map(|t| format!("{top}/konan/targets/{t}"))))
+    let dir = cache().join(format!("kotlin-native-{version}"));
+    let has_all = |p: &Path| TARGETS.iter().all(|t| !entries(&p.join("konan/targets").join(t)).is_empty());
+    if dir.join(".omarchy-kmp-complete").is_file() && has_all(&dir) {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(cache())?;
+    let lock_file = std::fs::OpenOptions::new().create(true).write(true).open(cache().join(format!(".kotlin-native-{version}.lock")))?;
+    // SAFETY: valid fd; exclusive flock prevents concurrent extraction/upgrade races.
+    unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+    if dir.join(".omarchy-kmp-complete").is_file() && has_all(&dir) {
+        return Ok(dir);
+    }
+    let missing: Vec<&str> = if dir.join(".omarchy-kmp-complete").is_file() {
+        TARGETS.iter().copied().filter(|t| entries(&dir.join("konan/targets").join(t)).is_empty()).collect()
+    } else {
+        TARGETS.to_vec()
+    };
+    let pid = std::process::id();
+    let tgz = cache().join(format!("kotlin-native-macos-{version}.{pid}.tar.gz"));
+    let url = format!("{MAVEN}/org/jetbrains/kotlin/kotlin-native-prebuilt/{version}/kotlin-native-prebuilt-{version}-macos-x86_64.tar.gz");
+    say(&format!("[kmp] Kotlin/Native {version}: fetching macOS iOS targets ({}) from Maven Central", missing.join(", ")));
+    let mut c = Command::new("curl");
+    c.args(["-fsSL", "--retry", "3", "-o"]).arg(&tgz).arg(&url);
+    if super::super::stream(c, say)? != 0 {
+        let _ = std::fs::remove_file(&tgz);
+        bail!("download failed: {url}");
+    }
+    let top = format!("kotlin-native-prebuilt-macos-x86_64-{version}");
+    if dir.join(".omarchy-kmp-complete").is_file() {
+        // In-place upgrade of an older cache lacking ios_x64 without disturbing active links.
+        let stage = cache().join(format!("kotlin-native-{version}.upgrade.{pid}"));
+        let _ = std::fs::remove_dir_all(&stage);
+        std::fs::create_dir_all(&stage)?;
+        let r = sh(Command::new("tar").arg("-xzf").arg(&tgz).args(["--strip-components=1", "-C"]).arg(&stage).args(missing.iter().map(|t| format!("{top}/konan/targets/{t}"))))
+            .with_context(|| format!("the macOS distribution of Kotlin/Native {version} could not be extracted"))
+            .and_then(|_| {
+                for t in &missing {
+                    let src = stage.join("konan/targets").join(t);
+                    anyhow::ensure!(!entries(&src).is_empty(), "the macOS distribution of Kotlin/Native {version} has no {t} runtime");
+                    let dst = dir.join("konan/targets").join(t);
+                    if !dst.exists() {
+                        std::fs::rename(&src, &dst)?;
+                    }
+                }
+                Ok(())
+            });
+        let _ = std::fs::remove_file(&tgz);
+        let _ = std::fs::remove_dir_all(&stage);
+        r?;
+        return Ok(dir);
+    }
+    let partial = cache().join(format!("kotlin-native-{version}.partial.{pid}"));
+    let _ = std::fs::remove_dir_all(&partial);
+    let r = sh(Command::new("cp").arg("-al").arg(&linux).arg(&partial))
+        .with_context(|| format!("could not copy {} into {}", linux.display(), cache().display()))
+        .and_then(|_| {
+            sh(Command::new("tar").arg("-xzf").arg(&tgz).args(["--strip-components=1", "-C"]).arg(&partial).args(TARGETS.map(|t| format!("{top}/konan/targets/{t}"))))
                 .with_context(|| format!("the macOS distribution of Kotlin/Native {version} could not be extracted"))
         });
-        let _ = std::fs::remove_file(&tgz);
-        r?;
-        for t in ["ios_arm64", "ios_simulator_arm64"] {
-            anyhow::ensure!(!entries(&p.join("konan/targets").join(t)).is_empty(), "the macOS distribution of Kotlin/Native {version} has no {t} runtime");
+    let _ = std::fs::remove_file(&tgz);
+    if let Err(e) = r {
+        let _ = std::fs::remove_dir_all(&partial);
+        return Err(e);
+    }
+    for t in TARGETS {
+        if entries(&partial.join("konan/targets").join(t)).is_empty() {
+            let _ = std::fs::remove_dir_all(&partial);
+            bail!("the macOS distribution of Kotlin/Native {version} has no {t} runtime");
         }
-        Ok(())
-    })
+    }
+    std::fs::write(partial.join(".omarchy-kmp-complete"), "")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::rename(&partial, &dir)?;
+    Ok(dir)
 }
 
 fn symlink(to: &Path, at: &Path) -> Result<()> {
@@ -344,7 +398,8 @@ pub fn framework(root: &Path, module: Option<&str>, target: &str, out: Option<&P
     let gt = match target {
         "ios_arm64" => "iosArm64",
         "ios_simulator_arm64" => "iosSimulatorArm64",
-        _ => bail!("unknown target {target}: ios_arm64 or ios_simulator_arm64"),
+        "ios_x64" => "iosX64",
+        _ => bail!("unknown target {target}: ios_arm64, ios_simulator_arm64, or ios_x64"),
     };
     let mut c = command(root.join("gradlew"));
     c.args(["-q", "--console=plain"]);
@@ -456,9 +511,13 @@ fn link(block: &str, target: &str, out: Option<&Path>, dynamic: bool, xcframewor
 }
 
 /// <Name>.framework wrapped as <Name>.xcframework next to it (a SwiftPM .binaryTarget(path:)), with its target's
-/// slice: ios-arm64, or ios-arm64-simulator (variant simulator)
+/// slice: ios-arm64, ios-arm64-simulator, or ios-x86_64-simulator (#243).
 fn wrap(framework: &Path, target: &str, say: Say) -> Result<()> {
-    let (id, variant) = if target == "ios_arm64" { ("ios-arm64", None) } else { ("ios-arm64-simulator", Some("simulator")) };
+    let (id, arch, variant) = match target {
+        "ios_arm64" => ("ios-arm64", "arm64", None),
+        "ios_x64" => ("ios-x86_64-simulator", "x86_64", Some("simulator")),
+        _ => ("ios-arm64-simulator", "arm64", Some("simulator")),
+    };
     let name = framework.file_stem().unwrap().to_string_lossy().into_owned();
     let xc = framework.with_extension("xcframework");
     let _ = std::fs::remove_dir_all(&xc);
@@ -470,7 +529,7 @@ fn wrap(framework: &Path, target: &str, say: Say) -> Result<()> {
                 .into_iter()
                 .map(|(k, v)| (k.to_string(), plist::Value::from(v)))
                 .collect();
-        lib.insert("SupportedArchitectures".into(), plist::Value::Array(vec!["arm64".into()]));
+        lib.insert("SupportedArchitectures".into(), plist::Value::Array(vec![arch.into()]));
         if let Some(v) = variant {
             lib.insert("SupportedPlatformVariant".into(), v.into());
         }

@@ -463,7 +463,7 @@ impl Boot {
         if prefetch && self.cfg.var("A64_PREFETCH_EARLY_CAPPED") != "1" && hot[0].exists() {
             let early = hot.remove(0);
             std::thread::spawn(move || {
-                if let Some(n) = crate::services::prefetch::read_ordered(&early.to_string_lossy()) {
+                if let Some(n) = crate::services::prefetch::warm_early(&early.to_string_lossy()) {
                     info!(component = "prefetch", "read {} MB", n >> 20);
                 }
             });
@@ -481,7 +481,7 @@ impl Boot {
             watches.push(t);
         }
         if prefetch {
-            watches.push(self.prefetch_record(&root, &st, &jc));
+            watches.push(self.prefetch_record(&root, &dev, &st, &jc));
         }
         // a boot that stalls before home (no frame in 3 min, or no CPU for 30 s): diagnostics + one restart
         if let Some(why) = crate::bootwatch::last_restart(&dev).filter(|(t, _)| crate::services::now() - t < 120.0).map(|(_, w)| w) {
@@ -489,7 +489,15 @@ impl Boot {
         }
         if self.cfg.or("A64_BOOTWATCH", "1") == "1" {
             let (dev, st, p) = (dev.clone(), st.clone(), prefix.clone());
-            watches.push(std::thread::spawn(move || crate::bootwatch::guard(&dev, &st, &p)));
+            // At Home, drop the scope's disk cap from X86SIM_IO_BOOT_MAX back to steady X86SIM_IO_MAX (#627/#709).
+            let settle = container::settle_props(&|k| self.cfg.var(k)).zip(container::scope_unit(&st));
+            watches.push(std::thread::spawn(move || {
+                crate::bootwatch::guard(&dev, &st, &p, || {
+                    if let Some((props, unit)) = settle {
+                        container::settle_io(&unit, &props);
+                    }
+                });
+            }));
         }
         std::thread::sleep(Duration::from_secs(self.secs));
         copy_launchd_log(&lsim_log, &st.join("launchd.log"));
@@ -506,6 +514,12 @@ impl Boot {
 
     /// The GPU helper this boot renders through (sets X86SIM_MTLVK_SOCKET, or X86SIM_METAL=0); returns mtlvk's path
     fn gpu_helper(&mut self, st: &Path, prefix: &Path, scratch: &Path) -> Option<PathBuf> {
+        // Use the device's own GPU setting when MTLVK_DEVICE_ID was not explicitly passed (#669).
+        let given = self.cfg.env.get("MTLVK_DEVICE_ID").cloned().unwrap_or_default();
+        let setting = crate::instance::load_settings(&self.d.dev).gpu;
+        if let Some(id) = mtlvk::device_id(&given, &setting) {
+            self.cfg.set("MTLVK_DEVICE_ID", id);
+        }
         let key = mtlvk::key(Some(self.cfg.var("MTLVK_DEVICE_ID")).filter(|v| !v.is_empty()).as_deref(), Some(&self.cfg.var("MTLVK_DEVICE")));
         let m = st.join(format!("mtlvk{key}"));
         let sock = |b: &Path| PathBuf::from(format!("{}.sock", b.display()));
@@ -548,6 +562,9 @@ impl Boot {
                 if shared_gpu.is_file() {
                     let _ = std::fs::copy(&shared_gpu, PathBuf::from(format!("{}.gpu", m.display())));
                 }
+                if crate::gpu::helper_of_socket(Path::new(&shared)).is_some_and(|g| g.dozen()) && !self.cfg.is_set("SIMFB_MAX_INFLIGHT") {
+                    self.cfg.set("SIMFB_MAX_INFLIGHT", "2");
+                }
                 info!("sharing mtlvk at {shared}, Metal for: {}", self.cfg.var("X86SIM_METAL"));
             } else {
                 warn!("A64_MTLVK_SOCKET {shared} is not a socket: software rendering");
@@ -556,27 +573,36 @@ impl Boot {
             return Some(bin);
         }
         self.cfg.set("X86SIM_MTLVK_SOCKET", sock(&m).to_string_lossy());
-        match mtlvk::live(&m) {
-            // another phone renders through this state dir's helper for this GPU: use it too (a new one would take
-            // theirs down)
-            Some(pid) if mtlvk::users(&sock(&m), Some(prefix)) > 0 => info!("reusing mtlvk (pid {pid}), other phones use it"),
-            _ => {
-                mtlvk::stop(&m, Some(prefix));
-                if is_exec(&bin) {
-                    // Persist Mesa's compiled Vulkan/LLVM shader cache across warm boots and paired legs
-                    // so llvmpipe avoids multi-second cold shader compile stalls on every restart.
-                    if self.cfg.var("MESA_SHADER_CACHE_DIR").is_empty() && self.cfg.var("MESA_SHADER_CACHE_DISABLE") != "true" {
-                        let cache_dir = scratch.join("mesa-shader-cache");
-                        if std::fs::create_dir_all(&cache_dir).is_ok() {
-                            self.cfg.set("MESA_SHADER_CACHE_DIR", cache_dir.to_string_lossy());
+        {
+            let _lock = mtlvk::lock(&m);
+            match mtlvk::live(&m) {
+                // another phone renders through this state dir's helper for this GPU: use it too (a new one would take
+                // theirs down)
+                Some(pid) if mtlvk::users(&sock(&m), Some(prefix)) > 0 => info!("reusing mtlvk (pid {pid}), other phones use it"),
+                _ => {
+                    mtlvk::stop(&m, Some(prefix));
+                    if is_exec(&bin) {
+                        // Persist Mesa's compiled Vulkan/LLVM shader cache across warm boots and paired legs
+                        // so llvmpipe avoids multi-second cold shader compile stalls on every restart.
+                        if self.cfg.var("MESA_SHADER_CACHE_DIR").is_empty() && self.cfg.var("MESA_SHADER_CACHE_DISABLE") != "true" {
+                            let cache_dir = scratch.join("mesa-shader-cache");
+                            if std::fs::create_dir_all(&cache_dir).is_ok() {
+                                self.cfg.set("MESA_SHADER_CACHE_DIR", cache_dir.to_string_lossy());
+                            }
                         }
+                        mtlvk::start(&bin, &m, &self.cfg.pairs(), false);
                     }
-                    mtlvk::start(&bin, &m, &self.cfg.pairs(), false);
                 }
             }
         }
         match mtlvk::live(&m) {
-            Some(pid) => info!("mtlvk up (pid {pid}, GPU {}), Metal for: {}", self.cfg.or("MTLVK_DEVICE_ID", "auto"), self.cfg.var("X86SIM_METAL")),
+            Some(pid) => {
+                // Dozen (WSL2 D3D12 Vulkan) benefits from 2 presents in flight (~33 -> ~43 FPS, #666).
+                if crate::gpu::helper_of_socket(&sock(&m)).is_some_and(|g| g.dozen()) && !self.cfg.is_set("SIMFB_MAX_INFLIGHT") {
+                    self.cfg.set("SIMFB_MAX_INFLIGHT", "2");
+                }
+                info!("mtlvk up (pid {pid}, GPU {}), Metal for: {}", self.cfg.or("MTLVK_DEVICE_ID", "auto"), self.cfg.var("X86SIM_METAL"));
+            }
             None => {
                 // without Metal Core Image has no images either, and UI tests' accessibility audits crash testmanagerd
                 if is_exec(&bin) {
@@ -711,7 +737,8 @@ impl Boot {
     /// features'). Not MachServices daemons (cloudd, diagnosticd): a lookup succeeds, then clients block forever on the
     /// unreplied port. Speed 15: Spotlight is no longer parked (the home screen's Search pill showed nothing).
     fn slim_park(&self, dev: &Path, prefix: &Path, f: &jobs::Features) -> Result<()> {
-        let base = if self.cfg.is_set("A64_PARK") { self.cfg.var("A64_PARK") } else { "WidgetRenderer".into() };
+        // Park WidgetRenderer_Default instead of WidgetRenderer so WidgetRenderer_Activities (AlarmKit / Live Activities) still renders (#555).
+        let base = if self.cfg.is_set("A64_PARK") { self.cfg.var("A64_PARK") } else { "WidgetRenderer_Default".into() };
         let extra: Vec<String> = self.cfg.var("A64_PARK_EXTRA").split(',').filter(|s| !s.is_empty()).map(str::to_string).chain(f.park.iter().cloned()).collect();
         let list = if extra.is_empty() { base } else { format!("{base},{}", extra.join(",")) };
         let list = list.split(',').filter(|p| !f.unpark.iter().any(|u| u == p)).collect::<Vec<_>>().join(",");
@@ -814,12 +841,12 @@ impl Boot {
             let _ = std::fs::remove_file(prefs.join("com.apple.gms.availability.plist"));
             let _ = prep::drop_prefs(&prefs.join(".GlobalPreferences.plist"), &[], Some("com.apple.gms."));
         }
-        // the services' sockets before the first guest looks for them
-        for _ in 0..100 {
+        // Wait for host service sockets with 2ms polling (instead of 10ms) to minimize boot startup slack.
+        for _ in 0..500 {
             if st.join("simaudio.sock").exists() && (self.cfg.var("X86SIM_MDNS") == "0" || st.join("mDNSResponder").exists()) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -885,7 +912,10 @@ impl Boot {
         let timeout = if self.keep { 86400 } else { self.secs + 5 };
         let me = crate::aot::bin();
         let argv = [me.as_os_str(), "ctl".as_ref(), "boot".as_ref(), "inner".as_ref()];
-        let mut c = container::scope(&|k| self.cfg.var(k), &format!("x86sim-{}", std::process::id()), &argv);
+        let unit = format!("x86sim-{}", std::process::id());
+        let booting = self.cfg.or("A64_BOOTWATCH", "1") == "1";
+        let mut c = container::scope(&|k| self.cfg.var(k), &unit, &argv, booting);
+        container::record_scope(st, &unit);
         let log = std::fs::File::create(st.join("lsim.out"))?;
         c.env_clear().envs(&self.cfg.env).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
         let t = timeout.to_string();
@@ -926,6 +956,14 @@ impl Boot {
         if !aot_upkeep_enabled(&no_auto) {
             return None;
         }
+        // On ephemeral CI runners, deferring aot_upkeep out of the cold-boot/benchmark window avoids ~7 CPU s + GBs of IO
+        // colliding at t=90s unless explicitly opted in via X86SIM_AOT_AUTOUPDATE=1 or X86SIM_AOT_UPKEEP_DELAY_S (#533).
+        if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+            && self.cfg.var("X86SIM_AOT_AUTOUPDATE") != "1"
+            && !self.cfg.is_set("X86SIM_AOT_UPKEEP_DELAY_S")
+        {
+            return None;
+        }
         let aot = crate::aot::bin();
         if !is_exec(&aot) {
             return None;
@@ -936,8 +974,9 @@ impl Boot {
         }
         let (dev, st, prefix, jc, env) = (dev.to_path_buf(), st.to_path_buf(), prefix.to_path_buf(), jc.to_path_buf(), self.cfg.env.clone());
         let au = self.cfg.or("X86SIM_AOT_AUTOUPDATE", "translator");
+        let delay_s: u64 = self.cfg.or("X86SIM_AOT_UPKEEP_DELAY_S", "300").parse().unwrap_or(300);
         Some(std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(90));
+            std::thread::sleep(Duration::from_secs(delay_s));
             // Launch 1: only once the phone is idle (its scope used under half a core over 5 s; at most 5 min more): the
             // check reads the image, its index and every training profile (~7 CPU s, GBs of IO) and landed in the
             // middle of any app opened ~1.5 min after boot
@@ -972,6 +1011,18 @@ impl Boot {
                 let Ok(out2) = out.try_clone() else { return };
                 let mut c = Command::new("nice");
                 c.args(["-n", "19", "ionice", "-c", "3"]).arg(&aot).arg("aot").arg("--jc").arg(&jc).arg("--device").arg(&dev).args(args);
+                // #625/#592: ensure upkeep terminates if the boot process exits (x86sim stop sends SIGTERM)
+                let boot_pid = std::process::id();
+                // SAFETY: async-signal-safe libc calls between fork and exec
+                unsafe {
+                    c.pre_exec(move || {
+                        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                        if libc::getppid() as u32 != boot_pid {
+                            libc::raise(libc::SIGTERM);
+                        }
+                        Ok(())
+                    });
+                }
                 let _ = c.env_clear().envs(&env).stdin(Stdio::null()).stdout(out2).stderr(out).status();
             };
             run(&["maintain"], "aot-maintain.log");
@@ -987,7 +1038,7 @@ impl Boot {
     /// up to A64_PREFETCH_EARLY_SECS (default 24, ~home), snapshotted every 3 s and saved by first-touch time (also every
     /// other mapped file of the runtime, the jitcache dir and the darling prefix: what the boot otherwise faults in at
     /// the scope's 40 MB/s); prefetch.hot = everything mapped 60 s in (read after, capped)
-    fn prefetch_record(&self, root: &Path, st: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
+    fn prefetch_record(&self, root: &Path, dev: &Path, st: &Path, jc: &Path) -> std::thread::JoinHandle<()> {
         let cache = self.runtime.join("System/Library/Caches/com.apple.dyld");
         let mut files: Vec<String> = std::fs::read_dir(&cache)
             .into_iter()
@@ -1009,14 +1060,15 @@ impl Boot {
         let mut early = files.clone();
         early.extend([format!("{}/", self.runtime.display()), format!("{}/", jc.display()), format!("{}/", root.join("darling-prefix").display())]);
         let secs: f64 = self.cfg.or("A64_PREFETCH_EARLY_SECS", "24").parse().unwrap_or(24.0);
+        let inst = crate::instance::load(dev);
         let st = st.to_path_buf();
         std::thread::spawn(move || {
             let _c = crate::log::component("prefetch");
             // SAFETY: plain libc calls on this thread
             unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as u32, 19) };
-            let e = crate::services::prefetch::record_seq(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early);
+            let e = crate::services::prefetch::record_seq_for(&st.join("prefetch.early").to_string_lossy(), secs, 3.0, &early, Some(&inst));
             std::thread::sleep(Duration::from_secs_f64((60.0 - secs).max(0.0)));
-            let h = crate::services::prefetch::record(&st.join("prefetch.hot").to_string_lossy(), &files);
+            let h = crate::services::prefetch::record_for(&st.join("prefetch.hot").to_string_lossy(), &files, Some(&inst));
             if let Some(err) = e.err().or(h.err()) {
                 warn!("{err}");
             }
@@ -1071,7 +1123,7 @@ pub fn scope_cli(dev: Option<&Path>, cmd: &[String]) -> Result<i32> {
     anyhow::ensure!(!cmd.is_empty(), "x86sim ctl boot scope [--device DIR] CMD...");
     let cfg = Cfg::load(&dev.map(crate::limits::device_vars).unwrap_or_default())?;
     let argv: Vec<&std::ffi::OsStr> = cmd.iter().map(|s| s.as_ref()).collect();
-    Err(container::scope(&|k| cfg.var(k), &format!("x86sim-{}", std::process::id()), &argv).env_clear().envs(&cfg.env).exec().into())
+    Err(container::scope(&|k| cfg.var(k), &format!("x86sim-{}", std::process::id()), &argv, false).env_clear().envs(&cfg.env).exec().into())
 }
 
 fn is_wsl2_version(proc_version: &str) -> bool {

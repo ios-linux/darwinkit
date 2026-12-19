@@ -1,7 +1,7 @@
 //! x86Sim: survey which functions of metallibs metal2vulkan's translator compiles for a device profile.
 //! Usage: survey <profile.json> <lib.metallib>...   Function constants get zero values (false/0) so the
 //! translation is exercised; vertex and fragment functions compile alone with default lowering inputs.
-use metal2vulkan::device::{Device, DeviceDescription, DevicePolicy};
+use metal2vulkan::device::{Device, DeviceDescription};
 use metal2vulkan::library::{FunctionConstantValue, FunctionConstantValues, FunctionStage, Library};
 use metal2vulkan::pipeline::{FunctionDescriptor, LoweringInputs};
 use metal2vulkan::Budget;
@@ -38,7 +38,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let profile = std::fs::read_to_string(&args[0]).expect("profile");
     let desc = DeviceDescription::from_khronos_json(&profile, None).expect("profile json");
-    let dev = Device::from_queries(desc, DevicePolicy::default()).expect("device");
+    let dev = Device::from_queries(desc).expect("device");
     let verbose = std::env::var_os("SURVEY_VERBOSE").is_some();
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
     let (mut tot_ok, mut tot) = (0, 0);

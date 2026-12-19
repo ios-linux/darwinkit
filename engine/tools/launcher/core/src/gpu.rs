@@ -33,12 +33,19 @@ pub struct Gpu {
     pub usable: bool,
     /// what "auto" picks
     pub auto: bool,
+    /// every floor item the device lacks (empty when usable; #362)
+    #[serde(default)]
+    pub missing: Vec<String>,
 }
 
 impl Gpu {
     /// "NVIDIA GeForce RTX 5090 · discrete"; a CPU device as "CPU (llvmpipe)"
     pub fn label(&self) -> String {
         label(&self.name, &self.kind)
+    }
+
+    pub fn dozen(&self) -> bool {
+        self.driver.starts_with("Dozen")
     }
 }
 
@@ -137,6 +144,9 @@ impl HelperGpu {
     }
     pub fn label(&self) -> String {
         label(&self.name, &self.kind)
+    }
+    pub fn dozen(&self) -> bool {
+        self.driver.starts_with("Dozen")
     }
 }
 
@@ -356,7 +366,7 @@ mod tests {
     fn l() -> Vec<Gpu> {
         let g = |index, id: &str, name: &str, kind: &str, auto| {
             let (uuid, pci) = id.split_once(',').unwrap();
-            Gpu { index, id: id.into(), uuid: uuid.into(), pci: pci.into(), name: name.into(), kind: kind.into(), driver: String::new(), usable: true, auto }
+            Gpu { index, id: id.into(), uuid: uuid.into(), pci: pci.into(), name: name.into(), kind: kind.into(), driver: String::new(), usable: true, auto, missing: vec![] }
         };
         vec![
             g(0, "db9f2c19-5281-1700-f6e4-7ed08fa734f0,10de:2b85", "NVIDIA GeForce RTX 5090", "discrete", true),

@@ -7,6 +7,13 @@
 //
 
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 import ConcurrencyExtras
 import Dependencies
 import XUtils
@@ -86,6 +93,10 @@ public struct MemoryKeyValueStorage: KeyValueStorage {
 public struct DirectoryStorage: KeyValueStorage {
     @Dependency(\.persistentDirectory) var directory
 
+    #if !os(Windows)
+    private static let securedDirectories = LockIsolated<Set<String>>([])
+    #endif
+
     private var base: URL { directory.appendingPathComponent("data") }
 
     public init() {}
@@ -95,20 +106,81 @@ public struct DirectoryStorage: KeyValueStorage {
     }
 
     public func data(forKey key: String) throws -> Data? {
-        try? Data(contentsOf: url(for: key))
+        #if !os(Windows)
+        let base = base
+        if FileManager.default.fileExists(atPath: base.path) {
+            // best-effort: a failure here shouldn't prevent reading.
+            try? Self.secure(base)
+        }
+        #endif
+        return try? Data(contentsOf: url(for: key))
     }
 
     public func setData(_ data: Data?, forKey key: String) throws {
+        let base = base
         let url = url(for: key)
+        guard let data else {
+            try FileManager.default.removeItem(at: url)
+            return
+        }
+        #if os(Windows)
         if !FileManager.default.fileExists(atPath: url.deletingLastPathComponent().path) {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         }
-        if let data = data {
-            try data.write(to: url)
-        } else {
-            try FileManager.default.removeItem(at: url)
+        try data.write(to: url, options: .atomic)
+        #else
+        if !FileManager.default.fileExists(atPath: base.path) {
+            try FileManager.default.createDirectory(
+                at: base,
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
         }
+        try Self.secure(base)
+
+        // Write to a fresh 0600 file and rename into place atomically (#522).
+        let temporary = base.appendingPathComponent(".\(key).\(UUID().uuidString).tmp")
+        do {
+            let fd = try FileDescriptor.open(
+                FilePath(temporary.path),
+                .writeOnly,
+                options: [.create, .exclusiveCreate],
+                permissions: [.ownerReadWrite]
+            )
+            try fd.closeAfter { _ = try fd.writeAll(data) }
+            guard rename(temporary.path, url.path) == 0 else { throw Errno(rawValue: errno) }
+        } catch {
+            try? FileManager.default.removeItem(at: temporary)
+            throw error
+        }
+        #endif
     }
+
+    #if !os(Windows)
+    /// Restricts `base` to 0700 and the regular files inside it to 0600. Runs once per directory per process.
+    private static func secure(_ base: URL) throws {
+        let path = base.path
+        guard !securedDirectories.value.contains(path) else { return }
+
+        let fileManager = FileManager.default
+        try restrict(path, to: 0o700, fileManager: fileManager)
+        for name in try fileManager.contentsOfDirectory(atPath: path) {
+            let child = base.appendingPathComponent(name).path
+            // attributesOfItem doesn't follow symlinks, so this skips anything that isn't a plain file.
+            guard try fileManager.attributesOfItem(atPath: child)[.type] as? FileAttributeType == .typeRegular
+                else { continue }
+            try restrict(child, to: 0o600, fileManager: fileManager)
+        }
+
+        securedDirectories.withValue { _ = $0.insert(path) }
+    }
+
+    private static func restrict(_ path: String, to permissions: Int, fileManager: FileManager) throws {
+        let current = try fileManager.attributesOfItem(atPath: path)[.posixPermissions] as? Int
+        guard current != permissions else { return }
+        try fileManager.setAttributes([.posixPermissions: permissions], ofItemAtPath: path)
+    }
+    #endif
 }
 
 #if canImport(Security)

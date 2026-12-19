@@ -493,6 +493,7 @@ A Vulkan device, as `mtlvk --list-gpus` lists it
 | `driver` | string | always |  |
 | `id` | string | always | the setting's form: "<uuid>,<vendor>:<device>" |
 | `index` | integer | always | in the loader's order (changes between boots; never stored) |
+| `missing` | [string] | always | every floor item the device lacks (empty when usable; #362) |
 | `name` | string | always |  |
 | `pci` | string | always |  |
 | `type` | string | always | discrete \| integrated \| virtual \| cpu \| other |

@@ -20,6 +20,14 @@
           "minimum": 0,
           "type": "integer"
         },
+        "missing": {
+          "default": [],
+          "description": "every floor item the device lacks (empty when usable; #362)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "name": {
           "type": "string"
         },
@@ -47,7 +55,8 @@
         "type",
         "driver",
         "usable",
-        "auto"
+        "auto",
+        "missing"
       ],
       "type": "object"
     }

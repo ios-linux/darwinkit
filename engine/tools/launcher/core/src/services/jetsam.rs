@@ -23,6 +23,9 @@ use std::time::Duration;
 use tracing::info;
 
 const POLL: f64 = 2.0;
+const IDLE_POLL_STEPS: usize = 20; // 4.0s when idle on home screen (20 x 200ms)
+const ACTIVE_POLL_STEPS: usize = 10; // 2.0s during boot warmup or active foreground app
+const CGROUP_VERIFY_SECS: f64 = 30.0;
 const FRONT_EVERY: f64 = 10.0;
 /// RBSTaskStateRunningSuspended
 const RB_SUSPENDED: i64 = 3;
@@ -423,6 +426,10 @@ pub struct Live {
     /// Linux pid -> (sched_kind, nice, start_ticks, num_threads, applied_at) to avoid rescanning
     /// `/proc/<pid>/task` on every 2s sweep when thread count & identity are unchanged.
     sched_applied: HashMap<i32, (u8, i32, u64, i64, f64)>,
+    /// #324: cached scope cgroup `cgroup.procs` path for fast sweeps between 30s full `/proc` checks.
+    cgroup_procs: Option<PathBuf>,
+    cgroup_checked_t: f64,
+    cgroup_covers: bool,
 }
 
 impl Live {
@@ -442,6 +449,9 @@ impl Live {
             proc_meta: HashMap::new(),
             proc_id_cache: HashMap::new(),
             sched_applied: HashMap::new(),
+            cgroup_procs: None,
+            cgroup_checked_t: 0.0,
+            cgroup_covers: false,
         }
     }
 
@@ -495,11 +505,19 @@ impl Live {
         if !cached_valid {
             let t = now();
             if let Some((ns, spid, sstart)) = self.container_ns_scan() {
+                self.cgroup_procs = std::fs::read_to_string(format!("/proc/{spid}/cgroup"))
+                    .ok()
+                    .and_then(|c| c.lines().find_map(|l| l.strip_prefix("0::").map(|p| PathBuf::from(format!("/sys/fs/cgroup{p}/cgroup.procs")))))
+                    .filter(|p| p.is_file());
+                self.cgroup_covers = false;
+                self.cgroup_checked_t = 0.0;
                 self.ns = Some(ns);
                 self.ns_server = Some((spid, sstart));
             } else {
                 self.ns = None;
                 self.ns_server = None;
+                self.cgroup_procs = None;
+                self.cgroup_covers = false;
             }
             self.ns_t = t;
         }
@@ -564,9 +582,29 @@ impl World for Live {
             self.sched_applied.clear();
             return Vec::new();
         };
-        for p in proc_pids() {
+        // #324: between 30s full `/proc` sweeps, read only the phone's `cgroup.procs` once verified
+        // to cover every process in this container pid namespace (eliminating 500+ `/proc/*/ns/pid`
+        // syscalls per sweep on multi-phone / busy hosts).
+        let t_now = now();
+        let cg_set: Option<HashSet<String>> = self
+            .cgroup_procs
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect())
+            .filter(|s: &HashSet<String>| !s.is_empty());
+        let use_cgroup_fast = self.cgroup_covers && cg_set.is_some() && t_now - self.cgroup_checked_t < CGROUP_VERIFY_SECS;
+        let pids: Vec<String> = if use_cgroup_fast {
+            cg_set.as_ref().unwrap().iter().cloned().collect()
+        } else {
+            proc_pids()
+        };
+        let mut all_in_cgroup = cg_set.is_some();
+        for p in pids {
             if !std::fs::read_link(format!("/proc/{p}/ns/pid")).is_ok_and(|ns| ns.to_string_lossy() == want.as_str()) {
                 continue;
+            }
+            if !use_cgroup_fast && all_in_cgroup && !cg_set.as_ref().is_some_and(|s| s.contains(&p)) {
+                all_in_cgroup = false;
             }
             let Ok(st_raw) = std::fs::read_to_string(format!("/proc/{p}/stat")) else { continue };
             let comm = st_raw
@@ -610,6 +648,10 @@ impl World for Live {
                 self.proc_meta.insert(pid, (t0 as u64, threads));
             }
             out.insert(dpid, Proc { lpid, exe, start: self.boot + t0 as f64 / self.clk, cpu: (ut + stt) as f64 / self.clk });
+        }
+        if !use_cgroup_fast {
+            self.cgroup_covers = all_in_cgroup && !out.is_empty();
+            self.cgroup_checked_t = t_now;
         }
         self.proc_id_cache.retain(|pid, _| self.proc_meta.contains_key(pid));
         self.sched_applied.retain(|pid, _| self.proc_meta.contains_key(pid));
@@ -814,6 +856,8 @@ pub struct Jetsam {
     soft_deprioritized: HashSet<Key>,
     bg_app_idle: HashSet<Key>,
     paused: HashSet<Key>,
+    /// True after a sweep with an active foreground app, paused daemon, warmup, or kills (drives 2s vs 4s poll).
+    last_active: bool,
 }
 
 struct Row {
@@ -1034,7 +1078,7 @@ fn host_path(p: &str) -> &str {
 
 impl Jetsam {
     pub fn new(cfg: Config, start: f64) -> Jetsam {
-        Jetsam { cfg, start, ..Default::default() }
+        Jetsam { cfg, start, last_active: true, ..Default::default() }
     }
 
     /// An XCTest runner (issue #48): its bundle carries an .xctest plug-in, or it is <Target>-Runner / XCTRunner
@@ -1217,7 +1261,8 @@ impl Jetsam {
             // (a mark older than the process is a reused pid's)
             let mark = |m: &Marks| m.get(&dpid).filter(|m| m.0 + 1.0 >= p.start).cloned();
             let (sm, jm, idle) = (mark(&susp), mark(&js), self.cpu_idle(key, now, p.cpu));
-            if !self.cfg.parked.iter().any(|k| p.exe.rsplit('/').next().unwrap_or("").contains(k.as_str())) {
+            // #409: match against full executable path so entries like "Spotlight.app" match cleanly.
+            if !self.cfg.parked.iter().any(|k| p.exe.contains(k.as_str())) {
                 rows.push(Row { dpid, lpid: p.lpid, exe: p.exe, start: p.start, key, sm, jm, idle });
             }
         }
@@ -1439,6 +1484,7 @@ impl Jetsam {
                 done.push(*lpid);
             }
         }
+        self.last_active = fg_app || !warm || !self.paused.is_empty() || !killed.is_empty();
         if verbose {
             println!("{} suspended, {} tracked, {} killed", susp.len(), js.len(), killed.len());
         }
@@ -1498,7 +1544,8 @@ pub fn run(once: bool, verbose: bool, status: bool) -> anyhow::Result<()> {
             j.resume_all_paused(&mut w);
             return Ok(());
         }
-        for _ in 0..10 {
+        let steps = if j.last_active { ACTIVE_POLL_STEPS } else { IDLE_POLL_STEPS };
+        for _ in 0..steps {
             if JETSAM_STOP.load(std::sync::atomic::Ordering::Relaxed) {
                 j.resume_all_paused(&mut w);
                 return Ok(());
