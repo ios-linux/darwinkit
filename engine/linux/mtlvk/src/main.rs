@@ -107,6 +107,13 @@ fn compact_idle_memory_for(gpu_kind: &str, env_val: Option<&str>) -> bool {
     }
 }
 
+/// Compact idle-trim CPU utilization threshold on CPU Vulkan ICDs (25% of one core = 6.25% on a
+/// 4-vCPU runner): strictly skips active Lavapipe rendering (~100%–350%) while reliably firing
+/// `malloc_trim(0)` at idle Home (~6%–16%) to reclaim cold-boot LLVM compiler arenas.
+fn idle_for_malloc_trim(is_cpu: bool, conns: usize, cpu_busy: f64) -> bool {
+    !is_cpu || conns == 0 || cpu_busy < 0.25
+}
+
 /// Nice value applied to `llvmpipe-*` software-rasterizer worker threads on CPU devices so
 /// unprivileged `darlingserver` and foreground app UI/XPC threads keep scheduling priority over
 /// background tile shading (MTLVK_LLVMPIPE_NICE, default 5 on CPU devices; 0 disables).
@@ -487,7 +494,8 @@ fn start_trim(device: Device, llvmpipe_nice: Option<i32>) {
             }
             // glibc keeps freed pages of its arenas (an app's pipelines and command logs, gone with it); give back
             // free pages when idle (avoiding multi-ms arena lock stalls on active 4-vCPU Lavapipe rendering).
-            let idle_for_trim = !is_cpu || CONNS.load(std::sync::atomic::Ordering::Relaxed) == 0 || cpu_busy < 0.05;
+            let idle_for_trim =
+                idle_for_malloc_trim(is_cpu, CONNS.load(std::sync::atomic::Ordering::Relaxed), cpu_busy);
             if idle_for_trim && (quiet || last_malloc_trim.elapsed().as_secs() >= 60) {
                 last_malloc_trim = std::time::Instant::now();
                 // SAFETY: plain libc call.
@@ -946,8 +954,8 @@ fn main() {
 mod main_tests {
     use super::{
         compact_idle_memory_for, disable_pipeline_libraries_for, disable_timestamps_for,
-        group_run_nanos_for, llvmpipe_nice_for, llvmpipe_threads_for, pipeline_cache_candidates,
-        prefer_general_layout_for, texture_pool_bytes_for,
+        group_run_nanos_for, idle_for_malloc_trim, llvmpipe_nice_for, llvmpipe_threads_for,
+        pipeline_cache_candidates, prefer_general_layout_for, texture_pool_bytes_for,
     };
 
     #[test]
@@ -1037,6 +1045,15 @@ mod main_tests {
         assert!(!compact_idle_memory_for("integrated", None));
         assert!(!compact_idle_memory_for("cpu", Some("0")));
         assert!(compact_idle_memory_for("discrete", Some("1")));
+    }
+
+    #[test]
+    fn idle_for_malloc_trim_reclaims_at_idle_home_and_skips_active_rendering() {
+        assert!(idle_for_malloc_trim(false, 3, 2.5));
+        assert!(idle_for_malloc_trim(true, 0, 0.9));
+        assert!(idle_for_malloc_trim(true, 3, 0.16));
+        assert!(!idle_for_malloc_trim(true, 3, 0.25));
+        assert!(!idle_for_malloc_trim(true, 3, 1.8));
     }
 
     #[test]
