@@ -298,11 +298,13 @@ static int64_t brokerNowSec(void) {
 	return 0;
 }
 
+// All broker pool state and timers are serialized on dispatch_get_main_queue() (see iosurfaced.m).
 static dispatch_source_t brokerPoolTimer;
 static bool brokerPoolTimerArmed;
 static void brokerPoolEvictExpired(int64_t now);
 
 static void brokerPoolSyncTimer(void) {
+	dispatch_assert_queue(dispatch_get_main_queue());
 	if (brokerPoolCount == 0) {
 		if (brokerPoolTimer && brokerPoolTimerArmed) {
 			dispatch_source_set_timer(brokerPoolTimer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);

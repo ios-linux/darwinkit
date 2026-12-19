@@ -193,20 +193,23 @@ static int shim_signature_entitlements(const char* path, uint8_t* buf, size_t si
 		at += lc_size;
 	}
 	uint32_t sb[3];
-	if (!cssize || pread(fd, sb, 12, base + csoff) != 12 || OSSwapBigToHostInt32(sb[0]) != 0xfade0cc0)
+	if (cssize < 12 || pread(fd, sb, 12, base + csoff) != 12 || OSSwapBigToHostInt32(sb[0]) != 0xfade0cc0)
+		goto out;
+	uint32_t sb_len = OSSwapBigToHostInt32(sb[1]);
+	if (sb_len < 12 || sb_len > cssize)
 		goto out;
 	uint32_t count = OSSwapBigToHostInt32(sb[2]);
-	for (uint32_t i = 0; i < count && i < 64; i++) {
+	for (uint32_t i = 0; i < count && i < 64 && 12u + 8u * (i + 1u) <= sb_len; i++) {
 		uint32_t ix[2], blob[2];
 		if (pread(fd, ix, 8, base + csoff + 12 + 8 * i) != 8)
 			goto out;
 		if (OSSwapBigToHostInt32(ix[0]) != 5 /* CSSLOT_ENTITLEMENTS */)
 			continue;
 		uint32_t off = OSSwapBigToHostInt32(ix[1]);
-		if (off >= cssize || pread(fd, blob, 8, base + csoff + off) != 8 || OSSwapBigToHostInt32(blob[0]) != 0xfade7171)
+		if (off > sb_len || sb_len - off < 8 || pread(fd, blob, 8, base + csoff + off) != 8 || OSSwapBigToHostInt32(blob[0]) != 0xfade7171)
 			goto out;
 		uint32_t len = OSSwapBigToHostInt32(blob[1]);
-		if (len <= 8 || len > cssize - off)
+		if (len <= 8 || len > sb_len - off)
 			goto out;
 		if (size < len) {
 			if (size >= 8)
@@ -247,7 +250,8 @@ DYLD_INTERPOSE(shim_getpwuid, getpwuid)
 static int shim_getpwuid_r(uid_t uid, struct passwd* pw, char* buf, size_t len, struct passwd** result)
 {
 	if (uid == getuid()) {
-		*result = NULL;
+		if (result)
+			*result = NULL;
 		return 0;
 	}
 	return getpwuid_r(uid, pw, buf, len, result);

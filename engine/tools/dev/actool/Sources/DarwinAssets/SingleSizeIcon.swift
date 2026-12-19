@@ -138,6 +138,7 @@ public enum SingleSizeIcon {
     static func downsamplePremultipliedBGRA(
         _ bgra: [UInt8], from n: Int, to m: Int
     ) -> [PNG.RGBA<UInt8>] {
+        precondition(n > 0 && m > 0 && bgra.count >= n * n * 4, "invalid square BGRA8 buffer dimensions")
         var out: [PNG.RGBA<UInt8>] = []
         out.reserveCapacity(m * m)
         bgra.withUnsafeBufferPointer { ptr in

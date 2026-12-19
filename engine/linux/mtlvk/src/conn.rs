@@ -15010,10 +15010,16 @@ pub fn serve(
     };
     let outbox = Arc::new(Outbox::new(stream.as_raw_fd()));
     let writer_box = Arc::clone(&outbox);
-    let writer_thread = std::thread::Builder::new()
+    let writer_thread = match std::thread::Builder::new()
         .name(format!("mtlvk-out-{n}"))
         .spawn(move || writer_box.write_queued(writer_stream, n))
-        .ok();
+    {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("mtlvk: conn{n}: outbox thread spawn failed: {e}");
+            return;
+        }
+    };
     struct OutboxGuard {
         outbox: Arc<Outbox>,
         thread: Option<std::thread::JoinHandle<()>>,
@@ -15028,7 +15034,7 @@ pub fn serve(
     }
     let _outbox_guard = OutboxGuard {
         outbox: Arc::clone(&outbox),
-        thread: writer_thread,
+        thread: Some(writer_thread),
     };
     let event_box = Arc::clone(&outbox);
     let out: Sink = Arc::new(move |op, seq, payload: &[u8]| {

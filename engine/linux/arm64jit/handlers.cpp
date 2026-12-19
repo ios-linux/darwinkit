@@ -1478,6 +1478,8 @@ void h_xnu_syscall(GuestThread &t, u32) {
     }
     u64 keep[18];
     for (int k = 1; k < 18; k++) keep[k] = t.x(k);
+    // Only v0..v7 (vec[0..15]) need preservation across a64_ncall: routed thunks execute native x86-64 code
+    // without touching guest v16..v31.
     u64 vkeep[16];
     for (int k = 0; k < 16; k++) vkeep[k] = t.st.vec[k];
     const u32 nzcv = t.jit->GetPstate();

@@ -283,7 +283,8 @@ pub fn upload(ipa: &Path) -> Result<()> {
             for h in op["requestHeaders"].as_array().into_iter().flatten() {
                 cfg += &format!("header = {}\n", q(&format!("{}: {}", h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default())));
             }
-            let (code, out) = curl(&cfg, Some(data.get(off..off + len).context("an upload operation past the file's end")?))?;
+            let slice = off.checked_add(len).and_then(|end| data.get(off..end)).context("an upload operation past the file's end")?;
+            let (code, out) = curl(&cfg, Some(slice))?;
             ensure!((200..300).contains(&code), "upload part at {off}: HTTP {code}\n{}", String::from_utf8_lossy(&out));
         }
     } else {
@@ -305,7 +306,8 @@ pub fn upload(ipa: &Path) -> Result<()> {
                         for h in op["requestHeaders"].as_array().into_iter().flatten() {
                             cfg += &format!("header = {}\n", q(&format!("{}: {}", h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default())));
                         }
-                        let (code, out) = curl(&cfg, Some(data.get(off..off + len).context("an upload operation past the file's end")?))?;
+                        let slice = off.checked_add(len).and_then(|end| data.get(off..end)).context("an upload operation past the file's end")?;
+                        let (code, out) = curl(&cfg, Some(slice))?;
                         ensure!((200..300).contains(&code), "upload part at {off}: HTTP {code}\n{}", String::from_utf8_lossy(&out));
                         Ok(())
                     })();

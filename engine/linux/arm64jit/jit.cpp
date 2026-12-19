@@ -735,6 +735,78 @@ int procmap_vma_flags(u64 addr, size_t len, uint64_t &flags_out, long pid) {
     flags_out = q.vma_flags;
     return 1;
 }
+
+// Async-signal-safe, fork-safe /proc/self/maps fallback for kernels < 6.11 without PROCMAP_QUERY
+// (e.g. Ubuntu 24.04 kernel 6.8, WSL2 6.6): verifies that [addr, addr+len) is fully covered by
+// writable ('w') VMAs before falling back to /proc/self/mem pwrite (which bypasses PROT_READ).
+bool maps_range_writable(u64 addr, size_t len) {
+    const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    u64 cur = addr;
+    const u64 end = addr + len;
+    char buf[4096];
+    char line[512];
+    size_t lpos = 0;
+    bool line_overflow = false;
+    auto parse_hex = [](const char *&p, const char *e, u64 &out) -> bool {
+        u64 v = 0;
+        const char *start = p;
+        while (p < e) {
+            char c = *p;
+            u64 d;
+            if (c >= '0' && c <= '9') d = c - '0';
+            else if (c >= 'a' && c <= 'f') d = 10 + (c - 'a');
+            else if (c >= 'A' && c <= 'F') d = 10 + (c - 'A');
+            else break;
+            v = (v << 4) | d;
+            ++p;
+        }
+        out = v;
+        return p > start;
+    };
+    bool done = false;
+    for (;;) {
+        const ssize_t r = read(fd, buf, sizeof buf);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        for (ssize_t i = 0; i < r && !done; ++i) {
+            const char c = buf[i];
+            if (c == '\n') {
+                if (!line_overflow && lpos > 0) {
+                    const char *p = line, *e = line + lpos;
+                    u64 lo = 0, hi = 0;
+                    if (parse_hex(p, e, lo) && p < e && *p == '-' && (++p, parse_hex(p, e, hi)) &&
+                        p + 3 < e && *p == ' ') {
+                        const bool writable = (p[2] == 'w');
+                        if (lo > cur) {
+                            done = true;  // gap before cur
+                        } else if (hi > cur) {
+                            if (!writable) {
+                                done = true;
+                            } else if (hi >= end) {
+                                cur = end;
+                                done = true;
+                            } else {
+                                cur = hi;
+                            }
+                        }
+                    }
+                }
+                lpos = 0;
+                line_overflow = false;
+            } else if (!line_overflow) {
+                if (lpos < sizeof line) line[lpos++] = c;
+                else line_overflow = true;
+            }
+        }
+        if (done) break;
+    }
+    close(fd);
+    return cur >= end;
+}
 }  // namespace
 
 bool safe_read(u64 addr, void *buf, size_t n) {
@@ -766,7 +838,13 @@ bool safe_write(u64 addr, const void *buf, size_t n) {
     }
     // /proc/self/mem pwrite bypasses PROT_READ via FOLL_FORCE; require verified writable VMA first.
     uint64_t vma_flags = 0;
-    if (procmap_vma_flags(addr, n, vma_flags, pid) != 1 || !(vma_flags & /*PROCMAP_QUERY_VMA_WRITABLE=*/0x02)) return false;
+    const int pm = procmap_vma_flags(addr, n, vma_flags, pid);
+    if (pm == 0) return false;
+    if (pm == 1) {
+        if (!(vma_flags & /*PROCMAP_QUERY_VMA_WRITABLE=*/0x02)) return false;
+    } else if (!maps_range_writable(addr, n)) {
+        return false;
+    }
     const int fd = cached_proc_fd(g_mem_rw_fd, "/proc/self/mem", O_RDWR, pid);
     if (fd < 0) return false;
     return pwrite(fd, buf, n, static_cast<off_t>(addr)) == static_cast<ssize_t>(n);

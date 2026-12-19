@@ -170,14 +170,14 @@ FreeBlock *refill(int c, uint32_t want, uint32_t *got) {
 static_assert(kClasses <= 64, "g_scavenge_dirty bitmask requires kClasses <= 64");
 static std::atomic<uint64_t> g_scavenge_dirty{0};
 
-void flush(int c, uint32_t keep) {
+void flush(int c, uint32_t keep, bool head_released = false) {
     Cache &tc = t_cache;
     FreeBlock *list = nullptr; uint32_t n = 0;
     const u64 sz = g_class_size[c];
     const bool release_pages = g_zero && g_release_min && sz > 0x1000;
     while (tc.count[c] > keep) {
         FreeBlock *b = tc.head[c]; tc.head[c] = b->next;
-        if (release_pages) {
+        if (release_pages && !(head_released && n == 0)) {
             const u64 p = (u64)b;
             const u64 ps = (p + sizeof(FreeBlock) + 0xfff) & ~0xfffull, pe = (p + sz) & ~0xfffull;
             if (pe >= ps + g_release_min) madvise((void *)ps, pe - ps, MADV_DONTNEED);
@@ -385,15 +385,16 @@ void gh_free(void *p) {
             }
             return;
         }
+        const bool will_flush = tc.count[c] + 1 > g_limit[c];
         if (g_zero) {
             // Keep hot thread-local alloc/free churn off MADV_DONTNEED (avoids mmap_lock + TLB shootdowns);
             // interior pages of large small-classes are released when flushing to the global list (or scavenging).
-            if (tc.count[c] + 1 > g_limit[c]) zero_block((u64)p, g_class_size[c]);
+            if (will_flush) zero_block((u64)p, g_class_size[c]);
             else memset((void *)p, 0, g_class_size[c]);
         }
         b->magic = kFreeMagic;
         b->next = tc.head[c]; tc.head[c] = b;
-        if (++tc.count[c] > g_limit[c]) flush(c, g_limit[c] / 2);
+        if (++tc.count[c] > g_limit[c]) flush(c, g_limit[c] / 2, g_zero && will_flush);
         return;
     }
     if ((u64)p >= kLo && (u64)p < kHi) {

@@ -210,6 +210,7 @@ bool read_segs(u64 mh, std::vector<Seg> &out) {
         }
         off += csize;
     }
+    if (!have_text) return false;
     const u64 slide = mh - text;
     for (const Raw &s : raw) out.push_back({s.vm + slide, s.vs, s.prot});
     return true;

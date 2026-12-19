@@ -7,7 +7,7 @@
 [xtool]
 repo = "https://github.com/x86sim/xtool"
 commit = "0a2b5d077d44daf97789573602e8858d2c0e9024"
-sdk_stamp = "epoch=6,darwinTools=1.2.0-x86sim.1,oam=1.4.1"
+sdk_stamp = "epoch=7,darwinTools=1.3.0,oam=1.5.0-x86sim.4"
 
 # OpenAppleMacros with AppIntents, TipKit, SwiftData, #Preview and #Predicate macros (the SDK's macro plugin server)
 [oam]

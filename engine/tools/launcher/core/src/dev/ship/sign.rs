@@ -601,15 +601,21 @@ pub fn sign_app(app: &Path, sign_dir: &Path, team: &str) -> Result<()> {
         c.arg(target);
         c
     };
-    let mut nested_cmds: Vec<Command> = super::glob_dir(&app.join("Frameworks"), "", ".framework")
-        .into_iter()
-        .map(|fw| base(&fw, None))
-        .collect();
-    for appex in super::stamp::bundles(app).into_iter().skip(1) {
-        let ent = sign_dir.join(format!("{}-entitlements.plist", appex.file_stem().unwrap().to_string_lossy()));
-        nested_cmds.push(base(&appex, Some(ent)));
+    // Group nested targets by directory depth and sign each level deepest-first (inside-out)
+    // so an extension containing its own nested framework or appex never races with its child.
+    let mut by_depth: std::collections::BTreeMap<usize, Vec<Command>> = std::collections::BTreeMap::new();
+    for fw in super::glob_dir(&app.join("Frameworks"), "", ".framework") {
+        let depth = fw.components().count();
+        by_depth.entry(depth).or_default().push(base(&fw, None));
     }
-    run_parallel(nested_cmds)?;
+    for appex in super::stamp::bundles(app).into_iter().skip(1) {
+        let depth = appex.components().count();
+        let ent = sign_dir.join(format!("{}-entitlements.plist", appex.file_stem().unwrap().to_string_lossy()));
+        by_depth.entry(depth).or_default().push(base(&appex, Some(ent)));
+    }
+    for (_, cmds) in by_depth.into_iter().rev() {
+        run_parallel(cmds)?;
+    }
     run(base(app, Some(sign_dir.join("entitlements.plist"))))
 }
 

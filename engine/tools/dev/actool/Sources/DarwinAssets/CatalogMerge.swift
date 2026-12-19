@@ -494,17 +494,17 @@ public enum CatalogMerge {
         return false
     }
 
-    private static let svgTagRe = try? NSRegularExpression(
+    nonisolated(unsafe) private static let svgTagRe = try? NSRegularExpression(
         pattern: "<svg\\b[^>]*>", options: [.caseInsensitive, .dotMatchesLineSeparators])
-    private static let svgUnitRe = try? NSRegularExpression(
+    nonisolated(unsafe) private static let svgUnitRe = try? NSRegularExpression(
         pattern: "(\\b(?:width|height)\\s*=\\s*[\"']\\s*[0-9]+(?:\\.[0-9]+)?)(?:dp|dip|sp)(\\s*[\"'])",
         options: [.caseInsensitive])
-    private static let svgViewBoxRe = try? NSRegularExpression(
+    nonisolated(unsafe) private static let svgViewBoxRe = try? NSRegularExpression(
         pattern: "\\bviewBox\\s*=", options: [.caseInsensitive])
-    private static let svgViewportWidthRe = try? NSRegularExpression(
+    nonisolated(unsafe) private static let svgViewportWidthRe = try? NSRegularExpression(
         pattern: "\\bviewportWidth\\s*=\\s*[\"']\\s*([0-9]+(?:\\.[0-9]+)?)\\s*[\"']",
         options: [.caseInsensitive])
-    private static let svgViewportHeightRe = try? NSRegularExpression(
+    nonisolated(unsafe) private static let svgViewportHeightRe = try? NSRegularExpression(
         pattern: "\\bviewportHeight\\s*=\\s*[\"']\\s*([0-9]+(?:\\.[0-9]+)?)\\s*[\"']",
         options: [.caseInsensitive])
 
