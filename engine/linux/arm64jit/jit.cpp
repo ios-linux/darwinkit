@@ -747,7 +747,6 @@ bool maps_range_writable(u64 addr, size_t len) {
     char buf[4096];
     char line[512];
     size_t lpos = 0;
-    bool line_overflow = false;
     auto parse_hex = [](const char *&p, const char *e, u64 &out) -> bool {
         u64 v = 0;
         const char *start = p;
@@ -775,7 +774,7 @@ bool maps_range_writable(u64 addr, size_t len) {
         for (ssize_t i = 0; i < r && !done; ++i) {
             const char c = buf[i];
             if (c == '\n') {
-                if (!line_overflow && lpos > 0) {
+                if (lpos > 0) {
                     const char *p = line, *e = line + lpos;
                     u64 lo = 0, hi = 0;
                     if (parse_hex(p, e, lo) && p < e && *p == '-' && (++p, parse_hex(p, e, hi)) &&
@@ -796,10 +795,8 @@ bool maps_range_writable(u64 addr, size_t len) {
                     }
                 }
                 lpos = 0;
-                line_overflow = false;
-            } else if (!line_overflow) {
-                if (lpos < sizeof line) line[lpos++] = c;
-                else line_overflow = true;
+            } else if (lpos < sizeof line) {
+                line[lpos++] = c;
             }
         }
         if (done) break;
