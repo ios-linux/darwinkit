@@ -66,7 +66,8 @@ enum Reason { kNone = 0, kBreakpoint, kTrace, kException, kSignal };
 enum Action { kCont = 0, kStep = 1, kHold = 2 };
 
 int futex(std::atomic<uint32_t> *w, int op, uint32_t v, const timespec *ts) {
-    return (int)syscall(SYS_futex, reinterpret_cast<uint32_t *>(w), op, v, ts, nullptr, 0);
+    return (int)syscall(SYS_futex, reinterpret_cast<uint32_t *>(w), static_cast<long>(op),
+                        static_cast<unsigned long>(v), ts, nullptr, 0ul);
 }
 void notify() {
     const uint64_t one = 1;
@@ -452,8 +453,11 @@ size_t read_mem(u64 a, uint8_t *o, size_t n) {
     return done;
 }
 bool write_mem(u64 a, const uint8_t *p, size_t n) {
-    static int memfd = open("/proc/self/mem", O_RDWR | O_CLOEXEC);  // writes read-only (code) pages too
-    bool ok = memfd >= 0 && pwrite(memfd, p, n, (off_t)a) == (ssize_t)n;
+    bool ok = false;
+    if (const int memfd = open("/proc/self/mem", O_RDWR | O_CLOEXEC); memfd >= 0) {  // writes read-only (code) pages too
+        ok = pwrite(memfd, p, n, (off_t)a) == (ssize_t)n;
+        close(memfd);
+    }
     if (!ok) ok = safe_write(a, p, n);
     if (ok) dbg_invalidate(a & ~3ull, ((a & 3) + n + 3) & ~3ull);  // code written by the debugger
     return ok;

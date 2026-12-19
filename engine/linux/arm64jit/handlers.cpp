@@ -1371,10 +1371,11 @@ template <int PathArg, Handler H> static void h_path_efault(GuestThread &t, u32 
     const u64 p = t.x(PathArg);
     char c = 0;
     if (p && !safe_read(p, &c, 1)) {
+        const int err = errno;
         static std::atomic<int> said{0};
         if (said.fetch_add(1) < 8)
-            logf("%s: path %#lx is not readable (lr %#lx %s): EFAULT", g_thunks[i].name.c_str(), (unsigned long)p,
-                 (unsigned long)t.x(30), where(t.x(30)).c_str());
+            logf("%s: path %#lx is not readable (errno %d, lr %#lx %s): EFAULT", g_thunks[i].name.c_str(),
+                 (unsigned long)p, err, (unsigned long)t.x(30), where(t.x(30)).c_str());
         *g_darwin->error() = EFAULT;
         t.set_x(0, ~0ull);
         return;
