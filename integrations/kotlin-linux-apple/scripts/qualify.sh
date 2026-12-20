@@ -3,6 +3,9 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]]
 base=$(cd "$(dirname "$0")/.." && pwd)
 tool="$base/scripts/native-tool"
+ios_min=${IOS_MIN:-17.0}
+ios_min=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import macho; print(macho.parse_ios_min(sys.argv[2])[1])' "$base/scripts" "$ios_min")
+export IOS_MIN="$ios_min"
 cd "$XTOOL_WORK"
 cp -r "$base/fixture" .
 src=$PWD/fixture/native-lib/src/nativeInterop/cinterop
@@ -172,7 +175,7 @@ runtime = {"ios_simulator_arm64": "standalone and Gradle framework returned 27",
            "ios_arm64": "physical device pending",
            "ios_x64": "not executed: x86sim runs arm64 simulator binaries; qualified at link and Mach-O level"}[target]
 receipt = {"version": os.environ["KOTLIN_VERSION"], "target": target, "arch": arch,
-           "platform": int(platform), "sdk": os.environ["QUALIFY_SDK_VERSION"], "minimumOS": os.environ.get("IOS_MIN", "17.0"),
+           "platform": int(platform), "sdk": os.environ["QUALIFY_SDK_VERSION"], "minimumOS": (os.environ.get("IOS_MIN") or "17.0").strip() or "17.0",
            "sha256": {p.name:digest(p) for p in paths},
            "negativeControls": ["SDK/target mismatch", "missing binding", f"wrong-slice archive preflight ({other})"],
            "runtime": runtime}

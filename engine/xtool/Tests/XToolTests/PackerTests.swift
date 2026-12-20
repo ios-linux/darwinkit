@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import PackLib
 
@@ -163,4 +164,30 @@ import Testing
     #expect(withEnt.contains("__TEXT"))
     #expect(withEnt.contains("__entitlements"))
     #expect(withEnt.contains(#"C:\\work\\DemoApp.entitlements"#))
+
+    let withCtrl = app.linkerSettings(
+        isMacOS: false,
+        entitlementsSectionPath: "/tmp/line1\nline2\tapp.entitlements"
+    )
+    #expect(withCtrl.contains(#"/tmp/line1\nline2\tapp.entitlements"#))
+}
+
+@Test func plannerTargetSettingOnlyMatchesExplicitLinkerEntitlementsSection() throws {
+    let linkerJSON = """
+    {"tool": "linker", "kind": {"unsafeFlags": ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", "/tmp/ent.plist"]}}
+    """
+    let wlJSON = """
+    {"tool": "swift", "kind": {"unsafeFlags": ["-Wl,-sectcreate,__TEXT,__entitlements,/tmp/ent.plist"]}}
+    """
+    let cDefineJSON = """
+    {"tool": "c", "kind": {"define": "SEC=__entitlements"}}
+    """
+    let otherUnsafeJSON = """
+    {"tool": "linker", "kind": {"unsafeFlags": ["-Xlinker", "-rpath", "-Xlinker", "/tmp/__entitlements"]}}
+    """
+    let decoder = JSONDecoder()
+    #expect(try decoder.decode(PackageDump.TargetSetting.self, from: Data(linkerJSON.utf8)).mentionsEntitlementsSection)
+    #expect(try decoder.decode(PackageDump.TargetSetting.self, from: Data(wlJSON.utf8)).mentionsEntitlementsSection)
+    #expect(!(try decoder.decode(PackageDump.TargetSetting.self, from: Data(cDefineJSON.utf8)).mentionsEntitlementsSection))
+    #expect(!(try decoder.decode(PackageDump.TargetSetting.self, from: Data(otherUnsafeJSON.utf8)).mentionsEntitlementsSection))
 }

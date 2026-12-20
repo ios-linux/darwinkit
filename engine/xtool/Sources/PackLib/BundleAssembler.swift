@@ -908,14 +908,19 @@ extension BundleAssembler {
         }
 
         if let bid = effectiveBundleID, isSimulator {
-            let teamPrefix = Self.simulatorAppIdentifierPrefix(from: merged, bundleID: bid)
-            let vars: [String: String] = [
-                "AppIdentifierPrefix": teamPrefix,
-                "TeamIdentifierPrefix": teamPrefix,
+            // Expand bundle-ID variables first so custom `application-identifier = "TEAM.$(CFBundleIdentifier)"`
+            // preserves its explicit team ID when deriving `$(AppIdentifierPrefix)`.
+            let bundleVars: [String: String] = [
                 "CFBundleIdentifier": bid,
                 "PRODUCT_BUNDLE_IDENTIFIER": bid,
             ]
-            merged = merged.mapValues { Self.expandXcodeVariables($0, variables: vars) }
+            merged = merged.mapValues { Self.expandXcodeVariables($0, variables: bundleVars) }
+            let teamPrefix = Self.simulatorAppIdentifierPrefix(from: merged, bundleID: bid)
+            let teamVars: [String: String] = [
+                "AppIdentifierPrefix": teamPrefix,
+                "TeamIdentifierPrefix": teamPrefix,
+            ]
+            merged = merged.mapValues { Self.expandXcodeVariables($0, variables: teamVars) }
             let defaultAppID = "\(teamPrefix)\(bid)"
             if merged["application-identifier"] == nil {
                 merged["application-identifier"] = defaultAppID
@@ -975,65 +980,106 @@ extension BundleAssembler {
             guard let lo = readU32LE(off), let hi = readU32LE(off + 4) else { return nil }
             return UInt64(lo) | (UInt64(hi) << 32)
         }
+        func readU64BE(_ off: Int) -> UInt64? {
+            guard let hi = readU32BE(off), let lo = readU32BE(off + 4) else { return nil }
+            return (UInt64(hi) << 32) | UInt64(lo)
+        }
         func readCString(_ off: Int, maxLen: Int) -> String? {
             guard off >= 0, off + maxLen <= data.count else { return nil }
             let slice = data[off ..< (off + maxLen)]
             let trimmed = slice.prefix { $0 != 0 }
             return String(decoding: trimmed, as: UTF8.self)
         }
-
-        var baseOffset = 0
-        guard let magic = readU32LE(0) else { return nil }
-        if magic == 0xBEBA_FECA { // FAT_CIGAM (big-endian fat header)
-            guard let nfat = readU32BE(4), nfat > 0, let sliceOff = readU32BE(8 + 8),
-                  UInt64(sliceOff) < UInt64(data.count) else {
+        func extractThin(at baseOffset: Int, sliceEnd: Int) -> Data? {
+            guard baseOffset >= 0,
+                  sliceEnd <= data.count,
+                  baseOffset + 32 <= sliceEnd,
+                  readU32LE(baseOffset) == 0xFEED_FACF, // MH_MAGIC_64
+                  let ncmds = readU32LE(baseOffset + 16),
+                  let sizeofcmds = readU32LE(baseOffset + 20),
+                  UInt64(sizeofcmds) <= UInt64(sliceEnd - baseOffset - 32) else {
                 return nil
             }
-            baseOffset = Int(sliceOff)
-        }
-        guard readU32LE(baseOffset) == 0xFEED_FACF, // MH_MAGIC_64
-              let ncmds = readU32LE(baseOffset + 16),
-              let sizeofcmds = readU32LE(baseOffset + 20),
-              UInt64(sizeofcmds) <= UInt64(data.count) else {
+            let cmdsStart = baseOffset + 32
+            let cmdsEnd = cmdsStart + Int(sizeofcmds)
+            var offset = cmdsStart
+            for _ in 0 ..< ncmds {
+                guard offset + 8 <= cmdsEnd,
+                      let cmd = readU32LE(offset),
+                      let cmdsize = readU32LE(offset + 4),
+                      cmdsize >= 8,
+                      UInt64(cmdsize) <= UInt64(cmdsEnd - offset) else {
+                    break
+                }
+                let cmdEnd = offset + Int(cmdsize)
+                if cmd == 0x19, cmdsize >= 72, // LC_SEGMENT_64
+                   readCString(offset + 8, maxLen: 16) == "__TEXT",
+                   let nsects = readU32LE(offset + 64) {
+                    var secOff = offset + 72
+                    for _ in 0 ..< nsects {
+                        guard secOff + 80 <= cmdEnd else { break }
+                        if readCString(secOff, maxLen: 16) == "__entitlements",
+                           readCString(secOff + 16, maxLen: 16) == "__TEXT",
+                           let secSize = readU64LE(secOff + 40),
+                           let fileOff = readU32LE(secOff + 48),
+                           secSize > 0,
+                           secSize <= UInt64(sliceEnd - baseOffset),
+                           UInt64(fileOff) <= UInt64(sliceEnd - baseOffset) {
+                            let (start, startOverflow) = baseOffset.addingReportingOverflow(Int(fileOff))
+                            let (end, endOverflow) = start.addingReportingOverflow(Int(secSize))
+                            if !startOverflow, !endOverflow, start >= baseOffset, end >= start, end <= sliceEnd {
+                                return Data(data[start ..< end])
+                            }
+                        }
+                        secOff += 80
+                    }
+                }
+                offset = cmdEnd
+            }
             return nil
         }
-        let cmdsStart = baseOffset + 32
-        let (cmdsEnd, cmdsOverflow) = cmdsStart.addingReportingOverflow(Int(sizeofcmds))
-        guard !cmdsOverflow, cmdsStart >= 0, cmdsEnd <= data.count else { return nil }
 
-        var offset = cmdsStart
-        for _ in 0 ..< ncmds {
-            guard offset + 8 <= cmdsEnd,
-                  let cmd = readU32LE(offset),
-                  let cmdsize = readU32LE(offset + 4),
-                  cmdsize >= 8,
-                  UInt64(cmdsize) <= UInt64(cmdsEnd - offset) else {
-                break
+        guard let magic = readU32LE(0) else { return nil }
+        if magic == 0xFEED_FACF {
+            return extractThin(at: 0, sliceEnd: data.count)
+        }
+        if magic == 0xBEBA_FECA || magic == 0xBFBA_FECA { // FAT_CIGAM (32-bit) / FAT_CIGAM_64
+            let isFat64 = (magic == 0xBFBA_FECA)
+            let entryStride = isFat64 ? 32 : 20
+            guard let nfat = readU32BE(4), nfat > 0, nfat <= 64 else { return nil }
+            let tableBytes = Int(nfat) * entryStride
+            guard 8 + tableBytes <= data.count else { return nil }
+            var slices: [(cpu: UInt32, start: Int, end: Int)] = []
+            for idx in 0 ..< Int(nfat) {
+                let entryOff = 8 + idx * entryStride
+                guard let cpu = readU32BE(entryOff) else { continue }
+                let sliceStartU64: UInt64?
+                let sliceSizeU64: UInt64?
+                if isFat64 {
+                    sliceStartU64 = readU64BE(entryOff + 8)
+                    sliceSizeU64 = readU64BE(entryOff + 16)
+                } else {
+                    sliceStartU64 = readU32BE(entryOff + 8).map(UInt64.init)
+                    sliceSizeU64 = readU32BE(entryOff + 12).map(UInt64.init)
+                }
+                guard let sStart = sliceStartU64, let sSize = sliceSizeU64,
+                      sStart <= UInt64(data.count),
+                      sSize <= UInt64(data.count) - sStart else {
+                    continue
+                }
+                slices.append((cpu, Int(sStart), Int(sStart + sSize)))
             }
-            let cmdEnd = offset + Int(cmdsize)
-            if cmd == 0x19, cmdsize >= 72, // LC_SEGMENT_64
-               readCString(offset + 8, maxLen: 16) == "__TEXT",
-               let nsects = readU32LE(offset + 64) {
-                var secOff = offset + 72
-                for _ in 0 ..< nsects {
-                    guard secOff + 80 <= cmdEnd else { break }
-                    if readCString(secOff, maxLen: 16) == "__entitlements",
-                       readCString(secOff + 16, maxLen: 16) == "__TEXT",
-                       let secSize = readU64LE(secOff + 40),
-                       let fileOff = readU32LE(secOff + 48),
-                       secSize > 0,
-                       secSize <= UInt64(data.count),
-                       UInt64(fileOff) <= UInt64(data.count) {
-                        let (start, startOverflow) = baseOffset.addingReportingOverflow(Int(fileOff))
-                        let (end, endOverflow) = start.addingReportingOverflow(Int(secSize))
-                        if !startOverflow, !endOverflow, start >= 0, end >= start, end <= data.count {
-                            return Data(data[start ..< end])
-                        }
-                    }
-                    secOff += 80
+            // Prefer CPU_TYPE_ARM64 (0x0100000C) with MH_MAGIC_64, then first valid 64-bit slice.
+            for slice in slices where slice.cpu == 0x0100_000C {
+                if let found = extractThin(at: slice.start, sliceEnd: slice.end) {
+                    return found
                 }
             }
-            offset = cmdEnd
+            for slice in slices where slice.cpu != 0x0100_000C {
+                if let found = extractThin(at: slice.start, sliceEnd: slice.end) {
+                    return found
+                }
+            }
         }
         return nil
     }

@@ -17,11 +17,12 @@
 use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mode {
@@ -218,6 +219,10 @@ fn tokenize_rsp(content: &str) -> Vec<String> {
             }
         } else if c == '"' || c == '\'' {
             in_quote = Some(c);
+        } else if c == '\\' && chars.peek().is_some_and(|next| next.is_whitespace()) {
+            if let Some(ws) = chars.next() {
+                cur.push(ws);
+            }
         } else if c.is_whitespace() {
             if !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
@@ -438,6 +443,32 @@ fn strip_versioned_swift_lib(sub: &str) -> Option<&str> {
     None
 }
 
+fn sdkroot_matches_platform(sdkroot: Option<&Path>, plat_name: &str) -> bool {
+    let Some(sdk) = sdkroot else {
+        return false;
+    };
+    let want = plat_name.to_ascii_lowercase();
+    if let Some(name) = sdk.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()) {
+        if let Some(rem) = name.strip_prefix(&want) {
+            if rem == ".sdk"
+                || (rem.ends_with(".sdk") && rem.as_bytes().first().is_some_and(|b| b.is_ascii_digit()))
+            {
+                return true;
+            }
+        }
+    }
+    let norm = sdk.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    norm.contains(&format!("/{want}.platform/"))
+}
+
+fn strip_suffix_ignore_ascii_case<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
+    if s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
+        Some(&s[..s.len() - suffix.len()])
+    } else {
+        None
+    }
+}
+
 fn find_staged_sdk_in_dev(apple_dev: Option<&Path>, plat_name: &str) -> Option<PathBuf> {
     let sdks_dir = apple_dev?
         .join("Platforms")
@@ -518,10 +549,7 @@ fn rewrite_xcode_path(
             if let Some(plat_slash) = after_plats.find('/') {
                 let plat_seg = &after_plats[..plat_slash];
                 let plat_rest = &after_plats[plat_slash + 1..];
-                if let Some(plat_name) = plat_seg
-                    .strip_suffix(".platform")
-                    .or_else(|| plat_seg.strip_suffix(".PLATFORM"))
-                {
+                if let Some(plat_name) = strip_suffix_ignore_ascii_case(plat_seg, ".platform") {
                     let plat_rest_low = plat_rest.to_ascii_lowercase();
                     if plat_rest_low.starts_with("developer/sdks/") {
                         let after_sdks = &plat_rest["developer/sdks/".len()..];
@@ -530,10 +558,13 @@ fn rewrite_xcode_path(
                             None => (after_sdks, ""),
                         };
                         if sdk_seg.to_ascii_lowercase().ends_with(".sdk") {
-                            if let Some(sdk) = sdkroot {
-                                let cand = join_rel(sdk, sub);
-                                if cand.exists() {
-                                    return format_path_for_ld(&cand);
+                            let matches_active = sdkroot_matches_platform(sdkroot, plat_name);
+                            if matches_active {
+                                if let Some(sdk) = sdkroot {
+                                    let cand = join_rel(sdk, sub);
+                                    if cand.exists() {
+                                        return format_path_for_ld(&cand);
+                                    }
                                 }
                             }
                             if let Some(staged) = find_staged_sdk_in_dev(apple_dev, plat_name) {
@@ -542,8 +573,10 @@ fn rewrite_xcode_path(
                                     return format_path_for_ld(&cand);
                                 }
                             }
-                            if let Some(sdk) = sdkroot {
-                                return format_path_for_ld(&join_rel(sdk, sub));
+                            if matches_active {
+                                if let Some(sdk) = sdkroot {
+                                    return format_path_for_ld(&join_rel(sdk, sub));
+                                }
                             }
                             return raw_path.to_string();
                         }
@@ -594,11 +627,14 @@ fn rewrite_xcode_path(
                 Some(s) => (&after_sdks[..s], &after_sdks[s + 1..]),
                 None => (after_sdks, ""),
             };
-            if sdk_seg.to_ascii_lowercase().ends_with(".sdk") {
-                if let Some(sdk) = sdkroot {
-                    let cand = join_rel(sdk, sub);
-                    if cand.exists() {
-                        return format_path_for_ld(&cand);
+            if let Some(stem_raw) = strip_suffix_ignore_ascii_case(sdk_seg, ".sdk") {
+                let plat_stem = stem_raw.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+                if sdkroot_matches_platform(sdkroot, plat_stem) {
+                    if let Some(sdk) = sdkroot {
+                        let cand = join_rel(sdk, sub);
+                        if cand.exists() {
+                            return format_path_for_ld(&cand);
+                        }
                     }
                 }
             }
@@ -609,27 +645,60 @@ fn rewrite_xcode_path(
 }
 
 fn format_rsp_token(token: &str) -> String {
+    // lld/MachO (ld64.lld) expands @responsefile using cl::TokenizeGNUCommandLine on all hosts
+    // (including Windows), so backslashes must always be quoted & escaped.
     if !token.is_empty()
         && !token
             .chars()
-            .any(|c| c.is_whitespace() || c == '"' || c == '\'' || (!cfg!(windows) && c == '\\'))
+            .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
     {
         return token.to_string();
     }
-    let escaped = if cfg!(windows) {
-        token.replace('"', "\\\"")
-    } else {
-        token.replace('\\', "\\\\").replace('"', "\\\"")
-    };
+    let escaped = token.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
 
-fn rewrite_arg_slice(
+fn write_exclusive_temp_rsp(tokens: &[String], temp_files: &mut Vec<PathBuf>) -> Option<PathBuf> {
+    let body = tokens
+        .iter()
+        .map(|t| format_rsp_token(t))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let seq = RSP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = env::temp_dir().join(format!("dk-ld-{pid}-{nanos:x}-{seq}.rsp"));
+        match OpenOptions::new().write(true).create_new(true).open(&tmp_path) {
+            Ok(mut f) => {
+                if f.write_all(body.as_bytes()).is_ok() {
+                    temp_files.push(tmp_path.clone());
+                    return Some(tmp_path);
+                }
+                let _ = fs::remove_file(&tmp_path);
+                return None;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite_arg_slice_recursive(
     args: &[String],
     sdkroot: Option<&Path>,
     apple_usr: Option<&Path>,
     toolchain_dest: Option<&Path>,
     apple_dev: Option<&Path>,
+    temp_files: &mut Vec<PathBuf>,
+    depth: usize,
+    seen: &HashSet<PathBuf>,
 ) -> (Vec<String>, bool) {
     let mut out = Vec::with_capacity(args.len());
     let mut changed = false;
@@ -656,6 +725,38 @@ fn rewrite_arg_slice(
             out.push(format!("{prefix}{rw}"));
             i += 1;
             continue;
+        }
+        if depth < 4 {
+            if let Some(rsp) = arg.strip_prefix('@') {
+                if !rsp.is_empty() && Path::new(rsp).is_file() {
+                    let key = fs::canonicalize(rsp).unwrap_or_else(|_| PathBuf::from(rsp));
+                    if !seen.contains(&key) {
+                        if let Some(content) = read_rsp_text(rsp) {
+                            let mut branch_seen = seen.clone();
+                            branch_seen.insert(key);
+                            let rsp_tokens = tokenize_rsp(&content);
+                            let (new_tokens, rsp_changed) = rewrite_arg_slice_recursive(
+                                &rsp_tokens,
+                                sdkroot,
+                                apple_usr,
+                                toolchain_dest,
+                                apple_dev,
+                                temp_files,
+                                depth + 1,
+                                &branch_seen,
+                            );
+                            if rsp_changed {
+                                if let Some(tmp_path) = write_exclusive_temp_rsp(&new_tokens, temp_files) {
+                                    out.push(format!("@{}", format_path_for_ld(&tmp_path)));
+                                    changed = true;
+                                    i += 1;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         out.push(arg.clone());
         i += 1;
@@ -768,32 +869,25 @@ fn transform_ld_args(
         if let Some(rsp) = s.strip_prefix('@') {
             if !rsp.is_empty() && Path::new(rsp).is_file() {
                 if let Some(content) = read_rsp_text(rsp) {
+                    let mut seen = HashSet::new();
+                    seen.insert(fs::canonicalize(rsp).unwrap_or_else(|_| PathBuf::from(rsp)));
                     let rsp_tokens = tokenize_rsp(&content);
-                    let (new_tokens, rsp_changed) = rewrite_arg_slice(
+                    let (new_tokens, rsp_changed) = rewrite_arg_slice_recursive(
                         &rsp_tokens,
                         sdkroot.as_deref(),
                         apple_usr.as_deref(),
                         toolchain_dest.as_deref(),
                         apple_dev.as_deref(),
+                        &mut temp_files,
+                        1,
+                        &seen,
                     );
                     if rsp_changed {
-                        let seq = RSP_COUNTER.fetch_add(1, Ordering::Relaxed);
-                        let tmp_path = env::temp_dir().join(format!(
-                            "dk-ld-{}-{seq}.rsp",
-                            std::process::id()
-                        ));
-                        let body = new_tokens
-                            .iter()
-                            .map(|t| format_rsp_token(t))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                            + "\n";
-                        if fs::write(&tmp_path, body.as_bytes()).is_ok() {
+                        if let Some(tmp_path) = write_exclusive_temp_rsp(&new_tokens, &mut temp_files) {
                             rewritten.push(OsString::from(format!(
                                 "@{}",
                                 format_path_for_ld(&tmp_path)
                             )));
-                            temp_files.push(tmp_path);
                             i += 1;
                             continue;
                         }
@@ -1008,11 +1102,12 @@ fn run_ld64_lld(base_dir: &Path, cfg: &ShimConfig, user_args: &[OsString]) -> Ex
         });
     // Rewrite hardcoded macOS Xcode.app -L/-F paths and append staged Swift runtime/overlay paths (#74).
     let (transformed_args, _rsp_guard) = transform_ld_args(base_dir, cfg, user_args, &tokens);
+    let post_tokens = collect_effective_tokens(&transformed_args);
 
     // LLVM lld/MachO requires -platform_version and ignores legacy *_version_min flags.
-    let has_platform = tokens.iter().any(|s| s == "-platform_version");
+    let has_platform = post_tokens.iter().any(|s| s == "-platform_version");
     if !has_platform {
-        if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(base_dir, &tokens) {
+        if let Some((plat, min_ver, sdk_ver)) = infer_platform_version(base_dir, &post_tokens) {
             let mut augmented: Vec<OsString> = Vec::with_capacity(transformed_args.len() + 4);
             augmented.push(OsString::from("-platform_version"));
             augmented.push(OsString::from(plat));
@@ -1356,6 +1451,83 @@ mod tests {
         assert_eq!(created_tmps.len(), 1);
         drop(guard);
         assert!(!created_tmps[0].exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ld64_lld_handles_nested_rsp_gnu_backslash_quoting_and_cross_platform_sdk() {
+        let dir = env::temp_dir().join(format!("darwinkit-shim-ld74-nested-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let xcode_dev = dir.join("Xcode.app/Contents/Developer");
+        let apple_usr = xcode_dev.join("Toolchains/XcodeDefault.xctoolchain/usr");
+        let sim_sdk = xcode_dev.join("Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator26.5.sdk");
+        let ios_sdk = xcode_dev.join("Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.5.sdk");
+        let tc_dest = dir.join("apple-tc");
+        fs::create_dir_all(apple_usr.join("lib/swift/iphonesimulator")).unwrap();
+        fs::create_dir_all(tc_dest.join("lib/swift/iphonesimulator")).unwrap();
+        fs::create_dir_all(tc_dest.join("bin")).unwrap();
+        fs::create_dir_all(sim_sdk.join("usr/lib/swift")).unwrap();
+        fs::create_dir_all(sim_sdk.join("System/Library/Frameworks")).unwrap();
+        fs::create_dir_all(ios_sdk.join("System/Library/Frameworks")).unwrap();
+
+        // GNU response-file quoting round-trips Windows-style backslash paths cleanly.
+        let win_obj = r"D:\dk-kmp\my work\a.o";
+        let formatted = format_rsp_token(win_obj);
+        assert_eq!(tokenize_rsp(&formatted), vec![win_obj.to_string()]);
+        assert_eq!(tokenize_rsp(r"foo\ bar baz"), vec!["foo bar".to_string(), "baz".to_string()]);
+
+        let inner_rsp = dir.join("inner.rsp");
+        fs::write(
+            &inner_rsp,
+            format!(
+                "{}\n-L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/iphonesimulator\n\
+                 -F/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.Platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks\n",
+                format_rsp_token(win_obj)
+            ),
+        )
+        .unwrap();
+        let outer_rsp = dir.join("outer.rsp");
+        fs::write(&outer_rsp, format!("@{}\n", format_path_for_ld(&inner_rsp))).unwrap();
+
+        let cfg = ShimConfig {
+            mode: Mode::Ld64Lld,
+            target: None,
+            args: Vec::new(),
+            envs: vec![
+                (
+                    "DARWINKIT_APPLE_TOOLCHAIN_USR".to_string(),
+                    apple_usr.to_string_lossy().into_owned(),
+                ),
+                (
+                    "DARWINKIT_APPLE_TOOLCHAIN_DEST".to_string(),
+                    tc_dest.to_string_lossy().into_owned(),
+                ),
+            ],
+        };
+        let user_args = vec![
+            OsString::from("-platform_version"),
+            OsString::from("ios-simulator"),
+            OsString::from("17.0"),
+            OsString::from("26.5"),
+            OsString::from("-syslibroot"),
+            sim_sdk.as_os_str().to_os_string(),
+            OsString::from(format!("@{}", outer_rsp.display())),
+        ];
+        let tokens = collect_effective_tokens(&user_args);
+        let (out, guard) = transform_ld_args(&tc_dest.join("bin"), &cfg, &user_args, &tokens);
+        let expanded = collect_effective_tokens(&out);
+
+        assert!(expanded.contains(&win_obj.to_string()));
+        assert!(expanded.contains(&format!("-L{}", format_path_for_ld(&tc_dest.join("lib/swift/iphonesimulator")))));
+        // iPhoneOS.sdk path must map to iPhoneOS26.5.sdk, never iPhoneSimulator26.5.sdk
+        assert!(expanded.contains(&format!("-F{}", format_path_for_ld(&ios_sdk.join("System/Library/Frameworks")))));
+        assert!(!expanded.contains(&format!("-F{}", format_path_for_ld(&sim_sdk.join("System/Library/Frameworks")))));
+        assert!(!expanded.iter().any(|t| t.contains("/Applications/Xcode")));
+
+        let created = guard.0.clone();
+        assert_eq!(created.len(), 2);
+        drop(guard);
+        assert!(created.iter().all(|p| !p.exists()));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -3,10 +3,10 @@
 
 Rewrites hardcoded macOS `/Applications/Xcode*.app/Contents/Developer/...` and
 `/Library/Developer/CommandLineTools/...` library/framework search paths (in
-direct argv and inside `@responsefile` inputs) to the staged Apple SDK and
-toolchain directories, and appends Swift runtime/overlay library search paths
-(`-L<sdkroot>/usr/lib/swift` and `-L<toolchain>/lib/swift/<platform>`) when
-missing.
+direct argv and recursively inside `@responsefile` inputs) to the staged Apple
+SDK and toolchain directories, and appends Swift runtime/overlay library search
+paths (`-L<sdkroot>/usr/lib/swift` and `-L<toolchain>/lib/swift/<platform>`)
+when missing.
 """
 from __future__ import annotations
 
@@ -175,7 +175,6 @@ def _infer_apple_dev(apple_usr: Path | None) -> Path | None:
         if cand.is_dir():
             return cand
     if apple_usr is not None:
-        # .../Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr -> .../Contents/Developer
         parents = apple_usr.parents
         if len(parents) >= 3:
             tc_dir = parents[0]
@@ -237,6 +236,19 @@ def _detect_swift_platform(tokens: list[str], sdkroot: Path | None) -> str | Non
     return None
 
 
+def _sdkroot_matches_platform(sdkroot: Path | None, plat_name: str) -> bool:
+    if sdkroot is None:
+        return False
+    want = plat_name.lower()
+    sdk_name = sdkroot.name.lower()
+    if sdk_name.startswith(want):
+        rem = sdk_name[len(want) :]
+        if rem == ".sdk" or (rem.endswith(".sdk") and rem[:1].isdigit()):
+            return True
+    norm_full = str(sdkroot).replace("\\", "/").lower()
+    return f"/{want}.platform/" in norm_full
+
+
 def _find_staged_sdk_in_dev(apple_dev: Path | None, plat_name: str) -> Path | None:
     if apple_dev is None:
         return None
@@ -292,7 +304,10 @@ def _rewrite_xcode_path(
         if m_sdk:
             plat_name = m_sdk.group(1)
             sub = m_sdk.group(2) or ""
-            if sdkroot is not None:
+            # Only map into the active sdkroot when it belongs to the same Apple platform
+            # (avoid silently mapping iPhoneOS.sdk paths into iPhoneSimulator.sdk).
+            if _sdkroot_matches_platform(sdkroot, plat_name):
+                assert sdkroot is not None
                 cand = sdkroot / sub if sub else sdkroot
                 if cand.exists():
                     return str(cand)
@@ -301,7 +316,8 @@ def _rewrite_xcode_path(
                 cand = staged_sdk / sub if sub else staged_sdk
                 if cand.exists():
                     return str(cand)
-            if sdkroot is not None:
+            if _sdkroot_matches_platform(sdkroot, plat_name):
+                assert sdkroot is not None
                 return str(sdkroot / sub if sub else sdkroot)
             return raw_path
 
@@ -334,22 +350,45 @@ def _rewrite_xcode_path(
                         cand = base / "lib" / "swift" / rest
                         if cand.exists():
                             return str(cand)
-        m_clt_sdk = re.match(r"^SDKs/[^/]+\.sdk(?:/(.*))?$", rel, re.IGNORECASE)
+        m_clt_sdk = re.match(r"^SDKs/([^/]+)\.sdk(?:/(.*))?$", rel, re.IGNORECASE)
         if m_clt_sdk and sdkroot is not None:
-            sub = m_clt_sdk.group(1) or ""
-            cand = sdkroot / sub if sub else sdkroot
-            if cand.exists():
-                return str(cand)
+            sdk_stem = re.sub(r"[0-9.]+$", "", m_clt_sdk.group(1))
+            sub = m_clt_sdk.group(2) or ""
+            if _sdkroot_matches_platform(sdkroot, sdk_stem):
+                cand = sdkroot / sub if sub else sdkroot
+                if cand.exists():
+                    return str(cand)
     return raw_path
 
 
-def _rewrite_arg_list(
+def _write_temp_rsp(tokens: list[str], temp_files: list[Path]) -> Path:
+    fd, tmp_name = tempfile.mkstemp(prefix="dk-ld-", suffix=".rsp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fp:
+            fp.write("\n".join(_format_rsp_token(t) for t in tokens) + "\n")
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    tmp_path = Path(tmp_name)
+    temp_files.append(tmp_path)
+    return tmp_path
+
+
+def _rewrite_args_recursive(
     args: list[str],
     sdkroot: Path | None,
     apple_usr: Path | None,
     toolchain_dest: Path | None,
     apple_dev: Path | None,
+    temp_files: list[Path],
+    depth: int = 0,
+    seen: set[Path] | None = None,
 ) -> tuple[list[str], bool]:
+    if seen is None:
+        seen = set()
     out: list[str] = []
     changed = False
     i = 0
@@ -373,6 +412,34 @@ def _rewrite_arg_list(
             out.append(prefix + rewritten)
             i += 1
             continue
+        if arg.startswith("@") and len(arg) > 1 and depth < 4:
+            rsp_path = Path(arg[1:])
+            try:
+                resolved = rsp_path.resolve()
+            except OSError:
+                resolved = rsp_path
+            if resolved not in seen and rsp_path.is_file():
+                content = _read_rsp_text(rsp_path)
+                if content is not None:
+                    seen_branch = set(seen)
+                    seen_branch.add(resolved)
+                    rsp_tokens = _tokenize_rsp(content)
+                    new_tokens, rsp_changed = _rewrite_args_recursive(
+                        rsp_tokens,
+                        sdkroot,
+                        apple_usr,
+                        toolchain_dest,
+                        apple_dev,
+                        temp_files,
+                        depth=depth + 1,
+                        seen=seen_branch,
+                    )
+                    if rsp_changed:
+                        tmp_path = _write_temp_rsp(new_tokens, temp_files)
+                        out.append("@" + str(tmp_path))
+                        changed = True
+                        i += 1
+                        continue
         out.append(arg)
         i += 1
     return out, changed
@@ -412,49 +479,22 @@ def transform_linker_args(
     relocatable = "-r" in expanded
 
     temp_files: list[Path] = []
-    rewritten_top: list[str] = []
-    i = 0
-    while i < len(user_args):
-        arg = user_args[i]
-        if arg in ("-L", "-F") and i + 1 < len(user_args):
-            nxt = user_args[i + 1]
-            rewritten_top.append(arg)
-            rewritten_top.append(_rewrite_xcode_path(nxt, sdkroot, apple_usr, toolchain_dest, apple_dev))
-            i += 2
-            continue
-        if len(arg) > 2 and arg[:2] in ("-L", "-F"):
-            rewritten_top.append(
-                arg[:2] + _rewrite_xcode_path(arg[2:], sdkroot, apple_usr, toolchain_dest, apple_dev)
-            )
-            i += 1
-            continue
-        if arg.startswith("@") and len(arg) > 1:
-            rsp_path = Path(arg[1:])
-            if rsp_path.is_file():
-                content = _read_rsp_text(rsp_path)
-                if content is not None:
-                    rsp_tokens = _tokenize_rsp(content)
-                    new_tokens, rsp_changed = _rewrite_arg_list(
-                        rsp_tokens, sdkroot, apple_usr, toolchain_dest, apple_dev
-                    )
-                    if rsp_changed:
-                        fd, tmp_name = tempfile.mkstemp(prefix="dk-ld-", suffix=".rsp")
-                        try:
-                            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fp:
-                                fp.write("\n".join(_format_rsp_token(t) for t in new_tokens) + "\n")
-                        except Exception:
-                            try:
-                                os.unlink(tmp_name)
-                            except OSError:
-                                pass
-                            raise
-                        tmp_path = Path(tmp_name)
-                        temp_files.append(tmp_path)
-                        rewritten_top.append("@" + tmp_name)
-                        i += 1
-                        continue
-        rewritten_top.append(arg)
-        i += 1
+    try:
+        rewritten_top, _ = _rewrite_args_recursive(
+            user_args,
+            sdkroot,
+            apple_usr,
+            toolchain_dest,
+            apple_dev,
+            temp_files,
+        )
+    except Exception:
+        for tf in temp_files:
+            try:
+                tf.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
     if not relocatable:
         effective_after = _expand_tokens(rewritten_top)
@@ -514,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
     toolchain_dest = Path(dest_str) if dest_str else Path(__file__).resolve().parent.parent
 
     final_args, temp_files = transform_linker_args(user_args, apple_usr, toolchain_dest)
-    if not temp_files:
+    if not temp_files and os.name != "nt":
         os.execv(real_ld, [real_ld, *final_args])
     try:
         res = subprocess.run([real_ld, *final_args])

@@ -828,6 +828,26 @@ import Yams
     #expect(mergedDict["keychain-access-groups"] as? [String] == [expectedGroup])
     #expect(mergedDict["com.apple.developer.associated-domains"] as? [String] == ["applinks:example.com"])
 
+    // Custom plist with explicit TEAM.$(CFBundleIdentifier) preserves TEAM for $(AppIdentifierPrefix).
+    let teamPlist: [String: Any] = [
+        "application-identifier": "ABCDE12345.$(CFBundleIdentifier)",
+        "keychain-access-groups": ["$(AppIdentifierPrefix)$(CFBundleIdentifier)"],
+    ]
+    let teamURL = tmp.appendingPathComponent("Team.entitlements")
+    try PropertyListSerialization.data(fromPropertyList: teamPlist, format: .xml, options: 0).write(to: teamURL)
+    let teamData = try #require(try BundleAssembler.resolveEntitlementsData(
+        entitlementsURL: teamURL,
+        overrides: nil,
+        simulatorOverrides: nil,
+        isSimulator: true,
+        bundleID: "com.example.KeychainApp"
+    ))
+    let teamDict = try #require(
+        try PropertyListSerialization.propertyList(from: teamData, format: nil) as? [String: Any]
+    )
+    #expect(teamDict["application-identifier"] as? String == "ABCDE12345.com.example.KeychainApp")
+    #expect(teamDict["keychain-access-groups"] as? [String] == ["ABCDE12345.com.example.KeychainApp"])
+
     // OriginalHostCompiler emits -sectcreate __TEXT __entitlements unless user already passed one.
     let entFile = tmp.appendingPathComponent("simulator.entitlements")
     try defaultData.write(to: entFile)
@@ -922,6 +942,44 @@ import Yams
     let machoURL = tmp.appendingPathComponent("TestBin")
     try macho.write(to: machoURL)
     #expect(BundleAssembler.extractMachOEntitlementsSection(from: machoURL) == payload)
+
+    // Fat Mach-O with x86_64 slice 0 (no entitlements) and arm64 slice 1 (with entitlements) selects arm64 slice.
+    func appendBE32(_ d: inout Data, _ v: UInt32) {
+        var be = v.bigEndian
+        withUnsafeBytes(of: &be) { d.append(contentsOf: $0) }
+    }
+    var emptyX64 = Data()
+    appendLE32(&emptyX64, 0xFEED_FACF)
+    appendLE32(&emptyX64, 0x0100_0007) // CPU_TYPE_X86_64
+    appendLE32(&emptyX64, 3)
+    appendLE32(&emptyX64, 2)
+    appendLE32(&emptyX64, 0)
+    appendLE32(&emptyX64, 0)
+    appendLE32(&emptyX64, 0)
+    appendLE32(&emptyX64, 0)
+    let fatHeaderLen: UInt32 = 8 + 2 * 20
+    let slice0Off: UInt32 = fatHeaderLen
+    let slice1Off: UInt32 = slice0Off + UInt32(emptyX64.count)
+    var fat = Data()
+    appendBE32(&fat, 0xCAFE_BABE) // FAT_MAGIC (reads as 0xBEBA_FECA LE)
+    appendBE32(&fat, 2)
+    // slice 0: x86_64
+    appendBE32(&fat, 0x0100_0007)
+    appendBE32(&fat, 3)
+    appendBE32(&fat, slice0Off)
+    appendBE32(&fat, UInt32(emptyX64.count))
+    appendBE32(&fat, 0)
+    // slice 1: arm64
+    appendBE32(&fat, 0x0100_000C)
+    appendBE32(&fat, 0)
+    appendBE32(&fat, slice1Off)
+    appendBE32(&fat, UInt32(macho.count))
+    appendBE32(&fat, 0)
+    fat.append(emptyX64)
+    fat.append(macho)
+    let fatURL = tmp.appendingPathComponent("TestFatBin")
+    try fat.write(to: fatURL)
+    #expect(BundleAssembler.extractMachOEntitlementsSection(from: fatURL) == payload)
 
     let badURL = tmp.appendingPathComponent("TruncatedBin")
     try Data([0xCF, 0xFA, 0xED, 0xFE, 0, 0]).write(to: badURL)

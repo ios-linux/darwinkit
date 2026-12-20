@@ -188,6 +188,40 @@ class LdWrapperTests(unittest.TestCase):
             self.assertNotIn(f"-L{ios_sdk / 'usr' / 'lib' / 'swift'}", reloc_out)
             self.assertNotIn(f"-L{tc_dest / 'lib' / 'swift' / 'iphoneos'}", reloc_out)
 
+    def test_nested_rsp_rewriting_and_cross_platform_sdk_isolation(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dk-ld74-nested-") as td:
+            root = Path(td)
+            apple_usr, tc_dest, sim_sdk, ios_sdk = self._make_fake_xcode(root)
+            inner_rsp = root / "inner.rsp"
+            inner_rsp.write_text(
+                "-L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/iphonesimulator\n"
+                "-F/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/System/Library/Frameworks\n",
+                encoding="utf-8",
+            )
+            outer_rsp = root / "outer.rsp"
+            outer_rsp.write_text(f"@{inner_rsp}\n", encoding="utf-8")
+
+            out, tmps = ld_wrapper.transform_linker_args(
+                [
+                    "-platform_version", "ios-simulator", "17.0", "26.5",
+                    "-syslibroot", str(sim_sdk),
+                    f"@{outer_rsp}",
+                ],
+                apple_usr,
+                tc_dest,
+            )
+            try:
+                expanded = ld_wrapper._expand_tokens(out)
+                self.assertEqual(len(tmps), 2)
+                self.assertIn(f"-L{tc_dest / 'lib' / 'swift' / 'iphonesimulator'}", expanded)
+                # Cross-platform iPhoneOS.sdk path must map to iPhoneOS26.5.sdk, NEVER iPhoneSimulator26.5.sdk
+                self.assertIn(f"-F{ios_sdk / 'System' / 'Library' / 'Frameworks'}", expanded)
+                self.assertNotIn(f"-F{sim_sdk / 'System' / 'Library' / 'Frameworks'}", expanded)
+                self.assertFalse(any("/Applications/Xcode" in tok for tok in expanded))
+            finally:
+                for tf in tmps:
+                    tf.unlink(missing_ok=True)
+
     @unittest.skipIf(os.name == "nt", "POSIX shell wrapper test")
     def test_toolchain_py_end_to_end_ld_invocation_on_linux(self) -> None:
         with tempfile.TemporaryDirectory(prefix="dk-tc74-") as td:

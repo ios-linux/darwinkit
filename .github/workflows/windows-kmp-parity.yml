@@ -7,7 +7,9 @@ on:
     branches: [main]
     paths:
       - 'integrations/kotlin-linux-apple/**'
+      - 'engine/tools/shim/**'
       - 'tests/kotlin-swift-export/**'
+      - 'tests/test_kotlin_*.py'
       - 'engine/xtool/Sources/KMPBuildSupport/**'
       - 'engine/xtool/Sources/PackLib/OriginalHostCompiler.swift'
       - '.github/actions/public-tool-inputs/**'

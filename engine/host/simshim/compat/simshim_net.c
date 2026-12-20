@@ -266,12 +266,36 @@ static struct if_nameindex* shim_if_nameindex(void) {
 DYLD_INTERPOSE(shim_if_nameindex, if_nameindex)
 
 static int shim_ioctl(int fd, unsigned long request, ...) {
+	if ((request & IOC_DIRMASK) == IOC_VOID) {
+		return ioctl(fd, request);
+	}
 	va_list ap;
 	va_start(ap, request);
 	void* arg = va_arg(ap, void*);
 	va_end(ap);
 
 	switch (request) {
+	case SIOCGIFCONF: {
+		int r = ioctl(fd, request, arg);
+		if (r == 0 && arg) {
+			struct ifconf* ifc = (struct ifconf*) arg;
+			if (ifc->ifc_buf && ifc->ifc_len > 0) {
+				size_t len = (size_t) ifc->ifc_len;
+				size_t off = 0;
+				while (off + sizeof(struct ifreq) <= len) {
+					struct ifreq* ifr = (struct ifreq*) (ifc->ifc_buf + off);
+					if (strncmp(ifr->ifr_name, "lo", IFNAMSIZ) == 0) {
+						memcpy(ifr->ifr_name, "lo0", 4);
+					}
+					size_t sa_len = (size_t) ifr->ifr_addr.sa_len;
+					size_t step = IFNAMSIZ + (sa_len > sizeof(struct sockaddr) ? sa_len : sizeof(struct sockaddr));
+					if (step < sizeof(struct ifreq)) step = sizeof(struct ifreq);
+					off += step;
+				}
+			}
+		}
+		return r;
+	}
 	case SIOCGIFFLAGS:
 	case SIOCGIFADDR:
 	case SIOCGIFNETMASK:

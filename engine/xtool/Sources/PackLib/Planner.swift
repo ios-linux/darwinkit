@@ -142,7 +142,7 @@ public struct Planner: Sendable {
             // linked into the iOS app. Skip them to avoid resolving their
             // host-only dependencies (e.g. SwiftSyntaxMacros).
             if target.type == "macro" { continue }
-            if target.hasExplicitEntitlementsSection {
+            if targetPackage.name == graph.root.name && target.hasExplicitEntitlementsSection {
                 hasExplicitEntitlementsSection = true
             }
             if target.moduleType == "BinaryTarget" {
@@ -514,7 +514,7 @@ private struct PackageDependency: Decodable {
     let dependencies: [PackageDependency]
 }
 
-private struct PackageDump: Decodable {
+internal struct PackageDump: Decodable {
     enum ProductType: Decodable {
         case executable
         case dynamicLibrary
@@ -577,9 +577,36 @@ private struct PackageDump: Decodable {
 
         init(from decoder: Decoder) throws {
             let value = try JSONFragment(from: decoder)
-            self.mentionsEntitlementsSection = value.containsString { s in
-                s == "__entitlements" || s.contains(",__entitlements,") || s.hasSuffix(",__entitlements")
+            guard case .object(let dict) = value,
+                  case .string(let tool) = dict["tool"],
+                  tool == "linker" || tool == "swift",
+                  case .object(let kind) = dict["kind"],
+                  case .array(let rawFlags) = kind["unsafeFlags"] else {
+                self.mentionsEntitlementsSection = false
+                return
             }
+            let flags: [String] = rawFlags.compactMap {
+                if case .string(let s) = $0 { return s }
+                return nil
+            }
+            self.mentionsEntitlementsSection = Self.unsafeFlagsEmbedEntitlementsSection(flags)
+        }
+
+        static func unsafeFlagsEmbedEntitlementsSection(_ flags: [String]) -> Bool {
+            for flag in flags {
+                if flag.contains("-sectcreate") && flag.contains("__entitlements") {
+                    return true
+                }
+            }
+            let normalized = flags.filter { $0 != "-Xlinker" }
+            for i in 0 ..< normalized.count where normalized[i] == "-sectcreate" {
+                if i + 2 < normalized.count,
+                   normalized[i + 1] == "__TEXT",
+                   normalized[i + 2] == "__entitlements" {
+                    return true
+                }
+            }
+            return false
         }
     }
 
@@ -605,19 +632,6 @@ private struct PackageDump: Decodable {
                 }
             }
             self = .other
-        }
-
-        func containsString(_ predicate: (String) -> Bool) -> Bool {
-            switch self {
-            case .string(let s):
-                return predicate(s)
-            case .array(let arr):
-                return arr.contains { $0.containsString(predicate) }
-            case .object(let dict):
-                return dict.values.contains { $0.containsString(predicate) }
-            case .other:
-                return false
-            }
         }
     }
 

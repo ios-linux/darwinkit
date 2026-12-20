@@ -83,11 +83,13 @@ def read_macho_entitlements_section(path: Path) -> dict | None:
                 nsects = struct.unpack_from("<I", data, off + 64)[0]
                 so = off + 72
                 for _s in range(nsects):
+                    assert so + 80 <= off + cmdsize, f"{path}: truncated section_64 entry"
                     sectname = data[so : so + 16].split(b"\x00", 1)[0]
                     sec_seg = data[so + 16 : so + 32].split(b"\x00", 1)[0]
                     if sectname == b"__entitlements" and sec_seg == b"__TEXT":
                         sec_size = struct.unpack_from("<Q", data, so + 40)[0]
                         sec_off = struct.unpack_from("<I", data, so + 48)[0]
+                        assert sec_off + sec_size <= len(data), f"{path}: __TEXT,__entitlements out of bounds"
                         raw = data[sec_off : sec_off + sec_size]
                         parsed = plistlib.loads(raw)
                         assert isinstance(parsed, dict), f"Expected dict plist in __TEXT,__entitlements, got {type(parsed)}"
@@ -459,8 +461,18 @@ def main() -> int:
     ap.add_argument("--run-sim", action="store_true", help="Boot x86sim and execute the built MultiSDKApp binary")
     args = ap.parse_args()
     # Issues #76 and #77 live inside the AppImage's xtool & libsimshim.dylib, which are present in
-    # every main engine-ci run (run:<id>) and release >= v1.1.11, but not the older v1.1.10 release.
-    expect_v1111_engine = args.engine_source != "release:v1.1.10"
+    # every main engine-ci run (run:<id>) and release >= v1.1.11, but not older releases (<= v1.1.10).
+    def _engine_supports_v1111(source: str) -> bool:
+        if not source or source.startswith("run:"):
+            return True
+        if source.startswith("release:"):
+            tag = source.split(":", 1)[1].lstrip("v")
+            parts = tag.split(".")
+            if len(parts) >= 3 and all(p.isdigit() for p in parts[:3]):
+                return tuple(int(p) for p in parts[:3]) >= (1, 1, 11)
+        return False
+
+    expect_v1111_engine = _engine_supports_v1111(args.engine_source)
 
     sdkroot = Path(args.sdkroot).resolve()
     clang_res = Path(args.clang_res).resolve()
@@ -711,15 +723,23 @@ host:
         if apple_tc_raw:
             apple_tc = Path(apple_tc_raw)
             if (apple_tc / "bin" / "ld").is_file():
+                # Reference swift_release from libswiftCore without passing -L<sdkroot>/usr/lib/swift:
+                # linking succeeds ONLY if ld_wrapper.py injects the staged Swift library paths AND
+                # rewrites the hardcoded /Applications/Xcode.app path in @rsp.
                 ld74_src = scratch / "ld74_probe.c"
                 ld74_obj = scratch / "ld74_probe.o"
                 ld74_bin = scratch / "ld74_probe"
-                write_text(ld74_src, "int main(void) { return 0; }\n")
+                write_text(
+                    ld74_src,
+                    "extern void swift_release(void *);\n"
+                    "volatile int g_keep = 0;\n"
+                    "int main(void) { if (g_keep) swift_release((void *)0); return 0; }\n",
+                )
                 run([
                     clang, "-target", "arm64-apple-ios17.0-simulator",
                     "-isysroot", str(sdkroot),
                     "-resource-dir", str(clang_res),
-                    "-c", str(ld74_src), "-o", str(ld74_obj),
+                    "-O0", "-c", str(ld74_src), "-o", str(ld74_obj),
                 ])
                 ld74_rsp = scratch / "ld74.rsp"
                 write_text(
@@ -731,16 +751,21 @@ host:
                     "-arch", "arm64",
                     "-platform_version", "ios-simulator", "17.0", "26.5",
                     "-syslibroot", str(sdkroot),
+                    "-t",
                     f"@{ld74_rsp}",
                     "-lSystem",
+                    "-lswiftCore",
                     "-o", str(ld74_bin),
                     str(ld74_obj),
                 ], capture=True)
                 assert ld74_bin.is_file() and ld74_bin.stat().st_size > 0
+                assert "libswiftCore" in (ld74_res.stdout + ld74_res.stderr), (
+                    f"Issue #74: expected ld64.lld -t to resolve libswiftCore via injected Swift paths:\n{ld74_res.stdout}\n{ld74_res.stderr}"
+                )
                 assert "/Applications/Xcode.app" not in (ld74_res.stderr or ""), (
                     f"Issue #74: unrewritten /Applications/Xcode.app warning in ld stderr:\n{ld74_res.stderr}"
                 )
-                print("Verified Issue #74 live ld wrapper Xcode.app rewrite & Swift lib injection!", flush=True)
+                print("Verified Issue #74 live ld wrapper Xcode.app rewrite & libswiftCore resolution!", flush=True)
 
         print("== 4. Auditing .dSYM with `darwinkit symbols verify` (Swift + ObjC + C ThinLTO + KMP CUs + banned check)", flush=True)
         verify_res = run(
