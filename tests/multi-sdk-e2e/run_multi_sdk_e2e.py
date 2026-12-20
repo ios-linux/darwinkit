@@ -78,6 +78,7 @@ def read_macho_entitlements_section(path: Path) -> dict | None:
         cmd, cmdsize = struct.unpack_from("<II", data, off)
         assert cmdsize >= 8 and off + cmdsize <= end
         if cmd == 0x19:  # LC_SEGMENT_64
+            assert cmdsize >= 72, f"{path}: truncated LC_SEGMENT_64"
             segname = data[off + 8 : off + 24].split(b"\x00", 1)[0]
             if segname == b"__TEXT":
                 nsects = struct.unpack_from("<I", data, off + 64)[0]

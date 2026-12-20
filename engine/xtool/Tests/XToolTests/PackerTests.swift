@@ -176,6 +176,9 @@ import Testing
     let linkerJSON = """
     {"tool": "linker", "kind": {"unsafeFlags": ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", "/tmp/ent.plist"]}}
     """
+    let swiftpmSynthesizedJSON = """
+    {"tool": "linker", "kind": {"unsafeFlags": {"_0": ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", "/tmp/ent.plist"]}}}
+    """
     let wlJSON = """
     {"tool": "swift", "kind": {"unsafeFlags": ["-Wl,-sectcreate,__TEXT,__entitlements,/tmp/ent.plist"]}}
     """
@@ -183,10 +186,11 @@ import Testing
     {"tool": "c", "kind": {"define": "SEC=__entitlements"}}
     """
     let otherUnsafeJSON = """
-    {"tool": "linker", "kind": {"unsafeFlags": ["-Xlinker", "-rpath", "-Xlinker", "/tmp/__entitlements"]}}
+    {"tool": "linker", "kind": {"unsafeFlags": {"_0": ["-Xlinker", "-rpath", "-Xlinker", "/tmp/__entitlements"]}}}
     """
     let decoder = JSONDecoder()
     #expect(try decoder.decode(PackageDump.TargetSetting.self, from: Data(linkerJSON.utf8)).mentionsEntitlementsSection)
+    #expect(try decoder.decode(PackageDump.TargetSetting.self, from: Data(swiftpmSynthesizedJSON.utf8)).mentionsEntitlementsSection)
     #expect(try decoder.decode(PackageDump.TargetSetting.self, from: Data(wlJSON.utf8)).mentionsEntitlementsSection)
     #expect(!(try decoder.decode(PackageDump.TargetSetting.self, from: Data(cDefineJSON.utf8)).mentionsEntitlementsSection))
     #expect(!(try decoder.decode(PackageDump.TargetSetting.self, from: Data(otherUnsafeJSON.utf8)).mentionsEntitlementsSection))

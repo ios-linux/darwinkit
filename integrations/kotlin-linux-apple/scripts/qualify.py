@@ -110,6 +110,7 @@ def main() -> None:
         _, ios_min = macho_mod.parse_ios_min(ios_min)
     except ValueError as exc:
         sys.exit(str(exc))
+    os.environ["IOS_MIN"] = ios_min
     if target not in TARGET_META:
         sys.exit(f"Unsupported XTOOL_KONAN_TARGET: {target}")
     meta = dict(TARGET_META[target])

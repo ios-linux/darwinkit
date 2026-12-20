@@ -581,7 +581,22 @@ internal struct PackageDump: Decodable {
                   case .string(let tool) = dict["tool"],
                   tool == "linker" || tool == "swift",
                   case .object(let kind) = dict["kind"],
-                  case .array(let rawFlags) = kind["unsafeFlags"] else {
+                  let unsafeFlagsNode = kind["unsafeFlags"] else {
+                self.mentionsEntitlementsSection = false
+                return
+            }
+            let rawFlags: [JSONFragment]
+            switch unsafeFlagsNode {
+            case .array(let arr):
+                rawFlags = arr
+            case .object(let obj):
+                if case .array(let arr) = obj["_0"] {
+                    rawFlags = arr
+                } else {
+                    self.mentionsEntitlementsSection = false
+                    return
+                }
+            default:
                 self.mentionsEntitlementsSection = false
                 return
             }
