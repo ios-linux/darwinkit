@@ -123,12 +123,15 @@ pub fn spawn_detached(cmd: &mut Command, setsid: bool, oom: bool) -> std::io::Re
                     if setsid {
                         libc::setsid();
                     }
+                    // Signal our PID only AFTER setsid() moves the grandchild into its own
+                    // session, so a short-lived parent exiting immediately (e.g. WSL2 PTY
+                    // teardown) cannot deliver SIGHUP before detachment completes.
+                    let gpid = libc::getpid();
+                    let _ = libc::write(w, (&gpid as *const i32).cast(), 4);
+                    libc::close(w);
                     Ok(())
                 }
-                pid => {
-                    libc::write(w, (&pid as *const i32).cast(), 4);
-                    libc::_exit(0)
-                }
+                _pid => libc::_exit(0),
             }
         });
     }
@@ -138,13 +141,52 @@ pub fn spawn_detached(cmd: &mut Command, setsid: bool, oom: bool) -> std::io::Re
     let mut pid = 0i32;
     let got = r.map(|mut c| {
         let _ = c.wait();
-        // SAFETY: reads 4 bytes into pid
-        unsafe { libc::read(fds[0], (&mut pid as *mut i32).cast(), 4) }
+        let mut buf = [0u8; 4];
+        let mut off = 0usize;
+        while off < 4 {
+            // SAFETY: reads remaining bytes of 4-byte PID from pipe, retrying on EINTR
+            let n = unsafe { libc::read(fds[0], buf[off..].as_mut_ptr().cast(), 4 - off) };
+            if n > 0 {
+                off += n as usize;
+            } else if n == 0 {
+                break;
+            } else if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            } else {
+                break;
+            }
+        }
+        if off == 4 {
+            pid = i32::from_ne_bytes(buf);
+        }
+        off as isize
     });
     // SAFETY: our read end
     unsafe { libc::close(fds[0]) };
     match got? {
         4 => Ok(pid as u32),
         _ => Err(std::io::Error::other("detached spawn: no pid")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+
+    #[test]
+    fn spawn_detached_completes_setsid_before_returning() {
+        let mut cmd = Command::new("/bin/sleep");
+        cmd.arg("5").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let gpid = spawn_detached(&mut cmd, true, false).expect("spawn_detached failed");
+        // Immediately on return, the grandchild must already be in its own session (sid == gpid).
+        // SAFETY: plain libc getsid query on a PID we just spawned.
+        let gsid = unsafe { libc::getsid(gpid as libc::pid_t) };
+        let my_sid = unsafe { libc::getsid(0) };
+        // Clean up the sleep child before asserting so failures never leak a process.
+        // SAFETY: killing our own spawned sleep process.
+        unsafe { libc::kill(gpid as libc::pid_t, libc::SIGKILL) };
+        assert_eq!(gsid, gpid as libc::pid_t, "grandchild must already lead its own session");
+        assert_ne!(gsid, my_sid, "grandchild session must be detached from parent session");
     }
 }

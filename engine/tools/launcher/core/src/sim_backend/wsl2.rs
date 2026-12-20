@@ -428,6 +428,33 @@ fn command_stops_device(args: &[String]) -> bool {
     first_subcommand(args) == Some("stop")
 }
 
+fn command_spawns_background_daemon(args: &[String]) -> bool {
+    let mut i = 0;
+    let mut pos = Vec::new();
+    while i < args.len() {
+        let a = args[i].as_str();
+        if matches!(a, "--phone" | "-p" | "--device" | "--runtime") {
+            i += 2;
+            continue;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        pos.push(a);
+        i += 1;
+        if pos.len() >= 3 {
+            break;
+        }
+    }
+    match pos.as_slice() {
+        ["start" | "restart", ..] => true,
+        ["aot", "sim", "start" | "restart"] => true,
+        ["serve", ..] => args.iter().any(|a| a == "--bg"),
+        _ => false,
+    }
+}
+
 fn env_flag_disabled(val: &str) -> bool {
     matches!(
         val.trim().to_ascii_lowercase().as_str(),
@@ -757,7 +784,19 @@ pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32
     for kv in collect_forwarded_env(host_gpu_sock.as_deref()) {
         cmd.arg(kv);
     }
-    cmd.arg("/usr/local/bin/x86sim");
+    if command_spawns_background_daemon(args) {
+        // Ignore SIGHUP across fork/exec and hold the WSL2 session briefly after `x86sim start`
+        // returns 0 so an external `setsid(1)` child (including inside published AppImages) cannot
+        // be terminated by WSL2 PTY teardown before completing `setsid(2)`.
+        cmd.args([
+            "/bin/sh",
+            "-c",
+            r#"trap '' HUP; /usr/local/bin/x86sim "$@"; rc=$?; [ "$rc" -eq 0 ] && sleep 0.25; exit "$rc""#,
+            "_",
+        ]);
+    } else {
+        cmd.arg("/usr/local/bin/x86sim");
+    }
     for a in args {
         cmd.arg(win_to_guest_path(a));
     }
@@ -841,5 +880,17 @@ mod tests {
         assert!(PROBE_LIVE_HOST_GPU_BRIDGE_SH.contains("test -S \"$1\""));
         assert!(PROBE_LIVE_HOST_GPU_BRIDGE_SH.contains("/proc/$pid/cmdline"));
         assert!(PROBE_READY_HOST_GPU_BRIDGE_SH.contains("test -s \"$2\""));
+    }
+
+    #[test]
+    fn background_daemon_subcommands_are_detected_for_wsl2_sighup_guard() {
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        assert!(command_spawns_background_daemon(&s(&["start", "ci-dev", "--wait", "120"])));
+        assert!(command_spawns_background_daemon(&s(&["--phone", "ci-dev", "restart"])));
+        assert!(command_spawns_background_daemon(&s(&["aot", "sim", "start"])));
+        assert!(command_spawns_background_daemon(&s(&["serve", "--bg"])));
+        assert!(!command_spawns_background_daemon(&s(&["serve"])));
+        assert!(!command_spawns_background_daemon(&s(&["stop", "ci-dev"])));
+        assert!(!command_spawns_background_daemon(&s(&["--phone", "ci-dev", "wait", "home", "600"])));
     }
 }

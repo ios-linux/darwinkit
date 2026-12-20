@@ -924,9 +924,8 @@ pub fn start_as(inst: &Instance, others: &[Status], wait_s: u64, who: &crate::qu
 fn start_one(inst: &Instance, others: &[Status], mtlvk_wait: Option<&Path>) -> Result<u32> {
     let s = load_settings(&inst.dir);
     let log = std::fs::File::create(boot_log(inst))?;
-    let mut cmd = Command::new("setsid");
-    cmd.arg(crate::aot::bin())
-        .args(["ctl", "boot"])
+    let mut cmd = Command::new(crate::aot::bin());
+    cmd.args(["ctl", "boot"])
         .current_dir(repo_root())
         .env("A64_KEEP", "1")
         .env("X86SIM_METAL", &s.metal)
@@ -962,12 +961,10 @@ fn start_one(inst: &Instance, others: &[Status], mtlvk_wait: Option<&Path>) -> R
             cmd.env("A64_MTLVK_WAIT", std::fs::canonicalize(w).unwrap_or_else(|_| w.to_path_buf()));
         }
     }
-    let mut child = cmd.spawn().context("starting x86sim ctl boot")?;
-    let pid = child.id();
-    // #634: reap the started boot child so a long-lived caller (hub/launcher) never leaves a zombie behind
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+    // Double-fork + setsid() before returning so a short-lived CLI caller (especially under WSL2
+    // PTY teardown) never delivers SIGHUP before detachment completes, and no reaper thread/zombie
+    // is left behind (#634).
+    let pid = crate::boot::proc::spawn_detached(&mut cmd, true, false).context("starting x86sim ctl boot")?;
     tracing::debug!(device = %inst.name, pid, log = %boot_log(inst).display(), "boot started");
     Ok(pid)
 }
