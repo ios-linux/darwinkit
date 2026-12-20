@@ -325,6 +325,26 @@ struct RemediationWaveTests {
             "--timestamp-url", "http://timestamp.apple.com/ts01",
             "/tmp/work/App.dmg",
         ])
+
+        // Paths containing `:` (such as Windows drive-letter paths `C:\...`) must be
+        // scoped with `@main:` so rcodesign's `splitn(2, ':')` does not treat `C` as scope.
+        let colonArgs = SignCommand.buildExternalRCodesignArguments(
+            targetURL: target,
+            workingDir: work,
+            p12Path: nil,
+            p12Password: nil,
+            certPath: nil,
+            keyPath: nil,
+            entitlementsPath: "dir:with:colon/ent.plist",
+            hardenedRuntime: false,
+            timestamp: false,
+            timestampURL: nil
+        )
+        #expect(colonArgs == [
+            "sign",
+            "--entitlements-xml-file", "@main:/tmp/work/dir:with:colon/ent.plist",
+            "/tmp/work/App.dmg",
+        ])
     }
 
     @Test func signCommandResolvesBundleExecutableForVerification() throws {

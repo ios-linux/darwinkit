@@ -69,7 +69,7 @@ public actor RCodesignSigner: Signer {
         let rcodesign = try Self.findRCodesign()
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: rcodesign)
-        proc.arguments = ["extract", "--data", "entitlements", executable.path]
+        proc.arguments = ["extract", "--data", "entitlements", Self.hostPath(executable)]
         let outPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = FileHandle.nullDevice
@@ -83,6 +83,14 @@ public actor RCodesignSigner: Signer {
     }
 
     #if !canImport(RCodesign)
+    private static func hostPath(_ url: URL) -> String {
+        #if os(Windows)
+        return url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
+        #else
+        return url.path
+        #endif
+    }
+
     private static func findRCodesign() throws -> String {
         let env = ProcessInfo.processInfo.environment
         let fm = FileManager.default
@@ -133,16 +141,20 @@ public actor RCodesignSigner: Signer {
             combined.append(Data("\n".utf8))
             combined.append(privateKey.data)
             try combined.write(to: pemFile)
-            args.append(contentsOf: ["--pem-file", pemFile.path])
+            args.append(contentsOf: ["--pem-file", Self.hostPath(pemFile)])
         }
 
         for (idx, entry) in entitlements.sorted(by: { $0.key < $1.key }).enumerated() {
             let entFile = tmpDir.appendingPathComponent("entitlements-\(idx).plist")
             try entry.value.write(to: entFile)
-            let argVal = entry.key.isEmpty ? entFile.path : "\(entry.key):\(entFile.path)"
-            args.append(contentsOf: ["--entitlements-xml-path", argVal])
+            // rcodesign splits `--entitlements-xml-file` on the first `:` as `<scope>:<path>`.
+            // Always provide an explicit scope (`@main` for the main bundle) so Windows drive
+            // paths (`C:\...`) are never misparsed as scope `"C"` with path `"\..."`.
+            let scope = entry.key.isEmpty ? "@main" : entry.key
+            let argVal = "\(scope):\(Self.hostPath(entFile))"
+            args.append(contentsOf: ["--entitlements-xml-file", argVal])
         }
-        args.append(app.path)
+        args.append(Self.hostPath(app))
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: rcodesign)

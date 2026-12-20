@@ -73,12 +73,14 @@ def _rmtree_safe(p: Path) -> None:
 
 def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
     if os.name == "nt":
-        root_norm = os.path.normcase(os.path.normpath(_win_long_path(root.resolve())))
-        cand_norm = os.path.normcase(os.path.normpath(_win_long_path(candidate)))
+        root_res = root.resolve()
+        cand_res = candidate.resolve()
+        root_norm = os.path.normcase(os.path.normpath(_win_long_path(root_res)))
+        cand_norm = os.path.normcase(os.path.normpath(_win_long_path(cand_res)))
         prefix = root_norm if root_norm.endswith("\\") else root_norm + "\\"
         if cand_norm != root_norm and not cand_norm.startswith(prefix):
             raise RuntimeError(f"Unsafe path escaping extraction root ({label}): {candidate}")
-        return Path(os.path.normpath(os.path.abspath(str(candidate))))
+        return Path(os.path.normpath(os.path.abspath(str(cand_res))))
     root_res = root.resolve()
     cand_res = candidate.resolve()
     if cand_res != root_res and not cand_res.is_relative_to(root_res):
@@ -159,7 +161,7 @@ def overlay_darwin_targets_from_tar(darwin_tar: Path, dest_kn: Path, targets: li
                     break
             if matched_target is None:
                 continue
-            dst = dest_kn / rel
+            dst = dest_root / rel
             _ensure_within(dest_root, dst, member.name)
             dst_lp = _win_long_path(dst)
             parent_lp = _win_long_path(dst.parent)

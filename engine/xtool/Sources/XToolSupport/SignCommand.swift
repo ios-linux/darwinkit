@@ -513,7 +513,11 @@ struct SignCommand: AsyncParsableCommand {
             args += ["--pem-file", hostPath(resolvePath(keyPath, relativeTo: workingDir))]
         }
         if let entitlementsPath, !entitlementsPath.isEmpty {
-            args += ["--entitlements-xml-file", hostPath(resolvePath(entitlementsPath, relativeTo: workingDir))]
+            let entHost = hostPath(resolvePath(entitlementsPath, relativeTo: workingDir))
+            // rcodesign splits `--entitlements-xml-file` on the first `:` as `<scope>:<path>`.
+            // Prefix `@main:` when the path contains `:` (e.g. Windows `C:\...` drive paths).
+            let scopedEnt = entHost.contains(":") ? "@main:\(entHost)" : entHost
+            args += ["--entitlements-xml-file", scopedEnt]
         }
         if hardenedRuntime {
             args += ["--code-signature-flags", "runtime"]

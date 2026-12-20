@@ -150,7 +150,8 @@ def sign_with_rcodesign(
         if hardened_runtime:
             cmd.extend(["--code-signature-flags", "runtime"])
         if entitlements and entitlements.is_file():
-            cmd.extend(["--entitlements-xml-path", str(entitlements)])
+            ent_str = str(entitlements)
+            cmd.extend(["--entitlements-xml-file", f"@main:{ent_str}" if ":" in ent_str else ent_str])
         with tempfile.TemporaryDirectory(prefix="p12pw.") as pw_dir:
             if pw:
                 lock_owner_only(pw_dir)
@@ -165,7 +166,8 @@ def sign_with_rcodesign(
         sys.exit(f"package-macos-bundle: unsupported --sign-mode {sign_mode!r}")
 
     if entitlements and entitlements.is_file():
-        cmd.extend(["--entitlements-xml-path", str(entitlements)])
+        ent_str = str(entitlements)
+        cmd.extend(["--entitlements-xml-file", f"@main:{ent_str}" if ":" in ent_str else ent_str])
 
     cmd.append(str(target))
     run(cmd, env=env)
