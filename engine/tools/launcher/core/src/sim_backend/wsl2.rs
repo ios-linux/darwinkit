@@ -779,8 +779,9 @@ pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32
     if let Some(cd) = guest_cwd {
         cmd.args(["--cd", cd]);
     }
-    cmd.arg("--");
-    cmd.arg("env");
+    // Use `-e` (direct exec, bypassing the guest login shell) so `$rc`/`$@` in the SIGHUP guard
+    // and any user arguments containing spaces/`$`/quotes are passed verbatim to `/usr/bin/env`.
+    cmd.args(["-e", "/usr/bin/env"]);
     for kv in collect_forwarded_env(host_gpu_sock.as_deref()) {
         cmd.arg(kv);
     }
