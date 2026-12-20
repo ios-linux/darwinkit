@@ -11,7 +11,7 @@ Replace the repository name in every `uses:` line:
 
 ```diff
 -      - uses: ios-linux/ios-on-linux/actions/setup-toolchain@main
-+      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.1.10
++      - uses: ios-linux/darwinkit/actions/setup-toolchain@v1.1.11
 ```
 
 The same swap works for `actions/setup-apple-sdk`, `actions/package-macos`, `actions/notarize-macos` and the reusable
@@ -26,8 +26,8 @@ grep -rl 'ios-linux/ios-on-linux/' .github | xargs sed -i 's#ios-linux/ios-on-li
 
 | | ios-on-linux | darwinkit |
 |---|---|---|
-| Release | `xtool-280c93a8c` + `v0.11.0-wave-l.3` (two AppImages) | `v1.1.10`: dual-OS (`darwinkit-1.1.10-x86_64.AppImage`, `darwinkit-1.1.10-windows-x86_64.zip`, `darwinkit-simrootfs-1.1.10-x86_64.tar.zst`) |
-| SHA-256 | two pins | Linux AppImage `411d1b8a500c3e179f664b33de621e8acda998af7677a7888522d98b2bdaadd9` · Windows zip `8bce54efbeb3252099b6492f246e84b8c9d6a2b46f6e6dd6f0b9c4f2e362f0a7` · simrootfs `fb964ff66303bf77f0f8a002f0a1e26e78d851aef4cb7dff26772c1eb70d9fcf` |
+| Release | `xtool-280c93a8c` + `v0.11.0-wave-l.3` (two AppImages) | `v1.1.11`: dual-OS (`darwinkit-1.1.11-x86_64.AppImage`, `darwinkit-1.1.11-windows-x86_64.zip`, `darwinkit-simrootfs-1.1.11-x86_64.tar.zst`) |
+| SHA-256 | two pins | Linux AppImage `8f567f1a1cb1c9b429afffe4c803ecf475f456141818cd4a4169be87ee219874` · Windows zip `5e7b6ffb69ab5177e8142be3dced13f1c00c312ac7da4e78368a2d10da2a8214` · simrootfs `e4cab1f7f6a67494976dfa69bc93fcd9d6b9c90f56ba37c56061781d7c823f63` |
 | `install_xtool: 'true'` | downloads `xtool-x86_64.AppImage`, puts its `usr/lib` on `LD_LIBRARY_PATH`, wraps `git`/`curl` | an `xtool` shim that runs `AppRun xtool` from the darwinkit AppImage; `LD_LIBRARY_PATH` untouched |
 | `install_x86sim: 'true'` | downloads the x86sim AppImage | the same darwinkit AppImage (extracted once for both) |
 | Bug reports | `ios-linux/ios-on-linux/issues` | `ios-linux/darwinkit/issues` |
