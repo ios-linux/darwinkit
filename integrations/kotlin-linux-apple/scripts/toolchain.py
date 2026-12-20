@@ -111,11 +111,12 @@ def main() -> None:
                     ("DARWINKIT_APPLE_TOOLCHAIN_DEST", str(dest)),
                 ]
             if name == "ld" and ld64_override and Path(ld64_override).is_file():
-                src = Path(ld64_override).resolve()
+                # Preserve symlink basename for LLVM multicall binaries (e.g. ld64.lld -> lld).
+                src = Path(os.path.abspath(ld64_override))
             else:
                 src = _find_exe(llvm_bin, llvm_name)
                 if src is None and name == "libtool" and pkgtools and Path(pkgtools).is_file():
-                    src = Path(pkgtools).resolve()
+                    src = Path(os.path.abspath(pkgtools))
                     extra_args = ["libtool"]
                 elif src is None and name == "dsymutil":
                     # Check llvm-dsymutil, PATH, and Swift for Windows toolchain before noop fallback.
@@ -123,7 +124,7 @@ def main() -> None:
                     if src is None:
                         w = shutil.which("dsymutil") or shutil.which("llvm-dsymutil")
                         if w:
-                            src = Path(w).resolve()
+                            src = Path(os.path.abspath(w))
                     if src is None:
                         local_app = os.environ.get("LOCALAPPDATA", "")
                         if local_app:
@@ -131,7 +132,7 @@ def main() -> None:
                             if swift_tc.is_dir():
                                 for cand in sorted(swift_tc.glob("*/usr/bin/dsymutil.exe"), reverse=True):
                                     if cand.is_file():
-                                        src = cand.resolve()
+                                        src = Path(os.path.abspath(cand))
                                         break
                     if src is None:
                         # Write a clean PE64 noop shim when dsymutil is not installed alongside LLVM.
@@ -140,7 +141,7 @@ def main() -> None:
                 elif src is None:
                     w = shutil.which(llvm_name)
                     if w:
-                        src = Path(w).resolve()
+                        src = Path(os.path.abspath(w))
             if src is None or not src.is_file():
                 sys.exit(f"Missing required LLVM/Darwin tool '{llvm_name}' in {llvm_bin}")
             _write_win_shim(
@@ -163,7 +164,8 @@ def main() -> None:
 
         for name, llvm_name in specs:
             if name == "ld" and ld64_override and Path(ld64_override).is_file():
-                src = Path(ld64_override).resolve()
+                # Preserve symlink basename for LLVM multicall binaries (e.g. ld64.lld -> lld).
+                src = Path(os.path.abspath(ld64_override))
             else:
                 src = llvm_bin / llvm_name
                 if not (src.is_file() and os.access(src, os.X_OK)):
@@ -175,7 +177,7 @@ def main() -> None:
                             break
                         w = shutil.which(cand)
                         if w:
-                            src = Path(w).resolve()
+                            src = Path(os.path.abspath(w))
                             break
             if not src.is_file() or not os.access(src, os.X_OK):
                 sys.exit(f"Missing executable tool: {src}")

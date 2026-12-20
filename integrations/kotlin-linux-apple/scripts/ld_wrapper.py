@@ -554,10 +554,20 @@ def main(argv: list[str] | None = None) -> int:
     toolchain_dest = Path(dest_str) if dest_str else Path(__file__).resolve().parent.parent
 
     final_args, temp_files = transform_linker_args(user_args, apple_usr, toolchain_dest)
+    argv0 = real_ld
+    if os.name != "nt":
+        real_name = Path(real_ld).name.lower()
+        # Defense-in-depth for LLVM multicall binaries (e.g. lld / lld-18 / llvm):
+        # ensure argv[0] selects the Mach-O ld64.lld driver flavor.
+        if real_name in ("lld", "llvm") or real_name.startswith(("lld-", "llvm-")):
+            argv0 = str(Path(real_ld).with_name("ld64.lld"))
     if not temp_files and os.name != "nt":
-        os.execv(real_ld, [real_ld, *final_args])
+        os.execv(real_ld, [argv0, *final_args])
     try:
-        res = subprocess.run([real_ld, *final_args])
+        if os.name != "nt" and argv0 != real_ld:
+            res = subprocess.run([argv0, *final_args], executable=real_ld)
+        else:
+            res = subprocess.run([real_ld, *final_args])
         return res.returncode
     finally:
         for tf in temp_files:

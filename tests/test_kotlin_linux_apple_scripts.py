@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import struct
 import subprocess
@@ -278,6 +279,118 @@ class LdWrapperTests(unittest.TestCase):
             self.assertNotEqual(rsp_args[0], str(rsp))
             self.assertFalse(Path(rsp_args[0]).exists())
             self.assertIn(str(apple_usr / "lib" / "swift" / "iphonesimulator"), "\n".join(data["expanded"]))
+
+    @unittest.skipIf(os.name == "nt", "POSIX multicall symlink test")
+    def test_toolchain_py_preserves_multicall_ld64_lld_symlink_and_argv0(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dk-tc74-mc-") as td:
+            root = Path(td)
+            apple_usr, _, sim_sdk, _ = self._make_fake_xcode(root)
+            llvm_bin = root / "llvm" / "bin"
+            llvm_bin.mkdir(parents=True, exist_ok=True)
+            capture_json = root / "multicall.json"
+
+            # Simulate Ubuntu /usr/bin/ld64.lld-18 -> /usr/lib/llvm-18/bin/ld64.lld -> lld
+            # where multicall `lld` rejects argv[0] == ".../lld" and requires ld64.lld.
+            lld_bin = llvm_bin / "lld"
+            lld_bin.write_text(
+                f"#!{sys.executable}\n"
+                "import json, pathlib, sys\n"
+                "base = pathlib.Path(sys.argv[0]).name\n"
+                "if not base.startswith('ld64.lld'):\n"
+                "    sys.stderr.write(f'lld generic driver error: bad argv0={sys.argv[0]}\\n')\n"
+                "    raise SystemExit(1)\n"
+                f"pathlib.Path({str(capture_json)!r}).write_text(json.dumps({{'argv0': sys.argv[0], 'args': sys.argv[1:]}}))\n",
+                encoding="utf-8",
+            )
+            lld_bin.chmod(lld_bin.stat().st_mode | stat.S_IXUSR)
+            os.symlink("lld", llvm_bin / "ld64.lld")
+            ext_bin = root / "ext-bin"
+            ext_bin.mkdir()
+            ld64_override = ext_bin / "ld64.lld"
+            os.symlink(llvm_bin / "ld64.lld", ld64_override)
+
+            for tool in ("llvm-libtool-darwin", "llvm-strip", "dsymutil", "clang", "clang++"):
+                p = llvm_bin / tool
+                p.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+                p.chmod(p.stat().st_mode | stat.S_IXUSR)
+
+            dest = root / "out-tc"
+            env = {**os.environ, "LD64_LLD": str(ld64_override)}
+            subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "toolchain.py"), str(dest), str(root / "llvm"), str(apple_usr)],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            ld_script = (dest / "bin" / "ld").read_text(encoding="utf-8")
+            self.assertIn(str(ld64_override), ld_script)
+            self.assertNotIn(f"--real-ld {lld_bin}", ld_script)
+
+            rsp = root / "in.rsp"
+            rsp.write_text(
+                "-L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/iphonesimulator\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    str(dest / "bin" / "ld"),
+                    "-platform_version", "ios-simulator", "17.0", "26.5",
+                    "-syslibroot", str(sim_sdk),
+                    f"@{rsp}",
+                ],
+                check=True,
+            )
+            data = json.loads(capture_json.read_text(encoding="utf-8"))
+            self.assertEqual(Path(data["argv0"]).name, "ld64.lld")
+            self.assertIn(f"-L{sim_sdk / 'usr' / 'lib' / 'swift'}", data["args"])
+
+            # Defense-in-depth: even if --real-ld points directly at multicall `lld`,
+            # ld_wrapper.py passes argv[0] = .../ld64.lld with executable=real_ld.
+            from unittest import mock
+
+            captured_call: dict[str, object] = {}
+
+            def _fake_run(cmd, **kwargs):
+                captured_call["cmd"] = list(cmd)
+                captured_call["executable"] = kwargs.get("executable")
+                return subprocess.CompletedProcess(cmd, 0)
+
+            with mock.patch.object(ld_wrapper.subprocess, "run", side_effect=_fake_run):
+                rc = ld_wrapper.main([
+                    "--real-ld", str(lld_bin),
+                    "--apple-usr", str(apple_usr),
+                    "--toolchain-dest", str(dest),
+                    "--",
+                    "-platform_version", "ios-simulator", "17.0", "26.5",
+                    "-syslibroot", str(sim_sdk),
+                    f"@{rsp}",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(captured_call["executable"], str(lld_bin))
+            cmd_list = captured_call["cmd"]
+            assert isinstance(cmd_list, list)
+            self.assertEqual(Path(cmd_list[0]).name, "ld64.lld")
+            self.assertIn(f"-L{sim_sdk / 'usr' / 'lib' / 'swift'}", cmd_list)
+
+            # Live ELF multicall verification when system `lld` binary is installed:
+            real_lld = next((p for p in ("/usr/lib/llvm-18/bin/lld", shutil.which("lld")) if p and Path(p).is_file()), None)
+            if real_lld:
+                live = subprocess.run(
+                    [
+                        sys.executable,
+                        str(SCRIPTS_DIR / "ld_wrapper.py"),
+                        "--real-ld", real_lld,
+                        "--apple-usr", str(apple_usr),
+                        "--toolchain-dest", str(dest),
+                        "--",
+                        "--version",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(live.returncode, 0, msg=live.stderr)
+                self.assertIn("LLD", live.stdout)
 
 
 if __name__ == "__main__":

@@ -37,14 +37,22 @@ from pathlib import Path
 
 def run(cmd: list[str], cwd: Path | None = None, env: dict[str, str] | None = None, capture: bool = False) -> subprocess.CompletedProcess:
     print(f"+ {' '.join(str(c) for c in cmd)}", flush=True)
-    return subprocess.run(
-        [str(c) for c in cmd],
-        cwd=str(cwd) if cwd else None,
-        env=env,
-        text=True,
-        capture_output=capture,
-        check=True,
-    )
+    try:
+        return subprocess.run(
+            [str(c) for c in cmd],
+            cwd=str(cwd) if cwd else None,
+            env=env,
+            text=True,
+            capture_output=capture,
+            check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        if capture:
+            if exc.stdout:
+                print(exc.stdout, file=sys.stderr, flush=True)
+            if exc.stderr:
+                print(exc.stderr, file=sys.stderr, flush=True)
+        raise
 
 
 def write_text(path: Path, text: str) -> None:
