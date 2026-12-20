@@ -131,6 +131,7 @@ public struct Planner: Sendable {
         )
         var resources: [Plan.Resource] = []
         var visited: Set<String> = []
+        var hasExplicitEntitlementsSection = false
         var targets = library.targets.map { (graph.root, $0) }
         while let (targetPackage, targetName) = targets.popLast() {
             guard let target = targetPackage.targets?.first(where: { $0.name == targetName }) else {
@@ -141,6 +142,9 @@ public struct Planner: Sendable {
             // linked into the iOS app. Skip them to avoid resolving their
             // host-only dependencies (e.g. SwiftSyntaxMacros).
             if target.type == "macro" { continue }
+            if targetPackage.name == graph.root.name && target.hasExplicitEntitlementsSection {
+                hasExplicitEntitlementsSection = true
+            }
             if target.moduleType == "BinaryTarget" {
                 resources.append(.binaryTarget(name: targetName))
             }
@@ -220,7 +224,8 @@ public struct Planner: Sendable {
             infoPlist: infoPlist,
             resources: resources,
             iconPath: iconPath,
-            entitlementsPath: entitlementsPath
+            entitlementsPath: entitlementsPath,
+            hasExplicitEntitlementsSection: hasExplicitEntitlementsSection
         )
     }
 
@@ -462,6 +467,7 @@ public struct Plan: Sendable {
         public var resources: [Resource]
         public var iconPath: String?
         public var entitlementsPath: String?
+        public var hasExplicitEntitlementsSection: Bool = false
 
         public var targetName: String {
             "\(self.product)-\(self.type.targetSuffix)"
@@ -508,7 +514,7 @@ private struct PackageDependency: Decodable {
     let dependencies: [PackageDependency]
 }
 
-private struct PackageDump: Decodable {
+internal struct PackageDump: Decodable {
     enum ProductType: Decodable {
         case executable
         case dynamicLibrary
@@ -559,6 +565,89 @@ private struct PackageDump: Decodable {
         let productDependencies: [String]?
         let targetDependencies: [String]?
         let resources: [Resource]?
+        let settings: [TargetSetting]?
+
+        var hasExplicitEntitlementsSection: Bool {
+            settings?.contains(where: \.mentionsEntitlementsSection) ?? false
+        }
+    }
+
+    struct TargetSetting: Decodable {
+        let mentionsEntitlementsSection: Bool
+
+        init(from decoder: Decoder) throws {
+            let value = try JSONFragment(from: decoder)
+            guard case .object(let dict) = value,
+                  case .string(let tool) = dict["tool"],
+                  tool == "linker" || tool == "swift",
+                  case .object(let kind) = dict["kind"],
+                  let unsafeFlagsNode = kind["unsafeFlags"] else {
+                self.mentionsEntitlementsSection = false
+                return
+            }
+            let rawFlags: [JSONFragment]
+            switch unsafeFlagsNode {
+            case .array(let arr):
+                rawFlags = arr
+            case .object(let obj):
+                if case .array(let arr) = obj["_0"] {
+                    rawFlags = arr
+                } else {
+                    self.mentionsEntitlementsSection = false
+                    return
+                }
+            default:
+                self.mentionsEntitlementsSection = false
+                return
+            }
+            let flags: [String] = rawFlags.compactMap {
+                if case .string(let s) = $0 { return s }
+                return nil
+            }
+            self.mentionsEntitlementsSection = Self.unsafeFlagsEmbedEntitlementsSection(flags)
+        }
+
+        static func unsafeFlagsEmbedEntitlementsSection(_ flags: [String]) -> Bool {
+            for flag in flags {
+                if flag.contains("-sectcreate") && flag.contains("__entitlements") {
+                    return true
+                }
+            }
+            let normalized = flags.filter { $0 != "-Xlinker" }
+            for i in 0 ..< normalized.count where normalized[i] == "-sectcreate" {
+                if i + 2 < normalized.count,
+                   normalized[i + 1] == "__TEXT",
+                   normalized[i + 2] == "__entitlements" {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    private enum JSONFragment: Decodable {
+        case string(String)
+        case array([JSONFragment])
+        case object([String: JSONFragment])
+        case other
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.singleValueContainer() {
+                if let s = try? container.decode(String.self) {
+                    self = .string(s)
+                    return
+                }
+                if let a = try? container.decode([JSONFragment].self) {
+                    self = .array(a)
+                    return
+                }
+                if let d = try? container.decode([String: JSONFragment].self) {
+                    self = .object(d)
+                    return
+                }
+            }
+            self = .other
+        }
     }
 
     struct Resource: Decodable {

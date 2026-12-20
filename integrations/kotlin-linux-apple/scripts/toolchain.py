@@ -27,12 +27,22 @@ def _find_shim_exe() -> Path:
     raise FileNotFoundError("darwinkit-shim.exe not found (set DARWINKIT_SHIM_EXE or add to PATH)")
 
 
-def _write_win_shim(dest_bin: Path, name: str, target: Path, shim_src: Path, mode: str = "passthrough", extra_args=None) -> None:
+def _write_win_shim(
+    dest_bin: Path,
+    name: str,
+    target: Path,
+    shim_src: Path,
+    mode: str = "passthrough",
+    extra_args=None,
+    extra_envs=None,
+) -> None:
     exe_dst = dest_bin / f"{name}.exe"
     shim_dst = dest_bin / f"{name}.shim"
     lines = [f"mode={mode}", f"target={target}"]
     for a in extra_args or []:
         lines.append(f"arg={a}")
+    for k, v in extra_envs or []:
+        lines.append(f"env={k}={v}")
     shim_dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
     shutil.copy2(shim_src, exe_dst)
 
@@ -92,7 +102,14 @@ def main() -> None:
         for name, llvm_name in specs:
             src = None
             extra_args = []
+            extra_envs = []
             mode = "passthrough"
+            if name == "ld":
+                mode = "ld64_lld"
+                extra_envs = [
+                    ("DARWINKIT_APPLE_TOOLCHAIN_USR", str(apple_usr)),
+                    ("DARWINKIT_APPLE_TOOLCHAIN_DEST", str(dest)),
+                ]
             if name == "ld" and ld64_override and Path(ld64_override).is_file():
                 src = Path(ld64_override).resolve()
             else:
@@ -126,8 +143,24 @@ def main() -> None:
                         src = Path(w).resolve()
             if src is None or not src.is_file():
                 sys.exit(f"Missing required LLVM/Darwin tool '{llvm_name}' in {llvm_bin}")
-            _write_win_shim(dest_bin, name, src, shim_src, mode=mode, extra_args=extra_args)
+            _write_win_shim(
+                dest_bin,
+                name,
+                src,
+                shim_src,
+                mode=mode,
+                extra_args=extra_args,
+                extra_envs=extra_envs,
+            )
     else:
+        ld_wrapper_src = Path(__file__).resolve().with_name("ld_wrapper.py")
+        if not ld_wrapper_src.is_file():
+            sys.exit(f"Missing ld wrapper script: {ld_wrapper_src}")
+        ld_wrapper_dst = dest_bin / "_ld_wrapper.py"
+        shutil.copy2(ld_wrapper_src, ld_wrapper_dst)
+        ld_wrapper_dst.chmod(ld_wrapper_dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        py_exe = sys.executable or shutil.which("python3") or "/usr/bin/python3"
+
         for name, llvm_name in specs:
             if name == "ld" and ld64_override and Path(ld64_override).is_file():
                 src = Path(ld64_override).resolve()
@@ -147,7 +180,18 @@ def main() -> None:
             if not src.is_file() or not os.access(src, os.X_OK):
                 sys.exit(f"Missing executable tool: {src}")
             dst = dest_bin / name
-            if name in ("ld", "libtool", "strip"):
+            if name == "ld":
+                dst.write_text(
+                    "#!/usr/bin/env bash\n"
+                    f"exec {shlex.quote(py_exe)} \"$(dirname \"$0\")/_ld_wrapper.py\" "
+                    f"--real-ld {shlex.quote(str(src))} "
+                    f"--apple-usr {shlex.quote(str(apple_usr))} "
+                    f"--toolchain-dest {shlex.quote(str(dest))} "
+                    "-- \"$@\"\n",
+                    encoding="utf-8",
+                )
+                dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            elif name in ("libtool", "strip"):
                 dst.write_text(f"#!/usr/bin/env bash\nexec {shlex.quote(str(src))} \"$@\"\n", encoding="utf-8")
                 dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             else:

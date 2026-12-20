@@ -103,19 +103,29 @@ struct PackOperation {
         )
         let bundle = try await packer.pack()
 
-        let productsWithEntitlements = plan
-            .allProducts
-            .compactMap { p in p.entitlementsPath.map { (p, $0) } }
-        if !productsWithEntitlements.isEmpty {
-            let mapping = try await withThrowingTaskGroup(of: (URL, Data).self) { group in
-                for (product, path) in productsWithEntitlements {
-                    group.addTask {
-                        let entitlements = try await Data(reading: URL(fileURLWithPath: path))
-                        return (product.directory(inApp: bundle), entitlements)
-                    }
-                }
-                return try await group.reduce(into: [:]) { $0[$1.0] = $1.1 }
+        let isSimulator = Packer.isSimulator(triple: buildSettings.triple)
+        var mapping: [URL: Data] = [:]
+        for product in plan.allProducts {
+            let productDir = product.directory(inApp: bundle)
+            let entitlementsURL = product.entitlementsPath.map { URL(fileURLWithPath: $0) }
+            if isSimulator,
+               entitlementsURL == nil,
+               product.hasExplicitEntitlementsSection,
+               let embedded = BundleAssembler.extractMachOEntitlementsSection(
+                   from: productDir.appendingPathComponent(product.product)
+               ) {
+                mapping[productDir] = embedded
+                continue
             }
+            if let entitlements = try BundleAssembler.resolveEntitlementsData(
+                entitlementsURL: entitlementsURL,
+                isSimulator: isSimulator,
+                bundleID: product.bundleID
+            ) {
+                mapping[productDir] = entitlements
+            }
+        }
+        if isSimulator || !mapping.isEmpty {
             d.out.print("Applying entitlements...")
             try await d.signer.sign(
                 app: bundle,

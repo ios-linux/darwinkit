@@ -780,9 +780,210 @@ import Yams
         entitlementsURL: nil,
         overrides: nil,
         simulatorOverrides: simOnly,
-        isSimulator: false
+        isSimulator: false,
+        bundleID: "com.passvault.ios.debug"
     )
     #expect(devNil == nil)
+}
+
+@Test func defaultSimulatorEntitlementsSynthesizedWhenOmittedAndEmbeddedInLinkerFlags() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("xtool-sim-ent-\(UUID().uuidString)", isDirectory: true)
+    try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    // Simulator build without any explicit entitlements plist gets default application-identifier & keychain-access-groups.
+    let defaultData = try #require(try BundleAssembler.resolveEntitlementsData(
+        entitlementsURL: nil,
+        overrides: nil,
+        simulatorOverrides: nil,
+        isSimulator: true,
+        bundleID: "com.example.KeychainApp"
+    ))
+    let defaultDict = try #require(
+        try PropertyListSerialization.propertyList(from: defaultData, format: nil) as? [String: Any]
+    )
+    let expectedGroup = "\(BundleAssembler.defaultSimulatorTeamPrefix).com.example.KeychainApp"
+    #expect(defaultDict["application-identifier"] as? String == expectedGroup)
+    #expect(defaultDict["keychain-access-groups"] as? [String] == [expectedGroup])
+
+    // Simulator build with custom plist using $(AppIdentifierPrefix) expands cleanly and preserves custom keys.
+    let customPlist: [String: Any] = [
+        "com.apple.developer.associated-domains": ["applinks:example.com"],
+        "keychain-access-groups": ["$(AppIdentifierPrefix)$(CFBundleIdentifier)"],
+    ]
+    let customURL = tmp.appendingPathComponent("Custom.entitlements")
+    try PropertyListSerialization.data(fromPropertyList: customPlist, format: .xml, options: 0).write(to: customURL)
+    let mergedData = try #require(try BundleAssembler.resolveEntitlementsData(
+        entitlementsURL: customURL,
+        overrides: nil,
+        simulatorOverrides: nil,
+        isSimulator: true,
+        bundleID: "com.example.KeychainApp"
+    ))
+    let mergedDict = try #require(
+        try PropertyListSerialization.propertyList(from: mergedData, format: nil) as? [String: Any]
+    )
+    #expect(mergedDict["application-identifier"] as? String == expectedGroup)
+    #expect(mergedDict["keychain-access-groups"] as? [String] == [expectedGroup])
+    #expect(mergedDict["com.apple.developer.associated-domains"] as? [String] == ["applinks:example.com"])
+
+    // Custom plist with explicit TEAM.$(CFBundleIdentifier) preserves TEAM for $(AppIdentifierPrefix).
+    let teamPlist: [String: Any] = [
+        "application-identifier": "ABCDE12345.$(CFBundleIdentifier)",
+        "keychain-access-groups": ["$(AppIdentifierPrefix)$(CFBundleIdentifier)"],
+    ]
+    let teamURL = tmp.appendingPathComponent("Team.entitlements")
+    try PropertyListSerialization.data(fromPropertyList: teamPlist, format: .xml, options: 0).write(to: teamURL)
+    let teamData = try #require(try BundleAssembler.resolveEntitlementsData(
+        entitlementsURL: teamURL,
+        overrides: nil,
+        simulatorOverrides: nil,
+        isSimulator: true,
+        bundleID: "com.example.KeychainApp"
+    ))
+    let teamDict = try #require(
+        try PropertyListSerialization.propertyList(from: teamData, format: nil) as? [String: Any]
+    )
+    #expect(teamDict["application-identifier"] as? String == "ABCDE12345.com.example.KeychainApp")
+    #expect(teamDict["keychain-access-groups"] as? [String] == ["ABCDE12345.com.example.KeychainApp"])
+
+    // OriginalHostCompiler emits -sectcreate __TEXT __entitlements unless user already passed one.
+    let entFile = tmp.appendingPathComponent("simulator.entitlements")
+    try defaultData.write(to: entFile)
+    let simDest = try AppleBuildDestination.resolve(triple: "arm64-apple-ios-simulator", minimumOS: "17.0")
+    let req = OriginalHostCompiler.Request(
+        moduleName: "KeychainApp",
+        executableName: "KeychainApp",
+        destination: simDest,
+        configuration: .debug,
+        swiftSources: [tmp.appendingPathComponent("App.swift")],
+        entitlementsSectionURL: entFile,
+        outputExecutableURL: tmp.appendingPathComponent("KeychainApp")
+    )
+    let swiftArgs = OriginalHostCompiler.buildSwiftcArguments(for: req, sdkRoot: "/sdk", objcObjects: [])
+    #expect(swiftArgs.contains("-sectcreate"))
+    #expect(swiftArgs.contains("__entitlements"))
+    #expect(swiftArgs.contains(entFile.standardizedFileURL.path))
+
+    let clangArgs = OriginalHostCompiler.buildClangLinkArguments(for: req, sdkRoot: "/sdk", objcObjects: [])
+    #expect(clangArgs.contains("-sectcreate"))
+    #expect(clangArgs.contains("__entitlements"))
+    #expect(clangArgs.contains(entFile.standardizedFileURL.path))
+
+    // Explicit user -sectcreate __TEXT __entitlements is not duplicated.
+    let explicitReq = OriginalHostCompiler.Request(
+        moduleName: "KeychainApp",
+        executableName: "KeychainApp",
+        destination: simDest,
+        configuration: .debug,
+        swiftSources: [tmp.appendingPathComponent("App.swift")],
+        extraLinkerFlags: ["-sectcreate", "__TEXT", "__entitlements", "/custom/ent.plist"],
+        entitlementsSectionURL: entFile,
+        outputExecutableURL: tmp.appendingPathComponent("KeychainApp")
+    )
+    let explicitArgs = OriginalHostCompiler.buildSwiftcArguments(for: explicitReq, sdkRoot: "/sdk", objcObjects: [])
+    #expect(explicitArgs.filter { $0 == "__entitlements" }.count == 1)
+    #expect(!explicitArgs.contains(entFile.standardizedFileURL.path))
+
+    // Mach-O __TEXT,__entitlements section extractor parses valid thin 64-bit Mach-O and rejects malformed data.
+    func appendLE32(_ d: inout Data, _ v: UInt32) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { d.append(contentsOf: $0) }
+    }
+    func appendLE64(_ d: inout Data, _ v: UInt64) {
+        var le = v.littleEndian
+        withUnsafeBytes(of: &le) { d.append(contentsOf: $0) }
+    }
+    func appendFixed16(_ d: inout Data, _ s: String) {
+        var bytes = Array(s.utf8.prefix(16))
+        while bytes.count < 16 { bytes.append(0) }
+        d.append(contentsOf: bytes)
+    }
+    let payload = Data("<plist><dict/></plist>".utf8)
+    let cmdSize: UInt32 = 72 + 80
+    let payloadOff: UInt32 = 32 + cmdSize
+    var macho = Data()
+    appendLE32(&macho, 0xFEED_FACF) // MH_MAGIC_64
+    appendLE32(&macho, 0x0100_000C) // CPU_TYPE_ARM64
+    appendLE32(&macho, 0)           // cpusubtype
+    appendLE32(&macho, 2)           // MH_EXECUTE
+    appendLE32(&macho, 1)           // ncmds
+    appendLE32(&macho, cmdSize)     // sizeofcmds
+    appendLE32(&macho, 0)           // flags
+    appendLE32(&macho, 0)           // reserved
+    // LC_SEGMENT_64 (__TEXT, 1 section)
+    appendLE32(&macho, 0x19)
+    appendLE32(&macho, cmdSize)
+    appendFixed16(&macho, "__TEXT")
+    appendLE64(&macho, 0x1_0000_0000) // vmaddr
+    appendLE64(&macho, 0x4000)        // vmsize
+    appendLE64(&macho, 0)             // fileoff
+    appendLE64(&macho, UInt64(payloadOff) + UInt64(payload.count)) // filesize
+    appendLE32(&macho, 5)             // maxprot
+    appendLE32(&macho, 5)             // initprot
+    appendLE32(&macho, 1)             // nsects
+    appendLE32(&macho, 0)             // flags
+    // section_64 (__entitlements in __TEXT)
+    appendFixed16(&macho, "__entitlements")
+    appendFixed16(&macho, "__TEXT")
+    appendLE64(&macho, 0x1_0000_0000 + UInt64(payloadOff)) // addr
+    appendLE64(&macho, UInt64(payload.count))              // size
+    appendLE32(&macho, payloadOff)                         // offset
+    appendLE32(&macho, 0)                                  // align
+    appendLE32(&macho, 0)                                  // reloff
+    appendLE32(&macho, 0)                                  // nreloc
+    appendLE32(&macho, 0)                                  // flags
+    appendLE32(&macho, 0)                                  // reserved1
+    appendLE32(&macho, 0)                                  // reserved2
+    appendLE32(&macho, 0)                                  // reserved3
+    macho.append(payload)
+
+    let machoURL = tmp.appendingPathComponent("TestBin")
+    try macho.write(to: machoURL)
+    #expect(BundleAssembler.extractMachOEntitlementsSection(from: machoURL) == payload)
+
+    // Fat Mach-O with x86_64 slice 0 (no entitlements) and arm64 slice 1 (with entitlements) selects arm64 slice.
+    func appendBE32(_ d: inout Data, _ v: UInt32) {
+        var be = v.bigEndian
+        withUnsafeBytes(of: &be) { d.append(contentsOf: $0) }
+    }
+    var emptyX64 = Data()
+    appendLE32(&emptyX64, 0xFEED_FACF)
+    appendLE32(&emptyX64, 0x0100_0007) // CPU_TYPE_X86_64
+    appendLE32(&emptyX64, 3)
+    appendLE32(&emptyX64, 2)
+    appendLE32(&emptyX64, 0)
+    appendLE32(&emptyX64, 0)
+    appendLE32(&emptyX64, 0)
+    appendLE32(&emptyX64, 0)
+    let fatHeaderLen: UInt32 = 8 + 2 * 20
+    let slice0Off: UInt32 = fatHeaderLen
+    let slice1Off: UInt32 = slice0Off + UInt32(emptyX64.count)
+    var fat = Data()
+    appendBE32(&fat, 0xCAFE_BABE) // FAT_MAGIC (reads as 0xBEBA_FECA LE)
+    appendBE32(&fat, 2)
+    // slice 0: x86_64
+    appendBE32(&fat, 0x0100_0007)
+    appendBE32(&fat, 3)
+    appendBE32(&fat, slice0Off)
+    appendBE32(&fat, UInt32(emptyX64.count))
+    appendBE32(&fat, 0)
+    // slice 1: arm64
+    appendBE32(&fat, 0x0100_000C)
+    appendBE32(&fat, 0)
+    appendBE32(&fat, slice1Off)
+    appendBE32(&fat, UInt32(macho.count))
+    appendBE32(&fat, 0)
+    fat.append(emptyX64)
+    fat.append(macho)
+    let fatURL = tmp.appendingPathComponent("TestFatBin")
+    try fat.write(to: fatURL)
+    #expect(BundleAssembler.extractMachOEntitlementsSection(from: fatURL) == payload)
+
+    let badURL = tmp.appendingPathComponent("TruncatedBin")
+    try Data([0xCF, 0xFA, 0xED, 0xFE, 0, 0]).write(to: badURL)
+    #expect(BundleAssembler.extractMachOEntitlementsSection(from: badURL) == nil)
 }
 
 @Test func gradleFrameworkProducerTwoPhasePlanAndTransientRetryClassifier() async throws {

@@ -53,7 +53,7 @@ jobs:
         run: |
           python3 scripts/check-free-runner-policy.py
           python3 scripts/validate-repo-contracts.py
-          python3 -m unittest discover -s tests -p 'test_kotlin_multi_target.py' -v
+          python3 -m unittest discover -s tests -p 'test_kotlin_*.py' -v
           bash scripts/install-skills.sh --dest "$RUNNER_TEMP/installed-skills"
           python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloIOSLinux
           python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloMacOSLinux

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import PackLib
 
@@ -133,4 +134,64 @@ import Testing
     #expect(iosInfo["UIRequiredDeviceCapabilities"] as? [String] == ["arm64"])
     #expect(iosInfo["MinimumOSVersion"] as? String == "17.0")
     #expect(iosInfo["LSMinimumSystemVersion"] == nil)
+}
+
+@Test func packerDetectsSimulatorTriplesAndEmitsEntitlementsSectionLinkerFlags() {
+    #expect(Packer.isSimulator(triple: "arm64-apple-ios-simulator"))
+    #expect(Packer.isSimulator(triple: "arm64-apple-ios17.0-simulator"))
+    #expect(Packer.isSimulator(triple: "x86_64-apple-ios-simulator"))
+    #expect(!Packer.isSimulator(triple: "arm64-apple-ios"))
+    #expect(!Packer.isSimulator(triple: "arm64-apple-macosx14.0"))
+
+    let app = Plan.Product(
+        type: .application,
+        product: "DemoApp",
+        deploymentTarget: "17.0",
+        bundleID: "com.example.demo",
+        infoPlist: [:],
+        resources: [],
+        iconPath: nil,
+        entitlementsPath: nil
+    )
+    let withoutEnt = app.linkerSettings(isMacOS: false)
+    #expect(!withoutEnt.contains("__entitlements"))
+
+    let withEnt = app.linkerSettings(
+        isMacOS: false,
+        entitlementsSectionPath: #"C:\work\DemoApp.entitlements"#
+    )
+    #expect(withEnt.contains("-sectcreate"))
+    #expect(withEnt.contains("__TEXT"))
+    #expect(withEnt.contains("__entitlements"))
+    #expect(withEnt.contains(#"C:\\work\\DemoApp.entitlements"#))
+
+    let withCtrl = app.linkerSettings(
+        isMacOS: false,
+        entitlementsSectionPath: "/tmp/line1\nline2\tapp.entitlements"
+    )
+    #expect(withCtrl.contains(#"/tmp/line1\nline2\tapp.entitlements"#))
+}
+
+@Test func plannerTargetSettingOnlyMatchesExplicitLinkerEntitlementsSection() throws {
+    let linkerJSON = """
+    {"tool": "linker", "kind": {"unsafeFlags": ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", "/tmp/ent.plist"]}}
+    """
+    let swiftpmSynthesizedJSON = """
+    {"tool": "linker", "kind": {"unsafeFlags": {"_0": ["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__entitlements", "-Xlinker", "/tmp/ent.plist"]}}}
+    """
+    let wlJSON = """
+    {"tool": "swift", "kind": {"unsafeFlags": ["-Wl,-sectcreate,__TEXT,__entitlements,/tmp/ent.plist"]}}
+    """
+    let cDefineJSON = """
+    {"tool": "c", "kind": {"define": "SEC=__entitlements"}}
+    """
+    let otherUnsafeJSON = """
+    {"tool": "linker", "kind": {"unsafeFlags": {"_0": ["-Xlinker", "-rpath", "-Xlinker", "/tmp/__entitlements"]}}}
+    """
+    let decoder = JSONDecoder()
+    #expect(try decoder.decode(PackageDump.TargetSetting.self, from: Data(linkerJSON.utf8)).mentionsEntitlementsSection)
+    #expect(try decoder.decode(PackageDump.TargetSetting.self, from: Data(swiftpmSynthesizedJSON.utf8)).mentionsEntitlementsSection)
+    #expect(try decoder.decode(PackageDump.TargetSetting.self, from: Data(wlJSON.utf8)).mentionsEntitlementsSection)
+    #expect(!(try decoder.decode(PackageDump.TargetSetting.self, from: Data(cDefineJSON.utf8)).mentionsEntitlementsSection))
+    #expect(!(try decoder.decode(PackageDump.TargetSetting.self, from: Data(otherUnsafeJSON.utf8)).mentionsEntitlementsSection))
 }

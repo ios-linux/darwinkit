@@ -91,6 +91,9 @@ def check_fixture_archive(base: Path, llvm_ar: str, out: Path, archive: Path, me
 
 def main() -> None:
     base = Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(base / "scripts"))
+    import macho as macho_mod
+
     work = Path(os.environ["XTOOL_WORK"]).resolve()
     target = os.environ["XTOOL_KONAN_TARGET"]
     sdkroot = Path(os.environ["SDKROOT"]).resolve()
@@ -101,9 +104,17 @@ def main() -> None:
     is_win = os.name == "nt"
     ext = ".exe" if is_win else ""
 
+    raw_ios_min = os.environ.get("IOS_MIN")
+    ios_min = raw_ios_min.strip() if raw_ios_min and raw_ios_min.strip() else "17.0"
+    try:
+        _, ios_min = macho_mod.parse_ios_min(ios_min)
+    except ValueError as exc:
+        sys.exit(str(exc))
+    os.environ["IOS_MIN"] = ios_min
     if target not in TARGET_META:
         sys.exit(f"Unsupported XTOOL_KONAN_TARGET: {target}")
-    meta = TARGET_META[target]
+    meta = dict(TARGET_META[target])
+    meta["other_triple"] = meta["other_triple"].replace("ios17.0", f"ios{ios_min}")
     suffix = meta["suffix"]
     platform = meta["platform"]
     arch = meta["arch"]
@@ -397,7 +408,7 @@ def main() -> None:
         "arch": arch,
         "platform": platform,
         "sdk": sdk_version,
-        "minimumOS": "17.0",
+        "minimumOS": ios_min,
         "sha256": {p.name: sha256_file(p) for p in paths},
         "negativeControls": [
             "SDK/target mismatch",

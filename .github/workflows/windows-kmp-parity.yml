@@ -7,7 +7,9 @@ on:
     branches: [main]
     paths:
       - 'integrations/kotlin-linux-apple/**'
+      - 'engine/tools/shim/**'
       - 'tests/kotlin-swift-export/**'
+      - 'tests/test_kotlin_*.py'
       - 'engine/xtool/Sources/KMPBuildSupport/**'
       - 'engine/xtool/Sources/PackLib/OriginalHostCompiler.swift'
       - '.github/actions/public-tool-inputs/**'
@@ -101,13 +103,17 @@ jobs:
             w3-rust-tools-${{ runner.os }}-
             w2-rust-${{ runner.os }}-
 
-      - name: Build darwinkit-shim.exe & darwinkit-pkgtools.exe
+      - name: Build & test darwinkit-shim.exe & darwinkit-pkgtools.exe
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          cargo test --manifest-path engine/tools/shim/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/shim/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/pkgtools/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & python -m unittest discover -s tests -p 'test_kotlin_*.py' -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install official Swift 6.4.2 for Windows
