@@ -26,6 +26,7 @@ import os
 import plistlib
 import shutil
 import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
@@ -63,6 +64,37 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: fp.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def read_macho_entitlements_section(path: Path) -> dict | None:
+    """Extract and parse the XML plist embedded in Mach-O __TEXT,__entitlements, or None if absent."""
+    data = path.read_bytes()
+    magic, _, _, _, ncmds, sizeofcmds, _, _ = struct.unpack_from("<8I", data, 0)
+    assert magic == 0xFEEDFACF, f"{path}: expected thin 64-bit Mach-O, got magic={magic:#x}"
+    off = 32
+    end = off + sizeofcmds
+    assert end <= len(data), f"{path}: truncated load commands"
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from("<II", data, off)
+        assert cmdsize >= 8 and off + cmdsize <= end
+        if cmd == 0x19:  # LC_SEGMENT_64
+            segname = data[off + 8 : off + 24].split(b"\x00", 1)[0]
+            if segname == b"__TEXT":
+                nsects = struct.unpack_from("<I", data, off + 64)[0]
+                so = off + 72
+                for _s in range(nsects):
+                    sectname = data[so : so + 16].split(b"\x00", 1)[0]
+                    sec_seg = data[so + 16 : so + 32].split(b"\x00", 1)[0]
+                    if sectname == b"__entitlements" and sec_seg == b"__TEXT":
+                        sec_size = struct.unpack_from("<Q", data, so + 40)[0]
+                        sec_off = struct.unpack_from("<I", data, so + 48)[0]
+                        raw = data[sec_off : sec_off + sec_size]
+                        parsed = plistlib.loads(raw)
+                        assert isinstance(parsed, dict), f"Expected dict plist in __TEXT,__entitlements, got {type(parsed)}"
+                        return parsed
+                    so += 80
+        off += cmdsize
+    return None
 
 
 def build_catkit_static_xcframework(vendor_dir: Path, sdkroot: Path, clang: str, llvm_ar: str, clang_res: Path, scratch: Path) -> None:
@@ -421,9 +453,14 @@ def main() -> int:
     ap.add_argument("--darwinkit", required=True)
     ap.add_argument("--x86sim", required=True)
     ap.add_argument("--ld64", default="", help="Optional Mach-O capable ld64.lld path (avoid Swift stub ld64.lld)")
+    ap.add_argument("--apple-toolchain", default="", help="Optional kotlin-linux-apple staged APPLE_TOOLCHAIN dir")
+    ap.add_argument("--engine-source", default="", help="darwinkit-engine source (run:<id> or release:<tag>)")
     ap.add_argument("--phone", default="", help="Optional x86sim phone name")
     ap.add_argument("--run-sim", action="store_true", help="Boot x86sim and execute the built MultiSDKApp binary")
     args = ap.parse_args()
+    # Issues #76 and #77 live inside the AppImage's xtool & libsimshim.dylib, which are present in
+    # every main engine-ci run (run:<id>) and release >= v1.1.11, but not the older v1.1.10 release.
+    expect_v1111_engine = args.engine_source != "release:v1.1.10"
 
     sdkroot = Path(args.sdkroot).resolve()
     clang_res = Path(args.clang_res).resolve()
@@ -475,6 +512,7 @@ let package = Package(
                 app_dir / "Sources" / "App.swift",
                 """import Foundation
 import EventKit
+import Security
 import ComposeApp
 import CatKit
 import CLibKit
@@ -506,6 +544,28 @@ struct MultiSDKAppMain {
         print("MULTISDK_REMOTE=\\(remoteTag)")
         print("MULTISDK_RES=\\(resBanner):PRIVACY=\\(privacyExists)")
         print("MULTISDK_EK_STATUS=\\(EKEventStore.authorizationStatus(for: .event).rawValue)")
+
+        // darwinkit#76: verify Keychain succeeds without explicit entitlements plist (no errSecMissingEntitlement -34018)
+        let kcService = "com.darwinkit.e2e.multisdk.issue76"
+        let kcAccount = "probe"
+        let kcSecret = Data("issue76-secret".utf8)
+        let kcBase: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: kcService,
+            kSecAttrAccount as String: kcAccount,
+        ]
+        _ = SecItemDelete(kcBase as CFDictionary)
+        var kcAdd = kcBase
+        kcAdd[kSecValueData as String] = kcSecret
+        let kcAddStatus = SecItemAdd(kcAdd as CFDictionary, nil)
+        var kcRead = kcBase
+        kcRead[kSecReturnData as String] = true
+        kcRead[kSecMatchLimit as String] = kSecMatchLimitOne
+        var kcOut: CFTypeRef?
+        let kcReadStatus = SecItemCopyMatching(kcRead as CFDictionary, &kcOut)
+        let kcMatched = (kcOut as? Data) == kcSecret
+        let kcDelStatus = SecItemDelete(kcBase as CFDictionary)
+        print("ISSUE76_KEYCHAIN ADD=\\(kcAddStatus) READ=\\(kcReadStatus) MATCH=\\(kcMatched ? 1 : 0) DEL=\\(kcDelStatus)")
 
         // darwinkit#72: verify foreground installed .app enforces POSIX 0555 read-only dir (EACCES=13)
         let roDir = "/tmp/issue72-ro-\\(getpid())"
@@ -607,6 +667,80 @@ host:
         assert objdump
         rpaths = run([objdump, "--macho", "--private-headers", str(built_exec)], capture=True).stdout
         assert "@executable_path/Frameworks" in rpaths, "Missing @executable_path/Frameworks LC_RPATH"
+
+        # darwinkit#76: verify default simulator entitlements are embedded in __TEXT,__entitlements
+        v2_ents = read_macho_entitlements_section(built_exec)
+        if expect_v1111_engine:
+            expected_v2_group = "SIMULATOR0.com.darwinkit.e2e.multisdk"
+            assert v2_ents is not None, f"Issue #76: missing __TEXT,__entitlements section in {built_exec}"
+            assert v2_ents.get("application-identifier") == expected_v2_group, (
+                f"Issue #76: unexpected v2 application-identifier: {v2_ents!r}"
+            )
+            assert v2_ents.get("keychain-access-groups") == [expected_v2_group], (
+                f"Issue #76: unexpected v2 keychain-access-groups: {v2_ents!r}"
+            )
+            print(f"Verified Issue #76 v2 __TEXT,__entitlements: {v2_ents}", flush=True)
+        else:
+            print(f"Note: skipping strict #76/#77 assertions against pre-v1.1.11 engine ({args.engine_source})", flush=True)
+
+        # darwinkit#74 & #75: verify live macho.py IOS_MIN=14.0 & ld wrapper Xcode.app path rewrite
+        repo_root = Path(__file__).resolve().parents[2]
+        macho_py = repo_root / "integrations" / "kotlin-linux-apple" / "scripts" / "macho.py"
+        ios14_src = scratch / "ios14_probe.c"
+        ios14_obj = scratch / "ios14_probe.o"
+        write_text(ios14_src, "int ios14_ok(void) { return 14; }\n")
+        run([
+            clang, "-target", "arm64-apple-ios14.0-simulator",
+            "-isysroot", str(sdkroot),
+            "-resource-dir", str(clang_res),
+            "-c", str(ios14_src), "-o", str(ios14_obj),
+        ])
+        env14 = {**os.environ, "IOS_MIN": "14.0"}
+        run([sys.executable, str(macho_py), str(ios14_obj), "7", "1"], env=env14)
+        run([sys.executable, str(macho_py), str(ios14_obj), "7", "1", "--ios-min", "14.0"])
+        neg17 = subprocess.run(
+            [sys.executable, str(macho_py), str(ios14_obj), "7", "1"],
+            env={k: v for k, v in os.environ.items() if k != "IOS_MIN"},
+            capture_output=True,
+            text=True,
+        )
+        assert neg17.returncode != 0, "Issue #75 negative control: iOS 14.0 object should fail default 17.0 check"
+        print("Verified Issue #75 live macho.py IOS_MIN=14.0 / --ios-min check!", flush=True)
+
+        apple_tc_raw = args.apple_toolchain or os.environ.get("APPLE_TOOLCHAIN", "")
+        if apple_tc_raw:
+            apple_tc = Path(apple_tc_raw)
+            if (apple_tc / "bin" / "ld").is_file():
+                ld74_src = scratch / "ld74_probe.c"
+                ld74_obj = scratch / "ld74_probe.o"
+                ld74_bin = scratch / "ld74_probe"
+                write_text(ld74_src, "int main(void) { return 0; }\n")
+                run([
+                    clang, "-target", "arm64-apple-ios17.0-simulator",
+                    "-isysroot", str(sdkroot),
+                    "-resource-dir", str(clang_res),
+                    "-c", str(ld74_src), "-o", str(ld74_obj),
+                ])
+                ld74_rsp = scratch / "ld74.rsp"
+                write_text(
+                    ld74_rsp,
+                    "-L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/iphonesimulator\n",
+                )
+                ld74_res = run([
+                    str(apple_tc / "bin" / "ld"),
+                    "-arch", "arm64",
+                    "-platform_version", "ios-simulator", "17.0", "26.5",
+                    "-syslibroot", str(sdkroot),
+                    f"@{ld74_rsp}",
+                    "-lSystem",
+                    "-o", str(ld74_bin),
+                    str(ld74_obj),
+                ], capture=True)
+                assert ld74_bin.is_file() and ld74_bin.stat().st_size > 0
+                assert "/Applications/Xcode.app" not in (ld74_res.stderr or ""), (
+                    f"Issue #74: unrewritten /Applications/Xcode.app warning in ld stderr:\n{ld74_res.stderr}"
+                )
+                print("Verified Issue #74 live ld wrapper Xcode.app rewrite & Swift lib injection!", flush=True)
 
         print("== 4. Auditing .dSYM with `darwinkit symbols verify` (Swift + ObjC + C ThinLTO + KMP CUs + banned check)", flush=True)
         verify_res = run(
@@ -731,7 +865,95 @@ host:
             assert "ISSUE72_RODIR MK=0 CM=0 OPEN_OK=0 ERRNO=13" in launch_res.stdout, (
                 f"Issue #72 failed: installed foreground .app bypassed chmod 0555 dir (expected EACCES=13):\n{launch_res.stdout}"
             )
-            print("MultiSDKApp installed & executed cleanly on x86sim (all 5 SDKs + Issue #72 chmod 0555 EACCES verified)!", flush=True)
+            if expect_v1111_engine:
+                assert "ISSUE76_KEYCHAIN ADD=0 READ=0 MATCH=1 DEL=0" in launch_res.stdout, (
+                    f"Issue #76 (xtool v2) failed: Keychain operations failed without explicit entitlements:\n{launch_res.stdout}"
+                )
+            print("MultiSDKApp installed & executed cleanly on x86sim (all 5 SDKs + Issue #72 + Issue #76 v2 Keychain verified)!", flush=True)
+
+            if expect_v1111_engine:
+                print("== 6a. Verifying Issue #76 (SwiftPM v1 `xtool dev build --triple arm64-apple-ios-simulator` default Keychain entitlements)", flush=True)
+                v1_dir = tmp / "keychain-v1-app"
+                write_text(
+                    v1_dir / "Package.swift",
+                    """// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "KeychainV1",
+    platforms: [.iOS(.v17)],
+    products: [.library(name: "KeychainV1", targets: ["KeychainV1"])],
+    targets: [
+        .target(
+            name: "KeychainV1",
+            linkerSettings: [.linkedFramework("Security")]
+        ),
+    ]
+)
+""",
+                )
+                write_text(
+                    v1_dir / "Sources" / "KeychainV1" / "App.swift",
+                    """import Foundation
+import Security
+
+@main
+struct KeychainV1App {
+    static func main() {
+        let secret = Data("issue76-v1-secret".utf8)
+        let base: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.example.KeychainV1.issue76",
+            kSecAttrAccount as String: "probe",
+        ]
+        _ = SecItemDelete(base as CFDictionary)
+        var addQ = base
+        addQ[kSecValueData as String] = secret
+        let addRc = SecItemAdd(addQ as CFDictionary, nil)
+        var readQ = base
+        readQ[kSecReturnData as String] = true
+        readQ[kSecMatchLimit as String] = kSecMatchLimitOne
+        var out: CFTypeRef?
+        let readRc = SecItemCopyMatching(readQ as CFDictionary, &out)
+        let matched = (out as? Data) == secret
+        let delRc = SecItemDelete(base as CFDictionary)
+        print("ISSUE76_V1_KEYCHAIN ADD=\\(addRc) READ=\\(readRc) MATCH=\\(matched ? 1 : 0) DEL=\\(delRc)")
+        fflush(stdout)
+        sleep(1)
+    }
+}
+""",
+                )
+                run(
+                    [args.xtool, "dev", "build", "--triple", "arm64-apple-ios-simulator"],
+                    cwd=v1_dir,
+                )
+                v1_app = v1_dir / "xtool" / "KeychainV1.app"
+                v1_exec = v1_app / "KeychainV1"
+                assert v1_exec.is_file(), f"Missing SwiftPM v1 built executable at {v1_exec}"
+                v1_ents = read_macho_entitlements_section(v1_exec)
+                expected_v1_group = "SIMULATOR0.com.example.KeychainV1"
+                assert v1_ents is not None, f"Issue #76 v1: missing __TEXT,__entitlements in {v1_exec}"
+                assert v1_ents.get("application-identifier") == expected_v1_group, (
+                    f"Issue #76 v1: unexpected application-identifier: {v1_ents!r}"
+                )
+                assert v1_ents.get("keychain-access-groups") == [expected_v1_group], (
+                    f"Issue #76 v1: unexpected keychain-access-groups: {v1_ents!r}"
+                )
+                v1_install = subprocess.run(sim_base + ["install", str(v1_app)], text=True, capture_output=True, timeout=120)
+                assert v1_install.returncode == 0, f"Issue #76 v1 install failed: {v1_install.stdout}\n{v1_install.stderr}"
+                v1_launch = subprocess.run(
+                    sim_base + ["launch", "--console", "--console-secs", "12", "com.example.KeychainV1"],
+                    text=True,
+                    capture_output=True,
+                    timeout=60,
+                )
+                print(v1_launch.stdout, flush=True)
+                assert v1_launch.returncode == 0, f"Issue #76 v1 launch failed: {v1_launch.stderr}"
+                assert "ISSUE76_V1_KEYCHAIN ADD=0 READ=0 MATCH=1 DEL=0" in v1_launch.stdout, (
+                    f"Issue #76 v1 failed on x86sim:\n{v1_launch.stdout}\n{v1_launch.stderr}"
+                )
+                print("Issue #76 (SwiftPM v1 default simulator entitlements & Keychain) verified cleanly on live booted x86sim!", flush=True)
 
             print("== 6b. Verifying Issue #69 (x86sim privacy calendar-add write-only EventKit parity)", flush=True)
             for action, svc, expected_ek in [
@@ -878,6 +1100,156 @@ int main(void) {
                 f"Expected --uid 0 override to report UID/EUID 0, got:\n{spawn_root.stdout}"
             )
             print("Issue #65 verified cleanly on live booted x86sim (UID 501, chmod 0000 EACCES, --uid 0, EventKit NotDetermined)!", flush=True)
+
+            if expect_v1111_engine:
+                print("== 8. Verifying Issue #77 (guest loopback exposed as Darwin 'lo0' with IFF_MULTICAST + multicast loopback)", flush=True)
+                lo0_src = scratch / "issue77_lo0_probe.c"
+                lo0_bin = scratch / "issue77_lo0_probe"
+                write_text(
+                    lo0_src,
+                    """#include <arpa/inet.h>
+#include <errno.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <netinet/in.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/sockio.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+int main(void) {
+    struct ifaddrs *list = NULL;
+    int saw_lo = 0, saw_lo0_inet = 0, mcast_flag = 0, sdl_lo0 = 0;
+    if (getifaddrs(&list) == 0 && list != NULL) {
+        for (struct ifaddrs *ifa = list; ifa != NULL; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_name) continue;
+            if (strcmp(ifa->ifa_name, "lo") == 0) saw_lo = 1;
+            if (strcmp(ifa->ifa_name, "lo0") == 0) {
+                unsigned int want = IFF_UP | IFF_LOOPBACK | IFF_RUNNING | IFF_MULTICAST;
+                if ((ifa->ifa_flags & want) == want) mcast_flag = 1;
+                if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET) {
+                    struct sockaddr_in *sin = (struct sockaddr_in *)ifa->ifa_addr;
+                    char ip[32] = {0};
+                    inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+                    if (strcmp(ip, "127.0.0.1") == 0) saw_lo0_inet = 1;
+                }
+                if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_LINK) {
+                    struct sockaddr_dl *sdl = (struct sockaddr_dl *)ifa->ifa_addr;
+                    if (sdl->sdl_nlen == 3 && memcmp(sdl->sdl_data, "lo0", 3) == 0) sdl_lo0 = 1;
+                }
+            }
+        }
+        freeifaddrs(list);
+    }
+
+    unsigned int idx = if_nametoindex("lo0");
+    char namebuf[IF_NAMESIZE];
+    memset(namebuf, 0, sizeof(namebuf));
+    char *i2n = (idx > 0) ? if_indextoname(idx, namebuf) : NULL;
+    int i2n_ok = (i2n != NULL && strcmp(namebuf, "lo0") == 0);
+
+    int ni_ok = 0, ni_saw_lo = 0;
+    struct if_nameindex *ni = if_nameindex();
+    if (ni != NULL) {
+        for (struct if_nameindex *e = ni; e->if_index != 0 || e->if_name != NULL; e++) {
+            if (e->if_name && strcmp(e->if_name, "lo") == 0) ni_saw_lo = 1;
+            if (e->if_index == idx && e->if_name && strcmp(e->if_name, "lo0") == 0) ni_ok = 1;
+        }
+        if_freenameindex(ni);
+    }
+    if (ni_saw_lo) ni_ok = 0;
+
+    int ioctl_ok = 0;
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s >= 0) {
+        struct ifreq ifr;
+        memset(&ifr, 0, sizeof(ifr));
+        memcpy(ifr.ifr_name, "lo0", 4);
+        if (ioctl(s, SIOCGIFFLAGS, &ifr) == 0) {
+            unsigned short fl = (unsigned short)ifr.ifr_flags;
+            if ((fl & IFF_LOOPBACK) && (fl & IFF_MULTICAST)) ioctl_ok = 1;
+        }
+        close(s);
+    }
+
+    int mcast_io = 0;
+    int rx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    int tx = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (rx >= 0 && tx >= 0) {
+        int one = 1;
+        setsockopt(rx, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        struct sockaddr_in bind_addr;
+        memset(&bind_addr, 0, sizeof(bind_addr));
+        bind_addr.sin_family = AF_INET;
+        bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+        bind_addr.sin_port = 0;
+        socklen_t blen = sizeof(bind_addr);
+        if (bind(rx, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) == 0 &&
+            getsockname(rx, (struct sockaddr *)&bind_addr, &blen) == 0) {
+            struct ip_mreq mreq;
+            memset(&mreq, 0, sizeof(mreq));
+            mreq.imr_multiaddr.s_addr = inet_addr("224.0.0.251");
+            mreq.imr_interface.s_addr = inet_addr("127.0.0.1");
+            struct in_addr lo_in;
+            lo_in.s_addr = inet_addr("127.0.0.1");
+            unsigned char loop = 1;
+            struct timeval tv = {2, 0};
+            setsockopt(rx, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+            if (setsockopt(rx, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == 0 &&
+                setsockopt(tx, IPPROTO_IP, IP_MULTICAST_IF, &lo_in, sizeof(lo_in)) == 0 &&
+                setsockopt(tx, IPPROTO_IP, IP_MULTICAST_LOOP, &loop, sizeof(loop)) == 0) {
+                struct sockaddr_in dst;
+                memset(&dst, 0, sizeof(dst));
+                dst.sin_family = AF_INET;
+                dst.sin_addr.s_addr = inet_addr("224.0.0.251");
+                dst.sin_port = bind_addr.sin_port;
+                const char *msg = "ISSUE77_MCAST_OK";
+                if (sendto(tx, msg, strlen(msg), 0, (struct sockaddr *)&dst, sizeof(dst)) > 0) {
+                    char rbuf[64] = {0};
+                    ssize_t n = recvfrom(rx, rbuf, sizeof(rbuf) - 1, 0, NULL, NULL);
+                    if (n > 0 && strcmp(rbuf, msg) == 0) mcast_io = 1;
+                }
+            }
+        }
+    }
+    if (rx >= 0) close(rx);
+    if (tx >= 0) close(tx);
+
+    printf("ISSUE77_LO0 SAW_LO=%d SAW_LO0=%d MCAST_FLAG=%d SDL_LO0=%d IDX_OK=%d I2N_OK=%d NI_OK=%d IOCTL_OK=%d MCAST_IO=%d\\n",
+           saw_lo, saw_lo0_inet, mcast_flag, sdl_lo0, idx > 0 ? 1 : 0, i2n_ok, ni_ok, ioctl_ok, mcast_io);
+    fflush(stdout);
+    return 0;
+}
+""",
+                )
+                run([
+                    clang,
+                    "-target", "arm64-apple-ios17.0-simulator",
+                    "-isysroot", str(sdkroot),
+                    "-resource-dir", str(clang_res),
+                    "-fuse-ld=lld",
+                    f"--ld-path={ld64}",
+                    str(lo0_src),
+                    "-o", str(lo0_bin),
+                ])
+                spawn_lo0 = subprocess.run(
+                    sim_base + ["spawn", "--timeout", "60", str(lo0_bin)],
+                    text=True,
+                    capture_output=True,
+                    timeout=90,
+                )
+                print(spawn_lo0.stdout, flush=True)
+                if spawn_lo0.stderr:
+                    print(spawn_lo0.stderr, file=sys.stderr, flush=True)
+                assert spawn_lo0.returncode == 0, f"Issue #77 lo0 probe spawn failed (rc={spawn_lo0.returncode})"
+                assert "ISSUE77_LO0 SAW_LO=0 SAW_LO0=1 MCAST_FLAG=1 SDL_LO0=1 IDX_OK=1 I2N_OK=1 NI_OK=1 IOCTL_OK=1 MCAST_IO=1" in spawn_lo0.stdout, (
+                    f"Issue #77 failed: expected Darwin lo0 with IFF_MULTICAST + multicast loopback, got:\n{spawn_lo0.stdout}"
+                )
+                print("Issue #77 verified cleanly on live booted x86sim (lo0, IFF_MULTICAST, if_nametoindex, ioctl, multicast loopback)!", flush=True)
 
     print("MULTI-SDK E2E QUALIFICATION PASSED 100%", flush=True)
     return 0

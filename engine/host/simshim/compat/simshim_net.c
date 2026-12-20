@@ -13,16 +13,23 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ifaddrs.h>
 #include <mach-o/dyld.h>
+#include <net/if.h>
+#include <net/if_dl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/sockio.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -183,6 +190,125 @@ static int shim_close(int fd) {
 	return close(fd);
 }
 DYLD_INTERPOSE(shim_close, close)
+
+// ---- Darwin loopback interface normalization (darwinkit#77)
+// On Linux (including stock ubuntu-24.04 runners), Darling exposes the host loopback interface as "lo"
+// with IFF_MULTICAST cleared, whereas macOS CoreSimulator always exposes "lo0" with IFF_MULTICAST set.
+// Normalize getifaddrs / if_nametoindex / if_indextoname / if_nameindex / SIOCGIF* ioctls so Darwin
+// Bonjour / DNS-SD / mDNS loopback discovery and interface queries see "lo0" with IFF_MULTICAST.
+static char g_lo0_name[] = "lo0";
+
+static void normalize_loopback_ifaddr(struct ifaddrs* ifa) {
+	bool is_lo = (ifa->ifa_flags & IFF_LOOPBACK) != 0;
+	if (ifa->ifa_name && strcmp(ifa->ifa_name, "lo") == 0) {
+		// Darwin's freeifaddrs() frees the single contiguous allocation via free(ifa) and never
+		// frees ifa_name individually, so pointing to static storage is safe and allocation-free.
+		ifa->ifa_name = g_lo0_name;
+		is_lo = true;
+		if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_LINK) {
+			struct sockaddr_dl* sdl = (struct sockaddr_dl*) ifa->ifa_addr;
+			if (sdl->sdl_nlen == 2 && sdl->sdl_alen == 0 && sdl->sdl_slen == 0 &&
+				(size_t) sdl->sdl_len >= offsetof(struct sockaddr_dl, sdl_data) + 3 &&
+				memcmp(sdl->sdl_data, "lo", 2) == 0) {
+				memcpy(sdl->sdl_data, "lo0", 3);
+				sdl->sdl_nlen = 3;
+			}
+		}
+	}
+	if (is_lo) {
+		ifa->ifa_flags |= IFF_MULTICAST;
+	}
+}
+
+static int shim_getifaddrs(struct ifaddrs** ifap) {
+	int r = getifaddrs(ifap);
+	if (r != 0 || !ifap || !*ifap) return r;
+	for (struct ifaddrs* ifa = *ifap; ifa; ifa = ifa->ifa_next) {
+		normalize_loopback_ifaddr(ifa);
+	}
+	return 0;
+}
+DYLD_INTERPOSE(shim_getifaddrs, getifaddrs)
+
+static unsigned int shim_if_nametoindex(const char* ifname) {
+	int orig_errno = errno;
+	unsigned int idx = if_nametoindex(ifname);
+	if (idx == 0 && ifname && strcmp(ifname, "lo0") == 0) {
+		int err_lo0 = errno;
+		idx = if_nametoindex("lo");
+		errno = (idx != 0) ? orig_errno : err_lo0;
+	}
+	return idx;
+}
+DYLD_INTERPOSE(shim_if_nametoindex, if_nametoindex)
+
+static char* shim_if_indextoname(unsigned int ifindex, char* ifname) {
+	char* r = if_indextoname(ifindex, ifname);
+	if (r && strcmp(r, "lo") == 0) {
+		// POSIX guarantees ifname holds at least IF_NAMESIZE (16) bytes.
+		memcpy(r, "lo0", 4);
+	}
+	return r;
+}
+DYLD_INTERPOSE(shim_if_indextoname, if_indextoname)
+
+static struct if_nameindex* shim_if_nameindex(void) {
+	struct if_nameindex* list = if_nameindex();
+	if (list) {
+		for (struct if_nameindex* e = list; e->if_index != 0 || e->if_name != NULL; e++) {
+			if (e->if_name && strcmp(e->if_name, "lo") == 0) {
+				e->if_name = g_lo0_name;
+			}
+		}
+	}
+	return list;
+}
+DYLD_INTERPOSE(shim_if_nameindex, if_nameindex)
+
+static int shim_ioctl(int fd, unsigned long request, ...) {
+	va_list ap;
+	va_start(ap, request);
+	void* arg = va_arg(ap, void*);
+	va_end(ap);
+
+	switch (request) {
+	case SIOCGIFFLAGS:
+	case SIOCGIFADDR:
+	case SIOCGIFNETMASK:
+	case SIOCGIFDSTADDR:
+	case SIOCGIFBRDADDR:
+	case SIOCGIFMTU:
+	case SIOCGIFMETRIC: {
+		if (!arg) return ioctl(fd, request, arg);
+		struct ifreq* ifr = (struct ifreq*) arg;
+		bool asked_lo0 = (strncmp(ifr->ifr_name, "lo0", IFNAMSIZ) == 0);
+		int orig_errno = errno;
+		int r = ioctl(fd, request, ifr);
+		if (r != 0 && asked_lo0) {
+			int saved_errno = errno;
+			struct ifreq copy = *ifr;
+			memcpy(copy.ifr_name, "lo", 3);
+			r = ioctl(fd, request, &copy);
+			if (r == 0) {
+				memcpy(copy.ifr_name, "lo0", 4);
+				*ifr = copy;
+				errno = orig_errno;
+			} else {
+				errno = saved_errno;
+			}
+		}
+		if (r == 0 && request == SIOCGIFFLAGS &&
+			(asked_lo0 || strncmp(ifr->ifr_name, "lo", IFNAMSIZ) == 0 ||
+			 (((unsigned short) ifr->ifr_flags) & IFF_LOOPBACK) != 0)) {
+			ifr->ifr_flags = (short) (((unsigned short) ifr->ifr_flags) | (unsigned short) IFF_MULTICAST);
+		}
+		return r;
+	}
+	default:
+		return ioctl(fd, request, arg);
+	}
+}
+DYLD_INTERPOSE(shim_ioctl, ioctl)
 
 static void flush_conns(void) {
 	for (int fd = 0; fd < MAXFD; fd++) {

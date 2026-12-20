@@ -25,6 +25,7 @@ public struct OriginalHostCompiler: Sendable {
         public let extraLinkerFlags: [String]
         public let lto: String?
         package var symbolObjectsDirectory: URL?
+        public let entitlementsSectionURL: URL?
         public let outputExecutableURL: URL
 
         public init(
@@ -46,6 +47,7 @@ public struct OriginalHostCompiler: Sendable {
             extraSwiftFlags: [String] = [],
             extraLinkerFlags: [String] = [],
             lto: String? = nil,
+            entitlementsSectionURL: URL? = nil,
             outputExecutableURL: URL
         ) {
             self.moduleName = moduleName
@@ -66,6 +68,7 @@ public struct OriginalHostCompiler: Sendable {
             self.extraSwiftFlags = extraSwiftFlags
             self.extraLinkerFlags = extraLinkerFlags
             self.lto = lto
+            self.entitlementsSectionURL = entitlementsSectionURL
             self.outputExecutableURL = outputExecutableURL
         }
     }
@@ -278,6 +281,18 @@ public struct OriginalHostCompiler: Sendable {
             let ltoDir = symDir.appendingPathComponent("lto-objects", isDirectory: true).standardizedFileURL
             args += ["-Xlinker", "-object_path_lto", "-Xlinker", ltoDir.path]
         }
+        if let entURL = request.entitlementsSectionURL,
+           !hasExplicitEntitlementsSection(extraSwiftFlags: request.extraSwiftFlags, extraLinkerFlags: request.extraLinkerFlags) {
+            let entPath = entURL.standardizedFileURL.withUnsafeFileSystemRepresentation {
+                $0.map { String(cString: $0) }
+            } ?? entURL.standardizedFileURL.path
+            args += [
+                "-Xlinker", "-sectcreate",
+                "-Xlinker", "__TEXT",
+                "-Xlinker", "__entitlements",
+                "-Xlinker", entPath,
+            ]
+        }
         args += ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks"]
         args += request.destination.availableSwiftCompatibilityArchives().flatMap { ["-Xlinker", $0.standardizedFileURL.path] }
         return args
@@ -310,6 +325,15 @@ public struct OriginalHostCompiler: Sendable {
     private static func hasCustomClangLinkerResourceDir(in flags: [String]) -> Bool {
         zip(flags, flags.dropFirst()).contains { first, second in
             first == "-Xclang-linker" && (second == "-resource-dir" || second.hasPrefix("-resource-dir="))
+        }
+    }
+
+    private static func hasExplicitEntitlementsSection(
+        extraSwiftFlags: [String],
+        extraLinkerFlags: [String]
+    ) -> Bool {
+        (extraSwiftFlags + extraLinkerFlags).contains { flag in
+            flag == "__entitlements" || flag.contains(",__entitlements,") || flag.hasSuffix(",__entitlements")
         }
     }
 
@@ -655,6 +679,18 @@ public struct OriginalHostCompiler: Sendable {
         if let symDir = request.symbolObjectsDirectory {
             let ltoDir = symDir.appendingPathComponent("lto-objects", isDirectory: true).standardizedFileURL
             args += ["-Xlinker", "-object_path_lto", "-Xlinker", ltoDir.path]
+        }
+        if let entURL = request.entitlementsSectionURL,
+           !hasExplicitEntitlementsSection(extraSwiftFlags: request.extraSwiftFlags, extraLinkerFlags: request.extraLinkerFlags) {
+            let entPath = entURL.standardizedFileURL.withUnsafeFileSystemRepresentation {
+                $0.map { String(cString: $0) }
+            } ?? entURL.standardizedFileURL.path
+            args += [
+                "-Xlinker", "-sectcreate",
+                "-Xlinker", "__TEXT",
+                "-Xlinker", "__entitlements",
+                "-Xlinker", entPath,
+            ]
         }
         args += ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks"]
         args += request.extraLinkerFlags.flatMap { ["-Xlinker", $0] }

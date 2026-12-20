@@ -11,15 +11,15 @@ mkdir -p "$out" modules standalone
 case "$XTOOL_KONAN_TARGET" in
   # opposite: SDK-mismatch target. other*: a wrong-slice archive the preflight must reject.
   ios_arm64) suffix=IosArm64; platform=2; arch=arm64; opposite=ios_simulator_arm64
-    otherTriple=arm64-apple-ios17.0-simulator; other_arch=arm64; other_platform=7
+    otherTriple="arm64-apple-ios${IOS_MIN:-17.0}-simulator"; other_arch=arm64; other_platform=7
     rejection="Mach-O platform mismatch (expected 2, found 7)" ;;
   ios_simulator_arm64) suffix=IosSimulatorArm64; platform=7; arch=arm64; opposite=ios_arm64
-    otherTriple=arm64-apple-ios17.0; other_arch=arm64; other_platform=2
+    otherTriple="arm64-apple-ios${IOS_MIN:-17.0}"; other_arch=arm64; other_platform=2
     rejection="Mach-O platform mismatch (expected 7, found 2)" ;;
   # Intel simulator slice: same platform as ios_simulator_arm64, so the wrong slice differs by CPU.
   # x86sim executes arm64 simulator binaries only; this destination is qualified at link and Mach-O level.
   ios_x64) suffix=IosX64; platform=7; arch=x86_64; opposite=ios_arm64
-    otherTriple=arm64-apple-ios17.0-simulator; other_arch=arm64; other_platform=7
+    otherTriple="arm64-apple-ios${IOS_MIN:-17.0}-simulator"; other_arch=arm64; other_platform=7
     rejection="is not thin x86_64 Mach-O" ;;
   *) exit 2 ;;
 esac
@@ -172,7 +172,7 @@ runtime = {"ios_simulator_arm64": "standalone and Gradle framework returned 27",
            "ios_arm64": "physical device pending",
            "ios_x64": "not executed: x86sim runs arm64 simulator binaries; qualified at link and Mach-O level"}[target]
 receipt = {"version": os.environ["KOTLIN_VERSION"], "target": target, "arch": arch,
-           "platform": int(platform), "sdk": os.environ["QUALIFY_SDK_VERSION"], "minimumOS": "17.0",
+           "platform": int(platform), "sdk": os.environ["QUALIFY_SDK_VERSION"], "minimumOS": os.environ.get("IOS_MIN", "17.0"),
            "sha256": {p.name:digest(p) for p in paths},
            "negativeControls": ["SDK/target mismatch", "missing binding", f"wrong-slice archive preflight ({other})"],
            "runtime": runtime}

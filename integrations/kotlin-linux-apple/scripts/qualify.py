@@ -101,9 +101,11 @@ def main() -> None:
     is_win = os.name == "nt"
     ext = ".exe" if is_win else ""
 
+    ios_min = os.environ.get("IOS_MIN", "17.0")
     if target not in TARGET_META:
         sys.exit(f"Unsupported XTOOL_KONAN_TARGET: {target}")
-    meta = TARGET_META[target]
+    meta = dict(TARGET_META[target])
+    meta["other_triple"] = meta["other_triple"].replace("ios17.0", f"ios{ios_min}")
     suffix = meta["suffix"]
     platform = meta["platform"]
     arch = meta["arch"]
@@ -397,7 +399,7 @@ def main() -> None:
         "arch": arch,
         "platform": platform,
         "sdk": sdk_version,
-        "minimumOS": "17.0",
+        "minimumOS": ios_min,
         "sha256": {p.name: sha256_file(p) for p in paths},
         "negativeControls": [
             "SDK/target mismatch",

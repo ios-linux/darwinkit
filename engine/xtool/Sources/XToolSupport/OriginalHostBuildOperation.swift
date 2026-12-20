@@ -169,6 +169,30 @@ struct OriginalHostBuildOperation: Sendable {
         if emitSymbols && symbolTool == nil {
             d.out.print("Skipping dSYM generation because dsymutil was not found.")
         }
+        let entitlementsPath = host.entitlementsPath ?? schema.entitlementsPath
+        let entitlementsURL = entitlementsPath.map { resolveURL($0, relativeTo: workingDir) }
+        let hasExplicitEntitlementsConfig = entitlementsURL != nil
+            || !(host.entitlementsOverrides ?? [:]).isEmpty
+            || (destination.isSimulator && !(host.simulatorEntitlementsOverrides ?? [:]).isEmpty)
+        let explicitEntitlementsSectionInFlags = ((host.extraSwiftFlags ?? []) + (host.extraLinkerFlags ?? [])).contains {
+            $0 == "__entitlements" || $0.contains(",__entitlements,") || $0.hasSuffix(",__entitlements")
+        }
+        let resolvedEntitlementsData = try BundleAssembler.resolveEntitlementsData(
+            entitlementsURL: entitlementsURL,
+            overrides: host.entitlementsOverrides,
+            simulatorOverrides: host.simulatorEntitlementsOverrides,
+            isSimulator: destination.isSimulator,
+            bundleID: appBundleID
+        )
+        let entitlementsSectionURL: URL?
+        if destination.isSimulator, !explicitEntitlementsSectionInFlags, let resolvedEntitlementsData {
+            let entFile = buildTmp.url.appendingPathComponent("simulator.entitlements")
+            try resolvedEntitlementsData.write(to: entFile, options: .atomic)
+            entitlementsSectionURL = entFile
+        } else {
+            entitlementsSectionURL = nil
+        }
+
         var request = OriginalHostCompiler.Request(
             moduleName: moduleName,
             executableName: executableName,
@@ -188,6 +212,7 @@ struct OriginalHostBuildOperation: Sendable {
             extraSwiftFlags: host.extraSwiftFlags ?? [],
             extraLinkerFlags: host.extraLinkerFlags ?? [],
             lto: host.lto,
+            entitlementsSectionURL: entitlementsSectionURL,
             outputExecutableURL: compiledExecutable
         )
         let objectDir = buildTmp.url.appendingPathComponent(UUID().uuidString)
@@ -204,6 +229,16 @@ struct OriginalHostBuildOperation: Sendable {
         async let compiledBinaryTask = compiler.compile(compileRequest)
         let (compiledResources, _) = try await (compiledResourcesTask, compiledBinaryTask)
 
+        let signingEntitlementsData: Data?
+        if destination.isSimulator,
+           !hasExplicitEntitlementsConfig,
+           explicitEntitlementsSectionInFlags,
+           let embedded = BundleAssembler.extractMachOEntitlementsSection(from: compiledExecutable) {
+            signingEntitlementsData = embedded
+        } else {
+            signingEntitlementsData = resolvedEntitlementsData
+        }
+
         return try await assembleAndSign(
             product: product,
             executableName: executableName,
@@ -216,6 +251,7 @@ struct OriginalHostBuildOperation: Sendable {
             hostSourcePaths: (swiftSources + objcSources).map(\.path),
             stagedFrameworks: stagedFrameworks,
             resources: compiledResources,
+            resolvedEntitlementsData: signingEntitlementsData,
             workingDir: workingDir,
             temporaryDir: buildTmp.url
         )
@@ -234,6 +270,7 @@ struct OriginalHostBuildOperation: Sendable {
         hostSourcePaths: [String],
         stagedFrameworks: [StagedFramework],
         resources: NativeResourceCompiler.Output,
+        resolvedEntitlementsData: Data?,
         workingDir: URL,
         temporaryDir: URL
     ) async throws -> URL {
@@ -277,10 +314,7 @@ struct OriginalHostBuildOperation: Sendable {
         try await applySimulatorAdHocSigningIfNeeded(
             bundleURL: bundleURL,
             destination: destination,
-            entitlementsPath: host.entitlementsPath ?? schema.entitlementsPath,
-            entitlementsOverrides: host.entitlementsOverrides,
-            simulatorEntitlementsOverrides: host.simulatorEntitlementsOverrides,
-            workingDir: workingDir
+            entitlementsData: resolvedEntitlementsData
         )
 
         let macOSExecutable = bundleURL.appendingPathComponent("Contents/MacOS/\(executableName)")
@@ -379,18 +413,8 @@ struct OriginalHostBuildOperation: Sendable {
     private func applySimulatorAdHocSigningIfNeeded(
         bundleURL: URL,
         destination: AppleBuildDestination,
-        entitlementsPath: String?,
-        entitlementsOverrides: [String: PlistValue]?,
-        simulatorEntitlementsOverrides: [String: PlistValue]?,
-        workingDir: URL
+        entitlementsData: Data?
     ) async throws {
-        let entitlementsURL = entitlementsPath.map { resolveURL($0, relativeTo: workingDir) }
-        let entitlementsData = try BundleAssembler.resolveEntitlementsData(
-            entitlementsURL: entitlementsURL,
-            overrides: entitlementsOverrides,
-            simulatorOverrides: simulatorEntitlementsOverrides,
-            isSimulator: destination.isSimulator
-        )
         guard destination.isSimulator || entitlementsData != nil else { return }
         var mapping: [URL: Data] = [:]
         if let entitlementsData {

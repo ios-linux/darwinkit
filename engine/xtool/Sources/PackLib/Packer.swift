@@ -35,6 +35,27 @@ public struct Packer: Sendable {
 
         let packageSwift = packageDir.appendingPathComponent("Package.swift")
         let isMacOS = Packer.isMacOS(triple: buildSettings.triple)
+        let isSimulator = Packer.isSimulator(triple: buildSettings.triple)
+
+        var entitlementsSectionPaths: [String: String] = [:]
+        if isSimulator {
+            for product in plan.allProducts where !product.hasExplicitEntitlementsSection {
+                let entURL = product.entitlementsPath.map { URL(fileURLWithPath: $0) }
+                if let entData = try BundleAssembler.resolveEntitlementsData(
+                    entitlementsURL: entURL,
+                    isSimulator: true,
+                    bundleID: product.bundleID
+                ) {
+                    let entFile = packageDir.appendingPathComponent("\(product.targetName).entitlements")
+                    try entData.write(to: entFile, options: .atomic)
+                    let entPath = entFile.standardizedFileURL.withUnsafeFileSystemRepresentation {
+                        $0.map { String(cString: $0) }
+                    } ?? entFile.standardizedFileURL.path
+                    entitlementsSectionPaths[product.targetName] = entPath
+                }
+            }
+        }
+
         let contents = """
         // swift-tools-version: 6.0
         import PackageDescription
@@ -55,7 +76,10 @@ public struct Packer: Sendable {
                             dependencies: [
                                 .product(name: "\($0.product)", package: "RootPackage"),
                             ],
-                            linkerSettings: \($0.linkerSettings(isMacOS: isMacOS))
+                            linkerSettings: \($0.linkerSettings(
+                                isMacOS: isMacOS,
+                                entitlementsSectionPath: entitlementsSectionPaths[$0.targetName]
+                            ))
                         )
                         """
                     }
@@ -264,6 +288,10 @@ public struct Packer: Sendable {
         cfBundleSupportedPlatforms(for: triple) == ["MacOSX"]
     }
 
+    public static func isSimulator(triple: String) -> Bool {
+        triple.split(separator: "-").contains { $0.caseInsensitiveCompare("simulator") == .orderedSame }
+    }
+
     static func macOSMinimumSystemVersion(for triple: String) -> String {
         let components = triple.split(separator: "-").map(String.init)
         guard let appleIndex = components.firstIndex(of: "apple"),
@@ -364,32 +392,53 @@ public struct Packer: Sendable {
 }
 
 extension Plan.Product {
-    fileprivate func linkerSettings(isMacOS: Bool) -> String {
+    fileprivate static func swiftStringLiteral(_ raw: String) -> String {
+        let escaped = raw
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\""
+    }
+
+    internal func linkerSettings(
+        isMacOS: Bool,
+        entitlementsSectionPath: String? = nil
+    ) -> String {
+        var flags: [String]
+        let linkedPrefix: String
         switch self.type {
         case .application:
             let rpath = isMacOS ? "@executable_path/../Frameworks" : "@executable_path/Frameworks"
-            return """
-        [
-            .unsafeFlags([
-                "-Xlinker", "-rpath", "-Xlinker", "\(rpath)",
-            ]),
-        ]
-        """
+            linkedPrefix = ""
+            flags = [
+                "-Xlinker", "-rpath", "-Xlinker", rpath,
+            ]
         case .appExtension:
-            return """
-        [
+            linkedPrefix = """
             // Link to Foundation framework which implements the _NSExtensionMain entrypoint
             .linkedFramework("Foundation"),
-            .unsafeFlags([
-                // Set the entry point to Foundation`_NSExtensionMain
+
+            """
+            flags = [
                 "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain",
-                // Include frameworks that the host app may use
                 "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../Frameworks",
-                // ...as well as our own
                 "-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks",
+            ]
+        }
+        if let entitlementsSectionPath {
+            flags += [
+                "-Xlinker", "-sectcreate",
+                "-Xlinker", "__TEXT",
+                "-Xlinker", "__entitlements",
+                "-Xlinker", entitlementsSectionPath,
+            ]
+        }
+        let formattedFlags = flags.map(Self.swiftStringLiteral).joined(separator: ", ")
+        return """
+        [
+            \(linkedPrefix).unsafeFlags([
+                \(formattedFlags),
             ]),
         ]
         """
-        }
     }
 }

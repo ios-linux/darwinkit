@@ -134,3 +134,33 @@ import Testing
     #expect(iosInfo["MinimumOSVersion"] as? String == "17.0")
     #expect(iosInfo["LSMinimumSystemVersion"] == nil)
 }
+
+@Test func packerDetectsSimulatorTriplesAndEmitsEntitlementsSectionLinkerFlags() {
+    #expect(Packer.isSimulator(triple: "arm64-apple-ios-simulator"))
+    #expect(Packer.isSimulator(triple: "arm64-apple-ios17.0-simulator"))
+    #expect(Packer.isSimulator(triple: "x86_64-apple-ios-simulator"))
+    #expect(!Packer.isSimulator(triple: "arm64-apple-ios"))
+    #expect(!Packer.isSimulator(triple: "arm64-apple-macosx14.0"))
+
+    let app = Plan.Product(
+        type: .application,
+        product: "DemoApp",
+        deploymentTarget: "17.0",
+        bundleID: "com.example.demo",
+        infoPlist: [:],
+        resources: [],
+        iconPath: nil,
+        entitlementsPath: nil
+    )
+    let withoutEnt = app.linkerSettings(isMacOS: false)
+    #expect(!withoutEnt.contains("__entitlements"))
+
+    let withEnt = app.linkerSettings(
+        isMacOS: false,
+        entitlementsSectionPath: #"C:\work\DemoApp.entitlements"#
+    )
+    #expect(withEnt.contains("-sectcreate"))
+    #expect(withEnt.contains("__TEXT"))
+    #expect(withEnt.contains("__entitlements"))
+    #expect(withEnt.contains(#"C:\\work\\DemoApp.entitlements"#))
+}

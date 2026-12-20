@@ -131,6 +131,7 @@ public struct Planner: Sendable {
         )
         var resources: [Plan.Resource] = []
         var visited: Set<String> = []
+        var hasExplicitEntitlementsSection = false
         var targets = library.targets.map { (graph.root, $0) }
         while let (targetPackage, targetName) = targets.popLast() {
             guard let target = targetPackage.targets?.first(where: { $0.name == targetName }) else {
@@ -141,6 +142,9 @@ public struct Planner: Sendable {
             // linked into the iOS app. Skip them to avoid resolving their
             // host-only dependencies (e.g. SwiftSyntaxMacros).
             if target.type == "macro" { continue }
+            if target.hasExplicitEntitlementsSection {
+                hasExplicitEntitlementsSection = true
+            }
             if target.moduleType == "BinaryTarget" {
                 resources.append(.binaryTarget(name: targetName))
             }
@@ -220,7 +224,8 @@ public struct Planner: Sendable {
             infoPlist: infoPlist,
             resources: resources,
             iconPath: iconPath,
-            entitlementsPath: entitlementsPath
+            entitlementsPath: entitlementsPath,
+            hasExplicitEntitlementsSection: hasExplicitEntitlementsSection
         )
     }
 
@@ -462,6 +467,7 @@ public struct Plan: Sendable {
         public var resources: [Resource]
         public var iconPath: String?
         public var entitlementsPath: String?
+        public var hasExplicitEntitlementsSection: Bool = false
 
         public var targetName: String {
             "\(self.product)-\(self.type.targetSuffix)"
@@ -559,6 +565,60 @@ private struct PackageDump: Decodable {
         let productDependencies: [String]?
         let targetDependencies: [String]?
         let resources: [Resource]?
+        let settings: [TargetSetting]?
+
+        var hasExplicitEntitlementsSection: Bool {
+            settings?.contains(where: \.mentionsEntitlementsSection) ?? false
+        }
+    }
+
+    struct TargetSetting: Decodable {
+        let mentionsEntitlementsSection: Bool
+
+        init(from decoder: Decoder) throws {
+            let value = try JSONFragment(from: decoder)
+            self.mentionsEntitlementsSection = value.containsString { s in
+                s == "__entitlements" || s.contains(",__entitlements,") || s.hasSuffix(",__entitlements")
+            }
+        }
+    }
+
+    private enum JSONFragment: Decodable {
+        case string(String)
+        case array([JSONFragment])
+        case object([String: JSONFragment])
+        case other
+
+        init(from decoder: Decoder) throws {
+            if let container = try? decoder.singleValueContainer() {
+                if let s = try? container.decode(String.self) {
+                    self = .string(s)
+                    return
+                }
+                if let a = try? container.decode([JSONFragment].self) {
+                    self = .array(a)
+                    return
+                }
+                if let d = try? container.decode([String: JSONFragment].self) {
+                    self = .object(d)
+                    return
+                }
+            }
+            self = .other
+        }
+
+        func containsString(_ predicate: (String) -> Bool) -> Bool {
+            switch self {
+            case .string(let s):
+                return predicate(s)
+            case .array(let arr):
+                return arr.contains { $0.containsString(predicate) }
+            case .object(let dict):
+                return dict.values.contains { $0.containsString(predicate) }
+            case .other:
+                return false
+            }
+        }
     }
 
     struct Resource: Decodable {
