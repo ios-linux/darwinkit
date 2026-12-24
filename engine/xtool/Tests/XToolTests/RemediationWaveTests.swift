@@ -220,6 +220,30 @@ struct RemediationWaveTests {
                 destination: destination, stagingDir: root.appending(path: "stage3"), environment: ["PATH": ubuntu.path]))
             let ubuntuDsym = try FileManager.default.destinationOfSymbolicLink(atPath: ubuntuTools.appending(path: "dsymutil").path)
             #expect(URL(fileURLWithPath: ubuntuDsym).lastPathComponent == "dsymutil-18")
+            #if !os(Windows)
+            // darwin-tools-linux-llvm >= 1.3.0 ships `bin/llvm-lib` as a shell wrapper using `$(dirname "$0")/llvm`:
+            // wrapping instead of symlinking preserves `$0` so sibling `llvm` is resolved inside toolset/bin.
+            let wrappedBin = root.appending(path: "wrapped-bin", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: wrappedBin, withIntermediateDirectories: true)
+            let siblingLlvm = wrappedBin.appending(path: "llvm")
+            try Data("#!/bin/sh\necho \"MULTICALL:$*\"\n".utf8).write(to: siblingLlvm)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: siblingLlvm.path)
+            let wrapperLib = wrappedBin.appending(path: "llvm-libtool-darwin")
+            try Data("#!/bin/sh\nexec \"$(dirname \"$0\")/llvm\" llvm-libtool-darwin \"$@\"\n".utf8).write(to: wrapperLib)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapperLib.path)
+            let wrappedTools = try #require(try SwiftExportPackager.librarianToolsDirectory(
+                destination: destination, stagingDir: root.appending(path: "stage4"), environment: ["PATH": wrappedBin.path]))
+            let proc = Process()
+            proc.executableURL = wrappedTools.appending(path: "libtool")
+            proc.arguments = ["-static", "foo.o"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            try proc.run()
+            proc.waitUntilExit()
+            #expect(proc.terminationStatus == 0)
+            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            #expect(out.contains("MULTICALL:llvm-libtool-darwin -static foo.o"))
+            #endif
         }
         let plan = GradleFrameworkProducer.buildInvocationArguments(
             config: fw, destination: destination, configuration: .debug, projectRoot: root

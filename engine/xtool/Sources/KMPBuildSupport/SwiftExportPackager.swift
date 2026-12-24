@@ -349,7 +349,22 @@ public struct SwiftExportPackager: Sendable {
                 try fm.copyItem(at: srcShim, to: dstShim)
             }
             #else
-            try fm.createSymbolicLink(at: link, withDestinationURL: target.resolvingSymlinksInPath())
+            let resolved = target.resolvingSymlinksInPath()
+            // darwin-tools-linux-llvm >= 1.3.0 ships `bin/llvm-lib` as a shell wrapper invoking
+            // `exec "$(dirname "$0")/llvm" llvm-libtool-darwin "$@"`. Symlinking it as `tools/libtool`
+            // makes `$(dirname "$0")` resolve to `tools/` where `llvm` does not exist; wrap it so
+            // `$0` stays inside the toolset's `bin/` directory.
+            if let data = try? Data(contentsOf: resolved, options: .mappedIfSafe),
+               let script = String(data: data.prefix(512), encoding: .utf8),
+               script.hasPrefix("#!"),
+               script.contains("dirname") {
+                let quoted = resolved.path.replacingOccurrences(of: "'", with: "'\\''")
+                let body = "#!/bin/sh\nexec '\(quoted)' \"$@\"\n"
+                try Data(body.utf8).write(to: link)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.path)
+            } else {
+                try fm.createSymbolicLink(at: link, withDestinationURL: resolved)
+            }
             #endif
         }
     }
