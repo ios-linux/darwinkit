@@ -19,8 +19,20 @@ use std::time::{Duration, Instant};
 
 /// the phone's CPU % (all its processes) under which it counts as idle (A64_STALL_IDLE_CPU)
 const IDLE_CPU: f64 = 5.0;
+/// fresh-device first-boot low-CPU threshold (A64_STALL_FRESH_CPU), matching instance::first_boot_stalled
+const FRESH_CPU: f64 = 30.0;
 const GRACE_S: f64 = 20.0;
 const POLL: Duration = Duration::from_secs(5);
+
+fn default_home_s() -> f64 {
+    // On ephemeral CI runners (typically paired with `wait home 600`), trigger active boot-logo recovery at
+    // 300 s when A64_STALL_HOME is unset so the single auto-restart still has 300 s to reach Home (darwinkit#82).
+    if std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true") {
+        300.0
+    } else {
+        420.0
+    }
+}
 
 fn env_s(name: &str, default: f64) -> f64 {
     std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
@@ -45,25 +57,36 @@ pub fn note_restart(dir: &Path, why: &str) {
     let _ = std::fs::write(marker(dir), format!("{:.0}\n{why}\n", now()));
 }
 
+/// True when `f` has visible non-black content (at least 0.1% of sampled pixels > 24 in any channel).
+/// iOS 27.2's centered white Apple boot logo on iPhone 17 Pro covers ~0.9% of pixels (`bright=0.009`),
+/// which failed the old 1.0% (`lit * 100 >= n`) threshold and triggered false `no frame` restarts (darwinkit#82).
+fn frame_is_lit(f: &crate::ring::Frame) -> bool {
+    if f.w == 0 || f.h == 0 {
+        return false;
+    }
+    let (mut n, mut lit) = (0usize, 0usize);
+    for gy in 0..64usize {
+        let y = gy * f.h as usize / 64;
+        for gx in 0..32usize {
+            let o = y * f.stride as usize + (gx * f.w as usize / 32) * 4;
+            if let Some(p) = f.bgra.get(o..o + 3) {
+                n += 1;
+                if p.iter().any(|c| *c > 24) {
+                    lit += 1;
+                }
+            }
+        }
+    }
+    n > 0 && lit * 1000 >= n
+}
+
 /// The newest frame came after `after` (unix s) and has something on it (not all black)
 fn lit_frame(inst: &Instance, after: f64) -> bool {
     let lit = |path: &Path| {
-        crate::ring::Ring::new(path).latest().filter(|f| f.t_ns as f64 / 1e9 >= after && f.w > 0 && f.h > 0).is_some_and(|f| {
-            let (mut n, mut lit) = (0usize, 0usize);
-            for gy in 0..64usize {
-                let y = gy * f.h as usize / 64;
-                for gx in 0..32usize {
-                    let o = y * f.stride as usize + (gx * f.w as usize / 32) * 4;
-                    if let Some(p) = f.bgra.get(o..o + 3) {
-                        n += 1;
-                        if p.iter().any(|c| *c > 24) {
-                            lit += 1;
-                        }
-                    }
-                }
-            }
-            n > 0 && lit * 100 >= n
-        })
+        crate::ring::Ring::new(path)
+            .latest()
+            .filter(|f| f.t_ns as f64 / 1e9 >= after)
+            .is_some_and(|f| frame_is_lit(&f))
     };
     lit(&inst.ring) || inst.inner.as_ref().is_some_and(|d| lit(&d.ring))
 }
@@ -93,6 +116,33 @@ fn judge(uptime: f64, framed: bool, idle_for: f64, no_frame_s: f64, idle_s: f64,
     None
 }
 
+/// Extends `judge` with fresh-device first-boot low-CPU stall detection (matching `instance::first_boot_stalled`):
+/// a brand-new device whose first boot sits below `A64_STALL_FRESH_CPU` (30%) for `idle_s` straight past
+/// `A64_STALL_FRESH` (180 s) without reaching Home (e.g. LaunchServices/SpringBoard wedged while backboardd ticks
+/// gently on the boot logo) is restarted once (darwinkit#82).
+#[allow(clippy::too_many_arguments)]
+fn judge_with_fresh(
+    uptime: f64,
+    framed: bool,
+    idle_for: f64,
+    fresh: bool,
+    fresh_low_for: f64,
+    no_frame_s: f64,
+    idle_s: f64,
+    fresh_s: f64,
+    home_s: f64,
+) -> Option<String> {
+    if let Some(why) = judge(uptime, framed, idle_for, no_frame_s, idle_s, home_s) {
+        return Some(why);
+    }
+    if fresh && fresh_s > 0.0 && uptime >= fresh_s && fresh_low_for >= idle_s {
+        return Some(format!(
+            "fresh first boot stalled (low CPU for {fresh_low_for:.0} s, {uptime:.0} s into the boot, before its home screen)"
+        ));
+    }
+    None
+}
+
 /// At home: home, once its input is up (or the phone has none by design); else stalled
 fn home_input(inst: &Instance) -> Verdict {
     match crate::health::wait_input(inst, Duration::from_secs_f64(env_s("A64_INPUT_WAIT", 60.0))) {
@@ -103,15 +153,17 @@ fn home_input(inst: &Instance) -> Verdict {
 
 /// Watches a boot until it reaches home, stops, or stalls. `test` (A64_STALL_TEST=1): home never counts.
 pub fn watch(inst: &Instance, test: bool) -> Verdict {
-    let (no_frame_s, idle_s, idle_cpu, home_s) = (
+    let (no_frame_s, idle_s, idle_cpu, fresh_s, fresh_cpu, home_s) = (
         env_s("A64_STALL_NOFRAME", 180.0),
         env_s("A64_STALL_IDLE", 30.0),
         env_s("A64_STALL_IDLE_CPU", IDLE_CPU),
-        env_s("A64_STALL_HOME", 420.0),
+        env_s("A64_STALL_FRESH", 180.0),
+        env_s("A64_STALL_FRESH_CPU", FRESH_CPU),
+        env_s("A64_STALL_HOME", default_home_s()),
     );
     let mut mon = instance::Monitor::default();
     let t0 = Instant::now();
-    let (mut framed, mut idle_since): (bool, Option<Instant>) = (false, None);
+    let (mut framed, mut idle_since, mut fresh_low_since): (bool, Option<Instant>, Option<Instant>) = (false, None, None);
     let mut boot = None;
     loop {
         let Some(st) = mon.poll(std::slice::from_ref(inst)).into_iter().next() else { return Verdict::Off };
@@ -125,6 +177,7 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
                 // another boot (restarted by someone else): start over
                 framed = false;
                 idle_since = None;
+                fresh_low_since = None;
             }
             boot = Some(b);
             framed = framed || lit_frame(inst, b - 2.0);
@@ -135,8 +188,14 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
             } else {
                 idle_since = None;
             }
+            if st.fresh && st.cpu_pct < fresh_cpu && t0.elapsed() > POLL / 2 {
+                fresh_low_since.get_or_insert(now);
+            } else {
+                fresh_low_since = None;
+            }
             let idle_for = idle_since.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
-            if let Some(why) = judge(up, framed, idle_for, no_frame_s, idle_s, home_s) {
+            let fresh_low_for = fresh_low_since.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+            if let Some(why) = judge_with_fresh(up, framed, idle_for, st.fresh, fresh_low_for, no_frame_s, idle_s, fresh_s, home_s) {
                 // a shell that answers its reader is up: its home frame is only not recognised
                 if !test && crate::liveness::check(inst, b).responsive == Some(true) {
                     return home_input(inst);
@@ -145,6 +204,7 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
             }
         } else {
             idle_since = None;
+            fresh_low_since = None;
         }
         std::thread::sleep(POLL);
     }
@@ -204,6 +264,40 @@ pub fn guard(dev: &Path, st: &Path, prefix: &Path, at_home: impl FnOnce()) {
         }
     }
     let _ = std::fs::write(out.join("threads.txt"), threads);
+    // Capture current framecheck stats and guest/host daemon log tails for post-mortem diagnosis (darwinkit#82).
+    let (_, fc_line) = crate::framecheck::Source::new(Some(inst.ring.clone())).check("home", None);
+    let _ = std::fs::write(out.join("framecheck.txt"), format!("{fc_line}\n"));
+    let mut diag = String::new();
+    let tail_file = |buf: &mut String, label: &str, path: &Path, max_bytes: usize| {
+        if let Ok(bytes) = std::fs::read(path) {
+            let start = bytes.len().saturating_sub(max_bytes);
+            let text = String::from_utf8_lossy(&bytes[start..]);
+            buf.push_str(&format!("=== {label} ({}) ===\n{text}\n", path.display()));
+        }
+    };
+    tail_file(&mut diag, "lsim.out", &st.join("lsim.out"), 8192);
+    tail_file(&mut diag, "launcher-boot.log", &crate::instance::boot_log(&inst), 8192);
+    if let Ok(entries) = std::fs::read_dir(st) {
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("mtlvk") && name.ends_with(".log") {
+                tail_file(&mut diag, &name, &e.path(), 8192);
+            }
+        }
+    }
+    let guest_logs = dev.join("data/var/log");
+    for log_name in [
+        "com.apple.SpringBoard.log",
+        "com.apple.backboardd.log",
+        "com.apple.lsd.log",
+        "com.apple.metalhostd.log",
+        "com.apple.runningboardd.log",
+    ] {
+        tail_file(&mut diag, log_name, &guest_logs.join(log_name), 8192);
+    }
+    if !diag.is_empty() {
+        let _ = std::fs::write(out.join("daemon-logs.txt"), diag);
+    }
     if std::env::var("A64_STALL_CORES").is_ok_and(|v| v == "1") {
         for p in phone.iter().filter(|p| std::fs::read_dir(format!("/proc/{}/task", p.0)).map(|d| d.count()).unwrap_or(0) == 1 && rd(format!("/proc/{}/wchan", p.0)) == "__futex_wait") {
             let _ =
@@ -256,5 +350,41 @@ mod tests {
         note_restart(&d, "test");
         assert!(restarted_recently(&d));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn lit_frame_recognizes_ios_boot_logo_and_rejects_black() {
+        let make = |w: u32, h: u32, lit_box: Option<(u32, u32, u32, u32)>| {
+            let stride = w * 4;
+            let mut bgra = vec![0u8; (stride * h) as usize];
+            if let Some((x0, y0, x1, y1)) = lit_box {
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let o = (y * stride + x * 4) as usize;
+                        bgra[o..o + 4].copy_from_slice(&[255, 255, 255, 255]);
+                    }
+                }
+            }
+            crate::ring::Frame { w, h, stride, seq: 1, t_ns: 0, bgra }
+        };
+        // Pure black screen -> not lit
+        assert!(!frame_is_lit(&make(804, 1748, None)));
+        // Centered 0.9% white Apple boot logo on 804x1748 iPhone 17 Pro (~76x166 px = 0.898% area; darwinkit#82)
+        assert!(frame_is_lit(&make(804, 1748, Some((364, 791, 440, 957)))));
+        // Zero-dimension frame -> not lit
+        assert!(!frame_is_lit(&crate::ring::Frame { w: 0, h: 0, stride: 0, seq: 0, t_ns: 0, bgra: vec![] }));
+    }
+
+    #[test]
+    fn fresh_first_boot_stall_rules() {
+        // Busy fresh boot (fresh_low_for = 0) past 180s is never falsely killed
+        assert_eq!(judge_with_fresh(210.0, true, 0.0, true, 0.0, 180.0, 30.0, 180.0, 300.0), None);
+        // Fresh boot with low CPU (<30%) sustained for 30s past 180s -> caught even while >5% idle_cpu
+        let why = judge_with_fresh(185.0, true, 0.0, true, 30.0, 180.0, 30.0, 180.0, 300.0).unwrap();
+        assert!(why.contains("fresh first boot stalled"), "{why}");
+        // Non-fresh device (already reached home previously) does not trigger fresh first-boot rule
+        assert_eq!(judge_with_fresh(185.0, true, 0.0, false, 30.0, 180.0, 30.0, 180.0, 300.0), None);
+        // Fresh boot before fresh_s deadline does not trigger early
+        assert_eq!(judge_with_fresh(150.0, true, 0.0, true, 35.0, 180.0, 30.0, 180.0, 300.0), None);
     }
 }

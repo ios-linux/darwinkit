@@ -26,10 +26,14 @@ def dump_file(label: str, path: str, tail: int = 2500) -> None:
 
 
 def main() -> int:
-    dev = sys.argv[1] if len(sys.argv) > 1 else "ci-dev"
-    dev_dir = f"/var/lib/darwinkit/data/var/device-a64-{dev}"
-    run_dir = f"/var/lib/darwinkit/data/var/run-a64-{dev}"
-    prefix = f"/var/lib/darwinkit/cache/a64prefix-{dev}"
+    args = [a for a in sys.argv[1:] if a != "--no-abrt"]
+    no_abrt = "--no-abrt" in sys.argv[1:]
+    dev = args[0] if args else "ci-dev"
+    data_root = os.environ.get("X86SIM_DATA", "/var/lib/darwinkit/data")
+    cache_root = os.environ.get("X86SIM_CACHE", "/var/lib/darwinkit/cache")
+    dev_dir = f"{data_root}/var/device-a64-{dev}"
+    run_dir = f"{data_root}/var/run-a64-{dev}"
+    prefix = f"{cache_root}/a64prefix-{dev}"
     logdir = f"{dev_dir}/data/var/log"
 
     print("=== PROCESS LIST (ps -ef) ===")
@@ -45,10 +49,13 @@ def main() -> int:
     print(ls.stdout)
 
     dump_file("sim.env", f"{dev_dir}/sim.env", 3000)
-    dump_file("launcher-boot.log", f"/var/lib/darwinkit/cache/launcher-boot-device-a64-{dev}.log", 6000)
+    dump_file(".stall-restart", f"{dev_dir}/.stall-restart", 1000)
+    dump_file("launcher-boot.log", f"{cache_root}/launcher-boot-device-a64-{dev}.log", 6000)
     for p in sorted(glob.glob(f"{run_dir}/*.log") + [f"{run_dir}/lsim.out", f"{run_dir}/simhost.cmd"]):
         dump_file(os.path.basename(p), p, 2500)
-    for p in sorted(glob.glob("/var/lib/darwinkit/cache/userns-*.log")):
+    for p in sorted(glob.glob(f"{run_dir}/stall-*/*")):
+        dump_file(f"stall/{os.path.basename(os.path.dirname(p))}/{os.path.basename(p)}", p, 4000)
+    for p in sorted(glob.glob(f"{cache_root}/userns-*.log")):
         dump_file(os.path.basename(p), p, 2500)
     for p in sorted(glob.glob(f"{prefix}/private/var/tmp/com.apple.CoreSimulator.SimDevice.*/launchd.log")):
         dump_file("launchd.log", p, 4000)
@@ -92,6 +99,9 @@ def main() -> int:
     for p in ips[:20]:
         print("  ", p)
 
+    if no_abrt:
+        return 0
+
     # Trigger arm64host's on_abrt handler on the exact blocked thread (wchan=__skb_wait_for_more_packets)
     # of backboardd, SpringBoard, lsd, and runningboardd to capture symbolicated ARM64 guest backtraces!
     print("\n=== TRIGGERING SIGABRT GUEST BACKTRACES ON BLOCKED THREADS ===")
@@ -114,7 +124,7 @@ def main() -> int:
             libc.syscall(SYS_tgkill, pid, target_tid, signal.SIGABRT)
     time.sleep(2.0)
 
-    for p in sorted(glob.glob("/var/lib/darwinkit/cache/abrt-*.txt")):
+    for p in sorted(glob.glob(f"{cache_root}/abrt-*.txt")):
         dump_file(os.path.basename(p), p, 2000)
     for bn in ("com.apple.backboardd.log", "com.apple.SpringBoard.log", "com.apple.lsd.log", "com.apple.runningboardd.log"):
         p = os.path.join(logdir, bn)

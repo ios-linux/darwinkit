@@ -14,7 +14,10 @@ export X86SIM_DATA="${X86SIM_DATA:-/mnt/x86sim/data}"
 export X86SIM_CACHE="${X86SIM_CACHE:-/mnt/x86sim/cache}"
 export X86SIM_NO_AUTO_AOT="${X86SIM_NO_AUTO_AOT:-1}"
 export X86SIM_APP_AOT="${X86SIM_APP_AOT:-0}"
-export A64_BOOTWATCH="${A64_BOOTWATCH:-0}"
+export A64_BOOTWATCH="${A64_BOOTWATCH:-1}"
+export A64_STALL_NOFRAME="${A64_STALL_NOFRAME:-240}"
+export A64_STALL_HOME="${A64_STALL_HOME:-300}"
+export A64_STALL_IDLE="${A64_STALL_IDLE:-45}"
 export A64_DROP="${A64_DROP:-com.apple.PosterBoard}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -37,7 +40,21 @@ fi
 x86sim device create --model "iPhone 17 Pro" --ios "$IOS_BUILD" "$DEV_NAME"
 x86sim --phone "$DEV_NAME" fidelity "$FIDELITY"   # per-device setting, applied at the next boot
 x86sim start "${START_ARGS[@]}" > "$OUT_DIR/sim-boot.log" 2>&1
-x86sim --phone "$DEV_NAME" wait home 600
+if ! x86sim --phone "$DEV_NAME" wait home 600 > "$OUT_DIR/wait-home.log" 2>&1; then
+  echo "error: x86sim wait home timed out: $(cat "$OUT_DIR/wait-home.log" 2>/dev/null || true)" >&2
+  x86sim --phone "$DEV_NAME" screenshot "$OUT_DIR/wait-home-timeout.png" >/dev/null 2>&1 || true
+  x86sim --phone "$DEV_NAME" ps > "$OUT_DIR/ps-timeout.txt" 2>&1 || true
+  run_dir="$X86SIM_DATA/var/run-a64-$DEV_NAME"
+  dev_dir="$X86SIM_DATA/var/device-a64-$DEV_NAME"
+  mkdir -p "$OUT_DIR/timeout-diag"
+  cp -a "$X86SIM_CACHE/launcher-boot-device-a64-$DEV_NAME.log" "$OUT_DIR/timeout-diag/" 2>/dev/null || true
+  cp -a "$run_dir"/*.log "$run_dir"/lsim.out "$run_dir"/stall-* "$OUT_DIR/timeout-diag/" 2>/dev/null || true
+  for lg in com.apple.SpringBoard.log com.apple.backboardd.log com.apple.lsd.log com.apple.metalhostd.log; do
+    cp -a "$dev_dir/data/var/log/$lg" "$OUT_DIR/timeout-diag/" 2>/dev/null || true
+  done
+  exit 1
+fi
+cat "$OUT_DIR/wait-home.log"
 x86sim --phone "$DEV_NAME" install "$APP_BUNDLE"
 # Crash reports older than this marker are not from this run (x86sim ships fixture .ips files).
 touch "$MARKER"

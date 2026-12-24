@@ -90,7 +90,10 @@ jobs:
       X86SIM_APPLESIM: /mnt/x86sim/data/applesim
       X86SIM_NO_AUTO_AOT: '1'
       X86SIM_APP_AOT: '0'
-      A64_BOOTWATCH: '0'
+      A64_BOOTWATCH: '1'
+      A64_STALL_NOFRAME: '240'
+      A64_STALL_HOME: '300'
+      A64_STALL_IDLE: '45'
       A64_DROP: com.apple.PosterBoard
       X86SIM_ENABLE_PASSKIT: ${{ inputs.enable_passkit && '1' || '0' }}
       X86SIM_KEEP_DAEMONS: ${{ inputs.keep_daemons }}
@@ -165,7 +168,15 @@ jobs:
           x86sim device create --model "iPhone 17 Pro" --ios "$IOS_BUILD" ci-device
           x86sim --phone ci-device fidelity "$FIDELITY"   # per-device setting, applied at the next boot
           x86sim start ci-device > "$ev/sim-boot.log" 2>&1
-          x86sim --phone ci-device wait home 600
+          if ! x86sim --phone ci-device wait home 600 > "$ev/wait-home.log" 2>&1; then
+            echo "::error::x86sim wait home timed out: $(cat "$ev/wait-home.log" 2>/dev/null || true)"
+            x86sim --phone ci-device screenshot "$ev/wait-home-timeout.png" >/dev/null 2>&1 || true
+            x86sim --phone ci-device ps > "$ev/ps-timeout.txt" 2>&1 || true
+            python3 .darwinkit/scripts/dump-sim-diag.py --no-abrt ci-device > "$ev/boot-timeout-diag.txt" 2>&1 || true
+            tail -n 120 "$ev/boot-timeout-diag.txt" >&2 || true
+            exit 1
+          fi
+          cat "$ev/wait-home.log"
           x86sim --phone ci-device install "$app_bundle"
           # Only crash reports newer than this marker belong to this run: the x86sim release ships
           # fixture .ips files (DemoApp, dev.omarchy.demoapp) under $X86SIM_DATA.

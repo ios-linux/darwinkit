@@ -95,7 +95,10 @@ jobs:
       X86SIM_OCR: '0'
       X86SIM_NO_AUTO_AOT: '1'
       X86SIM_APP_AOT: '0'
-      A64_BOOTWATCH: '0'
+      A64_BOOTWATCH: '1'
+      A64_STALL_NOFRAME: '240'
+      A64_STALL_HOME: '300'
+      A64_STALL_IDLE: '45'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -196,6 +199,10 @@ jobs:
           x86sim fidelity e2e-phone fast
           timeout 300 x86sim start e2e-phone --wait 120
           timeout 620 x86sim --phone e2e-phone wait home 600 || {
+            x86sim --phone e2e-phone screenshot "$RUNNER_TEMP/e2e-evidence/wait-home-timeout.png" >/dev/null 2>&1 || true
+            x86sim --phone e2e-phone ps > "$RUNNER_TEMP/e2e-evidence/ps-timeout.txt" 2>&1 || true
+            python3 scripts/dump-sim-diag.py --no-abrt e2e-phone > "$RUNNER_TEMP/e2e-evidence/boot-timeout-diag.txt" 2>&1 || true
+            tail -n 120 "$RUNNER_TEMP/e2e-evidence/boot-timeout-diag.txt" || true
             x86sim --phone e2e-phone logs 2>/dev/null | tail -n 80 || true
             exit 1
           }

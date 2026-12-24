@@ -23,7 +23,7 @@ x86sim stop ci-dev
 | Variable | Value | Why |
 |---|---|---|
 | `X86SIM_NO_AUTO_AOT` / `X86SIM_APP_AOT` | `1` / `0` | Avoids slow install-time AOT compilation on ephemeral 4-vCPU runners |
-| `A64_BOOTWATCH` | `0` | Prevents premature boot-watchdog kills during cold JIT translation |
+| `A64_BOOTWATCH` | `1` | Enables automatic boot-stall diagnostic capture (`stall-*`) and one-shot restart recovery; pair with `A64_STALL_NOFRAME=240`, `A64_STALL_HOME=300`, `A64_STALL_IDLE=45` on CI |
 | `A64_DROP` | `com.apple.PosterBoard` | Drops unused wallpaper renderer daemon on headless CI |
 | `X86SIM_ENABLE_PASSKIT` | `1` *(optional)* | Re-enables `passd` / `financed` (paused by default for lower idle CPU) |
 | `X86SIM_KEEP_DAEMONS` | comma list *(optional)* | Explicitly keeps named system daemons active (e.g. `passd,financed`) |

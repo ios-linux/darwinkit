@@ -48,7 +48,10 @@ jobs:
       X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
       X86SIM_NO_AUTO_AOT: '1'
       X86SIM_APP_AOT: '0'
-      A64_BOOTWATCH: '0'
+      A64_BOOTWATCH: '1'
+      A64_STALL_NOFRAME: '240'
+      A64_STALL_HOME: '300'
+      A64_STALL_IDLE: '45'
       LP_NUM_THREADS: '1'
       EVIDENCE: /mnt/darwinkit-evidence/boot-memory
     steps:
@@ -364,7 +367,10 @@ jobs:
       X86SIM_APPLESIM: /mnt/darwinkit/x86sim/data/applesim
       X86SIM_NO_AUTO_AOT: '1'
       X86SIM_APP_AOT: '0'
-      A64_BOOTWATCH: '0'
+      A64_BOOTWATCH: '1'
+      A64_STALL_NOFRAME: '240'
+      A64_STALL_HOME: '300'
+      A64_STALL_IDLE: '45'
       EVIDENCE: /mnt/darwinkit-evidence/capabilities
       QUAL_HARNESS: qualification/scripts/qualification/run-capabilities-qualify.py
       A64_DROP: com.apple.PosterBoard
