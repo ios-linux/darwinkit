@@ -10,6 +10,14 @@ import time
 import urllib.request
 
 COMMITS = {
+    "2.2.21": (
+        "2146684dcba708e5a304758b41a9e4ec9c7eff71",
+        {
+            "ClangArgs.kt": "1db87b65c6ebaebb18fe9a0cedecc15e567effb424970b0e4fafdbff57de2adb",
+            "Apple.kt": "5bfe25797857c6f751ff21d37bb89dfacb25a0c91dfd31722ed2d92cfa16d0ff",
+            "HostManager.kt": "8d5abc69b03e1854a856670e903066797db7cbc23e491ce65fab4ef57749bd24",
+        },
+    ),
     "2.4.10": (
         "5687445832cd835b4509b9fbc264cdf1a8201093",
         {

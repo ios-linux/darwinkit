@@ -58,15 +58,21 @@ jobs:
           python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloIOSLinux
           python3 skills/ios-on-linux-setup/scripts/audit-apple-repo.py examples/HelloMacOSLinux
 
-      - name: Verify kotlin-linux-apple multi-target HostManager patches (2.4.20 & 2.5.0, issue #60)
+      - name: Verify kotlin-linux-apple multi-target HostManager patches (2.2.21, 2.4.20 & 2.5.0, issues #60 & #79)
         run: |
           set -euo pipefail
           kla="$GITHUB_WORKSPACE/integrations/kotlin-linux-apple"
-          for ver in 2.4.20 2.5.0; do
+          for ver in 2.2.21 2.4.20 2.5.0; do
             work="$RUNNER_TEMP/kmp-patch-$ver"
             rm -rf "$work" && mkdir -p "$work/probe-deps" "$work/fake-kn/konan/lib"
             KOTLIN_VERSION="$ver" XTOOL_WORK="$work" "$kla/scripts/build-fast.sh"
             test -s "$work/patched-utils.jar"
+            if [[ "$ver" == "2.2.21" ]]; then
+              work_py="$RUNNER_TEMP/kmp-patch-py-$ver"
+              rm -rf "$work_py" && mkdir -p "$work_py"
+              KOTLIN_VERSION="$ver" XTOOL_WORK="$work_py" python3 "$kla/scripts/build_fast.py"
+              test -s "$work_py/patched-utils.jar"
+            fi
 
             # Fetch pinned runtime JARs from Maven (SHA-256 verified) to run overlay.py ABI check + HostManager reflection
             for comp in kotlin-native-utils kotlin-stdlib kotlin-util-io; do

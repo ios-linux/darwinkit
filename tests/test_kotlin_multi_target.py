@@ -333,6 +333,44 @@ class TestKotlinPatchHunkCounts(unittest.TestCase):
                 file_delta += got_new - got_old
             self.assertGreater(hunks, 0, f"{patch_path.name} contained no hunks")
 
+    def test_supported_kotlin_versions_have_complete_pins_and_manifests(self) -> None:
+        import build_fast  # type: ignore[import-not-found]
+
+        self.assertIn("2.2.21", build_fast.COMMITS)
+        build_fast_sh = (KLA_ROOT / "scripts/build-fast.sh").read_text(encoding="utf-8")
+        build_patch_sh = (KLA_ROOT / "scripts/build-patch.sh").read_text(encoding="utf-8")
+        release_maven = (KLA_ROOT / "release-maven.sha256").read_text(encoding="utf-8")
+        compiler_deps = (KLA_ROOT / "patch-compiler/dependencies.sha256").read_text(encoding="utf-8")
+        sha_line_re = re.compile(r"^[0-9a-f]{64}  https://github\.com/JetBrains/kotlin/releases/download/v")
+
+        for ver, (commit, file_hashes) in build_fast.COMMITS.items():
+            self.assertRegex(commit, r"^[0-9a-f]{40}$")
+            self.assertEqual(set(file_hashes), {"ClangArgs.kt", "Apple.kt", "HostManager.kt"})
+            self.assertTrue((KLA_ROOT / f"kotlin-{ver}.patch").is_file(), f"missing kotlin-{ver}.patch")
+            self.assertIn(f"{ver}) commit={commit} ;;", build_fast_sh)
+            self.assertIn(f"{ver}) rev={commit} ;;", build_patch_sh)
+            for h in file_hashes.values():
+                self.assertIn(h, build_fast_sh)
+            for suffix in ("", "-windows"):
+                mf = KLA_ROOT / "public-tool-inputs" / f"kotlin-{ver}{suffix}.sha256"
+                self.assertTrue(mf.is_file(), f"missing {mf}")
+                lines = [ln for ln in mf.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                self.assertEqual(len(lines), 2, f"{mf.name} should pin host + macos-aarch64 archives")
+                for ln in lines:
+                    self.assertRegex(ln, sha_line_re)
+            for comp in ("kotlin-compiler-embeddable", "kotlin-native-utils"):
+                for ext in ("jar", "pom"):
+                    self.assertIn(f"  {comp}-{ver}.{ext}", release_maven)
+            for dep in (
+                "kotlin-build-tools-api",
+                "kotlin-stdlib",
+                "kotlin-script-runtime",
+                "kotlin-daemon-embeddable",
+                "kotlin-util-io",
+                "kotlin-util-klib",
+            ):
+                self.assertIn(f"  {dep}-{ver}.jar", compiler_deps)
+
 
 if __name__ == "__main__":
     unittest.main()
