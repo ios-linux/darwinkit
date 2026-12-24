@@ -33,31 +33,31 @@ inputs:
   darwinkit_release_url:
     description: Base URL of the darwinkit release (the unified AppImage, Windows bundle, simrootfs + SHA256SUMS)
     required: false
-    default: https://github.com/ios-linux/darwinkit/releases/download/v1.1.11
+    default: https://github.com/ios-linux/darwinkit/releases/download/v1.1.12
   darwinkit_appimage_name:
     description: File name of the unified darwinkit AppImage (x86Sim engine + xtool)
     required: false
-    default: darwinkit-1.1.11-x86_64.AppImage
+    default: darwinkit-1.1.12-x86_64.AppImage
   darwinkit_sha256:
     description: Expected SHA-256 digest of the darwinkit AppImage
     required: false
-    default: 8f567f1a1cb1c9b429afffe4c803ecf475f456141818cd4a4169be87ee219874
+    default: ccd5708ede1447d24ddec057c3856d44cceae430eac00763ccaeb1aca3b5e259
   darwinkit_windows_zip_name:
     description: File name of the native Windows portable bundle zip
     required: false
-    default: darwinkit-1.1.11-windows-x86_64.zip
+    default: darwinkit-1.1.12-windows-x86_64.zip
   darwinkit_windows_sha256:
     description: Expected SHA-256 digest of the native Windows portable bundle zip (empty on legacy Linux-only tags)
     required: false
-    default: 5e7b6ffb69ab5177e8142be3dced13f1c00c312ac7da4e78368a2d10da2a8214
+    default: 40355f3d746698c183e3d86ffde54a22d7523b56b542602b3f3ac40f9a30c6d5
   darwinkit_simrootfs_name:
     description: File name of the Windows on-demand simulator runtime rootfs archive
     required: false
-    default: darwinkit-simrootfs-1.1.11-x86_64.tar.zst
+    default: darwinkit-simrootfs-1.1.12-x86_64.tar.zst
   darwinkit_simrootfs_sha256:
     description: Expected SHA-256 digest of the Windows on-demand simulator runtime rootfs archive
     required: false
-    default: e4cab1f7f6a67494976dfa69bc93fcd9d6b9c90f56ba37c56061781d7c823f63
+    default: e482f8a119feaf56a954c8d2f35c9579f73871fe5806dca640defbed7e40307f
   xtool_release_url:
     description: Deprecated (ios-on-linux). xtool ships inside the darwinkit AppImage; a value only produces a warning.
     required: false
