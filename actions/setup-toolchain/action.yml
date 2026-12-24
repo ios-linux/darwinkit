@@ -254,7 +254,9 @@ runs:
           chmod 755 "$bin/x86sim"
           echo "X86SIM_BIN=$bin/x86sim" >> "$GITHUB_ENV"
           echo "X86SIM_APPIMAGE_DIR=$x86sim_dir" >> "$GITHUB_ENV"
-          "$x86sim_dir/AppRun" version
+          # Use read-only --version with X86SIM_* unset so job-level X86SIM_DATA=/mnt/x86sim/data
+          # before /mnt/x86sim is created never triggers mkdir Permission denied (darwinkit#80).
+          env -u X86SIM_DATA -u X86SIM_CACHE -u X86SIM_APPLESIM "$x86sim_dir/AppRun" --version
         fi
 
         if [[ "$INSTALL_RCODESIGN" == "true" ]]; then

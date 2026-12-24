@@ -40,6 +40,20 @@ if [ "${1:-}" = symbols ]; then
 	echo "darwinkit: this AppImage has no bundled symbols CLI" >&2
 	exit 127
 fi
+if [ "${1:-}" = x86sim ] && [ $# -eq 2 ]; then
+	case "$2" in
+		-V|--version|version)
+			VER=$(cat "$S/VERSION" 2>/dev/null || echo "unknown")
+			echo "x86sim $VER"
+			exit 0
+			;;
+		-h|--help|help)
+			if [ -x "$S/payload/tools/launcher/target/release/x86sim" ]; then
+				exec "$S/payload/tools/launcher/target/release/x86sim" --help
+			fi
+			;;
+	esac
+fi
 case "${1:-}" in
 	-h|--help|help)
 		VER=$(cat "$S/VERSION" 2>/dev/null || echo "unknown")
@@ -52,6 +66,30 @@ case "${1:-}" in
 		VER=$(cat "$S/VERSION" 2>/dev/null || echo "unknown")
 		echo "darwinkit $VER"
 		[ ! -f "$S/xtool/VERSION" ] || echo "xtool $(cat "$S/xtool/VERSION")"
+		exit 0
+		;;
+	version)
+		# Read-only version report: never create X86SIM_DATA/X86SIM_CACHE or copy payload (darwinkit#80).
+		VER=$(cat "$S/VERSION" 2>/dev/null || echo "unknown")
+		DID=$(cat "$S/DARLING_ID" 2>/dev/null || echo "unknown")
+		DATA=${X86SIM_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/x86sim}
+		CACHE=${X86SIM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/x86sim}
+		mode=${X86SIM_DARLING_MODE:-auto}
+		if [ "$mode" = auto ]; then
+			if [ -u /opt/x86sim/darling/bin/darling ] && [ "$(cat /opt/x86sim/darling/.x86sim-complete 2>/dev/null)" = "$DID" ]; then
+				mode=system
+			elif [ -d /opt ] && unshare -r -m true 2>/dev/null && unshare -r -m -p -f --mount-proc true 2>/dev/null; then
+				mode=userns
+			elif [ -e /run/.containerenv ] || [ -e /.dockerenv ]; then
+				mode=nonroot
+			else
+				mode=system
+			fi
+		fi
+		echo "x86Sim $VER (Darling $DID, $mode mode)"
+		[ ! -f "$S/xtool/VERSION" ] || echo "xtool $(cat "$S/xtool/VERSION")"
+		echo "data $DATA"
+		echo "cache $CACHE"
 		exit 0
 		;;
 	-*)
@@ -189,6 +227,5 @@ aot | mcp | dev | serve | symbols) exec "$B/x86sim" "$@" ;;
 x86sim) shift; exec "$B/x86sim" "$@" ;;
 install-desktop | uninstall-desktop) exec "$B/x86sim" serve "$cmd" ;;
 shell) shift; cd "$DATA"; exec "${SHELL:-/bin/sh}" "$@" ;;
-version) echo "x86Sim $VER (Darling $X86SIM_DARLING_ID, $mode mode)"; [ ! -f "$S/xtool/VERSION" ] || echo "xtool $(cat "$S/xtool/VERSION")"; echo "data $DATA"; echo "cache $CACHE" ;;
 *) exec "$B/x86sim" open "$@" ;;
 esac

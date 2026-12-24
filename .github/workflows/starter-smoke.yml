@@ -20,6 +20,12 @@ jobs:
           persist-credentials: false
 
       - name: Setup public xtool, x86sim & rcodesign releases (zero auth / zero org tokens)
+        # Regression guard for issue #80: job/step-level X86SIM_DATA pointing under unwritable /mnt
+        # before /mnt/x86sim exists must NOT fail setup-toolchain with mkdir Permission denied.
+        env:
+          X86SIM_DATA: /mnt/x86sim-issue80-uncreated/data
+          X86SIM_CACHE: /mnt/x86sim-issue80-uncreated/cache
+          X86SIM_APPLESIM: /mnt/x86sim-issue80-uncreated/data/applesim
         uses: ./actions/setup-toolchain
         with:
           install_xtool: 'true'
@@ -48,6 +54,25 @@ jobs:
           DARWINKIT_APPRUN="$DARWINKIT_APPIMAGE_DIR/AppRun" "$DARWINKIT_APPIMAGE_DIR/usr/share/x86sim/bin/xtool" --version
           "$DARWINKIT_APPIMAGE_DIR/AppRun" version | tee "$RUNNER_TEMP/dk-version.txt"
           grep -q '^xtool ' "$RUNNER_TEMP/dk-version.txt"
+          # Regression guard for issue #80: repo AppRun `version` and `x86sim --version` must stay read-only
+          # even when X86SIM_DATA/X86SIM_CACHE point under an unwritable directory.
+          fake_app="$RUNNER_TEMP/fake-apprun-issue80"
+          rm -rf "$fake_app"
+          mkdir -p "$fake_app/usr/share/x86sim/xtool"
+          echo "1.1.12-test" > "$fake_app/usr/share/x86sim/VERSION"
+          echo "darling-test" > "$fake_app/usr/share/x86sim/DARLING_ID"
+          echo "1.16.3" > "$fake_app/usr/share/x86sim/xtool/VERSION"
+          cp engine/build/release/AppRun "$fake_app/AppRun"
+          chmod 755 "$fake_app/AppRun"
+          ro_out=$(X86SIM_DATA=/mnt/x86sim-issue80-ro/data X86SIM_CACHE=/mnt/x86sim-issue80-ro/cache "$fake_app/AppRun" version)
+          grep -q '^x86Sim 1\.1\.12-test (Darling darling-test,' <<< "$ro_out"
+          grep -q '^xtool 1\.16\.3$' <<< "$ro_out"
+          grep -q '^data /mnt/x86sim-issue80-ro/data$' <<< "$ro_out"
+          grep -q '^cache /mnt/x86sim-issue80-ro/cache$' <<< "$ro_out"
+          ro_x86=$(X86SIM_DATA=/mnt/x86sim-issue80-ro/data X86SIM_CACHE=/mnt/x86sim-issue80-ro/cache "$fake_app/AppRun" x86sim --version)
+          test "$ro_x86" = "x86sim 1.1.12-test"
+          test ! -e /mnt/x86sim-issue80-ro
+          test ! -e /mnt/x86sim-issue80-uncreated
 
       - name: Enforce 100% Free Ubuntu Runner Policy & Skill/Doc Contracts
         run: |

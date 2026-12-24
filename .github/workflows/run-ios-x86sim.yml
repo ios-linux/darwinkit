@@ -112,14 +112,7 @@ jobs:
           name: ${{ inputs.app_artifact_name }}
           path: ${{ runner.temp }}/app
 
-      - name: Setup public Final Golden x86sim release (zero org-private tokens)
-        uses: ./.darwinkit/actions/setup-toolchain
-        with:
-          install_xtool: 'false'
-          install_x86sim: 'true'
-          install_rcodesign: 'false'
-
-      - name: Prepare Ubuntu host (Vulkan Lavapipe + unprivileged userns)
+      - name: Prepare Ubuntu host (writable /mnt/x86sim + Vulkan Lavapipe + unprivileged userns)
         run: |
           sudo install -d -o "$(id -u)" -g "$(id -g)" /mnt/x86sim
           sudo apt-get -o Acquire::Retries=3 update -qq
@@ -129,6 +122,13 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
             echo 'X86SIM_RESTORE_USERNS=1' >> "$GITHUB_ENV"
           fi
+
+      - name: Setup public Final Golden x86sim release (zero org-private tokens)
+        uses: ./.darwinkit/actions/setup-toolchain
+        with:
+          install_xtool: 'false'
+          install_x86sim: 'true'
+          install_rcodesign: 'false'
 
       - name: Stage Apple simulator support & fetch iOS runtime
         env:

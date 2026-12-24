@@ -140,16 +140,25 @@ jobs:
           fi
           echo "xcrun missing-SDK honesty check: PASS"
 
-          # 3. AppRun help/version/unknown-flag safety check (read-only fake AppDir)
+          # 3. AppRun help/version/unknown-flag safety check (read-only fake AppDir, including darwinkit#80)
           FAKE_APP="$WORK/FakeAppDir"
-          mkdir -p "$FAKE_APP/usr/share/x86sim"
+          mkdir -p "$FAKE_APP/usr/share/x86sim/xtool"
           echo "1.1.11-linux-ux" > "$FAKE_APP/usr/share/x86sim/VERSION"
+          echo "darling-test" > "$FAKE_APP/usr/share/x86sim/DARLING_ID"
+          echo "1.16.3" > "$FAKE_APP/usr/share/x86sim/xtool/VERSION"
           cp engine/build/release/AppRun "$FAKE_APP/AppRun"
           chmod 755 "$FAKE_APP/AppRun"
           apprun_help=$("$FAKE_APP/AppRun" --help)
           [[ "$apprun_help" == *"darwinkit 1.1.11-linux-ux"* ]]
           apprun_ver=$("$FAKE_APP/AppRun" --version)
           [[ "$apprun_ver" == *"darwinkit 1.1.11-linux-ux"* ]]
+          apprun_pos_ver=$(X86SIM_DATA=/nonexistent-ro-x86sim/data X86SIM_CACHE=/nonexistent-ro-x86sim/cache "$FAKE_APP/AppRun" version)
+          [[ "$apprun_pos_ver" == *"x86Sim 1.1.11-linux-ux (Darling darling-test,"* ]]
+          [[ "$apprun_pos_ver" == *"data /nonexistent-ro-x86sim/data"* ]]
+          [[ "$apprun_pos_ver" == *"cache /nonexistent-ro-x86sim/cache"* ]]
+          apprun_x86_ver=$(X86SIM_DATA=/nonexistent-ro-x86sim/data X86SIM_CACHE=/nonexistent-ro-x86sim/cache "$FAKE_APP/AppRun" x86sim --version)
+          [[ "$apprun_x86_ver" == "x86sim 1.1.11-linux-ux" ]]
+          test ! -e /nonexistent-ro-x86sim
           set +e
           "$FAKE_APP/AppRun" --definitely-unknown-flag >/dev/null 2>&1
           rc=$?
