@@ -3,6 +3,7 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true ]]
 base=$(cd "$(dirname "$0")/.." && pwd)
 case "$KOTLIN_VERSION" in
+  2.2.21) commit=2146684dcba708e5a304758b41a9e4ec9c7eff71 ;;
   2.4.10) commit=5687445832cd835b4509b9fbc264cdf1a8201093 ;;
   2.4.20) commit=890ac1d94fdb80eb85f0eeb5be5e4352df987b2f ;;
   2.4.21) commit=9180ce6a7a7d3627f88b424717583f28ddca052d ;;
@@ -17,6 +18,11 @@ curl -fsSL --retry 3 "$raw/Apple.kt" -o "$sources/Apple.kt"
 curl -fsSL --retry 3 "$raw/HostManager.kt" -o "$sources/HostManager.kt"
 curl -fsSL --retry 3 "$raw/ClangArgs.kt" -o "$sources/ClangArgs.kt"
 case "$KOTLIN_VERSION" in
+  2.2.21)
+    clang_args_sha=1db87b65c6ebaebb18fe9a0cedecc15e567effb424970b0e4fafdbff57de2adb
+    apple_sha=5bfe25797857c6f751ff21d37bb89dfacb25a0c91dfd31722ed2d92cfa16d0ff
+    host_manager_sha=8d5abc69b03e1854a856670e903066797db7cbc23e491ce65fab4ef57749bd24
+    ;;
   2.4.10)
     clang_args_sha=fd48656faaf5d2c2c665d928cea2d0860b43a37de75ec7997e5e4950eea04eca
     apple_sha=79c1fd6f37c9b83cb9dd643a1a30d262532cfebfd143e474f9d47cd62797ed62

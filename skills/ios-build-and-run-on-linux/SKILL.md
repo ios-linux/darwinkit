@@ -28,7 +28,7 @@ Use this skill whenever building an iOS app (`arm64-apple-ios-simulator` or `arm
 1. Prepare the Ubuntu host: install `mesa-vulkan-drivers` (Lavapipe) and temporarily allow unprivileged user namespaces (`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, restore in `if: always()`).
 2. Export headless CI flags:
    - `X86SIM_DATA=/mnt/x86sim/data`, `X86SIM_CACHE=/mnt/x86sim/cache`, `X86SIM_APPLESIM=/mnt/x86sim/data/applesim`
-   - `X86SIM_NO_AUTO_AOT=1`, `X86SIM_APP_AOT=0`, `A64_BOOTWATCH=0`, `A64_DROP=com.apple.PosterBoard`
+   - `X86SIM_NO_AUTO_AOT=1`, `X86SIM_APP_AOT=0`, `A64_BOOTWATCH=1` (with `A64_STALL_NOFRAME=240`, `A64_STALL_HOME=300`, `A64_STALL_IDLE=45` for automatic fresh-boot stall recovery & diagnostics), `A64_DROP=com.apple.PosterBoard`
    - Optional PassKit / daemon flags: `X86SIM_ENABLE_PASSKIT=1` (or `x86sim start <device> --passkit`), `X86SIM_KEEP_DAEMONS=passd,financed`.
 3. Stage Apple simulator support (`x86sim ctl xip applesim XcodeSystemResources.pkg --out "$X86SIM_APPLESIM"`) and fetch the runtime (`x86sim runtime fetch 24B8117`).
 4. Run [`scripts/run-x86sim-ci.sh`](scripts/run-x86sim-ci.sh) (or invoke `ios-linux/darwinkit/.github/workflows/run-ios-x86sim.yml@v1.1.11`) to boot (`1x` Fast CI or `fast` `2x` Retina), install, launch, run taps/assertions, capture stdout/stderr/`os_log`/screenshots plus this run's crash reports, and shut down cleanly. Crash reports go through [`scripts/collect-x86sim-crashes.sh`](scripts/collect-x86sim-crashes.sh): only reports newer than a marker touched before `launch`, never x86sim's bundled DemoApp fixtures, classified as `app` or `other` in `crash-reports/summary.tsv`. Set `X86SIM_FAIL_ON_APP_CRASH=1` (or the workflow's `fail_on_app_crash: true`) to fail on an app crash.

@@ -18,3 +18,7 @@ a17911ec941ba267d612790233b0e5b840deb2ba544c1890a06adbb7e6940a14  kotlin-native-
 bf22dbb565ee8f02fa5c84cf4d8e126a1b9ed4aae209454815f24393ff631e0d  kotlin-compiler-embeddable-2.5.0.pom
 e9aabca21bb7c9422cd90867fab42e6ddf40bc4d8325350aad815580759f3a8a  kotlin-native-utils-2.5.0.jar
 724929aa0142fe1b0d467a56eb8bbc135dcbf1a1ff2130fe4772963ce48033f4  kotlin-native-utils-2.5.0.pom
+9588fa696ac5507af764fd5660df6894185e12704ec1bc3f5cb772af4987f295  kotlin-compiler-embeddable-2.2.21.jar
+0b33c64f2622ba3bc8283378bdb7505f2be330a2275807038ad54359b33ddf9b  kotlin-compiler-embeddable-2.2.21.pom
+e74b14406dae0a02388187c62c1731183ba7d0d8e60675682de511a90afa6c56  kotlin-native-utils-2.2.21.jar
+d5226a7c86069fa9a721abc97ae4da15a40ed1689c8ab5505e1a1ad2db20dc5f  kotlin-native-utils-2.2.21.pom

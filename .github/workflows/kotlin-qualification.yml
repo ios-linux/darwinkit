@@ -19,7 +19,7 @@ on:
       kotlin_versions:
         description: JSON array of Kotlin versions to qualify
         type: string
-        default: '["2.4.10","2.4.21","2.5.0"]'
+        default: '["2.2.21","2.4.10","2.4.21","2.5.0"]'
       targets:
         description: JSON array of Konan targets to qualify
         type: string
@@ -37,7 +37,7 @@ concurrency:
   cancel-in-progress: false
 permissions: {}
 env:
-  KOTLIN_VERSIONS: ${{ inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0"]' }}
+  KOTLIN_VERSIONS: ${{ inputs.kotlin_versions || '["2.2.21","2.4.10","2.4.21","2.5.0"]' }}
   GRADLE_VERSION: 9.6.1
 jobs:
   seed-public-tools:
@@ -50,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        bundle: [gradle-9.6.1, konan-linux-x64, kotlin-2.4.10, kotlin-2.4.21, kotlin-2.5.0]
+        bundle: [gradle-9.6.1, konan-linux-x64, kotlin-2.2.21, kotlin-2.4.10, kotlin-2.4.21, kotlin-2.5.0]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0"]') }}
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.2.21","2.4.10","2.4.21","2.5.0"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ${{ fromJSON(inputs.kotlin_versions || '["2.4.10","2.4.21","2.5.0"]') }}
+        version: ${{ fromJSON(inputs.kotlin_versions || '["2.2.21","2.4.10","2.4.21","2.5.0"]') }}
         target: ${{ fromJSON(inputs.targets || '["ios_arm64","ios_simulator_arm64","ios_x64"]') }}
     env:
       KOTLIN_VERSION: ${{ matrix.version }}
@@ -114,7 +114,10 @@ jobs:
       X86SIM_OCR: '0'
       X86SIM_NO_AUTO_AOT: '1'
       X86SIM_APP_AOT: '0'
-      A64_BOOTWATCH: '0'
+      A64_BOOTWATCH: '1'
+      A64_STALL_NOFRAME: '240'
+      A64_STALL_HOME: '300'
+      A64_STALL_IDLE: '45'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -214,7 +217,12 @@ jobs:
           x86sim device create --model 'iPhone 17 Pro' --ios "$IOS_BUILD" cinterop-dev
           x86sim fidelity cinterop-dev fast
           timeout 300 x86sim start cinterop-dev --wait 120
-          timeout 620 x86sim --phone cinterop-dev wait home 600
+          timeout 620 x86sim --phone cinterop-dev wait home 600 || {
+            x86sim --phone cinterop-dev screenshot "$EVIDENCE/wait-home-timeout.png" >/dev/null 2>&1 || true
+            python3 scripts/dump-sim-diag.py --no-abrt cinterop-dev > "$EVIDENCE/boot-timeout-diag.txt" 2>&1 || true
+            tail -n 120 "$EVIDENCE/boot-timeout-diag.txt" || true
+            exit 1
+          }
           echo "X86SIM_DEVICE=cinterop-dev" >> "$GITHUB_ENV"
       - name: cinterop, Gradle frameworks and negative controls
         env:

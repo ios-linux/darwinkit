@@ -133,6 +133,20 @@ fn main() -> ExitCode {
     }
     // SAFETY: before any thread; `| head` ends quietly
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+    // Fast-path read-only help/version before config::apply() touches X86SIM_DATA/X86SIM_SCRATCH (darwinkit#80).
+    if std::env::args_os().len() == 2 {
+        match std::env::args().nth(1).as_deref() {
+            Some("help" | "-h" | "--help") => {
+                print!("{HELP}");
+                return ExitCode::from(0);
+            }
+            Some("-V" | "--version" | "version") => {
+                println!("{} {}", prog_name(), darwinkit_version());
+                return ExitCode::from(0);
+            }
+            _ => {}
+        }
+    }
     let ring_given = std::env::var_os("SIMFB_RING_LINUX").is_some();
     config::apply();
     let cli = Cli::parse();

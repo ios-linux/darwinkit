@@ -181,7 +181,10 @@ export X86SIM_DARLING_MODE="${X86SIM_DARLING_MODE:-userns}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-/var/lib/darwinkit/xdg-data}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/var/lib/darwinkit/xdg-cache}"
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/var/lib/darwinkit/xdg-config}"
-mkdir -p "$X86SIM_DATA" "$X86SIM_CACHE" "$X86SIM_SCRATCH" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
+case "${1:-}" in
+  -h|--help|help|-V|--version|version) ;;
+  *) mkdir -p "$X86SIM_DATA" "$X86SIM_CACHE" "$X86SIM_SCRATCH" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" ;;
+esac
 exec /opt/darwinkit/AppRun x86sim "$@"
 EOF
 sudo chmod 0755 "$ROOTFS/usr/local/bin/x86sim"
