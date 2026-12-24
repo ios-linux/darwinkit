@@ -2,6 +2,7 @@
 """Cross-platform native-tool wrapper (clang-c, clang, cinterop, gradle) for Linux and Windows."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Mapping
@@ -62,6 +63,16 @@ def build_command(
     if tool == "gradle":
         if not rest:
             raise ValueError("native_tool.py gradle requires <wrapper> [args...]")
+        kotlin_version = src_env.get("KOTLIN_VERSION", "").strip()
+        if not kotlin_version:
+            raise ValueError(
+                "native_tool.py gradle: KOTLIN_VERSION environment variable must be set for kotlin-linux-apple overlay"
+            )
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?", kotlin_version):
+            raise ValueError(
+                f"native_tool.py gradle: invalid KOTLIN_VERSION {kotlin_version!r} "
+                "(expected semver such as 2.2.21 or 2.4.21)"
+            )
         targets = sdk_mod.parse_targets(env=src_env)
         for t in targets:
             t_sdk = sdk_mod.resolve_sdk_for_target(t, targets, env=src_env)

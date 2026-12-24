@@ -246,6 +246,7 @@ class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
                 "APPLE_TOOLCHAIN": str(tc),
                 "LLVM_HOME": str(llvm),
                 "XTOOL_WORK": str(work),
+                "KOTLIN_VERSION": "2.4.21",
                 "PATH": os.environ.get("PATH", ""),
             }
 
@@ -281,6 +282,72 @@ class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
             cmd_s, _ = native_tool.build_command(["native_tool.py", "cinterop", "-def", "a.def"], env=narrow_sim, is_win=False)
             self.assertIn("ios_simulator_arm64", cmd_s)
             self.assertIn(str(sim_sdk.resolve()), cmd_s)
+
+    def test_native_tool_gradle_validates_kotlin_version(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            sim_sdk = _make_fake_sdk(base / "iPhoneSimulator27.2.sdk", "iphonesimulator27.2")
+            tc = _make_fake_toolchain(base / "apple-tc")
+            llvm = base / "llvm"
+            (llvm / "bin").mkdir(parents=True)
+            work = base / "work"
+            work.mkdir()
+
+            base_env = {
+                "XTOOL_KONAN_TARGETS": "ios_simulator_arm64",
+                "IPHONESIMULATOR_SDKROOT": str(sim_sdk),
+                "APPLE_TOOLCHAIN": str(tc),
+                "LLVM_HOME": str(llvm),
+                "XTOOL_WORK": str(work),
+                "PATH": os.environ.get("PATH", ""),
+            }
+
+            # Missing, blank, or malformed KOTLIN_VERSION must fail clearly for gradle
+            for bad in (None, "", "   ", "not-a-version", "2.4"):
+                env = dict(base_env)
+                if bad is not None:
+                    env["KOTLIN_VERSION"] = bad
+                with self.assertRaises(ValueError) as ctx:
+                    native_tool.build_command(["native_tool.py", "gradle", "./gradlew", "help"], env=env, is_win=False)
+                self.assertIn("KOTLIN_VERSION", str(ctx.exception))
+
+            # Valid semver (including 2.2.21 and pre-release) succeeds
+            for good in ("2.2.21", "2.4.21", "2.5.0-Beta2"):
+                cmd, _ = native_tool.build_command(
+                    ["native_tool.py", "gradle", "./gradlew", "help"],
+                    env=dict(base_env, KOTLIN_VERSION=good),
+                    is_win=False,
+                )
+                self.assertEqual(cmd[0], "./gradlew")
+
+            # Non-gradle subcommands do not require KOTLIN_VERSION
+            cmd_c, _ = native_tool.build_command(["native_tool.py", "clang", "-c", "a.m"], env=base_env, is_win=False)
+            self.assertIn("-resource-dir", cmd_c)
+
+            # Verify bash native-tool wrapper directly on POSIX hosts
+            if os.name == "posix":
+                wrapper = base / "fake-gradlew"
+                wrapper.write_text("#!/usr/bin/env bash\necho OK_GRADLE:$*\n", encoding="utf-8")
+                wrapper.chmod(0o755)
+                nt_sh = str(KLA_ROOT / "scripts/native-tool")
+                for bad in (None, "", "   ", "not-a-version"):
+                    env = dict(base_env, GITHUB_ACTIONS="true")
+                    if bad is not None:
+                        env["KOTLIN_VERSION"] = bad
+                    res = subprocess.run([nt_sh, "gradle", str(wrapper), "help"], env=env, capture_output=True, text=True)
+                    self.assertNotEqual(res.returncode, 0, f"expected failure for KOTLIN_VERSION={bad!r}")
+                    self.assertIn("KOTLIN_VERSION", res.stderr)
+
+                ok_res = subprocess.run(
+                    [nt_sh, "gradle", str(wrapper), "help"],
+                    env=dict(base_env, GITHUB_ACTIONS="true", KOTLIN_VERSION="2.2.21"),
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+                self.assertIn("OK_GRADLE:", ok_res.stdout)
 
 
 class TestKotlinPatchHunkCounts(unittest.TestCase):

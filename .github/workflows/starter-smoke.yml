@@ -243,7 +243,38 @@ jobs:
               --init-script "$kla/scripts/repos.init.gradle" :printProp :sub:printProp 2>&1 | tee "$work/probe.out"
           grep -Fx "PROBE[:] ownExtra=false gradleProp=null kgpResolved=false" "$work/probe.out"
           grep -Fx "PROBE[:sub] ownExtra=false gradleProp=null kgpResolved=false" "$work/probe.out"
-          echo "Gradle 9.7.1 multi-module repos.init.gradle kotlin.disableSwiftPMImport probe PASSED"
+
+          # 10. Missing, blank, or malformed KOTLIN_VERSION must fail with a clear GradleException (issue #81)
+          for bad_kv in "__UNSET__" "" "   " "not-a-version"; do
+            set +e
+            if [[ "$bad_kv" == "__UNSET__" ]]; then
+              env -u KOTLIN_VERSION GRADLE_USER_HOME="$work/gradle-home" XTOOL_WORK="$work" \
+                "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
+                  --init-script "$kla/scripts/repos.init.gradle" :printProp > "$work/bad-kv.out" 2>&1
+            else
+              GRADLE_USER_HOME="$work/gradle-home" XTOOL_WORK="$work" KOTLIN_VERSION="$bad_kv" \
+                "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
+                  --init-script "$kla/scripts/repos.init.gradle" :printProp > "$work/bad-kv.out" 2>&1
+            fi
+            rc=$?
+            set -e
+            if [[ "$rc" -eq 0 ]]; then
+              echo "::error::repos.init.gradle unexpectedly succeeded for KOTLIN_VERSION=$bad_kv"
+              cat "$work/bad-kv.out"
+              exit 1
+            fi
+            grep -qF "KOTLIN_VERSION" "$work/bad-kv.out" || {
+              echo "::error::repos.init.gradle missing clear KOTLIN_VERSION diagnostic for '$bad_kv':"
+              cat "$work/bad-kv.out"
+              exit 1
+            }
+            if grep -qF "Version cannot be null" "$work/bad-kv.out"; then
+              echo "::error::repos.init.gradle regressed to opaque 'Version cannot be null' for '$bad_kv'"
+              cat "$work/bad-kv.out"
+              exit 1
+            fi
+          done
+          echo "Gradle 9.7.1 multi-module repos.init.gradle (#63 + #81) probe PASSED"
 
       - name: Verify bundled x86sim runtime components (JIT, mtlvk, lavapipe, darlingserver)
         run: |

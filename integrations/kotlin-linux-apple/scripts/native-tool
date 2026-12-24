@@ -10,6 +10,21 @@ shift
 
 case "$tool" in
  gradle)
+   kv="${KOTLIN_VERSION:-}"
+   kv="${kv#"${kv%%[![:space:]]*}"}"
+   kv="${kv%"${kv##*[![:space:]]}"}"
+   if [[ -z "$kv" ]]; then
+     echo "native-tool gradle: KOTLIN_VERSION environment variable must be set for kotlin-linux-apple overlay" >&2
+     exit 2
+   fi
+   if [[ ! "$kv" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+     echo "native-tool gradle: invalid KOTLIN_VERSION '$kv' (expected semver such as 2.2.21 or 2.4.21)" >&2
+     exit 2
+   fi
+   if [[ -z "${XTOOL_WORK:-}" ]]; then
+     echo "native-tool gradle: XTOOL_WORK environment variable must be set for kotlin-linux-apple overlay" >&2
+     exit 2
+   fi
    raw_targets=$(python3 "$base/scripts/sdk.py" --parse-targets)
    mapfile -t targets <<< "$raw_targets"
    (( ${#targets[@]} > 0 ))

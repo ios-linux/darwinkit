@@ -1,12 +1,26 @@
+// Validate required overlay environment variables upfront so missing/malformed values never fail with
+// opaque Gradle errors like "Version cannot be null" (darwinkit#81).
+def kotlinVersion = System.getenv('KOTLIN_VERSION')?.trim()
+if (!kotlinVersion) {
+    throw new GradleException('KOTLIN_VERSION environment variable must be set for kotlin-linux-apple overlay')
+}
+if (!(kotlinVersion ==~ /^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$/)) {
+    throw new GradleException("Invalid KOTLIN_VERSION '${kotlinVersion}' for kotlin-linux-apple overlay (expected semver such as 2.2.21 or 2.4.21)")
+}
+def xtoolWorkDir = System.getenv('XTOOL_WORK')?.trim()
+if (!xtoolWorkDir) {
+    throw new GradleException('XTOOL_WORK environment variable must be set for kotlin-linux-apple overlay')
+}
+
 // Scope the release-coordinate override to two release modules and one runner-local repository.
 def addOverlay = { repos ->
     def repo = repos.maven {
         name = 'xtoolPatchedNativeUtils'
-        url = new File(System.getenv('XTOOL_WORK'), 'maven').toURI()
+        url = new File(xtoolWorkDir, 'maven').toURI()
         metadataSources { mavenPom(); ignoreGradleMetadataRedirection() }
         content {
             ['kotlin-native-utils','kotlin-compiler-embeddable'].each {
-                includeVersion('org.jetbrains.kotlin', it, System.getenv('KOTLIN_VERSION'))
+                includeVersion('org.jetbrains.kotlin', it, kotlinVersion)
             }
         }
     }
