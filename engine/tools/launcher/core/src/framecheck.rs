@@ -124,26 +124,21 @@ impl Source {
     /// of the time, at least 30 s: it comes up with backboardd, before home). The verdict and the line to print.
     pub fn wait(&self, kind: &str, secs: f64, reference: Option<&Value>) -> (bool, String) {
         let end = Instant::now() + Duration::from_secs_f64(secs.max(0.0));
-        let mut last_live: Option<Instant> = None;
         loop {
-            let (mut ok, info) = self.check(kind, reference);
-            // Match bootwatch.rs: if SpringBoard's simax reader is already responsive on its main queue,
-            // home is up even when a black wallpaper + dark icons keep bright below 5% (darwinkit#82).
-            if !ok && kind == "home" && self.device.join("sim.env").exists() && last_live.is_none_or(|t| t.elapsed() >= Duration::from_secs(10)) {
-                last_live = Some(Instant::now());
-                let inst = crate::instance::load(&self.device);
-                let mut mon = crate::instance::Monitor::default();
-                if let Some(b) = mon.poll(std::slice::from_ref(&inst)).into_iter().next().and_then(|s| s.boot_time) {
-                    if crate::liveness::check(&inst, b).responsive == Some(true) {
-                        ok = true;
-                    }
-                }
-            }
+            let (ok, info) = self.check(kind, reference);
             if ok && kind == "home" {
                 let left = end.saturating_duration_since(Instant::now()).max(Duration::from_secs(30));
                 let inp = crate::health::wait_input(&crate::instance::load(&self.device), left);
                 if !inp.ready() && !matches!(inp, crate::health::InputState::None(_)) {
                     return (false, format!("{info}; input {}", inp.describe()));
+                }
+                // Stamp .home-reached immediately on verified Home + input readiness so an immediate
+                // `x86sim stop && x86sim saved save` never races with Monitor::poll's 5 s loop.
+                if self.device.join("sim.env").exists() {
+                    let m = crate::instance::home_marker(&self.device);
+                    if !m.exists() {
+                        let _ = std::fs::write(m, "");
+                    }
                 }
             }
             if ok || Instant::now() > end {
