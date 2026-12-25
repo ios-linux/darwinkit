@@ -57,6 +57,11 @@ fn leftovers(prefix: &Path) -> Vec<u32> {
 
 /// Stops the phone's container (its launchers, earlier boots of this device, darling shutdown, the leftovers)
 pub fn stop(darling: &Path, dev: &Path, st: &Path, prefix: &Path) {
+    // Mark intentional stop before signalling launchers or darling shutdown so bootwatch does not
+    // misclassify an explicit `x86sim stop` as a mid-boot container crash (darwinkit#105).
+    if dev.is_dir() {
+        let _ = crate::devlife::atomic_write(&crate::bootwatch::stopping_marker(dev), b"stopping\n");
+    }
     let pids = launchers(darling, dev, st, prefix);
     if !pids.is_empty() {
         let mut need_sudo = Vec::new();

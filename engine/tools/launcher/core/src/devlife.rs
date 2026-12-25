@@ -236,6 +236,8 @@ pub fn clean_copy(d: &Path) -> Result<(), (PathBuf, std::io::Error)> {
         ".lifecycle.lock",
         crate::devctl::PREBOOT_AX_INTENT_FILE,
         crate::devctl::AX_RECONCILE_LOCK_FILE,
+        crate::bootwatch::RESTART_MARKER,
+        crate::bootwatch::STOPPING_MARKER,
     ] {
         let _ = std::fs::remove_file(d.join(x));
     }
@@ -350,6 +352,8 @@ mod tests {
         std::fs::write(d.join(".lifecycle.lock"), "").unwrap();
         std::fs::write(d.join(crate::devctl::PREBOOT_AX_INTENT_FILE), "reduce_motion\n").unwrap();
         std::fs::write(d.join(crate::devctl::AX_RECONCILE_LOCK_FILE), "").unwrap();
+        std::fs::write(d.join(crate::bootwatch::RESTART_MARKER), "12345\nstall\n").unwrap();
+        std::fs::write(d.join(crate::bootwatch::STOPPING_MARKER), "stopping\n").unwrap();
         std::fs::write(d.join("name"), "keep\n").unwrap();
         clean_copy(&d).unwrap();
         assert!(d.join("data/var/log").is_dir() && !d.join("data/var/log/a.log").exists());
@@ -357,6 +361,8 @@ mod tests {
         assert!(!d.join(".lifecycle.lock").exists());
         assert!(!d.join(crate::devctl::PREBOOT_AX_INTENT_FILE).exists());
         assert!(!d.join(crate::devctl::AX_RECONCILE_LOCK_FILE).exists());
+        assert!(!d.join(crate::bootwatch::RESTART_MARKER).exists());
+        assert!(!d.join(crate::bootwatch::STOPPING_MARKER).exists());
         assert!(d.join("name").exists());
         let _ = std::fs::remove_dir_all(&d);
     }

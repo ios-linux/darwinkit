@@ -159,10 +159,13 @@ impl Source {
             }
             if ok || Instant::now() > end {
                 if !ok && kind == "home" {
+                    let alive = crate::devlife::running(&self.device);
                     if let Some((_, why)) = crate::bootwatch::last_restart(&self.device) {
-                        eprintln!("x86sim wait home: timed out after {secs:.0}s (last bootwatch restart: {why}; last frame: {info})");
+                        eprintln!("x86sim wait home: timed out after {secs:.0}s (launchd_alive={alive}; last bootwatch restart: {why}; last frame: {info})");
                     } else if std::env::var("A64_BOOTWATCH").as_deref() == Ok("0") {
-                        eprintln!("x86sim wait home: timed out after {secs:.0}s with A64_BOOTWATCH=0 (boot stall auto-recovery disabled; last frame: {info})");
+                        eprintln!("x86sim wait home: timed out after {secs:.0}s with A64_BOOTWATCH=0 (launchd_alive={alive}; boot stall auto-recovery disabled; last frame: {info})");
+                    } else if !alive && secs >= 30.0 {
+                        eprintln!("x86sim wait home: timed out after {secs:.0}s (launchd_sim is not running; last frame: {info})");
                     }
                 }
                 return (ok, info);

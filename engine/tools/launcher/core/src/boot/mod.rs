@@ -497,6 +497,8 @@ impl Boot {
             });
         }
         let hot = if prefetch { hot.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join(" ") } else { String::new() };
+        // Clear any intentional stop marker from an earlier stop before spawning the new container + bootwatch (#105).
+        let _ = std::fs::remove_file(crate::bootwatch::stopping_marker(&dev));
         self.start_container(&st, &prefix, &cmdfile, &hot)?;
         let mut watches = vec![];
         if let (true, Some(bin)) = (self.metal() && self.cfg.var("A64_MTLVK_WATCH") != "0", mtlvk_bin.filter(|b| is_exec(b))) {
