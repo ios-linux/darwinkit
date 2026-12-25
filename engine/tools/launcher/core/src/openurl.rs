@@ -92,7 +92,7 @@ fn put_within(data: &Path, staging_tag: &str, line: &str, wait: Duration) -> std
 
 /// Removes `<data>/tmp/x86sim-openurl` under the queue lock only if it still holds our unconsumed request prefix,
 /// preventing a timed-out caller from stranding its orphaned queue entry and blocking subsequent retries (issue #89).
-fn remove_if_owned(data: &Path, expected_prefix: &str) {
+pub(crate) fn remove_if_owned(data: &Path, expected_prefix: &str) {
     let q = queue(data);
     let Ok(_lock) = crate::devlife::flock_exclusive(&PathBuf::from(format!("{}.lock", q.display()))) else {
         return;
