@@ -119,10 +119,20 @@ pub struct Ring {
 /// reader comes back) instead of copying every frame no one looks at (~20% of backboardd's CPU under load).
 const WANT_AT: usize = 48;
 const WANT_AHEAD: Duration = Duration::from_secs(3);
-/// header offset 56, u64: 1 while simfb holds a newer present unpublished; it publishes it within ~100 ms of a stamp,
-/// so a reader that finds it set waits for that frame (at most HELD_WAIT) before reading pixels
+/// header offset 56, u64: 1 while simfb holds a newer present unpublished (lazy_hold: publishes within ~100 ms),
+/// 2 while simfb deferred a present waiting for slow GPU completion (e.g. cold Lavapipe shader compile, darwinkit#94).
 const HELD_AT: usize = 56;
 const HELD_WAIT: Duration = Duration::from_millis(250);
+const DEFER_HELD_WAIT: Duration = Duration::from_millis(5000);
+
+fn held_wait_for(held: u64, wait_deferred: bool) -> Option<Duration> {
+    match held {
+        0 => None,
+        1 => Some(HELD_WAIT),
+        _ if wait_deferred => Some(DEFER_HELD_WAIT),
+        _ => None,
+    }
+}
 
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
@@ -186,12 +196,29 @@ impl Ring {
         self.stamped = Some(Instant::now());
     }
 
-    /// After a stamp: if simfb holds a newer present, wait for it to be published (stamp first: the hold ends on it).
-    fn take_held(&mut self) {
+    /// After a stamp: if simfb holds a newer present (lazy or GPU-deferred), wait for it to be published
+    /// (stamp first: the lazy hold ends on it; GPU-deferred wakes immediately via futex on completion or clear).
+    fn take_held(&mut self, wait_deferred: bool) {
         let Some(mm) = self.mm.as_ref() else { return };
-        if u64_at(mm, HELD_AT) == 1 {
-            let seq = u64_at(mm, 32);
-            self.wait(seq, HELD_WAIT);
+        // Read seq BEFORE held (Acquire): simfb publishes ring->seq BEFORE clearing ring->held -> 0 (Release),
+        // so observing held != 0 guarantees seq was not yet bumped for that completion.
+        let seq = atomic_u64_acq(mm, 32);
+        let held = atomic_u64_acq(mm, HELD_AT);
+        let Some(budget) = held_wait_for(held, wait_deferred) else { return };
+        let end = Instant::now() + budget;
+        loop {
+            let Some(mm) = self.mm.as_ref() else { return };
+            if atomic_u64_acq(mm, 32) != seq || atomic_u64_acq(mm, HELD_AT) == 0 {
+                return;
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            let v2 = u32_at(mm, 4) >= 2;
+            if !v2 || !self.futex_wait(seq, left.min(Duration::from_millis(250))) {
+                std::thread::sleep(left.min(Duration::from_millis(4)));
+            }
         }
     }
 
@@ -244,7 +271,7 @@ impl Ring {
     }
 
     pub fn latest(&mut self) -> Option<Frame> {
-        self.latest_with(|f, px| Frame {
+        self.latest_with_opts(true, |f, px| Frame {
             w: f.w,
             h: f.h,
             stride: f.stride,
@@ -256,12 +283,23 @@ impl Ring {
 
     /// Share: runs `f` on the newest slot in place, without copying the frame (a Frame whose `bgra` is empty; the pixels
     /// are the slice), and returns its result if the slot was not rewritten meanwhile (retries up to 4 times on torn/stale reads).
-    pub fn latest_with<R>(&mut self, mut f: impl FnMut(&Frame, &[u8]) -> R) -> Option<R> {
+    /// Streaming viewers and status pollers do not block up to 5 s on `held == 2`; one-shot `latest()` readers do.
+    pub fn latest_with<R>(&mut self, f: impl FnMut(&Frame, &[u8]) -> R) -> Option<R> {
+        self.latest_with_opts(false, f)
+    }
+
+    fn latest_with_opts<R>(&mut self, wait_deferred: bool, mut f: impl FnMut(&Frame, &[u8]) -> R) -> Option<R> {
         if !self.open() {
             return None;
         }
+        {
+            let mm = self.mm.as_ref()?;
+            if mm.len() < HDR || &mm[..4] != b"SFBR" {
+                return None;
+            }
+        }
         self.stamp();
-        self.take_held();
+        self.take_held(wait_deferred);
         let mm = self.mm.as_ref()?;
         if mm.len() < HDR || &mm[..4] != b"SFBR" {
             return None;
@@ -560,5 +598,78 @@ mod tests {
         let f = ring.latest().unwrap();
         assert!(!crate::framecheck::check(crate::framecheck::stats(&f), "home", None, false).0);
         let _ = std::fs::remove_file(&t);
+    }
+
+    #[test]
+    fn held_wait_policy_and_gpu_defer_wakeup() {
+        use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+        assert_eq!(held_wait_for(0, true), None);
+        assert_eq!(held_wait_for(0, false), None);
+        assert_eq!(held_wait_for(1, true), Some(HELD_WAIT));
+        assert_eq!(held_wait_for(1, false), Some(HELD_WAIT));
+        assert_eq!(held_wait_for(2, true), Some(DEFER_HELD_WAIT));
+        assert_eq!(held_wait_for(2, false), None);
+
+        // Verify Ring::latest() waits for a GPU-deferred frame (held == 2) and wakes promptly on seq publish,
+        // while Ring::latest_with() (streaming/status pollers) returns immediately without stalling.
+        let t = std::env::temp_dir().join(format!("x86sim-ring-defer-{}.ring", std::process::id()));
+        let (w, h, stride, nslots) = (2u32, 1u32, 8u32, 2u32);
+        let slot = stride * h;
+        let mut b = vec![0u8; HDR + (slot * nslots) as usize];
+        b[0..4].copy_from_slice(b"SFBR");
+        for (o, v) in [(4usize, 3u32), (8, nslots), (12, slot), (16, w), (20, h), (24, stride)] {
+            b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        // Initial frame seq=1 in slot 0 with pixel 0x11, held=2 (GPU-deferred present in progress).
+        b[32..40].copy_from_slice(&1u64.to_le_bytes());
+        b[40..44].copy_from_slice(&0u32.to_le_bytes());
+        b[56..64].copy_from_slice(&2u64.to_le_bytes());
+        b[64..72].copy_from_slice(&1u64.to_le_bytes());
+        for (k, v) in [(16usize, w), (20, h), (24, stride)] {
+            b[64 + k..64 + k + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        b[HDR] = 0x11;
+        std::fs::write(&t, &b).unwrap();
+
+        let mut fast_ring = Ring::new(&t);
+        let t_fast = Instant::now();
+        let fast_seq = fast_ring.latest_with(|f, px| (f.seq, px[0])).unwrap();
+        assert_eq!(fast_seq, (1, 0x11));
+        assert!(t_fast.elapsed() < Duration::from_millis(200), "latest_with must not block on held==2");
+
+        let writer_path = t.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let f = std::fs::OpenOptions::new().read(true).write(true).open(&writer_path).unwrap();
+            let mut mm = unsafe { memmap2::MmapOptions::new().map_mut(&f).unwrap() };
+            let ptr = mm.as_mut_ptr();
+            // Write frame seq=2 into slot 1 with pixel 0x22, then publish slot->latest->seq->held=0 with Release ordering.
+            mm[HDR + slot as usize] = 0x22;
+            let o1 = 64 + 32;
+            for (k, v) in [(16usize, w), (20, h), (24, stride)] {
+                mm[o1 + k..o1 + k + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            // SAFETY: page-aligned mmap with naturally aligned header/slot fields.
+            unsafe {
+                (*(ptr.add(o1) as *const AtomicU64)).store(2, Ordering::Release);
+                (*(ptr.add(40) as *const AtomicU32)).store(1, Ordering::Release);
+                (*(ptr.add(32) as *const AtomicU64)).store(2, Ordering::Release);
+                (*(ptr.add(56) as *const AtomicU64)).store(0, Ordering::Release);
+                #[cfg(target_os = "linux")]
+                libc::syscall(libc::SYS_futex, ptr.add(32), libc::FUTEX_WAKE, i32::MAX);
+            }
+        });
+
+        let mut ring = Ring::new(&t);
+        let t0 = Instant::now();
+        let res = ring.latest();
+        let elapsed = t0.elapsed();
+        handle.join().unwrap();
+        let _ = std::fs::remove_file(&t);
+
+        let f = res.expect("Ring::latest() returned None");
+        assert_eq!(f.seq, 2, "Ring::latest() must wait for GPU-deferred frame instead of returning stale seq=1");
+        assert_eq!(f.bgra[0], 0x22);
+        assert!(elapsed < Duration::from_secs(2), "GPU-deferred wakeup took too long: {elapsed:?}");
     }
 }
