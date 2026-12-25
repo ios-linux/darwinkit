@@ -790,6 +790,24 @@ fn trim_runtime_plist(job: &str, p: &mut Dictionary, env: &Env) {
     if job == "com.apple.SpringBoard" && env.is("X86SIM_DELAY_SB", "1") {
         p.remove("RunAtLoad");
     }
+    // Fast respawn for app lifecycle daemons: if installcoordinationd or installd exits or is reclaimed
+    // during active CI cycles, let launchd_sim respawn it within 1 s instead of Apple's 10 s default (issue #91).
+    if matches!(job, "com.apple.installcoordinationd" | "com.apple.mobile.installd") {
+        p.insert("ThrottleInterval".into(), Value::from(1i64));
+    }
+}
+
+fn configure_bridge_plist(p: &mut Dictionary, program: String, frameworks: String, log: String) {
+    if let Some(a) = p.get_mut("ProgramArguments").and_then(Value::as_array_mut).and_then(|a| a.first_mut()) {
+        *a = program.into();
+    }
+    if let Some(e) = env_vars(p) {
+        e.insert("DYLD_FRAMEWORK_PATH".into(), frameworks.into());
+    }
+    // Fast respawn after restart_bridge() recovery (issues #89, #91) instead of launchd_sim's 10 s default.
+    p.insert("ThrottleInterval".into(), Value::from(1i64));
+    p.insert("StandardOutPath".into(), log.clone().into());
+    p.insert("StandardErrorPath".into(), log.into());
 }
 
 /// A job's EnvironmentVariables, made when it has none
@@ -947,14 +965,12 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     if !env.is("X86SIM_BRIDGE", "0") && bridge.is_file() {
         let mut v = Value::from_file(&bridge)?;
         if let Some(p) = v.as_dictionary_mut() {
-            if let Some(a) = p.get_mut("ProgramArguments").and_then(Value::as_array_mut).and_then(|a| a.first_mut()) {
-                *a = c.program(&pdir.join("usr/libexec/CoreSimulatorBridge")).into();
-            }
-            if let Some(e) = env_vars(p) {
-                e.insert("DYLD_FRAMEWORK_PATH".into(), dv(pdir.join("Library/PrivateFrameworks")).into());
-            }
-            p.insert("StandardOutPath".into(), c.log("com.apple.CoreSimulator.bridge").into());
-            p.insert("StandardErrorPath".into(), c.log("com.apple.CoreSimulator.bridge").into());
+            configure_bridge_plist(
+                p,
+                c.program(&pdir.join("usr/libexec/CoreSimulatorBridge")),
+                dv(pdir.join("Library/PrivateFrameworks")),
+                c.log("com.apple.CoreSimulator.bridge"),
+            );
         }
         write_xml(&daemons.join("com.apple.CoreSimulator.bridge.plist"), v)?;
     }
@@ -1596,5 +1612,38 @@ mod tests {
         let dbg = Env::default().set("X86SIM_KEEPALIVE", "1");
         assert_eq!(ours_keep_alive("com.x86sim.openurl", &dbg), (true, 1));
         assert_eq!(ours_keep_alive("com.x86sim.indigohid", &dbg), (true, 10));
+    }
+
+    #[test]
+    fn app_lifecycle_and_bridge_plists_get_fast_throttle_interval() {
+        for env in [Env::default(), Env::default().set("X86SIM_EAGER", "1")] {
+            for job in ["com.apple.installcoordinationd", "com.apple.mobile.installd"] {
+                let mut p = sample_daemon_plist(true);
+                trim_runtime_plist(job, &mut p, &env);
+                assert_eq!(p.get("ThrottleInterval").and_then(Value::as_signed_integer), Some(1), "{job}: expected ThrottleInterval=1");
+            }
+            let mut other = sample_daemon_plist(true);
+            trim_runtime_plist("com.apple.nsurlsessiond", &mut other, &env);
+            assert!(!other.contains_key("ThrottleInterval"));
+        }
+
+        let mut bridge = dict([("ProgramArguments", Value::Array(vec!["/usr/libexec/CoreSimulatorBridge".into()]))]);
+        configure_bridge_plist(
+            &mut bridge,
+            "/opt/CoreSimulatorBridge".into(),
+            "/opt/PrivateFrameworks".into(),
+            "/tmp/bridge.log".into(),
+        );
+        assert_eq!(bridge.get("ThrottleInterval").and_then(Value::as_signed_integer), Some(1));
+        assert_eq!(
+            bridge.get("ProgramArguments").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_string),
+            Some("/opt/CoreSimulatorBridge")
+        );
+        assert_eq!(
+            bridge.get("EnvironmentVariables").and_then(Value::as_dictionary).and_then(|e| e.get("DYLD_FRAMEWORK_PATH")).and_then(Value::as_string),
+            Some("/opt/PrivateFrameworks")
+        );
+        assert_eq!(bridge.get("StandardOutPath").and_then(Value::as_string), Some("/tmp/bridge.log"));
+        assert_eq!(bridge.get("StandardErrorPath").and_then(Value::as_string), Some("/tmp/bridge.log"));
     }
 }

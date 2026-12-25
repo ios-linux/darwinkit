@@ -107,7 +107,7 @@ static id jsonable(id o) {
 
 static NSSet* archiveClasses(void) {
 	return [NSSet setWithObjects:NSDictionary.class, NSArray.class, NSString.class, NSNumber.class, NSError.class, NSData.class,
-		NSDate.class, NSURL.class, NSSet.class, NSNull.class, nil];
+		NSDate.class, NSURL.class, NSSet.class, NSNull.class, NSUUID.class, nil];
 }
 
 static NSDictionary* bridgeCall(NSDictionary* q);
@@ -292,17 +292,47 @@ static NSDictionary* bridgeCall(NSDictionary* q) {
 
 // ---- simctl's app commands on top of the Bridge (the requests x86sim-ctl simctl, x86sim test and the launcher send)
 
+static NSString* flattenLine(id s) {
+	NSString* str = [s isKindOfClass:NSString.class] ? s : ([s description] ?: @"");
+	return [[str stringByReplacingOccurrencesOfString:@"\r" withString:@" "] stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+}
+
+static NSString* formatNSErrorDict(NSDictionary* o, int depth) {
+	NSString* desc = flattenLine(o[@"description"]);
+	NSDictionary* ui = [o[@"userInfo"] isKindOfClass:NSDictionary.class] ? o[@"userInfo"] : nil;
+	NSString* reason = [ui[@"NSLocalizedFailureReason"] isKindOfClass:NSString.class] ? flattenLine(ui[@"NSLocalizedFailureReason"]) : nil;
+	NSMutableString* out = [NSMutableString stringWithFormat:@"%@ (domain=%@, code=%@)", desc, o[@"error_domain"] ?: @"?", o[@"error_code"] ?: @"?"];
+	if (reason.length && ![desc containsString:reason]) {
+		[out appendFormat:@" [reason: %@]", reason];
+	}
+	if (depth < 4 && ui) {
+		NSDictionary* under = [ui[@"NSUnderlyingError"] isKindOfClass:NSDictionary.class] ? ui[@"NSUnderlyingError"] : nil;
+		if (under && under[@"error_domain"]) {
+			[out appendFormat:@" [underlying: %@]", formatNSErrorDict(under, depth + 1)];
+		}
+	}
+	return out;
+}
+
 static NSString* bridgeError(NSDictionary* r) {
-	if (![r[@"ok"] boolValue]) return r[@"error"] ?: @"CoreSimulatorBridge failed";
+	if (![r[@"ok"] boolValue]) return flattenLine(r[@"error"] ?: @"CoreSimulatorBridge failed");
 	if ([r[@"kr"] intValue]) return [NSString stringWithFormat:@"CoreSimulatorBridge: MIG error %@", r[@"kr"]];
-	for (id o in r[@"objects"] ?: @[])
+	for (id o in r[@"objects"] ?: @[]) {
 		if ([o isKindOfClass:NSDictionary.class] && o[@"error_domain"])
-			return [NSString stringWithFormat:@"%@ (domain=%@, code=%@)", o[@"description"], o[@"error_domain"], o[@"error_code"]];
+			return formatNSErrorDict(o, 0);
+		if ([o isKindOfClass:NSDictionary.class] && o[@"undecodable"] && o[@"bytes"] && [(NSDictionary*)o count] == 2)
+			return [NSString stringWithFormat:@"CoreSimulatorBridge undecodable reply (%@ bytes): %@", o[@"bytes"], flattenLine(o[@"undecodable"])];
+	}
 	return nil;
 }
 static NSDictionary* bridgeFail(NSDictionary* r) {
 	NSMutableDictionary* f = [@{ @"ok": @NO, @"error": bridgeError(r) ?: @"?" } mutableCopy];
-	for (id o in r[@"objects"] ?: @[]) if ([o isKindOfClass:NSDictionary.class] && o[@"error_domain"]) f[@"nserror"] = o;
+	for (id o in r[@"objects"] ?: @[]) {
+		if ([o isKindOfClass:NSDictionary.class] && o[@"error_domain"]) {
+			f[@"nserror"] = o;
+			break;
+		}
+	}
 	return f;
 }
 
@@ -438,20 +468,45 @@ static NSDictionary* bridgePush(NSString* bid, NSDictionary* payload) {
 	return bridgeError(r) ? bridgeFail(r) : @{ @"ok": @YES };
 }
 
-// install / uninstall / open: the log lines core apps.rs (install / uninstall) and simtouch wait for
-static void bridgeInstall(NSString* path) {
-	NSString* bid = [[NSBundle bundleWithPath:path] bundleIdentifier];
+// install / uninstall / open: structured JSON requests (cmd "install" / "uninstall", issue #91) plus the legacy
+// log-line handlers core apps.rs (backward compatibility with older clients) and simtouch wait for.
+static NSDictionary* bridgeInstallReq(NSString* path) {
+	if (![path isKindOfClass:NSString.class] || !path.length)
+		return @{ @"ok": @NO, @"error": @"install: missing path" };
+	NSString* full = devPath(path);
+	NSString* bid = [[NSBundle bundleWithPath:full] bundleIdentifier];
 	// 55 s receive (worst-case 2 s send + 55 s rcv = 57 s < apps.rs's 120 s install timeout).
-	NSDictionary* r = bridgeCall(@{ @"routine": @"install_app", @"strings": @[ path ], @"object": @{}, @"timeout": @55 });
-	NSString* e = bridgeError(r);
-	fprintf(logf_, "install %s (%s): %s\n", path.UTF8String, bid.UTF8String ?: "?", e ? [@"failed " stringByAppendingString:e].UTF8String : "ok");
+	NSDictionary* r = bridgeCall(@{ @"routine": @"install_app", @"strings": @[ full ], @"object": @{}, @"timeout": @55 });
+	if (bridgeError(r)) return bridgeFail(r);
+	return @{ @"ok": @YES, @"bundle_id": bid ?: @"?" };
+}
+static NSDictionary* bridgeUninstallReq(NSString* bid) {
+	if (![bid isKindOfClass:NSString.class] || !bid.length)
+		return @{ @"ok": @NO, @"error": @"uninstall: missing bundle identifier" };
+	// Terminate any running copy via RunningBoard directly before uninstall_app so CoreSimulatorBridge
+	// cannot wedge inside FrontBoard's terminate completion handler (same mechanism as bridgeLaunch, issues #89, #91).
+	if (bridgeRunning(bid)) {
+		rbsTerminateApp(bid);
+		for (int i = 0; i < 250 && bridgeRunning(bid); i++) usleep(20000);
+	}
+	// 25 s receive (worst-case 2 s send + 25 s rcv = 27 s < apps.rs's 60 s uninstall timeout).
+	NSDictionary* r = bridgeCall(@{ @"routine": @"uninstall_app", @"strings": @[ bid ], @"object": @{}, @"timeout": @25 });
+	if (bridgeError(r)) return bridgeFail(r);
+	return @{ @"ok": @YES };
+}
+static void bridgeInstall(NSString* path) {
+	NSDictionary* r = bridgeInstallReq(path);
+	NSString* full = ([path isKindOfClass:NSString.class] && path.length) ? devPath(path) : @"";
+	NSString* bid = [r[@"bundle_id"] isKindOfClass:NSString.class] ? r[@"bundle_id"] : (full.length ? [[NSBundle bundleWithPath:full] bundleIdentifier] : nil);
+	NSString* e = [r[@"ok"] boolValue] ? nil : (r[@"error"] ?: @"CoreSimulatorBridge failed");
+	fprintf(logf_, "install %s (%s): %s\n", full.UTF8String, bid.UTF8String ?: "?", e ? [@"failed " stringByAppendingString:flattenLine(e)].UTF8String : "ok");
 	fflush(logf_);
 }
 static void bridgeUninstall(NSString* bid) {
-	// 25 s receive (worst-case 2 s send + 25 s rcv = 27 s < apps.rs's 60 s uninstall timeout).
-	NSDictionary* r = bridgeCall(@{ @"routine": @"uninstall_app", @"strings": @[ bid ], @"object": @{}, @"timeout": @25 });
-	NSString* e = bridgeError(r);
-	fprintf(logf_, "uninstall %s: %s %s\n", bid.UTF8String, e ? "failed" : "ok", e.UTF8String ?: "");
+	NSString* b = bid ?: @"";
+	NSDictionary* r = bridgeUninstallReq(b);
+	NSString* e = [r[@"ok"] boolValue] ? nil : (r[@"error"] ?: @"CoreSimulatorBridge failed");
+	fprintf(logf_, "uninstall %s: %s %s\n", b.UTF8String, e ? "failed" : "ok", e ? flattenLine(e).UTF8String : "");
 	fflush(logf_);
 }
 static void bridgeOpenURL(NSString* u) {

@@ -485,6 +485,7 @@ def main() -> int:
     expect_v1111_engine = _engine_supports_min(args.engine_source, (1, 1, 11))
     expect_v1113_engine = _engine_supports_min(args.engine_source, (1, 1, 13))
     expect_v1114_engine = _engine_supports_min(args.engine_source, (1, 1, 14))
+    expect_v121_engine = _engine_supports_min(args.engine_source, (1, 2, 1))
 
     sdkroot = Path(args.sdkroot).resolve()
     clang_res = Path(args.clang_res).resolve()
@@ -622,7 +623,8 @@ struct MultiSDKAppMain {
         }
         print("MULTISDK_ALL_PASS")
         fflush(stdout)
-        sleep(2)
+        let holdSecs = UInt32(max(1, min(60, Int(ProcessInfo.processInfo.environment["MULTISDK_HOLD_SECS"] ?? "") ?? 2)))
+        sleep(holdSecs)
     }
 }
 """,
@@ -1442,6 +1444,85 @@ int main(void) {
                     f"[#84 readback] expected 'large', got rc={read_res.returncode} stdout={read_res.stdout!r} stderr={read_res.stderr!r}"
                 )
                 print("Issue #84 verified cleanly on live booted x86sim (10 matrix toggles + increment/decrement + readback = 100% PASS)!", flush=True)
+
+            if expect_v121_engine:
+                print("== 9c. Verifying Issue #91 (repeated live app ui content_size -> terminate -> immediate uninstall -> reinstall x3)", flush=True)
+                target_bid = "com.darwinkit.e2e.multisdk"
+                sizes_seq = ["accessibility-extra-large", "large", "accessibility-extra-large"]
+                for cycle, next_size in enumerate(sizes_seq, start=1):
+                    l_res = subprocess.run(
+                        sim_base + ["launch", "--env", "MULTISDK_HOLD_SECS=30", target_bid],
+                        text=True,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    assert l_res.returncode == 0, (
+                        f"[#91 cycle {cycle} launch] failed (rc={l_res.returncode}):\n"
+                        f"stdout={l_res.stdout}\nstderr={l_res.stderr}"
+                    )
+                    time.sleep(1.0)
+                    cs_res = subprocess.run(
+                        sim_base + ["ui", "content_size", next_size],
+                        text=True,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    assert cs_res.returncode == 0 and f"content_size: {next_size}" in cs_res.stdout, (
+                        f"[#91 cycle {cycle} ui content_size {next_size}] failed (rc={cs_res.returncode}):\n"
+                        f"stdout={cs_res.stdout}\nstderr={cs_res.stderr}"
+                    )
+                    t_res = subprocess.run(
+                        sim_base + ["terminate", target_bid],
+                        text=True,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    assert t_res.returncode == 0, (
+                        f"[#91 cycle {cycle} terminate] expected live termination rc=0, got rc={t_res.returncode}:\n"
+                        f"stdout={t_res.stdout}\nstderr={t_res.stderr}"
+                    )
+                    t_uninst = time.monotonic()
+                    u_res = subprocess.run(
+                        sim_base + ["uninstall", target_bid],
+                        text=True,
+                        capture_output=True,
+                        timeout=120,
+                    )
+                    u_dt = time.monotonic() - t_uninst
+                    assert u_res.returncode == 0, (
+                        f"[#91 cycle {cycle} uninstall] failed after {u_dt:.2f}s (rc={u_res.returncode}):\n"
+                        f"stdout={u_res.stdout}\nstderr={u_res.stderr}"
+                    )
+                    la_res = subprocess.run(
+                        sim_base + ["listapps"],
+                        text=True,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    assert la_res.returncode == 0 and target_bid not in la_res.stdout, (
+                        f"[#91 cycle {cycle} listapps] {target_bid} still listed after uninstall:\n{la_res.stdout}\n{la_res.stderr}"
+                    )
+                    i_res = subprocess.run(
+                        sim_base + ["install", str(built_app)],
+                        text=True,
+                        capture_output=True,
+                        timeout=120,
+                    )
+                    assert i_res.returncode == 0, (
+                        f"[#91 cycle {cycle} reinstall] failed (rc={i_res.returncode}):\n"
+                        f"stdout={i_res.stdout}\nstderr={i_res.stderr}"
+                    )
+                    print(f"[#91 cycle {cycle}/3] launch -> content_size {next_size} -> terminate -> uninstall ({u_dt:.2f}s) -> reinstall OK", flush=True)
+                restore_large = subprocess.run(
+                    sim_base + ["ui", "content_size", "large"],
+                    text=True,
+                    capture_output=True,
+                    timeout=60,
+                )
+                assert restore_large.returncode == 0 and "content_size: large" in restore_large.stdout, (
+                    f"[#91 final restore large] failed: {restore_large.stdout}\n{restore_large.stderr}"
+                )
+                print("Issue #91 verified cleanly on live booted x86sim (3/3 content_size + terminate + immediate uninstall + reinstall cycles = 100% PASS)!", flush=True)
 
     print("MULTI-SDK E2E QUALIFICATION PASSED 100%", flush=True)
     return 0

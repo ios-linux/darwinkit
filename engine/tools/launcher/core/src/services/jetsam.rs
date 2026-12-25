@@ -37,9 +37,10 @@ const RELAUNCH: f64 = 60.0;
 const SCENE_SETTLE: f64 = 20.0;
 const VIEW: &str = "/Volumes/SystemRoot";
 
-/// daemons every app launch / the home screen talks to
-const HOT: &str = "containermanagerd,containermanagerd_system,trustd,securityd,iconservicesagent,fontservicesd,pkd,\
-appprotectiond,tccd,systemstatusd,usernotificationsd,sleepd,diagnosticd,mobilegestalt,UserEventAgent,nsurlsessiond,cloudd";
+/// daemons every app launch / install / uninstall / the home screen talks to
+const HOT: &str = "containermanagerd,containermanagerd_system,installcoordinationd,installd,lsd,trustd,securityd,\
+iconservicesagent,fontservicesd,pkd,appprotectiond,tccd,systemstatusd,usernotificationsd,sleepd,diagnosticd,\
+mobilegestalt,UserEventAgent,nsurlsessiond,cloudd";
 /// on-demand daemons only a feature in use needs (RAM 5: not mobileassetd, whose relaunch wakes ~8 Siri daemons)
 const DEMAND: &str = "passd,assistant_cdmd,ContextService,STExtractionService,localspeechrecognition,com.apple.datamigrator,\
 com.apple.MobileAsset.DownloadService.Builtin,siriactionsd,assetsubscriptiond,AppIntentsLiveEntityService";
@@ -882,6 +883,9 @@ pub struct Jetsam {
     soft_deprioritized: HashSet<Key>,
     bg_app_idle: HashSet<Key>,
     paused: HashSet<Key>,
+    /// Timestamp when a foreground app was last seen active (keeps HOT daemons warm in headless CI and provides
+    /// an IDLE cooldown after terminate before non-HOT idle-exit daemons can be reclaimed; issue #91).
+    last_fg_at: Option<f64>,
     /// True after a sweep with an active foreground app, paused daemon, warmup, or kills (drives 2s vs 4s poll).
     last_active: bool,
 }
@@ -1414,15 +1418,24 @@ impl Jetsam {
                 killed.push((r.lpid, r.dpid, r.exe.clone(), why));
             }
         }
-        // HOT's long grace is for app opens: not at an untouched home screen
-        let warm = now - inp.max(self.start) < self.cfg.k("IDLE_HOT");
+        if fg_app {
+            self.last_fg_at = Some(now);
+        }
+        // HOT's long grace is for app opens and post-terminate lifecycle (uninstall/reinstall in headless CI
+        // where HID input files are never touched): keep warm for IDLE_HOT after the last foreground app, and
+        // give all idle-exit daemons an IDLE cooldown after fg_app drops to false so terminate never triggers
+        // an immediate SIGKILL wave (issue #91).
+        let last_activity = self.last_fg_at.map_or(inp.max(self.start), |t| inp.max(self.start).max(t));
+        let warm = now - last_activity < self.cfg.k("IDLE_HOT");
+        let fg_cooldown = !fg_app && self.last_fg_at.is_some_and(|t| now - t < self.cfg.k("IDLE"));
         // Inv 174 (J5): while a foreground app owns the display, demote confirmed non-frontmost
         // background `.app/` processes to reversible SCHED_IDLE (restoring SCHED_OTHER immediately
         // if the app returns to foreground or no foreground app is active).
         let bg_app_keys: HashSet<Key> = apps.iter().map(|&(_, _, i)| rows[i].key).collect();
         let host_apps = app_rows.iter().any(|&i| !has_any(&rows[i].exe, UISVC));
         let keep_passkit = self.cfg.enable_passkit || fg_passkit;
-        for r in &rows {
+        let mut daemon_due: Vec<(usize, f64, bool, String)> = vec![];
+        for (row_idx, r) in rows.iter().enumerate() {
             if spawn_keys.contains(&r.key) {
                 continue;
             }
@@ -1480,20 +1493,21 @@ impl Jetsam {
                 continue;
             }
             let st = self.seen.entry(r.key).or_default();
-            if !r.idle || (dirty & 4 != 0 && !self.cfg.dirty_ok.contains(name)) {
+            let dirty_ok = self.cfg.dirty_ok.contains(name);
+            if !r.idle || (dirty & 4 != 0 && !dirty_ok) {
                 st.clean = None;
                 continue;
             }
             // clean since its last dirty flip and since it was seen idle
             let since = jm.0.max(*st.clean.get_or_insert(now));
-            let base = match (dirty & 4 != 0, fg_app || (self.cfg.hot.contains(name) && warm)) {
-                (true, _) => self.cfg.k("DIRTY_IDLE").max(if fg_app { self.cfg.k("IDLE_HOT") } else { 0.0 }),
+            let base = match (dirty & 4 != 0, fg_app || fg_cooldown || (self.cfg.hot.contains(name) && warm)) {
+                (true, _) => self.cfg.k("DIRTY_IDLE").max(if fg_app || fg_cooldown { self.cfg.k("IDLE_HOT") } else { 0.0 }),
                 (false, true) => self.cfg.k("IDLE_HOT"),
                 (false, false) => self.cfg.k("IDLE"),
             };
             let g = self.grace(&r.exe, base);
             if now - since > g {
-                killed.push((r.lpid, r.dpid, r.exe.clone(), format!("daemon {} and idle {:.0} s", if dirty & 4 != 0 { "dirty" } else { "clean" }, now - since)));
+                daemon_due.push((row_idx, jm.0, dirty_ok, format!("daemon {} and idle {:.0} s", if dirty & 4 != 0 { "dirty" } else { "clean" }, now - since)));
             } else if status {
                 println!("  daemon {name:<40} {:5.0} s of {g:.0}", now - since);
             }
@@ -1501,6 +1515,31 @@ impl Jetsam {
         if status {
             println!("  foreground app: {fg_app}{}", if testing { " (a UI test runs: no app is reclaimed)" } else { "" });
             return vec![];
+        }
+        if !daemon_due.is_empty() {
+            // Re-check jetsam dirty marks & PID identity right before killing idle-exit daemons to close the
+            // TOCTOU window where an uninstall/install RPC woke a daemon mid-sweep (issue #91).
+            let js_fresh = w.marks(true);
+            for (i, orig_mtime, dirty_ok, why) in daemon_due {
+                let r = &rows[i];
+                let s0 = w.start_of(r.lpid);
+                if s0 > 0.0 && (s0 - r.start).abs() > 1.0 {
+                    continue;
+                }
+                let Some(fresh_jm) = js_fresh.get(&r.dpid).filter(|m| m.0 + 1.0 >= r.start) else {
+                    continue;
+                };
+                let mtime_advanced = fresh_jm.0 > orig_mtime;
+                let flipped_dirty = !dirty_ok && fresh_jm.1.get(1).is_some_and(|&d| d & 4 != 0);
+                if mtime_advanced || flipped_dirty {
+                    if let Some(st) = self.seen.get_mut(&r.key) {
+                        st.clean = None;
+                    }
+                    info!("kept {} (pid {}): jetsam mark updated mid-sweep", name_of(&r.exe), r.dpid);
+                    continue;
+                }
+                killed.push((r.lpid, r.dpid, r.exe.clone(), why));
+            }
         }
         let mut done = vec![];
         for (lpid, dpid, exe, why) in &killed {
@@ -2259,5 +2298,176 @@ mod tests {
         assert_eq!(got.front.as_deref(), Some("com.example.app"));
         assert_eq!(got.pids.get(&10), Some(&(1, 4, 1)));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hot_daemons_and_post_terminate_cooldown_prevent_install_daemon_kill_wave() {
+        struct DaemonWorld {
+            now: f64,
+            procs: Procs,
+            jmarks: Marks,
+            front: Front,
+            killed: Vec<i64>,
+        }
+        impl World for DaemonWorld {
+            fn now(&mut self) -> f64 { self.now }
+            fn procs(&mut self) -> Procs { self.procs.clone() }
+            fn marks(&mut self, jetsam: bool) -> Marks {
+                if jetsam { self.jmarks.clone() } else { Marks::new() }
+            }
+            fn ask_front(&mut self, _: &[i64]) {}
+            fn front_state(&mut self) -> Option<Front> { Some(self.front.clone()) }
+            fn wait_front(&mut self, _: &[i64], _: &[(i64, String)]) -> Option<Front> { Some(self.front.clone()) }
+            fn start_of(&mut self, lpid: i64) -> f64 {
+                self.procs.iter().find(|(_, p)| p.lpid == lpid).map_or(0.0, |(_, p)| p.start)
+            }
+            fn kill(&mut self, lpid: i64) -> bool {
+                self.killed.push(lpid);
+                true
+            }
+        }
+
+        let hot: HashSet<String> = HOT.split(',').map(String::from).collect();
+        for want in ["installcoordinationd", "installd", "lsd", "containermanagerd"] {
+            assert!(hot.contains(want), "HOT must include {want}");
+        }
+        let cfg = Config {
+            knobs: KNOBS.into_iter().collect(),
+            daemons: true,
+            hot,
+            ..Default::default()
+        };
+        let mut j = Jetsam::new(cfg, 0.0);
+        let mut w = DaemonWorld {
+            now: 500.0,
+            procs: vec![
+                (10, Proc { lpid: 2010, exe: "/var/containers/Bundle/Application/A/Parlor.app/Parlor".into(), start: 5.0, cpu: 20.0 }),
+                (20, Proc { lpid: 2020, exe: "/System/Library/PrivateFrameworks/InstallCoordination.framework/Support/installcoordinationd".into(), start: 10.0, cpu: 1.0 }),
+                (21, Proc { lpid: 2021, exe: "/usr/libexec/installd".into(), start: 10.0, cpu: 1.0 }),
+                (22, Proc { lpid: 2022, exe: "/usr/libexec/containermanagerd".into(), start: 10.0, cpu: 1.0 }),
+                (23, Proc { lpid: 2023, exe: "/usr/libexec/random_idle_daemon".into(), start: 10.0, cpu: 1.0 }),
+            ],
+            // dirty=3 (tracked | idle_exit, clean) since t=15.0
+            jmarks: [
+                (20, (15.0, vec![0, 3])),
+                (21, (15.0, vec![0, 3])),
+                (22, (15.0, vec![0, 3])),
+                (23, (15.0, vec![0, 3])),
+            ]
+            .into_iter()
+            .collect(),
+            front: Front {
+                front: Some("me.parlor.ios.debug".into()),
+                layout: None,
+                pids: [(10, (1, 4, 1))].into_iter().collect(),
+                dumps: HashMap::new(),
+            },
+            killed: vec![],
+        };
+
+        // Prime CPU-idle window while foreground app runs (past 600s uptime with zero HID input).
+        assert!(j.sweep(&mut w, false, false).is_empty());
+        w.now = 515.0;
+        assert!(j.sweep(&mut w, false, false).is_empty());
+        w.now = 800.0;
+        assert!(j.sweep(&mut w, false, false).is_empty());
+
+        // Foreground app terminates (x86sim terminate): immediate 2s sweep must NOT kill install daemons OR non-HOT daemons.
+        w.procs.retain(|(dpid, _)| *dpid != 10);
+        w.front.pids.clear();
+        w.now = 802.0;
+        assert!(j.sweep(&mut w, false, false).is_empty(), "post-terminate cooldown must prevent immediate kill wave: {:?}", w.killed);
+
+        // After IDLE (30s) cooldown expires, non-HOT random_idle_daemon is reclaimed, while HOT install/container daemons stay warm.
+        w.now = 835.0;
+        let killed_at_835 = j.sweep(&mut w, false, false);
+        assert_eq!(killed_at_835, vec![2023], "only non-HOT daemon should be reclaimed after IDLE cooldown");
+        w.procs.retain(|(dpid, _)| *dpid != 23);
+
+        // Once IDLE_HOT (600s) elapses after last foreground app activity, HOT daemons are reclaimed on truly idle devices.
+        w.now = 1450.0;
+        let killed_at_1450 = j.sweep(&mut w, false, false);
+        assert_eq!(killed_at_1450, vec![2020, 2021, 2022]);
+    }
+
+    #[test]
+    fn daemon_toctou_recheck_aborts_kill_when_mark_flips_dirty_or_pid_reused() {
+        struct RaceWorld {
+            now: f64,
+            procs: Procs,
+            initial_marks: Marks,
+            fresh_marks: Marks,
+            start_override: HashMap<i64, f64>,
+            mark_calls: usize,
+        }
+        impl World for RaceWorld {
+            fn now(&mut self) -> f64 { self.now }
+            fn procs(&mut self) -> Procs { self.procs.clone() }
+            fn marks(&mut self, jetsam: bool) -> Marks {
+                if !jetsam {
+                    return Marks::new();
+                }
+                self.mark_calls += 1;
+                if self.mark_calls % 2 == 1 {
+                    self.initial_marks.clone()
+                } else {
+                    self.fresh_marks.clone()
+                }
+            }
+            fn ask_front(&mut self, _: &[i64]) {}
+            fn front_state(&mut self) -> Option<Front> { None }
+            fn wait_front(&mut self, _: &[i64], _: &[(i64, String)]) -> Option<Front> { None }
+            fn start_of(&mut self, lpid: i64) -> f64 {
+                self.start_override
+                    .get(&lpid)
+                    .copied()
+                    .or_else(|| self.procs.iter().find(|(_, p)| p.lpid == lpid).map(|(_, p)| p.start))
+                    .unwrap_or(0.0)
+            }
+            fn kill(&mut self, _: i64) -> bool { true }
+        }
+
+        let cfg = Config {
+            knobs: KNOBS.into_iter().collect(),
+            daemons: true,
+            ..Default::default()
+        };
+        let mut j = Jetsam::new(cfg, 0.0);
+        let mut w = RaceWorld {
+            now: 100.0,
+            procs: vec![
+                (30, Proc { lpid: 3030, exe: "/usr/libexec/installd".into(), start: 10.0, cpu: 1.0 }),
+                (31, Proc { lpid: 3031, exe: "/usr/libexec/otherd".into(), start: 10.0, cpu: 1.0 }),
+                (32, Proc { lpid: 3032, exe: "/usr/libexec/staled".into(), start: 10.0, cpu: 1.0 }),
+            ],
+            initial_marks: [
+                (30, (20.0, vec![0, 3])),
+                (31, (20.0, vec![0, 3])),
+                (32, (20.0, vec![0, 3])),
+            ]
+            .into_iter()
+            .collect(),
+            fresh_marks: [
+                // dpid 30 flipped dirty (bit 4 set) mid-sweep
+                (30, (160.0, vec![0, 7])),
+                // dpid 31 unchanged, but lpid 3031 reused by a newer process (start_override below)
+                (31, (20.0, vec![0, 3])),
+                // dpid 32 genuinely still clean & idle -> killed
+                (32, (20.0, vec![0, 3])),
+            ]
+            .into_iter()
+            .collect(),
+            start_override: [(3031, 159.0)].into_iter().collect(),
+            mark_calls: 0,
+        };
+        // Prime CPU-idle sample at t=100, then mark clean at t=115, then cross IDLE=30s at t=160.
+        assert!(j.sweep(&mut w, false, false).is_empty());
+        w.mark_calls = 0;
+        w.now = 115.0;
+        assert!(j.sweep(&mut w, false, false).is_empty());
+        w.mark_calls = 0;
+        w.now = 160.0;
+        let killed = j.sweep(&mut w, false, false);
+        assert_eq!(killed, vec![3032], "only genuinely idle unchanged daemon 3032 should be killed: {killed:?}");
     }
 }

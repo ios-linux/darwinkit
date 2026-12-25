@@ -383,6 +383,8 @@ static void request(NSString* rest) {
 	@try {
 		if ([c isEqual:@"launch"]) r = bridgeLaunch(q);
 		else if ([c isEqual:@"terminate"]) r = bridgeTerminate(q[@"bundle"]);
+		else if ([c isEqual:@"install"]) r = bridgeInstallReq(q[@"path"]);
+		else if ([c isEqual:@"uninstall"]) r = bridgeUninstallReq(q[@"bundle"]);
 		else if ([c isEqual:@"container"]) r = bridgeContainer(q[@"bundle"]);
 		else if ([c isEqual:@"listapps"]) r = bridgeListApps();
 		else if ([c isEqual:@"push"]) r = bridgePush(q[@"bundle"], q[@"payload"]);
@@ -633,19 +635,21 @@ int main(void) {
 							}
 							// "install <path>" (absolute, or relative to the device's data directory), "uninstall <bundle id>"
 							if ([u hasPrefix:@"install "]) {
+								NSString* raw = [[u substringFromIndex:8] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 								@try {
-									bridgeInstall(devPath([[u substringFromIndex:8] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]));
+									bridgeInstall(raw);
 								} @catch (id ex) {
-									fprintf(logf_, "install exception: failed %s\n", exceptionDesc(ex).UTF8String);
+									fprintf(logf_, "install %s (?): failed exception %s\n", devPath(raw).UTF8String, flattenLine(exceptionDesc(ex)).UTF8String);
 									fflush(logf_);
 								}
 								continue;
 							}
 							if ([u hasPrefix:@"uninstall "]) {
+								NSString* bid = [[u substringFromIndex:10] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 								@try {
-									bridgeUninstall([[u substringFromIndex:10] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+									bridgeUninstall(bid);
 								} @catch (id ex) {
-									fprintf(logf_, "uninstall exception: failed %s\n", exceptionDesc(ex).UTF8String);
+									fprintf(logf_, "uninstall %s: failed exception %s\n", bid.UTF8String, flattenLine(exceptionDesc(ex)).UTF8String);
 									fflush(logf_);
 								}
 								continue;
