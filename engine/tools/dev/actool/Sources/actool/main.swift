@@ -205,9 +205,13 @@ if let icon = singleSizeBundle ?? result.appIconBundle, appIcon == icon.primaryI
     var additions = icon.infoPlistAdditions
     // CFBundleAlternateIcons: Apple lists every compiled alternate icon with
     // just its CFBundleIconName (IceCubes oracle partial.plist), inside both
-    // CFBundleIcons and CFBundleIcons~ipad.
-    if !icon.alternateIconNames.isEmpty {
-        let alternates = Dictionary(uniqueKeysWithValues: icon.alternateIconNames.map {
+    // CFBundleIcons and CFBundleIcons~ipad. Merge result.appIconBundle's alternate
+    // names when the primary icon came from SingleSizeIcon (whose bundle has no alternates).
+    let alternateIconNames = !icon.alternateIconNames.isEmpty
+        ? icon.alternateIconNames
+        : (result.appIconBundle?.alternateIconNames ?? [])
+    if !alternateIconNames.isEmpty {
+        let alternates = Dictionary(uniqueKeysWithValues: alternateIconNames.map {
             ($0, ["CFBundleIconName": $0] as [String: any Sendable])
         })
         for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
@@ -243,10 +247,11 @@ if let path = option("--output-partial-info-plist") {
     outputs.append(url)
 }
 if let path = option("--export-dependency-info") {
-    // ld64-style dependency info: 0x00 tool version, 0x10 input, 0x40 output; NUL-terminated strings.
-    var deps = Data([0x00]) + Data("actool-\(actoolVersion.bundle)".utf8) + Data([0])
-    for input in inputs { deps += Data([0x10]) + Data(input.path.utf8) + Data([0]) }
-    for url in outputs { deps += Data([0x40]) + Data(url.path.utf8) + Data([0]) }
+    let deps = SingleSizeIcon.buildDependencyInfo(
+        toolVersion: "actool-\(actoolVersion.bundle)",
+        inputs: inputs,
+        outputs: outputs
+    )
     try deps.write(to: URL(fileURLWithPath: path))
 }
 report(outputs)

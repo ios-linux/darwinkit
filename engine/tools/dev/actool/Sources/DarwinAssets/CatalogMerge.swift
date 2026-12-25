@@ -365,7 +365,16 @@ public enum CatalogMerge {
         try fm.createDirectory(at: staged, withIntermediateDirectories: true)
         for child in try fm.contentsOfDirectory(at: icon, includingPropertiesForKeys: nil)
         where child.lastPathComponent != "icon.json" {
-            try fm.createSymbolicLink(at: staged.appendingPathComponent(child.lastPathComponent), withDestinationURL: child)
+            let dst = staged.appendingPathComponent(child.lastPathComponent)
+            do {
+                try fm.createSymbolicLink(at: dst, withDestinationURL: child)
+            } catch {
+                #if os(Windows)
+                try fm.copyItem(at: child, to: dst)
+                #else
+                throw error
+                #endif
+            }
         }
         let encoded = try JSONSerialization.data(withJSONObject: rewritten, options: [.sortedKeys])
         try encoded.write(to: staged.appendingPathComponent("icon.json"))
@@ -464,15 +473,47 @@ public enum CatalogMerge {
         return .unknown(Array(bytes.prefix(8)))
     }
 
+    #if os(Windows)
+    private static func findExecutableOnPath(_ names: [String]) -> String? {
+        let fm = FileManager.default
+        let env = ProcessInfo.processInfo.environment
+        let sep: Character = ";"
+        let pathVal = env.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
+        for dir in pathVal.split(separator: sep).map(String.init) where !dir.isEmpty {
+            let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
+            for name in names {
+                let candidate = dirURL.appendingPathComponent(name)
+                let p = SingleSizeIcon.nativePath(candidate)
+                if fm.isExecutableFile(atPath: p) {
+                    return p
+                }
+            }
+        }
+        return nil
+    }
+    #endif
+
     private static func transcodeToPNG(from source: URL, to destination: URL) -> Bool {
         let fm = FileManager.default
+        let srcPath = SingleSizeIcon.nativePath(source)
+        let dstPath = SingleSizeIcon.nativePath(destination)
         let pyScript = "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGBA').save(sys.argv[2], 'PNG')"
-        let attempts: [(String, [String])] = [
-            ("/usr/bin/python3", ["-c", pyScript, source.path, destination.path]),
-            ("/usr/bin/env", ["python3", "-c", pyScript, source.path, destination.path]),
-            ("/usr/bin/magick", ["\(source.path)[0]", "png:\(destination.path)"]),
-            ("/usr/bin/convert", ["\(source.path)[0]", "png:\(destination.path)"]),
+        var attempts: [(String, [String])] = []
+        #if os(Windows)
+        if let py = findExecutableOnPath(["python3.exe", "python.exe"]) {
+            attempts.append((py, ["-c", pyScript, srcPath, dstPath]))
+        }
+        if let magick = findExecutableOnPath(["magick.exe", "convert.exe"]) {
+            attempts.append((magick, ["\(srcPath)[0]", "png:\(dstPath)"]))
+        }
+        #else
+        attempts = [
+            ("/usr/bin/python3", ["-c", pyScript, srcPath, dstPath]),
+            ("/usr/bin/env", ["python3", "-c", pyScript, srcPath, dstPath]),
+            ("/usr/bin/magick", ["\(srcPath)[0]", "png:\(dstPath)"]),
+            ("/usr/bin/convert", ["\(srcPath)[0]", "png:\(dstPath)"]),
         ]
+        #endif
         for (exe, args) in attempts {
             guard fm.isExecutableFile(atPath: exe) else { continue }
             let proc = Process()
