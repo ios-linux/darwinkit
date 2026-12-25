@@ -129,7 +129,7 @@ jobs:
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
-            clang-18 lld-18 llvm-18 iproute2 libvulkan1 zip unzip squashfs-tools zstd default-jre-headless >/dev/null
+            clang-18 lld-18 llvm-18 iproute2 libvulkan1 mesa-vulkan-drivers zip unzip squashfs-tools zstd default-jre-headless >/dev/null
           bin="$RUNNER_TEMP/dk-e2e-bin"
           mkdir -p "$bin"
           ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"

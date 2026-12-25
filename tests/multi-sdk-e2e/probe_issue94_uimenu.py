@@ -234,6 +234,69 @@ final class DropDownOverlayButton: UIButton {
         }
     }
 
+    private static func dumpLayerTree(_ layer: CALayer, depth: Int, maxDepth: Int, lines: inout [String]) {
+        if depth > maxDepth || lines.count >= 90 { return }
+        let indent = String(repeating: "  ", count: depth)
+        let cls = String(describing: type(of: layer))
+        let pres = layer.presentation()
+        let pOp = pres.map { String(format: "%.2f", $0.opacity) } ?? "nil"
+        let pFrm = pres.map { "(\(Int($0.frame.origin.x)),\(Int($0.frame.origin.y)),\(Int($0.frame.size.width))x\(Int($0.frame.size.height)))" } ?? "nil"
+        let hasContents = layer.contents != nil
+        let filtArr = layer.value(forKey: "filters") as? [Any]
+        let bgFiltArr = layer.value(forKey: "backgroundFilters") as? [Any]
+        let filtCount = filtArr?.count ?? 0
+        let bgFiltCount = bgFiltArr?.count ?? 0
+        let compObj = layer.value(forKey: "compositingFilter")
+        let comp = compObj != nil ? String(describing: compObj!) : "nil"
+        let anims = layer.animationKeys()?.joined(separator: ",") ?? ""
+        lines.append("\(indent)\(cls) f=(\(Int(layer.frame.origin.x)),\(Int(layer.frame.origin.y)),\(Int(layer.frame.size.width))x\(Int(layer.frame.size.height))) op=\(String(format: "%.2f", layer.opacity)) pOp=\(pOp) pF=\(pFrm) hid=\(layer.isHidden) c=\(hasContents ? 1 : 0) f=\(filtCount) bf=\(bgFiltCount) cmp=\(comp) anim=[\(anims)]")
+        for sub in layer.sublayers ?? [] {
+            dumpLayerTree(sub, depth: depth + 1, maxDepth: maxDepth, lines: &lines)
+        }
+    }
+
+    private static func snapshotWindowRGB(_ win: UIWindow, useDrawHierarchy: Bool) -> String {
+        let sz = CGSize(width: 200, height: 400)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: sz, format: fmt)
+        let img = renderer.image { ctx in
+            if useDrawHierarchy {
+                win.drawHierarchy(in: CGRect(origin: .zero, size: sz), afterScreenUpdates: false)
+            } else {
+                ctx.cgContext.scaleBy(x: sz.width / max(1, win.bounds.width), y: sz.height / max(1, win.bounds.height))
+                win.layer.render(in: ctx.cgContext)
+            }
+        }
+        guard let cg = img.cgImage, let dp = cg.dataProvider, let data = dp.data else { return "err" }
+        let ptr = CFDataGetBytePtr(data)!
+        let len = CFDataGetLength(data)
+        let bpp = max(4, cg.bitsPerPixel / 8)
+        var rSum = 0, gSum = 0, bSum = 0, cnt = 0, nonRed = 0
+        var i = 0
+        while i + 2 < len {
+            let r = Int(ptr[i]), g = Int(ptr[i + 1]), b = Int(ptr[i + 2])
+            rSum += r; gSum += g; bSum += b; cnt += 1
+            if !(r > 180 && g < 100 && b < 100) { nonRed += 1 }
+            i += bpp * 4
+        }
+        let n = max(1, cnt)
+        return String(format: "mean=(%.1f,%.1f,%.1f) nonRed=%.1f%%", Double(rSum)/Double(n), Double(gSum)/Double(n), Double(bSum)/Double(n), 100.0*Double(nonRed)/Double(n))
+    }
+
+    static func dumpAllWindows(_ tag: String, scene: UIWindowScene?) {
+        let wins = scene?.windows ?? UIApplication.shared.windows
+        probeLog("=== WINDOW/LAYER DUMP [\(tag)] count=\(wins.count) ===")
+        for (idx, w) in wins.enumerated() {
+            let dh = snapshotWindowRGB(w, useDrawHierarchy: true)
+            let lr = snapshotWindowRGB(w, useDrawHierarchy: false)
+            probeLog("WIN[\(idx)] \(type(of: w)) lvl=\(w.windowLevel.rawValue) hid=\(w.isHidden) a=\(w.alpha) f=\(w.frame) drawHierarchy={\(dh)} layerRender={\(lr)}")
+            var lines: [String] = []
+            dumpLayerTree(w.layer, depth: 1, maxDepth: 9, lines: &lines)
+            for l in lines { probeLog(l) }
+        }
+    }
+
     override func contextMenuInteraction(
         _ interaction: UIContextMenuInteraction,
         configurationForMenuAtLocation location: CGPoint
@@ -254,11 +317,8 @@ final class DropDownOverlayButton: UIButton {
         probeLog("contextMenuInteraction willDisplayMenu animator=\(animator != nil)")
         opening = false
         presented = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            if let wins = self?.window?.windowScene?.windows {
-                let desc = wins.map { "\(type(of: $0))(lvl=\($0.windowLevel.rawValue),hid=\($0.isHidden),a=\($0.alpha),f=\($0.frame))" }
-                probeLog("windows while menu open (\(wins.count)): \(desc.joined(separator: "; "))")
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            DropDownOverlayButton.dumpAllWindows("T1+0.5s", scene: self?.window?.windowScene)
         }
     }
 
@@ -304,7 +364,7 @@ final class ProbeViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         probeLog("viewDidLoad mode=\(mode)")
-        view.backgroundColor = .systemRed
+        view.backgroundColor = (mode == "uikit-only") ? .systemRed : .darkGray
 
         if mode != "uikit-only" {
             let mv = MetalCanvasView(frame: view.bounds)
@@ -380,7 +440,11 @@ final class ProbeViewController: UIViewController {
         stateLabel.accessibilityIdentifier = "state_note"
         triggerButton.setTitle("Note", for: .normal)
         triggerButton.accessibilityIdentifier = "workspace_type_note"
-        view.backgroundColor = .systemBlue
+        if mode == "uikit-only" {
+            view.backgroundColor = .systemBlue
+        }
+        // In metal-* modes, ONLY update CAMetalLayer (matching PassVault Compose where the
+        // entire canvas is CAMetalLayer and UIView.backgroundColor does not change).
         metalView?.setColor(MTLClearColor(red: 0.12, green: 0.35, blue: 0.92, alpha: 1.0), reason: "note-immediate")
         nudgeRedraw(tag: "note-0ms")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
@@ -629,7 +693,7 @@ def run_mode(sim_base: list[str], ring_path: Path | None, bundle_id: str, mode: 
 
     if app_log_host.is_file():
         print(f"  --- App stdout ({mode}) ---", flush=True)
-        print(app_log_host.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
+        print(app_log_host.read_text(encoding="utf-8", errors="replace")[-16000:], flush=True)
 
     run(sim_base + ["terminate", bundle_id], timeout=30, check=False)
 
@@ -781,6 +845,22 @@ def main() -> int:
 
         if args.ab_sweep and repro_modes:
             target_mode = repro_modes[0]
+            # First test fidelity=high (ReduceTransparency=0, ReduceMotion=0) with live Metal
+            print("\n>>> A/B [fidelity-high]: switching fidelity to high & restarting", flush=True)
+            run([args.x86sim, "--phone", args.phone, "stop"], timeout=60, check=False)
+            time.sleep(2.0)
+            run([args.x86sim, "fidelity", args.phone, "high"], timeout=60)
+            restart_phone_with_env(args.x86sim, args.phone, {"X86SIM_JOBLOG": "1"}, "fidelity-high")
+            ring_path = find_ring_path(x86sim_data, args.phone)
+            ab_out = tmp / "shots-fidelity-high"
+            ab_out.mkdir(parents=True, exist_ok=True)
+            run_mode(sim_base, ring_path, bundle_id, target_mode, ab_out, x86sim_data, args.phone)
+            dump_sim_logs(sim_base, x86sim_data, x86sim_cache, args.phone, "fidelity-high")
+            # Restore fidelity=fast for remaining A/B tests
+            run([args.x86sim, "--phone", args.phone, "stop"], timeout=60, check=False)
+            time.sleep(2.0)
+            run([args.x86sim, "fidelity", args.phone, "fast"], timeout=60)
+
             ab_configs = [
                 (
                     "mtlvk-fastpaths-off",
@@ -799,15 +879,6 @@ def main() -> int:
                     "software-backboardd-metal-app",
                     {
                         "X86SIM_METAL": "UIMenuProbe",
-                        "X86SIM_JOBLOG": "1",
-                    },
-                ),
-                (
-                    "no-iosurf-shm-no-lazy",
-                    {
-                        "X86SIM_IOSURFACE_SHM": "0",
-                        "SIMFB_LAZY_MS": "0",
-                        "SIMFB_HZ": "0",
                         "X86SIM_JOBLOG": "1",
                     },
                 ),
