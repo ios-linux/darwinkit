@@ -436,7 +436,7 @@ struct SDKBuilder: Sendable {
 
             if [ -n "$missing_argument" ]; then
                 echo "ld64.lld trampoline could not process arguments." >&2
-                echo "Please file an issue at https://github.com/xtool-org/xtool/issues" >&2
+                echo "Please file an issue at https://github.com/ios-linux/darwinkit/issues" >&2
                 echo "  Arguments: $@" >&2
                 exit 2
             fi

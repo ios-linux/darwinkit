@@ -150,4 +150,28 @@ import Testing
     #expect(iosFlags.contains(expectedClang))
     #expect(iosFlags.filter { $0 == "-isysroot" }.count == 1)
     #expect(iosFlags.filter { $0 == "-resource-dir" }.count == 1)
+
+    // Creating MacOSX.sdk on disk enables toolset-MacOSX.json generation for arm64-apple-macos.
+    let macSDKRel = "Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
+    try FileManager.default.createDirectory(
+        at: staging.appendingPathComponent(macSDKRel),
+        withIntermediateDirectories: true
+    )
+    try DarwinSDK.writePlatformLinkToolsets(in: staging, installedBundle: installed)
+    let updatedManifest2 = try #require(
+        try JSONSerialization.jsonObject(
+            with: Data(contentsOf: staging.appendingPathComponent("swift-sdk.json"))
+        ) as? [String: Any]
+    )
+    let triples2 = try #require(updatedManifest2["targetTriples"] as? [String: [String: Any]])
+    #expect((triples2["arm64-apple-macos"]?["toolsetPaths"] as? [String]) == ["toolset-MacOSX.json"])
+    let macToolset = try #require(
+        try JSONSerialization.jsonObject(
+            with: Data(contentsOf: staging.appendingPathComponent("toolset-MacOSX.json"))
+        ) as? [String: Any]
+    )
+    let macSwift = try #require(macToolset["swiftCompiler"] as? [String: Any])
+    let macFlags = try #require(macSwift["extraCLIOptions"] as? [String])
+    #expect(macFlags.contains("-isysroot"))
+    #expect(macFlags.contains(installed.appendingPathComponent(macSDKRel).path))
 }

@@ -32,20 +32,35 @@ public struct Planner: Sendable {
             returning: [String: PackageDump].self
         ) { group in
             var visited: Set<String> = []
-            var dependencies: [PackageDependency] = [dependencyRoot]
-            while let dependencyNode = dependencies.popLast() {
+            var queue: [PackageDependency] = []
+            var stack: [PackageDependency] = [dependencyRoot]
+            while let dependencyNode = stack.popLast() {
                 guard visited.insert(dependencyNode.identity).inserted else { continue }
-                dependencies.append(contentsOf: dependencyNode.dependencies)
-                group.addTask { (dependencyNode, try await dumpPackage(at: dependencyNode.path)) }
+                queue.append(dependencyNode)
+                stack.append(contentsOf: dependencyNode.dependencies)
             }
 
+            // Bound concurrent `swift package describe` subprocesses so large graphs don't thrash CPU/locks.
+            let maxConcurrency = min(max(ProcessInfo.processInfo.activeProcessorCount, 2), 8)
+            var nextIndex = 0
             var packages: [String: PackageDump] = [:]
+
+            while nextIndex < min(maxConcurrency, queue.count) {
+                let node = queue[nextIndex]
+                nextIndex += 1
+                group.addTask { (node, try await dumpPackage(at: node.path)) }
+            }
+
             while let result = await group.nextResult() {
                 switch result {
                 case .success((let dependency, let dump)):
                     packages[dependency.identity] = dump
+                    if nextIndex < queue.count && !Task.isCancelled {
+                        let node = queue[nextIndex]
+                        nextIndex += 1
+                        group.addTask { (node, try await dumpPackage(at: node.path)) }
+                    }
                 case .failure(_ as CancellationError):
-                    // continue loop
                     break
                 case .failure(let error):
                     group.cancelAll()
@@ -168,8 +183,13 @@ public struct Planner: Sendable {
         }
 
         let bundleID = idSpecifier.formBundleID(product: library.name)
-        let deploymentTarget = graph.root.platforms?.first { $0.name == "ios" }?.version
-            ?? Self.minSupportedIOSVersion
+        let deploymentTarget: String = if Packer.isMacOS(triple: buildSettings.triple) {
+            graph.root.platforms?.first { $0.name == "macos" }?.version
+                ?? Packer.macOSMinimumSystemVersion(for: buildSettings.triple)
+        } else {
+            graph.root.platforms?.first { $0.name == "ios" }?.version
+                ?? Self.minSupportedIOSVersion
+        }
 
         var infoPlist: [String: Sendable] = [
             "CFBundleInfoDictionaryVersion": "6.0",
@@ -374,7 +394,7 @@ public struct Planner: Sendable {
         // it to write the JSON to a temp file instead. See:
         // https://github.com/xtool-org/xtool/pull/97#discussion_r2203618825
         _ = try await _dumpAction(
-            arguments: ["-q", "show-dependencies", "--format", "json", "-o", tempFileURL.path],
+            arguments: ["-q", "show-dependencies", "--format", "json", "-o", tempFileURL.nativeFileSystemPath],
             path: buildSettings.packagePath
         )
 

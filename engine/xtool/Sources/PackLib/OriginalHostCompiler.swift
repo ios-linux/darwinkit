@@ -117,41 +117,57 @@ public struct OriginalHostCompiler: Sendable {
             }
         }
         if let bridgingHeader = request.bridgingHeader {
-            args += ["-import-objc-header", bridgingHeader.path]
+            args += ["-import-objc-header", bridgingHeader.nativeFileSystemPath]
         }
         if let prefixHeader = request.prefixHeader {
-            args += ["-Xcc", "-include", "-Xcc", prefixHeader.path]
+            args += ["-Xcc", "-include", "-Xcc", prefixHeader.nativeFileSystemPath]
         }
         args += request.swiftDefines.flatMap { ["-D", $0] }
         let subFrameworks = URL(fileURLWithPath: sdkRoot).appendingPathComponent("System/Library/SubFrameworks")
         if subFrameworks.dirExists {
-            args += ["-Xcc", "-iframework", "-Xcc", subFrameworks.path]
+            args += ["-Xcc", "-iframework", "-Xcc", subFrameworks.nativeFileSystemPath]
         }
         var seenHeaderDirs: Set<String> = []
         for headerDir in request.headerSearchPaths {
-            if seenHeaderDirs.insert(headerDir.path).inserted {
-                args += ["-Xcc", "-I", "-Xcc", headerDir.path]
+            let hdrPath = headerDir.nativeFileSystemPath
+            if seenHeaderDirs.insert(hdrPath).inserted {
+                args += ["-Xcc", "-I", "-Xcc", hdrPath]
             }
         }
         var seenSwiftModuleDirs: Set<String> = []
         var seenModuleMaps: Set<String> = []
         for fw in request.frameworks {
             if let swiftExport = fw.swiftExport {
-                for modDir in swiftExport.moduleSearchPaths where seenSwiftModuleDirs.insert(modDir.standardizedFileURL.path).inserted {
-                    args += ["-I", modDir.standardizedFileURL.path]
+                for modDir in swiftExport.moduleSearchPaths {
+                    let p = modDir.standardizedFileURL.nativeFileSystemPath
+                    if seenSwiftModuleDirs.insert(p).inserted {
+                        args += ["-I", p]
+                    }
                 }
-                for hdrDir in swiftExport.headerSearchPaths where seenHeaderDirs.insert(hdrDir.standardizedFileURL.path).inserted {
-                    args += ["-Xcc", "-I", "-Xcc", hdrDir.standardizedFileURL.path]
+                for hdrDir in swiftExport.headerSearchPaths {
+                    let p = hdrDir.standardizedFileURL.nativeFileSystemPath
+                    if seenHeaderDirs.insert(p).inserted {
+                        args += ["-Xcc", "-I", "-Xcc", p]
+                    }
                 }
-                for mapFile in swiftExport.moduleMapPaths where seenModuleMaps.insert(mapFile.standardizedFileURL.path).inserted {
-                    args += ["-Xcc", "-fmodule-map-file=\(mapFile.standardizedFileURL.path)"]
+                for mapFile in swiftExport.moduleMapPaths {
+                    let p = mapFile.standardizedFileURL.nativeFileSystemPath
+                    if seenModuleMaps.insert(p).inserted {
+                        args += ["-Xcc", "-fmodule-map-file=\(p)"]
+                    }
                 }
             }
-            for hdrDir in fw.headerSearchPaths where seenHeaderDirs.insert(hdrDir.standardizedFileURL.path).inserted {
-                args += ["-Xcc", "-I", "-Xcc", hdrDir.standardizedFileURL.path]
+            for hdrDir in fw.headerSearchPaths {
+                let p = hdrDir.standardizedFileURL.nativeFileSystemPath
+                if seenHeaderDirs.insert(p).inserted {
+                    args += ["-Xcc", "-I", "-Xcc", p]
+                }
             }
-            for mapFile in fw.moduleMapPaths where seenModuleMaps.insert(mapFile.standardizedFileURL.path).inserted {
-                args += ["-Xcc", "-fmodule-map-file=\(mapFile.standardizedFileURL.path)"]
+            for mapFile in fw.moduleMapPaths {
+                let p = mapFile.standardizedFileURL.nativeFileSystemPath
+                if seenModuleMaps.insert(p).inserted {
+                    args += ["-Xcc", "-fmodule-map-file=\(p)"]
+                }
             }
         }
         return args
@@ -497,7 +513,7 @@ public struct OriginalHostCompiler: Sendable {
         var compileArgs = baseCompilerFlags(for: request, sdkRoot: sdkRoot)
         var frameworkDirs: Set<String> = []
         for framework in request.frameworks where framework.swiftExport == nil && framework.staticLibraryURL == nil {
-            let parent = framework.frameworkURL.standardizedFileURL.deletingLastPathComponent().path
+            let parent = framework.frameworkURL.standardizedFileURL.deletingLastPathComponent().nativeFileSystemPath
             if frameworkDirs.insert(parent).inserted {
                 compileArgs += ["-F", parent, "-Xcc", "-F", "-Xcc", parent]
             }
@@ -508,9 +524,9 @@ public struct OriginalHostCompiler: Sendable {
         }
         compileArgs += ["-whole-module-optimization", "-emit-object"]
         if let headerPath = emitObjCHeaderPath {
-            compileArgs += ["-emit-objc-header", "-emit-objc-header-path", headerPath.path]
+            compileArgs += ["-emit-objc-header", "-emit-objc-header-path", headerPath.nativeFileSystemPath]
         }
-        compileArgs += request.swiftSources.map(\.path) + ["-o", objectURL.path]
+        compileArgs += request.swiftSources.map(\.nativeFileSystemPath) + ["-o", objectURL.nativeFileSystemPath]
         return compileArgs
     }
 
@@ -523,13 +539,20 @@ public struct OriginalHostCompiler: Sendable {
         if let swiftResourcesPath = request.destination.swiftResourcesPath {
             linkArgs += ["-resource-dir", swiftResourcesPath]
         }
+        if let ltoMode = request.lto?.lowercased() {
+            if ltoMode == "thin" {
+                linkArgs.append("-lto=llvm-thin")
+            } else if ltoMode == "full" {
+                linkArgs.append("-lto=llvm-full")
+            }
+        }
         linkArgs += frameworkAndLinkerFlags(for: request, sdkRoot: sdkRoot)
         // a driver -g here would plan a dsymutil step after the link (no dsymutil on Linux runners:
         // "unableToFind(tool: dsymutil)"); the objects already carry their debug info, and release dSYMs are made
         // by ReleaseSymbols from the linked executable
         linkArgs += removingDriverDebugInfoFlags(request.extraSwiftFlags)
         linkArgs += request.extraLinkerFlags.flatMap { ["-Xlinker", $0] }
-        linkArgs += objects.map(\.path) + ["-o", request.outputExecutableURL.path]
+        linkArgs += objects.map(\.nativeFileSystemPath) + ["-o", request.outputExecutableURL.nativeFileSystemPath]
         return linkArgs
     }
 
@@ -585,12 +608,19 @@ public struct OriginalHostCompiler: Sendable {
             "-isysroot", sdkRoot,
             "-fobjc-arc",
         ]
+        if let ltoMode = request.lto?.lowercased() {
+            if ltoMode == "thin" {
+                args.append("-flto=thin")
+            } else if ltoMode == "full" {
+                args.append("-flto=full")
+            }
+        }
         if let clangResourceDir = request.destination.clangResourceDirPath {
             args += ["-resource-dir", clangResourceDir]
         }
         if let toolsetBin = request.destination.toolsetBinPath,
            let lld = resolveToolsetLld(toolsetBin) {
-            args += ["-fuse-ld=lld", "--ld-path=\(lld.path)"]
+            args += ["-fuse-ld=lld", "--ld-path=\(lld.nativeFileSystemPath)"]
         }
         var frameworkSearchDirs: Set<String> = []
         var seenArchives: Set<String> = []
@@ -678,24 +708,21 @@ public struct OriginalHostCompiler: Sendable {
         }
         if let symDir = request.symbolObjectsDirectory {
             let ltoDir = symDir.appendingPathComponent("lto-objects", isDirectory: true).standardizedFileURL
-            args += ["-Xlinker", "-object_path_lto", "-Xlinker", ltoDir.path]
+            args += ["-Xlinker", "-object_path_lto", "-Xlinker", ltoDir.nativeFileSystemPath]
         }
         if let entURL = request.entitlementsSectionURL,
            !hasExplicitEntitlementsSection(extraSwiftFlags: request.extraSwiftFlags, extraLinkerFlags: request.extraLinkerFlags) {
-            let entPath = entURL.standardizedFileURL.withUnsafeFileSystemRepresentation {
-                $0.map { String(cString: $0) }
-            } ?? entURL.standardizedFileURL.path
             args += [
                 "-Xlinker", "-sectcreate",
                 "-Xlinker", "__TEXT",
                 "-Xlinker", "__entitlements",
-                "-Xlinker", entPath,
+                "-Xlinker", entURL.standardizedFileURL.nativeFileSystemPath,
             ]
         }
         args += ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/Frameworks"]
         args += request.extraLinkerFlags.flatMap { ["-Xlinker", $0] }
-        args += objcObjects.map { $0.standardizedFileURL.path }
-        args += ["-o", request.outputExecutableURL.standardizedFileURL.path]
+        args += objcObjects.map { $0.standardizedFileURL.nativeFileSystemPath }
+        args += ["-o", request.outputExecutableURL.standardizedFileURL.nativeFileSystemPath]
         return args
     }
 
@@ -846,7 +873,7 @@ public struct OriginalHostCompiler: Sendable {
         }
         args += request.extraObjCFlags
         if request.symbolObjectsDirectory != nil && request.configuration == .release { args.append("-g") }
-        args += ["-c", source.standardizedFileURL.path, "-o", objectURL.standardizedFileURL.path]
+        args += ["-c", source.standardizedFileURL.nativeFileSystemPath, "-o", objectURL.standardizedFileURL.nativeFileSystemPath]
         return args
     }
 

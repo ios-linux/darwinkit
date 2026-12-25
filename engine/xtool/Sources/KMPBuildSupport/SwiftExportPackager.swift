@@ -188,8 +188,40 @@ public struct SwiftExportPackager: Sendable {
         return chosen.values.sorted(by: { $0.path < $1.path })
     }
 
-    /// Orders Swift Export modules so dependencies imported by other modules are compiled first.
-    public static func sortModulesTopologically(_ modules: [ExportedModule]) -> [ExportedModule] {
+    /// Extracts the imported module name from a single trimmed Swift source line, supporting
+    /// Swift 6 access-level imports (`public`/`package`/`internal`/`fileprivate`/`private`) and
+    /// leading import attributes (`@_exported`, `@_implementationOnly`, `@preconcurrency`).
+    private static func importedModuleName(fromTrimmedLine line: String) -> String? {
+        var rest = line[...]
+        while rest.hasPrefix("@") {
+            guard let sp = rest.firstIndex(where: \.isWhitespace) else { return nil }
+            rest = rest[sp...].drop(while: \.isWhitespace)
+        }
+        for access in ["public", "package", "internal", "fileprivate", "private"] {
+            if rest.hasPrefix(access) {
+                let after = rest.dropFirst(access.count)
+                if after.first?.isWhitespace == true {
+                    rest = after.drop(while: \.isWhitespace)
+                    break
+                }
+            }
+        }
+        guard rest.hasPrefix("import") else { return nil }
+        let afterImport = rest.dropFirst("import".count)
+        guard afterImport.first?.isWhitespace == true else { return nil }
+        let body = afterImport.drop(while: \.isWhitespace)
+        let tokens = body.split(whereSeparator: { $0.isWhitespace || $0 == ";" })
+        guard let first = tokens.first else { return nil }
+        let kindKeywords: Set<Substring> = ["typealias", "struct", "class", "enum", "protocol", "let", "var", "func"]
+        let rawModule = (kindKeywords.contains(first) && tokens.count >= 2) ? tokens[1] : first
+        guard let moduleRoot = rawModule.split(separator: ".").first, !moduleRoot.isEmpty else { return nil }
+        return String(moduleRoot)
+    }
+
+    /// Groups Swift Export modules into topological waves where modules within each wave have
+    /// no mutual dependencies and can be compiled concurrently. Cycle breaks emit 1-element waves
+    /// to preserve deterministic serial fallback.
+    public static func sortModulesIntoWaves(_ modules: [ExportedModule]) -> [[ExportedModule]] {
         let byName = Dictionary(uniqueKeysWithValues: modules.map { ($0.name, $0) })
         let names = Set(byName.keys)
         var deps: [String: Set<String>] = [:]
@@ -197,21 +229,11 @@ public struct SwiftExportPackager: Sendable {
             var modDeps: Set<String> = []
             for src in mod.swiftSources {
                 guard let text = try? String(contentsOf: src, encoding: .utf8) else { continue }
-                for line in text.split(separator: "\n") {
+                for line in text.split(whereSeparator: \.isNewline) {
                     let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    let candidate: Substring?
-                    if trimmed.hasPrefix("import ") {
-                        candidate = trimmed.dropFirst("import ".count)
-                    } else if trimmed.hasPrefix("@_exported import ") {
-                        candidate = trimmed.dropFirst("@_exported import ".count)
-                    } else {
-                        candidate = nil
-                    }
-                    if let raw = candidate?.split(whereSeparator: { $0 == " " || $0 == "." || $0 == ";" }).first {
-                        let imported = String(raw)
-                        if imported != mod.name && names.contains(imported) {
-                            modDeps.insert(imported)
-                        }
+                    if let imported = importedModuleName(fromTrimmedLine: trimmed),
+                       imported != mod.name && names.contains(imported) {
+                        modDeps.insert(imported)
                     }
                 }
             }
@@ -219,20 +241,23 @@ public struct SwiftExportPackager: Sendable {
         }
 
         var remaining = Set(names)
-        var ordered: [ExportedModule] = []
+        var waves: [[ExportedModule]] = []
         while !remaining.isEmpty {
             let ready = remaining.filter { name in
                 (deps[name] ?? []).allSatisfy { !remaining.contains($0) }
             }.sorted()
             let batch = ready.isEmpty ? [remaining.sorted()[0]] : ready
+            waves.append(batch.compactMap { byName[$0] })
             for name in batch {
-                if let mod = byName[name] {
-                    ordered.append(mod)
-                }
                 remaining.remove(name)
             }
         }
-        return ordered
+        return waves
+    }
+
+    /// Orders Swift Export modules so dependencies imported by other modules are compiled first.
+    public static func sortModulesTopologically(_ modules: [ExportedModule]) -> [ExportedModule] {
+        sortModulesIntoWaves(modules).flatMap { $0 }
     }
 
     /// Packages a Kotlin/Native Swift Export static archive and its generated Swift modules
@@ -246,8 +271,8 @@ public struct SwiftExportPackager: Sendable {
         stagingDir: URL
     ) async throws -> SwiftExportArtifacts {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: staticLibraryURL.path) else {
-            throw StringError("Swift Export static library not found at '\(staticLibraryURL.path)'.")
+        guard fm.fileExists(atPath: staticLibraryURL.nativeFileSystemPath) else {
+            throw StringError("Swift Export static library not found at '\(staticLibraryURL.nativeFileSystemPath)'.")
         }
         let discovered = try Self.discoverModules(in: swiftModulesDir, extraHeadersDir: extraHeadersDir)
         var moduleSearchPaths = discovered.prebuiltModuleDirs
@@ -258,33 +283,113 @@ public struct SwiftExportPackager: Sendable {
                 throw StringError("No Apple SDK root resolved for Swift Export target '\(destination.triple)'.")
             }
             let outDir = stagingDir.appendingPathComponent("swift-export-\(destination.konanTarget)", isDirectory: true)
+            let moduleCacheDir = outDir.appendingPathComponent("module-cache", isDirectory: true)
             try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+            try fm.createDirectory(at: moduleCacheDir, withIntermediateDirectories: true)
             moduleSearchPaths.append(outDir)
 
             let swiftc = try await BuildSettings.swiftcURL()
             let toolsDir = try Self.librarianToolsDirectory(destination: destination, stagingDir: outDir)
-            for mod in discovered.modules {
-                let archiveURL = outDir.appendingPathComponent("lib\(mod.name).a")
-                let moduleURL = outDir.appendingPathComponent("\(mod.name).swiftmodule")
-                let args = Self.buildModuleCompileArguments(
-                    module: mod,
-                    destination: destination,
-                    configuration: configuration,
-                    sdkRoot: sdkRoot,
-                    moduleSearchPaths: moduleSearchPaths,
-                    headerSearchPaths: discovered.headerDirs,
-                    moduleMapPaths: discovered.moduleMaps,
-                    outputArchiveURL: archiveURL,
-                    outputModuleURL: moduleURL
-                )
-                try await Subprocess.run(
-                    .path(swiftc),
-                    arguments: .init(args + (toolsDir.map { ["-tools-directory", $0.path] } ?? [])),
-                    environment: HostToolEnvironment.child(),
-                    output: .currentStandardOutput,
-                    error: .currentStandardError
-                ).checkSuccess()
-                archives.append(archiveURL)
+            let waves = Self.sortModulesIntoWaves(discovered.modules)
+            let maxConcurrency = max(1, min(ProcessInfo.processInfo.activeProcessorCount, 6))
+            let searchPathsSnapshot = moduleSearchPaths
+
+            for wave in waves {
+                if wave.count == 1, let mod = wave.first {
+                    let archiveURL = outDir.appendingPathComponent("lib\(mod.name).a")
+                    let moduleURL = outDir.appendingPathComponent("\(mod.name).swiftmodule")
+                    let args = Self.buildModuleCompileArguments(
+                        module: mod,
+                        destination: destination,
+                        configuration: configuration,
+                        sdkRoot: sdkRoot,
+                        moduleSearchPaths: searchPathsSnapshot,
+                        headerSearchPaths: discovered.headerDirs,
+                        moduleMapPaths: discovered.moduleMaps,
+                        outputArchiveURL: archiveURL,
+                        outputModuleURL: moduleURL,
+                        moduleCachePath: moduleCacheDir
+                    )
+                    try await Subprocess.run(
+                        .path(swiftc),
+                        arguments: .init(args + (toolsDir.map { ["-tools-directory", $0.nativeFileSystemPath] } ?? [])),
+                        environment: HostToolEnvironment.child(),
+                        output: .currentStandardOutput,
+                        error: .currentStandardError
+                    ).checkSuccess()
+                    archives.append(archiveURL)
+                } else {
+                    try await withThrowingTaskGroup(of: Void.self) { group in
+                        var nextIdx = 0
+                        while nextIdx < min(maxConcurrency, wave.count) {
+                            let mod = wave[nextIdx]
+                            nextIdx += 1
+                            let archiveURL = outDir.appendingPathComponent("lib\(mod.name).a")
+                            let moduleURL = outDir.appendingPathComponent("\(mod.name).swiftmodule")
+                            let args = Self.buildModuleCompileArguments(
+                                module: mod,
+                                destination: destination,
+                                configuration: configuration,
+                                sdkRoot: sdkRoot,
+                                moduleSearchPaths: searchPathsSnapshot,
+                                headerSearchPaths: discovered.headerDirs,
+                                moduleMapPaths: discovered.moduleMaps,
+                                outputArchiveURL: archiveURL,
+                                outputModuleURL: moduleURL,
+                                moduleCachePath: moduleCacheDir
+                            )
+                            let fullArgs = args + (toolsDir.map { ["-tools-directory", $0.nativeFileSystemPath] } ?? [])
+                            group.addTask {
+                                try await Subprocess.run(
+                                    .path(swiftc),
+                                    arguments: .init(fullArgs),
+                                    environment: HostToolEnvironment.child(),
+                                    output: .currentStandardOutput,
+                                    error: .currentStandardError
+                                ).checkSuccess()
+                            }
+                        }
+                        while let result = await group.nextResult() {
+                            switch result {
+                            case .success:
+                                if nextIdx < wave.count && !Task.isCancelled {
+                                    let mod = wave[nextIdx]
+                                    nextIdx += 1
+                                    let archiveURL = outDir.appendingPathComponent("lib\(mod.name).a")
+                                    let moduleURL = outDir.appendingPathComponent("\(mod.name).swiftmodule")
+                                    let args = Self.buildModuleCompileArguments(
+                                        module: mod,
+                                        destination: destination,
+                                        configuration: configuration,
+                                        sdkRoot: sdkRoot,
+                                        moduleSearchPaths: searchPathsSnapshot,
+                                        headerSearchPaths: discovered.headerDirs,
+                                        moduleMapPaths: discovered.moduleMaps,
+                                        outputArchiveURL: archiveURL,
+                                        outputModuleURL: moduleURL,
+                                        moduleCachePath: moduleCacheDir
+                                    )
+                                    let fullArgs = args + (toolsDir.map { ["-tools-directory", $0.nativeFileSystemPath] } ?? [])
+                                    group.addTask {
+                                        try await Subprocess.run(
+                                            .path(swiftc),
+                                            arguments: .init(fullArgs),
+                                            environment: HostToolEnvironment.child(),
+                                            output: .currentStandardOutput,
+                                            error: .currentStandardError
+                                        ).checkSuccess()
+                                    }
+                                }
+                            case .failure(let error):
+                                group.cancelAll()
+                                throw error
+                            }
+                        }
+                    }
+                    for mod in wave {
+                        archives.append(outDir.appendingPathComponent("lib\(mod.name).a"))
+                    }
+                }
             }
         }
 
@@ -324,7 +429,7 @@ public struct SwiftExportPackager: Sendable {
         for name in ["llvm-libtool-darwin\(ext)"] + (14...30).reversed().map({ "llvm-libtool-darwin-\($0)\(ext)" }) {
             candidates += path.map { $0.appendingPathComponent(name) }
         }
-        guard let tool = candidates.first(where: { fm.isExecutableFile(atPath: $0.path) }) else { return nil }
+        guard let tool = candidates.first(where: { fm.isExecutableFile(atPath: $0.nativeFileSystemPath) }) else { return nil }
         let dir = stagingDir.appendingPathComponent("tools", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         try link(dir.appendingPathComponent("libtool\(ext)"), to: tool)
@@ -334,31 +439,50 @@ public struct SwiftExportPackager: Sendable {
         return dir
 
         func link(_ link: URL, to target: URL) throws {
-            if (try? fm.destinationOfSymbolicLink(atPath: link.path)) != nil || fm.fileExists(atPath: link.path) {
+            if (try? fm.destinationOfSymbolicLink(atPath: link.nativeFileSystemPath)) != nil
+                || fm.fileExists(atPath: link.nativeFileSystemPath) {
                 try fm.removeItem(at: link)
             }
             #if os(Windows)
             let resolved = target.resolvingSymlinksInPath()
             try fm.copyItem(at: resolved, to: link)
             let srcShim = resolved.deletingPathExtension().appendingPathExtension("shim")
-            if fm.fileExists(atPath: srcShim.path) {
+            if fm.fileExists(atPath: srcShim.nativeFileSystemPath) {
                 let dstShim = link.deletingPathExtension().appendingPathExtension("shim")
-                if fm.fileExists(atPath: dstShim.path) {
+                if fm.fileExists(atPath: dstShim.nativeFileSystemPath) {
                     try fm.removeItem(at: dstShim)
                 }
-                try fm.copyItem(at: srcShim, to: dstShim)
+                if let shimText = try? String(contentsOf: srcShim, encoding: .utf8) {
+                    let baseDir = resolved.deletingLastPathComponent()
+                    let rewritten = Self.absolutizeShimTargets(shimText, relativeTo: baseDir)
+                    try Data(rewritten.utf8).write(to: dstShim, options: .atomic)
+                } else {
+                    try fm.copyItem(at: srcShim, to: dstShim)
+                }
             }
             #else
+            let standardizedTarget = target.standardizedFileURL
             let resolved = target.resolvingSymlinksInPath()
-            // darwin-tools-linux-llvm >= 1.3.0 ships `bin/llvm-lib` as a shell wrapper invoking
-            // `exec "$(dirname "$0")/llvm" llvm-libtool-darwin "$@"`. Symlinking it as `tools/libtool`
-            // makes `$(dirname "$0")` resolve to `tools/` where `llvm` does not exist; wrap it so
-            // `$0` stays inside the toolset's `bin/` directory.
+            // Wrap POSIX shell wrappers that inspect $0 / dirname / BASH_SOURCE / readlink
+            // (e.g. `bin/llvm-lib` from darwin-tools-linux-llvm >= 1.3.0), AND wrap multicall
+            // symlinks (`llvm-libtool-darwin -> llvm`) whose resolved basename differs from the
+            // invoked tool name so `argv[0]` stays `llvm-libtool-darwin` instead of `libtool`.
+            let needsScriptWrap: Bool
             if let data = try? Data(contentsOf: resolved, options: .mappedIfSafe),
-               let script = String(data: data.prefix(512), encoding: .utf8),
-               script.hasPrefix("#!"),
-               script.contains("dirname") {
-                let quoted = resolved.path.replacingOccurrences(of: "'", with: "'\\''")
+               let script = String(data: data.prefix(1024), encoding: .utf8),
+               script.hasPrefix("#!") {
+                needsScriptWrap = script.contains("dirname")
+                    || script.contains("$0")
+                    || script.contains("${0")
+                    || script.contains("BASH_SOURCE")
+                    || script.contains("readlink")
+            } else {
+                needsScriptWrap = false
+            }
+            let isMulticallSymlink = resolved.lastPathComponent != standardizedTarget.lastPathComponent
+            if needsScriptWrap || isMulticallSymlink {
+                let execPath = isMulticallSymlink ? standardizedTarget.path : resolved.path
+                let quoted = execPath.replacingOccurrences(of: "'", with: "'\\''")
                 let body = "#!/bin/sh\nexec '\(quoted)' \"$@\"\n"
                 try Data(body.utf8).write(to: link)
                 try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: link.path)
@@ -367,6 +491,34 @@ public struct SwiftExportPackager: Sendable {
             }
             #endif
         }
+    }
+
+    /// Rewrites any relative `target=...` path inside a Windows `.shim` sidecar to an absolute
+    /// path resolved against `baseDir` so copying the shim into a staging `tools/` dir stays valid.
+    /// Emits `target=<path>` (no spaces or quotes) matching `darwinkit-shim`'s exact parser.
+    package static func absolutizeShimTargets(_ content: String, relativeTo baseDir: URL) -> String {
+        let normalized = content.replacingOccurrences(of: "\r\n", with: "\n")
+        return normalized
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { rawLine -> String in
+                let line = String(rawLine)
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let eq = trimmed.firstIndex(of: "="),
+                      trimmed[..<eq].trimmingCharacters(in: .whitespaces).lowercased() == "target" else {
+                    return line
+                }
+                let rawValue = trimmed[trimmed.index(after: eq)...]
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+                guard !rawValue.isEmpty else { return line }
+                let isAbs = rawValue.hasPrefix("/")
+                    || rawValue.hasPrefix("\\")
+                    || (rawValue.count >= 2 && rawValue[rawValue.index(after: rawValue.startIndex)] == ":")
+                if isAbs { return line }
+                let resolved = baseDir.appendingPathComponent(rawValue.replacingOccurrences(of: "\\", with: "/")).standardizedFileURL
+                return "target=\(resolved.nativeFileSystemPath)"
+            }
+            .joined(separator: "\n")
     }
 
     // swiftlint:disable:next function_parameter_count
@@ -380,7 +532,8 @@ public struct SwiftExportPackager: Sendable {
         moduleMapPaths: [URL],
         outputArchiveURL: URL,
         outputModuleURL: URL,
-        packageName: String = "KotlinSwiftExport"
+        packageName: String = "KotlinSwiftExport",
+        moduleCachePath: URL? = nil
     ) -> [String] {
         var args: [String] = [
             "-sdk", sdkRoot,
@@ -390,11 +543,14 @@ public struct SwiftExportPackager: Sendable {
             "-emit-library",
             "-static",
             "-emit-module",
-            "-emit-module-path", outputModuleURL.path,
+            "-emit-module-path", outputModuleURL.nativeFileSystemPath,
             "-Xfrontend", "-enable-cross-import-overlays",
             // the generated sources use `package` access across the exported modules (#41)
             "-package-name", packageName,
         ]
+        if let moduleCachePath {
+            args += ["-module-cache-path", moduleCachePath.nativeFileSystemPath]
+        }
         if let swiftResourcesPath = destination.swiftResourcesPath {
             args += ["-resource-dir", swiftResourcesPath]
         }
@@ -402,16 +558,16 @@ public struct SwiftExportPackager: Sendable {
         // (its dsymutil step found no tool on Linux: "unableToFind(tool: dsymutil)")
         args += configuration == .release ? ["-O"] : ["-Onone", "-Xfrontend", "-g"]
         for dir in moduleSearchPaths {
-            args += ["-I", dir.path]
+            args += ["-I", dir.nativeFileSystemPath]
         }
         for dir in headerSearchPaths {
-            args += ["-Xcc", "-I", "-Xcc", dir.path]
+            args += ["-Xcc", "-I", "-Xcc", dir.nativeFileSystemPath]
         }
         for mapFile in moduleMapPaths {
-            args += ["-Xcc", "-fmodule-map-file=\(mapFile.path)"]
+            args += ["-Xcc", "-fmodule-map-file=\(mapFile.nativeFileSystemPath)"]
         }
-        args += module.swiftSources.map(\.path)
-        args += ["-o", outputArchiveURL.path]
+        args += module.swiftSources.map(\.nativeFileSystemPath)
+        args += ["-o", outputArchiveURL.nativeFileSystemPath]
         return args
     }
 }

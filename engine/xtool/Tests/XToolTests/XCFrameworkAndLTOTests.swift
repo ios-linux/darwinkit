@@ -933,4 +933,31 @@ struct XCFrameworkAndLTOTests {
             data[offset + i] = b
         }
     }
+
+    @Test func splitObjectLinkArgumentsForwardLTOFlags() throws {
+        let dest = try AppleBuildDestination.resolve(triple: "arm64-apple-ios", minimumOS: "17.0")
+        let req = OriginalHostCompiler.Request(
+            moduleName: "LTOApp",
+            executableName: "LTOApp",
+            destination: dest,
+            configuration: .release,
+            swiftSources: [URL(fileURLWithPath: "/tmp/App.swift")],
+            objcSources: [URL(fileURLWithPath: "/tmp/Helper.m")],
+            lto: "thin",
+            outputExecutableURL: URL(fileURLWithPath: "/tmp/LTOApp")
+        )
+        let swiftLinkArgs = OriginalHostCompiler.buildSwiftLinkObjectsArguments(
+            for: req,
+            sdkRoot: "/sdk",
+            objects: [URL(fileURLWithPath: "/tmp/host-swift.o")]
+        )
+        #expect(swiftLinkArgs.contains("-lto=llvm-thin"))
+
+        let clangLinkArgs = OriginalHostCompiler.buildClangLinkArguments(
+            for: req,
+            sdkRoot: "/sdk",
+            objcObjects: [URL(fileURLWithPath: "/tmp/host-0.o")]
+        )
+        #expect(clangLinkArgs.contains("-flto=thin"))
+    }
 }
