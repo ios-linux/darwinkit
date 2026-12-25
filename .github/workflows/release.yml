@@ -368,42 +368,21 @@ jobs:
       contents: write
       actions: read
     steps:
-      - name: Check a reused build run
-        if: needs.build.result == 'skipped'
+      - name: Sparse-checkout release pin contract (actions/setup-toolchain/action.yml)
+        uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            actions/setup-toolchain/action.yml
+
+      - name: Check reused build run & evaluate verified fast-path draft promotion
+        id: prep
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD_RUN: ${{ inputs.build_run }}
-        run: |
-          set -euo pipefail
-          [[ "$BUILD_RUN" =~ ^[0-9]+$ ]] || { echo "::error::build_run must be a run id"; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq \
-            '(.path == ".github/workflows/release.yml") and (.head_branch == "main") and (.head_repository.full_name == .repository.full_name)' \
-            | grep -qx true || { echo "::error::run $BUILD_RUN is not a release run of $GITHUB_REPOSITORY main"; exit 1; }
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: darwinkit-appimage
-          path: dist
-          run-id: ${{ inputs.build_run || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: darwinkit-windows-bundle
-          path: dist
-          run-id: ${{ inputs.build_run || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: darwinkit-windows-simrootfs
-          path: dist
-          run-id: ${{ inputs.build_run || github.run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Verify all 3 dual-OS release assets and build unified SHA256SUMS
-        env:
+          BUILD_RESULT: ${{ needs.build.result }}
           T: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+          WANT_PUBLISH: ${{ (github.event_name == 'push' || inputs.publish) && 'true' || 'false' }}
         run: |
           set -euo pipefail
           case "$T" in
@@ -416,22 +395,40 @@ jobs:
           appimage="darwinkit-${ver}-x86_64.AppImage"
           winzip="darwinkit-${ver}-windows-x86_64.zip"
           simrootfs="darwinkit-simrootfs-${ver}-x86_64.tar.zst"
-          ls -la dist
-          for f in "$appimage" "$winzip" "$simrootfs"; do
-            [[ -f "dist/$f" ]] || { echo "::error::missing required release asset: dist/$f"; exit 1; }
-          done
-          (
-            cd dist
-            files=("$appimage")
-            if [[ -f "${appimage}.zsync" ]]; then files+=("${appimage}.zsync"); fi
-            files+=("$winzip" "$simrootfs")
-            sha256sum "${files[@]}" > SHA256SUMS
-            sha256sum -c SHA256SUMS
-          )
-          cat dist/SHA256SUMS
-          sha_app=$(sha256sum "dist/$appimage" | cut -d' ' -f1)
-          sha_win=$(sha256sum "dist/$winzip" | cut -d' ' -f1)
-          sha_sim=$(sha256sum "dist/$simrootfs" | cut -d' ' -f1)
+
+          if [[ "$BUILD_RESULT" == "skipped" ]]; then
+            [[ "$BUILD_RUN" =~ ^[0-9]+$ ]] || { echo "::error::build_run must be a run id"; exit 1; }
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" --jq \
+              '(.path == ".github/workflows/release.yml") and (.head_branch == "main") and (.head_repository.full_name == .repository.full_name)' \
+              | grep -qx true || { echo "::error::run $BUILD_RUN is not a release run of $GITHUB_REPOSITORY main"; exit 1; }
+          fi
+
+          fast_promote=false
+          sha_app=""
+          sha_win=""
+          sha_sim=""
+          if [[ "$BUILD_RESULT" == "skipped" ]]; then
+            rel_json=$(gh release view "$T" -R "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null || true)
+            if [[ -n "$rel_json" ]] && jq -e --arg a "$appimage" --arg w "$winzip" --arg s "$simrootfs" '
+              .isDraft == true
+              and ([.assets[] | select(.name == $a and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == $w and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == $s and .size > 0)] | length == 1)
+              and ([.assets[] | select(.name == "SHA256SUMS" and .size > 0)] | length == 1)
+            ' <<< "$rel_json" >/dev/null; then
+              mkdir -p dist
+              if gh release download "$T" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -D dist --clobber; then
+                sha_app=$(awk -v f="$appimage" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+                sha_win=$(awk -v f="$winzip" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+                sha_sim=$(awk -v f="$simrootfs" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+                if [[ "$sha_app" =~ ^[0-9a-f]{64}$ && "$sha_win" =~ ^[0-9a-f]{64}$ && "$sha_sim" =~ ^[0-9a-f]{64}$ ]]; then
+                  fast_promote=true
+                  echo "Verified existing draft release $T has all 3 non-zero assets + SHA256SUMS; using fast-path promotion."
+                fi
+              fi
+            fi
+          fi
+
           {
             echo "TAG=$T"
             echo "PRE=$PRE"
@@ -439,15 +436,104 @@ jobs:
             echo "APPIMAGE=$appimage"
             echo "WINZIP=$winzip"
             echo "SIMROOTFS=$simrootfs"
-            echo "SHA_APP=$sha_app"
-            echo "SHA_WIN=$sha_win"
-            echo "SHA_SIM=$sha_sim"
+            echo "FAST_PROMOTE=$fast_promote"
+            if [[ "$fast_promote" == "true" ]]; then
+              echo "SHA_APP=$sha_app"
+              echo "SHA_WIN=$sha_win"
+              echo "SHA_SIM=$sha_sim"
+            fi
           } >> "$GITHUB_ENV"
+          echo "fast_promote=$fast_promote" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        if: steps.prep.outputs.fast_promote != 'true'
+        with:
+          name: darwinkit-appimage
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        if: steps.prep.outputs.fast_promote != 'true'
+        with:
+          name: darwinkit-windows-bundle
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@v4
+        if: steps.prep.outputs.fast_promote != 'true'
+        with:
+          name: darwinkit-windows-simrootfs
+          path: dist
+          run-id: ${{ inputs.build_run || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify all 3 dual-OS release assets and build unified SHA256SUMS
+        env:
+          WANT_PUBLISH: ${{ (github.event_name == 'push' || inputs.publish) && 'true' || 'false' }}
+        run: |
+          set -euo pipefail
+          if [[ "$FAST_PROMOTE" != "true" ]]; then
+            ls -la dist
+            for f in "$APPIMAGE" "$WINZIP" "$SIMROOTFS"; do
+              [[ -f "dist/$f" ]] || { echo "::error::missing required release asset: dist/$f"; exit 1; }
+            done
+            (
+              cd dist
+              files=("$APPIMAGE")
+              if [[ -f "${APPIMAGE}.zsync" ]]; then files+=("${APPIMAGE}.zsync"); fi
+              files+=("$WINZIP" "$SIMROOTFS")
+              # Hash once; parse per-asset digests directly from SHA256SUMS (avoids 2 redundant 650 MB reads).
+              sha256sum "${files[@]}" > SHA256SUMS
+            )
+            SHA_APP=$(awk -v f="$APPIMAGE" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+            SHA_WIN=$(awk -v f="$WINZIP" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+            SHA_SIM=$(awk -v f="$SIMROOTFS" '$2 == f {print $1; exit}' dist/SHA256SUMS)
+            {
+              echo "SHA_APP=$SHA_APP"
+              echo "SHA_WIN=$SHA_WIN"
+              echo "SHA_SIM=$SHA_SIM"
+            } >> "$GITHUB_ENV"
+          fi
+          cat dist/SHA256SUMS
+
+          # For stable public releases, verify that actions/setup-toolchain/action.yml at GITHUB_SHA
+          # already pins the exact tag, filenames, and cryptographic SHA-256 digests so @<tag> is never stale.
+          if [[ "$WANT_PUBLISH" == "true" && "$PRE" != "true" ]]; then
+            python3 - actions/setup-toolchain/action.yml "$TAG" "$APPIMAGE" "$SHA_APP" "$WINZIP" "$SHA_WIN" "$SIMROOTFS" "$SHA_SIM" <<'PY'
+          import sys, yaml
+          action_yml, tag, app, sha_app, win, sha_win, sim, sha_sim = sys.argv[1:]
+          ins = yaml.safe_load(open(action_yml, encoding="utf-8"))["inputs"]
+          checks = {
+              "darwinkit_release_url": f"https://github.com/ios-linux/darwinkit/releases/download/{tag}",
+              "darwinkit_appimage_name": app,
+              "darwinkit_sha256": sha_app,
+              "darwinkit_windows_zip_name": win,
+              "darwinkit_windows_sha256": sha_win,
+              "darwinkit_simrootfs_name": sim,
+              "darwinkit_simrootfs_sha256": sha_sim,
+          }
+          mismatches = []
+          for key, want in checks.items():
+              got = str(ins.get(key, {}).get("default", ""))
+              if got != want:
+                  mismatches.append(f"{key}: checked-out default={got!r} != release={want!r}")
+          if mismatches:
+              sys.exit(
+                  "Refusing to publish stable release before pinning commit lands on HEAD:\n  - "
+                  + "\n  - ".join(mismatches)
+              )
+          print(f"Verified actions/setup-toolchain/action.yml at HEAD matches {tag} SHA256SUMS byte-for-byte.")
+          PY
+          fi
+
           {
-            echo "### Unified Dual-OS Release Digests ($T)"
-            echo "- \`$appimage\`: \`$sha_app\`"
-            echo "- \`$winzip\`: \`$sha_win\`"
-            echo "- \`$simrootfs\`: \`$sha_sim\`"
+            echo "### Unified Dual-OS Release Digests ($TAG)"
+            echo "- \`$APPIMAGE\`: \`$SHA_APP\`"
+            echo "- \`$WINZIP\`: \`$SHA_WIN\`"
+            echo "- \`$SIMROOTFS\`: \`$SHA_SIM\`"
+            echo "- Fast-path draft promotion: \`$FAST_PROMOTE\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Draft release with all dual-OS assets & unified SHA256SUMS
@@ -469,12 +555,16 @@ jobs:
             echo
             echo "Nothing from Apple is included: each user's own Xcode / simulator runtime is downloaded or staged separately."
           } > "$RUNNER_TEMP/notes.md"
-          assets=(dist/*.AppImage dist/*-windows-x86_64.zip dist/darwinkit-simrootfs-*-x86_64.tar.zst dist/SHA256SUMS)
-          if ls dist/*.zsync >/dev/null 2>&1; then assets+=(dist/*.zsync); fi
-          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+          if [[ "$FAST_PROMOTE" == "true" ]]; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md"
+          elif gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null | grep -qx true; then
+            assets=(dist/*.AppImage dist/*-windows-x86_64.zip dist/darwinkit-simrootfs-*-x86_64.tar.zst dist/SHA256SUMS)
+            if ls dist/*.zsync >/dev/null 2>&1; then assets+=(dist/*.zsync); fi
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md"
           else
+            assets=(dist/*.AppImage dist/*-windows-x86_64.zip dist/darwinkit-simrootfs-*-x86_64.tar.zst dist/SHA256SUMS)
+            if ls dist/*.zsync >/dev/null 2>&1; then assets+=(dist/*.zsync); fi
             pre=()
             if [ "$PRE" = true ]; then pre=(--prerelease); fi
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" "${pre[@]}" \

@@ -150,6 +150,11 @@ runs:
         set -euo pipefail
         umask 077
 
+        [[ -n "$P12_B64" ]] && echo "::add-mask::$P12_B64"
+        [[ -n "$APPLE_P12_PASSWORD" ]] && echo "::add-mask::$APPLE_P12_PASSWORD"
+        [[ -n "$INST_P12_B64" ]] && echo "::add-mask::$INST_P12_B64"
+        [[ -n "$APPLE_INSTALLER_P12_PASSWORD" ]] && echo "::add-mask::$APPLE_INSTALLER_P12_PASSWORD"
+
         args=(
           --app-name "$APP_NAME"
           --bundle-id "$BUNDLE_ID"
@@ -195,25 +200,57 @@ runs:
           args+=(--installer-p12-path "$p12_tmp/installer.p12" --installer-p12-password-env APPLE_INSTALLER_P12_PASSWORD)
         fi
 
-        out_log=$(python3 "$ACTION_ROOT/scripts/package-macos-bundle.py" "${args[@]}")
-        echo "$out_log"
+        pkg_log=$(mktemp "$RUNNER_TEMP/package-macos.XXXXXX.log")
+        trap '[[ -n "$p12_tmp" ]] && rm -rf -- "$p12_tmp"; rm -f -- "$pkg_log"' EXIT
+        set +e
+        python3 "$ACTION_ROOT/scripts/package-macos-bundle.py" "${args[@]}" 2>&1 | tee "$pkg_log"
+        pkg_rc=${PIPESTATUS[0]}
+        set -e
+        if ((pkg_rc != 0)); then
+          exit "$pkg_rc"
+        fi
 
-        app_out=$(printf '%s\n' "$out_log" | awk -F= '/^APP_BUNDLE=/{print $2}')
-        dmg_out=$(printf '%s\n' "$out_log" | awk -F= '/^DMG_PATH=/{print $2}')
-        pkg_out=$(printf '%s\n' "$out_log" | awk -F= '/^PKG_PATH=/{print $2}')
+        app_out=""
+        dmg_out=""
+        pkg_out=""
+        while IFS= read -r line; do
+          case "$line" in
+            APP_BUNDLE=*) app_out="${line#*=}" ;;
+            DMG_PATH=*) dmg_out="${line#*=}" ;;
+            PKG_PATH=*) pkg_out="${line#*=}" ;;
+          esac
+        done < "$pkg_log"
 
-        # Verify assembled Mach-O executable, UDIF HFS+ DMG (zero FinderInfo), and Installer PKG contracts
-        exe="$app_out/Contents/MacOS/$APP_NAME"
+        # Verify assembled Mach-O executable (reading CFBundleExecutable from Info.plist), UDIF HFS+ DMG, and Installer PKG contracts
+        exe_name=$(python3 -c '
+        import plistlib, sys
+        try:
+            with open(sys.argv[1], "rb") as fp:
+                print(plistlib.load(fp).get("CFBundleExecutable") or sys.argv[2])
+        except Exception:
+            print(sys.argv[2])
+        ' "$app_out/Contents/Info.plist" "$APP_NAME")
+        exe="$app_out/Contents/MacOS/$exe_name"
         if [[ -f "$exe" ]]; then
           python3 "$ACTION_ROOT/scripts/verify-macho.py" "$exe"
         fi
         if [[ -n "$dmg_out" && -f "$dmg_out" ]]; then
           dmg_verify=(verify-dmg "$dmg_out" --app-name "$APP_NAME")
+          [[ -n "$VOLUME_NAME" ]] && dmg_verify+=(--volume-name "$VOLUME_NAME")
           [[ "$SIGN_MODE" == "p12" ]] && dmg_verify+=(--expect-signed)
           python3 "$ACTION_ROOT/scripts/verify-macos-artifacts.py" "${dmg_verify[@]}"
         fi
         if [[ -n "$pkg_out" && -f "$pkg_out" ]]; then
           pkg_verify=(verify-pkg "$pkg_out" --expect-kind "$PKG_KIND" --expect-install-location "$INSTALL_LOCATION")
+          if [[ -n "$SCRIPTS_DIR" && -d "$SCRIPTS_DIR" ]]; then
+            expect_scripts=""
+            for sn in preinstall postinstall; do
+              if [[ -f "$SCRIPTS_DIR/$sn" ]]; then
+                expect_scripts="${expect_scripts:+${expect_scripts},}${sn}"
+              fi
+            done
+            [[ -n "$expect_scripts" ]] && pkg_verify+=(--expect-scripts "$expect_scripts")
+          fi
           [[ -n "$INST_P12_B64" ]] && pkg_verify+=(--expect-signed)
           python3 "$ACTION_ROOT/scripts/verify-macos-artifacts.py" "${pkg_verify[@]}"
         fi
@@ -262,6 +299,10 @@ runs:
         APPLE_INSTALLER_P12_PASSWORD: ${{ inputs.installer_p12_password }}
       run: |
         $ErrorActionPreference = 'Stop'
+        if ($env:P12_B64) { Write-Host "::add-mask::$($env:P12_B64)" }
+        if ($env:APPLE_P12_PASSWORD) { Write-Host "::add-mask::$($env:APPLE_P12_PASSWORD)" }
+        if ($env:INST_P12_B64) { Write-Host "::add-mask::$($env:INST_P12_B64)" }
+        if ($env:APPLE_INSTALLER_P12_PASSWORD) { Write-Host "::add-mask::$($env:APPLE_INSTALLER_P12_PASSWORD)" }
         $actionRoot = (Resolve-Path $env:ACTION_ROOT).Path
         $pyArgs = @(
           (Join-Path $actionRoot 'scripts\package-macos-bundle.py'),
@@ -312,9 +353,13 @@ runs:
             $pyArgs += @('--installer-p12-path', $instP12, '--installer-p12-password-env', 'APPLE_INSTALLER_P12_PASSWORD')
           }
 
-          $outLines = & python @pyArgs
+          $outLines = @()
+          & python @pyArgs 2>&1 | ForEach-Object {
+            $s = $_.ToString()
+            Write-Host $s
+            $outLines += $s
+          }
           if ($LASTEXITCODE -ne 0) { throw "package-macos-bundle.py failed with exit code $LASTEXITCODE" }
-          $outLines | ForEach-Object { Write-Host $_ }
 
           $appOut = ''; $dmgOut = ''; $pkgOut = ''
           foreach ($ln in $outLines) {
@@ -323,19 +368,39 @@ runs:
             elseif ($ln -like 'PKG_PATH=*') { $pkgOut = $ln.Substring(9) }
           }
 
-          $exe = Join-Path $appOut "Contents\MacOS\$($env:APP_NAME)"
+          $exePy = @(
+            'import plistlib, sys'
+            'try:'
+            '    with open(sys.argv[1], "rb") as fp:'
+            '        print(plistlib.load(fp).get("CFBundleExecutable") or sys.argv[2])'
+            'except Exception:'
+            '    print(sys.argv[2])'
+          ) -join "`n"
+          $exeName = (& python -c $exePy (Join-Path $appOut 'Contents\Info.plist') $env:APP_NAME)
+          if ([string]::IsNullOrWhiteSpace($exeName)) { $exeName = $env:APP_NAME }
+          $exe = Join-Path $appOut "Contents\MacOS\$exeName"
           if (Test-Path $exe) {
             & python (Join-Path $actionRoot 'scripts\verify-macho.py') $exe
             if ($LASTEXITCODE -ne 0) { throw "verify-macho.py failed" }
           }
           if ($dmgOut -and (Test-Path $dmgOut)) {
             $dv = @((Join-Path $actionRoot 'scripts\verify-macos-artifacts.py'), 'verify-dmg', $dmgOut, '--app-name', $env:APP_NAME)
+            if ($env:VOLUME_NAME) { $dv += @('--volume-name', $env:VOLUME_NAME) }
             if ($env:SIGN_MODE -eq 'p12') { $dv += '--expect-signed' }
             & python @dv
             if ($LASTEXITCODE -ne 0) { throw "verify-dmg failed" }
           }
           if ($pkgOut -and (Test-Path $pkgOut)) {
             $pv = @((Join-Path $actionRoot 'scripts\verify-macos-artifacts.py'), 'verify-pkg', $pkgOut, '--expect-kind', $env:PKG_KIND, '--expect-install-location', $env:INSTALL_LOCATION)
+            if ($env:SCRIPTS_DIR -and (Test-Path $env:SCRIPTS_DIR)) {
+              $foundScripts = @()
+              foreach ($sn in @('preinstall', 'postinstall')) {
+                if (Test-Path (Join-Path $env:SCRIPTS_DIR $sn)) { $foundScripts += $sn }
+              }
+              if ($foundScripts.Count -gt 0) {
+                $pv += @('--expect-scripts', ($foundScripts -join ','))
+              }
+            }
             if (-not [string]::IsNullOrWhiteSpace($env:INST_P12_B64)) { $pv += '--expect-signed' }
             & python @pv
             if ($LASTEXITCODE -ne 0) { throw "verify-pkg failed" }

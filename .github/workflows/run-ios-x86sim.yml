@@ -132,6 +132,7 @@ jobs:
           install_xtool: 'false'
           install_x86sim: 'true'
           install_rcodesign: 'false'
+          install_llvm: 'false'
 
       - name: Stage Apple simulator support & fetch iOS runtime
         env:

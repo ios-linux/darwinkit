@@ -59,6 +59,9 @@ runs:
         OUT_DIR_IN: ${{ inputs.out_dir }}
       run: |
         set -euo pipefail
+        [[ -n "$P12_B64" ]] && echo "::add-mask::$P12_B64"
+        [[ -n "$P12_PW" ]] && echo "::add-mask::$P12_PW"
+        unset RCODESIGN_BIN || true
         # the runner image's Swift, unless a matching toolchain is already on PATH
         if ! command -v swift >/dev/null && [[ -x /usr/share/swift/usr/bin/swift ]]; then
           export PATH="/usr/share/swift/usr/bin:$PATH"
@@ -140,6 +143,10 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: |
         $ErrorActionPreference = 'Stop'
+        if ($env:P12_B64) { Write-Host "::add-mask::$($env:P12_B64)" }
+        if ($env:P12_PW) { Write-Host "::add-mask::$($env:P12_PW)" }
+        Remove-Item Env:RCODESIGN_BIN -ErrorAction SilentlyContinue
+        $actionRoot = (Resolve-Path (Join-Path $env:ACTION_PATH '..\..')).Path
         $triple = $env:TRIPLE_IN
         if (-not $triple) {
           switch ($env:PLATFORM) {
@@ -190,17 +197,17 @@ runs:
         } elseif ($env:SIGN_MODE -eq 'p12') {
           if (-not $env:P12_B64) { throw "sign_mode=p12 needs p12_base64" }
           $p12Dir = Join-Path $env:RUNNER_TEMP ("ios-p12-" + [guid]::NewGuid().ToString('N'))
-          New-Item -ItemType Directory -Force -Path $p12Dir | Out-Null
-          $winAcl = Join-Path (Split-Path (Split-Path $env:ACTION_PATH -Parent) -Parent) 'scripts\win_acl.py'
-          & python -c "import sys, pathlib; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent)); import win_acl; win_acl.lock_owner_only(sys.argv[2])" $winAcl $p12Dir
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $p12File = Join-Path $p12Dir 'cert.p12'
-          $pwFile = Join-Path $p12Dir 'password'
-          [System.IO.File]::WriteAllBytes($p12File, [System.Convert]::FromBase64String($env:P12_B64))
-          [System.IO.File]::WriteAllText($pwFile, $env:P12_PW, [System.Text.UTF8Encoding]::new($false))
-          & python -c "import sys, pathlib; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent)); import win_acl; win_acl.lock_owner_only(sys.argv[2]); win_acl.lock_owner_only(sys.argv[3])" $winAcl $p12File $pwFile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           try {
+            New-Item -ItemType Directory -Force -Path $p12Dir | Out-Null
+            $winAcl = Join-Path $actionRoot 'scripts\win_acl.py'
+            & python -c "import sys, pathlib; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent)); import win_acl; win_acl.lock_owner_only(sys.argv[2])" $winAcl $p12Dir
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $p12File = Join-Path $p12Dir 'cert.p12'
+            $pwFile = Join-Path $p12Dir 'password'
+            [System.IO.File]::WriteAllBytes($p12File, [System.Convert]::FromBase64String($env:P12_B64))
+            [System.IO.File]::WriteAllText($pwFile, $env:P12_PW, [System.Text.UTF8Encoding]::new($false))
+            & python -c "import sys, pathlib; sys.path.insert(0, str(pathlib.Path(sys.argv[1]).parent)); import win_acl; win_acl.lock_owner_only(sys.argv[2]); win_acl.lock_owner_only(sys.argv[3])" $winAcl $p12File $pwFile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             & rcodesign.exe sign --p12-file $p12File --p12-password-file $pwFile $appPath
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } finally {
@@ -213,7 +220,8 @@ runs:
         $outDir = (Resolve-Path $outDir).Path
         $zipPath = Join-Path $outDir 'app-bundle.zip'
         if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-        & tar.exe -a -c -f $zipPath -C (Split-Path $appPath -Parent) (Split-Path $appPath -Leaf)
+        # Preserve POSIX executable bits (0100755) and symlinks (0120777) for Linux/macOS unzip.
+        & python (Join-Path $actionRoot 'scripts\zip-app-bundle.py') $appPath $zipPath
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
         "app_bundle=$appPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8

@@ -33,6 +33,9 @@ fetch_sdk = _load_module("fetch_macos_sdk", "scripts/fetch-macos-sdk.py")
 setup_swift = _load_module("setup_macos_swift", "scripts/setup-macos-swift.py")
 age_mod = _load_module("apple_inputs_age", "scripts/apple-inputs/age.py")
 crash_py = _load_module("collect_x86sim_crashes", "skills/ios-build-and-run-on-linux/scripts/collect-x86sim-crashes.py")
+zip_app = _load_module("zip_app_bundle", "scripts/zip-app-bundle.py")
+notary_log = _load_module("parse_notary_log", "scripts/parse-notary-log.py")
+norm_tbd = _load_module("normalize_apple_tbd", "scripts/normalize-apple-tbd.py")
 
 
 class _FakeResp:
@@ -272,6 +275,103 @@ class TestCrashCollectors(unittest.TestCase):
             age_arg = float(captured_cmd[-1])
             self.assertAlmostEqual(age_arg, 12.25, places=3)
             self.assertIn("cutoff = time.time() - float(sys.argv[2])", captured_cmd[-3])
+
+
+class TestNotaryLogTbdAndAppZipHelpers(unittest.TestCase):
+    def test_parse_notary_log_rejects_false_positive_accepted_and_excludes_issuer_uuid(self) -> None:
+        issuer = "11111111-2222-3333-4444-555555555555"
+        real_sub = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+        # HTTP 202 Accepted + issuer UUID printed first + status: Invalid MUST NOT false-positive as Accepted!
+        bad_log = (
+            f"authenticating with issuer {issuer}\n"
+            "HTTP 202 Accepted (upload accepted)\n"
+            f"created submission ID: {real_sub}\n"
+            "notarization status: In Progress\n"
+            "notarization status: Invalid\n"
+        )
+        sub_id, status = notary_log.parse_notary_log(bad_log, issuer_id=issuer)
+        self.assertEqual(sub_id, real_sub)
+        self.assertEqual(status, "Invalid")
+
+        # Multi-poll log transitioning In Progress -> Accepted picks the LAST status
+        good_log = (
+            f"issuer={issuer}\n"
+            f"created submission ID: {real_sub}\n"
+            "status: In Progress\n"
+            "status: Accepted\n"
+        )
+        sub_id, status = notary_log.parse_notary_log(good_log, issuer_id=issuer)
+        self.assertEqual(sub_id, real_sub)
+        self.assertEqual(status, "Accepted")
+
+        # Bare "expected Accepted" error without status line must return Failed (never Accepted!)
+        err_log = f"issuer {issuer}: error expected Accepted but server returned 500\n"
+        sub_id, status = notary_log.parse_notary_log(err_log, issuer_id=issuer)
+        self.assertEqual(sub_id, "")
+        self.assertEqual(status, "Failed")
+
+    def test_normalize_apple_tbd_stamps_and_skips_repeat_runs_and_handles_readonly(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dk-tbd-") as td:
+            sdk = Path(td) / "MacOSX27.2.sdk"
+            lib = sdk / "usr" / "lib"
+            lib.mkdir(parents=True)
+            (sdk / "SDKSettings.json").write_text(
+                '{"CanonicalName": "macosx27.2", "Version": "27.2", "ProductBuildVersion": "24B8117"}',
+                encoding="utf-8",
+            )
+            tbd = lib / "libSystem.tbd"
+            tbd.write_text("targets: [ arm64-macos, arm64e-macos, arm64e.x1-macos ]\n", encoding="utf-8")
+            os.chmod(tbd, 0o444)
+
+            patched1, skipped1 = norm_tbd.normalize_sdk_roots([str(sdk)])
+            self.assertEqual((patched1, skipped1), (1, 0))
+            self.assertNotIn("arm64e.x1", tbd.read_text(encoding="utf-8"))
+            self.assertTrue((sdk / norm_tbd.STAMP_NAME).is_file())
+
+            # Second run hits stamp immediately and skips walking the SDK
+            patched2, skipped2 = norm_tbd.normalize_sdk_roots([str(sdk)])
+            self.assertEqual((patched2, skipped2), (0, 1))
+
+            # Updating SDKSettings.json ProductBuildVersion invalidates the stamp
+            (sdk / "SDKSettings.json").write_text(
+                '{"CanonicalName": "macosx27.3", "Version": "27.3", "ProductBuildVersion": "24C9999"}',
+                encoding="utf-8",
+            )
+            tbd.write_text("targets: [ arm64e.x2-macos ]\n", encoding="utf-8")
+            patched3, skipped3 = norm_tbd.normalize_sdk_roots([str(sdk)])
+            self.assertEqual((patched3, skipped3), (1, 0))
+            self.assertIn("[ arm64e-macos ]", tbd.read_text(encoding="utf-8"))
+
+    def test_zip_app_bundle_preserves_posix_exec_and_symlink_modes(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory(prefix="dk-zipapp-") as td:
+            root = Path(td)
+            app = root / "Sample.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            (app / "Contents/Resources").mkdir(parents=True)
+            # Write Mach-O magic WITHOUT +x on disk to prove magic/path detection sets 0100755
+            exe = app / "Contents/MacOS/Sample"
+            exe.write_bytes(b"\xcf\xfa\xed\xfe" + b"\x00" * 64)
+            os.chmod(exe, 0o644)
+            plist = app / "Contents/Info.plist"
+            plist.write_text("<plist/>", encoding="utf-8")
+            os.chmod(plist, 0o644)
+            if os.name != "nt":
+                os.symlink("Info.plist", app / "Contents/InfoLink.plist")
+
+            out_zip = root / "Sample.app.zip"
+            zip_app.zip_app_bundle(app, out_zip)
+            with zipfile.ZipFile(out_zip) as zf:
+                exe_info = zf.getinfo("Sample.app/Contents/MacOS/Sample")
+                self.assertEqual((exe_info.external_attr >> 16) & 0o777777, 0o100755)
+                pl_info = zf.getinfo("Sample.app/Contents/Info.plist")
+                self.assertEqual((pl_info.external_attr >> 16) & 0o777777, 0o100644)
+                if os.name != "nt":
+                    sl_info = zf.getinfo("Sample.app/Contents/InfoLink.plist")
+                    self.assertEqual((sl_info.external_attr >> 16) & 0o777777, 0o120777)
+                    self.assertEqual(zf.read("Sample.app/Contents/InfoLink.plist"), b"Info.plist")
 
 
 if __name__ == "__main__":

@@ -65,7 +65,19 @@ runs:
         if [[ -n "$ENGINE_RUN" ]]; then
           from_run "$ENGINE_RUN"
         elif [[ "$rel_sha" =~ ^[0-9a-f]{64}$ ]]; then
-          curl -fsSL --retry 3 -o "$dl/$rel_name" "$rel_url/$rel_name"
+          # Wait briefly if a pinning commit just landed on main while release.yml is promoting the draft.
+          if ! curl -fsI --connect-timeout 15 --max-time 30 "$rel_url/$rel_name" >/dev/null 2>&1; then
+            if gh run list -R "$GITHUB_REPOSITORY" -w release.yml --status in_progress -L 1 --json databaseId --jq 'length > 0' 2>/dev/null | grep -qx true; then
+              echo "::notice::Pinned release $rel_name not yet published while release.yml is in progress; waiting up to 90s..."
+              for _ in $(seq 1 18); do
+                sleep 5
+                if curl -fsI --connect-timeout 15 --max-time 30 "$rel_url/$rel_name" >/dev/null 2>&1; then
+                  break
+                fi
+              done
+            fi
+          fi
+          curl -fsSL --connect-timeout 30 --max-time 600 --retry 5 --retry-delay 2 --retry-connrefused -o "$dl/$rel_name" "$rel_url/$rel_name"
           printf '%s  %s\n' "$rel_sha" "$dl/$rel_name" | sha256sum -c -
           source="release:${rel_url##*/}"
         else

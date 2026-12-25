@@ -14,6 +14,10 @@ inputs:
     description: Download and verify pinned rcodesign 0.29.0 Linux binary
     required: false
     default: 'true'
+  install_llvm:
+    description: Install Clang/LLVM 18 cross-compilation packages and unversioned aliases on Linux (set false for simulator-only jobs)
+    required: false
+    default: 'true'
   install_packaging_tools:
     description: Install hfsprogs (mkfs.hfsplus) and pinned public macos-pkg-tools-v1 (hfsplus, dmg, mkbom, dumpbom) for UDIF .dmg and Installer .pkg packaging
     required: false
@@ -99,6 +103,7 @@ runs:
         INSTALL_XTOOL: ${{ inputs.install_xtool }}
         INSTALL_X86SIM: ${{ inputs.install_x86sim }}
         INSTALL_RCODESIGN: ${{ inputs.install_rcodesign }}
+        INSTALL_LLVM: ${{ inputs.install_llvm }}
         INSTALL_PACKAGING_TOOLS: ${{ inputs.install_packaging_tools }}
         PKG_TOOLS_RELEASE_URL: ${{ inputs.pkg_tools_release_url }}
         PKG_TOOLS_SHA256: ${{ inputs.pkg_tools_sha256 }}
@@ -121,18 +126,37 @@ runs:
         dl_labels=()
         start_dl() {
           local label=$1 dest=$2 url=$3
-          curl -fsSL --retry 3 -o "$dest" "$url" &
+          curl -fsSL --connect-timeout 30 --max-time 600 --retry 5 --retry-delay 2 --retry-connrefused -o "$dest" "$url" &
           dl_pids+=("$!")
           dl_labels+=("$label")
         }
 
         dk_pkg="$tools/darwinkit-pkg"
+        dk_dir="$tools/darwinkit"
+        need_dk_extract="false"
         if [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
           [[ "$DARWINKIT_APPIMAGE_NAME" =~ ^[A-Za-z0-9._+-]+\.AppImage$ ]] || { echo "::error::invalid darwinkit_appimage_name: $DARWINKIT_APPIMAGE_NAME"; exit 1; }
           [[ "$DARWINKIT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::darwinkit_sha256 must be a 64-digit hex SHA-256 (got: $DARWINKIT_SHA256)"; exit 1; }
-          mkdir -p "$dk_pkg"
-          start_dl "$DARWINKIT_APPIMAGE_NAME" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" "$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME"
-          start_dl "SHA256SUMS" "$dk_pkg/SHA256SUMS" "$DARWINKIT_RELEASE_URL/SHA256SUMS"
+          # Non-destructive repeat install: reuse an existing verified extraction for the same SHA-256
+          # so a second call (e.g. install_xtool=true, install_x86sim=false) never wipes Darling/x86sim.
+          have_same_sha="false"
+          if [[ -f "$dk_dir/.darwinkit-sha256" && "$(cat "$dk_dir/.darwinkit-sha256" 2>/dev/null || true)" == "$DARWINKIT_SHA256" && -x "$dk_dir/AppRun" ]]; then
+            have_same_sha="true"
+          fi
+          if [[ "$have_same_sha" == "true" ]]; then
+            if [[ "$INSTALL_X86SIM" == "true" && ! -d "$dk_dir/usr/share/x86sim/darling" ]]; then
+              need_dk_extract="true"
+            elif [[ "$INSTALL_XTOOL" == "true" && ! -x "$dk_dir/usr/share/x86sim/xtool/usr/bin/xtool" ]]; then
+              need_dk_extract="true"
+            fi
+          else
+            need_dk_extract="true"
+          fi
+          if [[ "$need_dk_extract" == "true" ]]; then
+            mkdir -p "$dk_pkg"
+            start_dl "$DARWINKIT_APPIMAGE_NAME" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" "$DARWINKIT_RELEASE_URL/$DARWINKIT_APPIMAGE_NAME"
+            start_dl "SHA256SUMS" "$dk_pkg/SHA256SUMS" "$DARWINKIT_RELEASE_URL/SHA256SUMS"
+          fi
         fi
 
         rc_tgz="$tools/rcodesign.tar.gz"
@@ -148,8 +172,12 @@ runs:
           start_dl "macos-pkg-tools SHA256SUMS" "$pt_dir/SHA256SUMS" "$PKG_TOOLS_RELEASE_URL/SHA256SUMS"
         fi
 
-        # Only invoke apt-get for packages not already installed on the runner image
-        pkgs=(clang-18 lld-18 lld llvm-18 squashfs-tools zstd zip unzip python3-yaml)
+        # Only invoke apt-get for packages not already installed on the runner image.
+        # Keep squashfs-tools/zstd/zip/unzip/python3-yaml even when install_llvm=false (needed by AppImage & sim jobs).
+        pkgs=(squashfs-tools zstd zip unzip python3-yaml)
+        if [[ "$INSTALL_LLVM" == "true" ]]; then
+          pkgs=(clang-18 lld-18 lld llvm-18 "${pkgs[@]}")
+        fi
         if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
           pkgs+=(hfsprogs)
         fi
@@ -172,46 +200,51 @@ runs:
           fi
         done
 
-        # Stable unversioned aliases for LLVM 18 cross & DWARF/symbol tools (darwinkit#43)
-        ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
-        ln -sf /usr/bin/llvm-lipo-18 "$bin/lipo"
-        ln -sf /usr/bin/llvm-ar-18 "$bin/llvm-ar"
-        ln -sf /usr/bin/llvm-ranlib-18 "$bin/llvm-ranlib"
-        ln -sf /usr/bin/ld64.lld-18 "$bin/ld64.lld"
-        ln -sf /usr/bin/dsymutil-18 "$bin/dsymutil"
-        ln -sf /usr/bin/dsymutil-18 "$bin/llvm-dsymutil"
-        ln -sf /usr/bin/llvm-dwarfdump-18 "$bin/dwarfdump"
-        ln -sf /usr/bin/llvm-dwarfdump-18 "$bin/llvm-dwarfdump"
-        ln -sf /usr/bin/llvm-nm-18 "$bin/llvm-nm"
-        ln -sf /usr/bin/llvm-objdump-18 "$bin/llvm-objdump"
-        ln -sf /usr/bin/llvm-strip-18 "$bin/llvm-strip"
-        if [[ -x /usr/bin/llvm-libtool-darwin-18 ]]; then
-          ln -sf /usr/bin/llvm-libtool-darwin-18 "$bin/llvm-libtool-darwin"
+        # Stable unversioned aliases for LLVM 18 cross & DWARF/symbol tools (darwinkit#43).
+        # Skip when install_llvm=false so we never create dangling /usr/bin/*-18 symlinks.
+        if [[ "$INSTALL_LLVM" == "true" ]]; then
+          ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
+          ln -sf /usr/bin/llvm-lipo-18 "$bin/lipo"
+          ln -sf /usr/bin/llvm-ar-18 "$bin/llvm-ar"
+          ln -sf /usr/bin/llvm-ranlib-18 "$bin/llvm-ranlib"
+          ln -sf /usr/bin/ld64.lld-18 "$bin/ld64.lld"
+          ln -sf /usr/bin/dsymutil-18 "$bin/dsymutil"
+          ln -sf /usr/bin/dsymutil-18 "$bin/llvm-dsymutil"
+          ln -sf /usr/bin/llvm-dwarfdump-18 "$bin/dwarfdump"
+          ln -sf /usr/bin/llvm-dwarfdump-18 "$bin/llvm-dwarfdump"
+          ln -sf /usr/bin/llvm-nm-18 "$bin/llvm-nm"
+          ln -sf /usr/bin/llvm-objdump-18 "$bin/llvm-objdump"
+          ln -sf /usr/bin/llvm-strip-18 "$bin/llvm-strip"
+          if [[ -x /usr/bin/llvm-libtool-darwin-18 ]]; then
+            ln -sf /usr/bin/llvm-libtool-darwin-18 "$bin/llvm-libtool-darwin"
+          fi
         fi
 
-        dk_dir=""
         x86sim_dir=""
         if [[ "$INSTALL_XTOOL" == "true" || "$INSTALL_X86SIM" == "true" ]]; then
-          dk_dir="$tools/darwinkit"
-          (
-            cd "$dk_pkg"
-            # the pinned digest is authoritative; the release's SHA256SUMS must agree with it
-            printf '%s  %s\n' "$DARWINKIT_SHA256" "$DARWINKIT_APPIMAGE_NAME" | sha256sum -c -
-            grep -Fx "$DARWINKIT_SHA256  $DARWINKIT_APPIMAGE_NAME" SHA256SUMS >/dev/null \
-              || { echo "::error::release SHA256SUMS does not list $DARWINKIT_APPIMAGE_NAME with the pinned digest"; exit 1; }
-          )
-          off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME")
-          # a second setup-toolchain step in the same job (unsquashfs refuses an existing destination)
-          rm -rf -- "$dk_dir"
-          if [[ "$INSTALL_X86SIM" == "true" ]]; then
-            unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" >/dev/null
+          if [[ "$need_dk_extract" == "true" ]]; then
+            (
+              cd "$dk_pkg"
+              # the pinned digest is authoritative; the release's SHA256SUMS must agree with it
+              printf '%s  %s\n' "$DARWINKIT_SHA256" "$DARWINKIT_APPIMAGE_NAME" | sha256sum -c -
+              grep -Fx "$DARWINKIT_SHA256  $DARWINKIT_APPIMAGE_NAME" SHA256SUMS >/dev/null \
+                || { echo "::error::release SHA256SUMS does not list $DARWINKIT_APPIMAGE_NAME with the pinned digest"; exit 1; }
+            )
+            off=$(python3 "$ACTION_ROOT/scripts/appimage-offset.py" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME")
+            rm -rf -- "$dk_dir"
+            if [[ "$INSTALL_X86SIM" == "true" ]]; then
+              unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" >/dev/null
+            else
+              # xtool + lightweight darwinkit CLI (symbols verify/upload) without the simulator payload
+              unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" \
+                AppRun usr/share/x86sim/xtool usr/share/x86sim/VERSION \
+                usr/share/x86sim/payload/tools/launcher/target/release/x86sim >/dev/null
+            fi
+            printf '%s\n' "$DARWINKIT_SHA256" > "$dk_dir/.darwinkit-sha256"
+            rm -rf "$dk_pkg"
           else
-            # xtool + lightweight darwinkit CLI (symbols verify/upload) without the simulator payload
-            unsquashfs -offset "$off" -d "$dk_dir" "$dk_pkg/$DARWINKIT_APPIMAGE_NAME" \
-              AppRun usr/share/x86sim/xtool usr/share/x86sim/VERSION \
-              usr/share/x86sim/payload/tools/launcher/target/release/x86sim >/dev/null
+            echo "Reusing verified darwinkit AppImage extraction at $dk_dir ($DARWINKIT_SHA256)"
           fi
-          rm -rf "$dk_pkg"
           cat > "$bin/darwinkit" <<EOF
         #!/bin/sh
         exec "$dk_dir/AppRun" "\$@"
@@ -285,7 +318,9 @@ runs:
         fi
 
         echo "$bin" >> "$GITHUB_PATH"
-        echo "LLVM_LIPO=$bin/llvm-lipo" >> "$GITHUB_ENV"
+        if [[ -x "$bin/llvm-lipo" ]]; then
+          echo "LLVM_LIPO=$bin/llvm-lipo" >> "$GITHUB_ENV"
+        fi
         printf 'bin_dir=%s\nx86sim_appimage_dir=%s\n' "$bin" "$x86sim_dir" >> "$GITHUB_OUTPUT"
 
     - name: Install Windows native cross-toolchain & pinned public darwinkit tools
@@ -297,6 +332,7 @@ runs:
         INSTALL_XTOOL: ${{ inputs.install_xtool }}
         INSTALL_X86SIM: ${{ inputs.install_x86sim }}
         INSTALL_RCODESIGN: ${{ inputs.install_rcodesign }}
+        INSTALL_LLVM: ${{ inputs.install_llvm }}
         INSTALL_PACKAGING_TOOLS: ${{ inputs.install_packaging_tools }}
         PKG_TOOLS_LOCAL_BIN: ${{ inputs.pkg_tools_local_bin }}
         DARWINKIT_RELEASE_URL: ${{ inputs.darwinkit_release_url }}
@@ -317,18 +353,26 @@ runs:
           $env:PATH = "$llvmBin;$env:PATH"
           Add-Content -Path $env:GITHUB_PATH -Value $llvmBin
         }
-        # Canonical alias wrappers for DWARF/symbol tools on Windows (darwinkit#43)
+        # Canonical alias wrappers for DWARF/symbol tools on Windows (darwinkit#43); prefer hardlinks over copies
+        function Link-OrCopyExe([string]$Src, [string]$Dst) {
+          if (Test-Path $Dst) { Remove-Item -Force $Dst }
+          try {
+            New-Item -ItemType HardLink -Path $Dst -Target $Src -ErrorAction Stop | Out-Null
+          } catch {
+            Copy-Item -Force $Src $Dst
+          }
+        }
         if ((Test-Path (Join-Path $llvmBin 'dsymutil.exe')) -and -not (Test-Path (Join-Path $llvmBin 'llvm-dsymutil.exe'))) {
-          Copy-Item -Force (Join-Path $llvmBin 'dsymutil.exe') (Join-Path $bin 'llvm-dsymutil.exe')
+          Link-OrCopyExe (Join-Path $llvmBin 'dsymutil.exe') (Join-Path $bin 'llvm-dsymutil.exe')
         }
         if ((Test-Path (Join-Path $llvmBin 'llvm-dwarfdump.exe')) -and -not (Test-Path (Join-Path $llvmBin 'dwarfdump.exe'))) {
-          Copy-Item -Force (Join-Path $llvmBin 'llvm-dwarfdump.exe') (Join-Path $bin 'dwarfdump.exe')
+          Link-OrCopyExe (Join-Path $llvmBin 'llvm-dwarfdump.exe') (Join-Path $bin 'dwarfdump.exe')
         }
 
         function Start-CurlDownload([string]$Label, [string]$OutPath, [string]$Url) {
           $psi = [System.Diagnostics.ProcessStartInfo]::new('curl.exe')
           $psi.UseShellExecute = $false
-          foreach ($arg in @('-fsSL', '--retry', '3', '-o', $OutPath, $Url)) {
+          foreach ($arg in @('-fsSL', '--connect-timeout', '30', '--max-time', '600', '--retry', '5', '--retry-delay', '2', '--retry-connrefused', '-o', $OutPath, $Url)) {
             [void]$psi.ArgumentList.Add($arg)
           }
           $p = [System.Diagnostics.Process]::Start($psi)
@@ -344,8 +388,13 @@ runs:
         }
 
         $dkWinDir = ''
-        $wantWinBundle = ($env:INSTALL_XTOOL -eq 'true') -or ($env:INSTALL_X86SIM -eq 'true') -or ($env:INSTALL_PACKAGING_TOOLS -eq 'true')
-        if ($wantWinBundle -and -not [string]::IsNullOrWhiteSpace($env:DARWINKIT_WINDOWS_SHA256)) {
+        $wantWinBundle = ($env:INSTALL_XTOOL -eq 'true') -or ($env:INSTALL_X86SIM -eq 'true') -or (
+          ($env:INSTALL_PACKAGING_TOOLS -eq 'true') -and [string]::IsNullOrWhiteSpace($env:PKG_TOOLS_LOCAL_BIN)
+        )
+        if ($wantWinBundle) {
+          if ([string]::IsNullOrWhiteSpace($env:DARWINKIT_WINDOWS_SHA256)) {
+            throw "Windows bundle requested (install_xtool/install_x86sim/install_packaging_tools) but darwinkit_windows_sha256 is empty"
+          }
           if ($env:DARWINKIT_WINDOWS_ZIP_NAME -notmatch '^[A-Za-z0-9._+-]+\.zip$') {
             throw "Invalid darwinkit_windows_zip_name: $($env:DARWINKIT_WINDOWS_ZIP_NAME)"
           }
@@ -448,7 +497,7 @@ runs:
             $rcZip = Join-Path $tools 'rcodesign.zip'
             $rcUrl = 'https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-pc-windows-msvc.zip'
             $rcSha = '54bb500e2da7a8de02fcae0f331d1cac6e6d7173b4281042ff9c528ba3159aaa'
-            & curl.exe -fsSL --retry 3 -o $rcZip $rcUrl
+            & curl.exe -fsSL --connect-timeout 30 --max-time 600 --retry 5 --retry-delay 2 --retry-connrefused -o $rcZip $rcUrl
             if ($LASTEXITCODE -ne 0) { throw "Failed to download rcodesign Windows zip" }
             $actual = (Get-FileHash -Algorithm SHA256 $rcZip).Hash.ToLower()
             if ($actual -ne $rcSha) { throw "rcodesign SHA-256 mismatch: got $actual, expected $rcSha" }
@@ -508,6 +557,10 @@ runs:
 
         Add-Content -Path $env:GITHUB_PATH -Value $bin
         $lipoExe = Join-Path $bin 'llvm-lipo.exe'
+        if (-not (Test-Path $lipoExe)) {
+          $llvmLipo = Join-Path $llvmBin 'llvm-lipo.exe'
+          if (Test-Path $llvmLipo) { $lipoExe = $llvmLipo }
+        }
         if (Test-Path $lipoExe) {
           Add-Content -Path $env:GITHUB_ENV -Value "LLVM_LIPO=$lipoExe"
         }
