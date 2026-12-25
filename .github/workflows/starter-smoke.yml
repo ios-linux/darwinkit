@@ -203,7 +203,7 @@ jobs:
           work="$RUNNER_TEMP/issue63-gradle971"
           rm -rf "$work" && mkdir -p "$work/proj/sub" "$work/gradle-home"
           read -r expected_sha url < "$kla/public-tool-inputs/gradle-9.7.1.sha256"
-          curl -fsSL "$url" -o "$work/gradle-9.7.1-bin.zip"
+          curl -fsSL --connect-timeout 30 --max-time 300 --retry 5 --retry-all-errors --retry-delay 3 "$url" -o "$work/gradle-9.7.1-bin.zip"
           printf '%s  %s\n' "$expected_sha" "$work/gradle-9.7.1-bin.zip" | sha256sum -c -
           unzip -q "$work/gradle-9.7.1-bin.zip" -d "$work/gradle"
           gradle_bin="$work/gradle/gradle-9.7.1/bin/gradle"

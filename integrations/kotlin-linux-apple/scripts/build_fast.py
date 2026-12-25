@@ -67,7 +67,7 @@ def download(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
     last_err = None
-    for attempt in range(1, 5):
+    for attempt in range(1, 6):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "darwinkit-kmp/1.0"})
             with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
@@ -84,8 +84,8 @@ def download(url: str, dest: Path) -> None:
                 tmp.unlink(missing_ok=True)
             except OSError:
                 pass
-            if attempt < 4:
-                time.sleep(attempt * 2)
+            if attempt < 5:
+                time.sleep(attempt * 3)
     raise RuntimeError(f"Failed to download {url}: {last_err}")
 
 

@@ -13,9 +13,11 @@ esac
 sources="$XTOOL_WORK/src/native/utils/src/org/jetbrains/kotlin/konan/target"
 mkdir -p "$sources"
 raw="https://raw.githubusercontent.com/JetBrains/kotlin/$commit/native/utils/src/org/jetbrains/kotlin/konan/target"
-curl -fsSL --retry 3 "$raw/Apple.kt" -o "$sources/Apple.kt"
-curl -fsSL --retry 3 "$raw/HostManager.kt" -o "$sources/HostManager.kt"
-curl -fsSL --retry 3 "$raw/ClangArgs.kt" -o "$sources/ClangArgs.kt"
+for f in Apple.kt HostManager.kt ClangArgs.kt; do
+  part="$sources/$f.$$.part"
+  curl -fsSL --connect-timeout 30 --max-time 120 --retry 5 --retry-all-errors --retry-delay 3 "$raw/$f" -o "$part"
+  mv -f -- "$part" "$sources/$f"
+done
 case "$KOTLIN_VERSION" in
   2.2.21)
     clang_args_sha=1db87b65c6ebaebb18fe9a0cedecc15e567effb424970b0e4fafdbff57de2adb
