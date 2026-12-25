@@ -58,6 +58,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Wait briefly if release.yml is promoting the pinned main release
+        if: github.repository == 'ios-linux/darwinkit' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          read -r rel_url rel_name < <(python3 -c 'import yaml; i=yaml.safe_load(open("actions/setup-toolchain/action.yml"))["inputs"]; print(i["darwinkit_release_url"]["default"], i["darwinkit_appimage_name"]["default"])')
+          for attempt in $(seq 1 18); do
+            if curl -fsI --connect-timeout 15 --max-time 30 "$rel_url/$rel_name" >/dev/null 2>&1; then exit 0; fi
+            sleep 5
+          done
       - uses: ./actions/setup-toolchain
         with:
           install_xtool: "true"

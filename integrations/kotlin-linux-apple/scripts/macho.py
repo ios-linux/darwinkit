@@ -33,6 +33,13 @@ def parse_ios_min(raw: str) -> tuple[int, str]:
     return packed, text
 
 
+def normalize_ios_min(raw_env: str | None, default: str = "17.0") -> str:
+    """Normalize an optional IOS_MIN env value (unset/blank defaults to 17.0) and validate it."""
+    val = raw_env.strip() if raw_env and raw_env.strip() else default
+    _, normalized = parse_ios_min(val)
+    return normalized
+
+
 def format_macho_version(packed: int) -> str:
     major = (packed >> 16) & 0xFFFF
     minor = (packed >> 8) & 0xFF
@@ -54,9 +61,12 @@ def verify_macho(
     if arch not in CPUS:
         sys.exit(f"Unsupported --arch {arch!r}; supported: {', '.join(CPUS)}")
 
-    raw_ios_min = ios_min if ios_min is not None else os.environ.get("IOS_MIN", "17.0")
     try:
-        expected_minos, display_ios_min = parse_ios_min(raw_ios_min)
+        if ios_min is not None:
+            expected_minos, display_ios_min = parse_ios_min(ios_min)
+        else:
+            normalized = normalize_ios_min(os.environ.get("IOS_MIN"))
+            expected_minos, display_ios_min = parse_ios_min(normalized)
     except ValueError as exc:
         sys.exit(str(exc))
 

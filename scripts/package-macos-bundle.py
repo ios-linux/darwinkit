@@ -152,7 +152,7 @@ def sign_with_rcodesign(
         if entitlements and entitlements.is_file():
             ent_str = str(entitlements)
             cmd.extend(["--entitlements-xml-file", f"@main:{ent_str}" if ":" in ent_str else ent_str])
-        with tempfile.TemporaryDirectory(prefix="p12pw.") as pw_dir:
+        with tempfile.TemporaryDirectory(prefix="p12pw.", dir=p12_path.parent) as pw_dir:
             if pw:
                 lock_owner_only(pw_dir)
                 pw_file = Path(pw_dir) / "pw"
@@ -237,7 +237,7 @@ def build_udif_dmg(
         dmg_path.unlink()
 
     pkgtools = shutil.which("darwinkit-pkgtools")
-    if use_pkgtools or (os.name == "nt" and pkgtools):
+    if use_pkgtools or pkgtools:
         if not pkgtools:
             sys.exit("package-macos-bundle: darwinkit-pkgtools not found on PATH")
         cmd = [
@@ -513,7 +513,7 @@ def build_pkg(
 ) -> None:
     """Build a genuine flat component or product macOS Installer .pkg with Bom, Payload, and optional Scripts."""
     pkgtools = shutil.which("darwinkit-pkgtools")
-    if use_pkgtools or (os.name == "nt" and pkgtools):
+    if use_pkgtools or pkgtools:
         if not pkgtools:
             sys.exit("package-macos-bundle: darwinkit-pkgtools not found on PATH")
         mkbom_cmd_prefix = [pkgtools, "mkbom"]

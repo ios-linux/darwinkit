@@ -97,6 +97,10 @@ runs:
         set -euo pipefail
         umask 077
 
+        if [[ -n "$XCODE_SDK_URL" && "$XCODE_SDK_URL" != file://* ]]; then
+          echo "::add-mask::$XCODE_SDK_URL"
+        fi
+
         # Deployment targets are spliced into compiler wrappers, CMake files and GITHUB_ENV lines.
         version_re='^[0-9]+\.[0-9]+(\.[0-9]+)?$'
         for pair in "macos_deployment_target=$MACOS_MIN" "ios_deployment_target=$IOS_MIN"; do
@@ -132,9 +136,20 @@ runs:
         IPHONEOS_SDKROOT=""
         IPHONESIMULATOR_SDKROOT=""
 
+        stage=""
+        archive=""
+        keep_stage=0
+        stage_cleanup() {
+          local rc=$?
+          [[ -n "$archive" ]] && rm -f -- "$archive"
+          if [[ -n "$stage" && ( "$rc" -ne 0 || "$keep_stage" -eq 0 ) ]]; then
+            rm -rf -- "$stage"
+          fi
+        }
+        trap stage_cleanup EXIT
+
         case "$mode" in
           xcode-archive)
-            stage=
             xcode_app=""
             if [[ -n "$XCODE_APP_IN" ]]; then
               if [[ ! -d "$XCODE_APP_IN/Contents/Developer" ]]; then
@@ -149,7 +164,7 @@ runs:
             else
             stage=$(mktemp -d "$sdk_base/xcode-stage.XXXXXX")
             archive="$stage/sdk-archive"
-            curl -fsSL --retry 2 "$XCODE_SDK_URL" -o "$archive"
+            curl -fsSL --connect-timeout 30 --max-time 600 --retry 5 --retry-delay 2 --retry-connrefused "$XCODE_SDK_URL" -o "$archive"
             mkdir -p "$stage/extracted"
             magic=$(od -An -tx1 -N6 "$archive" 2>/dev/null | tr -d ' \n' || true)
             if [[ "$magic" == 28b52ffd* ]]; then
@@ -162,6 +177,7 @@ runs:
               tar -xf "$archive" -C "$stage/extracted"
             fi
             rm -f "$archive"
+            archive=""
 
             # Locate Xcode.app root (either top-level Contents/Developer or Xcode.app/Contents/Developer)
             search_root="$stage/extracted"
@@ -249,6 +265,9 @@ runs:
               MACOSX_SDKROOT=$(find_sdk_dir "MacOSX")
               IPHONEOS_SDKROOT=$(find_sdk_dir "iPhoneOS")
               IPHONESIMULATOR_SDKROOT=$(find_sdk_dir "iPhoneSimulator")
+              if [[ -n "$stage" ]]; then
+                keep_stage=1
+              fi
             fi
             ;;
 
@@ -316,51 +335,7 @@ runs:
             ios-simulator) norm_roots=("$IPHONESIMULATOR_SDKROOT") ;;
             *)             norm_roots=("$MACOSX_SDKROOT" "$IPHONEOS_SDKROOT" "$IPHONESIMULATOR_SDKROOT") ;;
           esac
-          python3 - "${norm_roots[@]}" <<'PY'
-        import concurrent.futures, os, re, stat, sys
-        pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")
-        pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")
-        pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-([a-z0-9-]+)\s*\]")
-        seen = set()
-        tbds = []
-        for root in sys.argv[1:]:
-            if not root or not os.path.isdir(root):
-                continue
-            real = os.path.realpath(root)
-            if real in seen:
-                continue
-            seen.add(real)
-            for dirpath, _, filenames in os.walk(real):
-                for fn in filenames:
-                    if fn.endswith(".tbd"):
-                        fp = os.path.join(dirpath, fn)
-                        if not os.path.islink(fp):
-                            tbds.append(fp)
-
-        def _patch(fp: str) -> int:
-            try:
-                with open(fp, "r", encoding="utf-8", errors="surrogateescape") as inp:
-                    raw = inp.read()
-            except OSError:
-                return 0
-            if "arm64e." not in raw:
-                return 0
-            new = pat_sole.sub(r"[ arm64e-\1 ]", pat_head.sub("", pat_tail.sub("", raw)))
-            if new == raw:
-                return 0
-            # Xcode's SDK files are read-only, and xtool's copy / the archive keep the mode (darwinkit#6)
-            mode = os.stat(fp).st_mode
-            if not mode & stat.S_IWUSR:
-                os.chmod(fp, stat.S_IMODE(mode) | stat.S_IWUSR)
-            with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out:
-                out.write(new)
-            return 1
-
-        workers = min(16, (os.cpu_count() or 4) * 2)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            patched = sum(ex.map(_patch, tbds))
-        print(f"Normalized {patched} Apple .tbd stub(s) for lld-18 TAPI compatibility.")
-        PY
+          python3 "$ACTION_ROOT/scripts/normalize-apple-tbd.py" "${norm_roots[@]}"
         fi
 
         # Create clean clang/lld linker wrappers for macOS Rust/Cargo & C/C++ builds
@@ -514,6 +489,9 @@ runs:
       run: |
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
+        if (-not [string]::IsNullOrWhiteSpace($env:XCODE_SDK_URL) -and -not $env:XCODE_SDK_URL.StartsWith('file://')) {
+          Write-Host "::add-mask::$($env:XCODE_SDK_URL)"
+        }
         $actionRoot = (Resolve-Path $env:ACTION_ROOT).Path
         $verRe = '^[0-9]+\.[0-9]+(\.[0-9]+)?$'
         if ($env:MACOS_MIN -notmatch $verRe) { throw "macos_deployment_target must look like 13.0 or 15.0" }
@@ -535,16 +513,21 @@ runs:
         }
 
         $sdkBase = Join-Path $env:RUNNER_TEMP 'ios-on-linux-sdks'
+        $wrapBin = Join-Path $env:RUNNER_TEMP 'ios-on-linux-cross-bin'
         $cmakeDir = Join-Path $sdkBase 'cmake'
-        New-Item -ItemType Directory -Force -Path $sdkBase, $cmakeDir | Out-Null
+        New-Item -ItemType Directory -Force -Path $sdkBase, $wrapBin, $cmakeDir | Out-Null
 
         $MACOSX_SDKROOT = ''
         $IPHONEOS_SDKROOT = ''
         $IPHONESIMULATOR_SDKROOT = ''
+        $stage = ''
+        $archive = ''
+        $keepStage = $false
+        $succeeded = $false
 
+        try {
         switch ($mode) {
           'xcode-archive' {
-            $stage = ''
             $searchRoot = ''
             if (-not [string]::IsNullOrWhiteSpace($env:XCODE_APP_IN)) {
               if (-not (Test-Path (Join-Path $env:XCODE_APP_IN 'Contents\Developer'))) {
@@ -556,11 +539,15 @@ runs:
               $extracted = Join-Path $stage 'extracted'
               New-Item -ItemType Directory -Force -Path $extracted | Out-Null
               $archive = Join-Path $stage 'sdk-archive'
-              & curl.exe -fsSL --retry 2 $env:XCODE_SDK_URL -o $archive
+              & curl.exe -fsSL --connect-timeout 30 --max-time 600 --retry 5 --retry-delay 2 --retry-connrefused $env:XCODE_SDK_URL -o $archive
               if ($LASTEXITCODE -ne 0) { throw "Failed to download xcode_sdk_url" }
               & tar.exe -xf $archive -C $extracted
               if ($LASTEXITCODE -ne 0) { throw "Failed to extract xcode_sdk_url" }
               Remove-Item -Force -ErrorAction SilentlyContinue $archive
+              $archive = ''
+              # Repair forward-referenced NTFS directory symlinks created by bsdtar (WinError 5 prevention).
+              & python -c "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import importlib.util; spec = importlib.util.spec_from_file_location('stage_xcode', sys.argv[2]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); m.fix_windows_symlinks(pathlib.Path(sys.argv[3]))" (Join-Path $actionRoot 'scripts\apple-inputs') (Join-Path $actionRoot 'scripts\apple-inputs\stage-xcode.py') $extracted
+              if ($LASTEXITCODE -ne 0) { throw "Failed to repair Windows symlinks in extracted xcode_sdk_url" }
               $searchRoot = $extracted
             } else {
               throw "sdk_mode=xcode-archive requires xcode_sdk_url or xcode_app"
@@ -577,11 +564,43 @@ runs:
               }
             }
             $xtoolCmd = Get-Command 'xtool' -ErrorAction SilentlyContinue
-            $swiftcCmd = Get-Command 'swiftc' -ErrorAction SilentlyContinue
             if ($xcodeApp -and
                 (Test-Path (Join-Path $xcodeApp 'Contents\Developer\Toolchains\XcodeDefault.xctoolchain\usr\lib\swift')) -and
                 (Test-Path (Join-Path $xcodeApp 'Contents\Developer\Platforms\iPhoneOS.platform\Developer\SDKs')) -and
-                $xtoolCmd -and $swiftcCmd) {
+                $xtoolCmd) {
+              $swiftcCmd = Get-Command 'swiftc' -ErrorAction SilentlyContinue
+              if (-not $swiftcCmd) {
+                $swiftRoots = @()
+                if ($env:LOCALAPPDATA) { $swiftRoots += (Join-Path $env:LOCALAPPDATA 'Programs\Swift') }
+                $swiftRoots += 'C:\Program Files\Swift'
+                foreach ($sr in $swiftRoots) {
+                  $tcRoot = Join-Path $sr 'Toolchains'
+                  if (-not (Test-Path $tcRoot)) { continue }
+                  $hit = Get-ChildItem -Path $tcRoot -Filter 'swiftc.exe' -Recurse -Depth 3 -ErrorAction SilentlyContinue |
+                    Sort-Object FullName -Descending | Select-Object -First 1
+                  if ($hit) {
+                    $swiftBin = $hit.DirectoryName
+                    $env:PATH = "$swiftBin;$($env:PATH)"
+                    Add-Content -Path $env:GITHUB_PATH -Value $swiftBin
+                    $rtRoot = Join-Path $sr 'Runtimes'
+                    if (Test-Path $rtRoot) {
+                      $rtBin = Get-ChildItem -Path $rtRoot -Directory -ErrorAction SilentlyContinue |
+                        Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'usr\bin' } |
+                        Where-Object { Test-Path $_ } | Select-Object -First 1
+                      if ($rtBin) {
+                        $env:PATH = "$rtBin;$($env:PATH)"
+                        Add-Content -Path $env:GITHUB_PATH -Value $rtBin
+                      }
+                    }
+                    Write-Host "::notice::swiftc was not on PATH: using detected Swift for Windows at $swiftBin"
+                    $swiftcCmd = Get-Command 'swiftc' -ErrorAction SilentlyContinue
+                    break
+                  }
+                }
+              }
+              if (-not $swiftcCmd) {
+                throw "xtool sdk install needs swiftc on PATH (or under %LOCALAPPDATA%\Programs\Swift\Toolchains); none was found"
+              }
               if ([string]::IsNullOrWhiteSpace($env:XDG_CONFIG_HOME)) {
                 $env:XDG_CONFIG_HOME = Join-Path $sdkBase 'xtool-cfg'
               }
@@ -597,25 +616,35 @@ runs:
               )) {
                 if (Test-Path (Join-Path $cand 'swift-sdk.json')) { $bundle = $cand; break }
               }
-              if ($bundle) {
-                $sdkJson = Get-Content -Raw (Join-Path $bundle 'swift-sdk.json') | ConvertFrom-Json
-                function Read-SdkKey([string]$Triple) {
-                  $entry = $sdkJson.targetTriples.$Triple
-                  if ($entry -and $entry.sdkRootPath) {
-                    $p = Join-Path $bundle $entry.sdkRootPath
-                    if (Test-Path $p) { return (Resolve-Path $p).Path }
-                  }
-                  return ''
-                }
-                $MACOSX_SDKROOT = Read-SdkKey 'arm64-apple-macosx'
-                $IPHONEOS_SDKROOT = Read-SdkKey 'arm64-apple-ios'
-                $IPHONESIMULATOR_SDKROOT = Read-SdkKey 'arm64-apple-ios-simulator'
+              if (-not $bundle) {
+                throw "xtool sdk install finished but no darwin.artifactbundle/swift-sdk.json was found"
               }
-              if ($stage -and ($MACOSX_SDKROOT -or $IPHONEOS_SDKROOT -or $IPHONESIMULATOR_SDKROOT) -and (Test-Path $stage)) {
+              $sdkJson = Get-Content -Raw (Join-Path $bundle 'swift-sdk.json') | ConvertFrom-Json
+              function Read-SdkKey([string]$Triple) {
+                $entry = $sdkJson.targetTriples.$Triple
+                if ($entry -and $entry.sdkRootPath) {
+                  $p = Join-Path $bundle $entry.sdkRootPath
+                  if (Test-Path $p) { return (Resolve-Path $p).Path }
+                }
+                return ''
+              }
+              $MACOSX_SDKROOT = Read-SdkKey 'arm64-apple-macosx'
+              $IPHONEOS_SDKROOT = Read-SdkKey 'arm64-apple-ios'
+              $IPHONESIMULATOR_SDKROOT = Read-SdkKey 'arm64-apple-ios-simulator'
+              if ($stage -and (Test-Path $stage)) {
                 Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
+                $stage = ''
               }
             }
             if (-not $MACOSX_SDKROOT -and -not $IPHONEOS_SDKROOT -and -not $IPHONESIMULATOR_SDKROOT) {
+              function Get-SdkVerKey([string]$Name) {
+                if ($Name -match '([0-9]+(?:\.[0-9]+)*)\.sdk$') {
+                  $parts = @($Matches[1].Split('.') | ForEach-Object { [int]$_ })
+                  while ($parts.Count -lt 4) { $parts += 0 }
+                  return [version]::new($parts[0], $parts[1], $parts[2], $parts[3])
+                }
+                return [version]::new(0, 0, 0, 0)
+              }
               function Find-SdkDir([string]$Pat) {
                 $candDirs = @()
                 if ($xcodeApp) { $candDirs += (Join-Path $xcodeApp "Contents\Developer\Platforms\$Pat.platform\Developer\SDKs") }
@@ -623,20 +652,27 @@ runs:
                 $candDirs += $searchRoot
                 foreach ($cd in $candDirs) {
                   if (-not (Test-Path $cd)) { continue }
-                  $verMatches = Get-ChildItem -Path $cd -Directory -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue | Sort-Object Name
+                  $verMatches = Get-ChildItem -Path $cd -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue |
+                    Where-Object { Test-Path $_.FullName -PathType Container } |
+                    Sort-Object { Get-SdkVerKey $_.Name }
                   if ($verMatches) { return ($verMatches | Select-Object -Last 1).FullName }
-                  $plain = Get-ChildItem -Path $cd -Directory -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue | Select-Object -First 1
+                  $plain = Get-ChildItem -Path $cd -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue |
+                    Where-Object { Test-Path $_.FullName -PathType Container } | Select-Object -First 1
                   if ($plain) { return $plain.FullName }
                 }
-                $verMatches = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue | Sort-Object Name
+                $verMatches = Get-ChildItem -Path $searchRoot -Recurse -Depth 8 -Filter "${Pat}[0-9]*.sdk" -ErrorAction SilentlyContinue |
+                  Where-Object { Test-Path $_.FullName -PathType Container } |
+                  Sort-Object { Get-SdkVerKey $_.Name }
                 if ($verMatches) { return ($verMatches | Select-Object -Last 1).FullName }
-                $plain = Get-ChildItem -Path $searchRoot -Recurse -Directory -Depth 8 -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue | Select-Object -First 1
+                $plain = Get-ChildItem -Path $searchRoot -Recurse -Depth 8 -Filter "${Pat}.sdk" -ErrorAction SilentlyContinue |
+                  Where-Object { Test-Path $_.FullName -PathType Container } | Select-Object -First 1
                 if ($plain) { return $plain.FullName }
                 return ''
               }
               $MACOSX_SDKROOT = Find-SdkDir 'MacOSX'
               $IPHONEOS_SDKROOT = Find-SdkDir 'iPhoneOS'
               $IPHONESIMULATOR_SDKROOT = Find-SdkDir 'iPhoneSimulator'
+              if ($stage) { $keepStage = $true }
             }
           }
           'apple-clt' {
@@ -690,39 +726,7 @@ runs:
             'ios-simulator' { @($IPHONESIMULATOR_SDKROOT) }
             default { @($MACOSX_SDKROOT, $IPHONEOS_SDKROOT, $IPHONESIMULATOR_SDKROOT) }
           }
-          $normPy = @(
-            'import concurrent.futures, os, re, stat, sys'
-            'pat_tail = re.compile(r",\s*arm64e\.[a-z0-9_]+-[a-z0-9-]+")'
-            'pat_head = re.compile(r"arm64e\.[a-z0-9_]+-[a-z0-9-]+,\s*")'
-            'pat_sole = re.compile(r"\[\s*arm64e\.[a-z0-9_]+-([a-z0-9-]+)\s*\]")'
-            'def _lp(p): return ("\\\\?\\" + os.path.abspath(p)) if (os.name == "nt" and not p.startswith("\\\\?\\")) else p'
-            'seen = set()'
-            'tbds = []'
-            'for root in sys.argv[1:]:'
-            '    if not root or not os.path.isdir(_lp(root)): continue'
-            '    real = os.path.realpath(_lp(root))'
-            '    if real in seen: continue'
-            '    seen.add(real)'
-            '    for dp, _, fns in os.walk(_lp(real)):'
-            '        for fn in fns:'
-            '            if fn.endswith(".tbd"):'
-            '                fp = os.path.join(dp, fn)'
-            '                if not os.path.islink(fp): tbds.append(fp)'
-            'def _patch(fp):'
-            '    try:'
-            '        with open(fp, "r", encoding="utf-8", errors="surrogateescape") as inp: raw = inp.read()'
-            '    except OSError: return 0'
-            '    if "arm64e." not in raw: return 0'
-            '    new = pat_sole.sub(r"[ arm64e-\1 ]", pat_head.sub("", pat_tail.sub("", raw)))'
-            '    if new == raw: return 0'
-            '    os.chmod(fp, stat.S_IWRITE | stat.S_IREAD)'
-            '    with open(fp, "w", encoding="utf-8", errors="surrogateescape") as out: out.write(new)'
-            '    return 1'
-            'with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, (os.cpu_count() or 4) * 2)) as ex:'
-            '    patched = sum(ex.map(_patch, tbds))'
-            'print(f"Normalized {patched} Apple .tbd stub(s) for lld TAPI compatibility.")'
-          ) -join "`n"
-          & python -c $normPy @normRoots
+          & python (Join-Path $actionRoot 'scripts\normalize-apple-tbd.py') @normRoots
           if ($LASTEXITCODE -ne 0) { throw "tbd normalization failed" }
         }
 
@@ -732,6 +736,28 @@ runs:
 
         $clangCmd = Get-Command 'clang.exe' -ErrorAction SilentlyContinue
         $clangExe = if ($clangCmd) { $clangCmd.Source } else { 'C:\Program Files\LLVM\bin\clang.exe' }
+
+        # Create clean clang/lld linker wrappers matching Linux so caller RUSTFLAGS overrides never drop
+        # the Darwin target triple, sysroot, or -fuse-ld=lld. Prefer native PE64 darwinkit-shim.exe when on PATH
+        # (avoids cmd.exe special-character parsing) with .cmd fallback when shim is absent.
+        $shimCmd = Get-Command 'darwinkit-shim.exe' -ErrorAction SilentlyContinue
+        if (-not $shimCmd) { $shimCmd = Get-Command 'darwinkit-shim' -ErrorAction SilentlyContinue }
+        if ($shimCmd) {
+          $arm64Linker = Join-Path $wrapBin 'apple-clang-aarch64-darwin.exe'
+          $x64Linker = Join-Path $wrapBin 'apple-clang-x86_64-darwin.exe'
+          & $shimCmd.Source --write $arm64Linker --mode passthrough --target $clangExe `
+            --arg "--target=arm64-apple-macos$($env:MACOS_MIN)" --arg '-isysroot' --arg $macSysFwd --arg '-fuse-ld=lld'
+          if ($LASTEXITCODE -ne 0) { throw "Failed to write $arm64Linker via darwinkit-shim" }
+          & $shimCmd.Source --write $x64Linker --mode passthrough --target $clangExe `
+            --arg "--target=x86_64-apple-macos$($env:MACOS_MIN)" --arg '-isysroot' --arg $macSysFwd --arg '-fuse-ld=lld'
+          if ($LASTEXITCODE -ne 0) { throw "Failed to write $x64Linker via darwinkit-shim" }
+        } else {
+          $arm64Linker = Join-Path $wrapBin 'apple-clang-aarch64-darwin.cmd'
+          $x64Linker = Join-Path $wrapBin 'apple-clang-x86_64-darwin.cmd'
+          Set-Content -Encoding ASCII -Path $arm64Linker -Value "@echo off`r`n`"$clangExe`" --target=arm64-apple-macos$($env:MACOS_MIN) -isysroot `"$macSysFwd`" -fuse-ld=lld %*`r`n"
+          Set-Content -Encoding ASCII -Path $x64Linker -Value "@echo off`r`n`"$clangExe`" --target=x86_64-apple-macos$($env:MACOS_MIN) -isysroot `"$macSysFwd`" -fuse-ld=lld %*`r`n"
+        }
+        Add-Content -Path $env:GITHUB_PATH -Value $wrapBin
 
         function Write-CmakeTc([string]$File, [string]$SysName, [string]$Arch, [string]$Target, [string]$Sysroot) {
           $sr = $Sysroot.Replace('\', '/')
@@ -787,7 +813,7 @@ runs:
           "CXXFLAGS_aarch64_apple_darwin=$arm64SysFlags"
           "OBJCFLAGS_aarch64_apple_darwin=$arm64SysFlags"
           "BINDGEN_EXTRA_CLANG_ARGS_aarch64_apple_darwin=$arm64SysFlags"
-          "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$clangExe"
+          "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=$arm64Linker"
           "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS=$arm64RustFlags"
           "CC_x86_64_apple_darwin=clang"
           "CXX_x86_64_apple_darwin=clang++"
@@ -796,7 +822,7 @@ runs:
           "CXXFLAGS_x86_64_apple_darwin=$x64SysFlags"
           "OBJCFLAGS_x86_64_apple_darwin=$x64SysFlags"
           "BINDGEN_EXTRA_CLANG_ARGS_x86_64_apple_darwin=$x64SysFlags"
-          "CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=$clangExe"
+          "CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=$x64Linker"
           "CARGO_TARGET_X86_64_APPLE_DARWIN_RUSTFLAGS=$x64RustFlags"
           "SWIFT_MACOS_ARM64_FLAGS=-target arm64-apple-macos$($env:MACOS_MIN) -sdk $macSysFwd"
           "SWIFT_MACOS_X86_64_FLAGS=-target x86_64-apple-macos$($env:MACOS_MIN) -sdk $macSysFwd"
@@ -866,3 +892,10 @@ runs:
           "iphoneos_sdkroot=$IPHONEOS_SDKROOT"
           "iphonesimulator_sdkroot=$IPHONESIMULATOR_SDKROOT"
         )
+        $succeeded = $true
+        } finally {
+          if ($archive -and (Test-Path $archive)) { Remove-Item -Force -ErrorAction SilentlyContinue $archive }
+          if ($stage -and (Test-Path $stage) -and (-not $succeeded -or -not $keepStage)) {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stage
+          }
+        }

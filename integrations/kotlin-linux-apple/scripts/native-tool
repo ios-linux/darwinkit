@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ ${GITHUB_ACTIONS:-} == true ]]
 base=$(cd "$(dirname "$0")/.." && pwd)
+if [[ -z "${APPLE_TOOLCHAIN:-}" ]]; then
+  echo "native-tool: APPLE_TOOLCHAIN environment variable must be set and non-empty" >&2
+  exit 2
+fi
 # The staged Xcode toolchain supplies the builtin headers paired with its SDK.
 export CLANG_RESOURCE_DIR="$APPLE_TOOLCHAIN/lib/swift/clang"
-test -r "$CLANG_RESOURCE_DIR/include/float.h"
+if [[ ! -r "$CLANG_RESOURCE_DIR/include/float.h" ]]; then
+  echo "native-tool: missing Clang resource dir headers at $CLANG_RESOURCE_DIR" >&2
+  exit 2
+fi
 tool=$1
 shift
 
@@ -42,10 +48,11 @@ case "$tool" in
    target=$(python3 "$base/scripts/sdk.py" --single-target "native-tool $tool")
    t_sdk=$(XTOOL_KONAN_TARGETS="$target" XTOOL_KONAN_TARGET="$target" python3 "$base/scripts/sdk.py" --resolve-sdk "$target")
    python3 "$base/scripts/sdk.py" "$t_sdk" "$target" >/dev/null
+   ios_min=$(python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import macho; print(macho.normalize_ios_min(os.environ.get("IOS_MIN")))' "$base/scripts")
    case "$target" in
-     ios_arm64) triple=arm64-apple-ios${IOS_MIN:-17.0} ;;
-     ios_simulator_arm64) triple=arm64-apple-ios${IOS_MIN:-17.0}-simulator ;;
-     ios_x64) triple=x86_64-apple-ios${IOS_MIN:-17.0}-simulator ;;
+     ios_arm64) triple=arm64-apple-ios${ios_min} ;;
+     ios_simulator_arm64) triple=arm64-apple-ios${ios_min}-simulator ;;
+     ios_x64) triple=x86_64-apple-ios${ios_min}-simulator ;;
      *) exit 2 ;;
    esac
    flags=(-target "$triple" -isysroot "$t_sdk" -iframework "$t_sdk/System/Library/Frameworks")

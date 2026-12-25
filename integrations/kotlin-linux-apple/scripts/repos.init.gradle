@@ -13,19 +13,35 @@ if (!xtoolWorkDir) {
 }
 
 // Scope the release-coordinate override to two release modules and one runner-local repository.
+def overlayNativeUtilsJar = new File(xtoolWorkDir, "maven/org/jetbrains/kotlin/kotlin-native-utils/${kotlinVersion}/kotlin-native-utils-${kotlinVersion}.jar")
+def overlayCompilerJar = new File(xtoolWorkDir, "maven/org/jetbrains/kotlin/kotlin-compiler-embeddable/${kotlinVersion}/kotlin-compiler-embeddable-${kotlinVersion}.jar")
+def overlayReady = overlayNativeUtilsJar.isFile() && overlayCompilerJar.isFile()
+def injectedRepoNames = ['xtoolPatchedNativeUtils', 'mavenCentralGoogleMirror', 'xtoolDefaultPluginPortal'] as Set
+
 def addOverlay = { repos ->
     def repo = repos.maven {
         name = 'xtoolPatchedNativeUtils'
         url = new File(xtoolWorkDir, 'maven').toURI()
         metadataSources { mavenPom(); ignoreGradleMetadataRedirection() }
-        content {
-            ['kotlin-native-utils','kotlin-compiler-embeddable'].each {
-                includeVersion('org.jetbrains.kotlin', it, kotlinVersion)
+        if (!overlayReady) {
+            content {
+                ['kotlin-native-utils', 'kotlin-compiler-embeddable'].each {
+                    includeVersion('org.jetbrains.kotlin', it, kotlinVersion)
+                }
             }
         }
     }
     repos.remove(repo)
     repos.addFirst(repo)
+    if (overlayReady) {
+        repos.exclusiveContent {
+            forRepositories(repo)
+            filter {
+                includeVersion('org.jetbrains.kotlin', 'kotlin-native-utils', kotlinVersion)
+                includeVersion('org.jetbrains.kotlin', 'kotlin-compiler-embeddable', kotlinVersion)
+            }
+        }
+    }
 }
 // Maven Central answers shared GitHub runner IPs with HTTP 429, and Gradle disables a repository after an error
 // instead of trying the next one. Only the qualification fixture opts in (qualify.sh sets
@@ -54,11 +70,22 @@ def hasGradlePropInFile = { File f, String key ->
 }
 beforeSettings { s ->
     // addOverlay runs second so the overlay stays ahead of the mirror.
+    // Because adding xtoolPatchedNativeUtils makes pluginManagement.repositories non-empty and
+    // suppresses Gradle's implicit gradlePluginPortal() default (even for settings-level plugins {}
+    // blocks that resolve before settingsEvaluated), register a default plugin portal fallback here
+    // and drop it automatically the moment settings.gradle(.kts) declares its first repository.
     addCentralMirror(s.pluginManagement.repositories)
     addOverlay(s.pluginManagement.repositories)
-    // These pinned apps and their included builds declare the portal in their own order.
-    if (!(System.getenv('APP') in ['nativecmpkit', 'parlor', 'passvault'])) {
-        s.pluginManagement.repositories.gradlePluginPortal()
+    def defaultPortal = s.pluginManagement.repositories.maven {
+        name = 'xtoolDefaultPluginPortal'
+        url = 'https://plugins.gradle.org/m2'
+    }
+    s.pluginManagement.repositories.whenObjectAdded { repo ->
+        if (defaultPortal != null && repo !== defaultPortal && !(repo.name in injectedRepoNames)) {
+            def stale = defaultPortal
+            defaultPortal = null
+            s.pluginManagement.repositories.remove(stale)
+        }
     }
     addCentralMirror(s.buildscript.repositories)
     addOverlay(s.buildscript.repositories)
@@ -196,13 +223,30 @@ gradle.beforeProject { p ->
                 }
             }
         }
+        def actualPluginVer = null
+        try {
+            if (plugin.hasProperty('pluginVersion')) {
+                actualPluginVer = plugin.pluginVersion?.toString()?.trim()
+            }
+        } catch (Throwable ignored) {
+        }
+        if (actualPluginVer && actualPluginVer != kotlinVersion) {
+            throw new GradleException(
+                "Project ${p.path} applies Kotlin Gradle Plugin ${actualPluginVer}, but KOTLIN_VERSION=${kotlinVersion} " +
+                "(overlay JAR exists=${overlayNativeUtilsJar.isFile()}). Align KOTLIN_VERSION with the project's Kotlin plugin version and re-run prepare.py/prepare.sh."
+            )
+        }
         def loader = plugin.class.classLoader
         def managerType = loader.loadClass('org.jetbrains.kotlin.konan.target.HostManager')
         def manager = managerType.getDeclaredConstructor().newInstance()
         selectedTargets.each { targetName ->
             def target = manager.targetByName(targetName)
             if (!manager.isEnabled(target)) {
-                throw new GradleException("KGP resolved an unpatched HostManager in ${p.path} (target '${targetName}' disabled)")
+                throw new GradleException(
+                    "KGP resolved an unpatched HostManager in ${p.path} (target '${targetName}' disabled; " +
+                    "KOTLIN_VERSION=${kotlinVersion}, pluginVersion=${actualPluginVer ?: 'unknown'}, " +
+                    "overlayJar=${overlayNativeUtilsJar} exists=${overlayNativeUtilsJar.isFile()})"
+                )
             }
         }
         if (System.getenv('XTOOL_CASE_INSENSITIVE_SOURCESETS') == '1') {

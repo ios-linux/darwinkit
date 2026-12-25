@@ -159,11 +159,21 @@ def validate_sdk(
     settings_path = Path(root) / "SDKSettings.json"
     if not settings_path.is_file():
         raise ValueError(f"Missing SDKSettings.json in {root}")
-    settings = json.loads(settings_path.read_text(encoding="utf-8"))
-    version = str(settings["Version"])
-    canonical = settings["CanonicalName"].lower()
+    try:
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Invalid SDKSettings.json in {root}: {exc}") from exc
+    if not isinstance(settings, dict):
+        raise ValueError(f"Invalid SDKSettings.json in {root}: expected JSON object")
+    raw_version = settings.get("Version")
+    raw_canonical = settings.get("CanonicalName")
+    if not isinstance(raw_version, (str, int, float)) or not isinstance(raw_canonical, str):
+        raise ValueError(f"Invalid SDKSettings.json in {root}: missing string 'Version' or 'CanonicalName'")
+    version = str(raw_version).strip()
+    canonical = raw_canonical.strip().lower()
     src_env = os.environ if env is None else env
-    pinned = expected_version if expected_version is not None else src_env.get("EXPECTED_SDK_VERSION", "")
+    raw_pinned = expected_version if expected_version is not None else src_env.get("EXPECTED_SDK_VERSION", "")
+    pinned = raw_pinned.strip()
     if (
         canonical not in (expected, expected + version)
         or not re.fullmatch(r"[0-9]+\.[0-9]+(\.[0-9]+)?", version)

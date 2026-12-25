@@ -92,6 +92,42 @@ _VERSION_MIN_TO_SWIFT_SUBDIR = {
 }
 
 
+_SWIFT_SUBDIR_TO_PLAT_ENV = {
+    "iphoneos": ("XTOOL_IOS_SDKROOT", "IPHONEOS_SDKROOT", "IPHONEOS_SDK"),
+    "iphonesimulator": ("XTOOL_IOS_SIMULATOR_SDKROOT", "IPHONESIMULATOR_SDKROOT", "IPHONESIMULATOR_SDK"),
+    "macosx": ("XTOOL_MACOS_SDKROOT", "MACOSX_SDKROOT", "MACOS_SDKROOT"),
+}
+
+_SWIFT_SUBDIR_TO_PLAT_NAME = {
+    "iphoneos": "iPhoneOS",
+    "iphonesimulator": "iPhoneSimulator",
+    "macosx": "MacOSX",
+    "appletvos": "AppleTVOS",
+    "appletvsimulator": "AppleTVSimulator",
+    "watchos": "WatchOS",
+    "watchsimulator": "WatchSimulator",
+    "xros": "XROS",
+    "xrsimulator": "XRSimulator",
+}
+
+_VERSION_MIN_TO_PLATFORM_META = {
+    "-ios_simulator_version_min": ("ios-simulator", "iPhoneSimulator", "17.0"),
+    "-iphoneos_version_min": ("ios", "iPhoneOS", "17.0"),
+    "-ios_version_min": ("ios", "iPhoneOS", "17.0"),
+    "-macos_version_min": ("macos", "MacOSX", "13.0"),
+    "-macosx_version_min": ("macos", "MacOSX", "13.0"),
+    "-tvos_simulator_version_min": ("tvos-simulator", "AppleTVSimulator", "17.0"),
+    "-tvos_version_min": ("tvos", "AppleTVOS", "17.0"),
+    "-watchos_simulator_version_min": ("watchos-simulator", "WatchSimulator", "10.0"),
+    "-watchos_version_min": ("watchos", "WatchOS", "10.0"),
+    "-xros_simulator_version_min": ("xros-simulator", "XRSimulator", "1.0"),
+    "-xros_version_min": ("xros", "XROS", "1.0"),
+}
+
+_PROBE_FLAGS = frozenset({"--version", "-v", "-V", "--help", "-h"})
+_REWRITE_VALUE_FLAGS = frozenset({"-L", "-F", "-syslibroot", "-isysroot", "-force_load"})
+
+
 def _read_rsp_text(path: Path) -> str | None:
     try:
         data = path.read_bytes()
@@ -125,7 +161,9 @@ def _tokenize_rsp(content: str) -> list[str]:
                 cur.append(c)
         elif c in ('"', "'"):
             in_quote = c
-        elif c == "\\" and i + 1 < n and content[i + 1].isspace():
+        elif c == "\\" and i + 1 < n:
+            # lld/MachO parses @responsefile with llvm::cl::TokenizeGNUCommandLine on all
+            # hosts: outside quotes, '\' escapes any following character.
             cur.append(content[i + 1])
             i += 1
         elif c.isspace():
@@ -147,13 +185,19 @@ def _format_rsp_token(token: str) -> str:
     return f'"{escaped}"'
 
 
-def _expand_tokens(args: list[str], depth: int = 0, seen: set[Path] | None = None) -> list[str]:
+def _expand_tokens(
+    args: list[str],
+    depth: int = 0,
+    seen: set[Path] | None = None,
+    base_dir: Path | None = None,
+) -> list[str]:
     if seen is None:
         seen = set()
     out: list[str] = []
     for arg in args:
         if arg.startswith("@") and len(arg) > 1 and depth < 4:
-            rsp_path = Path(arg[1:])
+            raw_p = Path(arg[1:])
+            rsp_path = (base_dir / raw_p) if (base_dir is not None and not raw_p.is_absolute()) else raw_p
             try:
                 resolved = rsp_path.resolve()
             except OSError:
@@ -162,7 +206,14 @@ def _expand_tokens(args: list[str], depth: int = 0, seen: set[Path] | None = Non
                 content = _read_rsp_text(rsp_path)
                 if content is not None:
                     seen.add(resolved)
-                    out.extend(_expand_tokens(_tokenize_rsp(content), depth + 1, seen))
+                    out.extend(
+                        _expand_tokens(
+                            _tokenize_rsp(content),
+                            depth + 1,
+                            seen,
+                            base_dir=rsp_path.parent,
+                        )
+                    )
                     continue
         out.append(arg)
     return out
@@ -185,21 +236,51 @@ def _infer_apple_dev(apple_usr: Path | None) -> Path | None:
     return None
 
 
-def _detect_sdkroot(tokens: list[str]) -> Path | None:
+def _is_non_apple_sdk(path: Path) -> bool:
+    name_low = path.name.lower()
+    full_low = str(path).replace("\\", "/").lower()
+    return name_low.startswith("windows") or "/windows.platform/" in full_low
+
+
+def _sdkroot_conflicts_with_platform(sdkroot: Path, swift_plat: str | None) -> bool:
+    if swift_plat is None:
+        return False
+    want_name = _SWIFT_SUBDIR_TO_PLAT_NAME.get(swift_plat)
+    if want_name and _sdkroot_matches_platform(sdkroot, want_name):
+        return False
+    for other_subdir, other_name in _SWIFT_SUBDIR_TO_PLAT_NAME.items():
+        if other_subdir != swift_plat and _sdkroot_matches_platform(sdkroot, other_name):
+            return True
+    return False
+
+
+def _detect_sdkroot(tokens: list[str], swift_plat: str | None = None) -> Path | None:
     i = 0
     while i < len(tokens):
         tok = tokens[i]
         if tok in ("-syslibroot", "-isysroot") and i + 1 < len(tokens):
             p = Path(tokens[i + 1])
-            if p.is_dir():
+            if p.is_dir() and not _is_non_apple_sdk(p):
                 return p
             i += 2
             continue
         i += 1
+    if swift_plat is not None:
+        for key in _SWIFT_SUBDIR_TO_PLAT_ENV.get(swift_plat, ()):
+            val = os.environ.get(key, "").strip()
+            if val:
+                p = Path(val)
+                if p.is_dir() and not _is_non_apple_sdk(p):
+                    return p
+    apple_sdk = os.environ.get("XTOOL_APPLE_SDKROOT", "").strip()
+    if apple_sdk:
+        p = Path(apple_sdk)
+        if p.is_dir() and not _is_non_apple_sdk(p) and not _sdkroot_conflicts_with_platform(p, swift_plat):
+            return p
     env_sdk = os.environ.get("SDKROOT", "").strip()
     if env_sdk:
         p = Path(env_sdk)
-        if p.is_dir():
+        if p.is_dir() and not _is_non_apple_sdk(p) and not _sdkroot_conflicts_with_platform(p, swift_plat):
             return p
     return None
 
@@ -249,6 +330,13 @@ def _sdkroot_matches_platform(sdkroot: Path | None, plat_name: str) -> bool:
     return f"/{want}.platform/" in norm_full
 
 
+def _sdk_version_sort_key(path: Path) -> tuple[tuple[int, ...], str]:
+    m = re.search(r"([0-9]+(?:\.[0-9]+)*)\.sdk$", path.name, re.IGNORECASE)
+    if not m:
+        return ((), path.name.lower())
+    return (tuple(int(part) for part in m.group(1).split(".")), path.name.lower())
+
+
 def _find_staged_sdk_in_dev(apple_dev: Path | None, plat_name: str) -> Path | None:
     if apple_dev is None:
         return None
@@ -257,7 +345,7 @@ def _find_staged_sdk_in_dev(apple_dev: Path | None, plat_name: str) -> Path | No
         return None
     versioned = sorted(
         (p for p in sdks_dir.iterdir() if p.is_dir() and p.name.lower().endswith(".sdk") and any(ch.isdigit() for ch in p.name)),
-        key=lambda p: p.name,
+        key=_sdk_version_sort_key,
     )
     if versioned:
         return versioned[-1]
@@ -386,15 +474,17 @@ def _rewrite_args_recursive(
     temp_files: list[Path],
     depth: int = 0,
     seen: set[Path] | None = None,
+    base_dir: Path | None = None,
 ) -> tuple[list[str], bool]:
     if seen is None:
         seen = set()
     out: list[str] = []
+    rel_rsp_fixups: list[tuple[int, str]] = []
     changed = False
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in ("-L", "-F") and i + 1 < len(args):
+        if arg in _REWRITE_VALUE_FLAGS and i + 1 < len(args):
             nxt = args[i + 1]
             rewritten = _rewrite_xcode_path(nxt, sdkroot, apple_usr, toolchain_dest, apple_dev)
             if rewritten != nxt:
@@ -413,7 +503,8 @@ def _rewrite_args_recursive(
             i += 1
             continue
         if arg.startswith("@") and len(arg) > 1 and depth < 4:
-            rsp_path = Path(arg[1:])
+            raw_p = Path(arg[1:])
+            rsp_path = (base_dir / raw_p) if (base_dir is not None and not raw_p.is_absolute()) else raw_p
             try:
                 resolved = rsp_path.resolve()
             except OSError:
@@ -433,6 +524,7 @@ def _rewrite_args_recursive(
                         temp_files,
                         depth=depth + 1,
                         seen=seen_branch,
+                        base_dir=rsp_path.parent,
                     )
                     if rsp_changed:
                         tmp_path = _write_temp_rsp(new_tokens, temp_files)
@@ -440,8 +532,22 @@ def _rewrite_args_recursive(
                         changed = True
                         i += 1
                         continue
+                    if depth > 0 and not raw_p.is_absolute():
+                        # If the enclosing @rsp is relocated to a temp file, resolve relative
+                        # nested @rsp references to their original absolute path.
+                        rel_rsp_fixups.append((len(out), "@" + str(resolved)))
+        elif not arg.startswith(("-", "@")):
+            rewritten = _rewrite_xcode_path(arg, sdkroot, apple_usr, toolchain_dest, apple_dev)
+            if rewritten != arg:
+                changed = True
+                out.append(rewritten)
+                i += 1
+                continue
         out.append(arg)
         i += 1
+    if changed and depth > 0:
+        for idx, abs_tok in rel_rsp_fixups:
+            out[idx] = abs_tok
     return out, changed
 
 
@@ -466,6 +572,71 @@ def _collect_existing_lib_dirs(tokens: list[str]) -> set[str]:
     return dirs
 
 
+def _is_probe_invocation(tokens: list[str]) -> bool:
+    return not tokens or any(tok in _PROBE_FLAGS for tok in tokens)
+
+
+def _read_sdk_version(sdk: Path, fallback: str) -> str:
+    settings = sdk / "SDKSettings.json"
+    try:
+        text = settings.read_text(encoding="utf-8")
+    except OSError:
+        return fallback
+    m = re.search(r'"Version"\s*:\s*"([0-9]+(?:\.[0-9]+)*)"', text)
+    return m.group(1) if m else fallback
+
+
+def _infer_platform_version(tokens: list[str], sdkroot: Path | None) -> tuple[str, str, str] | None:
+    """Infer (platform, min_os_version, sdk_version) when callers pass legacy *_version_min or .sdk paths without -platform_version."""
+    sdk_path: Path | None = None
+    for s in tokens:
+        trimmed = s[2:] if len(s) > 2 and s[:2] in ("-L", "-F") else s
+        low = trimmed.lower()
+        idx = low.find(".sdk")
+        if idx != -1:
+            cand = Path(trimmed[: idx + 4])
+            if cand.is_dir() and not _is_non_apple_sdk(cand):
+                sdk_path = cand
+                break
+            if sdk_path is None and not _is_non_apple_sdk(cand):
+                sdk_path = cand
+
+    plat_meta: tuple[str, str, str] | None = None
+    min_ver: str | None = None
+    for i, tok in enumerate(tokens):
+        if tok in _VERSION_MIN_TO_PLATFORM_META:
+            plat_meta = _VERSION_MIN_TO_PLATFORM_META[tok]
+            if i + 1 < len(tokens) and not tokens[i + 1].startswith("-"):
+                min_ver = tokens[i + 1]
+            break
+
+    if plat_meta is None and sdk_path is not None:
+        hint = str(sdk_path).lower()
+        for sub, meta in (
+            ("iphonesimulator", ("ios-simulator", "iPhoneSimulator", "17.0")),
+            ("iphoneos", ("ios", "iPhoneOS", "17.0")),
+            ("macosx", ("macos", "MacOSX", "13.0")),
+            ("watchsimulator", ("watchos-simulator", "WatchSimulator", "10.0")),
+            ("watchos", ("watchos", "WatchOS", "10.0")),
+            ("appletvsimulator", ("tvos-simulator", "AppleTVSimulator", "17.0")),
+            ("appletvos", ("tvos", "AppleTVOS", "17.0")),
+            ("xrsimulator", ("xros-simulator", "XRSimulator", "1.0")),
+            ("xros", ("xros", "XROS", "1.0")),
+        ):
+            if sub in hint:
+                plat_meta = meta
+                break
+
+    if plat_meta is None:
+        return None
+
+    platform, _plat_dir, default_min = plat_meta
+    resolved_min = min_ver or default_min
+    ver_sdk = sdk_path if (sdk_path is not None and sdk_path.is_dir()) else sdkroot
+    sdk_ver = _read_sdk_version(ver_sdk, resolved_min) if ver_sdk is not None else resolved_min
+    return platform, resolved_min, sdk_ver
+
+
 def transform_linker_args(
     user_args: list[str],
     apple_usr: Path | None,
@@ -473,8 +644,9 @@ def transform_linker_args(
 ) -> tuple[list[str], list[Path]]:
     """Return `(final_args, temp_rsp_files_to_cleanup)` for `ld64.lld`."""
     expanded = _expand_tokens(user_args)
-    sdkroot = _detect_sdkroot(expanded)
-    swift_plat = _detect_swift_platform(expanded, sdkroot)
+    swift_plat_tokens = _detect_swift_platform(expanded, None)
+    sdkroot = _detect_sdkroot(expanded, swift_plat_tokens)
+    swift_plat = swift_plat_tokens or _detect_swift_platform(expanded, sdkroot)
     apple_dev = _infer_apple_dev(apple_usr)
     relocatable = "-r" in expanded
 
@@ -496,8 +668,11 @@ def transform_linker_args(
                 pass
         raise
 
-    if not relocatable:
-        effective_after = _expand_tokens(rewritten_top)
+    effective_after = _expand_tokens(rewritten_top)
+    probe = _is_probe_invocation(effective_after)
+    if not relocatable and not probe:
+        sdkroot = _detect_sdkroot(effective_after, swift_plat) or sdkroot
+        swift_plat = swift_plat or _detect_swift_platform(effective_after, sdkroot)
         existing_libs = _collect_existing_lib_dirs(effective_after)
         candidates: list[Path] = []
         if sdkroot is not None:
@@ -517,6 +692,12 @@ def transform_linker_args(
             if key not in existing_libs:
                 existing_libs.add(key)
                 rewritten_top.append(f"-L{cand}")
+
+        if "-platform_version" not in effective_after:
+            inferred = _infer_platform_version(effective_after, sdkroot)
+            if inferred is not None:
+                plat, min_ver, sdk_ver = inferred
+                rewritten_top = ["-platform_version", plat, min_ver, sdk_ver, *rewritten_top]
 
     return rewritten_top, temp_files
 

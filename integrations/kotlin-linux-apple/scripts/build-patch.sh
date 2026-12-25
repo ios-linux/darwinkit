@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ ${GITHUB_ACTIONS:-} == true ]]
 base=$(cd "$(dirname "$0")/.." && pwd)
 case "$KOTLIN_VERSION" in
   2.2.21) rev=2146684dcba708e5a304758b41a9e4ec9c7eff71 ;;

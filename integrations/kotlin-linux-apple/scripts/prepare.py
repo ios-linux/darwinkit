@@ -89,48 +89,50 @@ def _ensure_within(root: Path, candidate: Path, label: str) -> Path:
 
 
 def extract_host_archive(archive: Path, dest_kn: Path) -> None:
-    extract_tmp = dest_kn.parent / "_host_extract"
+    extract_tmp = dest_kn.parent / f"_host_extract.{os.getpid()}"
     _rmtree_safe(extract_tmp)
     os.makedirs(_win_long_path(extract_tmp), exist_ok=True)
-    if archive.name.endswith(".zip"):
-        with zipfile.ZipFile(archive) as zf:
-            for info in zf.infolist():
-                norm = info.filename.replace("\\", "/")
-                if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":") or (os.name == "nt" and ":" in norm):
-                    raise RuntimeError(f"Unsafe absolute or ADS zip member: {info.filename!r}")
-                dst = _ensure_within(extract_tmp, extract_tmp / norm, info.filename)
-                dst_lp = _win_long_path(dst)
-                if info.is_dir():
-                    os.makedirs(dst_lp, exist_ok=True)
+    try:
+        if archive.name.endswith(".zip"):
+            with zipfile.ZipFile(archive) as zf:
+                for info in zf.infolist():
+                    norm = info.filename.replace("\\", "/")
+                    if norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":") or (os.name == "nt" and ":" in norm):
+                        raise RuntimeError(f"Unsafe absolute or ADS zip member: {info.filename!r}")
+                    dst = _ensure_within(extract_tmp, extract_tmp / norm, info.filename)
+                    dst_lp = _win_long_path(dst)
+                    if info.is_dir():
+                        os.makedirs(dst_lp, exist_ok=True)
+                    else:
+                        os.makedirs(_win_long_path(dst.parent), exist_ok=True)
+                        with zf.open(info, "r") as src, open(dst_lp, "wb") as out:
+                            shutil.copyfileobj(src, out)
+                        # Preserve executable mode bits on POSIX hosts
+                        if os.name != "nt":
+                            mode = (info.external_attr >> 16) & 0o777
+                            if mode:
+                                os.chmod(dst_lp, mode)
+        else:
+            with tarfile.open(archive, "r:gz") as tf:
+                if sys.version_info >= (3, 12):
+                    tf.extractall(extract_tmp, filter="tar")
                 else:
-                    os.makedirs(_win_long_path(dst.parent), exist_ok=True)
-                    with zf.open(info, "r") as src, open(dst_lp, "wb") as out:
-                        shutil.copyfileobj(src, out)
-                    # Preserve executable mode bits on POSIX hosts
-                    if os.name != "nt":
-                        mode = (info.external_attr >> 16) & 0o777
-                        if mode:
-                            os.chmod(dst_lp, mode)
-    else:
-        with tarfile.open(archive, "r:gz") as tf:
-            if sys.version_info >= (3, 12):
-                tf.extractall(extract_tmp, filter="tar")
-            else:
-                for member in tf.getmembers():
-                    dst_m = _ensure_within(extract_tmp, extract_tmp / member.name, member.name)
-                    if member.issym() or member.islnk():
-                        ln = member.linkname.replace("\\", "/")
-                        if ln.startswith("/") or (len(ln) >= 2 and ln[1] == ":"):
-                            raise RuntimeError(f"Unsafe absolute tar link: {member.name} -> {member.linkname}")
-                        base_dir = dst_m.parent if member.issym() else extract_tmp
-                        _ensure_within(extract_tmp, base_dir / ln, f"{member.name} -> {member.linkname}")
-                tf.extractall(extract_tmp)
-    roots = [p for p in extract_tmp.iterdir() if p.is_dir()]
-    if len(roots) != 1:
-        raise RuntimeError(f"Expected 1 top-level directory in {archive.name}, found {[r.name for r in roots]}")
-    _rmtree_safe(dest_kn)
-    shutil.move(_win_long_path(roots[0]), _win_long_path(dest_kn))
-    shutil.rmtree(_win_long_path(extract_tmp), ignore_errors=True)
+                    for member in tf.getmembers():
+                        dst_m = _ensure_within(extract_tmp, extract_tmp / member.name, member.name)
+                        if member.issym() or member.islnk():
+                            ln = member.linkname.replace("\\", "/")
+                            if ln.startswith("/") or (len(ln) >= 2 and ln[1] == ":"):
+                                raise RuntimeError(f"Unsafe absolute tar link: {member.name} -> {member.linkname}")
+                            base_dir = dst_m.parent if member.issym() else extract_tmp
+                            _ensure_within(extract_tmp, base_dir / ln, f"{member.name} -> {member.linkname}")
+                    tf.extractall(extract_tmp)
+        roots = [p for p in extract_tmp.iterdir() if p.is_dir()]
+        if len(roots) != 1:
+            raise RuntimeError(f"Expected 1 top-level directory in {archive.name}, found {[r.name for r in roots]}")
+        _rmtree_safe(dest_kn)
+        shutil.move(_win_long_path(roots[0]), _win_long_path(dest_kn))
+    finally:
+        _rmtree_safe(extract_tmp)
 
 
 def overlay_darwin_targets_from_tar(darwin_tar: Path, dest_kn: Path, targets: list[str] | tuple[str, ...]) -> None:
@@ -148,8 +150,10 @@ def overlay_darwin_targets_from_tar(darwin_tar: Path, dest_kn: Path, targets: li
     }
     dest_root = dest_kn.resolve()
     extracted = {t: 0 for t in target_list}
-    with tarfile.open(darwin_tar, "r:gz") as tf:
+    deferred_symlinks: list[tuple[Path, str, Path]] = []
+    with tarfile.open(darwin_tar, "r|gz") as tf:
         for member in tf:
+            tf.members = []
             parts = member.name.lstrip("./").split("/", 1)
             if len(parts) < 2:
                 continue
@@ -176,16 +180,35 @@ def overlay_darwin_targets_from_tar(darwin_tar: Path, dest_kn: Path, targets: li
                 link_norm = member.linkname.replace("\\", "/")
                 if link_norm.startswith("/") or (len(link_norm) >= 2 and link_norm[1] == ":"):
                     continue
-                _ensure_within(dest_root, dst.parent / link_norm, f"{member.name} -> {member.linkname}")
-                os.makedirs(parent_lp, exist_ok=True)
-                try:
-                    if os.path.lexists(dst_lp):
-                        if os.path.isdir(dst_lp) and not os.path.islink(dst_lp):
-                            continue
-                        os.unlink(dst_lp)
-                    os.symlink(member.linkname, dst_lp)
-                except OSError:
-                    pass
+                resolved_target = _ensure_within(
+                    dest_root, dst.parent / link_norm, f"{member.name} -> {member.linkname}"
+                )
+                deferred_symlinks.append((dst, member.linkname, resolved_target))
+
+    # Materialize symlinks after all regular files are extracted so Windows copy fallback
+    # resolves forward-referenced symlink targets cleanly (e.g. without Developer Mode).
+    for dst, linkname, resolved_target in deferred_symlinks:
+        dst_lp = _win_long_path(dst)
+        parent_lp = _win_long_path(dst.parent)
+        os.makedirs(parent_lp, exist_ok=True)
+        try:
+            if os.path.lexists(dst_lp):
+                if os.path.isdir(dst_lp) and not os.path.islink(dst_lp):
+                    continue
+                os.unlink(dst_lp)
+            os.symlink(linkname, dst_lp)
+        except OSError:
+            target_lp = _win_long_path(resolved_target)
+            if os.path.isfile(target_lp):
+                shutil.copy2(target_lp, dst_lp)
+            elif os.path.isdir(target_lp):
+                shutil.copytree(target_lp, dst_lp, symlinks=True)
+            else:
+                print(
+                    f"Warning: could not create symlink or copy target for {dst} -> {linkname}",
+                    file=sys.stderr,
+                    flush=True,
+                )
     for t in target_list:
         if extracted[t] == 0:
             raise RuntimeError(f"Extracted 0 files for target {t} from {darwin_tar.name}")
@@ -226,22 +249,37 @@ def prop_path(p: Path) -> str:
     return str(p.resolve()).replace("\\", "/")
 
 
+def _require_env(key: str) -> str:
+    val = (os.environ.get(key) or "").strip()
+    if not val:
+        sys.exit(f"prepare.py: {key} environment variable must be set and non-empty")
+    return val
+
+
 def main() -> None:
+    import macho as macho_mod
+
     base = _BASE
-    work = Path(os.environ["XTOOL_WORK"]).resolve()
-    version = os.environ["KOTLIN_VERSION"]
+    work = Path(_require_env("XTOOL_WORK")).resolve()
+    version = _require_env("KOTLIN_VERSION")
     try:
         targets = sdk_mod.parse_targets()
+        ios_min = macho_mod.normalize_ios_min(os.environ.get("IOS_MIN"))
     except ValueError as exc:
         sys.exit(str(exc))
-    apple_tc = Path(os.environ["APPLE_TOOLCHAIN"]).resolve()
-    llvm_home = Path(os.environ["LLVM_HOME"]).resolve()
-    ios_min = os.environ.get("IOS_MIN", "17.0")
+    apple_tc = Path(_require_env("APPLE_TOOLCHAIN")).resolve()
     is_win = os.name == "nt"
     host_key = "mingw_x64" if is_win else "linux_x64"
 
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?", version):
         sys.exit(f"Invalid KOTLIN_VERSION: {version}")
+
+    work.mkdir(parents=True, exist_ok=True)
+    patched_utils = work / "patched-utils.jar"
+    if not patched_utils.is_file():
+        sys.exit(
+            f"Missing {patched_utils}: run build_fast.py / build-fast.sh first before prepare.py"
+        )
 
     manifest_name = f"kotlin-{version}-windows.sha256" if is_win else f"kotlin-{version}.sha256"
     releases = base / "public-tool-inputs" / manifest_name
@@ -261,9 +299,8 @@ def main() -> None:
         sdk_roots[target] = t_sdk
         sdk_versions[target] = t_ver
 
-    for d in (llvm_home, apple_tc):
-        if not d.is_dir():
-            sys.exit(f"Missing required directory: {d}")
+    if not apple_tc.is_dir():
+        sys.exit(f"Missing required directory: {apple_tc}")
     ext = ".exe" if is_win else ""
     for tool in ("ld", "libtool", "strip", "dsymutil"):
         tpath = apple_tc / "bin" / f"{tool}{ext}"
@@ -316,10 +353,10 @@ def main() -> None:
         mod_dir.mkdir(parents=True, exist_ok=True)
         for ext_name in ("pom", "jar"):
             fname = f"{artifact}.{ext_name}"
-            dst = mod_dir / fname
-            fetch_maven(f"{module}/{fname}", dst)
             if fname not in pins:
                 sys.exit(f"Missing SHA-256 pin for {fname} in release-maven.sha256")
+            dst = mod_dir / fname
+            fetch_maven(f"{module}/{fname}", dst, expected_sha256=pins[fname])
             if sha256_file(dst) != pins[fname]:
                 sys.exit(f"SHA-256 mismatch for Maven artifact {fname}")
         maven_jars.append(str(mod_dir / f"{artifact}.jar"))

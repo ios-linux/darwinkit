@@ -20,16 +20,22 @@ Apple SDKs Agreement.
 from __future__ import annotations
 
 import argparse
+import collections
+from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
+import http.client
 import io
 import lzma
 import os
 import plistlib
+import random
 import shutil
 import struct
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
@@ -41,11 +47,49 @@ CATALOG = (
 )
 SDK_PKG = "CLTools_macOSNMOS_SDK.pkg"
 EXECUTABLES_PKGS = ("CLTools_Executables.pkg", "CLTools_Executables_Universal.pkg")
+RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _is_retryable_exc(exc: BaseException) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in RETRYABLE_HTTP_CODES
+    return isinstance(
+        exc,
+        (
+            urllib.error.URLError,
+            TimeoutError,
+            http.client.IncompleteRead,
+            http.client.RemoteDisconnected,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+        ),
+    )
+
+
+def _retry_sleep(attempt: int) -> None:
+    # Exponential backoff: ~2s, 4s, 8s (+ small jitter) across 4 total attempts.
+    delay = (2 ** attempt) + random.uniform(0.0, 0.5)
+    time.sleep(delay)
 
 
 def fetch_bytes(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=60) as resp:
-        return resp.read()
+    last_err: BaseException | None = None
+    for attempt in range(1, 5):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as resp:
+                return resp.read()
+        except Exception as exc:
+            last_err = exc
+            if attempt < 4 and _is_retryable_exc(exc):
+                print(
+                    f"fetch-macos-sdk: transient error fetching {url} (attempt {attempt}/4): {exc}; retrying...",
+                    file=sys.stderr,
+                )
+                _retry_sleep(attempt)
+                continue
+            raise
+    raise RuntimeError(f"fetch-macos-sdk: failed to fetch {url}: {last_err}")
 
 
 def list_releases(catalog_url: str) -> list[tuple[object, str, str, int, dict[str, tuple[str, int]]]]:
@@ -66,16 +110,40 @@ def list_releases(catalog_url: str) -> list[tuple[object, str, str, int, dict[st
 
 
 def download_file(url: str, expected_size: int, dest: str) -> None:
-    with urllib.request.urlopen(url, timeout=120) as resp, open(dest, "wb") as out:
+    part = f"{dest}.{os.getpid()}.part"
+    last_err: BaseException | None = None
+    for attempt in range(1, 5):
         written = 0
-        while True:
-            chunk = resp.read(1 << 20)
-            if not chunk:
-                break
-            out.write(chunk)
-            written += len(chunk)
-    if expected_size and written != expected_size:
-        sys.exit(f"fetch-macos-sdk: {url}: got {written} bytes, catalog expected {expected_size}")
+        try:
+            with urllib.request.urlopen(url, timeout=120) as resp, open(part, "wb") as out:
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    written += len(chunk)
+            if expected_size and written != expected_size:
+                raise http.client.IncompleteRead(b"", expected_size - written)
+            os.replace(part, dest)
+            return
+        except Exception as exc:
+            last_err = exc
+            try:
+                if os.path.lexists(part):
+                    os.unlink(part)
+            except OSError:
+                pass
+            if attempt < 4 and _is_retryable_exc(exc):
+                print(
+                    f"fetch-macos-sdk: transient error downloading {url} (attempt {attempt}/4): {exc}; retrying...",
+                    file=sys.stderr,
+                )
+                _retry_sleep(attempt)
+                continue
+            if expected_size and written != expected_size and isinstance(exc, http.client.IncompleteRead):
+                sys.exit(f"fetch-macos-sdk: {url}: got {written} bytes, catalog expected {expected_size}")
+            raise
+    sys.exit(f"fetch-macos-sdk: failed to download {url}: {last_err}")
 
 
 def xar_payload_info(fp) -> tuple[int, int, tuple[str, str]]:
@@ -119,38 +187,84 @@ def verify_payload(fp, off: int, length: int, alg: str, expected_digest: str, na
         sys.exit(f"fetch-macos-sdk: {name}: xar Payload checksum mismatch")
 
 
-class PbzxReader(io.RawIOBase):
-    """Streaming decoder for Apple pbzx (chunked xz / raw) payloads."""
+def _decode_pbzx_chunk(chunk: bytes) -> bytes:
+    return lzma.decompress(chunk) if chunk[:6] == b"\xfd7zXZ\x00" else chunk
 
-    def __init__(self, fp, length: int):
+
+class PbzxReader(io.RawIOBase):
+    """Streaming decoder for Apple pbzx (chunked xz / raw) payloads with bounded parallel xz lookahead."""
+
+    def __init__(self, fp, length: int, max_workers: int | None = None):
         self.fp = fp
         self.left = length
         self.buf = b""
+        self._buf_off = 0
         if fp.read(4) != b"pbzx":
             sys.exit("fetch-macos-sdk: Payload does not have pbzx header")
         fp.read(8)
         self.left -= 12
+        workers = max_workers if max_workers is not None else min(4, max(1, os.cpu_count() or 2))
+        self._workers = max(1, workers)
+        self._lookahead = self._workers * 2
+        self._pool: ThreadPoolExecutor | None = (
+            ThreadPoolExecutor(max_workers=self._workers) if self._workers > 1 else None
+        )
+        self._pending: collections.deque = collections.deque()
 
     def readable(self) -> bool:
         return True
 
+    def _read_next_raw_chunk(self) -> bytes:
+        header = self.fp.read(16)
+        if len(header) != 16 or self.left < 16:
+            sys.exit("fetch-macos-sdk: truncated pbzx chunk header")
+        _, chunk_len = struct.unpack(">QQ", header)
+        if chunk_len > self.left - 16:
+            sys.exit(f"fetch-macos-sdk: pbzx chunk of {chunk_len} bytes runs past the Payload")
+        chunk = self.fp.read(chunk_len)
+        if len(chunk) != chunk_len:
+            sys.exit("fetch-macos-sdk: truncated pbzx chunk")
+        self.left -= 16 + chunk_len
+        return chunk
+
+    def _fill_queue(self) -> None:
+        if self._pool is None:
+            return
+        while self.left > 0 and len(self._pending) < self._lookahead:
+            raw = self._read_next_raw_chunk()
+            self._pending.append(self._pool.submit(_decode_pbzx_chunk, raw))
+
     def readinto(self, target) -> int:
-        while not self.buf and self.left > 0:
-            header = self.fp.read(16)
-            if len(header) != 16 or self.left < 16:
-                sys.exit("fetch-macos-sdk: truncated pbzx chunk header")
-            _, chunk_len = struct.unpack(">QQ", header)
-            if chunk_len > self.left - 16:
-                sys.exit(f"fetch-macos-sdk: pbzx chunk of {chunk_len} bytes runs past the Payload")
-            chunk = self.fp.read(chunk_len)
-            if len(chunk) != chunk_len:
-                sys.exit("fetch-macos-sdk: truncated pbzx chunk")
-            self.left -= 16 + chunk_len
-            self.buf = lzma.decompress(chunk) if chunk[:6] == b"\xfd7zXZ\x00" else chunk
-        count = min(len(target), len(self.buf))
-        target[:count] = self.buf[:count]
-        self.buf = self.buf[count:]
+        while self._buf_off >= len(self.buf):
+            if self._pool is not None:
+                self._fill_queue()
+                if not self._pending:
+                    return 0
+                fut = self._pending.popleft()
+                self.buf = fut.result()
+                self._buf_off = 0
+                self._fill_queue()
+            else:
+                if self.left <= 0:
+                    return 0
+                self.buf = _decode_pbzx_chunk(self._read_next_raw_chunk())
+                self._buf_off = 0
+        avail = len(self.buf) - self._buf_off
+        count = min(len(target), avail)
+        target[:count] = self.buf[self._buf_off : self._buf_off + count]
+        self._buf_off += count
+        if self._buf_off >= len(self.buf):
+            self.buf = b""
+            self._buf_off = 0
         return count
+
+    def close(self) -> None:
+        pool = self._pool
+        self._pool = None
+        self._pending.clear()
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+        super().close()
 
 
 def _win_long(path: str) -> str:
@@ -421,16 +535,35 @@ def swift_compiler_version(sdk_dir: str) -> tuple[str, str]:
     sys.exit(f"fetch-macos-sdk: cannot read the Swift compiler version from {sdk_dir}/usr/lib/swift/Swift.swiftmodule")
 
 
-def fetch_payload(url: str, size: int, tmp: str, name: str, dest_parent: str, select) -> None:
-    pkg_path = os.path.join(tmp, name)
-    download_file(url, size, pkg_path)
-    with open(pkg_path, "rb") as fp:
-        off, length, (alg, expected_digest) = xar_payload_info(fp)
-        verify_payload(fp, off, length, alg, expected_digest, name)
-        fp.seek(off)
-        os.makedirs(dest_parent, exist_ok=True)
-        extract_tree(io.BufferedReader(PbzxReader(fp, length), 1 << 20), dest_parent, select)
-    os.unlink(pkg_path)
+def fetch_payload(
+    url: str,
+    size: int,
+    tmp: str,
+    name: str,
+    dest_parent: str,
+    select,
+    *,
+    prefetched_pkg: str | None = None,
+) -> None:
+    if prefetched_pkg is not None:
+        pkg_path = prefetched_pkg
+    else:
+        pkg_path = os.path.join(tmp, name)
+        download_file(url, size, pkg_path)
+    try:
+        with open(pkg_path, "rb") as fp:
+            off, length, (alg, expected_digest) = xar_payload_info(fp)
+            verify_payload(fp, off, length, alg, expected_digest, name)
+            fp.seek(off)
+            os.makedirs(dest_parent, exist_ok=True)
+            with PbzxReader(fp, length) as pbzx:
+                extract_tree(io.BufferedReader(pbzx, 1 << 20), dest_parent, select)
+    finally:
+        if os.path.lexists(pkg_path):
+            try:
+                os.unlink(pkg_path)
+            except OSError:
+                pass
 
 
 def extract_sdk_tree(stream, dest_parent: str) -> list[str]:
@@ -547,36 +680,73 @@ def main() -> int:
         return 0
 
     date, pid, url, size, pkgs = entries[-1]
+    exec_pkg_info: tuple[str, str, int] | None = None
+    if args.swift_out:
+        exec_names = [n for n in EXECUTABLES_PKGS if n in pkgs]
+        if not exec_names:
+            sys.exit(f"fetch-macos-sdk: CLT {pid} has no {' or '.join(EXECUTABLES_PKGS)} for the Swift resources")
+        exec_url, exec_size = pkgs[exec_names[0]]
+        exec_pkg_info = (exec_names[0], exec_url, exec_size)
+
     print(f"fetch-macos-sdk: downloading Apple CLT {pid} ({date}, {size >> 20} MB)...", file=sys.stderr)
     os.makedirs(os.path.dirname(out_dir), exist_ok=True)
     with tempfile.TemporaryDirectory(dir=os.path.dirname(out_dir), prefix=".macos-sdk.") as tmp:
-        pkg_path = os.path.join(tmp, SDK_PKG)
-        download_file(url, size, pkg_path)
-        with open(pkg_path, "rb") as fp:
-            off, length, (alg, expected_digest) = xar_payload_info(fp)
-            verify_payload(fp, off, length, alg, expected_digest, SDK_PKG)
-            fp.seek(off)
-            sdk_root_tmp = os.path.join(tmp, "SDKs")
-            os.makedirs(sdk_root_tmp, exist_ok=True)
-            names = extract_sdk_tree(io.BufferedReader(PbzxReader(fp, length), 1 << 20), sdk_root_tmp)
-        real_sdks = [
-            s for s in names
-            if os.path.isdir(os.path.join(sdk_root_tmp, s))
-            and not os.path.islink(os.path.join(sdk_root_tmp, s))
-            and s != "MacOSX.sdk"
-        ]
-        if not real_sdks:
-            sys.exit(f"fetch-macos-sdk: no versioned MacOSX*.sdk extracted ({names})")
-        best = max(real_sdks, key=lambda s: [int(x) for x in s[6:-4].split(".") if x.isdigit()])
-        replace_path(out_dir)
-        os.rename(os.path.join(sdk_root_tmp, best), out_dir)
-    print(f"fetch-macos-sdk: extracted {best} -> {out_dir}", file=sys.stderr)
-    if args.swift_out:
-        fetch_clt_swift(args.swift_out, pkgs, pid, str(date), out_dir)
+        # Overlap downloading CLTools_Executables.pkg (~330 MB) in the background while extracting the SDK pkg.
+        prefetch_pool: ThreadPoolExecutor | None = None
+        prefetch_fut = None
+        prefetch_path: str | None = None
+        if exec_pkg_info is not None:
+            exec_name, exec_url, exec_size = exec_pkg_info
+            prefetch_path = os.path.join(tmp, exec_name)
+            print(
+                f"fetch-macos-sdk: prefetching {exec_name} from CLT {pid} ({exec_size >> 20} MB) in background...",
+                file=sys.stderr,
+            )
+            prefetch_pool = ThreadPoolExecutor(max_workers=1)
+            prefetch_fut = prefetch_pool.submit(download_file, exec_url, exec_size, prefetch_path)
+
+        try:
+            pkg_path = os.path.join(tmp, SDK_PKG)
+            download_file(url, size, pkg_path)
+            with open(pkg_path, "rb") as fp:
+                off, length, (alg, expected_digest) = xar_payload_info(fp)
+                verify_payload(fp, off, length, alg, expected_digest, SDK_PKG)
+                fp.seek(off)
+                sdk_root_tmp = os.path.join(tmp, "SDKs")
+                os.makedirs(sdk_root_tmp, exist_ok=True)
+                with PbzxReader(fp, length) as pbzx:
+                    names = extract_sdk_tree(io.BufferedReader(pbzx, 1 << 20), sdk_root_tmp)
+            real_sdks = [
+                s for s in names
+                if os.path.isdir(os.path.join(sdk_root_tmp, s))
+                and not os.path.islink(os.path.join(sdk_root_tmp, s))
+                and s != "MacOSX.sdk"
+            ]
+            if not real_sdks:
+                sys.exit(f"fetch-macos-sdk: no versioned MacOSX*.sdk extracted ({names})")
+            best = max(real_sdks, key=lambda s: [int(x) for x in s[6:-4].split(".") if x.isdigit()])
+            replace_path(out_dir)
+            os.rename(os.path.join(sdk_root_tmp, best), out_dir)
+            print(f"fetch-macos-sdk: extracted {best} -> {out_dir}", file=sys.stderr)
+            if args.swift_out:
+                if prefetch_fut is not None:
+                    prefetch_fut.result()
+                fetch_clt_swift(args.swift_out, pkgs, pid, str(date), out_dir, prefetched_pkg=prefetch_path)
+        finally:
+            if prefetch_pool is not None:
+                prefetch_pool.shutdown(wait=True, cancel_futures=True)
     return 0
 
 
-def fetch_clt_swift(swift_out: str, pkgs: dict[str, tuple[str, int]], pid: str, date: str, sdk_dir: str) -> None:
+def fetch_clt_swift(
+    swift_out: str,
+    pkgs: dict[str, tuple[str, int]],
+    pid: str,
+    date: str,
+    sdk_dir: str,
+    *,
+    prefetched_pkg: str | None = None,
+) -> None:
     import json
     names = [n for n in EXECUTABLES_PKGS if n in pkgs]
     if not names:
@@ -584,11 +754,12 @@ def fetch_clt_swift(swift_out: str, pkgs: dict[str, tuple[str, int]], pid: str, 
     url, size = pkgs[names[0]]
     swift_out = os.path.abspath(swift_out)
     os.makedirs(os.path.dirname(swift_out), exist_ok=True)
-    print(f"fetch-macos-sdk: downloading {names[0]} from CLT {pid} ({size >> 20} MB) for Swift resources...",
-          file=sys.stderr)
+    if prefetched_pkg is None:
+        print(f"fetch-macos-sdk: downloading {names[0]} from CLT {pid} ({size >> 20} MB) for Swift resources...",
+              file=sys.stderr)
     with tempfile.TemporaryDirectory(dir=os.path.dirname(swift_out), prefix=".clt-swift.") as tmp:
         staged = os.path.join(tmp, "lib")
-        fetch_payload(url, size, tmp, names[0], staged, select_clt_swift)
+        fetch_payload(url, size, tmp, names[0], staged, select_clt_swift, prefetched_pkg=prefetched_pkg)
         resource = os.path.join(staged, "swift")
         if not os.path.isdir(os.path.join(resource, "macosx")):
             sys.exit(f"fetch-macos-sdk: {names[0]} has no usr/lib/swift/macosx")

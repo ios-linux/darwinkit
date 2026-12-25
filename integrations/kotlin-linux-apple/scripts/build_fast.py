@@ -65,17 +65,27 @@ HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 def download(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f"{dest.name}.{os.getpid()}.part")
     last_err = None
-    for attempt in range(1, 5):
+    for attempt in range(1, 6):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "darwinkit-kmp/1.0"})
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                dest.write_bytes(resp.read())
+            with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as out:
+                while True:
+                    chunk = resp.read(1 << 16)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+            os.replace(tmp, dest)
             return
         except Exception as exc:
             last_err = exc
-            if attempt < 4:
-                time.sleep(attempt * 2)
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            if attempt < 5:
+                time.sleep(attempt * 3)
     raise RuntimeError(f"Failed to download {url}: {last_err}")
 
 
@@ -176,10 +186,15 @@ def apply_unified_patch_strict(root: Path, patch_file: Path) -> None:
 
 def main() -> None:
     base = Path(__file__).resolve().parent.parent
-    version = os.environ["KOTLIN_VERSION"]
+    version = (os.environ.get("KOTLIN_VERSION") or "").strip()
+    if not version:
+        sys.exit("build_fast.py: KOTLIN_VERSION environment variable must be set and non-empty")
     if version not in COMMITS:
         sys.exit(f"Unsupported KOTLIN_VERSION: {version}")
-    work = Path(os.environ["XTOOL_WORK"]).resolve()
+    work_raw = (os.environ.get("XTOOL_WORK") or "").strip()
+    if not work_raw:
+        sys.exit("build_fast.py: XTOOL_WORK environment variable must be set and non-empty")
+    work = Path(work_raw).resolve()
     commit, hashes = COMMITS[version]
     sources = work / "src/native/utils/src/org/jetbrains/kotlin/konan/target"
     sources.mkdir(parents=True, exist_ok=True)
@@ -190,6 +205,10 @@ def main() -> None:
         download(f"{raw}/{fname}", dst)
         actual = sha256_file(dst)
         if actual != expected:
+            try:
+                dst.unlink(missing_ok=True)
+            except OSError:
+                pass
             sys.exit(f"SHA-256 mismatch for {fname}: expected {expected}, got {actual}")
 
     apply_unified_patch_strict(work / "src", base / f"kotlin-{version}.patch")

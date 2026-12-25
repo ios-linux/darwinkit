@@ -111,6 +111,24 @@ class MachoIosMinTests(unittest.TestCase):
             self.assertNotEqual(bad_env.returncode, 0)
             self.assertIn("Invalid IOS_MIN", bad_env.stderr)
 
+            # Empty/whitespace IOS_MIN env defaults cleanly to 17.0, while explicit --ios-min "" still errors
+            for blank in ("", "   "):
+                ok_blank = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "macho.py"), str(bin17), "7", "1"],
+                    env={**base_env, "IOS_MIN": blank},
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(ok_blank.returncode, 0, f"blank IOS_MIN={blank!r} failed: {ok_blank.stderr}")
+            bad_flag = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "macho.py"), str(bin17), "7", "1", "--ios-min", ""],
+                env=base_env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad_flag.returncode, 0)
+            self.assertIn("IOS_MIN must not be empty", bad_flag.stderr)
+
 
 class LdWrapperTests(unittest.TestCase):
     def _make_fake_xcode(self, root: Path) -> tuple[Path, Path, Path, Path]:
@@ -391,6 +409,171 @@ class LdWrapperTests(unittest.TestCase):
                 )
                 self.assertEqual(live.returncode, 0, msg=live.stderr)
                 self.assertIn("LLD", live.stdout)
+
+    def test_ld_wrapper_relative_nested_rsp_gnu_escapes_bare_xcode_and_platform_synthesis(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="dk-ld-parity-") as td:
+            root = Path(td)
+            apple_usr, tc_dest, sim_sdk, ios_sdk = self._make_fake_xcode(root)
+            dev = root / "Xcode.app" / "Contents" / "Developer"
+            # Add iPhoneOS9.0.sdk alongside iPhoneOS26.5.sdk to prove numeric SDK sorting
+            ios9 = dev / "Platforms" / "iPhoneOS.platform" / "Developer" / "SDKs" / "iPhoneOS9.0.sdk"
+            ios9.mkdir(parents=True, exist_ok=True)
+            (sim_sdk / "SDKSettings.json").write_text('{"Version":"26.5","CanonicalName":"iphonesimulator26.5"}', encoding="utf-8")
+            rt_lib = apple_usr / "lib" / "clang" / "18" / "lib" / "darwin" / "libclang_rt.ios.a"
+            rt_lib.parent.mkdir(parents=True, exist_ok=True)
+            rt_lib.write_bytes(b"!<arch>\n")
+
+            # GNU backslash unescaping outside quotes
+            self.assertEqual(
+                ld_wrapper._tokenize_rsp(r"D:\\work\\a.o bob\'s\ dir/b.o"),
+                [r"D:\work\a.o", "bob's dir/b.o"],
+            )
+            # Numeric version sort picks iPhoneOS26.5.sdk over iPhoneOS9.0.sdk
+            self.assertEqual(ld_wrapper._find_staged_sdk_in_dev(dev, "iPhoneOS"), ios_sdk)
+
+            # Relative nested @inner.rsp inside relocated @outer.rsp works from a different CWD
+            sub = root / "sub"
+            sub.mkdir()
+            inner = sub / "inner.rsp"
+            inner.write_text("plain.o\n", encoding="utf-8")
+            outer = sub / "outer.rsp"
+            outer.write_text(
+                "@inner.rsp\n"
+                "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/18/lib/darwin/libclang_rt.ios.a\n"
+                "-force_load\n"
+                "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/18/lib/darwin/libclang_rt.ios.a\n"
+                "-syslibroot\n"
+                "/Applications/Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator.sdk\n",
+                encoding="utf-8",
+            )
+            out, tmps = ld_wrapper.transform_linker_args(
+                ["-arch", "arm64", "-ios_simulator_version_min", "17.0", f"@{outer}"],
+                apple_usr,
+                tc_dest,
+            )
+            try:
+                # Synthesized -platform_version ios-simulator 17.0 26.5
+                self.assertEqual(out[:4], ["-platform_version", "ios-simulator", "17.0", "26.5"])
+                expanded = ld_wrapper._expand_tokens(out)
+                self.assertIn("plain.o", expanded)
+                self.assertIn(str(rt_lib), expanded)
+                self.assertIn(str(sim_sdk), expanded)
+                self.assertIn(f"-L{sim_sdk / 'usr' / 'lib' / 'swift'}", out)
+                # Only outer.rsp was relocated; inner.rsp was absolutized inside it
+                self.assertEqual(len(tmps), 1)
+                self.assertIn(f"@{inner.resolve()}", ld_wrapper._tokenize_rsp(tmps[0].read_text(encoding="utf-8")))
+            finally:
+                for tf in tmps:
+                    tf.unlink(missing_ok=True)
+
+            # Probe invocation (--version) with SDKROOT in env MUST NOT inject -platform_version or -L
+            with mock.patch.dict(os.environ, {"SDKROOT": str(sim_sdk)}, clear=False):
+                probe_out, probe_tmps = ld_wrapper.transform_linker_args(["--version"], apple_usr, tc_dest)
+                self.assertEqual(probe_out, ["--version"])
+                self.assertEqual(probe_tmps, [])
+
+            # Windows.sdk in SDKROOT is ignored in favor of XTOOL_APPLE_SDKROOT; multi-target uses IPHONEOS_SDKROOT
+            win_sdk = root / "Windows.sdk"
+            win_sdk.mkdir()
+            with mock.patch.dict(
+                os.environ,
+                {"SDKROOT": str(win_sdk), "XTOOL_APPLE_SDKROOT": str(sim_sdk), "IPHONEOS_SDKROOT": str(ios_sdk)},
+                clear=False,
+            ):
+                self.assertEqual(
+                    ld_wrapper._detect_sdkroot(["-platform_version", "ios-simulator", "17.0", "26.5"], "iphonesimulator"),
+                    sim_sdk,
+                )
+                self.assertEqual(
+                    ld_wrapper._detect_sdkroot(["-platform_version", "ios", "17.0", "26.5"], "iphoneos"),
+                    ios_sdk,
+                )
+
+    @unittest.skipIf(os.name == "nt", "POSIX toolchain hardening tests")
+    def test_toolchain_py_prevalidation_script_wrapper_pkgtools_and_versioned_llvm(self) -> None:
+        from unittest import mock
+
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        import toolchain as tc_mod  # noqa: E402
+
+        with tempfile.TemporaryDirectory(prefix="dk-tc-hard-") as td:
+            root = Path(td)
+            apple_usr, _, _, _ = self._make_fake_xcode(root)
+            llvm_bin = root / "llvm" / "bin"
+            llvm_bin.mkdir(parents=True)
+
+            # 1. Pre-validation preserves an existing dest when inputs are invalid
+            dest = root / "out-tc"
+            dest.mkdir()
+            sentinel = dest / "keep.txt"
+            sentinel.write_text("preserved", encoding="utf-8")
+            bad = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "toolchain.py"), str(dest), str(root / "llvm"), str(root / "missing-usr")],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertTrue(sentinel.is_file())
+
+            # 2. Versioned ld64.lld-20 + dirname-based dsymutil wrapper + DARWINKIT_PKGTOOLS_EXE libtool fallback
+            (llvm_bin / "llvm").write_text("#!/usr/bin/env bash\necho MULTICALL:$*\n", encoding="utf-8")
+            (llvm_bin / "llvm").chmod(0o755)
+            (llvm_bin / "dsymutil-20").write_text(
+                '#!/bin/sh\nexec "$(dirname "$0")/llvm" dsymutil "$@"\n',
+                encoding="utf-8",
+            )
+            (llvm_bin / "dsymutil-20").chmod(0o755)
+            for name in ("ld64.lld-20", "llvm-strip-20", "clang-20", "clang++-20"):
+                p = llvm_bin / name
+                p.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+                p.chmod(0o755)
+            fake_pkgtools = root / "darwinkit-pkgtools"
+            fake_pkgtools.write_text("#!/usr/bin/env bash\necho PKGTOOLS:$*\n", encoding="utf-8")
+            fake_pkgtools.chmod(0o755)
+
+            # Isolate PATH so no host llvm-libtool-darwin shadows our DARWINKIT_PKGTOOLS_EXE fallback
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "DARWINKIT_PKGTOOLS_EXE": str(fake_pkgtools),
+            }
+            # Use clean isolated PATH (only system python/bash dir, no llvm-libtool-darwin)
+            iso_bin = root / "iso-bin"
+            iso_bin.mkdir()
+            for cmd_name in ("bash", "sh", "env", "dirname"):
+                found = shutil.which(cmd_name)
+                if found:
+                    os.symlink(found, iso_bin / cmd_name)
+            env["PATH"] = str(iso_bin)
+
+            res = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "toolchain.py"), str(dest), str(root / "llvm"), str(apple_usr)],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            # dirname-based dsymutil MUST be wrapped (not symlinked) and execute cleanly from dest/bin/dsymutil
+            dsym = dest / "bin" / "dsymutil"
+            self.assertFalse(dsym.is_symlink())
+            dsym_out = subprocess.check_output([str(dsym), "--version"], env=env, text=True)
+            self.assertIn("MULTICALL:dsymutil --version", dsym_out)
+            # Linux libtool fallback wraps darwinkit-pkgtools libtool
+            libtool_out = subprocess.check_output([str(dest / "bin" / "libtool"), "-static"], env=env, text=True)
+            self.assertIn("PKGTOOLS:libtool -static", libtool_out)
+
+            # 3. Junction-safe delete calls os.rmdir without recursing into junction target
+            fake_junc = root / "junc-root"
+            (fake_junc / "sub").mkdir(parents=True)
+            target_file = fake_junc / "sub" / "never-delete.txt"
+            target_file.write_text("safe", encoding="utf-8")
+            rmdir_calls: list[str] = []
+            with mock.patch.object(tc_mod, "_is_reparse_or_junction", side_effect=lambda p: Path(p) == fake_junc / "sub"), \
+                 mock.patch.object(os, "rmdir", side_effect=lambda p: rmdir_calls.append(str(p))):
+                tc_mod._rmtree_junction_safe(fake_junc)
+            self.assertIn(str(fake_junc / "sub"), rmdir_calls)
+            self.assertTrue(target_file.is_file())
 
 
 if __name__ == "__main__":

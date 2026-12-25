@@ -471,9 +471,10 @@ jobs:
           print("[PASS #9/P5] fetch-macos-sdk relocatable symlink materialization under Dev Mode OFF")
           '@ | Set-Content -Encoding utf8 $pyRelocScript
 
-          # Issue #19: copy prepare.py + sdk.py & verify >260-char zip extraction under LongPathsEnabled=0
+          # Issue #19: copy prepare.py + sdk.py + macho.py & verify >260-char zip extraction under LongPathsEnabled=0
           Copy-Item integrations/kotlin-linux-apple/scripts/prepare.py (Join-Path $shared 'prepare.py') -Force
           Copy-Item integrations/kotlin-linux-apple/scripts/sdk.py (Join-Path $shared 'sdk.py') -Force
+          Copy-Item integrations/kotlin-linux-apple/scripts/macho.py (Join-Path $shared 'macho.py') -Force
           $pyLongPathScript = Join-Path $shared 'test_kmp_longpath.py'
           @'
           import importlib.util, os, sys, tempfile, zipfile

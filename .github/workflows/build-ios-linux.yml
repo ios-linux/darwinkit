@@ -127,7 +127,14 @@ jobs:
 
       - name: Clean temporary SDK & signing staging
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/ios-on-linux-sdks" "$RUNNER_TEMP"/ios-p12.*
+        run: |
+          rm -rf -- \
+            "$RUNNER_TEMP/ios-on-linux-sdks" \
+            "$RUNNER_TEMP"/ios-p12.* \
+            "${XDG_CONFIG_HOME:-$HOME/.config}/swiftpm/swift-sdks/darwin.artifactbundle" \
+            "${XDG_CONFIG_HOME:-$HOME/.config}/swiftpm/swift-sdks/darwin.artifactbundle.tmp" \
+            "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle" \
+            "$HOME/.swiftpm/swift-sdks/darwin.artifactbundle.tmp"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-[[ ${GITHUB_ACTIONS:-} == true ]]
 base=$(cd "$(dirname "$0")/.." && pwd)
 tool="$base/scripts/native-tool"
-ios_min=$(python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import macho; raw = os.environ.get("IOS_MIN") or ""; v = raw.strip() or "17.0"; print(macho.parse_ios_min(v)[1])' "$base/scripts")
+ios_min=$(python3 -c 'import os, sys; sys.path.insert(0, sys.argv[1]); import macho; print(macho.normalize_ios_min(os.environ.get("IOS_MIN")))' "$base/scripts")
 export IOS_MIN="$ios_min"
 cd "$XTOOL_WORK"
 cp -r "$base/fixture" .
