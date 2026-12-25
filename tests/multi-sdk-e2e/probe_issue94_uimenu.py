@@ -4,28 +4,19 @@ Native UIKit UIMenu (UIContextMenuInteraction / UIButton.showsMenuAsPrimaryActio
 compositing and post-dismissal CAMetalLayer presentation.
 
 Builds a minimal Swift/UIKit + Metal app (`UIMenuProbe.app`) via `xtool` and runs
-5 modes replicating PassVault's Compose/Skiko + UIKitView(placedAsOverlay=true) +
-PassVaultDropDownButton architecture:
-  1. metal-tx-overlay:          CAMetalLayer (presentsWithTransaction=true, waitUntilScheduled+present)
-                                + transparent overlay UIButton(showsMenuAsPrimaryAction=true)
-                                opened via performPrimaryAction()
-  2. metal-displaylink-overlay: Same as #1, driven by CADisplayLink (paused when idle, resumed on
-                                state change like Skiko MetalRedrawer)
-  3. metal-notx-overlay:        CAMetalLayer (presentsWithTransaction=false, cb.present(drawable))
-                                + transparent overlay UIButton opened via performPrimaryAction()
-  4. metal-direct-tap:          CAMetalLayer (presentsWithTransaction=true)
-                                + directly tapped UIButton(showsMenuAsPrimaryAction=true)
-  5. uikit-only:                Pure UIKit UIView (no CAMetalLayer) + transparent overlay UIButton
-
-At every stage (T0 pre-menu, T1 UIMenu open, T2a/T2b post-selection without extra input,
-T3 after neutral tap), captures PNG SHA-256, mean RGB, pixel-diff % vs T0, simfb ring
-header counters (seq, latest, held, st_submits, st_superseded, st_watchdog, st_copied),
-AX snapshot summary, and simulator/mtlvk/metalhostd/backboardd diagnostics.
-
-Pass --assert-pass to fail closed if UIMenu is invisible (T1 == T0) or post-dismissal
-redraw stalls (T2b == T0). Without --assert-pass (diagnostic mode), runs an automatic
-A/B isolation sweep (mtlvk fast-paths off, software backboardd, SHM/lazy off) on any
-reproducing mode.
+targeted modes replicating PassVault's Compose/Skiko CAMetalLayer +
+UIKitView(placedAsOverlay=true) + PassVaultDropDownButton architecture WITHOUT
+blocking the main thread with drawHierarchy:
+  1. pv-exact-nosuper: Full-screen CAMetalLayer (presentsWithTransaction=true, zero
+                       UIKit text/color changes on selection) + transparent overlay
+                       UIButton(showsMenuAsPrimaryAction=true) opened via
+                       performPrimaryAction(), shrunk to 1x1 immediately in UIAction,
+                       overriding contextMenuInteraction WITHOUT super (exact PassVault PR #274).
+  2. pv-with-super:    Identical to #1, WITH super.contextMenuInteraction(...) calls.
+  3. pv-keep-frame:    Identical to #2, keeping overlay frame until didEnd.
+  4. metal-direct-tap: Pure CAMetalLayer + directly tapped UIButton(showsMenuAsPrimaryAction=true).
+  5. pv-live-reduced:  Runs `x86sim ui reduce_transparency enabled` + `reduce_motion enabled`
+                       live on the running simulator, then re-runs pv-exact-nosuper.
 """
 
 from __future__ import annotations
@@ -35,10 +26,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
+import plistlib
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 
@@ -65,10 +55,6 @@ final class MetalCanvasView: UIView {
     }
     private var currentColor = MTLClearColor(red: 0.92, green: 0.14, blue: 0.14, alpha: 1.0)
     private var drawCount = 0
-    private var displayLink: CADisplayLink?
-    private var pendingFrames = 0
-    private var pendingReason = "displaylink"
-    var useDisplayLink: Bool = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -77,67 +63,22 @@ final class MetalCanvasView: UIView {
         metalLayer.framebufferOnly = true
         metalLayer.contentsScale = UIScreen.main.scale
         metalLayer.presentsWithTransaction = true
-        probeLog("MetalCanvasView init device=\(device?.name ?? "nil") scale=\(UIScreen.main.scale)")
+        probeLog("MetalCanvasView init device=\(device?.name ?? "nil") scale=\(UIScreen.main.scale) reduceTrans=\(UIAccessibility.isReduceTransparencyEnabled) reduceMotion=\(UIAccessibility.isReduceMotionEnabled)")
     }
 
     required init?(coder: NSCoder) { fatalError() }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window != nil && useDisplayLink && displayLink == nil {
-            let link = CADisplayLink(target: self, selector: #selector(onDisplayLink(_:)))
-            link.isPaused = true
-            link.add(to: .main, forMode: .common)
-            displayLink = link
-            probeLog("CADisplayLink attached (paused)")
-        } else if window == nil {
-            displayLink?.invalidate()
-            displayLink = nil
-        }
-    }
-
-    @objc private func onDisplayLink(_ link: CADisplayLink) {
-        probeLog("CADisplayLink tick ts=\(String(format: "%.3f", link.timestamp)) pendingFrames=\(pendingFrames)")
-        if pendingFrames > 0 {
-            pendingFrames -= 1
-            render(reason: "\(pendingReason)#dl\(pendingFrames)")
-        }
-        if pendingFrames <= 0 {
-            link.isPaused = true
-        }
-    }
-
-    func requestDisplayLinkFrames(_ count: Int, reason: String) {
-        pendingFrames = max(pendingFrames, count)
-        pendingReason = reason
-        if let link = displayLink {
-            link.isPaused = false
-            probeLog("CADisplayLink unpaused count=\(count) reason=\(reason)")
-        } else {
-            probeLog("CADisplayLink missing! falling back to direct render")
-            render(reason: reason)
-        }
-    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         let s = window?.screen.scale ?? UIScreen.main.scale
         metalLayer.contentsScale = s
         metalLayer.drawableSize = CGSize(width: max(1, bounds.width * s), height: max(1, bounds.height * s))
-        if useDisplayLink {
-            requestDisplayLinkFrames(3, reason: "layout")
-        } else {
-            render(reason: "layout")
-        }
+        render(reason: "layout")
     }
 
     func setColor(_ c: MTLClearColor, reason: String) {
         currentColor = c
-        if useDisplayLink {
-            requestDisplayLinkFrames(6, reason: reason)
-        } else {
-            render(reason: reason)
-        }
+        render(reason: reason)
     }
 
     func render(reason: String) {
@@ -172,8 +113,6 @@ final class MetalCanvasView: UIView {
             probeLog("render#\(n)(\(reason)) completed status=\(buf.status.rawValue) err=\(String(describing: buf.error))")
         }
         if tx {
-            // Exact Skiko MetalRedrawer pattern for UIKitView(placedAsOverlay=true):
-            // presentsWithTransaction = true -> commit + waitUntilScheduled + drawable.present()
             cb.commit()
             cb.waitUntilScheduled()
             drawable.present()
@@ -186,6 +125,7 @@ final class MetalCanvasView: UIView {
 }
 
 final class DropDownOverlayButton: UIButton {
+    var callSuper: Bool = false
     var onSelectNote: (() -> Void)?
     var onDismissed: (() -> Void)?
     private var requestedExpanded = false
@@ -226,75 +166,25 @@ final class DropDownOverlayButton: UIButton {
         }
         opening = true
         menu = buildMenu()
-        probeLog("calling performPrimaryAction() bounds=\(bounds)")
+        probeLog("calling performPrimaryAction() bounds=\(bounds) callSuper=\(callSuper)")
         if #available(iOS 17.4, *) {
             performPrimaryAction()
-        } else {
-            probeLog("performPrimaryAction unavailable on <iOS 17.4")
         }
     }
 
-    private static func dumpLayerTree(_ layer: CALayer, depth: Int, maxDepth: Int, lines: inout [String]) {
-        if depth > maxDepth || lines.count >= 90 { return }
-        let indent = String(repeating: "  ", count: depth)
-        let cls = String(describing: type(of: layer))
-        let pres = layer.presentation()
-        let pOp = pres.map { String(format: "%.2f", $0.opacity) } ?? "nil"
-        let pFrm = pres.map { "(\(Int($0.frame.origin.x)),\(Int($0.frame.origin.y)),\(Int($0.frame.size.width))x\(Int($0.frame.size.height)))" } ?? "nil"
-        let hasContents = layer.contents != nil
-        let filtArr = layer.value(forKey: "filters") as? [Any]
-        let bgFiltArr = layer.value(forKey: "backgroundFilters") as? [Any]
-        let filtCount = filtArr?.count ?? 0
-        let bgFiltCount = bgFiltArr?.count ?? 0
-        let compObj = layer.value(forKey: "compositingFilter")
-        let comp = compObj != nil ? String(describing: compObj!) : "nil"
-        let anims = layer.animationKeys()?.joined(separator: ",") ?? ""
-        lines.append("\(indent)\(cls) f=(\(Int(layer.frame.origin.x)),\(Int(layer.frame.origin.y)),\(Int(layer.frame.size.width))x\(Int(layer.frame.size.height))) op=\(String(format: "%.2f", layer.opacity)) pOp=\(pOp) pF=\(pFrm) hid=\(layer.isHidden) c=\(hasContents ? 1 : 0) f=\(filtCount) bf=\(bgFiltCount) cmp=\(comp) anim=[\(anims)]")
-        for sub in layer.sublayers ?? [] {
-            dumpLayerTree(sub, depth: depth + 1, maxDepth: maxDepth, lines: &lines)
-        }
-    }
-
-    private static func snapshotWindowRGB(_ win: UIWindow, useDrawHierarchy: Bool) -> String {
-        let sz = CGSize(width: 200, height: 400)
-        let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = 1.0
-        let renderer = UIGraphicsImageRenderer(size: sz, format: fmt)
-        let img = renderer.image { ctx in
-            if useDrawHierarchy {
-                win.drawHierarchy(in: CGRect(origin: .zero, size: sz), afterScreenUpdates: false)
-            } else {
-                ctx.cgContext.scaleBy(x: sz.width / max(1, win.bounds.width), y: sz.height / max(1, win.bounds.height))
-                win.layer.render(in: ctx.cgContext)
+    static func summarizeMenuLayers(_ win: UIWindow) -> String {
+        var found: [String] = []
+        func walk(_ l: CALayer, _ depth: Int) {
+            if depth > 10 { return }
+            let cls = String(describing: type(of: l))
+            if cls.contains("Lensing") || cls.contains("MagicMorph") || cls.contains("CASDF") || cls.contains("Backdrop") || (cls == "_UIMultiLayer" && Int(l.frame.width) == 250) {
+                let pOp = l.presentation().map { String(format: "%.2f", $0.opacity) } ?? "nil"
+                found.append("\(cls)(\(Int(l.frame.width))x\(Int(l.frame.height)),op=\(String(format: "%.2f", l.opacity)),pOp=\(pOp))")
             }
+            for s in l.sublayers ?? [] { walk(s, depth + 1) }
         }
-        guard let cg = img.cgImage, let dp = cg.dataProvider, let data = dp.data else { return "err" }
-        let ptr = CFDataGetBytePtr(data)!
-        let len = CFDataGetLength(data)
-        let bpp = max(4, cg.bitsPerPixel / 8)
-        var rSum = 0, gSum = 0, bSum = 0, cnt = 0, nonRed = 0
-        var i = 0
-        while i + 2 < len {
-            let r = Int(ptr[i]), g = Int(ptr[i + 1]), b = Int(ptr[i + 2])
-            rSum += r; gSum += g; bSum += b; cnt += 1
-            if !(r > 180 && g < 100 && b < 100) { nonRed += 1 }
-            i += bpp * 4
-        }
-        let n = max(1, cnt)
-        return String(format: "mean=(%.1f,%.1f,%.1f) nonRed=%.1f%%", Double(rSum)/Double(n), Double(gSum)/Double(n), Double(bSum)/Double(n), 100.0*Double(nonRed)/Double(n))
-    }
-
-    static func dumpAllWindows(_ tag: String, scene: UIWindowScene?) {
-        let wins = scene?.windows ?? UIApplication.shared.windows
-        probeLog("=== WINDOW/LAYER DUMP [\(tag)] count=\(wins.count) ===")
-        for (idx, w) in wins.enumerated() {
-            let dh = snapshotWindowRGB(w, useDrawHierarchy: true)
-            let lr = snapshotWindowRGB(w, useDrawHierarchy: false)
-            probeLog("WIN[\(idx)] \(type(of: w)) lvl=\(w.windowLevel.rawValue) hid=\(w.isHidden) a=\(w.alpha) f=\(w.frame) drawHierarchy={\(dh)} layerRender={\(lr)}")
-            var lines: [String] = []
-            dumpLayerTree(w.layer, depth: 1, maxDepth: 9, lines: &lines)
-            for l in lines { probeLog(l) }
-        }
+        walk(win.layer, 0)
+        return found.joined(separator: "; ")
     }
 
     override func contextMenuInteraction(
@@ -313,12 +203,16 @@ final class DropDownOverlayButton: UIButton {
         willDisplayMenuFor configuration: UIContextMenuConfiguration,
         animator: UIContextMenuInteractionAnimating?
     ) {
-        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
-        probeLog("contextMenuInteraction willDisplayMenu animator=\(animator != nil)")
+        if callSuper {
+            super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        }
+        probeLog("contextMenuInteraction willDisplayMenu animator=\(animator != nil) callSuper=\(callSuper)")
         opening = false
         presented = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            DropDownOverlayButton.dumpAllWindows("T1+0.5s", scene: self?.window?.windowScene)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            if let win = self?.window {
+                probeLog("menuLayers@+0.6s: \(DropDownOverlayButton.summarizeMenuLayers(win))")
+            }
         }
     }
 
@@ -327,8 +221,10 @@ final class DropDownOverlayButton: UIButton {
         willEndFor configuration: UIContextMenuConfiguration,
         animator: UIContextMenuInteractionAnimating?
     ) {
-        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
-        probeLog("contextMenuInteraction willEndFor animator=\(animator != nil)")
+        if callSuper {
+            super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        }
+        probeLog("contextMenuInteraction willEndFor animator=\(animator != nil) callSuper=\(callSuper)")
         let finish = { [weak self] in
             guard let self = self else { return }
             probeLog("contextMenuInteraction didEnd")
@@ -349,11 +245,10 @@ final class DropDownOverlayButton: UIButton {
 final class ProbeViewController: UIViewController {
     let mode: String
     private var metalView: MetalCanvasView?
-    private let stateLabel = UILabel()
     private let triggerButton = UIButton(type: .system)
     private let overlayContainer = UIView()
     private let dropDownButton = DropDownOverlayButton(frame: .zero)
-    private var isNote = false
+    private var noteSelected = false
 
     init(mode: String) {
         self.mode = mode
@@ -364,56 +259,48 @@ final class ProbeViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         probeLog("viewDidLoad mode=\(mode)")
-        view.backgroundColor = (mode == "uikit-only") ? .systemRed : .darkGray
+        view.backgroundColor = .darkGray
 
-        if mode != "uikit-only" {
-            let mv = MetalCanvasView(frame: view.bounds)
-            mv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            mv.useTransaction = (mode != "metal-notx-overlay")
-            mv.useDisplayLink = (mode == "metal-displaylink-overlay")
-            view.addSubview(mv)
-            self.metalView = mv
-        }
+        let mv = MetalCanvasView(frame: view.bounds)
+        mv.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        mv.useTransaction = true
+        view.addSubview(mv)
+        self.metalView = mv
 
-        stateLabel.text = "STATE_LOGIN"
-        stateLabel.accessibilityIdentifier = "state_login"
-        stateLabel.textColor = .white
-        stateLabel.font = .boldSystemFont(ofSize: 28)
-        stateLabel.frame = CGRect(x: 32, y: 120, width: 320, height: 44)
-        view.addSubview(stateLabel)
-
+        // Keep trigger minimal & DO NOT mutate its title on switchToNote so 100% of
+        // visual change after dismissal comes strictly from CAMetalLayer (matching Compose).
         triggerButton.setTitle("Login", for: .normal)
         triggerButton.accessibilityIdentifier = "workspace_type_login"
-        triggerButton.backgroundColor = .white
+        triggerButton.backgroundColor = UIColor.white.withAlphaComponent(0.95)
         triggerButton.setTitleColor(.black, for: .normal)
         triggerButton.layer.cornerRadius = 10
         triggerButton.frame = CGRect(x: 32, y: 200, width: 320, height: 52)
         view.addSubview(triggerButton)
 
         if mode == "metal-direct-tap" {
-            // Direct tap on showsMenuAsPrimaryAction button (no performPrimaryAction)
             triggerButton.showsMenuAsPrimaryAction = true
             triggerButton.menu = UIMenu(title: "", children: [
                 UIAction(title: "Login") { _ in probeLog("direct Login") },
                 UIAction(title: "Note") { [weak self] _ in
                     probeLog("direct Note tapped")
-                    self?.switchToNote()
+                    self?.switchToNote(shrinkNow: false)
                 },
                 UIAction(title: "Card") { _ in probeLog("direct Card") },
             ])
         } else {
             triggerButton.addTarget(self, action: #selector(onTriggerTap), for: .touchUpInside)
-            // Transparent overlay UIButton mimicking PassVault UIKitView(placedAsOverlay=true)
             overlayContainer.backgroundColor = .clear
             overlayContainer.isOpaque = false
             overlayContainer.isUserInteractionEnabled = false
             overlayContainer.frame = CGRect(x: 32, y: 200, width: 1, height: 1)
             view.addSubview(overlayContainer)
 
+            dropDownButton.callSuper = (mode == "pv-with-super" || mode == "pv-keep-frame")
             dropDownButton.frame = overlayContainer.bounds
             dropDownButton.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            let shrinkImmediate = (mode == "pv-exact-nosuper" || mode == "pv-with-super" || mode == "pv-live-reduced")
             dropDownButton.onSelectNote = { [weak self] in
-                self?.switchToNote()
+                self?.switchToNote(shrinkNow: shrinkImmediate)
             }
             dropDownButton.onDismissed = { [weak self] in
                 guard let self = self else { return }
@@ -434,17 +321,14 @@ final class ProbeViewController: UIViewController {
         }
     }
 
-    private func switchToNote() {
-        isNote = true
-        stateLabel.text = "STATE_NOTE"
-        stateLabel.accessibilityIdentifier = "state_note"
-        triggerButton.setTitle("Note", for: .normal)
+    private func switchToNote(shrinkNow: Bool) {
+        noteSelected = true
+        // Only update AX identifier (zero UIKit visual redraw!) so CAMetalLayer alone changes pixels
         triggerButton.accessibilityIdentifier = "workspace_type_note"
-        if mode == "uikit-only" {
-            view.backgroundColor = .systemBlue
+        if shrinkNow {
+            overlayContainer.frame = CGRect(x: 32, y: 200, width: 1, height: 1)
+            dropDownButton.frame = overlayContainer.bounds
         }
-        // In metal-* modes, ONLY update CAMetalLayer (matching PassVault Compose where the
-        // entire canvas is CAMetalLayer and UIView.backgroundColor does not change).
         metalView?.setColor(MTLClearColor(red: 0.12, green: 0.35, blue: 0.92, alpha: 1.0), reason: "note-immediate")
         nudgeRedraw(tag: "note-0ms")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
@@ -463,11 +347,8 @@ final class ProbeViewController: UIViewController {
             self.view.setNeedsLayout()
             self.view.setNeedsDisplay()
             self.view.layer.setNeedsDisplay()
-            self.metalView?.setNeedsDisplay()
             CATransaction.flush()
-            let wins = self.view.window?.windowScene?.windows ?? []
-            let wdesc = wins.map { "\(type(of: $0))(lvl=\($0.windowLevel.rawValue),hid=\($0.isHidden),a=\($0.alpha))" }
-            probeLog("nudgeRedraw(\(tag)) flushed windows(\(wins.count))=[\(wdesc.joined(separator: ", "))]")
+            probeLog("nudgeRedraw(\(tag)) flushed")
         }
     }
 }
@@ -480,7 +361,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        let mode = ProcessInfo.processInfo.environment["PROBE_MODE"] ?? "metal-tx-overlay"
+        let mode = ProcessInfo.processInfo.environment["PROBE_MODE"] ?? "pv-exact-nosuper"
         probeLog("didFinishLaunching mode=\(mode)")
         let win = UIWindow(frame: UIScreen.main.bounds)
         win.rootViewController = ProbeViewController(mode: mode)
@@ -512,8 +393,6 @@ def find_ring_path(x86sim_data: Path, phone: str) -> Path | None:
                     return p
     for cand in sorted(Path("/dev/shm").glob(f"*{phone}*simfb*.ring")):
         return cand
-    for cand in sorted(Path("/dev/shm").glob("x86sim*simfb*.ring")):
-        return cand
     return None
 
 
@@ -529,18 +408,15 @@ def read_ring_stats(ring_path: Path | None) -> dict:
         want_ns, held = struct.unpack_from("<2Q", raw, 48)
         st = struct.unpack_from("<10Q", raw, 192)
         return {
-            "magic": magic,
-            "ver": ver,
             "size": f"{w}x{h}",
             "seq": seq,
             "latest": latest,
             "held": held,
-            "st_submits": st[0],
-            "st_superseded": st[1],
-            "st_watchdog": st[2],
-            "st_copied": st[3],
-            "st_ready_at_submit": st[4],
-            "st_pid": st[9],
+            "submits": st[0],
+            "superseded": st[1],
+            "watchdog": st[2],
+            "copied": st[3],
+            "ready": st[4],
         }
     except Exception as exc:
         return {"error": str(exc)}
@@ -555,8 +431,6 @@ def analyze_png(path: Path, ref_rgb: bytes | None = None) -> tuple[dict, bytes |
         from PIL import Image
         im = Image.open(path).convert("RGB")
         rgb_bytes = im.tobytes()
-        n = im.width * im.height
-        # Sample every 16th pixel for fast mean RGB + diff %
         step = 16
         r_sum = g_sum = b_sum = cnt = diff_cnt = 0
         for off in range(0, len(rgb_bytes), 3 * step):
@@ -569,9 +443,8 @@ def analyze_png(path: Path, ref_rgb: bytes | None = None) -> tuple[dict, bytes |
                 if abs(r - ref_rgb[off]) + abs(g - ref_rgb[off + 1]) + abs(b - ref_rgb[off + 2]) > 15:
                     diff_cnt += 1
         info["mean_rgb"] = (round(r_sum / max(1, cnt), 1), round(g_sum / max(1, cnt), 1), round(b_sum / max(1, cnt), 1))
-        info["dim"] = f"{im.width}x{im.height}"
         if ref_rgb is not None:
-            info["diff_pct_vs_t0"] = round(100.0 * diff_cnt / max(1, cnt), 2)
+            info["diff_pct"] = round(100.0 * diff_cnt / max(1, cnt), 2)
     except Exception as exc:
         info["pil_note"] = str(exc)
     return info, rgb_bytes
@@ -603,7 +476,7 @@ def center_of(el: dict) -> tuple[int, int]:
     return int(round(x + w / 2.0)), int(round(y + h / 2.0))
 
 
-def capture_checkpoint(sim_base: list[str], ring_path: Path | None, out_png: Path, ref_rgb: bytes | None, tag: str) -> tuple[dict, bytes | None]:
+def capture(sim_base: list[str], ring_path: Path | None, out_png: Path, ref_rgb: bytes | None, tag: str) -> tuple[dict, bytes | None]:
     run(sim_base + ["io", "screenshot", str(out_png)], timeout=30)
     png_info, rgb = analyze_png(out_png, ref_rgb)
     ring_info = read_ring_stats(ring_path)
@@ -630,7 +503,6 @@ def run_mode(sim_base: list[str], ring_path: Path | None, bundle_id: str, mode: 
         ],
         timeout=60,
     )
-    # Wait for Login trigger in AX
     trigger = None
     for _ in range(30):
         snap = snapshot_ax(sim_base)
@@ -638,146 +510,98 @@ def run_mode(sim_base: list[str], ring_path: Path | None, bundle_id: str, mode: 
         if trigger:
             break
         time.sleep(0.5)
-    assert trigger is not None, f"[{mode}] trigger button never appeared in AX: {snap.get('elements', [])[:10]}"
-    time.sleep(0.5)
+    assert trigger is not None, f"[{mode}] trigger button never appeared in AX"
+    time.sleep(0.8)
 
-    # T0: pre-menu
-    t0, ref_rgb = capture_checkpoint(sim_base, ring_path, out_dir / f"{mode}-t0.png", None, "T0 pre-menu")
+    t0, ref_rgb = capture(sim_base, ring_path, out_dir / f"{mode}-t0.png", None, "T0 pre-menu")
 
-    # Tap Login trigger via IndigoHID (exact ui-test-actions command: `tap "x y" --after none`)
     tx, ty = center_of(trigger)
-    print(f"  Tapping Login trigger at ({tx}, {ty}) via `tap \"{tx} {ty}\" --after none`", flush=True)
+    print(f"  Tapping Login at ({tx}, {ty})", flush=True)
     run(sim_base + ["tap", f"{tx} {ty}", "--after", "none"], timeout=30)
 
-    # Wait for "Note" menu item in AX
     note_el = None
-    snap_open: dict = {}
     for _ in range(25):
         snap_open = snapshot_ax(sim_base)
         note_el = find_element(snap_open, label="Note")
         if note_el:
             break
-        time.sleep(0.25)
-    windows_open = sorted({str(e.get("window") or "") for e in (snap_open.get("elements") or [])})
-    print(f"  AX while open: count={len(snap_open.get('elements') or [])} note_found={note_el is not None} windows={windows_open}", flush=True)
-    if note_el:
-        print(f"  Note AX node: {note_el}", flush=True)
-    time.sleep(0.5)
+        time.sleep(0.2)
+    print(f"  AX while open: note_found={note_el is not None}", flush=True)
 
-    # T1: UIMenu open
-    t1, _ = capture_checkpoint(sim_base, ring_path, out_dir / f"{mode}-t1-open.png", ref_rgb, "T1 menu-open")
+    time.sleep(0.25)
+    t1a, _ = capture(sim_base, ring_path, out_dir / f"{mode}-t1a.png", ref_rgb, "T1a open +0.25s")
+    time.sleep(1.25)
+    t1b, _ = capture(sim_base, ring_path, out_dir / f"{mode}-t1b.png", ref_rgb, "T1b open +1.5s")
+    time.sleep(2.5)
+    t1c, _ = capture(sim_base, ring_path, out_dir / f"{mode}-t1c.png", ref_rgb, "T1c open +4.0s")
 
-    t2a = t2b = t3 = None
+    t2a = t2b = t2c = t2d = t3 = None
     note_ax_ok = False
     if note_el:
         nx, ny = center_of(note_el)
-        print(f"  Tapping Note item at ({nx}, {ny}) via `tap \"{nx} {ny}\" --after none`", flush=True)
+        print(f"  Tapping Note at ({nx}, {ny})", flush=True)
         run(sim_base + ["tap", f"{nx} {ny}", "--after", "none"], timeout=30)
         for _ in range(25):
             snap_after = snapshot_ax(sim_base)
-            if find_element(snap_after, ident="state_note") or find_element(snap_after, label="STATE_NOTE"):
+            if find_element(snap_after, ident="workspace_type_note"):
                 note_ax_ok = True
                 break
             time.sleep(0.2)
-        print(f"  AX after Note tap: state_note={note_ax_ok}", flush=True)
-        time.sleep(0.5)
-        t2a, _ = capture_checkpoint(sim_base, ring_path, out_dir / f"{mode}-t2a-post.png", ref_rgb, "T2a post-dismiss +0.5s")
-        time.sleep(2.0)
-        t2b, _ = capture_checkpoint(sim_base, ring_path, out_dir / f"{mode}-t2b-post.png", ref_rgb, "T2b post-dismiss +2.5s")
+        print(f"  AX after Note tap: workspace_type_note={note_ax_ok}", flush=True)
+        time.sleep(0.35)
+        t2a, _ = capture(sim_base, ring_path, out_dir / f"{mode}-t2a.png", ref_rgb, "T2a post +0.35s")
+        time.sleep(1.65)
+        t2b, _ = capture(sim_base, ring_path, out_dir / f"{mode}-t2b.png", ref_rgb, "T2b post +2.0s")
+        time.sleep(3.0)
+        t2c, _ = capture(sim_base, ring_path, out_dir / f"{mode}-t2c.png", ref_rgb, "T2c post +5.0s")
+        time.sleep(3.0)
+        t2d, _ = capture(sim_base, ring_path, out_dir / f"{mode}-t2d.png", ref_rgb, "T2d post +8.0s")
 
-        # T3: neutral tap in corner to see if input unstalls rendering
-        print("  Sending neutral tap at (20, 200) to check input-unstall behavior", flush=True)
+        print("  Sending neutral tap at (20, 200)", flush=True)
         run(sim_base + ["tap", "20 200", "--after", "none"], timeout=30)
         time.sleep(0.6)
-        t3, _ = capture_checkpoint(sim_base, ring_path, out_dir / f"{mode}-t3-after-tap.png", ref_rgb, "T3 post-neutral-tap")
+        t3, _ = capture(sim_base, ring_path, out_dir / f"{mode}-t3.png", ref_rgb, "T3 after-tap")
 
     if app_log_host.is_file():
         print(f"  --- App stdout ({mode}) ---", flush=True)
-        print(app_log_host.read_text(encoding="utf-8", errors="replace")[-16000:], flush=True)
+        print(app_log_host.read_text(encoding="utf-8", errors="replace")[-4000:], flush=True)
 
     run(sim_base + ["terminate", bundle_id], timeout=30, check=False)
 
-    menu_visible = t1["png"]["sha256"] != t0["png"]["sha256"] and t1["png"].get("diff_pct_vs_t0", 0) > 0.2
-    post_updated = (
-        t2b is not None
-        and t2b["png"]["sha256"] != t0["png"]["sha256"]
-        and t2b["png"].get("diff_pct_vs_t0", 0) > 5.0
-    )
-    unstalled_on_tap = (
-        t3 is not None
-        and t2b is not None
-        and t3["png"]["sha256"] != t2b["png"]["sha256"]
-        and t3["png"].get("diff_pct_vs_t0", 0) > 5.0
-    )
-    summary = {
+    brief = {
         "mode": mode,
-        "note_found_in_ax": note_el is not None,
-        "note_ax_transitioned": note_ax_ok,
-        "menu_visible_in_simfb": menu_visible,
-        "post_dismiss_updated_without_extra_tap": post_updated,
-        "unstalled_after_extra_tap": unstalled_on_tap,
-        "t0": t0,
-        "t1": t1,
-        "t2a": t2a,
-        "t2b": t2b,
-        "t3": t3,
+        "t1a_diff": t1a["png"].get("diff_pct", 0),
+        "t1b_diff": t1b["png"].get("diff_pct", 0),
+        "t1c_diff": t1c["png"].get("diff_pct", 0),
+        "t2a_diff": t2a["png"].get("diff_pct", 0) if t2a else None,
+        "t2b_diff": t2b["png"].get("diff_pct", 0) if t2b else None,
+        "t2c_diff": t2c["png"].get("diff_pct", 0) if t2c else None,
+        "t2d_diff": t2d["png"].get("diff_pct", 0) if t2d else None,
+        "t3_diff": t3["png"].get("diff_pct", 0) if t3 else None,
     }
-    brief = {k: summary[k] for k in ["mode", "note_found_in_ax", "note_ax_transitioned", "menu_visible_in_simfb", "post_dismiss_updated_without_extra_tap", "unstalled_after_extra_tap"]}
-    print(f"  RESULT [{mode}]: {json.dumps(brief)}", flush=True)
-    return summary
+    print(f"  SUMMARY [{mode}]: {json.dumps(brief)}", flush=True)
+    return brief
 
 
-def dump_sim_logs(sim_base: list[str], x86sim_data: Path, x86sim_cache: Path, phone: str, label: str) -> None:
-    print(f"\n================ SIM DIAGNOSTICS ({label}) ================", flush=True)
-    ps_res = run(sim_base + ["ps"], timeout=30, check=False)
-    if ps_res.stdout.strip():
-        print("--- x86sim ps ---", flush=True)
-        print(ps_res.stdout.strip(), flush=True)
-    logs_res = run(sim_base + ["logs"], timeout=30, check=False)
-    if logs_res.stdout.strip():
-        print("--- x86sim logs (tail 100) ---", flush=True)
-        print("\n".join(logs_res.stdout.splitlines()[-100:]), flush=True)
+def dump_sim_logs(x86sim_data: Path, phone: str) -> None:
+    print("\n================ SIM DIAGNOSTICS ================", flush=True)
     dev_dir = x86sim_data / "var" / f"device-a64-{phone}"
     log_dir = dev_dir / "data" / "var" / "log"
     run_dir = x86sim_data / "var" / f"run-a64-{phone}"
     for name, path in [
         ("backboardd", log_dir / "com.apple.backboardd.log"),
-        ("SpringBoard", log_dir / "com.apple.SpringBoard.log"),
-        ("metalhostd", log_dir / "com.x86sim.metalhostd.log"),
         ("iosurfaced", log_dir / "com.x86sim.iosurfaced.log"),
-        ("indigohid", log_dir / "com.x86sim.indigohid.log"),
-        ("openurl", log_dir / "x86sim-openurl.log"),
     ]:
         if path.is_file():
             txt = path.read_text(encoding="utf-8", errors="replace")
             if txt.strip():
-                print(f"--- {name} ({path.name}, tail 50) ---", flush=True)
-                print("\n".join(txt.splitlines()[-50:]), flush=True)
-    for d in [run_dir, x86sim_cache, x86sim_data / "var", Path("/tmp")]:
-        if not d.is_dir():
-            continue
-        for p in sorted(d.glob("*mtlvk*")):
-            if p.is_file() and p.stat().st_size > 0:
-                print(f"--- {p} (tail 80) ---", flush=True)
-                print("\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]), flush=True)
-    failed_dir = x86sim_data / "var" / "metal" / "failed"
-    if failed_dir.is_dir():
-        files = sorted(failed_dir.iterdir())
-        print(f"--- var/metal/failed ({len(files)} files) ---", flush=True)
-        for fp in files[:20]:
-            print(f"  {fp.name} ({fp.stat().st_size} bytes)", flush=True)
-            if fp.suffix in (".txt", ".log", ".err") and fp.stat().st_size < 16384:
-                print(fp.read_text(encoding="utf-8", errors="replace")[:2000], flush=True)
-
-
-def restart_phone_with_env(x86sim: str, phone: str, extra_env: dict[str, str], label: str) -> None:
-    print(f"\n>>> Restarting {phone} for A/B [{label}]: {extra_env}", flush=True)
-    run([x86sim, "--phone", phone, "stop"], timeout=60, check=False)
-    time.sleep(2.0)
-    env = os.environ.copy()
-    env.update(extra_env)
-    run([x86sim, "start", phone, "--wait", "120"], env=env, timeout=240)
-    run([x86sim, "--phone", phone, "wait", "home", "600"], env=env, timeout=620)
+                print(f"--- {name} (tail 40) ---", flush=True)
+                print("\n".join(txt.splitlines()[-40:]), flush=True)
+    mtlvk_log = run_dir / "mtlvk.log"
+    if mtlvk_log.is_file():
+        lines = [l for l in mtlvk_log.read_text(encoding="utf-8", errors="replace").splitlines() if "TEX_BIND_SURFACE" not in l and "quad_fast" not in l]
+        print(f"--- mtlvk.log (filtered, {len(lines)} lines, tail 120) ---", flush=True)
+        print("\n".join(lines[-120:]), flush=True)
 
 
 def build_probe_app(xtool: str, work: Path) -> Path:
@@ -801,7 +625,7 @@ host:
         encoding="utf-8",
     )
     res = run([xtool, "dev", "build", "--triple", "arm64-apple-ios-simulator"], cwd=app_dir, timeout=300)
-    print(res.stdout[-1500:], flush=True)
+    print(res.stdout[-1000:], flush=True)
     app_path = app_dir / "xtool" / "UIMenuProbe.app"
     assert app_path.is_dir(), f"Missing built app at {app_path}"
     return app_path
@@ -813,13 +637,24 @@ def main() -> int:
     ap.add_argument("--x86sim", required=True)
     ap.add_argument("--phone", required=True)
     ap.add_argument("--assert-pass", action="store_true")
-    ap.add_argument("--ab-sweep", action="store_true", help="Run A/B env toggles if any mode reproduces Issue #94")
+    ap.add_argument("--ab-sweep", action="store_true")
     args = ap.parse_args()
 
     x86sim_data = Path(os.environ.get("X86SIM_DATA", "/mnt/darwinkit/x86sim/data"))
-    x86sim_cache = Path(os.environ.get("X86SIM_CACHE", "/mnt/darwinkit/x86sim/cache"))
     sim_base = [args.x86sim, "--phone", args.phone]
     bundle_id = "com.darwinkit.probe.uimenu94"
+
+    # Inspect fidelity & Accessibility plist right after first boot!
+    dev_dir = x86sim_data / "var" / f"device-a64-{args.phone}"
+    print("== Initial device UI & Accessibility state ==", flush=True)
+    print("fidelity file:", (dev_dir / "fidelity").read_text(errors="replace").strip() if (dev_dir / "fidelity").is_file() else "<missing>", flush=True)
+    ax_plist = dev_dir / "data" / "Library" / "Preferences" / "com.apple.Accessibility.plist"
+    if ax_plist.is_file():
+        print("com.apple.Accessibility.plist:", plistlib.loads(ax_plist.read_bytes()), flush=True)
+    else:
+        print("com.apple.Accessibility.plist: <missing>", flush=True)
+    ui_res = run(sim_base + ["ui"], timeout=30, check=False)
+    print("x86sim ui:\n" + ui_res.stdout.strip(), flush=True)
 
     with tempfile.TemporaryDirectory(prefix="issue94-uimenu.") as tmp_str:
         tmp = Path(tmp_str)
@@ -832,68 +667,25 @@ def main() -> int:
         print(f"Ring path: {ring_path}", flush=True)
 
         results = []
-        for mode in ["metal-tx-overlay", "metal-displaylink-overlay", "metal-notx-overlay", "metal-direct-tap", "uikit-only"]:
+        for mode in ["pv-exact-nosuper", "pv-with-super", "pv-keep-frame", "metal-direct-tap"]:
             results.append(run_mode(sim_base, ring_path, bundle_id, mode, out_dir, x86sim_data, args.phone))
 
-        dump_sim_logs(sim_base, x86sim_data, x86sim_cache, args.phone, "baseline X86SIM_METAL=all")
+        print("\n== Applying reduce_transparency & reduce_motion LIVE via x86sim ui ==", flush=True)
+        run(sim_base + ["ui", "reduce_transparency", "enabled"], timeout=30, check=False)
+        run(sim_base + ["ui", "reduce_motion", "enabled"], timeout=30, check=False)
+        print("x86sim ui after live set:\n" + run(sim_base + ["ui"], timeout=30, check=False).stdout.strip(), flush=True)
+        results.append(run_mode(sim_base, ring_path, bundle_id, "pv-live-reduced", out_dir, x86sim_data, args.phone))
 
-        repro_modes = [
-            r["mode"] for r in results
-            if not r["menu_visible_in_simfb"] or not r["post_dismiss_updated_without_extra_tap"]
-        ]
-        print(f"\n=== BASELINE SUMMARY: repro_modes={repro_modes} ===", flush=True)
-
-        if args.ab_sweep and repro_modes:
-            target_mode = repro_modes[0]
-            # First test fidelity=high (ReduceTransparency=0, ReduceMotion=0) with live Metal
-            print("\n>>> A/B [fidelity-high]: switching fidelity to high & restarting", flush=True)
-            run([args.x86sim, "--phone", args.phone, "stop"], timeout=60, check=False)
-            time.sleep(2.0)
-            run([args.x86sim, "fidelity", args.phone, "high"], timeout=60)
-            restart_phone_with_env(args.x86sim, args.phone, {"X86SIM_JOBLOG": "1"}, "fidelity-high")
-            ring_path = find_ring_path(x86sim_data, args.phone)
-            ab_out = tmp / "shots-fidelity-high"
-            ab_out.mkdir(parents=True, exist_ok=True)
-            run_mode(sim_base, ring_path, bundle_id, target_mode, ab_out, x86sim_data, args.phone)
-            dump_sim_logs(sim_base, x86sim_data, x86sim_cache, args.phone, "fidelity-high")
-            # Restore fidelity=fast for remaining A/B tests
-            run([args.x86sim, "--phone", args.phone, "stop"], timeout=60, check=False)
-            time.sleep(2.0)
-            run([args.x86sim, "fidelity", args.phone, "fast"], timeout=60)
-
-            ab_configs = [
-                (
-                    "mtlvk-fastpaths-off",
-                    {
-                        "MTLVK_QUAD_BLIT_BYPASS": "0",
-                        "MTLVK_CPU_PREMUL_BLIT": "0",
-                        "MTLVK_ELIDE_UNCHANGED_SUBPASS": "0",
-                        "MTLVK_COALESCE_LOAD_PASSES": "0",
-                        "MTLVK_SCOPED_RENDER_AREA": "0",
-                        "MTLVK_ELIDE_EMPTY_PASSES": "0",
-                        "MTLVK_HANG_SUMMARY": "1",
-                        "X86SIM_JOBLOG": "1",
-                    },
-                ),
-                (
-                    "software-backboardd-metal-app",
-                    {
-                        "X86SIM_METAL": "UIMenuProbe",
-                        "X86SIM_JOBLOG": "1",
-                    },
-                ),
-            ]
-            for label, extra_env in ab_configs:
-                restart_phone_with_env(args.x86sim, args.phone, extra_env, label)
-                ring_path = find_ring_path(x86sim_data, args.phone)
-                ab_out = tmp / f"shots-{label}"
-                ab_out.mkdir(parents=True, exist_ok=True)
-                run_mode(sim_base, ring_path, bundle_id, target_mode, ab_out, x86sim_data, args.phone)
-                dump_sim_logs(sim_base, x86sim_data, x86sim_cache, args.phone, label)
+        dump_sim_logs(x86sim_data, args.phone)
+        print("\n=== ALL MODE SUMMARIES ===", flush=True)
+        for r in results:
+            print(" ", json.dumps(r), flush=True)
 
         if args.assert_pass:
-            assert not repro_modes, f"Issue #94 regression failed in modes: {repro_modes}"
-            print("ISSUE #94 UIMENU + CAMETALLAYER REGRESSION PASSED 100%!", flush=True)
+            for r in results:
+                assert r["t1b_diff"] > 0.5, f"UIMenu invisible in {r['mode']}: {r}"
+                assert (r["t2b_diff"] or 0) > 5.0, f"CAMetalLayer stalled after dismiss in {r['mode']}: {r}"
+            print("ISSUE #94 REGRESSION PASSED 100%!", flush=True)
     return 0
 
 

@@ -207,6 +207,8 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Boot x86sim iOS Simulator (fast)
+        env:
+          MTLVK_HANG_SUMMARY: ${{ inputs.probe_issue94 && '1' || '' }}
         run: |
           set -euo pipefail
           x86sim device create --model 'iPhone 17 Pro' --ios "$QUALIFICATION_IOS_BUILD" e2e-phone
