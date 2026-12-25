@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -483,6 +484,7 @@ def main() -> int:
 
     expect_v1111_engine = _engine_supports_min(args.engine_source, (1, 1, 11))
     expect_v1113_engine = _engine_supports_min(args.engine_source, (1, 1, 13))
+    expect_v1114_engine = _engine_supports_min(args.engine_source, (1, 1, 14))
 
     sdkroot = Path(args.sdkroot).resolve()
     clang_res = Path(args.clang_res).resolve()
@@ -1356,6 +1358,88 @@ int main(void) {
                     f"[#84 readback] expected 'large', got rc={read_res.returncode} stdout={read_res.stdout!r} stderr={read_res.stderr!r}"
                 )
                 print("Issue #84 verified cleanly on live booted x86sim (10 matrix toggles + increment/decrement + readback = 100% PASS)!", flush=True)
+
+            if expect_v1114_engine:
+                print("== 9b. Verifying Issue #89 (accessibility-extra-large -> terminate -> relaunch -> screenshot -> immediate large x3)", flush=True)
+                pref_bid = "com.apple.Preferences"
+                pref_init = subprocess.run(
+                    sim_base + ["launch", pref_bid],
+                    text=True,
+                    capture_output=True,
+                    timeout=60,
+                )
+                assert pref_init.returncode == 0, (
+                    f"[#89 init launch] failed (rc={pref_init.returncode}):\n"
+                    f"stdout={pref_init.stdout}\nstderr={pref_init.stderr}"
+                )
+                try:
+                    for cycle in range(1, 4):
+                        ax_res = subprocess.run(
+                            sim_base + ["ui", "content_size", "accessibility-extra-large"],
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        assert ax_res.returncode == 0 and "content_size: accessibility-extra-large" in ax_res.stdout, (
+                            f"[#89 cycle {cycle} ax-xl] failed (rc={ax_res.returncode}):\nstdout={ax_res.stdout}\nstderr={ax_res.stderr}"
+                        )
+                        term_res = subprocess.run(
+                            sim_base + ["terminate", pref_bid],
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        assert term_res.returncode in (0, 3), (
+                            f"[#89 cycle {cycle} terminate] failed (rc={term_res.returncode}):\nstdout={term_res.stdout}\nstderr={term_res.stderr}"
+                        )
+                        rel_launch = subprocess.run(
+                            sim_base + ["launch", pref_bid],
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        assert rel_launch.returncode == 0, (
+                            f"[#89 cycle {cycle} relaunch] failed (rc={rel_launch.returncode}):\nstdout={rel_launch.stdout}\nstderr={rel_launch.stderr}"
+                        )
+                        shot_path = tmp / f"issue89-cycle-{cycle}.png"
+                        shot_res = subprocess.run(
+                            sim_base + ["io", "screenshot", str(shot_path)],
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        assert shot_res.returncode == 0 and shot_path.is_file() and shot_path.stat().st_size > 0, (
+                            f"[#89 cycle {cycle} screenshot] failed (rc={shot_res.returncode}):\n"
+                            f"stdout={shot_res.stdout}\nstderr={shot_res.stderr}"
+                        )
+                        t_restore = time.monotonic()
+                        restore_res = subprocess.run(
+                            sim_base + ["ui", "content_size", "large"],
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        restore_dt = time.monotonic() - t_restore
+                        assert restore_res.returncode == 0 and "content_size: large" in restore_res.stdout, (
+                            f"[#89 cycle {cycle} restore large] failed after {restore_dt:.1f}s (rc={restore_res.returncode}):\n"
+                            f"stdout={restore_res.stdout}\nstderr={restore_res.stderr}"
+                        )
+                        rb_res = subprocess.run(
+                            sim_base + ["ui", "content_size"],
+                            text=True,
+                            capture_output=True,
+                            timeout=30,
+                        )
+                        assert rb_res.returncode == 0 and rb_res.stdout.strip() == "large", (
+                            f"[#89 cycle {cycle} readback] expected 'large', got rc={rb_res.returncode} stdout={rb_res.stdout!r} stderr={rb_res.stderr!r}"
+                        )
+                        print(f"[#89 cycle {cycle}/3] ax-xl -> terminate -> launch -> screenshot -> large OK ({restore_dt:.2f}s)", flush=True)
+                finally:
+                    try:
+                        subprocess.run(sim_base + ["terminate", pref_bid], text=True, capture_output=True, timeout=30)
+                    except Exception:
+                        pass
+                print("Issue #89 verified cleanly on live booted x86sim (3/3 relaunch + screenshot + large restore cycles = 100% PASS)!", flush=True)
 
     print("MULTI-SDK E2E QUALIFICATION PASSED 100%", flush=True)
     return 0

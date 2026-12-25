@@ -883,6 +883,16 @@ pub fn angels_dir(runtime: &Path, dev: &Path) -> PathBuf {
 /// [`angels_dir`]'s name before the device folder
 pub const ANGELS_PREFIX: &str = ".x86sim-";
 
+fn ours_keep_alive(label: &str, env: &Env) -> (bool, u32) {
+    // com.x86sim.openurl is the device's host-control daemon (ui, launch, terminate, install, spawn): always keep it
+    // alive with a 1s respawn throttle so a transient crash/exit never strands callers on a dead queue (issue #89).
+    if label == "com.x86sim.openurl" {
+        return (true, 1);
+    }
+    // X86SIM_KEEPALIVE=1: respawn every 10 s (to attach debuggers)
+    (env.is("X86SIM_KEEPALIVE", "1"), 10)
+}
+
 /// Makes or refreshes `dev` with these jobs; returns its UDID. `dev` must be a device already (crate::sim::is_device:
 /// device create, clone, the pool and saved restore make the folder): a boot of a missing one made a skeleton device.
 pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
@@ -915,16 +925,18 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     for job in jobs {
         match Job::parse(job) {
             Job::Runtime(label) => runtime_job(&c, &mut flags, label, &angels, &udid, &ring)?,
-            Job::Ours { label, program, args, mach, env: envs, load } => LaunchJob {
-                run_at_load: Some(load || mach.is_empty()),
-                // X86SIM_KEEPALIVE=1: respawn every 10 s (to attach debuggers)
-                keep_alive: Some(env.is("X86SIM_KEEPALIVE", "1")),
-                throttle_interval: Some(10),
-                mach_services: services(mach),
-                environment_variables: envs.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
-                ..c.job(label, std::iter::once(c.program(&std::path::absolute(program)?)).chain(args.iter().map(|a| a.to_string())).collect())
+            Job::Ours { label, program, args, mach, env: envs, load } => {
+                let (keep, throttle) = ours_keep_alive(label, env);
+                LaunchJob {
+                    run_at_load: Some(load || mach.is_empty()),
+                    keep_alive: Some(keep),
+                    throttle_interval: Some(throttle),
+                    mach_services: services(mach),
+                    environment_variables: envs.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+                    ..c.job(label, std::iter::once(c.program(&std::path::absolute(program)?)).chain(args.iter().map(|a| a.to_string())).collect())
+                }
+                .write(&daemons)?
             }
-            .write(&daemons)?,
         }
     }
 
@@ -1574,5 +1586,15 @@ mod tests {
             assert!(!EAGER.contains(&job), "{job} appears in both EAGER and QUIET_LAUNCH_EVENTS");
             assert!(seen.insert(job), "duplicate job {job} in QUIET_LAUNCH_EVENTS");
         }
+    }
+
+    #[test]
+    fn openurl_job_always_has_keep_alive_and_fast_throttle() {
+        let def = Env::default();
+        assert_eq!(ours_keep_alive("com.x86sim.openurl", &def), (true, 1));
+        assert_eq!(ours_keep_alive("com.x86sim.indigohid", &def), (false, 10));
+        let dbg = Env::default().set("X86SIM_KEEPALIVE", "1");
+        assert_eq!(ours_keep_alive("com.x86sim.openurl", &dbg), (true, 1));
+        assert_eq!(ours_keep_alive("com.x86sim.indigohid", &dbg), (true, 10));
     }
 }

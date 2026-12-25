@@ -16,8 +16,37 @@ pub fn log(data: &Path) -> PathBuf {
     data.join("var/log/x86sim-openurl.log")
 }
 
-/// Puts `line` (no newline) in the device's queue: waits up to 10 s for an earlier one to be taken
-fn put(data: &Path, staging_tag: &str, line: &str) -> std::io::Result<()> {
+/// Summarizes the currently queued command verb (e.g. `req:ui`, `install`, `app`) without exposing payload contents.
+pub(crate) fn queue_summary(data: &Path) -> Option<String> {
+    let q = queue(data);
+    let age = std::fs::metadata(&q)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok())
+        .map(|d| format!("{:.1}s", d.as_secs_f64()))
+        .unwrap_or_else(|| "?".to_string());
+    let text = std::fs::read_to_string(&q).ok()?;
+    let line = text.lines().next().unwrap_or("").trim();
+    let verb = if let Some(rest) = line.strip_prefix("req ") {
+        let cmd = rest
+            .split_once(' ')
+            .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok())
+            .and_then(|v| v["cmd"].as_str().map(String::from))
+            .unwrap_or_else(|| "?".to_string());
+        format!("req:{cmd}")
+    } else {
+        let first = line.split_whitespace().next().unwrap_or("empty");
+        if first.contains("://") {
+            "openurl".to_string()
+        } else {
+            first.to_string()
+        }
+    };
+    Some(format!("{verb} age={age}"))
+}
+
+/// Puts `line` (no newline) in the device's queue: waits up to `wait` for an earlier one to be taken.
+fn put_within(data: &Path, staging_tag: &str, line: &str, wait: Duration) -> std::io::Result<()> {
     let q = queue(data);
     let staging = PathBuf::from(format!("{}.new.{staging_tag}", q.display()));
     std::fs::write(&staging, format!("{line}\n"))?;
@@ -28,10 +57,14 @@ fn put(data: &Path, staging_tag: &str, line: &str) -> std::io::Result<()> {
             return Err(e);
         }
     };
+    let deadline = Instant::now() + wait;
     let mut drained = false;
-    for _ in 0..1000 {
+    loop {
         if !q.exists() {
             drained = true;
+            break;
+        }
+        if Instant::now() >= deadline {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -39,8 +72,17 @@ fn put(data: &Path, staging_tag: &str, line: &str) -> std::io::Result<()> {
     let r = if drained {
         std::fs::rename(&staging, &q)
     } else {
+        let detail = queue_summary(data).map(|s| format!(" ({s})")).unwrap_or_default();
         let _ = std::fs::remove_file(&staging);
-        Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "openurl queue remained busy for 10s"))
+        let wait_str = if wait.as_secs() >= 1 && wait.subsec_millis() == 0 {
+            format!("{}s", wait.as_secs())
+        } else {
+            format!("{:.1}s", wait.as_secs_f64())
+        };
+        Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("openurl queue remained busy for {wait_str}{detail}"),
+        ))
     };
     if r.is_err() {
         let _ = std::fs::remove_file(&staging);
@@ -48,12 +90,26 @@ fn put(data: &Path, staging_tag: &str, line: &str) -> std::io::Result<()> {
     r
 }
 
+/// Removes `<data>/tmp/x86sim-openurl` under the queue lock only if it still holds our unconsumed request prefix,
+/// preventing a timed-out caller from stranding its orphaned queue entry and blocking subsequent retries (issue #89).
+fn remove_if_owned(data: &Path, expected_prefix: &str) {
+    let q = queue(data);
+    let Ok(_lock) = crate::devlife::flock_exclusive(&PathBuf::from(format!("{}.lock", q.display()))) else {
+        return;
+    };
+    if let Ok(contents) = std::fs::read_to_string(&q) {
+        if contents.starts_with(expected_prefix) {
+            let _ = std::fs::remove_file(&q);
+        }
+    }
+}
+
 /// Opens a URL as `simctl openurl` does ("app <bundle id>": an app, also one the home screen doesn't show)
 pub fn enqueue(data: &Path, line: &str) -> std::io::Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    put(data, &format!("{}.{seq}", std::process::id()), line)
+    put_within(data, &format!("{}.{seq}", std::process::id()), line, Duration::from_secs(15))
 }
 
 /// One request (`cmd` plus the fields of `kw`, an object) and its answer; None when none came in `timeout`.
@@ -64,9 +120,14 @@ pub fn request(data: &Path, cmd: &str, kw: &Value, timeout: Duration) -> std::io
     let rid = crate::share::random_token()[..12].to_string();
     let log = log(data);
     let mut start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
-    put(data, &format!("{}.{rid}", std::process::id()), &format!("req {rid} {}", Value::Object(req)))?;
+    let prefix = format!("req {rid} ");
+    let t0 = Instant::now();
+    // Cap queue wait to half the caller's deadline (at most 15 s) so total request time stays bounded by `timeout`
+    // and at least half the budget remains for the daemon reply once enqueued.
+    let wait_queue = (timeout / 2).min(Duration::from_secs(15)).max(Duration::from_millis(50));
+    put_within(data, &format!("{}.{rid}", std::process::id()), &format!("{prefix}{}", Value::Object(req)), wait_queue)?;
     let key = format!("result {rid} ");
-    let end = Instant::now() + timeout;
+    let end = t0 + timeout;
     let mut d = 0.002f64;
     while Instant::now() < end {
         std::thread::sleep(Duration::from_secs_f64(d));
@@ -89,6 +150,7 @@ pub fn request(data: &Path, cmd: &str, kw: &Value, timeout: Duration) -> std::io
             start += (last_nl + 1) as u64;
         }
     }
+    remove_if_owned(data, &prefix);
     Ok(None)
 }
 
@@ -171,6 +233,53 @@ mod tests {
             seen,
             vec!["app com.example.a0", "app com.example.a1", "app com.example.a2", "app com.example.a3"]
         );
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn request_cleans_up_unconsumed_queue_file_on_timeout() {
+        let t = std::env::temp_dir().join(format!("x86sim-openurl-cleanup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("tmp")).unwrap();
+        std::fs::create_dir_all(t.join("var/log")).unwrap();
+        assert!(request(&t, "ui", &serde_json::json!({"what": "content_size", "value": "large"}), Duration::from_millis(80)).unwrap().is_none());
+        assert!(!queue(&t).exists(), "timed-out unconsumed request must be removed from queue");
+        // Next enqueue must succeed immediately without hitting queue busy.
+        enqueue(&t, "app com.example.next").unwrap();
+        assert_eq!(std::fs::read_to_string(queue(&t)).unwrap().trim(), "app com.example.next");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn remove_if_owned_preserves_other_callers_queue_entry() {
+        let t = std::env::temp_dir().join(format!("x86sim-openurl-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("tmp")).unwrap();
+        std::fs::write(queue(&t), "req other123456 {\"cmd\":\"launch\"}\n").unwrap();
+        remove_if_owned(&t, "req mine12345678 ");
+        assert!(queue(&t).exists(), "remove_if_owned must not delete another caller's request");
+        remove_if_owned(&t, "req other123456 ");
+        assert!(!queue(&t).exists(), "remove_if_owned must delete matching owner request");
+        let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn put_within_timeout_reports_queue_verb_without_leaking_payload() {
+        let t = std::env::temp_dir().join(format!("x86sim-openurl-diag-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("tmp")).unwrap();
+        std::fs::write(queue(&t), "req abcdef012345 {\"cmd\":\"pasteboard\",\"string\":\"top-secret-token\"}\n").unwrap();
+        let err = put_within(&t, "t1", "req 999999999999 {\"cmd\":\"ui\"}", Duration::from_millis(30)).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("openurl queue remained busy"), "{msg}");
+        assert!(msg.contains("req:pasteboard"), "{msg}");
+        assert!(!msg.contains("top-secret-token"), "must not leak payload into error: {msg}");
+        // Bare URL entries must also be redacted so credentials/query tokens never leak.
+        std::fs::write(queue(&t), "https://user:secret@example.com/callback?token=xyz\n").unwrap();
+        let err2 = put_within(&t, "t2", "req 888888888888 {\"cmd\":\"ui\"}", Duration::from_millis(30)).unwrap_err();
+        let msg2 = err2.to_string();
+        assert!(msg2.contains("openurl"), "{msg2}");
+        assert!(!msg2.contains("secret") && !msg2.contains("xyz"), "must not leak URL into error: {msg2}");
         let _ = std::fs::remove_dir_all(&t);
     }
 }

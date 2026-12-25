@@ -94,7 +94,7 @@ const PASSKIT_ENTITLEMENTS: &[&str] = &[
 #[rustfmt::skip]
 const INTERACTIVE_CRITICAL: &[&str] = &[
     "backboardd", "SpringBoard", "InputUI", "kbd", "iosurfaced", "metalhostd",
-    "indigohid", "openurl", "assetsd", "diagnosticd", "MTLCompilerService", "PosterBoard", "runningboardd",
+    "indigohid", "openurl", "CoreSimulatorBridge", "assetsd", "diagnosticd", "MTLCompilerService", "PosterBoard", "runningboardd",
 ];
 /// system apps and UI angels: never reclaimed, never "the app in front" (Platforms 1/2, RAM 14: visionOS shell apps,
 /// watch / TV home, the iPad widget renderer)
@@ -2035,6 +2035,7 @@ mod tests {
     assert!(is_extraction_helper("nanotimekitcomp"));
     assert!(is_background_cpu("nanotimekitcomp"));
         assert!(!is_soft_background_cpu("/usr/libexec/runningboardd"));
+        assert!(!is_soft_background_cpu("/usr/libexec/CoreSimulatorBridge"));
         assert!(!is_soft_background_cpu("/var/containers/Bundle/Application/X/Qualification.app/Qualification"));
         assert!(is_soft_background_cpu("/usr/libexec/logd"));
         assert!(is_soft_background_cpu("/usr/libexec/cfprefsd"));

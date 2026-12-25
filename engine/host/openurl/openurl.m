@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <objc/runtime.h>
 #include <xpc/xpc.h>
@@ -53,8 +54,22 @@ static void openViaLS(NSURL* url, NSString* u) {
 //   kill       {pid, signal}: signal a process in the device (default SIGKILL)
 static NSString* home_;
 
+static NSString* exceptionDesc(id ex) {
+	if ([ex isKindOfClass:NSException.class]) {
+		NSException* e = (NSException*)ex;
+		return [NSString stringWithFormat:@"%@: %@", e.name ?: @"NSException", e.reason ?: @""];
+	}
+	return [ex description] ?: @"unknown exception";
+}
+
 static void answer(NSString* rid, NSDictionary* r) {
-	NSData* j = [NSJSONSerialization dataWithJSONObject:r options:0 error:nil];
+	NSData* j = nil;
+	@try {
+		j = [NSJSONSerialization dataWithJSONObject:r options:0 error:nil];
+	} @catch (id ex) {
+		NSDictionary* fb = @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"openurl JSON encode exception: %@", exceptionDesc(ex)] };
+		j = [NSJSONSerialization dataWithJSONObject:fb options:0 error:nil];
+	}
 	fprintf(logf_, "result %s %s\n", rid.UTF8String, j ? (const char*)[[NSString alloc] initWithData:j encoding:NSUTF8StringEncoding].UTF8String : "{}");
 	fflush(logf_);
 }
@@ -364,27 +379,31 @@ static void request(NSString* rest) {
 	NSDictionary* q = [NSJSONSerialization JSONObjectWithData:j options:0 error:nil];
 	if (![q isKindOfClass:NSDictionary.class]) { answer(rid, @{ @"ok": @NO, @"error": @"bad request" }); return; }
 	NSString* c = q[@"cmd"];
-	NSDictionary* r;
-	if ([c isEqual:@"launch"]) r = bridgeLaunch(q);
-	else if ([c isEqual:@"terminate"]) r = bridgeTerminate(q[@"bundle"]);
-	else if ([c isEqual:@"container"]) r = bridgeContainer(q[@"bundle"]);
-	else if ([c isEqual:@"listapps"]) r = bridgeListApps();
-	else if ([c isEqual:@"push"]) r = bridgePush(q[@"bundle"], q[@"payload"]);
-	else if ([c isEqual:@"location"]) r = location(q);
-	else if ([c isEqual:@"privacy"]) r = privacy(q);
-	else if ([c isEqual:@"xpcping"]) r = xpcPing(q[@"service"]);
-	else if ([c isEqual:@"addmedia"]) r = addMedia(q[@"paths"]);
-	else if ([c isEqual:@"addcontact"]) r = addContact(q);
-	else if ([c isEqual:@"spawn"]) r = spawnProgram(q);
-	else if ([c isEqual:@"bridge"]) r = bridgeCall(q);
-	else if ([c isEqual:@"kill"]) {   // x86Sim: {pid, signal}: a test process past its time allowance (x86sim test)
-		int pid = [q[@"pid"] intValue], sig = q[@"signal"] ? [q[@"signal"] intValue] : SIGKILL;
-		r = pid > 1 && kill(pid, sig) == 0 ? @{ @"ok": @YES } :
-		    @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"kill %d: %s", pid, strerror(errno)] };
+	NSDictionary* r = nil;
+	@try {
+		if ([c isEqual:@"launch"]) r = bridgeLaunch(q);
+		else if ([c isEqual:@"terminate"]) r = bridgeTerminate(q[@"bundle"]);
+		else if ([c isEqual:@"container"]) r = bridgeContainer(q[@"bundle"]);
+		else if ([c isEqual:@"listapps"]) r = bridgeListApps();
+		else if ([c isEqual:@"push"]) r = bridgePush(q[@"bundle"], q[@"payload"]);
+		else if ([c isEqual:@"location"]) r = location(q);
+		else if ([c isEqual:@"privacy"]) r = privacy(q);
+		else if ([c isEqual:@"xpcping"]) r = xpcPing(q[@"service"]);
+		else if ([c isEqual:@"addmedia"]) r = addMedia(q[@"paths"]);
+		else if ([c isEqual:@"addcontact"]) r = addContact(q);
+		else if ([c isEqual:@"spawn"]) r = spawnProgram(q);
+		else if ([c isEqual:@"bridge"]) r = bridgeCall(q);
+		else if ([c isEqual:@"kill"]) {   // x86Sim: {pid, signal}: a test process past its time allowance (x86sim test)
+			int pid = [q[@"pid"] intValue], sig = q[@"signal"] ? [q[@"signal"] intValue] : SIGKILL;
+			r = pid > 1 && kill(pid, sig) == 0 ? @{ @"ok": @YES } :
+			    @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"kill %d: %s", pid, strerror(errno)] };
+		}
+		else if ((r = devctlRequest(c, q))) {}
+		else r = @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"unknown cmd %@", c] };
+	} @catch (id ex) {
+		r = @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"openurl exception in %@: %@", c ?: @"?", exceptionDesc(ex)] };
 	}
-	else if ((r = devctlRequest(c, q))) {}
-	else r = @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"unknown cmd %@", c] };
-	answer(rid, r);
+	answer(rid, r ?: @{ @"ok": @NO, @"error": @"empty response" });
 }
 
 // x86Sim: a Linux system call (Darling processes are Linux processes): under libarm64jit, "svc #0xfffe" is one, with
@@ -397,6 +416,7 @@ static long linux_syscall3(long n, long a, long b, long c) {
 }
 
 static _Atomic BOOL wake;
+static _Atomic BOOL watch_alive;
 static CFRunLoopRef main_rl_;
 static CFRunLoopSourceRef wake_src_;
 
@@ -442,42 +462,44 @@ static void dumpState(NSString* arg, NSMutableString* o) {
 }
 
 static void frontmost(NSString* home, NSString* req) {
-	static NSString* (*copyFront)(void);
-	static BOOL looked;
-	if (!looked) {
-		looked = YES;
-		void* h = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW);
-		if (h) copyFront = (NSString* (*)(void))dlsym(h, "SBSCopyFrontmostApplicationDisplayIdentifier");
-		if (!copyFront) { fprintf(logf_, "openurl: no SBSCopyFrontmostApplicationDisplayIdentifier\n"); fflush(logf_); }
+	static BOOL loaded;
+	if (!loaded) {
+		loaded = YES;
 		dlopen("/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", RTLD_NOW);
 	}
-	NSString* bid = copyFront ? CFBridgingRelease((__bridge CFTypeRef)copyFront()) : nil;
-	NSMutableString* o = [NSMutableString stringWithFormat:@"%@\n", bid ?: (copyFront ? @"" : @"?")];
-	Class idc = NSClassFromString(@"RBSProcessIdentifier"), hc = NSClassFromString(@"RBSProcessHandle");
-	for (NSString* line in [req componentsSeparatedByString:@"\n"]) {
-		if ([line hasPrefix:@"dump "]) { dumpState([line substringFromIndex:5], o); continue; }
-		int pid = line.intValue;
-		if (pid <= 0) continue;
-		long vis = -1, task = -1, scenes = -1;
-		id ident = idc ? MSG(id, id, SEL, int)(idc, sel_getUid("identifierWithPid:"), pid) : nil;
-		id h = ident ? MSG(id, id, SEL, id, id*)(hc, sel_getUid("handleForIdentifier:error:"), ident, NULL) : nil;
-		id st = h ? MSG(id, id, SEL)(h, sel_getUid("currentState")) : nil;
-		if (st) {
-			NSSet* en = MSG(id, id, SEL)(st, sel_getUid("endowmentNamespaces"));
-			vis = [en containsObject:@"com.apple.frontboard.visibility"] ? 1 : 0;
-			task = (long)MSG(unsigned char, id, SEL)(st, sel_getUid("taskState"));
-			// RAM 4: the visibility endowments FrontBoard gives per UIScene it shows (env "UIScene:<workspace>/<scene id>").
-			// An app left at the home screen keeps the env-less visibility endowment, its role, BKS state 8 and
-			// "frontmost", but loses its scene's endowment: the one signal here that it went off screen.
-			scenes = 0;
-			for (id info in MSG(id, id, SEL)(st, sel_getUid("endowmentInfos"))) {
-				NSString* ns = [info respondsToSelector:sel_getUid("endowmentNamespace")] ? MSG(id, id, SEL)(info, sel_getUid("endowmentNamespace")) : nil;
-				NSString* env = [info respondsToSelector:sel_getUid("environment")] ? MSG(id, id, SEL)(info, sel_getUid("environment")) : nil;
-				if ([ns isEqual:@"com.apple.frontboard.visibility"] && [env isKindOfClass:NSString.class] && [env hasPrefix:@"UIScene:"])
-					scenes++;
+	// Line 1 stays empty: SBSCopyFrontmostApplicationDisplayIdentifier always returned nil here and jetsam relies on
+	// RunningBoard pid/scene visibility below; skipping the synchronous SpringBoard IPC prevents head-of-line stalls (issue #89).
+	NSMutableString* o = [NSMutableString stringWithString:@"\n"];
+	@try {
+		Class idc = NSClassFromString(@"RBSProcessIdentifier"), hc = NSClassFromString(@"RBSProcessHandle");
+		for (NSString* line in [req componentsSeparatedByString:@"\n"]) {
+			if ([line hasPrefix:@"dump "]) { dumpState([line substringFromIndex:5], o); continue; }
+			int pid = line.intValue;
+			if (pid <= 0) continue;
+			long vis = -1, task = -1, scenes = -1;
+			id ident = idc ? MSG(id, id, SEL, int)(idc, sel_getUid("identifierWithPid:"), pid) : nil;
+			id h = ident ? MSG(id, id, SEL, id, id*)(hc, sel_getUid("handleForIdentifier:error:"), ident, NULL) : nil;
+			id st = h ? MSG(id, id, SEL)(h, sel_getUid("currentState")) : nil;
+			if (st) {
+				NSSet* en = MSG(id, id, SEL)(st, sel_getUid("endowmentNamespaces"));
+				vis = [en containsObject:@"com.apple.frontboard.visibility"] ? 1 : 0;
+				task = (long)MSG(unsigned char, id, SEL)(st, sel_getUid("taskState"));
+				// RAM 4: the visibility endowments FrontBoard gives per UIScene it shows (env "UIScene:<workspace>/<scene id>").
+				// An app left at the home screen keeps the env-less visibility endowment, its role, BKS state 8 and
+				// "frontmost", but loses its scene's endowment: the one signal here that it went off screen.
+				scenes = 0;
+				for (id info in MSG(id, id, SEL)(st, sel_getUid("endowmentInfos"))) {
+					NSString* ns = [info respondsToSelector:sel_getUid("endowmentNamespace")] ? MSG(id, id, SEL)(info, sel_getUid("endowmentNamespace")) : nil;
+					NSString* env = [info respondsToSelector:sel_getUid("environment")] ? MSG(id, id, SEL)(info, sel_getUid("environment")) : nil;
+					if ([ns isEqual:@"com.apple.frontboard.visibility"] && [env isKindOfClass:NSString.class] && [env hasPrefix:@"UIScene:"])
+						scenes++;
+				}
 			}
+			[o appendFormat:@"pid %d %ld %ld %ld\n", pid, vis, task, scenes];
 		}
-		[o appendFormat:@"pid %d %ld %ld %ld\n", pid, vis, task, scenes];
+	} @catch (id ex) {
+		fprintf(logf_, "openurl frontmost exception: %s\n", exceptionDesc(ex).UTF8String);
+		fflush(logf_);
 	}
 	NSString* out = [home stringByAppendingString:@"/tmp/x86sim-frontmost"];
 	NSString* tmp = [out stringByAppendingString:@".new"];
@@ -489,12 +511,28 @@ static void frontmost(NSString* home, NSString* req) {
 static void* watchThread(void* arg) {
 	long ifd = (long)arg;
 	char buf[4096];
+	int consecutive_errs = 0;
 	for (;;) {
 		long r = linux_syscall3(0 /* read */, ifd, (long)buf, sizeof(buf));
-		if (r == -4 /* EINTR */)
-			continue;
-		if (r <= 0)
-			return NULL; // the 5 s fallback poll stays
+		if (r < 0) {
+			// arm64jit svc #0xfffe wraps glibc syscall(), which returns -1 on EINTR as well as hard errors.
+			// Tolerate bounded transient errors (e.g. thread-suspend/SIGCHLD EINTR) before dropping to 0.3 s poll.
+			if (r == -4 /* raw -EINTR */)
+				continue;
+			if (++consecutive_errs < 8) {
+				usleep(50000);
+				continue;
+			}
+			linux_syscall3(3 /* close */, ifd, 0, 0);
+			atomic_store(&watch_alive, NO);
+			return NULL;
+		}
+		if (r == 0) {
+			linux_syscall3(3 /* close */, ifd, 0, 0);
+			atomic_store(&watch_alive, NO);
+			return NULL;
+		}
+		consecutive_errs = 0;
 		atomic_store(&wake, YES);
 		CFRunLoopSourceSignal(wake_src_);
 		CFRunLoopWakeUp(main_rl_);
@@ -502,6 +540,7 @@ static void* watchThread(void* arg) {
 }
 
 int main(void) {
+	signal(SIGPIPE, SIG_IGN);
 	@autoreleasepool {
 		NSString* home = @(getenv("HOME") ?: "/private/var/tmp");
 		home_ = home;
@@ -534,9 +573,12 @@ int main(void) {
 		if (ifd >= 0) {
 			char fdpath[64];
 			snprintf(fdpath, sizeof(fdpath), "/proc/self/fd/%d", dirfd);
-			if (linux_syscall3(254 /* inotify_add_watch */, ifd, (long)fdpath, 0x80 | 0x8 /* IN_MOVED_TO|IN_CLOSE_WRITE */) < 0)
+			if (linux_syscall3(254 /* inotify_add_watch */, ifd, (long)fdpath, 0x80 | 0x8 /* IN_MOVED_TO|IN_CLOSE_WRITE */) < 0) {
+				linux_syscall3(3 /* close */, ifd, 0, 0);
 				ifd = -1;
+			}
 		}
+		if (dirfd >= 0) close(dirfd);
 		if (ifd >= 0) {
 			// Register the CFRunLoopSource BEFORE spawning watchThread so main_rl_ and wake_src_ are live before any event.
 			main_rl_ = CFRunLoopGetMain();
@@ -544,57 +586,88 @@ int main(void) {
 			sctx.perform = wakePerform;
 			wake_src_ = CFRunLoopSourceCreate(NULL, 0, &sctx);
 			CFRunLoopAddSource(main_rl_, wake_src_, kCFRunLoopDefaultMode);
+			atomic_store(&watch_alive, YES);
 			pthread_t th;
-			pthread_create(&th, NULL, watchThread, (void*)ifd);
-			pthread_detach(th);
-			fprintf(logf_, "openurl: watching %s/tmp (inotify)\n", home.UTF8String); fflush(logf_);
+			if (pthread_create(&th, NULL, watchThread, (void*)ifd) == 0) {
+				pthread_detach(th);
+				fprintf(logf_, "openurl: watching %s/tmp (inotify)\n", home.UTF8String); fflush(logf_);
+			} else {
+				atomic_store(&watch_alive, NO);
+				CFRunLoopRemoveSource(main_rl_, wake_src_, kCFRunLoopDefaultMode);
+				CFRelease(wake_src_);
+				wake_src_ = NULL;
+				linux_syscall3(3 /* close */, ifd, 0, 0);
+				ifd = -1;
+			}
 		}
 		for (;;) {
 			@autoreleasepool {
 				if (!atomic_load(&wake))
 					[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
-						beforeDate:[NSDate dateWithTimeIntervalSinceNow:ifd >= 0 ? 5.0 : 0.3]];
+						beforeDate:[NSDate dateWithTimeIntervalSinceNow:atomic_load(&watch_alive) ? 5.0 : 0.3]];
 				// Clear wake BEFORE claiming files so any arrival during/after claim triggers an immediate re-check.
 				atomic_store(&wake, NO);
+				// Drain foreground CLI/simctl requests BEFORE periodic jetsam frontmost queries (issue #89).
+				if (rename(path, qClaim.UTF8String) == 0) {
+					NSString* s = [NSString stringWithContentsOfFile:qClaim encoding:NSUTF8StringEncoding error:nil];
+					unlink(qClaim.UTF8String);
+					if (!s) {
+						fprintf(logf_, "openurl: dropped unreadable/non-UTF-8 queue file\n"); fflush(logf_);
+					} else {
+						for (NSString* line in [s componentsSeparatedByString:@"\n"]) {
+							NSString* u = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+							if ([u hasPrefix:@"req "]) { request([u substringFromIndex:4]); continue; }
+							// "app <bundle id>[\t<arg>...]": launch (arguments tab-separated)
+							if ([u hasPrefix:@"app "]) {
+								@try {
+									NSArray* f = [[u substringFromIndex:4] componentsSeparatedByString:@"\t"];
+									NSString* bid = [f[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+									NSDictionary* r = bridgeLaunch(@{ @"bundle": bid, @"args": [f subarrayWithRange:NSMakeRange(1, f.count - 1)] });
+									fprintf(logf_, "openurl %s -> %s: %s\n", bid.UTF8String, bid.UTF8String, [r[@"ok"] boolValue] ? "ok" : [r[@"error"] description].UTF8String);
+									fflush(logf_);
+								} @catch (id ex) {
+									fprintf(logf_, "openurl app exception: %s\n", exceptionDesc(ex).UTF8String);
+									fflush(logf_);
+								}
+								continue;
+							}
+							// "install <path>" (absolute, or relative to the device's data directory), "uninstall <bundle id>"
+							if ([u hasPrefix:@"install "]) {
+								@try {
+									bridgeInstall(devPath([[u substringFromIndex:8] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]));
+								} @catch (id ex) {
+									fprintf(logf_, "install exception: failed %s\n", exceptionDesc(ex).UTF8String);
+									fflush(logf_);
+								}
+								continue;
+							}
+							if ([u hasPrefix:@"uninstall "]) {
+								@try {
+									bridgeUninstall([[u substringFromIndex:10] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
+								} @catch (id ex) {
+									fprintf(logf_, "uninstall exception: failed %s\n", exceptionDesc(ex).UTF8String);
+									fflush(logf_);
+								}
+								continue;
+							}
+							BOOL ls = [u hasPrefix:@"ls "];
+							if (ls) u = [[u substringFromIndex:3] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+							if (!u.length) continue;
+							NSURL* url = [NSURL URLWithString:u];
+							if (!url) { fprintf(logf_, "openurl %s: not a URL\n", u.UTF8String); fflush(logf_); continue; }
+							@try {
+								if (ls) openViaLS(url, u); else bridgeOpenURL(u);
+							} @catch (id ex) {
+								fprintf(logf_, "openurl %s: error exception %s\n", u.UTF8String, exceptionDesc(ex).UTF8String);
+								fflush(logf_);
+							}
+						}
+					}
+				}
 				if (rename(freq.UTF8String, freqClaim.UTF8String) == 0) {
 					NSString* fr = [NSString stringWithContentsOfFile:freqClaim encoding:NSUTF8StringEncoding error:nil];
 					unlink(freqClaim.UTF8String);
 					frontmost(home, fr ?: @"");
-				}
-				if (rename(path, qClaim.UTF8String) != 0) continue;
-				NSString* s = [NSString stringWithContentsOfFile:qClaim encoding:NSUTF8StringEncoding error:nil];
-				unlink(qClaim.UTF8String);
-				if (!s) {
-					fprintf(logf_, "openurl: dropped unreadable/non-UTF-8 queue file\n"); fflush(logf_);
-					continue;
-				}
-				for (NSString* line in [s componentsSeparatedByString:@"\n"]) {
-					NSString* u = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-					if ([u hasPrefix:@"req "]) { request([u substringFromIndex:4]); continue; }
-					// "app <bundle id>[\t<arg>...]": launch (arguments tab-separated)
-					if ([u hasPrefix:@"app "]) {
-						NSArray* f = [[u substringFromIndex:4] componentsSeparatedByString:@"\t"];
-						NSString* bid = [f[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-						NSDictionary* r = bridgeLaunch(@{ @"bundle": bid, @"args": [f subarrayWithRange:NSMakeRange(1, f.count - 1)] });
-						fprintf(logf_, "openurl %s -> %s: %s\n", bid.UTF8String, bid.UTF8String, [r[@"ok"] boolValue] ? "ok" : [r[@"error"] description].UTF8String);
-						fflush(logf_);
-						continue;
-					}
-					// "install <path>" (absolute, or relative to the device's data directory), "uninstall <bundle id>"
-					if ([u hasPrefix:@"install "]) {
-						bridgeInstall(devPath([[u substringFromIndex:8] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]));
-						continue;
-					}
-					if ([u hasPrefix:@"uninstall "]) {
-						bridgeUninstall([[u substringFromIndex:10] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]);
-						continue;
-					}
-					BOOL ls = [u hasPrefix:@"ls "];
-					if (ls) u = [[u substringFromIndex:3] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-					if (!u.length) continue;
-					NSURL* url = [NSURL URLWithString:u];
-					if (!url) { fprintf(logf_, "openurl %s: not a URL\n", u.UTF8String); fflush(logf_); continue; }
-					if (ls) openViaLS(url, u); else bridgeOpenURL(u);
 				}
 			}
 		}

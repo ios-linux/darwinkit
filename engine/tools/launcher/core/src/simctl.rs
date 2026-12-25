@@ -93,6 +93,11 @@ pub(crate) fn is_transient_openurl_error(msg: &str) -> bool {
         || msg.contains("CoreSimulatorBridge did not answer")
         || msg.contains("CoreSimulatorBridge failed")
         || msg.contains("CoreSimulatorBridge: MIG error")
+        || msg.contains("CoreSimulatorBridge unexpected reply id")
+        || msg.contains("CoreSimulatorBridge short reply")
+        || msg.contains("CoreSimulatorBridge invalid complex reply")
+        || msg.contains("CoreSimulatorBridge invalid descriptor count")
+        || msg.contains("CoreSimulatorBridge unexpected descriptor type")
         || msg.contains("mach_msg 0x")
 }
 
@@ -1098,6 +1103,61 @@ fn copy_tree(s: &Path, t: &Path) -> std::io::Result<()> {
     std::fs::File::open(t)?.set_times(std::fs::FileTimes::new().set_accessed(m.accessed()?).set_modified(m.modified()?))
 }
 
+/// Host PIDs inside `dev`'s `launchd_sim` subtree whose executable (argv[0], or argv[1] under arm64host/mldr)
+/// ends with `suffix` (e.g. `"/CoreSimulatorBridge"` or `"/openurl"`).
+fn dev_daemon_pids(dev: &Dev, suffix: &str) -> Vec<u32> {
+    let Some(pids) = dev_subtree_pids(dev) else { return Vec::new() };
+    let mut out = Vec::new();
+    for p in pids {
+        let Ok(cl) = std::fs::read(format!("/proc/{p}/cmdline")) else { continue };
+        let mut parts = cl.split(|c| *c == 0).take(2).map(|a| String::from_utf8_lossy(a));
+        let a0 = parts.next().unwrap_or_default();
+        let a1 = parts.next().unwrap_or_default();
+        let matches = a0.ends_with(suffix)
+            || ((a0.ends_with("/arm64host") || a0.ends_with("/mldr")) && a1.ends_with(suffix));
+        if matches {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// True when `com.x86sim.openurl` is alive inside `dev`'s `launchd_sim` subtree.
+pub(crate) fn openurl_alive(dev: &Dev) -> bool {
+    !dev_daemon_pids(dev, "/openurl").is_empty()
+}
+
+/// Restarts `dev`'s `CoreSimulatorBridge` process(es) so `launchd_sim` (`KeepAlive: true`) respawns a fresh bridge
+/// instance when a prior call wedged CoreSimulatorBridge (issue #89). Sends `SIGTERM`, waits briefly, and escalates
+/// to `SIGKILL` if the wedged process does not exit. Scoped strictly to `dev`'s subtree.
+pub(crate) fn restart_bridge(dev: &Dev) -> bool {
+    let pids = dev_daemon_pids(dev, "/CoreSimulatorBridge");
+    let mut signaled = Vec::new();
+    for &p in &pids {
+        // SAFETY: plain libc call on a live PID belonging to this device's launchd_sim subtree
+        if unsafe { libc::kill(p as i32, libc::SIGTERM) } == 0 {
+            signaled.push(p);
+        }
+    }
+    if signaled.is_empty() {
+        return false;
+    }
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        if signaled.iter().all(|&p| pid_is_zombie(p)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    for &p in &signaled {
+        if !pid_is_zombie(p) {
+            // SAFETY: plain libc call escalating on a still-live wedged CoreSimulatorBridge in dev's subtree
+            unsafe { libc::kill(p as i32, libc::SIGKILL) };
+        }
+    }
+    true
+}
+
 /// Ends the device's cfprefsd processes (TERM, by pid; launchd starts them on demand, clients reconnect)
 fn restart_cfprefsd(dev: &Dev) {
     let mark = format!("{DVIEW}{}/data", crate::devlife::realpath(&dev.dir).display());
@@ -1299,5 +1359,31 @@ mod tests {
         assert_eq!(code(&err_bad_svc), 2);
         assert!(err_bad_svc.to_string().contains("calendar-add"));
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn transient_openurl_error_classifies_bridge_malformed_and_permanent_errors() {
+        for msg in [
+            "x86sim ui: openurl queue remained busy for 20s (req:ui age=20.0s)",
+            "x86sim ui: no CoreSimulatorBridge (look up: 1102)",
+            "x86sim ui: CoreSimulatorBridge did not answer",
+            "x86sim ui: CoreSimulatorBridge did not answer (connection lost)",
+            "x86sim ui: CoreSimulatorBridge unexpected reply id 71 (expected 1136)",
+            "x86sim ui: CoreSimulatorBridge short reply (12 bytes)",
+            "x86sim ui: CoreSimulatorBridge invalid complex reply (8 bytes)",
+            "x86sim ui: CoreSimulatorBridge invalid descriptor count 99",
+            "x86sim ui: CoreSimulatorBridge unexpected descriptor type 2",
+            "x86sim ui: no answer in 30 s",
+            "x86sim ui: mach_msg 0x10000003",
+        ] {
+            assert!(is_transient_openurl_error(msg), "should be transient: {msg}");
+        }
+        for msg in [
+            "x86sim ui: CoreSimulatorBridge: MIG error -303",
+            "x86sim ui: CoreSimulatorBridge: MIG error -304",
+            "x86sim ui: content_size: one of extra-small...",
+        ] {
+            assert!(!is_transient_openurl_error(msg), "must NOT be transient: {msg}");
+        }
     }
 }
