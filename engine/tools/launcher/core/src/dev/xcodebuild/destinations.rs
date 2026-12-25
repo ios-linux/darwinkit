@@ -156,7 +156,10 @@ fn boot_device(d: &Dev) -> Result<()> {
             return Ok(());
         }
         let st = crate::instance::Monitor::default().poll(std::slice::from_ref(&inst));
-        if st.first().is_some_and(|s| s.phase == crate::instance::Phase::Off) && t0.elapsed().as_secs() > 20 {
+        if st.first().is_some_and(|s| s.phase == crate::instance::Phase::Off)
+            && t0.elapsed().as_secs() > 20
+            && !crate::bootwatch::restarted_recently(&inst.dir)
+        {
             return die(&format!("{} stopped while booting (its logs: {})", d.name, state_dir(d).display()), 70);
         }
     }

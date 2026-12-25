@@ -938,7 +938,15 @@ impl Ctx<'_, '_> {
         if data.is_dir() {
             std::fs::remove_dir_all(&data).with_context(|| format!("x86sim erase: {}", data.display()))?;
         }
-        for f in [".home-reached", PREBOOT_AX_INTENT_FILE, AX_RECONCILE_LOCK_FILE, "capabilities.plist", "sim.env"] {
+        for f in [
+            ".home-reached",
+            PREBOOT_AX_INTENT_FILE,
+            AX_RECONCILE_LOCK_FILE,
+            crate::bootwatch::RESTART_MARKER,
+            crate::bootwatch::STOPPING_MARKER,
+            "capabilities.plist",
+            "sim.env",
+        ] {
             let _ = std::fs::remove_file(dev.join(f));
         }
         let _ = std::fs::remove_dir_all(dev.join("LaunchDaemons"));

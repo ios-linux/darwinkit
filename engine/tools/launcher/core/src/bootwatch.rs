@@ -1,5 +1,7 @@
-//! A boot that stalls before its home screen (`guard`, run by every boot: crate::boot; A64_BOOTWATCH=0: off): the phone
-//! is restarted once. A boot counts as stalled when, its launchd_sim up and no home screen yet,
+//! A boot that stalls or exits unexpectedly before its home screen (`guard`, run by every boot: crate::boot;
+//! A64_BOOTWATCH=0: off): the phone is restarted once. A boot counts as stalled when, no home screen yet,
+//!   - `launchd_sim` / `darlingserver` exits unexpectedly mid-boot (without an intentional `.stopping` marker), or
+//!     `launchd_sim` never appears within `A64_STALL_START` s (default 90; darwinkit#105),
 //!   - no frame with anything on it came within `A64_STALL_NOFRAME` s (default 180: a boot takes 8-20 s, a fresh
 //!     device's first one up to a few minutes, with frames all along), or
 //!   - the phone's processes used no CPU (under `A64_STALL_IDLE_CPU` %, default 5) for `A64_STALL_IDLE` s in a row
@@ -42,8 +44,17 @@ fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+pub(crate) const RESTART_MARKER: &str = ".stall-restart";
+pub(crate) const STOPPING_MARKER: &str = ".stopping";
+
 pub fn marker(dir: &Path) -> PathBuf {
-    dir.join(".stall-restart")
+    dir.join(RESTART_MARKER)
+}
+
+/// Written by `boot::container::stop` on intentional stops and removed before `Boot::start_container` so
+/// `bootwatch::watch` can distinguish an explicit `x86sim stop` from an unexpected mid-boot container exit (#105).
+pub(crate) fn stopping_marker(dir: &Path) -> PathBuf {
+    dir.join(STOPPING_MARKER)
 }
 
 /// The phone was restarted for a stall within the cooldown
@@ -143,33 +154,61 @@ fn judge_with_fresh(
     None
 }
 
-/// At home: home, once its input is up (or the phone has none by design); else stalled
+/// At home: home, once its input is up (or the phone has none by design); else stalled (unless an intentional stop began)
 fn home_input(inst: &Instance) -> Verdict {
     match crate::health::wait_input(inst, Duration::from_secs_f64(env_s("A64_INPUT_WAIT", 60.0))) {
+        _ if stopping_marker(&inst.dir).exists() => Verdict::Off,
         st if st.ready() || matches!(st, crate::health::InputState::None(_)) => Verdict::Home,
         st => Verdict::Stalled(format!("home screen up, input never came up ({})", st.describe())),
     }
 }
 
+/// Evaluates the case where `launchd_sim` is absent during `watch` (`st.boot_time.is_none()`):
+/// - If an intentional stop is underway (`stopping == true`), exits quietly with `Verdict::Off`.
+/// - If `launchd_sim` had already started (`boot_seen_at.is_some()`), its disappearance before Home is an
+///   unexpected container crash (`darlingserver` / `launchd_sim` died while `x86sim-boot` remained alive in
+///   `Phase::Starting`), which must trigger auto-restart instead of deadlocking `wait home` (darwinkit#105).
+/// - If `launchd_sim` never appeared within `start_timeout_s`, also reports `Verdict::Stalled`.
+fn judge_missing_launchd(boot_seen_at: Option<f64>, now_s: f64, elapsed_s: f64, stopping: bool, start_timeout_s: f64) -> Option<Verdict> {
+    if stopping {
+        return Some(Verdict::Off);
+    }
+    if let Some(b) = boot_seen_at {
+        return Some(Verdict::Stalled(format!(
+            "container exited unexpectedly {:.0} s into the boot, before its home screen",
+            (now_s - b).max(0.0)
+        )));
+    }
+    if start_timeout_s > 0.0 && elapsed_s >= start_timeout_s {
+        return Some(Verdict::Stalled(format!("launchd_sim never started within {elapsed_s:.0} s")));
+    }
+    None
+}
+
 /// Watches a boot until it reaches home, stops, or stalls. `test` (A64_STALL_TEST=1): home never counts.
 pub fn watch(inst: &Instance, test: bool) -> Verdict {
-    let (no_frame_s, idle_s, idle_cpu, fresh_s, fresh_cpu, home_s) = (
+    let (no_frame_s, idle_s, idle_cpu, fresh_s, fresh_cpu, home_s, start_timeout_s) = (
         env_s("A64_STALL_NOFRAME", 180.0),
         env_s("A64_STALL_IDLE", 30.0),
         env_s("A64_STALL_IDLE_CPU", IDLE_CPU),
         env_s("A64_STALL_FRESH", 180.0),
         env_s("A64_STALL_FRESH_CPU", FRESH_CPU),
         env_s("A64_STALL_HOME", default_home_s()),
+        env_s("A64_STALL_START", 90.0),
     );
     let mut mon = instance::Monitor::default();
     let t0 = Instant::now();
     let (mut framed, mut idle_since, mut fresh_low_since): (bool, Option<Instant>, Option<Instant>) = (false, None, None);
     let mut boot = None;
     loop {
+        if stopping_marker(&inst.dir).exists() {
+            return Verdict::Off;
+        }
         let Some(st) = mon.poll(std::slice::from_ref(inst)).into_iter().next() else { return Verdict::Off };
         match st.phase {
             Phase::Running if !test => return home_input(inst),
-            Phase::Off | Phase::Stopping if t0.elapsed() > Duration::from_secs(60) || st.phase == Phase::Stopping => return Verdict::Off,
+            Phase::Stopping => return Verdict::Off,
+            Phase::Off if boot.is_none() && t0.elapsed() > Duration::from_secs(60) => return Verdict::Off,
             _ => {}
         }
         if let (Some(b), Some(up)) = (st.boot_time, st.uptime_s) {
@@ -205,6 +244,28 @@ pub fn watch(inst: &Instance, test: bool) -> Verdict {
         } else {
             idle_since = None;
             fresh_low_since = None;
+            if let Some(v) = judge_missing_launchd(boot, now(), t0.elapsed().as_secs_f64(), stopping_marker(&inst.dir).exists(), start_timeout_s) {
+                if v == Verdict::Off {
+                    return Verdict::Off;
+                }
+                // Confirm over 3 s so a concurrent intentional `x86sim stop` (which writes `.stopping` and
+                // terminates `x86sim-boot` within <=1.5 s) or a brief /proc blip never triggers a spurious restart.
+                std::thread::sleep(Duration::from_secs(3));
+                if stopping_marker(&inst.dir).exists() {
+                    return Verdict::Off;
+                }
+                let Some(st2) = mon.poll(std::slice::from_ref(inst)).into_iter().next() else { return Verdict::Off };
+                match st2.phase {
+                    Phase::Running if !test => return home_input(inst),
+                    Phase::Stopping => return Verdict::Off,
+                    _ => {}
+                }
+                if st2.boot_time.is_none() {
+                    if let Some(v2) = judge_missing_launchd(boot, now(), t0.elapsed().as_secs_f64(), stopping_marker(&inst.dir).exists(), start_timeout_s) {
+                        return v2;
+                    }
+                }
+            }
         }
         std::thread::sleep(POLL);
     }
@@ -235,6 +296,9 @@ pub fn guard(dev: &Path, st: &Path, prefix: &Path, at_home: impl FnOnce()) {
         }
         return;
     };
+    if stopping_marker(dev).exists() {
+        return;
+    }
     if restarted_recently(dev) {
         return tracing::warn!("{}: stalled again ({why}), within {:.0} s of the last restart: left as it is", inst.name, env_s("A64_STALL_COOLDOWN", 600.0));
     }
@@ -313,6 +377,9 @@ pub fn guard(dev: &Path, st: &Path, prefix: &Path, at_home: impl FnOnce()) {
             let _ = std::process::Command::new("coredumpctl").args(["--no-pager", "dump", &p.0.to_string(), "-o"]).arg(out.join(format!("core.{}", p.0))).output();
         }
     }
+    if stopping_marker(dev).exists() {
+        return;
+    }
     tracing::warn!("{}: boot stalled ({why}): restarting it once (diagnostics in {})", inst.name, out.display());
     let aot = crate::aot::bin();
     let ph = dev.file_name().unwrap_or_default().to_string_lossy();
@@ -386,5 +453,30 @@ mod tests {
         assert_eq!(judge_with_fresh(185.0, true, 0.0, false, 30.0, 180.0, 30.0, 180.0, 300.0), None);
         // Fresh boot before fresh_s deadline does not trigger early
         assert_eq!(judge_with_fresh(150.0, true, 0.0, true, 35.0, 180.0, 30.0, 180.0, 300.0), None);
+    }
+
+    #[test]
+    fn missing_launchd_distinguishes_crash_from_intentional_stop() {
+        // Intentional stop (.stopping marker) always yields Verdict::Off, never restarts.
+        assert_eq!(judge_missing_launchd(Some(1000.0), 1065.0, 65.0, true, 90.0), Some(Verdict::Off));
+        assert_eq!(judge_missing_launchd(None, 1100.0, 100.0, true, 90.0), Some(Verdict::Off));
+        // Unexpected mid-boot disappearance after launchd_sim started -> Verdict::Stalled for auto-restart (#105).
+        match judge_missing_launchd(Some(1000.0), 1065.0, 65.0, false, 90.0) {
+            Some(Verdict::Stalled(why)) => assert!(why.contains("container exited unexpectedly 65 s"), "{why}"),
+            other => panic!("expected Stalled, got {other:?}"),
+        }
+        // Before launchd_sim starts and before start_timeout_s: still starting, wait.
+        assert_eq!(judge_missing_launchd(None, 1020.0, 20.0, false, 90.0), None);
+        // launchd_sim never appears within start_timeout_s -> Verdict::Stalled; disabled when start_timeout_s == 0.
+        match judge_missing_launchd(None, 1095.0, 95.0, false, 90.0) {
+            Some(Verdict::Stalled(why)) => assert!(why.contains("launchd_sim never started within 95 s"), "{why}"),
+            other => panic!("expected Stalled, got {other:?}"),
+        }
+        assert_eq!(judge_missing_launchd(None, 1095.0, 95.0, false, 0.0), None);
+        // Backward wall-clock skew clamps cleanly to 0 s instead of negative duration.
+        match judge_missing_launchd(Some(1050.0), 1000.0, 10.0, false, 90.0) {
+            Some(Verdict::Stalled(why)) => assert!(why.contains("container exited unexpectedly 0 s"), "{why}"),
+            other => panic!("expected Stalled, got {other:?}"),
+        }
     }
 }
