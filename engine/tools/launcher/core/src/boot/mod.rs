@@ -457,11 +457,9 @@ impl Boot {
             prep::icon_state(&dev.join("data/Library/SpringBoard"), &sim_var(&senv, "SIMULATOR_LEGACY_ASSET_SUFFIX"), &self.runtime.join("System/Library/CoreServices/SpringBoard.app"))?;
         }
         prep::accessibility_off(&dev.join("data/Library/Preferences/com.apple.Accessibility.plist"))?;
-        let preboot_ax = if crate::instance::home_marker(&dev).exists() {
-            Vec::new()
-        } else {
-            crate::devctl::preboot_ax_intent(&dev)
-        };
+        let is_first_boot = !crate::instance::home_marker(&dev).exists();
+        let preserve_existing = crate::bootwatch::restarted_recently(&dev);
+        crate::devctl::prepare_preboot_ax_intent(&dev, is_first_boot, preserve_existing);
         let udid = sim_var(&senv, "SIMULATOR_UDID");
         let lsim_log = prefix.join(format!("private/var/tmp/com.apple.CoreSimulator.SimDevice.{udid}/launchd.log"));
         for s in ["", ".1", ".2"] {
@@ -520,16 +518,15 @@ impl Boot {
         if self.cfg.or("A64_BOOTWATCH", "1") == "1" {
             let (dev, st, p) = (dev.clone(), st.clone(), prefix.clone());
             // At Home, drop the scope's disk cap from X86SIM_IO_BOOT_MAX back to steady X86SIM_IO_MAX (#627/#709),
-            // and reconcile any offline-enabled Accessibility prefs (e.g. fidelity fast's ReduceMotionEnabled) if
-            // iOS first-boot migration reset them (#96).
+            // and reconcile any remaining offline-enabled Accessibility prefs (e.g. fidelity fast's ReduceMotionEnabled)
+            // if iOS first-boot migration reset them (#96) without racing explicit post-boot `x86sim ui` calls (#102).
             let settle = container::settle_props(&|k| self.cfg.var(k)).zip(container::scope_unit(&st));
-            let ax_intent = preboot_ax;
             watches.push(std::thread::spawn(move || {
                 crate::bootwatch::guard(&dev, &st, &p, || {
                     if let Some((props, unit)) = settle {
                         container::settle_io(&unit, &props);
                     }
-                    let fixed = crate::devctl::reconcile_preboot_ax(&dev, &ax_intent);
+                    let fixed = crate::devctl::reconcile_preboot_ax(&dev);
                     if !fixed.is_empty() {
                         info!(component = "boot", "reconciled pre-boot accessibility settings after first-boot migration: {}", fixed.join(", "));
                     }

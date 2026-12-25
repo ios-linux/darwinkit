@@ -180,58 +180,159 @@ const AX: &str = "com.apple.Accessibility.plist";
 const AX_KEYS: [(&str, &str); 3] = [("increase_contrast", "DarkenSystemColors"), ("reduce_transparency", "EnhancedBackgroundContrastEnabled"), ("reduce_motion", "ReduceMotionEnabled")];
 // iOS 27.2 first-boot D22 migration wipes ReduceMotionEnabled back to 0 unless AXSDidResetD22Preferences is true (darwinkit#96).
 const AX_D22_RESET_KEY: &str = "AXSDidResetD22Preferences";
+// Persisted pending first-boot AX reconciliation keys + cross-process advisory lock so bootwatch, wait home,
+// and explicit live `x86sim ui` / `x86sim fidelity` calls never race or clobber explicit overrides (darwinkit#102).
+pub(crate) const PREBOOT_AX_INTENT_FILE: &str = ".preboot-ax-intent";
+pub(crate) const AX_RECONCILE_LOCK_FILE: &str = ".x86sim-ax-reconcile.lock";
 const STYLE: &str = "com.apple.uikitservices.userInterfaceStyleMode.plist";
 
+/// True when `what` is one of the Accessibility boolean settings managed via `com.apple.Accessibility.plist`.
+pub fn is_ax_key(what: &str) -> bool {
+    AX_KEYS.iter().any(|(k, _)| *k == what)
+}
+
 /// Reads explicit enabled Accessibility toggles recorded in `com.apple.Accessibility.plist` BEFORE boot
-/// (e.g. from offline `x86sim fidelity fast|1x` or `x86sim ui reduce_motion enabled`) so `boot::on_home` can
-/// reconcile them if an iOS first-boot migration wipes a key back to 0 (darwinkit#96).
+/// (e.g. from offline `x86sim fidelity fast|1x` or `x86sim ui reduce_motion enabled`) so first-boot home
+/// readiness can reconcile them if an iOS first-boot migration wipes a key back to 0 (darwinkit#96).
 pub fn preboot_ax_intent(dev: &Path) -> Vec<&'static str> {
     let ax = crate::simctl::plist_dict(&dev.join("data/Library/Preferences").join(AX)).unwrap_or_default();
     AX_KEYS.iter().filter(|(_, key)| pl_on(ax.get(*key))).map(|(what, _)| *what).collect()
 }
 
-/// Queries live `ui --json` (falling back to the on-disk Accessibility plist) and re-applies any pre-boot
-/// enabled Accessibility setting that an iOS first-boot migration reset to `0`, using the live `openurl` helper.
-/// Returns the list of reconciled setting names.
-pub fn reconcile_preboot_ax(dev: &Path, wanted: &[&'static str]) -> Vec<&'static str> {
-    reconcile_preboot_ax_with(
-        wanted,
-        || {
-            if let Ok(raw) = run_captured(dev, "ui", &["--json".to_string()], &|| false) {
-                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                    return AX_KEYS
-                        .iter()
-                        .filter(|(w, _)| v.get(*w).and_then(Value::as_str) == Some("enabled"))
-                        .map(|(w, _)| *w)
-                        .collect();
-                }
-            }
-            preboot_ax_intent(dev)
-        },
-        |what| run_captured(dev, "ui", &[what.to_string(), "enabled".to_string()], &|| false).map(|_| ()),
+fn read_preboot_ax_intent_locked(dev: &Path) -> Vec<&'static str> {
+    let Ok(raw) = std::fs::read_to_string(dev.join(PREBOOT_AX_INTENT_FILE)) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = raw.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    AX_KEYS.iter().map(|(w, _)| *w).filter(|w| lines.contains(w)).collect()
+}
+
+fn write_preboot_ax_intent_locked(dev: &Path, keys: &[&'static str]) {
+    let path = dev.join(PREBOOT_AX_INTENT_FILE);
+    let canonical: Vec<&'static str> = AX_KEYS.iter().map(|(w, _)| *w).filter(|w| keys.contains(w)).collect();
+    if canonical.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    let body = format!("{}\n", canonical.join("\n"));
+    if let Err(e) = crate::devlife::atomic_write(&path, body.as_bytes()) {
+        tracing::warn!(component = "boot", "could not persist pre-boot ax intent at {}: {e:#}", path.display());
+    }
+}
+
+fn clear_preboot_ax_keys_locked(dev: &Path, keys: &[&str]) {
+    let cur = read_preboot_ax_intent_locked(dev);
+    if cur.is_empty() {
+        let _ = std::fs::remove_file(dev.join(PREBOOT_AX_INTENT_FILE));
+        return;
+    }
+    let next: Vec<&'static str> = cur.into_iter().filter(|k| !keys.contains(k)).collect();
+    write_preboot_ax_intent_locked(dev, &next);
+}
+
+#[cfg(test)]
+fn clear_preboot_ax_keys(dev: &Path, keys: &[&str]) {
+    match crate::devlife::flock_exclusive(&dev.join(AX_RECONCILE_LOCK_FILE)) {
+        Ok(_guard) => clear_preboot_ax_keys_locked(dev, keys),
+        Err(e) => tracing::warn!(component = "boot", "could not lock pre-boot ax intent for {}: {e:#}", dev.display()),
+    }
+}
+
+/// Records (on first boot) or clears (on warm boot) the persisted `<device>/.preboot-ax-intent` state right
+/// before `launchd_sim` starts. On a first boot, unions on-disk `com.apple.Accessibility.plist` with any
+/// existing `.preboot-ax-intent` so a stall-restart after iOS D22 wipes `ReduceMotionEnabled` on disk still
+/// reconciles the original pre-boot intent unless the user explicitly cleared it offline. When
+/// `preserve_existing_on_restart` is true (e.g., an input-stall restart after `Monitor::poll` already wrote
+/// `.home-reached` before `at_home()` ran), keeps any unconsumed `.preboot-ax-intent` intact without re-reading
+/// the plist (darwinkit#96, #102).
+pub fn prepare_preboot_ax_intent(dev: &Path, is_first_boot: bool, preserve_existing_on_restart: bool) {
+    let dev = crate::devlife::realpath(dev);
+    let _guard = match crate::devlife::flock_exclusive(&dev.join(AX_RECONCILE_LOCK_FILE)) {
+        Ok(g) => g,
+        Err(e) => {
+            tracing::warn!(component = "boot", "could not lock pre-boot ax intent for {}: {e:#}", dev.display());
+            return;
+        }
+    };
+    if is_first_boot {
+        let from_plist = preboot_ax_intent(&dev);
+        let existing = read_preboot_ax_intent_locked(&dev);
+        let merged: Vec<&'static str> = AX_KEYS
+            .iter()
+            .map(|(w, _)| *w)
+            .filter(|w| from_plist.contains(w) || existing.contains(w))
+            .collect();
+        write_preboot_ax_intent_locked(&dev, &merged);
+    } else if preserve_existing_on_restart {
+        let existing = read_preboot_ax_intent_locked(&dev);
+        write_preboot_ax_intent_locked(&dev, &existing);
+    } else {
+        write_preboot_ax_intent_locked(&dev, &[]);
+    }
+}
+
+/// Reconciles any pending pre-boot enabled Accessibility settings in `<device>/.preboot-ax-intent` against
+/// the live running simulator, serialized via `<device>/.x86sim-ax-reconcile.lock` so `wait home`, `bootwatch`,
+/// and explicit live `x86sim ui` / `x86sim fidelity` calls never race or clobber user overrides (darwinkit#96, #102).
+/// Consumes each already-enabled or successfully-reconciled key so subsequent calls are zero-IPC no-ops.
+pub fn reconcile_preboot_ax(dev: &Path) -> Vec<&'static str> {
+    let dev = crate::devlife::realpath(dev);
+    if !dev.join(PREBOOT_AX_INTENT_FILE).exists() {
+        return Vec::new();
+    }
+    let _guard = match crate::devlife::flock_exclusive(&dev.join(AX_RECONCILE_LOCK_FILE)) {
+        Ok(g) => g,
+        Err(e) => {
+            tracing::warn!(component = "boot", "could not lock pre-boot ax intent for {}: {e:#}", dev.display());
+            return Vec::new();
+        }
+    };
+    if !crate::devlife::running(&dev) {
+        return Vec::new();
+    }
+    if !dev.join("LaunchDaemons/com.x86sim.openurl.plist").exists() {
+        tracing::debug!(component = "boot", "skipping pre-boot ax reconciliation: com.x86sim.openurl LaunchDaemon not present");
+        return Vec::new();
+    }
+    reconcile_preboot_ax_locked_with(
+        &dev,
+        || ui_running_live(&dev, None, None),
+        |what| ui_running_live(&dev, Some(what), Some("enabled")).map(|_| ()),
     )
 }
 
-fn reconcile_preboot_ax_with(
-    wanted: &[&'static str],
-    mut current_enabled: impl FnMut() -> Vec<&'static str>,
+fn reconcile_preboot_ax_locked_with(
+    dev: &Path,
+    mut query_live: impl FnMut() -> Result<Vec<(String, String)>>,
     mut apply: impl FnMut(&'static str) -> Result<()>,
 ) -> Vec<&'static str> {
+    let wanted = read_preboot_ax_intent_locked(dev);
     if wanted.is_empty() {
+        let _ = std::fs::remove_file(dev.join(PREBOOT_AX_INTENT_FILE));
         return Vec::new();
     }
-    let live = current_enabled();
-    let missing: Vec<&'static str> = wanted.iter().copied().filter(|w| !live.contains(w)).collect();
-    if missing.is_empty() {
-        return Vec::new();
-    }
+    let live = match query_live() {
+        Ok(st) => st,
+        Err(e) => {
+            tracing::warn!(component = "boot", "could not query live ui state for pre-boot ax reconciliation: {e:#}");
+            return Vec::new();
+        }
+    };
     let mut reconciled = Vec::new();
-    for what in missing {
+    let mut remaining = Vec::new();
+    for what in wanted {
+        if ui_field(&live, what) == "enabled" {
+            continue;
+        }
         match apply(what) {
             Ok(()) => reconciled.push(what),
-            Err(e) => tracing::warn!(component = "boot", "could not reconcile pre-boot ui {what}=enabled after first-boot migration: {e:#}"),
+            Err(e) => {
+                tracing::warn!(component = "boot", "could not reconcile pre-boot ui {what}=enabled after first-boot migration: {e:#}");
+                remaining.push(what);
+            }
         }
     }
+    write_preboot_ax_intent_locked(dev, &remaining);
     reconciled
 }
 
@@ -279,7 +380,7 @@ fn validate_ui_value(what: Option<&str>, value: Option<&str>) -> Result<()> {
                 );
             }
         }
-        w if AX_KEYS.iter().any(|k| k.0 == w) => {
+        w if is_ax_key(w) => {
             anyhow::ensure!(
                 matches!(v, "enabled" | "on" | "1" | "disabled" | "off" | "0"),
                 fail(2, format!("x86sim ui {w}: enabled or disabled"))
@@ -430,6 +531,27 @@ where
     )
 }
 
+/// Executes a live `ui` request against `openurl` WITHOUT acquiring `AX_RECONCILE_LOCK_FILE`.
+/// Callers mutating Accessibility keys MUST hold `AX_RECONCILE_LOCK_FILE` around this call.
+fn ui_running_live(dev: &Path, what: Option<&str>, value: Option<&str>) -> Result<Vec<(String, String)>> {
+    let sim_dev = crate::simctl::Dev::new(dev);
+    ui_running_with_recovery(
+        what,
+        value,
+        |kw| crate::simctl::check(crate::simctl::request(&sim_dev, "ui", kw, 30)?, "ui"),
+        std::thread::sleep,
+        |_| crate::simctl::restart_bridge(&sim_dev),
+    )
+    .map_err(|e| {
+        if crate::exit::code(&e) != 1 {
+            return e;
+        }
+        let alive = crate::simctl::openurl_alive(&sim_dev);
+        let q = crate::openurl::queue_summary(&dev.join("data")).unwrap_or_else(|| "empty".to_string());
+        anyhow::anyhow!("{e:#} [openurl_alive={alive}, queue={q}]")
+    })
+}
+
 struct Ctx<'a, 'b> {
     dev: PathBuf,
     io: &'a mut Io<'b>,
@@ -450,11 +572,6 @@ impl Ctx<'_, '_> {
 
     fn running(&self) -> bool {
         crate::devlife::running(&self.dev)
-    }
-
-    /// A single raw request to the device's host/openurl; its answer must say ok (used inside ui_running_with).
-    fn helper_once(&self, cmd: &str, kw: Value) -> Result<Value> {
-        crate::simctl::check(crate::simctl::request(&crate::simctl::Dev::new(&self.dev), cmd, kw, 30)?, cmd)
     }
 
     /// A request to the device's host/openurl with bounded transient IPC retry for idempotent devctl commands.
@@ -570,7 +687,16 @@ impl Ctx<'_, '_> {
                     "disabled" | "off" | "0" => 0,
                     _ => return Err(fail(2, format!("x86sim ui {w}: enabled or disabled"))),
                 };
-                self.edit_plist(AX, &[(key, int(on)), (AX_D22_RESET_KEY, Some(plist::Value::Boolean(true)))])
+                // Hold AX_RECONCILE_LOCK_FILE across the plist write + intent update so a concurrent boot
+                // startup calling prepare_preboot_ax_intent cannot snapshot stale plist state (darwinkit#102).
+                // Lock order: AX_RECONCILE_LOCK_FILE -> .x86sim-plist.lock (never reversed).
+                let _ax_guard = crate::devlife::flock_exclusive(&self.dev.join(AX_RECONCILE_LOCK_FILE))
+                    .with_context(|| format!("x86sim ui: {}", self.dev.join(AX_RECONCILE_LOCK_FILE).display()))?;
+                self.edit_plist(AX, &[(key, int(on)), (AX_D22_RESET_KEY, Some(plist::Value::Boolean(true)))])?;
+                if on == 0 {
+                    clear_preboot_ax_keys_locked(&self.dev, &[w]);
+                }
+                Ok(())
             }
         }
     }
@@ -583,22 +709,23 @@ impl Ctx<'_, '_> {
             return Ok(());
         }
         let mut st = if self.running() {
-            let dev_for_diag = crate::simctl::Dev::new(&self.dev);
-            ui_running_with_recovery(
-                what,
-                value,
-                |kw| self.helper_once("ui", kw),
-                std::thread::sleep,
-                |_| crate::simctl::restart_bridge(&dev_for_diag),
-            )
-            .map_err(|e| {
-                if crate::exit::code(&e) != 1 {
-                    return e;
+            validate_ui_value(what, value)?;
+            let mutates_ax = value.is_some() && what.is_some_and(is_ax_key);
+            let _ax_guard = if mutates_ax {
+                Some(
+                    crate::devlife::flock_exclusive(&self.dev.join(AX_RECONCILE_LOCK_FILE))
+                        .with_context(|| format!("x86sim ui: {}", self.dev.join(AX_RECONCILE_LOCK_FILE).display()))?,
+                )
+            } else {
+                None
+            };
+            let st = ui_running_live(&self.dev, what, value)?;
+            if mutates_ax {
+                if let Some(w) = what {
+                    clear_preboot_ax_keys_locked(&self.dev, &[w]);
                 }
-                let alive = crate::simctl::openurl_alive(&dev_for_diag);
-                let q = crate::openurl::queue_summary(&self.data()).unwrap_or_else(|| "empty".to_string());
-                anyhow::anyhow!("{e:#} [openurl_alive={alive}, queue={q}]")
-            })?
+            }
+            st
         } else {
             if let Some(v) = value {
                 self.ui_set_offline(what.unwrap_or(""), v)?;
@@ -771,22 +898,19 @@ impl Ctx<'_, '_> {
         if let Some(p) = mode {
             std::fs::write(&f, format!("{p}\n")).context("x86sim fidelity")?;
             let v = if matches!(p.as_str(), "fast" | "1x") { "enabled" } else { "disabled" };
-            for w in ["reduce_transparency", "reduce_motion"] {
-                if self.running() {
-                    let dev_for_recover = crate::simctl::Dev::new(&self.dev);
-                    ui_running_with_recovery(
-                        Some(w),
-                        Some(v),
-                        |kw| self.helper_once("ui", kw),
-                        std::thread::sleep,
-                        |_| crate::simctl::restart_bridge(&dev_for_recover),
-                    )?;
-                } else {
+            let running = self.running();
+            if running {
+                let _ax_guard = crate::devlife::flock_exclusive(&self.dev.join(AX_RECONCILE_LOCK_FILE))
+                    .with_context(|| format!("x86sim fidelity: {}", self.dev.join(AX_RECONCILE_LOCK_FILE).display()))?;
+                for w in ["reduce_transparency", "reduce_motion"] {
+                    ui_running_live(&self.dev, Some(w), Some(v))?;
+                    clear_preboot_ax_keys_locked(&self.dev, &[w]);
+                }
+                self.note("x86sim fidelity: effects changed now; the screen scale applies at the next boot (x86sim restart)");
+            } else {
+                for w in ["reduce_transparency", "reduce_motion"] {
                     self.ui_set_offline(w, v)?;
                 }
-            }
-            if self.running() {
-                self.note("x86sim fidelity: effects changed now; the screen scale applies at the next boot (x86sim restart)");
             }
         }
         let p = std::fs::read_to_string(&f).map_or("high".into(), |s| s.trim().to_string());
@@ -814,7 +938,7 @@ impl Ctx<'_, '_> {
         if data.is_dir() {
             std::fs::remove_dir_all(&data).with_context(|| format!("x86sim erase: {}", data.display()))?;
         }
-        for f in [".home-reached", "capabilities.plist", "sim.env"] {
+        for f in [".home-reached", PREBOOT_AX_INTENT_FILE, AX_RECONCILE_LOCK_FILE, "capabilities.plist", "sim.env"] {
             let _ = std::fs::remove_file(dev.join(f));
         }
         let _ = std::fs::remove_dir_all(dev.join("LaunchDaemons"));
@@ -1281,11 +1405,14 @@ mod tests {
         // Explicit user override turning reduce_motion off must be respected in preboot_ax_intent.
         assert_eq!(run(&["ui", "reduce_motion", "disabled"]), 0);
         assert_eq!(preboot_ax_intent(&t), vec!["reduce_transparency"]);
-        // Reconcile only re-applies keys that first-boot migration wiped back to disabled.
+        // Reconcile only re-applies keys that first-boot migration wiped back to disabled, and consumes .preboot-ax-intent.
+        assert_eq!(run(&["fidelity", "fast"]), 0);
+        prepare_preboot_ax_intent(&t, true, false);
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_transparency", "reduce_motion"]);
         let mut applied = Vec::new();
-        let fixed = reconcile_preboot_ax_with(
-            &["reduce_transparency", "reduce_motion"],
-            || vec!["reduce_transparency"],
+        let fixed = reconcile_preboot_ax_locked_with(
+            &t,
+            || Ok(vec![("reduce_transparency".into(), "enabled".into()), ("reduce_motion".into(), "disabled".into())]),
             |w| {
                 applied.push(w);
                 Ok(())
@@ -1293,7 +1420,195 @@ mod tests {
         );
         assert_eq!(fixed, vec!["reduce_motion"]);
         assert_eq!(applied, vec!["reduce_motion"]);
-        assert!(reconcile_preboot_ax_with(&["reduce_transparency"], || vec!["reduce_transparency"], |_| Ok(())).is_empty());
+        assert!(!t.join(PREBOOT_AX_INTENT_FILE).exists(), "reconciliation must consume .preboot-ax-intent");
+        // Second call (e.g. async bootwatch waking up after wait home) must be a zero-IPC no-op even after user disables both!
+        let (mut query_calls, mut apply_calls) = (0usize, 0usize);
+        let second = reconcile_preboot_ax_locked_with(
+            &t,
+            || {
+                query_calls += 1;
+                Ok(vec![("reduce_transparency".into(), "disabled".into()), ("reduce_motion".into(), "disabled".into())])
+            },
+            |_| {
+                apply_calls += 1;
+                Ok(())
+            },
+        );
+        assert!(second.is_empty());
+        assert_eq!((query_calls, apply_calls), (0, 0));
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn issue102_explicit_override_and_stall_restart_and_warm_boot_semantics() {
+        let t = std::env::temp_dir().join(format!("x86sim-devctl-i102-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("data")).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io { out: &mut out, err: &mut err, stdin: &mut std::io::empty(), stop: &|| true };
+        let mut run_cmd = |a: &[&str]| run(&t, a[0], &a[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>(), &mut io);
+
+        // 1. Offline fidelity fast -> prepare first-boot intent.
+        assert_eq!(run_cmd(&["fidelity", "fast"]), 0);
+        prepare_preboot_ax_intent(&t, true, false);
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_transparency", "reduce_motion"]);
+
+        // 2. Simulate stall-restart where iOS D22 migration wiped ReduceMotionEnabled=0 on disk before Home:
+        //    prepare_preboot_ax_intent(&t, true, true) must preserve reduce_motion from existing .preboot-ax-intent.
+        {
+            let mut d = crate::simctl::plist_dict(&t.join("data/Library/Preferences").join(AX)).unwrap();
+            d.insert("ReduceMotionEnabled".into(), plist::Value::Integer(0i64.into()));
+            let mut buf = Vec::new();
+            plist::Value::Dictionary(d).to_writer_binary(&mut buf).unwrap();
+            crate::devlife::atomic_write(&t.join("data/Library/Preferences").join(AX), &buf).unwrap();
+        }
+        assert_eq!(preboot_ax_intent(&t), vec!["reduce_transparency"]);
+        prepare_preboot_ax_intent(&t, true, true);
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_transparency", "reduce_motion"]);
+
+        // 2b. Simulate input-stall restart where Monitor::poll already wrote .home-reached (is_first_boot=false)
+        //     before bootwatch restarted for missing input (preserve_existing_on_restart=true): unconsumed intent survives!
+        prepare_preboot_ax_intent(&t, false, true);
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_transparency", "reduce_motion"]);
+
+        // 3. Offline explicit user disable clears that key from BOTH plist AND .preboot-ax-intent.
+        assert_eq!(run_cmd(&["ui", "reduce_motion", "disabled"]), 0);
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_transparency"]);
+        prepare_preboot_ax_intent(&t, true, false);
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_transparency"]);
+
+        // 4. Invalid ui value (exit 2) must NOT clear .preboot-ax-intent.
+        assert_eq!(run_cmd(&["ui", "reduce_transparency", "maybe"]), 2);
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_transparency"]);
+
+        // 5. Transient live query failure leaves .preboot-ax-intent intact for retry; partial apply failure
+        //    keeps ONLY the failed key in .preboot-ax-intent.
+        assert_eq!(run_cmd(&["fidelity", "fast"]), 0);
+        prepare_preboot_ax_intent(&t, true, false);
+        let r_err = reconcile_preboot_ax_locked_with(&t, || anyhow::bail!("openurl not up yet"), |_| Ok(()));
+        assert!(r_err.is_empty());
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_transparency", "reduce_motion"]);
+
+        let r_partial = reconcile_preboot_ax_locked_with(
+            &t,
+            || Ok(vec![("reduce_transparency".into(), "disabled".into()), ("reduce_motion".into(), "disabled".into())]),
+            |w| if w == "reduce_motion" { anyhow::bail!("transient timeout") } else { Ok(()) },
+        );
+        assert_eq!(r_partial, vec!["reduce_transparency"]);
+        assert_eq!(read_preboot_ax_intent_locked(&t), vec!["reduce_motion"]);
+
+        // 6. Explicit live override clearing reduce_motion prevents subsequent reconcile from reverting it.
+        clear_preboot_ax_keys(&t, &["reduce_motion"]);
+        assert!(!t.join(PREBOOT_AX_INTENT_FILE).exists());
+        let (mut late_query_calls, mut late_apply_calls) = (0usize, 0usize);
+        let r_late = reconcile_preboot_ax_locked_with(
+            &t,
+            || {
+                late_query_calls += 1;
+                Ok(vec![("reduce_motion".into(), "disabled".into())])
+            },
+            |_| {
+                late_apply_calls += 1;
+                Ok(())
+            },
+        );
+        assert!(r_late.is_empty());
+        assert_eq!((late_query_calls, late_apply_calls), (0, 0));
+
+        // 7. Corrupt/empty .preboot-ax-intent self-heals (unlinks) without calling openurl.
+        std::fs::write(t.join(PREBOOT_AX_INTENT_FILE), "not_a_real_key\n").unwrap();
+        let (mut corrupt_q, mut corrupt_a) = (0usize, 0usize);
+        let r_corrupt = reconcile_preboot_ax_locked_with(
+            &t,
+            || {
+                corrupt_q += 1;
+                Ok(vec![])
+            },
+            |_| {
+                corrupt_a += 1;
+                Ok(())
+            },
+        );
+        assert!(r_corrupt.is_empty());
+        assert_eq!((corrupt_q, corrupt_a), (0, 0));
+        assert!(!t.join(PREBOOT_AX_INTENT_FILE).exists());
+
+        // 8. Warm boot clears any stale .preboot-ax-intent; warm stall-restart keeps empty intent empty.
+        assert_eq!(run_cmd(&["fidelity", "fast"]), 0);
+        prepare_preboot_ax_intent(&t, true, false);
+        assert!(t.join(PREBOOT_AX_INTENT_FILE).exists());
+        prepare_preboot_ax_intent(&t, false, false);
+        assert!(!t.join(PREBOOT_AX_INTENT_FILE).exists());
+        prepare_preboot_ax_intent(&t, false, true);
+        assert!(!t.join(PREBOOT_AX_INTENT_FILE).exists());
+
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn issue102_concurrent_reconcile_and_explicit_disable_always_ends_disabled() {
+        use std::sync::{Arc, Barrier, Mutex};
+        let t = std::env::temp_dir().join(format!("x86sim-devctl-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("data")).unwrap();
+
+        // Run both lock acquisition orders (reconcile-first and override-first): final live state MUST always be disabled.
+        for reconcile_first in [true, false] {
+            write_preboot_ax_intent_locked(&t, &["reduce_transparency", "reduce_motion"]);
+            let live_state = Arc::new(Mutex::new(std::collections::BTreeMap::from([
+                ("reduce_transparency".to_string(), "enabled".to_string()),
+                ("reduce_motion".to_string(), "disabled".to_string()),
+            ])));
+            let gate = Arc::new(Barrier::new(2));
+
+            let t1 = t.clone();
+            let s1 = Arc::clone(&live_state);
+            let g1 = Arc::clone(&gate);
+            let h_reconcile = std::thread::spawn(move || {
+                g1.wait();
+                if !reconcile_first {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                let _lock = crate::devlife::flock_exclusive(&t1.join(AX_RECONCILE_LOCK_FILE)).unwrap();
+                reconcile_preboot_ax_locked_with(
+                    &t1,
+                    || {
+                        let m = s1.lock().unwrap();
+                        Ok(m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                    },
+                    |w| {
+                        // Simulate slow openurl round-trip while holding lock.
+                        std::thread::sleep(Duration::from_millis(35));
+                        s1.lock().unwrap().insert(w.to_string(), "enabled".to_string());
+                        Ok(())
+                    },
+                );
+            });
+
+            let t2 = t.clone();
+            let s2 = Arc::clone(&live_state);
+            let g2 = Arc::clone(&gate);
+            let h_override = std::thread::spawn(move || {
+                g2.wait();
+                if reconcile_first {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                for key in ["reduce_transparency", "reduce_motion"] {
+                    let _lock = crate::devlife::flock_exclusive(&t2.join(AX_RECONCILE_LOCK_FILE)).unwrap();
+                    clear_preboot_ax_keys_locked(&t2, &[key]);
+                    s2.lock().unwrap().insert(key.to_string(), "disabled".to_string());
+                }
+            });
+
+            h_reconcile.join().unwrap();
+            h_override.join().unwrap();
+
+            let final_state = live_state.lock().unwrap();
+            assert_eq!(final_state.get("reduce_transparency").map(String::as_str), Some("disabled"), "reconcile_first={reconcile_first}");
+            assert_eq!(final_state.get("reduce_motion").map(String::as_str), Some("disabled"), "reconcile_first={reconcile_first}");
+            assert!(!t.join(PREBOOT_AX_INTENT_FILE).exists(), "reconcile_first={reconcile_first}");
+        }
+
         std::fs::remove_dir_all(&t).unwrap();
     }
 

@@ -42,24 +42,33 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("could not allocate unique temp file for {}", path.display())))
 }
 
-/// Acquires an exclusive advisory `flock(2)` on `lock_path`, retrying on `EINTR`.
+/// Acquires an exclusive advisory `flock(2)` on `lock_path`, retrying on `EINTR` and verifying that the locked
+/// file descriptor still refers to the current inode at `lock_path` so unlinking a lock file never splits lock holders.
 pub(crate) fn flock_exclusive(lock_path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
     if let Some(d) = lock_path.parent() {
         if !d.as_os_str().is_empty() {
             std::fs::create_dir_all(d)?;
         }
     }
-    let f = std::fs::OpenOptions::new().create(true).append(true).open(lock_path)?;
-    loop {
-        // SAFETY: valid open file descriptor; LOCK_EX is advisory blocking lock.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+    for _ in 0..100 {
+        let f = std::fs::OpenOptions::new().create(true).append(true).open(lock_path)?;
+        loop {
+            // SAFETY: valid open file descriptor; LOCK_EX is advisory blocking lock.
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() != Some(libc::EINTR) {
+                return Err(err);
+            }
+        }
+        let held = f.metadata()?;
+        if std::fs::metadata(lock_path).is_ok_and(|now| now.ino() == held.ino() && now.dev() == held.dev()) {
             return Ok(f);
         }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() != Some(libc::EINTR) {
-            return Err(err);
-        }
     }
+    Err(std::io::Error::other(format!("lock file {} kept changing while locking", lock_path.display())))
 }
 
 /// Atomically records `.home-reached` for `dev` with the active `launchd_sim` PID hint (when known) so
@@ -220,7 +229,14 @@ pub fn clean_copy(d: &Path) -> Result<(), (PathBuf, std::io::Error)> {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).map_err(|e| (p, e))?;
     }
-    for x in ["data/simhid.sock", "data/framebuffer.bgra", "launcher.json.lock", ".lifecycle.lock"] {
+    for x in [
+        "data/simhid.sock",
+        "data/framebuffer.bgra",
+        "launcher.json.lock",
+        ".lifecycle.lock",
+        crate::devctl::PREBOOT_AX_INTENT_FILE,
+        crate::devctl::AX_RECONCILE_LOCK_FILE,
+    ] {
         let _ = std::fs::remove_file(d.join(x));
     }
     Ok(())
@@ -332,11 +348,16 @@ mod tests {
         std::fs::create_dir_all(d.join("data/var/log")).unwrap();
         std::fs::write(d.join("data/var/log/a.log"), "x").unwrap();
         std::fs::write(d.join(".lifecycle.lock"), "").unwrap();
+        std::fs::write(d.join(crate::devctl::PREBOOT_AX_INTENT_FILE), "reduce_motion\n").unwrap();
+        std::fs::write(d.join(crate::devctl::AX_RECONCILE_LOCK_FILE), "").unwrap();
         std::fs::write(d.join("name"), "keep\n").unwrap();
         clean_copy(&d).unwrap();
         assert!(d.join("data/var/log").is_dir() && !d.join("data/var/log/a.log").exists());
         assert!(d.join("data/var/run").is_dir() && d.join("data/tmp").is_dir());
-        assert!(!d.join(".lifecycle.lock").exists() && d.join("name").exists());
+        assert!(!d.join(".lifecycle.lock").exists());
+        assert!(!d.join(crate::devctl::PREBOOT_AX_INTENT_FILE).exists());
+        assert!(!d.join(crate::devctl::AX_RECONCILE_LOCK_FILE).exists());
+        assert!(d.join("name").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

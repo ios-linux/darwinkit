@@ -239,6 +239,23 @@ jobs:
             exit 1
           }
 
+      - name: "Run Issues #94/#95/#96/#102 UIMenu + CAMetalLayer + fidelity + Lavapipe E2E verification"
+        if: ${{ inputs.probe_issue94 || startsWith(steps.engine.outputs.source, 'run:') }}
+        run: |
+          set -euo pipefail
+          probe_flags=()
+          if [[ "${{ inputs.probe_issue94 }}" == "true" ]]; then
+            probe_flags+=(--ab-sweep)
+          fi
+          if [[ "${{ steps.engine.outputs.source }}" == run:* ]]; then
+            probe_flags+=(--assert-pass --expect-bundled-lavapipe)
+          fi
+          python3 tests/multi-sdk-e2e/probe_issue94_uimenu.py \
+            --xtool "$(command -v xtool)" \
+            --x86sim "$(command -v x86sim)" \
+            --phone e2e-phone \
+            "${probe_flags[@]}"
+
       - name: Run Multi-SDK E2E build, x86sim runtime, dSYM verify, & Crashlytics upload
         if: ${{ !inputs.probe_issue94 }}
         run: |
@@ -255,23 +272,6 @@ jobs:
             --engine-source "${{ steps.engine.outputs.source }}" \
             --phone e2e-phone \
             --run-sim
-
-      - name: "Run Issues #94/#95/#96 UIMenu + CAMetalLayer + fidelity + Lavapipe E2E verification"
-        if: ${{ inputs.probe_issue94 || startsWith(steps.engine.outputs.source, 'run:') }}
-        run: |
-          set -euo pipefail
-          probe_flags=()
-          if [[ "${{ inputs.probe_issue94 }}" == "true" ]]; then
-            probe_flags+=(--ab-sweep)
-          fi
-          if [[ "${{ steps.engine.outputs.source }}" == run:* ]]; then
-            probe_flags+=(--assert-pass --expect-bundled-lavapipe)
-          fi
-          python3 tests/multi-sdk-e2e/probe_issue94_uimenu.py \
-            --xtool "$(command -v xtool)" \
-            --x86sim "$(command -v x86sim)" \
-            --phone e2e-phone \
-            "${probe_flags[@]}"
 
       - name: Dump simulator diagnostics on failure
         if: failure()
