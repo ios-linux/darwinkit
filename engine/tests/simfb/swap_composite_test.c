@@ -1,7 +1,6 @@
 // x86Sim: host C11 regression tests for simfb multi-surface swapchain compositing (darwinkit#97).
 // Compile & run under ASan/UBSan:
-//   cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
-//     -o "$TMPDIR/swap_composite_test" engine/tests/simfb/swap_composite_test.c -lm && "$TMPDIR/swap_composite_test"
+//   cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -o "$TMPDIR/swap_composite_test" engine/tests/simfb/swap_composite_test.c -lm && "$TMPDIR/swap_composite_test"
 #include "../../host/simfb/swap_composite.h"
 #include <assert.h>
 #include <math.h>
