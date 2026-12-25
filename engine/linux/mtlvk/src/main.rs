@@ -278,15 +278,32 @@ fn default_pipeline_cache_dir() -> Option<std::path::PathBuf> {
 fn open_device_with(#[cfg(feature = "surface-diag")] surface_diag: bool) -> Result<(Device, gpus::Gpu), String> {
     use metal2vulkan_runtime::{DeviceOptions, Instance};
     gpus::prepare_loader(false);
-    let instance = Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
-    let mut physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
-    let mut all = gpus::describe(instance.raw().1, &physical);
+    let want = gpus::want();
+    let probe = || -> Result<(Instance, Vec<metal2vulkan_runtime::PhysicalDevice>, Vec<gpus::Gpu>), String> {
+        let instance = Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
+        let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
+        let all = gpus::describe(instance.raw().1, &physical);
+        Ok((instance, physical, all))
+    };
+    let mut probed = probe();
+    let has_usable = probed
+        .as_ref()
+        .is_ok_and(|(_, _, all)| gpus::pick(all, &want).is_some_and(|(_, note)| note.is_none()));
+    if gpus::should_retry_with_lavapipe(&want, has_usable) && gpus::add_bundled_lavapipe_icd(false) {
+        let why = match &probed {
+            Err(e) => e.clone(),
+            Ok(_) => format!("no usable system Vulkan device matches {want} above metal2vulkan-runtime's floor"),
+        };
+        eprintln!("mtlvk: {why}; falling back to bundled Lavapipe");
+        drop(probed);
+        probed = probe();
+    }
+    let (_instance, mut physical, mut all) = probed?;
     for (p, g) in physical.iter().zip(&all) {
         if let Err(e) = p.check() {
             eprintln!("mtlvk: a Vulkan device below the runtime's floor: {} ({}): {e:?}", g.name, g.kind);
         }
     }
-    let want = gpus::want();
     let Some((pick, note)) = gpus::pick(&all, &want) else {
         return Err("no Vulkan device above metal2vulkan-runtime's floor".into());
     };

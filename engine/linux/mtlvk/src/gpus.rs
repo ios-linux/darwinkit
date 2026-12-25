@@ -144,9 +144,10 @@ fn system_lavapipe() -> bool {
 }
 
 /// A software Vulkan driver's manifest to add to the loader's search: MTLVK_LAVAPIPE_ICD, else
-/// $XDG_DATA_HOME/x86sim/lavapipe/lvp_icd.json (a user's own unpacked lavapipe), else, when the distribution has none
-/// installed (the loader finds that one itself, and two would list the CPU twice), the one that comes with x86Sim.
-fn lavapipe_icd() -> Option<String> {
+/// $XDG_DATA_HOME/x86sim/lavapipe/lvp_icd.json (a user's own unpacked lavapipe), else the one that comes with
+/// x86Sim (skipped when `skip_if_system` is true and the distribution already ships one, so `--list-gpus` does
+/// not list two CPU devices).
+fn lavapipe_icd_for(skip_if_system: bool) -> Option<String> {
     if let Some(p) = std::env::var_os("MTLVK_LAVAPIPE_ICD").filter(|p| !p.is_empty()) {
         return Some(p.to_string_lossy().into_owned());
     }
@@ -157,7 +158,7 @@ fn lavapipe_icd() -> Option<String> {
     if let Some(p) = data_home().map(|d| d.join("lavapipe/lvp_icd.json")).filter(|p| p.exists()) {
         return Some(p.to_string_lossy().into_owned());
     }
-    if system_lavapipe() {
+    if skip_if_system && system_lavapipe() {
         return None;
     }
     bundled_dir().map(|d| d.join("lvp_icd.json").to_string_lossy().into_owned())
@@ -202,27 +203,54 @@ fn ensure_loader() {
     }
 }
 
+/// Appends `icd` to a loader-path env value (`VK_ADD_DRIVER_FILES`) separated by `sep` if not already present.
+/// Returns `Some(updated)` when the value changed, or `None` when `icd` was already listed.
+fn append_icd_to_env(existing: &str, icd: &str, sep: char) -> Option<String> {
+    if icd.is_empty() || existing.split(sep).any(|p| p == icd) {
+        return None;
+    }
+    let mut v = existing.to_string();
+    if !v.is_empty() {
+        v.push(sep);
+    }
+    v.push_str(icd);
+    Some(v)
+}
+
+/// True when `mtlvk` should retry Vulkan instance/device discovery with the bundled Lavapipe ICD added
+/// (darwinkit#95: default `auto` mode on headless Linux/CI hosts with no system Vulkan driver installed, or
+/// `cpu` mode when the distribution's own Lavapipe is below the runtime's floor).
+pub fn should_retry_with_lavapipe(want: &str, has_usable: bool) -> bool {
+    matches!(want, "auto" | "cpu") && !has_usable
+}
+
+/// Registers the bundled/user Lavapipe ICD into `VK_ADD_DRIVER_FILES` (loading bundled `libvulkan` if needed).
+/// When `skip_if_system` is false, falls back to the bundled Mesa Lavapipe even if an older system `lvp_icd`
+/// exists. Returns `true` if a new ICD path was added so callers know a retry can discover a new device.
+pub fn add_bundled_lavapipe_icd(skip_if_system: bool) -> bool {
+    ensure_loader();
+    let Some(icd) = lavapipe_icd_for(skip_if_system) else { return false };
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let existing = std::env::var("VK_ADD_DRIVER_FILES").unwrap_or_default();
+    let Some(updated) = append_icd_to_env(&existing, &icd, sep) else {
+        return false;
+    };
+    // Called during single-threaded startup before opening a Vulkan device.
+    std::env::set_var("VK_ADD_DRIVER_FILES", updated);
+    true
+}
+
 /// Before the Vulkan instance: let the loader also find a lavapipe that is not installed system-wide, when the list
-/// or a CPU device is wanted (a GPU choice does not load it)
+/// or a CPU device is wanted (a GPU choice or `auto` with a hardware GPU does not load it eagerly; `auto` falls
+/// back via [`add_bundled_lavapipe_icd`] only when no usable system Vulkan device exists, darwinkit#95).
 pub fn prepare_loader(listing: bool) {
     let w = want();
     if !(listing || w == "cpu" || w == "auto") {
         return;
     }
     ensure_loader();
-    if !(listing || w == "cpu") {
-        return;
-    }
-    let Some(icd) = lavapipe_icd() else { return };
-    let sep = if cfg!(windows) { ';' } else { ':' };
-    let mut v = std::env::var("VK_ADD_DRIVER_FILES").unwrap_or_default();
-    if !v.split(sep).any(|p| p == icd) {
-        if !v.is_empty() {
-            v.push(sep);
-        }
-        v.push_str(&icd);
-        // main's first steps, before any other thread starts
-        std::env::set_var("VK_ADD_DRIVER_FILES", v);
+    if listing || w == "cpu" {
+        let _ = add_bundled_lavapipe_icd(true);
     }
 }
 
@@ -312,13 +340,26 @@ pub fn pick(g: &[Gpu], want: &str) -> Option<(usize, Option<String>)> {
     }
 }
 
+fn probe_for_listing() -> Result<Vec<Gpu>, String> {
+    prepare_loader(true);
+    let probe = || -> Result<Vec<Gpu>, String> {
+        let instance = metal2vulkan_runtime::Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
+        let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
+        Ok(describe(instance.raw().1, &physical))
+    };
+    let mut res = probe();
+    let has_usable_cpu = res.as_ref().is_ok_and(|g| g.iter().any(|x| x.usable && x.kind == "cpu"));
+    if !has_usable_cpu && add_bundled_lavapipe_icd(false) {
+        drop(res);
+        res = probe();
+    }
+    res
+}
+
 /// `mtlvk --list-gpus`: every Vulkan device as a JSON array on stdout (no device is opened)
 pub fn list() -> Result<(), String> {
     let mut out = own_stdout();
-    prepare_loader(true);
-    let instance = metal2vulkan_runtime::Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
-    let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
-    let g = describe(instance.raw().1, &physical);
+    let g = probe_for_listing()?;
     let a = auto(&g);
     let rows: Vec<String> = g.iter().map(|x| x.json(Some(x.index) == a)).collect();
     writeln!(out, "[{}]", rows.join(",\n ")).map_err(|e| format!("stdout: {e}"))
@@ -352,10 +393,7 @@ fn own_stdout() -> Box<dyn std::io::Write> {
 /// `mtlvk --floor`: every Vulkan device and, for one below metal2vulkan-runtime's floor, each item it lacks.
 pub fn floor() -> Result<(), String> {
     let mut out = own_stdout();
-    prepare_loader(true);
-    let instance = metal2vulkan_runtime::Instance::new(&[]).map_err(|e| format!("Vulkan instance: {e}"))?;
-    let physical = instance.physical_devices().map_err(|e| format!("physical devices: {e}"))?;
-    let g = describe(instance.raw().1, &physical);
+    let g = probe_for_listing()?;
     let report = if g.is_empty() { "no Vulkan device\n".to_string() } else { floor_report(&g) };
     out.write_all(report.as_bytes()).map_err(|e| format!("stdout: {e}"))
 }
@@ -425,5 +463,28 @@ mod tests {
         assert_eq!(pick(&l, "index:0").unwrap(), (0, None));
         assert!(pick(&l, "ffffffff-0000-0000-0000-000000000000").unwrap().1.is_some());
         assert_eq!(l[2].id(), "db9f2c19-5281-1700-f6e4-7ed08fa734f0,10de:2b85");
+    }
+
+    #[test]
+    fn auto_lavapipe_fallback_policy_and_env_append() {
+        assert!(should_retry_with_lavapipe("auto", false));
+        assert!(!should_retry_with_lavapipe("auto", true));
+        assert!(should_retry_with_lavapipe("cpu", false));
+        assert!(!should_retry_with_lavapipe("cpu", true));
+        assert!(!should_retry_with_lavapipe("index:0", false));
+        assert!(!should_retry_with_lavapipe("db9f2c19-5281-1700-f6e4-7ed08fa734f0,10de:2b85", false));
+
+        assert_eq!(append_icd_to_env("", "/opt/lvp_icd.json", ':').as_deref(), Some("/opt/lvp_icd.json"));
+        assert_eq!(
+            append_icd_to_env("/usr/share/icd/a.json", "/opt/lvp_icd.json", ':').as_deref(),
+            Some("/usr/share/icd/a.json:/opt/lvp_icd.json")
+        );
+        assert_eq!(append_icd_to_env("/opt/lvp_icd.json", "/opt/lvp_icd.json", ':'), None);
+        assert_eq!(append_icd_to_env("/a.json:/opt/lvp_icd.json:/b.json", "/opt/lvp_icd.json", ':'), None);
+        assert_eq!(
+            append_icd_to_env(r"C:\icd\a.json", r"C:\dk\lavapipe\lvp_icd.json", ';').as_deref(),
+            Some(r"C:\icd\a.json;C:\dk\lavapipe\lvp_icd.json")
+        );
+        assert_eq!(append_icd_to_env("", "", ':'), None);
     }
 }
