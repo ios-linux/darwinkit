@@ -1004,7 +1004,7 @@ static void publish_frame(
 	IOSurfaceRef unlock_s,
 	uint32_t unlock_opts
 ) {   // on dump_q
-	if (!px || w == 0u || h == 0u || stride < w * 4u) {
+	if (!px || w == 0u || h == 0u || w > SIMFB_MAX_FB_DIM || h > SIMFB_MAX_FB_DIM || (uint64_t)stride < (uint64_t)w * 4u) {
 		if (unlock_s) IOSurfaceUnlock(unlock_s, unlock_opts, NULL);
 		ring_update_held(D, true);
 		return;
@@ -1179,8 +1179,8 @@ static void dump_impl(SFBSwapchainRef sc, struct simfb_present* p, uint64_t subm
 				}
 			}
 		}
-		bool had_defer = (D->defer_p.count > 0u);
-		if (had_defer) {
+		bool had_defer = (D->defer_p.count > 0u || prior_defer_since_ns != 0u);
+		if (D->defer_p.count > 0u) {
 			defer_release(D);
 			defer_timer_sync();
 		}
@@ -1268,8 +1268,8 @@ static void dump_impl(SFBSwapchainRef sc, struct simfb_present* p, uint64_t subm
 		goto out;
 	}
 
-	bool had_defer = (D->defer_p.count > 0u);
-	if (had_defer) {
+	bool had_defer = (D->defer_p.count > 0u || prior_defer_since_ns != 0u);
+	if (D->defer_p.count > 0u) {
 		defer_release(D);
 		defer_timer_sync();
 	}

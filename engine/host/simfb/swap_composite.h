@@ -182,7 +182,7 @@ static inline int64_t simfb_clip_ceil_coord(double v, int64_t hi) {
 }
 
 static inline double simfb_clamp_d(double v, double lo, double hi) {
-	if (v < lo) return lo;
+	if (isnan(v) || v < lo) return lo;
 	if (v > hi) return hi;
 	return v;
 }
@@ -219,7 +219,9 @@ static inline bool simfb_composite_layers(
 			d0 = (struct simfb_rect){ 0.0, 0.0, (double)fb_w, (double)fb_h };
 		}
 		if (L0->pixels && L0->fmt == SIMFB_FMT_BGRA8_PREMUL &&
-		    L0->width >= fb_w && L0->height >= fb_h && L0->stride >= L0->width * 4u &&
+		    L0->width >= fb_w && L0->height >= fb_h &&
+		    L0->width <= SIMFB_MAX_FB_DIM && L0->height <= SIMFB_MAX_FB_DIM &&
+		    L0->stride >= L0->width * 4u &&
 		    simfb_rect_equal(s0, (struct simfb_rect){ 0.0, 0.0, (double)fb_w, (double)fb_h }) &&
 		    simfb_rect_equal(d0, (struct simfb_rect){ 0.0, 0.0, (double)fb_w, (double)fb_h })) {
 			uint32_t pad = dst_stride - row_bytes;
@@ -238,7 +240,9 @@ static inline bool simfb_composite_layers(
 
 	for (size_t li = start_layer; li < nlayers; li++) {
 		const struct simfb_layer_pixels* L = &layers[li];
-		if (!L->pixels || L->width == 0u || L->height == 0u || L->stride < L->width * 4u) continue;
+		if (!L->pixels || L->width == 0u || L->height == 0u ||
+		    L->width > SIMFB_MAX_FB_DIM || L->height > SIMFB_MAX_FB_DIM ||
+		    L->stride < L->width * 4u) continue;
 		struct simfb_rect src = L->src;
 		struct simfb_rect dst = L->dst;
 		if (simfb_rect_is_zero(src) && simfb_rect_is_zero(dst)) {
@@ -322,6 +326,7 @@ static inline bool simfb_composite_layers(
 		double sy_hi = simfb_clamp_d(src.y + src.h - 1.0, sy_lo, max_sy);
 		double scale_x = src.w / dst.w;
 		double scale_y = src.h / dst.h;
+		if (!isfinite(scale_x) || !isfinite(scale_y) || scale_x <= 0.0 || scale_y <= 0.0) continue;
 
 		for (int64_t dy = dy0; dy < dy1; dy++) {
 			double v = src.y + ((double)dy + 0.5 - dst.y) * scale_y - 0.5;

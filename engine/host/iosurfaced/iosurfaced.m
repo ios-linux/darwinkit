@@ -491,6 +491,8 @@ static kern_return_t sendSignalEventMach(mach_port_t eventPort, uint64_t value, 
 			    rcv.rep.hdr.msgh_size >= sizeof(vkmtl_mach_signal_rep) &&
 			    rcv.rep.magic == VKMTL_MACH_SIGNAL_MAGIC) {
 				kr = (kern_return_t)rcv.rep.status;
+			} else {
+				kr = KERN_FAILURE;
 			}
 			x86_mach_msg_destroy(&rcv.rep.hdr);
 		} else {

@@ -169,17 +169,20 @@ static void test_scaled_bilinear_and_clipping(void) {
 		0, 0, 0, 255,     255, 255, 255, 255,
 		0, 0, 0, 255,     255, 255, 255, 255,
 	};
-	// Scale 2x2 -> 4x4 placed at (2, 2); plus a partially out-of-bounds layer and a NaN/empty layer.
-	struct simfb_layer_pixels layers[4] = {
+	// Scale 2x2 -> 4x4 placed at (2, 2); plus partially out-of-bounds, extreme-ratio, and NaN layers.
+	struct simfb_layer_pixels layers[5] = {
 		{ src, 2, 2, 8, SIMFB_FMT_BGRA8_PREMUL, { 0, 0, 2, 2 }, { 2, 2, 4, 4 } },
 		// Negative / out-of-bounds dst rect clipped cleanly without OOB access.
 		{ src, 2, 2, 8, SIMFB_FMT_BGRA8_PREMUL, { 0, 0, 2, 2 }, { -1, -1, 2, 2 } },
 		// Extreme huge coords must not trigger float-to-int UB.
 		{ src, 2, 2, 8, SIMFB_FMT_BGRA8_PREMUL, { 0, 0, 2, 2 }, { 1e30, -1e30, 10, 10 } },
+		// Extreme scale ratio (src.w / dst.w overflows to +INF) must not produce NaN OOB access.
+		{ src, 2, 2, 8, SIMFB_FMT_BGRA8_PREMUL, { 0, 0, 1e308, 1e308 }, { 0, 0, 1e-308, 1e-308 } },
 		// Empty / NaN rect skipped cleanly.
 		{ src, 2, 2, 8, SIMFB_FMT_BGRA8_PREMUL, { NAN, 0, 2, 2 }, { 0, 0, 2, 2 } },
 	};
-	assert(simfb_composite_layers(out, W, H, stride, layers, 4));
+	assert(simfb_composite_layers(out, W, H, stride, layers, 5));
+	assert(simfb_clamp_d(NAN, 0.0, 1.0) == 0.0);
 	// Top-left pixel (0,0) gets bottom-right of layer 1 (white).
 	check_px(out, stride, 0, 0, 255, 255, 255, 255, 0);
 	// Scaled 2x2 -> 4x4 at [2..6): x=2 is clamped black (0), x=3 is 25% (64), x=4 is 75% (191), x=5 is white (255).

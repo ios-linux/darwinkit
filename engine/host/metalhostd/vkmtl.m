@@ -51,8 +51,9 @@ extern mach_msg_return_t x86_mach_msg(mach_msg_header_t* msg, mach_msg_option_t 
 extern void x86_mach_msg_destroy(mach_msg_header_t* msg) __asm__("_mach_msg_destroy");
 
 static uint64_t vk_now_ns(void) {
-	static mach_timebase_info_data_t tb;
-	if (!tb.denom) mach_timebase_info(&tb);
+	static mach_timebase_info_data_t tb = { 1, 1 };
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ mach_timebase_info(&tb); });
 	uint64_t t = mach_absolute_time();
 	return tb.denom ? (uint64_t)(((__uint128_t)t * tb.numer) / tb.denom) : t;
 }
@@ -1139,21 +1140,23 @@ static void* vk_event_port_loop(void* arg) {
 		if (rcv.req.hdr.msgh_id == VKMTL_MACH_SIGNAL_EVENT_ID &&
 		    rcv.req.hdr.msgh_size >= sizeof(vkmtl_mach_signal_req) &&
 		    rcv.req.body.magic == VKMTL_MACH_SIGNAL_MAGIC) {
-			mach_port_t lport = rcv.req.hdr.msgh_local_port;
-			uint64_t value = rcv.req.body.value;
-			pthread_mutex_lock(&g_shared_lock);
-			VKMTLSharedEvent* ev = [[g_event_ports objectForKey:(id)(uintptr_t)lport] retain];
-			pthread_mutex_unlock(&g_shared_lock);
 			uint32_t status = KERN_INVALID_NAME;
-			if (ev) {
-				@autoreleasepool {
+			// Wrap NSMapTable lookup (objc_loadWeak autoreleases) + signaling in an outer autoreleasepool
+			// so this raw pthread never leaks VKMTLSharedEvent instances under -fno-objc-arc.
+			@autoreleasepool {
+				mach_port_t lport = rcv.req.hdr.msgh_local_port;
+				uint64_t value = rcv.req.body.value;
+				pthread_mutex_lock(&g_shared_lock);
+				VKMTLSharedEvent* ev = [[g_event_ports objectForKey:(id)(uintptr_t)lport] retain];
+				pthread_mutex_unlock(&g_shared_lock);
+				if (ev) {
 					[ev setSignaledValue:value];
 					// Wait for mtlvk to process VKMTL_EVENT_SET before replying so callers of synchronous
 					// IOSurfaceSignalEvent observe strict happens-before across connections.
 					free(vk_call(VKMTL_SYNC, NULL, 0, NULL));
+					[ev release];
+					status = KERN_SUCCESS;
 				}
-				[ev release];
-				status = KERN_SUCCESS;
 			}
 			if (MACH_PORT_VALID(rcv.req.hdr.msgh_remote_port)) {
 				vkmtl_mach_signal_rep rep;
@@ -1350,6 +1353,7 @@ static void vk_check_all_listeners(void) {
 	NSUInteger _gpuPriority;
 }
 - (void)vkEnqueue:(VKMTLCommandBuffer*)cb;
+- (BOOL)vkCommitEnqueue:(VKMTLCommandBuffer*)cb;
 - (void)vkRemove:(VKMTLCommandBuffer*)cb;
 - (void)vkUnlink:(VKMTLCommandBuffer*)cb;
 - (void)vkFlush;
@@ -1382,6 +1386,8 @@ typedef NS_ENUM(int, VKCBState) { VKCBRecording, VKCBCommitted, VKCBDone };
 	_Atomic BOOL _enqueued;               // in that order (atomic so -dealloc reads safely on ARM64)
 	BOOL _ready;                          // committed, waiting for the ones enqueued before it (under _olock)
 	BOOL _committed;                      // double-commit guard (under _lock)
+	BOOL _inSend;                         // vkFlush is actively running vkFireScheduled/vkSend (under _lock)
+	BOOL _aborted;                        // mtlvk connection lost before completion (under _lock)
 	uint64_t _enqueuedAtNs;               // monotonic timestamp when enqueued (under _olock, for HOL watchdog)
 	// x86Sim: the render encoder recording straight into _cmds (unretained: it retains this command buffer; nil: none)
 	// and where its C_RENDER_PASS is (see -vkOpenPass:pass:)
@@ -1398,7 +1404,7 @@ typedef NS_ENUM(int, VKCBState) { VKCBRecording, VKCBCommitted, VKCBDone };
 	NSUInteger _protectionOptions;
 }
 - (void)vkFireScheduled;
-- (void)vkSend;
+- (BOOL)vkSend;
 - (void)vkCountSurfaces;
 - (void)vkReleaseSurfaces;
 - (void)addCommand:(uint32_t)kind data:(const void*)d size:(uint32_t)n;
@@ -2540,14 +2546,12 @@ static _Atomic uint32_t* vk_pending(void) {
 	if (!g_inflight) g_inflight = [[NSMutableDictionary alloc] init];
 	g_inflight[@(_vkid)] = self;
 	pthread_mutex_unlock(&g_inflight_lock);
-	// x86Sim: to mtlvk in enqueue order, not commit order. MetalSerializer (MTLSimImplementation's replay) enqueues each
-	// command buffer as the app makes / enqueues it and commits it when the app does, from its own threads: two commits
-	// could reach us swapped. Scheduled handlers fire inside -vkFlush in strict FIFO enqueue order right before -vkSend.
-	[_queue vkEnqueue:self];
-	pthread_mutex_lock(&_queue->_olock);
-	_ready = YES;
-	pthread_mutex_unlock(&_queue->_olock);
-	[_queue vkFlush];
+	// x86Sim: to mtlvk in enqueue order, not commit order. Atomically ensure self is in _queue's FIFO
+	// (re-enqueuing if HOL watchdog evicted it) and mark _ready = YES under one _olock acquisition so
+	// vkHolWatchdogTick can never orphan a committed CB between enqueue and _ready = YES.
+	if ([_queue vkCommitEnqueue:self]) {
+		[_queue vkFlush];
+	}
 }
 static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 	if (atomic_load_explicit(&g_copied_count, memory_order_relaxed) == 0) return;
@@ -2760,8 +2764,8 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 	}
 	if (surfs && surfs != _surfsInline) free(surfs);
 }
-// to mtlvk (serialized by the queue's _flushing drain loop in enqueue order; _olock NOT held)
-- (void)vkSend {
+// to mtlvk (serialized by the queue's _flushing drain loop in enqueue order; _olock NOT held, _inSend == YES)
+- (BOOL)vkSend {
 	vk_prepare_copied_sync(self);
 	struct { uint64_t queue, cb; uint32_t count, pad; } prefix = { _queue->_vkid, _vkid, _count, 0 };
 	_Static_assert(sizeof(prefix) == 24, "CB_COMMIT prefix wire size");
@@ -2771,20 +2775,26 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 	// can reuse it while this CB is still in flight on the GPU.
 	if (_cmds.p && _queue) [_queue vkPutCmds:&_cmds];
 	pthread_mutex_lock(&_lock);
+	_inSend = NO;
+	BOOL aborted = _aborted;
 	pthread_cond_broadcast(&_cond);
 	pthread_mutex_unlock(&_lock);
-	if (send_rc < 0) {
+	if (send_rc < 0 || aborted) {
 		pthread_mutex_lock(&g_inflight_lock);
 		VKMTLCommandBuffer* found = [g_inflight[@(_vkid)] retain];
 		if (found) [g_inflight removeObjectForKey:@(_vkid)];
 		pthread_mutex_unlock(&g_inflight_lock);
-		if (found) {
+		// Finish exclusively if we removed self from g_inflight (send_rc < 0 before disconnect),
+		// OR if vk_wake_all_inflight set _aborted while _inSend was YES and handed finish ownership to us.
+		if (found || aborted) {
 			@autoreleasepool {
-				[found finishWithStatus:MTLCommandBufferStatusError error:MTLCommandBufferErrorInternal start:0 end:0];
+				[self finishWithStatus:MTLCommandBufferStatusError error:MTLCommandBufferErrorInternal start:0 end:0];
 			}
 			[found release];
 		}
+		return NO;
 	}
+	return YES;
 }
 static void vk_cb_note_pushed(VKMTLCommandBuffer* cb, uint64_t buf_id) {
 	pthread_mutex_lock(&cb->_lock);
@@ -2841,7 +2851,7 @@ static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t 
 - (void)finishWithStatus:(uint32_t)st error:(uint32_t)er start:(double)t0 end:(double)t1 {
 	NSArray* pull = _pullCopied;
 	_pullCopied = nil;
-	BOOL skipPull = (g_sock < 0) || (st != MTLCommandBufferStatusCompleted && er == MTLCommandBufferErrorTimeout);
+	BOOL skipPull = (g_sock < 0) || (st != MTLCommandBufferStatusCompleted);
 	for (VKMTLBuffer* b in pull) {
 		if (!skipPull && (st != MTLCommandBufferStatusCompleted || !vk_cb_was_pushed(self, b->_vkid))) {
 			[b pullFromGPU];
@@ -2894,23 +2904,37 @@ static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t 
 @end
 
 static void vk_wake_all_inflight(void) {
-	pthread_mutex_lock(&g_inflight_lock);
-	NSArray* cbs = g_inflight ? [[g_inflight allValues] copy] : nil;
-	[g_inflight removeAllObjects];
-	pthread_mutex_unlock(&g_inflight_lock);
-	for (VKMTLCommandBuffer* cb in cbs) {
-		if (atomic_load_explicit(&cb->_enqueued, memory_order_acquire)) {
-			[cb->_queue vkUnlink:cb];
+	@autoreleasepool {
+		// Unblock any thread waiting inside vk_prepare_copied_sync immediately once g_sock == -1.
+		pthread_mutex_lock(&g_copied_lock);
+		pthread_cond_broadcast(&g_copied_write_cond);
+		pthread_mutex_unlock(&g_copied_lock);
+
+		pthread_mutex_lock(&g_inflight_lock);
+		NSArray* cbs = g_inflight ? [[g_inflight allValues] copy] : nil;
+		[g_inflight removeAllObjects];
+		pthread_mutex_unlock(&g_inflight_lock);
+		for (VKMTLCommandBuffer* cb in cbs) {
+			if (atomic_load_explicit(&cb->_enqueued, memory_order_acquire)) {
+				[cb->_queue vkUnlink:cb];
+			}
+			pthread_mutex_lock(&cb->_lock);
+			cb->_aborted = YES;
+			BOOL inSend = cb->_inSend;
+			pthread_cond_broadcast(&cb->_cond);
+			pthread_mutex_unlock(&cb->_lock);
+			// If vkFlush is actively running vkFireScheduled/vkSend on cb, leave finishWithStatus:
+			// to vkSend's exit path so we never race with _keep enumeration, _pullCopied, or scheduled order.
+			if (!inSend) {
+				[cb vkFireScheduled];
+				[cb finishWithStatus:MTLCommandBufferStatusError error:MTLCommandBufferErrorInternal start:0 end:0];
+			}
 		}
-		@autoreleasepool {
-			[cb vkFireScheduled];
-			[cb finishWithStatus:MTLCommandBufferStatusError error:MTLCommandBufferErrorInternal start:0 end:0];
-		}
+		[cbs release];
+		pthread_mutex_lock(&g_copied_lock);
+		pthread_cond_broadcast(&g_copied_write_cond);
+		pthread_mutex_unlock(&g_copied_lock);
 	}
-	[cbs release];
-	pthread_mutex_lock(&g_copied_lock);
-	pthread_cond_broadcast(&g_copied_write_cond);
-	pthread_mutex_unlock(&g_copied_lock);
 }
 
 static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double start, double end) {
@@ -2944,8 +2968,9 @@ static dispatch_source_t g_hol_timer;
 static BOOL g_hol_timer_armed;
 
 static uint64_t vk_get_hol_timeout_ns(void) {
-	static uint64_t cached = 1;
-	if (cached == 1) cached = vk_parse_hol_timeout_ns(getenv("X86SIM_VKMTL_HOL_TIMEOUT_MS"));
+	static uint64_t cached = 0;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ cached = vk_parse_hol_timeout_ns(getenv("X86SIM_VKMTL_HOL_TIMEOUT_MS")); });
 	return cached;
 }
 
@@ -3041,6 +3066,27 @@ static void vk_hol_queue_update(VKMTLCommandQueue* q, BOOL needsHol) {
 	}
 	pthread_mutex_unlock(&_olock);
 }
+- (BOOL)vkCommitEnqueue:(VKMTLCommandBuffer*)cb {
+	pthread_mutex_lock(&_olock);
+	pthread_mutex_lock(&cb->_lock);
+	if (cb->_aborted) {
+		pthread_mutex_unlock(&cb->_lock);
+		pthread_mutex_unlock(&_olock);
+		return NO;
+	}
+	pthread_mutex_unlock(&cb->_lock);
+	if (!atomic_load_explicit(&cb->_enqueued, memory_order_relaxed) && !cb->_ready) {
+		atomic_store_explicit(&cb->_enqueued, YES, memory_order_release);
+		cb->_enqueuedAtNs = vk_now_ns();
+		cb->_onext = nil;
+		if (_otail) _otail->_onext = cb; else _ohead = cb;
+		_otail = cb;
+		VKTRACE("enqueue cb %llu on queue %llu (commit)", cb->_vkid, _vkid);
+	}
+	cb->_ready = YES;
+	pthread_mutex_unlock(&_olock);
+	return YES;
+}
 - (void)vkUnlink:(VKMTLCommandBuffer*)cb {
 	pthread_mutex_lock(&_olock);
 	VKMTLCommandBuffer* prev = nil;
@@ -3062,24 +3108,28 @@ static void vk_hol_queue_update(VKMTLCommandQueue* q, BOOL needsHol) {
 	uint64_t timeout_ns = vk_get_hol_timeout_ns();
 	uint64_t now = vk_now_ns();
 	BOOL evicted = NO;
-	BOOL stillBlocked = NO;
 	pthread_mutex_lock(&_olock);
 	while (_ohead && vk_hol_should_evict(_ohead->_ready ? 1 : 0, [self vkHasReadyBehindHeadLocked] ? 1 : 0,
 		now, _ohead->_enqueuedAtNs, timeout_ns)) {
 		VKMTLCommandBuffer* stalled = _ohead;
+		uint64_t stalled_id = stalled->_vkid;
+		uint64_t stalled_at = stalled->_enqueuedAtNs;
 		_ohead = stalled->_onext;
 		if (!_ohead) _otail = nil;
 		stalled->_onext = nil;
+		// Snapshot all fields before clearing _enqueued so a concurrent -dealloc cannot free stalled underneath us.
 		atomic_store_explicit(&stalled->_enqueued, NO, memory_order_release);
-		uint64_t waited_ms = now >= stalled->_enqueuedAtNs ? (now - stalled->_enqueuedAtNs) / 1000000ull : 0ull;
+		uint64_t waited_ms = now >= stalled_at ? (now - stalled_at) / 1000000ull : 0ull;
 		VKLOG("queue %llu: evicting stalled uncommitted cb %llu after %llu ms to unblock queued commits",
-			_vkid, stalled->_vkid, (unsigned long long)waited_ms);
+			_vkid, stalled_id, (unsigned long long)waited_ms);
 		evicted = YES;
 	}
-	stillBlocked = (timeout_ns > 0 && [self vkHasReadyBehindHeadLocked]);
+	if (!evicted && !(timeout_ns > 0 && [self vkHasReadyBehindHeadLocked])) {
+		// Update leaf g_hol_lock while holding _olock so a concurrent commit cannot race and lose arming.
+		vk_hol_queue_update(self, NO);
+	}
 	pthread_mutex_unlock(&_olock);
 	if (evicted) [self vkFlush];
-	else if (!stillBlocked) vk_hol_queue_update(self, NO);
 }
 // send the committed command buffers at the head of the enqueue order (drops _olock during vkFireScheduled/vkSend)
 - (void)vkFlush {
@@ -3097,9 +3147,10 @@ static void vk_hol_queue_update(VKMTLCommandQueue* q, BOOL needsHol) {
 				VKTRACE("queue %llu: cb %llu waits for cb %llu (enqueued before it, not committed)",
 					_vkid, _otail->_vkid, _ohead->_vkid);
 			}
+			// Update leaf g_hol_lock under _olock so stale needsHol=NO can never disarm a freshly stalled queue.
+			vk_hol_queue_update(self, needsHol);
 			_flushing = NO;
 			pthread_mutex_unlock(&_olock);
-			vk_hol_queue_update(self, needsHol);
 			break;
 		}
 		// A fast completion can drop the inflight reference while vkSend still uses c.
@@ -3110,11 +3161,21 @@ static void vk_hol_queue_update(VKMTLCommandQueue* q, BOOL needsHol) {
 		atomic_store_explicit(&c->_enqueued, NO, memory_order_release);
 		pthread_mutex_unlock(&_olock);
 
+		pthread_mutex_lock(&c->_lock);
+		if (c->_aborted) {
+			pthread_mutex_unlock(&c->_lock);
+			[c release];
+			pthread_mutex_lock(&_olock);
+			continue;
+		}
+		c->_inSend = YES;
+		pthread_mutex_unlock(&c->_lock);
+
 		// Scheduled handlers fire strictly before vkSend (so completion can never race ahead of
 		// scheduled) and in FIFO enqueue order without holding _olock.
 		[c vkFireScheduled];
-		[c vkSend];
-		if (!g_present_on_complete) {
+		BOOL sent = [c vkSend];
+		if (sent && !g_present_on_complete) {
 			NSArray* ds = [c vkTakeDrawables];
 			if (ds.count) {
 				if (!toPresent) toPresent = [[NSMutableArray alloc] init];

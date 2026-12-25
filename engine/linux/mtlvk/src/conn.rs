@@ -13145,6 +13145,9 @@ impl State {
                         });
                         if let Some(deadline) = deadline_opt {
                             if ev.signaled_value() < v && !intra_cb_satisfied {
+                                // Synthetic timeline gate unblocks Vulkan on timeout without mutating `ev`.
+                                // Note: trailing GPU commands encoded after C_WAIT in this same CB still run once
+                                // `gate` releases, while EV_CB_DONE reports (Error, Timeout) and skips host readbacks.
                                 let gate = self.device.new_shared_event().map_err(err("timed wait gate"))?;
                                 cb.encode_wait_for_event(gate.as_event(), 1).map_err(err("timed wait"))?;
                                 cb_has_unsignaled_wait = true;
