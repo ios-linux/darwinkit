@@ -686,13 +686,7 @@ struct XCFrameworkAndLTOTests {
         )
         #expect(discovered.map(\.lastPathComponent) == ["CatLib.xcframework"])
 
-        let dest = AppleBuildDestination(
-            triple: "arm64-apple-ios17.0-simulator",
-            platform: .iosSimulator,
-            architecture: "arm64",
-            minimumOS: "17.0",
-            sdkRootPath: "/tmp/fake-sdk"
-        )
+        let dest = makeSimDestination(sdkRootPath: "/tmp/fake-sdk")
         let staged = try await XCFrameworkResolver.resolve(
             xcframeworkURL: libXCFW,
             bundleID: "com.example.CatLib",
@@ -753,13 +747,7 @@ struct XCFrameworkAndLTOTests {
         let arData = makeSyntheticBSDArchive(members: [("VendorCat.o", objData)])
         try arData.write(to: fw.appendingPathComponent("VendorSDK"))
 
-        let dest = AppleBuildDestination(
-            triple: "arm64-apple-ios17.0-simulator",
-            platform: .iosSimulator,
-            architecture: "arm64",
-            minimumOS: "17.0",
-            sdkRootPath: "/tmp/fake-sdk"
-        )
+        let dest = makeSimDestination(sdkRootPath: "/tmp/fake-sdk")
         let stageDir = tmp.appendingPathComponent("stage", isDirectory: true)
         try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
         let staged = try await XCFrameworkResolver.resolve(
@@ -781,13 +769,7 @@ struct XCFrameworkAndLTOTests {
     }
 
     @Test func originalHostCompilerEmitsLTOObjectPathAutolinksAndObjCForceLoad() {
-        let dest = AppleBuildDestination(
-            triple: "arm64-apple-ios17.0-simulator",
-            platform: .iosSimulator,
-            architecture: "arm64",
-            minimumOS: "17.0",
-            sdkRootPath: "/tmp/sdk"
-        )
+        let dest = makeSimDestination(sdkRootPath: "/tmp/sdk")
         let staticLib = StagedFramework(
             name: "CatLib",
             frameworkURL: URL(fileURLWithPath: "/tmp/vendor/libCatLib.a"),
@@ -838,6 +820,24 @@ struct XCFrameworkAndLTOTests {
     }
 
     // MARK: - Synthetic Mach-O / BSD Archive Helpers
+
+    private func makeSimDestination(sdkRootPath: String) -> AppleBuildDestination {
+        AppleBuildDestination(
+            triple: "arm64-apple-ios17.0-simulator",
+            architecture: "arm64",
+            platform: .iosSimulator,
+            minimumOS: "17.0",
+            sdkKey: "arm64-apple-ios-simulator",
+            clangTriple: "arm64-apple-ios17.0-simulator",
+            konanTarget: "ios_simulator_arm64",
+            gradleTarget: "iosSimulatorArm64",
+            sdkRootPath: sdkRootPath,
+            toolsetBinPath: nil,
+            swiftResourcesPath: nil,
+            swiftPlatformLibPath: nil,
+            clangResourceDirPath: nil
+        )
+    }
 
     private func makeSyntheticMachO64(
         linkerOptions: [[String]],
