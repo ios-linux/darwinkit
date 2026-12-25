@@ -23,6 +23,7 @@
 #import <fcntl.h>
 #import <errno.h>
 #import <string.h>
+#import <stdlib.h>
 #import <sys/stat.h>
 #import <mach/mach_time.h>
 
@@ -384,7 +385,7 @@ static void armNoSenders(Surf* s) {
 // on it (UIKit's drawViewHierarchyInRect:afterScreenUpdates: has backboardd render the window into an IOSurface,
 // then reads it in the app; backboardd does not wait for its command buffer). metalhostd (vkmtl.m) counts, per
 // surface, the committed command buffers that use a texture over it (IOSURF_PENDING_PATH, IOSURF_PENDING_N atomic
-// counters indexed by id % N); a Lock waits for that count to reach 0 (deferred reply, at most 1 s).
+// counters indexed by id % N); a Lock waits for that count to reach 0 (deferred reply, up to X86SIM_IOSURFACE_LOCK_TIMEOUT_MS, default 5 s).
 static void pendingInit(void) {
 	int fd = open(IOSURF_PENDING_PATH, O_RDWR | O_CREAT, 0666);
 	if (fd < 0) { fprintf(stderr, "iosurfaced: %s: %s (no implicit GPU sync)\n", IOSURF_PENDING_PATH, strerror(errno)); return; }
@@ -419,7 +420,26 @@ static void shmInit(void) {
 	}
 	close(fd);
 }
-/// reply to a Lock once the surface has no GPU work in flight (or after 1 s)
+static uint64_t lockTimeoutMs(void) {
+	static uint64_t cached = 5000;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		const char* env = getenv("X86SIM_IOSURFACE_LOCK_TIMEOUT_MS");
+		long ms = 5000;
+		if (env && *env) {
+			char* end = NULL;
+			long v = strtol(env, &end, 10);
+			if (end != env && *end == '\0' && v > 0) {
+				if (v < 250) v = 250;
+				if (v > 30000) v = 30000;
+				ms = v;
+			}
+		}
+		cached = (uint64_t)ms;
+	});
+	return cached;
+}
+/// reply to a Lock once the surface has no GPU work in flight (or after X86SIM_IOSURFACE_LOCK_TIMEOUT_MS, default 5 s)
 static void lockReplyWhenIdle(xpc_connection_t peer, xpc_object_t reply, uint32_t sid, uint64_t deadline, int polls) {
 	uint32_t n = gPending ? atomic_load(&gPending[sid % IOSURF_PENDING_N]) : 0;
 	if (n && mach_absolute_time() < deadline) {
@@ -430,7 +450,8 @@ static void lockReplyWhenIdle(xpc_connection_t peer, xpc_object_t reply, uint32_
 		});
 		return;
 	}
-	if (n) fprintf(stderr, "iosurfaced: lock of surface %u: GPU work still pending after 1 s (%u command buffers)\n", sid, n);
+	if (n) fprintf(stderr, "iosurfaced: lock of surface %u: GPU work still pending after %llu ms (%u command buffers)\n",
+		sid, (unsigned long long)lockTimeoutMs(), n);
 	else if (polls) LOG("lock of surface %u waited %d polls for the GPU\n", sid, polls);
 	Surf* s = surfFor(sid);
 	if (s) putState(reply, s);
@@ -511,8 +532,11 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 	case 4:  // Lock
 		if (gPending && !(xpc_dictionary_get_uint64(msg, "Options") & kIOSurfaceLockAvoidSync) &&
 			atomic_load(&gPending[sid % IOSURF_PENDING_N])) {
-			mach_timebase_info_data_t tb; mach_timebase_info(&tb);
-			uint64_t deadline = mach_absolute_time() + NSEC_PER_SEC * tb.denom / tb.numer;
+			mach_timebase_info_data_t tb = { 1, 1 };
+			mach_timebase_info(&tb);
+			uint64_t timeout_ns = lockTimeoutMs() * 1000000ull;
+			uint64_t ticks = tb.numer ? (uint64_t)(((__uint128_t)timeout_ns * tb.denom) / tb.numer) : timeout_ns;
+			uint64_t deadline = mach_absolute_time() + ticks;
 			xpc_retain(peer);
 			lockReplyWhenIdle(peer, reply, sid, deadline, 0);   // takes the reply
 			return;

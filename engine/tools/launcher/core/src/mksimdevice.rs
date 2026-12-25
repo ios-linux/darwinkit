@@ -1043,6 +1043,9 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         if env.val("X86SIM_IOSURFACE_LOG").is_some() {
             ienv.insert("X86SIM_IOSURFACE_LOG".into(), "1".into());
         }
+        if let Some(v) = env.val("X86SIM_IOSURFACE_LOCK_TIMEOUT_MS") {
+            ienv.insert("X86SIM_IOSURFACE_LOCK_TIMEOUT_MS".into(), v.to_string());
+        }
         LaunchJob { mach_services: services(["com.apple.IOSurface.Remote"]), environment_variables: ienv, keep_alive: Some(true), ..c.job("com.x86sim.iosurfaced", vec![c.program(isd)]) }
             .write(&daemons)?;
     }
@@ -1119,6 +1122,8 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
                 "SIMFB_MAX_INFLIGHT",
                 "SIMFB_BEGIN_WAIT_MS",
                 "SIMFB_RING_IDLE_MS",
+                "SIMFB_WATCHDOG_MS",
+                "SIMFB_DEFER_MAX_MS",
                 "DARLING_RPC_SPIN",
                 "X86SIM_SCRATCH",
                 "X86SIM_OSLOG",
