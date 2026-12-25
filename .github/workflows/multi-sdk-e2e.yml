@@ -135,14 +135,14 @@ jobs:
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
           extra_vk=""
-          # When testing a candidate engine-ci build (#95+), omit mesa-vulkan-drivers so bundled Lavapipe
+          # When testing a candidate engine-ci/release run (#95+), omit mesa-vulkan-drivers so bundled Lavapipe
           # auto-fallback is verified live on a clean ubuntu-24.04 runner without apt Vulkan ICDs.
-          if [[ "${{ steps.engine.outputs.source }}" != "engine-ci" ]]; then
+          if [[ "${{ steps.engine.outputs.source }}" != run:* ]]; then
             extra_vk="mesa-vulkan-drivers"
           fi
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
             clang-18 lld-18 llvm-18 iproute2 libvulkan1 $extra_vk python3-pil zip unzip squashfs-tools zstd default-jre-headless >/dev/null
-          if [[ "${{ steps.engine.outputs.source }}" == "engine-ci" ]]; then
+          if [[ "${{ steps.engine.outputs.source }}" == run:* ]]; then
             echo "System Vulkan ICDs (expecting no lvp_icd for #95 verification):"
             ls -la /usr/share/vulkan/icd.d 2>/dev/null || true
           fi
@@ -257,14 +257,14 @@ jobs:
             --run-sim
 
       - name: "Run Issues #94/#95/#96 UIMenu + CAMetalLayer + fidelity + Lavapipe E2E verification"
-        if: ${{ inputs.probe_issue94 || steps.engine.outputs.source == 'engine-ci' }}
+        if: ${{ inputs.probe_issue94 || startsWith(steps.engine.outputs.source, 'run:') }}
         run: |
           set -euo pipefail
           probe_flags=()
           if [[ "${{ inputs.probe_issue94 }}" == "true" ]]; then
             probe_flags+=(--ab-sweep)
           fi
-          if [[ "${{ steps.engine.outputs.source }}" == "engine-ci" ]]; then
+          if [[ "${{ steps.engine.outputs.source }}" == run:* ]]; then
             probe_flags+=(--assert-pass --expect-bundled-lavapipe)
           fi
           python3 tests/multi-sdk-e2e/probe_issue94_uimenu.py \
