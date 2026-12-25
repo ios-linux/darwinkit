@@ -232,6 +232,18 @@ jobs:
             --phone e2e-phone \
             --run-sim
 
+      - name: Dump simulator diagnostics on failure
+        if: failure()
+        run: |
+          echo "=== x86sim ps ==="
+          x86sim --phone e2e-phone ps 2>&1 || true
+          echo "=== openurl log (tail 60) ==="
+          tail -n 60 "$X86SIM_DATA"/var/device-a64-e2e-phone/data/var/log/x86sim-openurl.log 2>/dev/null || true
+          echo "=== CoreSimulatorBridge log (tail 60) ==="
+          tail -n 60 "$X86SIM_DATA"/var/device-a64-e2e-phone/data/var/log/com.apple.CoreSimulator.bridge.log 2>/dev/null || true
+          echo "=== x86sim logs (tail 80) ==="
+          x86sim --phone e2e-phone logs 2>/dev/null | tail -n 80 || true
+
       - name: Stop simulator & scrub private Apple inputs
         if: always()
         run: |
