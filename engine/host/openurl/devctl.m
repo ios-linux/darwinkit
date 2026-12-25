@@ -58,6 +58,8 @@ static id styleMode(void) {
 }
 
 static NSString* currentContentSize(void) {
+	// Sync com.apple.UIKit with cfprefsd so read-backs observe recent CoreSimulatorBridge writes immediately.
+	CFPreferencesSynchronize(CFSTR("com.apple.UIKit"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
 	CFStringRef (*copy)(void) = dlsym(axLib(), "_AXSCopyPreferredContentSizeCategoryName");
 	NSString* v = copy ? CFBridgingRelease(copy()) : nil;
 	if (!v) return @"large"; // nothing set: the default size
@@ -86,11 +88,15 @@ static NSDictionary* uiSettings(NSDictionary* q) {
 	if (![v isKindOfClass:NSString.class] || !v.length) return uiState();
 	// simctl ui's own three go to Apple's CoreSimulatorBridge (set_user_interface_style, set_content_size_category,
 	// set_increase_contrast_enabled: the dictionaries its get_ routines answer, CurrentStyle 1 light / 2 dark,
-	// CurrentSizeCategory 1..12 in simctl's order, CurrentMode 1 off / 2 on)
+	// CurrentSizeCategory 1..12 in simctl's order, CurrentMode 1 off / 2 on). Cap bridgeCall at 20 s (< devctl.rs's
+	// 30 s client timeout) so a transient CoreSimulatorBridge stall returns a structured error cleanly.
+	long expectedMode = 0;
+	NSString* expectedContentSize = nil;
 	if ([what isEqual:@"appearance"]) {
 		long mode = [v isEqual:@"dark"] ? 2 : [v isEqual:@"light"] ? 1 : 0;
 		if (!mode) return errorOf(@"appearance: light or dark");
-		NSDictionary* r = bridgeCall(@{ @"routine": @"set_user_interface_style", @"object": @{ @"CurrentStyle": @(mode) } });
+		expectedMode = mode;
+		NSDictionary* r = bridgeCall(@{ @"routine": @"set_user_interface_style", @"object": @{ @"CurrentStyle": @(mode) }, @"timeout": @20 });
 		if (bridgeError(r)) return bridgeFail(r);
 	} else if ([what isEqual:@"content_size"]) {
 		NSString* name = v;
@@ -103,12 +109,13 @@ static NSDictionary* uiSettings(NSDictionary* q) {
 		}
 		NSUInteger idx = [order indexOfObject:name];
 		if (idx == NSNotFound) return errorOf(@"content_size: one of %@, increment, decrement", [order componentsJoinedByString:@", "]);
-		NSDictionary* r = bridgeCall(@{ @"routine": @"set_content_size_category", @"object": @{ @"CurrentSizeCategory": @(idx + 1) } });
+		expectedContentSize = name;
+		NSDictionary* r = bridgeCall(@{ @"routine": @"set_content_size_category", @"object": @{ @"CurrentSizeCategory": @(idx + 1) }, @"timeout": @20 });
 		if (bridgeError(r)) return bridgeFail(r);
 	} else if ([what isEqual:@"increase_contrast"]) {
 		BOOL on = [v isEqual:@"enabled"] || [v isEqual:@"on"] || [v isEqual:@"1"];
 		if (!on && ![v isEqual:@"disabled"] && ![v isEqual:@"off"] && ![v isEqual:@"0"]) return errorOf(@"%@: enabled or disabled", what);
-		NSDictionary* r = bridgeCall(@{ @"routine": @"set_increase_contrast_enabled", @"object": @{ @"CurrentMode": @(on ? 2 : 1) } });
+		NSDictionary* r = bridgeCall(@{ @"routine": @"set_increase_contrast_enabled", @"object": @{ @"CurrentMode": @(on ? 2 : 1) }, @"timeout": @20 });
 		if (bridgeError(r)) return bridgeFail(r);
 	} else {
 		const char* fn = [what isEqual:@"reduce_transparency"] ? "_AXSSetEnhanceBackgroundContrastEnabled"
@@ -119,6 +126,20 @@ static NSDictionary* uiSettings(NSDictionary* q) {
 		void (*set)(unsigned char) = dlsym(axLib(), fn);
 		if (!set) return errorOf(@"no %s", fn);
 		set(on);
+	}
+	// CoreSimulatorBridge updates com.apple.UIKit / UIKitServices asynchronously through cfprefsd; pump the run loop
+	// briefly so read-backs observe the new value instead of returning the stale previous value (issue #84).
+	if (expectedContentSize) {
+		NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.5];
+		while (![currentContentSize() isEqual:expectedContentSize] && [end timeIntervalSinceNow] > 0)
+			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+	} else if (expectedMode) {
+		id m = styleMode();
+		if (m) {
+			NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.0];
+			while (MSG(long, id, SEL)(m, sel_getUid("modeValue")) != expectedMode && [end timeIntervalSinceNow] > 0)
+				[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+		}
 	}
 	// cfprefsd answers the read-back with the old value for a moment: report what was set
 	NSMutableDictionary* st = [uiState() mutableCopy];
