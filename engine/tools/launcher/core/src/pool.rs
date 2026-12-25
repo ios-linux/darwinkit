@@ -575,13 +575,9 @@ pub fn clone_phone(tpl: &Instance, name: &str) -> Result<PathBuf> {
         let _ = std::fs::remove_dir_all(&dst);
         bail!("copying {}: {}", tpl.dir.display(), String::from_utf8_lossy(&out.stderr).trim());
     }
-    let data = dst.join("data");
-    for x in ["var/log", "var/run", "tmp"] {
-        let _ = std::fs::remove_dir_all(data.join(x));
-        std::fs::create_dir_all(data.join(x))?;
-    }
-    for x in ["simhid.sock", "framebuffer.bgra"] {
-        let _ = std::fs::remove_file(data.join(x));
+    if let Err((d, e)) = crate::devlife::clean_copy(&dst) {
+        let _ = std::fs::remove_dir_all(&dst);
+        bail!("cleaning {}: {e}", d.display());
     }
     std::fs::write(dst.join("name"), format!("{name}\n"))?;
     let root = repo_root();
@@ -617,7 +613,27 @@ pub fn wait_home(id: &str, secs: u64) -> Result<()> {
         let sts = mon.poll(&insts);
         if let Some(s) = sts.first() {
             if s.phase == instance::Phase::Running && s.home {
-                return Ok(());
+                let left = Duration::from_secs(secs.saturating_sub(t0.elapsed().as_secs())).min(Duration::from_secs(60));
+                let inp = crate::health::wait_input(&inst, left);
+                if inp.ready() || matches!(inp, crate::health::InputState::None(_)) {
+                    let fixed = crate::devctl::reconcile_preboot_ax(&inst.dir);
+                    if !fixed.is_empty() {
+                        tracing::info!(component = "pool", device = %inst.id, "reconciled pre-boot accessibility settings after first-boot migration: {}", fixed.join(", "));
+                    }
+                    return Ok(());
+                }
+                if crate::devlife::launchd_pid(&inst.dir) != s.launchd_pid {
+                    // bootwatch restarted this device while we waited for input; keep waiting for the new boot.
+                    continue;
+                }
+                if !restarted && !crate::bootwatch::restarted_recently(&inst.dir) {
+                    restarted = true;
+                    let why = format!("home screen up, input never came up ({}) (pool)", inp.describe());
+                    crate::bootwatch::note_restart(&inst.dir, &why);
+                    crate::sim::restart(&inst.dir)?;
+                } else {
+                    bail!("{id}: home screen up, input never came up ({})", inp.describe());
+                }
             }
             // once, and not when the boot watchdog (bootwatch.rs) just did
             if !restarted && instance::first_boot_stalled(s) && !crate::bootwatch::restarted_recently(&inst.dir) {

@@ -129,16 +129,22 @@ pub fn icon_state(sb: &Path, suffix: &str, sbapp: &Path) -> Result<()> {
 /// app of a phone inspected once exposed its accessibility elements as if VoiceOver ran (sdkcov
 /// func:SwiftUI.p27-accessibility-elements: 4 elements, Apple's simulator 0). simax turns them on again when needed.
 pub fn accessibility_off(path: &Path) -> Result<()> {
+    let Some(dir) = path.parent() else { return Ok(()) };
+    if !path.exists() {
+        return Ok(());
+    }
+    let _guard = crate::devlife::flock_exclusive(&dir.join(".x86sim-plist.lock"))?;
     let Some(mut d) = read_dict(path) else { return Ok(()) };
     let truthy = |v: &Value| v.as_boolean().unwrap_or(false) || v.as_signed_integer().is_some_and(|i| i != 0) || v.as_real().is_some_and(|r| r != 0.0);
     let on: Vec<&str> = ["AutomationEnabled", "ApplicationAccessibilityEnabled"].into_iter().filter(|k| d.get(k).is_some_and(truthy)).collect();
     if on.is_empty() {
         return Ok(());
     }
-    on.iter().for_each(|k| drop(d.insert(k.to_string(), 0.into())));
-    let new = path.with_extension("plist.new");
-    write_binary(&new, d)?;
-    std::fs::rename(&new, path)?;
+    on.iter().for_each(|k| drop(d.insert(k.to_string(), 0i64.into())));
+    d.sort_keys();
+    let mut buf = Vec::new();
+    Value::Dictionary(d).to_writer_binary(&mut buf)?;
+    crate::devlife::atomic_write(path, &buf)?;
     info!("accessibility automation off (left on by an inspection: {})", on.join(", "));
     Ok(())
 }

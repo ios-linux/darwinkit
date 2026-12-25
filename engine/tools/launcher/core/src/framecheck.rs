@@ -146,9 +146,15 @@ impl Source {
                     return (false, format!("{info}; input {}", inp.describe()));
                 }
                 // Stamp .home-reached immediately on verified Home + input readiness (including launchd_sim PID
-                // so devlife::launchd_pid's O(1) fast path hits without a full /proc scan).
+                // so devlife::launchd_pid's O(1) fast path hits without a full /proc scan), then synchronously
+                // finish any pending first-boot AX reconciliation before `wait home` returns so callers see
+                // converged settings and bootwatch cannot race post-wait-home `x86sim ui` calls (darwinkit#96, #102).
                 if self.device.join("sim.env").exists() {
                     crate::devlife::write_home_marker(&self.device, crate::devlife::launchd_pid(&self.device));
+                    let fixed = crate::devctl::reconcile_preboot_ax(&self.device);
+                    if !fixed.is_empty() {
+                        tracing::info!(component = "boot", "reconciled pre-boot accessibility settings after first-boot migration: {}", fixed.join(", "));
+                    }
                 }
             }
             if ok || Instant::now() > end {

@@ -675,6 +675,35 @@ def main() -> int:
         assert ui_map.get("reduce_motion") == "enabled", f"Issue #96 regression: fidelity={fidelity_mode} lost reduce_motion after first boot: {ui_map}"
         print(f"ISSUE #96 FIRST-BOOT FIDELITY CHECK PASSED ({fidelity_mode}: reduce_transparency=enabled, reduce_motion=enabled)", flush=True)
 
+        # Issue #102 regression: explicit post-wait-home `x86sim ui` overrides MUST NOT be reverted by bootwatch's
+        # async on_home callback (bootwatch POLL = 5s). Disable both right after wait home, wait 9.0s (comfortably
+        # exceeding POLL + Monitor::poll + wait_input + settle_io), verify both remain disabled, then restore enabled
+        # before running the #94 UIMenu probes.
+        print("== Issue #102: testing explicit post-wait-home ui disable survives bootwatch poll ==", flush=True)
+        run(sim_base + ["ui", "reduce_transparency", "disabled"], timeout=30)
+        run(sim_base + ["ui", "reduce_motion", "disabled"], timeout=30)
+        time.sleep(9.0)
+        ui_after = run(sim_base + ["ui"], timeout=30)
+        after_map = {}
+        for line in ui_after.stdout.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                after_map[k.strip()] = v.strip()
+        print("x86sim ui after explicit disable + 9.0s wait:\n" + ui_after.stdout.strip(), flush=True)
+        assert after_map.get("reduce_transparency") == "disabled", (
+            f"Issue #102 regression: reduce_transparency reverted after wait home: {after_map}"
+        )
+        assert after_map.get("reduce_motion") == "disabled", (
+            f"Issue #102 regression: reduce_motion reverted after wait home: {after_map}"
+        )
+        print(
+            "ISSUE #102 POST-WAIT-HOME UI OVERRIDE CHECK PASSED (reduce_transparency=disabled, reduce_motion=disabled survived 9.0s)!",
+            flush=True,
+        )
+        # Restore fidelity reduced effects so the #94 UIMenu probes run under reduced effects as intended.
+        run(sim_base + ["ui", "reduce_transparency", "enabled"], timeout=30)
+        run(sim_base + ["ui", "reduce_motion", "enabled"], timeout=30)
+
     if args.expect_bundled_lavapipe:
         mtlvk_log = x86sim_data / "var" / f"run-a64-{args.phone}" / "mtlvk.log"
         assert mtlvk_log.is_file(), f"Issue #95 regression: missing mtlvk.log at {mtlvk_log}"
