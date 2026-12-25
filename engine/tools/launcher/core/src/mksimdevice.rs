@@ -1026,7 +1026,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         }
         let mtlvk = env.val("X86SIM_MTLVK_SOCKET").map(String::from).unwrap_or_else(|| state.join("mtlvk.sock").display().to_string());
         let mut menv = strings([("X86SIM_METAL_NAMES", &names.join(",")), ("OS_ACTIVITY_MODE", "disable"), ("X86SIM_MTLVK_SOCKET", &mtlvk)]);
-        menv.extend(["X86SIM_VKMTL_LOG", "X86SIM_VKMTL_DUMP", "X86SIM_METAL_PROFILE"].into_iter().filter_map(|k| Some((k.to_string(), env.val(k)?.to_string()))));
+        menv.extend(["X86SIM_VKMTL_LOG", "X86SIM_VKMTL_DUMP", "X86SIM_METAL_PROFILE", "X86SIM_VKMTL_HOL_TIMEOUT_MS"].into_iter().filter_map(|k| Some((k.to_string(), env.val(k)?.to_string()))));
         // RunAtLoad: started on demand under the JIT, CoreAnimation could time out waiting for it
         LaunchJob { mach_services: services(&names), environment_variables: menv, run_at_load: Some(true), keep_alive: Some(true), ..c.job("com.x86sim.metalhostd", vec![c.program(&mhd)]) }
             .write(&daemons)?;
@@ -1179,6 +1179,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
             for k in [
                 "X86SIM_VKMTL_LOG",
                 "X86SIM_METAL_PROFILE",
+                "X86SIM_VKMTL_HOL_TIMEOUT_MS",
                 "X86SIM_VKMTL_PRESENT_ON_COMPLETE",
                 "X86SIM_VKMTL_PROBE_CAPS",
                 "X86SIM_VKMTL_SIM_CAPS",

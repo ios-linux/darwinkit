@@ -2,11 +2,12 @@
 
 // x86Sim: shared-memory IOSurface control plane between iosurfaced and libsimshim.
 // Hot IOSurface XPC methods (Lock when GPU-idle, Unlock, GetPlaneState, BindAccel,
-// NeedsBindAccelerator, SetPurgeable, UseCount/IsInUse, CategoryUseCount, SignalEvent,
+// NeedsBindAccelerator, SetPurgeable, UseCount/IsInUse, CategoryUseCount,
 // GetYCbCrMatrix) are served in-process via C11 atomics + seqlock, bypassing Mach/XPC
-// round-trips through darlingserver and iosurfaced. Lifecycle and metadata methods
-// (Create/Lookup/Release/CreateMachPort/Values/BulkAttachments) and GPU-busy sync Locks
-// continue through iosurfaced XPC using the same atomic counters as single source of truth.
+// round-trips through darlingserver and iosurfaced. Lifecycle, SignalEvent (Method 19),
+// metadata methods (Create/Lookup/Release/CreateMachPort/Values/BulkAttachments), and
+// GPU-busy sync Locks continue through iosurfaced XPC using the same atomic counters as
+// single source of truth.
 
 #include <stdatomic.h>
 #include <stdbool.h>

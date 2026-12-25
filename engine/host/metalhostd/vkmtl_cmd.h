@@ -524,4 +524,52 @@ static inline void vk_scan_cb_sync(const char* cmds, size_t cmds_len, uint32_t c
 	vk_sync_entry* bufs, size_t nbufs, const vk_tex_backing* texs, size_t ntexs) {
 	vk_scan_cb_sync_with_pipelines(cmds, cmds_len, count, bufs, nbufs, texs, ntexs, NULL, 0u, 0);
 }
+
+// x86Sim (darwinkit#98): appends VKMTL_C_WAIT as 16 bytes {event, value} when unbounded
+// (timeout_ms == 0 or UINT32_MAX) or 24 bytes {event, value, (u64)timeout_ms} when bounded.
+static inline int wb_cmd_wait(wbuf* b, uint64_t event_id, uint64_t value, uint32_t timeout_ms) {
+	if (timeout_ms == 0u || timeout_ms == UINT32_MAX) {
+		uint64_t c[2] = { event_id, value };
+		return wb_cmd(b, VKMTL_C_WAIT, c, (uint32_t)sizeof(c), NULL, 0u);
+	}
+	uint64_t c[3] = { event_id, value, (uint64_t)timeout_ms };
+	return wb_cmd(b, VKMTL_C_WAIT, c, (uint32_t)sizeof(c), NULL, 0u);
+}
+
+// x86Sim (darwinkit#98): head-of-line (HOL) watchdog policy for VKMTLCommandQueue.
+// If an enqueued-but-uncommitted command buffer stalls committed buffers behind it longer than
+// X86SIM_VKMTL_HOL_TIMEOUT_MS (default 1000 ms, clamped [100..10000] ms, 0 disables), evict the
+// uncommitted head from the FIFO so ready command buffers flush and release gPending[sid].
+enum {
+	VK_HOL_TIMEOUT_MS_DEFAULT = 1000u,
+	VK_HOL_TIMEOUT_MS_MIN     = 100u,
+	VK_HOL_TIMEOUT_MS_MAX     = 10000u,
+};
+
+static inline uint64_t vk_parse_hol_timeout_ns(const char* env) {
+	uint64_t ms = VK_HOL_TIMEOUT_MS_DEFAULT;
+	if (env && *env) {
+		char* end = NULL;
+		long v = strtol(env, &end, 10);
+		if (end != env && *end == '\0') {
+			if (v <= 0) return 0u;
+			if (v < (long)VK_HOL_TIMEOUT_MS_MIN) v = (long)VK_HOL_TIMEOUT_MS_MIN;
+			if (v > (long)VK_HOL_TIMEOUT_MS_MAX) v = (long)VK_HOL_TIMEOUT_MS_MAX;
+			ms = (uint64_t)v;
+		}
+	}
+	return ms * 1000000ull;
+}
+
+static inline int vk_hol_should_evict(
+	int head_ready,
+	int has_ready_behind,
+	uint64_t now_ns,
+	uint64_t head_enqueued_ns,
+	uint64_t hol_timeout_ns
+) {
+	if (hol_timeout_ns == 0u || head_ready || !has_ready_behind) return 0;
+	if (now_ns < head_enqueued_ns) return 0;
+	return (now_ns - head_enqueued_ns) >= hol_timeout_ns ? 1 : 0;
+}
 #endif

@@ -3,6 +3,8 @@
 //   cc -std=c11 -O1 -Wall -Wextra -Werror -I host/metalhostd -o "$TMPDIR/vkmtl_cmd_test" host/metalhostd/tests/vkmtl_cmd_test.c
 //   "$TMPDIR/vkmtl_cmd_test"
 #include "vkmtl_cmd.h"
+#include "vkmtl_event_ipc.h"
+#include "iosurfaced_shm.h"
 #include <stddef.h>
 #include <stdio.h>
 
@@ -663,6 +665,65 @@ static void test_sync_scan_shader_write_masks(void) {
 	free(b.p);
 }
 
+// darwinkit#98: bounded C_WAIT (16 B when unbounded, 24 B when bounded), HOL watchdog policy,
+// cross-process Mach SignalEvent wire layout, and saturating gPending decrement.
+static void test_bounded_wait_and_hol_policy(void) {
+	wbuf b = { NULL, 0, 0 };
+	// 0 and UINT32_MAX -> 16-byte unbounded payload (backward-compatible with legacy mtlvk).
+	CHECK(wb_cmd_wait(&b, 0x11, 0x22, 0u) == 0);
+	CHECK(b.n == 24u); // 8B hdr + 16B body
+	CHECK(vk_rd_u32(b.p + 0) == VKMTL_C_WAIT && vk_rd_u32(b.p + 4) == 16u);
+	CHECK(vk_rd_u64(b.p + 8) == 0x11 && vk_rd_u64(b.p + 16) == 0x22);
+
+	b.n = 0;
+	CHECK(wb_cmd_wait(&b, 0x11, 0x22, UINT32_MAX) == 0);
+	CHECK(b.n == 24u && vk_rd_u32(b.p + 4) == 16u);
+
+	// Positive finite timeout -> 24-byte bounded payload {event, value, timeout_ms}.
+	b.n = 0;
+	CHECK(wb_cmd_wait(&b, 0x33, 0x44, 250u) == 0);
+	CHECK(b.n == 32u); // 8B hdr + 24B body
+	CHECK(vk_rd_u32(b.p + 0) == VKMTL_C_WAIT && vk_rd_u32(b.p + 4) == 24u);
+	CHECK(vk_rd_u64(b.p + 8) == 0x33 && vk_rd_u64(b.p + 16) == 0x44 && vk_rd_u64(b.p + 24) == 250u);
+	free(b.p);
+
+	// HOL timeout parsing & clamping.
+	CHECK(vk_parse_hol_timeout_ns(NULL) == 1000ull * 1000000ull);
+	CHECK(vk_parse_hol_timeout_ns("") == 1000ull * 1000000ull);
+	CHECK(vk_parse_hol_timeout_ns("0") == 0ull);
+	CHECK(vk_parse_hol_timeout_ns("-5") == 0ull);
+	CHECK(vk_parse_hol_timeout_ns("50") == 100ull * 1000000ull);
+	CHECK(vk_parse_hol_timeout_ns("2500") == 2500ull * 1000000ull);
+	CHECK(vk_parse_hol_timeout_ns("99999") == 10000ull * 1000000ull);
+	CHECK(vk_parse_hol_timeout_ns("bad") == 1000ull * 1000000ull);
+
+	// HOL eviction predicate.
+	const uint64_t t0 = 50ull * 1000000000ull;
+	const uint64_t hol = vk_parse_hol_timeout_ns(NULL); // 1000 ms
+	// Legitimate short enqueue gap (< 1000 ms): must NOT evict.
+	CHECK(vk_hol_should_evict(0, 1, t0 + 999ull * 1000000ull, t0, hol) == 0);
+	// Stalled uncommitted head blocking ready CB behind it for >= 1000 ms: MUST evict.
+	CHECK(vk_hol_should_evict(0, 1, t0 + 1000ull * 1000000ull, t0, hol) == 1);
+	// Head already ready, or nothing ready behind it, or disabled (0), or clock skew: never evict.
+	CHECK(vk_hol_should_evict(1, 1, t0 + 5000ull * 1000000ull, t0, hol) == 0);
+	CHECK(vk_hol_should_evict(0, 0, t0 + 5000ull * 1000000ull, t0, hol) == 0);
+	CHECK(vk_hol_should_evict(0, 1, t0 + 5000ull * 1000000ull, t0, 0ull) == 0);
+	CHECK(vk_hol_should_evict(0, 1, t0 - 10ull, t0, hol) == 0);
+
+	// Event IPC header constants & saturating gPending decrement (no 0 -> UINT32_MAX underflow).
+	CHECK(VKMTL_MACH_SIGNAL_EVENT_ID == 0x564B4556u);
+	CHECK(VKMTL_MACH_SIGNAL_EVENT_REPLY == 0x564B4557u);
+	CHECK(VKMTL_MACH_SIGNAL_MAGIC == 0x58384556u);
+	CHECK(sizeof(vkmtl_mach_signal_body) == 16u);
+	_Atomic uint32_t pend = 0u;
+	CHECK(!iosurf_shm_dec_sat(&pend));
+	CHECK(atomic_load(&pend) == 0u);
+	atomic_store(&pend, 2u);
+	CHECK(iosurf_shm_dec_sat(&pend) && atomic_load(&pend) == 1u);
+	CHECK(iosurf_shm_dec_sat(&pend) && atomic_load(&pend) == 0u);
+	CHECK(!iosurf_shm_dec_sat(&pend) && atomic_load(&pend) == 0u);
+}
+
 int main(void) {
 	test_in_place_matches_own_list();
 	test_detach_restores_own_list();
@@ -675,6 +736,7 @@ int main(void) {
 	test_sync_scan_exposed_and_truncated_stream();
 	test_sync_scan_clear_upload_elision();
 	test_sync_scan_shader_write_masks();
+	test_bounded_wait_and_hol_policy();
 	if (failures) {
 		fprintf(stderr, "vkmtl_cmd_test: %d failure(s)\n", failures);
 		return 1;

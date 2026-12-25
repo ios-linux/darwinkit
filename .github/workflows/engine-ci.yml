@@ -150,13 +150,17 @@ jobs:
         run: |
           cd engine/linux/mtlvk
           cargo test --bin mtlvk -- --nocapture
-      - name: Run metalhostd vkmtl_cmd & simfb C unit tests (ASan/UBSan)
+      - name: Run metalhostd vkmtl_cmd, iosurfaced & simfb C unit tests (ASan/UBSan)
         run: |
           cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
-            -I engine/host/metalhostd \
+            -I engine/host/metalhostd -I engine/host/iosurfaced \
             -o "$RUNNER_TEMP/vkmtl_cmd_test" \
             engine/host/metalhostd/tests/vkmtl_cmd_test.c
           "$RUNNER_TEMP/vkmtl_cmd_test"
+          cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -o "$RUNNER_TEMP/iosurfaced_surface_memory_test" \
+            engine/tests/iosurfaced/surface_memory.c
+          "$RUNNER_TEMP/iosurfaced_surface_memory_test"
           cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
             -o "$RUNNER_TEMP/simfb_frame_compare_test" \
             engine/tests/simfb/frame_compare.c
