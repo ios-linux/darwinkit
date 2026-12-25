@@ -2915,14 +2915,14 @@ static void vk_wake_all_inflight(void) {
 		[g_inflight removeAllObjects];
 		pthread_mutex_unlock(&g_inflight_lock);
 		for (VKMTLCommandBuffer* cb in cbs) {
-			if (atomic_load_explicit(&cb->_enqueued, memory_order_acquire)) {
-				[cb->_queue vkUnlink:cb];
-			}
 			pthread_mutex_lock(&cb->_lock);
 			cb->_aborted = YES;
 			BOOL inSend = cb->_inSend;
 			pthread_cond_broadcast(&cb->_cond);
 			pthread_mutex_unlock(&cb->_lock);
+			// Unlink unconditionally after setting _aborted (and while cbs retains cb) so a
+			// concurrent vkCommitEnqueue: can never leave an unretained CB on _ohead.
+			if (cb->_queue) [cb->_queue vkUnlink:cb];
 			// If vkFlush is actively running vkFireScheduled/vkSend on cb, leave finishWithStatus:
 			// to vkSend's exit path so we never race with _keep enumeration, _pullCopied, or scheduled order.
 			if (!inSend) {
@@ -3074,7 +3074,6 @@ static void vk_hol_queue_update(VKMTLCommandQueue* q, BOOL needsHol) {
 		pthread_mutex_unlock(&_olock);
 		return NO;
 	}
-	pthread_mutex_unlock(&cb->_lock);
 	if (!atomic_load_explicit(&cb->_enqueued, memory_order_relaxed) && !cb->_ready) {
 		atomic_store_explicit(&cb->_enqueued, YES, memory_order_release);
 		cb->_enqueuedAtNs = vk_now_ns();
@@ -3084,6 +3083,7 @@ static void vk_hol_queue_update(VKMTLCommandQueue* q, BOOL needsHol) {
 		VKTRACE("enqueue cb %llu on queue %llu (commit)", cb->_vkid, _vkid);
 	}
 	cb->_ready = YES;
+	pthread_mutex_unlock(&cb->_lock);
 	pthread_mutex_unlock(&_olock);
 	return YES;
 }
