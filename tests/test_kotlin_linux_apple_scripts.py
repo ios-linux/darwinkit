@@ -218,7 +218,7 @@ class LdWrapperTests(unittest.TestCase):
                 encoding="utf-8",
             )
             outer_rsp = root / "outer.rsp"
-            outer_rsp.write_text(f"@{inner_rsp}\n", encoding="utf-8")
+            outer_rsp.write_text(f"{ld_wrapper._format_rsp_token(f'@{inner_rsp}')}\n", encoding="utf-8")
 
             out, tmps = ld_wrapper.transform_linker_args(
                 [
@@ -574,6 +574,20 @@ class LdWrapperTests(unittest.TestCase):
                 tc_mod._rmtree_junction_safe(fake_junc)
             self.assertIn(str(fake_junc / "sub"), rmdir_calls)
             self.assertTrue(target_file.is_file())
+
+    def test_repos_init_gradle_avoids_gradle9_exclusive_content_conflict(self) -> None:
+        text = (SCRIPTS_DIR / "repos.init.gradle").read_text(encoding="utf-8")
+        code_only = "\n".join(
+            line for line in text.splitlines() if not line.lstrip().startswith("//")
+        )
+        self.assertIn("xtoolDefaultPluginPortal", code_only)
+        self.assertIn("includeVersion('org.jetbrains.kotlin'", code_only)
+        self.assertIn("def overlayNativeUtilsJar =", code_only)
+        self.assertNotIn(
+            "exclusiveContent",
+            code_only,
+            "repos.init.gradle must not use exclusiveContent (Gradle 9 forbids buildscript.repositories when settings.pluginManagement.repositories uses exclusiveContent)",
+        )
 
 
 if __name__ == "__main__":

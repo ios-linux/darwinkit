@@ -13,9 +13,10 @@ if (!xtoolWorkDir) {
 }
 
 // Scope the release-coordinate override to two release modules and one runner-local repository.
+// Note: use repo-local `content { includeVersion(...) }` + `addFirst(repo)` instead of
+// Gradle's exclusive-content block because Gradle 9 forbids adding `buildscript.repositories`
+// whenever `settings.pluginManagement.repositories` declares exclusive content.
 def overlayNativeUtilsJar = new File(xtoolWorkDir, "maven/org/jetbrains/kotlin/kotlin-native-utils/${kotlinVersion}/kotlin-native-utils-${kotlinVersion}.jar")
-def overlayCompilerJar = new File(xtoolWorkDir, "maven/org/jetbrains/kotlin/kotlin-compiler-embeddable/${kotlinVersion}/kotlin-compiler-embeddable-${kotlinVersion}.jar")
-def overlayReady = overlayNativeUtilsJar.isFile() && overlayCompilerJar.isFile()
 def injectedRepoNames = ['xtoolPatchedNativeUtils', 'mavenCentralGoogleMirror', 'xtoolDefaultPluginPortal'] as Set
 
 def addOverlay = { repos ->
@@ -23,25 +24,14 @@ def addOverlay = { repos ->
         name = 'xtoolPatchedNativeUtils'
         url = new File(xtoolWorkDir, 'maven').toURI()
         metadataSources { mavenPom(); ignoreGradleMetadataRedirection() }
-        if (!overlayReady) {
-            content {
-                ['kotlin-native-utils', 'kotlin-compiler-embeddable'].each {
-                    includeVersion('org.jetbrains.kotlin', it, kotlinVersion)
-                }
+        content {
+            ['kotlin-native-utils', 'kotlin-compiler-embeddable'].each {
+                includeVersion('org.jetbrains.kotlin', it, kotlinVersion)
             }
         }
     }
     repos.remove(repo)
     repos.addFirst(repo)
-    if (overlayReady) {
-        repos.exclusiveContent {
-            forRepositories(repo)
-            filter {
-                includeVersion('org.jetbrains.kotlin', 'kotlin-native-utils', kotlinVersion)
-                includeVersion('org.jetbrains.kotlin', 'kotlin-compiler-embeddable', kotlinVersion)
-            }
-        }
-    }
 }
 // Maven Central answers shared GitHub runner IPs with HTTP 429, and Gradle disables a repository after an error
 // instead of trying the next one. Only the qualification fixture opts in (qualify.sh sets
