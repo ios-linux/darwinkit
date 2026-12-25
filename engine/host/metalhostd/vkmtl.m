@@ -23,6 +23,7 @@
 // the class is in every runtime's Metal and only used here as a pointer type.
 @class MTLSharedTextureHandle;
 #import <mach/mach.h>
+#import <mach/mach_time.h>
 #import <dlfcn.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
@@ -41,6 +42,21 @@
 #include "iosurfaced_shm.h"
 #include "vkmtl_send.h"
 #include "vkmtl_cmd.h"
+#include "vkmtl_event_ipc.h"
+
+// mach_msg / mach_msg_destroy are marked unavailable on tvOS / watchOS SDKs (symbols exist in libSystem).
+extern mach_msg_return_t x86_mach_msg(mach_msg_header_t* msg, mach_msg_option_t option, mach_msg_size_t send_size,
+	mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout, mach_port_name_t notify)
+	__asm__("_mach_msg");
+extern void x86_mach_msg_destroy(mach_msg_header_t* msg) __asm__("_mach_msg_destroy");
+
+static uint64_t vk_now_ns(void) {
+	static mach_timebase_info_data_t tb = { 1, 1 };
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ mach_timebase_info(&tb); });
+	uint64_t t = mach_absolute_time();
+	return tb.denom ? (uint64_t)(((__uint128_t)t * tb.numer) / tb.denom) : t;
+}
 
 static int g_verbose;
 static int g_probe_caps;
@@ -200,8 +216,9 @@ static void vk_del_flush_timer_cb(void) {
 	pthread_mutex_unlock(&g_send_lock);
 }
 
-static void vk_send_parts(uint32_t op, uint64_t seq, const void* prefix, uint32_t prefix_size,
+static int vk_send_parts(uint32_t op, uint64_t seq, const void* prefix, uint32_t prefix_size,
 	const void* body, size_t body_size, int fd) {
+	int rc = 0;
 	pthread_mutex_lock(&g_send_lock);
 	int sock = g_sock;
 	if (op == VKMTL_OBJ_DEL && seq == 0 && prefix_size == sizeof(uint64_t) && body_size == 0 && fd < 0) {
@@ -213,6 +230,7 @@ static void vk_send_parts(uint32_t op, uint64_t seq, const void* prefix, uint32_
 				if (vk_flush_del_locked(sock) < 0) {
 					VKLOG("send op %u: %s", op, strerror(errno));
 					shutdown(sock, SHUT_RDWR);
+					rc = -1;
 				}
 			} else if (!g_del_timer_armed) {
 				if (!g_del_timer) {
@@ -225,21 +243,28 @@ static void vk_send_parts(uint32_t op, uint64_t seq, const void* prefix, uint32_
 					DISPATCH_TIME_FOREVER, 20 * NSEC_PER_MSEC);
 				g_del_timer_armed = 1;
 			}
+		} else {
+			rc = -1;
 		}
 		pthread_mutex_unlock(&g_send_lock);
-		return;
+		return rc;
 	}
 	if (sock >= 0) {
 		if (vk_flush_del_locked(sock) < 0) {
 			VKLOG("send op %u: %s", VKMTL_OBJ_DEL, strerror(errno));
 			shutdown(sock, SHUT_RDWR);
+			rc = -1;
 		} else if (vk_write_frame(sock, op, seq, prefix, prefix_size, body, body_size, fd) < 0) {
 			VKLOG("send op %u: %s", op, strerror(errno));
 			// A partial frame cannot be resumed by another sender. Wake the connection-loss reader.
 			shutdown(sock, SHUT_RDWR);
+			rc = -1;
 		}
+	} else {
+		rc = -1;
 	}
 	pthread_mutex_unlock(&g_send_lock);
+	return rc;
 }
 static void vk_send_seq(uint32_t op, uint64_t seq, const void* payload, uint32_t size, int fd) {
 	vk_send_parts(op, seq, payload, size, NULL, 0, fd);
@@ -1081,8 +1106,79 @@ static pthread_mutex_t g_events_lock = PTHREAD_MUTEX_INITIALIZER;
 static NSMapTable* g_event_ports;   // port name -> weak VKMTLSharedEvent
 static NSMapTable* g_shared_tex;   // IOSurface ID of a shared texture's handle token -> weak VKMTLTexture
 static pthread_mutex_t g_shared_lock = PTHREAD_MUTEX_INITIALIZER;
+static mach_port_t g_event_pset = MACH_PORT_NULL;
+static BOOL g_event_loop_started = NO;
 struct vk_event_handle_priv { uint32_t port; id label; uint64_t trace; };   // MTLSharedEventHandle's _priv
 static _Atomic uint32_t g_active_listeners;
+
+// Background Mach receiver for cross-process IOSurfaceSignalEvent (iosurfaced Method 19 -> VKMTLSharedEvent).
+// Lazily started on first -newSharedEventHandle (darwinkit#98).
+static void* vk_event_port_loop(void* arg) {
+	(void)arg;
+	pthread_setname_np("vkmtl.eventport");
+	for (;;) {
+		vkmtl_mach_signal_rcv rcv;
+		memset(&rcv, 0, sizeof(rcv));
+		mach_msg_return_t kr = x86_mach_msg(&rcv.req.hdr, MACH_RCV_MSG | MACH_RCV_LARGE,
+			0, (mach_msg_size_t)sizeof(rcv), g_event_pset, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+		if (kr == MACH_RCV_TOO_LARGE) {
+			size_t need = (size_t)rcv.req.hdr.msgh_size + sizeof(mach_msg_trailer_t) + 64u;
+			mach_msg_header_t* big = malloc(need);
+			if (big) {
+				if (x86_mach_msg(big, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, (mach_msg_size_t)need,
+					g_event_pset, 0, MACH_PORT_NULL) == MACH_MSG_SUCCESS) {
+					x86_mach_msg_destroy(big);
+				}
+				free(big);
+			}
+			continue;
+		}
+		if (kr != MACH_MSG_SUCCESS) {
+			usleep(10000);
+			continue;
+		}
+		if (rcv.req.hdr.msgh_id == VKMTL_MACH_SIGNAL_EVENT_ID &&
+		    rcv.req.hdr.msgh_size >= sizeof(vkmtl_mach_signal_req) &&
+		    rcv.req.body.magic == VKMTL_MACH_SIGNAL_MAGIC) {
+			uint32_t status = KERN_INVALID_NAME;
+			// Wrap NSMapTable lookup (objc_loadWeak autoreleases) + signaling in an outer autoreleasepool
+			// so this raw pthread never leaks VKMTLSharedEvent instances under -fno-objc-arc.
+			@autoreleasepool {
+				mach_port_t lport = rcv.req.hdr.msgh_local_port;
+				uint64_t value = rcv.req.body.value;
+				pthread_mutex_lock(&g_shared_lock);
+				VKMTLSharedEvent* ev = [[g_event_ports objectForKey:(id)(uintptr_t)lport] retain];
+				pthread_mutex_unlock(&g_shared_lock);
+				if (ev) {
+					[ev setSignaledValue:value];
+					// Wait for mtlvk to process VKMTL_EVENT_SET before replying so callers of synchronous
+					// IOSurfaceSignalEvent observe strict happens-before across connections.
+					free(vk_call(VKMTL_SYNC, NULL, 0, NULL));
+					[ev release];
+					status = KERN_SUCCESS;
+				}
+			}
+			if (MACH_PORT_VALID(rcv.req.hdr.msgh_remote_port)) {
+				vkmtl_mach_signal_rep rep;
+				memset(&rep, 0, sizeof(rep));
+				rep.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(rcv.req.hdr.msgh_bits), 0);
+				rep.hdr.msgh_size = (mach_msg_size_t)sizeof(rep);
+				rep.hdr.msgh_remote_port = rcv.req.hdr.msgh_remote_port;
+				rep.hdr.msgh_local_port = MACH_PORT_NULL;
+				rep.hdr.msgh_id = VKMTL_MACH_SIGNAL_EVENT_REPLY;
+				rep.magic = VKMTL_MACH_SIGNAL_MAGIC;
+				rep.status = status;
+				if (x86_mach_msg(&rep.hdr, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+					(mach_msg_size_t)sizeof(rep), 0, MACH_PORT_NULL, VKMTL_MACH_SEND_TIMEOUT_MS, MACH_PORT_NULL) != MACH_MSG_SUCCESS) {
+					x86_mach_msg_destroy(&rep.hdr);
+				}
+			}
+		} else {
+			x86_mach_msg_destroy(&rcv.req.hdr);
+		}
+	}
+	return NULL;
+}
 
 @implementation VKMTLSharedEvent
 - (instancetype)initShared:(BOOL)shared {
@@ -1099,7 +1195,12 @@ static _Atomic uint32_t g_active_listeners;
 	if (_port) {
 		pthread_mutex_lock(&g_shared_lock);
 		[g_event_ports removeObjectForKey:(id)(uintptr_t)_port];
+		if (MACH_PORT_VALID(g_event_pset)) {
+			mach_port_move_member(mach_task_self(), _port, MACH_PORT_NULL);
+		}
 		pthread_mutex_unlock(&g_shared_lock);
+		// Release both the send right created by mach_port_insert_right and the receive right.
+		mach_port_deallocate(mach_task_self(), _port);
 		mach_port_mod_refs(mach_task_self(), _port, MACH_PORT_RIGHT_RECEIVE, -1);
 	}
 	if (_listeners.count) atomic_fetch_sub_explicit(&g_active_listeners, (uint32_t)_listeners.count, memory_order_release);
@@ -1112,12 +1213,31 @@ static _Atomic uint32_t g_active_listeners;
 	pthread_mutex_lock(&g_shared_lock);
 	if (!_port) {
 		mach_port_t p = MACH_PORT_NULL;
-		if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p) == KERN_SUCCESS &&
-		    mach_port_insert_right(mach_task_self(), p, p, MACH_MSG_TYPE_MAKE_SEND) == KERN_SUCCESS) {
-			_port = p;
-			if (!g_event_ports) g_event_ports = [[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
-				valueOptions:NSPointerFunctionsWeakMemory] retain];
-			[g_event_ports setObject:self forKey:(id)(uintptr_t)p];
+		if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &p) == KERN_SUCCESS) {
+			if (mach_port_insert_right(mach_task_self(), p, p, MACH_MSG_TYPE_MAKE_SEND) == KERN_SUCCESS) {
+				if (!MACH_PORT_VALID(g_event_pset)) {
+					mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_PORT_SET, &g_event_pset);
+				}
+				if (MACH_PORT_VALID(g_event_pset)) {
+					mach_port_move_member(mach_task_self(), p, g_event_pset);
+					if (!g_event_loop_started) {
+						pthread_t th;
+						pthread_attr_t attr;
+						pthread_attr_init(&attr);
+						pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+						if (pthread_create(&th, &attr, vk_event_port_loop, NULL) == 0) {
+							g_event_loop_started = YES;
+						}
+						pthread_attr_destroy(&attr);
+					}
+				}
+				_port = p;
+				if (!g_event_ports) g_event_ports = [[NSMapTable mapTableWithKeyOptions:NSPointerFunctionsOpaqueMemory | NSPointerFunctionsOpaquePersonality
+					valueOptions:NSPointerFunctionsWeakMemory] retain];
+				[g_event_ports setObject:self forKey:(id)(uintptr_t)p];
+			} else {
+				mach_port_mod_refs(mach_task_self(), p, MACH_PORT_RIGHT_RECEIVE, -1);
+			}
 		}
 	}
 	pthread_mutex_unlock(&g_shared_lock);
@@ -1220,20 +1340,24 @@ static void vk_check_all_listeners(void) {
 	pthread_mutex_t _olock;
 	VKMTLCommandBuffer* _ohead;
 	VKMTLCommandBuffer* _otail;
+	BOOL _flushing;             // serializes vkFlush FIFO drain without holding _olock during vkFireScheduled/vkSend
 	// x86Sim: bounded free list of VKMTLCommandBuffer _cmds allocations, guarded by its own leaf lock so -vkFlush
-	// (which holds _olock while sending and releasing a CB) can never deadlock with -dealloc or block CB creation.
+	// never deadlocks with -dealloc or blocks CB creation.
 	pthread_mutex_t _plock;
 	wb_pool _cmdPool;
 	// Dedicated leaf lock for _completionQueue / _submissionQueue so vk_cb_done (on vk_reader)
-	// never acquires _olock while -vkFlush may be waiting on g_copied_write_cond under _olock.
+	// never acquires _olock.
 	pthread_mutex_t _cqlock;
 	dispatch_queue_t _submissionQueue;
 	dispatch_queue_t _completionQueue;
 	NSUInteger _gpuPriority;
 }
 - (void)vkEnqueue:(VKMTLCommandBuffer*)cb;
+- (BOOL)vkCommitEnqueue:(VKMTLCommandBuffer*)cb;
 - (void)vkRemove:(VKMTLCommandBuffer*)cb;
+- (void)vkUnlink:(VKMTLCommandBuffer*)cb;
 - (void)vkFlush;
+- (void)vkHolWatchdogTick;
 - (wbuf)vkTakeCmds;
 - (void)vkPutCmds:(wbuf*)b;
 @end
@@ -1257,8 +1381,14 @@ typedef NS_ENUM(int, VKCBState) { VKCBRecording, VKCBCommitted, VKCBDone };
 	wb_recent _kept;           // x86Sim: the last few objects put in _keep (one bound again adds nothing: see -keep:)
 	uint32_t _surfsInline[8];
 	uint32_t* _surfs; uint32_t _nsurfs, _surfsCap;  // IOSurfaces under textures in _keep: their implicit-sync counts (see vk_pending)
+	_Atomic int _surfsReleased;
 	VKMTLCommandBuffer* _onext;           // the queue's enqueue order (VKMTLCommandQueue _ohead), under its _olock
-	BOOL _enqueued, _ready;               // in that order / committed, waiting for the ones enqueued before it
+	_Atomic BOOL _enqueued;               // in that order (atomic so -dealloc reads safely on ARM64)
+	BOOL _ready;                          // committed, waiting for the ones enqueued before it (under _olock)
+	BOOL _committed;                      // double-commit guard (under _lock)
+	BOOL _inSend;                         // vkFlush is actively running vkFireScheduled/vkSend (under _lock)
+	BOOL _aborted;                        // mtlvk connection lost before completion (under _lock)
+	uint64_t _enqueuedAtNs;               // monotonic timestamp when enqueued (under _olock, for HOL watchdog)
 	// x86Sim: the render encoder recording straight into _cmds (unretained: it retains this command buffer; nil: none)
 	// and where its C_RENDER_PASS is (see -vkOpenPass:pass:)
 	VKMTLRenderCommandEncoder* _openPass;
@@ -1273,8 +1403,10 @@ typedef NS_ENUM(int, VKCBState) { VKCBRecording, VKCBCommitted, VKCBDone };
 	NSMutableArray* _drawables;
 	NSUInteger _protectionOptions;
 }
-- (void)vkSend;
+- (void)vkFireScheduled;
+- (BOOL)vkSend;
 - (void)vkCountSurfaces;
+- (void)vkReleaseSurfaces;
 - (void)addCommand:(uint32_t)kind data:(const void*)d size:(uint32_t)n;
 - (void)addCommand:(uint32_t)kind prefix:(const void*)p size:(uint32_t)pn body:(const void*)d length:(size_t)n;
 - (void)appendCommands:(const void*)d size:(size_t)n count:(uint32_t)count;
@@ -2226,12 +2358,12 @@ static _Atomic uint32_t* vk_pending(void) {
 	return self;
 }
 - (void)dealloc {
-	if (_enqueued) [_queue vkRemove:self];   // enqueued and never committed: don't hold up the ones after it
+	if (atomic_load_explicit(&_enqueued, memory_order_acquire)) [_queue vkRemove:self];   // enqueued and never committed: don't hold up the ones after it
+	[self vkReleaseSurfaces];   // guarantee gPending is never leaked if deallocated without finishWithStatus:
 	if (_cmds.p) {
 		if (_queue) [_queue vkPutCmds:&_cmds];
 		else free(_cmds.p);
 	}
-	if (_surfs && _surfs != _surfsInline) free(_surfs);
 	if (_pushedBufs && _pushedBufs != _pushedInline) free(_pushedBufs);
 	[_queue release]; [_scheduled release]; [_completed release]; [_keep release]; [_pullCopied release]; [_drawables release]; [_error release];
 	pthread_mutex_destroy(&_lock); pthread_cond_destroy(&_cond);
@@ -2326,7 +2458,17 @@ static _Atomic uint32_t* vk_pending(void) {
 	[self keep:e];
 	[self addCommand:VKMTL_C_WAIT data:c size:sizeof(c)];
 }
-- (void)encodeWaitForEvent:(id<MTLEvent>)e value:(uint64_t)v timeout:(uint64_t)t { (void)t; [self encodeWaitForEvent:e value:v]; }
+// Apple MTLCommandBufferSPI declares timeout:(unsigned int) in milliseconds (32-bit w4 under AAPCS64;
+// using uint64_t left upper 32 bits garbage, darwinkit#98). 0 or UINT32_MAX means unbounded.
+- (void)encodeWaitForEvent:(id<MTLEvent>)e value:(uint64_t)v timeout:(uint32_t)t {
+	if (t == 0u || t == UINT32_MAX) {
+		[self encodeWaitForEvent:e value:v];
+		return;
+	}
+	uint64_t c[3] = { vid(e), v, (uint64_t)t };
+	[self keep:e];
+	[self addCommand:VKMTL_C_WAIT data:c size:sizeof(c)];
+}
 - (void)presentDrawable:(id<MTLDrawable>)d {
 	if (!d) return;
 	@synchronized (self) {
@@ -2371,23 +2513,7 @@ static _Atomic uint32_t* vk_pending(void) {
 - (void)commitWithOptions:(NSDictionary*)opts { (void)opts; [self commit]; }
 - (void)commitAndWaitUntilCompleted { [self commit]; [self waitUntilCompleted]; }
 - (void)commitAndWaitUntilScheduled { [self commit]; [self waitUntilScheduled]; }
-- (void)commit {
-	if (_status >= MTLCommandBufferStatusCommitted) { VKLOG("command buffer committed twice"); return; }
-	// x86Sim: a render encoder not ended yet is not sent (it was in a list of its own until its endEncoding)
-	if (_openPass) [self vkDetachPass];
-	_status = MTLCommandBufferStatusCommitted;
-	pthread_mutex_lock(&g_inflight_lock);
-	if (!g_inflight) g_inflight = [[NSMutableDictionary alloc] init];
-	g_inflight[@(_vkid)] = self;
-	pthread_mutex_unlock(&g_inflight_lock);
-	// #309/#343: count IOSurfaces at commit time (before scheduled handlers and enqueue wait) so a
-	// concurrent CPU reader's IOSurfaceLock cannot observe the surface before GPU work is tracked.
-	[self vkCountSurfaces];
-	// x86Sim: scheduled handlers run before the command buffer goes to mtlvk. Run after it, a fast completion (on the
-	// completion queue) could call the completed handlers first: MTLSimImplementation then sent the client "completed"
-	// (message 101, the client drops the command buffer's ref) before "scheduled" (100), and the client crashed looking
-	// the ref up (SpringBoard SIGSEGV in -[MTLSimDevice commandBufferForReference:]). Metal always
-	// reports scheduled before completed.
+- (void)vkFireScheduled {
 	NSArray* sched = nil;
 	@synchronized (self) {
 		pthread_mutex_lock(&_lock);
@@ -2399,15 +2525,33 @@ static _Atomic uint32_t* vk_pending(void) {
 	}
 	for (MTLCommandBufferHandler h in sched) h((id<MTLCommandBuffer>)self);
 	[sched release];
-	// x86Sim: to mtlvk in enqueue order, not commit order. MetalSerializer (MTLSimImplementation's replay) enqueues each
-	// command buffer as the app makes / enqueues it and commits it when the app does, from its own threads: two commits
-	// could reach us swapped. SceneKit's first frame commits its resource command buffer (the blit filling the private
-	// vertex buffer) and then the frame's: run the other way round, the frame drew from an empty buffer (snapshot all 0).
-	[_queue vkEnqueue:self];
-	pthread_mutex_lock(&_queue->_olock);
-	_ready = YES;
-	pthread_mutex_unlock(&_queue->_olock);
-	[_queue vkFlush];
+}
+- (void)commit {
+	pthread_mutex_lock(&_lock);
+	if (_committed || _status >= MTLCommandBufferStatusCommitted) {
+		pthread_mutex_unlock(&_lock);
+		VKLOG("command buffer committed twice");
+		return;
+	}
+	_committed = YES;
+	_status = MTLCommandBufferStatusCommitted;
+	pthread_mutex_unlock(&_lock);
+	// x86Sim: a render encoder not ended yet is not sent (it was in a list of its own until its endEncoding)
+	if (_openPass) [self vkDetachPass];
+	// #309/#343: count IOSurfaces at commit time (before enqueue wait / vkSend) so a concurrent CPU
+	// reader's IOSurfaceLock cannot observe the surface before GPU work is tracked. Must precede
+	// inserting into g_inflight so vk_wake_all_inflight never races with _surfs initialization.
+	[self vkCountSurfaces];
+	pthread_mutex_lock(&g_inflight_lock);
+	if (!g_inflight) g_inflight = [[NSMutableDictionary alloc] init];
+	g_inflight[@(_vkid)] = self;
+	pthread_mutex_unlock(&g_inflight_lock);
+	// x86Sim: to mtlvk in enqueue order, not commit order. Atomically ensure self is in _queue's FIFO
+	// (re-enqueuing if HOL watchdog evicted it) and mark _ready = YES under one _olock acquisition so
+	// vkHolWatchdogTick can never orphan a committed CB between enqueue and _ready = YES.
+	if ([_queue vkCommitEnqueue:self]) {
+		[_queue vkFlush];
+	}
 }
 static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 	if (atomic_load_explicit(&g_copied_count, memory_order_relaxed) == 0) return;
@@ -2573,10 +2717,12 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 }
 
 // implicit IOSurface sync: counts once for each IOSurface under a texture this command buffer uses,
-// until finishWithStatus (called at commit: everything is encoded, #309/#343).
+// until vkReleaseSurfaces (called at commit: everything is encoded, #309/#343).
 - (void)vkCountSurfaces {
 	_Atomic uint32_t* pend = vk_pending();
-	if (pend) for (id o in _keep) {
+	if (!pend) return;
+	pthread_mutex_lock(&_lock);
+	for (id o in _keep) {
 		if (![o isKindOfClass:[VKMTLTexture class]]) continue;
 		IOSurfaceRef sf = ((VKMTLTexture*)o)->_iosurface;
 		if (!sf) continue;
@@ -2599,20 +2745,56 @@ static void vk_prepare_copied_sync(VKMTLCommandBuffer* cb) {
 		_surfs[_nsurfs++] = sid;
 		atomic_fetch_add(&pend[sid % IOSURF_PENDING_N], 1);
 	}
+	pthread_mutex_unlock(&_lock);
 }
-// to mtlvk (the queue's _olock held: in enqueue order)
-- (void)vkSend {
+// Idempotent saturating decrement of gPending for all tracked IOSurfaces (called from both
+// -finishWithStatus: and -dealloc so gPending can never leak or underflow to UINT32_MAX, darwinkit#98).
+- (void)vkReleaseSurfaces {
+	if (atomic_exchange_explicit(&_surfsReleased, 1, memory_order_acq_rel) != 0) return;
+	pthread_mutex_lock(&_lock);
+	uint32_t* surfs = _surfs;
+	uint32_t nsurfs = _nsurfs;
+	_surfs = NULL;
+	_nsurfs = 0;
+	_surfsCap = 0;
+	pthread_mutex_unlock(&_lock);
+	_Atomic uint32_t* pend = nsurfs ? vk_pending() : NULL;
+	for (uint32_t i = 0; pend && i < nsurfs; i++) {
+		iosurf_shm_dec_sat(&pend[surfs[i] % IOSURF_PENDING_N]);
+	}
+	if (surfs && surfs != _surfsInline) free(surfs);
+}
+// to mtlvk (serialized by the queue's _flushing drain loop in enqueue order; _olock NOT held, _inSend == YES)
+- (BOOL)vkSend {
 	vk_prepare_copied_sync(self);
 	struct { uint64_t queue, cb; uint32_t count, pad; } prefix = { _queue->_vkid, _vkid, _count, 0 };
 	_Static_assert(sizeof(prefix) == 24, "CB_COMMIT prefix wire size");
 	VKTRACE("commit cb %llu: %u commands, %zu bytes", _vkid, _count, _cmds.n);
-	vk_send_parts(VKMTL_CB_COMMIT, 0, &prefix, sizeof(prefix), _cmds.p, _cmds.n, -1);
+	int send_rc = vk_send_parts(VKMTL_CB_COMMIT, 0, &prefix, sizeof(prefix), _cmds.p, _cmds.n, -1);
 	// x86Sim: _cmds has been sent to mtlvk; return its backing storage to the queue pool immediately so the next CB
 	// can reuse it while this CB is still in flight on the GPU.
 	if (_cmds.p && _queue) [_queue vkPutCmds:&_cmds];
 	pthread_mutex_lock(&_lock);
+	_inSend = NO;
+	BOOL aborted = _aborted;
 	pthread_cond_broadcast(&_cond);
 	pthread_mutex_unlock(&_lock);
+	if (send_rc < 0 || aborted) {
+		pthread_mutex_lock(&g_inflight_lock);
+		VKMTLCommandBuffer* found = [g_inflight[@(_vkid)] retain];
+		if (found) [g_inflight removeObjectForKey:@(_vkid)];
+		pthread_mutex_unlock(&g_inflight_lock);
+		// Finish exclusively if we removed self from g_inflight (send_rc < 0 before disconnect),
+		// OR if vk_wake_all_inflight set _aborted while _inSend was YES and handed finish ownership to us.
+		if (found || aborted) {
+			@autoreleasepool {
+				[self finishWithStatus:MTLCommandBufferStatusError error:MTLCommandBufferErrorInternal start:0 end:0];
+			}
+			[found release];
+		}
+		return NO;
+	}
+	return YES;
 }
 static void vk_cb_note_pushed(VKMTLCommandBuffer* cb, uint64_t buf_id) {
 	pthread_mutex_lock(&cb->_lock);
@@ -2669,8 +2851,9 @@ static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t 
 - (void)finishWithStatus:(uint32_t)st error:(uint32_t)er start:(double)t0 end:(double)t1 {
 	NSArray* pull = _pullCopied;
 	_pullCopied = nil;
+	BOOL skipPull = (g_sock < 0) || (st != MTLCommandBufferStatusCompleted);
 	for (VKMTLBuffer* b in pull) {
-		if (st != MTLCommandBufferStatusCompleted || !vk_cb_was_pushed(self, b->_vkid)) {
+		if (!skipPull && (st != MTLCommandBufferStatusCompleted || !vk_cb_was_pushed(self, b->_vkid))) {
 			[b pullFromGPU];
 		}
 		pthread_mutex_lock(&g_copied_lock);
@@ -2695,10 +2878,7 @@ static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t 
 		_completed = nil;
 	}
 	// the GPU is done with the surfaces: CPU locks may go ahead (before the handlers: they may read them too)
-	_Atomic uint32_t* pend = _nsurfs ? vk_pending() : NULL;
-	for (uint32_t i = 0; pend && i < _nsurfs; i++) atomic_fetch_sub(&pend[_surfs[i] % IOSURF_PENDING_N], 1);
-	if (_surfs && _surfs != _surfsInline) free(_surfs);
-	_surfs = NULL; _nsurfs = 0; _surfsCap = 0;
+	[self vkReleaseSurfaces];
 	for (MTLCommandBufferHandler h in done) h((id<MTLCommandBuffer>)self);
 	[done release];
 	NSArray* drawables = [self vkTakeDrawables];
@@ -2724,18 +2904,37 @@ static void vk_buf_data(uint64_t cb_id, uint64_t buf_id, uint64_t off, uint64_t 
 @end
 
 static void vk_wake_all_inflight(void) {
-	pthread_mutex_lock(&g_inflight_lock);
-	NSArray* cbs = g_inflight ? [[g_inflight allValues] copy] : nil;
-	pthread_mutex_unlock(&g_inflight_lock);
-	for (VKMTLCommandBuffer* cb in cbs) {
-		pthread_mutex_lock(&cb->_lock);
-		pthread_cond_broadcast(&cb->_cond);
-		pthread_mutex_unlock(&cb->_lock);
+	@autoreleasepool {
+		// Unblock any thread waiting inside vk_prepare_copied_sync immediately once g_sock == -1.
+		pthread_mutex_lock(&g_copied_lock);
+		pthread_cond_broadcast(&g_copied_write_cond);
+		pthread_mutex_unlock(&g_copied_lock);
+
+		pthread_mutex_lock(&g_inflight_lock);
+		NSArray* cbs = g_inflight ? [[g_inflight allValues] copy] : nil;
+		[g_inflight removeAllObjects];
+		pthread_mutex_unlock(&g_inflight_lock);
+		for (VKMTLCommandBuffer* cb in cbs) {
+			pthread_mutex_lock(&cb->_lock);
+			cb->_aborted = YES;
+			BOOL inSend = cb->_inSend;
+			pthread_cond_broadcast(&cb->_cond);
+			pthread_mutex_unlock(&cb->_lock);
+			// Unlink unconditionally after setting _aborted (and while cbs retains cb) so a
+			// concurrent vkCommitEnqueue: can never leave an unretained CB on _ohead.
+			if (cb->_queue) [cb->_queue vkUnlink:cb];
+			// If vkFlush is actively running vkFireScheduled/vkSend on cb, leave finishWithStatus:
+			// to vkSend's exit path so we never race with _keep enumeration, _pullCopied, or scheduled order.
+			if (!inSend) {
+				[cb vkFireScheduled];
+				[cb finishWithStatus:MTLCommandBufferStatusError error:MTLCommandBufferErrorInternal start:0 end:0];
+			}
+		}
+		[cbs release];
+		pthread_mutex_lock(&g_copied_lock);
+		pthread_cond_broadcast(&g_copied_write_cond);
+		pthread_mutex_unlock(&g_copied_lock);
 	}
-	[cbs release];
-	pthread_mutex_lock(&g_copied_lock);
-	pthread_cond_broadcast(&g_copied_write_cond);
-	pthread_mutex_unlock(&g_copied_lock);
 }
 
 static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double start, double end) {
@@ -2759,6 +2958,61 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 		[cb release];
 	});
 	if (cq) dispatch_release(cq);
+}
+
+// Shared zeroing-weak HOL watchdog registry for VKMTLCommandQueue (darwinkit#98).
+// Armed only while at least one queue has a committed CB blocked behind an uncommitted head.
+static NSHashTable* g_hol_queues;
+static pthread_mutex_t g_hol_lock = PTHREAD_MUTEX_INITIALIZER;
+static dispatch_source_t g_hol_timer;
+static BOOL g_hol_timer_armed;
+
+static uint64_t vk_get_hol_timeout_ns(void) {
+	static uint64_t cached = 0;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ cached = vk_parse_hol_timeout_ns(getenv("X86SIM_VKMTL_HOL_TIMEOUT_MS")); });
+	return cached;
+}
+
+static void vk_hol_timer_tick(void) {
+	pthread_mutex_lock(&g_hol_lock);
+	NSArray* qs = g_hol_queues ? [[g_hol_queues allObjects] retain] : nil;
+	if (!qs.count && g_hol_timer_armed && g_hol_timer) {
+		dispatch_source_set_timer(g_hol_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+		g_hol_timer_armed = NO;
+	}
+	pthread_mutex_unlock(&g_hol_lock);
+	for (VKMTLCommandQueue* q in qs) {
+		@autoreleasepool { [q vkHolWatchdogTick]; }
+	}
+	[qs release];
+}
+
+static void vk_hol_queue_update(VKMTLCommandQueue* q, BOOL needsHol) {
+	if (!q) return;
+	pthread_mutex_lock(&g_hol_lock);
+	if (needsHol) {
+		if (!g_hol_queues) g_hol_queues = [[NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality] retain];
+		[g_hol_queues addObject:q];
+		if (!g_hol_timer) {
+			g_hol_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+				dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+			dispatch_source_set_event_handler(g_hol_timer, ^{ vk_hol_timer_tick(); });
+			dispatch_resume(g_hol_timer);
+		}
+		if (!g_hol_timer_armed) {
+			dispatch_source_set_timer(g_hol_timer, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+				100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+			g_hol_timer_armed = YES;
+		}
+	} else if (g_hol_queues) {
+		[g_hol_queues removeObject:q];
+		if (g_hol_queues.count == 0 && g_hol_timer_armed && g_hol_timer) {
+			dispatch_source_set_timer(g_hol_timer, DISPATCH_TIME_FOREVER, DISPATCH_TIME_FOREVER, 0);
+			g_hol_timer_armed = NO;
+		}
+	}
+	pthread_mutex_unlock(&g_hol_lock);
 }
 
 @implementation VKMTLCommandQueue
@@ -2793,10 +3047,18 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 	wb_pool_put(&_cmdPool, b);
 	pthread_mutex_unlock(&_plock);
 }
+- (BOOL)vkHasReadyBehindHeadLocked {
+	if (!_ohead || _ohead->_ready) return NO;
+	for (VKMTLCommandBuffer* c = _ohead->_onext; c; c = c->_onext) {
+		if (c->_ready) return YES;
+	}
+	return NO;
+}
 - (void)vkEnqueue:(VKMTLCommandBuffer*)cb {
 	pthread_mutex_lock(&_olock);
-	if (!cb->_enqueued && !cb->_ready) {   // (_ready: committed, maybe sent already)
-		cb->_enqueued = YES;
+	if (!atomic_load_explicit(&cb->_enqueued, memory_order_relaxed) && !cb->_ready) {   // (_ready: committed, maybe sent already)
+		atomic_store_explicit(&cb->_enqueued, YES, memory_order_release);
+		cb->_enqueuedAtNs = vk_now_ns();
 		cb->_onext = nil;
 		if (_otail) _otail->_onext = cb; else _ohead = cb;
 		_otail = cb;
@@ -2804,31 +3066,116 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 	}
 	pthread_mutex_unlock(&_olock);
 }
-- (void)vkRemove:(VKMTLCommandBuffer*)cb {
+- (BOOL)vkCommitEnqueue:(VKMTLCommandBuffer*)cb {
+	pthread_mutex_lock(&_olock);
+	pthread_mutex_lock(&cb->_lock);
+	if (cb->_aborted) {
+		pthread_mutex_unlock(&cb->_lock);
+		pthread_mutex_unlock(&_olock);
+		return NO;
+	}
+	if (!atomic_load_explicit(&cb->_enqueued, memory_order_relaxed) && !cb->_ready) {
+		atomic_store_explicit(&cb->_enqueued, YES, memory_order_release);
+		cb->_enqueuedAtNs = vk_now_ns();
+		cb->_onext = nil;
+		if (_otail) _otail->_onext = cb; else _ohead = cb;
+		_otail = cb;
+		VKTRACE("enqueue cb %llu on queue %llu (commit)", cb->_vkid, _vkid);
+	}
+	cb->_ready = YES;
+	pthread_mutex_unlock(&cb->_lock);
+	pthread_mutex_unlock(&_olock);
+	return YES;
+}
+- (void)vkUnlink:(VKMTLCommandBuffer*)cb {
 	pthread_mutex_lock(&_olock);
 	VKMTLCommandBuffer* prev = nil;
 	for (VKMTLCommandBuffer* c = _ohead; c; prev = c, c = c->_onext) {
 		if (c != cb) continue;
 		if (prev) prev->_onext = c->_onext; else _ohead = c->_onext;
 		if (_otail == c) _otail = prev;
+		c->_onext = nil;
 		break;
 	}
-	cb->_enqueued = NO;
+	atomic_store_explicit(&cb->_enqueued, NO, memory_order_release);
 	pthread_mutex_unlock(&_olock);
+}
+- (void)vkRemove:(VKMTLCommandBuffer*)cb {
+	[self vkUnlink:cb];
 	[self vkFlush];
 }
-// send the committed command buffers at the head of the enqueue order
+- (void)vkHolWatchdogTick {
+	uint64_t timeout_ns = vk_get_hol_timeout_ns();
+	uint64_t now = vk_now_ns();
+	BOOL evicted = NO;
+	pthread_mutex_lock(&_olock);
+	while (_ohead && vk_hol_should_evict(_ohead->_ready ? 1 : 0, [self vkHasReadyBehindHeadLocked] ? 1 : 0,
+		now, _ohead->_enqueuedAtNs, timeout_ns)) {
+		VKMTLCommandBuffer* stalled = _ohead;
+		uint64_t stalled_id = stalled->_vkid;
+		uint64_t stalled_at = stalled->_enqueuedAtNs;
+		_ohead = stalled->_onext;
+		if (!_ohead) _otail = nil;
+		stalled->_onext = nil;
+		// Snapshot all fields before clearing _enqueued so a concurrent -dealloc cannot free stalled underneath us.
+		atomic_store_explicit(&stalled->_enqueued, NO, memory_order_release);
+		uint64_t waited_ms = now >= stalled_at ? (now - stalled_at) / 1000000ull : 0ull;
+		VKLOG("queue %llu: evicting stalled uncommitted cb %llu after %llu ms to unblock queued commits",
+			_vkid, stalled_id, (unsigned long long)waited_ms);
+		evicted = YES;
+	}
+	if (!evicted && !(timeout_ns > 0 && [self vkHasReadyBehindHeadLocked])) {
+		// Update leaf g_hol_lock while holding _olock so a concurrent commit cannot race and lose arming.
+		vk_hol_queue_update(self, NO);
+	}
+	pthread_mutex_unlock(&_olock);
+	if (evicted) [self vkFlush];
+}
+// send the committed command buffers at the head of the enqueue order (drops _olock during vkFireScheduled/vkSend)
 - (void)vkFlush {
 	NSMutableArray* toPresent = nil;
 	pthread_mutex_lock(&_olock);
-	while (_ohead && _ohead->_ready) {
+	if (_flushing) {
+		pthread_mutex_unlock(&_olock);
+		return;
+	}
+	_flushing = YES;
+	for (;;) {
+		if (!_ohead || !_ohead->_ready) {
+			BOOL needsHol = (vk_get_hol_timeout_ns() > 0 && [self vkHasReadyBehindHeadLocked]);
+			if (_ohead) {
+				VKTRACE("queue %llu: cb %llu waits for cb %llu (enqueued before it, not committed)",
+					_vkid, _otail->_vkid, _ohead->_vkid);
+			}
+			// Update leaf g_hol_lock under _olock so stale needsHol=NO can never disarm a freshly stalled queue.
+			vk_hol_queue_update(self, needsHol);
+			_flushing = NO;
+			pthread_mutex_unlock(&_olock);
+			break;
+		}
 		// A fast completion can drop the inflight reference while vkSend still uses c.
 		VKMTLCommandBuffer* c = [_ohead retain];
 		_ohead = c->_onext;
 		if (!_ohead) _otail = nil;
-		c->_onext = nil; c->_enqueued = NO;
-		[c vkSend];
-		if (!g_present_on_complete) {
+		c->_onext = nil;
+		atomic_store_explicit(&c->_enqueued, NO, memory_order_release);
+		pthread_mutex_unlock(&_olock);
+
+		pthread_mutex_lock(&c->_lock);
+		if (c->_aborted) {
+			pthread_mutex_unlock(&c->_lock);
+			[c release];
+			pthread_mutex_lock(&_olock);
+			continue;
+		}
+		c->_inSend = YES;
+		pthread_mutex_unlock(&c->_lock);
+
+		// Scheduled handlers fire strictly before vkSend (so completion can never race ahead of
+		// scheduled) and in FIFO enqueue order without holding _olock.
+		[c vkFireScheduled];
+		BOOL sent = [c vkSend];
+		if (sent && !g_present_on_complete) {
 			NSArray* ds = [c vkTakeDrawables];
 			if (ds.count) {
 				if (!toPresent) toPresent = [[NSMutableArray alloc] init];
@@ -2837,9 +3184,8 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 			[ds release];
 		}
 		[c release];
+		pthread_mutex_lock(&_olock);
 	}
-	if (_ohead) VKTRACE("queue %llu: cb %llu waits for cb %llu (enqueued before it, not committed)", _vkid, _otail->_vkid, _ohead->_vkid);
-	pthread_mutex_unlock(&_olock);
 	for (id<MTLDrawable> d in toPresent) [d present];
 	[toPresent release];
 }
@@ -2871,6 +3217,7 @@ static void vk_cb_done(uint64_t cbid, uint32_t status, uint32_t error, double st
 - (BOOL)setBackgroundGPUPriority:(NSUInteger)p offset:(unsigned short)o { (void)p; (void)o; return YES; }
 - (NSUInteger)getBackgroundGPUPriority { return 2; }
 - (void)dealloc {
+	vk_hol_queue_update(self, NO);
 	vk_send(VKMTL_OBJ_DEL, &_vkid, 8);
 	if (_submissionQueue) { dispatch_release(_submissionQueue); _submissionQueue = nil; }
 	if (_completionQueue) { dispatch_release(_completionQueue); _completionQueue = nil; }

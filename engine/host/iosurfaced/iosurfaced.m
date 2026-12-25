@@ -33,6 +33,7 @@ extern xpc_connection_t x86_xpc_connection_create_mach_service(const char* name,
 extern mach_msg_return_t x86_mach_msg(mach_msg_header_t* msg, mach_msg_option_t option, mach_msg_size_t send_size,
 	mach_msg_size_t rcv_size, mach_port_name_t rcv_name, mach_msg_timeout_t timeout, mach_port_name_t notify)
 	__asm__("_mach_msg");
+extern void x86_mach_msg_destroy(mach_msg_header_t* msg) __asm__("_mach_msg_destroy");
 extern pid_t x86_xpc_connection_get_pid(xpc_connection_t c) __asm__("_xpc_connection_get_pid");
 extern xpc_object_t xpc_shmem_create(void* region, size_t length);
 extern size_t xpc_shmem_map(xpc_object_t xshmem, void** region);
@@ -48,6 +49,7 @@ extern CFTypeRef IOCFUnserializeBinary(const char* buffer, size_t bufferSize, CF
 #define kIOReturnNoSpace     0xE00002C3u
 
 #include "iosurfaced_shm.h"
+#include "vkmtl_event_ipc.h"
 
 #pragma pack(push, 1)
 typedef struct {
@@ -80,6 +82,7 @@ typedef struct Surf {
 
 static NSMutableDictionary<NSNumber*, NSValue*>* gByID;    // id -> Surf*
 static NSMutableDictionary<NSNumber*, NSNumber*>* gByPort; // port name -> id
+static dispatch_queue_t gSignalQueue;
 static uint32_t gNextID = 1;
 static bool gLog;
 
@@ -439,6 +442,99 @@ static uint64_t lockTimeoutMs(void) {
 	});
 	return cached;
 }
+static uint64_t lockDeadline(void) {
+	mach_timebase_info_data_t tb = { 1, 1 };
+	mach_timebase_info(&tb);
+	uint64_t timeout_ns = lockTimeoutMs() * 1000000ull;
+	uint64_t ticks = tb.numer ? (uint64_t)(((__uint128_t)timeout_ns * tb.denom) / tb.numer) : timeout_ns;
+	return mach_absolute_time() + ticks;
+}
+
+static bool machPortIsDead(mach_port_t port) {
+	if (!MACH_PORT_VALID(port)) return true;
+	mach_port_type_t ptype = 0;
+	if (mach_port_type(mach_task_self(), port, &ptype) != KERN_SUCCESS) return true;
+	return (ptype & MACH_PORT_TYPE_DEAD_NAME) != 0;
+}
+
+// Runs on gSignalQueue (never on the main XPC queue): delivers IOSurfaceSignalEvent (Method 19)
+// to the target VKMTLSharedEvent receive port in metalhostd / direct-vkmtl (darwinkit#98).
+static kern_return_t sendSignalEventMach(mach_port_t eventPort, uint64_t value, uint64_t op) {
+	if (!MACH_PORT_VALID(eventPort)) return KERN_INVALID_NAME;
+	mach_port_t replyPort = MACH_PORT_NULL;
+	kern_return_t kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &replyPort);
+	if (kr != KERN_SUCCESS) return kr;
+
+	vkmtl_mach_signal_req req;
+	memset(&req, 0, sizeof(req));
+	req.hdr.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, MACH_MSG_TYPE_MAKE_SEND_ONCE);
+	req.hdr.msgh_size = (mach_msg_size_t)sizeof(req);
+	req.hdr.msgh_remote_port = eventPort;
+	req.hdr.msgh_local_port = replyPort;
+	req.hdr.msgh_id = VKMTL_MACH_SIGNAL_EVENT_ID;
+	req.body.magic = VKMTL_MACH_SIGNAL_MAGIC;
+	req.body.op = (uint32_t)op;
+	req.body.value = value;
+
+	kr = x86_mach_msg(&req.hdr, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
+		(mach_msg_size_t)sizeof(req), 0, MACH_PORT_NULL, VKMTL_MACH_SEND_TIMEOUT_MS, MACH_PORT_NULL);
+	if (kr == MACH_MSG_SUCCESS) {
+		struct {
+			vkmtl_mach_signal_rep rep;
+			mach_msg_trailer_t trailer;
+		} rcv;
+		memset(&rcv, 0, sizeof(rcv));
+		kern_return_t rkr = x86_mach_msg(&rcv.rep.hdr, MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+			0, (mach_msg_size_t)sizeof(rcv), replyPort, VKMTL_MACH_RCV_TIMEOUT_MS, MACH_PORT_NULL);
+		if (rkr == MACH_MSG_SUCCESS) {
+			if (rcv.rep.hdr.msgh_id == VKMTL_MACH_SIGNAL_EVENT_REPLY &&
+			    rcv.rep.hdr.msgh_size >= sizeof(vkmtl_mach_signal_rep) &&
+			    rcv.rep.magic == VKMTL_MACH_SIGNAL_MAGIC) {
+				kr = (kern_return_t)rcv.rep.status;
+			} else {
+				kr = KERN_FAILURE;
+			}
+			x86_mach_msg_destroy(&rcv.rep.hdr);
+		} else {
+			kr = rkr;
+		}
+	}
+	mach_port_mod_refs(mach_task_self(), replyPort, MACH_PORT_RIGHT_RECEIVE, -1);
+	return kr;
+}
+
+// Deferred Method 19 SignalEvent polling on the main queue (passes only sid, never Surf*).
+// Waits until gPending[sid] reaches 0 before signaling the shared event; fails closed on timeout
+// or dead port so consumers never read unrendered surface pixels (darwinkit#98).
+static void signalEventWhenIdle(uint32_t sid, mach_port_t eventPort, uint64_t value, uint64_t op, uint64_t deadline, int polls) {
+	if (machPortIsDead(eventPort)) {
+		LOG("signalEvent surface %u: event port %#x dead after %d polls; dropping value %llu\n",
+			sid, eventPort, polls, (unsigned long long)value);
+		mach_port_deallocate(mach_task_self(), eventPort);
+		return;
+	}
+	uint32_t n = gPending ? atomic_load_explicit(&gPending[sid % IOSURF_PENDING_N], memory_order_acquire) : 0u;
+	if (n && mach_absolute_time() < deadline) {
+		uint64_t delay_us = polls < 2 ? 500 : (polls < 6 ? 1000 : 2000);
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay_us * NSEC_PER_USEC)), dispatch_get_main_queue(), ^{
+			signalEventWhenIdle(sid, eventPort, value, op, deadline, polls + 1);
+		});
+		return;
+	}
+	if (n) {
+		fprintf(stderr, "iosurfaced: signalEvent surface %u: GPU work still pending after %llu ms (%u CBs); dropping value %llu\n",
+			sid, (unsigned long long)lockTimeoutMs(), n, (unsigned long long)value);
+		mach_port_deallocate(mach_task_self(), eventPort);
+		return;
+	}
+	if (polls) LOG("signalEvent surface %u waited %d polls for the GPU -> value %llu\n", sid, polls, (unsigned long long)value);
+	dispatch_async(gSignalQueue, ^{
+		kern_return_t skr = sendSignalEventMach(eventPort, value, op);
+		if (skr != KERN_SUCCESS) LOG("signalEvent surface %u deferred mach_msg -> %#x\n", sid, skr);
+		mach_port_deallocate(mach_task_self(), eventPort);
+	});
+}
+
 /// reply to a Lock once the surface has no GPU work in flight (or after X86SIM_IOSURFACE_LOCK_TIMEOUT_MS, default 5 s)
 static void lockReplyWhenIdle(xpc_connection_t peer, xpc_object_t reply, uint32_t sid, uint64_t deadline, int polls) {
 	uint32_t n = gPending ? atomic_load(&gPending[sid % IOSURF_PENDING_N]) : 0;
@@ -532,13 +628,8 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 	case 4:  // Lock
 		if (gPending && !(xpc_dictionary_get_uint64(msg, "Options") & kIOSurfaceLockAvoidSync) &&
 			atomic_load(&gPending[sid % IOSURF_PENDING_N])) {
-			mach_timebase_info_data_t tb = { 1, 1 };
-			mach_timebase_info(&tb);
-			uint64_t timeout_ns = lockTimeoutMs() * 1000000ull;
-			uint64_t ticks = tb.numer ? (uint64_t)(((__uint128_t)timeout_ns * tb.denom) / tb.numer) : timeout_ns;
-			uint64_t deadline = mach_absolute_time() + ticks;
 			xpc_retain(peer);
-			lockReplyWhenIdle(peer, reply, sid, deadline, 0);   // takes the reply
+			lockReplyWhenIdle(peer, reply, sid, lockDeadline(), 0);   // takes the reply
 			return;
 		}
 		break;
@@ -636,7 +727,36 @@ static void handle(xpc_connection_t peer, Refs* refs, xpc_object_t msg) {
 		xpc_dictionary_set_data(reply, "Buffer", CFDataGetBytePtr(v), len);
 		break;
 	}
-	case 19: break;  // SignalEvent: no GPU events behind surfaces here
+	case 19: {  // SignalEvent (darwinkit#98)
+		mach_port_t eventPort = xpc_dictionary_copy_mach_send(msg, "EventPort");
+		uint64_t eventValue = xpc_dictionary_get_uint64(msg, "EventValue");
+		uint64_t eventOp = xpc_dictionary_get_uint64(msg, "EventOperation");
+		if (!MACH_PORT_VALID(eventPort)) {
+			kr = kIOReturnBadArgument;
+			break;
+		}
+		uint32_t pend = gPending ? atomic_load_explicit(&gPending[sid % IOSURF_PENDING_N], memory_order_acquire) : 0u;
+		if (pend == 0u) {
+			// GPU already idle: run synchronous Mach signal off the main queue before sending the
+			// XPC reply so callers observe strict happens-before on the signaled MTLSharedEvent.
+			putState(reply, s);
+			xpc_dictionary_set_uint64(reply, "ErrorCode", 0);
+			xpc_retain(peer);
+			dispatch_async(gSignalQueue, ^{
+				kern_return_t skr = sendSignalEventMach(eventPort, eventValue, eventOp);
+				if (skr != KERN_SUCCESS) LOG("signalEvent surface %u sync mach_msg -> %#x\n", sid, skr);
+				mach_port_deallocate(mach_task_self(), eventPort);
+				xpc_connection_send_message(peer, reply);
+				xpc_release(reply);
+				xpc_release(peer);
+			});
+			return;
+		}
+		// GPU work still in flight on this surface: reply immediately to avoid producer pipeline
+		// stalls or Event-A/Event-B deadlocks, and signal the event port once gPending[sid] == 0.
+		signalEventWhenIdle(sid, eventPort, eventValue, eventOp, lockDeadline(), 0);
+		break;
+	}
 	case 20: {  // SetBulkAttachments
 		if (!s->bulk) s->bulk = xpc_dictionary_create(NULL, NULL, 0);
 		for (uint32_t i = 0; i < IOSURF_BULK_COUNT && kBulkKeys[i]; i++) {
@@ -718,6 +838,7 @@ int main(int argc, char** argv) {
 	shmInit();
 	gByID = [NSMutableDictionary new];
 	gByPort = [NSMutableDictionary new];
+	gSignalQueue = dispatch_queue_create("com.x86sim.iosurfaced.signalevent", DISPATCH_QUEUE_CONCURRENT);
 	// all state lives on the main queue: one serial queue for every peer
 	dispatch_queue_t q = dispatch_get_main_queue();
 	xpc_connection_t l = x86_xpc_connection_create_mach_service("com.apple.IOSurface.Remote", q, XPC_CONNECTION_MACH_SERVICE_LISTENER);

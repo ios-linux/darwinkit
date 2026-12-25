@@ -61,21 +61,21 @@ simaudio)
 		-O2 -Wall -Wno-unused-function -dynamiclib -framework CoreFoundation -Wl,-flat_namespace -Wl,-undefined,dynamic_lookup \
 		-o libsimaudio.dylib simaudio.c" ;;
 simfb)
-	tar cf - -C "$X/host/simfb" simfb.c frame_compare.h present_policy.h | build a64fb "$X/host/simfb/arm64$SUF/SimFramebuffer.framework/SimFramebuffer" "$CC \
+	tar cf - -C "$X/host/simfb" simfb.c frame_compare.h present_policy.h swap_composite.h | build a64fb "$X/host/simfb/arm64$SUF/SimFramebuffer.framework/SimFramebuffer" "$CC \
 		-DWIDTH0=1206 -DHEIGHT0=2622 -O2 -Wall -Wno-unused-parameter -fvisibility=hidden -dynamiclib \
 		-install_name /System/Library/PrivateFrameworks/SimFramebuffer.framework/SimFramebuffer -framework CoreFoundation \
 		-framework CoreGraphics -framework IOSurface -lobjc -o SimFramebuffer simfb.c" ;;
 metalhostd)
 	# arm64 sim target. Runs under the A64 JIT; talks to native mtlvk.
-	tar cf - -C "$X/host/metalhostd" vkmtl.m vkmtl_cmd.h vkmtl_send.h vkmtl_proto.h metalhostd.m -C "$X/host/iosurfaced" iosurfaced_shm.h | build_exe a64mtl "$X/host/metalhostd/arm64$SUF/metalhostd" "$CC \
+	tar cf - -C "$X/host/metalhostd" vkmtl.m vkmtl_cmd.h vkmtl_send.h vkmtl_proto.h vkmtl_event_ipc.h metalhostd.m -C "$X/host/iosurfaced" iosurfaced_shm.h | build_exe a64mtl "$X/host/metalhostd/arm64$SUF/metalhostd" "$CC \
 		-O2 -g -Wall -Wno-deprecated-declarations -Wno-unguarded-availability-new \
 		-fno-objc-arc -framework Foundation -framework Metal -framework IOSurface -lobjc -o metalhostd metalhostd.m vkmtl.m"
-	tar cf - -C "$X/host/metalhostd" vkmtl.m vkmtl_cmd.h vkmtl_send.h vkmtl_proto.h -C "$X/host/iosurfaced" iosurfaced_shm.h | build a64vkmtl "$X/host/metalhostd/arm64$SUF/libvkmtl.dylib" "$CC \
+	tar cf - -C "$X/host/metalhostd" vkmtl.m vkmtl_cmd.h vkmtl_send.h vkmtl_proto.h vkmtl_event_ipc.h -C "$X/host/iosurfaced" iosurfaced_shm.h | build a64vkmtl "$X/host/metalhostd/arm64$SUF/libvkmtl.dylib" "$CC \
 		-O2 -g -Wall -Wno-deprecated-declarations -Wno-unguarded-availability-new \
 		-fno-objc-arc -dynamiclib -framework Foundation -framework Metal -framework IOSurface -lobjc -o libvkmtl.dylib vkmtl.m" ;;
 iosurfaced)
 	# Foundation + IOKit (IOCFSerialize), not IOSurface.framework.
-	tar cf - -C "$X/host/iosurfaced" iosurfaced.m broker_plane.h surface_memory.h iosurfaced_shm.h -C "$X/host/metalhostd" vkmtl_proto.h | build_exe a64ios "$X/host/iosurfaced/arm64$SUF/iosurfaced" "$CC \
+	tar cf - -C "$X/host/iosurfaced" iosurfaced.m broker_plane.h surface_memory.h iosurfaced_shm.h -C "$X/host/metalhostd" vkmtl_proto.h vkmtl_event_ipc.h | build_exe a64ios "$X/host/iosurfaced/arm64$SUF/iosurfaced" "$CC \
 		-O2 -g -Wall -Wno-deprecated-declarations -Wno-unguarded-availability-new \
 		-fno-objc-arc -framework Foundation -framework IOKit -lobjc -o iosurfaced iosurfaced.m" ;;
 mtlprobe)

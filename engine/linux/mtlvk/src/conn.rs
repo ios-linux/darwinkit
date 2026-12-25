@@ -36,7 +36,165 @@ use std::os::unix::net::UnixStream;
 use std::ptr::NonNull;
 #[cfg(windows)]
 pub struct OwnedFd;
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
+
+/// Abstraction over `SharedEvent` so `WaitTimeoutMonitor` can be unit-tested deterministically
+/// without a live Vulkan device (darwinkit#98).
+trait SignalableEvent: Send + Sync + 'static {
+    fn signaled_value(&self) -> u64;
+    fn set_signaled_value(&self, v: u64);
+}
+
+impl SignalableEvent for SharedEvent {
+    fn signaled_value(&self) -> u64 {
+        SharedEvent::signaled_value(self)
+    }
+    fn set_signaled_value(&self, v: u64) {
+        SharedEvent::set_signaled_value(self, v);
+    }
+}
+
+struct PendingTimedWait<E: SignalableEvent = SharedEvent> {
+    ev: E,
+    target: u64,
+    gate: E,
+    deadline: std::time::Instant,
+    timed_out: Arc<std::sync::atomic::AtomicBool>,
+    conn_closed: Arc<std::sync::atomic::AtomicBool>,
+}
+
+struct WaitTimeoutMonitor<E: SignalableEvent = SharedEvent> {
+    active: std::sync::atomic::AtomicUsize,
+    shutdown: std::sync::atomic::AtomicBool,
+    state: Mutex<Vec<PendingTimedWait<E>>>,
+    cv: Condvar,
+}
+
+impl<E: SignalableEvent> WaitTimeoutMonitor<E> {
+    fn spawn() -> Arc<Self> {
+        let mon = Arc::new(Self {
+            active: std::sync::atomic::AtomicUsize::new(0),
+            shutdown: std::sync::atomic::AtomicBool::new(false),
+            state: Mutex::new(Vec::new()),
+            cv: Condvar::new(),
+        });
+        let bg = mon.clone();
+        let _ = std::thread::Builder::new().name("mtlvk-wait-mon".into()).spawn(move || bg.run());
+        mon
+    }
+
+    fn register(&self, waits: Vec<PendingTimedWait<E>>) {
+        if waits.is_empty() {
+            return;
+        }
+        let mut list = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        list.extend(waits);
+        self.active.store(list.len(), std::sync::atomic::Ordering::Release);
+        self.cv.notify_one();
+    }
+
+    fn notify_progress(&self) {
+        if self.active.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            return;
+        }
+        let _guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cv.notify_one();
+    }
+
+    #[cfg(test)]
+    fn stop(&self) {
+        self.shutdown.store(true, std::sync::atomic::Ordering::Release);
+        let _guard = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.cv.notify_one();
+    }
+
+    fn run(&self) {
+        let mut list = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            while list.is_empty() {
+                if self.shutdown.load(std::sync::atomic::Ordering::Acquire) {
+                    return;
+                }
+                list = self.cv.wait(list).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+            let now = std::time::Instant::now();
+            let mut any_timed_out = false;
+            let mut next_deadline: Option<std::time::Instant> = None;
+            list.retain(|w| {
+                if w.ev.signaled_value() >= w.target {
+                    w.gate.set_signaled_value(1);
+                    false
+                } else if w.conn_closed.load(std::sync::atomic::Ordering::Acquire)
+                    || w.timed_out.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    w.timed_out.store(true, std::sync::atomic::Ordering::Release);
+                    w.gate.set_signaled_value(1);
+                    false
+                } else if now >= w.deadline {
+                    w.timed_out.store(true, std::sync::atomic::Ordering::Release);
+                    w.gate.set_signaled_value(1);
+                    any_timed_out = true;
+                    false
+                } else {
+                    next_deadline = Some(match next_deadline {
+                        Some(d) => d.min(w.deadline),
+                        None => w.deadline,
+                    });
+                    true
+                }
+            });
+            self.active.store(list.len(), std::sync::atomic::Ordering::Release);
+            // If a wait timed out on a CB that also registered later gates, re-sweep immediately
+            // so sibling gates on the same CB unblock in 0 ms without waiting for their own deadlines.
+            if any_timed_out && !list.is_empty() {
+                continue;
+            }
+            if let Some(dl) = next_deadline {
+                let dur = dl
+                    .saturating_duration_since(std::time::Instant::now())
+                    .min(std::time::Duration::from_millis(2));
+                if !dur.is_zero() {
+                    let (guard, _) = self
+                        .cv
+                        .wait_timeout(list, dur)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    list = guard;
+                }
+            }
+        }
+    }
+}
+
+static WAIT_TIMEOUT_MONITOR: OnceLock<Arc<WaitTimeoutMonitor<SharedEvent>>> = OnceLock::new();
+
+fn wait_timeout_monitor() -> &'static Arc<WaitTimeoutMonitor<SharedEvent>> {
+    WAIT_TIMEOUT_MONITOR.get_or_init(WaitTimeoutMonitor::<SharedEvent>::spawn)
+}
+
+fn notify_wait_timeout_monitor() {
+    if let Some(mon) = WAIT_TIMEOUT_MONITOR.get() {
+        mon.notify_progress();
+    }
+}
+
+/// Parses a `C_WAIT` payload:
+/// - 16 bytes `{u64 event, u64 value}` -> unbounded (`None`)
+/// - 24 bytes `{u64 event, u64 value, u64 timeout_ms}` -> `Some(timeout_ms)` iff `0 < timeout_ms < u64::MAX`
+fn parse_c_wait(body: &[u8]) -> Option<(u64, u64, Option<u64>)> {
+    if body.len() < 16 {
+        return None;
+    }
+    let mut c = Rd::new(body);
+    let e = c.u64();
+    let v = c.u64();
+    let timeout_ms = if body.len() >= 24 {
+        let t = c.u64();
+        (t > 0 && t < u64::MAX).then_some(t)
+    } else {
+        None
+    };
+    Some((e, v, timeout_ms))
+}
 
 type Res<T> = Result<T, String>;
 
@@ -6450,6 +6608,7 @@ pub struct State {
     /// views of a proxied texture count as it (`proxy_views`).
     vram_targets: bool,
     is_cpu: bool,
+    conn_closed: Arc<std::sync::atomic::AtomicBool>,
     in_flight_gpu_cbs: Arc<InFlightTracker>,
     proxies: IdMap<Proxy>,
     /// the set-1 index each texture object holds (given back when the last handle referencing it drops)
@@ -6672,6 +6831,8 @@ fn tex_bytes(d: &TextureDescriptor) -> u64 {
 
 impl Drop for State {
     fn drop(&mut self) {
+        self.conn_closed.store(true, std::sync::atomic::Ordering::Release);
+        notify_wait_timeout_monitor();
         #[cfg(feature = "surface-diag")]
         if let Some(diag) = &self.surface_diag {
             diag.report(self.conn, true);
@@ -6680,7 +6841,9 @@ impl Drop for State {
         // retires from global INDICES and its resource clones drop cleanly on client disconnect.
         for obj in self.objs.values() {
             if let Obj::Event(ev) = obj {
-                ev.set_signaled_value(u64::MAX);
+                if ev.signaled_value() < u64::MAX {
+                    ev.set_signaled_value(u64::MAX);
+                }
             }
         }
         self.objs.clear();
@@ -6975,6 +7138,7 @@ impl State {
             func_src: IdMap::default(),
             vram_targets,
             is_cpu,
+            conn_closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             in_flight_gpu_cbs: Arc::new(InFlightTracker::new()),
             proxies: IdMap::default(),
             idx: IdMap::default(),
@@ -7876,7 +8040,12 @@ impl State {
             EVENT_SET => {
                 let (id, v) = (r.u64(), r.u64());
                 match self.event(id) {
-                    Ok(e) => e.set_signaled_value(v),
+                    Ok(e) => {
+                        if v > e.signaled_value() {
+                            e.set_signaled_value(v);
+                        }
+                        notify_wait_timeout_monitor();
+                    }
                     Err(e) => eprintln!("mtlvk: EVENT_SET: {e}"),
                 }
                 None
@@ -12195,6 +12364,10 @@ impl State {
         let cb: CommandBuffer = q.command_buffer().map_err(err("command buffer"))?;
         let mut cb_has_gpu_work = false;
         let mut cb_has_unsignaled_wait = false;
+        let mut cb_has_signal = false;
+        let mut cb_signaled: IdMap<u64> = IdMap::default();
+        let mut pending_timed_waits: Vec<PendingTimedWait<SharedEvent>> = Vec::new();
+        let cb_timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut cb_gpu_touched_roots = IdSet::default();
         let mut cb_gpu_touched_all = false;
         if let Some(wait_epoch) = helper_wait_epoch(&mut self.queue_helper_epoch, queue, self.helper_epoch) {
@@ -12953,17 +13126,48 @@ impl State {
                 C_SIGNAL | C_WAIT => {
                     enc.end()?;
                     self.finalize_active_pass(&mut active_pass);
-                    let (e, v) = (c.u64(), c.u64());
-                    let ev = self.event(e)?;
                     if kind == C_SIGNAL {
+                        let (e, v) = (c.u64(), c.u64());
+                        let ev = self.event(e)?;
                         cb.encode_signal_event(ev.as_event(), v).map_err(err("signal"))?;
+                        cb_signaled.entry(e).and_modify(|cur| *cur = (*cur).max(v)).or_insert(v);
+                        cb_has_signal = true;
                         cb_has_gpu_work = true;
                         cb_gpu_touched_all = true;
                     } else {
-                        if ev.signaled_value() < v {
-                            cb_has_unsignaled_wait = true;
+                        let Some((e, v, timeout_ms)) = parse_c_wait(body) else {
+                            return Err("truncated wait command".into());
+                        };
+                        let ev = self.event(e)?.clone();
+                        let intra_cb_satisfied = cb_signaled.get(&e).copied().unwrap_or(0) >= v;
+                        let deadline_opt = timeout_ms.and_then(|ms| {
+                            std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms))
+                        });
+                        if let Some(deadline) = deadline_opt {
+                            if ev.signaled_value() < v && !intra_cb_satisfied {
+                                // Synthetic timeline gate unblocks Vulkan on timeout without mutating `ev`.
+                                // Note: trailing GPU commands encoded after C_WAIT in this same CB still run once
+                                // `gate` releases, while EV_CB_DONE reports (Error, Timeout) and skips host readbacks.
+                                let gate = self.device.new_shared_event().map_err(err("timed wait gate"))?;
+                                cb.encode_wait_for_event(gate.as_event(), 1).map_err(err("timed wait"))?;
+                                cb_has_unsignaled_wait = true;
+                                pending_timed_waits.push(PendingTimedWait {
+                                    ev,
+                                    target: v,
+                                    gate,
+                                    deadline,
+                                    timed_out: cb_timed_out.clone(),
+                                    conn_closed: self.conn_closed.clone(),
+                                });
+                            } else {
+                                cb.encode_wait_for_event(ev.as_event(), v).map_err(err("wait"))?;
+                            }
+                        } else {
+                            if !intra_cb_satisfied && ev.signaled_value() < v {
+                                cb_has_unsignaled_wait = true;
+                            }
+                            cb.encode_wait_for_event(ev.as_event(), v).map_err(err("wait"))?;
                         }
-                        cb.encode_wait_for_event(ev.as_event(), v).map_err(err("wait"))?;
                     }
                 }
                 C_TOUCH => {
@@ -13259,6 +13463,7 @@ impl State {
         let in_flight_done = in_flight.clone();
         let tail_chain: Arc<std::sync::Mutex<Option<Vec<u64>>>> = Arc::new(std::sync::Mutex::new(Some(Vec::new())));
         let tail_chain_done = tail_chain.clone();
+        let cb_timed_out_done = cb_timed_out.clone();
         cb.add_completed_handler(move |cb: &CommandBuffer| {
             // Keep `in_flight` elevated until `dumps`, `to_host_mirrors`, and `push_readbacks` have
             // finished reading `buf.contents()`, preventing concurrent `BUF_WRITE` overwrites/UB.
@@ -13300,8 +13505,9 @@ impl State {
             qstat.cbs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             qstat.passes.fetch_add(rp_count, std::sync::atomic::Ordering::Relaxed);
             qstat.wall_ns.fetch_add(qstat_start.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            let timed_out = cb_timed_out_done.load(std::sync::atomic::Ordering::Acquire);
             if token != 0 {
-                crate::hang::done(token, matches!(cb.status(), CommandBufferStatus::Completed));
+                crate::hang::done(token, !timed_out && matches!(cb.status(), CommandBufferStatus::Completed));
             }
             if let Some(t_recv) = t_recv {
                 let now = std::time::Instant::now();
@@ -13309,16 +13515,18 @@ impl State {
                 let gpu = cb.gpu_end_time().saturating_sub(cb.gpu_start_time()) as f64 / 1e6;
                 timing_add((tc - t_recv).as_secs_f64() * 1000.0, (now - tc).as_secs_f64() * 1000.0, gpu);
             }
-            for (name, b) in &dumps {
-                if let Some(c) = b.contents() {
-                    // SAFETY: the buffer's own length.
-                    let _ = std::fs::write(name, unsafe { std::slice::from_raw_parts(c.as_ptr(), b.length() as usize) });
+            let ok = !timed_out && matches!(cb.status(), CommandBufferStatus::Completed);
+            if !timed_out {
+                for (name, b) in &dumps {
+                    if let Some(c) = b.contents() {
+                        // SAFETY: the buffer's own length.
+                        let _ = std::fs::write(name, unsafe { std::slice::from_raw_parts(c.as_ptr(), b.length() as usize) });
+                    }
+                }
+                for snap in to_host_mirrors {
+                    snap.to_host();
                 }
             }
-            for snap in to_host_mirrors {
-                snap.to_host();
-            }
-            let ok = matches!(cb.status(), CommandBufferStatus::Completed);
             if ok {
                 let emit_buf_data = |buf_id: u64, send_off: u64, slice: &[u8]| {
                     let send_len = slice.len() as u64;
@@ -13387,10 +13595,20 @@ impl State {
             drop(_buf_ref_guard);
             drop(_plane_ref_guard);
             drop(in_flight_guard);
+            if cb_has_signal && !timed_out {
+                notify_wait_timeout_monitor();
+            }
+            let (done_status, done_error) = if timed_out {
+                (5u32, 2u32) // MTLCommandBufferStatusError, MTLCommandBufferErrorTimeout
+            } else if ok {
+                (4u32, 0u32)
+            } else {
+                (5u32, 1u32)
+            };
             let ev = encode_cb_done(
                 id,
-                if ok { 4 } else { 5 },
-                if ok { 0 } else { 1 },
+                done_status,
+                done_error,
                 cb.gpu_start_time() as f64 / 1e9,
                 cb.gpu_end_time() as f64 / 1e9,
             );
@@ -13454,6 +13672,9 @@ impl State {
                 crate::hang::done(token, false);
             })
             .map_err(err("commit"))?;
+        if !pending_timed_waits.is_empty() {
+            wait_timeout_monitor().register(pending_timed_waits);
+        }
         self.queue_tails.insert(queue, tail_chain);
         self.queue_last_cb.insert(queue, cb);
         #[cfg(feature = "surface-diag")]
@@ -15442,6 +15663,53 @@ pub fn selftest(device: &Device) -> Res<()> {
             libc::close(memfd);
         }
         println!("IOSurface VRAM copy-back stride 1206/4864 ok");
+    }
+
+    // darwinkit#98: bounded C_WAIT timeout completes with MTLCommandBufferStatusError (5) /
+    // MTLCommandBufferErrorTimeout (2) without mutating the waited event; signaling before the
+    // deadline completes with MTLCommandBufferStatusCompleted (4) / 0.
+    {
+        let mut w = Wr::default();
+        w.u64(41).u32(1).u32(0);
+        s.handle(EVENT_NEW, &w.0, None);
+        let mut wwait = Wr::default();
+        wwait.u64(41).u64(1).u64(40); // 40 ms timeout on unsignaled event
+        let mut cmds = Wr::default();
+        cmds.u32(C_WAIT).u32(wwait.0.len() as u32).bytes(&wwait.0);
+        let mut w = Wr::default();
+        w.u64(3).u64(9001).u32(1).u32(0).bytes(&cmds.0);
+        s.handle(CB_COMMIT, &w.0, None);
+        let (op, p) = rx.recv_timeout(std::time::Duration::from_secs(5)).map_err(err("timed wait timeout"))?;
+        let mut r = Rd::new(&p);
+        let (cb_id, status, error) = (r.u64(), r.u32(), r.u32());
+        if op != EV_CB_DONE || cb_id != 9001 || status != 5 || error != 2 {
+            return Err(format!("timed wait expected (5, 2), got op={op} cb={cb_id} status={status} error={error}"));
+        }
+        let mut w = Wr::default();
+        w.u64(41);
+        let after = u64::from_le_bytes(s.handle(EVENT_GET, &w.0, None).unwrap()[..8].try_into().unwrap());
+        if after != 0 {
+            return Err(format!("timed wait mutated waited event: got {after}, expected 0"));
+        }
+
+        // Now wait with a generous 5000 ms timeout and satisfy via EVENT_SET immediately.
+        let mut wwait2 = Wr::default();
+        wwait2.u64(41).u64(5).u64(5000);
+        let mut cmds2 = Wr::default();
+        cmds2.u32(C_WAIT).u32(wwait2.0.len() as u32).bytes(&wwait2.0);
+        let mut w = Wr::default();
+        w.u64(3).u64(9002).u32(1).u32(0).bytes(&cmds2.0);
+        s.handle(CB_COMMIT, &w.0, None);
+        let mut w = Wr::default();
+        w.u64(41).u64(5);
+        s.handle(EVENT_SET, &w.0, None);
+        let (op, p) = rx.recv_timeout(std::time::Duration::from_secs(5)).map_err(err("timed wait signaled"))?;
+        let mut r = Rd::new(&p);
+        let (cb_id, status, error) = (r.u64(), r.u32(), r.u32());
+        if op != EV_CB_DONE || cb_id != 9002 || status != 4 || error != 0 {
+            return Err(format!("signaled timed wait expected (4, 0), got op={op} cb={cb_id} status={status} error={error}"));
+        }
+        println!("bounded C_WAIT timeout + signal ok");
     }
     Ok(())
 }
@@ -19026,5 +19294,108 @@ mod tests {
             }
         });
         assert_eq!(seen, vec![0x101, 0x102, 0x201, 0x202, 0x301, 0x401, 0x402, 0x501, 0x601, 0x701, 0x801, 0x802]);
+    }
+
+    #[test]
+    fn parse_c_wait_handles_legacy_16b_and_bounded_24b() {
+        assert_eq!(parse_c_wait(&[0u8; 15]), None);
+
+        let mut legacy = Wr::default();
+        legacy.u64(11).u64(42);
+        assert_eq!(parse_c_wait(&legacy.0), Some((11, 42, None)));
+
+        let mut zero_to = Wr::default();
+        zero_to.u64(11).u64(42).u64(0);
+        assert_eq!(parse_c_wait(&zero_to.0), Some((11, 42, None)));
+
+        let mut max_to = Wr::default();
+        max_to.u64(11).u64(42).u64(u64::MAX);
+        assert_eq!(parse_c_wait(&max_to.0), Some((11, 42, None)));
+
+        let mut bounded = Wr::default();
+        bounded.u64(11).u64(42).u64(250);
+        assert_eq!(parse_c_wait(&bounded.0), Some((11, 42, Some(250))));
+    }
+
+    #[test]
+    fn wait_timeout_monitor_handles_timeout_signal_and_conn_close() {
+        #[derive(Clone)]
+        struct FakeEvent(Arc<std::sync::atomic::AtomicU64>);
+        impl SignalableEvent for FakeEvent {
+            fn signaled_value(&self) -> u64 {
+                self.0.load(std::sync::atomic::Ordering::Acquire)
+            }
+            fn set_signaled_value(&self, v: u64) {
+                self.0.store(v, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let mk = || FakeEvent(Arc::new(std::sync::atomic::AtomicU64::new(0)));
+        let mon = WaitTimeoutMonitor::<FakeEvent>::spawn();
+        let conn_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+        // 1) Timeout: gate signals to 1, timed_out becomes true, waited event stays 0 (unmutated!).
+        let ev1 = mk();
+        let gate1 = mk();
+        let to1 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        mon.register(vec![PendingTimedWait {
+            ev: ev1.clone(),
+            target: 5,
+            gate: gate1.clone(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_millis(25),
+            timed_out: to1.clone(),
+            conn_closed: conn_closed.clone(),
+        }]);
+        let start = std::time::Instant::now();
+        while gate1.signaled_value() == 0 && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(gate1.signaled_value(), 1);
+        assert!(to1.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(ev1.signaled_value(), 0);
+
+        // 2) Satisfied before deadline: gate signals to 1, timed_out remains false.
+        let ev2 = mk();
+        let gate2 = mk();
+        let to2 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        mon.register(vec![PendingTimedWait {
+            ev: ev2.clone(),
+            target: 7,
+            gate: gate2.clone(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(10),
+            timed_out: to2.clone(),
+            conn_closed: conn_closed.clone(),
+        }]);
+        ev2.set_signaled_value(7);
+        mon.notify_progress();
+        let start = std::time::Instant::now();
+        while gate2.signaled_value() == 0 && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(gate2.signaled_value(), 1);
+        assert!(!to2.load(std::sync::atomic::Ordering::Acquire));
+
+        // 3) Connection close: unblocks long-deadline wait immediately with timed_out = true.
+        let ev3 = mk();
+        let gate3 = mk();
+        let to3 = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        mon.register(vec![PendingTimedWait {
+            ev: ev3.clone(),
+            target: 9,
+            gate: gate3.clone(),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            timed_out: to3.clone(),
+            conn_closed: conn_closed.clone(),
+        }]);
+        conn_closed.store(true, std::sync::atomic::Ordering::Release);
+        mon.notify_progress();
+        let start = std::time::Instant::now();
+        while gate3.signaled_value() == 0 && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(gate3.signaled_value(), 1);
+        assert!(to3.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(ev3.signaled_value(), 0);
+
+        mon.stop();
     }
 }

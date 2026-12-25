@@ -1282,7 +1282,7 @@ DYLD_INTERPOSE(shim_xpc_connection_enable_sim2host_4sim, xpc_connection_enable_s
 
 // x86Sim: Shared-memory IOSurface control plane fast-path for "com.apple.IOSurface.Remote".
 // Serves hot Lock/Unlock/GetPlaneState/UseCount/CategoryUseCount/IsInUse/BindAccel/SetPurgeable/
-// SignalEvent/GetYCbCrMatrix calls in-process via C11 atomics + seqlock, bypassing Mach/XPC traps
+// GetYCbCrMatrix calls in-process via C11 atomics + seqlock, bypassing Mach/XPC traps
 // through darlingserver and iosurfaced. Slow lifecycle/metadata calls and GPU-busy sync Locks fall
 // through cleanly to iosurfaced XPC. Set X86SIM_IOSURFACE_SHM=0 (or X86SIM_IOSURFACE_LOG) to disable.
 static _Atomic(IosurfShmTable*) g_iosurf_shm = NULL;
@@ -1449,7 +1449,7 @@ static xpc_object_t iosurf_shm_fast_reply(xpc_object_t msg)
 	uint64_t method = xpc_dictionary_get_uint64(msg, "Method");
 	switch (method) {
 	case 4: case 5: case 6: case 7: case 8: case 10: case 11: case 12: case 13: case 14:
-	case 15: case 16: case 17: case 18: case 19: case 21:
+	case 15: case 16: case 17: case 18: case 21:
 	case 22: case 23: case 24: case 25: case 26:
 		break;
 	default:
@@ -1680,7 +1680,6 @@ static xpc_object_t iosurf_shm_fast_reply(xpc_object_t msg)
 	switch (method) {
 	case 4:  // Lock (GPU idle or AvoidSync)
 	case 7:  // BindAccel
-	case 19: // SignalEvent
 		break;
 	case 5:  // Unlock
 		if (!(xpc_dictionary_get_uint64(msg, "Options") & 1))

@@ -170,6 +170,8 @@ enum {
 	VKMTL_C_RENDER_PASS = 7,
 	// {u64 event, u64 value}
 	VKMTL_C_SIGNAL = 8,
+	// {u64 event, u64 value} (16 B, unbounded) or {u64 event, u64 value, u64 timeout_ms} (24 B, bounded;
+	// 0 or UINT64_MAX = unbounded; timeout completes CB with status=5 Error, error=2 Timeout, darwinkit#98)
 	VKMTL_C_WAIT = 9,
 	// compute encoder: BEGIN, state and dispatches, END (stage 4)
 	VKMTL_C_CS_BEGIN = 10,      // {u32 dispatchType, u32 pad}

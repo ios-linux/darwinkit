@@ -62,11 +62,24 @@ static void test_cold_lavapipe_uimenu_compile_never_drops(void) {
 	assert(simfb_defer_action(1, t0 - 100ull, t0, defer_max) == SIMFB_DEFER_WAIT);
 }
 
+static void test_aggregate_gpu_pending(void) {
+	assert(simfb_aggregate_gpu_pending(NULL, 0) == 0u);
+	assert(simfb_aggregate_gpu_pending(NULL, 4) == 0u);
+	uint32_t all_idle[3] = { 0u, 0u, 0u };
+	assert(simfb_aggregate_gpu_pending(all_idle, 3) == 0u);
+	uint32_t mixed[4] = { 0u, 2u, 0u, 3u };
+	assert(simfb_aggregate_gpu_pending(mixed, 4) == 5u);
+	// Saturates instead of wrapping around UINT32_MAX.
+	uint32_t sat[2] = { UINT32_MAX - 1u, 5u };
+	assert(simfb_aggregate_gpu_pending(sat, 2) == UINT32_MAX);
+}
+
 int main(void) {
 	test_watchdog_parsing();
 	test_defer_max_parsing();
 	test_held_state_precedence();
 	test_cold_lavapipe_uimenu_compile_never_drops();
+	test_aggregate_gpu_pending();
 	printf("present_defer_test: all assertions passed\n");
 	return 0;
 }
