@@ -277,8 +277,79 @@ pub struct Launch {
     pub terminate: bool,
 }
 
+fn should_recover_launch_bridge(msg: &str) -> bool {
+    msg.contains("CoreSimulatorBridge did not answer")
+        || msg.contains("no answer in ")
+        || msg.contains("CoreSimulatorBridge unexpected reply id")
+        || msg.contains("no CoreSimulatorBridge")
+        || msg.contains("mach_msg 0x")
+}
+
+fn app_installed_on_disk_fast(dev: &Dev, bid: &str) -> bool {
+    let canon = crate::devlife::realpath(&dev.dir);
+    let inst = crate::instance::load(&canon);
+    crate::appstate::installed_on_disk_in(&canon, &inst.runtime_root, Some(bid)).contains_key(bid)
+}
+
+fn launch_with_recovery<F, P, R, S>(
+    bundle: &str,
+    pre_pid: Option<u32>,
+    mut call: F,
+    mut find_pid: P,
+    mut recover_bridge: R,
+    mut sleep: S,
+) -> Result<i64>
+where
+    F: FnMut() -> Result<Value>,
+    P: FnMut(f64, bool) -> Result<Option<u32>>,
+    R: FnMut() -> bool,
+    S: FnMut(Duration),
+{
+    for attempt in 1..=2usize {
+        match call() {
+            Ok(r) => {
+                let mut pid = r["pid"].as_f64().map(|p| p as i64).unwrap_or(-1);
+                if r["waiting"].as_bool() == Some(true) {
+                    pid = find_pid(20.0, false)?.map_or(-1, |p| p as i64);
+                }
+                if pid <= 0 {
+                    // FrontBoard answered without a process: look for one a little longer, else this launch failed
+                    pid = find_pid(5.0, false)?
+                        .map(|p| p as i64)
+                        .with_context(|| format!("x86sim launch: {bundle}: no process started (pid -1); see x86sim app-state {bundle} / x86sim logs {bundle}"))?;
+                }
+                return Ok(pid);
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if !should_recover_launch_bridge(&msg) {
+                    return Err(e);
+                }
+                // If FrontBoard actually spawned a new process before CoreSimulatorBridge timed out,
+                // recycle the wedged bridge (without touching the app) and return the live PID.
+                if let Ok(Some(live_pid)) = find_pid(2.0, true) {
+                    if Some(live_pid) != pre_pid {
+                        let _ = recover_bridge();
+                        return Ok(live_pid as i64);
+                    }
+                }
+                if attempt == 1 {
+                    if recover_bridge() {
+                        sleep(Duration::from_millis(750));
+                    } else {
+                        sleep(Duration::from_millis(350));
+                    }
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+    unreachable!()
+}
+
 /// Opens an app (simctl launch) and answers its pid. A launch answered without a process looks for one a little
-/// longer; none: an error.
+/// longer; none: an error. Recovers once via `restart_bridge` if `CoreSimulatorBridge` stalls after `uninstall`/`install`.
 pub fn launch(dev: &Dev, l: &Launch) -> Result<i64> {
     let mut kw = json!({"args": l.args, "env": l.env, "bundle": l.bundle});
     for (k, v) in [("stdout", &l.stdout), ("stderr", &l.stderr)] {
@@ -292,17 +363,32 @@ pub fn launch(dev: &Dev, l: &Launch) -> Result<i64> {
     if l.terminate {
         kw["terminate"] = json!(true);
     }
-    let r = check_bridge(request_retry(dev, "launch", kw, 50, false)?, "launch", Some(&l.bundle))?;
-    let mut pid = r["pid"].as_f64().map(|p| p as i64).unwrap_or(-1);
-    if r["waiting"].as_bool() == Some(true) {
-        pid = pidof(dev, &l.bundle, 20.0)?.map_or(-1, |p| p as i64);
-    }
-    if pid <= 0 {
-        // FrontBoard answered without a process: look for one a little longer, else this launch failed
-        let b = &l.bundle;
-        pid = pidof(dev, b, 5.0)?.map(|p| p as i64).with_context(|| format!("x86sim launch: {b}: no process started (pid -1); see x86sim app-state {b} / x86sim logs {b}"))?;
-    }
-    Ok(pid)
+    let pre_pid = if app_installed_on_disk_fast(dev, &l.bundle) {
+        pidof(dev, &l.bundle, 0.0).ok().flatten()
+    } else {
+        None
+    };
+    launch_with_recovery(
+        &l.bundle,
+        pre_pid,
+        || check_bridge(request_retry(dev, "launch", kw.clone(), 50, false)?, "launch", Some(&l.bundle)),
+        |wait, disk_only| {
+            if disk_only && !app_installed_on_disk_fast(dev, &l.bundle) {
+                return Ok(None);
+            }
+            pidof(dev, &l.bundle, wait)
+        },
+        || restart_bridge(dev),
+        std::thread::sleep,
+    )
+    .map_err(|e| {
+        if crate::exit::code(&e) != 1 {
+            return e;
+        }
+        let alive = openurl_alive(dev);
+        let q = crate::openurl::queue_summary(&dev.data()).unwrap_or_else(|| "empty".to_string());
+        anyhow::anyhow!("{e:#} [openurl_alive={alive}, queue={q}]")
+    })
 }
 
 /// Stops a running app (simctl terminate)
@@ -1385,5 +1471,83 @@ mod tests {
         ] {
             assert!(!is_transient_openurl_error(msg), "must NOT be transient: {msg}");
         }
+    }
+
+    #[test]
+    fn launch_with_recovery_handles_spawned_pid_bridge_restart_and_permanent_errors() {
+        // 1. Bridge timed out AFTER FrontBoard actually spawned a new PID -> recycle bridge and return PID without duplicate launch.
+        let mut calls1 = 0;
+        let mut restarts1 = 0;
+        let mut sleeps1 = vec![];
+        let pid1 = launch_with_recovery(
+            "com.example.app",
+            None,
+            || {
+                calls1 += 1;
+                anyhow::bail!("x86sim launch: CoreSimulatorBridge did not answer")
+            },
+            |_wait, disk_only| {
+                assert!(disk_only);
+                Ok(Some(4242))
+            },
+            || {
+                restarts1 += 1;
+                true
+            },
+            |d| sleeps1.push(d),
+        )
+        .unwrap();
+        assert_eq!((pid1, calls1, restarts1), (4242, 1, 1));
+        assert!(sleeps1.is_empty());
+
+        // 2. Bridge timed out with NO process started -> restart bridge once, wait 750ms, retry succeeds.
+        let mut calls2 = 0;
+        let mut restarts2 = 0;
+        let mut sleeps2 = vec![];
+        let pid2 = launch_with_recovery(
+            "com.example.app",
+            None,
+            || {
+                calls2 += 1;
+                if calls2 == 1 {
+                    anyhow::bail!("x86sim launch: CoreSimulatorBridge did not answer")
+                } else {
+                    Ok(json!({"ok": true, "pid": 5151}))
+                }
+            },
+            |_, _| Ok(None),
+            || {
+                restarts2 += 1;
+                true
+            },
+            |d| sleeps2.push(d),
+        )
+        .unwrap();
+        assert_eq!((pid2, calls2, restarts2), (5151, 2, 1));
+        assert_eq!(sleeps2, vec![Duration::from_millis(750)]);
+
+        // 3. Permanent FBSOpenApplicationServiceErrorDomain code 4 fails fast on attempt 1 with exit code 4 preserved.
+        let mut calls3 = 0;
+        let mut restarts3 = 0;
+        let err3 = launch_with_recovery(
+            "com.missing.app",
+            None,
+            || {
+                calls3 += 1;
+                check_bridge(
+                    json!({"ok": false, "nserror": {"error_domain": "FBSOpenApplicationServiceErrorDomain", "error_code": 4, "description": "not found", "userInfo": {}}}),
+                    "launch",
+                    Some("com.missing.app"),
+                )
+            },
+            |_, _| Ok(None),
+            || {
+                restarts3 += 1;
+                true
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!((calls3, restarts3, code(&err3)), (1, 0, 4));
     }
 }
