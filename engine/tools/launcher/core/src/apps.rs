@@ -34,24 +34,50 @@ fn line_is_error(l: &str) -> bool {
 }
 
 /// Sends `line` to the device's host/openurl and waits for its answer line in the openurl log (the first new line
-/// `is_answer` takes). An answer that says failed / error is an error.
+/// `is_answer` takes). Retries pre-delivery queue contention cleanly, seeks from `start` instead of re-reading from
+/// byte 0, and backs off gently from 20 ms to 250 ms. An answer that says failed / error is an error.
 fn line_request(data: &Path, line: &str, is_answer: impl Fn(&str) -> bool, timeout: u64) -> Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
     let log = crate::openurl::log(data);
     let mut start = std::fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
-    crate::openurl::enqueue(data, line)?;
+    let mut enqueued = false;
+    for attempt in 1..=3 {
+        match crate::openurl::enqueue(data, line) {
+            Ok(()) => {
+                enqueued = true;
+                break;
+            }
+            Err(e) if attempt < 3 && e.kind() == std::io::ErrorKind::TimedOut => {
+                std::thread::sleep(Duration::from_millis(250 * attempt as u64));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    anyhow::ensure!(enqueued, "failed to enqueue openurl request");
     let end = Instant::now() + Duration::from_secs(timeout);
+    let mut poll_ms = 20u64;
     while Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(500));
-        let Ok(b) = std::fs::read(&log) else { continue };
-        if (start as usize) > b.len() {
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms * 3 / 2).min(250);
+        let Ok(mut f) = std::fs::File::open(&log) else { continue };
+        if f.metadata().is_ok_and(|m| m.len() < start) {
             start = 0;
         }
-        let new = String::from_utf8_lossy(b.get(start as usize..).unwrap_or_default());
+        let _ = f.seek(SeekFrom::Start(start));
+        let mut b = Vec::new();
+        let _ = f.read_to_end(&mut b);
+        if b.is_empty() {
+            continue;
+        }
+        let new = String::from_utf8_lossy(&b);
         if let Some(l) = new.lines().find(|l| is_answer(l)) {
             if line_is_error(l) {
                 bail!("{l}");
             }
             return Ok(l.to_string());
+        }
+        if let Some(last_nl) = b.iter().rposition(|&c| c == b'\n') {
+            start += (last_nl + 1) as u64;
         }
     }
     bail!("no answer in {timeout} s (is the device booted? see {})", log.display())
@@ -73,17 +99,26 @@ fn aot_update(dev: &Path, jc: &Path, args: &[&std::ffi::OsStr]) -> Option<String
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).lines().next_back().unwrap_or_default().to_string())
 }
 
-/// Installs a simulator .app on a running device: staged into its data dir (visible in Darling; installd copies it
-/// again), installed by installd, then translated ahead of time (aot_update). Returns the answer lines.
+/// Installs a simulator .app on a running device: staged into a unique per-invocation temp dir inside its data dir
+/// (preventing concurrent installs of the same `.app` name from clobbering each other and cleaning up staged copies
+/// unconditionally), installed by installd, then translated ahead of time (aot_update). Returns the answer lines.
 fn install_app(dev: &Path, app: &Path) -> Result<String> {
+    struct StageCleanup(PathBuf);
+    impl Drop for StageCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
     let base = app.file_name().context("no app name")?.to_string_lossy().into_owned();
     let data = dev.join("data");
-    let stage = data.join("tmp/x86sim-install");
+    let rel_stage = format!("tmp/x86sim-install-{}-{}", std::process::id(), crate::simctl::rand_hex(8));
+    let stage = data.join(&rel_stage);
     std::fs::create_dir_all(&stage)?;
-    let _ = std::fs::remove_dir_all(stage.join(&base));
+    let _cleanup = StageCleanup(stage.clone());
     let st = Command::new("cp").arg("-a").arg(app).arg(&stage).status()?;
     anyhow::ensure!(st.success(), "copying {} into the device failed", app.display());
-    let answer = line_request(&data, &format!("install tmp/x86sim-install/{base}"), |l| l.starts_with("install ") && l.contains(&base), 120)?;
+    let rel_app = format!("{rel_stage}/{base}");
+    let answer = line_request(&data, &format!("install {rel_app}"), |l| l.starts_with("install ") && l.contains(&rel_app), 120)?;
     let Some(jc) = app_aot_jc(dev) else { return Ok(answer) };
     // the installed copy: the newest container holding it
     let Some(inst) = std::fs::read_dir(data.join("Containers/Bundle/Application"))?

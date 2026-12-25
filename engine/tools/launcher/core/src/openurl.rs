@@ -5,7 +5,6 @@
 //! helper takes the file whole and removes it (two clients at once otherwise lost a request).
 use serde_json::Value;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -22,14 +21,13 @@ fn put(data: &Path, staging_tag: &str, line: &str) -> std::io::Result<()> {
     let q = queue(data);
     let staging = PathBuf::from(format!("{}.new.{staging_tag}", q.display()));
     std::fs::write(&staging, format!("{line}\n"))?;
-    let lock = match std::fs::OpenOptions::new().create(true).append(true).open(format!("{}.lock", q.display())) {
+    let _lock = match crate::devlife::flock_exclusive(&PathBuf::from(format!("{}.lock", q.display()))) {
         Ok(f) => f,
         Err(e) => {
             let _ = std::fs::remove_file(&staging);
             return Err(e);
         }
     };
-    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) };
     let mut drained = false;
     for _ in 0..1000 {
         if !q.exists() {
@@ -47,7 +45,6 @@ fn put(data: &Path, staging_tag: &str, line: &str) -> std::io::Result<()> {
     if r.is_err() {
         let _ = std::fs::remove_file(&staging);
     }
-    unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) };
     r
 }
 
@@ -87,6 +84,9 @@ pub fn request(data: &Path, cmd: &str, kw: &Value, timeout: Duration) -> std::io
             if let Ok(v) = serde_json::from_str::<Value>(&l[key.len()..]) {
                 return Ok(Some(v));
             }
+        } else if let Some(last_nl) = b.iter().rposition(|&c| c == b'\n') {
+            // Advance past complete non-matching lines so long polls don't re-read stale log output.
+            start += (last_nl + 1) as u64;
         }
     }
     Ok(None)
@@ -134,5 +134,43 @@ mod tests {
         // nobody answers: None in time
         assert!(request(&t, "ui", &serde_json::json!({}), Duration::from_millis(300)).unwrap().is_none());
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn concurrent_enqueue_serializes_without_dropping_lines() {
+        let t = std::env::temp_dir().join(format!("x86sim-openurl-conc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("tmp")).unwrap();
+        let data = t.clone();
+        let drainer = std::thread::spawn(move || {
+            let q = queue(&data);
+            let mut seen = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while seen.len() < 4 && Instant::now() < deadline {
+                if let Ok(s) = std::fs::read_to_string(&q) {
+                    let _ = std::fs::remove_file(&q);
+                    seen.push(s.trim().to_string());
+                } else {
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            seen
+        });
+        let handles: Vec<_> = (0..4)
+            .map(|i| {
+                let d = t.clone();
+                std::thread::spawn(move || enqueue(&d, &format!("app com.example.a{i}")).unwrap())
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let mut seen = drainer.join().unwrap();
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec!["app com.example.a0", "app com.example.a1", "app com.example.a2", "app com.example.a3"]
+        );
+        let _ = std::fs::remove_dir_all(&t);
     }
 }

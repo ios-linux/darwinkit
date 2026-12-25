@@ -208,6 +208,7 @@ fn pl_on(v: Option<&plist::Value>) -> bool {
 
 const UI_MAX_SET_ATTEMPTS: usize = 3;
 const CONTENT_SIZE_POLL_DELAYS_MS: [u64; 6] = [50, 100, 150, 250, 350, 500];
+const APPEARANCE_POLL_DELAYS_MS: [u64; 4] = [50, 100, 150, 250];
 const UI_RETRY_BACKOFF_MS: [u64; 2] = [250, 500];
 
 /// Validates `x86sim ui <what> <value>` arguments upfront so malformed values fail fast without calling openurl.
@@ -237,32 +238,27 @@ fn validate_ui_value(what: Option<&str>, value: Option<&str>) -> Result<()> {
 /// Errors guaranteed to happen before openurl delivered a request to CoreSimulatorBridge (safe to retry even for
 /// non-idempotent increment/decrement).
 fn is_pre_delivery_ui_error(msg: &str) -> bool {
-    msg.contains("openurl queue remained busy") || msg.contains("no CoreSimulatorBridge")
+    crate::simctl::is_pre_delivery_openurl_error(msg)
 }
 
-/// Transient openurl / CoreSimulatorBridge IPC errors safe to retry for idempotent `ui` gets and explicit sets.
 fn is_transient_ui_error(msg: &str) -> bool {
-    if msg.contains("MIG error -303") || msg.contains("MIG error -304") {
-        return false;
-    }
-    is_pre_delivery_ui_error(msg)
-        || msg.contains("no answer in ")
-        || msg.contains("CoreSimulatorBridge did not answer")
-        || msg.contains("CoreSimulatorBridge failed")
-        || msg.contains("CoreSimulatorBridge: MIG error")
-        || msg.contains("mach_msg 0x")
+    crate::simctl::is_transient_openurl_error(msg)
 }
 
 fn parse_ui_state(r: &Value) -> Vec<(String, String)> {
     WHATS.iter().filter(|k| r.get(**k).is_some()).map(|k| (k.to_string(), text(&r[*k]))).collect()
 }
 
+fn ui_field<'a>(st: &'a [(String, String)], key: &str) -> &'a str {
+    st.iter().find(|kv| kv.0 == key).map_or("none", |kv| kv.1.as_str())
+}
+
 fn content_size_from(st: &[(String, String)]) -> &str {
-    st.iter().find(|kv| kv.0 == "content_size").map_or("none", |kv| kv.1.as_str())
+    ui_field(st, "content_size")
 }
 
 /// Executes a live `ui` request against `openurl`, tolerating transient bridge/queue IPC errors and `cfprefsd`
-/// asynchronous read-back lag on `content_size` toggles (issue #84).
+/// asynchronous read-back lag on `content_size` and `appearance` toggles (issue #84).
 fn ui_running_with<F, S>(what: Option<&str>, value: Option<&str>, mut call: F, mut sleep: S) -> Result<Vec<(String, String)>>
 where
     F: FnMut(Value) -> Result<Value>,
@@ -271,6 +267,10 @@ where
     validate_ui_value(what, value)?;
     let explicit_content_size = match (what, value) {
         (Some("content_size"), Some(v)) if !matches!(v, "increment" | "decrement") => Some(v),
+        _ => None,
+    };
+    let explicit_appearance = match (what, value) {
+        (Some("appearance"), Some(v)) => Some(v),
         _ => None,
     };
     let is_relative = matches!((what, value), (Some("content_size"), Some("increment" | "decrement")));
@@ -290,7 +290,24 @@ where
                 return Err(e);
             }
         };
-        let st = parse_ui_state(&r);
+        let mut st = parse_ui_state(&r);
+        if let Some(target_mode) = explicit_appearance {
+            let cur_mode = ui_field(&st, "appearance");
+            if cur_mode != target_mode && cur_mode != "-1" && cur_mode != "none" {
+                for &delay_ms in &APPEARANCE_POLL_DELAYS_MS {
+                    sleep(Duration::from_millis(delay_ms));
+                    if let Ok(pr) = call(json!({"what": "appearance", "value": ""})) {
+                        let pst = parse_ui_state(&pr);
+                        let polled = ui_field(&pst, "appearance");
+                        st = pst;
+                        if polled == target_mode {
+                            break;
+                        }
+                    }
+                }
+            }
+            return Ok(st);
+        }
         let Some(target) = explicit_content_size else {
             return Ok(st);
         };
@@ -353,9 +370,14 @@ impl Ctx<'_, '_> {
         crate::devlife::running(&self.dev)
     }
 
-    /// A request to the device's host/openurl; its answer must say ok
-    fn helper(&self, cmd: &str, kw: Value) -> Result<Value> {
+    /// A single raw request to the device's host/openurl; its answer must say ok (used inside ui_running_with).
+    fn helper_once(&self, cmd: &str, kw: Value) -> Result<Value> {
         crate::simctl::check(crate::simctl::request(&crate::simctl::Dev::new(&self.dev), cmd, kw, 30)?, cmd)
+    }
+
+    /// A request to the device's host/openurl with bounded transient IPC retry for idempotent devctl commands.
+    fn helper(&self, cmd: &str, kw: Value) -> Result<Value> {
+        crate::simctl::check(crate::simctl::request_retry(&crate::simctl::Dev::new(&self.dev), cmd, kw, 30, true)?, cmd)
     }
 
     fn need_running(&self, what: &str) -> Result<()> {
@@ -368,23 +390,25 @@ impl Ctx<'_, '_> {
     }
 
     /// Sets (Some) or removes (None) keys of a preferences plist in the device's data (cfprefsd reads it at the next
-    /// boot), written binary with sorted keys
+    /// boot), serialized under flock and written atomically as a binary plist with sorted keys.
     fn edit_plist(&self, name: &str, kv: &[(&str, Option<plist::Value>)]) -> Result<()> {
         let dir = self.data().join("Library/Preferences");
         let p = dir.join(name);
-        let mut d = self.read_plist(name);
-        for (k, v) in kv {
-            match v {
-                None => d.remove(k),
-                Some(v) => d.insert(k.to_string(), v.clone()),
-            };
-        }
-        d.sort_keys();
-        let tmp = dir.join(format!("{name}.x86sim-new"));
         let write = || -> Result<()> {
             std::fs::create_dir_all(&dir)?;
-            plist::Value::Dictionary(d).to_file_binary(&tmp)?;
-            Ok(std::fs::rename(&tmp, &p)?)
+            let _guard = crate::devlife::flock_exclusive(&dir.join(".x86sim-plist.lock"))?;
+            let mut d = self.read_plist(name);
+            for (k, v) in kv {
+                match v {
+                    None => d.remove(k),
+                    Some(v) => d.insert(k.to_string(), v.clone()),
+                };
+            }
+            d.sort_keys();
+            let mut buf = Vec::new();
+            plist::Value::Dictionary(d).to_writer_binary(&mut buf)?;
+            crate::devlife::atomic_write(&p, &buf)?;
+            Ok(())
         };
         write().with_context(|| format!("x86sim: {}", p.display()))
     }
@@ -479,7 +503,7 @@ impl Ctx<'_, '_> {
             return Ok(());
         }
         let mut st = if self.running() {
-            ui_running_with(what, value, |kw| self.helper("ui", kw), std::thread::sleep)?
+            ui_running_with(what, value, |kw| self.helper_once("ui", kw), std::thread::sleep)?
         } else {
             if let Some(v) = value {
                 self.ui_set_offline(what.unwrap_or(""), v)?;
@@ -654,7 +678,7 @@ impl Ctx<'_, '_> {
             let v = if matches!(p.as_str(), "fast" | "1x") { "enabled" } else { "disabled" };
             for w in ["reduce_transparency", "reduce_motion"] {
                 if self.running() {
-                    self.helper("ui", json!({"what": w, "value": v}))?;
+                    ui_running_with(Some(w), Some(v), |kw| self.helper_once("ui", kw), std::thread::sleep)?;
                 } else {
                     self.ui_set_offline(w, v)?;
                 }
@@ -1301,6 +1325,29 @@ mod tests {
         .unwrap();
         assert_eq!(content_size_from(&st), "extra-large");
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn ui_appearance_converges_after_stale_readback() {
+        let mut calls = Vec::new();
+        let mut replies = std::collections::VecDeque::from([
+            Ok(json!({ "ok": true, "appearance": "light", "content_size": "large" })),
+            Ok(json!({ "ok": true, "appearance": "dark", "content_size": "large" })),
+        ]);
+        let st = ui_running_with(
+            Some("appearance"),
+            Some("dark"),
+            |kw| {
+                calls.push(kw);
+                replies.pop_front().unwrap()
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(ui_field(&st, "appearance"), "dark");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], json!({"what": "appearance", "value": "dark"}));
+        assert_eq!(calls[1], json!({"what": "appearance", "value": ""}));
     }
 
     #[test]

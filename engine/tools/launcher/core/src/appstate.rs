@@ -81,7 +81,7 @@ pub fn installed(inst: &Instance) -> Result<HashMap<String, Value>> {
 /// Resolves installed user and system apps directly from `Info.plist` on disk (zero `host/openurl` IPC),
 /// returning the exact fields `app_state`, `why`, and `kill_app` consume (`Path`, `CFBundleExecutable`,
 /// `CFBundleDisplayName`, `CFBundleName`). Short-circuits immediately when `target` is matched.
-fn installed_on_disk_in(dev: &Path, runtime_root: &Path, target: Option<&str>) -> HashMap<String, Value> {
+pub(crate) fn installed_on_disk_in(dev: &Path, runtime_root: &Path, target: Option<&str>) -> HashMap<String, Value> {
     let mut out = HashMap::new();
     let ls = |d: PathBuf| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path());
     let user_apps = ls(dev.join("data/Containers/Bundle/Application")).flat_map(ls);
