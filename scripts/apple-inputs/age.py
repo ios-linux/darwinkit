@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import os
 import platform
+import random
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
 
 VERSION = "1.4.0"
+RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 PINNED = {
     ("Darwin", "arm64"): (
@@ -41,6 +46,53 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _is_retryable_exc(exc: BaseException) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in RETRYABLE_HTTP_CODES
+    return isinstance(
+        exc,
+        (
+            urllib.error.URLError,
+            TimeoutError,
+            http.client.IncompleteRead,
+            http.client.RemoteDisconnected,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+        ),
+    )
+
+
+def _download_with_retry(url: str, dest: Path) -> str:
+    part = dest.with_name(f"{dest.name}.{os.getpid()}.part")
+    last_err: BaseException | None = None
+    for attempt in range(1, 5):
+        h = hashlib.sha256()
+        try:
+            with urllib.request.urlopen(url, timeout=60) as resp, open(part, "wb") as out:
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    h.update(chunk)
+            os.replace(part, dest)
+            return h.hexdigest()
+        except Exception as exc:
+            last_err = exc
+            part.unlink(missing_ok=True)
+            if attempt < 4 and _is_retryable_exc(exc):
+                delay = (2 ** attempt) + random.uniform(0.0, 0.5)
+                print(
+                    f"age.py: transient download error (attempt {attempt}/4): {exc}; retrying...",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+                continue
+            raise
+    raise RuntimeError(f"age.py: failed to download {url}: {last_err}")
+
+
 def install_age(directory: Path) -> Path:
     sys_name = platform.system()
     mach = platform.machine()
@@ -59,13 +111,7 @@ def install_age(directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     archive_path = directory / archive_name
     try:
-        with urllib.request.urlopen(url, timeout=60) as resp, open(archive_path, "wb") as out:
-            while True:
-                chunk = resp.read(1 << 20)
-                if not chunk:
-                    break
-                out.write(chunk)
-        actual = sha256_file(archive_path)
+        actual = _download_with_retry(url, archive_path)
         if actual != expected_sha:
             sys.exit(f"age.py: {archive_name} SHA-256 mismatch: got {actual}, expected {expected_sha}")
         if archive_name.endswith(".zip"):

@@ -29,6 +29,10 @@ while (($#)); do
 done
 [[ -n "$marker" && -n "$bundle_id" && -n "$out" && -n "$data" ]] || usage
 [[ -e "$marker" ]] || { echo "collect-x86sim-crashes: marker $marker does not exist (touch it before launch)" >&2; exit 2; }
+# Strip trailing slashes BEFORE pruning subdirs and computing relative paths.
+while [[ "$data" == */ && "$data" != "/" ]]; do
+  data="${data%/}"
+done
 
 reports="$out/crash-reports"
 mkdir -p "$reports"
@@ -66,7 +70,9 @@ if [[ -d "$data" ]]; then
       kind=other; other=$((other + 1))
     fi
     printf '%s\t%s\t%s\n' "$kind" "$rel" "$copied" >> "$summary"
-  done < <(find "$data" -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$marker" -print0 2>/dev/null)
+  done < <(find "$data" \
+    \( -path "$data/runtimes" -o -path "$data/applesim" -o -path "$data/downloads" -o -path "$data/cache" \) -prune \
+    -o -type f \( -name '*.ips' -o -name '*.crash' \) -newer "$marker" -print0 2>/dev/null)
 fi
 
 echo "collect-x86sim-crashes: ${app} report(s) from ${bundle_id}, ${other} from other processes," \

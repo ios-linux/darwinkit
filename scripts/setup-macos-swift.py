@@ -21,8 +21,10 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import http.client
 import json
 import os
+import random
 import re
 import shlex
 import shutil
@@ -30,6 +32,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 # Public release-signing keys from https://www.swift.org/keys/all-keys.asc, committed as the trust
@@ -39,6 +43,7 @@ KEYS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "swift-org-
 # expired release keys). Swift 6.x Release Signing Key; its current self-signature runs to 2028-10-11.
 RELEASE_KEYS = ("52BB7E3DE28A71BE22EC05FFEF80A866B47A981F",)
 TRIPLES = ("arm64-apple-macosx", "x86_64-apple-macosx")
+RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 
 
 def die(message: str) -> None:
@@ -59,9 +64,56 @@ def ubuntu_platform() -> tuple[str, str]:
     return "ubuntu" + version.replace(".", ""), "ubuntu" + version
 
 
-def download(url: str, dest: str) -> None:
-    with urllib.request.urlopen(url, timeout=120) as resp, open(dest, "wb") as out:
-        shutil.copyfileobj(resp, out, 1 << 20)
+def _is_retryable_exc(exc: BaseException) -> bool:
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in RETRYABLE_HTTP_CODES
+    return isinstance(
+        exc,
+        (
+            urllib.error.URLError,
+            TimeoutError,
+            http.client.IncompleteRead,
+            http.client.RemoteDisconnected,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+        ),
+    )
+
+
+def download(url: str, dest: str) -> str:
+    """Download url atomically with 4-attempt exponential backoff and return its SHA-256 hex digest."""
+    part = f"{dest}.{os.getpid()}.part"
+    last_err: BaseException | None = None
+    for attempt in range(1, 5):
+        digest = hashlib.sha256()
+        try:
+            with urllib.request.urlopen(url, timeout=120) as resp, open(part, "wb") as out:
+                while True:
+                    chunk = resp.read(1 << 20)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    digest.update(chunk)
+            os.replace(part, dest)
+            return digest.hexdigest()
+        except Exception as exc:
+            last_err = exc
+            try:
+                if os.path.lexists(part):
+                    os.unlink(part)
+            except OSError:
+                pass
+            if attempt < 4 and _is_retryable_exc(exc):
+                delay = (2 ** attempt) + random.uniform(0.0, 0.5)
+                print(
+                    f"setup-macos-swift: transient error downloading {url} (attempt {attempt}/4): {exc}; retrying...",
+                    file=sys.stderr,
+                )
+                time.sleep(delay)
+                continue
+            raise
+    raise RuntimeError(f"failed to download {url}: {last_err}")
 
 
 def sha256(path: str) -> str:
@@ -173,9 +225,17 @@ def check_gpgv_status(status: str, allowed: set[str]) -> str:
     return primary.upper()
 
 
-def verify(archive: str, url: str, pinned: str, keys: str, allowed: set[str], tmp: str) -> str:
+def verify(
+    archive: str,
+    url: str,
+    pinned: str,
+    keys: str,
+    allowed: set[str],
+    tmp: str,
+    precomputed_sha: str | None = None,
+) -> str:
     if pinned:
-        actual = sha256(archive)
+        actual = precomputed_sha if precomputed_sha is not None else sha256(archive)
         if actual != pinned.lower():
             die(f"{os.path.basename(archive)} SHA-256 {actual} does not match the pinned {pinned}")
         return f"sha256 {actual} (pinned)"
@@ -196,7 +256,73 @@ def verify(archive: str, url: str, pinned: str, keys: str, allowed: set[str], tm
         die(f"swift.org PGP signature check failed for {url}: {exc} (keys {keys}; if swift.org rotated "
             f"its release key, refresh that file from https://www.swift.org/keys/all-keys.asc and pass "
             f"--key-fingerprint):\n{result.stdout}{result.stderr}")
-    return f"swift.org PGP signature {fingerprint}, sha256 {sha256(archive)}"
+    actual = precomputed_sha if precomputed_sha is not None else sha256(archive)
+    return f"swift.org PGP signature {fingerprint}, sha256 {actual}"
+
+
+def _validate_tar_rel_path(path: str, label: str) -> str:
+    if not path or path.startswith("/") or "\\" in path or "\0" in path:
+        die(f"refusing unsafe toolchain archive {label}: {path!r}")
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    if not parts or any(p == ".." for p in parts):
+        die(f"refusing toolchain archive {label} escaping extraction root: {path!r}")
+    return "/".join(parts)
+
+
+def _strip_leading_dot_slash(path: str) -> str:
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def extract_toolchain_tar_streaming(archive_path: str, staged: str) -> None:
+    """Single-pass streaming tar.gz extraction (avoids 2x gzip re-decompression), verifying every entry."""
+    names: set[str] = set()
+    dir_modes: list[tuple[str, int]] = []
+    with tarfile.open(archive_path, "r|gz") as tar:
+        for member in tar:
+            # Clear tarfile's internal member cache per entry so RAM stays O(1) across ~30k Swift files.
+            tar.members = []
+            raw_name = _strip_leading_dot_slash(member.name)
+            if raw_name.startswith("/") or "\\" in raw_name or "\0" in raw_name:
+                die(f"refusing unsafe toolchain archive member: {member.name!r}")
+            if ".." in raw_name.split("/"):
+                die(f"refusing toolchain archive member escaping root: {member.name!r}")
+            parts = raw_name.split("/", 1)
+            if len(parts) < 2 or not parts[1] or parts[1].strip("/") == "":
+                continue
+            rel = _validate_tar_rel_path(parts[1], "member")
+            member.name = rel
+
+            if member.islnk():
+                raw_link = _strip_leading_dot_slash(member.linkname)
+                if raw_link.startswith("/") or "\\" in raw_link or "\0" in raw_link or ".." in raw_link.split("/"):
+                    die(f"refusing unsafe toolchain archive hard link: {member.name} -> {member.linkname!r}")
+                link_parts = raw_link.split("/", 1)
+                if len(link_parts) < 2 or not link_parts[1]:
+                    die(f"toolchain archive hard link {member.name} -> {member.linkname} has no top-level prefix")
+                link_rel = _validate_tar_rel_path(link_parts[1], "hard link target")
+                if link_rel not in names:
+                    die(f"toolchain archive hard link {member.name} -> {member.linkname} does not "
+                        f"point at an earlier toolchain file")
+                member.linkname = link_rel
+            elif member.issym():
+                if "\0" in member.linkname:
+                    die(f"refusing toolchain archive symlink with NUL byte: {member.name!r}")
+
+            if member.isdir():
+                orig_mode = member.mode & 0o777
+                if (orig_mode & 0o700) != 0o700:
+                    dir_modes.append((os.path.join(staged, rel), orig_mode))
+                    member.mode = orig_mode | 0o700
+
+            tar.extract(member, staged, filter="tar")
+            names.add(rel)
+
+    # Restore deferred read-only directory permissions bottom-up after all child files are written.
+    for dpath, orig_mode in reversed(dir_modes):
+        if os.path.isdir(dpath) and not os.path.islink(dpath):
+            os.chmod(dpath, orig_mode)
 
 
 def install_toolchain(version: str, dest: str, archive: str | None, pinned: str, keys: str,
@@ -205,6 +331,7 @@ def install_toolchain(version: str, dest: str, archive: str | None, pinned: str,
     name = f"swift-{version}-RELEASE"
     url = f"https://download.swift.org/swift-{version}-release/{directory}/{name}/{name}-{suffix}.tar.gz"
     with tempfile.TemporaryDirectory(dir=os.path.dirname(dest), prefix=".swift-toolchain.") as tmp:
+        precomputed_sha: str | None = None
         if archive:
             local = archive
             if not pinned:
@@ -213,33 +340,15 @@ def install_toolchain(version: str, dest: str, archive: str | None, pinned: str,
             local = os.path.join(tmp, os.path.basename(url))
             print(f"setup-macos-swift: downloading {url}", file=sys.stderr)
             try:
-                download(url, local)
+                precomputed_sha = download(url, local)
             except OSError as error:
                 die(f"no swift.org toolchain for Apple Swift {version} at {url} ({error}). The CLT's "
                     f"swiftinterface files need a compiler of the same version; pass swift_version to "
                     f"choose another release.")
-        provenance = verify(local, url, pinned, keys, allowed, tmp)
+        provenance = verify(local, url, pinned, keys, allowed, tmp, precomputed_sha=precomputed_sha)
         staged = os.path.join(tmp, "toolchain")
         os.mkdir(staged)
-        with tarfile.open(local) as tar:
-            members = []
-            names: set[str] = set()
-            for member in tar.getmembers():
-                parts = member.name.split("/", 1)
-                if len(parts) < 2 or not parts[1]:
-                    continue
-                member.name = parts[1]
-                if member.islnk():
-                    # Hard-link targets are archive paths too: strip the same top-level directory, and
-                    # accept only a link to a member already extracted (tar always stores it first).
-                    link = member.linkname.split("/", 1)
-                    if len(link) < 2 or link[1] not in names:
-                        die(f"toolchain archive hard link {member.name} -> {member.linkname} does not "
-                            f"point at an earlier toolchain file")
-                    member.linkname = link[1]
-                members.append(member)
-                names.add(member.name)
-            tar.extractall(staged, members=members, filter="tar")
+        extract_toolchain_tar_streaming(local, staged)
         if os.path.lexists(dest):
             shutil.rmtree(dest)
         os.rename(staged, dest)
@@ -295,8 +404,8 @@ def _find_windows_swift_install(version: str) -> tuple[str, str, str] | None:
     return None
 
 
-def verify_windows_installer(installer_path: str, pinned: str) -> str:
-    actual = sha256(installer_path)
+def verify_windows_installer(installer_path: str, pinned: str, precomputed_sha: str | None = None) -> str:
+    actual = precomputed_sha if precomputed_sha is not None else sha256(installer_path)
     if pinned:
         if actual != pinned.lower():
             die(f"{os.path.basename(installer_path)} SHA-256 {actual} does not match pinned {pinned}")
@@ -338,16 +447,17 @@ def install_windows_toolchain(version: str, out: str, archive: str | None, pinne
     name = f"swift-{version}-RELEASE"
     url = f"https://download.swift.org/swift-{version}-release/windows10/{name}/{name}-windows10.exe"
     with tempfile.TemporaryDirectory(dir=out, prefix=".swift-win.") as tmp:
+        precomputed_sha: str | None = None
         if archive:
             local = archive
         else:
             local = os.path.join(tmp, f"{name}-windows10.exe")
             print(f"setup-macos-swift: downloading {url}", file=sys.stderr)
             try:
-                download(url, local)
+                precomputed_sha = download(url, local)
             except OSError as error:
                 die(f"no swift.org Windows toolchain for Swift {version} at {url} ({error})")
-        provenance = verify_windows_installer(local, pinned)
+        provenance = verify_windows_installer(local, pinned, precomputed_sha=precomputed_sha)
         print(f"setup-macos-swift: installing Swift {version} for Windows (/quiet /norestart)...", file=sys.stderr)
         res = subprocess.run([local, "/quiet", "/norestart"])
         if res.returncode not in (0, 3010):

@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -33,17 +34,20 @@ def collect_via_wsl(args) -> int:
     wsl = find_wsl_exe()
     distro = os.environ.get("DARWINKIT_WSL_DISTRO", "darwinkit-runtime")
     data_dir = args.data or "/var/lib/darwinkit/data"
-    marker_mtime = int(Path(args.since).stat().st_mtime)
+    # Use relative age in seconds rather than raw host epoch timestamps so host<->WSL2 clock skew
+    # never drops real crashes or attributes pre-launch crashes to this run.
+    marker_mtime = Path(args.since).stat().st_mtime
+    marker_age = max(0.0, time.time() - marker_mtime)
     reports = Path(args.out) / "crash-reports"
     reports.mkdir(parents=True, exist_ok=True)
     summary = reports / "summary.tsv"
 
-    # Gather bundled fixture hashes + candidate crash files newer than marker_mtime in one guest Python call.
-    # Prune large read-only runtime/SDK trees (`runtimes`, `applesim`, `downloads`) so traversal finishes in <1s.
+    # Gather bundled fixture hashes + candidate crash files newer than cutoff in one guest Python call.
+    # Prune large read-only runtime/SDK trees (`runtimes`, `applesim`, `downloads`, `cache`) so traversal finishes in <1s.
     guest_py = (
-        "import hashlib, json, os, pathlib, sys\n"
+        "import hashlib, json, os, pathlib, sys, time\n"
         "data = pathlib.Path(sys.argv[1])\n"
-        "since = float(sys.argv[2])\n"
+        "cutoff = time.time() - float(sys.argv[2])\n"
         "PRUNE = {'runtimes', 'applesim', 'downloads', 'cache'}\n"
         "bundled = set()\n"
         "appdir = pathlib.Path('/opt/darwinkit')\n"
@@ -65,7 +69,7 @@ def collect_via_wsl(args) -> int:
         "            p = pathlib.Path(root) / fn\n"
         "            try:\n"
         "                st = p.stat()\n"
-        "                if st.st_mtime < since: continue\n"
+        "                if st.st_mtime < cutoff: continue\n"
         "                raw = p.read_bytes()\n"
         "            except OSError: continue\n"
         "            h = hashlib.sha256(raw).hexdigest()\n"
@@ -77,7 +81,7 @@ def collect_via_wsl(args) -> int:
         "print(json.dumps({'skipped': skipped, 'found': found}))\n"
     )
     proc = subprocess.run(
-        [wsl, "-d", distro, "-u", "darwinkit", "--", "python3", "-c", guest_py, data_dir, str(marker_mtime)],
+        [wsl, "-d", distro, "-u", "darwinkit", "--", "python3", "-c", guest_py, data_dir, f"{marker_age:.6f}"],
         capture_output=True,
         text=True,
         timeout=60,
