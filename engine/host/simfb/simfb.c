@@ -26,6 +26,7 @@
 #include <errno.h>
 #include "frame_compare.h"
 #include "present_policy.h"
+#include "swap_composite.h"
 
 #define EXPORT __attribute__((visibility("default")))
 
@@ -68,6 +69,55 @@ extern CFTypeRef _CFRuntimeCreateInstance(CFAllocatorRef allocator, CFTypeID typ
 
 typedef struct { uintptr_t cfisa; uint64_t cfinfo; } CFRuntimeBase;
 
+struct simfb_surface_item {
+	IOSurfaceRef s;
+	struct simfb_rect src;
+	struct simfb_rect dst;
+};
+struct simfb_batch {
+	uint32_t count;
+	struct simfb_surface_item items[SIMFB_MAX_SURFACES];
+};
+// Hybrid present payload (darwinkit#97): count==1 stays inline (zero heap allocations on the
+// hot QuartzCore single-surface path); count in 2..SIMFB_MAX_SURFACES uses a heap batch.
+struct simfb_present {
+	uint32_t count;
+	struct simfb_surface_item single;
+	struct simfb_batch* batch;
+};
+
+static inline const struct simfb_surface_item* simfb_present_item(const struct simfb_present* p, uint32_t i) {
+	return p->count == 1u ? &p->single : &p->batch->items[i];
+}
+static inline void simfb_present_release(struct simfb_present* p) {
+	if (!p || p->count == 0u) return;
+	if (p->count == 1u) {
+		if (p->single.s) CFRelease(p->single.s);
+	} else if (p->batch) {
+		for (uint32_t i = 0u; i < p->batch->count; i++) {
+			if (p->batch->items[i].s) CFRelease(p->batch->items[i].s);
+		}
+		free(p->batch);
+	}
+	memset(p, 0, sizeof(*p));
+}
+static inline void simfb_present_move(struct simfb_present* dst, struct simfb_present* src) {
+	*dst = *src;
+	memset(src, 0, sizeof(*src));
+}
+static inline bool simfb_present_same_surfaces(const struct simfb_present* a, const struct simfb_present* b) {
+	if (!a || !b || a->count != b->count || a->count == 0u) return false;
+	for (uint32_t i = 0u; i < a->count; i++) {
+		const struct simfb_surface_item* ia = simfb_present_item(a, i);
+		const struct simfb_surface_item* ib = simfb_present_item(b, i);
+		if (ia->s != ib->s) return false;
+		if (a->count > 1u && (!simfb_rect_equal(ia->src, ib->src) || !simfb_rect_equal(ia->dst, ib->dst))) {
+			return false;
+		}
+	}
+	return true;
+}
+
 typedef struct __SFBConnection { CFRuntimeBase base; uint64_t id; } *SFBConnectionRef;
 typedef struct __SFBDisplay { CFRuntimeBase base; uint32_t idx; } *SFBDisplayRef;
 struct __SFBSwapchain;
@@ -75,7 +125,9 @@ typedef void (^SFBSwapchainCallback)(CFErrorRef, struct __SFBSwapchain*, uint64_
 typedef struct __SFBSwapchain {
 	CFRuntimeBase base;
 	uint32_t width, height, presentation_mode;
-	IOSurfaceRef pending;
+	bool has_pending_swap;
+	uint32_t npending;
+	struct simfb_surface_item pending[SIMFB_MAX_SURFACES];
 	void* cb_context;
 	dispatch_queue_t cb_queue;
 	SFBSwapchainCallback cb;
@@ -96,8 +148,38 @@ static CFTypeID conn_type, display_type, swapchain_type;
 // refresh pacing. Every other device has the one display as before (SIMFB_DISPLAYS=1 forces that).
 #define MAX_DISPLAYS 4
 #define PRESENT_QUEUE 2
+struct simfb_drop_entry {
+	struct simfb_present p;
+	SFBSwapchainRef sc;
+};
+// Stack-allocated release list so CFRelease/free never execute while holding gpu_lock.
+struct simfb_drop_queue {
+	struct simfb_drop_entry items[PRESENT_QUEUE * MAX_DISPLAYS + 8];
+	size_t count;
+};
+static inline void simfb_drop_push(struct simfb_drop_queue* q, struct simfb_present* p, SFBSwapchainRef sc) {
+	if (!q || (!sc && (!p || p->count == 0u))) return;
+	if (q->count < sizeof(q->items) / sizeof(q->items[0])) {
+		struct simfb_drop_entry* e = &q->items[q->count++];
+		memset(&e->p, 0, sizeof(e->p));
+		if (p) simfb_present_move(&e->p, p);
+		e->sc = sc;
+	} else {
+		// Unreachable given bounded PRESENT_QUEUE * MAX_DISPLAYS; safe fallback.
+		if (p) simfb_present_release(p);
+		if (sc) CFRelease(sc);
+	}
+}
+static inline void simfb_drop_drain(struct simfb_drop_queue* q) {
+	if (!q) return;
+	for (size_t i = 0u; i < q->count; i++) {
+		simfb_present_release(&q->items[i].p);
+		if (q->items[i].sc) CFRelease(q->items[i].sc);
+	}
+	q->count = 0u;
+}
 struct ring_hdr;
-struct waiting { SFBSwapchainRef sc; IOSurfaceRef s; uint64_t target, id, t0ns; };   // target: last command buffer to wait for
+struct waiting { SFBSwapchainRef sc; struct simfb_present p; uint64_t target, id, t0ns; };   // target: last command buffer to wait for
 struct disp {
 	SFBDisplayRef ref;
 	uint32_t id, w, h;
@@ -109,6 +191,8 @@ struct disp {
 	struct ring_hdr* ring;
 	size_t ring_slot_bytes;
 	struct frame_probe probe;   // last differing region, accessed on dump_q
+	uint8_t* comp_buf;          // lazy multi-surface composite scratch buffer, accessed on dump_q
+	size_t comp_cap;
 	uint64_t ring_frames;
 	uint64_t ring_last_ns;   // RAM 15: last frame copied; ring_trimmed_mask: slots given back
 	uint64_t ring_pub_ns;    // RAM 14: last publish (a copy, or a repeated frame republished)
@@ -116,13 +200,13 @@ struct disp {
 	uint8_t dense_streak;    // P4-3a: consecutive >=75%-dirty frames (accessed on dump_q)
 	uint8_t dense_probe_tick; // P4-3a: re-probes sparse copy every 8th dense frame
 	// Load 1: the newest present held while no reader wants frames (lazy_publish)
-	IOSurfaceRef lazy_s;
+	struct simfb_present lazy_p;
 	SFBSwapchainRef lazy_sc;
 	uint64_t lazy_t0ns, st_lazy;
 	bool lazy_avoid_sync;
-	// Issue #94: newest present deferred while GPU work is still pending on its IOSurface
+	// Issue #94: newest present deferred while GPU work is still pending on its IOSurface(s)
 	// (e.g., cold Lavapipe shader compile outlasting the watchdog). Accessed only on dump_q.
-	IOSurfaceRef defer_s;
+	struct simfb_present defer_p;
 	SFBSwapchainRef defer_sc;
 	uint64_t defer_t0ns, defer_since_ns, st_deferred;
 	// presents waiting for the GPU, refresh pacing (see below)
@@ -131,7 +215,7 @@ struct disp {
 	dispatch_source_t wd_timer;
 	bool wd_armed;
 	dispatch_source_t vs_timer;
-	IOSurfaceRef vs_s;
+	struct simfb_present vs_p;
 	SFBSwapchainRef vs_sc;
 	uint64_t vs_t0ns, vs_last_ns;
 	bool vs_armed, vs_avoid_sync;
@@ -216,10 +300,27 @@ static uint32_t main_display_type(void) {
 	return t;
 }
 
+static void swapchain_clear_pending(SFBSwapchainRef sc) {
+	if (!sc) return;
+	for (uint32_t i = 0u; i < sc->npending; i++) {
+		if (sc->pending[i].s) CFRelease(sc->pending[i].s);
+		sc->pending[i].s = NULL;
+	}
+	sc->npending = 0u;
+	sc->has_pending_swap = false;
+}
+
+static void swapchain_clear_callback(SFBSwapchainRef sc) {
+	if (!sc) return;
+	if (sc->cb) { Block_release(sc->cb); sc->cb = NULL; }
+	if (sc->cb_queue) { dispatch_release(sc->cb_queue); sc->cb_queue = NULL; }
+	sc->cb_context = NULL;
+}
+
 static void swapchain_finalize(CFTypeRef ref) {
 	SFBSwapchainRef sc = (SFBSwapchainRef)ref;
-	if (sc->pending) CFRelease(sc->pending);
-	if (sc->cb) Block_release(sc->cb);
+	swapchain_clear_pending(sc);
+	swapchain_clear_callback(sc);
 }
 
 static void init_types(void) {
@@ -360,10 +461,12 @@ EXPORT bool SFBDisplaySetBrightnessFactor(SFBDisplayRef d, double f, CFErrorRef*
 EXPORT SFBSwapchainRef SFBDisplayCreateSwapchain(SFBDisplayRef d, uint32_t mode, CFDictionaryRef options, CFErrorRef* error, CGSize size) {
 	init_types();
 	SFBSwapchainRef sc = (SFBSwapchainRef)_CFRuntimeCreateInstance(NULL, swapchain_type, sizeof(*sc) - sizeof(CFRuntimeBase), NULL);
-	sc->width = size.width;
-	sc->height = size.height;
+	if (!sc) return NULL;
+	struct disp* D = disp_of(d);
+	sc->width = simfb_sanitize_dim(size.width, D->w);
+	sc->height = simfb_sanitize_dim(size.height, D->h);
 	sc->presentation_mode = mode;
-	sc->d = disp_of(d);
+	sc->d = D;
 	fprintf(stderr, "simfb: swapchain %ux%u mode %u display %u\n", sc->width, sc->height, mode, sc->d->id);
 	return sc;
 }
@@ -373,13 +476,13 @@ EXPORT SFBSwapchainRef SFBDisplayCreateSwapchain(SFBDisplayRef d, uint32_t mode,
 EXPORT CFTypeID SFBSwapchainGetTypeID(void) { init_types(); return swapchain_type; }
 EXPORT uint32_t SFBSwapchainGetID(SFBSwapchainRef sc) { return 1; }
 EXPORT uint64_t SFBSwapchainGetConnectionID(SFBSwapchainRef sc) { return 1; }
-EXPORT uint32_t SFBSwapchainGetDisplayID(SFBSwapchainRef sc) { return sc->d ? sc->d->id : 1; }
-EXPORT CGSize SFBSwapchainGetFramebufferSize(SFBSwapchainRef sc) { return CGSizeMake(sc->width, sc->height); }
+EXPORT uint32_t SFBSwapchainGetDisplayID(SFBSwapchainRef sc) { return sc && sc->d ? sc->d->id : 1; }
+EXPORT CGSize SFBSwapchainGetFramebufferSize(SFBSwapchainRef sc) { return sc ? CGSizeMake(sc->width, sc->height) : CGSizeZero; }
 EXPORT uint32_t SFBSwapchainGetPixelFormat(SFBSwapchainRef sc) { return 'BGRA'; }
 EXPORT uint32_t SFBSwapchainGetColorspace(SFBSwapchainRef sc) { return 1; }
 EXPORT uint32_t SFBSwapchainGetHDRMode(SFBSwapchainRef sc) { return 0; }
-EXPORT uint32_t SFBSwapchainGetPresentationMode(SFBSwapchainRef sc) { return sc->presentation_mode; }
-EXPORT uint32_t SFBSwapchainGetMaxSurfacesPerOperation(SFBSwapchainRef sc) { return 32; }
+EXPORT uint32_t SFBSwapchainGetPresentationMode(SFBSwapchainRef sc) { return sc ? sc->presentation_mode : 0; }
+EXPORT uint32_t SFBSwapchainGetMaxSurfacesPerOperation(SFBSwapchainRef sc) { return SIMFB_MAX_SURFACES; }
 EXPORT bool SFBSwapchainAcquireSurfaceFence(SFBSwapchainRef sc, IOSurfaceRef s, void* a, void* b) { return true; }
 
 static void gpu_hook(void);
@@ -418,23 +521,39 @@ static void begin_backpressure(struct disp* D) {
 	pthread_mutex_unlock(&gpu_lock);
 }
 EXPORT bool SFBSwapchainSwapBegin(SFBSwapchainRef sc, uint64_t t, CFErrorRef* e) {
+	if (!sc) return false;
 	gpu_hook();
-	if (sc->pending) { CFRelease(sc->pending); sc->pending = NULL; }
+	swapchain_clear_pending(sc);
+	swapchain_clear_callback(sc);
+	sc->has_pending_swap = true;
 	begin_backpressure(sc->d ?: &disps[0]);
 	return true;
 }
 EXPORT bool SFBSwapchainSwapAddSurface(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t a, uint64_t b, CFErrorRef* e, CGRect src, CGRect dst) {
-	if (s) {
-		if (sc->pending) CFRelease(sc->pending);
-		sc->pending = (IOSurfaceRef)CFRetain(s);
+	if (!sc) return false;
+	if (!s) return true;
+	if (sc->npending >= SIMFB_MAX_SURFACES) {
+		if (e) {
+			*e = CFErrorCreate(kCFAllocatorDefault, CFSTR("SimFramebufferClientErrorDomain"),
+				SIMFB_ERR_TOO_MANY_SURFACES, NULL);
+		}
+		return false;
 	}
+	sc->has_pending_swap = true;
+	sc->pending[sc->npending++] = (struct simfb_surface_item){
+		.s = (IOSurfaceRef)CFRetain(s),
+		.src = { src.origin.x, src.origin.y, src.size.width, src.size.height },
+		.dst = { dst.origin.x, dst.origin.y, dst.size.width, dst.size.height },
+	};
 	return true;
 }
 EXPORT void SFBSwapchainSwapSetCallback(SFBSwapchainRef sc, void* context, dispatch_queue_t queue, SFBSwapchainCallback cb) {
-	if (sc->cb) Block_release(sc->cb);
+	if (!sc) return;
+	swapchain_clear_callback(sc);
 	sc->cb = cb ? Block_copy(cb) : NULL;
 	sc->cb_context = context;
 	sc->cb_queue = queue;
+	if (sc->cb_queue) dispatch_retain(sc->cb_queue);
 }
 
 // x86Sim: frame output. Every completed present is copied into a ring of RING_SLOTS frame slots in a shared-memory
@@ -505,6 +624,11 @@ static void ring_trim_tick(void) {   // on dump_q (the only writer of slots)
 	for (int i = 0; i < ndisps; i++) {
 		struct disp* D = &disps[i];
 		if (!D->ring || !D->ring_frames || now_ns() - D->ring_last_ns < ring_idle_ns) continue;
+		if (D->comp_buf) {
+			free(D->comp_buf);
+			D->comp_buf = NULL;
+			D->comp_cap = 0;
+		}
 		uint32_t latest = atomic_load(&D->ring->latest);
 		uint8_t want_mask = (uint8_t)(((1u << RING_SLOTS) - 1u) & ~(1u << latest));
 		if ((D->ring_trimmed_mask & want_mask) == want_mask) continue;
@@ -626,7 +750,7 @@ static void lazy_tick(void);
 static void lazy_timer_sync(void) {   // on dump_q
 	bool any = false;
 	for (int i = 0; i < ndisps; i++) {
-		if (disps[i].lazy_s) { any = true; break; }
+		if (disps[i].lazy_p.count > 0u) { any = true; break; }
 	}
 	if (any) {
 		if (!lazy_timer) {
@@ -644,9 +768,10 @@ static void lazy_timer_sync(void) {   // on dump_q
 	}
 }
 enum { SIMFB_IOSURFACE_LOCK_AVOID_SYNC = 0x00000002u };
-static void dump_impl(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool synced, bool force_avoid_sync, bool skip_lazy, uint64_t prior_defer_since_ns);
-static void dump(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool avoid_sync) {
-	dump_impl(sc, s, submit_ns, avoid_sync, false, false, 0);
+// Takes ownership of *p (moves into defer/lazy or releases before returning).
+static void dump_impl(SFBSwapchainRef sc, struct simfb_present* p, uint64_t submit_ns, bool synced, bool force_avoid_sync, bool skip_lazy, uint64_t prior_defer_since_ns);
+static void dump(SFBSwapchainRef sc, struct simfb_present* p, uint64_t submit_ns, bool avoid_sync) {
+	dump_impl(sc, p, submit_ns, avoid_sync, false, false, 0);
 }
 // Load 1b: a reader that does not stamp want_ns (a web server, launcher or tool built before ring version 3) but waits
 // for frames on the futex counts too: a publish that woke one keeps frames wanted for WAITER_NS. Without it such a
@@ -659,14 +784,15 @@ static bool lazy_wanted(struct disp* D) {
 }
 static void ring_update_held(struct disp* D, bool wake_on_clear) {   // on dump_q
 	if (!D->ring) return;
-	uint64_t want = simfb_held_state(D->lazy_s != NULL, D->defer_s != NULL);
+	uint64_t want = simfb_held_state(D->lazy_p.count > 0u, D->defer_p.count > 0u);
 	uint64_t prev = atomic_exchange_explicit(&D->ring->held, want, memory_order_acq_rel);
 	if (wake_on_clear && prev != SIMFB_HELD_NONE && want == SIMFB_HELD_NONE) {
 		ring_woke(ring_wake((void*)&D->ring->seq));
 	}
 }
 static void lazy_release(struct disp* D) {
-	if (D->lazy_s) { CFRelease(D->lazy_s); CFRelease(D->lazy_sc); D->lazy_s = NULL; D->lazy_sc = NULL; }
+	if (D->lazy_p.count > 0u) { simfb_present_release(&D->lazy_p); }
+	if (D->lazy_sc) { CFRelease(D->lazy_sc); D->lazy_sc = NULL; }
 }
 // Issue #94: read-only view of iosurfaced's shared GPU-pending counter table so dump_q can detect in-flight
 // GPU writes to a surface without blocking for 1-5 s in an IOSurfaceLock XPC round-trip or dropping the frame.
@@ -696,6 +822,29 @@ static uint32_t surface_gpu_pending(IOSurfaceRef s) {   // on dump_q
 	uint32_t sid = IOSurfaceGetID(s);
 	return atomic_load_explicit(&t[sid % IOSURF_PENDING_N], memory_order_acquire);
 }
+static uint32_t present_gpu_pending(const struct simfb_present* p) {   // on dump_q
+	if (!p || p->count == 0u) return 0u;
+	if (p->count == 1u) return surface_gpu_pending(p->single.s);
+	const _Atomic uint32_t* t = gpu_pending_table();
+	if (!t) return 0u;
+	uint32_t seen[SIMFB_MAX_SURFACES];
+	uint32_t counts[SIMFB_MAX_SURFACES];
+	size_t nuniq = 0u;
+	for (uint32_t i = 0u; i < p->count; i++) {
+		IOSurfaceRef s = simfb_present_item(p, i)->s;
+		if (!s) continue;
+		uint32_t sid = IOSurfaceGetID(s);
+		bool dup = false;
+		for (size_t k = 0u; k < nuniq; k++) {
+			if (seen[k] == sid) { dup = true; break; }
+		}
+		if (dup) continue;
+		seen[nuniq] = sid;
+		counts[nuniq] = atomic_load_explicit(&t[sid % IOSURF_PENDING_N], memory_order_acquire);
+		nuniq++;
+	}
+	return simfb_aggregate_gpu_pending(counts, nuniq);
+}
 static uint64_t defer_max_ns_cached = 1;   // 1: not parsed yet
 static uint64_t get_defer_max_ns(void) {
 	if (defer_max_ns_cached == 1) defer_max_ns_cached = simfb_parse_defer_max_ns(getenv("SIMFB_DEFER_MAX_MS"));
@@ -712,12 +861,14 @@ static void defer_tick_cb(void* ctx) {   // on dump_q
 	defer_tick();
 }
 static void defer_release(struct disp* D) {   // on dump_q
-	if (D->defer_s) { CFRelease(D->defer_s); CFRelease(D->defer_sc); D->defer_s = NULL; D->defer_sc = NULL; D->defer_since_ns = 0; }
+	if (D->defer_p.count > 0u) { simfb_present_release(&D->defer_p); }
+	if (D->defer_sc) { CFRelease(D->defer_sc); D->defer_sc = NULL; }
+	D->defer_since_ns = 0;
 }
 static void defer_timer_sync(void) {   // on dump_q
 	bool any = false;
 	for (int i = 0; i < ndisps; i++) {
-		if (disps[i].defer_s) { any = true; break; }
+		if (disps[i].defer_p.count > 0u) { any = true; break; }
 	}
 	atomic_store_explicit(&defer_any, any, memory_order_release);
 	if (any) {
@@ -735,25 +886,22 @@ static void defer_timer_sync(void) {   // on dump_q
 		defer_timer_armed = false;
 	}
 }
-static void defer_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, uint64_t prior_since_ns, uint32_t gpu_pend) {   // on dump_q
+static void defer_hold(struct disp* D, SFBSwapchainRef sc, struct simfb_present* p, uint64_t submit_ns, uint64_t prior_since_ns, uint32_t gpu_pend) {   // on dump_q
 	// A newer GPU-pending present supersedes any older lazy-held frame so lazy_tick cannot publish stale pixels.
 	lazy_release(D);
 	lazy_timer_sync();
-	bool same_surface = (D->defer_s == s);
+	bool same_surface = simfb_present_same_surfaces(&D->defer_p, p);
 	uint64_t since = prior_since_ns ? prior_since_ns : (same_surface && D->defer_since_ns ? D->defer_since_ns : now_ns());
-	if (!same_surface) {
-		defer_release(D);
-		D->defer_s = (IOSurfaceRef)CFRetain(s);
-		D->defer_sc = (SFBSwapchainRef)CFRetain(sc);
-	} else if (D->defer_sc != sc) {
-		CFRelease(D->defer_sc);
-		D->defer_sc = (SFBSwapchainRef)CFRetain(sc);
-	}
+	uint32_t log_sid = p->count > 0u ? (uint32_t)IOSurfaceGetID(simfb_present_item(p, 0u)->s) : 0u;
+	uint32_t log_count = p->count;
+	defer_release(D);
+	simfb_present_move(&D->defer_p, p);
+	D->defer_sc = (SFBSwapchainRef)CFRetain(sc);
 	D->defer_t0ns = submit_ns;
 	D->defer_since_ns = since;
 	if (!same_surface && !prior_since_ns && D->st_deferred++ < 8) {
-		fprintf(stderr, "simfb: display %u: deferring present of surface %u while %u GPU command buffer(s) finish\n",
-			D->id, (unsigned)IOSurfaceGetID(s), (unsigned)gpu_pend);
+		fprintf(stderr, "simfb: display %u: deferring present (%u surface(s), first %u) while %u GPU command buffer(s) finish\n",
+			D->id, (unsigned)log_count, (unsigned)log_sid, (unsigned)gpu_pend);
 	}
 	ring_update_held(D, false);
 	defer_timer_sync();
@@ -763,42 +911,48 @@ static void defer_tick(void) {   // on dump_q
 	uint64_t now = now_ns();
 	for (int i = 0; i < ndisps; i++) {
 		struct disp* D = &disps[i];
-		if (!D->defer_s) continue;
-		uint32_t pend = surface_gpu_pending(D->defer_s);
+		if (D->defer_p.count == 0u) continue;
+		uint32_t pend = present_gpu_pending(&D->defer_p);
 		enum simfb_defer_decision dec = simfb_defer_action(pend, now, D->defer_since_ns, max_ns);
 		if (dec == SIMFB_DEFER_WAIT) continue;
-		IOSurfaceRef s = D->defer_s; SFBSwapchainRef sc = D->defer_sc;
+		struct simfb_present p;
+		simfb_present_move(&p, &D->defer_p);
+		SFBSwapchainRef sc = D->defer_sc;
 		uint64_t t0ns = D->defer_t0ns; uint64_t since = D->defer_since_ns;
-		D->defer_s = NULL; D->defer_sc = NULL; D->defer_since_ns = 0;
+		D->defer_sc = NULL; D->defer_since_ns = 0;
 		bool best_effort = (dec == SIMFB_DEFER_PUBLISH_BEST_EFFORT);
 		if (best_effort) {
 			uint64_t waited_ms = now >= since ? (now - since) / 1000000ull : 0ull;
-			fprintf(stderr, "simfb: display %u: surface %u GPU work still pending (%u CBs) after %llu ms, copying best-effort\n",
-				D->id, (unsigned)IOSurfaceGetID(s), (unsigned)pend, (unsigned long long)waited_ms);
+			uint32_t log_sid = p.count > 0u ? (uint32_t)IOSurfaceGetID(simfb_present_item(&p, 0u)->s) : 0u;
+			fprintf(stderr, "simfb: display %u: %u surface(s) (first %u) GPU work still pending (%u CBs) after %llu ms, copying best-effort\n",
+				D->id, (unsigned)p.count, (unsigned)log_sid, (unsigned)pend, (unsigned long long)waited_ms);
 		}
 		D->ring_pub_ns = 0;   // publish now without lazy delay so readers observe completed frame immediately
 		// Keep ring->held non-zero while dump_impl locks/copies/publishes ring->seq so readers never observe
 		// held==0 with a stale seq; clear held + wake futex only after dump_impl completes.
-		dump_impl(sc, s, t0ns, false, best_effort, true, since);
+		dump_impl(sc, &p, t0ns, false, best_effort, true, since);
 		ring_update_held(D, true);
-		CFRelease(s); CFRelease(sc);
+		CFRelease(sc);
 	}
 	defer_timer_sync();
 }
 static void lazy_tick(void) {   // on dump_q
 	for (int i = 0; i < ndisps; i++) {
 		struct disp* D = &disps[i];
-		if (!D->lazy_s || (!lazy_wanted(D) && now_ns() - D->ring_pub_ns < lazy_ns)) continue;
-		IOSurfaceRef s = D->lazy_s; SFBSwapchainRef sc = D->lazy_sc; bool avoid_sync = D->lazy_avoid_sync;
-		D->lazy_s = NULL; D->lazy_sc = NULL;
+		if (D->lazy_p.count == 0u || (!lazy_wanted(D) && now_ns() - D->ring_pub_ns < lazy_ns)) continue;
+		struct simfb_present p;
+		simfb_present_move(&p, &D->lazy_p);
+		SFBSwapchainRef sc = D->lazy_sc; bool avoid_sync = D->lazy_avoid_sync;
+		uint64_t t0ns = D->lazy_t0ns;
+		D->lazy_sc = NULL;
 		D->ring_pub_ns = 0;   // publish now (dump's own lazy check passes)
-		dump(sc, s, D->lazy_t0ns, avoid_sync);
+		dump(sc, &p, t0ns, avoid_sync);
 		ring_update_held(D, true);
-		CFRelease(s); CFRelease(sc);
+		CFRelease(sc);
 	}
 	lazy_timer_sync();
 }
-static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool avoid_sync) {   // on dump_q
+static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, struct simfb_present* p, uint64_t submit_ns, bool avoid_sync) {   // on dump_q
 	if (lazy_ns == 1) {
 		const char* e = getenv("SIMFB_LAZY_MS");
 		long ms = e ? atol(e) : 1000;
@@ -813,7 +967,9 @@ static bool lazy_hold(struct disp* D, SFBSwapchainRef sc, IOSurfaceRef s, uint64
 	defer_release(D);
 	defer_timer_sync();
 	lazy_release(D);
-	D->lazy_s = (IOSurfaceRef)CFRetain(s); D->lazy_sc = (SFBSwapchainRef)CFRetain(sc); D->lazy_t0ns = submit_ns;
+	simfb_present_move(&D->lazy_p, p);
+	D->lazy_sc = (SFBSwapchainRef)CFRetain(sc);
+	D->lazy_t0ns = submit_ns;
 	D->lazy_avoid_sync = avoid_sync;
 	ring_update_held(D, false);
 	if (D->st_lazy++ == 0) fprintf(stderr, "simfb: display %u: no reader, changed frames published at most every %llu ms\n",
@@ -833,55 +989,26 @@ static void copy_frame(char* dst, const char* src, size_t n) {
 	});
 }
 
-static void dump_impl(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bool synced, bool force_avoid_sync, bool skip_lazy, uint64_t prior_defer_since_ns) {   // on dump_q
-	struct disp* D = sc->d ?: &disps[0];
-	uint64_t max_defer = get_defer_max_ns();
-	// Issue #94: lock-free check of iosurfaced's GPU-pending table (~1 ns). If the GPU is still writing to this
-	// surface (e.g., cold Lavapipe shader compile outlasting the watchdog or a pruned CB), park the present in
-	// D->defer_s instead of stalling dump_q on IOSurfaceLock or dropping the frame on kIOReturnTimeout.
-	uint32_t gpu_pend = surface_gpu_pending(s);
-	if (simfb_should_defer(gpu_pend, force_avoid_sync, max_defer)) {
-		defer_hold(D, sc, s, submit_ns, prior_defer_since_ns, gpu_pend);
+// Shared ring/file publisher used by both the zero-copy 1-surface fast path and the multi-surface
+// compositor. If unlock_s != NULL, unlocks it immediately after pixel copy / same_frame check.
+static void publish_frame(
+	struct disp* D,
+	SFBSwapchainRef sc,
+	const void* px,
+	uint32_t w,
+	uint32_t h,
+	uint32_t stride,
+	uint64_t submit_ns,
+	bool had_defer,
+	uint64_t t0,
+	IOSurfaceRef unlock_s,
+	uint32_t unlock_opts
+) {   // on dump_q
+	if (!px || w == 0u || h == 0u || stride < w * 4u) {
+		if (unlock_s) IOSurfaceUnlock(unlock_s, unlock_opts, NULL);
+		ring_update_held(D, true);
 		return;
 	}
-	if (!skip_lazy && lazy_hold(D, sc, s, submit_ns, synced)) return;
-	uint64_t t0 = now_ns();
-	// #693: when synced == true and surface_gpu_pending(s) == 0, every GPU command buffer committed before SwapSubmit
-	// has already completed, so IOSurfaceLock has nothing to wait for; skipping IOSurfaceLock/IOSurfaceUnlock
-	// eliminates two IPC round trips to iosurfaced (~1.45 ms/frame). Watchdog/deferred paths still lock.
-	uint32_t lock_opts = kIOSurfaceLockReadOnly | (force_avoid_sync ? SIMFB_IOSURFACE_LOCK_AVOID_SYNC : 0u);
-	if (!synced) {
-		kern_return_t kr = IOSurfaceLock(s, lock_opts, NULL);
-		if (kr != 0) {
-			uint32_t pend_now = surface_gpu_pending(s);
-			// Only defer on GPU-busy timeout (kIOReturnTimeout = 0xE00002D6) or active gPending, not on dead surfaces.
-			bool retryable = ((uint32_t)kr == 0xE00002D6u || pend_now > 0);
-			if (retryable && !force_avoid_sync && max_defer > 0) {
-				uint64_t now = now_ns();
-				uint64_t since = prior_defer_since_ns ? prior_defer_since_ns : now;
-				if (now < since || (now - since) < max_defer) {
-					defer_hold(D, sc, s, submit_ns, since, pend_now);
-					return;
-				}
-				lock_opts = kIOSurfaceLockReadOnly | SIMFB_IOSURFACE_LOCK_AVOID_SYNC;
-				if (IOSurfaceLock(s, lock_opts, NULL) != 0) {
-					ring_update_held(D, true);
-					return;
-				}
-			} else {
-				ring_update_held(D, true);
-				return;
-			}
-		}
-	}
-	// This strictly newer surface is now GPU-complete and locked: discard any older deferred frame, keeping
-	// ring->held non-zero until after ring->seq is published (or cleared + woken in the same_frame / no-ring paths).
-	bool had_defer = (D->defer_s != NULL);
-	if (had_defer) {
-		defer_release(D);
-		defer_timer_sync();
-	}
-	uint32_t w = (uint32_t)IOSurfaceGetWidth(s), h = (uint32_t)IOSurfaceGetHeight(s), stride = (uint32_t)IOSurfaceGetBytesPerRow(s);
 	uint64_t seq = ++sc->seq;
 	ring_open(D, stride, h);
 	struct ring_hdr* ring = D->ring;
@@ -893,8 +1020,8 @@ static void dump_impl(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bo
 	bool check_same = !(D->dense_streak >= 2 && ((D->dense_probe_tick + 1u) & 7u) != 0);
 	struct ring_slot* cur = ring && ring->seq ? &ring->slots[atomic_load_explicit(&ring->latest, memory_order_relaxed)] : NULL;
 	if (check_same && cur && cur->width == w && cur->height == h && cur->stride == stride && (size_t)stride * h <= ring_slot_bytes &&
-	    same_frame(&D->probe, (char*)ring + RING_HDR + (size_t)(cur - ring->slots) * ring_slot_bytes, IOSurfaceGetBaseAddress(s), stride, h)) {
-		if (!synced) IOSurfaceUnlock(s, lock_opts, NULL);
+	    same_frame(&D->probe, (char*)ring + RING_HDR + (size_t)(cur - ring->slots) * ring_slot_bytes, (const char*)px, stride, h)) {
+		if (unlock_s) IOSurfaceUnlock(unlock_s, unlock_opts, NULL);
 		D->dense_streak = 0;
 		D->dense_probe_tick = 0;
 		if (had_defer || now_ns() - D->ring_pub_ns >= 1000000000ull) {
@@ -923,7 +1050,7 @@ static void dump_impl(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bo
 		atomic_store_explicit(&rs->seq, 0, memory_order_relaxed);
 		atomic_thread_fence(memory_order_release);
 		char* dst = (char*)ring + RING_HDR + slot * ring_slot_bytes;
-		const char* src = IOSurfaceGetBaseAddress(s);
+		const char* src = (const char*)px;
 		size_t bytes = (size_t)stride * h;
 		if (!reuse) {
 			copy_frame(dst, src, bytes);
@@ -949,7 +1076,7 @@ static void dump_impl(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bo
 		atomic_store_explicit(&ring->seq, D->ring_frames, memory_order_release);
 		ring_update_held(D, false);
 		ring_woke(ring_wake((void*)&ring->seq));
-		if (!synced) IOSurfaceUnlock(s, lock_opts, NULL);
+		if (unlock_s) IOSurfaceUnlock(unlock_s, unlock_opts, NULL);
 		// the file (display 1 only): at most every 2 s, from the ring; the timer writes a newer last frame later
 		if (D == &disps[0] && file_write_enabled()) {
 			if (now_ns() - file_last_ns >= 2000000000ull) file_from_ring();
@@ -961,8 +1088,8 @@ static void dump_impl(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bo
 			}
 		}
 	} else {   // no ring: every frame to the file, as before (display 1)
-		if (D == &disps[0]) file_write(IOSurfaceGetBaseAddress(s), w, h, stride, seq);
-		if (!synced) IOSurfaceUnlock(s, lock_opts, NULL);
+		if (D == &disps[0]) file_write(px, w, h, stride, seq);
+		if (unlock_s) IOSurfaceUnlock(unlock_s, unlock_opts, NULL);
 		ring_update_held(D, true);
 	}
 	uint64_t dt = now_ns() - t0;
@@ -974,6 +1101,182 @@ static void dump_impl(SFBSwapchainRef sc, IOSurfaceRef s, uint64_t submit_ns, bo
 		ring->st_copied++; ring->st_copy_ns += dt; if (dt > ring->st_copy_max_ns) ring->st_copy_max_ns = dt;
 	}
 	if (seq == 1 || seq % 600 == 0) fprintf(stderr, "simfb: frame %llu %ux%u (display %u)\n", (unsigned long long)seq, w, h, D->id);
+}
+
+static kern_return_t lock_unique_surfaces(IOSurfaceRef* uniq, uint32_t nuniq, uint32_t lock_opts) {
+	for (uint32_t i = 0u; i < nuniq; i++) {
+		kern_return_t kr = IOSurfaceLock(uniq[i], lock_opts, NULL);
+		if (kr != 0) {
+			while (i > 0u) {
+				i--;
+				IOSurfaceUnlock(uniq[i], lock_opts, NULL);
+			}
+			return kr;
+		}
+	}
+	return 0;
+}
+
+static void unlock_unique_surfaces(IOSurfaceRef* uniq, uint32_t nuniq, uint32_t lock_opts) {
+	for (uint32_t i = nuniq; i > 0u; i--) {
+		IOSurfaceUnlock(uniq[i - 1u], lock_opts, NULL);
+	}
+}
+
+static void dump_impl(SFBSwapchainRef sc, struct simfb_present* p, uint64_t submit_ns, bool synced, bool force_avoid_sync, bool skip_lazy, uint64_t prior_defer_since_ns) {   // on dump_q
+	if (!p || p->count == 0u) return;
+	struct disp* D = sc->d ?: &disps[0];
+	uint64_t max_defer = get_defer_max_ns();
+	// Issue #94 + #97: lock-free check of iosurfaced's GPU-pending table (~1 ns per unique surface).
+	// If the GPU is still writing to any surface in this swap, park the present in D->defer_p instead
+	// of stalling dump_q on IOSurfaceLock or dropping the frame on kIOReturnTimeout.
+	uint32_t gpu_pend = present_gpu_pending(p);
+	if (simfb_should_defer(gpu_pend, force_avoid_sync, max_defer)) {
+		defer_hold(D, sc, p, submit_ns, prior_defer_since_ns, gpu_pend);
+		return;
+	}
+	if (!skip_lazy && lazy_hold(D, sc, p, submit_ns, synced)) return;
+	uint64_t t0 = now_ns();
+	uint32_t fb_w = sc->width ? sc->width : D->w;
+	uint32_t fb_h = sc->height ? sc->height : D->h;
+
+	bool fast_single = false;
+	if (p->count == 1u) {
+		IOSurfaceRef s = p->single.s;
+		uint32_t sw = (uint32_t)IOSurfaceGetWidth(s);
+		uint32_t sh = (uint32_t)IOSurfaceGetHeight(s);
+		enum simfb_pixfmt fmt = simfb_pixfmt_from_fourcc((uint32_t)IOSurfaceGetPixelFormat(s));
+		fast_single = simfb_is_single_fast_path(sw, sh, fb_w, fb_h, fmt, p->single.src, p->single.dst);
+	}
+
+	if (fast_single) {
+		IOSurfaceRef s = p->single.s;
+		// #693: when synced == true and surface_gpu_pending(s) == 0, every GPU command buffer committed before SwapSubmit
+		// has already completed, so IOSurfaceLock has nothing to wait for; skipping IOSurfaceLock/IOSurfaceUnlock
+		// eliminates two IPC round trips to iosurfaced (~1.45 ms/frame). Watchdog/deferred paths still lock.
+		uint32_t lock_opts = kIOSurfaceLockReadOnly | (force_avoid_sync ? SIMFB_IOSURFACE_LOCK_AVOID_SYNC : 0u);
+		if (!synced) {
+			kern_return_t kr = IOSurfaceLock(s, lock_opts, NULL);
+			if (kr != 0) {
+				uint32_t pend_now = surface_gpu_pending(s);
+				// Only defer on GPU-busy timeout (kIOReturnTimeout = 0xE00002D6) or active gPending, not on dead surfaces.
+				bool retryable = ((uint32_t)kr == 0xE00002D6u || pend_now > 0u);
+				if (retryable && !force_avoid_sync && max_defer > 0u) {
+					uint64_t now = now_ns();
+					uint64_t since = prior_defer_since_ns ? prior_defer_since_ns : now;
+					if (now < since || (now - since) < max_defer) {
+						defer_hold(D, sc, p, submit_ns, since, pend_now);
+						return;
+					}
+					lock_opts = kIOSurfaceLockReadOnly | SIMFB_IOSURFACE_LOCK_AVOID_SYNC;
+					if (IOSurfaceLock(s, lock_opts, NULL) != 0) {
+						ring_update_held(D, true);
+						goto out;
+					}
+				} else {
+					ring_update_held(D, true);
+					goto out;
+				}
+			}
+		}
+		bool had_defer = (D->defer_p.count > 0u);
+		if (had_defer) {
+			defer_release(D);
+			defer_timer_sync();
+		}
+		uint32_t w = (uint32_t)IOSurfaceGetWidth(s);
+		uint32_t h = (uint32_t)IOSurfaceGetHeight(s);
+		uint32_t stride = (uint32_t)IOSurfaceGetBytesPerRow(s);
+		const void* base = IOSurfaceGetBaseAddress(s);
+		publish_frame(D, sc, base, w, h, stride, submit_ns, had_defer, t0, synced ? NULL : s, lock_opts);
+		goto out;
+	}
+
+	// Multi-surface (2..32 layers) or transformed/scaled/non-BGRA single-surface compositing path (darwinkit#97).
+	// Deduplicate surfaces before locking so a surface referenced by multiple layers is locked once.
+	IOSurfaceRef uniq[SIMFB_MAX_SURFACES];
+	uint32_t nuniq = 0u;
+	for (uint32_t i = 0u; i < p->count; i++) {
+		IOSurfaceRef s = simfb_present_item(p, i)->s;
+		if (!s) continue;
+		bool dup = false;
+		for (uint32_t k = 0u; k < nuniq; k++) {
+			if (uniq[k] == s) { dup = true; break; }
+		}
+		if (!dup) uniq[nuniq++] = s;
+	}
+	if (nuniq == 0u || fb_w == 0u || fb_h == 0u || fb_w > SIMFB_MAX_FB_DIM || fb_h > SIMFB_MAX_FB_DIM) {
+		ring_update_held(D, true);
+		goto out;
+	}
+	uint32_t lock_opts = kIOSurfaceLockReadOnly | (force_avoid_sync ? SIMFB_IOSURFACE_LOCK_AVOID_SYNC : 0u);
+	kern_return_t kr = lock_unique_surfaces(uniq, nuniq, lock_opts);
+	if (kr != 0) {
+		uint32_t pend_now = present_gpu_pending(p);
+		bool retryable = ((uint32_t)kr == 0xE00002D6u || pend_now > 0u);
+		if (retryable && !force_avoid_sync && max_defer > 0u) {
+			uint64_t now = now_ns();
+			uint64_t since = prior_defer_since_ns ? prior_defer_since_ns : now;
+			if (now < since || (now - since) < max_defer) {
+				defer_hold(D, sc, p, submit_ns, since, pend_now);
+				return;
+			}
+			lock_opts = kIOSurfaceLockReadOnly | SIMFB_IOSURFACE_LOCK_AVOID_SYNC;
+			if (lock_unique_surfaces(uniq, nuniq, lock_opts) != 0) {
+				ring_update_held(D, true);
+				goto out;
+			}
+		} else {
+			ring_update_held(D, true);
+			goto out;
+		}
+	}
+
+	struct simfb_layer_pixels layers[SIMFB_MAX_SURFACES];
+	for (uint32_t i = 0u; i < p->count; i++) {
+		const struct simfb_surface_item* item = simfb_present_item(p, i);
+		IOSurfaceRef s = item->s;
+		layers[i] = (struct simfb_layer_pixels){
+			.pixels = s ? (const uint8_t*)IOSurfaceGetBaseAddress(s) : NULL,
+			.width = s ? (uint32_t)IOSurfaceGetWidth(s) : 0u,
+			.height = s ? (uint32_t)IOSurfaceGetHeight(s) : 0u,
+			.stride = s ? (uint32_t)IOSurfaceGetBytesPerRow(s) : 0u,
+			.fmt = s ? simfb_pixfmt_from_fourcc((uint32_t)IOSurfaceGetPixelFormat(s)) : SIMFB_FMT_BGRA8_PREMUL,
+			.src = item->src,
+			.dst = item->dst,
+		};
+	}
+
+	uint32_t comp_stride = simfb_composite_stride(fb_w, D->ring ? D->ring->width : 0u, D->ring ? D->ring->stride : 0u);
+	size_t need = (size_t)comp_stride * fb_h;
+	bool ok = false;
+	if (comp_stride >= fb_w * 4u && need > 0u) {
+		if (need > D->comp_cap) {
+			uint8_t* nb = (uint8_t*)realloc(D->comp_buf, need);
+			if (nb) {
+				D->comp_buf = nb;
+				D->comp_cap = need;
+			}
+		}
+		if (D->comp_buf && D->comp_cap >= need) {
+			ok = simfb_composite_layers(D->comp_buf, fb_w, fb_h, comp_stride, layers, p->count);
+		}
+	}
+	unlock_unique_surfaces(uniq, nuniq, lock_opts);
+	if (!ok) {
+		ring_update_held(D, true);
+		goto out;
+	}
+
+	bool had_defer = (D->defer_p.count > 0u);
+	if (had_defer) {
+		defer_release(D);
+		defer_timer_sync();
+	}
+	publish_frame(D, sc, D->comp_buf, fb_w, fb_h, comp_stride, submit_ns, had_defer, t0, NULL, 0u);
+
+out:
+	simfb_present_release(p);
 }
 
 // x86Sim: GPU completion for presents. With CA's Metal renderer (host/metalhostd, X86SIM_METAL) the GPU may still be
@@ -1005,26 +1308,42 @@ static bool gpu_done_upto(uint64_t target) {
 // shows a frame at vsync); a newer ready present replaces one still waiting (counted as superseded). Frames that come
 // slower than the refresh are published at once. SIMFB_HZ (default 60) sets the rate, 0 publishes immediately.
 static uint64_t vs_period_ns;
+struct simfb_async_present {
+	SFBSwapchainRef sc;
+	struct simfb_present p;
+	uint64_t t0ns;
+	bool avoid_sync;
+};
+static void async_present_cb(void* ctx) {   // on dump_q (used only when SIMFB_HZ=0)
+	struct simfb_async_present* ap = (struct simfb_async_present*)ctx;
+	dump(ap->sc, &ap->p, ap->t0ns, ap->avoid_sync);
+	CFRelease(ap->sc);
+	free(ap);
+}
 static void vsync_fire(struct disp* D) {   // on dump_q
 	pthread_mutex_lock(&gpu_lock);
-	IOSurfaceRef s = D->vs_s; SFBSwapchainRef sc = D->vs_sc; uint64_t t0ns = D->vs_t0ns; bool avoid_sync = D->vs_avoid_sync;
-	D->vs_s = NULL; D->vs_sc = NULL; D->vs_armed = false;
-	if (!s) { pthread_mutex_unlock(&gpu_lock); return; }
+	struct simfb_present p;
+	simfb_present_move(&p, &D->vs_p);
+	SFBSwapchainRef sc = D->vs_sc; uint64_t t0ns = D->vs_t0ns; bool avoid_sync = D->vs_avoid_sync;
+	D->vs_sc = NULL; D->vs_armed = false;
+	if (p.count == 0u) { pthread_mutex_unlock(&gpu_lock); if (sc) CFRelease(sc); return; }
 	uint64_t now = now_ns();
 	// keep the slot grid while frames keep coming; start a new one after a pause
 	D->vs_last_ns = (now - D->vs_last_ns < 2 * vs_period_ns) ? D->vs_last_ns + vs_period_ns : now;
 	if (D->vs_last_ns > now) D->vs_last_ns = now;
 	pthread_mutex_unlock(&gpu_lock);
-	dump(sc, s, t0ns, avoid_sync); CFRelease(s); CFRelease(sc);
+	dump(sc, &p, t0ns, avoid_sync);
+	CFRelease(sc);
 }
 static void vsync_fire_cb(void* ctx) {   // on dump_q
 	vsync_fire((struct disp*)ctx);
 }
 static void present_watchdog_sync_locked(struct disp* D);
-static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync) {   // gpu_lock held: copy waiting present i (and drop it from the queue)
+static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync, struct simfb_drop_queue* drops) {   // gpu_lock held: copy waiting present i (and drop it from the queue)
 	struct waiting* present = D->present;
 	SFBSwapchainRef sc = present[i].sc;
-	IOSurfaceRef s = present[i].s;
+	struct simfb_present p;
+	simfb_present_move(&p, &present[i].p);
 	uint64_t t0ns = present[i].t0ns;
 	uint64_t w = now_ns() - present[i].t0ns;
 	D->st_wait_ns += w; if (w > D->st_wait_max_ns) D->st_wait_max_ns = w;
@@ -1036,9 +1355,26 @@ static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync) {   /
 		double f = hz ? atof(hz) : 60;
 		vs_period_ns = f > 0 ? (uint64_t)(1e9 / f) : 1;
 	}
-	if (vs_period_ns <= 1) { dispatch_async(dump_q, ^{ dump(sc, s, t0ns, avoid_sync); CFRelease(s); CFRelease(sc); }); return; }
-	if (D->vs_s) { CFRelease(D->vs_s); CFRelease(D->vs_sc); D->st_superseded++; }
-	D->vs_s = s; D->vs_sc = sc; D->vs_t0ns = t0ns; D->vs_avoid_sync = avoid_sync;
+	if (vs_period_ns <= 1) {
+		struct simfb_async_present* ap = (struct simfb_async_present*)malloc(sizeof(*ap));
+		if (ap) {
+			ap->sc = sc;
+			simfb_present_move(&ap->p, &p);
+			ap->t0ns = t0ns;
+			ap->avoid_sync = avoid_sync;
+			dispatch_async_f(dump_q, ap, async_present_cb);
+		} else {
+			simfb_drop_push(drops, &p, sc);
+		}
+		return;
+	}
+	if (D->vs_p.count > 0u) {
+		simfb_drop_push(drops, &D->vs_p, D->vs_sc);
+		D->vs_sc = NULL;
+		D->st_superseded++;
+	}
+	simfb_present_move(&D->vs_p, &p);
+	D->vs_sc = sc; D->vs_t0ns = t0ns; D->vs_avoid_sync = avoid_sync;
 	if (!D->vs_armed) {
 		D->vs_armed = true;
 		uint64_t now = now_ns(), next = D->vs_last_ns + vs_period_ns;
@@ -1056,18 +1392,20 @@ static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync) {   /
 		}
 	}
 }
-static void present_fire_ready_locked(struct disp* D) {   // in order: the oldest first, stop at the first not ready
+static void present_fire_ready_locked(struct disp* D, struct simfb_drop_queue* drops) {   // in order: the oldest first, stop at the first not ready
 	bool popped = false;
-	while (D->npresent && gpu_done_upto(D->present[0].target)) { present_fire_locked(D, 0, true); popped = true; }
+	while (D->npresent && gpu_done_upto(D->present[0].target)) { present_fire_locked(D, 0, true, drops); popped = true; }
 	if (popped) present_watchdog_sync_locked(D);
 }
 static void gpu_completed(uint64_t seq) {
+	struct simfb_drop_queue drops = { .count = 0u };
 	pthread_mutex_lock(&gpu_lock);
 	for (size_t i = 0; i < gpu_noutstanding; i++)
 		if (gpu_outstanding[i] == seq) { gpu_outstanding[i] = gpu_outstanding[--gpu_noutstanding]; break; }
-	for (int i = 0; i < ndisps; i++) present_fire_ready_locked(&disps[i]);
+	for (int i = 0; i < ndisps; i++) present_fire_ready_locked(&disps[i], &drops);
 	pthread_cond_broadcast(&present_cond);
 	pthread_mutex_unlock(&gpu_lock);
+	simfb_drop_drain(&drops);
 	// Issue #94: coalesce wakeups and wake any GPU-deferred present immediately upon CB completion (0 ms latency).
 	if (atomic_load_explicit(&defer_any, memory_order_acquire) && dump_q &&
 	    !atomic_exchange_explicit(&defer_wake_pending, true, memory_order_acq_rel)) {
@@ -1128,6 +1466,7 @@ static uint64_t get_watchdog_ns(void) {   // gpu_lock held
 	return watchdog_ns_cached;
 }
 static void present_watchdog_tick(struct disp* D) {
+	struct simfb_drop_queue drops = { .count = 0u };
 	pthread_mutex_lock(&gpu_lock);
 	uint64_t now = now_ns();
 	uint64_t wd_ns = get_watchdog_ns();
@@ -1144,12 +1483,13 @@ static void present_watchdog_tick(struct disp* D) {
 		}
 		gpu_noutstanding = kept;
 		D->st_watchdog++;
-		present_fire_locked(D, 0, false);
+		present_fire_locked(D, 0, false, &drops);
 		fired = true;
 	}
 	if (fired) pthread_cond_broadcast(&present_cond);
 	present_watchdog_sync_locked(D);
 	pthread_mutex_unlock(&gpu_lock);
+	simfb_drop_drain(&drops);
 }
 static void present_watchdog_sync_locked(struct disp* D) {   // gpu_lock held
 	if (D->npresent == 0) {
@@ -1172,26 +1512,55 @@ static void present_watchdog_sync_locked(struct disp* D) {   // gpu_lock held
 }
 
 EXPORT bool SFBSwapchainSwapSubmit(SFBSwapchainRef sc, CFErrorRef* e) {
-	IOSurfaceRef s = sc->pending;
-	sc->pending = NULL;
-	if (s) {
+	if (!sc) return false;
+	struct simfb_present p;
+	memset(&p, 0, sizeof(p));
+	uint32_t np = sc->npending;
+	if (np == 1u) {
+		p.count = 1u;
+		p.single = sc->pending[0];
+		sc->pending[0].s = NULL;
+	} else if (np > 1u) {
+		struct simfb_batch* b = (struct simfb_batch*)malloc(sizeof(*b));
+		if (b) {
+			b->count = np;
+			memcpy(b->items, sc->pending, np * sizeof(sc->pending[0]));
+			for (uint32_t i = 0u; i < np; i++) sc->pending[i].s = NULL;
+			p.count = np;
+			p.batch = b;
+		} else {
+			for (uint32_t i = 0u; i < np; i++) {
+				if (sc->pending[i].s) CFRelease(sc->pending[i].s);
+				sc->pending[i].s = NULL;
+			}
+		}
+	}
+	sc->npending = 0u;
+	sc->has_pending_swap = false;
+
+	if (p.count > 0u) {
 		static dispatch_once_t once;
 		dispatch_once(&once, ^{ dump_q = dispatch_queue_create("simfb.dump", DISPATCH_QUEUE_SERIAL); });
 		CFRetain(sc);
 		struct disp* D = sc->d ?: &disps[0];
 		struct waiting* present = D->present;
-		IOSurfaceRef dropped_s = NULL;
-		SFBSwapchainRef dropped_sc = NULL;
+		struct simfb_drop_queue drops = { .count = 0u };
 		pthread_mutex_lock(&gpu_lock);
 		D->st_submits++;
 		if (D->npresent == PRESENT_QUEUE) {   // full: the oldest is dropped
-			dropped_s = present[0].s; dropped_sc = present[0].sc; D->st_superseded++;
+			simfb_drop_push(&drops, &present[0].p, present[0].sc);
+			D->st_superseded++;
 			memmove(&present[0], &present[1], (D->npresent - 1) * sizeof(present[0]));
 			D->npresent--;
 		}
 		uint64_t id = ++present_ids;
-		present[D->npresent++] = (struct waiting){ sc, s, gpu_commits, id, now_ns() };
-		present_fire_ready_locked(D);
+		struct waiting* slot = &present[D->npresent++];
+		slot->sc = sc;
+		simfb_present_move(&slot->p, &p);
+		slot->target = gpu_commits;
+		slot->id = id;
+		slot->t0ns = now_ns();
+		present_fire_ready_locked(D, &drops);
 		bool now = D->npresent == 0;
 		if (!now) present_watchdog_sync_locked(D);
 		if (now) { stat_immediate++; D->st_ready++; } else stat_waited++;
@@ -1199,14 +1568,16 @@ EXPORT bool SFBSwapchainSwapSubmit(SFBSwapchainRef sc, CFErrorRef* e) {
 			fprintf(stderr, "simfb: %llu presents waited for the GPU, %llu were ready at submit; %llu copied\n",
 				(unsigned long long)stat_waited, (unsigned long long)stat_immediate, (unsigned long long)stat_frames);
 		pthread_mutex_unlock(&gpu_lock);
-		if (dropped_s) CFRelease(dropped_s);
-		if (dropped_sc) CFRelease(dropped_sc);
+		simfb_drop_drain(&drops);
 	}
 	SFBSwapchainCallback cb = sc->cb;
 	void* ctx = sc->cb_context;
-	dispatch_queue_t q = sc->cb_queue ?: dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+	dispatch_queue_t own_q = sc->cb_queue;
 	sc->cb = NULL;
+	sc->cb_context = NULL;
+	sc->cb_queue = NULL;
 	if (cb) {
+		dispatch_queue_t q = own_q ?: dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
 		// Convert 16.67 ms into mach_absolute_time() ticks (400,000 ticks at 24 MHz instead of
 		// 16,666,666 ticks = 694.4 ms; darwinkit#34).
 		static uint64_t frame_ticks = 0;
@@ -1224,10 +1595,12 @@ EXPORT bool SFBSwapchainSwapSubmit(SFBSwapchainRef sc, CFErrorRef* e) {
 			CFRelease(sc);
 		});
 	}
+	if (own_q) dispatch_release(own_q);
 	return true;
 }
 EXPORT bool SFBSwapchainSwapCancel(SFBSwapchainRef sc, CFErrorRef* e) {
-	if (sc->pending) { CFRelease(sc->pending); sc->pending = NULL; }
-	if (sc->cb) { Block_release(sc->cb); sc->cb = NULL; }
+	if (!sc) return false;
+	swapchain_clear_pending(sc);
+	swapchain_clear_callback(sc);
 	return true;
 }

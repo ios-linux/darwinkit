@@ -61,7 +61,7 @@ simaudio)
 		-O2 -Wall -Wno-unused-function -dynamiclib -framework CoreFoundation -Wl,-flat_namespace -Wl,-undefined,dynamic_lookup \
 		-o libsimaudio.dylib simaudio.c" ;;
 simfb)
-	tar cf - -C "$X/host/simfb" simfb.c frame_compare.h present_policy.h | build a64fb "$X/host/simfb/arm64$SUF/SimFramebuffer.framework/SimFramebuffer" "$CC \
+	tar cf - -C "$X/host/simfb" simfb.c frame_compare.h present_policy.h swap_composite.h | build a64fb "$X/host/simfb/arm64$SUF/SimFramebuffer.framework/SimFramebuffer" "$CC \
 		-DWIDTH0=1206 -DHEIGHT0=2622 -O2 -Wall -Wno-unused-parameter -fvisibility=hidden -dynamiclib \
 		-install_name /System/Library/PrivateFrameworks/SimFramebuffer.framework/SimFramebuffer -framework CoreFoundation \
 		-framework CoreGraphics -framework IOSurface -lobjc -o SimFramebuffer simfb.c" ;;

@@ -86,3 +86,15 @@ static inline enum simfb_defer_decision simfb_defer_action(
 	}
 	return SIMFB_DEFER_WAIT;
 }
+
+// Saturating aggregation of per-surface GPU-pending counters for multi-surface swap operations
+// (darwinkit#97): returns 0 iff every surface in the batch is GPU-idle, otherwise saturating sum.
+static inline uint32_t simfb_aggregate_gpu_pending(const uint32_t* counts, size_t n) {
+	if (!counts || n == 0u) return 0u;
+	uint32_t total = 0u;
+	for (size_t i = 0u; i < n; i++) {
+		if (counts[i] > UINT32_MAX - total) return UINT32_MAX;
+		total += counts[i];
+	}
+	return total;
+}

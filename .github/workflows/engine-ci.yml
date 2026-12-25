@@ -165,6 +165,10 @@ jobs:
             -o "$RUNNER_TEMP/simfb_present_defer_test" \
             engine/tests/simfb/present_defer_test.c
           "$RUNNER_TEMP/simfb_present_defer_test"
+          cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -o "$RUNNER_TEMP/simfb_swap_composite_test" \
+            engine/tests/simfb/swap_composite_test.c -lm
+          "$RUNNER_TEMP/simfb_swap_composite_test"
   xtool-tests:
     # engine/xtool: build and the Swift test suite in xtool's own Linux container (as ios-linux/xtool's CI ran it),
     # including the SDK filter (#27), original-host compile arguments (#20/#16), Metal (#15) and Swift Export (#41) units
