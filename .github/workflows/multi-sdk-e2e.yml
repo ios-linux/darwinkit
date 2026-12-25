@@ -238,7 +238,7 @@ jobs:
             --phone e2e-phone \
             --run-sim
 
-      - name: Run Issue #94 UIMenu + CAMetalLayer diagnostic A/B probe
+      - name: "Run Issue #94 UIMenu + CAMetalLayer diagnostic A/B probe"
         if: ${{ inputs.probe_issue94 }}
         run: |
           set -euo pipefail

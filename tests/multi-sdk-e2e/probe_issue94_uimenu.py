@@ -227,7 +227,11 @@ final class DropDownOverlayButton: UIButton {
         opening = true
         menu = buildMenu()
         probeLog("calling performPrimaryAction() bounds=\(bounds)")
-        performPrimaryAction()
+        if #available(iOS 17.4, *) {
+            performPrimaryAction()
+        } else {
+            probeLog("performPrimaryAction unavailable on <iOS 17.4")
+        }
     }
 
     override func contextMenuInteraction(
@@ -674,8 +678,10 @@ def dump_sim_logs(sim_base: list[str], x86sim_data: Path, x86sim_cache: Path, ph
     run_dir = x86sim_data / "var" / f"run-a64-{phone}"
     for name, path in [
         ("backboardd", log_dir / "com.apple.backboardd.log"),
+        ("SpringBoard", log_dir / "com.apple.SpringBoard.log"),
         ("metalhostd", log_dir / "com.x86sim.metalhostd.log"),
         ("iosurfaced", log_dir / "com.x86sim.iosurfaced.log"),
+        ("indigohid", log_dir / "com.x86sim.indigohid.log"),
         ("openurl", log_dir / "x86sim-openurl.log"),
     ]:
         if path.is_file():
@@ -721,7 +727,7 @@ product: UIMenuProbe
 host:
   sources:
     - Sources/App.swift
-  deploymentTarget: "17.0"
+  deploymentTarget: "18.0"
   swiftLanguageMode: "5"
   linkedFrameworks:
     - UIKit
