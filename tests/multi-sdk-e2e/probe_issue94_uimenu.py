@@ -638,23 +638,51 @@ def main() -> int:
     ap.add_argument("--phone", required=True)
     ap.add_argument("--assert-pass", action="store_true")
     ap.add_argument("--ab-sweep", action="store_true")
+    ap.add_argument("--expect-bundled-lavapipe", action="store_true")
     args = ap.parse_args()
+
+    if args.assert_pass:
+        import PIL.Image  # noqa: F401 - fail fast if Pillow is missing instead of computing 0% diffs
 
     x86sim_data = Path(os.environ.get("X86SIM_DATA", "/mnt/darwinkit/x86sim/data"))
     sim_base = [args.x86sim, "--phone", args.phone]
     bundle_id = "com.darwinkit.probe.uimenu94"
 
-    # Inspect fidelity & Accessibility plist right after first boot!
+    # Inspect fidelity & Accessibility plist right after first boot (#96)!
     dev_dir = x86sim_data / "var" / f"device-a64-{args.phone}"
+    fidelity_mode = (dev_dir / "fidelity").read_text(errors="replace").strip() if (dev_dir / "fidelity").is_file() else ""
     print("== Initial device UI & Accessibility state ==", flush=True)
-    print("fidelity file:", (dev_dir / "fidelity").read_text(errors="replace").strip() if (dev_dir / "fidelity").is_file() else "<missing>", flush=True)
+    print("fidelity file:", fidelity_mode or "<missing>", flush=True)
     ax_plist = dev_dir / "data" / "Library" / "Preferences" / "com.apple.Accessibility.plist"
     if ax_plist.is_file():
         print("com.apple.Accessibility.plist:", plistlib.loads(ax_plist.read_bytes()), flush=True)
     else:
         print("com.apple.Accessibility.plist: <missing>", flush=True)
     ui_res = run(sim_base + ["ui"], timeout=30, check=False)
-    print("x86sim ui:\n" + ui_res.stdout.strip(), flush=True)
+    ui_text = ui_res.stdout.strip()
+    print(f"x86sim ui (rc={ui_res.returncode}):\n" + ui_text, flush=True)
+    if ui_res.returncode != 0:
+        print("x86sim ui stderr:", ui_res.stderr.strip(), flush=True)
+
+    if args.assert_pass and fidelity_mode in ("fast", "1x"):
+        assert ui_res.returncode == 0, f"Issue #96 check failed: x86sim ui exited {ui_res.returncode}: {ui_res.stderr}"
+        ui_map = {}
+        for line in ui_text.splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                ui_map[k.strip()] = v.strip()
+        assert ui_map.get("reduce_transparency") == "enabled", f"Issue #96 regression: fidelity={fidelity_mode} lost reduce_transparency: {ui_map}"
+        assert ui_map.get("reduce_motion") == "enabled", f"Issue #96 regression: fidelity={fidelity_mode} lost reduce_motion after first boot: {ui_map}"
+        print(f"ISSUE #96 FIRST-BOOT FIDELITY CHECK PASSED ({fidelity_mode}: reduce_transparency=enabled, reduce_motion=enabled)", flush=True)
+
+    if args.expect_bundled_lavapipe:
+        mtlvk_log = x86sim_data / "var" / f"run-a64-{args.phone}" / "mtlvk.log"
+        assert mtlvk_log.is_file(), f"Issue #95 regression: missing mtlvk.log at {mtlvk_log}"
+        mtlvk_txt = mtlvk_log.read_text(encoding="utf-8", errors="replace")
+        assert "falling back to bundled Lavapipe" in mtlvk_txt and "GPU llvmpipe" in mtlvk_txt and "[asked: auto]" in mtlvk_txt, (
+            f"Issue #95 regression: mtlvk did not trigger bundled Lavapipe auto-fallback:\n{mtlvk_txt[:2000]}"
+        )
+        print("ISSUE #95 ZERO-APT BUNDLED LAVAPIPE AUTO-FALLBACK CHECK PASSED!", flush=True)
 
     with tempfile.TemporaryDirectory(prefix="issue94-uimenu.") as tmp_str:
         tmp = Path(tmp_str)
@@ -666,15 +694,17 @@ def main() -> int:
         ring_path = find_ring_path(x86sim_data, args.phone)
         print(f"Ring path: {ring_path}", flush=True)
 
+        modes = ["pv-exact-nosuper", "pv-with-super", "pv-keep-frame", "metal-direct-tap"] if args.ab_sweep else ["pv-exact-nosuper", "metal-direct-tap"]
         results = []
-        for mode in ["pv-exact-nosuper", "pv-with-super", "pv-keep-frame", "metal-direct-tap"]:
+        for mode in modes:
             results.append(run_mode(sim_base, ring_path, bundle_id, mode, out_dir, x86sim_data, args.phone))
 
-        print("\n== Applying reduce_transparency & reduce_motion LIVE via x86sim ui ==", flush=True)
-        run(sim_base + ["ui", "reduce_transparency", "enabled"], timeout=30, check=False)
-        run(sim_base + ["ui", "reduce_motion", "enabled"], timeout=30, check=False)
-        print("x86sim ui after live set:\n" + run(sim_base + ["ui"], timeout=30, check=False).stdout.strip(), flush=True)
-        results.append(run_mode(sim_base, ring_path, bundle_id, "pv-live-reduced", out_dir, x86sim_data, args.phone))
+        if args.ab_sweep:
+            print("\n== Applying reduce_transparency & reduce_motion LIVE via x86sim ui ==", flush=True)
+            run(sim_base + ["ui", "reduce_transparency", "enabled"], timeout=30, check=False)
+            run(sim_base + ["ui", "reduce_motion", "enabled"], timeout=30, check=False)
+            print("x86sim ui after live set:\n" + run(sim_base + ["ui"], timeout=30, check=False).stdout.strip(), flush=True)
+            results.append(run_mode(sim_base, ring_path, bundle_id, "pv-live-reduced", out_dir, x86sim_data, args.phone))
 
         dump_sim_logs(x86sim_data, args.phone)
         print("\n=== ALL MODE SUMMARIES ===", flush=True)
@@ -683,9 +713,11 @@ def main() -> int:
 
         if args.assert_pass:
             for r in results:
-                assert r["t1b_diff"] > 0.5, f"UIMenu invisible in {r['mode']}: {r}"
-                assert (r["t2b_diff"] or 0) > 5.0, f"CAMetalLayer stalled after dismiss in {r['mode']}: {r}"
-            print("ISSUE #94 REGRESSION PASSED 100%!", flush=True)
+                menu_diff = max(r["t1b_diff"] or 0.0, r["t1c_diff"] or 0.0)
+                assert menu_diff >= 4.0, f"Issue #94 regression: UIMenu invisible in {r['mode']}: {r}"
+                post_diff = r["t2b_diff"] or 0.0
+                assert post_diff >= 80.0, f"Issue #94 regression: CAMetalLayer stalled after UIMenu dismiss in {r['mode']}: {r}"
+            print("ISSUE #94 UIMENU + CAMETALLAYER REGRESSION PASSED 100%!", flush=True)
     return 0
 
 

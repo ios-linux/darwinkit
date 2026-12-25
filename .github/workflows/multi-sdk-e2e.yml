@@ -17,7 +17,13 @@ on:
     paths:
       - "engine/xtool/Sources/**"
       - "engine/host/simshim/**"
+      - "engine/host/simfb/**"
+      - "engine/host/iosurfaced/**"
+      - "engine/linux/mtlvk/**"
       - "engine/tools/launcher/core/src/symbols.rs"
+      - "engine/tools/launcher/core/src/devctl.rs"
+      - "engine/tools/launcher/core/src/ring.rs"
+      - "engine/tools/launcher/core/src/boot/**"
       - "engine/build/release/AppRun"
       - "integrations/kotlin-linux-apple/**"
       - "actions/setup-toolchain/**"
@@ -128,8 +134,18 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
+          extra_vk=""
+          # When testing a candidate engine-ci build (#95+), omit mesa-vulkan-drivers so bundled Lavapipe
+          # auto-fallback is verified live on a clean ubuntu-24.04 runner without apt Vulkan ICDs.
+          if [[ "${{ steps.engine.outputs.source }}" != "engine-ci" ]]; then
+            extra_vk="mesa-vulkan-drivers"
+          fi
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
-            clang-18 lld-18 llvm-18 iproute2 libvulkan1 mesa-vulkan-drivers zip unzip squashfs-tools zstd default-jre-headless >/dev/null
+            clang-18 lld-18 llvm-18 iproute2 libvulkan1 $extra_vk python3-pil zip unzip squashfs-tools zstd default-jre-headless >/dev/null
+          if [[ "${{ steps.engine.outputs.source }}" == "engine-ci" ]]; then
+            echo "System Vulkan ICDs (expecting no lvp_icd for #95 verification):"
+            ls -la /usr/share/vulkan/icd.d 2>/dev/null || true
+          fi
           bin="$RUNNER_TEMP/dk-e2e-bin"
           mkdir -p "$bin"
           ln -sf /usr/bin/llvm-lipo-18 "$bin/llvm-lipo"
@@ -240,16 +256,22 @@ jobs:
             --phone e2e-phone \
             --run-sim
 
-      - name: "Run Issue #94 UIMenu + CAMetalLayer diagnostic A/B probe"
-        if: ${{ inputs.probe_issue94 }}
+      - name: "Run Issues #94/#95/#96 UIMenu + CAMetalLayer + fidelity + Lavapipe E2E verification"
+        if: ${{ inputs.probe_issue94 || steps.engine.outputs.source == 'engine-ci' }}
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet pillow >/dev/null 2>&1 || true
+          probe_flags=()
+          if [[ "${{ inputs.probe_issue94 }}" == "true" ]]; then
+            probe_flags+=(--ab-sweep)
+          fi
+          if [[ "${{ steps.engine.outputs.source }}" == "engine-ci" ]]; then
+            probe_flags+=(--assert-pass --expect-bundled-lavapipe)
+          fi
           python3 tests/multi-sdk-e2e/probe_issue94_uimenu.py \
             --xtool "$(command -v xtool)" \
             --x86sim "$(command -v x86sim)" \
             --phone e2e-phone \
-            --ab-sweep
+            "${probe_flags[@]}"
 
       - name: Dump simulator diagnostics on failure
         if: failure()

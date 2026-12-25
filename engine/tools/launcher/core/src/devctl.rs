@@ -178,7 +178,62 @@ pub fn size_category(name: &str) -> Option<String> {
 // the preferences each setting is kept in (what Apple's simulator writes: see devctl.m), for a device that is off
 const AX: &str = "com.apple.Accessibility.plist";
 const AX_KEYS: [(&str, &str); 3] = [("increase_contrast", "DarkenSystemColors"), ("reduce_transparency", "EnhancedBackgroundContrastEnabled"), ("reduce_motion", "ReduceMotionEnabled")];
+// iOS 27.2 first-boot D22 migration wipes ReduceMotionEnabled back to 0 unless AXSDidResetD22Preferences is true (darwinkit#96).
+const AX_D22_RESET_KEY: &str = "AXSDidResetD22Preferences";
 const STYLE: &str = "com.apple.uikitservices.userInterfaceStyleMode.plist";
+
+/// Reads explicit enabled Accessibility toggles recorded in `com.apple.Accessibility.plist` BEFORE boot
+/// (e.g. from offline `x86sim fidelity fast|1x` or `x86sim ui reduce_motion enabled`) so `boot::on_home` can
+/// reconcile them if an iOS first-boot migration wipes a key back to 0 (darwinkit#96).
+pub fn preboot_ax_intent(dev: &Path) -> Vec<&'static str> {
+    let ax = crate::simctl::plist_dict(&dev.join("data/Library/Preferences").join(AX)).unwrap_or_default();
+    AX_KEYS.iter().filter(|(_, key)| pl_on(ax.get(*key))).map(|(what, _)| *what).collect()
+}
+
+/// Queries live `ui --json` (falling back to the on-disk Accessibility plist) and re-applies any pre-boot
+/// enabled Accessibility setting that an iOS first-boot migration reset to `0`, using the live `openurl` helper.
+/// Returns the list of reconciled setting names.
+pub fn reconcile_preboot_ax(dev: &Path, wanted: &[&'static str]) -> Vec<&'static str> {
+    reconcile_preboot_ax_with(
+        wanted,
+        || {
+            if let Ok(raw) = run_captured(dev, "ui", &["--json".to_string()], &|| false) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    return AX_KEYS
+                        .iter()
+                        .filter(|(w, _)| v.get(*w).and_then(Value::as_str) == Some("enabled"))
+                        .map(|(w, _)| *w)
+                        .collect();
+                }
+            }
+            preboot_ax_intent(dev)
+        },
+        |what| run_captured(dev, "ui", &[what.to_string(), "enabled".to_string()], &|| false).map(|_| ()),
+    )
+}
+
+fn reconcile_preboot_ax_with(
+    wanted: &[&'static str],
+    mut current_enabled: impl FnMut() -> Vec<&'static str>,
+    mut apply: impl FnMut(&'static str) -> Result<()>,
+) -> Vec<&'static str> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let live = current_enabled();
+    let missing: Vec<&'static str> = wanted.iter().copied().filter(|w| !live.contains(w)).collect();
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    let mut reconciled = Vec::new();
+    for what in missing {
+        match apply(what) {
+            Ok(()) => reconciled.push(what),
+            Err(e) => tracing::warn!(component = "boot", "could not reconcile pre-boot ui {what}=enabled after first-boot migration: {e:#}"),
+        }
+    }
+    reconciled
+}
 
 /// A JSON value as text (a string without quotes)
 fn text(v: &Value) -> String {
@@ -515,7 +570,7 @@ impl Ctx<'_, '_> {
                     "disabled" | "off" | "0" => 0,
                     _ => return Err(fail(2, format!("x86sim ui {w}: enabled or disabled"))),
                 };
-                self.edit_plist(AX, &[(key, int(on))])
+                self.edit_plist(AX, &[(key, int(on)), (AX_D22_RESET_KEY, Some(plist::Value::Boolean(true)))])
             }
         }
     }
@@ -1202,8 +1257,43 @@ mod tests {
         assert!(s.ends_with("appearance: dark\ncontent_size: accessibility-extra-large\nincrease_contrast: disabled\nreduce_transparency: disabled\nreduce_motion: enabled\nnote: device off: applies at its next boot\nlanguages: fr-CA,en\nlocale: fr_CA\n"), "{s}");
         assert!(String::from_utf8(err).unwrap().starts_with("x86sim ui reduce_motion: enabled or disabled\n"));
         let ax = plist::Value::from_file(t.join("data/Library/Preferences").join(AX)).unwrap().into_dictionary().unwrap();
-        assert_eq!(ax.keys().cloned().collect::<Vec<_>>(), ["LargeTextUsesExtendedRange", "ReduceMotionEnabled"]);
+        assert_eq!(ax.keys().cloned().collect::<Vec<_>>(), [AX_D22_RESET_KEY, "LargeTextUsesExtendedRange", "ReduceMotionEnabled"]);
+        assert_eq!(ax.get(AX_D22_RESET_KEY), Some(&plist::Value::Boolean(true)));
+        assert_eq!(preboot_ax_intent(&t), vec!["reduce_motion"]);
         assert_eq!(std::fs::read(t.join("data/Library/Preferences").join(STYLE)).unwrap()[..8], *b"bplist00");
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[test]
+    fn offline_fidelity_fast_sets_d22_guard_and_preserves_explicit_override() {
+        let t = std::env::temp_dir().join(format!("x86sim-devctl-fid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("data")).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io { out: &mut out, err: &mut err, stdin: &mut std::io::empty(), stop: &|| true };
+        let mut run = |a: &[&str]| run(&t, a[0], &a[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>(), &mut io);
+        assert_eq!(run(&["fidelity", "fast"]), 0);
+        let ax = plist::Value::from_file(t.join("data/Library/Preferences").join(AX)).unwrap().into_dictionary().unwrap();
+        assert_eq!(ax.get(AX_D22_RESET_KEY), Some(&plist::Value::Boolean(true)));
+        assert!(pl_on(ax.get("EnhancedBackgroundContrastEnabled")));
+        assert!(pl_on(ax.get("ReduceMotionEnabled")));
+        assert_eq!(preboot_ax_intent(&t), vec!["reduce_transparency", "reduce_motion"]);
+        // Explicit user override turning reduce_motion off must be respected in preboot_ax_intent.
+        assert_eq!(run(&["ui", "reduce_motion", "disabled"]), 0);
+        assert_eq!(preboot_ax_intent(&t), vec!["reduce_transparency"]);
+        // Reconcile only re-applies keys that first-boot migration wiped back to disabled.
+        let mut applied = Vec::new();
+        let fixed = reconcile_preboot_ax_with(
+            &["reduce_transparency", "reduce_motion"],
+            || vec!["reduce_transparency"],
+            |w| {
+                applied.push(w);
+                Ok(())
+            },
+        );
+        assert_eq!(fixed, vec!["reduce_motion"]);
+        assert_eq!(applied, vec!["reduce_motion"]);
+        assert!(reconcile_preboot_ax_with(&["reduce_transparency"], || vec!["reduce_transparency"], |_| Ok(())).is_empty());
         std::fs::remove_dir_all(&t).unwrap();
     }
 
