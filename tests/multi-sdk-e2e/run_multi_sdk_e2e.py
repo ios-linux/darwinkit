@@ -471,17 +471,18 @@ def main() -> int:
     args = ap.parse_args()
     # Issues #76 and #77 live inside the AppImage's xtool & libsimshim.dylib, which are present in
     # every main engine-ci run (run:<id>) and release >= v1.1.11, but not older releases (<= v1.1.10).
-    def _engine_supports_v1111(source: str) -> bool:
+    def _engine_supports_min(source: str, min_ver: tuple[int, int, int]) -> bool:
         if not source or source.startswith("run:"):
             return True
         if source.startswith("release:"):
             tag = source.split(":", 1)[1].lstrip("v")
             parts = tag.split(".")
             if len(parts) >= 3 and all(p.isdigit() for p in parts[:3]):
-                return tuple(int(p) for p in parts[:3]) >= (1, 1, 11)
+                return tuple(int(p) for p in parts[:3]) >= min_ver
         return False
 
-    expect_v1111_engine = _engine_supports_v1111(args.engine_source)
+    expect_v1111_engine = _engine_supports_min(args.engine_source, (1, 1, 11))
+    expect_v1113_engine = _engine_supports_min(args.engine_source, (1, 1, 13))
 
     sdkroot = Path(args.sdkroot).resolve()
     clang_res = Path(args.clang_res).resolve()
@@ -1284,6 +1285,77 @@ int main(void) {
                     f"Issue #77 failed: expected Darwin lo0 with IFF_MULTICAST + multicast loopback, got:\n{spawn_lo0.stdout}"
                 )
                 print("Issue #77 verified cleanly on live booted x86sim (lo0, IFF_MULTICAST, if_nametoindex, ioctl, multicast loopback)!", flush=True)
+
+            if expect_v1113_engine:
+                print("== 9. Verifying Issue #84 (repeated x86sim ui content_size toggles across appearance & locale transitions)", flush=True)
+                matrix = [
+                    ("en", "en_US", "light", "large"),
+                    ("en", "en_US", "light", "accessibility-extra-large"),
+                    ("en", "en_US", "dark", "large"),
+                    ("en", "en_US", "dark", "accessibility-extra-large"),
+                    ("ar", "ar_EG", "light", "large"),
+                    ("ar", "ar_EG", "light", "accessibility-extra-large"),
+                    ("ar", "ar_EG", "dark", "large"),
+                    ("ar", "ar_EG", "dark", "accessibility-extra-large"),
+                    ("en", "en_US", "light", "extra-small"),
+                    ("en", "en_US", "light", "large"),
+                ]
+                prev_lang = None
+                prev_mode = None
+                for idx, (lang, loc, mode, csize) in enumerate(matrix, start=1):
+                    if lang != prev_lang:
+                        loc_res = subprocess.run(
+                            sim_base + ["locale", "--language", lang, "--locale", loc],
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        assert loc_res.returncode == 0, f"[#84 step {idx}] locale {lang}/{loc} failed (rc={loc_res.returncode}): {loc_res.stderr}"
+                        prev_lang = lang
+                    if mode != prev_mode:
+                        app_res = subprocess.run(
+                            sim_base + ["ui", "appearance", mode],
+                            text=True,
+                            capture_output=True,
+                            timeout=60,
+                        )
+                        assert app_res.returncode == 0, f"[#84 step {idx}] ui appearance {mode} failed (rc={app_res.returncode}): {app_res.stderr}"
+                        prev_mode = mode
+                    cs_res = subprocess.run(
+                        sim_base + ["ui", "content_size", csize],
+                        text=True,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    assert cs_res.returncode == 0, (
+                        f"[#84 step {idx}] x86sim ui content_size {csize} failed (rc={cs_res.returncode}):\n"
+                        f"stdout={cs_res.stdout}\nstderr={cs_res.stderr}"
+                    )
+                    assert f"content_size: {csize}" in cs_res.stdout, (
+                        f"[#84 step {idx}] expected 'content_size: {csize}', got:\n{cs_res.stdout}"
+                    )
+                # Also verify increment/decrement and read-only query convergence
+                for arg, expected in [("increment", "extra-large"), ("decrement", "large")]:
+                    rel_res = subprocess.run(
+                        sim_base + ["ui", "content_size", arg],
+                        text=True,
+                        capture_output=True,
+                        timeout=60,
+                    )
+                    assert rel_res.returncode == 0, f"[#84 {arg}] failed (rc={rel_res.returncode}): {rel_res.stderr}"
+                    assert f"content_size: {expected}" in rel_res.stdout, (
+                        f"[#84 {arg}] expected 'content_size: {expected}', got:\n{rel_res.stdout}"
+                    )
+                read_res = subprocess.run(
+                    sim_base + ["ui", "content_size"],
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                assert read_res.returncode == 0 and read_res.stdout.strip() == "large", (
+                    f"[#84 readback] expected 'large', got rc={read_res.returncode} stdout={read_res.stdout!r} stderr={read_res.stderr!r}"
+                )
+                print("Issue #84 verified cleanly on live booted x86sim (10 matrix toggles + increment/decrement + readback = 100% PASS)!", flush=True)
 
     print("MULTI-SDK E2E QUALIFICATION PASSED 100%", flush=True)
     return 0

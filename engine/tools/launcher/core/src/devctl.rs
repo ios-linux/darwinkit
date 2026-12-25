@@ -206,6 +206,131 @@ fn pl_on(v: Option<&plist::Value>) -> bool {
     }
 }
 
+const UI_MAX_SET_ATTEMPTS: usize = 3;
+const CONTENT_SIZE_POLL_DELAYS_MS: [u64; 6] = [50, 100, 150, 250, 350, 500];
+const UI_RETRY_BACKOFF_MS: [u64; 2] = [250, 500];
+
+/// Validates `x86sim ui <what> <value>` arguments upfront so malformed values fail fast without calling openurl.
+fn validate_ui_value(what: Option<&str>, value: Option<&str>) -> Result<()> {
+    let Some(v) = value else { return Ok(()) };
+    match what.unwrap_or("") {
+        "appearance" => anyhow::ensure!(matches!(v, "light" | "dark"), fail(2, "x86sim ui appearance: light or dark")),
+        "content_size" => {
+            if !matches!(v, "increment" | "decrement") {
+                anyhow::ensure!(
+                    size_category(v).is_some(),
+                    fail(2, format!("x86sim ui content_size: one of {}, increment, decrement", SIZES.join(", ")))
+                );
+            }
+        }
+        w if AX_KEYS.iter().any(|k| k.0 == w) => {
+            anyhow::ensure!(
+                matches!(v, "enabled" | "on" | "1" | "disabled" | "off" | "0"),
+                fail(2, format!("x86sim ui {w}: enabled or disabled"))
+            );
+        }
+        _ => return Err(fail(2, format!("x86sim ui: {}", WHATS.join(" | ")))),
+    }
+    Ok(())
+}
+
+/// Errors guaranteed to happen before openurl delivered a request to CoreSimulatorBridge (safe to retry even for
+/// non-idempotent increment/decrement).
+fn is_pre_delivery_ui_error(msg: &str) -> bool {
+    msg.contains("openurl queue remained busy") || msg.contains("no CoreSimulatorBridge")
+}
+
+/// Transient openurl / CoreSimulatorBridge IPC errors safe to retry for idempotent `ui` gets and explicit sets.
+fn is_transient_ui_error(msg: &str) -> bool {
+    if msg.contains("MIG error -303") || msg.contains("MIG error -304") {
+        return false;
+    }
+    is_pre_delivery_ui_error(msg)
+        || msg.contains("no answer in ")
+        || msg.contains("CoreSimulatorBridge did not answer")
+        || msg.contains("CoreSimulatorBridge failed")
+        || msg.contains("CoreSimulatorBridge: MIG error")
+        || msg.contains("mach_msg 0x")
+}
+
+fn parse_ui_state(r: &Value) -> Vec<(String, String)> {
+    WHATS.iter().filter(|k| r.get(**k).is_some()).map(|k| (k.to_string(), text(&r[*k]))).collect()
+}
+
+fn content_size_from(st: &[(String, String)]) -> &str {
+    st.iter().find(|kv| kv.0 == "content_size").map_or("none", |kv| kv.1.as_str())
+}
+
+/// Executes a live `ui` request against `openurl`, tolerating transient bridge/queue IPC errors and `cfprefsd`
+/// asynchronous read-back lag on `content_size` toggles (issue #84).
+fn ui_running_with<F, S>(what: Option<&str>, value: Option<&str>, mut call: F, mut sleep: S) -> Result<Vec<(String, String)>>
+where
+    F: FnMut(Value) -> Result<Value>,
+    S: FnMut(Duration),
+{
+    validate_ui_value(what, value)?;
+    let explicit_content_size = match (what, value) {
+        (Some("content_size"), Some(v)) if !matches!(v, "increment" | "decrement") => Some(v),
+        _ => None,
+    };
+    let is_relative = matches!((what, value), (Some("content_size"), Some("increment" | "decrement")));
+    let req = json!({"what": what.unwrap_or(""), "value": value.unwrap_or("")});
+    let mut last_now = String::from("none");
+
+    for attempt in 1..=UI_MAX_SET_ATTEMPTS {
+        let r = match call(req.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = format!("{e:#}");
+                let retryable = if is_relative { is_pre_delivery_ui_error(&msg) } else { is_transient_ui_error(&msg) };
+                if retryable && attempt < UI_MAX_SET_ATTEMPTS {
+                    sleep(Duration::from_millis(UI_RETRY_BACKOFF_MS[attempt - 1]));
+                    continue;
+                }
+                return Err(e);
+            }
+        };
+        let st = parse_ui_state(&r);
+        let Some(target) = explicit_content_size else {
+            return Ok(st);
+        };
+        let now = content_size_from(&st);
+        if now == target {
+            return Ok(st);
+        }
+        last_now = now.to_string();
+
+        // CoreSimulatorBridge writes UIPreferredContentSizeCategoryName asynchronously via cfprefsd; poll
+        // read-only state briefly for convergence before deciding the write was dropped and retrying the set.
+        for &delay_ms in &CONTENT_SIZE_POLL_DELAYS_MS {
+            sleep(Duration::from_millis(delay_ms));
+            match call(json!({"what": "content_size", "value": ""})) {
+                Ok(pr) => {
+                    let pst = parse_ui_state(&pr);
+                    let polled = content_size_from(&pst);
+                    if polled == target {
+                        return Ok(pst);
+                    }
+                    last_now = polled.to_string();
+                }
+                Err(e) => {
+                    let msg = format!("{e:#}");
+                    if !is_transient_ui_error(&msg) {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        if attempt < UI_MAX_SET_ATTEMPTS {
+            sleep(Duration::from_millis(UI_RETRY_BACKOFF_MS[attempt - 1]));
+        }
+    }
+    anyhow::bail!(
+        "x86sim ui: content_size is {last_now}, not {} after {UI_MAX_SET_ATTEMPTS} attempts (cfprefsd/CoreSimulatorBridge did not converge)",
+        explicit_content_size.unwrap_or("")
+    )
+}
+
 struct Ctx<'a, 'b> {
     dev: PathBuf,
     io: &'a mut Io<'b>,
@@ -354,13 +479,7 @@ impl Ctx<'_, '_> {
             return Ok(());
         }
         let mut st = if self.running() {
-            let r = self.helper("ui", json!({"what": what.unwrap_or(""), "value": value.unwrap_or("")}))?;
-            let st: Vec<(String, String)> = WHATS.iter().filter(|k| r.get(**k).is_some()).map(|k| (k.to_string(), text(&r[*k]))).collect();
-            if let (Some("content_size"), Some(v)) = (what, value.filter(|v| !matches!(*v, "increment" | "decrement"))) {
-                let now = st.iter().find(|kv| kv.0 == "content_size").map_or("none", |kv| kv.1.as_str());
-                anyhow::ensure!(now == v, "x86sim ui: content_size is {now}, not {v}");
-            }
-            st
+            ui_running_with(what, value, |kw| self.helper("ui", kw), std::thread::sleep)?
         } else {
             if let Some(v) = value {
                 self.ui_set_offline(what.unwrap_or(""), v)?;
@@ -1015,5 +1134,193 @@ mod tests {
         assert_eq!(ax.keys().cloned().collect::<Vec<_>>(), ["LargeTextUsesExtendedRange", "ReduceMotionEnabled"]);
         assert_eq!(std::fs::read(t.join("data/Library/Preferences").join(STYLE)).unwrap()[..8], *b"bplist00");
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    fn ui_ok(size: &str) -> Value {
+        json!({
+            "ok": true,
+            "appearance": "light",
+            "content_size": size,
+            "increase_contrast": "disabled",
+            "reduce_transparency": "disabled",
+            "reduce_motion": "disabled"
+        })
+    }
+
+    #[test]
+    fn ui_content_size_fast_path_no_poll_or_retry() {
+        let mut calls = Vec::new();
+        let mut sleeps = Vec::new();
+        let st = ui_running_with(
+            Some("content_size"),
+            Some("large"),
+            |kw| {
+                calls.push(kw);
+                Ok(ui_ok("large"))
+            },
+            |d| sleeps.push(d),
+        )
+        .unwrap();
+        assert_eq!(content_size_from(&st), "large");
+        assert_eq!(calls.len(), 1);
+        assert!(sleeps.is_empty());
+    }
+
+    #[test]
+    fn ui_content_size_converges_after_stale_cfprefsd_readback() {
+        let mut calls = Vec::new();
+        let mut sleeps = Vec::new();
+        let mut replies = std::collections::VecDeque::from([
+            Ok(ui_ok("accessibility-extra-large")), // immediate stale read-back after set
+            Ok(ui_ok("accessibility-extra-large")), // poll 1 still stale
+            Ok(ui_ok("large")),                     // poll 2 converged
+        ]);
+        let st = ui_running_with(
+            Some("content_size"),
+            Some("large"),
+            |kw| {
+                calls.push(kw);
+                replies.pop_front().unwrap()
+            },
+            |d| sleeps.push(d),
+        )
+        .unwrap();
+        assert_eq!(content_size_from(&st), "large");
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0], json!({"what": "content_size", "value": "large"}));
+        assert_eq!(calls[1], json!({"what": "content_size", "value": ""}));
+        assert_eq!(calls[2], json!({"what": "content_size", "value": ""}));
+        assert_eq!(sleeps.len(), 2);
+    }
+
+    #[test]
+    fn ui_content_size_retries_dropped_set_and_converges() {
+        let mut set_calls = 0usize;
+        let mut poll_calls = 0usize;
+        let st = ui_running_with(
+            Some("content_size"),
+            Some("large"),
+            |kw| {
+                if kw["value"] == "large" {
+                    set_calls += 1;
+                    // Attempt 1 dropped; Attempt 2 takes effect immediately.
+                    Ok(ui_ok(if set_calls == 1 { "accessibility-extra-large" } else { "large" }))
+                } else {
+                    poll_calls += 1;
+                    Ok(ui_ok("accessibility-extra-large"))
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(content_size_from(&st), "large");
+        assert_eq!(set_calls, 2);
+        assert_eq!(poll_calls, CONTENT_SIZE_POLL_DELAYS_MS.len());
+    }
+
+    #[test]
+    fn ui_content_size_retries_transient_bridge_error_then_succeeds() {
+        let mut calls = 0usize;
+        let st = ui_running_with(
+            Some("content_size"),
+            Some("large"),
+            |_| {
+                calls += 1;
+                if calls == 1 {
+                    anyhow::bail!("x86sim ui: CoreSimulatorBridge did not answer")
+                }
+                Ok(ui_ok("large"))
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(content_size_from(&st), "large");
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn ui_content_size_does_not_retry_permanent_error_or_invalid_value() {
+        let mut calls = 0usize;
+        let err = ui_running_with(
+            Some("content_size"),
+            Some("huge"),
+            |_| {
+                calls += 1;
+                Ok(ui_ok("large"))
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(crate::exit::code(&err), 2);
+        assert_eq!(calls, 0);
+
+        let err2 = ui_running_with(
+            Some("content_size"),
+            Some("large"),
+            |_| {
+                calls += 1;
+                anyhow::bail!("x86sim ui: CoreSimulatorBridge: MIG error -304")
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err2:#}").contains("MIG error -304"));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn ui_content_size_increment_does_not_blindly_retry_after_timeout() {
+        let mut calls = 0usize;
+        let err = ui_running_with(
+            Some("content_size"),
+            Some("increment"),
+            |_| {
+                calls += 1;
+                anyhow::bail!("x86sim ui: CoreSimulatorBridge did not answer")
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("CoreSimulatorBridge did not answer"));
+        assert_eq!(calls, 1);
+
+        // Pre-delivery queue contention IS safe to retry for increment.
+        calls = 0;
+        let st = ui_running_with(
+            Some("content_size"),
+            Some("increment"),
+            |_| {
+                calls += 1;
+                if calls == 1 {
+                    anyhow::bail!("x86sim ui: openurl queue remained busy for 10s")
+                }
+                Ok(ui_ok("extra-large"))
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(content_size_from(&st), "extra-large");
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn ui_content_size_exhaustion_reports_clear_diagnostic() {
+        let mut set_calls = 0usize;
+        let err = ui_running_with(
+            Some("content_size"),
+            Some("large"),
+            |kw| {
+                if kw["value"] == "large" {
+                    set_calls += 1;
+                }
+                Ok(ui_ok("accessibility-extra-large"))
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(set_calls, UI_MAX_SET_ATTEMPTS);
+        let msg = format!("{err:#}");
+        assert!(msg.contains("content_size is accessibility-extra-large, not large"), "{msg}");
+        assert!(msg.contains("3 attempts"), "{msg}");
     }
 }
