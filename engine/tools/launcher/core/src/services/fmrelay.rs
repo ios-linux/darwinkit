@@ -6,7 +6,7 @@
 //! X86SIM_FMRELAY_TRACE=1|2: fmrelay-mac logs each frame.
 use sha2::{Digest, Sha256};
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -39,6 +39,7 @@ struct State {
 
 struct Relay {
     sock: PathBuf,
+    sock_id: Mutex<Option<(u64, u64)>>,
     mac: String,
     src: PathBuf,
     ctl: PathBuf,
@@ -148,7 +149,12 @@ impl Relay {
             quiet(self.ssh(&["-O", "exit"]));
             unsafe { libc::kill(pid, libc::SIGTERM) };
         }
-        let _ = std::fs::remove_file(&self.sock);
+        // Only unlink self.sock if this process bound it and the path still refers to that exact inode.
+        if let Some(mine) = *self.sock_id.lock().unwrap() {
+            if std::fs::symlink_metadata(&self.sock).ok().map(|m| (m.dev(), m.ino())) == Some(mine) {
+                let _ = std::fs::remove_file(&self.sock);
+            }
+        }
         std::process::exit(0)
     }
 }
@@ -158,7 +164,16 @@ pub fn run(sock: PathBuf, mac: String, src: PathBuf) -> std::io::Result<()> {
     let d = std::env::temp_dir().join(format!("x86sim-fmrelay.{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::DirBuilder::new().mode(0o700).create(&d)?;
-    let relay = Arc::new(Relay { sock: sock.clone(), mac, tag: tag_of(&src)?, src, ctl: d.join("ssh"), st: Mutex::default(), master_pid: AtomicI32::new(0) });
+    let relay = Arc::new(Relay {
+        sock: sock.clone(),
+        sock_id: Mutex::new(None),
+        mac,
+        tag: tag_of(&src)?,
+        src,
+        ctl: d.join("ssh"),
+        st: Mutex::default(),
+        master_pid: AtomicI32::new(0),
+    });
     // a handler writes to a pipe that a thread waits on: a blocked signal mask would pass to the ssh children
     let mut fds = [0i32; 2];
     // SAFETY: room for both ends; the handler only calls write(2)
@@ -178,6 +193,9 @@ pub fn run(sock: PathBuf, mac: String, src: PathBuf) -> std::io::Result<()> {
     }
     let _ = std::fs::remove_file(&sock);
     let l = UnixListener::bind(&sock)?;
+    if let Ok(m) = std::fs::symlink_metadata(&sock) {
+        *relay.sock_id.lock().unwrap() = Some((m.dev(), m.ino()));
+    }
     std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o777))?;
     tracing::info!("listening on {} for {}", sock.display(), relay.mac);
     // connect and build ahead of the first request

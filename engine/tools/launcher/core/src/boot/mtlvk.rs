@@ -70,9 +70,8 @@ pub fn users(sock: &Path, own_prefix: Option<&Path>) -> usize {
     prefixes.len()
 }
 
-/// Ends the helper of `base` unless another phone uses it; its files go. `own_prefix`: the phone being stopped or
-/// rebooted (its own container does not count).
-pub fn stop(base: &Path, own_prefix: Option<&Path>) {
+/// Ends the helper of `base` unless another phone uses it; caller must already hold `lock(base)`.
+pub(crate) fn stop_locked(base: &Path, own_prefix: Option<&Path>) {
     if let Some(pid) = live(base) {
         let n = users(&with(base, "sock"), own_prefix);
         if n > 0 {
@@ -95,6 +94,12 @@ pub fn stop(base: &Path, own_prefix: Option<&Path>) {
     for ext in ["pid", "sock", "gpu", "sock.state"] {
         let _ = std::fs::remove_file(with(base, ext));
     }
+}
+
+/// Ends the helper of `base` unless another phone uses it; serializes against concurrent boots via `lock(base)`.
+pub fn stop(base: &Path, own_prefix: Option<&Path>) {
+    let _guard = lock(base);
+    stop_locked(base, own_prefix);
 }
 
 /// Every helper a state dir started (one per GPU it was booted on), each unless another phone uses it

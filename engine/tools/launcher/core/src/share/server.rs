@@ -644,6 +644,9 @@ impl Server {
         std::thread::spawn(move || {
             for _ in 0..60 {
                 std::thread::sleep(Duration::from_secs(1));
+                if me.stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 me.write_state();
             }
         });
@@ -695,7 +698,6 @@ impl Server {
             return c.1.clone();
         }
         let insts = instance::list();
-        let sums = instance::summaries_unprobed(0);
         let pairs = crate::pairs::list();
         let sts = self.devices.statuses();
         let fetches = crate::host::fetches();
@@ -704,7 +706,7 @@ impl Server {
         let v: Vec<Value> = insts
             .iter()
             .map(|i| {
-                let s = sums.iter().find(|s| s.id == i.id);
+                let st = sts.iter().find(|s| s.id == i.id);
                 let mut o = 0;
                 let t = video::target(i, &mut o);
                 // its pairs (a phone: any number, one active; a watch: one), the partner shown beside it (the active
@@ -720,7 +722,7 @@ impl Server {
                     .collect();
                 let mine: Vec<x86sim_hubapi::Pair> = mine.into_iter().filter_map(|p| serde_json::from_value(p).ok()).collect();
                 let active = mine.iter().find(|p| p.active).cloned();
-                let on = s.is_some_and(|s| s.state != "off");
+                let on = st.is_some_and(|s| s.phase != instance::Phase::Off);
                 let p = x86sim_hubapi::Phone {
                     id: i.id.clone(),
                     name: i.name.clone(),
@@ -728,13 +730,18 @@ impl Server {
                     os: i.ios.clone(),
                     platform: i.platform.clone(),
                     installed: i.runtime_present,
-                    state: s.map(|s| s.state.clone()).unwrap_or_else(|| "off".into()),
-                    home: s.is_some_and(|s| s.home),
-                    memory_mb: s.map(|s| s.memory_mb),
-                    cpu_pct: s.map(|s| s.cpu_pct),
-                    uptime_ms: s.and_then(|s| s.uptime_ms),
+                    state: st.map(|s| format!("{:?}", s.phase).to_lowercase()).unwrap_or_else(|| "off".into()),
+                    home: st.is_some_and(|s| s.home),
+                    memory_mb: st.map(|s| (s.pss_mb * 10.0).round() / 10.0),
+                    cpu_pct: st.map(|s| s.cpu_pct.round()),
+                    uptime_ms: st.and_then(|s| s.uptime_s.map(|u| (u * 1000.0) as u64)),
                     // the GPU it renders on (its GPU helper's)
-                    gpu: s.and_then(|s| s.gpu_name.as_ref().map(|n| x86sim_hubapi::Gpu { name: n.clone(), short: s.gpu_short.clone().unwrap_or_default() })),
+                    gpu: st.and_then(|s| {
+                        s.gpu
+                            .as_ref()
+                            .and_then(|g| g.device.as_ref())
+                            .map(|d| x86sim_hubapi::Gpu { name: d.label(), short: d.compact() })
+                    }),
                     screen: vec![t.size.0 as f64, t.size.1 as f64],
                     corner: Some(i.corner as f64),
                     two_screens: i.inner.is_some(),
@@ -753,7 +760,7 @@ impl Server {
                     default: i.is_default,
                     build: i.build.clone(),
                     created: i.created,
-                    needs_restart: on && instance::needs_restart(i, sts.iter().find(|s| s.id == i.id)),
+                    needs_restart: on && instance::needs_restart(i, st),
                     fetch: fetches.iter().find(|f| f.build == i.build).map(|f| x86sim_hubapi::Fetch {
                         build: f.build.clone(),
                         phase: f.phase.clone(),

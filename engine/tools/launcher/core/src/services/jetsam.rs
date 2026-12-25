@@ -377,11 +377,35 @@ pub fn parse_front(text: &str) -> Front {
     out
 }
 
+fn front_stamp(path: &Path) -> Option<(u64, f64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    let mt = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    Some((m.ino(), mt))
+}
+
+/// openurl's last answer, None when missing or stale. When `prev_stamp` is `Some`, accepts any fresh file whose
+/// `(ino, mtime)` changed since before the request (immune to Linux `CLOCK_REALTIME` vs `CLOCK_REALTIME_COARSE`
+/// 4–10 ms skew when openurl replies in 1–3 ms via atomic rename).
+pub fn front_state_after(path: &Path, prev_stamp: Option<(u64, f64)>, newer_than: f64) -> Option<Front> {
+    let stamp @ (_, mt) = front_stamp(path)?;
+    if now() - mt > 3.0 * FRONT_EVERY {
+        return None;
+    }
+    let fresh = match prev_stamp {
+        Some(prev) => stamp != prev,
+        None => mt >= newer_than,
+    };
+    if !fresh {
+        return None;
+    }
+    let text = std::fs::read(path).ok()?;
+    Some(parse_front(&String::from_utf8_lossy(&text)))
+}
+
 /// openurl's last answer, None when missing, older than 3 × FRONT_EVERY or than `newer_than`
 pub fn front_state(path: &Path, newer_than: f64) -> Option<Front> {
-    let mt = mtime(path)?;
-    let text = std::fs::read(path).ok()?;
-    (now() - mt <= 3.0 * FRONT_EVERY && mt >= newer_than).then(|| parse_front(&String::from_utf8_lossy(&text)))
+    front_state_after(path, None, newer_than)
 }
 
 fn stat_fields(s: &str) -> Option<Vec<&str>> {
@@ -671,13 +695,15 @@ impl World for Live {
     }
 
     fn wait_front(&mut self, pids: &[i64], dumps: &[(i64, String)]) -> Option<Front> {
+        let fpath = self.cfg.front();
+        let prev_stamp = front_stamp(&fpath);
         let t = now();
         self.ask(pids, dumps);
         while now() < t + 4.0 {
-            if let Some(fs) = front_state(&self.cfg.front(), t) {
+            if let Some(fs) = front_state_after(&fpath, prev_stamp, t - 0.05) {
                 return Some(fs);
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(50));
         }
         None
     }
@@ -2212,5 +2238,25 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn front_state_after_detects_atomic_rename_within_same_coarse_tick() {
+        let dir = std::env::temp_dir().join(format!("x86sim-jetsam-front-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("x86sim-frontmost");
+        std::fs::write(&out, "com.apple.springboard\npid 10 0 4 0\n").unwrap();
+        let before = front_stamp(&out).expect("stamp before");
+        // Unchanged file must be rejected even if its mtime is recent.
+        assert!(front_state_after(&out, Some(before), 0.0).is_none());
+        // Atomic rename of a fresh inode is immediately detected even if coarse mtime is unchanged or behind CLOCK_REALTIME.
+        let tmp = dir.join("x86sim-frontmost.new");
+        std::fs::write(&tmp, "com.example.app\npid 10 1 4 1\n").unwrap();
+        std::fs::rename(&tmp, &out).unwrap();
+        let got = front_state_after(&out, Some(before), f64::MAX).expect("inode change accepted");
+        assert_eq!(got.front.as_deref(), Some("com.example.app"));
+        assert_eq!(got.pids.get(&10), Some(&(1, 4, 1)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

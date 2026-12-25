@@ -785,10 +785,7 @@ impl Monitor {
                     let ok = crate::ring::Ring::new(&inst.ring).home_frame(after, tvos) || inst.inner.as_ref().is_some_and(|d| crate::ring::Ring::new(&d.ring).home_frame(after, tvos));
                     if ok {
                         self.home_seen.insert(inst.id.clone(), l);
-                        let m = home_marker(&inst.dir);
-                        if !m.exists() {
-                            let _ = std::fs::write(m, "");
-                        }
+                        crate::devlife::write_home_marker(&inst.dir, Some(l));
                     }
                     ok
                 }

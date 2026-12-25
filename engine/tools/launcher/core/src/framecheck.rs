@@ -33,15 +33,18 @@ pub struct Stats {
     pub grid: Vec<i64>,
 }
 
-/// The sampled grid's statistics; None for a frame too small for its stride / rows
-pub fn stats(f: &Frame) -> Option<Stats> {
-    let (w, h, stride) = (f.w as usize, f.h as usize, f.stride as usize);
+/// The sampled grid's statistics over a raw BGRA slice; None for a frame too small for its stride / rows
+pub(crate) fn stats_slice(w: u32, h: u32, stride: u32, seq: u64, bgra: &[u8]) -> Option<Stats> {
+    let (w, h, stride) = (w as usize, h as usize, stride as usize);
+    if w == 0 || h == 0 || stride < w.checked_mul(4)? || bgra.len() < stride.checked_mul(h)? {
+        return None;
+    }
     let (mut dark, mut bright, mut sat, mut grid) = (0usize, 0usize, 0u64, Vec::new());
     for j in 0..GH {
         let row = ((2 * j + 1) * h / (2 * GH)) * stride;
         for i in 0..GW {
             let o = row + ((2 * i + 1) * w / (2 * GW)) * 4;
-            let p = f.bgra.get(o..o + 3)?;
+            let p = bgra.get(o..o + 3)?;
             let (b, g, r) = (p[0] as u32, p[1] as u32, p[2] as u32);
             let sum = r + g + b;
             // (r + g + b) / 3 < 30 and > 200, in integers: sum < 90, sum > 600
@@ -55,7 +58,21 @@ pub fn stats(f: &Frame) -> Option<Stats> {
         }
     }
     let n = (GW * GH) as f64;
-    Some(Stats { seq: f.seq, dark: dark as f64 / n, bright: bright as f64 / n, sat: sat as f64 / n, grid })
+    Some(Stats { seq, dark: dark as f64 / n, bright: bright as f64 / n, sat: sat as f64 / n, grid })
+}
+
+/// The sampled grid's statistics; None for a frame too small for its stride / rows
+pub fn stats(f: &Frame) -> Option<Stats> {
+    stats_slice(f.w, f.h, f.stride, f.seq, &f.bgra)
+}
+
+/// Shared Home-screen pixel verdict used by `framecheck::check`, `Ring::home_frame`, `Monitor::poll`, and `bootwatch`.
+pub(crate) fn is_home_stats(st: &Stats, tvos: bool) -> bool {
+    if tvos {
+        st.dark < 0.9
+    } else {
+        st.dark < 0.95 && (st.sat > 25.0 || st.bright > 0.05)
+    }
 }
 
 /// Is the device on a tvOS runtime (its `runtime` file)?
@@ -69,11 +86,7 @@ pub fn check(st: Option<Stats>, kind: &str, reference: Option<&Value>, tvos: boo
     let Some(st) = st else { return (false, "no frame".into()) };
     let mut diff = None;
     let ok = if kind == "home" {
-        if tvos {
-            st.dark < 0.9
-        } else {
-            st.dark < 0.95 && (st.sat > 25.0 || st.bright > 0.05)
-        }
+        is_home_stats(&st, tvos)
     } else {
         let mut ok = st.bright > 0.6;
         if ok {
@@ -132,13 +145,10 @@ impl Source {
                 if !inp.ready() && !matches!(inp, crate::health::InputState::None(_)) {
                     return (false, format!("{info}; input {}", inp.describe()));
                 }
-                // Stamp .home-reached immediately on verified Home + input readiness so an immediate
-                // `x86sim stop && x86sim saved save` never races with Monitor::poll's 5 s loop.
+                // Stamp .home-reached immediately on verified Home + input readiness (including launchd_sim PID
+                // so devlife::launchd_pid's O(1) fast path hits without a full /proc scan).
                 if self.device.join("sim.env").exists() {
-                    let m = crate::instance::home_marker(&self.device);
-                    if !m.exists() {
-                        let _ = std::fs::write(m, "");
-                    }
+                    crate::devlife::write_home_marker(&self.device, crate::devlife::launchd_pid(&self.device));
                 }
             }
             if ok || Instant::now() > end {

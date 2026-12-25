@@ -40,17 +40,37 @@ if [ "${1:-}" = symbols ]; then
 	echo "darwinkit: this AppImage has no bundled symbols CLI" >&2
 	exit 127
 fi
-if [ "${1:-}" = x86sim ] && [ $# -eq 2 ]; then
-	case "$2" in
+if [ "${1:-}" = x86sim ]; then
+	case "${2:-}" in
 		-V|--version|version)
-			VER=$(cat "$S/VERSION" 2>/dev/null || echo "unknown")
-			echo "x86sim $VER"
-			exit 0
+			if [ $# -eq 2 ]; then
+				VER=$(cat "$S/VERSION" 2>/dev/null || echo "unknown")
+				echo "x86sim $VER"
+				exit 0
+			fi
 			;;
 		-h|--help|help)
-			if [ -x "$S/payload/tools/launcher/target/release/x86sim" ]; then
+			if [ $# -eq 2 ] && [ -x "$S/payload/tools/launcher/target/release/x86sim" ]; then
 				exec "$S/payload/tools/launcher/target/release/x86sim" --help
 			fi
+			;;
+		symbols)
+			# Read-only / host-side symbols CLI: never create X86SIM_DATA or copy ~500 MB simulator payload (darwinkit#80).
+			if [ -x "$S/payload/tools/launcher/target/release/x86sim" ]; then
+				shift
+				exec "$S/payload/tools/launcher/target/release/x86sim" "$@"
+			fi
+			;;
+		tool)
+			# Pure in-process Rust host tools (plutil, PlistBuddy, ditto) need neither X86SIM_DATA nor X86SIM_APP.
+			case "${3:-}" in
+				plutil|PlistBuddy|ditto)
+					if [ -x "$S/payload/tools/launcher/target/release/x86sim" ]; then
+						shift
+						exec "$S/payload/tools/launcher/target/release/x86sim" "$@"
+					fi
+					;;
+			esac
 			;;
 	esac
 fi

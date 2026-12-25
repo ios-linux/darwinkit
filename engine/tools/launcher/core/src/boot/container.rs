@@ -75,13 +75,29 @@ pub fn stop(darling: &Path, dev: &Path, st: &Path, prefix: &Path) {
     // an earlier boot of this device (its 90 s AOT check, its watcher) outlived the stop and the launcher showed the
     // phone "starting" while one ran: those of this device end (not this process), with their children but an mtlvk
     let me = std::process::id();
-    let mut stopped_earlier_boot = false;
+    let mut earlier_boots: Vec<u32> = Vec::new();
     for b in super::boots().into_iter().filter(|b| b.pid != me && proc::same_path(&b.device, dev)) {
-        stopped_earlier_boot = true;
+        earlier_boots.push(b.pid);
         for c in Proc::all().filter(|c| c.ppid() == b.pid && c.comm() != "mtlvk") {
             proc::kill(c.0, libc::SIGTERM);
         }
         proc::kill(b.pid, libc::SIGTERM);
+    }
+    let stopped_earlier_boot = !earlier_boots.is_empty();
+    if stopped_earlier_boot {
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        while std::time::Instant::now() < deadline {
+            earlier_boots.retain(|&p| Proc(p).alive());
+            if earlier_boots.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for p in earlier_boots {
+            if Proc(p).alive() {
+                proc::kill(p, libc::SIGKILL);
+            }
+        }
     }
     // Fast path for an ALREADY-INITIALIZED, stopped prefix: skip spawning `darling shutdown` and polling.
     // Never skip on a virgin/uninitialized prefix: `darling shutdown` initializes the prefix before
