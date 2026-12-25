@@ -326,14 +326,26 @@ class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
             cmd_c, _ = native_tool.build_command(["native_tool.py", "clang", "-c", "a.m"], env=base_env, is_win=False)
             self.assertIn("-resource-dir", cmd_c)
 
-            # Verify bash native-tool wrapper directly on POSIX hosts
+            # Verify bash native-tool wrapper directly on POSIX hosts (without requiring GITHUB_ACTIONS=true,
+            # and with spaces in XTOOL_WORK / APPLE_TOOLCHAIN paths)
             if os.name == "posix":
-                wrapper = base / "fake-gradlew"
+                spaced_root = base / "space dir"
+                spaced_tc = _make_fake_toolchain(spaced_root / "apple tc")
+                spaced_work = spaced_root / "work dir"
+                spaced_work.mkdir(parents=True)
+                wrapper = spaced_root / "fake gradlew"
                 wrapper.write_text("#!/usr/bin/env bash\necho OK_GRADLE:$*\n", encoding="utf-8")
                 wrapper.chmod(0o755)
                 nt_sh = str(KLA_ROOT / "scripts/native-tool")
+                spaced_env = {
+                    "XTOOL_KONAN_TARGETS": "ios_simulator_arm64",
+                    "IPHONESIMULATOR_SDKROOT": str(sim_sdk),
+                    "APPLE_TOOLCHAIN": str(spaced_tc),
+                    "XTOOL_WORK": str(spaced_work),
+                    "PATH": os.environ.get("PATH", ""),
+                }
                 for bad in (None, "", "   ", "not-a-version"):
-                    env = dict(base_env, GITHUB_ACTIONS="true")
+                    env = dict(spaced_env)
                     if bad is not None:
                         env["KOTLIN_VERSION"] = bad
                     res = subprocess.run([nt_sh, "gradle", str(wrapper), "help"], env=env, capture_output=True, text=True)
@@ -342,12 +354,189 @@ class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
 
                 ok_res = subprocess.run(
                     [nt_sh, "gradle", str(wrapper), "help"],
-                    env=dict(base_env, GITHUB_ACTIONS="true", KOTLIN_VERSION="2.2.21"),
+                    env=dict(spaced_env, KOTLIN_VERSION="2.2.21"),
                     capture_output=True,
                     text=True,
                 )
                 self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
                 self.assertIn("OK_GRADLE:", ok_res.stdout)
+
+    def test_win_bat_cmdline_formatting_env_hygiene_and_sdk_validation(self) -> None:
+        import qualify as qualify_mod  # noqa: E402
+
+        # Windows cmd.exe /d /s /c "..." quoting with spaces in both cmd[0] and trailing -P arg + forward slashes + quotes
+        cmdline = native_tool.format_win_bat_cmdline([
+            r"C:\Users\Darwin User\proj\gradlew.bat",
+            "-I",
+            r"C:\Users\Darwin User\repos.init.gradle",
+            '-Pmsg=hello "world"',
+            "-Pkotlin.native.binary.enableDebugTransparentStepping=false",
+        ])
+        self.assertTrue(cmdline.startswith('cmd.exe /d /s /c "'))
+        self.assertTrue(cmdline.endswith('"'))
+        self.assertIn(r'"C:\Users\Darwin User\proj\gradlew.bat"', cmdline)
+        self.assertIn('"-Pkotlin.native.binary.enableDebugTransparentStepping=false"', cmdline)
+        self.assertIn(r'"-Pmsg=hello \"world\""', cmdline)
+
+        rel_cmdline = native_tool.format_win_bat_cmdline(["./gradlew.bat", "help"])
+        self.assertIn("gradlew.bat", rel_cmdline)
+        self.assertNotIn("./gradlew.bat", rel_cmdline)
+
+        # qualify.py JAVA_OPTS quotes spaced nativeHome paths
+        self.assertEqual(
+            qualify_mod._format_java_opt_native_home(Path("/tmp/my work/kn")),
+            '"-Dkotlin.internal.native.test.nativeHome=/tmp/my work/kn"',
+        )
+        self.assertEqual(
+            qualify_mod._format_java_opt_native_home(Path("/tmp/work/kn")),
+            "-Dkotlin.internal.native.test.nativeHome=/tmp/work/kn",
+        )
+
+        # native_tool.py gradle does NOT require LLVM_HOME, defaults blank IOS_MIN, and rejects blank APPLE_TOOLCHAIN/XTOOL_WORK
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            sim_sdk = _make_fake_sdk(base / "iPhoneSimulator27.2.sdk", "iphonesimulator27.2")
+            tc = _make_fake_toolchain(base / "apple-tc")
+            work = base / "work"
+            work.mkdir()
+            no_llvm_env = {
+                "XTOOL_KONAN_TARGETS": "ios_simulator_arm64",
+                "IPHONESIMULATOR_SDKROOT": str(sim_sdk),
+                "APPLE_TOOLCHAIN": str(tc),
+                "XTOOL_WORK": str(work),
+                "KOTLIN_VERSION": "2.4.21",
+                "IOS_MIN": "   ",
+                "PATH": os.environ.get("PATH", ""),
+            }
+            cmd, _ = native_tool.build_command(["native_tool.py", "gradle", "./gradlew", "help"], env=no_llvm_env, is_win=False)
+            self.assertEqual(cmd[0], "./gradlew")
+
+            cmd_ci, _ = native_tool.build_command(["native_tool.py", "cinterop", "-def", "a.def"], env=no_llvm_env, is_win=False)
+            self.assertIn("arm64-apple-ios17.0-simulator", cmd_ci)
+
+            with self.assertRaises(ValueError) as ctx_llvm:
+                native_tool.build_command(["native_tool.py", "clang", "-c", "a.m"], env=no_llvm_env, is_win=False)
+            self.assertIn("LLVM_HOME", str(ctx_llvm.exception))
+
+            for blank_key in ("APPLE_TOOLCHAIN", "XTOOL_WORK"):
+                bad_env = dict(no_llvm_env, **{blank_key: "  "})
+                with self.assertRaises(ValueError) as ctx:
+                    native_tool.build_command(["native_tool.py", "gradle", "./gradlew", "help"], env=bad_env, is_win=False)
+                self.assertIn(blank_key, str(ctx.exception))
+
+            # sdk.validate_sdk rejects malformed JSON cleanly with ValueError and trims whitespace EXPECTED_SDK_VERSION
+            self.assertEqual(sdk.validate_sdk(sim_sdk, "ios_simulator_arm64", env={"EXPECTED_SDK_VERSION": "   "}), "27.2")
+            bad_sdk = base / "Broken.sdk"
+            bad_sdk.mkdir()
+            (bad_sdk / "SDKSettings.json").write_text("{not valid json", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                sdk.validate_sdk(bad_sdk, "ios_simulator_arm64", env={})
+            (bad_sdk / "SDKSettings.json").write_text('{"Version": "27.2"}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                sdk.validate_sdk(bad_sdk, "ios_simulator_arm64", env={})
+
+    def test_maven_cache_atomic_download_and_prepare_hardening(self) -> None:
+        import hashlib
+        import subprocess
+        from unittest import mock
+
+        sys.path.insert(0, str(KLA_ROOT / "patch-compiler"))
+        import compile as compile_mod  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            cache = base / "maven-cache"
+            dest = base / "out" / "sample.jar"
+            payload = b"PK\x03\x04dummy-jar-bytes"
+            good_sha = hashlib.sha256(payload).hexdigest()
+
+            class _FakeResp:
+                def __init__(self, data: bytes):
+                    self._bio = io.BytesIO(data)
+                def read(self, n: int = -1) -> bytes:
+                    return self._bio.read(n)
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+
+            # 1. Cold fetch populates cache atomically
+            calls = []
+            def _fake_urlopen(req, timeout=60):
+                calls.append(req.full_url)
+                return _FakeResp(payload)
+
+            with mock.patch.object(compile_mod.urllib.request, "urlopen", side_effect=_fake_urlopen):
+                compile_mod.fetch_maven("org/example/sample/1.0/sample.jar", dest, expected_sha256=good_sha, cache_dir=cache)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(dest.read_bytes(), payload)
+            self.assertTrue((cache / "org/example/sample/1.0/sample.jar").is_file())
+
+            # 2. Second fetch to a different dest hits cache with ZERO HTTP calls
+            dest2 = base / "out2" / "sample.jar"
+            with mock.patch.object(compile_mod.urllib.request, "urlopen", side_effect=AssertionError("should not fetch")):
+                compile_mod.fetch_maven("org/example/sample/1.0/sample.jar", dest2, expected_sha256=good_sha, cache_dir=cache)
+            self.assertEqual(dest2.read_bytes(), payload)
+
+            # 3. Corrupt cache entry is evicted and re-fetched; SHA mismatch leaves no partial file
+            (cache / "org/example/sample/1.0/sample.jar").write_bytes(b"corrupt")
+            dest3 = base / "out3" / "sample.jar"
+            with mock.patch.object(compile_mod.urllib.request, "urlopen", side_effect=_fake_urlopen):
+                compile_mod.fetch_maven("org/example/sample/1.0/sample.jar", dest3, expected_sha256=good_sha, cache_dir=cache)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(dest3.read_bytes(), payload)
+
+            dest_bad = base / "out_bad" / "sample.jar"
+            with mock.patch.object(compile_mod.urllib.request, "urlopen", side_effect=_fake_urlopen):
+                with self.assertRaises(ValueError):
+                    compile_mod.fetch_maven("org/example/sample/1.0/sample.jar", dest_bad, expected_sha256="0" * 64, cache_dir=cache)
+            self.assertFalse(dest_bad.exists())
+            self.assertEqual(list(dest_bad.parent.glob("*.part")), [])
+
+            # 4. prepare.py fails fast when patched-utils.jar is missing (no archive download)
+            sim_sdk = _make_fake_sdk(base / "iPhoneSimulator27.2.sdk", "iphonesimulator27.2")
+            tc = _make_fake_toolchain(base / "apple-tc")
+            work = base / "work-missing-jar"
+            fail_res = subprocess.run(
+                [sys.executable, str(KLA_ROOT / "scripts/prepare.py")],
+                env={
+                    "XTOOL_WORK": str(work),
+                    "KOTLIN_VERSION": "2.4.21",
+                    "XTOOL_KONAN_TARGET": "ios_simulator_arm64",
+                    "SDKROOT": str(sim_sdk),
+                    "APPLE_TOOLCHAIN": str(tc),
+                    "PATH": os.environ.get("PATH", ""),
+                },
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(fail_res.returncode, 0)
+            self.assertIn("patched-utils.jar", fail_res.stderr)
+
+            # 5. extract_host_archive cleans up PID-scoped temp dir on corrupt archive
+            corrupt_tar = base / "corrupt.tar.gz"
+            corrupt_tar.write_bytes(b"not a gzip stream")
+            with self.assertRaises(Exception):
+                prepare.extract_host_archive(corrupt_tar, base / "kn-corrupt")
+            self.assertEqual(list(base.glob("_host_extract.*")), [])
+
+            # 6. overlay_darwin_targets_from_tar copies symlink target when os.symlink raises OSError (Windows fallback)
+            sym_tar = base / "darwin-sym.tar.gz"
+            with tarfile.open(sym_tar, "w:gz") as tf:
+                # Place symlink BEFORE target file to verify deferred materialization too!
+                s_info = tarfile.TarInfo(name="kn/konan/targets/ios_arm64/included/link.txt")
+                s_info.type = tarfile.SYMTYPE
+                s_info.linkname = "real.txt"
+                tf.addfile(s_info)
+                f_data = b"hello-from-target"
+                f_info = tarfile.TarInfo(name="kn/konan/targets/ios_arm64/included/real.txt")
+                f_info.size = len(f_data)
+                tf.addfile(f_info, io.BytesIO(f_data))
+            dest_sym = base / "kn-sym"
+            dest_sym.mkdir()
+            with mock.patch.object(os, "symlink", side_effect=OSError("WinError 1314")):
+                prepare.overlay_darwin_targets_from_tar(sym_tar, dest_sym, ["ios_arm64"])
+            self.assertEqual((dest_sym / "konan/targets/ios_arm64/included/link.txt").read_bytes(), b"hello-from-target")
 
 
 class TestKotlinPatchHunkCounts(unittest.TestCase):

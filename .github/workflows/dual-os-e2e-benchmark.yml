@@ -1644,10 +1644,11 @@ jobs:
           $REC run --out "$OUT" --key d8_kmp_prepare_cold_s -- bash integrations/kotlin-linux-apple/scripts/prepare.sh
 
           # Overlay ios_arm64 and ios_x64 into the same kn/ distribution so all 3 targets share one Konan home
+          darwin_tar="$KOTLIN_RELEASE_ARCHIVES/kotlin-native-prebuilt-macos-aarch64-$KOTLIN_VERSION.tar.gz"
           python3 scripts/bench_recorder.py kmp-overlay \
             --kn "$XTOOL_WORK/kn" \
             --toolchain "$APPLE_TOOLCHAIN" \
-            --darwin-dir "$XTOOL_WORK/kotlin-native-prebuilt-macos-aarch64-$KOTLIN_VERSION" \
+            --darwin-tar "$darwin_tar" \
             --target-sdk "ios_arm64=$ios_sdk" \
             --target-sdk "ios_x64=$sim_sdk"
 

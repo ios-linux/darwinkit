@@ -62,7 +62,7 @@ def overlay(path):
             if missing:
                 raise ValueError(f"Upstream JVM ABI mismatch in {path.name} {name}: {missing}")
         try:
-            with ZipFile(temp, "w", compression=ZIP_DEFLATED) as result:
+            with ZipFile(temp, "w", compression=ZIP_DEFLATED, compresslevel=1) as result:
                 for info in original.infolist():
                     if not family(info.filename):
                         result.writestr(info, original.read(info))

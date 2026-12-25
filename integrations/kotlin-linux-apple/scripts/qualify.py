@@ -54,21 +54,20 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _quote_win_bat_arg(arg: str) -> str:
-    if not arg or any(ch in arg for ch in ' \t=;,!&|^()%<>'):
-        escaped = arg.replace('"', '\\"')
-        bs = len(escaped) - len(escaped.rstrip('\\'))
-        if bs:
-            escaped += '\\' * bs
+def _require_env(key: str) -> str:
+    val = (os.environ.get(key) or "").strip()
+    if not val:
+        sys.exit(f"qualify.py: {key} environment variable must be set and non-empty")
+    return val
+
+
+def _format_java_opt_native_home(kn_dir: Path) -> str:
+    kn_slash = str(kn_dir).replace(os.sep, "/")
+    prop = f"-Dkotlin.internal.native.test.nativeHome={kn_slash}"
+    if any(ch.isspace() for ch in prop):
+        escaped = prop.replace('"', '\\"')
         return f'"{escaped}"'
-    return arg
-
-
-def _run_bat_safe(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
-    if os.name == "nt" and cmd[0].lower().endswith((".bat", ".cmd")):
-        cmdline = " ".join(_quote_win_bat_arg(a) for a in cmd)
-        return subprocess.run(cmdline, **kwargs)
-    return subprocess.run(cmd, **kwargs)
+    return prop
 
 
 def run_tool(base: Path, args: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -93,21 +92,24 @@ def main() -> None:
     base = Path(__file__).resolve().parent.parent
     sys.path.insert(0, str(base / "scripts"))
     import macho as macho_mod
+    import native_tool as native_tool_mod
+    import sdk as sdk_mod
 
-    work = Path(os.environ["XTOOL_WORK"]).resolve()
-    target = os.environ["XTOOL_KONAN_TARGET"]
-    sdkroot = Path(os.environ["SDKROOT"]).resolve()
-    apple_tc = Path(os.environ["APPLE_TOOLCHAIN"]).resolve()
-    llvm_home = Path(os.environ["LLVM_HOME"]).resolve()
-    version = os.environ["KOTLIN_VERSION"]
+    work = Path(_require_env("XTOOL_WORK")).resolve()
+    try:
+        target = sdk_mod.resolve_single_target("qualify.py")
+        sdkroot = sdk_mod.resolve_sdk_for_target(target, [target])
+    except ValueError as exc:
+        sys.exit(str(exc))
+    apple_tc = Path(_require_env("APPLE_TOOLCHAIN")).resolve()
+    llvm_home = Path(_require_env("LLVM_HOME")).resolve()
+    version = _require_env("KOTLIN_VERSION")
     gradle_bin = os.environ.get("GRADLE_BIN", "gradle.bat" if os.name == "nt" else "gradle")
     is_win = os.name == "nt"
     ext = ".exe" if is_win else ""
 
-    raw_ios_min = os.environ.get("IOS_MIN")
-    ios_min = raw_ios_min.strip() if raw_ios_min and raw_ios_min.strip() else "17.0"
     try:
-        _, ios_min = macho_mod.parse_ios_min(ios_min)
+        ios_min = macho_mod.normalize_ios_min(os.environ.get("IOS_MIN"))
     except ValueError as exc:
         sys.exit(str(exc))
     os.environ["IOS_MIN"] = ios_min
@@ -178,7 +180,7 @@ def main() -> None:
         if is_win:
             # Windows run_konan.bat splits unquoted '=' and checks raw -J prefix; pass via JAVA_OPTS.
             existing_java_opts = cinterop_env.get("JAVA_OPTS", "").strip()
-            prop = f"-Dkotlin.internal.native.test.nativeHome={str(work / 'kn').replace(os.sep, '/')}"
+            prop = _format_java_opt_native_home(work / "kn")
             cinterop_env["JAVA_OPTS"] = f"{existing_java_opts} {prop}".strip()
         else:
             cinterop_extra.append(f"-J-Dkotlin.internal.native.test.nativeHome={work / 'kn'}")
@@ -222,7 +224,7 @@ def main() -> None:
         encoding="utf-8",
     )
     konanc = str(work / "kn/bin" / ("konanc.bat" if is_win else "konanc"))
-    _run_bat_safe(
+    native_tool_mod.run_bat_safe(
         [
             konanc,
             "-target", target,
