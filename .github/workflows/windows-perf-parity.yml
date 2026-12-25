@@ -35,9 +35,9 @@ env:
   MESA_WIN_VER: '26.3.1'
   MESA_WIN_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
   MESA_WIN_SHA256: 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
-  DARWINKIT_RELEASE_TAG: v1.1.12
-  DARWINKIT_APPIMAGE_NAME: darwinkit-1.1.12-x86_64.AppImage
-  DARWINKIT_APPIMAGE_SHA256: ccd5708ede1447d24ddec057c3856d44cceae430eac00763ccaeb1aca3b5e259
+  DARWINKIT_RELEASE_TAG: v1.1.13
+  DARWINKIT_APPIMAGE_NAME: darwinkit-1.1.13-x86_64.AppImage
+  DARWINKIT_APPIMAGE_SHA256: 099dd2fcdab7dc3271772c04dca74912e70ed75dbce8861bb8fe5d5bd21c05e5
   IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
   BENCH_SECS: ${{ inputs.duration_sec || '150' }}
 
@@ -237,7 +237,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/simrootfs-out
-          key: w4-simrootfs-1.1.12-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          key: w4-simrootfs-1.1.13-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
       - name: Assemble darwinkit-simrootfs on cache miss
         if: steps.rootfs-cache.outputs.cache-hit != 'true'
         run: |
@@ -250,7 +250,7 @@ jobs:
             "https://github.com/ios-linux/darwinkit/releases/download/${DARWINKIT_RELEASE_TAG}/${DARWINKIT_APPIMAGE_NAME}" \
             -o "$appimage"
           echo "${DARWINKIT_APPIMAGE_SHA256}  ${appimage}" | sha256sum -c -
-          VERSION="1.1.12-win" bash engine/build/release/simrootfs.sh \
+          VERSION="1.1.13-win" bash engine/build/release/simrootfs.sh \
             "${RUNNER_TEMP}/simrootfs-out" \
             "$appimage" \
             "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage"
@@ -260,15 +260,15 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/simrootfs-out
-          key: w4-simrootfs-1.1.12-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          key: w4-simrootfs-1.1.13-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
       - name: Verify staged simrootfs
         run: |
-          test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.1.12-win-x86_64.tar.zst"
+          test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.1.13-win-x86_64.tar.zst"
           ls -lh "${RUNNER_TEMP}/simrootfs-out"
       - uses: actions/upload-artifact@v4
         with:
           name: w5-simrootfs
-          path: ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.1.12-win-x86_64.tar.zst
+          path: ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.1.13-win-x86_64.tar.zst
           if-no-files-found: error
           retention-days: 3
           compression-level: 0
@@ -334,7 +334,7 @@ jobs:
           $wsl = 'C:\Program Files\WSL\wsl.exe'
           $rootfs = (Get-ChildItem -Recurse -File 'D:\dk-w5\simrootfs-out' -Filter 'darwinkit-simrootfs-*.tar.zst' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           if (-not $rootfs) {
-            throw "Cached darwinkit-simrootfs not found; run Wave W4 first to populate w4-simrootfs-1.1.12-v1 cache"
+            throw "Cached darwinkit-simrootfs not found; run Wave W4 first to populate w4-simrootfs-1.1.13-v1 cache"
           }
           & $x86sim sim-backend import $rootfs D:\dk\wsl-runtime
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
