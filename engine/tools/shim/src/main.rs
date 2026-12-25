@@ -1581,7 +1581,7 @@ mod tests {
             OsString::from(format!("@{}", rsp.display())),
         ];
         let tokens = collect_effective_tokens(&user_args);
-        let (_out, expanded, guard) = transform_ld_args(&tc_dest.join("bin"), &cfg, &user_args, &tokens, false);
+        let (out, expanded, guard) = transform_ld_args(&tc_dest.join("bin"), &cfg, &user_args, &tokens, false);
         let out_strs: Vec<String> = out.iter().map(|a| a.to_string_lossy().into_owned()).collect();
 
         // Hardcoded Xcode.app path in direct argv rewritten to staged toolchain
