@@ -16,7 +16,6 @@
 // 32-bit value (reply 0x28). bridgeTable() tells them apart once per process (from the MIG tables' argument counts and
 // reply sizes; a request the other table's routine does not take is refused by MIG's size check, MIG_BAD_ARGUMENTS).
 #include <mach/mach.h>
-#include <TargetConditionals.h>
 
 extern kern_return_t bootstrap_look_up(mach_port_t, const char*, mach_port_t*);
 // marked unavailable in the tvOS / watchOS SDKs' headers; libSystem has it
@@ -186,10 +185,15 @@ static NSDictionary* bridgeCall(NSDictionary* q) {
 	h->msgh_remote_port = port;
 	h->msgh_local_port = reply;
 	h->msgh_id = msgid;
-	// Note: combined MACH_SEND_TIMEOUT | MACH_RCV_TIMEOUT applies timeout_ms to EACH phase independently (worst-case
-	// 2 * timeout_ms). Default 25 s keeps worst-case 50 s safely below host 60 s openurl client deadlines.
-	const int timeout_ms = q[@"timeout"] ? [q[@"timeout"] intValue] * 1000 : 25000;
-	kr = br_mach_msg(h, MACH_SEND_MSG | MACH_SEND_TIMEOUT | MACH_RCV_MSG | MACH_RCV_TIMEOUT, (mach_msg_size_t)size, (mach_msg_size_t)cap, reply, timeout_ms, MACH_PORT_NULL);
+	// Split send (capped at 2 s) and receive (timeout_ms) so a full/wedged CoreSimulatorBridge port fails fast
+	// and worst-case latency is bounded by 2 s + timeout_ms rather than 2 * timeout_ms (issue #89).
+	int timeout_ms = q[@"timeout"] ? [q[@"timeout"] intValue] * 1000 : 25000;
+	if (timeout_ms < 1000) timeout_ms = 1000;
+	const int send_timeout_ms = timeout_ms < 2000 ? timeout_ms : 2000;
+	kr = br_mach_msg(h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, (mach_msg_size_t)size, 0, MACH_PORT_NULL, send_timeout_ms, MACH_PORT_NULL);
+	if (kr == MACH_MSG_SUCCESS) {
+		kr = br_mach_msg(h, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0, (mach_msg_size_t)cap, reply, timeout_ms, MACH_PORT_NULL);
+	}
 	if (kr != MACH_MSG_SUCCESS) {
 		free(m);
 		mach_port_deallocate(mach_task_self(), port);
@@ -216,6 +220,8 @@ static NSDictionary* bridgeCall(NSDictionary* q) {
 	if (!(rh->msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
 		if (rh->msgh_size < 0x24 || rh->msgh_size > cap) {
 			unsigned got_sz = rh->msgh_size;
+			br_mach_msg_destroy(rh);
+			mig_dealloc_reply_port(reply);
 			free(m);
 			return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"CoreSimulatorBridge short reply (%u bytes)", got_sz] };
 		}
@@ -229,6 +235,7 @@ static NSDictionary* bridgeCall(NSDictionary* q) {
 	if (rh->msgh_size < sizeof(*rh) + 4 || rh->msgh_size > cap) {
 		unsigned got_sz = rh->msgh_size;
 		br_mach_msg_destroy(rh);
+		mig_dealloc_reply_port(reply);
 		free(m);
 		return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"CoreSimulatorBridge invalid complex reply (%u bytes)", got_sz] };
 	}
@@ -237,6 +244,7 @@ static NSDictionary* bridgeCall(NSDictionary* q) {
 	size_t max_nd = (rh->msgh_size - ro) / sizeof(mach_msg_ool_descriptor_t);
 	if (nd > 64 || nd > max_nd) {
 		br_mach_msg_destroy(rh);
+		mig_dealloc_reply_port(reply);
 		free(m);
 		return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"CoreSimulatorBridge invalid descriptor count %u", nd] };
 	}
@@ -244,6 +252,7 @@ static NSDictionary* bridgeCall(NSDictionary* q) {
 		mach_msg_ool_descriptor_t* d = (mach_msg_ool_descriptor_t*)(p + ro + i * sizeof(*d));
 		if (d->type != MACH_MSG_OOL_DESCRIPTOR) {
 			br_mach_msg_destroy(rh);
+			mig_dealloc_reply_port(reply);
 			free(m);
 			return @{ @"ok": @NO, @"error": [NSString stringWithFormat:@"CoreSimulatorBridge unexpected descriptor type %u", d->type] };
 		}
@@ -335,6 +344,7 @@ static NSDictionary* bridgeListApps(void) {
 }
 
 static BOOL bridgeRunning(NSString* bid) {
+	if (![bid isKindOfClass:NSString.class] || !bid.length) return NO;
 	dlopen("/System/Library/PrivateFrameworks/RunningBoardServices.framework/RunningBoardServices", RTLD_NOW);
 	id pred = MSG(id, id, SEL, id)(NSClassFromString(@"RBSProcessPredicate"), sel_getUid("predicateMatchingBundleIdentifier:"), bid);
 	NSError* err = nil;
@@ -346,11 +356,14 @@ static BOOL bridgeRunning(NSString* bid) {
 // FrontBoard's terminate completion can wedge CoreSimulatorBridge's terminate handler (always on visionOS, and on iOS
 // when a foreground launch timed out into a FrontBoard-suspended state), leaving every subsequent Bridge call
 // unanswered. Terminate through RunningBoardServices directly (what CoreSimulatorBridge's FrontBoard call ends in).
-static NSDictionary* rbsTerminateApp(NSString* bid) {
-	if (!bridgeRunning(bid)) return @{ @"ok": @NO, @"error": @"found nothing to terminate",
+static NSDictionary* rbsNotFoundError(NSString* bid) {
+	return @{ @"ok": @NO, @"error": @"found nothing to terminate",
 		@"nserror": @{ @"error_domain": NSPOSIXErrorDomain, @"error_code": @3,
-			@"description": [NSString stringWithFormat:@"The request to terminate \"%@\" failed. found nothing to terminate", bid],
+			@"description": [NSString stringWithFormat:@"The request to terminate \"%@\" failed. found nothing to terminate", bid ?: @""],
 			@"userInfo": @{ @"NSLocalizedFailureReason": @"found nothing to terminate" } } };
+}
+static NSDictionary* rbsTerminateApp(NSString* bid) {
+	if (!bridgeRunning(bid)) return rbsNotFoundError(bid);
 	id pred = MSG(id, id, SEL, id)(NSClassFromString(@"RBSProcessPredicate"), sel_getUid("predicateMatchingBundleIdentifier:"), bid);
 	id ctx = MSG(id, id, SEL, id)(MSG(id, id, SEL)(NSClassFromString(@"RBSTerminateContext"), sel_getUid("alloc")),
 		sel_getUid("initWithExplanation:"), @"Termination requested by simulator host");
@@ -360,26 +373,21 @@ static NSDictionary* rbsTerminateApp(NSString* bid) {
 		sel_getUid("initWithPredicate:context:"), pred, ctx);
 	NSError* err = nil;
 	BOOL ok = req && MSG(BOOL, id, SEL, NSError* __autoreleasing*)(req, sel_getUid("execute:"), &err);
-	return ok ? @{ @"ok": @YES } : @{ @"ok": @NO, @"error": err.description ?: @"RBSTerminateRequest failed" };
+	if (ok) return @{ @"ok": @YES };
+	// If the process exited between bridgeRunning() and execute:, preserve simctl's POSIX ESRCH (exit 3) contract.
+	if (!bridgeRunning(bid)) return rbsNotFoundError(bid);
+	NSMutableDictionary* fail = [@{ @"ok": @NO, @"error": err.description ?: @"RBSTerminateRequest failed" } mutableCopy];
+	if (err) fail[@"nserror"] = jsonable(err);
+	return fail;
 }
 static NSDictionary* bridgeTerminate(NSString* bid) {
-#if TARGET_OS_VISION
+	// Always terminate via RunningBoardServices directly on every platform (matching bridgeLaunch):
+	// CoreSimulatorBridge's terminate_app can wedge inside FrontBoard's terminate completion handler on iOS too,
+	// leaving every subsequent Bridge call (such as ui content_size) unanswered (issue #89).
 	NSDictionary* v = rbsTerminateApp(bid);
 	if (![v[@"ok"] boolValue]) return v;
 	for (int i = 0; i < 750 && bridgeRunning(bid); i++) usleep(20000);
-	return v;
-#else
-	NSDictionary* r = bridgeCall(@{ @"routine": @"terminate_app", @"strings": @[ bid ?: @"" ], @"timeout": @15 });
-	if (bridgeError(r)) {
-		if (!bridgeRunning(bid)) return bridgeFail(r);
-		NSDictionary* v = rbsTerminateApp(bid);
-		if (![v[@"ok"] boolValue]) return bridgeFail(r);
-		for (int i = 0; i < 750 && bridgeRunning(bid); i++) usleep(20000);
-		return v;
-	}
-	for (int i = 0; i < 750 && bridgeRunning(bid); i++) usleep(20000);
 	return @{ @"ok": @YES };
-#endif
 }
 
 // simctl launch: launch_app with SimDevice's options (arguments, environment, stdout / stderr paths in the device,
@@ -412,8 +420,8 @@ static NSDictionary* bridgeLaunch(NSDictionary* q) {
 		rbsTerminateApp(bid);
 		for (int i = 0; i < 500 && bridgeRunning(bid); i++) usleep(20000);
 	}
-	// Cap launch_app at 18 s per phase (worst-case 36 s + 10 s terminate < simctl.rs's 50 s client timeout)
-	// so openurl always returns a structured error on stall instead of leaving the host hanging.
+	// Cap launch_app receive at 18 s (worst-case 2 s send + 18 s rcv + 10 s terminate = 30 s < simctl.rs's 50 s
+	// client timeout) so openurl always returns a structured error on stall instead of leaving the host hanging.
 	NSDictionary* r = bridgeCall(@{ @"routine": @"launch_app", @"strings": @[ bid ?: @"" ], @"object": o, @"timeout": @(waits ? 5 : 18) });
 	if (waits && ![r[@"ok"] boolValue]) return @{ @"ok": @YES, @"pid": @(-1), @"waiting": @YES };
 	if (bridgeError(r)) return bridgeFail(r);
@@ -433,21 +441,21 @@ static NSDictionary* bridgePush(NSString* bid, NSDictionary* payload) {
 // install / uninstall / open: the log lines core apps.rs (install / uninstall) and simtouch wait for
 static void bridgeInstall(NSString* path) {
 	NSString* bid = [[NSBundle bundleWithPath:path] bundleIdentifier];
-	// 55 s per phase (worst-case 110 s < apps.rs's 120 s install timeout).
+	// 55 s receive (worst-case 2 s send + 55 s rcv = 57 s < apps.rs's 120 s install timeout).
 	NSDictionary* r = bridgeCall(@{ @"routine": @"install_app", @"strings": @[ path ], @"object": @{}, @"timeout": @55 });
 	NSString* e = bridgeError(r);
 	fprintf(logf_, "install %s (%s): %s\n", path.UTF8String, bid.UTF8String ?: "?", e ? [@"failed " stringByAppendingString:e].UTF8String : "ok");
 	fflush(logf_);
 }
 static void bridgeUninstall(NSString* bid) {
-	// 25 s per phase (worst-case 50 s < apps.rs's 60 s uninstall timeout).
+	// 25 s receive (worst-case 2 s send + 25 s rcv = 27 s < apps.rs's 60 s uninstall timeout).
 	NSDictionary* r = bridgeCall(@{ @"routine": @"uninstall_app", @"strings": @[ bid ], @"object": @{}, @"timeout": @25 });
 	NSString* e = bridgeError(r);
 	fprintf(logf_, "uninstall %s: %s %s\n", bid.UTF8String, e ? "failed" : "ok", e.UTF8String ?: "");
 	fflush(logf_);
 }
 static void bridgeOpenURL(NSString* u) {
-	NSDictionary* r = bridgeCall(@{ @"routine": @"open_url", @"strings": @[ u ] });
+	NSDictionary* r = bridgeCall(@{ @"routine": @"open_url", @"strings": @[ u ], @"timeout": @15 });
 	NSString* e = bridgeError(r);
 	fprintf(logf_, "openurl %s: %s\n", u.UTF8String, e ? [@"error " stringByAppendingString:e].UTF8String : "ok");
 	fflush(logf_);

@@ -57,28 +57,58 @@ static id styleMode(void) {
 	return m;
 }
 
-static NSString* currentContentSize(void) {
-	// Sync com.apple.UIKit with cfprefsd so read-backs observe recent CoreSimulatorBridge writes immediately.
+static NSString* bridgeContentSize(void) {
+	NSDictionary* r = bridgeCall(@{ @"routine": @"get_content_size_category", @"timeout": @2 });
+	if (bridgeError(r)) return nil;
+	id obj = [r[@"objects"] firstObject];
+	if ([obj isKindOfClass:NSDictionary.class]) {
+		id num = obj[@"CurrentSizeCategory"];
+		if ([num isKindOfClass:NSNumber.class]) {
+			long idx = [num longValue];
+			NSArray* order = contentSizeOrder();
+			if (idx >= 1 && idx <= (long)order.count) return order[idx - 1];
+		}
+	}
+	return nil;
+}
+
+static NSString* currentContentSize(BOOL allowBridgeFallback) {
+	// Sync both com.apple.UIKit and com.apple.Accessibility with cfprefsd so read-backs observe recent
+	// CoreSimulatorBridge writes immediately (including accessibility-* -> large transitions, issue #89).
 	CFPreferencesSynchronize(CFSTR("com.apple.UIKit"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-	CFStringRef (*copy)(void) = dlsym(axLib(), "_AXSCopyPreferredContentSizeCategoryName");
-	NSString* v = copy ? CFBridgingRelease(copy()) : nil;
-	if (!v) return @"large"; // nothing set: the default size
+	CFPreferencesSynchronize(CFSTR("com.apple.Accessibility"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+	// Read directly from cfprefsd first to bypass any stale in-process cache in libAccessibility.dylib.
+	id pref = CFBridgingRelease(CFPreferencesCopyValue(
+		CFSTR("UIPreferredContentSizeCategoryName"),
+		CFSTR("com.apple.UIKit"),
+		kCFPreferencesCurrentUser,
+		kCFPreferencesAnyHost));
+	NSString* v = [pref isKindOfClass:NSString.class] ? pref : nil;
+	if (!v.length) {
+		CFStringRef (*copy)(void) = dlsym(axLib(), "_AXSCopyPreferredContentSizeCategoryName");
+		v = copy ? CFBridgingRelease(copy()) : nil;
+	}
+	if (!v.length) {
+		NSString* b = allowBridgeFallback ? bridgeContentSize() : nil;
+		return b ?: @"large"; // nothing set: the default size
+	}
 	for (NSString* k in contentSizes())
 		if ([contentSizes()[k] isEqual:v]) return k;
 	return v;
 }
 
 static BOOL axBool(const char* name) {
-	CFPreferencesSynchronize(CFSTR("com.apple.Accessibility"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
 	unsigned char (*f)(void) = dlsym(axLib(), name);
 	return f ? f() != 0 : NO;
 }
 
-static NSDictionary* uiState(void) {
+static NSDictionary* uiState(BOOL allowBridgeContentSize) {
 	id m = styleMode();
 	long mode = m ? MSG(long, id, SEL)(m, sel_getUid("modeValue")) : -1;
+	// currentContentSize() syncs both com.apple.UIKit and com.apple.Accessibility once for all fields below.
+	NSString* cs = currentContentSize(allowBridgeContentSize);
 	return @{ @"ok": @YES, @"appearance": mode == 2 ? @"dark" : mode == 1 ? @"light" : [NSString stringWithFormat:@"%ld", mode],
-		@"content_size": currentContentSize(), @"increase_contrast": axBool("_AXDarkenSystemColors") ? @"enabled" : @"disabled",
+		@"content_size": cs, @"increase_contrast": axBool("_AXDarkenSystemColors") ? @"enabled" : @"disabled",
 		@"reduce_transparency": axBool("_AXSEnhanceBackgroundContrastEnabled") ? @"enabled" : @"disabled",
 		@"reduce_motion": axBool("_AXSReduceMotionEnabled") ? @"enabled" : @"disabled" };
 }
@@ -86,11 +116,11 @@ static NSDictionary* uiState(void) {
 static NSDictionary* uiSettings(NSDictionary* q) {
 	NSString* what = q[@"what"];
 	NSString* v = q[@"value"];
-	if (![v isKindOfClass:NSString.class] || !v.length) return uiState();
+	if (![v isKindOfClass:NSString.class] || !v.length) return uiState([what isEqual:@"content_size"]);
 	// simctl ui's own three go to Apple's CoreSimulatorBridge (set_user_interface_style, set_content_size_category,
 	// set_increase_contrast_enabled: the dictionaries its get_ routines answer, CurrentStyle 1 light / 2 dark,
-	// CurrentSizeCategory 1..12 in simctl's order, CurrentMode 1 off / 2 on). Cap bridgeCall at 12 s per phase
-	// (worst-case 2 * 12 + 1.5 s = 25.5 s < devctl.rs's 30 s client timeout) so a stall returns cleanly.
+	// CurrentSizeCategory 1..12 in simctl's order, CurrentMode 1 off / 2 on). Cap bridgeCall receive at 12 s
+	// (worst-case 2 s send + 12 s rcv + 1.5 s = 15.5 s < devctl.rs's 30 s client timeout) so a stall returns cleanly.
 	long expectedMode = 0;
 	NSString* expectedContentSize = nil;
 	if ([what isEqual:@"appearance"]) {
@@ -103,7 +133,7 @@ static NSDictionary* uiSettings(NSDictionary* q) {
 		NSString* name = v;
 		NSArray* order = contentSizeOrder();
 		if ([v isEqual:@"increment"] || [v isEqual:@"decrement"]) {
-			NSUInteger i = [order indexOfObject:currentContentSize()];
+			NSUInteger i = [order indexOfObject:currentContentSize(YES)];
 			if (i == NSNotFound) i = 3;
 			i = [v isEqual:@"increment"] ? MIN(i + 1, order.count - 1) : (i ? i - 1 : 0);
 			name = order[i];
@@ -129,21 +159,58 @@ static NSDictionary* uiSettings(NSDictionary* q) {
 		set(on);
 	}
 	// CoreSimulatorBridge updates com.apple.UIKit / UIKitServices asynchronously through cfprefsd; pump the run loop
-	// briefly so read-backs observe the new value instead of returning the stale previous value (issue #84).
+	// briefly (with minimum pacing so wake_src_ events cannot busy-spin cfprefsd) so read-backs observe the new value
+	// instead of returning the stale previous value (issues #84, #89).
 	if (expectedContentSize) {
 		NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.5];
-		while (![currentContentSize() isEqual:expectedContentSize] && [end timeIntervalSinceNow] > 0)
+		while (![currentContentSize(NO) isEqual:expectedContentSize] && [end timeIntervalSinceNow] > 0) {
+			NSTimeInterval t0 = [NSDate timeIntervalSinceReferenceDate];
 			[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+			if ([NSDate timeIntervalSinceReferenceDate] - t0 < 0.02) usleep(30000);
+		}
+		if (![currentContentSize(NO) isEqual:expectedContentSize]) {
+			// CoreSimulatorBridge accepted set_content_size_category (kr == 0), but cfprefsd/libAccessibility
+			// read-back lagged. Flush directly so accessibility-* <-> large transitions converge deterministically.
+			NSString* cat = contentSizes()[expectedContentSize];
+			BOOL ext = [expectedContentSize hasPrefix:@"accessibility-"];
+			void (*setExt)(unsigned char) = dlsym(axLib(), "_AXSSetLargeTextUsesExtendedRange");
+			if (setExt) {
+				setExt(ext ? 1 : 0);
+			} else {
+				CFPreferencesSetValue(CFSTR("LargeTextUsesExtendedRange"), ext ? kCFBooleanTrue : kCFBooleanFalse,
+					CFSTR("com.apple.Accessibility"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+			}
+			void (*setCat)(CFStringRef) = dlsym(axLib(), "_AXSSetPreferredContentSizeCategoryName");
+			if (cat && setCat) {
+				setCat((__bridge CFStringRef)cat);
+			}
+			CFPreferencesSynchronize(CFSTR("com.apple.UIKit"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+			CFPreferencesSynchronize(CFSTR("com.apple.Accessibility"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+			if (cat && ![currentContentSize(NO) isEqual:expectedContentSize]) {
+				CFPreferencesSetValue(CFSTR("UIPreferredContentSizeCategoryName"), (__bridge CFStringRef)cat,
+					CFSTR("com.apple.UIKit"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+				CFPreferencesSetValue(CFSTR("LargeTextUsesExtendedRange"), ext ? kCFBooleanTrue : kCFBooleanFalse,
+					CFSTR("com.apple.Accessibility"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+				CFPreferencesSynchronize(CFSTR("com.apple.UIKit"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+				CFPreferencesSynchronize(CFSTR("com.apple.Accessibility"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+			}
+			notify_post("ApplePreferredContentSizeCategoryChangedNotification");
+			notify_post("com.apple.UIKit.preferredContentSizeCategoryName");
+			notify_post("com.apple.accessibility.cache.app.ax");
+		}
 	} else if (expectedMode) {
 		id m = styleMode();
 		if (m) {
 			NSDate* end = [NSDate dateWithTimeIntervalSinceNow:1.0];
-			while (MSG(long, id, SEL)(m, sel_getUid("modeValue")) != expectedMode && [end timeIntervalSinceNow] > 0)
+			while (MSG(long, id, SEL)(m, sel_getUid("modeValue")) != expectedMode && [end timeIntervalSinceNow] > 0) {
+				NSTimeInterval t0 = [NSDate timeIntervalSinceReferenceDate];
 				[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+				if ([NSDate timeIntervalSinceReferenceDate] - t0 < 0.02) usleep(30000);
+			}
 		}
 	}
 	// cfprefsd answers the read-back with the old value for a moment: report what was set
-	NSMutableDictionary* st = [uiState() mutableCopy];
+	NSMutableDictionary* st = [uiState(NO) mutableCopy];
 	if ([what isEqual:@"appearance"] || [what isEqual:@"content_size"]) return st;
 	st[what] = ([v isEqual:@"enabled"] || [v isEqual:@"on"] || [v isEqual:@"1"]) ? @"enabled" : @"disabled";
 	return st;

@@ -257,12 +257,35 @@ fn content_size_from(st: &[(String, String)]) -> &str {
     ui_field(st, "content_size")
 }
 
+/// True when an error indicates `CoreSimulatorBridge` likely wedged and a one-shot bridge restart may unblock retries.
+fn should_recover_bridge(msg: &str) -> bool {
+    msg.contains("CoreSimulatorBridge did not answer")
+        || msg.contains("no answer in ")
+        || msg.contains("CoreSimulatorBridge unexpected reply id")
+}
+
 /// Executes a live `ui` request against `openurl`, tolerating transient bridge/queue IPC errors and `cfprefsd`
-/// asynchronous read-back lag on `content_size` and `appearance` toggles (issue #84).
-fn ui_running_with<F, S>(what: Option<&str>, value: Option<&str>, mut call: F, mut sleep: S) -> Result<Vec<(String, String)>>
+/// asynchronous read-back lag on `content_size` and `appearance` toggles (issues #84, #89).
+#[cfg(test)]
+fn ui_running_with<F, S>(what: Option<&str>, value: Option<&str>, call: F, sleep: S) -> Result<Vec<(String, String)>>
 where
     F: FnMut(Value) -> Result<Value>,
     S: FnMut(Duration),
+{
+    ui_running_with_recovery(what, value, call, sleep, |_| false)
+}
+
+fn ui_running_with_recovery<F, S, R>(
+    what: Option<&str>,
+    value: Option<&str>,
+    mut call: F,
+    mut sleep: S,
+    mut recover_bridge: R,
+) -> Result<Vec<(String, String)>>
+where
+    F: FnMut(Value) -> Result<Value>,
+    S: FnMut(Duration),
+    R: FnMut(&str) -> bool,
 {
     validate_ui_value(what, value)?;
     let explicit_content_size = match (what, value) {
@@ -276,6 +299,7 @@ where
     let is_relative = matches!((what, value), (Some("content_size"), Some("increment" | "decrement")));
     let req = json!({"what": what.unwrap_or(""), "value": value.unwrap_or("")});
     let mut last_now = String::from("none");
+    let mut recovered_bridge = false;
 
     for attempt in 1..=UI_MAX_SET_ATTEMPTS {
         let r = match call(req.clone()) {
@@ -284,7 +308,12 @@ where
                 let msg = format!("{e:#}");
                 let retryable = if is_relative { is_pre_delivery_ui_error(&msg) } else { is_transient_ui_error(&msg) };
                 if retryable && attempt < UI_MAX_SET_ATTEMPTS {
-                    sleep(Duration::from_millis(UI_RETRY_BACKOFF_MS[attempt - 1]));
+                    if !is_relative && !recovered_bridge && should_recover_bridge(&msg) && recover_bridge(&msg) {
+                        recovered_bridge = true;
+                        sleep(Duration::from_millis(750));
+                    } else {
+                        sleep(Duration::from_millis(UI_RETRY_BACKOFF_MS[attempt - 1]));
+                    }
                     continue;
                 }
                 return Err(e);
@@ -476,9 +505,7 @@ impl Ctx<'_, '_> {
                 };
                 let cat = size_category(value).ok_or_else(|| fail(2, format!("x86sim ui content_size: one of {}, increment, decrement", SIZES.join(", "))))?;
                 self.edit_plist("com.apple.UIKit.plist", &[("UIPreferredContentSizeCategoryName", Some(cat.into()))])?;
-                if value.starts_with("accessibility-") {
-                    self.edit_plist(AX, &[("LargeTextUsesExtendedRange", int(1))])?;
-                }
+                self.edit_plist(AX, &[("LargeTextUsesExtendedRange", int(i64::from(value.starts_with("accessibility-"))))])?;
                 Ok(())
             }
             w => {
@@ -501,7 +528,22 @@ impl Ctx<'_, '_> {
             return Ok(());
         }
         let mut st = if self.running() {
-            ui_running_with(what, value, |kw| self.helper_once("ui", kw), std::thread::sleep)?
+            let dev_for_diag = crate::simctl::Dev::new(&self.dev);
+            ui_running_with_recovery(
+                what,
+                value,
+                |kw| self.helper_once("ui", kw),
+                std::thread::sleep,
+                |_| crate::simctl::restart_bridge(&dev_for_diag),
+            )
+            .map_err(|e| {
+                if crate::exit::code(&e) != 1 {
+                    return e;
+                }
+                let alive = crate::simctl::openurl_alive(&dev_for_diag);
+                let q = crate::openurl::queue_summary(&self.data()).unwrap_or_else(|| "empty".to_string());
+                anyhow::anyhow!("{e:#} [openurl_alive={alive}, queue={q}]")
+            })?
         } else {
             if let Some(v) = value {
                 self.ui_set_offline(what.unwrap_or(""), v)?;
@@ -676,7 +718,14 @@ impl Ctx<'_, '_> {
             let v = if matches!(p.as_str(), "fast" | "1x") { "enabled" } else { "disabled" };
             for w in ["reduce_transparency", "reduce_motion"] {
                 if self.running() {
-                    ui_running_with(Some(w), Some(v), |kw| self.helper_once("ui", kw), std::thread::sleep)?;
+                    let dev_for_recover = crate::simctl::Dev::new(&self.dev);
+                    ui_running_with_recovery(
+                        Some(w),
+                        Some(v),
+                        |kw| self.helper_once("ui", kw),
+                        std::thread::sleep,
+                        |_| crate::simctl::restart_bridge(&dev_for_recover),
+                    )?;
                 } else {
                     self.ui_set_offline(w, v)?;
                 }
@@ -1367,5 +1416,69 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(msg.contains("content_size is accessibility-extra-large, not large"), "{msg}");
         assert!(msg.contains("3 attempts"), "{msg}");
+    }
+
+    #[test]
+    fn ui_content_size_recovers_wedged_bridge_once_and_succeeds() {
+        let mut calls = 0usize;
+        let mut recoveries = 0usize;
+        let mut sleeps = Vec::new();
+        let st = ui_running_with_recovery(
+            Some("content_size"),
+            Some("large"),
+            |_| {
+                calls += 1;
+                if calls == 1 {
+                    anyhow::bail!("x86sim ui: CoreSimulatorBridge did not answer")
+                }
+                Ok(ui_ok("large"))
+            },
+            |d| sleeps.push(d),
+            |_| {
+                recoveries += 1;
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(content_size_from(&st), "large");
+        assert_eq!(calls, 2);
+        assert_eq!(recoveries, 1);
+        assert_eq!(sleeps, vec![Duration::from_millis(750)]);
+
+        // Recovery fires at most once even if bridge continues timing out across retries.
+        let mut calls2 = 0usize;
+        let mut recoveries2 = 0usize;
+        let _ = ui_running_with_recovery(
+            Some("content_size"),
+            Some("large"),
+            |_| {
+                calls2 += 1;
+                anyhow::bail!("x86sim ui: CoreSimulatorBridge did not answer")
+            },
+            |_| {},
+            |_| {
+                recoveries2 += 1;
+                true
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls2, UI_MAX_SET_ATTEMPTS);
+        assert_eq!(recoveries2, 1);
+    }
+
+    #[test]
+    fn offline_ui_clears_extended_range_when_restoring_large() {
+        let t = std::env::temp_dir().join(format!("x86sim-devctl-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir_all(t.join("data")).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io { out: &mut out, err: &mut err, stdin: &mut std::io::empty(), stop: &|| true };
+        assert_eq!(run(&t, "ui", &["content_size".into(), "accessibility-extra-large".into()], &mut io), 0);
+        let ax1 = plist::Value::from_file(t.join("data/Library/Preferences").join(AX)).unwrap().into_dictionary().unwrap();
+        assert_eq!(ax1.get("LargeTextUsesExtendedRange").and_then(|v| v.as_signed_integer()), Some(1));
+        assert_eq!(run(&t, "ui", &["content_size".into(), "large".into()], &mut io), 0);
+        let ax2 = plist::Value::from_file(t.join("data/Library/Preferences").join(AX)).unwrap().into_dictionary().unwrap();
+        assert_eq!(ax2.get("LargeTextUsesExtendedRange").and_then(|v| v.as_signed_integer()), Some(0));
+        let _ = std::fs::remove_dir_all(&t);
     }
 }
