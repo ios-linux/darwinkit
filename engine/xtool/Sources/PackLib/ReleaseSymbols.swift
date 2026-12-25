@@ -49,8 +49,8 @@ package enum ReleaseSymbols {
         defer { try? manager.removeItem(at: work) }
         let staged = work.appendingPathComponent(output.lastPathComponent)
         let res = try await Subprocess.run(
-            .path(.init(tool.path)),
-            arguments: [executable.standardizedFileURL.path, "-o", staged.standardizedFileURL.path],
+            .path(FilePath(tool.nativeFileSystemPath)),
+            arguments: [executable.standardizedFileURL.nativeFileSystemPath, "-o", staged.standardizedFileURL.nativeFileSystemPath],
             environment: HostToolEnvironment.child(),
             output: .currentStandardOutput,
             error: .currentStandardError

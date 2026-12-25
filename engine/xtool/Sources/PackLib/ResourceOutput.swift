@@ -15,28 +15,31 @@ package enum ResourceOutput {
     }
 
     private static func attributes(_ url: URL) throws -> DWORD {
-        let attrs = widePath(url.path).withUnsafeBufferPointer { GetFileAttributesW($0.baseAddress) }
+        let native = url.nativeFileSystemPath
+        let attrs = widePath(native).withUnsafeBufferPointer { GetFileAttributesW($0.baseAddress) }
         guard attrs != INVALID_FILE_ATTRIBUTES else {
-            throw StringError("Cannot inspect required output at \(url.path).")
+            throw StringError("Cannot inspect required output at \(native).")
         }
         return attrs
     }
 
     package static func requireFile(_ url: URL) throws {
+        let native = url.nativeFileSystemPath
         let attrs = try attributes(url)
         guard (attrs & DWORD(FILE_ATTRIBUTE_REPARSE_POINT)) == 0,
               (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) == 0 else {
-            throw StringError("Expected a nonempty regular file at \(url.path).")
+            throw StringError("Expected a nonempty regular file at \(native).")
         }
-        let fsAttrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let fsAttrs = try FileManager.default.attributesOfItem(atPath: native)
         let size = (fsAttrs[.size] as? NSNumber)?.int64Value ?? 0
         guard size > 0 else {
-            throw StringError("Expected a nonempty regular file at \(url.path).")
+            throw StringError("Expected a nonempty regular file at \(native).")
         }
     }
 
     package static func readRegularFile(_ url: URL) throws -> Data {
-        let handle = widePath(url.path).withUnsafeBufferPointer {
+        let native = url.nativeFileSystemPath
+        let handle = widePath(native).withUnsafeBufferPointer {
             CreateFileW(
                 $0.baseAddress,
                 DWORD(GENERIC_READ),
@@ -48,7 +51,7 @@ package enum ResourceOutput {
             )
         }
         guard handle != nil && handle != INVALID_HANDLE_VALUE else {
-            throw StringError("Cannot open required regular file at \(url.path).")
+            throw StringError("Cannot open required regular file at \(native).")
         }
         defer { _ = CloseHandle(handle) }
         var info = BY_HANDLE_FILE_INFORMATION()

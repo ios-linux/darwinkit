@@ -26,7 +26,7 @@ extension URL {
 extension FilePath {
     public init?(_ url: URL) {
         guard url.isFileURL else { return nil }
-        self.init(url.path)
+        self.init(url.nativeFileSystemPath)
     }
 }
 #endif

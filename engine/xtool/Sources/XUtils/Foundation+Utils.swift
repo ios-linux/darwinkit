@@ -66,6 +66,29 @@ extension FileManager {
     }
 }
 
+extension URL {
+    /// Returns the native OS filesystem path (`C:\...` on Windows via `withUnsafeFileSystemRepresentation`,
+    /// POSIX path on Linux/macOS), avoiding Foundation's `/C:/...` URI path on Windows.
+    public var nativeFileSystemPath: String {
+        #if os(Windows)
+        if let fsPath = withUnsafeFileSystemRepresentation({ $0.map { String(cString: $0) } }),
+           !fsPath.isEmpty {
+            return fsPath
+        }
+        let raw = path
+        if raw.count >= 3,
+           raw.first == "/",
+           raw[raw.index(after: raw.startIndex)].isLetter,
+           raw[raw.index(raw.startIndex, offsetBy: 2)] == ":" {
+            return String(raw.dropFirst()).replacingOccurrences(of: "/", with: "\\")
+        }
+        return raw
+        #else
+        return path
+        #endif
+    }
+}
+
 package func stderrPrint(_ message: String, terminator: String = "\n") {
     try? FileHandle.standardError.write(contentsOf: Data("\(message)\(terminator)".utf8))
 }
