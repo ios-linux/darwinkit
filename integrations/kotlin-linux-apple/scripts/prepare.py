@@ -17,7 +17,6 @@ _BASE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_BASE / "patch-compiler"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compile import fetch_maven  # noqa: E402
-import macho as macho_mod  # noqa: E402
 import sdk as sdk_mod  # noqa: E402
 
 
@@ -258,6 +257,8 @@ def _require_env(key: str) -> str:
 
 
 def main() -> None:
+    import macho as macho_mod
+
     base = _BASE
     work = Path(_require_env("XTOOL_WORK")).resolve()
     version = _require_env("KOTLIN_VERSION")
