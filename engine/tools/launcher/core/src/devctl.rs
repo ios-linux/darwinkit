@@ -297,10 +297,8 @@ where
                 for &delay_ms in &APPEARANCE_POLL_DELAYS_MS {
                     sleep(Duration::from_millis(delay_ms));
                     if let Ok(pr) = call(json!({"what": "appearance", "value": ""})) {
-                        let pst = parse_ui_state(&pr);
-                        let polled = ui_field(&pst, "appearance");
-                        st = pst;
-                        if polled == target_mode {
+                        st = parse_ui_state(&pr);
+                        if ui_field(&st, "appearance") == target_mode {
                             break;
                         }
                     }

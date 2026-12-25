@@ -414,7 +414,7 @@ pub fn parse_dump(b: &[u8]) -> Option<Frame> {
 
 #[cfg(test)]
 mod tests {
-    use super::Frame;
+    use super::*;
 
     /// The header as the module doc and simfb.c lay it out
     #[test]

@@ -90,14 +90,20 @@ impl BrokerAccessGate {
     }
 
     fn dec_gpu(&self) {
-        let _ = self.state.fetch_update(
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-            |v| {
-                let gpu = v & BROKER_GPU_MASK;
-                Some((v & !BROKER_GPU_MASK) | gpu.saturating_sub(1))
-            },
-        );
+        let mut cur = self.state.load(std::sync::atomic::Ordering::Acquire);
+        loop {
+            let gpu = cur & BROKER_GPU_MASK;
+            let next = (cur & !BROKER_GPU_MASK) | gpu.saturating_sub(1);
+            match self.state.compare_exchange_weak(
+                cur,
+                next,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     fn has_gpu(&self) -> bool {
@@ -822,7 +828,7 @@ impl State {
                 texture: t.clone(),
                 pitch,
                 alpha_state: std::sync::atomic::AtomicU64::new(0),
-                in_flight_gpu_ops: std::sync::atomic::AtomicU32::new(0),
+                access: BrokerAccessGate::new(),
                 _index: self.idx.remove(&id),
             });
             SURFACES.lock().unwrap().insert(key, Arc::downgrade(&plane));
