@@ -15,7 +15,7 @@ SUBMISSION_PATTERNS = (
     re.compile(rf"\b({UUID_RE})\b", re.IGNORECASE),
 )
 STATUS_RE = re.compile(
-    r"(?:notarization\s+)?status[:=\s]+(Accepted|Invalid|Rejected|In Progress)\b",
+    r'(?:notarization\s+)?status[:=\s]+"?(Accepted|Invalid|Rejected|In Progress)"?\b',
     re.IGNORECASE,
 )
 

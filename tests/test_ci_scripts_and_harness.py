@@ -294,12 +294,12 @@ class TestNotaryLogTbdAndAppZipHelpers(unittest.TestCase):
         self.assertEqual(sub_id, real_sub)
         self.assertEqual(status, "Invalid")
 
-        # Multi-poll log transitioning In Progress -> Accepted picks the LAST status
+        # Multi-poll log transitioning In Progress -> quoted "Accepted" picks the LAST status
         good_log = (
             f"issuer={issuer}\n"
             f"created submission ID: {real_sub}\n"
             "status: In Progress\n"
-            "status: Accepted\n"
+            'status: "Accepted"\n'
         )
         sub_id, status = notary_log.parse_notary_log(good_log, issuer_id=issuer)
         self.assertEqual(sub_id, real_sub)

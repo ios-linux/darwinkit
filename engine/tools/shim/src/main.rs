@@ -165,7 +165,7 @@ fn find_arg_value(args: &[OsString], flag: &str) -> Option<OsString> {
     None
 }
 
-fn read_rsp_text(path: &str) -> Option<String> {
+fn read_rsp_text(path: &Path) -> Option<String> {
     let bytes = fs::read(path).ok()?;
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let u16s: Vec<u16> = bytes[2..]
@@ -499,11 +499,22 @@ fn join_rel(base: &Path, rel: &str) -> PathBuf {
     p
 }
 
-fn format_path_for_ld(p: &Path) -> String {
-    if cfg!(windows) {
-        p.to_string_lossy().replace('\\', "/")
+fn strip_win_verbatim_prefix(s: &str) -> String {
+    if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+        format!("//{unc}")
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        rest.to_string()
     } else {
-        p.to_string_lossy().into_owned()
+        s.to_string()
+    }
+}
+
+fn format_path_for_ld(p: &Path) -> String {
+    let raw = p.to_string_lossy();
+    if cfg!(windows) {
+        strip_win_verbatim_prefix(&raw).replace('\\', "/")
+    } else {
+        raw.into_owned()
     }
 }
 
@@ -560,11 +571,13 @@ fn sdkroot_matches_platform(sdkroot: Option<&Path>, plat_name: &str) -> bool {
 }
 
 fn strip_suffix_ignore_ascii_case<'a>(s: &'a str, suffix: &str) -> Option<&'a str> {
-    if s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
-        Some(&s[..s.len() - suffix.len()])
-    } else {
-        None
+    if s.len() >= suffix.len() {
+        let split = s.len() - suffix.len();
+        if s.is_char_boundary(split) && s[split..].eq_ignore_ascii_case(suffix) {
+            return Some(&s[..split]);
+        }
     }
+    None
 }
 
 fn sdk_version_sort_key(p: &Path) -> (Vec<u32>, String) {
@@ -575,8 +588,10 @@ fn sdk_version_sort_key(p: &Path) -> (Vec<u32>, String) {
     let low = name.to_ascii_lowercase();
     let nums = if let Some(stem) = strip_suffix_ignore_ascii_case(&low, ".sdk") {
         let ver_start = stem
-            .rfind(|c: char| !c.is_ascii_digit() && c != '.')
-            .map(|idx| idx + 1)
+            .char_indices()
+            .rev()
+            .find(|&(_, c)| !c.is_ascii_digit() && c != '.')
+            .map(|(idx, c)| idx + c.len_utf8())
             .unwrap_or(0);
         let ver_str = &stem[ver_start..];
         if ver_str.chars().any(|c| c.is_ascii_digit()) {
@@ -927,12 +942,13 @@ fn rewrite_arg_slice_recursive(
 
 fn normalize_dir_key(p: &Path) -> String {
     let canon = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let s = canon.to_string_lossy().replace('\\', "/");
-    if cfg!(windows) {
-        s.to_ascii_lowercase()
+    let raw = canon.to_string_lossy();
+    let s = if cfg!(windows) {
+        strip_win_verbatim_prefix(&raw).replace('\\', "/").to_ascii_lowercase()
     } else {
-        s
-    }
+        raw.replace('\\', "/")
+    };
+    s
 }
 
 fn collect_existing_lib_dirs(tokens: &[String]) -> HashSet<String> {
@@ -1565,7 +1581,7 @@ mod tests {
             OsString::from(format!("@{}", rsp.display())),
         ];
         let tokens = collect_effective_tokens(&user_args);
-        let (out, expanded, guard) = transform_ld_args(&tc_dest.join("bin"), &cfg, &user_args, &tokens, false);
+        let (_out, expanded, guard) = transform_ld_args(&tc_dest.join("bin"), &cfg, &user_args, &tokens, false);
         let out_strs: Vec<String> = out.iter().map(|a| a.to_string_lossy().into_owned()).collect();
 
         // Hardcoded Xcode.app path in direct argv rewritten to staged toolchain
@@ -1656,7 +1672,7 @@ mod tests {
             OsString::from(format!("@{}", outer_rsp.display())),
         ];
         let tokens = collect_effective_tokens(&user_args);
-        let (out, expanded, guard) = transform_ld_args(&tc_dest.join("bin"), &cfg, &user_args, &tokens, false);
+        let (_out, expanded, guard) = transform_ld_args(&tc_dest.join("bin"), &cfg, &user_args, &tokens, false);
 
         assert!(expanded.contains(&win_obj.to_string()));
         assert!(expanded.contains(&format!("-L{}", format_path_for_ld(&tc_dest.join("lib/swift/iphonesimulator")))));

@@ -234,7 +234,6 @@ runs:
           $submitArgs += $submitPath
 
           $logFile = Join-Path $workDir 'notary-submit.log'
-          $errFile = $logFile + '.err'
           $psi = [System.Diagnostics.ProcessStartInfo]::new($rc.Source)
           $psi.UseShellExecute = $false
           $psi.RedirectStandardOutput = $true

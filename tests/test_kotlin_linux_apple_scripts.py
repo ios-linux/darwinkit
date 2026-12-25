@@ -463,7 +463,7 @@ class LdWrapperTests(unittest.TestCase):
                 self.assertIn(f"-L{sim_sdk / 'usr' / 'lib' / 'swift'}", out)
                 # Only outer.rsp was relocated; inner.rsp was absolutized inside it
                 self.assertEqual(len(tmps), 1)
-                self.assertIn(f"@{inner.resolve()}", tmps[0].read_text(encoding="utf-8"))
+                self.assertIn(f"@{inner.resolve()}", ld_wrapper._tokenize_rsp(tmps[0].read_text(encoding="utf-8")))
             finally:
                 for tf in tmps:
                     tf.unlink(missing_ok=True)

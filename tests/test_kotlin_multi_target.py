@@ -497,16 +497,20 @@ class TestPrepareAndNativeToolMultiTarget(unittest.TestCase):
             sim_sdk = _make_fake_sdk(base / "iPhoneSimulator27.2.sdk", "iphonesimulator27.2")
             tc = _make_fake_toolchain(base / "apple-tc")
             work = base / "work-missing-jar"
+            prep_env = {
+                k: v for k, v in os.environ.items()
+                if not k.startswith(("XTOOL_", "IPHONE", "SDKROOT", "LLVM_HOME", "APPLE_TOOLCHAIN", "KOTLIN_", "IOS_MIN"))
+            }
+            prep_env.update({
+                "XTOOL_WORK": str(work),
+                "KOTLIN_VERSION": "2.4.21",
+                "XTOOL_KONAN_TARGET": "ios_simulator_arm64",
+                "SDKROOT": str(sim_sdk),
+                "APPLE_TOOLCHAIN": str(tc),
+            })
             fail_res = subprocess.run(
                 [sys.executable, str(KLA_ROOT / "scripts/prepare.py")],
-                env={
-                    "XTOOL_WORK": str(work),
-                    "KOTLIN_VERSION": "2.4.21",
-                    "XTOOL_KONAN_TARGET": "ios_simulator_arm64",
-                    "SDKROOT": str(sim_sdk),
-                    "APPLE_TOOLCHAIN": str(tc),
-                    "PATH": os.environ.get("PATH", ""),
-                },
+                env=prep_env,
                 capture_output=True,
                 text=True,
             )

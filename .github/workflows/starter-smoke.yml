@@ -332,20 +332,21 @@ jobs:
             fi
           done
 
-          # 11. Verify pluginManagement repo order preservation + implicit gradlePluginPortal fallback + exclusiveContent
+          # 11. Verify pluginManagement repo order preservation + default plugin portal fallback + exclusiveContent
           cat > "$work/repo-order.init.gradle" <<'GROOVY'
           gradle.settingsEvaluated { s ->
               println("PLUGIN_REPOS=" + s.pluginManagement.repositories.collect { it.name }.join(','))
           }
           GROOVY
-          # 11a. No user pluginManagement repos -> gradlePluginPortal() restored automatically after overlay
+          # 11a. No user pluginManagement repos -> xtoolDefaultPluginPortal stays available (including for settings plugins {})
           GRADLE_USER_HOME="$work/gradle-home" XTOOL_WORK="$work" KOTLIN_VERSION="2.4.20" \
             "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
               --init-script "$kla/scripts/repos.init.gradle" \
               --init-script "$work/repo-order.init.gradle" :printProp 2>&1 | tee "$work/repo-default.out"
-          grep -qE '^PLUGIN_REPOS=xtoolPatchedNativeUtils,Gradle Central Plugin Repository$' "$work/repo-default.out"
+          grep -qE '^PLUGIN_REPOS=xtoolPatchedNativeUtils,xtoolDefaultPluginPortal$' "$work/repo-default.out"
 
-          # 11b. Consumer declares google() before gradlePluginPortal() + overlay JARs present -> consumer order preserved & exclusiveContent valid
+          # 11b. Consumer declares google() before gradlePluginPortal() + overlay JARs present + project repositories {}
+          #      -> default portal auto-removed, consumer order preserved & exclusiveContent valid in both settings & project repos
           mkdir -p "$work/maven/org/jetbrains/kotlin/kotlin-native-utils/2.4.20" \
                    "$work/maven/org/jetbrains/kotlin/kotlin-compiler-embeddable/2.4.20"
           : > "$work/maven/org/jetbrains/kotlin/kotlin-native-utils/2.4.20/kotlin-native-utils-2.4.20.jar"
@@ -361,6 +362,7 @@ jobs:
           rootProject.name = "issue63-probe"
           include(":sub")
           KTS
+          printf '\nrepositories { mavenCentral() }\n' >> "$work/proj/build.gradle.kts"
           GRADLE_USER_HOME="$work/gradle-home" XTOOL_WORK="$work" KOTLIN_VERSION="2.4.20" \
             "$gradle_bin" -p "$work/proj" --no-daemon --no-configuration-cache --no-build-cache --console=plain \
               --init-script "$kla/scripts/repos.init.gradle" \

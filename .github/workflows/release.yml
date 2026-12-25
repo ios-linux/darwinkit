@@ -368,12 +368,12 @@ jobs:
       contents: write
       actions: read
     steps:
-      - name: Sparse-checkout release pin contract (actions/setup-toolchain/action.yml)
+      - name: Sparse-checkout release pin contract (actions/setup-toolchain)
         uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a
         with:
           persist-credentials: false
           sparse-checkout: |
-            actions/setup-toolchain/action.yml
+            actions/setup-toolchain
 
       - name: Check reused build run & evaluate verified fast-path draft promotion
         id: prep
@@ -403,14 +403,19 @@ jobs:
               | grep -qx true || { echo "::error::run $BUILD_RUN is not a release run of $GITHUB_REPOSITORY main"; exit 1; }
           fi
 
+          origin_run="${BUILD_RUN:-$GITHUB_RUN_ID}"
           fast_promote=false
           sha_app=""
           sha_win=""
           sha_sim=""
-          if [[ "$BUILD_RESULT" == "skipped" ]]; then
-            rel_json=$(gh release view "$T" -R "$GITHUB_REPOSITORY" --json isDraft,assets 2>/dev/null || true)
-            if [[ -n "$rel_json" ]] && jq -e --arg a "$appimage" --arg w "$winzip" --arg s "$simrootfs" '
+          # Only fast-promote when publishing an existing draft whose recorded build_run matches
+          # inputs.build_run AND all 3 release assets + SHA256SUMS are already attached with non-zero size.
+          if [[ "$BUILD_RESULT" == "skipped" && "$WANT_PUBLISH" == "true" ]]; then
+            rel_json=$(gh release view "$T" -R "$GITHUB_REPOSITORY" --json isDraft,body,assets 2>/dev/null || true)
+            if [[ -n "$rel_json" ]] && jq -e \
+              --arg a "$appimage" --arg w "$winzip" --arg s "$simrootfs" --arg marker "<!-- build_run:${BUILD_RUN} -->" '
               .isDraft == true
+              and ((.body // "") | contains($marker))
               and ([.assets[] | select(.name == $a and .size > 0)] | length == 1)
               and ([.assets[] | select(.name == $w and .size > 0)] | length == 1)
               and ([.assets[] | select(.name == $s and .size > 0)] | length == 1)
@@ -423,7 +428,7 @@ jobs:
                 sha_sim=$(awk -v f="$simrootfs" '$2 == f {print $1; exit}' dist/SHA256SUMS)
                 if [[ "$sha_app" =~ ^[0-9a-f]{64}$ && "$sha_win" =~ ^[0-9a-f]{64}$ && "$sha_sim" =~ ^[0-9a-f]{64}$ ]]; then
                   fast_promote=true
-                  echo "Verified existing draft release $T has all 3 non-zero assets + SHA256SUMS; using fast-path promotion."
+                  echo "Verified existing draft release $T (build_run=$BUILD_RUN) has all 3 non-zero assets + SHA256SUMS; using fast-path promotion."
                 fi
               fi
             fi
@@ -436,6 +441,7 @@ jobs:
             echo "APPIMAGE=$appimage"
             echo "WINZIP=$winzip"
             echo "SIMROOTFS=$simrootfs"
+            echo "ORIGIN_RUN_ID=$origin_run"
             echo "FAST_PROMOTE=$fast_promote"
             if [[ "$fast_promote" == "true" ]]; then
               echo "SHA_APP=$sha_app"
@@ -554,6 +560,8 @@ jobs:
             echo "- **Windows End-User Installer (Zero UAC):** \`irm https://raw.githubusercontent.com/ios-linux/darwinkit/main/scripts/install.ps1 | iex\`"
             echo
             echo "Nothing from Apple is included: each user's own Xcode / simulator runtime is downloaded or staged separately."
+            echo
+            echo "<!-- build_run:${ORIGIN_RUN_ID} -->"
           } > "$RUNNER_TEMP/notes.md"
           if [[ "$FAST_PROMOTE" == "true" ]]; then
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file "$RUNNER_TEMP/notes.md"

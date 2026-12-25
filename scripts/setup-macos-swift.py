@@ -319,8 +319,8 @@ def extract_toolchain_tar_streaming(archive_path: str, staged: str) -> None:
             tar.extract(member, staged, filter="tar")
             names.add(rel)
 
-    # Restore deferred read-only directory permissions bottom-up after all child files are written.
-    for dpath, orig_mode in reversed(dir_modes):
+    # Restore deferred read-only directory permissions bottom-up (deepest first, regardless of tar order).
+    for dpath, orig_mode in sorted(dir_modes, key=lambda item: (item[0].count(os.sep), len(item[0])), reverse=True):
         if os.path.isdir(dpath) and not os.path.islink(dpath):
             os.chmod(dpath, orig_mode)
 

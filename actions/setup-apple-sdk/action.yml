@@ -639,7 +639,7 @@ runs:
             if (-not $MACOSX_SDKROOT -and -not $IPHONEOS_SDKROOT -and -not $IPHONESIMULATOR_SDKROOT) {
               function Get-SdkVerKey([string]$Name) {
                 if ($Name -match '([0-9]+(?:\.[0-9]+)*)\.sdk$') {
-                  $parts = $Matches[1].Split('.') | ForEach-Object { [int]$_ }
+                  $parts = @($Matches[1].Split('.') | ForEach-Object { [int]$_ })
                   while ($parts.Count -lt 4) { $parts += 0 }
                   return [version]::new($parts[0], $parts[1], $parts[2], $parts[3])
                 }
@@ -738,11 +738,25 @@ runs:
         $clangExe = if ($clangCmd) { $clangCmd.Source } else { 'C:\Program Files\LLVM\bin\clang.exe' }
 
         # Create clean clang/lld linker wrappers matching Linux so caller RUSTFLAGS overrides never drop
-        # the Darwin target triple, sysroot, or -fuse-ld=lld.
-        $arm64Linker = Join-Path $wrapBin 'apple-clang-aarch64-darwin.cmd'
-        $x64Linker = Join-Path $wrapBin 'apple-clang-x86_64-darwin.cmd'
-        Set-Content -Encoding ASCII -Path $arm64Linker -Value "@echo off`r`n`"$clangExe`" --target=arm64-apple-macos$($env:MACOS_MIN) -isysroot `"$macSysFwd`" -fuse-ld=lld %*`r`n"
-        Set-Content -Encoding ASCII -Path $x64Linker -Value "@echo off`r`n`"$clangExe`" --target=x86_64-apple-macos$($env:MACOS_MIN) -isysroot `"$macSysFwd`" -fuse-ld=lld %*`r`n"
+        # the Darwin target triple, sysroot, or -fuse-ld=lld. Prefer native PE64 darwinkit-shim.exe when on PATH
+        # (avoids cmd.exe special-character parsing) with .cmd fallback when shim is absent.
+        $shimCmd = Get-Command 'darwinkit-shim.exe' -ErrorAction SilentlyContinue
+        if (-not $shimCmd) { $shimCmd = Get-Command 'darwinkit-shim' -ErrorAction SilentlyContinue }
+        if ($shimCmd) {
+          $arm64Linker = Join-Path $wrapBin 'apple-clang-aarch64-darwin.exe'
+          $x64Linker = Join-Path $wrapBin 'apple-clang-x86_64-darwin.exe'
+          & $shimCmd.Source --write $arm64Linker --mode passthrough --target $clangExe `
+            --arg "--target=arm64-apple-macos$($env:MACOS_MIN)" --arg '-isysroot' --arg $macSysFwd --arg '-fuse-ld=lld'
+          if ($LASTEXITCODE -ne 0) { throw "Failed to write $arm64Linker via darwinkit-shim" }
+          & $shimCmd.Source --write $x64Linker --mode passthrough --target $clangExe `
+            --arg "--target=x86_64-apple-macos$($env:MACOS_MIN)" --arg '-isysroot' --arg $macSysFwd --arg '-fuse-ld=lld'
+          if ($LASTEXITCODE -ne 0) { throw "Failed to write $x64Linker via darwinkit-shim" }
+        } else {
+          $arm64Linker = Join-Path $wrapBin 'apple-clang-aarch64-darwin.cmd'
+          $x64Linker = Join-Path $wrapBin 'apple-clang-x86_64-darwin.cmd'
+          Set-Content -Encoding ASCII -Path $arm64Linker -Value "@echo off`r`n`"$clangExe`" --target=arm64-apple-macos$($env:MACOS_MIN) -isysroot `"$macSysFwd`" -fuse-ld=lld %*`r`n"
+          Set-Content -Encoding ASCII -Path $x64Linker -Value "@echo off`r`n`"$clangExe`" --target=x86_64-apple-macos$($env:MACOS_MIN) -isysroot `"$macSysFwd`" -fuse-ld=lld %*`r`n"
+        }
         Add-Content -Path $env:GITHUB_PATH -Value $wrapBin
 
         function Write-CmakeTc([string]$File, [string]$SysName, [string]$Arch, [string]$Target, [string]$Sysroot) {

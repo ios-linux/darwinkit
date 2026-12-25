@@ -16,7 +16,7 @@ if (!xtoolWorkDir) {
 def overlayNativeUtilsJar = new File(xtoolWorkDir, "maven/org/jetbrains/kotlin/kotlin-native-utils/${kotlinVersion}/kotlin-native-utils-${kotlinVersion}.jar")
 def overlayCompilerJar = new File(xtoolWorkDir, "maven/org/jetbrains/kotlin/kotlin-compiler-embeddable/${kotlinVersion}/kotlin-compiler-embeddable-${kotlinVersion}.jar")
 def overlayReady = overlayNativeUtilsJar.isFile() && overlayCompilerJar.isFile()
-def injectedRepoNames = ['xtoolPatchedNativeUtils', 'mavenCentralGoogleMirror'] as Set
+def injectedRepoNames = ['xtoolPatchedNativeUtils', 'mavenCentralGoogleMirror', 'xtoolDefaultPluginPortal'] as Set
 
 def addOverlay = { repos ->
     def repo = repos.maven {
@@ -70,11 +70,23 @@ def hasGradlePropInFile = { File f, String key ->
 }
 beforeSettings { s ->
     // addOverlay runs second so the overlay stays ahead of the mirror.
-    // Do NOT inject gradlePluginPortal() here ahead of consumer repositories; instead, restore
-    // Gradle's implicit gradlePluginPortal() default inside settingsEvaluated only if settings
-    // declared no plugin repositories of its own.
+    // Because adding xtoolPatchedNativeUtils makes pluginManagement.repositories non-empty and
+    // suppresses Gradle's implicit gradlePluginPortal() default (even for settings-level plugins {}
+    // blocks that resolve before settingsEvaluated), register a default plugin portal fallback here
+    // and drop it automatically the moment settings.gradle(.kts) declares its first repository.
     addCentralMirror(s.pluginManagement.repositories)
     addOverlay(s.pluginManagement.repositories)
+    def defaultPortal = s.pluginManagement.repositories.maven {
+        name = 'xtoolDefaultPluginPortal'
+        url = 'https://plugins.gradle.org/m2'
+    }
+    s.pluginManagement.repositories.whenObjectAdded { repo ->
+        if (defaultPortal != null && repo !== defaultPortal && !(repo.name in injectedRepoNames)) {
+            def stale = defaultPortal
+            defaultPortal = null
+            s.pluginManagement.repositories.remove(stale)
+        }
+    }
     addCentralMirror(s.buildscript.repositories)
     addOverlay(s.buildscript.repositories)
     addCentralMirror(s.dependencyResolutionManagement.repositories)
@@ -82,10 +94,6 @@ beforeSettings { s ->
 }
 def useProjectRepos = false
 gradle.settingsEvaluated { s ->
-    def hasUserPluginRepo = s.pluginManagement.repositories.any { !(it.name in injectedRepoNames) }
-    if (!hasUserPluginRepo) {
-        s.pluginManagement.repositories.gradlePluginPortal()
-    }
     useProjectRepos = s.dependencyResolutionManagement.repositoriesMode.get().name() == 'PREFER_PROJECT'
 }
 gradle.beforeProject { p ->

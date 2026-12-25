@@ -83,8 +83,8 @@ else
 fi
 
 shot_rc=0
-if ! timeout 30 x86sim --phone "$DEV_NAME" screenshot "$OUT_DIR/app-launch.png"; then
-  shot_rc=$?
+timeout 30 x86sim --phone "$DEV_NAME" screenshot "$OUT_DIR/app-launch.png" || shot_rc=$?
+if ((shot_rc != 0)); then
   echo "warning: x86sim screenshot failed (exit $shot_rc)" >&2
 fi
 timeout 30 x86sim --phone "$DEV_NAME" logs "$BUNDLE_ID" --lines 2000 > "$OUT_DIR/os_log.txt" 2>&1 || true

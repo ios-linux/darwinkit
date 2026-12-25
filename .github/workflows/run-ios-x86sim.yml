@@ -232,8 +232,8 @@ jobs:
 
           # Always collect screenshot, logs, ps, and crash reports even if launch/post_launch failed.
           shot_rc=0
-          if ! timeout 30 x86sim --phone ci-device screenshot "$ev/app-launch.png"; then
-            shot_rc=$?
+          timeout 30 x86sim --phone ci-device screenshot "$ev/app-launch.png" || shot_rc=$?
+          if ((shot_rc != 0)); then
             echo "::warning::x86sim screenshot failed (exit $shot_rc)"
           fi
           timeout 30 x86sim --phone ci-device logs "$BUNDLE_ID" --lines 2000 > "$ev/os_log.txt" 2>&1 || true
