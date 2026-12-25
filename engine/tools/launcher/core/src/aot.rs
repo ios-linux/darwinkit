@@ -336,12 +336,7 @@ impl Paths {
 }
 
 pub fn write_json<T: Serialize>(p: &Path, v: &T) -> Result<()> {
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
-    std::fs::rename(&tmp, p)?;
+    crate::devlife::atomic_write(p, &serde_json::to_vec_pretty(v)?)?;
     Ok(())
 }
 
@@ -1839,6 +1834,8 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
     let mut codegen_checked = false;
     let mut cancelled = false;
     let mut finished: HashSet<String> = HashSet::new();
+    let mut manifest_dirty = false;
+    let mut last_manifest_flush = std::time::Instant::now();
     loop {
         let mut alive = 0;
         for (ch, pp, i) in children.iter_mut() {
@@ -1934,7 +1931,12 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
                                     error: None,
                                 },
                             );
-                            write_json(&p.manifest(), &man)?; // resumable: every finished chunk is recorded
+                            manifest_dirty = true;
+                            if last_manifest_flush.elapsed() >= std::time::Duration::from_secs(3) {
+                                write_json(&p.manifest(), &man)?;
+                                manifest_dirty = false;
+                                last_manifest_flush = std::time::Instant::now();
+                            }
                         } else {
                             let why = v["why"].as_str().map(String::from).unwrap_or_else(|| format!("{state}, {blocks} blocks, nothing saved"));
                             prog.message = format!("chunk {name} failed: {why}");
@@ -1968,6 +1970,9 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
     }
     if cancelled {
         stop_builders(&mut children);
+    }
+    if manifest_dirty {
+        let _ = write_json(&p.manifest(), &man);
     }
     if prefix_lock.is_some() {
         shutdown_test_prefix(cfg);

@@ -66,10 +66,7 @@ fn load(p: &Path) -> State {
 }
 
 fn save(p: &Path, st: &State) {
-    let tmp = p.with_extension(format!("json.{}", std::process::id()));
-    if std::fs::write(&tmp, serde_json::to_vec(st).unwrap_or_default()).is_ok() {
-        let _ = std::fs::rename(&tmp, p);
-    }
+    let _ = crate::devlife::atomic_write(p, &serde_json::to_vec(st).unwrap_or_default());
 }
 
 /// The shell's reader sockets on screen (by their .fg marker), the remembered one first
@@ -137,20 +134,30 @@ fn verdict(st: &State, t: f64) -> Liveness {
 /// older than PROBE_EVERY, else answers from the shared state.
 pub fn check(inst: &Instance, boot: f64) -> Liveness {
     let p = path(inst);
+    let lock_path = p.with_extension("lock");
     let of_boot = |st: State| if (st.boot - boot).abs() > 1.0 { State { boot, ..Default::default() } } else { st };
-    let mut st = of_boot(load(&p));
     let t = now();
-    if t - st.last_probe >= PROBE_EVERY {
-        // claimed first: callers in parallel (the pool's take loop, phones_list) don't all wait on a stuck shell
-        st.last_probe = t;
-        save(&p, &st);
-        let r = probe(inst, st.sock.as_ref());
-        // counted into the state as it is now (another caller may have counted meanwhile)
-        st = of_boot(load(&p));
+    let need_probe = {
+        let _guard = crate::devlife::flock_exclusive(&lock_path).ok();
+        let mut st = of_boot(load(&p));
+        if t - st.last_probe >= PROBE_EVERY {
+            // claimed under lock first: callers in parallel don't all wait on a stuck shell
+            st.last_probe = t;
+            save(&p, &st);
+            Some(st.sock)
+        } else {
+            return verdict(&st, now());
+        }
+    };
+    if let Some(known) = need_probe {
+        let r = probe(inst, known.as_ref());
+        let _guard = crate::devlife::flock_exclusive(&lock_path).ok();
+        let mut st = of_boot(load(&p));
         record(&mut st, r, t);
         save(&p, &st);
+        return verdict(&st, now());
     }
-    verdict(&st, now())
+    verdict(&of_boot(load(&p)), now())
 }
 
 /// Does an error read as a phone that did not answer in time (a snapshot, tap, launch or wait that timed out)?

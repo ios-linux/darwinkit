@@ -1,7 +1,79 @@
 //! A device's life, for the tools that act on a whole device folder (erase, clone, saved, simenv, simctl): is it
 //! running, is anything booting or stopping it, the lifecycle lock, and what a copy of a device needs.
+use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically writes `bytes` to `path` via a unique same-directory temp file (`O_CREAT|O_EXCL`) + `rename(2)`,
+/// preventing cross-thread/cross-process truncation races on shared JSON/plist/marker files.
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(d) = path.parent() {
+        if !d.as_os_str().is_empty() {
+            std::fs::create_dir_all(d)?;
+        }
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_else(|| "file".into());
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let pid = std::process::id();
+    for _ in 0..32 {
+        let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.tmp.{pid}.{seq}"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(bytes) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                drop(f);
+                if let Err(e) = std::fs::rename(&tmp, path) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e);
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("could not allocate unique temp file for {}", path.display())))
+}
+
+/// Acquires an exclusive advisory `flock(2)` on `lock_path`, retrying on `EINTR`.
+pub(crate) fn flock_exclusive(lock_path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(d) = lock_path.parent() {
+        if !d.as_os_str().is_empty() {
+            std::fs::create_dir_all(d)?;
+        }
+    }
+    let f = std::fs::OpenOptions::new().create(true).append(true).open(lock_path)?;
+    loop {
+        // SAFETY: valid open file descriptor; LOCK_EX is advisory blocking lock.
+        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(f);
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() != Some(libc::EINTR) {
+            return Err(err);
+        }
+    }
+}
+
+/// Atomically records `.home-reached` for `dev` with the active `launchd_sim` PID hint (when known) so
+/// `devlife::launchd_pid` hits its O(1) fast path without scanning all of `/proc`.
+pub(crate) fn write_home_marker(dev: &Path, launchd_pid: Option<u32>) {
+    let m = crate::instance::home_marker(dev);
+    if let Some(pid) = launchd_pid {
+        if crate::boot::proc::pidfile(&m) != Some(pid) {
+            let _ = atomic_write(&m, format!("{pid}\n").as_bytes());
+        }
+    } else if !m.exists() {
+        let _ = atomic_write(&m, b"");
+    }
+}
 
 /// The path with symlinks resolved as far as it exists, the rest kept (lexically normalized)
 pub fn realpath(p: &Path) -> PathBuf {
@@ -191,10 +263,20 @@ pub fn data_procs(dev: &Path) -> usize {
 }
 
 /// Runs `cmd` with stdin closed and its output captured, for up to `limit`. Err: it did not start; Ok(None): still
-/// running at the limit, killed (by its pid).
+/// running at the limit, process group killed (`SIGKILL`) so grandchildren release pipes and drain threads join cleanly.
 pub fn run_within(cmd: &mut std::process::Command, limit: std::time::Duration) -> std::io::Result<Option<std::process::Output>> {
+    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
-    let mut c = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // SAFETY: setpgid(0, 0) is async-signal-safe and isolates the child subtree in its own process group.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setpgid(0, 0);
+            Ok(())
+        });
+    }
+    let mut c = cmd.spawn()?;
+    let pid = c.id() as libc::pid_t;
     let (o, e) = (crate::cancel::drain(c.stdout.take()), crate::cancel::drain(c.stderr.take()));
     let t0 = std::time::Instant::now();
     loop {
@@ -202,8 +284,16 @@ pub fn run_within(cmd: &mut std::process::Command, limit: std::time::Duration) -
             return Ok(Some(std::process::Output { status, stdout: o.join().unwrap_or_default(), stderr: e.join().unwrap_or_default() }));
         }
         if t0.elapsed() >= limit {
+            if pid > 0 {
+                // SAFETY: pid > 0 is our own child's process group leader (set via setpgid(0, 0)).
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
             let _ = c.kill();
             let _ = c.wait();
+            let _ = o.join();
+            let _ = e.join();
             return Ok(None);
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -248,5 +338,66 @@ mod tests {
         assert!(d.join("data/var/run").is_dir() && d.join("data/tmp").is_dir());
         assert!(!d.join(".lifecycle.lock").exists() && d.join("name").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn resolve_launchd_uses_hint_without_scanning() {
+        let mut scanned = false;
+        let hit = resolve_launchd(
+            Some(4242),
+            |p| *p == 4242,
+            || {
+                scanned = true;
+                std::iter::empty::<u32>()
+            },
+        );
+        assert_eq!(hit, Some(4242));
+        assert!(!scanned, "valid .home-reached PID hint must skip /proc scan");
+
+        let miss = resolve_launchd(
+            Some(1111),
+            |p| *p == 9999,
+            || {
+                scanned = true;
+                [2222u32, 9999].into_iter()
+            },
+        );
+        assert_eq!(miss, Some(9999));
+        assert!(scanned);
+    }
+
+    #[test]
+    fn atomic_write_concurrent_safety() {
+        let d = std::env::temp_dir().join(format!("x86sim-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let p = d.join("state.json");
+        let handles: Vec<_> = (0..6)
+            .map(|tid| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for i in 0..40 {
+                        let body = format!(r#"{{"tid":{tid},"i":{i}}}"#);
+                        atomic_write(&p, body.as_bytes()).unwrap();
+                        let got = std::fs::read_to_string(&p).unwrap();
+                        let v: serde_json::Value = serde_json::from_str(&got).expect("valid json on every concurrent read");
+                        assert!(v["tid"].is_u64() && v["i"].is_u64());
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn run_within_kills_grandchild_and_joins_on_timeout() {
+        let mut cmd = std::process::Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30 & wait"]);
+        let t0 = std::time::Instant::now();
+        let res = run_within(&mut cmd, std::time::Duration::from_millis(120)).unwrap();
+        assert!(res.is_none(), "expected timeout");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(3), "grandchild must be killed so drain threads join immediately");
     }
 }

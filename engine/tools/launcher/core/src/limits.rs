@@ -676,17 +676,14 @@ pub fn set_config(changes: &BTreeMap<String, String>) -> Result<PathBuf> {
         anyhow::ensure!(valid_value(v), "{k}={v:?} is not a size, number or percentage");
     }
     let p = config_path();
+    let _guard = crate::devlife::flock_exclusive(&p.with_extension("env.lock")).with_context(|| p.display().to_string())?;
     let old = std::fs::read_to_string(&p).unwrap_or_default();
     let mut lines: Vec<String> = old.lines().filter(|l| !changes.contains_key(l.split('=').next().unwrap_or("").trim())).map(String::from).collect();
     if lines.is_empty() {
         lines.push("# x86Sim host-wide resource limits (docs/LIMITS.md); x86sim.env and the environment override them".into());
     }
     lines.extend(changes.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}={v}")));
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let tmp = p.with_extension("env.tmp");
-    std::fs::write(&tmp, lines.join("\n") + "\n").and_then(|_| std::fs::rename(&tmp, &p)).with_context(|| p.display().to_string())?;
+    crate::devlife::atomic_write(&p, (lines.join("\n") + "\n").as_bytes()).with_context(|| p.display().to_string())?;
     Ok(p)
 }
 
@@ -708,17 +705,23 @@ pub fn save_config(changes: &BTreeMap<String, Option<String>>) -> Result<()> {
 /// A device's own caps in its launcher.json (field -> value, "" = the host-wide default), changed by `changes`
 /// first; all of them, in DEVICE_KEYS order
 pub fn device_settings(device: &Path, changes: &BTreeMap<String, String>) -> Result<Vec<(String, String)>> {
-    let mut s = launcher_json(device);
     for (k, v) in changes {
         anyhow::ensure!(DEVICE_KEYS.iter().any(|f| f.0 == k), "{k} is not a device limit ({})", DEVICE_KEYS.map(|f| f.0).join(", "));
         anyhow::ensure!(valid_value(v), "{k}={v:?} is not a size, number or percentage");
+    }
+    let _guard = if !changes.is_empty() {
+        anyhow::ensure!(device.is_dir(), "no device {}", device.display());
+        Some(crate::devlife::flock_exclusive(&device.join("launcher.json.lock")).with_context(|| device.display().to_string())?)
+    } else {
+        None
+    };
+    let mut s = launcher_json(device);
+    for (k, v) in changes {
         s.insert(k.clone(), Value::String(v.clone()));
     }
     if !changes.is_empty() {
-        anyhow::ensure!(device.is_dir(), "no device {}", device.display());
         let p = device.join("launcher.json");
-        let tmp = device.join("launcher.json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&s)?).and_then(|_| std::fs::rename(&tmp, &p)).with_context(|| p.display().to_string())?;
+        crate::devlife::atomic_write(&p, serde_json::to_string_pretty(&s)?.as_bytes()).with_context(|| p.display().to_string())?;
     }
     Ok(DEVICE_KEYS.iter().map(|(f, _)| (f.to_string(), s.get(*f).map(value_text).unwrap_or_default())).collect())
 }

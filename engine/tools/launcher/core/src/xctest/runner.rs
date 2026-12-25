@@ -1273,7 +1273,7 @@ impl<'c> Runner<'c> {
                 res.launch = Some(l);
                 let d = self.d.clone();
                 let b2 = b.clone();
-                alive = Box::new(move || crate::simctl::pidof(&d, &b2, 0.0).map(|p| p.is_some()).map_err(|e| anyhow!(NoAnswer(format!("{e:#}")))));
+                alive = Box::new(move || crate::simctl::pidof(&d, &b2, 0.5).map(|p| p.is_some()).map_err(|e| anyhow!(NoAnswer(format!("{e:#}")))));
                 bid = Some(b);
                 std::thread::sleep(Duration::from_secs(1));
             }

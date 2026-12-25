@@ -276,7 +276,7 @@ fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f
         let pid = announce(&l, sc::launch(dev, &l)?);
         // SAFETY: the app holds its own slave now
         unsafe { libc::close(s) };
-        follow(pid, secs, || relay_pty(m));
+        follow(dev, pid, secs, || relay_pty(m));
         return Ok(());
     }
     let mut files = vec![];
@@ -299,7 +299,7 @@ fn launch(dev: &Dev, mut l: sc::Launch, console: bool, pty: bool, secs: Option<f
     }
     let pid = announce(&l, sc::launch(dev, &l)?);
     if console {
-        follow(pid, secs, || copy_new(&mut files));
+        follow(dev, pid, secs, || copy_new(&mut files));
     }
     Ok(())
 }
@@ -314,14 +314,14 @@ fn announce(l: &sc::Launch, pid: i64) -> i64 {
 
 /// Runs `step` (it copies what came; false: the stream ended) until Ctrl-C, `secs` (0: no limit) or the app's exit
 /// (checked every 2 s; then 0.5 s more for the rest)
-fn follow(pid: i64, secs: Option<f64>, mut step: impl FnMut() -> bool) {
+fn follow(dev: &Dev, pid: i64, secs: Option<f64>, mut step: impl FnMut() -> bool) {
     catch(&[libc::SIGINT]);
     let mut until = secs.filter(|s| *s != 0.0).map(|s| Instant::now() + Duration::from_secs_f64(s.max(0.0)));
     let mut checked = Instant::now();
     while !stopped() && until.is_none_or(|u| Instant::now() < u) && step() {
         if pid > 0 && checked.elapsed() > Duration::from_secs(2) {
             checked = Instant::now();
-            if !sc::app_running(pid) {
+            if !sc::app_running_in(dev, pid) {
                 until = Some(until.map_or(Instant::now(), |u| u.min(Instant::now())) + Duration::from_millis(500));
             }
         }

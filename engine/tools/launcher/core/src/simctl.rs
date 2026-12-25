@@ -77,6 +77,57 @@ pub fn rand_hex(n: usize) -> String {
     crate::share::random_token()[..n].to_string()
 }
 
+/// Errors guaranteed to happen before openurl delivered a request to CoreSimulatorBridge (safe to retry even for
+/// non-idempotent commands).
+pub(crate) fn is_pre_delivery_openurl_error(msg: &str) -> bool {
+    msg.contains("openurl queue remained busy") || msg.contains("no CoreSimulatorBridge")
+}
+
+/// Transient openurl / CoreSimulatorBridge IPC errors safe to retry for idempotent reads and explicit sets.
+pub(crate) fn is_transient_openurl_error(msg: &str) -> bool {
+    if msg.contains("MIG error -303") || msg.contains("MIG error -304") {
+        return false;
+    }
+    is_pre_delivery_openurl_error(msg)
+        || msg.contains("no answer in ")
+        || msg.contains("CoreSimulatorBridge did not answer")
+        || msg.contains("CoreSimulatorBridge failed")
+        || msg.contains("CoreSimulatorBridge: MIG error")
+        || msg.contains("mach_msg 0x")
+}
+
+/// One request to the device's host/openurl with bounded retry on pre-delivery queue/lookup contention (always)
+/// and transient bridge timeouts (only when `idempotent == true`).
+pub(crate) fn request_retry(dev: &Dev, cmd: &str, kw: Value, timeout: u64, idempotent: bool) -> Result<Value> {
+    let mut last_err = None;
+    for attempt in 1..=3usize {
+        match request(dev, cmd, kw.clone(), timeout) {
+            Ok(v) => {
+                if !ok(&v) {
+                    let err_s = v["error"].as_str().unwrap_or("");
+                    let retryable = if idempotent { is_transient_openurl_error(err_s) } else { is_pre_delivery_openurl_error(err_s) };
+                    if retryable && attempt < 3 {
+                        std::thread::sleep(Duration::from_millis(250 * attempt as u64));
+                        continue;
+                    }
+                }
+                return Ok(v);
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                let retryable = if idempotent { is_transient_openurl_error(&msg) } else { is_pre_delivery_openurl_error(&msg) };
+                if retryable && attempt < 3 {
+                    std::thread::sleep(Duration::from_millis(250 * attempt as u64));
+                    last_err = Some(e);
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("x86sim {cmd}: request failed")))
+}
+
 /// One request to the device's host/openurl and its answer (a JSON object, ok or not)
 pub fn request(dev: &Dev, cmd: &str, kw: Value, timeout: u64) -> Result<Value> {
     let data = dev.data();
@@ -112,7 +163,7 @@ pub fn check_bridge(r: Value, verb: &str, bid: Option<&str>) -> Result<Value> {
 
 /// The installed app's record (Path, CFBundleExecutable, DataContainer, GroupContainers ...)
 pub fn app_info(dev: &Dev, bid: &str) -> Result<Value> {
-    let r = check(request(dev, "container", json!({"bundle": bid}), 60)?, "get_app_container")?;
+    let r = check(request_retry(dev, "container", json!({"bundle": bid}), 60, true)?, "get_app_container")?;
     r.get("app").cloned().with_context(|| format!("x86sim get_app_container: no app in the answer: {r}"))
 }
 
@@ -130,37 +181,77 @@ pub fn simctl_child_env(env: &mut Map<String, Value>) {
     }
 }
 
-/// Is a process with this pid in Darling's pid namespace alive
-pub fn app_running(pid: i64) -> bool {
-    proc_pids().any(|d| nspid(d).is_some_and(|p| p as i64 == pid))
+fn pid_is_zombie(host_pid: u32) -> bool {
+    let Ok(st) = std::fs::read_to_string(format!("/proc/{host_pid}/stat")) else { return true };
+    st.rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .is_none_or(|state| matches!(state, "Z" | "X"))
 }
 
-/// Darwin pid of the running app, from /proc, or None. The app's process passes through other command lines, all one
-/// pid: "xpcproxy_sim UIKitApplication:<bid>[..]", "arm64host <app path>", then the app's own: each counts. An empty
-/// scan is tried twice more 0.25 s apart (an exec in progress); `wait`: keep looking that long.
-pub fn pidof(dev: &Dev, bid: &str, wait: f64) -> Result<Option<u32>> {
-    let app = app_info(dev, bid)?;
+/// All live (non-zombie) host PIDs in `dev`'s `launchd_sim` subtree; `None` if `dev` is not running.
+fn dev_subtree_pids(dev: &Dev) -> Option<Vec<u32>> {
+    let inst = crate::instance::load(&dev.dir);
+    let procs = crate::appstate::scan();
+    let pids = crate::appstate::phone_pids(&inst, &procs);
+    if pids.is_empty() {
+        return None;
+    }
+    Some(pids.into_iter().filter(|p| procs.get(p).is_some_and(|r| !matches!(r.state, 'Z' | 'X'))).collect())
+}
+
+/// Is a process with this pid in Darling's pid namespace alive (skipping zombies)
+pub fn app_running(pid: i64) -> bool {
+    proc_pids().any(|d| !pid_is_zombie(d) && nspid(d).is_some_and(|p| p as i64 == pid))
+}
+
+/// Is a process with Darwin `pid` alive inside `dev`'s specific simulator container (avoids cross-simulator
+/// Darling PID namespace collisions when multiple simulators run concurrently).
+pub fn app_running_in(dev: &Dev, pid: i64) -> bool {
+    let Some(pids) = dev_subtree_pids(dev) else { return false };
+    pids.into_iter().any(|d| nspid(d).is_some_and(|p| p as i64 == pid))
+}
+
+/// Resolves `(CFBundleExecutable, Path)` from disk `Info.plist` first (zero `openurl` IPC), falling back to
+/// `app_info` only on a miss (e.g., non-standard runtime layouts).
+fn app_exe_and_path(dev: &Dev, bid: &str) -> Result<(String, String)> {
+    let canon = crate::devlife::realpath(&dev.dir);
+    let inst = crate::instance::load(&canon);
+    let disk = crate::appstate::installed_on_disk_in(&canon, &inst.runtime_root, Some(bid));
+    let app = match disk.get(bid) {
+        Some(v) => v.clone(),
+        None => app_info(dev, bid)?,
+    };
     let exe = format!("/{}", app["CFBundleExecutable"].as_str().unwrap_or(""));
     let path = linux_path(app["Path"].as_str().unwrap_or(""));
+    Ok((exe, path))
+}
+
+/// Darwin pid of the running app on `dev`, scoped to `dev`'s `launchd_sim` subtree (never returning a colliding PID
+/// from a sibling simulator and skipping zombies). When `wait > 0.0`, retries across exec transitions; when
+/// `wait == 0.0`, executes a single fast non-blocking scan with zero forced sleep.
+pub fn pidof(dev: &Dev, bid: &str, wait: f64) -> Result<Option<u32>> {
+    let (exe, path) = app_exe_and_path(dev, bid)?;
     let label = format!(":{bid}[");
     let is_app = |a: &[String]| {
         let app_at = |i: usize| a.get(i).is_some_and(|x| x.ends_with(&exe) && x.contains(&path));
         app_at(0) || (a[0].ends_with("/arm64host") && app_at(1)) || (a.iter().take(2).any(|x| x.ends_with("xpcproxy_sim")) && a.iter().skip(1).take(2).any(|x| x.contains(&label)))
     };
     let end = Instant::now() + Duration::from_secs_f64(wait.max(0.0));
-    for tries in 1.. {
-        for d in proc_pids() {
+    let min_tries = if wait > 0.0 { 3usize } else { 1usize };
+    for tries in 1usize.. {
+        let candidates = dev_subtree_pids(dev).unwrap_or_default();
+        for d in candidates {
             let Ok(f) = std::fs::File::open(format!("/proc/{d}/cmdline")) else { continue };
             let mut b = vec![];
             let _ = f.take(8192).read_to_end(&mut b);
             let argv: Vec<String> = b.splitn(4, |c| *c == 0).take(3).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
-            if is_app(&argv) {
+            if !argv.is_empty() && is_app(&argv) {
                 if let Some(p) = nspid(d) {
                     return Ok(Some(p));
                 }
             }
         }
-        if tries >= 3 && Instant::now() >= end {
+        if tries >= min_tries && Instant::now() >= end {
             break;
         }
         std::thread::sleep(Duration::from_millis(if tries < 3 { 250 } else { 500 }));
@@ -196,7 +287,7 @@ pub fn launch(dev: &Dev, l: &Launch) -> Result<i64> {
     if l.terminate {
         kw["terminate"] = json!(true);
     }
-    let r = check_bridge(request(dev, "launch", kw, 50)?, "launch", Some(&l.bundle))?;
+    let r = check_bridge(request_retry(dev, "launch", kw, 50, false)?, "launch", Some(&l.bundle))?;
     let mut pid = r["pid"].as_f64().map(|p| p as i64).unwrap_or(-1);
     if r["waiting"].as_bool() == Some(true) {
         pid = pidof(dev, &l.bundle, 20.0)?.map_or(-1, |p| p as i64);
@@ -211,7 +302,7 @@ pub fn launch(dev: &Dev, l: &Launch) -> Result<i64> {
 
 /// Stops a running app (simctl terminate)
 pub fn terminate(dev: &Dev, bid: &str) -> Result<()> {
-    check_bridge(request(dev, "terminate", json!({"bundle": bid}), 60)?, "terminate", Some(bid)).map(|_| ())
+    check_bridge(request_retry(dev, "terminate", json!({"bundle": bid}), 60, false)?, "terminate", Some(bid)).map(|_| ())
 }
 
 /// get_app_container's lines: app, data, groups (id <tab> path each) or one group's
@@ -239,7 +330,7 @@ pub struct Apps {
 
 /// Installed apps (simctl listapps): bundle id -> its record
 pub fn listapps(dev: &Dev) -> Result<Map<String, Value>> {
-    let r = check(request(dev, "listapps", json!({}), 60)?, "listapps")?;
+    let r = check(request_retry(dev, "listapps", json!({}), 60, true)?, "listapps")?;
     r["apps"].as_object().cloned().with_context(|| format!("x86sim listapps: no apps in the answer: {r}"))
 }
 
@@ -256,7 +347,7 @@ pub fn push(dev: &Dev, bid: Option<&str>, payload: &Value) -> Result<String> {
     if !payload["aps"].is_object() {
         return Err(fail(2, "x86sim push: the payload has no \"aps\" dictionary"));
     }
-    check_bridge(request(dev, "push", json!({"bundle": bid, "payload": payload}), 60)?, "push", None)?;
+    check_bridge(request_retry(dev, "push", json!({"bundle": bid, "payload": payload}), 60, false)?, "push", None)?;
     Ok(format!("Notification sent to '{bid}'"))
 }
 
@@ -279,7 +370,7 @@ pub const LOCATION_USAGE: &str =
 
 /// The built-in scenarios: (name as simctl location list shows it, id)
 pub fn location_scenarios(dev: &Dev) -> Result<Vec<(String, String)>> {
-    let r = check(request(dev, "location", json!({"list": true}), 60)?, "location")?;
+    let r = check(request_retry(dev, "location", json!({"list": true}), 60, true)?, "location")?;
     let name = |d: &Value, k: &str| d[k].as_str().filter(|s| !s.is_empty()).map(String::from);
     Ok(r["scenarios"].as_array().into_iter().flatten().map(|d| (name(d, "localizedName").or_else(|| name(d, "name")).unwrap_or_default(), name(d, "name").unwrap_or_default())).collect())
 }
@@ -301,7 +392,7 @@ pub fn location(dev: &Dev, l: &Location) -> Result<()> {
             kw
         }
     };
-    check(request(dev, "location", kw, 60)?, "location").map(|_| ())
+    check(request_retry(dev, "location", kw, 60, true)?, "location").map(|_| ())
 }
 
 /// A number argument: "x86sim: <what>: not a number: <v>"

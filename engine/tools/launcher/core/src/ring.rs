@@ -307,13 +307,27 @@ impl Ring {
         None
     }
 
-    /// Blocks until seq differs from `seq`, the ring is recreated, or `timeout` passes.
+    /// Blocks until seq differs from `seq`, a previously mapped ring is recreated/removed, or `timeout` passes.
     pub fn wait(&mut self, seq: u64, timeout: Duration) -> u64 {
         let end = Instant::now() + timeout;
+        let had_ring = self.mm.is_some();
         loop {
             let cur = self.seq();
-            if cur != seq || self.mm.is_none() {
+            if cur != seq {
                 return cur;
+            }
+            if self.mm.is_none() {
+                // If a previously mapped ring disappeared, return immediately so callers detect generation reset.
+                // If the device is off or booting (seq == 0 and no ring yet), sleep cleanly instead of busy-spinning at 100% CPU.
+                if had_ring || seq != 0 {
+                    return cur;
+                }
+                let left = end.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return cur;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(50)));
+                continue;
             }
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -342,44 +356,19 @@ impl Ring {
         matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EAGAIN | libc::EINTR | libc::ETIMEDOUT))
     }
 
-    /// The launcher's home test on the newest frame published after `after_unix_s`: not the boot logo (~98% dark)
-    /// and either colourful wallpaper (mean saturation > 25) or enough bright pixels (icons/dock, > 5%).
-    /// `tvos`: the tvOS home is a dim, grey shelf (almost no saturation or bright pixels), told from the black boot
-    /// screen with its white logo by its share of dark pixels alone.
+    /// The launcher's home test on the newest frame published after `after_unix_s`, unified with
+    /// `framecheck::stats_slice` + `framecheck::is_home_stats` so `Monitor::poll`, `bootwatch`, and `wait home`
+    /// never disagree (avoiding false-positive HSV saturation hits on dark-tinted boot frames) and avoiding a full
+    /// BGRA Vec allocation via `latest_with`.
     pub fn home_frame(&mut self, after_unix_s: f64, tvos: bool) -> bool {
-        let Some(f) = self.latest() else { return false };
-        if f.w == 0 || f.h == 0 || (f.stride as usize) < (f.w as usize).saturating_mul(4) || f.bgra.len() < (f.stride as usize).saturating_mul(f.h as usize) {
-            return false;
-        }
-        if (f.t_ns as f64) / 1e9 < after_unix_s {
-            return false;
-        }
-        let (gw, gh) = (118usize, 256usize);
-        let (mut dark, mut bright, mut sat_sum) = (0usize, 0usize, 0f64);
-        for gy in 0..gh {
-            let y = gy * f.h as usize / gh;
-            for gx in 0..gw {
-                let x = gx * f.w as usize / gw;
-                let o = y * f.stride as usize + x * 4;
-                let (b, g, r) = (f.bgra[o] as f64, f.bgra[o + 1] as f64, f.bgra[o + 2] as f64);
-                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-                if luma < 30.0 {
-                    dark += 1;
-                }
-                if luma > 200.0 {
-                    bright += 1;
-                }
-                let mx = r.max(g).max(b);
-                let mn = r.min(g).min(b);
-                sat_sum += if mx > 0.0 { (mx - mn) / mx * 255.0 } else { 0.0 };
+        self.latest_with(|f, bgra| {
+            if (f.t_ns as f64) / 1e9 < after_unix_s {
+                return false;
             }
-        }
-        let n = (gw * gh) as f64;
-        let dark_f = dark as f64 / n;
-        if tvos {
-            return dark_f < 0.9;
-        }
-        dark_f < 0.98 && (sat_sum / n > 25.0 || bright as f64 / n > 0.05)
+            crate::framecheck::stats_slice(f.w, f.h, f.stride, f.seq, bgra)
+                .is_some_and(|st| crate::framecheck::is_home_stats(&st, tvos))
+        })
+        .unwrap_or(false)
     }
 }
 
@@ -425,7 +414,7 @@ pub fn parse_dump(b: &[u8]) -> Option<Frame> {
 
 #[cfg(test)]
 mod tests {
-    use super::Frame;
+    use super::*;
 
     /// The header as the module doc and simfb.c lay it out
     #[test]
@@ -501,5 +490,75 @@ mod tests {
                 .collect(),
         };
         assert_eq!(decode(&f.png_reduced(0, 3).unwrap()), (1, 1, vec![113, 113, 113]));
+    }
+
+    #[test]
+    fn wait_on_missing_ring_sleeps_instead_of_spinning() {
+        let missing = std::env::temp_dir().join(format!("x86sim-ring-missing-{}.ring", std::process::id()));
+        let _ = std::fs::remove_file(&missing);
+        let mut ring = Ring::new(&missing);
+        #[cfg(target_os = "linux")]
+        let cpu_before = {
+            let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut ru) };
+            ru.ru_utime.tv_sec as u64 * 1_000_000
+                + ru.ru_utime.tv_usec as u64
+                + ru.ru_stime.tv_sec as u64 * 1_000_000
+                + ru.ru_stime.tv_usec as u64
+        };
+        let t0 = Instant::now();
+        let seq = ring.wait(0, Duration::from_millis(80));
+        assert_eq!(seq, 0);
+        assert!(t0.elapsed() >= Duration::from_millis(60), "Ring::wait(0) returned prematurely: {:?}", t0.elapsed());
+        #[cfg(target_os = "linux")]
+        {
+            let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut ru) };
+            let cpu_after = ru.ru_utime.tv_sec as u64 * 1_000_000
+                + ru.ru_utime.tv_usec as u64
+                + ru.ru_stime.tv_sec as u64 * 1_000_000
+                + ru.ru_stime.tv_usec as u64;
+            assert!(
+                cpu_after.saturating_sub(cpu_before) < 40_000,
+                "Ring::wait(0) burned {} us CPU during 80 ms wait (hot spin regression)",
+                cpu_after.saturating_sub(cpu_before)
+            );
+        }
+        // Respect short timeouts (e.g. rawview's 12 ms wait): must not overshoot into an unclamped 50 ms sleep.
+        let t1 = Instant::now();
+        assert_eq!(ring.wait(0, Duration::from_millis(5)), 0);
+        assert!(t1.elapsed() < Duration::from_millis(45), "Ring::wait must clamp sleep to remaining timeout (elapsed {:?})", t1.elapsed());
+    }
+
+    #[test]
+    fn home_frame_matches_framecheck_on_dark_tinted_frame() {
+        let t = std::env::temp_dir().join(format!("x86sim-ring-home-{}.ring", std::process::id()));
+        let (w, h, stride) = (120u32, 260u32, 120u32 * 4);
+        let slot_bytes = (stride * h) as usize;
+        let mut buf = vec![0u8; HDR + slot_bytes];
+        buf[0..4].copy_from_slice(b"SFBR");
+        buf[4..8].copy_from_slice(&2u32.to_le_bytes());
+        buf[8..12].copy_from_slice(&1u32.to_le_bytes());
+        buf[12..16].copy_from_slice(&(slot_bytes as u32).to_le_bytes());
+        buf[16..20].copy_from_slice(&w.to_le_bytes());
+        buf[20..24].copy_from_slice(&h.to_le_bytes());
+        buf[32..40].copy_from_slice(&1u64.to_le_bytes());
+        buf[40..44].copy_from_slice(&0u32.to_le_bytes());
+        buf[64..72].copy_from_slice(&1u64.to_le_bytes());
+        buf[72..80].copy_from_slice(&1_000_000_000_000u64.to_le_bytes());
+        buf[80..84].copy_from_slice(&w.to_le_bytes());
+        buf[84..88].copy_from_slice(&h.to_le_bytes());
+        buf[88..92].copy_from_slice(&stride.to_le_bytes());
+        // Near-black red-tinted boot pixels (R=2, G=1, B=1): old HSV math scored saturation=127.5 (>25)
+        // and falsely declared Home while framecheck (chroma=1) said false. Both must agree: false!
+        for px in buf[HDR..HDR + slot_bytes].chunks_exact_mut(4) {
+            px.copy_from_slice(&[1, 1, 2, 255]);
+        }
+        std::fs::write(&t, &buf).unwrap();
+        let mut ring = Ring::new(&t);
+        assert!(!ring.home_frame(0.0, false), "dark-tinted frame must not trigger home_frame");
+        let f = ring.latest().unwrap();
+        assert!(!crate::framecheck::check(crate::framecheck::stats(&f), "home", None, false).0);
+        let _ = std::fs::remove_file(&t);
     }
 }

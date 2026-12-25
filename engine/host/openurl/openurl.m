@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <objc/runtime.h>
 #include <xpc/xpc.h>
 
@@ -112,7 +113,7 @@ static NSDictionary* spawnProgram(NSDictionary* q) {
 	NSString* exitFile = [out stringByAppendingString:@".exit"];
 	dispatch_async(dispatch_get_global_queue(0, 0), ^{
 		int st = 0;
-		waitpid(pid, &st, 0);
+		while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
 		[[NSString stringWithFormat:@"%d\n", st] writeToFile:exitFile atomically:YES encoding:NSUTF8StringEncoding error:nil];
 	});
 	return @{ @"ok": @YES, @"pid": @(pid) };
@@ -132,6 +133,8 @@ static NSString* scenarioName(id m, id u) {
 	return n;
 }
 
+static id clSimMgr_;
+
 static NSDictionary* location(NSDictionary* q) {
 	// set / clear / list / run go to Apple's CoreSimulatorBridge as simctl location does (set_location_lat_lon,
 	// clear_location, get_available_location_scenarios, set_location_scenario); a route of waypoints (start) is
@@ -139,21 +142,26 @@ static NSDictionary* location(NSDictionary* q) {
 	if (!q[@"points"]) {
 		NSDictionary* r = nil;
 		if ([q[@"list"] boolValue]) {
-			r = bridgeCall(@{ @"routine": @"get_available_location_scenarios" });
+			r = bridgeCall(@{ @"routine": @"get_available_location_scenarios", @"timeout": @25 });
 			if (bridgeError(r)) return bridgeFail(r);
 			NSMutableArray* names = [NSMutableArray array];
 			for (id d in [r[@"objects"] firstObject]) if ([d isKindOfClass:NSDictionary.class] && d[@"name"]) [names addObject:d];
 			return @{ @"ok": @YES, @"scenarios": names };
 		}
-		if ([q[@"clear"] boolValue]) r = bridgeCall(@{ @"routine": @"clear_location" });
-		else if (q[@"scenario"]) r = bridgeCall(@{ @"routine": @"set_location_scenario", @"strings": @[ q[@"scenario"] ] });
-		else r = bridgeCall(@{ @"routine": @"set_location_lat_lon", @"ints": @[ q[@"lat"] ?: @0, q[@"lon"] ?: @0 ] });
+		// Stop any active local CLSimulationManager waypoint simulation before clearing/overriding via CoreSimulatorBridge.
+		if (clSimMgr_) {
+			MSG(void, id, SEL)(clSimMgr_, sel_getUid("stopLocationSimulation"));
+			MSG(void, id, SEL)(clSimMgr_, sel_getUid("clearSimulatedLocations"));
+		}
+		if ([q[@"clear"] boolValue]) r = bridgeCall(@{ @"routine": @"clear_location", @"timeout": @25 });
+		else if (q[@"scenario"]) r = bridgeCall(@{ @"routine": @"set_location_scenario", @"strings": @[ q[@"scenario"] ], @"timeout": @25 });
+		else r = bridgeCall(@{ @"routine": @"set_location_lat_lon", @"ints": @[ q[@"lat"] ?: @0, q[@"lon"] ?: @0 ], @"timeout": @25 });
 		if (bridgeError(r)) return bridgeFail(r);
 		return q[@"scenario"] ? @{ @"ok": @YES, @"scenario": q[@"scenario"] } : @{ @"ok": @YES };
 	}
 	dlopen("/System/Library/Frameworks/CoreLocation.framework/CoreLocation", RTLD_NOW);
-	static id m;
-	if (!m) m = [NSClassFromString(@"CLSimulationManager") new];
+	if (!clSimMgr_) clSimMgr_ = [NSClassFromString(@"CLSimulationManager") new];
+	id m = clSimMgr_;
 	if (!m) return @{ @"ok": @NO, @"error": @"no CLSimulationManager" };
 	if ([q[@"list"] boolValue]) {
 		NSMutableArray* names = [NSMutableArray new];
@@ -268,15 +276,25 @@ static NSDictionary* xpcPing(NSString* name) {
 	xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
 	xpc_dictionary_set_string(m, "x86sim", "ping");
 	dispatch_semaphore_t done = dispatch_semaphore_create(0);
+	NSObject* lock = [NSObject new];
 	__block NSString* r = @"no reply in 5 s";
+	__block BOOL timedOut = NO;
 	xpc_connection_send_message_with_reply(c, m, dispatch_get_global_queue(0, 0), ^(xpc_object_t rep) {
 		char* d = xpc_copy_description(rep);
-		r = @(d); free(d);
+		NSString* desc = d ? @(d) : @"";
+		free(d);
+		@synchronized (lock) {
+			if (!timedOut) r = desc;
+		}
 		dispatch_semaphore_signal(done);
 	});
-	dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+	if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) {
+		@synchronized (lock) { timedOut = YES; }
+	}
 	xpc_connection_cancel(c);
-	return @{ @"ok": @YES, @"reply": r };
+	NSString* replyCopy = nil;
+	@synchronized (lock) { replyCopy = [r copy]; }
+	return @{ @"ok": @YES, @"reply": replyCopy ?: @"no reply in 5 s" };
 }
 
 static NSDictionary* addMedia(NSArray* paths) {
@@ -378,7 +396,16 @@ static long linux_syscall3(long n, long a, long b, long c) {
 	return x0;
 }
 
-static volatile BOOL wake;
+static _Atomic BOOL wake;
+static CFRunLoopRef main_rl_;
+static CFRunLoopSourceRef wake_src_;
+
+// Strictly signals wake without draining requests: offMain/uiSettings pump NSDefaultRunLoopMode while an active
+// request is in flight, so draining inside this callback would cause re-entrant request execution.
+static void wakePerform(void* info) {
+	(void)info;
+	atomic_store(&wake, YES);
+}
 
 // x86Sim (RAM 2): what is on screen, for x86sim-ctl jetsam. RunningBoard never backgrounds or suspends an app
 // that keeps a background mode (Maps: its darwin role stays UI_FOCAL at the home screen), so the Linux side can't tell
@@ -468,8 +495,9 @@ static void* watchThread(void* arg) {
 			continue;
 		if (r <= 0)
 			return NULL; // the 5 s fallback poll stays
-		wake = YES;
-		CFRunLoopStop(CFRunLoopGetMain());
+		atomic_store(&wake, YES);
+		CFRunLoopSourceSignal(wake_src_);
+		CFRunLoopWakeUp(main_rl_);
 	}
 }
 
@@ -483,18 +511,25 @@ int main(void) {
 			setenv("X86SIM_OSLOG_DIR", [home stringByAppendingString:@"/var/log"].UTF8String, 1);
 		}
 		logf_ = fopen([home stringByAppendingString:@"/var/log/x86sim-openurl.log"].UTF8String, "a");
+		if (logf_) fcntl(fileno(logf_), F_SETFD, FD_CLOEXEC);
+		else logf_ = stderr;
 		dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);
 		dlopen("/System/Library/Frameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_NOW);
 		fprintf(logf_, "openurl: ready\n"); fflush(logf_);
 		const char* path = [home stringByAppendingString:@"/tmp/x86sim-openurl"].UTF8String;
+		NSString* freq = [home stringByAppendingString:@"/tmp/x86sim-frontmost.req"];
+		NSString* freqClaim = [home stringByAppendingString:@"/tmp/x86sim-frontmost.req.active"];
+		NSString* qClaim = [home stringByAppendingString:@"/tmp/x86sim-openurl.active"];
+		unlink(freqClaim.UTF8String);
+		unlink(qClaim.UTF8String);
 		// x86Sim: wait for the request file instead of polling it every 0.3 s (~40 wakeups a second at idle, and up to
 		// 0.3 s added to every `x86sim app`). The writers rename x86sim-openurl.new over it: a Linux inotify watch on the
 		// directory (IN_MOVED_TO/IN_CLOSE_WRITE; Darling processes make Linux syscalls directly, as simfb's futex does)
-		// whose descriptor a dispatch read source waits on. (A DISPATCH_SOURCE_TYPE_VNODE on the directory never
-		// registered under Darling's libkqueue.) The run loop still runs between requests (CoreLocation
-		// delivers on the main queue); a 5 s poll stays as a fallback, 0.3 s if the watch can't be set up.
+		// wakes a non-reentrant CFRunLoopSourceRef on the main run loop. (A DISPATCH_SOURCE_TYPE_VNODE on the directory
+		// never registered under Darling's libkqueue.) The run loop still runs between requests (CoreLocation delivers
+		// on the main queue); a 5 s poll stays as a fallback, 0.3 s if the watch can't be set up.
 
-		int dirfd = open([home stringByAppendingString:@"/tmp"].UTF8String, O_RDONLY);
+		int dirfd = open([home stringByAppendingString:@"/tmp"].UTF8String, O_RDONLY | O_CLOEXEC);
 		long ifd = dirfd >= 0 ? linux_syscall3(294 /* inotify_init1 */, 02000000 /* IN_CLOEXEC; blocking: watchThread reads it */, 0, 0) : -1;
 		if (ifd >= 0) {
 			char fdpath[64];
@@ -503,10 +538,12 @@ int main(void) {
 				ifd = -1;
 		}
 		if (ifd >= 0) {
-			// x86Sim: a thread of its own blocks in read() on the inotify descriptor. A dispatch read source on it (on
-			// the main queue, later on a serial queue) delivered the first event only: libdispatch never got the next
-			// one, so every request after the first waited for the 5 s fallback. CFRunLoopStop is
-			// thread-safe and isn't lost when the loop isn't waiting yet (its next run returns at once).
+			// Register the CFRunLoopSource BEFORE spawning watchThread so main_rl_ and wake_src_ are live before any event.
+			main_rl_ = CFRunLoopGetMain();
+			CFRunLoopSourceContext sctx = { 0 };
+			sctx.perform = wakePerform;
+			wake_src_ = CFRunLoopSourceCreate(NULL, 0, &sctx);
+			CFRunLoopAddSource(main_rl_, wake_src_, kCFRunLoopDefaultMode);
 			pthread_t th;
 			pthread_create(&th, NULL, watchThread, (void*)ifd);
 			pthread_detach(th);
@@ -514,18 +551,23 @@ int main(void) {
 		}
 		for (;;) {
 			@autoreleasepool {
-				if (!wake)
-					// returns after one source was handled (the vnode event, or anything else on the main queue)
+				if (!atomic_load(&wake))
 					[[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
 						beforeDate:[NSDate dateWithTimeIntervalSinceNow:ifd >= 0 ? 5.0 : 0.3]];
-				wake = NO;
-				NSString* freq = [home stringByAppendingString:@"/tmp/x86sim-frontmost.req"];
-				NSString* fr = [NSString stringWithContentsOfFile:freq encoding:NSUTF8StringEncoding error:nil];
-				if (unlink(freq.UTF8String) == 0)
+				// Clear wake BEFORE claiming files so any arrival during/after claim triggers an immediate re-check.
+				atomic_store(&wake, NO);
+				if (rename(freq.UTF8String, freqClaim.UTF8String) == 0) {
+					NSString* fr = [NSString stringWithContentsOfFile:freqClaim encoding:NSUTF8StringEncoding error:nil];
+					unlink(freqClaim.UTF8String);
 					frontmost(home, fr ?: @"");
-				NSString* s = [NSString stringWithContentsOfFile:@(path) encoding:NSUTF8StringEncoding error:nil];
-				if (!s) continue;
-				unlink(path);
+				}
+				if (rename(path, qClaim.UTF8String) != 0) continue;
+				NSString* s = [NSString stringWithContentsOfFile:qClaim encoding:NSUTF8StringEncoding error:nil];
+				unlink(qClaim.UTF8String);
+				if (!s) {
+					fprintf(logf_, "openurl: dropped unreadable/non-UTF-8 queue file\n"); fflush(logf_);
+					continue;
+				}
 				for (NSString* line in [s componentsSeparatedByString:@"\n"]) {
 					NSString* u = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 					if ([u hasPrefix:@"req "]) { request([u substringFromIndex:4]); continue; }

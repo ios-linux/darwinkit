@@ -69,6 +69,7 @@ static NSString* currentContentSize(void) {
 }
 
 static BOOL axBool(const char* name) {
+	CFPreferencesSynchronize(CFSTR("com.apple.Accessibility"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
 	unsigned char (*f)(void) = dlsym(axLib(), name);
 	return f ? f() != 0 : NO;
 }
@@ -88,15 +89,15 @@ static NSDictionary* uiSettings(NSDictionary* q) {
 	if (![v isKindOfClass:NSString.class] || !v.length) return uiState();
 	// simctl ui's own three go to Apple's CoreSimulatorBridge (set_user_interface_style, set_content_size_category,
 	// set_increase_contrast_enabled: the dictionaries its get_ routines answer, CurrentStyle 1 light / 2 dark,
-	// CurrentSizeCategory 1..12 in simctl's order, CurrentMode 1 off / 2 on). Cap bridgeCall at 20 s (< devctl.rs's
-	// 30 s client timeout) so a transient CoreSimulatorBridge stall returns a structured error cleanly.
+	// CurrentSizeCategory 1..12 in simctl's order, CurrentMode 1 off / 2 on). Cap bridgeCall at 12 s per phase
+	// (worst-case 2 * 12 + 1.5 s = 25.5 s < devctl.rs's 30 s client timeout) so a stall returns cleanly.
 	long expectedMode = 0;
 	NSString* expectedContentSize = nil;
 	if ([what isEqual:@"appearance"]) {
 		long mode = [v isEqual:@"dark"] ? 2 : [v isEqual:@"light"] ? 1 : 0;
 		if (!mode) return errorOf(@"appearance: light or dark");
 		expectedMode = mode;
-		NSDictionary* r = bridgeCall(@{ @"routine": @"set_user_interface_style", @"object": @{ @"CurrentStyle": @(mode) }, @"timeout": @20 });
+		NSDictionary* r = bridgeCall(@{ @"routine": @"set_user_interface_style", @"object": @{ @"CurrentStyle": @(mode) }, @"timeout": @12 });
 		if (bridgeError(r)) return bridgeFail(r);
 	} else if ([what isEqual:@"content_size"]) {
 		NSString* name = v;
@@ -110,12 +111,12 @@ static NSDictionary* uiSettings(NSDictionary* q) {
 		NSUInteger idx = [order indexOfObject:name];
 		if (idx == NSNotFound) return errorOf(@"content_size: one of %@, increment, decrement", [order componentsJoinedByString:@", "]);
 		expectedContentSize = name;
-		NSDictionary* r = bridgeCall(@{ @"routine": @"set_content_size_category", @"object": @{ @"CurrentSizeCategory": @(idx + 1) }, @"timeout": @20 });
+		NSDictionary* r = bridgeCall(@{ @"routine": @"set_content_size_category", @"object": @{ @"CurrentSizeCategory": @(idx + 1) }, @"timeout": @12 });
 		if (bridgeError(r)) return bridgeFail(r);
 	} else if ([what isEqual:@"increase_contrast"]) {
 		BOOL on = [v isEqual:@"enabled"] || [v isEqual:@"on"] || [v isEqual:@"1"];
 		if (!on && ![v isEqual:@"disabled"] && ![v isEqual:@"off"] && ![v isEqual:@"0"]) return errorOf(@"%@: enabled or disabled", what);
-		NSDictionary* r = bridgeCall(@{ @"routine": @"set_increase_contrast_enabled", @"object": @{ @"CurrentMode": @(on ? 2 : 1) }, @"timeout": @20 });
+		NSDictionary* r = bridgeCall(@{ @"routine": @"set_increase_contrast_enabled", @"object": @{ @"CurrentMode": @(on ? 2 : 1) }, @"timeout": @12 });
 		if (bridgeError(r)) return bridgeFail(r);
 	} else {
 		const char* fn = [what isEqual:@"reduce_transparency"] ? "_AXSSetEnhanceBackgroundContrastEnabled"
@@ -302,7 +303,7 @@ static NSDictionary* pasteboard(NSDictionary* q) {
 
 // simctl keychain reset: Apple's CoreSimulatorBridge (reset_keychain)
 static NSDictionary* keychainReset(void) {
-	NSDictionary* r = bridgeCall(@{ @"routine": @"reset_keychain" });
+	NSDictionary* r = bridgeCall(@{ @"routine": @"reset_keychain", @"timeout": @12 });
 	return bridgeError(r) ? bridgeFail(r) : @{ @"ok": @YES, @"complete": @YES };
 }
 

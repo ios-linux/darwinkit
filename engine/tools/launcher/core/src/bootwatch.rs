@@ -52,9 +52,9 @@ pub fn restarted_recently(dir: &Path) -> bool {
     now() - t < env_s("A64_STALL_COOLDOWN", 600.0)
 }
 
-/// Records a restart for a stall (`why`): the time, then the reason
+/// Records a restart for a stall (`why`): the time, then the reason (atomically so concurrent readers never see a truncated file)
 pub fn note_restart(dir: &Path, why: &str) {
-    let _ = std::fs::write(marker(dir), format!("{:.0}\n{why}\n", now()));
+    let _ = crate::devlife::atomic_write(&marker(dir), format!("{:.0}\n{why}\n", now()).as_bytes());
 }
 
 /// True when `f` has visible non-black content (at least 0.1% of sampled pixels > 24 in any channel).

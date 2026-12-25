@@ -192,13 +192,18 @@ fn sh_quote(s: &str) -> String {
 /// Ends the boot's host services (jetsam, mDNS, simaudio, the FoundationModels relay), also any orphaned
 /// service whose pidfile a later boot overwrote, and removes stale service sockets so the next boot does not race.
 fn stop_services(st: &Path) {
+    let mut signaled: Vec<u32> = Vec::new();
     for (pid, socks) in [
         ("jetsam", &[][..]),
         ("mdns", &["mDNSResponder"][..]),
         ("simaudio", &["simaudio.sock", "simaudio-tap.sock"][..]),
         ("fmrelay", &["fmrelay.sock"][..]),
     ] {
-        proc::end_pidfile(&st.join(format!("{pid}.pid")), "x86sim-ctl");
+        let pf = st.join(format!("{pid}.pid"));
+        if let Some(p) = proc::pidfile(&pf).filter(|p| proc::is(*p, "x86sim-ctl")) {
+            signaled.push(p);
+        }
+        proc::end_pidfile(&pf, "x86sim-ctl");
         for s in socks {
             let _ = std::fs::remove_file(st.join(s));
         }
@@ -217,6 +222,26 @@ fn stop_services(st: &Path) {
         };
         if matches {
             proc::kill(p.0, libc::SIGTERM);
+            if !signaled.contains(&p.0) {
+                signaled.push(p.0);
+            }
+        }
+    }
+    // Wait briefly for signalled services to exit (escalating to SIGKILL) so an old fmrelay/simaudio
+    // teardown cannot unlink a subsequent boot's freshly bound socket.
+    if !signaled.is_empty() {
+        let deadline = std::time::Instant::now() + Duration::from_millis(1500);
+        while std::time::Instant::now() < deadline {
+            signaled.retain(|&p| proc::is(p, "x86sim-ctl"));
+            if signaled.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        for p in signaled {
+            if proc::is(p, "x86sim-ctl") {
+                proc::kill(p, libc::SIGKILL);
+            }
         }
     }
 }
@@ -506,6 +531,15 @@ impl Boot {
             let _ = stop(&dev, &st, &prefix, false);
             return Ok(0);
         }
+        // Hold the host-limits boot slot until launchd_sim is actually visible in /proc (bounded so a failed
+        // boot exits promptly if darlingserver dies rather than hanging x86sim-boot).
+        let wait_end = std::time::Instant::now() + Duration::from_secs(40);
+        while !crate::devlife::running(&dev) && std::time::Instant::now() < wait_end {
+            if container::darlingserver(&prefix).is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
         // the container runs: it holds its slot itself
         let _ = crate::limits::release(&dev.to_string_lossy(), Some(std::process::id() as i64));
         watches.into_iter().for_each(|t| drop(t.join()));
@@ -566,11 +600,9 @@ impl Boot {
                     self.cfg.set("SIMFB_MAX_INFLIGHT", "2");
                 }
                 info!("sharing mtlvk at {shared}, Metal for: {}", self.cfg.var("X86SIM_METAL"));
-            } else {
-                warn!("A64_MTLVK_SOCKET {shared} is not a socket: software rendering");
-                self.cfg.set("X86SIM_METAL", "0");
+                return Some(bin);
             }
-            return Some(bin);
+            warn!("A64_MTLVK_SOCKET {shared} vanished before attach: starting this boot's own mtlvk");
         }
         self.cfg.set("X86SIM_MTLVK_SOCKET", sock(&m).to_string_lossy());
         {
@@ -580,7 +612,7 @@ impl Boot {
                 // theirs down)
                 Some(pid) if mtlvk::users(&sock(&m), Some(prefix)) > 0 => info!("reusing mtlvk (pid {pid}), other phones use it"),
                 _ => {
-                    mtlvk::stop(&m, Some(prefix));
+                    mtlvk::stop_locked(&m, Some(prefix));
                     if is_exec(&bin) {
                         // Persist Mesa's compiled Vulkan/LLVM shader cache across warm boots and paired legs
                         // so llvmpipe avoids multi-second cold shader compile stalls on every restart.

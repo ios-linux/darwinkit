@@ -83,15 +83,29 @@ static uint64_t touch_settle_ns = 5000000000ull;
 static int send_to(mach_port_t p, uint8_t* m);
 static int send_msg(uint8_t* m) {
 	if (!m) return -1;
+	mach_port_t p = MACH_PORT_NULL;
 	pthread_mutex_lock(&port_mu);
-	if (hid_port == MACH_PORT_NULL) {
-		struct timespec ts = { 10, 0 };
-		pthread_cond_timedwait_relative_np(&port_cv, &port_mu, &ts);
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (hid_port == MACH_PORT_NULL) {
+			struct timespec ts = { 10, 0 };
+			pthread_cond_timedwait_relative_np(&port_cv, &port_mu, &ts);
+		}
+		if (hid_port == MACH_PORT_NULL) break;
+		// Retain a send-right reference under port_mu so reg_thread replacing hid_port cannot deallocate or recycle `p`
+		// while send_to() is in flight (released below after send_to returns; create_digitizers calls send_to directly).
+		if (mach_port_mod_refs(mach_task_self(), hid_port, MACH_PORT_RIGHT_SEND, 1) == KERN_SUCCESS) {
+			p = hid_port;
+			break;
+		}
+		// Receive right died (e.g. backboardd crashed) turning hid_port into a DEAD_NAME: clear it and wait for re-registration.
+		mach_port_deallocate(mach_task_self(), hid_port);
+		hid_port = MACH_PORT_NULL;
 	}
-	mach_port_t p = hid_port;
 	pthread_mutex_unlock(&port_mu);
 	if (p == MACH_PORT_NULL) { free(m); slog("no SimulatorHID registered: message dropped"); return -1; }
-	return send_to(p, m);
+	int rc = send_to(p, m);
+	mach_port_deallocate(mach_task_self(), p);
+	return rc;
 }
 
 // one message to SimulatorHID's port `p`
@@ -298,7 +312,8 @@ static void* reg_thread(void* arg) {
 		pthread_mutex_lock(&port_mu);
 		if (hid_port != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), hid_port);
 		hid_port = np;
-		mach_port_deallocate(mach_task_self(), stash_take());
+		mach_port_t old_stashed = stash_take();
+		if (old_stashed != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), old_stashed);
 		stash_put(hid_port);
 		reg_gen++;
 		touch_ok_ns = now_ns() + touch_settle_ns;
