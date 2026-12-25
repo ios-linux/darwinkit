@@ -18,4 +18,4 @@ Evaluate in order from top to bottom:
    - **YES → Use `sdk_mode: nosdk`** (zero secrets, zero Apple downloads).
    - Always verify exact header/framework coverage against `docs/nosdk-coverage.json` before choosing `nosdk`.
 4. **Does the project also boot/run/test an iOS `.app` headlessly in `x86sim` on `ubuntu-24.04`?**
-   - Add `install_x86sim: 'true'` in `actions/setup-toolchain@v1.1.13` and provide `secrets.XCODE_SYSTEM_RESOURCES_PKG_URL` (see `skills/ios-build-and-run-on-linux/SKILL.md`).
+   - Add `install_x86sim: 'true'` in `actions/setup-toolchain@v1.2.0` and provide `secrets.XCODE_SYSTEM_RESOURCES_PKG_URL` (see `skills/ios-build-and-run-on-linux/SKILL.md`).
