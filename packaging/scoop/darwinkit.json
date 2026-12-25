@@ -1,12 +1,12 @@
 {
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Build, test, sign, package, notarize, and run iOS & macOS apps natively on Windows without macOS hardware.",
   "homepage": "https://github.com/ios-linux/darwinkit",
   "license": "GPL-3.0-or-later",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/ios-linux/darwinkit/releases/download/v1.2.1/darwinkit-1.2.1-windows-x86_64.zip",
-      "hash": "53d406035958cb6d6f08f5294db62254d84696182ab3a2919641e6d8cfda5937"
+      "url": "https://github.com/ios-linux/darwinkit/releases/download/v1.2.2/darwinkit-1.2.2-windows-x86_64.zip",
+      "hash": "07b4f6abb87e340c31846613adf57c903fa6d9a847543b5bcc15fc8d7a2a9bba"
     }
   },
   "bin": [
