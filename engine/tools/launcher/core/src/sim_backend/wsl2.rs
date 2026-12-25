@@ -350,6 +350,26 @@ pub fn terminate_distro() -> Result<()> {
     Ok(())
 }
 
+/// Runs `/usr/local/bin/darwinkit-kernel-probe` inside an already-verified WSL2 distro (no redundant preflight).
+pub fn kernel_probe_json_for_distro(distro: &str) -> Result<String> {
+    let (rc, out, err) = run_wsl_capture(
+        &["-d", distro, "-u", "darwinkit", "--", "/usr/local/bin/darwinkit-kernel-probe"],
+        Duration::from_secs(30),
+    )?;
+    if rc != 0 {
+        let detail = [err.trim(), out.trim()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        bail!(
+            "kernel-probe failed in {distro} (rc={rc}): {}",
+            if detail.is_empty() { "no output from wsl.exe" } else { &detail }
+        );
+    }
+    Ok(out.trim().to_string())
+}
+
 /// Runs `/usr/local/bin/darwinkit-kernel-probe` inside `darwinkit-runtime` and returns JSON.
 pub fn kernel_probe_json() -> Result<String> {
     let (wsl_ok, wsl_note) = is_wsl2_functional();
@@ -365,22 +385,7 @@ pub fn kernel_probe_json() -> Result<String> {
             "WSL2 simulator runtime '{distro}' is not installed. Run `darwinkit setup --simulator` or `x86sim sim-backend import <darwinkit-simrootfs.tar.zst>`."
         );
     }
-    let (rc, out, err) = run_wsl_capture(
-        &["-d", &distro, "-u", "darwinkit", "--", "/usr/local/bin/darwinkit-kernel-probe"],
-        Duration::from_secs(30),
-    )?;
-    if rc != 0 {
-        let detail = [err.trim(), out.trim()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        bail!(
-            "kernel-probe failed in {distro} (rc={rc}): {}",
-            if detail.is_empty() { "no output from wsl.exe" } else { &detail }
-        );
-    }
-    Ok(out.trim().to_string())
+    kernel_probe_json_for_distro(&distro)
 }
 
 /// Auto-detects the native Windows `mtlvk.exe` path once per process when a usable hardware
@@ -531,27 +536,6 @@ fn teardown_host_gpu_bridge(distro: &str) {
     );
 }
 
-fn any_simulator_running(distro: &str) -> bool {
-    // Fail-safe: return `false` only when `pgrep` cleanly exits 1 (no matching processes).
-    // Any transient WSL error/timeout returns `true` so we never tear down a live bridge blindly.
-    !matches!(
-        run_wsl_capture(
-            &[
-                "-d",
-                distro,
-                "-u",
-                "darwinkit",
-                "--",
-                "pgrep",
-                "-f",
-                "x86sim ctl boot|launchd_sim",
-            ],
-            Duration::from_secs(5),
-        ),
-        Ok((1, _, _))
-    )
-}
-
 /// Single-invocation POSIX shell probe for an already-running Windows host-GPU bridge inside WSL2.
 /// Parameters: `$1` = socket path, `$2` = pid file, `$3` = gpu metadata file.
 /// Prints raw NUL-separated `/proc/$pid/cmdline` on success so the caller verifies `mtlvk stdio-bridge`.
@@ -569,6 +553,92 @@ const PROBE_READY_HOST_GPU_BRIDGE_SH: &str = "test -S \"$1\" && test -s \"$2\"";
 const WAIT_READY_HOST_GPU_BRIDGE_SH: &str =
     "i=0; while [ \"$i\" -lt 300 ]; do if test -S \"$1\" && test -s \"$2\"; then exit 0; fi; sleep 0.05; i=$((i+1)); done; exit 1";
 
+/// Fused single-`wsl.exe` idle check + teardown of the Windows host-GPU bridge after `x86sim stop`.
+fn teardown_host_gpu_bridge_if_idle(distro: &str) {
+    let pid_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid");
+    let gpu_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu");
+    let state_file = format!("{HOST_GPU_GUEST_SOCK}.state");
+    let script = format!(
+        "pgrep -f '[x]86sim ctl boot|[l]aunchd_sim' >/dev/null 2>&1; rc=$?; \
+         if [ \"$rc\" -ne 1 ]; then exit 0; fi; \
+         if [ -f '{pid_file}' ]; then \
+           pid=$(head -n 1 '{pid_file}' | tr -d ' \\t\\r\\n'); \
+           case \"$pid\" in ''|*[!0-9]*) pid='' ;; esac; \
+           if [ -n \"$pid\" ] && [ -r \"/proc/$pid/cmdline\" ]; then \
+             argv0=$(tr '\\0' '\\n' < \"/proc/$pid/cmdline\" | head -n 1); \
+             case \"$argv0\" in mtlvk|*/mtlvk) kill \"$pid\" 2>/dev/null || true ;; esac; \
+           fi; \
+         fi; \
+         rm -f '{HOST_GPU_GUEST_SOCK}' '{gpu_file}' '{pid_file}' '{state_file}'"
+    );
+    let _ = run_wsl_capture(
+        &["-d", distro, "-u", "darwinkit", "-e", "/bin/sh", "-c", &script],
+        Duration::from_secs(5),
+    );
+}
+
+/// Simple cross-process Windows lockfile guard serializing cold host-GPU bridge startup (reclaims locks >30 s old).
+struct BridgeStartupLock(PathBuf);
+
+impl BridgeStartupLock {
+    fn acquire(log_dir: &Path) -> Option<Self> {
+        let _ = std::fs::create_dir_all(log_dir);
+        let lock_path = log_dir.join("mtlvk-host.lock");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+                Ok(mut f) => {
+                    let _ = writeln!(f, "{}", std::process::id());
+                    return Some(Self(lock_path));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if std::fs::metadata(&lock_path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|mt| mt.elapsed().ok())
+                        .is_some_and(|age| age > Duration::from_secs(30))
+                    {
+                        let _ = std::fs::remove_file(&lock_path);
+                        continue;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for BridgeStartupLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn probe_live_host_gpu_bridge(distro: &str, pid_file: &str, gpu_file: &str) -> bool {
+    matches!(
+        run_wsl_capture(
+            &[
+                "-d",
+                distro,
+                "-u",
+                "darwinkit",
+                "-e",
+                "/bin/sh",
+                "-c",
+                PROBE_LIVE_HOST_GPU_BRIDGE_SH,
+                "_",
+                HOST_GPU_GUEST_SOCK,
+                pid_file,
+                gpu_file,
+            ],
+            Duration::from_secs(5),
+        ),
+        Ok((0, ref cmd, _)) if is_mtlvk_stdio_bridge_cmdline(cmd)
+    )
+}
+
 /// Ensures the detached Windows-owned `mtlvk.exe wsl-serve` hardware GPU daemon is running and
 /// listening at `HOST_GPU_GUEST_SOCK` inside `darwinkit-runtime`.
 ///
@@ -582,8 +652,8 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
         // Explicit CPU fallback (DARWINKIT_HOST_GPU=0 / DARWINKIT_HOST_MTLVK_EXE=0 / MTLVK_DEVICE_ID=cpu):
         // unless the caller supplied a custom A64_MTLVK_SOCKET or another simulator is actively running,
         // clear any idle host GPU bridge and stale mtlvk-host.gpu metadata so Linux llvmpipe starts cleanly.
-        if !has_custom_mtlvk_socket_from(std::env::vars()) && !any_simulator_running(distro) {
-            teardown_host_gpu_bridge(distro);
+        if !has_custom_mtlvk_socket_from(std::env::vars()) {
+            teardown_host_gpu_bridge_if_idle(distro);
         }
         return None;
     }
@@ -591,30 +661,23 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
 
     // Fast path: reuse existing live Windows host-GPU bridge socket in ONE `wsl.exe -e /bin/sh -c`
     // round-trip instead of 5 sequential `wsl.exe` spawns (saves ~300-600ms per Windows command).
-    // Verifies socket + gpu metadata + live pid + `mtlvk stdio-bridge` argv (never a leftover Linux
-    // `llvmpipe` `mtlvk` daemon from a prior CPU-fallback boot!).
     let pid_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".pid");
     let gpu_file = HOST_GPU_GUEST_SOCK.replace(".sock", ".gpu");
-    if let Ok((0, cmd, _)) = run_wsl_capture(
-        &[
-            "-d",
-            distro,
-            "-u",
-            "darwinkit",
-            "-e",
-            "/bin/sh",
-            "-c",
-            PROBE_LIVE_HOST_GPU_BRIDGE_SH,
-            "_",
-            HOST_GPU_GUEST_SOCK,
-            &pid_file,
-            &gpu_file,
-        ],
-        Duration::from_secs(5),
-    ) {
-        if is_mtlvk_stdio_bridge_cmdline(&cmd) {
-            return Some(HOST_GPU_GUEST_SOCK.to_string());
-        }
+    if probe_live_host_gpu_bridge(distro, &pid_file, &gpu_file) {
+        return Some(HOST_GPU_GUEST_SOCK.to_string());
+    }
+
+    // Before acquiring the lock and spawning `mtlvk.exe`, verify the WSL2 distro actually exists
+    // so a missing distro never hangs 18 s waiting on a nonexistent guest socket.
+    if !is_distro_installed().unwrap_or(false) {
+        return None;
+    }
+
+    let log_dir = super::workstation::darwinkit_home().join("logs");
+    let _startup_lock = BridgeStartupLock::acquire(&log_dir);
+    // Re-check after acquiring lock: a sibling Windows command may have just started the bridge.
+    if probe_live_host_gpu_bridge(distro, &pid_file, &gpu_file) {
+        return Some(HOST_GPU_GUEST_SOCK.to_string());
     }
 
     // Stop any leftover Linux `mtlvk` daemon or stale bridge artifacts before spawning a fresh
@@ -627,7 +690,6 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let log_dir = super::workstation::darwinkit_home().join("logs");
     let _ = std::fs::create_dir_all(&log_dir);
     let log_file = std::fs::OpenOptions::new()
         .create(true)
@@ -651,14 +713,13 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
     } else {
         srv.stderr(Stdio::null());
     }
-    if srv.spawn().is_err() {
-        return None;
-    }
+    let mut srv_child = srv.spawn().ok()?;
 
-    // Wait for socket + gpu metadata inside a single `wsl.exe` invocation (eliminates up to 300
-    // Windows process spawns every 50 ms during cold Optimus dGPU wake).
-    if let Ok((0, _, _)) = run_wsl_capture(
-        &[
+    // Wait for socket + gpu metadata inside a single `wsl.exe` invocation while also polling
+    // `srv_child.try_wait()` so an early `mtlvk.exe` startup crash aborts in <100 ms instead of 18 s.
+    let mut waiter = Command::new(wsl);
+    waiter
+        .args([
             "-d",
             distro,
             "-u",
@@ -670,11 +731,37 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
             "_",
             HOST_GPU_GUEST_SOCK,
             &gpu_file,
-        ],
-        Duration::from_secs(18),
-    ) {
-        return Some(HOST_GPU_GUEST_SOCK.to_string());
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let Ok(mut wait_child) = waiter.spawn() else {
+        let _ = srv_child.kill();
+        let _ = srv_child.wait();
+        return None;
+    };
+    let deadline = Instant::now() + Duration::from_secs(18);
+    while Instant::now() < deadline {
+        if let Ok(Some(st)) = wait_child.try_wait() {
+            if st.success() {
+                return Some(HOST_GPU_GUEST_SOCK.to_string());
+            }
+            let _ = srv_child.kill();
+            let _ = srv_child.wait();
+            return None;
+        }
+        if let Ok(Some(_)) = srv_child.try_wait() {
+            let _ = wait_child.kill();
+            let _ = wait_child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
+    let _ = wait_child.kill();
+    let _ = wait_child.wait();
+    let _ = srv_child.kill();
+    let _ = srv_child.wait();
     None
 }
 
@@ -766,11 +853,6 @@ pub fn run_x86sim(args: &[String]) -> Result<i32> {
 pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32> {
     let wsl = find_wsl_exe()?;
     let distro = distro_name();
-    if !is_distro_installed()? {
-        bail!(
-            "WSL2 simulator runtime '{distro}' is not installed. Run `x86sim sim-backend import <darwinkit-simrootfs.tar.zst>` or `darwinkit setup --simulator`."
-        );
-    }
 
     let host_gpu_sock = ensure_host_gpu_bridge(&wsl, &distro, args);
 
@@ -806,8 +888,13 @@ pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32
         .status()
         .with_context(|| format!("running {} -d {distro} x86sim", wsl.display()))?;
     let code = status.code().unwrap_or(1);
-    if code == 0 && command_stops_device(args) && !any_simulator_running(&distro) {
-        teardown_host_gpu_bridge(&distro);
+    if code != 0 && !is_distro_installed().unwrap_or(true) {
+        bail!(
+            "WSL2 simulator runtime '{distro}' is not installed. Run `x86sim sim-backend import <darwinkit-simrootfs.tar.zst>` or `darwinkit setup --simulator`."
+        );
+    }
+    if code == 0 && command_stops_device(args) {
+        teardown_host_gpu_bridge_if_idle(&distro);
     }
     Ok(code)
 }

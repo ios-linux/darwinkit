@@ -15,6 +15,11 @@ pub(super) struct BrokerPlane {
     pub(super) alpha_state: AtomicU64,
 }
 
+#[allow(dead_code)]
+pub(super) struct BrokerCpuReadGuard<'a>(std::marker::PhantomData<&'a BrokerPlane>);
+#[allow(dead_code)]
+pub(super) struct BrokerCpuWriteGuard<'a>(std::marker::PhantomData<&'a BrokerPlane>);
+
 impl BrokerPlane {
     pub(super) fn inc_in_flight_gpu_ops(&self) {}
 
@@ -22,6 +27,14 @@ impl BrokerPlane {
 
     pub(super) fn has_in_flight_gpu_ops(&self) -> bool {
         false
+    }
+
+    pub(super) fn try_begin_cpu_read(&self) -> Option<BrokerCpuReadGuard<'_>> {
+        None
+    }
+
+    pub(super) fn try_begin_cpu_write(&self) -> Option<BrokerCpuWriteGuard<'_>> {
+        None
     }
 
     #[allow(dead_code)]

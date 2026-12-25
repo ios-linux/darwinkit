@@ -493,15 +493,16 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     } else {
         false
     };
+    let distro = wsl2::distro_name();
     let kernel_probe: Option<serde_json::Value> = if wsl_installed {
-        wsl2::kernel_probe_json()
+        wsl2::kernel_probe_json_for_distro(&distro)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
     } else {
         None
     };
     let (aot_status, aot_detail) = if wsl_installed {
-        probe_aot_cache_status(&wsl2::distro_name())
+        probe_aot_cache_status(&distro)
     } else {
         ("not-installed".to_string(), None)
     };

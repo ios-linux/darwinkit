@@ -36,11 +36,127 @@ pub(super) struct BrokerPlane {
     /// Cross-connection lock-free packed `TexAlphaState` for mip 0 / slice 0:
     /// `0` = `NonOpaque`, `1` = `Opaque`, or `(x0)|(y0<<16)|(x1<<32)|(y1<<48)` = `OpaqueWithHole`.
     pub(super) alpha_state: std::sync::atomic::AtomicU64,
-    /// Cross-connection count of in-flight GPU command buffers currently reading or writing this
-    /// shared surface across any connection (guards CPU SIMD broker blits per-surface without
-    /// falsely stalling unrelated double-buffered IOSurfaces).
-    pub(super) in_flight_gpu_ops: std::sync::atomic::AtomicU32,
+    /// Cross-connection two-way access gate synchronizing GPU CBs against CPU SIMD broker blits.
+    access: BrokerAccessGate,
     _index: Option<Arc<HeldIndex>>,
+}
+
+const BROKER_GPU_MASK: u64 = 0xFFFF_FFFF;
+const BROKER_CPU_READER_UNIT: u64 = 1u64 << 32;
+const BROKER_CPU_WRITER_BIT: u64 = 1u64 << 63;
+
+/// Packed 64-bit two-way exclusion gate between GPU command-buffer work and CPU SIMD broker blits:
+/// - bits `0..32`: `in_flight_gpu_ops` (`u32`)
+/// - bits `32..63`: `cpu_readers` (shared CPU SIMD blit readers)
+/// - bit `63`: `CPU_WRITER_BIT` (exclusive CPU SIMD blit writer)
+struct BrokerAccessGate {
+    state: std::sync::atomic::AtomicU64,
+    mu: Mutex<()>,
+    cv: std::sync::Condvar,
+}
+
+impl BrokerAccessGate {
+    fn new() -> Self {
+        Self {
+            state: std::sync::atomic::AtomicU64::new(0),
+            mu: Mutex::new(()),
+            cv: std::sync::Condvar::new(),
+        }
+    }
+
+    fn inc_gpu(&self) {
+        loop {
+            let cur = self.state.load(std::sync::atomic::Ordering::Acquire);
+            if (cur >> 32) == 0 && (cur & BROKER_GPU_MASK) < BROKER_GPU_MASK {
+                if self
+                    .state
+                    .compare_exchange_weak(
+                        cur,
+                        cur + 1,
+                        std::sync::atomic::Ordering::AcqRel,
+                        std::sync::atomic::Ordering::Acquire,
+                    )
+                    .is_ok()
+                {
+                    return;
+                }
+                continue;
+            }
+            let mut g = self.mu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            while (self.state.load(std::sync::atomic::Ordering::Acquire) >> 32) != 0 {
+                g = self.cv.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
+            }
+        }
+    }
+
+    fn dec_gpu(&self) {
+        let _ = self.state.fetch_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |v| {
+                let gpu = v & BROKER_GPU_MASK;
+                Some((v & !BROKER_GPU_MASK) | gpu.saturating_sub(1))
+            },
+        );
+    }
+
+    fn has_gpu(&self) -> bool {
+        (self.state.load(std::sync::atomic::Ordering::Acquire) & BROKER_GPU_MASK) > 0
+    }
+
+    fn try_begin_cpu_read(&self) -> Option<BrokerCpuReadGuard<'_>> {
+        let mut cur = self.state.load(std::sync::atomic::Ordering::Acquire);
+        loop {
+            if (cur & BROKER_GPU_MASK) != 0 || (cur & BROKER_CPU_WRITER_BIT) != 0 {
+                return None;
+            }
+            let next = cur.checked_add(BROKER_CPU_READER_UNIT)?;
+            if (next & BROKER_CPU_WRITER_BIT) != 0 {
+                return None;
+            }
+            match self.state.compare_exchange_weak(
+                cur,
+                next,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(BrokerCpuReadGuard(self)),
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    fn try_begin_cpu_write(&self) -> Option<BrokerCpuWriteGuard<'_>> {
+        self.state
+            .compare_exchange(
+                0,
+                BROKER_CPU_WRITER_BIT,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .ok()
+            .map(|_| BrokerCpuWriteGuard(self))
+    }
+}
+
+pub(super) struct BrokerCpuReadGuard<'a>(&'a BrokerAccessGate);
+impl Drop for BrokerCpuReadGuard<'_> {
+    fn drop(&mut self) {
+        let prev = self.0.state.fetch_sub(BROKER_CPU_READER_UNIT, std::sync::atomic::Ordering::AcqRel);
+        if ((prev - BROKER_CPU_READER_UNIT) >> 32) == 0 {
+            let _g = self.0.mu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.0.cv.notify_all();
+        }
+    }
+}
+
+pub(super) struct BrokerCpuWriteGuard<'a>(&'a BrokerAccessGate);
+impl Drop for BrokerCpuWriteGuard<'_> {
+    fn drop(&mut self) {
+        self.0.state.fetch_and(!BROKER_CPU_WRITER_BIT, std::sync::atomic::Ordering::AcqRel);
+        let _g = self.0.mu.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.0.cv.notify_all();
+    }
 }
 
 impl Drop for BrokerPlane {
@@ -87,20 +203,29 @@ fn view_compatible(root: &TextureDescriptor, root_pitch: u64, desc: TextureDescr
 }
 
 impl BrokerPlane {
+    /// Increments the GPU-ops count for this plane. Lock-free on the uncontended fast path; if a
+    /// sibling connection is mid-CPU-blit, waits briefly for active CPU readers/writers to drain
+    /// so GPU submission never races with `unsafe { linear_rect_blit(...) }`.
     pub(super) fn inc_in_flight_gpu_ops(&self) {
-        self.in_flight_gpu_ops.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        self.access.inc_gpu();
     }
 
     pub(super) fn dec_in_flight_gpu_ops(&self) {
-        let _ = self.in_flight_gpu_ops.fetch_update(
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Acquire,
-            |v| Some(v.saturating_sub(1)),
-        );
+        self.access.dec_gpu();
     }
 
     pub(super) fn has_in_flight_gpu_ops(&self) -> bool {
-        self.in_flight_gpu_ops.load(std::sync::atomic::Ordering::Acquire) > 0
+        self.access.has_gpu()
+    }
+
+    /// Non-blocking shared CPU-read acquisition; succeeds only while no GPU ops and no CPU writer are active.
+    pub(super) fn try_begin_cpu_read(&self) -> Option<BrokerCpuReadGuard<'_>> {
+        self.access.try_begin_cpu_read()
+    }
+
+    /// Non-blocking exclusive CPU-write acquisition; succeeds only while completely idle (0 GPU ops, 0 CPU readers/writers).
+    pub(super) fn try_begin_cpu_write(&self) -> Option<BrokerCpuWriteGuard<'_>> {
+        self.access.try_begin_cpu_write()
     }
 
     pub(super) fn lookup(key: FileKey) -> Option<Arc<Self>> {
@@ -577,7 +702,7 @@ impl State {
             texture: t.clone(),
             pitch,
             alpha_state: std::sync::atomic::AtomicU64::new(0),
-            in_flight_gpu_ops: std::sync::atomic::AtomicU32::new(0),
+            access: BrokerAccessGate::new(),
             _index: self.idx.remove(&id),
         });
         {
@@ -1575,6 +1700,60 @@ mod multi_usage {
         assert_eq!(after.over_copies, before.over_copies);
         assert_eq!(after.over_copy_bytes, before.over_copy_bytes);
         device.release_block(block).unwrap();
+    }
+
+    #[test]
+    fn broker_access_gate_synchronizes_cpu_and_gpu_two_ways() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let gate = Arc::new(BrokerAccessGate::new());
+
+        // Multiple shared CPU readers coexist, exclude CPU writer, and block GPU submit until drained.
+        let r1 = gate.try_begin_cpu_read().expect("r1");
+        let r2 = gate.try_begin_cpu_read().expect("r2");
+        assert!(gate.try_begin_cpu_write().is_none());
+        let gpu_entered = Arc::new(AtomicBool::new(false));
+        let g2 = gate.clone();
+        let entered2 = gpu_entered.clone();
+        let th = std::thread::spawn(move || {
+            g2.inc_gpu();
+            entered2.store(true, Ordering::Release);
+            g2.dec_gpu();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        assert!(!gpu_entered.load(Ordering::Acquire), "GPU op must wait for active CPU readers");
+        drop(r1);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        assert!(!gpu_entered.load(Ordering::Acquire), "GPU op must wait for last CPU reader");
+        drop(r2);
+        th.join().unwrap();
+        assert!(gpu_entered.load(Ordering::Acquire));
+
+        // Exclusive CPU writer blocks both CPU readers/writers and GPU ops until dropped.
+        let w = gate.try_begin_cpu_write().expect("w");
+        assert!(gate.try_begin_cpu_read().is_none());
+        assert!(gate.try_begin_cpu_write().is_none());
+        let gpu_entered2 = Arc::new(AtomicBool::new(false));
+        let g3 = gate.clone();
+        let e3 = gpu_entered2.clone();
+        let th2 = std::thread::spawn(move || {
+            g3.inc_gpu();
+            e3.store(true, Ordering::Release);
+            g3.dec_gpu();
+        });
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        assert!(!gpu_entered2.load(Ordering::Acquire), "GPU op must wait for active CPU writer");
+        drop(w);
+        th2.join().unwrap();
+        assert!(gpu_entered2.load(Ordering::Acquire));
+
+        // In-flight GPU ops reject both CPU readers and writers until dec_gpu drains to zero.
+        gate.inc_gpu();
+        assert!(gate.has_gpu());
+        assert!(gate.try_begin_cpu_read().is_none());
+        assert!(gate.try_begin_cpu_write().is_none());
+        gate.dec_gpu();
+        assert!(!gate.has_gpu());
+        assert!(gate.try_begin_cpu_write().is_some());
     }
 
     #[test]

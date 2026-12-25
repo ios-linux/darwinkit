@@ -10986,6 +10986,14 @@ impl State {
         if !src_ok || !dst_ok {
             return false;
         }
+        // Hold cross-connection CPU-read on `sp` and exclusive CPU-write on `dp` across the SIMD
+        // blit so sibling connections cannot submit concurrent GPU work or CPU blits on either plane.
+        let Some(_src_guard) = sp.try_begin_cpu_read() else {
+            return false;
+        };
+        let Some(_dst_guard) = dp.try_begin_cpu_write() else {
+            return false;
+        };
         let src_pitch = sp.pitch as usize;
         let dst_pitch = dp.pitch as usize;
         if plan.cpu_premul_only {
@@ -11100,6 +11108,14 @@ impl State {
         if !src_ok || !dst_ok {
             return false;
         }
+        // Hold cross-connection CPU-read on `sp` and exclusive CPU-write on `dp` across the SIMD
+        // strip copies so sibling connections cannot race GPU submits or concurrent CPU blits.
+        let Some(_src_guard) = sp.try_begin_cpu_read() else {
+            return false;
+        };
+        let Some(_dst_guard) = dp.try_begin_cpu_write() else {
+            return false;
+        };
         let src_pitch = sp.pitch as usize;
         let dst_pitch = dp.pitch as usize;
         let dx0 = plan.dst_origin[0];
