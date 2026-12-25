@@ -185,8 +185,14 @@ fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>,
                 let fl = args.get(i).context("libtool: -filelist requires a path")?;
                 let content = fs::read_to_string(fl)
                     .with_context(|| format!("libtool: reading -filelist {fl}"))?;
-                for line in content.lines() {
-                    let trimmed = line.trim();
+                for raw_line in content.strip_prefix('\u{feff}').unwrap_or(&content).lines() {
+                    let mut trimmed = raw_line.trim();
+                    if trimmed.len() >= 2
+                        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+                            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+                    {
+                        trimmed = &trimmed[1..trimmed.len() - 1];
+                    }
                     if !trimmed.is_empty() {
                         inputs.push(PathBuf::from(trimmed));
                     }
@@ -198,8 +204,17 @@ fn parse_libtool_args(args: &[String]) -> Result<(Option<PathBuf>, Vec<PathBuf>,
                     dep_info = Some(PathBuf::from(p));
                 }
             }
-            "-arch_only" | "-syslibroot" => {
-                i += 1; // skip value
+            "-arch_only"
+            | "-syslibroot"
+            | "-L"
+            | "-l"
+            | "-framework"
+            | "-weak_framework"
+            | "-seg1addr"
+            | "-compatibility_version"
+            | "-current_version"
+            | "-install_name" => {
+                i += 1; // skip value token for 2-argument Apple libtool flags
             }
             "-V" | "--version" => {
                 return Ok((None, Vec::new(), None, true));
@@ -257,8 +272,6 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
     }
 
     let llvm_ar = find_llvm_ar()?;
-    // Separate plain object files from any input `.a` archives (extracting archive members if present)
-    let mut final_objs: Vec<PathBuf> = Vec::new();
     // Use an MRI script (`llvm-ar --format=darwin -M`) streamed over stdin so we never hit
     // Windows's 32 KB CreateProcessW command-line limit and never clobber duplicate object
     // basenames across merged static archives.
@@ -269,11 +282,7 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
     };
     mri.push_str(&format!("CREATE {}\n", quote_mri(&out)));
     for inp in &inputs {
-        let is_archive = inp
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|e| e.eq_ignore_ascii_case("a"))
-            .unwrap_or(false);
+        let is_archive = is_static_archive(inp);
         let abs = fs::canonicalize(inp).unwrap_or_else(|_| inp.clone());
         let stripped = abs
             .to_str()
@@ -332,9 +341,65 @@ pub fn run_libtool(raw_args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn is_static_archive(path: &Path) -> bool {
+    if let Ok(mut f) = fs::File::open(path) {
+        let mut magic = [0u8; 8];
+        if std::io::Read::read_exact(&mut f, &mut magic).is_ok() {
+            return &magic == b"!<arch>\n" || &magic == b"!<thin>\n";
+        }
+    }
+    path.extension()
+        .and_then(|s| s.to_str())
+        .map(|e| e.eq_ignore_ascii_case("a"))
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skips_two_arg_apple_flags_and_handles_bom_quoted_filelist() {
+        let dir = std::env::temp_dir().join(format!("pkgtools-libtool-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let fl = dir.join("files.txt");
+        fs::write(&fl, "\u{feff}\"path with spaces/a.o\"\n'b.o'\nc.o\n").unwrap();
+        let (out, inputs, _, _) = parse_libtool_args(&[
+            "-static".into(),
+            "-L".into(),
+            "/some/lib/dir".into(),
+            "-l".into(),
+            "z".into(),
+            "-framework".into(),
+            "Foundation".into(),
+            "-weak_framework".into(),
+            "SwiftUI".into(),
+            "-filelist".into(),
+            fl.to_string_lossy().into_owned(),
+            "-o".into(),
+            "out.a".into(),
+            "d.o".into(),
+        ])
+        .unwrap();
+        assert_eq!(out, Some(PathBuf::from("out.a")));
+        assert_eq!(
+            inputs,
+            vec![
+                PathBuf::from("path with spaces/a.o"),
+                PathBuf::from("b.o"),
+                PathBuf::from("c.o"),
+                PathBuf::from("d.o"),
+            ]
+        );
+
+        let fw_bin = dir.join("StaticFramework");
+        fs::write(&fw_bin, b"!<arch>\nrest").unwrap();
+        assert!(is_static_archive(&fw_bin));
+        let obj_bin = dir.join("plain.o");
+        fs::write(&obj_bin, b"\xcf\xfa\xed\xfe0000").unwrap();
+        assert!(!is_static_archive(&obj_bin));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn parses_darwin_ar_and_msvc_styles() {
