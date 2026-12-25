@@ -976,7 +976,7 @@ public enum XCFrameworkResolver {
         }
         try await Subprocess.run(
             .path(FilePath(lipo)),
-            arguments: [input.path, "-thin", architecture, "-output", output.path],
+            arguments: [input.nativeFileSystemPath, "-thin", architecture, "-output", output.nativeFileSystemPath],
             environment: HostToolEnvironment.child(),
             output: .currentStandardOutput,
             error: .currentStandardError
@@ -1344,7 +1344,7 @@ public enum BinaryTargetResolver {
         #endif
         try await Subprocess.run(
             .name(curlBin),
-            arguments: ["-fsSL", "--retry", "2", "-o", destination.path, rawURL],
+            arguments: ["-fsSL", "--retry", "2", "-o", destination.nativeFileSystemPath, rawURL],
             environment: HostToolEnvironment.child(),
             output: .currentStandardOutput,
             error: .currentStandardError
@@ -1362,7 +1362,7 @@ public enum BinaryTargetResolver {
         // so unindexed local file headers cannot be smuggled past Central Directory inspection.
         let tarList = try await Subprocess.run(
             .name("tar.exe"),
-            arguments: ["-tf", archive.path],
+            arguments: ["-tf", archive.nativeFileSystemPath],
             environment: HostToolEnvironment.child(),
             output: .string(limit: 4 * 1024 * 1024),
             error: .currentStandardError
@@ -1376,7 +1376,7 @@ public enum BinaryTargetResolver {
         }
         try await Subprocess.run(
             .name("tar.exe"),
-            arguments: ["-xf", archive.path, "-C", destination.path],
+            arguments: ["-xf", archive.nativeFileSystemPath, "-C", destination.nativeFileSystemPath],
             environment: HostToolEnvironment.child(),
             output: .currentStandardOutput,
             error: .currentStandardError
@@ -1746,7 +1746,7 @@ public enum BinaryTargetResolver {
                 }
                 let res = try await Subprocess.run(
                     .name("tar.exe"),
-                    arguments: ["-xOf", archive.path, sm.path],
+                    arguments: ["-xOf", archive.nativeFileSystemPath, sm.path],
                     environment: HostToolEnvironment.child(),
                     output: .string(limit: 64 * 1024),
                     error: .currentStandardError

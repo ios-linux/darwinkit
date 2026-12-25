@@ -168,6 +168,14 @@ public struct BuildSettings: Sendable {
                 "iPhoneOS"
             } else if triple.contains("-macos") {
                 "MacOSX"
+            } else if triple.contains("-tvos") && triple.contains("simulator") {
+                "AppleTVSimulator"
+            } else if triple.contains("-tvos") {
+                "AppleTVOS"
+            } else if triple.contains("-xros") && triple.contains("simulator") {
+                "XRSimulator"
+            } else if triple.contains("-xros") {
+                "XROS"
             } else if triple.contains("-watchos") && triple.contains("simulator") {
                 "WatchSimulator"
             } else if triple.contains("-watchos") {
@@ -179,15 +187,15 @@ public struct BuildSettings: Sendable {
             let resolvedSDKURL: URL? = (try? FileManager.default.contentsOfDirectory(at: sdksDir, includingPropertiesForKeys: nil))?
                 .first { $0.lastPathComponent.hasPrefix(sdkPlatformName) && $0.pathExtension == "sdk" }
             if let resolvedSDKURL {
-                let sdkStr = (resolvedSDKURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? resolvedSDKURL.path)
-                    .replacingOccurrences(of: "\\", with: "/")
+                let sdkStr = resolvedSDKURL.nativeFileSystemPath.replacingOccurrences(of: "\\", with: "/")
                 self.sdkOptions += [
                     "-Xswiftc", "-Xclang-linker", "-Xswiftc", "-isysroot",
                     "-Xswiftc", "-Xclang-linker", "-Xswiftc", sdkStr,
                 ]
             }
+            let ldPathFwd = "\(toolsetBinPath)\\ld64.lld.exe".replacingOccurrences(of: "\\", with: "/")
             self.sdkOptions += [
-                "-Xswiftc", "-Xclang-linker", "-Xswiftc", "--ld-path=\(toolsetBinPath)\\ld64.lld.exe",
+                "-Xswiftc", "-Xclang-linker", "-Xswiftc", "--ld-path=\(ldPathFwd)",
             ]
             #endif
             #if os(Windows)

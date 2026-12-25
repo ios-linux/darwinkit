@@ -15,7 +15,7 @@ extension ZIPCompressor: DependencyKey {
             #if os(Windows)
             try await Subprocess.run(
                 .name("tar.exe"),
-                arguments: ["-a", "-c", "-f", dest.path, dir.lastPathComponent],
+                arguments: ["-a", "-c", "-f", dest.nativeFileSystemPath, dir.lastPathComponent],
                 workingDirectory: FilePath(dir.deletingLastPathComponent()),
                 output: .discarded,
             ).checkSuccess()
@@ -37,7 +37,7 @@ extension ZIPCompressor: DependencyKey {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try await Subprocess.run(
                 .name("tar.exe"),
-                arguments: ["-x", "-f", ipa.path, "-C", directory.path],
+                arguments: ["-x", "-f", ipa.nativeFileSystemPath, "-C", directory.nativeFileSystemPath],
                 output: .discarded,
             ).checkSuccess()
             #else

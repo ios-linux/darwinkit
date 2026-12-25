@@ -260,6 +260,9 @@ public struct DarwinSDK {
         if triple.contains("-ios") {
             return .iosDevice
         }
+        if triple.contains("-macos") || triple.contains("-darwin") {
+            return .macos
+        }
         return nil
     }
 

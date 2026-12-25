@@ -11,33 +11,62 @@ public struct Packer: Sendable {
         self.buildSettings = buildSettings
     }
 
-    private func build() async throws {
-        let xtoolDir = URL(fileURLWithPath: "xtool")
-        let packageDir = xtoolDir.appendingPathComponent(".xtool-tmp")
-        try? FileManager.default.removeItem(at: packageDir)
-        try FileManager.default.createDirectory(at: packageDir, withIntermediateDirectories: true)
+    /// Writes `data` to `url` only when the destination does not exist or its bytes differ,
+    /// preserving file mtime on unchanged rebuilds so SwiftPM/llbuild skips redundant work.
+    package static func writeIfChanged(_ data: Data, to url: URL) throws {
+        if let existing = try? Data(contentsOf: url), existing == data {
+            return
+        }
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try data.write(to: url, options: .atomic)
+    }
 
-        if URL(fileURLWithPath: "Packages").dirExists {
-            let dst = packageDir.appendingPathComponent("Packages")
-            do {
-                try FileManager.default.createSymbolicLink(
-                    atPath: dst.path,
-                    withDestinationPath: "../../Packages"
-                )
-            } catch {
-                #if os(Windows)
-                try FileManager.default.copyItem(at: URL(fileURLWithPath: "Packages"), to: dst)
-                #else
-                throw error
-                #endif
+    /// Generates or incrementally updates the temporary SwiftPM builder package (`xtool/.xtool-tmp`),
+    /// preserving unchanged `Package.swift`, `stub.c`, and `.entitlements` mtimes while pruning stale
+    /// target directories and stale entitlements files from earlier builds.
+    package static func stageBuilderPackage(
+        in packageDir: URL,
+        plan: Plan,
+        triple: String,
+        packagesSourceURL: URL = URL(fileURLWithPath: "Packages")
+    ) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: packageDir, withIntermediateDirectories: true)
+
+        let dstPackages = packageDir.appendingPathComponent("Packages")
+        if packagesSourceURL.dirExists {
+            #if os(Windows)
+            if fm.fileExists(atPath: dstPackages.nativeFileSystemPath) {
+                try fm.removeItem(at: dstPackages)
             }
+            do {
+                try fm.createSymbolicLink(atPath: dstPackages.nativeFileSystemPath, withDestinationPath: "../../Packages")
+            } catch {
+                try fm.copyItem(at: packagesSourceURL, to: dstPackages)
+            }
+            #else
+            let existingLink = try? fm.destinationOfSymbolicLink(atPath: dstPackages.path)
+            if existingLink != "../../Packages" {
+                if existingLink != nil || fm.fileExists(atPath: dstPackages.path) {
+                    try fm.removeItem(at: dstPackages)
+                }
+                try fm.createSymbolicLink(atPath: dstPackages.path, withDestinationPath: "../../Packages")
+            }
+            #endif
+        } else if (try? fm.destinationOfSymbolicLink(atPath: dstPackages.nativeFileSystemPath)) != nil
+            || fm.fileExists(atPath: dstPackages.nativeFileSystemPath) {
+            try? fm.removeItem(at: dstPackages)
         }
 
         let packageSwift = packageDir.appendingPathComponent("Package.swift")
-        let isMacOS = Packer.isMacOS(triple: buildSettings.triple)
-        let isSimulator = Packer.isSimulator(triple: buildSettings.triple)
+        let isMacOS = Packer.isMacOS(triple: triple)
+        let isSimulator = Packer.isSimulator(triple: triple)
 
         var entitlementsSectionPaths: [String: String] = [:]
+        var activeEntitlementFiles: Set<String> = []
         if isSimulator {
             for product in plan.allProducts where !product.hasExplicitEntitlementsSection {
                 let entURL = product.entitlementsPath.map { URL(fileURLWithPath: $0) }
@@ -46,15 +75,27 @@ public struct Packer: Sendable {
                     isSimulator: true,
                     bundleID: product.bundleID
                 ) {
-                    let entFile = packageDir.appendingPathComponent("\(product.targetName).entitlements")
-                    try entData.write(to: entFile, options: .atomic)
-                    let entPath = entFile.standardizedFileURL.withUnsafeFileSystemRepresentation {
-                        $0.map { String(cString: $0) }
-                    } ?? entFile.standardizedFileURL.path
-                    entitlementsSectionPaths[product.targetName] = entPath
+                    let filename = "\(product.targetName).entitlements"
+                    let entFile = packageDir.appendingPathComponent(filename)
+                    try writeIfChanged(entData, to: entFile)
+                    activeEntitlementFiles.insert(filename)
+                    entitlementsSectionPaths[product.targetName] = entFile.standardizedFileURL.nativeFileSystemPath
                 }
             }
         }
+
+        // Prune stale `.entitlements` files left over from prior simulator/product builds.
+        if let topEntries = try? fm.contentsOfDirectory(at: packageDir, includingPropertiesForKeys: nil) {
+            for entry in topEntries where entry.pathExtension == "entitlements" {
+                if !activeEntitlementFiles.contains(entry.lastPathComponent) {
+                    try? fm.removeItem(at: entry)
+                }
+            }
+        }
+
+        let platformClause = isMacOS
+            ? ".macOS(\"\(plan.app.deploymentTarget)\"),"
+            : ".iOS(\"\(plan.app.deploymentTarget)\"),"
 
         let contents = """
         // swift-tools-version: 6.0
@@ -62,7 +103,7 @@ public struct Packer: Sendable {
         let package = Package(
             name: "\(plan.app.product)-Builder",
             platforms: [
-                .iOS("\(plan.app.deploymentTarget)"),
+                \(platformClause)
             ],
             dependencies: [
                 .package(name: "RootPackage", path: "../.."),
@@ -88,16 +129,31 @@ public struct Packer: Sendable {
             ]
         )\n
         """
-        try Data(contents.utf8).write(to: packageSwift)
+        try writeIfChanged(Data(contents.utf8), to: packageSwift)
 
-        for product in plan.allProducts {
-            let sources: URL = packageDir.appendingPathComponent("Sources/\(product.targetName)", isDirectory: true)
-            try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: true)
-            try Data().write(to: sources.appendingPathComponent("stub.c", isDirectory: false))
+        let sourcesRoot = packageDir.appendingPathComponent("Sources", isDirectory: true)
+        try fm.createDirectory(at: sourcesRoot, withIntermediateDirectories: true)
+        let activeTargets = Set(plan.allProducts.map(\.targetName))
+        if let existingTargets = try? fm.contentsOfDirectory(at: sourcesRoot, includingPropertiesForKeys: nil) {
+            for dir in existingTargets where !activeTargets.contains(dir.lastPathComponent) {
+                try? fm.removeItem(at: dir)
+            }
         }
 
+        for product in plan.allProducts {
+            let sources: URL = sourcesRoot.appendingPathComponent(product.targetName, isDirectory: true)
+            try fm.createDirectory(at: sources, withIntermediateDirectories: true)
+            try writeIfChanged(Data(), to: sources.appendingPathComponent("stub.c", isDirectory: false))
+        }
+    }
+
+    private func build() async throws {
+        let xtoolDir = URL(fileURLWithPath: "xtool")
+        let packageDir = xtoolDir.appendingPathComponent(".xtool-tmp")
+        try Self.stageBuilderPackage(in: packageDir, plan: plan, triple: buildSettings.triple)
+
         let buildConfig = try await buildSettings
-            .withPackagePath(packageDir.path)
+            .withPackagePath(packageDir.nativeFileSystemPath)
             .swiftPMInvocation(
                 forTool: "build",
                 arguments: [
@@ -329,7 +385,11 @@ public struct Packer: Sendable {
                     info["LSMinimumSystemVersion"] = macOSMinimumSystemVersion(for: triple)
                 }
             } else {
-                info["UIRequiredDeviceCapabilities"] = ["arm64"]
+                if isSimulator(triple: triple) {
+                    info.removeValue(forKey: "UIRequiredDeviceCapabilities")
+                } else {
+                    info["UIRequiredDeviceCapabilities"] = ["arm64"]
+                }
                 info["LSRequiresIPhoneOS"] = true
             }
             info["CFBundleSupportedPlatforms"] = supportedPlatforms

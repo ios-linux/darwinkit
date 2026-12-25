@@ -127,7 +127,7 @@ private struct TemporaryDirectoryRoot {
             )
             #elseif os(Windows)
             let fd = try FileDescriptor.open(
-                FilePath(lockFile.path),
+                FilePath(lockFile.nativeFileSystemPath),
                 .writeOnly,
                 options: [.create],
                 permissions: [.ownerReadWrite, .groupRead, .otherRead],
@@ -187,17 +187,23 @@ private struct TemporaryDirectoryRoot {
                 guard basename.hasPrefix("pid-") else { continue }
                 guard basename.hasSuffix(".lock") else {
                     // a directory without a lock is unowned
-                    if !FileManager.default.fileExists(atPath: lock.path + ".lock") {
+                    if !FileManager.default.fileExists(atPath: lock.nativeFileSystemPath + ".lock") {
                         try? FileManager.default.removeItem(at: lock)
                     }
                     continue
                 }
                 #if os(Windows)
-                let lockFD = try FileDescriptor.open(FilePath(lock.path), .readWrite)
+                let lockFD = try FileDescriptor.open(FilePath(lock.nativeFileSystemPath), .readWrite)
+                var closed = false
+                defer {
+                    if !closed {
+                        try? lockFD.close()
+                    }
+                }
                 #else
-                let lockFD = try FileDescriptor.open(FilePath(lock.path), .readWrite, options: .closeOnExec)
-                #endif
+                let lockFD = try FileDescriptor.open(FilePath(lock.nativeFileSystemPath), .readWrite, options: .closeOnExec)
                 defer { try? lockFD.close() }
+                #endif
                 if try lockFD.tryLock(mode: .exclusive) {
                     // we must remove the directory first. if we instead removed the lock first,
                     // we could be killed after the lock was removed but before the dir was
@@ -207,6 +213,11 @@ private struct TemporaryDirectoryRoot {
                     } catch CocoaError.fileNoSuchFile {
                         // pass
                     }
+                    #if os(Windows)
+                    // Win32 rejects deleting a file while an open handle exists (ERROR_SHARING_VIOLATION).
+                    try? lockFD.close()
+                    closed = true
+                    #endif
                     try FileManager.default.removeItem(at: lock)
                 }
             } catch {

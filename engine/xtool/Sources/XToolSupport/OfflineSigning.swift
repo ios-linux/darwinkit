@@ -37,7 +37,15 @@ package struct OfflineSigningOptions: Sendable, Equatable {
         )
     }
 
-    package func sign(app appURL: URL, workingDir: URL) async throws {
+    package static func embeddedProvisioningProfileURL(for appURL: URL) -> URL {
+        let macOSContents = appURL.appendingPathComponent("Contents", isDirectory: true)
+        if FileManager.default.fileExists(atPath: macOSContents.appendingPathComponent("Info.plist").nativeFileSystemPath) {
+            return macOSContents.appendingPathComponent("embedded.provisionprofile")
+        }
+        return appURL.appendingPathComponent("embedded.mobileprovision")
+    }
+
+    package func sign(app appURL: URL, workingDir: URL, deep: Bool = true) async throws {
         let certURL = resolvePath(certPath, relativeTo: workingDir)
         let keyURL = resolvePath(keyPath, relativeTo: workingDir)
         let cert = try Certificate(pemOrDER: Data(contentsOf: certURL))
@@ -52,7 +60,7 @@ package struct OfflineSigningOptions: Sendable, Equatable {
             let profileURL = resolvePath(profilePath, relativeTo: workingDir)
             let profileData = try Data(contentsOf: profileURL)
             let profile = try Mobileprovision(data: profileData)
-            let destProfile = appURL.appendingPathComponent("embedded.mobileprovision")
+            let destProfile = Self.embeddedProvisioningProfileURL(for: appURL)
             try? FileManager.default.removeItem(at: destProfile)
             try profile.data().write(to: destProfile)
 
@@ -72,7 +80,7 @@ package struct OfflineSigningOptions: Sendable, Equatable {
             app: appURL,
             identity: .real(cert, key),
             entitlementMapping: entitlementMapping,
-            deep: true,
+            deep: deep,
             progress: { _ in }
         )
     }

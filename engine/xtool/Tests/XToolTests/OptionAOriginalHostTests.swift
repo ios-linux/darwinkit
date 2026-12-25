@@ -590,8 +590,10 @@ import Yams
     #expect(args.contains("-framework"))
     #expect(args.contains("UIKit"))
     #expect(args.contains("-lz"))
-    #expect(args.contains("-Wl,-rpath,@executable_path/Frameworks"))
-    #expect(args.contains("-Wl,-dead_strip"))
+    #expect(args.contains("-Xlinker"))
+    #expect(args.contains("-rpath"))
+    #expect(args.contains("@executable_path/Frameworks"))
+    #expect(args.contains("-dead_strip"))
     #expect(args.contains("/tmp/host-0.o"))
 }
 

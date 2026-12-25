@@ -7,6 +7,7 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
     public enum Platform: String, Sendable, Codable, Equatable {
         case iosSimulator = "iPhoneSimulator"
         case iosDevice = "iPhoneOS"
+        case macos = "MacOSX"
 
         public var sdkDirPlatform: String { rawValue }
 
@@ -14,6 +15,7 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
             switch self {
             case .iosSimulator: "iphonesimulator"
             case .iosDevice: "iphoneos"
+            case .macos: "macosx"
             }
         }
 
@@ -21,6 +23,7 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
             switch self {
             case .iosSimulator: "ios-simulator"
             case .iosDevice: "ios"
+            case .macos: "macos"
             }
         }
 
@@ -28,6 +31,7 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
             switch self {
             case .iosSimulator: "iossim"
             case .iosDevice: "ios"
+            case .macos: "osx"
             }
         }
     }
@@ -62,31 +66,42 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
         guard components.contains("apple") else {
             throw StringError("Unsupported non-Apple target triple: '\(triple)'")
         }
-        let isSim = components.contains("simulator")
-        let platform: Platform = isSim ? .iosSimulator : .iosDevice
+        let isMacOS = components.contains { $0.hasPrefix("macos") || $0.hasPrefix("darwin") }
+        let isSim = !isMacOS && components.contains("simulator")
+        let platform: Platform = isMacOS ? .macos : (isSim ? .iosSimulator : .iosDevice)
         let sdkKey: String
         let konanTarget: String
         let gradleTarget: String
-        switch (arch, isSim) {
-        case ("arm64", true):
+        switch (arch, platform) {
+        case ("arm64", .iosSimulator):
             sdkKey = "arm64-apple-ios-simulator"
             konanTarget = "ios_simulator_arm64"
             gradleTarget = "iosSimulatorArm64"
-        case ("x86_64", true):
+        case ("x86_64", .iosSimulator):
             sdkKey = "x86_64-apple-ios-simulator"
             konanTarget = "ios_x64"
             gradleTarget = "iosX64"
-        case ("arm64", false):
+        case ("arm64", .iosDevice):
             sdkKey = "arm64-apple-ios"
             konanTarget = "ios_arm64"
             gradleTarget = "iosArm64"
+        case ("arm64", .macos):
+            sdkKey = "arm64-apple-macos"
+            konanTarget = "macos_arm64"
+            gradleTarget = "macosArm64"
+        case ("x86_64", .macos):
+            sdkKey = "x86_64-apple-macos"
+            konanTarget = "macos_x64"
+            gradleTarget = "macosX64"
         default:
             throw StringError("Unsupported Apple destination triple: '\(triple)'")
         }
 
-        let clangTriple = isSim
-            ? "\(arch)-apple-ios\(minimumOS)-simulator"
-            : "\(arch)-apple-ios\(minimumOS)"
+        let clangTriple: String = switch platform {
+        case .iosSimulator: "\(arch)-apple-ios\(minimumOS)-simulator"
+        case .iosDevice: "\(arch)-apple-ios\(minimumOS)"
+        case .macos: "\(arch)-apple-macos\(minimumOS)"
+        }
 
         let paths = try resolveSDKPaths(darwinSDK: darwinSDK, sdkKey: sdkKey, platform: platform)
 
@@ -99,11 +114,11 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
             clangTriple: clangTriple,
             konanTarget: konanTarget,
             gradleTarget: gradleTarget,
-            sdkRootPath: paths.sdkRoot?.path,
-            toolsetBinPath: paths.toolsetBin?.path,
-            swiftResourcesPath: paths.swiftResources?.path,
-            swiftPlatformLibPath: paths.swiftPlatformLib?.path,
-            clangResourceDirPath: paths.clangResourceDir?.path
+            sdkRootPath: paths.sdkRoot?.nativeFileSystemPath,
+            toolsetBinPath: paths.toolsetBin?.nativeFileSystemPath,
+            swiftResourcesPath: paths.swiftResources?.nativeFileSystemPath,
+            swiftPlatformLibPath: paths.swiftPlatformLib?.nativeFileSystemPath,
+            clangResourceDirPath: paths.clangResourceDir?.nativeFileSystemPath
         )
     }
 
@@ -165,6 +180,9 @@ public struct AppleBuildDestination: Sendable, Codable, Equatable {
         let manifest = (try? Data(contentsOf: manifestURL))
             .flatMap { try? JSONDecoder().decode(SwiftSDKManifest.self, from: $0) }
         let entry = manifest?.targetTriples[sdkKey]
+            ?? (platform == .macos
+                ? manifest?.targetTriples[sdkKey.replacingOccurrences(of: "-macos", with: "-macosx")]
+                : nil)
         let manifestSDK = entry?.sdkRootPath.map {
             bundle.appendingPathComponent($0, isDirectory: true).standardizedFileURL
         }

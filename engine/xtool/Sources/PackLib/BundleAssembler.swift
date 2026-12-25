@@ -469,7 +469,7 @@ public struct BundleAssembler: Sendable {
             return true
         }
         #if os(Windows)
-        let attrs = url.path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+        let attrs = url.nativeFileSystemPath.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
         if attrs != INVALID_FILE_ATTRIBUTES && (attrs & UInt32(FILE_ATTRIBUTE_REPARSE_POINT)) != 0 {
             return true
         }

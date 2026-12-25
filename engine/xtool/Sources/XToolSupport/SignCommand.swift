@@ -98,8 +98,8 @@ struct SignCommand: AsyncParsableCommand {
         shallow: Bool = false,
         verify: Bool = false
     ) async throws {
-        guard FileManager.default.fileExists(atPath: targetURL.path) else {
-            throw Console.Error("Target path does not exist: '\(targetURL.path)'")
+        guard FileManager.default.fileExists(atPath: targetURL.nativeFileSystemPath) else {
+            throw Console.Error("Target path does not exist: '\(targetURL.nativeFileSystemPath)'")
         }
 
         var cmd = SignCommand()
@@ -139,21 +139,39 @@ struct SignCommand: AsyncParsableCommand {
     }
 
     private func signWithEmbeddedSigner(targetURL: URL, workingDir: URL) async throws {
-        if let offline = try OfflineSigningOptions.resolve(
-            sign: false,
-            certPath: signingCert,
-            keyPath: signingKey,
-            provisioningProfilePath: provisioningProfile,
-            entitlementsPath: entitlements
-        ) {
-            try await offline.sign(app: targetURL, workingDir: workingDir)
-            return
+        if signingCert != nil || signingKey != nil {
+            if let offline = try OfflineSigningOptions.resolve(
+                sign: false,
+                certPath: signingCert,
+                keyPath: signingKey,
+                provisioningProfilePath: provisioningProfile,
+                entitlementsPath: entitlements
+            ) {
+                try await offline.sign(app: targetURL, workingDir: workingDir, deep: !shallow)
+                return
+            }
         }
 
         guard adhoc || (signingCert == nil && signingKey == nil) else {
             throw Console.Error("Provide `--adhoc`, `--signing-cert`/`--signing-key`, or `--p12`.")
         }
         var mapping: [URL: Data] = [:]
+        if let profilePath = provisioningProfile {
+            let profileURL = Self.resolvePath(profilePath, relativeTo: workingDir)
+            let profile = try Mobileprovision(data: Data(contentsOf: profileURL))
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: targetURL.nativeFileSystemPath, isDirectory: &isDir),
+               isDir.boolValue {
+                let destProfile = OfflineSigningOptions.embeddedProvisioningProfileURL(for: targetURL)
+                try? FileManager.default.removeItem(at: destProfile)
+                try profile.data().write(to: destProfile)
+            }
+            if entitlements == nil {
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .xml
+                mapping[targetURL] = try encoder.encode(profile.digest().entitlements)
+            }
+        }
         if let entitlements {
             let entURL = Self.resolvePath(entitlements, relativeTo: workingDir)
             mapping[targetURL] = try Data(contentsOf: entURL)
@@ -175,16 +193,16 @@ struct SignCommand: AsyncParsableCommand {
         }
         let resolvedPassword = p12Password
             ?? p12PasswordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
-        var passwordDir: URL?
-        var passwordFile: URL?
+        var tempDir: URL?
         defer {
-            if let passwordDir {
-                try? FileManager.default.removeItem(at: passwordDir)
+            if let tempDir {
+                try? FileManager.default.removeItem(at: tempDir)
             }
         }
-        if let resolvedPassword, p12 != nil {
+        func ensureTempDir() throws -> URL {
+            if let tempDir { return tempDir }
             let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("xtool-p12-\(UUID().uuidString)", isDirectory: true)
+                .appendingPathComponent("xtool-sign-\(UUID().uuidString)", isDirectory: true)
             #if os(Windows)
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             #else
@@ -194,7 +212,13 @@ struct SignCommand: AsyncParsableCommand {
                 attributes: [.posixPermissions: 0o700]
             )
             #endif
-            passwordDir = dir
+            tempDir = dir
+            return dir
+        }
+
+        var passwordFile: URL?
+        if let resolvedPassword, p12 != nil {
+            let dir = try ensureTempDir()
             let pwURL = dir.appendingPathComponent("pw")
             try Data(resolvedPassword.utf8).write(to: pwURL, options: .atomic)
             #if !os(Windows)
@@ -202,22 +226,71 @@ struct SignCommand: AsyncParsableCommand {
             #endif
             passwordFile = pwURL
         }
+
+        var effectiveCertPath = signingCert
+        if let certPath = signingCert, !certPath.isEmpty {
+            let certURL = Self.resolvePath(certPath, relativeTo: workingDir)
+            let rawCert = try Data(contentsOf: certURL)
+            let isPEM = String(decoding: rawCert.prefix(64), as: UTF8.self).contains("-----BEGIN")
+            if !isPEM {
+                let cert = try Certificate(pemOrDER: rawCert)
+                let certDER = try cert.data()
+                let certB64 = certDER.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+                let certPEM = "-----BEGIN CERTIFICATE-----\n\(certB64)\n-----END CERTIFICATE-----\n"
+                let dir = try ensureTempDir()
+                let pemURL = dir.appendingPathComponent("signing-cert.pem")
+                try Data(certPEM.utf8).write(to: pemURL, options: .atomic)
+                #if !os(Windows)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pemURL.path)
+                #endif
+                effectiveCertPath = pemURL.nativeFileSystemPath
+            }
+        }
+
+        var effectiveEntitlementsPath = entitlements
+        if let profilePath = provisioningProfile, !profilePath.isEmpty,
+           targetURL.pathExtension.lowercased() != "dmg" {
+            let profileURL = Self.resolvePath(profilePath, relativeTo: workingDir)
+            let profile = try Mobileprovision(data: Data(contentsOf: profileURL))
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: targetURL.nativeFileSystemPath, isDirectory: &isDir),
+               isDir.boolValue {
+                let destProfile = OfflineSigningOptions.embeddedProvisioningProfileURL(for: targetURL)
+                try? FileManager.default.removeItem(at: destProfile)
+                try profile.data().write(to: destProfile)
+            }
+            if effectiveEntitlementsPath == nil {
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .xml
+                let entData = try encoder.encode(profile.digest().entitlements)
+                let dir = try ensureTempDir()
+                let entURL = dir.appendingPathComponent("profile-entitlements.plist")
+                try entData.write(to: entURL, options: .atomic)
+                #if !os(Windows)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: entURL.path)
+                #endif
+                effectiveEntitlementsPath = entURL.nativeFileSystemPath
+            }
+        }
+
         let args = Self.buildExternalRCodesignArguments(
             targetURL: targetURL,
             workingDir: workingDir,
             p12Path: p12,
             p12Password: passwordFile == nil ? resolvedPassword : nil,
             p12PasswordFile: passwordFile,
-            certPath: signingCert,
+            certPath: effectiveCertPath,
             keyPath: signingKey,
-            entitlementsPath: entitlements,
+            entitlementsPath: effectiveEntitlementsPath,
             hardenedRuntime: hardenedRuntime,
             timestamp: timestamp,
-            timestampURL: timestampURL
+            timestampURL: timestampURL,
+            shallow: shallow
         )
         try await Subprocess.run(
             .path(FilePath(binary)),
             arguments: .init(args),
+            environment: HostToolEnvironment.child(),
             output: .currentStandardOutput,
             error: .currentStandardError
         ).checkSuccess()
@@ -237,6 +310,7 @@ struct SignCommand: AsyncParsableCommand {
             try await Subprocess.run(
                 .path(FilePath(binary)),
                 arguments: ["verify", Self.hostPath(verifyTarget)],
+                environment: HostToolEnvironment.child(),
                 output: .currentStandardOutput,
                 error: .currentStandardError
             ).checkSuccess()
@@ -479,11 +553,7 @@ struct SignCommand: AsyncParsableCommand {
     }
 
     private static func hostPath(_ url: URL) -> String {
-        #if os(Windows)
-        return url.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } } ?? url.path
-        #else
-        return url.path
-        #endif
+        url.nativeFileSystemPath
     }
 
     // swiftlint:disable:next function_parameter_count
@@ -498,9 +568,13 @@ struct SignCommand: AsyncParsableCommand {
         entitlementsPath: String?,
         hardenedRuntime: Bool,
         timestamp: Bool,
-        timestampURL: String?
+        timestampURL: String?,
+        shallow: Bool = false
     ) -> [String] {
         var args = ["sign"]
+        if shallow {
+            args.append("--shallow")
+        }
         if let p12Path, !p12Path.isEmpty {
             args += ["--p12-file", hostPath(resolvePath(p12Path, relativeTo: workingDir))]
             if let p12PasswordFile {

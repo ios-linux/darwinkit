@@ -1,6 +1,7 @@
 //! UDIF v4 (`UDZO`, Zlib-compressed) `.dmg` container builder backed by `udif` 0.5.0 (MIT).
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -48,20 +49,22 @@ pub fn create_udif_dmg(
         .build(out_dmg)
         .with_context(|| format!("building UDIF UDZO DMG at {}", out_dmg.display()))?;
 
-    // Ensure koly.sector_count (offset 492..500 of the 512-byte koly trailer) is populated for macOS hdiutil.
-    let mut dmg_bytes = fs::read(out_dmg)?;
-    if dmg_bytes.len() >= 512 {
-        let koly_start = dmg_bytes.len() - 512;
-        if &dmg_bytes[koly_start..koly_start + 4] == b"koly" {
-            let cur_sectors = u64::from_be_bytes(
-                dmg_bytes[koly_start + 492..koly_start + 500]
-                    .try_into()
-                    .unwrap(),
-            );
-            if cur_sectors == 0 && total_sectors > 0 {
-                dmg_bytes[koly_start + 492..koly_start + 500]
-                    .copy_from_slice(&total_sectors.to_be_bytes());
-                fs::write(out_dmg, dmg_bytes)?;
+    // Ensure koly.sector_count (offset 492..500 of the 512-byte koly trailer) is populated in-place for macOS hdiutil.
+    if total_sectors > 0 {
+        let mut f = OpenOptions::new().read(true).write(true).open(out_dmg)?;
+        let len = f.metadata()?.len();
+        if len >= 512 {
+            let mut magic = [0u8; 4];
+            f.seek(SeekFrom::End(-512))?;
+            f.read_exact(&mut magic)?;
+            if &magic == b"koly" {
+                let mut cur = [0u8; 8];
+                f.seek(SeekFrom::End(-20))?;
+                f.read_exact(&mut cur)?;
+                if u64::from_be_bytes(cur) == 0 {
+                    f.seek(SeekFrom::End(-20))?;
+                    f.write_all(&total_sectors.to_be_bytes())?;
+                }
             }
         }
     }

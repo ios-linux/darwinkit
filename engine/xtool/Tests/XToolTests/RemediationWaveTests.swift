@@ -526,4 +526,84 @@ struct RemediationWaveTests {
             try SignCommand.verifyDMGSignature(at: signedDMG, requireCMS: true)
         }
     }
+
+    @Test func swiftExportHandlesSwift6AccessImportsParallelWavesAndMulticallSymlinks() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "xtool-swiftexport-waves-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func makeMod(_ name: String, source: String) throws -> SwiftExportPackager.ExportedModule {
+            let dir = root.appending(path: name, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appending(path: "\(name).swift")
+            try Data(source.utf8).write(to: file)
+            return SwiftExportPackager.ExportedModule(
+                name: name,
+                swiftSources: [file],
+                moduleMap: nil,
+                headerDirectories: []
+            )
+        }
+
+        // Core has no deps; Auth and Cache both import Core via Swift 6 access-level / attribute imports;
+        // Feature imports both Auth and Cache -> waves must be [[Core], [Auth, Cache], [Feature]].
+        let core = try makeMod("Core", source: "public struct CoreType {}\n")
+        let auth = try makeMod("Auth", source: "package import Core\npublic struct AuthType {}\n")
+        let cache = try makeMod("Cache", source: "@preconcurrency public import Core\npublic struct CacheType {}\n")
+        let feature = try makeMod("Feature", source: "@_implementationOnly internal import Auth\nprivate import Cache\npublic struct Feat {}\n")
+
+        let waves = SwiftExportPackager.sortModulesIntoWaves([feature, cache, auth, core])
+        #expect(waves.map { $0.map(\.name) } == [["Core"], ["Auth", "Cache"], ["Feature"]])
+
+        // Cycle breaks must emit deterministic 1-element waves rather than compiling cycle members in parallel.
+        let cycA = try makeMod("CycA", source: "public import CycB\n")
+        let cycB = try makeMod("CycB", source: "package import CycA\n")
+        let cycWaves = SwiftExportPackager.sortModulesIntoWaves([cycB, cycA])
+        #expect(cycWaves.map { $0.map(\.name) } == [["CycA"], ["CycB"]])
+
+        // Windows .shim relative target rewriting (handles CRLF and emits exact `target=<path>` without spaces/quotes).
+        let baseDir = URL(fileURLWithPath: "/opt/toolset/bin", isDirectory: true)
+        let rewritten = SwiftExportPackager.absolutizeShimTargets(
+            "target=orig\\llvm-lib.exe\r\narg=-static\r\n",
+            relativeTo: baseDir
+        )
+        let firstLine = rewritten.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        #expect(firstLine.hasPrefix("target="))
+        #expect(!firstLine.contains("\""))
+        #expect(!firstLine.contains(" = "))
+        #expect(firstLine.hasSuffix("orig/llvm-lib.exe") || firstLine.hasSuffix("orig\\llvm-lib.exe"))
+        #expect(firstLine != "target=orig\\llvm-lib.exe")
+
+        #if !os(Windows)
+        // POSIX multicall symlink (`llvm-libtool-darwin -> fake-llvm`) AND `${0%/*}` shell wrapper
+        // must both be wrapped so `argv[0]` stays `llvm-libtool-darwin` instead of `libtool`.
+        let mcBin = root.appending(path: "mc-bin", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: mcBin, withIntermediateDirectories: true)
+        let fakeLlvm = mcBin.appending(path: "fake-llvm")
+        try Data("#!/bin/sh\necho \"ARGV0:$(basename \"$0\") ARGS:$*\"\n".utf8).write(to: fakeLlvm)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakeLlvm.path)
+        let mcLink = mcBin.appending(path: "llvm-libtool-darwin")
+        try FileManager.default.createSymbolicLink(at: mcLink, withDestinationURL: fakeLlvm)
+
+        let destination = try AppleBuildDestination.resolve(triple: "arm64-apple-ios-simulator", minimumOS: "17.0")
+        let toolsDir = try #require(
+            try SwiftExportPackager.librarianToolsDirectory(
+                destination: destination,
+                stagingDir: root.appending(path: "mc-stage", directoryHint: .isDirectory),
+                environment: ["PATH": mcBin.path]
+            )
+        )
+        let proc = Process()
+        proc.executableURL = toolsDir.appending(path: "libtool")
+        proc.arguments = ["-static", "a.o"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        try proc.run()
+        proc.waitUntilExit()
+        #expect(proc.terminationStatus == 0)
+        let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        #expect(out.contains("ARGV0:llvm-libtool-darwin ARGS:-static a.o"), "got: \(out)")
+        #endif
+    }
 }

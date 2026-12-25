@@ -25,8 +25,8 @@ public struct DMGPackager: Sendable {
         options: Options? = nil
     ) async throws -> URL {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: sourceBundleURL.path) else {
-            throw StringError("Cannot create DMG: input bundle does not exist at '\(sourceBundleURL.path)'.")
+        guard fm.fileExists(atPath: sourceBundleURL.nativeFileSystemPath) else {
+            throw StringError("Cannot create DMG: input bundle does not exist at '\(sourceBundleURL.nativeFileSystemPath)'.")
         }
         let defaultName = sourceBundleURL.deletingPathExtension().lastPathComponent
         let effective = options ?? Options(volumeName: defaultName, includeApplicationsSymlink: true)
@@ -43,10 +43,8 @@ public struct DMGPackager: Sendable {
                 "Creating a .dmg on Windows requires 'darwinkit-pkgtools.exe' alongside xtool.exe or on PATH."
             )
         }
-        let srcPath = sourceBundleURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-            ?? sourceBundleURL.path
-        let outPath = outputDMGURL.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-            ?? outputDMGURL.path
+        let srcPath = sourceBundleURL.nativeFileSystemPath
+        let outPath = outputDMGURL.nativeFileSystemPath
         var pkgArgs = [
             "dmg",
             "--src", srcPath,
@@ -59,11 +57,38 @@ public struct DMGPackager: Sendable {
         try await Subprocess.run(
             .path(FilePath(pkgtools)),
             arguments: .init(pkgArgs),
+            environment: HostToolEnvironment.child(),
             output: .discarded,
             error: .currentStandardError
         ).checkSuccess()
         return outputDMGURL
         #else
+        #if !os(macOS)
+        // Fast-path on Linux: invoke `darwinkit-pkgtools` directly on `sourceBundleURL` BEFORE
+        // allocating a staging temp dir and copying the entire `.app` bundle redundantly.
+        let explicitPkgTools = ProcessInfo.processInfo.environment["DARWINKIT_PKGTOOLS"]
+            .flatMap { !$0.isEmpty && fm.isExecutableFile(atPath: $0) ? $0 : nil }
+        if let pkgtools = explicitPkgTools ?? Self.findExecutable(named: "darwinkit-pkgtools") {
+            var pkgArgs = [
+                "dmg",
+                "--src", sourceBundleURL.nativeFileSystemPath,
+                "--out", outputDMGURL.nativeFileSystemPath,
+                "--volume-name", effective.volumeName,
+            ]
+            if !effective.includeApplicationsSymlink {
+                pkgArgs.append("--no-applications-symlink")
+            }
+            try await Subprocess.run(
+                .path(FilePath(pkgtools)),
+                arguments: .init(pkgArgs),
+                environment: HostToolEnvironment.child(),
+                output: .discarded,
+                error: .currentStandardError
+            ).checkSuccess()
+            return outputDMGURL
+        }
+        #endif
+
         let stageDir = try TemporaryDirectory(name: "xtool-dmg-stage")
         let volumeDir = stageDir.url.appendingPathComponent("volume", isDirectory: true)
         try fm.createDirectory(at: volumeDir, withIntermediateDirectories: true)
@@ -90,24 +115,6 @@ public struct DMGPackager: Sendable {
             error: .currentStandardError
         ).checkSuccess()
         #else
-        if let pkgtools = Self.findExecutable(named: "darwinkit-pkgtools") {
-            var pkgArgs = [
-                "dmg",
-                "--src", sourceBundleURL.path,
-                "--out", outputDMGURL.path,
-                "--volume-name", effective.volumeName,
-            ]
-            if !effective.includeApplicationsSymlink {
-                pkgArgs.append("--no-applications-symlink")
-            }
-            try await Subprocess.run(
-                .path(FilePath(pkgtools)),
-                arguments: .init(pkgArgs),
-                output: .discarded,
-                error: .currentStandardError
-            ).checkSuccess()
-            return outputDMGURL
-        }
         let rawImage = stageDir.url.appendingPathComponent("raw.img")
         try await createLinuxFilesystemImage(
             from: volumeDir,
@@ -118,6 +125,7 @@ public struct DMGPackager: Sendable {
             try await Subprocess.run(
                 .path(FilePath(dmgTool)),
                 arguments: ["dmg", rawImage.path, outputDMGURL.path],
+                environment: HostToolEnvironment.child(),
                 output: .discarded,
                 error: .currentStandardError
             ).checkSuccess()

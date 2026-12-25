@@ -21,6 +21,59 @@ import PNG
 // share the form. Classic appiconsets that list every size are left untouched
 // (the classic multi-rendition car is what those apps have always shipped).
 public enum SingleSizeIcon {
+    /// Returns the native OS path (`C:\...` on Windows, POSIX path on Linux/macOS).
+    public static func nativePath(_ url: URL) -> String {
+        #if os(Windows)
+        if let fsPath = url.withUnsafeFileSystemRepresentation({ $0.map { String(cString: $0) } }),
+           !fsPath.isEmpty {
+            return fsPath
+        }
+        #endif
+        return url.path
+    }
+
+    /// Builds an ld64-style dependency_info payload (0x00 version, 0x10 inputs, 0x40 outputs)
+    /// recursively enumerating every interior file and subdirectory inside catalog inputs so
+    /// SwiftBuild/llbuild reliably triggers incremental rebuilds on interior asset edits.
+    public static func buildDependencyInfo(
+        toolVersion: String,
+        inputs: [URL],
+        outputs: [URL]
+    ) -> Data {
+        let fm = FileManager.default
+        var deps = Data([0x00]) + Data(toolVersion.utf8) + Data([0])
+        var seenInputs: Set<String> = []
+        func appendInput(_ url: URL) {
+            let p = nativePath(url)
+            if seenInputs.insert(p).inserted {
+                deps += Data([0x10]) + Data(p.utf8) + Data([0])
+            }
+        }
+        for input in inputs {
+            appendInput(input)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: nativePath(input), isDirectory: &isDir), isDir.boolValue,
+                  let enumerator = fm.enumerator(
+                    at: input,
+                    includingPropertiesForKeys: nil,
+                    options: [.skipsHiddenFiles]
+                  ) else {
+                continue
+            }
+            var children: [URL] = []
+            for case let child as URL in enumerator {
+                children.append(child)
+            }
+            for child in children.sorted(by: { nativePath($0) < nativePath($1) }) {
+                appendInput(child)
+            }
+        }
+        for url in outputs {
+            deps += Data([0x40]) + Data(nativePath(url).utf8) + Data([0])
+        }
+        return deps
+    }
+
     /// Returns `catalog` itself (mutated in place when `inPlace` is true), or an expanded
     /// copy under a temporary directory when it contains single-size appiconsets, plus the
     /// primary icon's bundle (`--app-icon` name) or nil. `idioms` are actool's
@@ -29,25 +82,42 @@ public enum SingleSizeIcon {
         catalog: URL, appIcon: String?, idioms: [String], inPlace: Bool = false
     ) throws -> (URL, AppIconBundle?) {
         let fm = FileManager.default
-        var single: [(set: URL, images: [[String: Any]], base: String)] = []
-        for iconSet in try fm.contentsOfDirectory(at: catalog, includingPropertiesForKeys: nil)
-        where iconSet.pathExtension == "appiconset" {
-            let contentsURL = iconSet.appendingPathComponent("Contents.json")
-            guard let contents = try JSONSerialization.jsonObject(with: Data(contentsOf: contentsURL)) as? [String: Any],
-                  let images = contents["images"] as? [[String: Any]],
-                  !images.isEmpty,
-                  images.allSatisfy({
-                      $0["idiom"] as? String == "universal"
-                          && $0["scale"] == nil
-                          && $0["size"] as? String == "1024x1024"
-                  }),
-                  let base = images.first(where: { $0["appearances"] == nil }),
-                  let baseFilename = base["filename"] as? String
-            else { continue }
-            // An empty single-size set (no filename entries anywhere) is an
-            // Xcode placeholder: Apple compiles it to nothing, silently.
-            guard images.contains(where: { $0["filename"] != nil }) else { continue }
-            single.append((iconSet, images, baseFilename))
+        let catalogRoot = catalog.standardizedFileURL.path
+        let rootPrefix = catalogRoot.hasSuffix("/") ? catalogRoot : catalogRoot + "/"
+        var single: [(relPath: String, set: URL, images: [[String: Any]], base: String)] = []
+        if let enumerator = fm.enumerator(
+            at: catalog,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            var iconSets: [URL] = []
+            for case let entry as URL in enumerator where entry.pathExtension == "appiconset" {
+                iconSets.append(entry)
+                enumerator.skipDescendants()
+            }
+            for iconSet in iconSets.sorted(by: { $0.path < $1.path }) {
+                let contentsURL = iconSet.appendingPathComponent("Contents.json")
+                guard fm.fileExists(atPath: nativePath(contentsURL)),
+                      let contents = try JSONSerialization.jsonObject(with: Data(contentsOf: contentsURL)) as? [String: Any],
+                      let images = contents["images"] as? [[String: Any]],
+                      !images.isEmpty,
+                      images.allSatisfy({
+                          $0["idiom"] as? String == "universal"
+                              && $0["scale"] == nil
+                              && $0["size"] as? String == "1024x1024"
+                      }),
+                      let base = images.first(where: { $0["appearances"] == nil }),
+                      let baseFilename = base["filename"] as? String
+                else { continue }
+                // An empty single-size set (no filename entries anywhere) is an
+                // Xcode placeholder: Apple compiles it to nothing, silently.
+                guard images.contains(where: { $0["filename"] != nil }) else { continue }
+                let setPath = iconSet.standardizedFileURL.path
+                let relPath = setPath.hasPrefix(rootPrefix)
+                    ? String(setPath.dropFirst(rootPrefix.count))
+                    : iconSet.lastPathComponent
+                single.append((relPath, iconSet, images, baseFilename))
+            }
         }
         guard !single.isEmpty else { return (catalog, nil) }
 
@@ -57,6 +127,7 @@ public enum SingleSizeIcon {
         } else {
             // Copy the catalog once when caller did not hand us a disposable staging copy.
             let work = fm.temporaryDirectory.appendingPathComponent("xcassets-\(UUID().uuidString)")
+            try fm.createDirectory(at: work, withIntermediateDirectories: true)
             expanded = work.appendingPathComponent(catalog.lastPathComponent)
             try fm.copyItem(at: catalog, to: expanded)
         }
@@ -64,7 +135,7 @@ public enum SingleSizeIcon {
         var primaryBundle: AppIconBundle?
         for item in single {
             let setName = item.set.deletingPathExtension().lastPathComponent
-            let outSet = expanded.appendingPathComponent(item.set.lastPathComponent)
+            let outSet = expanded.appendingPathComponent(item.relPath)
             // Entries matching Apple's compiled shape: every variant keyed once
             // per target idiom, source filename preserved (actool puts it in the
             // CSI name field; assetutil surfaces it as RenditionName).
@@ -112,7 +183,7 @@ public enum SingleSizeIcon {
             let file = FileManager.default.temporaryDirectory
                 .appendingPathComponent("icon-\(UUID().uuidString)-\(spec.file)")
             defer { try? FileManager.default.removeItem(at: file) }
-            try image.compress(path: file.path, level: 4)
+            try image.compress(path: nativePath(file), level: 4)
             let data = try Data(contentsOf: file)
             loose.append(LooseFile(name: spec.file, data: data))
         }
