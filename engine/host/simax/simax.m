@@ -737,12 +737,23 @@ static NSArray* web_compose(WKWebView* v, NSArray* nodes, NSArray* results, BOOL
 	if (!results.count || ![results[0] isKindOfClass:[NSDictionary class]]) return out;
 	NSDictionary* page = results[0];
 	UIScrollView* sv = v.scrollView;
-	CGFloat zoom = sv.zoomScale > 0 ? sv.zoomScale : 1;
+	CGFloat zoom = (isfinite(sv.zoomScale) && sv.zoomScale > 0) ? sv.zoomScale : 1;
 	// the window's origin on the display (an iPad windowed app) and its part of the screen
 	CGPoint woff = [wv[@"off"] CGPointValue];
 	CGRect vis = CGRectIntersection(CGRectOffset(to_screen(v, v.bounds), woff.x, woff.y), [wv[@"clip"] CGRectValue]);
+	BOOL vis_valid = !CGRectIsNull(vis) && !CGRectIsEmpty(vis)
+		&& isfinite(vis.origin.x) && isfinite(vis.origin.y) && isfinite(vis.size.width) && isfinite(vis.size.height);
+	if (!vis_valid) {
+		if (!all) return out;
+		vis = CGRectZero;
+	}
 	int win = [wv[@"win"] intValue], depth = [wv[@"depth"] intValue];
 	double sx = [page[@"sx"] doubleValue], sy = [page[@"sy"] doubleValue];
+	if (!isfinite(sx)) sx = 0;
+	if (!isfinite(sy)) sy = 0;
+	double vw = [page[@"vw"] doubleValue], vh = [page[@"vh"] doubleValue];
+	if (!isfinite(vw) || vw < 0) vw = 0;
+	if (!isfinite(vh) || vh < 0) vh = 0;
 	NSUInteger n = nodes.count;
 	CGPoint* off = calloc(n, sizeof(CGPoint));
 	CGRect* clip = calloc(n, sizeof(CGRect));
@@ -750,7 +761,7 @@ static NSArray* web_compose(WKWebView* v, NSArray* nodes, NSArray* results, BOOL
 	NSMutableArray* used = [NSMutableArray array];   // per frame: its <iframe> entries taken by a child
 	for (NSUInteger i = 0; i < n; i++) [used addObject:[NSMutableIndexSet indexSet]];
 	off[0] = CGPointZero;
-	clip[0] = all ? CGRectInfinite : CGRectMake(0, 0, [page[@"vw"] doubleValue], [page[@"vh"] doubleValue]);
+	clip[0] = all ? CGRectInfinite : CGRectMake(0, 0, vw, vh);
 	placed[0] = YES;
 	int count = 0;
 	for (NSUInteger i = 0; i < n; i++) {
@@ -773,24 +784,31 @@ static NSArray* web_compose(WKWebView* v, NSArray* nodes, NSArray* results, BOOL
 			}
 			[used[p] addIndex:hit];
 			NSDictionary* f = fr[hit];
-			off[i] = CGPointMake(off[p].x + [f[@"x"] doubleValue], off[p].y + [f[@"y"] doubleValue]);
-			CGRect box = CGRectMake(off[i].x, off[i].y, [f[@"w"] doubleValue], [f[@"h"] doubleValue]);
+			double fx = [f[@"x"] doubleValue], fy = [f[@"y"] doubleValue], fw = [f[@"w"] doubleValue], fh = [f[@"h"] doubleValue];
+			if (!isfinite(fx) || !isfinite(fy) || !isfinite(fw) || !isfinite(fh)) continue;
+			off[i] = CGPointMake(off[p].x + fx, off[p].y + fy);
+			CGRect box = CGRectMake(off[i].x, off[i].y, fw, fh);
 			clip[i] = CGRectIntersection(clip[p], box);
+			if (CGRectIsNull(clip[i]) || CGRectIsEmpty(clip[i])) continue;
 			placed[i] = YES;
 		}
 		if (!res) continue;
 		for (NSDictionary* it in res[@"items"]) {
-			CGRect c = CGRectMake([it[@"x"] doubleValue] + off[i].x, [it[@"y"] doubleValue] + off[i].y, [it[@"w"] doubleValue], [it[@"h"] doubleValue]);
+			double ix = [it[@"x"] doubleValue], iy = [it[@"y"] doubleValue], iw = [it[@"w"] doubleValue], ih = [it[@"h"] doubleValue];
+			if (!isfinite(ix) || !isfinite(iy) || !isfinite(iw) || !isfinite(ih)) continue;
+			CGRect c = CGRectMake(ix + off[i].x, iy + off[i].y, iw, ih);
 			// an item a frame's box cuts off: not visible (its part inside is what shows)
 			BOOL inside = CGRectIntersectsRect(c, clip[i]);
 			if (!inside && (i > 0 || !all)) continue;
 			if (i > 0) c = CGRectIntersection(c, clip[i]);
+			if (CGRectIsNull(c) || CGRectIsEmpty(c)) continue;
 			// client rect -> page coordinates -> the scroll view's content coordinates -> screen
 			CGPoint pc = CGPointMake((c.origin.x + sx) * zoom, (c.origin.y + sy) * zoom);
 			CGPoint s = to_screen(sv, CGRectMake(pc.x, pc.y, 0, 0)).origin;
 			s.x += woff.x, s.y += woff.y;
 			CGRect f = CGRectMake(s.x, s.y, c.size.width * zoom, c.size.height * zoom);
-			BOOL on = CGRectIntersectsRect(f, vis);
+			if (CGRectIsNull(f) || CGRectIsInfinite(f) || !isfinite(f.origin.x) || !isfinite(f.origin.y) || !isfinite(f.size.width) || !isfinite(f.size.height)) continue;
+			BOOL on = vis_valid && CGRectIntersectsRect(f, vis);
 			if (!on && !all) continue;
 			NSMutableDictionary* d = [NSMutableDictionary dictionary];
 			for (NSString* k in @[ @"role", @"label", @"value", @"id", @"enabled", @"selected", @"focused", @"href", @"key" ])
@@ -2443,7 +2461,13 @@ static void serve(int fd) {
 				if (!(timeout >= 0.05)) timeout = 0.05;
 				if (timeout > 600) timeout = 600;
 				__block NSData* answer = nil;
+				__block volatile int replied = 0;
 				dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+				void (^finish)(NSData*) = ^(NSData* data) {
+					if (!__sync_bool_compare_and_swap(&replied, 0, 1)) return;
+					answer = data;
+					dispatch_semaphore_signal(sem);
+				};
 				uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC);
 				dispatch_async(dispatch_get_main_queue(), ^{
 					uint64_t t1 = clock_gettime_nsec_np(CLOCK_MONOTONIC);
@@ -2451,22 +2475,28 @@ static void serve(int fd) {
 						// Drop any queued request whose caller already timed out so cold launches do not accumulate stale tree walks.
 						if ((t1 - t0) >= (uint64_t)(timeout * (double)NSEC_PER_SEC)) return;
 						handle(req, ^(NSDictionary* r) {
-							NSMutableDictionary* m = [r mutableCopy];
-							m[@"wait_ms"] = @((t1 - t0) / 1000000);
-							m[@"ms"] = @((clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0) / 1000000);
-							answer = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
-							dispatch_semaphore_signal(sem);
+							NSData* data = nil;
+							@try {
+								NSMutableDictionary* m = [r isKindOfClass:[NSDictionary class]] ? [r mutableCopy] : [NSMutableDictionary dictionary];
+								m[@"wait_ms"] = @((t1 - t0) / 1000000);
+								m[@"ms"] = @((clock_gettime_nsec_np(CLOCK_MONOTONIC) - t0) / 1000000);
+								data = [NSJSONSerialization dataWithJSONObject:m options:0 error:nil];
+							} @catch (NSException* ex) {
+								data = [NSJSONSerialization dataWithJSONObject:@{ @"error": ex.reason ?: ex.name ?: @"simax serialize exception" } options:0 error:nil];
+							} @finally {
+								finish(data ?: [@"{\"error\":\"simax serialize failed\"}" dataUsingEncoding:NSUTF8StringEncoding]);
+							}
 						});
 					} @catch (NSException* ex) {
-						answer = [NSJSONSerialization dataWithJSONObject:@{ @"error": ex.reason ?: ex.name } options:0 error:nil];
-						dispatch_semaphore_signal(sem);
+						NSData* data = [NSJSONSerialization dataWithJSONObject:@{ @"error": ex.reason ?: ex.name ?: @"simax exception" } options:0 error:nil];
+						finish(data ?: [@"{\"error\":\"simax exception\"}" dataUsingEncoding:NSUTF8StringEncoding]);
 					}
 				});
 				NSData* response;
 				if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeout * NSEC_PER_SEC))) != 0)
 					response = [NSJSONSerialization dataWithJSONObject:@{ @"error": @"busy: the main thread did not answer in time",
 						@"pid": @(getpid()), @"bundle": NSBundle.mainBundle.bundleIdentifier ?: @"" } options:0 error:nil];
-				else response = answer;
+				else response = answer ?: [@"{\"error\":\"simax empty reply\"}" dataUsingEncoding:NSUTF8StringEncoding];
 				if (!write_all(fd, response.bytes, response.length) || !write_all(fd, "\n", 1)) goto out;
 			}
 		}
