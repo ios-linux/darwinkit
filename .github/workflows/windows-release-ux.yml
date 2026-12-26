@@ -95,7 +95,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
             cmake clang libvulkan-dev pkg-config nasm >/dev/null
-          export DARWINKIT_VERSION="1.2.3-linux-ux"
+          export DARWINKIT_VERSION="1.2.4-linux-ux"
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::xcrun
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::pbxproj
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib devapp::tests::validate_simulator_bundle
@@ -121,14 +121,14 @@ jobs:
           # 1. Version & help flags under minimal PATH (no GPU/Vulkan required)
           ver=$(PATH="/usr/bin:/bin" "$WORK/bin/x86sim" --version)
           echo "x86sim --version: $ver"
-          [[ "$ver" == *"1.2.3-linux-ux"* ]]
+          [[ "$ver" == *"1.2.4-linux-ux"* ]]
           x86_help=$(PATH="/usr/bin:/bin" "$WORK/bin/x86sim" --help)
           [[ "$x86_help" == *"symbols"* ]]
           PATH="/usr/bin:/bin" "$WORK/bin/x86sim" symbols --help >/dev/null
           mtlvk_help=$(PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --help)
           [[ "$mtlvk_help" == *"mtlvk"* ]]
           mtlvk_ver=$(PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --version)
-          [[ "$mtlvk_ver" == *"1.2.3-linux-ux"* ]]
+          [[ "$mtlvk_ver" == *"1.2.4-linux-ux"* ]]
           # Also verify piping --help to grep -q never triggers a Rust BrokenPipe panic (SIGPIPE)
           PATH="/usr/bin:/bin" "$WORK/bin/mtlvk" --help | grep -q "mtlvk"
 
@@ -143,21 +143,21 @@ jobs:
           # 3. AppRun help/version/unknown-flag safety check (read-only fake AppDir, including darwinkit#80)
           FAKE_APP="$WORK/FakeAppDir"
           mkdir -p "$FAKE_APP/usr/share/x86sim/xtool"
-          echo "1.2.3-linux-ux" > "$FAKE_APP/usr/share/x86sim/VERSION"
+          echo "1.2.4-linux-ux" > "$FAKE_APP/usr/share/x86sim/VERSION"
           echo "darling-test" > "$FAKE_APP/usr/share/x86sim/DARLING_ID"
           echo "1.16.3" > "$FAKE_APP/usr/share/x86sim/xtool/VERSION"
           cp engine/build/release/AppRun "$FAKE_APP/AppRun"
           chmod 755 "$FAKE_APP/AppRun"
           apprun_help=$("$FAKE_APP/AppRun" --help)
-          [[ "$apprun_help" == *"darwinkit 1.2.3-linux-ux"* ]]
+          [[ "$apprun_help" == *"darwinkit 1.2.4-linux-ux"* ]]
           apprun_ver=$("$FAKE_APP/AppRun" --version)
-          [[ "$apprun_ver" == *"darwinkit 1.2.3-linux-ux"* ]]
+          [[ "$apprun_ver" == *"darwinkit 1.2.4-linux-ux"* ]]
           apprun_pos_ver=$(X86SIM_DATA=/nonexistent-ro-x86sim/data X86SIM_CACHE=/nonexistent-ro-x86sim/cache "$FAKE_APP/AppRun" version)
-          [[ "$apprun_pos_ver" == *"x86Sim 1.2.3-linux-ux (Darling darling-test,"* ]]
+          [[ "$apprun_pos_ver" == *"x86Sim 1.2.4-linux-ux (Darling darling-test,"* ]]
           [[ "$apprun_pos_ver" == *"data /nonexistent-ro-x86sim/data"* ]]
           [[ "$apprun_pos_ver" == *"cache /nonexistent-ro-x86sim/cache"* ]]
           apprun_x86_ver=$(X86SIM_DATA=/nonexistent-ro-x86sim/data X86SIM_CACHE=/nonexistent-ro-x86sim/cache "$FAKE_APP/AppRun" x86sim --version)
-          [[ "$apprun_x86_ver" == "x86sim 1.2.3-linux-ux" ]]
+          [[ "$apprun_x86_ver" == "x86sim 1.2.4-linux-ux" ]]
           test ! -e /nonexistent-ro-x86sim
           set +e
           "$FAKE_APP/AppRun" --definitely-unknown-flag >/dev/null 2>&1
@@ -249,7 +249,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:DARWINKIT_VERSION = '1.2.3-win'
+          $env:DARWINKIT_VERSION = '1.2.4-win'
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib dev::xcrun
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -331,7 +331,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path D:\dk-rel | Out-Null
           & swift.exe build --package-path engine/tools/dev/actool -c release --scratch-path D:\dk-rel\actool-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $env:XTOOL_VERSION = '1.2.3-win'
+          $env:XTOOL_VERSION = '1.2.4-win'
           & swift.exe package --package-path engine/xtool --scratch-path D:\dk-rel\xtool-build resolve
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python engine/xtool/scripts/patch-windows-checkouts.py D:\dk-rel\xtool-build
@@ -376,13 +376,13 @@ jobs:
             D:\dk-rel\xtool-build
           key: swift-win-642-${{ hashFiles('engine/tools/dev/actool/Package.swift', 'engine/xtool/Package.swift', 'engine/xtool/Package.resolved', 'engine/xtool/scripts/patch-windows-checkouts.py') }}
 
-      - name: Assemble split darwinkit-1.2.3-win-windows-x86_64.zip with DLL isolation, rcodesign & PE check
+      - name: Assemble split darwinkit-1.2.4-win-windows-x86_64.zip with DLL isolation, rcodesign & PE check
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $argsList = @(
             'engine/build/release/win-bundle.py',
-            '--version', '1.2.3-win',
+            '--version', '1.2.4-win',
             '--out-dir', 'D:\dk-w6\dist',
             '--x86sim', 'engine/tools/launcher/target/release/x86sim.exe',
             '--pkgtools', 'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
@@ -440,7 +440,7 @@ jobs:
           $shared = 'C:\Users\Public\dk-realpc-test'
           if (Test-Path $shared) { Remove-Item -Recurse -Force $shared }
           New-Item -ItemType Directory -Force -Path $shared | Out-Null
-          Copy-Item 'D:\dk-w6\dist\darwinkit-1.2.3-win-windows-x86_64.zip' $shared\
+          Copy-Item 'D:\dk-w6\dist\darwinkit-1.2.4-win-windows-x86_64.zip' $shared\
           Copy-Item 'D:\dk-w6\dist\SHA256SUMS' $shared\
           Copy-Item 'scripts\install.ps1' $shared\
           Copy-Item 'scripts\fetch-macos-sdk.py' $shared\
@@ -562,7 +562,7 @@ jobs:
           if ($env:USERPROFILE -notlike '*Darwin User*') { throw "Expected spaced profile path, got: $env:USERPROFILE" }
 
           # 1. Install via Windows PowerShell 5.1 (scripts/install.ps1) into default %LOCALAPPDATA%\darwinkit
-          $zip = Join-Path $SharedDir 'darwinkit-1.2.3-win-windows-x86_64.zip'
+          $zip = Join-Path $SharedDir 'darwinkit-1.2.4-win-windows-x86_64.zip'
           $sums = Join-Path $SharedDir 'SHA256SUMS'
           $instPs1 = Join-Path $SharedDir 'install.ps1'
           & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $instPs1 -LocalZip $zip -Sha256Sums $sums
@@ -580,7 +580,7 @@ jobs:
 
           # 2. Issue #17 & #47: darwinkit --version, --help (mentions symbols), mtlvk --help, bundled rcodesign.exe
           $ver = (& $dk --version) -join "`n"
-          if ($LASTEXITCODE -ne 0 -or $ver -notlike 'darwinkit 1.2.3-win*') { throw "Bad darwinkit --version: $ver" }
+          if ($LASTEXITCODE -ne 0 -or $ver -notlike 'darwinkit 1.2.4-win*') { throw "Bad darwinkit --version: $ver" }
           $dkHelp = (& $dk --help) -join "`n"
           if ($LASTEXITCODE -ne 0 -or $dkHelp -notlike '*symbols*') { throw "darwinkit --help missing symbols (#47): $dkHelp" }
           & $dk symbols --help | Out-Null
@@ -748,7 +748,7 @@ jobs:
             $xvolDir = 'D:\dk-w6\xvol-install\Darwin User\darwinkit'
             if (Test-Path $xvolDir) { Remove-Item -Recurse -Force $xvolDir }
             & pwsh -NoProfile -File scripts/install.ps1 `
-              -LocalZip 'D:\dk-w6\dist\darwinkit-1.2.3-win-windows-x86_64.zip' `
+              -LocalZip 'D:\dk-w6\dist\darwinkit-1.2.4-win-windows-x86_64.zip' `
               -Sha256Sums 'D:\dk-w6\dist\SHA256SUMS' `
               -InstallDir $xvolDir -NoPathModify
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -772,7 +772,7 @@ jobs:
             Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $shared
           }
 
-      - name: Verify live public v1.2.3 release via actions/setup-toolchain & install.ps1 (zero-auth SHA-256)
+      - name: Verify live public v1.2.4 release via actions/setup-toolchain & install.ps1 (zero-auth SHA-256)
         uses: ./actions/setup-toolchain
         with:
           install_xtool: 'true'
@@ -780,7 +780,7 @@ jobs:
           install_rcodesign: 'true'
           install_packaging_tools: 'true'
 
-      - name: Smoke-test live v1.2.3 Windows tools installed by actions/setup-toolchain
+      - name: Smoke-test live v1.2.4 Windows tools installed by actions/setup-toolchain
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -797,13 +797,13 @@ jobs:
           if (-not (Test-Path $env:DARWINKIT_SIMROOTFS_PATH)) {
             throw "DARWINKIT_SIMROOTFS_PATH missing: $($env:DARWINKIT_SIMROOTFS_PATH)"
           }
-          Write-Host "Live public v1.2.3 Windows release verified via actions/setup-toolchain (simrootfs=$((Get-Item $env:DARWINKIT_SIMROOTFS_PATH).Length) bytes)!"
+          Write-Host "Live public v1.2.4 Windows release verified via actions/setup-toolchain (simrootfs=$((Get-Item $env:DARWINKIT_SIMROOTFS_PATH).Length) bytes)!"
 
       - uses: actions/upload-artifact@v4
         with:
           name: w6-darwinkit-windows-x86_64-bundle
           path: |
-            D:\dk-w6\dist\darwinkit-1.2.3-win-windows-x86_64.zip
+            D:\dk-w6\dist\darwinkit-1.2.4-win-windows-x86_64.zip
             D:\dk-w6\dist\SHA256SUMS
           if-no-files-found: error
           retention-days: 5

@@ -16,9 +16,9 @@ Use this skill whenever building, linking, signing, or packaging macOS Desktop e
 
 ## 2. Step-by-Step Workflow
 
-1. **Install public Linux cross-toolchain (`actions/setup-toolchain@v1.2.3`):**
+1. **Install public Linux cross-toolchain (`actions/setup-toolchain@v1.2.4`):**
    - Set `install_rcodesign: 'true'` and `install_packaging_tools: 'true'` (provisions `clang-18`, `lld-18`, `llvm-lipo`, `llvm-ar`, `rcodesign`, `hfsprogs`, and `macos-pkg-tools-v1` (`hfsplus`, `dmg`, `mkbom`, `dumpbom`); set `install_xtool: 'true'` if compiling Swift with `xcode-archive`).
-2. **Provision `MacOSX.sdk` & export cross-compilation env (`actions/setup-apple-sdk@v1.2.3`):**
+2. **Provision `MacOSX.sdk` & export cross-compilation env (`actions/setup-apple-sdk@v1.2.4`):**
    - Pass `platform: macos`, `sdk_mode: apple-clt` (with `accept_apple_clt_license: 'true'`) or `sdk_mode: xcode-archive` (with `xcode_sdk_url: ${{ secrets.XCODE_SDK_TAR_ZST_URL }}`), and `macos_deployment_target: '15.0'`.
    - This automatically exports `SDKROOT`, `MACOSX_SDKROOT`, `CC_*`, `CXX_*`, `AR_*`, `CFLAGS_*`, `CXXFLAGS_*`, `OBJCFLAGS_*`, `BINDGEN_EXTRA_CLANG_ARGS_*`, `CARGO_TARGET_*_LINKER`, `CARGO_TARGET_*_RUSTFLAGS`, `CMAKE_TOOLCHAIN_MACOS_*`, `SWIFT_MACOS_*_FLAGS`, and isolated `PKG_CONFIG_*` into `$GITHUB_ENV` (full table in [`references/darwin-flags-reference.md`](references/darwin-flags-reference.md)).
 3. **Compile target binaries (`aarch64-apple-darwin` & `x86_64-apple-darwin`):**
@@ -30,18 +30,18 @@ Use this skill whenever building, linking, signing, or packaging macOS Desktop e
      - Or SwiftPM: `"$SWIFT_BUILD_MACOS" arm64-apple-macosx -c release`. This wrapper runs `swift build --build-system native` against the `darwin-clt` Swift SDK with `SDKROOT` unset. Swift Build, SwiftPM's default engine, needs Xcode platform specs, which the CLT lacks.
      - `@Observable` works. `#Predicate`/`#Expression`/`#Preview` don't. Check outputs with `python3 scripts/check-swift-macos-binary.py BIN --arch arm64 --arch x86_64 --minos 13.0 --signed --hardened-runtime`.
    - **Swift (`xcode-archive` mode):** `xtool dev build --triple arm64-apple-macosx` or `swiftc $SWIFT_MACOS_ARM64_FLAGS ...`.
-4. **Assemble Universal `.app`, Sign (`rcodesign`), and Package Genuine UDIF `.dmg` & `.pkg` (`actions/package-macos@v1.2.3`):**
+4. **Assemble Universal `.app`, Sign (`rcodesign`), and Package Genuine UDIF `.dmg` & `.pkg` (`actions/package-macos@v1.2.4`):**
    - Pass `arm64_binary` and/or `x86_64_binary` (or an existing `app_bundle`), optional `volume_name` (defaults to `app_name[:27]`, supporting `app_name > 32` chars), `sign_mode: adhoc` or `p12` (signs BOTH `.app` and UDIF `.dmg` with `p12_base64`/`p12_password`), `make_dmg: 'true'` (genuine HFS+ UDIF `UDZO` with `koly` trailer and ZERO `com.apple.FinderInfo` / resource-fork detritus), `make_pkg: 'true'`, `pkg_kind: product` (or `component`), optional `scripts_dir` (`preinstall`/`postinstall`), `distribution_xml`, and `installer_p12_base64`/`installer_p12_password` for Developer ID Installer signing.
    - Automatically verifies Mach-O slices, UDIF `koly` + HFS+ zero-`FinderInfo` detritus, and `xar!` + `BOMStore` + `Payload` + `Scripts` contracts via `scripts/verify-macos-artifacts.py`.
-5. **Notarize & Staple on Linux (`actions/notarize-macos@v1.2.3`):**
+5. **Notarize & Staple on Linux (`actions/notarize-macos@v1.2.4`):**
    - Pass `path` (`.app`, UDIF `.dmg`, or `.pkg`), `api_key_p8_base64`, `api_key_id`, `api_issuer_id`, `staple: 'true'`, and `wait_timeout_minutes: '30'`.
    - Submits via `rcodesign notary-submit --wait --staple`, prints `rcodesign notary-log` automatically on rejection, and scrubs all temporary key material in `if: always()`.
 6. **Scrub temporary Apple SDK & signing staging in `if: always()`.**
 
 ## 3. Fast Error Recovery
-- **`bits/libc-header-start.h` not found:** Clang fell back to Ubuntu host `/usr/include`. Ensure both `-isysroot "$MACOSX_SDKROOT"` and `--sysroot="$MACOSX_SDKROOT"` are set (automatic via `actions/setup-apple-sdk@v1.2.3`).
+- **`bits/libc-header-start.h` not found:** Clang fell back to Ubuntu host `/usr/include`. Ensure both `-isysroot "$MACOSX_SDKROOT"` and `--sysroot="$MACOSX_SDKROOT"` are set (automatic via `actions/setup-apple-sdk@v1.2.4`).
 - **`Security/Security.h` or `AppKit/AppKit.h` not found:** You are in `nosdk` mode. Switch to `sdk_mode: apple-clt` (`accept_apple_clt_license: 'true'`) or `xcode-archive`.
-- **`ld64.lld` / `libtool` errors in `cc-rs`:** Ensure `AR_aarch64_apple_darwin=llvm-ar-18` and `CARGO_TARGET_*_LINKER` wrapper are active (automatic via `actions/setup-apple-sdk@v1.2.3`).
+- **`ld64.lld` / `libtool` errors in `cc-rs`:** Ensure `AR_aarch64_apple_darwin=llvm-ar-18` and `CARGO_TARGET_*_LINKER` wrapper are active (automatic via `actions/setup-apple-sdk@v1.2.4`).
 
 ## 4. Included Resources
 - Complete compiler/linker env table: [`references/darwin-flags-reference.md`](references/darwin-flags-reference.md)
