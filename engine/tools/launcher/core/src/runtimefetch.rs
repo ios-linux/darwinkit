@@ -31,12 +31,164 @@ fn platform(key: &str) -> Option<&'static (&'static str, &'static str, &'static 
     PLATFORMS.iter().find(|p| p.0 == key)
 }
 
+const DEFAULT_FETCH_CONNECT_TIMEOUT_S: u64 = 30;
+const DEFAULT_FETCH_SPEED_LIMIT_BPS: u64 = 10_240;
+const DEFAULT_FETCH_SPEED_TIME_S: u64 = 60;
+const DEFAULT_FETCH_KEEPALIVE_S: u64 = 30;
+const DEFAULT_FETCH_ATTEMPTS: usize = 5;
+
+fn parse_env_u64(raw: Option<&str>, default: u64) -> u64 {
+    raw.and_then(|v| v.trim().parse().ok()).filter(|&n| n > 0).unwrap_or(default)
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    parse_env_u64(std::env::var(name).ok().as_deref(), default)
+}
+
 fn curl(args: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "30"]).args(args).stdin(Stdio::null()).output().context("curl")?;
+    let out = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--connect-timeout",
+            "30",
+            "--max-time",
+            "90",
+            "--speed-limit",
+            "1024",
+            "--speed-time",
+            "30",
+            "--retry",
+            "3",
+            "--retry-delay",
+            "2",
+        ])
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .context("curl")?;
     if !out.status.success() {
         bail!("curl {}: {}", args.last().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(out.stdout)
+}
+
+/// Builds `curl` arguments for the multi-GB simulator runtime AEA download.
+/// Intentionally keeps curl's default stderr progress meter (no `-s`) so `host::fetches()` can parse transfer
+/// progress/speed/ETA from the fetch log, while aborting stalled TCP connections via `--speed-limit`/`--speed-time`/
+/// `--connect-timeout`/`--keepalive-time` and resuming via `-C -` (darwinkit#108).
+fn runtime_curl_args(aar: &Path, url: &str, connect_timeout_s: u64, speed_limit_bps: u64, speed_time_s: u64) -> Vec<std::ffi::OsString> {
+    vec![
+        "-fL".into(),
+        "--connect-timeout".into(),
+        connect_timeout_s.to_string().into(),
+        "--speed-limit".into(),
+        speed_limit_bps.to_string().into(),
+        "--speed-time".into(),
+        speed_time_s.to_string().into(),
+        "--keepalive-time".into(),
+        DEFAULT_FETCH_KEEPALIVE_S.to_string().into(),
+        "-C".into(),
+        "-".into(),
+        "-o".into(),
+        aar.as_os_str().to_os_string(),
+        url.into(),
+    ]
+}
+
+/// Runs a resumable download loop that recovers from stalled TCP sockets (e.g. curl exit 28 speed-limit timeout),
+/// oversized partial files, range rejection (curl exit 33), and repeated HTTP errors on stale partials (curl exit 22),
+/// while stopping immediately on SIGINT/SIGTERM. Forward progress (`after > before`) resets the consecutive no-progress
+/// counter up to `max_attempts * 4` total attempts so multi-GB transfers survive intermittent CDN resets.
+fn download_with_resume<F, S>(aar: &Path, size: u64, max_attempts: usize, mut attempt_fn: F, mut sleep_fn: S) -> Result<()>
+where
+    F: FnMut(usize) -> Result<(Option<i32>, Option<i32>)>,
+    S: FnMut(std::time::Duration),
+{
+    anyhow::ensure!(size > 0, "runtime-fetch: invalid expected download size (0 bytes)");
+    let have = || std::fs::metadata(aar).map(|m| m.len()).unwrap_or(0);
+    let max_attempts = max_attempts.max(1);
+    let hard_cap = max_attempts.saturating_mul(4).max(max_attempts);
+    let mut attempt = 0usize;
+    let mut no_progress = 0usize;
+    let mut consecutive_http_err = 0usize;
+    let mut last_err: Option<String> = None;
+    loop {
+        attempt += 1;
+        let cur = have();
+        if cur == size {
+            return Ok(());
+        }
+        if cur > size {
+            eprintln!("runtime-fetch: partial download {} is oversized ({cur} > {size} bytes); removing before retry", aar.display());
+            let _ = std::fs::remove_file(aar);
+        }
+        let before = have();
+        match attempt_fn(attempt) {
+            Ok((Some(0), _)) => {
+                let got = have();
+                if got == size {
+                    return Ok(());
+                }
+                consecutive_http_err = 0;
+                last_err = Some(format!("size mismatch after curl exited 0 ({got}/{size} bytes)"));
+            }
+            Ok((_, Some(sig))) if sig == libc::SIGINT || sig == libc::SIGTERM => {
+                bail!("runtime-fetch: download interrupted by signal {sig} ({}/{size} bytes)", have());
+            }
+            Ok((code, sig)) => {
+                let got = have();
+                if code == Some(33) {
+                    // Server rejected or ignored HTTP Range for `-C -`: discard partial file so next attempt starts fresh.
+                    let _ = std::fs::remove_file(aar);
+                    consecutive_http_err = 0;
+                } else if code == Some(22) && before > 0 && got == before {
+                    // Under `-f`, HTTP 416 Range Not Satisfiable returns exit 22 (as do transient 5xx responses).
+                    // Preserve the partial file across one transient 5xx, then discard on a second consecutive stall.
+                    consecutive_http_err += 1;
+                    if consecutive_http_err >= 2 {
+                        eprintln!(
+                            "runtime-fetch: repeated HTTP error (curl exit 22) resuming partial {} ({got} bytes); removing partial before retry",
+                            aar.display()
+                        );
+                        let _ = std::fs::remove_file(aar);
+                        consecutive_http_err = 0;
+                    }
+                } else {
+                    consecutive_http_err = 0;
+                }
+                let detail = match (code, sig) {
+                    (Some(c), _) => format!("exit code {c}"),
+                    (None, Some(s)) => format!("signal {s}"),
+                    (None, None) => "unknown exit status".to_string(),
+                };
+                last_err = Some(format!("curl failed with {detail} ({got}/{size} bytes)"));
+            }
+            Err(e) => {
+                consecutive_http_err = 0;
+                last_err = Some(format!("{e:#}"));
+            }
+        }
+        let after = have();
+        if after > before {
+            no_progress = 0;
+        } else {
+            no_progress += 1;
+        }
+        if no_progress >= max_attempts || attempt >= hard_cap {
+            break;
+        }
+        let delay_s = if no_progress == 0 { 1 } else { 1u64 << no_progress.min(3) };
+        eprintln!(
+            "runtime-fetch: download attempt {attempt} failed ({}); retrying with resume in {delay_s}s...",
+            last_err.as_deref().unwrap_or("unknown error")
+        );
+        sleep_fn(std::time::Duration::from_secs(delay_s));
+    }
+    bail!(
+        "runtime-fetch: download failed after {attempt} attempt(s) ({}/{size} bytes): {}",
+        have(),
+        last_err.unwrap_or_else(|| "size mismatch".into())
+    )
 }
 
 /// Xcode's download catalogue
@@ -233,14 +385,24 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
     let aar = dl.join("runtime.aar");
     let url = url(&a);
     let size = a["_DownloadSize"].as_u64().context("no _DownloadSize")?;
+    anyhow::ensure!(size > 0, "invalid _DownloadSize (0) for {build}");
     println!("{name} {version} ({build}): {:.1} GB from {url}", size as f64 / 1e9);
-    let have = || std::fs::metadata(&aar).map(|m| m.len()).unwrap_or(0);
-    if have() != size {
-        run(Command::new("curl").args(["-f", "-C", "-", "-o"]).arg(&aar).arg(&url))?;
-    }
-    if have() != size {
-        bail!("size mismatch");
-    }
+    let connect_timeout_s = env_u64("X86SIM_FETCH_CONNECT_TIMEOUT", DEFAULT_FETCH_CONNECT_TIMEOUT_S);
+    let speed_limit_bps = env_u64("X86SIM_FETCH_SPEED_LIMIT", DEFAULT_FETCH_SPEED_LIMIT_BPS);
+    let speed_time_s = env_u64("X86SIM_FETCH_SPEED_TIME", DEFAULT_FETCH_SPEED_TIME_S);
+    let max_attempts = env_u64("X86SIM_FETCH_ATTEMPTS", DEFAULT_FETCH_ATTEMPTS as u64) as usize;
+    let curl_args = runtime_curl_args(&aar, &url, connect_timeout_s, speed_limit_bps, speed_time_s);
+    download_with_resume(
+        &aar,
+        size,
+        max_attempts,
+        |_| {
+            use std::os::unix::process::ExitStatusExt;
+            let st = Command::new("curl").args(&curl_args).stdin(Stdio::null()).status().context("curl")?;
+            Ok((st.code(), st.signal()))
+        },
+        std::thread::sleep,
+    )?;
     // Apple's measurement of the download (SHA-1): not yet checked which bytes Apple measures, so only a warning
     if a["_MeasurementAlgorithm"] == "SHA-1" {
         if let Some(want) = a["_Measurement"].as_str().and_then(|m| base64::engine::general_purpose::STANDARD.decode(m).ok()) {
@@ -308,11 +470,180 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn absolute_links_stay_in_the_runtime() {
         let p = "L/RuntimeRoot/usr/lib/libinfo.dylib";
         assert_eq!(super::link_target(p, "/System/Library/F"), std::path::Path::new("../../System/Library/F"));
         assert_eq!(super::link_target("L/RuntimeRoot/x", "/y"), std::path::Path::new("y"));
         assert_eq!(super::link_target(p, "libSystem.dylib"), std::path::Path::new("libSystem.dylib"));
+    }
+
+    #[test]
+    fn runtime_curl_args_enforce_stall_timeouts_and_preserve_progress_meter() {
+        let args: Vec<String> = runtime_curl_args(Path::new("/tmp/runtime.aar"), "https://updates.cdn-apple.com/x.aea", 30, 10240, 60)
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"-fL".to_string()), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--connect-timeout", "30"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--speed-limit", "10240"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--speed-time", "60"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--keepalive-time", "30"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["-C", "-"]), "{args:?}");
+        // Must NOT pass -s / --silent so host::fetches() keeps parsing curl's stderr progress meter.
+        assert!(!args.iter().any(|a| a == "-s" || a == "--silent" || a == "-fsSL"), "{args:?}");
+    }
+
+    #[test]
+    fn download_with_resume_recovers_from_stall_oversize_and_range_errors() {
+        let dir = std::env::temp_dir().join(format!("x86sim-rtfetch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let aar = dir.join("runtime.aar");
+
+        // 1. Stall timeout (curl exit 28) after partial write -> resumes cleanly and completes on attempt 2.
+        let mut sleeps = Vec::new();
+        download_with_resume(
+            &aar,
+            10,
+            3,
+            |attempt| {
+                if attempt == 1 {
+                    std::fs::write(&aar, b"1234").unwrap();
+                    Ok((Some(28), None))
+                } else {
+                    let mut cur = std::fs::read(&aar).unwrap();
+                    assert_eq!(cur, b"1234", "partial bytes must be preserved for -C - resume");
+                    cur.extend_from_slice(b"567890");
+                    std::fs::write(&aar, cur).unwrap();
+                    Ok((Some(0), None))
+                }
+            },
+            |d| sleeps.push(d),
+        )
+        .unwrap();
+        assert_eq!(sleeps.len(), 1);
+        assert_eq!(std::fs::metadata(&aar).unwrap().len(), 10);
+
+        // 2. Oversized partial file is removed before attempting download.
+        std::fs::write(&aar, b"0123456789EXTRA").unwrap();
+        download_with_resume(
+            &aar,
+            10,
+            2,
+            |_| {
+                assert!(!aar.exists(), "oversized partial file must be unlinked before retry");
+                std::fs::write(&aar, b"0123456789").unwrap();
+                Ok((Some(0), None))
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        // 3. HTTP 416 / range error (curl exit 33) discards partial file before next attempt.
+        std::fs::write(&aar, b"partial").unwrap();
+        download_with_resume(
+            &aar,
+            10,
+            2,
+            |attempt| {
+                if attempt == 1 {
+                    Ok((Some(33), None))
+                } else {
+                    assert!(!aar.exists(), "exit 33 must clear stale partial before retrying");
+                    std::fs::write(&aar, b"0123456789").unwrap();
+                    Ok((Some(0), None))
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        // 4. SIGTERM interrupts immediately without retrying.
+        let _ = std::fs::remove_file(&aar);
+        let mut sig_attempts = 0usize;
+        let err = download_with_resume(
+            &aar,
+            10,
+            4,
+            |_| {
+                sig_attempts += 1;
+                Ok((None, Some(libc::SIGTERM)))
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(sig_attempts, 1);
+        assert!(format!("{err:#}").contains("interrupted by signal"), "{err:#}");
+
+        // 5. Exhausted retries fail with clear byte-count diagnostic.
+        let err2 = download_with_resume(&aar, 10, 2, |_| Ok((Some(28), None)), |_| {}).unwrap_err();
+        assert!(format!("{err2:#}").contains("after 2 attempt(s) (0/10 bytes)"), "{err2:#}");
+
+        // 6. Zero expected size is rejected instead of silently succeeding.
+        let err_zero = download_with_resume(&aar, 0, 2, |_| Ok((Some(0), None)), |_| {}).unwrap_err();
+        assert!(format!("{err_zero:#}").contains("0 bytes"), "{err_zero:#}");
+
+        // 7. Forward progress resets the no-progress retry budget (5 attempts with max_attempts=2).
+        let _ = std::fs::remove_file(&aar);
+        let mut progress_attempts = 0usize;
+        download_with_resume(
+            &aar,
+            10,
+            2,
+            |_| {
+                progress_attempts += 1;
+                let mut cur = std::fs::read(&aar).unwrap_or_default();
+                cur.extend_from_slice(b"ab");
+                std::fs::write(&aar, &cur).unwrap();
+                if cur.len() == 10 {
+                    Ok((Some(0), None))
+                } else {
+                    Ok((Some(28), None))
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(progress_attempts, 5);
+        assert_eq!(std::fs::metadata(&aar).unwrap().len(), 10);
+
+        // 8. Repeated HTTP 416 / exit 22 on an existing partial file preserves it once, then discards it and recovers.
+        std::fs::write(&aar, b"stale").unwrap();
+        download_with_resume(
+            &aar,
+            10,
+            3,
+            |attempt| match attempt {
+                1 => {
+                    assert!(aar.exists());
+                    Ok((Some(22), None))
+                }
+                2 => {
+                    assert!(aar.exists(), "single transient exit 22 must preserve partial");
+                    Ok((Some(22), None))
+                }
+                _ => {
+                    assert!(!aar.exists(), "second consecutive no-progress exit 22 must discard stale partial");
+                    std::fs::write(&aar, b"0123456789").unwrap();
+                    Ok((Some(0), None))
+                }
+            },
+            |_| {},
+        )
+        .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_env_u64_validates_positive_integers_with_fallback() {
+        assert_eq!(parse_env_u64(None, 30), 30);
+        assert_eq!(parse_env_u64(Some(""), 30), 30);
+        assert_eq!(parse_env_u64(Some("0"), 30), 30);
+        assert_eq!(parse_env_u64(Some(" 45 "), 30), 45);
+        assert_eq!(parse_env_u64(Some("abc"), 30), 30);
     }
 }

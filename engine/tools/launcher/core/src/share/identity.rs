@@ -48,7 +48,7 @@ fn keys(domain: &str) -> Vec<Key> {
         }
     }
     let url = format!("https://{domain}/cdn-cgi/access/certs");
-    let out = std::process::Command::new("curl").args(["-fsS", "--max-time", "10", &url]).stdin(std::process::Stdio::null()).output();
+    let out = std::process::Command::new("curl").args(["-fsS", "--connect-timeout", "10", "--max-time", "10", &url]).stdin(std::process::Stdio::null()).output();
     let v: Value = out.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
     let parsed = parse_jwks(&v);
     if !parsed.is_empty() {

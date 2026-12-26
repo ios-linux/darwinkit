@@ -353,13 +353,9 @@ pub fn fetches() -> Vec<Fetch> {
             // curl's meter: the last \r-separated record of the log
             let log = std::fs::read(fetch_log(&build)).unwrap_or_default();
             let tail = String::from_utf8_lossy(&log[log.len().saturating_sub(4096)..]);
-            // a resumed download's meter counts only the rest
-            let resumed: u64 = String::from_utf8_lossy(&log[..log.len().min(16384)])
-                .split("Resuming transfer from byte position ")
-                .nth(1)
-                .and_then(|r| r.split_whitespace().next())
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(0);
+            // a resumed download's meter counts only the rest; isolate the current retry attempt so neither
+            // fresh restarts (after unlink) nor multi-hour logs skew the resume byte offset
+            let resumed = parse_fetch_resume_offset(&log);
             if let Some(rec) = tail.rsplit(['\r', '\n']).find(|r| r.split_whitespace().next().is_some_and(|w| w.parse::<u32>().is_ok())) {
                 let w: Vec<&str> = rec.split_whitespace().collect();
                 if w.len() >= 12 {
@@ -374,6 +370,25 @@ pub fn fetches() -> Vec<Fetch> {
         out.push(f);
     }
     out
+}
+
+/// Parses curl's `Resuming transfer from byte position N` offset for the **current** retry attempt,
+/// ignoring earlier attempts before the latest `runtime-fetch: download attempt ` marker (so a fresh
+/// restart from byte 0 does not inherit a stale resume offset, and multi-hour progress logs do not
+/// push the attempt's resume banner out of a fixed tail window).
+fn parse_fetch_resume_offset(log: &[u8]) -> u64 {
+    const MARKER: &[u8] = b"runtime-fetch: download attempt ";
+    let start = log
+        .windows(MARKER.len())
+        .rposition(|w| w == MARKER)
+        .map(|i| i + MARKER.len())
+        .unwrap_or(0);
+    let head = &log[start..log.len().min(start + 16_384)];
+    String::from_utf8_lossy(head)
+        .rsplit_once("Resuming transfer from byte position ")
+        .and_then(|(_, r)| r.split_whitespace().next())
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
 }
 
 /// Stops a download (its whole process group). What was downloaded stays: Download again resumes it.
@@ -580,5 +595,25 @@ mod tests {
     #[test]
     fn no_catalogue_no_refetch_of_the_default() {
         assert_eq!(build_for_model("ios", "iPhone19,4", &[rt("24B8117", &[], &["iPhone19,4"])], &[]), None);
+    }
+
+    #[test]
+    fn parse_fetch_resume_offset_isolates_current_attempt_and_survives_large_logs() {
+        // Attempt 1 resumed at 1 GB and produced >1 MiB of \r progress lines -> still finds 1 GB.
+        let mut big = b"** Resuming transfer from byte position 1000000000\n".to_vec();
+        big.extend(std::iter::repeat_n(b'x', (1 << 20) + 4096));
+        assert_eq!(parse_fetch_resume_offset(&big), 1_000_000_000);
+
+        // Attempt 2 resumed at 3 GB -> returns latest attempt's offset.
+        let multi = b"** Resuming transfer from byte position 1000000000\n\
+            runtime-fetch: download attempt 1 failed (curl failed with exit code 28); retrying with resume in 2s...\n\
+            ** Resuming transfer from byte position 3000000000\n";
+        assert_eq!(parse_fetch_resume_offset(multi), 3_000_000_000);
+
+        // Attempt 2 restarted from byte 0 after unlinking partial (no resume banner) -> returns 0, NOT stale 4 GB.
+        let reset = b"** Resuming transfer from byte position 4000000000\n\
+            runtime-fetch: download attempt 1 failed (curl failed with exit code 33); retrying with resume in 2s...\n\
+            % Total    % Received\n";
+        assert_eq!(parse_fetch_resume_offset(reset), 0);
     }
 }

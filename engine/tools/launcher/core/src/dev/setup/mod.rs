@@ -48,7 +48,7 @@ pub fn download(pin: &pins::Pin, to: &Path, say: Say) -> Result<()> {
     let url = pin.url();
     let want = pin.sha256()?.to_string();
     let mut c = Command::new("curl");
-    c.args(["-fsSL", "--retry", "3", "-o"]).arg(to).arg(&url);
+    c.args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-o"]).arg(to).arg(&url).stdin(Stdio::null());
     anyhow::ensure!(stream(c, say)? == 0, "download failed: {url}");
     let mut h = sha2::Sha256::new();
     std::io::copy(&mut std::fs::File::open(to)?, &mut h)?;
@@ -95,7 +95,10 @@ pub fn install_swift(say: &mut dyn FnMut(&str)) -> Result<()> {
         let tgz = base.join(format!("{name}.tar.gz"));
         say(&format!("== swift: download {url}"));
         let mut c = Command::new("curl");
-        c.args(["-fL", "--retry", "3", "-C", "-", "--progress-bar", "-o"]).arg(&tgz).arg(&url);
+        c.args(["-fL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-C", "-", "--progress-bar", "-o"])
+            .arg(&tgz)
+            .arg(&url)
+            .stdin(Stdio::null());
         anyhow::ensure!(stream(c, say)? == 0, "download failed");
         say(&format!("== swift: unpack into {}", dest.display()));
         let tmp = base.join("toolchains").join(format!(".{name}.tmp"));

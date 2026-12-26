@@ -398,7 +398,7 @@ impl Http {
         let _ = std::fs::remove_file(&dout);
         let _ = std::fs::remove_file(&bout);
         let mut c = Command::new("curl");
-        c.args(["-sS", "--compressed", "--max-time", "90", "-X", method, "-H"])
+        c.args(["-sS", "--compressed", "--connect-timeout", "30", "--max-time", "90", "-X", method, "-H"])
             .arg(format!("@{}", hfile.display()))
             .arg("-b")
             .arg(self.jar())
@@ -1342,7 +1342,7 @@ pub fn download_xcode(version: Option<&str>, dir: &Path, say: &mut dyn FnMut(&st
             say(&format!("resuming at {}", gb(have)));
         }
         let mut c = Command::new("curl");
-        c.args(["-sS", "--fail", "-L", "--retry", "5", "--retry-delay", "5", "-C", "-", "-H"])
+        c.args(["-sS", "--fail", "-L", "--connect-timeout", "30", "--speed-limit", "10240", "--speed-time", "60", "--keepalive-time", "30", "--retry", "5", "--retry-delay", "5", "-C", "-", "-H"])
             .arg(format!("User-Agent: {UA}"))
             .arg("-b")
             .arg(http.jar())

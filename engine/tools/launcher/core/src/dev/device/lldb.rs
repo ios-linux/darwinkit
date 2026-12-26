@@ -27,7 +27,11 @@ fn ddi() -> Result<PathBuf> {
         };
         if sum(&p).as_ref() != Some(sha) {
             std::fs::create_dir_all(p.parent().unwrap())?;
-            run(Command::new("curl").args(["-fsSL", &format!("{}/{f}", pin.url())]).arg("-o").arg(&p))?;
+            run(Command::new("curl")
+                .args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", &format!("{}/{f}", pin.url())])
+                .arg("-o")
+                .arg(&p)
+                .stdin(std::process::Stdio::null()))?;
             anyhow::ensure!(sum(&p).as_ref() == Some(sha), "{}: checksum mismatch, pinned {sha}", p.display());
         }
     }

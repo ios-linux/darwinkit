@@ -60,7 +60,12 @@ pub fn ensure_models() -> Result<Vec<PathBuf>> {
                 None => url.to_string(),
             };
             let part = p.with_extension("onnx.part");
-            let st = std::process::Command::new("curl").args(["-sSfL", "--retry", "2", "--connect-timeout", "10", "-o"]).arg(&part).arg(&url).status();
+            let st = std::process::Command::new("curl")
+                .args(["-sSfL", "--connect-timeout", "10", "--max-time", "300", "--speed-limit", "1024", "--speed-time", "60", "--retry", "2", "--retry-delay", "2", "-o"])
+                .arg(&part)
+                .arg(&url)
+                .stdin(std::process::Stdio::null())
+                .status();
             if !matches!(st, Ok(s) if s.success()) {
                 let _ = std::fs::remove_file(&part);
                 bail!("OCR: could not download its model {name} from {url} (offline?). Fetch it once by hand into {} (SHA-256 {sum}), or set X86SIM_OCR_MODELS_URL to a mirror", dir.display());

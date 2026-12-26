@@ -265,63 +265,25 @@ pub(crate) fn linux_id() -> (String, String, String) {
 
 /// Runs a command with its output passed to `say` line by line (stdout and stderr together). Returns the exit code.
 pub fn stream(mut cmd: Command, say: &mut dyn FnMut(&str)) -> Result<i32> {
-    let (mut r, w) = std::io::pipe()?;
+    let (r, w) = std::io::pipe()?;
     let w2 = w.try_clone()?;
     // in an MCP call that can be cancelled: a process group of its own, killed when the call is (a terminal's Ctrl-C
     // still reaches it otherwise)
-    let flag = crate::cancel::current();
-    if flag.is_some() {
+    let has_cancel = crate::cancel::current().is_some();
+    if has_cancel {
         cmd.process_group(0);
     }
     let mut child = cmd.stdout(w).stderr(w2).stdin(Stdio::null()).spawn().with_context(|| format!("running {:?}", cmd.get_program()))?;
     drop(cmd);
-    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    if let Some(flag) = flag {
-        let (pid, done) = (child.id() as i32, done.clone());
-        std::thread::spawn(move || {
-            use std::sync::atomic::Ordering;
-            while !done.load(Ordering::Relaxed) {
-                if flag.load(Ordering::Relaxed) {
-                    // our child's own group
-                    unsafe { libc::kill(-pid, libc::SIGTERM) };
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        });
-    }
-    let _done = DoneOnDrop(done);
-    let mut buf = vec![0u8; 8192];
-    let mut line = Vec::new();
-    loop {
-        let n = r.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        for &b in &buf[..n] {
-            if b == b'\n' {
-                say(&String::from_utf8_lossy(&line));
-                line.clear();
-            } else {
-                line.push(b);
-            }
-        }
-    }
-    if !line.is_empty() {
-        say(&String::from_utf8_lossy(&line));
-    }
-    let rc = child.wait()?.code().unwrap_or(-1);
+    let pgid = has_cancel.then_some(child.id() as libc::pid_t);
+    let st = xcodebuild::sweetpad::drain_child_lines(&mut child, r, pgid, None, xcodebuild::sweetpad::ORPHAN_PIPE_EOF_GRACE, |raw_line| {
+        let trimmed = raw_line.strip_suffix(b"\n").unwrap_or(raw_line);
+        say(&String::from_utf8_lossy(trimmed));
+        Ok(())
+    })?;
+    let rc = st.code().unwrap_or(-1);
     crate::cancel::check()?;
     Ok(rc)
-}
-
-/// Sets the flag when dropped (a watcher thread's "stop now")
-struct DoneOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for DoneOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -732,8 +694,7 @@ fn captured(mut c: Command, secs: u64) -> Result<(i32, Vec<String>)> {
             break s.code().unwrap_or(-1);
         }
         if t0.elapsed() > Duration::from_secs(secs) || crate::cancel::requested() {
-            unsafe { libc::kill(-pid, libc::SIGTERM) };
-            let _ = child.wait();
+            xcodebuild::sweetpad::terminate_stalled_child(&mut child, Some(pid));
             break 124;
         }
         std::thread::sleep(Duration::from_millis(200));

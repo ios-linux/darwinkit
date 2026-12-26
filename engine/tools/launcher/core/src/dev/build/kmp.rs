@@ -26,7 +26,7 @@ use super::Say;
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const MAVEN: &str = "https://repo.maven.apache.org/maven2";
 const DONE: &str = ".omarchy-kmp-complete";
@@ -117,7 +117,7 @@ fn sums(section: &str, var: &str) -> Result<HashMap<String, String>> {
 fn fetch(url: &str, dest: &Path, sum: &str, file: &str, say: Say) -> Result<()> {
     let r = (|| {
         let mut c = Command::new("curl");
-        c.args(["-fsSL", "--retry", "3", "-o"]).arg(dest).arg(url);
+        c.args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-o"]).arg(dest).arg(url).stdin(Stdio::null());
         anyhow::ensure!(super::super::stream(c, say)? == 0, "download failed: {url}");
         let got = crate::ocr::sha256_file(dest)?;
         anyhow::ensure!(got == sum, "{file} does not match its pinned checksum: expected {sum}, got {got} ({url})");
@@ -238,7 +238,7 @@ fn distribution(version: &str, say: Say) -> Result<PathBuf> {
     let url = format!("{MAVEN}/org/jetbrains/kotlin/kotlin-native-prebuilt/{version}/kotlin-native-prebuilt-{version}-macos-x86_64.tar.gz");
     say(&format!("[kmp] Kotlin/Native {version}: fetching macOS iOS targets ({}) from Maven Central", missing.join(", ")));
     let mut c = Command::new("curl");
-    c.args(["-fsSL", "--retry", "3", "-o"]).arg(&tgz).arg(&url);
+    c.args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-o"]).arg(&tgz).arg(&url).stdin(Stdio::null());
     if super::super::stream(c, say)? != 0 {
         let _ = std::fs::remove_file(&tgz);
         bail!("download failed: {url}");

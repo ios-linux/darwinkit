@@ -835,17 +835,19 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
             let archive_path = dl_dir.join(&asset);
             println!("  [sim]   downloading {base_url}/SHA256SUMS ...");
             let st1 = Command::new("curl.exe")
-                .args(["-fsSL", "--retry", "3", "-o"])
+                .args(["-fsSL", "--connect-timeout", "30", "--max-time", "60", "--retry", "3", "--retry-delay", "2", "-o"])
                 .arg(&sums_path)
                 .arg(format!("{base_url}/SHA256SUMS"))
+                .stdin(Stdio::null())
                 .status()
                 .context("spawning curl.exe for SHA256SUMS")?;
             anyhow::ensure!(st1.success(), "failed to download {base_url}/SHA256SUMS");
             println!("  [sim]   downloading {base_url}/{asset} ...");
             let st2 = Command::new("curl.exe")
-                .args(["-fsSL", "--retry", "3", "-o"])
+                .args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-o"])
                 .arg(&archive_path)
                 .arg(format!("{base_url}/{asset}"))
+                .stdin(Stdio::null())
                 .status()
                 .context("spawning curl.exe for simrootfs")?;
             anyhow::ensure!(st2.success(), "failed to download {base_url}/{asset}");
@@ -873,9 +875,10 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
                     let lvp_zip = dl_dir.join("lavapipe.zip");
                     println!("  [sim]   no hardware Vulkan GPU detected; staging software Lavapipe from {lvp_url} ...");
                     let st = Command::new("curl.exe")
-                        .args(["-fsSL", "--retry", "3", "-o"])
+                        .args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-o"])
                         .arg(&lvp_zip)
                         .arg(&lvp_url)
+                        .stdin(Stdio::null())
                         .status()
                         .context("spawning curl.exe for Lavapipe")?;
                     if st.success() {

@@ -574,7 +574,8 @@ pub fn fetch(input: &str) -> Result<PathBuf> {
     let part = dir.join(format!(".{name}.part"));
     let _ = std::fs::remove_file(&part);
     let mut c = Command::new("curl");
-    c.args(["-fsSL", "--retry", "2", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize"]).arg(MAX_UNPACKED_BYTES.to_string());
+    c.args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "2", "--retry-delay", "2", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize"])
+        .arg(MAX_UNPACKED_BYTES.to_string());
     c.args(["-H", "User-Agent: x86sim", "-w", "%{http_code}", "-o"]).arg(&part);
     if file.is_file() {
         c.arg("-z").arg(&file);
