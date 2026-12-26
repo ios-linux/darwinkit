@@ -8,6 +8,8 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
+#include <stdatomic.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -292,18 +294,24 @@ static void drive_queue(id runner, id config);
 }
 @end
 
-static void await_receipt(id receipt, NSString *what) {
+static BOOL await_receipt(id receipt, NSString *what) {
 	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 	if ([receipt respondsToSelector:NSSelectorFromString(@"handleCompletion:")]) {
+		__block BOOL ok = NO;
 		void (^done)(id, NSError *) = ^(id value, NSError *err) {
 			say(@"%@ -> %@ %@", what, value, err ?: @"");
+			ok = (err == nil) && (![value isKindOfClass:[NSNumber class]] || [value boolValue]);
 			dispatch_semaphore_signal(sem);
 		};
 		((void (*)(id, SEL, id))objc_msgSend)(receipt, NSSelectorFromString(@"handleCompletion:"), done);
-		dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
-	} else {
-		say(@"%@ -> %@", what, receipt);
+		if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC)) != 0) {
+			say(@"%@ -> timed out after 30s", what);
+			return NO;
+		}
+		return ok;
 	}
+	say(@"%@ -> %@", what, receipt);
+	return receipt != nil;
 }
 
 // a receipt's value, waiting up to `secs` (<= 0: no limit); *ok: it completed without an error
@@ -511,12 +519,17 @@ int main(int argc, char **argv) {
 		Recorder *daemon1 = [[Recorder alloc] initWithProtocol:daemonToIDE label:@"daemon(session)"];
 		((void (*)(id, SEL, id, id))objc_msgSend)(ch1, NSSelectorFromString(@"setExportedObject:queue:"), daemon1, dispatch_queue_create("d1", 0));
 		id d1 = ((id(*)(id, SEL))objc_msgSend)(ch1, NSSelectorFromString(@"remoteObjectProxy"));
-		await_receipt(((id(*)(id, SEL, id, id))objc_msgSend)(d1, NSSelectorFromString(@"_IDE_initiateSessionWithIdentifier:capabilities:"),
-		                                                     session, capabilities()), @"initiateSession");
+		if (!await_receipt(((id(*)(id, SEL, id, id))objc_msgSend)(d1, NSSelectorFromString(@"_IDE_initiateSessionWithIdentifier:capabilities:"),
+		                                                          session, capabilities()), @"initiateSession")) {
+			say(@"initiateSession failed");
+			return 1;
+		}
 
 		// the control connection: authorizes the runner's pid
+		static _Atomic BOOL control_closed = NO;
+		atomic_store(&control_closed, NO);
 		id t2 = ((id(*)(id, SEL, int, id))objc_msgSend)([T alloc], NSSelectorFromString(@"initWithConnectedSocket:disconnectAction:"),
-		                                               connect_unix(argv[1]), ^{ say(@"control connection closed"); });
+		                                               connect_unix(argv[1]), ^{ atomic_store(&control_closed, YES); say(@"control connection closed"); });
 		id c2 = ((id(*)(id, SEL, id))objc_msgSend)([C alloc], NSSelectorFromString(@"initWithTransport:"), t2);
 		((void (*)(id, SEL))objc_msgSend)(c2, NSSelectorFromString(@"resume"));
 		id ch2 = ((id(*)(id, SEL, id, id))objc_msgSend)(c2, NSSelectorFromString(@"xct_makeProxyChannelWithRemoteInterface:exportedInterface:"),
@@ -524,31 +537,81 @@ int main(int argc, char **argv) {
 		Recorder *daemon2 = [[Recorder alloc] initWithProtocol:daemonToIDE label:@"daemon(control)"];
 		((void (*)(id, SEL, id, id))objc_msgSend)(ch2, NSSelectorFromString(@"setExportedObject:queue:"), daemon2, dispatch_queue_create("d2", 0));
 		id d2 = ((id(*)(id, SEL))objc_msgSend)(ch2, NSSelectorFromString(@"remoteObjectProxy"));
-		await_receipt(((id(*)(id, SEL, id))objc_msgSend)(d2, NSSelectorFromString(@"_IDE_initiateControlSessionWithCapabilities:"),
-		                                                 capabilities()), @"initiateControlSession");
+		if (!await_receipt(((id(*)(id, SEL, id))objc_msgSend)(d2, NSSelectorFromString(@"_IDE_initiateControlSessionWithCapabilities:"),
+		                                                      capabilities()), @"initiateControlSession")) {
+			say(@"initiateControlSession failed");
+			return 1;
+		}
 		say(@"ready %@", session.UUIDString);
 
 		// the runner, launched here (its pid authorized on the control session, as Xcode does after it launches one):
 		// argv[5] its path, argv[6...] KEY=VALUE environment (XCTestSessionIdentifier added)
 		if (argc > 6 && !strcmp(argv[5], "--pidfile")) {
-			// the runner, launched by the caller: its pid comes in this file
+			// the runner, launched by the caller: its pid comes in this file (poll at 20 ms to minimize
+			// pre-authorization race, requiring either a complete '\n'-terminated write or 2 identical reads
+			// so a partial non-atomic write can never authorize a truncated PID, darwinkit#110)
 			const char *pf = argv[6];
-			int pid = 0;
-			for (int i = 0; i < 1200 && pid <= 0; i++) {
+			int pid = 0, last_unterminated = 0;
+			for (int i = 0; i < 6000 && pid <= 0; i++) {
+				if (atomic_load(&control_closed)) {
+					say(@"control connection closed before runner pid arrived");
+					return 1;
+				}
 				FILE *f = fopen(pf, "r");
 				if (f) {
-					if (fscanf(f, "%d", &pid) != 1)
-						pid = 0;
+					char buf[64];
+					size_t n = fread(buf, 1, sizeof(buf) - 1, f);
 					fclose(f);
+					buf[n] = '\0';
+					if (n > 0) {
+						char *endp = NULL;
+						long v = strtol(buf, &endp, 10);
+						if (v > 0 && v <= INT_MAX && endp && endp != buf) {
+							if (*endp == '\n' || *endp == '\r') {
+								pid = (int)v;
+							} else if (*endp == '\0') {
+								if (last_unterminated == (int)v)
+									pid = (int)v;
+								else
+									last_unterminated = (int)v;
+							}
+						}
+					}
 				}
 				if (pid <= 0)
-					usleep(100000);
+					usleep(20000);
 			}
 			say(@"runner pid %d", pid);
 			runner_pid = pid;
-			if (pid > 0)
-				await_receipt(((id(*)(id, SEL, id))objc_msgSend)(d2, NSSelectorFromString(@"_IDE_authorizeTestSessionWithProcessID:"), @(pid)),
-				              @"authorize");
+			if (pid <= 0) {
+				say(@"pidfile timed out without a valid runner pid");
+				return 1;
+			}
+			BOOL authorized = NO;
+			for (int attempt = 1; attempt <= 3; attempt++) {
+				if (atomic_load(&control_closed)) {
+					say(@"control connection closed before authorize completed for pid %d", pid);
+					return 1;
+				}
+				if (await_receipt(((id(*)(id, SEL, id))objc_msgSend)(d2, NSSelectorFromString(@"_IDE_authorizeTestSessionWithProcessID:"), @(pid)),
+				                  @"authorize")) {
+					authorized = YES;
+					say(@"authorized %d", pid);
+					break;
+				}
+				if (atomic_load(&control_closed)) {
+					say(@"control connection closed during authorize for pid %d", pid);
+					return 1;
+				}
+				if (attempt < 3) {
+					say(@"authorize attempt %d/3 failed for pid %d; retrying...", attempt, pid);
+					usleep(500000);
+				}
+			}
+			if (!authorized) {
+				say(@"authorize failed for pid %d", pid);
+				return 1;
+			}
 		}
 
 		dispatch_main();

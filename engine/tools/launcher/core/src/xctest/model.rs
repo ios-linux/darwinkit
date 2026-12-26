@@ -239,6 +239,12 @@ pub struct Target {
     /// the run this view of the target is (the result bundle's Iteration-N), not written
     #[serde(skip)]
     pub iteration_view: Option<usize>,
+    /// transient cold-boot silent pre-connection exit eligible for one clean recovery retry (not written, darwinkit#110)
+    #[serde(skip)]
+    pub pre_connect_retryable: bool,
+    /// diagnostic summary captured on an early pre-connection exit (not written, darwinkit#111)
+    #[serde(skip)]
+    pub pre_connect_diag: Option<String>,
 }
 
 impl Target {

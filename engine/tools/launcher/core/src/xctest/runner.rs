@@ -381,6 +381,132 @@ struct Ide {
     pidfile: PathBuf,
     log: PathBuf,
     launch_dir: PathBuf,
+    pid: Option<i64>,
+}
+
+/// Atomically publishes the test runner's Darwin PID for `ideagent`'s `--pidfile` poller so `ideagent`
+/// can never read a truncated prefix mid-write (darwinkit#110).
+fn write_pidfile(path: &Path, pid: i64) -> Result<()> {
+    let tmp = path.with_extension("pid.tmp");
+    std::fs::write(&tmp, format!("{pid}\n"))?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Returns up to the last `max_lines` non-empty trimmed lines of `path`, joined by ` | `, for compact CI diagnostics.
+fn tail_nonempty_lines(path: &Path, max_lines: usize) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    if lines.len() > max_lines {
+        lines = lines.split_off(lines.len() - max_lines);
+    }
+    Some(lines.join(" | "))
+}
+
+/// Returns true when `text` contains any non-empty line beyond known benign shim/dyld startup banners
+/// (so `simshim: XCTest records to ...` does not mask a silent pre-connection exit, while any real
+/// `arm64host: signal ...`, `dyld:`, `NSException`, or XCTest output counts as substantive, darwinkit#110).
+fn has_substantive_runner_log(text: &str) -> bool {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).any(|l| {
+        !(l.starts_with("simshim: XCTest records to ")
+            || l.starts_with("simshim: direct vkmtl ")
+            || l == "DYLD_SHARED_REGION=avoid not supported for simulator")
+    })
+}
+
+#[derive(Debug, Clone, Default)]
+struct PreConnectDiag {
+    has_exit_code: bool,
+    has_abort_reason: bool,
+    has_substantive_log: bool,
+    launchd_how: Option<String>,
+    ide_exited: bool,
+}
+
+/// Returns true only when an IDE-attached UI/hosted test runner ended before establishing connection
+/// with zero substantive output, zero explicit exit code, and zero in-process abort/crash signature —
+/// the transient cold-boot `runningboardd`/`testmanagerd` handshake drop (darwinkit#110). Never retries
+/// explicit `exit(N)` failures, fatal crash signals (`SIGSEGV`/`SIGABRT`/etc.), dyld/translator aborts,
+/// substantive output, logic tests, or more than once.
+fn should_retry_pre_connect_failure(kind: &str, prior_retries: usize, has_ide_session: bool, diag: &PreConnectDiag) -> bool {
+    if prior_retries >= 1 || !has_ide_session || kind == "logic" {
+        return false;
+    }
+    if diag.has_exit_code || diag.has_abort_reason || diag.has_substantive_log {
+        return false;
+    }
+    diag.ide_exited
+        || diag
+            .launchd_how
+            .as_deref()
+            .is_none_or(|h| h.contains("SIGKILL") || h.contains("SIGTERM"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdeAuthState {
+    Pending,
+    Authorized,
+    Failed,
+}
+
+fn parse_ide_auth_state(log_text: &str) -> IdeAuthState {
+    if log_text.contains("authorized ") {
+        return IdeAuthState::Authorized;
+    }
+    if log_text.contains("authorize failed for pid ")
+        || log_text.contains("pidfile timed out")
+        || log_text.contains("control connection closed before ")
+        || log_text.contains("control connection closed during authorize")
+    {
+        return IdeAuthState::Failed;
+    }
+    // Backward compatibility with pre-rebuild ideagent binaries that emit only `authorize -> <value>`
+    // (never treat a failed/timed-out attempt 1/3 line as success).
+    let legacy_ok = log_text.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with("authorize -> ")
+            && !t.contains("Error")
+            && !t.contains("(null)")
+            && !t.contains("timed out")
+            && !t.starts_with("authorize -> 0")
+    });
+    if legacy_ok {
+        IdeAuthState::Authorized
+    } else {
+        IdeAuthState::Pending
+    }
+}
+
+/// Waits briefly after writing `ide.pidfile` for `ideagent` to confirm `_IDE_authorizeTestSessionWithProcessID:`,
+/// returning early as soon as authorization succeeds/fails, `ideagent` exits, or the runner disappears.
+/// Throttles `/proc` `alive()` scans to every 500 ms while polling `ide.log` every 50 ms.
+fn wait_ide_authorized(ide: &Ide, alive: &dyn Fn() -> Result<bool>, max_wait: Duration) -> bool {
+    let exitf = ide.log.with_extension("log.exit");
+    let end = Instant::now() + max_wait;
+    let mut last_alive = Instant::now() - Duration::from_secs(1);
+    while Instant::now() < end {
+        if let Ok(txt) = std::fs::read_to_string(&ide.log) {
+            match parse_ide_auth_state(&txt) {
+                IdeAuthState::Authorized => return !exitf.exists(),
+                IdeAuthState::Failed => return false,
+                IdeAuthState::Pending => {}
+            }
+        }
+        if exitf.exists() {
+            return false;
+        }
+        if last_alive.elapsed() >= Duration::from_millis(500) {
+            last_alive = Instant::now();
+            if !alive().unwrap_or(true) {
+                return false;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !exitf.exists()
 }
 
 /// The run of a target's test process: what it needs beyond its target
@@ -858,21 +984,39 @@ impl<'c> Runner<'c> {
             env["IDEAGENT_DEBUG"] = "1".into();
         }
         let cfg = if config.starts_with(DV) { config.to_string() } else { dv(config) };
-        self.checked("spawn", json!({"path": dv(&agent), "args": [sock, sid, dv(&core), cfg, "--pidfile", dv(&pidfile)], "env": env, "stdout": rel(&alog, &self.data)}), 60, "spawn IDE agent")?;
+        let spawned = self.checked("spawn", json!({"path": dv(&agent), "args": [sock, sid, dv(&core), cfg, "--pidfile", dv(&pidfile)], "env": env, "stdout": rel(&alog, &self.data)}), 60, "spawn IDE agent")?;
+        let ide_pid = spawned["pid"].as_i64().filter(|&p| p > 0);
         let end = Instant::now() + Duration::from_secs(30);
         while Instant::now() < end {
             if std::fs::read_to_string(&alog).unwrap_or_default().contains("ready ") {
-                return Ok(Some(Ide { uuid: sid, events, pidfile, log: alog, launch_dir: ldir }));
+                return Ok(Some(Ide { uuid: sid, events, pidfile, log: alog, launch_dir: ldir, pid: ide_pid }));
             }
             if alog.with_extension("log.exit").exists() {
                 break; // (the agent ended: no session)
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        self.kill_ide(ide_pid, &alog, false);
         let kept = self.out.join(file_name(&alog));
         let _ = std::fs::copy(&alog, &kept);
         self.ide_fail(&format!("the session did not open: {}", kept.display()));
         Ok(None)
+    }
+
+    /// Cleans up `ideagent` once a target ends. On normal completion (`graceful = true`), allows up to
+    /// 2.5 s for `ideagent`'s 2 s trailing-DTX flush window before sending SIGKILL (darwinkit#111).
+    fn kill_ide(&self, ide_pid: Option<i64>, ide_log: &Path, graceful: bool) {
+        let Some(ip) = ide_pid.filter(|&p| p > 0) else { return };
+        let exitf = ide_log.with_extension("log.exit");
+        if graceful {
+            let end = Instant::now() + Duration::from_millis(2500);
+            while !exitf.exists() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        if !exitf.exists() {
+            let _ = self.req("kill", json!({"pid": ip}), 15);
+        }
     }
 
     /// Follows the test process's output until XCTest's top suite ended and the process is gone, it ended, or the time
@@ -891,13 +1035,14 @@ impl<'c> Runner<'c> {
         locate: &Locate,
         events: &Path,
         driven: Option<&dyn Fn() -> bool>,
+        ide_exit: Option<&Path>,
         hook: &mut dyn FnMut(&Ev, &Parser),
     ) -> Result<&'static str> {
         use std::io::{Read, Seek};
         let (mut pos, mut buf) = (0u64, Vec::<u8>::new());
         let start = Instant::now();
         let mut last_alive = Instant::now() - Duration::from_secs(10);
-        let (mut gone_since, mut done_at): (Option<Instant>, Option<Instant>) = (None, None);
+        let (mut gone_since, mut done_at, mut ide_gone_since): (Option<Instant>, Option<Instant>, Option<Instant>) = (None, None, None);
         let mut swt = SwtRuns::new(Some(events));
         let xb = self.a.xcodebuild.is_some();
         loop {
@@ -998,6 +1143,14 @@ impl<'c> Runner<'c> {
                 } else if (now - d).as_secs_f64() > if swt.started() { RUN_END_GRACE } else { DONE_GRACE } {
                     return Ok("done"); // finished but still running (an app that stays up): stopped by the caller
                 }
+            }
+            if !parser.done && parser.tests.is_empty() && !swt.started() && ide_exit.is_some_and(Path::exists) {
+                let g = *ide_gone_since.get_or_insert(now);
+                if now - g > Duration::from_secs(3) {
+                    return Ok("ide_exited");
+                }
+            } else {
+                ide_gone_since = None;
             }
             if (now - start).as_secs_f64() > timeout {
                 return Ok("timeout");
@@ -1111,6 +1264,8 @@ impl<'c> Runner<'c> {
         let mut tbid: Option<String> = None;
         let mut main_exe: Option<String> = None;
         let mut pid: Option<i64> = None;
+        let mut ide_cleanup: Option<(Option<i64>, PathBuf)> = None;
+        let mut ide_graceful_cleanup = false;
         let body = (|| -> Result<Option<()>> {
             let products = self.root.clone();
             let base_env = |env: &mut Env| {
@@ -1159,6 +1314,9 @@ impl<'c> Runner<'c> {
                     return Ok(None); // (no session for a later worker: the first one runs the tests)
                 }
                 ide = i;
+                if let Some(i) = &ide {
+                    ide_cleanup = Some((i.pid, i.log.clone()));
+                }
                 res.process = Some("xctest".into());
                 res.runnable = Some(undv(&agent).into());
                 main_exe = Some(undv(&agent).into());
@@ -1167,8 +1325,8 @@ impl<'c> Runner<'c> {
                 let x = self.checked("spawn", json!({"path": agent, "args": largs, "env": env, "stdout": rel(&outf, &self.data)}), 60, "spawn")?;
                 pid = x["pid"].as_i64();
                 res.launch = Some(Launch { time: t_launch, duration: super::now() - t_launch, path: undv(&agent).into(), env, pid, args: largs, ..Default::default() });
-                if let Some(i) = &ide {
-                    let _ = std::fs::write(&i.pidfile, pid.unwrap_or(0).to_string());
+                if let (Some(i), Some(p)) = (&ide, pid.filter(|&p| p > 0)) {
+                    let _ = write_pidfile(&i.pidfile, p);
                 }
                 let exitf = outf.with_extension("out.exit");
                 alive = Box::new(move || Ok(!exitf.exists()));
@@ -1246,6 +1404,9 @@ impl<'c> Runner<'c> {
                     ide_apps = Some(IdeLaunches::start(self.dev.clone(), i.launch_dir.clone(), self.out.join(format!("{stem}.ide-launches.log"))));
                 }
                 ide = i;
+                if let Some(i) = &ide {
+                    ide_cleanup = Some((i.pid, i.log.clone()));
+                }
                 let mut args = config::launch_words(&t.strs("CommandLineArguments"));
                 if rec.is_some() {
                     // XCTest takes no diagnostic screenshots while a screen recording is on; x86sim records the screen
@@ -1260,8 +1421,8 @@ impl<'c> Runner<'c> {
                 }
                 let x = self.checked("launch", kw, 50, "launch")?;
                 pid = x["pid"].as_i64();
-                if let Some(i) = &ide {
-                    let _ = std::fs::write(&i.pidfile, pid.unwrap_or(0).to_string());
+                if let (Some(i), Some(p)) = (&ide, pid.filter(|&p| p > 0)) {
+                    let _ = write_pidfile(&i.pidfile, p);
                 }
                 let ins = self.install_times.lock().unwrap().get(&crate::devlife::realpath(&host_local)).map(|x| vec![x.0, x.1]);
                 let mut l = Launch { time: t_launch, duration: super::now() - t_launch, path: host_local.display().to_string(), bid: Some(b.clone()), env, pid, args, install: ins, target: None };
@@ -1273,9 +1434,16 @@ impl<'c> Runner<'c> {
                 res.launch = Some(l);
                 let d = self.d.clone();
                 let b2 = b.clone();
-                alive = Box::new(move || crate::simctl::pidof(&d, &b2, 0.5).map(|p| p.is_some()).map_err(|e| anyhow!(NoAnswer(format!("{e:#}")))));
+                alive = match pid.filter(|&p| p > 0) {
+                    Some(p) => Box::new(move || Ok(crate::simctl::app_running_in(&d, p))),
+                    None => Box::new(move || crate::simctl::pidof(&d, &b2, 0.5).map(|p| p.is_some()).map_err(|e| anyhow!(NoAnswer(format!("{e:#}"))))),
+                };
                 bid = Some(b);
-                std::thread::sleep(Duration::from_secs(1));
+                if let Some(i) = &ide {
+                    let _ = wait_ide_authorized(i, &*alive, Duration::from_secs(10));
+                } else {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
             }
             let label = format!(
                 "{} - {} ({})",
@@ -1318,6 +1486,7 @@ impl<'c> Runner<'c> {
                     }
                 };
                 let locate = |c: &str, n: &str, x: bool| self.throw_site(&swt_issues, c, n, x);
+                let ide_exit = ide.as_ref().map(|i| i.log.with_extension("log.exit"));
                 let how = self.wait(
                     &mut parser,
                     &outf,
@@ -1329,11 +1498,13 @@ impl<'c> Runner<'c> {
                     &locate,
                     &swt_events,
                     driven.as_ref().map(|d| d as &dyn Fn() -> bool),
+                    ide_exit.as_deref(),
                     &mut hook,
                 );
                 raw.finish();
                 how?
             };
+            ide_graceful_cleanup = how == "done";
             if let Some(ia) = ide_apps.take() {
                 // each launch as Xcode logs it: what XCUIApplication's launchEnvironment and launchArguments added
                 let mut ls = ia.finish();
@@ -1351,7 +1522,7 @@ impl<'c> Runner<'c> {
                     res.timed_out = Some(self.a.timeout);
                 }
                 "silent" => parser.finish(&format!("no output from the test process in {} s", start_silence() as i64)),
-                "exited" => {
+                "exited" | "ide_exited" => {
                     // Xcode's failure for the test that was running ("Crash: <process> at <frame>") and a relaunch of
                     // the ones left (run_relaunching)
                     let cur = parser.tests.iter().find(|x| x.result == "running").map(|c| format!("{}.{}", c.short_class(), c.swift_name()));
@@ -1386,7 +1557,7 @@ impl<'c> Runner<'c> {
             }
             if let Some(b) = bid.as_ref().filter(|_| how != "exited") {
                 let _ = self.req("terminate", json!({"bundle": b}), 60);
-            } else if matches!(how, "timeout" | "silent") && pid.is_some_and(|p| p > 0) {
+            } else if matches!(how, "timeout" | "silent" | "ide_exited") && pid.is_some_and(|p| p > 0) {
                 let _ = self.req("kill", json!({"pid": pid}), 60); // (a logic test's xctest agent, still running)
             }
             if let Some(tb) = tbid.as_ref() {
@@ -1397,7 +1568,7 @@ impl<'c> Runner<'c> {
                 res.note = Some("no test matched (-only-testing: Target/Class/test, the target first)".into());
                 eprintln!("x86sim test: {name}: {}", res.note.as_deref().unwrap_or(""));
             }
-            if parser.tests.is_empty() && how == "exited" && !enumerating {
+            if parser.tests.is_empty() && matches!(how, "exited" | "ide_exited") && !enumerating {
                 // Xcode 27.2: a "System Failures" test ("XCTestDemo (60721) encountered an error"); no relaunch
                 let proc_ = res.process.clone().unwrap_or("xctest".into());
                 let p = pid.filter(|p| *p > 0).unwrap_or(0);
@@ -1407,11 +1578,60 @@ impl<'c> Runner<'c> {
                     time: super::now(),
                     error: None,
                 };
-                // (it called exit(): libsimshim kept its status)
-                if let Some(code) = std::fs::read_to_string(att.join(format!("exit-{}", pid.map_or("None".into(), |p| p.to_string())))).ok().and_then(|s| s.trim().parse::<i64>().ok()) {
+                // (it called exit() or _exit(): libsimshim kept its status)
+                let exit_code = std::fs::read_to_string(att.join(format!("exit-{}", pid.map_or("None".into(), |p| p.to_string()))))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<i64>().ok());
+                if let Some(code) = exit_code {
                     sf.message = format!("The test runner exited with code {code} before establishing connection.");
                     sf.error = Some(coordinator_error(&sf.message));
                 }
+                let inst = crate::instance::load(&self.dev);
+                // Scope launchd exit lookup strictly to `p` and only when the runner exited on its own
+                // (not when we terminated it after `ide_exited`), briefly waiting for launchd.log flush.
+                let launchd_exit = if how == "exited" && p > 0 {
+                    bid.as_deref().and_then(|b| {
+                        for attempt in 0..3 {
+                            if let Some(e) = crate::appstate::last_exit_for_pid(&crate::appstate::launchd_log(&inst), b, p as u32) {
+                                return Some(e);
+                            }
+                            if attempt < 2 {
+                                std::thread::sleep(Duration::from_millis(200));
+                            }
+                        }
+                        None
+                    })
+                } else {
+                    None
+                };
+                let abort = crate::appstate::abort_reason(&inst, &proc_, (p > 0).then_some(p as u32), Duration::from_secs(120));
+                let log_text = std::fs::read_to_string(&log).unwrap_or_default();
+                let log_bytes = log_text.len() as u64;
+                let has_substantive_log = has_substantive_runner_log(&log_text);
+                let ide_tail = ide.as_ref().and_then(|i| tail_nonempty_lines(&i.log, 6));
+                let diag = PreConnectDiag {
+                    has_exit_code: exit_code.is_some(),
+                    has_abort_reason: abort.is_some(),
+                    has_substantive_log,
+                    launchd_how: launchd_exit.as_ref().map(|e| e.how.clone()),
+                    ide_exited: how == "ide_exited",
+                };
+                let mut parts = vec![format!("how={how}"), format!("log_bytes={log_bytes}")];
+                if let Some(c) = exit_code {
+                    parts.push(format!("exit_code={c}"));
+                }
+                if let Some(e) = &launchd_exit {
+                    parts.push(format!("launchd={}", e.how));
+                }
+                if let Some(a) = &abort {
+                    parts.push(format!("abort={a}"));
+                }
+                if let Some(t) = &ide_tail {
+                    parts.push(format!("ide={t}"));
+                }
+                let summary = parts.join(", ");
+                res.pre_connect_diag = Some(summary.clone());
+                res.pre_connect_retryable = should_retry_pre_connect_failure(&kind, r.launch.unwrap_or(0), ide.is_some(), &diag);
                 parser.tests.push(Test {
                     class: "System Failures".into(),
                     name: sf.name.clone(),
@@ -1424,8 +1644,8 @@ impl<'c> Runner<'c> {
                     ..Default::default()
                 });
                 res.system_failure = Some(sf);
-                if self.a.xcodebuild.is_none() {
-                    eprintln!("x86sim test: {name}: the test process ended before any test ran (see {})", log.display());
+                if self.a.xcodebuild.is_none() || self.a.verbose {
+                    eprintln!("x86sim test: {name}: the test process ended before any test ran ({summary}; see {})", log.display());
                 }
             } else if parser.tests.is_empty() && how != "done" {
                 res.error = Some(match how {
@@ -1448,10 +1668,16 @@ impl<'c> Runner<'c> {
                 self.keep_partial(&mut parser, &mut res, swt_read, &swt_events, &swt_issues, &stem);
             }
         }
+        if let Some((ip, lp)) = ide_cleanup {
+            self.kill_ide(ip, &lp, ide_graceful_cleanup);
+        }
         let mode = config::repetition(&self.opts, Some(t)).map(|x| x.name);
         parser.close(mode);
-        if let Some(l) = &res.ide_log {
-            let _ = std::fs::copy(l, self.out.join(file_name(l)));
+        if let Some(l) = res.ide_log.clone() {
+            let dst = self.out.join(file_name(&l));
+            if std::fs::copy(&l, &dst).is_ok() {
+                res.ide_log = Some(dst.display().to_string());
+            }
         }
         let mut tests = std::mem::take(&mut parser.tests);
         if !parser.rewrites.is_empty() {
@@ -1485,6 +1711,9 @@ impl<'c> Runner<'c> {
         let now = super::now();
         let mut text = format!("{} Beginning test session {name} at {} on target {} ({})\n", stamp(t_wall), super::strftime(t_wall, "%Y-%m-%d %H:%M:%S", false), self.phone, self.rt);
         text += &format!("{} Test standard output and standard error is at {}\n", stamp(now), log.display());
+        if let Some(d) = &res.pre_connect_diag {
+            text += &format!("{} Early pre-connection runner exit diagnostics: {d}\n", stamp(now));
+        }
         text += &super::writer::read_text(&sess).unwrap_or_default();
         let _ = std::fs::write(&session_log, text);
         let _ = std::fs::remove_file(&sess);
@@ -1560,7 +1789,23 @@ impl<'c> Runner<'c> {
     /// A target's run, relaunched after its test process crashed or hung with the tests it had not run yet, as Xcode
     /// ("Restarting after unexpected exit, crash, or test timeout; ..."): the runs are one result (logs per launch)
     fn run_relaunching(&self, t: &Spec, base: &Run) -> Option<Target> {
+        let mut next_launch = base.launch.unwrap_or(0);
         let mut r = self.run_target(t, base);
+        if base.launch.unwrap_or(0) == 0 && r.as_ref().is_some_and(|x| x.pre_connect_retryable) {
+            let diag = r.as_ref().and_then(|x| x.pre_connect_diag.as_deref()).unwrap_or("silent exit");
+            if self.a.xcodebuild.is_none() || self.a.verbose {
+                eprintln!(
+                    "x86sim test: {}: transient cold-boot pre-connection runner exit ({diag}); resetting testmanagerd socket cache and retrying once...",
+                    t.name
+                );
+            }
+            *self.tm_sock.lock().unwrap() = None;
+            let _ = crate::cancel::sleep(Duration::from_secs(1));
+            if !crate::cancel::requested() {
+                next_launch += 1;
+                r = self.run_target(t, &Run { launch: Some(next_launch), ..base.clone() });
+            }
+        }
         let mut runs: Vec<Target> = r.clone().into_iter().collect();
         while let Some(last) = r.as_ref().filter(|x| x.crashed && !x.planned.is_empty() && runs.len() < 100) {
             // (planned names have no module: "-[CrashProbe testB_crash]")
@@ -1581,7 +1826,8 @@ impl<'c> Runner<'c> {
             }
             // (Xcode relaunches with the run's own selection, the tests that ran skipped)
             let ran: BTreeSet<String> = runs.iter().flat_map(|q| q.tests.iter().map(|x| format!("{}/{}", x.short_class(), x.name))).collect();
-            r = self.run_target(t, &Run { rerun: Some(left), rerun_skip: Some(ran.into_iter().collect()), launch: Some(runs.len()), ..base.clone() });
+            next_launch += 1;
+            r = self.run_target(t, &Run { rerun: Some(left), rerun_skip: Some(ran.into_iter().collect()), launch: Some(next_launch), ..base.clone() });
             self.restart_note();
             if let Some(x) = &r {
                 runs.push(x.clone());
@@ -2210,5 +2456,114 @@ mod tests {
         u.write(b"Barrierb\nXCTest");
         u.finish();
         assert_eq!(String::from_utf8(u.f).unwrap(), "a b\nXCTest");
+    }
+
+    #[test]
+    fn write_pidfile_writes_atomically_with_newline_and_no_leftover_tmp() {
+        let dir = std::env::temp_dir().join(format!("x86sim-xctest-pidfile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pf = dir.join("iosAppUITests.ide.pid");
+        write_pidfile(&pf, 2398).unwrap();
+        assert_eq!(std::fs::read_to_string(&pf).unwrap(), "2398\n");
+        assert!(!pf.with_extension("pid.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn has_substantive_runner_log_ignores_benign_shim_banners_only() {
+        assert!(!has_substantive_runner_log(""));
+        assert!(!has_substantive_runner_log(
+            "DYLD_SHARED_REGION=avoid not supported for simulator\nsimshim: XCTest records to /tmp/att\nsimshim: direct vkmtl hooked\n"
+        ));
+        assert!(has_substantive_runner_log(
+            "simshim: XCTest records to /tmp/att\narm64host: signal 11 (SIGSEGV) at 0x0\n"
+        ));
+        assert!(has_substantive_runner_log("dyld[123]: Library not loaded: @rpath/Foo.framework/Foo\n"));
+    }
+
+    #[test]
+    fn parse_ide_auth_state_distinguishes_pending_retry_failure_and_success() {
+        assert_eq!(parse_ide_auth_state("ready UUID\nrunner pid 2398\n"), IdeAuthState::Pending);
+        // Attempt 1 failed and is retrying -> must stay Pending, NOT Authorized!
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorize -> (null) Error Domain=XCTest Code=1\nauthorize attempt 1/3 failed for pid 2398; retrying...\n"),
+            IdeAuthState::Pending
+        );
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorize -> timed out after 30s\nauthorize attempt 1/3 failed for pid 2398; retrying...\n"),
+            IdeAuthState::Pending
+        );
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorize -> 0 \n"),
+            IdeAuthState::Pending
+        );
+        // Attempt 2 succeeded -> Authorized!
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorize -> (null) Error\nauthorize -> 1 \nauthorized 2398\n"),
+            IdeAuthState::Authorized
+        );
+        // Legacy ideagent success line without `authorized <pid>`
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorize -> 1 \n"),
+            IdeAuthState::Authorized
+        );
+        // Definitive failure lines -> Failed!
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorize failed for pid 2398\n"),
+            IdeAuthState::Failed
+        );
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\ncontrol connection closed before runner pid arrived\n"),
+            IdeAuthState::Failed
+        );
+    }
+
+    #[test]
+    fn should_retry_pre_connect_failure_guards_against_real_crashes_and_explicit_exits() {
+        let silent_sigkill = PreConnectDiag {
+            has_exit_code: false,
+            has_abort_reason: false,
+            has_substantive_log: false,
+            launchd_how: Some("SIGKILL | sent by runningboardd[42]".into()),
+            ide_exited: false,
+        };
+        // Cold-boot UI/hosted silent SIGKILL, SIGTERM, unknown, or dead ideagent retries once.
+        assert!(should_retry_pre_connect_failure("ui", 0, true, &silent_sigkill));
+        assert!(should_retry_pre_connect_failure("hosted", 0, true, &silent_sigkill));
+        assert!(should_retry_pre_connect_failure("ui", 0, true, &PreConnectDiag { ide_exited: true, ..Default::default() }));
+        assert!(should_retry_pre_connect_failure("ui", 0, true, &PreConnectDiag::default()));
+
+        // Never retries more than once, without IDE session, or for logic tests.
+        assert!(!should_retry_pre_connect_failure("ui", 1, true, &silent_sigkill));
+        assert!(!should_retry_pre_connect_failure("ui", 0, false, &silent_sigkill));
+        assert!(!should_retry_pre_connect_failure("logic", 0, true, &silent_sigkill));
+
+        // Never retries explicit exit(N), dyld/translator abort, substantive output, or fatal crash signals.
+        assert!(!should_retry_pre_connect_failure("ui", 0, true, &PreConnectDiag { has_exit_code: true, ..silent_sigkill.clone() }));
+        assert!(!should_retry_pre_connect_failure("ui", 0, true, &PreConnectDiag { has_abort_reason: true, ..silent_sigkill.clone() }));
+        assert!(!should_retry_pre_connect_failure("ui", 0, true, &PreConnectDiag { has_substantive_log: true, ..silent_sigkill.clone() }));
+        for non_retryable in ["exit(3)", "SIGSEGV", "SIGABRT", "SIGBUS", "SIGILL"] {
+            assert!(
+                !should_retry_pre_connect_failure(
+                    "ui",
+                    0,
+                    true,
+                    &PreConnectDiag { launchd_how: Some(non_retryable.into()), ..Default::default() }
+                ),
+                "must not retry {non_retryable}"
+            );
+        }
+    }
+
+    #[test]
+    fn tail_nonempty_lines_returns_compact_diagnostic_tail() {
+        let dir = std::env::temp_dir().join(format!("x86sim-xctest-tail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ide.log");
+        std::fs::write(&f, "\nline1\n  \nline2\nline3\nline4\n").unwrap();
+        assert_eq!(tail_nonempty_lines(&f, 2).as_deref(), Some("line3 | line4"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

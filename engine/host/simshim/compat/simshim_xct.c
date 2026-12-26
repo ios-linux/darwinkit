@@ -331,27 +331,75 @@ static void xct_app_output(void)
 		unsetenv("OS_ACTIVITY_MODE");
 }
 
-// A test process that ends with exit(): its status in <dir>/exit-<pid>. Xcode learns a test runner's exit status from
-// its launch ("The test runner exited with code 3 before establishing connection."); an app launched through the
-// phone's launchd ends unseen here otherwise (a crash: the host sees the process gone, with no status).
+// A test process that ends with exit() or _exit(): its status in <dir>/exit-<pid>. Xcode learns a test runner's
+// exit status from its launch ("The test runner exited with code 3 before establishing connection."); an app launched
+// through the phone's launchd ends unseen here otherwise (a crash: the host sees the process gone, with no status).
 #define XCT_INTERPOSE(_replacement, _replacee) \
 	__attribute__((used)) static struct { const void* replacement; const void* replacee; } _interpose_##_replacee \
 	__attribute__((section("__DATA,__interpose"))) = { (const void*) (unsigned long) &_replacement, (const void*) (unsigned long) &_replacee };
+
+static size_t xct_fmt_i64(char* dst, size_t cap, long long v)
+{
+	char rev[32];
+	size_t n = 0, out = 0;
+	unsigned long long u;
+	if (v < 0) {
+		if (out < cap)
+			dst[out++] = '-';
+		u = (unsigned long long)(-(v + 1)) + 1ULL;
+	} else {
+		u = (unsigned long long)v;
+	}
+	do {
+		rev[n++] = (char)('0' + (u % 10ULL));
+		u /= 10ULL;
+	} while (u && n < sizeof(rev));
+	while (n > 0 && out < cap)
+		dst[out++] = rev[--n];
+	return out;
+}
+
+// Async-signal-safe writer (no stdio/malloc) so both exit() and _exit() can record exit-<pid> safely (darwinkit#111).
+static void xct_record_exit(int code)
+{
+	const char* dir = xct_dir;
+	if (!dir || !*dir)
+		return;
+	char p[1200];
+	size_t dlen = strlen(dir);
+	if (dlen + 32 >= sizeof(p))
+		return;
+	memcpy(p, dir, dlen);
+	memcpy(p + dlen, "/exit-", 6);
+	size_t plen = dlen + 6;
+	plen += xct_fmt_i64(p + plen, sizeof(p) - plen - 1, (long long)getpid());
+	p[plen] = '\0';
+	int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0) {
+		char cbuf[32];
+		size_t clen = xct_fmt_i64(cbuf, sizeof(cbuf) - 1, (long long)code);
+		cbuf[clen++] = '\n';
+		ssize_t ignored = write(fd, cbuf, clen);
+		(void)ignored;
+		close(fd);
+	}
+}
+
 static void xct_exit(int code) __attribute__((noreturn));
 static void xct_exit(int code)
 {
-	if (xct_dir) {
-		char p[1200];
-		snprintf(p, sizeof p, "%s/exit-%d", xct_dir, getpid());
-		int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-		if (fd >= 0) {
-			dprintf(fd, "%d\n", code);
-			close(fd);
-		}
-	}
+	xct_record_exit(code);
 	exit(code);   // (the real one: an image's own calls are not interposed)
 }
 XCT_INTERPOSE(xct_exit, exit)
+
+static void xct__exit(int code) __attribute__((noreturn));
+static void xct__exit(int code)
+{
+	xct_record_exit(code);
+	_exit(code);  // (the real one: an image's own calls are not interposed)
+}
+XCT_INTERPOSE(xct__exit, _exit)
 
 __attribute__((constructor)) static void xct_init(void)
 {
