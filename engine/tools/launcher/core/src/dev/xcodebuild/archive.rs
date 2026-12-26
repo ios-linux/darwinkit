@@ -239,13 +239,39 @@ fn framework_archive(x: &Ctx, path: &Path) -> Result<bool> {
 
 #[cfg(unix)]
 pub fn export(x: &Ctx) -> Result<i32> {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
     let (Some(arc), Some(dest)) = (x.a.opt("-archivePath"), x.a.opt("-exportPath")) else { return die("-exportArchive needs -archivePath and -exportPath", 64) };
-    let mut c = Command::new(sweetpad::sweetpad()?);
-    c.args(["archive", "export", arc, "--output-file", dest]).envs(sweetpad::build_env()?);
-    if let Some(o) = x.a.opt("-exportOptionsPlist") {
-        c.args(["--export-options", o]);
-    }
-    let ok = c.status()?.success();
+    let (r, w) = std::io::pipe()?;
+    let mut child = {
+        let mut c = Command::new(sweetpad::sweetpad()?);
+        c.args(["archive", "export", arc, "--output-file", dest])
+            .envs(sweetpad::build_env()?)
+            .stdin(std::process::Stdio::null())
+            .stdout(w.try_clone()?)
+            .stderr(w)
+            .process_group(0);
+        if let Some(o) = x.a.opt("-exportOptionsPlist") {
+            c.args(["--export-options", o]);
+        }
+        c.spawn()?
+    };
+    let pgid = child.id() as libc::pid_t;
+    let mut sink = std::io::stdout().lock();
+    let ok = sweetpad::drain_child_lines(
+        &mut child,
+        r,
+        Some(pgid),
+        sweetpad::sweetpad_idle_timeout(),
+        sweetpad::ORPHAN_PIPE_EOF_GRACE,
+        |line| {
+            let _ = sink.write_all(line);
+            let _ = sink.flush();
+            Ok(())
+        },
+    )?
+    .success();
+    drop(sink);
     out(if ok { "** EXPORT SUCCEEDED **" } else { "** EXPORT FAILED **" });
     Ok(if ok { 0 } else { 70 })
 }

@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use plist::Value;
 use std::ffi::OsString;
 #[cfg(unix)]
-use std::io::{BufRead, Read, Write};
+use std::io::{Read, Write};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -307,10 +307,10 @@ pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
     let mut child = cmd.stdout(Stdio::piped()).spawn().with_context(|| real.display().to_string())?;
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&out)?;
     let mut sink = std::io::stdout().lock();
-    let mut r = std::io::BufReader::new(child.stdout.take().unwrap());
-    let (mut line, mut expect) = (vec![], false); // (the line after a length line is an event)
-    while r.read_until(b'\n', &mut line)? > 0 {
-        sink.write_all(&line)?;
+    let stdout = child.stdout.take().unwrap();
+    let mut expect = false; // (the line after a length line is an event)
+    let st = super::sweetpad::drain_child_lines(&mut child, stdout, None, None, std::time::Duration::from_millis(250), |line| {
+        sink.write_all(line)?;
         sink.flush()?;
         let s = line.trim_ascii();
         if expect && s.starts_with(b"{") {
@@ -320,9 +320,8 @@ pub fn swbuild_events_main(argv: Vec<OsString>) -> Result<i32> {
             }
         }
         expect = !s.is_empty() && s.iter().all(u8::is_ascii_digit);
-        line.clear();
-    }
-    let st = child.wait()?;
+        Ok(())
+    })?;
     use std::os::unix::process::ExitStatusExt;
     Ok(st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0)))
 }

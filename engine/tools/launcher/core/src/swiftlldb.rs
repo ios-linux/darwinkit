@@ -186,6 +186,7 @@ fn install_python(ver: &str, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
             .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "-o"])
             .arg(&tgz)
             .arg(&url)
+            .stdin(Stdio::null())
             .status()?
             .success();
         ensure!(ok, "Python download failed");

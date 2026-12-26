@@ -141,17 +141,16 @@ fn sweetpad_setup(sweetpad: &Path, dd: &Path, destination: &str, env: &[(String,
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o755))?;
     let _ = std::fs::remove_file(&out);
-    let r = Command::new(sweetpad)
-        .args(["-o", "ndjson", "build", "--project", "Template.xcodeproj", "--scheme", "Template", "--destination", destination, "--non-interactive", "--", "-derivedDataPath"])
+    let mut cmd = Command::new(sweetpad);
+    cmd.args(["-o", "ndjson", "build", "--project", "Template.xcodeproj", "--scheme", "Template", "--destination", destination, "--non-interactive", "--", "-derivedDataPath"])
         .arg(dd)
         .current_dir(&tpl)
         .envs(env.iter().map(|(k, v)| (k, v)))
-        .env("SWEETPAD_SWBUILD", &rec)
-        .stdin(Stdio::null())
-        .output()?;
+        .env("SWEETPAD_SWBUILD", &rec);
+    let (_, stdout, stderr) = super::sweetpad::run_captured_output(cmd, super::sweetpad::sweetpad_idle_timeout())?;
     let Ok(text) = std::fs::read(&out) else {
-        let so = String::from_utf8_lossy(&r.stdout);
-        let last = so.trim().lines().last().map(String::from).unwrap_or_else(|| String::from_utf8_lossy(&r.stderr).trim().to_string());
+        let so = String::from_utf8_lossy(&stdout);
+        let last = so.trim().lines().last().map(String::from).unwrap_or_else(|| String::from_utf8_lossy(&stderr).trim().to_string());
         bail!("sweetpad gave no build setup: {last}");
     };
     #[derive(serde::Deserialize)]
@@ -294,22 +293,21 @@ fn build(pkg: &Path, dd: &Path, destination: &str, sweetpad: &Path, env: &[(Stri
             e.insert(k.into(), v);
         }
     }
-    let p = Command::new(super::helpers::swbuild_events()?)
-        .args(["build", "--configuration", config, "--buildParametersFile"])
+    // Stream `swbuild-events` stdout through `run_with_stderr_file` (discarding bytes) so every live
+    // Swift Build event resets the idle watchdog while stderr is preserved for non-zero exits.
+    let mut cmd = Command::new(super::helpers::swbuild_events()?);
+    cmd.args(["build", "--configuration", config, "--buildParametersFile"])
         .arg(&p_out)
         .arg("--buildRequestFile")
         .arg(&r_out)
         .arg(&pif_file)
         .current_dir(&pkg)
         .env_clear()
-        .envs(&e)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()?;
-    let rc = p.status.code().unwrap_or(1);
-    if rc != 0 && !p.stderr.is_empty() {
-        eprint!("{}", tail(&String::from_utf8_lossy(&p.stderr), 2000));
+        .envs(&e);
+    let (status, stderr_buf) = super::sweetpad::run_with_stderr_file(cmd, super::sweetpad::sweetpad_idle_timeout(), |_| Ok(()))?;
+    let rc = status.code().unwrap_or(1);
+    if rc != 0 && !stderr_buf.is_empty() {
+        eprint!("{}", tail(&String::from_utf8_lossy(&stderr_buf), 2000));
     }
     Ok(rc)
 }

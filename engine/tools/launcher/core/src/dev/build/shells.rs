@@ -123,7 +123,10 @@ pub fn godot_export(proj: &Path, out: &Path, say: Say) -> Result<PathBuf> {
         let url = format!("https://github.com/godotengine/godot/releases/download/{v}-stable");
         let get = |f: &str| {
             let mut c = Command::new("curl");
-            c.args(["-fsSL", "--retry", "3", "-o"]).arg(tmp.0.join(f)).arg(format!("{url}/{f}"));
+            c.args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-o"])
+                .arg(tmp.0.join(f))
+                .arg(format!("{url}/{f}"))
+                .stdin(Stdio::null());
             run(c, &format!("downloading {f}"), &mut |_| {})
         };
         let unzip = |args: &[&str], zip: &str, to: &Path, say: Say| {

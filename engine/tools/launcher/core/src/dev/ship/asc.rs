@@ -42,7 +42,14 @@ fn curl(cfg: &str, body: Option<&[u8]>) -> Result<(u16, Vec<u8>)> {
         sign::write_private(&tmp, b)?;
         cfg += &format!("data-binary = \"@{}\"\n", tmp.display());
     }
-    let mut c = Command::new("curl").args(["-sS", "--globoff", "-K", "-", "-w", "\n%{http_code}"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().context("curl")?;
+    // Keep `--max-time 120` and `--speed-time 60` before `-K -` so per-call configs (such as
+    // `upload()`'s `max-time = 600` / `speed-time = 120`) override the defaults.
+    let mut c = Command::new("curl")
+        .args(["-sS", "--connect-timeout", "30", "--max-time", "120", "--speed-limit", "1024", "--speed-time", "60", "--globoff", "-K", "-", "-w", "\n%{http_code}"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("curl")?;
     c.stdin.take().unwrap().write_all(cfg.as_bytes())?;
     let o = c.wait_with_output()?;
     let _ = std::fs::remove_file(&tmp);
@@ -279,7 +286,7 @@ pub fn upload(ipa: &Path) -> Result<()> {
     if ops.len() <= 1 {
         for op in &ops {
             let (off, len) = (op["offset"].as_u64().unwrap_or(0) as usize, op["length"].as_u64().unwrap_or(0) as usize);
-            let mut cfg = format!("url = {}\nrequest = {}\nmax-time = 600\n", q(op["url"].as_str().unwrap_or_default()), q(op["method"].as_str().unwrap_or("PUT")));
+            let mut cfg = format!("url = {}\nrequest = {}\nmax-time = 600\nspeed-time = 120\n", q(op["url"].as_str().unwrap_or_default()), q(op["method"].as_str().unwrap_or("PUT")));
             for h in op["requestHeaders"].as_array().into_iter().flatten() {
                 cfg += &format!("header = {}\n", q(&format!("{}: {}", h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default())));
             }
@@ -302,7 +309,7 @@ pub fn upload(ipa: &Path) -> Result<()> {
                     let Some(op) = ops.get(idx) else { break };
                     let (off, len) = (op["offset"].as_u64().unwrap_or(0) as usize, op["length"].as_u64().unwrap_or(0) as usize);
                     let res: Result<()> = (|| {
-                        let mut cfg = format!("url = {}\nrequest = {}\nmax-time = 600\n", q(op["url"].as_str().unwrap_or_default()), q(op["method"].as_str().unwrap_or("PUT")));
+                        let mut cfg = format!("url = {}\nrequest = {}\nmax-time = 600\nspeed-time = 120\n", q(op["url"].as_str().unwrap_or_default()), q(op["method"].as_str().unwrap_or("PUT")));
                         for h in op["requestHeaders"].as_array().into_iter().flatten() {
                             cfg += &format!("header = {}\n", q(&format!("{}: {}", h["name"].as_str().unwrap_or_default(), h["value"].as_str().unwrap_or_default())));
                         }

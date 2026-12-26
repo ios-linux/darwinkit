@@ -25,7 +25,10 @@ pub fn env() -> Vec<(&'static str, PathBuf)> {
 }
 
 fn curl(url: &str) -> Result<Vec<u8>> {
-    let o = Command::new("curl").args(["-fsSL", url]).output()?;
+    let o = Command::new("curl")
+        .args(["-fsSL", "--connect-timeout", "30", "--max-time", "90", "--speed-limit", "1024", "--speed-time", "30", "--retry", "3", "--retry-delay", "2", url])
+        .stdin(std::process::Stdio::null())
+        .output()?;
     anyhow::ensure!(o.status.success(), "download failed: {url}");
     Ok(o.stdout)
 }

@@ -15,12 +15,18 @@ use regex_lite::Regex;
 use serde_json::{json, Value as J};
 use std::collections::HashSet;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader};
+use std::io::Read;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 #[cfg(unix)]
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+#[cfg(unix)]
+use std::sync::{LazyLock, Mutex};
+#[cfg(unix)]
+use std::time::{Duration, Instant};
 
 /// The Darwin SDK bundle: $SWEETPAD_DARWIN_SDK / $DARWIN_SDK_BUNDLE, else SwiftPM's (x86sim dev setup sdk)
 pub fn sdk_bundle() -> Result<PathBuf> {
@@ -217,6 +223,459 @@ pub struct Run {
     pub diags: String,
 }
 
+/// Default idle-output timeout for `sweetpad` builds (`X86SIM_XCODEBUILD_IDLE_TIMEOUT_SECS`, `0` disables).
+#[cfg(unix)]
+const DEFAULT_SWEETPAD_IDLE_TIMEOUT_SECS: u64 = 1200;
+
+/// Grace period to finish draining buffered pipe bytes after the direct child has exited when a
+/// descendant process (e.g. `SWBBuildService` / macro server) still holds the write end open.
+#[cfg(unix)]
+pub(crate) const ORPHAN_PIPE_EOF_GRACE: Duration = Duration::from_millis(250);
+
+#[cfg(unix)]
+fn parse_idle_timeout_secs(raw: Option<&str>) -> Option<Duration> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Some(Duration::from_secs(DEFAULT_SWEETPAD_IDLE_TIMEOUT_SECS)),
+        Some(v) => match v.parse::<u64>() {
+            Ok(0) => None,
+            Ok(secs) => Some(Duration::from_secs(secs)),
+            Err(_) => Some(Duration::from_secs(DEFAULT_SWEETPAD_IDLE_TIMEOUT_SECS)),
+        },
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn sweetpad_idle_timeout() -> Option<Duration> {
+    parse_idle_timeout_secs(std::env::var("X86SIM_XCODEBUILD_IDLE_TIMEOUT_SECS").ok().as_deref())
+}
+
+#[cfg(unix)]
+fn format_idle_limit(limit: Duration) -> String {
+    if limit >= Duration::from_secs(1) {
+        format!("{}s", limit.as_secs())
+    } else {
+        format!("{}ms", limit.as_millis())
+    }
+}
+
+#[cfg(unix)]
+fn poll_timeout_ms(d: Duration, cap: libc::c_int) -> libc::c_int {
+    if d.is_zero() {
+        0
+    } else {
+        d.as_millis().clamp(1, cap as u128) as libc::c_int
+    }
+}
+
+#[cfg(unix)]
+static SIGNAL_CAUGHT: AtomicI32 = AtomicI32::new(0);
+
+#[cfg(unix)]
+struct SignalState {
+    depth: usize,
+    old_int: Option<libc::sigaction>,
+    old_term: Option<libc::sigaction>,
+}
+
+#[cfg(unix)]
+static SIGNAL_LOCK: Mutex<SignalState> = Mutex::new(SignalState {
+    depth: 0,
+    old_int: None,
+    old_term: None,
+});
+
+#[cfg(unix)]
+extern "C" fn on_term_signal(sig: libc::c_int) {
+    SIGNAL_CAUGHT.store(sig, Ordering::Relaxed);
+}
+
+/// Ref-counted RAII guard that catches `SIGINT`/`SIGTERM` (without `SA_RESTART`) while an isolated
+/// child process group (`process_group(0)`) runs, so Ctrl-C or external cancellation wakes `poll()`,
+/// terminates `-pgid`, and lets RAII guards (such as `PbxprojPkgDepGuard`) restore files cleanly.
+/// Only overrides signals currently at `SIG_DFL` so host server handlers (`x86sim serve` / `mcp`)
+/// or intentionally ignored (`SIG_IGN`) signals are never hijacked.
+#[cfg(unix)]
+struct SignalGuard;
+
+#[cfg(unix)]
+impl SignalGuard {
+    fn install() -> Self {
+        let mut guard = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let st = &mut *guard;
+        if st.depth == 0 {
+            SIGNAL_CAUGHT.store(0, Ordering::Relaxed);
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = on_term_signal as *const () as libc::sighandler_t;
+                libc::sigemptyset(&mut sa.sa_mask);
+                sa.sa_flags = 0;
+                for (sig, slot) in [(libc::SIGINT, &mut st.old_int), (libc::SIGTERM, &mut st.old_term)] {
+                    let mut cur: libc::sigaction = std::mem::zeroed();
+                    if libc::sigaction(sig, std::ptr::null(), &mut cur) == 0 && cur.sa_sigaction == libc::SIG_DFL {
+                        let mut prev: libc::sigaction = std::mem::zeroed();
+                        if libc::sigaction(sig, &sa, &mut prev) == 0 {
+                            *slot = Some(prev);
+                        }
+                    }
+                }
+            }
+        }
+        st.depth += 1;
+        Self
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        let mut st = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        st.depth = st.depth.saturating_sub(1);
+        if st.depth == 0 {
+            unsafe {
+                if let Some(prev) = st.old_int.take() {
+                    libc::sigaction(libc::SIGINT, &prev, std::ptr::null_mut());
+                }
+                if let Some(prev) = st.old_term.take() {
+                    libc::sigaction(libc::SIGTERM, &prev, std::ptr::null_mut());
+                }
+            }
+            SIGNAL_CAUGHT.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_fd_nonblocking(fd: libc::c_int) -> std::io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Best-effort Linux `/proc` summary of processes belonging to `pgid` or rooted at `root_pid`,
+/// captured immediately before the idle watchdog terminates a wedged build.
+#[cfg(unix)]
+fn describe_process_tree(pgid: Option<libc::pid_t>, root_pid: u32) -> String {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return String::new();
+    };
+    let root = root_pid as i32;
+    let mut matched: Vec<(i32, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        let stat_path = entry.path().join("stat");
+        let Ok(stat) = std::fs::read_to_string(&stat_path) else {
+            continue;
+        };
+        let (Some(lp), Some(rp)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        if rp <= lp {
+            continue;
+        }
+        let comm = &stat[lp + 1..rp];
+        let mut fields = stat[rp + 1..].split_whitespace();
+        let Some(state) = fields.next() else { continue };
+        let Some(ppid) = fields.next().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        let Some(pgrp) = fields.next().and_then(|s| s.parse::<i32>().ok()) else { continue };
+        if pid == root || ppid == root || pgid.is_some_and(|pg| pg > 1 && pgrp == pg) {
+            let wchan = std::fs::read_to_string(entry.path().join("wchan"))
+                .ok()
+                .map(|w| w.trim().to_string())
+                .filter(|w| !w.is_empty() && w != "0")
+                .unwrap_or_else(|| "-".into());
+            matched.push((pid, format!("{comm}(pid={pid},state={state},wchan={wchan})")));
+        }
+    }
+    matched.sort_by_key(|(pid, _)| *pid);
+    const MAX_SHOWN: usize = 12;
+    let total = matched.len();
+    let mut parts: Vec<String> = matched.into_iter().take(MAX_SHOWN).map(|(_, s)| s).collect();
+    if total > MAX_SHOWN {
+        parts.push(format!("+{} more", total - MAX_SHOWN));
+    }
+    parts.join(", ")
+}
+
+#[cfg(unix)]
+pub(crate) fn terminate_stalled_child(child: &mut Child, pgid: Option<libc::pid_t>) {
+    let safe_pg = pgid.filter(|&pg| pg > 1);
+    let pid = child.id() as libc::pid_t;
+    unsafe {
+        if let Some(pg) = safe_pg {
+            libc::kill(-pg, libc::SIGTERM);
+        }
+        if pid > 1 {
+            libc::kill(pid, libc::SIGTERM);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut reaped = false;
+    while Instant::now() < deadline {
+        if !reaped {
+            if let Ok(Some(_)) = child.try_wait() {
+                reaped = true;
+            }
+        }
+        let group_alive = safe_pg.is_some_and(|pg| unsafe { libc::kill(-pg, 0) == 0 });
+        if reaped && !group_alive {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    unsafe {
+        if let Some(pg) = safe_pg {
+            libc::kill(-pg, libc::SIGKILL);
+        }
+    }
+    if !reaped {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Some(pg) = safe_pg {
+        // Wait briefly for killed grandchildren in `-pg` to be reaped by init/subreaper.
+        let settle = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < settle && unsafe { libc::kill(-pg, 0) == 0 } {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+}
+
+/// Drains `\n`-delimited lines (retaining the trailing `\n` when present, matching `BufRead::read_until`)
+/// from a child process's pipe without blocking indefinitely if:
+/// 1. A detached descendant keeps the pipe write-end open after `child` exits (escapes cleanly after
+///    `orphan_eof_grace` of quiet without killing resident daemons), or
+/// 2. `child` remains alive while producing zero output for `idle_timeout` — including if `child`
+///    closes stdout/stderr early and hangs during teardown (logs `/proc` state, terminates the stalled
+///    process group, and returns a diagnostic error), or
+/// 3. `SIGINT`/`SIGTERM` or MCP cancellation (`crate::cancel::requested()`) arrives while waiting.
+#[cfg(unix)]
+pub(crate) fn drain_child_lines<R, F>(
+    child: &mut Child,
+    mut pipe: R,
+    pgid: Option<libc::pid_t>,
+    idle_timeout: Option<Duration>,
+    orphan_eof_grace: Duration,
+    mut on_line: F,
+) -> Result<ExitStatus>
+where
+    R: Read + AsRawFd,
+    F: FnMut(&[u8]) -> Result<()>,
+{
+    let _sig_guard = pgid.map(|_| SignalGuard::install());
+    let fd = pipe.as_raw_fd();
+    set_fd_nonblocking(fd)?;
+    let mut buf: Vec<u8> = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 8192];
+    let mut last_activity = Instant::now();
+    let mut exited: Option<(ExitStatus, Instant)> = None;
+    let max_post_exit_grace = orphan_eof_grace.saturating_mul(8);
+
+    // Bounded to 32 chunks (256 KiB) per call so a chatty orphan descendant cannot starve
+    // `child.try_wait()`, signal/cancel checks, or `max_post_exit_grace`.
+    let drain_ready = |pipe: &mut R, buf: &mut Vec<u8>, tmp: &mut [u8], last_activity: &mut Instant, on_line: &mut F| -> Result<bool> {
+        for _ in 0..32 {
+            match pipe.read(tmp) {
+                Ok(0) => return Ok(true),
+                Ok(n) => {
+                    *last_activity = Instant::now();
+                    buf.extend_from_slice(&tmp[..n]);
+                    let mut start = 0usize;
+                    while let Some(rel) = memchr::memchr(b'\n', &buf[start..]) {
+                        let end = start + rel + 1;
+                        on_line(&buf[start..end])?;
+                        start = end;
+                    }
+                    if start > 0 {
+                        buf.drain(..start);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(false)
+    };
+
+    let check_abort = |child: &mut Child| -> Result<()> {
+        if pgid.is_some() {
+            let sig = SIGNAL_CAUGHT.load(Ordering::Relaxed);
+            if sig != 0 {
+                terminate_stalled_child(child, pgid);
+                anyhow::bail!("xcodebuild/sweetpad interrupted by signal {sig}");
+            }
+        }
+        if crate::cancel::requested() {
+            terminate_stalled_child(child, pgid);
+            anyhow::bail!("cancelled");
+        }
+        Ok(())
+    };
+
+    loop {
+        check_abort(child)?;
+
+        let timeout_ms: libc::c_int = if let Some((_, exited_at)) = exited {
+            let rem_quiet = orphan_eof_grace.saturating_sub(last_activity.elapsed());
+            let rem_exit = orphan_eof_grace.saturating_sub(exited_at.elapsed());
+            let rem_cap = max_post_exit_grace.saturating_sub(exited_at.elapsed());
+            poll_timeout_ms(rem_quiet.max(rem_exit).min(rem_cap), 50)
+        } else if let Some(limit) = idle_timeout {
+            poll_timeout_ms(limit.saturating_sub(last_activity.elapsed()), 100)
+        } else {
+            100
+        };
+
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if rc < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e.into());
+        }
+
+        if rc > 0 && drain_ready(&mut pipe, &mut buf, &mut tmp, &mut last_activity, &mut on_line)? {
+            if !buf.is_empty() {
+                on_line(&buf)?;
+                buf.clear();
+            }
+            if let Some((st, _)) = exited {
+                return Ok(st);
+            }
+            if idle_timeout.is_none() && pgid.is_none() && crate::cancel::current().is_none() {
+                return Ok(child.wait()?);
+            }
+            // Pipe reached EOF before child exited (e.g. child closed stdout/stderr and stalled in
+            // teardown): keep enforcing idle_timeout, signals, and cancellation instead of blocking.
+            loop {
+                if let Some(st) = child.try_wait()? {
+                    return Ok(st);
+                }
+                check_abort(child)?;
+                if let Some(limit) = idle_timeout {
+                    if last_activity.elapsed() >= limit {
+                        if let Some(st) = child.try_wait()? {
+                            return Ok(st);
+                        }
+                        let procs = describe_process_tree(pgid, child.id());
+                        terminate_stalled_child(child, pgid);
+                        let suffix = if procs.is_empty() { String::new() } else { format!("; stalled processes: {procs}") };
+                        anyhow::bail!(
+                            "xcodebuild/sweetpad produced no output for {} (idle watchdog; set X86SIM_XCODEBUILD_IDLE_TIMEOUT_SECS to adjust or 0 to disable){suffix}",
+                            format_idle_limit(limit)
+                        );
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+
+        if exited.is_none() {
+            if let Some(st) = child.try_wait()? {
+                exited = Some((st, Instant::now()));
+            }
+        }
+
+        if let Some((st, exited_at)) = exited {
+            let quiet_done = exited_at.elapsed() >= orphan_eof_grace && last_activity.elapsed() >= orphan_eof_grace;
+            let cap_done = exited_at.elapsed() >= max_post_exit_grace;
+            if quiet_done || cap_done {
+                let _ = drain_ready(&mut pipe, &mut buf, &mut tmp, &mut last_activity, &mut on_line)?;
+                if !buf.is_empty() {
+                    on_line(&buf)?;
+                    buf.clear();
+                }
+                return Ok(st);
+            }
+        } else if let Some(limit) = idle_timeout {
+            if last_activity.elapsed() >= limit {
+                if let Some(st) = child.try_wait()? {
+                    exited = Some((st, Instant::now()));
+                    continue;
+                }
+                let procs = describe_process_tree(pgid, child.id());
+                terminate_stalled_child(child, pgid);
+                let suffix = if procs.is_empty() {
+                    String::new()
+                } else {
+                    format!("; stalled processes: {procs}")
+                };
+                anyhow::bail!(
+                    "xcodebuild/sweetpad produced no output for {} (idle watchdog; set X86SIM_XCODEBUILD_IDLE_TIMEOUT_SECS to adjust or 0 to disable){suffix}",
+                    format_idle_limit(limit)
+                );
+            }
+        }
+    }
+}
+
+/// Runs a `sweetpad` / `swbuild` subprocess in its own process group, streaming stdout through
+/// `drain_child_lines` (so every stdout event resets the idle watchdog and orphan pipe writers cannot
+/// hang exit) while capturing stderr in an immediately-unlinked private temp file.
+#[cfg(unix)]
+pub(super) fn run_with_stderr_file<F>(mut cmd: Command, idle_timeout: Option<Duration>, on_stdout_line: F) -> Result<(ExitStatus, Vec<u8>)>
+where
+    F: FnMut(&[u8]) -> Result<()>,
+{
+    use std::io::Seek;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::process::CommandExt;
+
+    static ERR_SEQ: AtomicU64 = AtomicU64::new(0);
+    let mut err_file = loop {
+        let seq = ERR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let err_path = std::env::temp_dir().join(format!("x86sim-sp-err-{}-{seq}", std::process::id()));
+        match std::fs::OpenOptions::new().create_new(true).read(true).write(true).mode(0o600).open(&err_path) {
+            Ok(f) => {
+                let _ = std::fs::remove_file(&err_path);
+                break f;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let (r, w) = std::io::pipe()?;
+    let mut child = {
+        cmd.stdin(Stdio::null())
+            .stdout(w)
+            .stderr(Stdio::from(err_file.try_clone()?))
+            .process_group(0);
+        let ch = cmd.spawn()?;
+        // Drop `cmd` (which owns `Stdio::from(w)`) immediately so parent no longer holds the pipe write end.
+        drop(cmd);
+        ch
+    };
+    let pgid = child.id() as libc::pid_t;
+    let status = drain_child_lines(&mut child, r, Some(pgid), idle_timeout, ORPHAN_PIPE_EOF_GRACE, on_stdout_line)?;
+    let mut stderr = Vec::new();
+    let _ = err_file.seek(std::io::SeekFrom::Start(0));
+    let _ = err_file.read_to_end(&mut stderr);
+    Ok((status, stderr))
+}
+
+/// Runs a short-lived `sweetpad` helper command (`settings show`, `scheme list`, package template probe)
+/// capturing stdout and stderr separately while retaining orphan-EOF escape, signal forwarding, and
+/// idle-watchdog protection.
+#[cfg(unix)]
+pub(super) fn run_captured_output(cmd: Command, idle_timeout: Option<Duration>) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
+    let mut stdout = Vec::new();
+    let (status, stderr) = run_with_stderr_file(cmd, idle_timeout, |line| {
+        stdout.extend_from_slice(line);
+        Ok(())
+    })?;
+    Ok((status, stdout, stderr))
+}
+
 /// `sweetpad -o ndjson CMD`: Swift Build's lines shown as they come (or held for the log), diagnostics kept
 #[cfg(unix)]
 pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<Run> {
@@ -268,7 +727,15 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
         });
     let _pbx_guard = stage_missing_package_product_dependencies(&a.project_files(), watch_sdk_missing);
     let (r, w) = std::io::pipe()?;
-    let mut child = Command::new(&sp).args(&full).envs(env).stdout(w.try_clone()?).stderr(w).spawn().with_context(|| sp.display().to_string())?;
+    // Scope the Command builder so the parent's `PipeWriter` clones are dropped immediately after spawn;
+    // otherwise `r` could never reach EOF.
+    let mut child = {
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new(&sp);
+        c.args(&full).envs(env).stdin(Stdio::null()).stdout(w.try_clone()?).stderr(w).process_group(0);
+        c.spawn().with_context(|| sp.display().to_string())?
+    };
+    let pgid = child.id() as libc::pid_t;
     x.last = super::LastBuild { started: Some(super::now()), events: Some(events), ..Default::default() };
     let (mut result, mut diags): (Option<J>, Vec<String>) = (None, vec![]);
     let mut glue = false;
@@ -289,13 +756,14 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
         }
     };
     let quiet = a.quiet();
-    for line in BufReader::new(r).split(b'\n') {
-        let line = String::from_utf8_lossy(&line?).into_owned();
+    let status_res = drain_child_lines(&mut child, r, Some(pgid), sweetpad_idle_timeout(), ORPHAN_PIPE_EOF_GRACE, |raw_line| {
+        let raw_line = raw_line.strip_suffix(b"\n").unwrap_or(raw_line);
+        let line = String::from_utf8_lossy(raw_line).into_owned();
         let Ok(ev) = serde_json::from_str::<J>(&line).map_err(|_| ()).and_then(|v| if v.is_object() { Ok(v) } else { Err(()) }) else {
             if stream {
                 show(x, &line);
             }
-            continue;
+            return Ok(());
         };
         match ev["event"].as_str().unwrap_or("") {
             "output" if stream && !quiet => {
@@ -325,9 +793,10 @@ pub fn run(x: &mut Ctx, cmd: &[&str], extra: &[String], stream: bool) -> Result<
             "result" => result = Some(ev),
             _ => {}
         }
-    }
-    let status = child.wait()?;
+        Ok(())
+    });
     x.last.ended = Some(super::now());
+    let status = status_res?;
     let res = result.unwrap_or(J::Null);
     let ok = res["ok"].as_bool().unwrap_or(false) && status.success();
     if !res.is_null() && !ok {
@@ -570,11 +1039,13 @@ fn settings_show(x: &Ctx, target: Option<&str>) -> Result<std::result::Result<Ve
     }
     full.extend(["--destination".into(), a.destination().into(), "--".into()]);
     full.extend(passthrough(x)?);
-    let o = Command::new(sweetpad()?).args(&full).envs(build_env()?).stdin(Stdio::null()).output()?;
-    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let mut cmd = Command::new(sweetpad()?);
+    cmd.args(&full).envs(build_env()?);
+    let (_, stdout, stderr) = run_captured_output(cmd, sweetpad_idle_timeout())?;
+    let text = String::from_utf8_lossy(&stdout).into_owned();
     match serde_json::from_str::<J>(&text).ok().and_then(|j| j["data"]["targets"].as_array().cloned()) {
         Some(t) => Ok(Ok(t)),
-        None => Ok(Err(text + &String::from_utf8_lossy(&o.stderr))),
+        None => Ok(Err(text + &String::from_utf8_lossy(&stderr))),
     }
 }
 
@@ -897,8 +1368,10 @@ pub fn list_project(x: &Ctx) -> Result<i32> {
     let Some((kind, path)) = a.container()? else { return die("the directory does not contain an Xcode project or workspace", 66) };
     #[cfg(unix)]
     let schemes: Vec<String> = {
-        let o = Command::new(sweetpad()?).args(["-o", "json", "scheme", "list", kind.opt(), &path]).envs(build_env()?).stdin(Stdio::null()).output()?;
-        let text = String::from_utf8_lossy(&o.stdout);
+        let mut cmd = Command::new(sweetpad()?);
+        cmd.args(["-o", "json", "scheme", "list", kind.opt(), &path]).envs(build_env()?);
+        let (_, stdout, _) = run_captured_output(cmd, sweetpad_idle_timeout())?;
+        let text = String::from_utf8_lossy(&stdout);
         match serde_json::from_str::<J>(&text) {
             Ok(j) => j["data"]["schemes"].as_array().into_iter().flatten().map(|s| s.get("name").and_then(J::as_str).map(String::from).unwrap_or_else(|| super::py_str(s))).collect(),
             Err(_) => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect(),
@@ -1528,5 +2001,150 @@ mod tests {
         assert_eq!(get("SDK_VERSION_ACTUAL"), Some("270200"));
         assert_eq!(get("SDK_VERSION_MAJOR"), Some("270000"));
         assert_eq!(get("SDK_VERSION_MINOR"), Some("270200"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_idle_timeout_secs_handles_default_override_disable_and_invalid() {
+        assert_eq!(parse_idle_timeout_secs(None), Some(Duration::from_secs(DEFAULT_SWEETPAD_IDLE_TIMEOUT_SECS)));
+        assert_eq!(parse_idle_timeout_secs(Some("")), Some(Duration::from_secs(DEFAULT_SWEETPAD_IDLE_TIMEOUT_SECS)));
+        assert_eq!(parse_idle_timeout_secs(Some("0")), None);
+        assert_eq!(parse_idle_timeout_secs(Some(" 45 ")), Some(Duration::from_secs(45)));
+        assert_eq!(parse_idle_timeout_secs(Some("not-a-number")), Some(Duration::from_secs(DEFAULT_SWEETPAD_IDLE_TIMEOUT_SECS)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_child_lines_streams_complete_and_unterminated_lines() {
+        let (r, w) = std::io::pipe().unwrap();
+        let mut child = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "printf 'first\\nsecond\\ntrailing'"])
+                .stdin(Stdio::null())
+                .stdout(w.try_clone().unwrap())
+                .stderr(w);
+            c.spawn().unwrap()
+        };
+        let mut lines = Vec::new();
+        let st = drain_child_lines(&mut child, r, None, Some(Duration::from_secs(5)), Duration::from_millis(100), |line| {
+            lines.push(String::from_utf8_lossy(line).into_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(st.success());
+        assert_eq!(lines, vec!["first\n", "second\n", "trailing"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_child_lines_escapes_when_grandchild_holds_pipe_open() {
+        use std::os::unix::process::CommandExt;
+
+        struct PgidGuard(libc::pid_t);
+        impl Drop for PgidGuard {
+            fn drop(&mut self) {
+                if self.0 > 1 {
+                    unsafe {
+                        libc::kill(-self.0, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        let (r, w) = std::io::pipe().unwrap();
+        let mut child = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "(sleep 30) & printf '{\"event\":\"result\",\"ok\":true}\\n'; exit 0"])
+                .stdin(Stdio::null())
+                .stdout(w.try_clone().unwrap())
+                .stderr(w)
+                .process_group(0);
+            c.spawn().unwrap()
+        };
+        let pgid = child.id() as libc::pid_t;
+        let _cleanup = PgidGuard(pgid);
+        let started = Instant::now();
+        let mut lines = Vec::new();
+        let st = drain_child_lines(&mut child, r, Some(pgid), Some(Duration::from_secs(10)), Duration::from_millis(150), |line| {
+            lines.push(String::from_utf8_lossy(line).into_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert!(st.success());
+        assert_eq!(lines, vec!["{\"event\":\"result\",\"ok\":true}\n"]);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "expected prompt exit despite orphan pipe writer, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_child_lines_terminates_stalled_process_group_with_diagnostics() {
+        use std::os::unix::process::CommandExt;
+
+        let (r, w) = std::io::pipe().unwrap();
+        let mut child = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "sleep 30"])
+                .stdin(Stdio::null())
+                .stdout(w.try_clone().unwrap())
+                .stderr(w)
+                .process_group(0);
+            c.spawn().unwrap()
+        };
+        let pgid = child.id() as libc::pid_t;
+        let started = Instant::now();
+        let err = drain_child_lines(&mut child, r, Some(pgid), Some(Duration::from_millis(350)), Duration::from_millis(100), |_| Ok(()))
+            .expect_err("stalled child should trigger idle watchdog");
+        let msg = err.to_string();
+        assert!(msg.contains("350ms"), "unexpected error: {msg}");
+        assert!(msg.contains("idle watchdog"), "unexpected error: {msg}");
+        assert!(msg.contains("X86SIM_XCODEBUILD_IDLE_TIMEOUT_SECS"), "unexpected error: {msg}");
+        #[cfg(target_os = "linux")]
+        assert!(msg.contains("stalled processes:"), "expected /proc diagnostics in: {msg}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "watchdog took too long to terminate stalled group: {:?}",
+            started.elapsed()
+        );
+        assert_ne!(unsafe { libc::kill(-pgid, 0) }, 0, "stalled process group {pgid} should no longer be alive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_child_lines_enforces_idle_timeout_after_early_pipe_eof() {
+        use std::os::unix::process::CommandExt;
+
+        let (r, w) = std::io::pipe().unwrap();
+        let mut child = {
+            let mut c = Command::new("/bin/sh");
+            // Close stdout/stderr immediately so the parent sees pipe EOF while the child hangs.
+            c.args(["-c", "exec >/dev/null 2>&1; sleep 30"])
+                .stdin(Stdio::null())
+                .stdout(w.try_clone().unwrap())
+                .stderr(w)
+                .process_group(0);
+            c.spawn().unwrap()
+        };
+        let pgid = child.id() as libc::pid_t;
+        let started = Instant::now();
+        let err = drain_child_lines(&mut child, r, Some(pgid), Some(Duration::from_millis(350)), Duration::from_millis(100), |_| Ok(()))
+            .expect_err("child hanging after closing stdout/stderr must trigger idle watchdog");
+        assert!(err.to_string().contains("idle watchdog"), "unexpected error: {err}");
+        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        assert_ne!(unsafe { libc::kill(-pgid, 0) }, 0, "stalled process group {pgid} should no longer be alive");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_output_separates_stdout_and_stderr() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "printf '{\"ok\":true}\\n'; printf 'warn-line\\n' >&2"]);
+        let (st, stdout, stderr) = run_captured_output(cmd, Some(Duration::from_secs(5))).unwrap();
+        assert!(st.success());
+        assert_eq!(String::from_utf8_lossy(&stdout), "{\"ok\":true}\n");
+        assert_eq!(String::from_utf8_lossy(&stderr), "warn-line\n");
     }
 }

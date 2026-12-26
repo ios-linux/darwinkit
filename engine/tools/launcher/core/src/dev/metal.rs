@@ -179,7 +179,13 @@ pub fn install(say: Say) -> Result<i32> {
     std::fs::create_dir_all(&work)?;
     let aar = work.join("toolchain.aar");
     say(&format!("== metal: download {url}"));
-    let st = Command::new("curl").args(["-fsSL", "--retry", "3", "-C", "-", "-o"]).arg(&aar).arg(&url).status().context("curl failed")?;
+    let st = Command::new("curl")
+        .args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "10240", "--speed-time", "60", "--keepalive-time", "30", "--retry", "3", "--retry-delay", "2", "-C", "-", "-o"])
+        .arg(&aar)
+        .arg(&url)
+        .stdin(Stdio::null())
+        .status()
+        .context("curl failed")?;
     anyhow::ensure!(st.success(), "curl download of MetalToolchain failed");
 
     say("== metal: decrypt AEA");
