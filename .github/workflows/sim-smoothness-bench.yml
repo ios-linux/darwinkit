@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       arm_a:
-        description: Baseline arm — darwinkit release tag (e.g. v1.2.4) or engine-ci run ID
+        description: Baseline arm — darwinkit release tag (e.g. v1.2.5) or engine-ci run ID
         type: string
-        default: 'v1.2.4'
+        default: 'v1.2.5'
       arm_b:
         description: Optional candidate arm — darwinkit release tag or engine-ci run ID (empty = baseline only)
         type: string
@@ -47,7 +47,7 @@ jobs:
       MTLVK_DIAG: none
       IOS_BUILD: ${{ inputs.ios_build || '24B8117' }}
       BENCH_SECS: ${{ inputs.secs || '60' }}
-      ARM_A: ${{ inputs.arm_a || 'v1.2.4' }}
+      ARM_A: ${{ inputs.arm_a || 'v1.2.5' }}
       ARM_B: ${{ inputs.arm_b || '' }}
     steps:
       - uses: actions/checkout@v4
