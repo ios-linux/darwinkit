@@ -42,7 +42,7 @@ KEEP = ["bin/metal", "bin/air-lld", "bin/metallib", "lib/clang", "lib/metalfe", 
 
 
 def catalogue():
-    with urllib.request.urlopen(INDEX) as r:
+    with urllib.request.urlopen(INDEX, timeout=60) as r:
         d = plistlib.loads(r.read())
     return [x for x in d.get("otherDownloadables", []) if x.get("assetType") == "metalToolchain"]
 
@@ -90,7 +90,16 @@ def fetch(build):
     size = int(a["_DownloadSize"])
     print(f"Metal toolchain {build}: {size / 1e6:.0f} MB from {url}", flush=True)
     if not (os.path.exists(aar) and os.path.getsize(aar) == size):
-        subprocess.run(["curl", "-f", "-C", "-", "-o", aar, url], check=True)
+        subprocess.run([
+            "curl", "-fL",
+            "--connect-timeout", "30",
+            "--speed-limit", "10240",
+            "--speed-time", "60",
+            "--keepalive-time", "30",
+            "--retry", "3",
+            "--retry-delay", "2",
+            "-C", "-", "-o", aar, url,
+        ], check=True)
     if os.path.getsize(aar) != size:
         sys.exit("metal-toolchain: size mismatch")
     dec = os.path.join(work, "decrypted")

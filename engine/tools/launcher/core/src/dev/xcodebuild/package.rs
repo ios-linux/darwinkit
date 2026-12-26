@@ -9,7 +9,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value as J};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 fn swiftbuild_engine() -> bool {
     std::env::var("XCODEBUILD_PACKAGE_ENGINE").map_or(true, |e| e == "swiftbuild")
@@ -86,6 +86,7 @@ fn swiftbuild(x: &mut Ctx, name: &str, phones: Vec<String>) -> Result<i32> {
     let settings = sweetpad::passthrough(x)?;
     let rc = match build(&std::env::current_dir()?, &dd, x.a.destination(), &sweetpad::sweetpad()?, &env, &events, &settings, &config) {
         Ok(rc) => rc,
+        Err(e) if sweetpad::signal_interrupt(&e).is_some() || crate::cancel::requested() => return Err(e),
         Err(e) => {
             say(&format!("{e:#}"));
             1
@@ -173,22 +174,21 @@ pub fn record(args: &[String]) -> Result<i32> {
 
 /// SwiftPM's package PIF; its dependencies are checked out where Xcode keeps them (<derived data>/SourcePackages)
 fn package_pif(pkg: &Path, out: &Path, env: &[(String, String)], dd: &Path) -> Result<J> {
-    let r = Command::new("swift")
-        .args(["package", "--package-path"])
+    let mut cmd = Command::new("swift");
+    cmd.args(["package", "--package-path"])
         .arg(pkg)
         .arg("--scratch-path")
         .arg(dd.join("SourcePackages"))
         .arg("dump-pif")
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(Stdio::null())
-        .output()
+        .envs(env.iter().map(|(k, v)| (k, v)));
+    let (status, stdout, stderr) = super::sweetpad::run_captured_output(cmd, super::sweetpad::sweetpad_idle_timeout())
         .context("swift package dump-pif")?;
-    if !r.status.success() {
-        let e = String::from_utf8_lossy(&r.stderr).trim().to_string();
+    if !status.success() {
+        let e = String::from_utf8_lossy(&stderr).trim().to_string();
         bail!("swift package dump-pif: {}", tail(&e, 400));
     }
-    std::fs::write(out, &r.stdout)?;
-    Ok(serde_json::from_slice(&r.stdout)?)
+    std::fs::write(out, &stdout)?;
+    Ok(serde_json::from_slice(&stdout)?)
 }
 
 /// the last n characters of a text

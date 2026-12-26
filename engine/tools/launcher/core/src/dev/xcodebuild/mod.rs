@@ -39,6 +39,8 @@ use anyhow::Result;
 #[cfg(unix)]
 use args::{invocation, sim_platform, Kind};
 use args::Args;
+#[cfg(unix)]
+use indexmap::IndexMap;
 use serde_json::Value as J;
 #[cfg(unix)]
 use std::cell::OnceCell;
@@ -218,6 +220,19 @@ pub fn run(argv: Vec<OsString>) -> Result<i32> {
     match main(argv) {
         // (an exit whose lines were printed already: xcodebuild's refusal of a destination)
         Err(e) if e.downcast_ref::<crate::exit::Exit>().is_some_and(|x| x.1.is_empty()) => Ok(crate::exit::code(&e)),
+        #[cfg(unix)]
+        Err(e) if sweetpad::signal_interrupt(&e).is_some() => {
+            let sig = sweetpad::signal_interrupt(&e).unwrap();
+            // All RAII guards (PbxprojPkgDepGuard, SignalGuard) have already dropped and SIG_DFL is restored;
+            // re-raise for POSIX wait-and-cooperative-exit (WIFSIGNALED) in CLI invocations (never inside MCP).
+            if crate::cancel::current().is_none() {
+                unsafe {
+                    libc::signal(sig, libc::SIG_DFL);
+                    libc::raise(sig);
+                }
+            }
+            Ok(128 + sig)
+        }
         r => Ok(crate::exit::report(r.map_err(|e| e.context("xcodebuild")))),
     }
 }
@@ -531,7 +546,23 @@ fn test(x: &mut Ctx, run: bool, mut build: bool, chain: bool) -> Result<i32> {
 
 #[cfg(unix)]
 fn write_other_platform(x: &Ctx, plan: Option<&str>) -> Result<Option<PathBuf>> {
-    xctestrun::write_other_platform(&x.a, plan, &|t| sweetpad::settings(x, t))
+    let aborted: std::cell::RefCell<Option<anyhow::Error>> = std::cell::RefCell::new(None);
+    let res = xctestrun::write_other_platform(&x.a, plan, &|t| {
+        if aborted.borrow().is_some() {
+            return IndexMap::new();
+        }
+        match sweetpad::settings_checked(x, t) {
+            Ok(st) => st,
+            Err(e) => {
+                *aborted.borrow_mut() = Some(e);
+                IndexMap::new()
+            }
+        }
+    });
+    if let Some(e) = aborted.into_inner() {
+        return Err(e);
+    }
+    res
 }
 
 /// The test engine (core xctest/) in this process, as `x86sim [DEVICE] test ARGV` ran it: its exit status

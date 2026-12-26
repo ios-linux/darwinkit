@@ -350,45 +350,76 @@ pub fn fetches() -> Vec<Fetch> {
         };
         let mut f = Fetch { build: build.clone(), pid: if pgid > 1 { pgid } else { pid }, phase: phase.into(), ..Default::default() };
         if phase == "downloading" {
-            // curl's meter: the last \r-separated record of the log
+            // curl's meter: isolate BOTH the resume offset and the progress tail to the current retry attempt so
+            // Attempt N+1's resume offset is never combined with Attempt N's stale progress meter (darwinkit#114).
             let log = std::fs::read(fetch_log(&build)).unwrap_or_default();
-            let tail = String::from_utf8_lossy(&log[log.len().saturating_sub(4096)..]);
-            // a resumed download's meter counts only the rest; isolate the current retry attempt so neither
-            // fresh restarts (after unlink) nor multi-hour logs skew the resume byte offset
-            let resumed = parse_fetch_resume_offset(&log);
-            if let Some(rec) = tail.rsplit(['\r', '\n']).find(|r| r.split_whitespace().next().is_some_and(|w| w.parse::<u32>().is_ok())) {
-                let w: Vec<&str> = rec.split_whitespace().collect();
-                if w.len() >= 12 {
-                    f.total_bytes = curl_size(w[1]).unwrap_or(0) + resumed;
-                    f.done_bytes = curl_size(w[3]).unwrap_or(0) + resumed;
-                    f.pct = (f.total_bytes > 0).then(|| f.done_bytes as f32 / f.total_bytes as f32 * 100.0);
-                    f.speed = curl_size(w[11]).unwrap_or(0);
-                    f.eta_ms = curl_time(w[10]).map(|s| s * 1000);
-                }
-            }
+            apply_fetch_progress(&mut f, &log);
         }
         out.push(f);
     }
     out
 }
 
+/// Slices `log` to the bytes written after the line ending the latest `runtime-fetch: download attempt `
+/// retry banner (or the full log on attempt 1), so the retry banner itself never matches curl's meter parser.
+fn current_fetch_attempt(log: &[u8]) -> &[u8] {
+    const MARKER: &[u8] = b"runtime-fetch: download attempt ";
+    match log.windows(MARKER.len()).rposition(|w| w == MARKER) {
+        Some(i) => {
+            let after_marker = &log[i + MARKER.len()..];
+            match after_marker.iter().position(|&b| b == b'\n') {
+                Some(nl) => &after_marker[nl + 1..],
+                None => &[],
+            }
+        }
+        None => log,
+    }
+}
+
+/// Populates `f`'s byte counts, percentage, speed, and ETA from the current retry attempt in `log`.
+fn apply_fetch_progress(f: &mut Fetch, log: &[u8]) {
+    let attempt = current_fetch_attempt(log);
+    let resumed = parse_fetch_resume_offset_in(attempt);
+    let tail = String::from_utf8_lossy(&attempt[attempt.len().saturating_sub(4096)..]);
+    if let Some(rec) = tail.rsplit(['\r', '\n']).find(|r| r.split_whitespace().next().is_some_and(|w| w.parse::<u32>().is_ok())) {
+        let w: Vec<&str> = rec.split_whitespace().collect();
+        if w.len() >= 12 {
+            let rem_total = curl_size(w[1]).unwrap_or(0);
+            let rem_done = curl_size(w[3]).unwrap_or(0);
+            if rem_total > 0 {
+                f.total_bytes = rem_total + resumed;
+                f.done_bytes = rem_done + resumed;
+                f.pct = Some(f.done_bytes as f32 / f.total_bytes as f32 * 100.0);
+            } else if resumed > 0 {
+                // Pre-header `0 0 0 0` meter line on a resumed attempt: avoid spiking pct to 100% before Content-Length arrives.
+                f.done_bytes = resumed;
+            }
+            f.speed = curl_size(w[11]).unwrap_or(0);
+            f.eta_ms = curl_time(w[10]).map(|s| s * 1000);
+            return;
+        }
+    }
+    if resumed > 0 {
+        f.done_bytes = resumed;
+    }
+}
+
 /// Parses curl's `Resuming transfer from byte position N` offset for the **current** retry attempt,
 /// ignoring earlier attempts before the latest `runtime-fetch: download attempt ` marker (so a fresh
 /// restart from byte 0 does not inherit a stale resume offset, and multi-hour progress logs do not
 /// push the attempt's resume banner out of a fixed tail window).
-fn parse_fetch_resume_offset(log: &[u8]) -> u64 {
-    const MARKER: &[u8] = b"runtime-fetch: download attempt ";
-    let start = log
-        .windows(MARKER.len())
-        .rposition(|w| w == MARKER)
-        .map(|i| i + MARKER.len())
-        .unwrap_or(0);
-    let head = &log[start..log.len().min(start + 16_384)];
+fn parse_fetch_resume_offset_in(attempt: &[u8]) -> u64 {
+    let head = &attempt[..attempt.len().min(16_384)];
     String::from_utf8_lossy(head)
         .rsplit_once("Resuming transfer from byte position ")
         .and_then(|(_, r)| r.split_whitespace().next())
         .and_then(|n| n.parse().ok())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+fn parse_fetch_resume_offset(log: &[u8]) -> u64 {
+    parse_fetch_resume_offset_in(current_fetch_attempt(log))
 }
 
 /// Stops a download (its whole process group). What was downloaded stays: Download again resumes it.
@@ -615,5 +646,42 @@ mod tests {
             runtime-fetch: download attempt 1 failed (curl failed with exit code 33); retrying with resume in 2s...\n\
             % Total    % Received\n";
         assert_eq!(parse_fetch_resume_offset(reset), 0);
+    }
+
+    #[test]
+    fn apply_fetch_progress_never_mixes_prior_attempt_meter_or_spikes_preheader_pct() {
+        // Attempt 1 wrote 50% of 8000M, then Attempt 2 printed a retry banner (with numeric tokens at positions 10/11)
+        // and resume banner (4000M) without a meter line yet. Must NOT match either Attempt 1's meter OR the banner line itself.
+        let between_attempts = b" 50 8000M   50 4000M    0     0  50.0M      0  0:02:40  0:01:20  0:01:20 50.0M\r\n\
+            runtime-fetch: download attempt 1 failed a b c d e f g h 99 777\n\
+            ** Resuming transfer from byte position 4000000000\n";
+        let mut f = Fetch::default();
+        apply_fetch_progress(&mut f, between_attempts);
+        assert_eq!(f.total_bytes, 0, "must not reuse Attempt 1's meter line");
+        assert_eq!(f.done_bytes, 4_000_000_000);
+        assert_eq!(f.pct, None);
+        assert_eq!(f.speed, 0, "retry banner line must never parse as curl speed");
+        assert_eq!(f.eta_ms, None, "retry banner line must never parse as curl eta");
+
+        // Attempt 2 printed curl's pre-header `0 0 0 0` meter line while resumed = 4000M -> must NOT spike to 100%.
+        let preheader = b"runtime-fetch: download attempt 1 failed (curl failed with exit code 28); retrying with resume in 1s...\n\
+            ** Resuming transfer from byte position 4000000000\n\
+              0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0\r";
+        let mut f2 = Fetch::default();
+        apply_fetch_progress(&mut f2, preheader);
+        assert_eq!(f2.total_bytes, 0);
+        assert_eq!(f2.done_bytes, 4_000_000_000);
+        assert_eq!(f2.pct, None);
+
+        // Once Attempt 2 receives Content-Length (4000M remaining) and downloads 1000M -> 5000M / 8000M.
+        let active = b"runtime-fetch: download attempt 1 failed (curl failed with exit code 28); retrying with resume in 1s...\n\
+            ** Resuming transfer from byte position 4000000000\n\
+             25 4000M   25 1000M    0     0  50.0M      0  0:01:20  0:00:20  0:01:00 50.0M\r";
+        let mut f3 = Fetch::default();
+        apply_fetch_progress(&mut f3, active);
+        let mib = 1024u64 * 1024;
+        assert_eq!(f3.total_bytes, 4000 * mib + 4_000_000_000);
+        assert_eq!(f3.done_bytes, 1000 * mib + 4_000_000_000);
+        assert!(f3.pct.unwrap() > 60.0 && f3.pct.unwrap() < 65.0, "{:?}", f3.pct);
     }
 }

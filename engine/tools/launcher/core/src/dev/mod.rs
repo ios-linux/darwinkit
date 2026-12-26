@@ -29,7 +29,7 @@ use anyhow::{bail, Context, Result};
 #[cfg(unix)]
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
-use std::io::{Read, Write};
+use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -673,35 +673,33 @@ fn with_tail<T>(r: Result<T>, log: &[String]) -> Result<T> {
     r.map_err(|e| anyhow::anyhow!("{e:#}\n{}", last_lines(log, 40)))
 }
 
-/// A pass-through run with a time limit, output collected
+/// A pass-through run with a time limit, output collected without blocking on orphan pipe writers or invalid UTF-8
 fn captured(mut c: Command, secs: u64) -> Result<(i32, Vec<String>)> {
-    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let l2 = lines.clone();
     c.process_group(0);
-    let (mut r, w) = std::io::pipe()?;
+    let (r, w) = std::io::pipe()?;
     let w2 = w.try_clone()?;
     let mut child = c.stdout(w).stderr(w2).stdin(Stdio::null()).spawn()?;
     drop(c);
-    let pid = child.id() as i32;
-    let reader = std::thread::spawn(move || {
-        let mut s = String::new();
-        let _ = r.read_to_string(&mut s);
-        l2.lock().unwrap().extend(s.lines().map(String::from));
-    });
-    let t0 = Instant::now();
-    let rc = loop {
-        if let Some(s) = child.try_wait()? {
-            break s.code().unwrap_or(-1);
-        }
-        if t0.elapsed() > Duration::from_secs(secs) || crate::cancel::requested() {
-            xcodebuild::sweetpad::terminate_stalled_child(&mut child, Some(pid));
-            break 124;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    let _ = reader.join();
-    let v = lines.lock().unwrap().clone();
-    Ok((rc, v))
+    let pid = child.id() as libc::pid_t;
+    let mut lines: Vec<String> = Vec::new();
+    match xcodebuild::sweetpad::drain_child_lines_bounded(
+        &mut child,
+        r,
+        Some(pid),
+        None,
+        Some(Duration::from_secs(secs)),
+        xcodebuild::sweetpad::ORPHAN_PIPE_EOF_GRACE,
+        |raw_line| {
+            let trimmed = raw_line.strip_suffix(b"\n").unwrap_or(raw_line);
+            let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+            lines.push(String::from_utf8_lossy(trimmed).into_owned());
+            Ok(())
+        },
+    ) {
+        Ok(st) => Ok((st.code().unwrap_or(-1), lines)),
+        Err(e) if e.downcast_ref::<xcodebuild::sweetpad::WallTimeoutError>().is_some() || crate::cancel::requested() => Ok((124, lines)),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> {
@@ -795,6 +793,33 @@ pub fn mcp_call(name: &str, a: &serde_json::Value) -> Result<serde_json::Value> 
         }
         _ => bail!("unknown tool {name}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captured_escapes_orphan_pipe_writer_and_handles_invalid_utf8_and_wall_timeout() {
+        // Orphan grandchild holding stdout/stderr + raw invalid UTF-8 bytes must return promptly without hanging or aborting.
+        let started = Instant::now();
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "(sleep 4) & printf 'ok\\n\\377bad\\n'; exit 0"]);
+        let (rc, lines) = captured(c, 5).unwrap();
+        assert_eq!(rc, 0);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines[0], "ok");
+        assert!(lines[1].ends_with("bad"), "{lines:?}");
+        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+
+        // Wall-clock timeout returns 124 and terminates the stalled process group.
+        let t0 = Instant::now();
+        let mut c2 = Command::new("/bin/sh");
+        c2.args(["-c", "sleep 30"]);
+        let (rc2, _) = captured(c2, 1).unwrap();
+        assert_eq!(rc2, 124);
+        assert!(t0.elapsed() < Duration::from_secs(5), "took {:?}", t0.elapsed());
+    }
 }
 }
 

@@ -282,7 +282,7 @@ impl Captures {
 struct IdeLaunches {
     stop: Arc<AtomicBool>,
     launches: Arc<Mutex<Vec<IdeLaunch>>>,
-    thread: std::thread::JoinHandle<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl IdeLaunches {
@@ -364,13 +364,24 @@ impl IdeLaunches {
                 std::thread::sleep(Duration::from_millis(100));
             }
         });
-        IdeLaunches { stop, launches, thread }
+        IdeLaunches { stop, launches, thread: Some(thread) }
     }
 
-    fn finish(self) -> Vec<IdeLaunch> {
+    fn finish(mut self) -> Vec<IdeLaunch> {
         self.stop.store(true, Relaxed);
-        let _ = self.thread.join();
-        Arc::try_unwrap(self.launches).map(|m| m.into_inner().unwrap()).unwrap_or_default()
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+        std::mem::take(&mut *self.launches.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl Drop for IdeLaunches {
+    fn drop(&mut self) {
+        self.stop.store(true, Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }
 
@@ -453,7 +464,13 @@ enum IdeAuthState {
 }
 
 fn parse_ide_auth_state(log_text: &str) -> IdeAuthState {
-    if log_text.contains("authorized ") {
+    // Line-anchored `authorized <pid>` avoids false matches on `"not authorized "` or `"unauthorized "` errors (darwinkit#115).
+    let explicit_ok = log_text.lines().any(|l| {
+        l.trim()
+            .strip_prefix("authorized ")
+            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+    });
+    if explicit_ok {
         return IdeAuthState::Authorized;
     }
     if log_text.contains("authorize failed for pid ")
@@ -464,14 +481,16 @@ fn parse_ide_auth_state(log_text: &str) -> IdeAuthState {
         return IdeAuthState::Failed;
     }
     // Backward compatibility with pre-rebuild ideagent binaries that emit only `authorize -> <value>`
-    // (never treat a failed/timed-out attempt 1/3 line as success).
+    // (never treat empty, `0`, failed, or timed-out attempt lines as success).
     let legacy_ok = log_text.lines().any(|l| {
-        let t = l.trim();
-        t.starts_with("authorize -> ")
-            && !t.contains("Error")
-            && !t.contains("(null)")
-            && !t.contains("timed out")
-            && !t.starts_with("authorize -> 0")
+        let Some(rest) = l.trim().strip_prefix("authorize -> ").map(str::trim) else {
+            return false;
+        };
+        !rest.is_empty()
+            && !rest.starts_with('0')
+            && !rest.contains("Error")
+            && !rest.contains("(null)")
+            && !rest.contains("timed out")
     });
     if legacy_ok {
         IdeAuthState::Authorized
@@ -1147,7 +1166,24 @@ impl<'c> Runner<'c> {
             if !parser.done && parser.tests.is_empty() && !swt.started() && ide_exit.is_some_and(Path::exists) {
                 let g = *ide_gone_since.get_or_insert(now);
                 if now - g > Duration::from_secs(3) {
-                    return Ok("ide_exited");
+                    swt.poll();
+                    if !swt.started() {
+                        // A 0-group parallel driven worker (`run_driven`) receives `_IDE_shutdown` and exits cleanly
+                        // before `alive()`'s 2s+1.5s poll completes; check `driven()` and `alive()` so we neither fail
+                        // healthy 0-group workers nor misclassify a dead crashed runner as `ide_exited` (darwinkit#115).
+                        if let Some(d) = driven {
+                            if d() {
+                                return Ok("done");
+                            }
+                        }
+                        if !alive()? {
+                            if b.is_empty() {
+                                return Ok("exited");
+                            }
+                        } else {
+                            return Ok("ide_exited");
+                        }
+                    }
                 }
             } else {
                 ide_gone_since = None;
@@ -2496,6 +2532,23 @@ mod tests {
         );
         assert_eq!(
             parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorize -> 0 \n"),
+            IdeAuthState::Pending
+        );
+        // Error messages containing "not authorized " / "unauthorized " or bare "authorize -> " must NOT match Authorized (darwinkit#115).
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nerror: client is not authorized for test session\n"),
+            IdeAuthState::Pending
+        );
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nerror: unauthorized request\nauthorize failed for pid 2398\n"),
+            IdeAuthState::Failed
+        );
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorize -> \n"),
+            IdeAuthState::Pending
+        );
+        assert_eq!(
+            parse_ide_auth_state("ready UUID\nrunner pid 2398\nauthorized not-a-pid\n"),
             IdeAuthState::Pending
         );
         // Attempt 2 succeeded -> Authorized!
