@@ -158,7 +158,7 @@ jobs:
             if ((rc == 0)); then
               break
             fi
-            if ((attempt < 3)) && grep -Eq 'curl exited (7|18|28|52|55|56|92)\b|Failed to connect|Connection reset|transfer closed|HTTP/2 stream' "$fetch_log"; then
+            if ((attempt < 3)) && grep -Eq 'curl (exited|failed with exit code) (7|18|28|52|55|56|92)\b|curl: \((7|18|28|52|55|56|92)\)|HTTP (429|50[0234])\b|Failed to connect|Connection reset|transfer closed|HTTP/2 stream' "$fetch_log"; then
               echo "::warning::x86sim runtime fetch transient error (attempt $attempt/3); retrying in $((attempt * 15))s..."
               sleep $((attempt * 15))
               continue

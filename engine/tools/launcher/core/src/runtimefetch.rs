@@ -74,8 +74,10 @@ fn curl(args: &[&str]) -> Result<Vec<u8>> {
 
 /// Builds `curl` arguments for the multi-GB simulator runtime AEA download.
 /// Intentionally keeps curl's default stderr progress meter (no `-s`) so `host::fetches()` can parse transfer
-/// progress/speed/ETA from the fetch log, while aborting stalled TCP connections via `--speed-limit`/`--speed-time`/
-/// `--connect-timeout`/`--keepalive-time` and resuming via `-C -` (darwinkit#108).
+/// progress/speed/ETA from the fetch log, writes the final HTTP status code (`%{http_code}`) to stdout so
+/// `download_with_resume` only clears partial files on confirmed HTTP 416 (never on transient 5xx/403/404),
+/// and aborts stalled TCP connections via `--speed-limit`/`--speed-time`/`--connect-timeout`/`--keepalive-time`
+/// while resuming via `-C -` (darwinkit#108, darwinkit#114).
 fn runtime_curl_args(aar: &Path, url: &str, connect_timeout_s: u64, speed_limit_bps: u64, speed_time_s: u64) -> Vec<std::ffi::OsString> {
     vec![
         "-fL".into(),
@@ -87,6 +89,8 @@ fn runtime_curl_args(aar: &Path, url: &str, connect_timeout_s: u64, speed_limit_
         speed_time_s.to_string().into(),
         "--keepalive-time".into(),
         DEFAULT_FETCH_KEEPALIVE_S.to_string().into(),
+        "-w".into(),
+        "%{http_code}".into(),
         "-C".into(),
         "-".into(),
         "-o".into(),
@@ -95,13 +99,19 @@ fn runtime_curl_args(aar: &Path, url: &str, connect_timeout_s: u64, speed_limit_
     ]
 }
 
+fn parse_curl_http_code(stdout: &str) -> Option<u16> {
+    stdout.trim().parse::<u16>().ok().filter(|&c| c > 0)
+}
+
 /// Runs a resumable download loop that recovers from stalled TCP sockets (e.g. curl exit 28 speed-limit timeout),
-/// oversized partial files, range rejection (curl exit 33), and repeated HTTP errors on stale partials (curl exit 22),
-/// while stopping immediately on SIGINT/SIGTERM. Forward progress (`after > before`) resets the consecutive no-progress
-/// counter up to `max_attempts * 4` total attempts so multi-GB transfers survive intermittent CDN resets.
+/// oversized partial files, range rejection (curl exit 33), and confirmed HTTP 416 Range Not Satisfiable on stale
+/// partials (curl exit 22 with HTTP 416), while preserving multi-GB partial downloads across transient 5xx/4xx errors
+/// and stopping immediately on SIGINT/SIGTERM. Forward progress (`after > before && after <= size && after > high_water_mark`
+/// on non-mismatch attempts) resets the consecutive no-progress counter up to `max_attempts * 4` total attempts so
+/// multi-GB transfers survive intermittent CDN resets without looping on size mismatches (darwinkit#108, darwinkit#114).
 fn download_with_resume<F, S>(aar: &Path, size: u64, max_attempts: usize, mut attempt_fn: F, mut sleep_fn: S) -> Result<()>
 where
-    F: FnMut(usize) -> Result<(Option<i32>, Option<i32>)>,
+    F: FnMut(usize) -> Result<(Option<i32>, Option<i32>, Option<u16>)>,
     S: FnMut(std::time::Duration),
 {
     anyhow::ensure!(size > 0, "runtime-fetch: invalid expected download size (0 bytes)");
@@ -110,7 +120,10 @@ where
     let hard_cap = max_attempts.saturating_mul(4).max(max_attempts);
     let mut attempt = 0usize;
     let mut no_progress = 0usize;
-    let mut consecutive_http_err = 0usize;
+    let mut high_water_mark = {
+        let cur = have();
+        if cur <= size { cur } else { 0 }
+    };
     let mut last_err: String;
     loop {
         attempt += 1;
@@ -123,59 +136,63 @@ where
             let _ = std::fs::remove_file(aar);
         }
         let before = have();
+        let mut exit_zero_mismatch = false;
+        let mut unlink_before_retry: Option<&'static str> = None;
         match attempt_fn(attempt) {
-            Ok((Some(0), _)) => {
+            Ok((Some(0), _, _)) => {
                 let got = have();
                 if got == size {
                     return Ok(());
                 }
-                consecutive_http_err = 0;
+                exit_zero_mismatch = true;
+                if got > size {
+                    unlink_before_retry = Some("oversized body after curl exited 0");
+                } else if got > high_water_mark {
+                    high_water_mark = got;
+                }
                 last_err = format!("size mismatch after curl exited 0 ({got}/{size} bytes)");
             }
-            Ok((_, Some(sig))) if sig == libc::SIGINT || sig == libc::SIGTERM => {
+            Ok((_, Some(sig), _)) if sig == libc::SIGINT || sig == libc::SIGTERM => {
                 bail!("runtime-fetch: download interrupted by signal {sig} ({}/{size} bytes)", have());
             }
-            Ok((code, sig)) => {
+            Ok((code, sig, http_code)) => {
                 let got = have();
                 if code == Some(33) {
-                    // Server rejected or ignored HTTP Range for `-C -`: discard partial file so next attempt starts fresh.
-                    let _ = std::fs::remove_file(aar);
-                    consecutive_http_err = 0;
-                } else if code == Some(22) && before > 0 && got == before {
-                    // Under `-f`, HTTP 416 Range Not Satisfiable returns exit 22 (as do transient 5xx responses).
-                    // Preserve the partial file across one transient 5xx, then discard on a second consecutive stall.
-                    consecutive_http_err += 1;
-                    if consecutive_http_err >= 2 {
-                        eprintln!(
-                            "runtime-fetch: repeated HTTP error (curl exit 22) resuming partial {} ({got} bytes); removing partial before retry",
-                            aar.display()
-                        );
-                        let _ = std::fs::remove_file(aar);
-                        consecutive_http_err = 0;
-                    }
-                } else {
-                    consecutive_http_err = 0;
+                    // Server rejected or ignored HTTP Range for `-C -`: discard partial file only if retrying.
+                    unlink_before_retry = Some("range rejected (curl exit 33)");
+                } else if code == Some(22) && http_code == Some(416) && before > 0 && got == before {
+                    // Confirmed HTTP 416 Range Not Satisfiable on existing partial: discard only if retrying.
+                    // Never discard multi-GB partials on transient 5xx/429/403/404 HTTP errors.
+                    unlink_before_retry = Some("HTTP 416 Range Not Satisfiable");
                 }
+                let http_suffix = http_code.map_or_else(String::new, |c| format!(", HTTP {c}"));
                 let detail = match (code, sig) {
-                    (Some(c), _) => format!("exit code {c}"),
+                    (Some(c), _) => format!("exit code {c}{http_suffix}"),
                     (None, Some(s)) => format!("signal {s}"),
                     (None, None) => "unknown exit status".to_string(),
                 };
                 last_err = format!("curl failed with {detail} ({got}/{size} bytes)");
             }
             Err(e) => {
-                consecutive_http_err = 0;
                 last_err = format!("{e:#}");
             }
         }
         let after = have();
-        if after > before {
+        if !exit_zero_mismatch && after > before && after <= size && after > high_water_mark {
+            high_water_mark = after;
             no_progress = 0;
         } else {
             no_progress += 1;
         }
         if no_progress >= max_attempts || attempt >= hard_cap {
             break;
+        }
+        if let Some(reason) = unlink_before_retry {
+            eprintln!(
+                "runtime-fetch: {reason} for partial {} ({after} bytes); removing partial before retry",
+                aar.display()
+            );
+            let _ = std::fs::remove_file(aar);
         }
         let delay_s = if no_progress == 0 { 1 } else { 1u64 << no_progress.min(3) };
         eprintln!(
@@ -395,9 +412,21 @@ pub fn fetch(build: &str) -> Result<PathBuf> {
         size,
         max_attempts,
         |_| {
+            use std::io::Read;
             use std::os::unix::process::ExitStatusExt;
-            let st = Command::new("curl").args(&curl_args).stdin(Stdio::null()).status().context("curl")?;
-            Ok((st.code(), st.signal()))
+            let mut child = Command::new("curl")
+                .args(&curl_args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .context("curl")?;
+            let mut http_out = String::new();
+            if let Some(mut stdout) = child.stdout.take() {
+                let _ = stdout.read_to_string(&mut http_out);
+            }
+            let st = child.wait().context("curl")?;
+            Ok((st.code(), st.signal(), parse_curl_http_code(&http_out)))
         },
         std::thread::sleep,
     )?;
@@ -489,6 +518,7 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--speed-limit", "10240"]), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["--speed-time", "60"]), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["--keepalive-time", "30"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["-w", "%{http_code}"]), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["-C", "-"]), "{args:?}");
         // Must NOT pass -s / --silent so host::fetches() keeps parsing curl's stderr progress meter.
         assert!(!args.iter().any(|a| a == "-s" || a == "--silent" || a == "-fsSL"), "{args:?}");
@@ -510,13 +540,13 @@ mod tests {
             |attempt| {
                 if attempt == 1 {
                     std::fs::write(&aar, b"1234").unwrap();
-                    Ok((Some(28), None))
+                    Ok((Some(28), None, Some(200)))
                 } else {
                     let mut cur = std::fs::read(&aar).unwrap();
                     assert_eq!(cur, b"1234", "partial bytes must be preserved for -C - resume");
                     cur.extend_from_slice(b"567890");
                     std::fs::write(&aar, cur).unwrap();
-                    Ok((Some(0), None))
+                    Ok((Some(0), None, Some(206)))
                 }
             },
             |d| sleeps.push(d),
@@ -534,13 +564,13 @@ mod tests {
             |_| {
                 assert!(!aar.exists(), "oversized partial file must be unlinked before retry");
                 std::fs::write(&aar, b"0123456789").unwrap();
-                Ok((Some(0), None))
+                Ok((Some(0), None, Some(200)))
             },
             |_| {},
         )
         .unwrap();
 
-        // 3. HTTP 416 / range error (curl exit 33) discards partial file before next attempt.
+        // 3. Range error (curl exit 33) discards partial file before next attempt.
         std::fs::write(&aar, b"partial").unwrap();
         download_with_resume(
             &aar,
@@ -548,11 +578,11 @@ mod tests {
             2,
             |attempt| {
                 if attempt == 1 {
-                    Ok((Some(33), None))
+                    Ok((Some(33), None, Some(200)))
                 } else {
                     assert!(!aar.exists(), "exit 33 must clear stale partial before retrying");
                     std::fs::write(&aar, b"0123456789").unwrap();
-                    Ok((Some(0), None))
+                    Ok((Some(0), None, Some(200)))
                 }
             },
             |_| {},
@@ -568,7 +598,7 @@ mod tests {
             4,
             |_| {
                 sig_attempts += 1;
-                Ok((None, Some(libc::SIGTERM)))
+                Ok((None, Some(libc::SIGTERM), None))
             },
             |_| {},
         )
@@ -577,11 +607,11 @@ mod tests {
         assert!(format!("{err:#}").contains("interrupted by signal"), "{err:#}");
 
         // 5. Exhausted retries fail with clear byte-count diagnostic.
-        let err2 = download_with_resume(&aar, 10, 2, |_| Ok((Some(28), None)), |_| {}).unwrap_err();
+        let err2 = download_with_resume(&aar, 10, 2, |_| Ok((Some(28), None, None)), |_| {}).unwrap_err();
         assert!(format!("{err2:#}").contains("after 2 attempt(s) (0/10 bytes)"), "{err2:#}");
 
         // 6. Zero expected size is rejected instead of silently succeeding.
-        let err_zero = download_with_resume(&aar, 0, 2, |_| Ok((Some(0), None)), |_| {}).unwrap_err();
+        let err_zero = download_with_resume(&aar, 0, 2, |_| Ok((Some(0), None, Some(200))), |_| {}).unwrap_err();
         assert!(format!("{err_zero:#}").contains("0 bytes"), "{err_zero:#}");
 
         // 7. Forward progress resets the no-progress retry budget (5 attempts with max_attempts=2).
@@ -597,9 +627,9 @@ mod tests {
                 cur.extend_from_slice(b"ab");
                 std::fs::write(&aar, &cur).unwrap();
                 if cur.len() == 10 {
-                    Ok((Some(0), None))
+                    Ok((Some(0), None, Some(206)))
                 } else {
-                    Ok((Some(28), None))
+                    Ok((Some(28), None, Some(206)))
                 }
             },
             |_| {},
@@ -608,30 +638,79 @@ mod tests {
         assert_eq!(progress_attempts, 5);
         assert_eq!(std::fs::metadata(&aar).unwrap().len(), 10);
 
-        // 8. Repeated HTTP 416 / exit 22 on an existing partial file preserves it once, then discards it and recovers.
-        std::fs::write(&aar, b"stale").unwrap();
-        download_with_resume(
+        // 8. Repeated transient HTTP 503/404 (curl exit 22) MUST preserve partial bytes across all attempts (darwinkit#114).
+        std::fs::write(&aar, b"1234567").unwrap();
+        let err_503 = download_with_resume(
             &aar,
             10,
             3,
+            |_| {
+                assert_eq!(std::fs::read(&aar).unwrap(), b"1234567", "HTTP 503 must never delete partial");
+                Ok((Some(22), None, Some(503)))
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err_503:#}").contains("HTTP 503"), "{err_503:#}");
+        assert_eq!(std::fs::read(&aar).unwrap(), b"1234567", "partial must still exist after failed 503 retries");
+
+        // 9. Confirmed HTTP 416 (exit 22 + HTTP 416) clears stale partial before retrying,
+        //    and does NOT delete the partial on the final attempt when no retry remains.
+        std::fs::write(&aar, b"stale").unwrap();
+        let _ = download_with_resume(&aar, 10, 1, |_| Ok((Some(22), None, Some(416))), |_| {}).unwrap_err();
+        assert!(aar.exists(), "must not delete partial when no retry remains");
+        download_with_resume(
+            &aar,
+            10,
+            2,
             |attempt| match attempt {
-                1 => {
-                    assert!(aar.exists());
-                    Ok((Some(22), None))
-                }
-                2 => {
-                    assert!(aar.exists(), "single transient exit 22 must preserve partial");
-                    Ok((Some(22), None))
-                }
+                1 => Ok((Some(22), None, Some(416))),
                 _ => {
-                    assert!(!aar.exists(), "second consecutive no-progress exit 22 must discard stale partial");
+                    assert!(!aar.exists(), "confirmed HTTP 416 must discard stale partial before retry");
                     std::fs::write(&aar, b"0123456789").unwrap();
-                    Ok((Some(0), None))
+                    Ok((Some(0), None, Some(200)))
                 }
             },
             |_| {},
         )
         .unwrap();
+
+        // 10. Oversized or undersized exit-0 mismatch must NOT reset no_progress or loop to hard_cap (darwinkit#114).
+        let _ = std::fs::remove_file(&aar);
+        let mut oversize_attempts = 0usize;
+        let _ = download_with_resume(
+            &aar,
+            10,
+            2,
+            |_| {
+                oversize_attempts += 1;
+                std::fs::write(&aar, b"0123456789EXTRA").unwrap();
+                Ok((Some(0), None, Some(200)))
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(oversize_attempts, 2, "oversized exit-0 mismatch must stop at max_attempts, not hard_cap");
+
+        let _ = std::fs::remove_file(&aar);
+        let mut undersize_attempts = 0usize;
+        let _ = download_with_resume(
+            &aar,
+            10,
+            3,
+            |attempt| {
+                undersize_attempts += 1;
+                if attempt % 2 == 1 {
+                    std::fs::write(&aar, b"12345").unwrap();
+                    Ok((Some(0), None, Some(200)))
+                } else {
+                    Ok((Some(22), None, Some(416)))
+                }
+            },
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(undersize_attempts, 3, "undersized exit-0 + 416 cycle must stop at max_attempts, not hard_cap");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

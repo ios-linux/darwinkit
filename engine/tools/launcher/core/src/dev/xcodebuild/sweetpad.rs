@@ -268,7 +268,70 @@ fn poll_timeout_ms(d: Duration, cap: libc::c_int) -> libc::c_int {
 }
 
 #[cfg(unix)]
-static SIGNAL_CAUGHT: AtomicI32 = AtomicI32::new(0);
+struct SignalGenTracker {
+    caught: AtomicI32,
+    gen: AtomicU64,
+}
+
+#[cfg(unix)]
+impl SignalGenTracker {
+    const fn new() -> Self {
+        Self { caught: AtomicI32::new(0), gen: AtomicU64::new(0) }
+    }
+
+    fn record(&self, sig: libc::c_int) {
+        self.caught.store(sig, Ordering::Relaxed);
+        self.gen.fetch_add(1, Ordering::Release);
+    }
+
+    fn generation(&self) -> u64 {
+        self.gen.load(Ordering::Acquire)
+    }
+
+    fn caught_since(&self, start_gen: u64) -> Option<libc::c_int> {
+        if self.gen.load(Ordering::Acquire) != start_gen {
+            Some(self.caught.load(Ordering::Relaxed))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(unix)]
+static TERM_SIGNALS: SignalGenTracker = SignalGenTracker::new();
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SignalInterrupt(pub libc::c_int);
+
+#[cfg(unix)]
+impl std::fmt::Display for SignalInterrupt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "interrupted by signal {}", self.0)
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for SignalInterrupt {}
+
+#[cfg(unix)]
+pub(crate) fn signal_interrupt(err: &anyhow::Error) -> Option<libc::c_int> {
+    err.downcast_ref::<SignalInterrupt>().map(|s| s.0)
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WallTimeoutError;
+
+#[cfg(unix)]
+impl std::fmt::Display for WallTimeoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("command timed out")
+    }
+}
+
+#[cfg(unix)]
+impl std::error::Error for WallTimeoutError {}
 
 #[cfg(unix)]
 struct SignalState {
@@ -286,24 +349,32 @@ static SIGNAL_LOCK: Mutex<SignalState> = Mutex::new(SignalState {
 
 #[cfg(unix)]
 extern "C" fn on_term_signal(sig: libc::c_int) {
-    SIGNAL_CAUGHT.store(sig, Ordering::Relaxed);
+    TERM_SIGNALS.record(sig);
 }
 
 /// Ref-counted RAII guard that catches `SIGINT`/`SIGTERM` (without `SA_RESTART`) while an isolated
-/// child process group (`process_group(0)`) runs, so Ctrl-C or external cancellation wakes `poll()`,
+/// CLI child process group (`process_group(0)`) runs, so Ctrl-C or external cancellation wakes `poll()`,
 /// terminates `-pgid`, and lets RAII guards (such as `PbxprojPkgDepGuard`) restore files cleanly.
-/// Only overrides signals currently at `SIG_DFL` so host server handlers (`x86sim serve` / `mcp`)
-/// or intentionally ignored (`SIG_IGN`) signals are never hijacked.
+/// Never installed when `crate::cancel::current().is_some()` (so `x86sim mcp` worker threads never
+/// hijack the server process's `SIG_DFL` shutdown signals), and only overrides signals currently at
+/// `SIG_DFL` so host server handlers (`x86sim serve`) or intentionally ignored (`SIG_IGN`) signals are
+/// never hijacked. Uses a monotonic signal generation counter so overlapping guards never inherit a
+/// stale signal, and restores `SIG_DFL` before checking in `finish()` to eliminate drop-window loss.
 #[cfg(unix)]
-struct SignalGuard;
+struct SignalGuard {
+    start_gen: u64,
+    finished: bool,
+}
 
 #[cfg(unix)]
 impl SignalGuard {
     fn install() -> Self {
         let mut guard = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let st = &mut *guard;
+        // Capture generation BEFORE installing `on_term_signal` so any signal arriving immediately after
+        // `sigaction` cannot be missed (darwinkit#113).
+        let start_gen = TERM_SIGNALS.generation();
         if st.depth == 0 {
-            SIGNAL_CAUGHT.store(0, Ordering::Relaxed);
             unsafe {
                 let mut sa: libc::sigaction = std::mem::zeroed();
                 sa.sa_sigaction = on_term_signal as *const () as libc::sighandler_t;
@@ -321,14 +392,14 @@ impl SignalGuard {
             }
         }
         st.depth += 1;
-        Self
+        Self { start_gen, finished: false }
     }
-}
 
-#[cfg(unix)]
-impl Drop for SignalGuard {
-    fn drop(&mut self) {
-        let mut st = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fn caught(&self) -> Option<libc::c_int> {
+        TERM_SIGNALS.caught_since(self.start_gen)
+    }
+
+    fn restore_locked(st: &mut SignalState) {
         st.depth = st.depth.saturating_sub(1);
         if st.depth == 0 {
             unsafe {
@@ -339,8 +410,28 @@ impl Drop for SignalGuard {
                     libc::sigaction(libc::SIGTERM, &prev, std::ptr::null_mut());
                 }
             }
-            SIGNAL_CAUGHT.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// Restores previous signal dispositions when this is the last active guard, then checks whether
+    /// a signal was caught before `SIG_DFL` was restored (eliminating drop-window signal loss).
+    fn finish(mut self) -> Option<libc::c_int> {
+        self.finished = true;
+        let mut st = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Self::restore_locked(&mut st);
+        self.caught()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let mut st = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        Self::restore_locked(&mut st);
     }
 }
 
@@ -404,10 +495,13 @@ fn describe_process_tree(pgid: Option<libc::pid_t>, root_pid: u32) -> String {
     parts.join(", ")
 }
 
+/// Terminates an unreaped `child` (and its isolated process group `pgid`, if any) with `SIGTERM` -> 2s -> `SIGKILL`.
+/// Callers must only invoke this while `child` has not yet been reaped so PID/PGID reuse cannot occur.
 #[cfg(unix)]
 pub(crate) fn terminate_stalled_child(child: &mut Child, pgid: Option<libc::pid_t>) {
     let safe_pg = pgid.filter(|&pg| pg > 1);
     let pid = child.id() as libc::pid_t;
+    // Signal `-pg` and `pid` BEFORE `try_wait()` so an unreaped zombie leader still reserves its PID/PGID.
     unsafe {
         if let Some(pg) = safe_pg {
             libc::kill(-pg, libc::SIGTERM);
@@ -416,8 +510,8 @@ pub(crate) fn terminate_stalled_child(child: &mut Child, pgid: Option<libc::pid_
             libc::kill(pid, libc::SIGTERM);
         }
     }
-    let deadline = Instant::now() + Duration::from_secs(2);
     let mut reaped = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         if !reaped {
             if let Ok(Some(_)) = child.try_wait() {
@@ -448,6 +542,26 @@ pub(crate) fn terminate_stalled_child(child: &mut Child, pgid: Option<libc::pid_
     }
 }
 
+#[cfg(unix)]
+const MAX_CAPTURED_STDERR_BYTES: usize = 2 * 1024 * 1024;
+
+#[cfg(unix)]
+fn append_bounded_tail(dst: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) {
+    if max_bytes == 0 {
+        return;
+    }
+    if chunk.len() >= max_bytes {
+        dst.clear();
+        dst.extend_from_slice(&chunk[chunk.len() - max_bytes..]);
+        return;
+    }
+    let total = dst.len().saturating_add(chunk.len());
+    if total > max_bytes {
+        dst.drain(..total - max_bytes);
+    }
+    dst.extend_from_slice(chunk);
+}
+
 /// Drains `\n`-delimited lines (retaining the trailing `\n` when present, matching `BufRead::read_until`)
 /// from a child process's pipe without blocking indefinitely if:
 /// 1. A detached descendant keeps the pipe write-end open after `child` exits (escapes cleanly after
@@ -455,32 +569,85 @@ pub(crate) fn terminate_stalled_child(child: &mut Child, pgid: Option<libc::pid_
 /// 2. `child` remains alive while producing zero output for `idle_timeout` — including if `child`
 ///    closes stdout/stderr early and hangs during teardown (logs `/proc` state, terminates the stalled
 ///    process group, and returns a diagnostic error), or
-/// 3. `SIGINT`/`SIGTERM` or MCP cancellation (`crate::cancel::requested()`) arrives while waiting.
+/// 3. `SIGINT`/`SIGTERM` (outside MCP worker threads) or MCP cancellation (`crate::cancel::requested()`)
+///    arrives while waiting.
 #[cfg(unix)]
 pub(crate) fn drain_child_lines<R, F>(
     child: &mut Child,
-    mut pipe: R,
+    pipe: R,
     pgid: Option<libc::pid_t>,
     idle_timeout: Option<Duration>,
     orphan_eof_grace: Duration,
-    mut on_line: F,
+    on_line: F,
 ) -> Result<ExitStatus>
 where
     R: Read + AsRawFd,
     F: FnMut(&[u8]) -> Result<()>,
 {
-    let _sig_guard = pgid.map(|_| SignalGuard::install());
+    drain_child_io::<R, std::io::PipeReader, F>(child, pipe, None, pgid, idle_timeout, None, orphan_eof_grace, on_line)
+}
+
+/// Like [`drain_child_lines`], with an optional overall wall-clock deadline (`wall_timeout`, returning
+/// [`WallTimeoutError`] after terminating the stalled process group).
+#[cfg(unix)]
+pub(crate) fn drain_child_lines_bounded<R, F>(
+    child: &mut Child,
+    pipe: R,
+    pgid: Option<libc::pid_t>,
+    idle_timeout: Option<Duration>,
+    wall_timeout: Option<Duration>,
+    orphan_eof_grace: Duration,
+    on_line: F,
+) -> Result<ExitStatus>
+where
+    R: Read + AsRawFd,
+    F: FnMut(&[u8]) -> Result<()>,
+{
+    drain_child_io::<R, std::io::PipeReader, F>(child, pipe, None, pgid, idle_timeout, wall_timeout, orphan_eof_grace, on_line)
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn drain_child_io<R, E, F>(
+    child: &mut Child,
+    mut pipe: R,
+    mut stderr_pipe: Option<(E, &mut Vec<u8>, usize)>,
+    pgid: Option<libc::pid_t>,
+    idle_timeout: Option<Duration>,
+    wall_timeout: Option<Duration>,
+    orphan_eof_grace: Duration,
+    mut on_line: F,
+) -> Result<ExitStatus>
+where
+    R: Read + AsRawFd,
+    E: Read + AsRawFd,
+    F: FnMut(&[u8]) -> Result<()>,
+{
+    // Never install process-wide SIGINT/SIGTERM handlers inside MCP worker threads (`cancel::current().is_some()`),
+    // because `x86sim mcp` leaves SIGINT/SIGTERM at SIG_DFL and must exit cleanly when signalled.
+    let mut sig_guard = (pgid.is_some() && crate::cancel::current().is_none()).then(SignalGuard::install);
     let fd = pipe.as_raw_fd();
     set_fd_nonblocking(fd)?;
+    let err_fd = if let Some((ref ep, _, _)) = stderr_pipe {
+        let efd = ep.as_raw_fd();
+        set_fd_nonblocking(efd)?;
+        Some(efd)
+    } else {
+        None
+    };
+
     let mut buf: Vec<u8> = Vec::with_capacity(8192);
     let mut tmp = [0u8; 8192];
+    let started = Instant::now();
     let mut last_activity = Instant::now();
     let mut exited: Option<(ExitStatus, Instant)> = None;
+    let mut stdout_eof = false;
+    let mut stderr_eof = err_fd.is_none();
     let max_post_exit_grace = orphan_eof_grace.saturating_mul(8);
 
     // Bounded to 32 chunks (256 KiB) per call so a chatty orphan descendant cannot starve
     // `child.try_wait()`, signal/cancel checks, or `max_post_exit_grace`.
-    let drain_ready = |pipe: &mut R, buf: &mut Vec<u8>, tmp: &mut [u8], last_activity: &mut Instant, on_line: &mut F| -> Result<bool> {
+    let drain_stdout = |pipe: &mut R, buf: &mut Vec<u8>, tmp: &mut [u8], last_activity: &mut Instant, on_line: &mut F| -> Result<bool> {
         for _ in 0..32 {
             match pipe.read(tmp) {
                 Ok(0) => return Ok(true),
@@ -505,25 +672,66 @@ where
         Ok(false)
     };
 
-    let check_abort = |child: &mut Child| -> Result<()> {
-        if pgid.is_some() {
-            let sig = SIGNAL_CAUGHT.load(Ordering::Relaxed);
-            if sig != 0 {
-                terminate_stalled_child(child, pgid);
-                anyhow::bail!("xcodebuild/sweetpad interrupted by signal {sig}");
+    let drain_stderr = |stderr_pipe: &mut Option<(E, &mut Vec<u8>, usize)>, tmp: &mut [u8], last_activity: &mut Instant| -> Result<bool> {
+        let Some((ep, err_buf, max_bytes)) = stderr_pipe.as_mut() else {
+            return Ok(true);
+        };
+        for _ in 0..32 {
+            match ep.read(tmp) {
+                Ok(0) => return Ok(true),
+                Ok(n) => {
+                    *last_activity = Instant::now();
+                    append_bounded_tail(err_buf, &tmp[..n], *max_bytes);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) => return Err(e.into()),
             }
         }
+        Ok(false)
+    };
+
+    let check_abort = |child: &mut Child, already_exited: bool, sig_guard: &Option<SignalGuard>| -> Result<()> {
+        if let Some(sig) = sig_guard.as_ref().and_then(SignalGuard::caught) {
+            // If `child` was already reaped during post-exit orphan grace, do not signal its freed PID/PGID.
+            if !already_exited {
+                terminate_stalled_child(child, pgid);
+            }
+            return Err(SignalInterrupt(sig).into());
+        }
         if crate::cancel::requested() {
-            terminate_stalled_child(child, pgid);
+            if !already_exited {
+                terminate_stalled_child(child, pgid);
+            }
             anyhow::bail!("cancelled");
         }
         Ok(())
     };
 
-    loop {
-        check_abort(child)?;
+    let finish_ok = |st: ExitStatus, sig_guard: &mut Option<SignalGuard>| -> Result<ExitStatus> {
+        if let Some(sig) = sig_guard.take().and_then(SignalGuard::finish) {
+            return Err(SignalInterrupt(sig).into());
+        }
+        Ok(st)
+    };
 
-        let timeout_ms: libc::c_int = if let Some((_, exited_at)) = exited {
+    loop {
+        check_abort(child, exited.is_some(), &sig_guard)?;
+
+        if exited.is_none() {
+            if let Some(wlimit) = wall_timeout {
+                if started.elapsed() >= wlimit {
+                    if let Some(st) = child.try_wait()? {
+                        exited = Some((st, Instant::now()));
+                        continue;
+                    }
+                    terminate_stalled_child(child, pgid);
+                    return Err(WallTimeoutError.into());
+                }
+            }
+        }
+
+        let mut timeout_ms: libc::c_int = if let Some((_, exited_at)) = exited {
             let rem_quiet = orphan_eof_grace.saturating_sub(last_activity.elapsed());
             let rem_exit = orphan_eof_grace.saturating_sub(exited_at.elapsed());
             let rem_cap = max_post_exit_grace.saturating_sub(exited_at.elapsed());
@@ -533,39 +741,125 @@ where
         } else {
             100
         };
-
-        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
-        if rc < 0 {
-            let e = std::io::Error::last_os_error();
-            if e.kind() == std::io::ErrorKind::Interrupted {
-                continue;
+        if exited.is_none() {
+            if let Some(wlimit) = wall_timeout {
+                timeout_ms = timeout_ms.min(poll_timeout_ms(wlimit.saturating_sub(started.elapsed()), 100));
             }
-            return Err(e.into());
         }
 
-        if rc > 0 && drain_ready(&mut pipe, &mut buf, &mut tmp, &mut last_activity, &mut on_line)? {
+        let mut pfds = [
+            libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: -1, events: libc::POLLIN, revents: 0 },
+        ];
+        let mut nfds: libc::nfds_t = 0;
+        let mut out_idx: Option<usize> = None;
+        let mut err_idx: Option<usize> = None;
+        if !stdout_eof {
+            out_idx = Some(nfds as usize);
+            pfds[nfds as usize].fd = fd;
+            nfds += 1;
+        }
+        if !stderr_eof {
+            if let Some(efd) = err_fd {
+                err_idx = Some(nfds as usize);
+                pfds[nfds as usize].fd = efd;
+                nfds += 1;
+            }
+        }
+
+        if nfds > 0 {
+            let rc = unsafe { libc::poll(pfds.as_mut_ptr(), nfds, timeout_ms) };
+            if rc < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                if exited.is_none() {
+                    terminate_stalled_child(child, pgid);
+                }
+                return Err(e.into());
+            }
+            if rc > 0 {
+                if let Some(i) = out_idx {
+                    if pfds[i].revents != 0 {
+                        let eof = match drain_stdout(&mut pipe, &mut buf, &mut tmp, &mut last_activity, &mut on_line) {
+                            Ok(eof) => eof,
+                            Err(e) => {
+                                if exited.is_none() {
+                                    terminate_stalled_child(child, pgid);
+                                }
+                                return Err(e);
+                            }
+                        };
+                        if eof {
+                            stdout_eof = true;
+                            if !buf.is_empty() {
+                                let res = on_line(&buf);
+                                buf.clear();
+                                if let Err(e) = res {
+                                    if exited.is_none() {
+                                        terminate_stalled_child(child, pgid);
+                                    }
+                                    return Err(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(i) = err_idx {
+                    if pfds[i].revents != 0 {
+                        match drain_stderr(&mut stderr_pipe, &mut tmp, &mut last_activity) {
+                            Ok(true) => stderr_eof = true,
+                            Ok(false) => {}
+                            Err(e) => {
+                                if exited.is_none() {
+                                    terminate_stalled_child(child, pgid);
+                                }
+                                return Err(e);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if stdout_eof && stderr_eof {
             if !buf.is_empty() {
-                on_line(&buf)?;
+                let res = on_line(&buf);
                 buf.clear();
+                if let Err(e) = res {
+                    if exited.is_none() {
+                        terminate_stalled_child(child, pgid);
+                    }
+                    return Err(e);
+                }
             }
             if let Some((st, _)) = exited {
-                return Ok(st);
+                return finish_ok(st, &mut sig_guard);
             }
-            if idle_timeout.is_none() && pgid.is_none() && crate::cancel::current().is_none() {
+            if idle_timeout.is_none() && wall_timeout.is_none() && sig_guard.is_none() && crate::cancel::current().is_none() {
                 return Ok(child.wait()?);
             }
-            // Pipe reached EOF before child exited (e.g. child closed stdout/stderr and stalled in
-            // teardown): keep enforcing idle_timeout, signals, and cancellation instead of blocking.
+            // All pipes reached EOF before child exited (e.g. child closed stdout/stderr and stalled in
+            // teardown): keep enforcing idle_timeout, wall_timeout, signals, and cancellation instead of blocking.
             loop {
                 if let Some(st) = child.try_wait()? {
-                    return Ok(st);
+                    return finish_ok(st, &mut sig_guard);
                 }
-                check_abort(child)?;
+                check_abort(child, false, &sig_guard)?;
+                if let Some(wlimit) = wall_timeout {
+                    if started.elapsed() >= wlimit {
+                        if let Some(st) = child.try_wait()? {
+                            return finish_ok(st, &mut sig_guard);
+                        }
+                        terminate_stalled_child(child, pgid);
+                        return Err(WallTimeoutError.into());
+                    }
+                }
                 if let Some(limit) = idle_timeout {
                     if last_activity.elapsed() >= limit {
                         if let Some(st) = child.try_wait()? {
-                            return Ok(st);
+                            return finish_ok(st, &mut sig_guard);
                         }
                         let procs = describe_process_tree(pgid, child.id());
                         terminate_stalled_child(child, pgid);
@@ -590,12 +884,17 @@ where
             let quiet_done = exited_at.elapsed() >= orphan_eof_grace && last_activity.elapsed() >= orphan_eof_grace;
             let cap_done = exited_at.elapsed() >= max_post_exit_grace;
             if quiet_done || cap_done {
-                let _ = drain_ready(&mut pipe, &mut buf, &mut tmp, &mut last_activity, &mut on_line)?;
+                if !stdout_eof {
+                    let _ = drain_stdout(&mut pipe, &mut buf, &mut tmp, &mut last_activity, &mut on_line)?;
+                }
+                if !stderr_eof {
+                    let _ = drain_stderr(&mut stderr_pipe, &mut tmp, &mut last_activity)?;
+                }
                 if !buf.is_empty() {
                     on_line(&buf)?;
                     buf.clear();
                 }
-                return Ok(st);
+                return finish_ok(st, &mut sig_guard);
             }
         } else if let Some(limit) = idle_timeout {
             if last_activity.elapsed() >= limit {
@@ -619,47 +918,38 @@ where
     }
 }
 
-/// Runs a `sweetpad` / `swbuild` subprocess in its own process group, streaming stdout through
-/// `drain_child_lines` (so every stdout event resets the idle watchdog and orphan pipe writers cannot
-/// hang exit) while capturing stderr in an immediately-unlinked private temp file.
+/// Runs a `sweetpad` / `swbuild` subprocess in its own process group, polling stdout and stderr
+/// concurrently on nonblocking pipes so activity on EITHER stream resets the idle watchdog, orphan
+/// pipe writers escape cleanly after `ORPHAN_PIPE_EOF_GRACE`, and stderr memory stays bounded
+/// without creating `/tmp` files.
 #[cfg(unix)]
 pub(super) fn run_with_stderr_file<F>(mut cmd: Command, idle_timeout: Option<Duration>, on_stdout_line: F) -> Result<(ExitStatus, Vec<u8>)>
 where
     F: FnMut(&[u8]) -> Result<()>,
 {
-    use std::io::Seek;
-    use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::process::CommandExt;
 
-    static ERR_SEQ: AtomicU64 = AtomicU64::new(0);
-    let mut err_file = loop {
-        let seq = ERR_SEQ.fetch_add(1, Ordering::Relaxed);
-        let err_path = std::env::temp_dir().join(format!("x86sim-sp-err-{}-{seq}", std::process::id()));
-        match std::fs::OpenOptions::new().create_new(true).read(true).write(true).mode(0o600).open(&err_path) {
-            Ok(f) => {
-                let _ = std::fs::remove_file(&err_path);
-                break f;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.into()),
-        }
-    };
-    let (r, w) = std::io::pipe()?;
+    let (r_out, w_out) = std::io::pipe()?;
+    let (r_err, w_err) = std::io::pipe()?;
     let mut child = {
-        cmd.stdin(Stdio::null())
-            .stdout(w)
-            .stderr(Stdio::from(err_file.try_clone()?))
-            .process_group(0);
+        cmd.stdin(Stdio::null()).stdout(w_out).stderr(w_err).process_group(0);
         let ch = cmd.spawn()?;
-        // Drop `cmd` (which owns `Stdio::from(w)`) immediately so parent no longer holds the pipe write end.
+        // Drop `cmd` (owning both `PipeWriter`s) immediately so parent holds no write ends.
         drop(cmd);
         ch
     };
     let pgid = child.id() as libc::pid_t;
-    let status = drain_child_lines(&mut child, r, Some(pgid), idle_timeout, ORPHAN_PIPE_EOF_GRACE, on_stdout_line)?;
     let mut stderr = Vec::new();
-    let _ = err_file.seek(std::io::SeekFrom::Start(0));
-    let _ = err_file.read_to_end(&mut stderr);
+    let status = drain_child_io(
+        &mut child,
+        r_out,
+        Some((r_err, &mut stderr, MAX_CAPTURED_STDERR_BYTES)),
+        Some(pgid),
+        idle_timeout,
+        None,
+        ORPHAN_PIPE_EOF_GRACE,
+        on_stdout_line,
+    )?;
     Ok((status, stderr))
 }
 
@@ -890,7 +1180,7 @@ pub fn build_with_retries(x: &mut Ctx, cmd: &[&str], before: Option<&dyn Fn()>) 
         // Linux ext4 is case-sensitive whereas macOS APFS resolves `#import <openssl/provider.h>`
         // against `OpenSSL.framework/Headers/provider.h` (#47). Create case-alias symlinks outside
         // BUILT_PRODUCTS_DIR and pass `-F<alias_dir>` on retry.
-        if let Some((alias_dir, created)) = case_framework_retry(x, &r.diags) {
+        if let Some((alias_dir, created)) = case_framework_retry(x, &r.diags)? {
             let fflag = format!("-F{}", alias_dir.display());
             let mut added = false;
             for key in ["OTHER_CFLAGS", "OTHER_CPLUSPLUSFLAGS"] {
@@ -1007,18 +1297,25 @@ fn create_case_framework_aliases(derived_data: &Path, missing: &[(String, String
 }
 
 #[cfg(unix)]
-fn case_framework_retry(x: &Ctx, diags: &str) -> Option<(PathBuf, Vec<String>)> {
+fn case_framework_retry(x: &Ctx, diags: &str) -> Result<Option<(PathBuf, Vec<String>)>> {
     let missing = extract_missing_framework_headers(diags);
     if missing.is_empty() {
-        return None;
+        return Ok(None);
     }
-    let derived_data = x.a.opt("-derivedDataPath").map(PathBuf::from).or_else(|| {
-        settings(x, None).values().find_map(|st| {
-            let bd = st.get("BUILD_DIR").and_then(J::as_str)?;
-            Path::new(bd).parent()?.parent().map(PathBuf::from)
-        })
-    })?;
-    create_case_framework_aliases(&derived_data, &missing)
+    let derived_data = match x.a.opt("-derivedDataPath").map(PathBuf::from) {
+        Some(p) => p,
+        None => {
+            let st_map = settings_checked(x, None)?;
+            let Some(p) = st_map.values().find_map(|st| {
+                let bd = st.get("BUILD_DIR").and_then(J::as_str)?;
+                Path::new(bd).parent()?.parent().map(PathBuf::from)
+            }) else {
+                return Ok(None);
+            };
+            p
+        }
+    };
+    Ok(create_case_framework_aliases(&derived_data, &missing))
 }
 
 /// `sweetpad settings show` (JSON): the targets' resolved settings, or sweetpad's output when it gave none
@@ -1229,17 +1526,30 @@ pub(crate) fn fill_sdk_settings(st: &mut IndexMap<String, J>) {
     }
 }
 
-/// Resolved build settings: {target name: settings} for the scheme, or for one target
+/// Resolved build settings: {target name: settings} for the scheme, or for one target, propagating
+/// signal interrupts and MCP cancellation while returning an empty map on ordinary `settings show` errors.
 #[cfg(unix)]
-pub fn settings(x: &Ctx, target: Option<&str>) -> IndexMap<String, IndexMap<String, J>> {
-    let Ok(Ok(ts)) = settings_show(x, target) else { return IndexMap::new() };
-    ts.iter()
+pub fn settings_checked(x: &Ctx, target: Option<&str>) -> Result<IndexMap<String, IndexMap<String, J>>> {
+    let ts = match settings_show(x, target) {
+        Ok(Ok(ts)) => ts,
+        Ok(Err(_)) => return Ok(IndexMap::new()),
+        Err(e) if signal_interrupt(&e).is_some() || crate::cancel::requested() => return Err(e),
+        Err(_) => return Ok(IndexMap::new()),
+    };
+    Ok(ts
+        .iter()
         .map(|t| {
             let mut st: IndexMap<String, J> = serde_json::from_value(t["settings"].clone()).unwrap_or_default();
             fill_sdk_settings(&mut st);
             (target_name(t), st)
         })
-        .collect()
+        .collect())
+}
+
+/// Resolved build settings: {target name: settings} for the scheme, or for one target
+#[cfg(unix)]
+pub fn settings(x: &Ctx, target: Option<&str>) -> IndexMap<String, IndexMap<String, J>> {
+    settings_checked(x, target).unwrap_or_default()
 }
 
 /// -showBuildSettings [-json]
@@ -2146,5 +2456,128 @@ mod tests {
         assert!(st.success());
         assert_eq!(String::from_utf8_lossy(&stdout), "{\"ok\":true}\n");
         assert_eq!(String::from_utf8_lossy(&stderr), "warn-line\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_captured_output_counts_stderr_activity_and_escapes_orphan_stderr_writer() {
+        // Stderr-only progress (common for `sweetpad -o json settings show`) must keep the idle watchdog alive:
+        // total runtime (~750ms) exceeds idle_timeout (600ms), while each 250ms interval has 350ms CI slack.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "printf 'step1\\n' >&2; sleep 0.25; printf 'step2\\n' >&2; sleep 0.25; printf 'step3\\n' >&2; sleep 0.25; printf '{\"ok\":true}\\n'",
+        ]);
+        let (st, stdout, stderr) = run_captured_output(cmd, Some(Duration::from_millis(600))).unwrap();
+        assert!(st.success());
+        assert_eq!(String::from_utf8_lossy(&stdout), "{\"ok\":true}\n");
+        assert!(String::from_utf8_lossy(&stderr).contains("step3"));
+
+        // An orphan grandchild holding BOTH stdout and stderr open must still escape promptly after child exit.
+        let started = Instant::now();
+        let mut cmd2 = Command::new("/bin/sh");
+        cmd2.args(["-c", "(sleep 4) & printf 'out\\n'; printf 'err\\n' >&2; exit 0"]);
+        let (st2, stdout2, stderr2) = run_captured_output(cmd2, Some(Duration::from_secs(5))).unwrap();
+        assert!(st2.success());
+        assert_eq!(String::from_utf8_lossy(&stdout2), "out\n");
+        assert_eq!(String::from_utf8_lossy(&stderr2), "err\n");
+        assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_guard_generations_do_not_leak_across_overlapping_guards_or_mcp_cancel() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        // Overlapping guards (tested via isolated SignalGenTracker so parallel cargo tests never interfere):
+        // a signal delivered while g1+g2 are active is seen by both, NOT inherited as stale by a fresh guard
+        // g3 installed before g2 drops (darwinkit#113).
+        let tracker = SignalGenTracker::new();
+        let g1_gen = tracker.generation();
+        let g2_gen = tracker.generation();
+        assert_eq!(tracker.caught_since(g1_gen), None);
+        assert_eq!(tracker.caught_since(g2_gen), None);
+        tracker.record(libc::SIGTERM);
+        assert_eq!(tracker.caught_since(g1_gen), Some(libc::SIGTERM));
+        assert_eq!(tracker.caught_since(g2_gen), Some(libc::SIGTERM));
+        let g3_gen = tracker.generation();
+        assert_eq!(tracker.caught_since(g3_gen), None, "fresh guard must not inherit prior signal generation");
+        assert_eq!(tracker.caught_since(g2_gen), Some(libc::SIGTERM));
+
+        // Inside MCP (`cancel::current().is_some()`), drain_child_lines must NOT install SignalGuard
+        // and must abort promptly when the cancel token flips (darwinkit#113).
+        let flag = Arc::new(AtomicBool::new(false));
+        crate::cancel::set(Some(flag.clone()));
+        let f2 = flag.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            f2.store(true, Ordering::Relaxed);
+        });
+        let (r, w) = std::io::pipe().unwrap();
+        let mut child = {
+            use std::os::unix::process::CommandExt;
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "sleep 30"])
+                .stdin(Stdio::null())
+                .stdout(w.try_clone().unwrap())
+                .stderr(w)
+                .process_group(0);
+            c.spawn().unwrap()
+        };
+        let pgid = child.id() as libc::pid_t;
+        let err = drain_child_lines(&mut child, r, Some(pgid), Some(Duration::from_secs(10)), Duration::from_millis(100), |_| Ok(()))
+            .expect_err("MCP cancellation must abort drain_child_lines");
+        crate::cancel::set(None);
+        assert!(err.to_string().contains("cancelled"), "unexpected error: {err}");
+        assert!(signal_interrupt(&err).is_none());
+        assert_ne!(unsafe { libc::kill(-pgid, 0) }, 0, "cancelled process group {pgid} must be terminated");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn drain_child_lines_escapes_chatty_orphan_grandchild_at_max_post_exit_grace() {
+        use std::os::unix::process::CommandExt;
+
+        struct PgidGuard(libc::pid_t);
+        impl Drop for PgidGuard {
+            fn drop(&mut self) {
+                if self.0 > 1 {
+                    unsafe {
+                        libc::kill(-self.0, libc::SIGKILL);
+                    }
+                }
+            }
+        }
+
+        let (r, w) = std::io::pipe().unwrap();
+        let mut child = {
+            let mut c = Command::new("/bin/sh");
+            // Grandchild emits continuously while direct child exits immediately.
+            c.args(["-c", "(while true; do printf 'spam\\n'; sleep 0.02; done) & printf 'main-done\\n'; exit 0"])
+                .stdin(Stdio::null())
+                .stdout(w.try_clone().unwrap())
+                .stderr(w)
+                .process_group(0);
+            c.spawn().unwrap()
+        };
+        let pgid = child.id() as libc::pid_t;
+        let _cleanup = PgidGuard(pgid);
+        let started = Instant::now();
+        let mut saw_main = false;
+        let st = drain_child_lines(&mut child, r, Some(pgid), Some(Duration::from_secs(10)), Duration::from_millis(80), |line| {
+            if line == b"main-done\n" {
+                saw_main = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert!(st.success());
+        assert!(saw_main);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "chatty orphan must escape at 8x grace cap, took {:?}",
+            started.elapsed()
+        );
     }
 }

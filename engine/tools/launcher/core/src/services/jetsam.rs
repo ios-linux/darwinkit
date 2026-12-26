@@ -91,10 +91,12 @@ const PASSKIT_ENTITLEMENTS: &[&str] = &[
     "com.apple.developer.pass-type-identifiers",
     "com.apple.developer.financekit",
 ];
-/// interactive foreground/compositor/typing/XCTest daemons that must stay at SCHED_OTHER nice 0 alongside darlingserver & mtlvk
-/// (including `testmanagerd`, `ideagent`, `automationmode-writer`, and `xctest` so XCUITest handshake is never starved, darwinkit#110)
+/// interactive foreground/compositor/typing/XCTest daemons (plus container spawners `launchd_sim`,
+/// `xpcproxy_sim`, and `simhost` so child processes never inherit irreversible `nice +10` on unprivileged
+/// Linux runners, darwinkit#110, darwinkit#115) that must stay at SCHED_OTHER nice 0 alongside darlingserver & mtlvk
 #[rustfmt::skip]
 const INTERACTIVE_CRITICAL: &[&str] = &[
+    "launchd_sim", "xpcproxy", "xpcproxy_sim", "mldr", "simhost",
     "backboardd", "SpringBoard", "InputUI", "kbd", "iosurfaced", "metalhostd",
     "indigohid", "openurl", "CoreSimulatorBridge", "assetsd", "diagnosticd", "MTLCompilerService", "PosterBoard", "runningboardd",
     "testmanagerd", "ideagent", "automationmode-writer", "xctest",
@@ -661,7 +663,7 @@ impl World for Live {
                 let Some(dpid) = n(ns[ns.len() - 1]) else { continue };
                 let Ok(cmd) = std::fs::read(format!("/proc/{p}/cmdline")) else { continue };
                 let exe = cmdline_exe(&cmd);
-                let transient = exe.is_empty() || exe.ends_with("/xpcproxy") || exe.ends_with("/mldr");
+                let transient = exe.is_empty() || exe.ends_with("/xpcproxy") || exe.ends_with("/xpcproxy_sim") || exe.ends_with("/mldr");
                 if let Some(pid) = pid_i32 {
                     if !transient {
                         self.proc_id_cache.insert(pid, (t0 as u64, comm.to_string(), dpid, exe.clone()));
@@ -1096,7 +1098,8 @@ fn is_spawn_staged_app(exe: &str) -> bool {
 
 /// True when `exe` is a secondary non-interactive daemon safe to run at SCHED_OTHER nice +N while a foreground app runs.
 pub fn is_soft_background_cpu(exe: &str) -> bool {
-    !exe.contains(".app/")
+    !exe.is_empty()
+        && !exe.contains(".app/")
         && !exe.contains(".appex/")
         && !is_spawn_staged_app(exe)
         && !is_background_cpu(exe)
@@ -2476,6 +2479,12 @@ mod tests {
     #[test]
     fn xctest_daemons_stay_at_nice_zero_during_ui_test_sessions() {
         for exe in [
+            "",
+            "/usr/sbin/launchd_sim",
+            "/usr/libexec/xpcproxy",
+            "/usr/libexec/xpcproxy_sim",
+            "/usr/libexec/mldr",
+            "/opt/x86sim/bin/simhost",
             "/usr/libexec/testmanagerd",
             "/Volumes/SystemRoot/mnt/x86sim/data/app/host/ideagent/arm64/ideagent",
             "/usr/libexec/automationmode-writer",
@@ -2483,7 +2492,7 @@ mod tests {
         ] {
             assert!(
                 !is_soft_background_cpu(exe),
-                "XCTest handshake daemon {exe} must not be classified as soft-background CPU (darwinkit#110)"
+                "Critical simulator/XCTest process {exe} must not be classified as soft-background CPU (darwinkit#110, darwinkit#115)"
             );
         }
         assert!(is_soft_background_cpu("/usr/libexec/some_other_daemon"));
@@ -2517,6 +2526,9 @@ mod tests {
         let mut w = NiceWorld {
             now: 10.0,
             procs: vec![
+                (1, Proc { lpid: 5001, exe: "/Volumes/SystemRoot/sbin/launchd_sim".into(), start: 0.0, cpu: 2.0 }),
+                (2, Proc { lpid: 5002, exe: "/usr/libexec/xpcproxy_sim".into(), start: 1.0, cpu: 0.1 }),
+                (3, Proc { lpid: 5003, exe: "/opt/x86sim/simhost".into(), start: 0.0, cpu: 0.2 }),
                 (100, Proc { lpid: 5100, exe: "/data/Containers/Bundle/Application/X/iosAppUITests-Runner.app/iosAppUITests-Runner".into(), start: 5.0, cpu: 1.0 }),
                 (101, Proc { lpid: 5101, exe: "/usr/libexec/testmanagerd".into(), start: 1.0, cpu: 0.5 }),
                 (102, Proc { lpid: 5102, exe: "/Volumes/SystemRoot/opt/ideagent".into(), start: 4.0, cpu: 0.2 }),
@@ -2529,7 +2541,7 @@ mod tests {
         assert_eq!(
             w.niced,
             vec![(5104, 10)],
-            "only unrelated soft-background daemons should be deprioritized; testmanagerd/ideagent/automationmode-writer must remain nice 0"
+            "only unrelated soft-background daemons should be deprioritized; launchd_sim/xpcproxy_sim/simhost/testmanagerd/ideagent/automationmode-writer must remain nice 0"
         );
     }
 }

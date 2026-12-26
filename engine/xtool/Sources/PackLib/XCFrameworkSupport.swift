@@ -1344,7 +1344,16 @@ public enum BinaryTargetResolver {
         #endif
         try await Subprocess.run(
             .name(curlBin),
-            arguments: ["-fsSL", "--retry", "2", "-o", destination.nativeFileSystemPath, rawURL],
+            arguments: [
+                "-fsSL",
+                "--connect-timeout", "30",
+                "--speed-limit", "1024",
+                "--speed-time", "60",
+                "--retry", "2",
+                "--retry-delay", "2",
+                "-o", destination.nativeFileSystemPath,
+                rawURL,
+            ],
             environment: HostToolEnvironment.child(),
             output: .currentStandardOutput,
             error: .currentStandardError

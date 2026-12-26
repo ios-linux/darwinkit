@@ -48,11 +48,11 @@ function Download-FileFast {
     param([string]$Uri, [string]$OutFile)
     $curl = Get-Command 'curl.exe' -ErrorAction SilentlyContinue
     if ($curl) {
-        & $curl.Source -fsSL --retry 3 -o $OutFile $Uri
+        & $curl.Source -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 --retry 3 --retry-delay 2 -o $OutFile $Uri
         if ($LASTEXITCODE -eq 0 -and (Test-Path $OutFile)) { return }
     }
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -UseBasicParsing -Uri $Uri -OutFile $OutFile
+    Invoke-WebRequest -UseBasicParsing -TimeoutSec 300 -Uri $Uri -OutFile $OutFile
 }
 
 function Verify-Sha256 {

@@ -32,7 +32,9 @@ pub fn scheme(d: &Path, flag: &str, path: &Path) -> Result<String> {
     if let Some(s) = std::env::var("XCODE_SCHEME").ok().filter(|s| !s.is_empty()) {
         return Ok(s);
     }
-    let o = tool("xcodebuild").arg(flag).arg(path).args(["-list", "-json"]).current_dir(d).stdin(std::process::Stdio::null()).output()?;
+    let mut cmd = tool("xcodebuild");
+    cmd.arg(flag).arg(path).args(["-list", "-json"]).current_dir(d).stdin(std::process::Stdio::null());
+    let o = crate::cancel::output(&mut cmd)?;
     let l: List = serde_json::from_slice(&o.stdout).with_context(|| format!("xcodebuild -list: {}", String::from_utf8_lossy(&o.stderr).trim()))?;
     let schemes: Vec<&str> = l.project.schemes.iter().chain(&l.workspace.schemes).filter_map(|s| s.as_str()).collect();
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
