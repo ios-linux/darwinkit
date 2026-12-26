@@ -300,7 +300,8 @@ struct SignalGuard;
 #[cfg(unix)]
 impl SignalGuard {
     fn install() -> Self {
-        let mut st = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = SIGNAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let st = &mut *guard;
         if st.depth == 0 {
             SIGNAL_CAUGHT.store(0, Ordering::Relaxed);
             unsafe {

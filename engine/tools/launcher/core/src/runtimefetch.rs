@@ -111,7 +111,7 @@ where
     let mut attempt = 0usize;
     let mut no_progress = 0usize;
     let mut consecutive_http_err = 0usize;
-    let mut last_err: Option<String> = None;
+    let mut last_err: String;
     loop {
         attempt += 1;
         let cur = have();
@@ -130,7 +130,7 @@ where
                     return Ok(());
                 }
                 consecutive_http_err = 0;
-                last_err = Some(format!("size mismatch after curl exited 0 ({got}/{size} bytes)"));
+                last_err = format!("size mismatch after curl exited 0 ({got}/{size} bytes)");
             }
             Ok((_, Some(sig))) if sig == libc::SIGINT || sig == libc::SIGTERM => {
                 bail!("runtime-fetch: download interrupted by signal {sig} ({}/{size} bytes)", have());
@@ -161,11 +161,11 @@ where
                     (None, Some(s)) => format!("signal {s}"),
                     (None, None) => "unknown exit status".to_string(),
                 };
-                last_err = Some(format!("curl failed with {detail} ({got}/{size} bytes)"));
+                last_err = format!("curl failed with {detail} ({got}/{size} bytes)");
             }
             Err(e) => {
                 consecutive_http_err = 0;
-                last_err = Some(format!("{e:#}"));
+                last_err = format!("{e:#}");
             }
         }
         let after = have();
@@ -179,15 +179,13 @@ where
         }
         let delay_s = if no_progress == 0 { 1 } else { 1u64 << no_progress.min(3) };
         eprintln!(
-            "runtime-fetch: download attempt {attempt} failed ({}); retrying with resume in {delay_s}s...",
-            last_err.as_deref().unwrap_or("unknown error")
+            "runtime-fetch: download attempt {attempt} failed ({last_err}); retrying with resume in {delay_s}s..."
         );
         sleep_fn(std::time::Duration::from_secs(delay_s));
     }
     bail!(
-        "runtime-fetch: download failed after {attempt} attempt(s) ({}/{size} bytes): {}",
-        have(),
-        last_err.unwrap_or_else(|| "size mismatch".into())
+        "runtime-fetch: download failed after {attempt} attempt(s) ({}/{size} bytes): {last_err}",
+        have()
     )
 }
 
