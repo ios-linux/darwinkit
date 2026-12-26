@@ -91,11 +91,13 @@ const PASSKIT_ENTITLEMENTS: &[&str] = &[
     "com.apple.developer.pass-type-identifiers",
     "com.apple.developer.financekit",
 ];
-/// interactive foreground/compositor/typing daemons that must stay at SCHED_OTHER nice 0 alongside darlingserver & mtlvk
+/// interactive foreground/compositor/typing/XCTest daemons that must stay at SCHED_OTHER nice 0 alongside darlingserver & mtlvk
+/// (including `testmanagerd`, `ideagent`, `automationmode-writer`, and `xctest` so XCUITest handshake is never starved, darwinkit#110)
 #[rustfmt::skip]
 const INTERACTIVE_CRITICAL: &[&str] = &[
     "backboardd", "SpringBoard", "InputUI", "kbd", "iosurfaced", "metalhostd",
     "indigohid", "openurl", "CoreSimulatorBridge", "assetsd", "diagnosticd", "MTLCompilerService", "PosterBoard", "runningboardd",
+    "testmanagerd", "ideagent", "automationmode-writer", "xctest",
 ];
 /// system apps and UI angels: never reclaimed, never "the app in front" (Platforms 1/2, RAM 14: visionOS shell apps,
 /// watch / TV home, the iPad widget renderer)
@@ -2469,5 +2471,65 @@ mod tests {
         w.now = 160.0;
         let killed = j.sweep(&mut w, false, false);
         assert_eq!(killed, vec![3032], "only genuinely idle unchanged daemon 3032 should be killed: {killed:?}");
+    }
+
+    #[test]
+    fn xctest_daemons_stay_at_nice_zero_during_ui_test_sessions() {
+        for exe in [
+            "/usr/libexec/testmanagerd",
+            "/Volumes/SystemRoot/mnt/x86sim/data/app/host/ideagent/arm64/ideagent",
+            "/usr/libexec/automationmode-writer",
+            "/Developer/usr/bin/xctest",
+        ] {
+            assert!(
+                !is_soft_background_cpu(exe),
+                "XCTest handshake daemon {exe} must not be classified as soft-background CPU (darwinkit#110)"
+            );
+        }
+        assert!(is_soft_background_cpu("/usr/libexec/some_other_daemon"));
+
+        struct NiceWorld {
+            now: f64,
+            procs: Procs,
+            niced: Vec<(i64, i32)>,
+        }
+        impl World for NiceWorld {
+            fn now(&mut self) -> f64 { self.now }
+            fn procs(&mut self) -> Procs { self.procs.clone() }
+            fn marks(&mut self, _: bool) -> Marks { Marks::new() }
+            fn ask_front(&mut self, _: &[i64]) {}
+            fn front_state(&mut self) -> Option<Front> { None }
+            fn wait_front(&mut self, _: &[i64], _: &[(i64, String)]) -> Option<Front> { None }
+            fn start_of(&mut self, _: i64) -> f64 { 0.0 }
+            fn kill(&mut self, _: i64) -> bool { true }
+            fn deprioritize_nice(&mut self, lpid: i64, nice: i32) {
+                self.niced.push((lpid, nice));
+            }
+        }
+
+        let cfg = Config {
+            knobs: KNOBS.into_iter().collect(),
+            daemons: true,
+            soft_nice: 10,
+            ..Default::default()
+        };
+        let mut j = Jetsam::new(cfg, 0.0);
+        let mut w = NiceWorld {
+            now: 10.0,
+            procs: vec![
+                (100, Proc { lpid: 5100, exe: "/data/Containers/Bundle/Application/X/iosAppUITests-Runner.app/iosAppUITests-Runner".into(), start: 5.0, cpu: 1.0 }),
+                (101, Proc { lpid: 5101, exe: "/usr/libexec/testmanagerd".into(), start: 1.0, cpu: 0.5 }),
+                (102, Proc { lpid: 5102, exe: "/Volumes/SystemRoot/opt/ideagent".into(), start: 4.0, cpu: 0.2 }),
+                (103, Proc { lpid: 5103, exe: "/usr/libexec/automationmode-writer".into(), start: 2.0, cpu: 0.1 }),
+                (104, Proc { lpid: 5104, exe: "/usr/libexec/unrelatedd".into(), start: 1.0, cpu: 0.1 }),
+            ],
+            niced: vec![],
+        };
+        let _ = j.sweep(&mut w, false, false);
+        assert_eq!(
+            w.niced,
+            vec![(5104, 10)],
+            "only unrelated soft-background daemons should be deprioritized; testmanagerd/ideagent/automationmode-writer must remain nice 0"
+        );
     }
 }

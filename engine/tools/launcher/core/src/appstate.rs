@@ -431,6 +431,12 @@ pub fn last_exit_in(log: &str, bundle: &str) -> Option<Exit> {
     exit_lines(log, bundle).next_back().map(exit_of)
 }
 
+/// The last "exited due to ..." line in launchd's log matching both `bundle` and exact Darwin `pid`
+/// (avoids picking up a stale exit from an earlier run or a pre-launch `terminate`, darwinkit#111).
+pub fn last_exit_for_pid(log: &str, bundle: &str, pid: u32) -> Option<Exit> {
+    exit_lines(log, bundle).rev().find(|l| line_pid(l) == Some(pid)).map(exit_of)
+}
+
 fn exit_of(l: &str) -> Exit {
     let when = l.split(" (").next().unwrap_or("").trim().to_string();
     let how = l.split_once("exited due to ").or_else(|| l.split_once("exited with ")).map(|(_, r)| r.split(", ran for").next().unwrap_or(r).trim().to_string()).unwrap_or_default();
@@ -751,5 +757,17 @@ mod tests {
         assert_eq!(all["com.apple.SysApp"]["CFBundleExecutable"].as_str(), Some("SysApp"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn last_exit_for_pid_matches_exact_pid_and_ignores_stale_exits() {
+        let log = "\
+2026-12-26 11:30:00 (user/0/UIKitApplication:me.parlor.ios.uitests.xctrunner[abc] [1200]) <Notice>: exited due to exit(3), ran for 120ms\n\
+2026-12-26 11:37:20 (user/0/UIKitApplication:me.parlor.ios.uitests.xctrunner[def] [2398]) <Notice>: exited due to SIGKILL | sent by runningboardd[42], ran for 64000ms\n";
+        let e2398 = last_exit_for_pid(log, "me.parlor.ios.uitests.xctrunner", 2398).unwrap();
+        assert_eq!(e2398.how, "SIGKILL | sent by runningboardd[42]");
+        let e1200 = last_exit_for_pid(log, "me.parlor.ios.uitests.xctrunner", 1200).unwrap();
+        assert_eq!(e1200.how, "exit(3)");
+        assert!(last_exit_for_pid(log, "me.parlor.ios.uitests.xctrunner", 9999).is_none());
     }
 }
