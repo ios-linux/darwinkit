@@ -6,7 +6,7 @@ Idempotently patches:
   2. PathKit/Sources/PathKit.swift (WinSDK import, Windows drive-letter isAbsolute, pure-Swift glob/match)
   3. XcodeProj/Sources/XcodeProj/Extensions/Path+Extras.swift (delegate Windows glob to PathKit)
   4. swift-combine-schedulers / OpenCombine lock shims for Windows
-  5. Symbolic Links directories across checkouts (e.g. swift-issue-reporting, swift-docc-plugin)
+  5. Git symlinks / symlink text stubs across checkouts (e.g. swift-issue-reporting, swift-docc-plugin, swift-openapi-generator)
 
 Run after `swift package resolve` with `--scratch-path <dir>`.
 """
@@ -275,20 +275,25 @@ def _is_contained_in(target: Path, root: Path) -> bool:
         return False
 
 
-def _materialize_symlink_entry(entry: Path, repo_resolved: Path) -> bool:
+def _materialize_symlink_entry(
+    entry: Path,
+    repo_resolved: Path,
+    allow_text_stub: bool,
+    only_kind: str | None = None,
+) -> bool:
     raw = None
     is_real_link = os.path.islink(entry)
     if is_real_link:
         raw = os.readlink(entry).strip()
-    else:
+    elif allow_text_stub:
         try:
             lst = os.lstat(entry)
         except OSError:
             return False
         if stat.S_ISREG(lst.st_mode) and 0 < lst.st_size < 512:
             txt = entry.read_text(encoding="utf-8", errors="ignore").strip()
-            # Git text symlink stubs inside `Symbolic Links/` are single-line relative paths
-            # (typically `../...` or `dir/...`), never source code or bare filenames.
+            # Git text symlink stubs inside `Symbolic Links/` or `Plugins/` are single-line
+            # relative paths (typically `../...` or `dir/...`), never source code or bare names.
             if (
                 txt
                 and not txt.startswith(("/", "\\"))
@@ -305,6 +310,8 @@ def _materialize_symlink_entry(entry: Path, repo_resolved: Path) -> bool:
     if target == parent_resolved / entry.name or target == parent_resolved:
         return False
     if target.is_dir():
+        if only_kind == "file":
+            return False
         try:
             os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
         except OSError:
@@ -317,6 +324,8 @@ def _materialize_symlink_entry(entry: Path, repo_resolved: Path) -> bool:
         print(f"[patch-windows-checkouts] Materialized dir symlink {entry} -> {target}")
         return True
     if target.is_file():
+        if only_kind == "dir":
+            return False
         try:
             os.chmod(entry, stat.S_IWRITE | stat.S_IREAD)
         except OSError:
@@ -329,23 +338,50 @@ def _materialize_symlink_entry(entry: Path, repo_resolved: Path) -> bool:
 
 
 def patch_checkout_symlinks(checkouts: Path) -> None:
-    """Materialize git `Symbolic Links` entries across checkouts (e.g. swift-issue-reporting, swift-docc-plugin).
+    """Materialize git symlinks and symlink text stubs across all SwiftPM checkouts on Windows.
 
-    On Windows, git either checks out directory symlinks as plain text stubs (without Developer Mode)
-    OR as file-typed NTFS symlinks pointing to a directory (causing WinError 5 on os.stat / SwiftPM).
-    Materializing targets strictly contained within each checkout repo works on every Windows 10/11 PC.
+    Covers packages using `Symbolic Links/` (e.g. swift-issue-reporting, swift-docc-plugin) as well
+    as packages placing symlinks directly under `Plugins/*/` or elsewhere in the checkout (e.g.
+    swift-openapi-generator's `Plugins/OpenAPIGenerator/PluginsShared`). On Windows, git checks out
+    directory symlinks either as plain text stubs or as file-typed NTFS symlinks; materializing
+    targets strictly contained inside each checkout repo works reliably on every Windows 10/11 PC.
     """
     for repo in sorted(checkouts.iterdir()):
         if not repo.is_dir():
             continue
         repo_resolved = repo.resolve()
         for _ in range(4):
+            candidates: list[tuple[Path, bool]] = []
+            for dirpath, dirnames, filenames in os.walk(repo, topdown=True, followlinks=False):
+                dirnames[:] = [d for d in sorted(dirnames) if d != ".git"]
+                cur_dir = Path(dirpath)
+                rel_parts = cur_dir.relative_to(repo).parts
+                in_sym_links = "Symbolic Links" in rel_parts
+                in_plugins = "Plugins" in rel_parts
+
+                kept_dirs = []
+                for d in dirnames:
+                    entry = cur_dir / d
+                    if os.path.islink(entry):
+                        candidates.append((entry, False))
+                        continue
+                    kept_dirs.append(d)
+                dirnames[:] = kept_dirs
+
+                for f in sorted(filenames):
+                    entry = cur_dir / f
+                    allow_stub = in_sym_links or (in_plugins and entry.suffix == "")
+                    if os.path.islink(entry) or allow_stub:
+                        candidates.append((entry, allow_stub))
+
             made_progress = False
-            for sym_dir in sorted(repo.rglob("Symbolic Links")):
-                if not sym_dir.is_dir():
-                    continue
-                for entry in sorted(list(sym_dir.rglob("*"))):
-                    if _materialize_symlink_entry(entry, repo_resolved):
+            # Materialize file symlinks before dir symlinks so relative file symlinks inside
+            # target directories resolve at their original path before copytree runs.
+            for kind in ("file", "dir"):
+                for entry, allow_stub in candidates:
+                    if not os.path.lexists(entry):
+                        continue
+                    if _materialize_symlink_entry(entry, repo_resolved, allow_stub, only_kind=kind):
                         made_progress = True
             if not made_progress:
                 break
