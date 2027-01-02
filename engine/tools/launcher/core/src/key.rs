@@ -8,15 +8,29 @@ use std::path::{Path, PathBuf};
 /// Fallback only: kCodegenVersion when neither the installed libarm64jit.so nor jitcache.cpp can be read. Everything
 /// asks `codegen()`, which reads the value from the translator itself, so a launcher built against an older value can't
 /// disagree with the builder (it once showed 0x16 parts as stale while the builder and the image were 0x17).
-pub const CODEGEN_VERSION: u64 = 0x1d;
+pub const CODEGEN_VERSION: u64 = 0x61;
 /// fuse_svc (bit 16), inline objc (bit 17), and Apple timebase (bit 18) are all default ON in
 /// linux/arm64jit/jitcache.cpp (`g_build = kCodegenVersion | on(FUSE_SVC, true)<<16 |
 /// on(INLINE_OBJC, true)<<17 | timebase_apple()<<18 ...`); strict exclusive monitor (bit 19)
 /// and inline memory address check (bit 20, X86SIM_A64_MEMCHECK=1) are default off.
 pub const FLAGS: u64 = 0x7 << 16;
-/// FLAGS plus the code-shaping flags set in the environment (inherited by the builder): honors
-/// `X86SIM_A64_FUSE_SVC=0`, `X86SIM_A64_INLINE_OBJC=0`, and `X86SIM_A64_MEMCHECK=1` so the
-/// assembled `<uuid>-<build>.aot` image name always matches `libarm64jit.so`'s `g_build`.
+/// Bit masks mirrored byte-for-byte with `engine/linux/arm64jit/build_id.h` (strictly disjoint across 0..63).
+pub const MASK_CODEGEN: u64 = 0x0000_FFFF;
+pub const BIT_FUSE_SVC: u64 = 1 << 16;
+pub const BIT_INLINE_OBJC: u64 = 1 << 17;
+pub const BIT_TIMEBASE_APPLE: u64 = 1 << 18;
+pub const BIT_STRICT_MONITOR: u64 = 1 << 19;
+pub const BIT_MEMCHECK: u64 = 1 << 20;
+pub const MASK_DEVICE_CONF: u64 = 0x7F << 21; // bits 21..=27 (7 bits)
+pub const BIT_TBI_ADAPTIVE: u64 = 1 << 28;
+pub const BIT_SWIFT_ARC: u64 = 1 << 29;
+pub const BIT_INLINE_MEM_OFF: u64 = 1 << 30;
+pub const BIT_INLINE_ARC_OFF: u64 = 1 << 31;
+pub const MASK_HIGH_HASH: u64 = 0xFFFF_FFFF_0000_0000;
+
+/// FLAGS plus the code-shaping flags set in the environment (inherited by the builder): mirrors
+/// `engine/linux/arm64jit/build_id.h` identically with bitwise OR across disjoint bits so the
+/// assembled `<uuid>-<build>.aot` image name always matches `libarm64jit.so` and `a64-aot-elf`.
 pub fn flags() -> u64 {
     let env_on = |k: &str, dflt: bool| {
         std::env::var(k)
@@ -24,11 +38,39 @@ pub fn flags() -> u64 {
             .map(|v| v.trim() == "1")
             .unwrap_or(dflt)
     };
-    let fuse_svc = env_on("X86SIM_A64_FUSE_SVC", true) as u64;
-    let inline_objc = env_on("X86SIM_A64_INLINE_OBJC", true) as u64;
-    let timebase = 1u64;
-    let memcheck = env_on("X86SIM_A64_MEMCHECK", false) as u64;
-    (fuse_svc << 16) | (inline_objc << 17) | (timebase << 18) | (memcheck << 20)
+    let timebase_apple = std::env::var("X86SIM_A64_TIMEBASE")
+        .ok()
+        .map(|v| v.trim() != "ns")
+        .unwrap_or(true);
+    let mut f = 0u64;
+    if env_on("X86SIM_A64_FUSE_SVC", true) {
+        f |= BIT_FUSE_SVC;
+    }
+    if env_on("X86SIM_A64_INLINE_OBJC", true) {
+        f |= BIT_INLINE_OBJC;
+    }
+    if timebase_apple {
+        f |= BIT_TIMEBASE_APPLE;
+    }
+    if env_on("X86SIM_A64_STRICT_MONITOR", false) {
+        f |= BIT_STRICT_MONITOR;
+    }
+    if env_on("X86SIM_A64_MEMCHECK", false) {
+        f |= BIT_MEMCHECK;
+    }
+    if env_on("X86SIM_A64_TBI_ADAPTIVE", false) {
+        f |= BIT_TBI_ADAPTIVE;
+    }
+    if env_on("X86SIM_A64_SWIFT_ARC", false) {
+        f |= BIT_SWIFT_ARC;
+    }
+    if !env_on("X86SIM_A64_INLINE_MEM", true) {
+        f |= BIT_INLINE_MEM_OFF;
+    }
+    if !env_on("X86SIM_A64_INLINE_ARC", true) {
+        f |= BIT_INLINE_ARC_OFF;
+    }
+    f
 }
 
 /// What the cache keys hold (jitcache.cpp `x86sim_a64_key_scheme`): 1 codegen, code-shaping flags and placement table;
@@ -515,5 +557,37 @@ mod tests {
             h = (h ^ c as u32).wrapping_mul(16_777_619);
         }
         assert_eq!(host_feature_hash(), h);
+    }
+
+    #[test]
+    fn codegen_0x61_invalidates_older_0x60_images_and_bits_are_disjoint() {
+        assert_eq!(CODEGEN_VERSION, 0x61);
+        assert!(behind_of(Some(0x60), Some(CODEGEN_VERSION)).is_some_and(|m| m.contains("0x60") && m.contains("0x61")));
+        assert_eq!(behind_of(Some(0x61), Some(CODEGEN_VERSION)), None);
+        let old_img = image_name("00112233445566778899aabbccddeeff", 0x60 | FLAGS);
+        let new_img = image_name("00112233445566778899aabbccddeeff", 0x61 | FLAGS);
+        assert_ne!(old_img, new_img);
+
+        // H3: verify EVERY build_id field across all 64 bits is strictly disjoint with zero collision!
+        let masks = [
+            MASK_CODEGEN,
+            BIT_FUSE_SVC,
+            BIT_INLINE_OBJC,
+            BIT_TIMEBASE_APPLE,
+            BIT_STRICT_MONITOR,
+            BIT_MEMCHECK,
+            MASK_DEVICE_CONF,
+            BIT_TBI_ADAPTIVE,
+            BIT_SWIFT_ARC,
+            BIT_INLINE_MEM_OFF,
+            BIT_INLINE_ARC_OFF,
+            MASK_HIGH_HASH,
+        ];
+        let mut union = 0u64;
+        for m in masks {
+            assert_eq!(union & m, 0, "build_id bit mask overlap detected for {m:#018x}");
+            union |= m;
+        }
+        assert_eq!(union, u64::MAX);
     }
 }

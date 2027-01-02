@@ -18,6 +18,7 @@ pub const RUNTIME_ONLY: &[&str] = &[
     "JITCACHE_AUTOSAVE", "AOT_AUTOSAVE", "TRACE", "DEBUG", "MEMLOG", "RSS", "FAULTLOG", "MADVLOG", "UNMAPLOG", "CHECKLOG", "ICLOG",
     "MSG_STATS", "SVC_TIME", "THUNK_HIST", "GUEST_CORE", "SLIM_PARK", "VMANAME", "FILETRIM", "FILETRIM_LOG", "GHEAP_SCAVENGE",
     "GHEAP_RELEASE", "ABORT_MSG", "ABORT_STRINGS", "ABORT_TSD", "COUNT", "DYLD_API_NATIVE", "DYLD_API_STATS", "DUMP_ARC_PROLOGUE",
+    "TBISTATS", "AOT_HOT_ONLY", "ASTC_SIMD", "SWIFT_TYPE_DEBUG", "SWIFT_TYPE_NATIVE", "SWIFT_TYPE_FILTER", "SWIFT_TYPE_INDEX", "SWIFT_ARC_STATS",
 ];
 /// Set by the boot or the translator itself: never from the file
 const RESERVED: &[&str] = &["EXE", "LOG", "DEVICE_CONF", "PENV_FILE"];
@@ -200,5 +201,15 @@ mod tests {
         clear(&d).unwrap();
         assert!(!path(&d).exists());
         std::fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
+    fn wave_r_knobs_classify_runtime_vs_code_shaping() {
+        assert!(!code_shaping("TBISTATS"));
+        assert!(!code_shaping("AOT_HOT_ONLY"));
+        assert!(!code_shaping("ASTC_SIMD"));
+        assert!(!code_shaping("SWIFT_TYPE_DEBUG"));
+        assert!(code_shaping("SWIFT_ARC"));
+        assert!(code_shaping("TBI_ADAPTIVE"));
     }
 }

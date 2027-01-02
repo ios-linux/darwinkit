@@ -106,6 +106,12 @@ fn parse_archive_cpu(data: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// Public parser entrypoint for fuzzing `lipo`'s Fat32/Fat64, thin Mach-O, and BSD static archive readers.
+pub fn parse_macho_or_archive_for_fuzz(data: &[u8]) {
+    let _ = parse_archive_cpu(data);
+    let _ = parse_slices_from_bytes(data.to_vec(), Path::new("fuzz_input"));
+}
+
 fn parse_slices_from_bytes(data: Vec<u8>, path: &Path) -> Result<(bool, Vec<MachoSlice>)> {
     if data.len() < 32 {
         bail!("{}: file too small for Mach-O header", path.display());

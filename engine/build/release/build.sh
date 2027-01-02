@@ -57,8 +57,11 @@ arm64jit)
 	[ -f "$B/build.ninja" ] || cmake -S "$X/linux/arm64jit" -B "$B" -G Ninja -DCMAKE_BUILD_TYPE=Release \
 		-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
 		${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache} > "$OUT/arm64jit-cmake.log" 2>&1
-	ninja -C "$B" -j"$JOBS" arm64jit a64hugecopy > "$OUT/arm64jit.log" 2>&1 || { grep -E 'FAILED|error:' "$OUT/arm64jit.log" | head; exit 1; }
-	mkdir -p "$L" && cp "$B/libarm64jit.so" "$B/a64hugecopy" "$L/"
+	JIT_TARGETS="arm64jit a64hugecopy a64-aot-elf"
+	if [ "$(uname -m)" = "x86_64" ]; then JIT_TARGETS="$JIT_TARGETS astcenc_avx2"; fi
+	ninja -C "$B" -j"$JOBS" $JIT_TARGETS > "$OUT/arm64jit.log" 2>&1 || { grep -E 'FAILED|error:' "$OUT/arm64jit.log" | head; exit 1; }
+	mkdir -p "$L" && cp "$B/libarm64jit.so" "$B/a64hugecopy" "$B/a64-aot-elf" "$L/"
+	if [ -f "$B/libastcenc_avx2.so" ]; then cp "$B/libastcenc_avx2.so" "$L/"; fi
 	;;
 arm64host)
 	step "arm64host"

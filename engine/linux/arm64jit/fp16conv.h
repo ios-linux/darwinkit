@@ -6,8 +6,21 @@
 #pragma once
 #include <cstdint>
 #include <cstring>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 namespace fp16conv {
+
+inline int clz32(uint32_t m) {
+#if defined(_MSC_VER)
+    unsigned long idx = 0;
+    _BitScanReverse(&idx, m);
+    return 31 - static_cast<int>(idx);
+#else
+    return __builtin_clz(m);
+#endif
+}
 
 // half -> float: exact
 inline float h2f(uint16_t h) {
@@ -16,7 +29,7 @@ inline float h2f(uint16_t h) {
     if (e == 0x1f) u = s | 0x7f800000u | (m << 13) | (m ? 0x400000u : 0);  // infinity; NaN: payload kept, made quiet
     else if (e) u = s | ((e + 112) << 23) | (m << 13);
     else if (m) {  // subnormal: m * 2^-24, normalised
-        const int k = __builtin_clz(m) - 21;
+        const int k = clz32(m) - 21;
         u = s | ((uint32_t)(113 - k) << 23) | (((m << k) & 0x3ff) << 13);
     } else u = s;
     float f;
