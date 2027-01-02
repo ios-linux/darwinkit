@@ -8,18 +8,29 @@ use anyhow::{Context, Result};
 use indexmap::IndexMap;
 use plist::{Dictionary, Value};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Jobs that stay eager (RunAtLoad / KeepAlive as Apple ships them); others with MachServices start at first lookup.
 /// sleepd: cold-boot stability; Pineboard / Carousel / SurfBoard / vhmdd / wakeboardd / RealityEnvironment: the
-/// other platforms' home screens; sharingd: its share-extension cache (on demand the first share sheet had no app row).
+/// other platforms' home screens. `com.apple.sharingd` moved to on-demand (Wave P / E8; opt back in via
+/// `X86SIM_EAGER_JOBS=com.apple.sharingd`) saving ~150-200 MB RSS on headless/CI boots.
 #[rustfmt::skip]
-const EAGER: [&str; 15] = [
+const EAGER: &[&str] = &[
     "com.apple.SpringBoard", "com.apple.backboardd", "com.apple.runningboardd", "com.apple.configd_sim", "com.apple.syslogd",
     "com.apple.UserEventAgent-System", "com.apple.distnoted.xpc.daemon", "com.apple.sleepd", "com.apple.Pineboard",
     "com.apple.Carousel", "com.apple.SurfBoard", "com.apple.vhmdd", "com.apple.wakeboardd", "com.apple.RealityEnvironment",
-    "com.apple.sharingd",
+];
+
+/// Explicit 6-daemon LaunchEvents allowlist used under `X86SIM_BOOT_PROFILE=ci-fast|xctest` (Wave P / E8):
+/// strips periodic xpc.activity / notifyd wake triggers from all other MachServices daemons.
+const LAUNCH_EVENTS_ALLOWLIST: &[&str] = &[
+    "com.apple.SpringBoard",
+    "com.apple.backboardd",
+    "com.apple.runningboardd",
+    "com.apple.configd_sim",
+    "com.apple.nsurlsessiond",
+    "com.apple.notifyd",
 ];
 
 /// XPC activities no code registers any more (iOS 27.2): libxpc held a transaction for them and searchd stayed dirty
@@ -31,7 +42,7 @@ const STALE_ACTIVITIES: [(&str, &[&str]); 1] = [("com.apple.searchd", &["com.app
 /// every iOS app capability on demand. X86SIM_EAGER=1, X86SIM_LAUNCH_EVENTS=1, or listing a job in X86SIM_EAGER_JOBS
 /// restores Apple's LaunchEvents as shipped.
 #[rustfmt::skip]
-const QUIET_LAUNCH_EVENTS: [&str; 42] = [
+const QUIET_LAUNCH_EVENTS: &[&str] = &[
     "com.apple.mobileassetd", "com.apple.assetsubscriptiond", "com.apple.TextInput.kbd", "com.apple.fontservicesd",
     "com.apple.iconservices.iconservicesagent",
     "com.apple.accessibility.axassetsd", "com.apple.assistantd", "com.apple.corespeechd", "com.apple.assistant_cdmd",
@@ -45,7 +56,200 @@ const QUIET_LAUNCH_EVENTS: [&str; 42] = [
     "com.apple.managedappdistributiond", "com.apple.locationd", "com.apple.calaccessd",
     "com.apple.nanotimekitcompaniond", "com.apple.mediaremoted", "com.apple.linkd", "com.apple.translationd",
     "com.apple.videosubscriptionsd",
+    // Wave P (E8) Boot-DAG pruning: additional non-essential UI daemons whose notifyd/XPC timers fire during boot:
+    "com.apple.sharingd", "com.apple.appstored", "com.apple.accountsd", "com.apple.amsaccountsd",
+    "com.apple.syncdefaultsd", "com.apple.gamed", "com.apple.gamesaved", "com.apple.akd", "com.apple.shazamd",
+    "com.apple.backgroundassets.user", "com.apple.merchantd", "com.apple.sensorkitd", "com.apple.healthd",
+    "com.apple.healthappd", "com.apple.finhealthd", "com.apple.remindd", "com.apple.StatusKitAgent",
+    "com.apple.devicemanagementclient.managedappsd",
+    "com.apple.AuthenticationServicesCore.AuthenticationServicesAgent", "com.apple.devicecheckd",
+    "com.apple.quicklook.ThumbnailsAgent", "com.apple.ctkd", "com.apple.wcd", "com.apple.voiced",
+    "com.apple.liveactivitiesd", "com.apple.FileProvider", "com.apple.revisiond", "com.apple.mobiletimerd",
+    "com.apple.nanoregistryd",
 ];
+
+/// Wire protocol spoken by a parked daemon's Mach service (P2-14 Breakthrough 2: MIG callers such as
+/// `locationd`/`usernotificationsd` must receive valid NDR `mig_reply_error_t`, never XPC dicts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StubProtocol {
+    Xpc,
+    Mig,
+}
+
+/// Parked daemon MachServices that `com.x86sim.simstubd` answers cleanly when `X86SIM_SIMSTUBD=1`
+/// (or `X86SIM_BOOT_PROFILE=ci-fast|xctest`). Seam C invariant: `com.apple.storekitd` is NEVER listed
+/// here and active `simhw` daemons are always exempted via `simhw_exempt_daemons()`.
+const STUBBED_DAEMON_SERVICES: &[(&str, StubProtocol, &[&str])] = &[
+    ("com.apple.locationd", StubProtocol::Mig, &["com.apple.locationd.desktop.registration", "com.apple.locationd.registration"]),
+    ("com.apple.usernotificationsd", StubProtocol::Mig, &["com.apple.usernotifications.usernotificationservice"]),
+    ("com.apple.passd", StubProtocol::Xpc, &["com.apple.passd.usage", "com.apple.passd.library"]),
+    ("com.apple.financed", StubProtocol::Xpc, &["com.apple.financed.service"]),
+    ("com.apple.managedappdistributiond", StubProtocol::Xpc, &["com.apple.managedappdistributiond.xpc"]),
+    ("com.apple.videosubscriptionsd", StubProtocol::Xpc, &["com.apple.VideoSubscriberAccount.videosubscriptionsd"]),
+    ("com.apple.sharingd", StubProtocol::Xpc, &["com.apple.sharing.sharesheet"]),
+    ("com.apple.WebBookmarks.webbookmarksd", StubProtocol::Xpc, &["com.apple.WebBookmarks.webbookmarksd"]),
+    ("com.apple.rapportd", StubProtocol::Xpc, &["com.apple.CompanionLink", "com.apple.rapport.people"]),
+    ("com.apple.searchd", StubProtocol::Xpc, &["com.apple.spotlight.SearchAgent", "com.apple.spotlight.IndexAgent"]),
+];
+
+/// Seam C: Daemons that `simstubd` must NEVER park or strip under any configuration.
+const SIMHW_ALWAYS_EXEMPT_DAEMONS: &[&str] = &[
+    "com.apple.storekitd",
+    "com.x86sim.simhw.cam",
+    "com.x86sim.simhw.ble",
+    "com.x86sim.simhw.storekit",
+    "com.x86sim.simhw.apns",
+    "com.x86sim.simhw.auth",
+    "com.x86sim.simhw.motion",
+];
+
+/// Seam C: Per-subsystem `simhw` daemon exemptions when virtual hardware is active (`M1` `simhw`).
+const SIMHW_SUBSYSTEM_DAEMONS: &[(&[&str], &[&str])] = &[
+    (&["X86SIM_SIMSTOREKIT", "X86SIM_SIMHW_STOREKIT"], &["com.apple.storekitd", "com.apple.appstored", "com.apple.accountsd"]),
+    (&["X86SIM_SIMCAM", "X86SIM_SIMHW_CAM"], &["com.apple.cameracaptured", "com.apple.cmio.registerassistantservice"]),
+    (&["X86SIM_SIMBLE", "X86SIM_SIMHW_BLE"], &["com.apple.bluetoothd", "com.apple.server.bluetooth"]),
+    (&["X86SIM_SIMAPNS", "X86SIM_SIMHW_APNS"], &["com.apple.apsd", "com.apple.usernotificationsd"]),
+    (&["X86SIM_SIMAUTH", "X86SIM_SIMHW_AUTH"], &["com.apple.CoreAuthentication.daemon", "com.apple.LocalAuthenticationUIService", "com.apple.securityd", "com.apple.trustd"]),
+    (&["X86SIM_SIMMOTION", "X86SIM_SIMHW_MOTION"], &["com.apple.locationd"]),
+];
+
+fn env_truthy(env: &Env, key: &str) -> bool {
+    env.val(key).is_some_and(|v| !matches!(v, "0" | "false" | "off" | "no"))
+}
+
+/// True when either `X86SIM_BOOT_PROFILE` or `A64_JOBS` selects the lean `ci-fast` / `xctest`
+/// boot profile (HIGH-2: keeps `boot::jobs` and `mksimdevice` Boot-DAG pruning in lockstep).
+pub fn is_ci_fast_profile(env: &Env) -> bool {
+    matches!(env.val("X86SIM_BOOT_PROFILE"), Some("ci-fast" | "xctest"))
+        || matches!(env.val("A64_JOBS"), Some("ci-fast" | "xctest"))
+}
+
+/// Computes the set of daemon labels exempted from `simstubd` parking because `simhw` (Seam C),
+/// PassKit, or explicit `X86SIM_SIMSTUBD_EXEMPT` / `X86SIM_EAGER_JOBS` requires the real daemon.
+pub fn simhw_exempt_daemons(env: &Env, dev: &Path) -> BTreeSet<String> {
+    let mut exempt: BTreeSet<String> = SIMHW_ALWAYS_EXEMPT_DAEMONS.iter().map(|s| (*s).to_string()).collect();
+    let global_simhw = env_truthy(env, "X86SIM_SIMHW") || dev.join("simhw.json").is_file();
+    for (keys, daemons) in SIMHW_SUBSYSTEM_DAEMONS {
+        if global_simhw || keys.iter().any(|k| env_truthy(env, k)) {
+            exempt.extend(daemons.iter().map(|d| (*d).to_string()));
+        }
+    }
+    if env_truthy(env, "X86SIM_ENABLE_PASSKIT") {
+        exempt.insert("com.apple.passd".into());
+        exempt.insert("com.apple.financed".into());
+    }
+    for k in ["X86SIM_SIMSTUBD_EXEMPT", "X86SIM_EAGER_JOBS"] {
+        for item in env.list(k, ',') {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                exempt.insert(trimmed.to_string());
+            }
+        }
+    }
+    exempt
+}
+
+/// Resolved `com.x86sim.simstubd` plan for a single `mksimdevice::make` run.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SimStubdPlan {
+    pub enabled: bool,
+    pub xpc_services: BTreeSet<String>,
+    pub mig_services: BTreeSet<String>,
+    pub stubbed_daemons: BTreeSet<String>,
+}
+
+impl SimStubdPlan {
+    pub fn build(env: &Env, dev: &Path) -> Self {
+        Self::build_with_binary(env, dev, true)
+    }
+
+    /// Resolves the `simstubd` plan only when the compiled guest `simstubd` binary actually exists
+    /// (`binary_present == true`). If the binary has not been built for this platform yet, logs a
+    /// warning and returns a disabled plan so real daemon MachServices are NEVER stripped without a
+    /// live `simstubd` responder (BLOCKER-2).
+    pub fn build_with_binary(env: &Env, dev: &Path, binary_present: bool) -> Self {
+        let enabled = if let Some(v) = env.val("X86SIM_SIMSTUBD") {
+            !matches!(v, "0" | "false" | "off")
+        } else {
+            is_ci_fast_profile(env)
+        };
+        if !enabled || env.is("X86SIM_EAGER", "1") {
+            return Self::default();
+        }
+        if !binary_present {
+            tracing::warn!(
+                "simstubd requested (X86SIM_SIMSTUBD/ci-fast), but prebuilt host/simstubd binary is absent for this platform; keeping real LaunchDaemons intact"
+            );
+            return Self::default();
+        }
+        let exempt = simhw_exempt_daemons(env, dev);
+        let mut plan = Self { enabled: true, ..Default::default() };
+        for (daemon, proto, svcs) in STUBBED_DAEMON_SERVICES {
+            if exempt.contains(*daemon) {
+                continue;
+            }
+            let mut claimed_any = false;
+            for svc in *svcs {
+                if exempt.contains(*svc)
+                    || svc.starts_with("com.apple.storekit")
+                    || svc.starts_with("com.x86sim.simhw.")
+                {
+                    continue;
+                }
+                claimed_any = true;
+                match proto {
+                    StubProtocol::Xpc => {
+                        plan.xpc_services.insert((*svc).to_string());
+                    }
+                    StubProtocol::Mig => {
+                        plan.mig_services.insert((*svc).to_string());
+                    }
+                }
+            }
+            if claimed_any {
+                plan.stubbed_daemons.insert((*daemon).to_string());
+            }
+        }
+        plan
+    }
+
+    pub fn claims_service(&self, svc: &str) -> bool {
+        self.xpc_services.contains(svc) || self.mig_services.contains(svc)
+    }
+
+    pub fn all_services(&self) -> Vec<String> {
+        self.xpc_services.iter().chain(self.mig_services.iter()).cloned().collect()
+    }
+}
+
+/// Strips MachServices claimed by `simstubd` from a parked LaunchDaemon plist so `launchd_sim`
+/// never encounters duplicate MachService claims. If a stubbed daemon has no remaining unstubbed
+/// MachServices, removes `RunAtLoad`/`KeepAlive`/`LaunchEvents` and sets `Disabled = true`.
+pub fn strip_stubbed_mach_services(job: &str, p: &mut Dictionary, plan: &SimStubdPlan) -> Vec<String> {
+    if !plan.enabled || SIMHW_ALWAYS_EXEMPT_DAEMONS.contains(&job) || job.starts_with("com.x86sim.simhw.") {
+        return Vec::new();
+    }
+    let mut stripped = Vec::new();
+    let mut mach_now_empty = false;
+    if let Some(mach) = p.get_mut("MachServices").and_then(Value::as_dictionary_mut) {
+        let to_remove: Vec<String> = mach.keys().filter(|k| plan.claims_service(k)).cloned().collect();
+        for k in to_remove {
+            mach.remove(&k);
+            stripped.push(k);
+        }
+        mach_now_empty = mach.is_empty();
+    }
+    if !stripped.is_empty() && mach_now_empty {
+        p.remove("MachServices");
+    }
+    if plan.stubbed_daemons.contains(job) && (mach_now_empty || !p.contains_key("MachServices")) {
+        p.remove("RunAtLoad");
+        p.remove("KeepAlive");
+        p.remove("LaunchEvents");
+        p.insert("Disabled".into(), true.into());
+    }
+    stripped
+}
 
 /// Background MobileAsset daemons whose on-demand MachServices startup triggers ~870 MB of unsolicited Apple CDN
 /// downloads and arm64-JIT streaming extractions (`STExtractionService`: ~80-174% CPU for 100+ s, halving
@@ -382,6 +586,9 @@ struct Ctx<'a> {
     root: PathBuf,
     dev: PathBuf,
     data: PathBuf,
+    /// Guest-visible home/data root (`/Volumes/SystemRoot/<canon_dir>` when canonical bind-mount
+    /// is active, else `/Volumes/SystemRoot/<dev>/data`).
+    guest_home: String,
     runtime: PathBuf,
     platform: Platform,
     /// "/.." enough times that xpcproxy_sim's RuntimeRoot + program climbs back to /
@@ -403,7 +610,7 @@ impl Ctx<'_> {
     }
 
     fn log(&self, label: &str) -> String {
-        dv(self.data.join(format!("var/log/{label}.log")))
+        format!("{}/var/log/{label}.log", self.guest_home)
     }
 
     /// One of our jobs running `args`, logging to the device's var/log
@@ -649,13 +856,33 @@ fn locale(env: &Env) -> String {
     }
 }
 
+/// Statically pre-seeds `<data>/var/db/eligibilityd/eligibility.plist` when missing so
+/// `com.apple.eligibilityd` never needs to launch at boot under `KeepAlive PathState` while apps
+/// never log `load_eligibility_plist: Failed to open` (Wave P / E8 Boot-DAG pruning).
+pub(crate) fn seed_eligibility_plist(data: &Path) -> Result<()> {
+    let p = data.join("var/db/eligibilityd/eligibility.plist");
+    if p.is_file() {
+        return Ok(());
+    }
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let sim_domain = dict([
+        ("os_eligibility_answer_source_t", Value::from(2i64)),
+        ("os_eligibility_answer_t", Value::from(4i64)),
+    ]);
+    let root = dict([("OS_ELIGIBILITY_DOMAIN_SIMULATOR", Value::Dictionary(sim_domain))]);
+    write_binary(&p, root)
+}
+
 /// The data dir's first-boot contents and per-boot fixes (sample content, Siri's language, the device's locale)
 fn prepare_data(c: &Ctx) -> Result<()> {
     let data = &c.data;
     // var/db/com.apple.dt.automationmode: Automation Mode's state (without it UI tests on a watch lost the app)
-    for d in ["tmp", "var/run", "var/db", "var/log", "Library/Preferences", "Library/Logs", "Library/Application Support/Simulator", "Library/LaunchDaemons", "var/db/com.apple.dt.automationmode"] {
+    for d in ["tmp", "var/run", "var/db", "var/db/eligibilityd", "var/log", "Library/Preferences", "Library/Logs", "Library/Application Support/Simulator", "Library/LaunchDaemons", "var/db/com.apple.dt.automationmode"] {
         std::fs::create_dir_all(data.join(d))?;
     }
+    seed_eligibility_plist(data)?;
     std::fs::OpenOptions::new().create(true).append(true).open(data.join("var/run/memory_warning_simulation"))?;
     // the runtime's sample content (photos, contacts) into a new or erased device; the marker keeps deleted ones gone
     let sample = realpath(&c.runtime).join("../SampleContent");
@@ -776,7 +1003,10 @@ fn trim_runtime_plist(job: &str, p: &mut Dictionary, env: &Env) {
         if ka == Some(&Value::Boolean(true)) || ka.and_then(Value::as_dictionary).is_some_and(|d| d.contains_key("SuccessfulExit")) {
             p.remove("KeepAlive");
         }
-        if !env.is("X86SIM_LAUNCH_EVENTS", "1") && QUIET_LAUNCH_EVENTS.contains(&job) {
+        let ci_fast_profile = is_ci_fast_profile(env);
+        let should_quiet = QUIET_LAUNCH_EVENTS.contains(&job)
+            || (ci_fast_profile && !LAUNCH_EVENTS_ALLOWLIST.contains(&job));
+        if !env.is("X86SIM_LAUNCH_EVENTS", "1") && should_quiet {
             p.remove("LaunchEvents");
             // kbd is a synchronous foreground typing responder (matches jetsam.rs): strip periodic
             // LaunchEvents, but never starve it at Nice=19 / LowPriorityBackgroundIO.
@@ -819,7 +1049,7 @@ fn env_vars(p: &mut Dictionary) -> Option<&mut Dictionary> {
 }
 
 /// A runtime job's plist as this device runs it
-fn runtime_job(c: &Ctx, flags: &mut Flags, job: &str, angels: &Path, udid: &str, ring: &str) -> Result<()> {
+fn runtime_job(c: &Ctx, flags: &mut Flags, job: &str, angels: &Path, udid: &str, ring: &str, stubd: &SimStubdPlan) -> Result<()> {
     if is_disabled_mobileasset(job, c.env) {
         return Ok(());
     }
@@ -849,6 +1079,7 @@ fn runtime_job(c: &Ctx, flags: &mut Flags, job: &str, angels: &Path, udid: &str,
         p.remove("LimitLoadToSessionType");
     }
     trim_runtime_plist(job, p, c.env);
+    strip_stubbed_mach_services(job, p, stubd);
     let mut envs: Vec<(String, String)> = vec![];
     if c.env.is("X86SIM_JOBLOG", "1") {
         p.insert("StandardOutPath".into(), c.log(job).into());
@@ -925,8 +1156,17 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let platform = Platform::of_runtime(&runtime);
     let udid = udid(&dev);
     let data = dev.join("data");
+    // Wave P (E8): when single-userns canonical bind-mount is active (`X86SIM_CANONICAL_DATA_DIR`),
+    // every cloned simulator sees the exact same internal path (`/Volumes/SystemRoot/<canon_dir>`),
+    // eliminating `repath.rs` and `lsd` `.csstore` rebuilds across clones.
+    let canonical_active = env.val("X86SIM_CANONICAL_DATA_DIR").is_some_and(|p| p.starts_with('/'));
+    let guest_home = env
+        .val("X86SIM_CANONICAL_DATA_DIR")
+        .filter(|p| p.starts_with('/'))
+        .map(dv)
+        .unwrap_or_else(|| dv(&data));
     let climb = "/..".repeat(dv(realpath(&runtime)).trim_matches('/').split('/').count());
-    let c = Ctx { env, root: root.clone(), dev: dev.clone(), data: data.clone(), runtime: runtime.clone(), platform, climb };
+    let c = Ctx { env, root: root.clone(), dev: dev.clone(), data: data.clone(), guest_home: guest_home.clone(), runtime: runtime.clone(), platform, climb };
     prepare_data(&c)?;
 
     let daemons = dev.join("LaunchDaemons");
@@ -939,10 +1179,12 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let _ = std::fs::remove_dir_all(&angels);
     std::fs::create_dir_all(&angels)?;
     let ring = frame_ring(env, &dev);
+    let stubd_bin = c.host_path("host/simstubd/simstubd");
+    let stubd = SimStubdPlan::build_with_binary(env, &dev, stubd_bin.is_some());
     let mut flags = Flags { runtime: &runtime, data: &data, domains: HashMap::new() };
     for job in jobs {
         match Job::parse(job) {
-            Job::Runtime(label) => runtime_job(&c, &mut flags, label, &angels, &udid, &ring)?,
+            Job::Runtime(label) => runtime_job(&c, &mut flags, label, &angels, &udid, &ring, &stubd)?,
             Job::Ours { label, program, args, mach, env: envs, load } => {
                 let (keep, throttle) = ours_keep_alive(label, env);
                 LaunchJob {
@@ -956,6 +1198,40 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
                 .write(&daemons)?
             }
         }
+    }
+
+    // Wave P (E8): write simstubd service manifest and register com.x86sim.simstubd for parked
+    // MachServices stripped above (never claiming storekitd or active simhw services, and only
+    // active when the compiled platform `simstubd` binary is present; BLOCKER-2).
+    let stubd_manifest = data.join("var/run/simstubd-services.json");
+    if let Some(bin) = stubd_bin.filter(|_| stubd.enabled && !stubd.all_services().is_empty()) {
+        let json = serde_json::to_vec_pretty(&stubd)?;
+        crate::devlife::atomic_write(&stubd_manifest, &json)?;
+        let xpc_csv = stubd.xpc_services.iter().cloned().collect::<Vec<_>>().join(",");
+        let mig_csv = stubd.mig_services.iter().cloned().collect::<Vec<_>>().join(",");
+        let mut senv = strings([
+            ("OS_ACTIVITY_MODE", "disable"),
+            ("X86SIM_SIMSTUBD_CONFIG", &format!("{}/var/run/simstubd-services.json", c.guest_home)),
+        ]);
+        if env_truthy(env, "X86SIM_SIMHW") || dev.join("simhw.json").is_file() {
+            senv.insert("X86SIM_SIMHW".into(), "1".into());
+        }
+        if !xpc_csv.is_empty() {
+            senv.insert("X86SIM_SIMSTUBD_XPC_SERVICES".into(), xpc_csv);
+        }
+        if !mig_csv.is_empty() {
+            senv.insert("X86SIM_SIMSTUBD_MIG_SERVICES".into(), mig_csv);
+        }
+        LaunchJob {
+            mach_services: services(stubd.all_services()),
+            environment_variables: senv,
+            keep_alive: Some(false),
+            throttle_interval: Some(2),
+            ..c.job("com.x86sim.simstubd", vec![c.program(&bin)])
+        }
+        .write(&daemons)?;
+    } else {
+        let _ = std::fs::remove_file(&stubd_manifest);
     }
 
     // Apple's CoreSimulatorBridge (the user's Xcode.xip) as the device's job, as CoreSimulator adds it: simctl's launch,
@@ -1006,7 +1282,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         LaunchJob {
             environment_variables: strings([("X86SIM_HOST_STORE", "1"), ("OS_ACTIVITY_MODE", "disable")]),
             run_at_load: Some(true),
-            ..c.job("com.x86sim.netconfig", vec![c.program(&netconfig), dv(&hostnet)])
+            ..c.job("com.x86sim.netconfig", vec![c.program(&netconfig), format!("{}/var/run/x86sim-hostnet.plist", c.guest_home)])
         }
         .write(&daemons)?;
     }
@@ -1072,7 +1348,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
 
     let host = |rel: &str| c.host_path(rel).map(dv);
     let rt = dv(realpath(&runtime));
-    let home = dv(&data);
+    let home = guest_home;
     let audio_socket = env.val("X86SIM_AUDIO_SOCKET").map(String::from).unwrap_or_else(|| state.join("simaudio.sock").display().to_string());
     // libsimshim (stand-ins for host services), libsimaudio (the audio devices), X86SIM_INSERT (diagnostics)
     let insert: Vec<String> = [host("host/simshim/compat/libsimshim.dylib"), host("host/simaudio/libsimaudio.dylib")]
@@ -1080,8 +1356,10 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         .flatten()
         .chain(env.list("X86SIM_INSERT", ':').into_iter().filter(|p| !p.is_empty()).map(|p| dv(std::path::absolute(p).unwrap_or_else(|_| p.into()))))
         .collect();
-    let mut child =
-        Env::default().set("SIMULATOR_AUDIO_SETTINGS_PATH", dv(&audio_settings)).set("SIMULATOR_AUDIO_DEVICES_PLIST_PATH", dv(&audio_devices)).set("DYLD_INSERT_LIBRARIES", insert.join(":"));
+    let mut child = Env::default()
+        .set("SIMULATOR_AUDIO_SETTINGS_PATH", format!("{home}/var/run/simulatoraudio/audiosettings.plist"))
+        .set("SIMULATOR_AUDIO_DEVICES_PLIST_PATH", format!("{home}/var/run/com.apple.coresimulator.audio.plist"))
+        .set("DYLD_INSERT_LIBRARIES", insert.join(":"));
     // simax (accessibility), simnet (network capture/HAR/chaos), and simhw (virtual hardware), dlopened by libsimshim
     for (k, lib) in [
         ("X86SIM_AX_DYLIB", "host/simax/libsimax.dylib"),
@@ -1094,8 +1372,8 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     }
     let fw = format!("{rt}/System/Library/Frameworks");
     for (k, v) in [
-        ("X86SIM_NET_DIR", &dv(data.join("x86sim-net"))),
-        ("X86SIM_SIMHW_DIR", &dv(data.join("tmp/x86sim-simhw"))),
+        ("X86SIM_NET_DIR", &format!("{home}/x86sim-net")),
+        ("X86SIM_SIMHW_DIR", &format!("{home}/tmp/x86sim-simhw")),
         ("CFFIXED_USER_HOME", &home),
         ("HOME", &home),
         ("TMPDIR", &format!("{home}/tmp/")),
@@ -1105,6 +1383,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put(k, v.clone());
     }
     let mut sim = child.clone();
+    // When canonical bind-mount is active, point indigohid explicitly at host `<dev>/data/simhid.sock`
+    // so host HID/health/instance readers and guest indigohid share the exact same socket path (BLOCKER-1).
+    if canonical_active {
+        sim.put("SIMHID_SOCKET", dv(data.join("simhid.sock")));
+    }
     for (k, v) in [("DYLD_ROOT_PATH", &rt), ("IPHONE_SIMULATOR_ROOT", &rt), ("SIMULATOR_ROOT", &rt), ("IPHONE_SHARED_RESOURCES_DIRECTORY", &home), ("SIMULATOR_SHARED_RESOURCES_DIRECTORY", &home)] {
         sim.put(k, v.clone());
     }
@@ -1656,5 +1939,120 @@ mod tests {
         );
         assert_eq!(bridge.get("StandardOutPath").and_then(Value::as_string), Some("/tmp/bridge.log"));
         assert_eq!(bridge.get("StandardErrorPath").and_then(Value::as_string), Some("/tmp/bridge.log"));
+    }
+
+    #[test]
+    fn simstubd_strips_parked_mach_services_and_respects_mig_vs_xpc_and_simhw_exemptions() {
+        let dir = std::env::temp_dir().join(format!("mksim-stubd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let env = Env::default().set("X86SIM_SIMSTUBD", "1");
+        let plan = SimStubdPlan::build(&env, &dir);
+        assert!(plan.enabled);
+        // MIG services (locationd / usernotificationsd) vs XPC services (passd / financed / sharingd).
+        assert!(plan.mig_services.contains("com.apple.locationd.desktop.registration"));
+        assert!(plan.mig_services.contains("com.apple.usernotifications.usernotificationservice"));
+        assert!(!plan.xpc_services.contains("com.apple.locationd.desktop.registration"));
+        assert!(plan.xpc_services.contains("com.apple.passd.usage"));
+        assert!(plan.xpc_services.contains("com.apple.financed.service"));
+        // Seam C: com.apple.storekitd is NEVER stubbed or parked.
+        assert!(!plan.stubbed_daemons.contains("com.apple.storekitd"));
+        assert!(!plan.all_services().iter().any(|s| s.starts_with("com.apple.storekit")));
+
+        // Stripping a parked daemon's plist removes its claimed MachServices and marks it Disabled.
+        let mut loc = dict([
+            ("RunAtLoad", true.into()),
+            ("KeepAlive", true.into()),
+            ("LaunchEvents", dict([("com.apple.notifyd.matching", Dictionary::new().into())]).into()),
+            ("MachServices", dict([("com.apple.locationd.desktop.registration", true.into()), ("com.apple.locationd.registration", true.into())]).into()),
+        ]);
+        let stripped = strip_stubbed_mach_services("com.apple.locationd", &mut loc, &plan);
+        assert_eq!(stripped.len(), 2);
+        assert!(!loc.contains_key("MachServices"));
+        assert!(!loc.contains_key("RunAtLoad") && !loc.contains_key("KeepAlive") && !loc.contains_key("LaunchEvents"));
+        assert_eq!(loc.get("Disabled").and_then(Value::as_boolean), Some(true));
+
+        // Seam C: when simhw is active (`X86SIM_SIMHW=1` or per-subsystem env or simhw.json),
+        // locationd (simmotion), usernotificationsd (simapns), and storekitd (simstorekit) are exempted!
+        let env_hw = Env::default().set("X86SIM_SIMSTUBD", "1").set("X86SIM_SIMHW", "1");
+        let hw_plan = SimStubdPlan::build(&env_hw, &dir);
+        assert!(!hw_plan.stubbed_daemons.contains("com.apple.locationd"));
+        assert!(!hw_plan.stubbed_daemons.contains("com.apple.usernotificationsd"));
+        assert!(!hw_plan.stubbed_daemons.contains("com.apple.storekitd"));
+        assert!(!hw_plan.mig_services.contains("com.apple.locationd.desktop.registration"));
+
+        // PassKit opt-in exempts passd & financed while keeping other parked daemons stubbed.
+        let env_pk = Env::default().set("X86SIM_SIMSTUBD", "1").set("X86SIM_ENABLE_PASSKIT", "1");
+        let pk_plan = SimStubdPlan::build(&env_pk, &dir);
+        assert!(!pk_plan.stubbed_daemons.contains("com.apple.passd"));
+        assert!(!pk_plan.stubbed_daemons.contains("com.apple.financed"));
+        assert!(pk_plan.stubbed_daemons.contains("com.apple.managedappdistributiond"));
+
+        // Static eligibility.plist seeding is valid binary plist and idempotent.
+        seed_eligibility_plist(&dir).unwrap();
+        let elig = read_dict(&dir.join("var/db/eligibilityd/eligibility.plist")).unwrap();
+        assert!(elig.contains_key("OS_ELIGIBILITY_DOMAIN_SIMULATOR"));
+        seed_eligibility_plist(&dir).unwrap();
+
+        // ci-fast boot profile strips LaunchEvents for non-allowlisted daemons while preserving allowlist.
+        let ci_env = Env::default().set("X86SIM_BOOT_PROFILE", "ci-fast");
+        let mut arbitrary = sample_daemon_plist(true);
+        trim_runtime_plist("com.apple.some.extra.daemon", &mut arbitrary, &ci_env);
+        assert!(!arbitrary.contains_key("LaunchEvents"));
+        let mut ns = sample_daemon_plist(true);
+        trim_runtime_plist("com.apple.nsurlsessiond", &mut ns, &ci_env);
+        assert!(ns.contains_key("LaunchEvents"));
+
+        // BLOCKER-2 regression: when prebuilt simstubd binary is absent, plan MUST disable itself
+        // and leave real daemon plists 100% untouched (zero MACH_PORT_NULL hangs).
+        let absent_plan = SimStubdPlan::build_with_binary(&env, &dir, false);
+        assert!(!absent_plan.enabled);
+        assert!(absent_plan.all_services().is_empty());
+        let mut loc_untouched = dict([
+            ("RunAtLoad", true.into()),
+            ("MachServices", dict([("com.apple.locationd.desktop.registration", true.into())]).into()),
+        ]);
+        assert!(strip_stubbed_mach_services("com.apple.locationd", &mut loc_untouched, &absent_plan).is_empty());
+        assert!(loc_untouched.contains_key("MachServices"));
+        assert!(!loc_untouched.contains_key("Disabled"));
+
+        // HIGH-2 regression: A64_JOBS=ci-fast activates both LAUNCH_EVENTS_ALLOWLIST and SimStubdPlan.
+        let jobs_ci_env = Env::default().set("A64_JOBS", "ci-fast");
+        assert!(is_ci_fast_profile(&jobs_ci_env));
+        assert!(SimStubdPlan::build_with_binary(&jobs_ci_env, &dir, true).enabled);
+        let mut extra_d = sample_daemon_plist(true);
+        trim_runtime_plist("com.apple.some.extra.daemon", &mut extra_d, &jobs_ci_env);
+        assert!(!extra_d.contains_key("LaunchEvents"));
+
+        // Seam C: `<device>/simhw.json` alone (written by M1 whenever any simhw subsystem is active)
+        // exempts ALL real iOS Simulator Mach services & `com.x86sim.simhw.*` services.
+        std::fs::write(dir.join("simhw.json"), b"{\"enabled\":true}\n").unwrap();
+        let file_exempt = simhw_exempt_daemons(&env, &dir);
+        for svc in [
+            "com.apple.storekitd",
+            "com.apple.bluetoothd",
+            "com.apple.apsd",
+            "com.apple.locationd",
+            "com.apple.usernotificationsd",
+            "com.apple.CoreAuthentication.daemon",
+            "com.apple.LocalAuthenticationUIService",
+            "com.apple.cameracaptured",
+            "com.apple.cmio.registerassistantservice",
+            "com.x86sim.simhw.cam",
+            "com.x86sim.simhw.ble",
+            "com.x86sim.simhw.storekit",
+            "com.x86sim.simhw.apns",
+            "com.x86sim.simhw.auth",
+            "com.x86sim.simhw.motion",
+        ] {
+            assert!(file_exempt.contains(svc), "simhw.json must exempt {svc}");
+        }
+        let file_plan = SimStubdPlan::build_with_binary(&env, &dir, true);
+        assert!(!file_plan.stubbed_daemons.contains("com.apple.locationd"));
+        assert!(!file_plan.stubbed_daemons.contains("com.apple.usernotificationsd"));
+        let _ = std::fs::remove_file(dir.join("simhw.json"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

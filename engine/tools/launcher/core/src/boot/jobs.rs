@@ -400,17 +400,27 @@ const XR_UI_SLIM: &str = "com.apple.installcoordinationd com.apple.backboardd co
 // call failed and an app's replicated FileProvider domain could not even be added ("cannotSetXattr" for its
 // com.apple.file-provider-domain-id, POSIX 22; tests/apps/sdkcov func:FileProvider.replicated-extension-domain).
 
+// ci-fast / xctest (Wave P / E8): ultra-lean UI boot profile omitting Spotlight, Wallet, Health,
+// Maps, Photos, Siri voice/speech daemons, and background update/commerce daemons while keeping
+// SpringBoard, backboardd, InputUI/kbd, installcoordinationd, pasteboard, storekitd (Seam C: never
+// parked for simhw!), and testmanagerd (added by the xctest feature) ready on demand.
+const UI_CI_FAST: &str = "com.apple.installcoordinationd com.apple.backboardd com.apple.SpringBoard com.apple.TextInput.kbd
+    com.apple.FileCoordination com.apple.InputUI com.apple.assistantd com.apple.sleepd
+    com.apple.pasteboard.pasted com.apple.storekitd com.apple.CoreAuthentication.daemon
+    com.apple.intelligencecontextd";
+
 /// The job list of a profile (A64_JOBS) on a platform, our own jobs last
 pub fn list(platform: &str, hostdir: &str, profile: &str, fm: bool, hid: bool) -> Vec<String> {
-    let (ui, slim, full) = match platform {
-        "tvos" => (TV_UI, TV_UI_SLIM, ""),
-        "watchos" => (WATCH_UI, WATCH_UI_SLIM, ""),
-        "xros" => (XR_UI, XR_UI_SLIM, ""),
-        _ => (UI, UI_SLIM, FULL_UI),
+    let (ui, slim, ci_fast, full) = match platform {
+        "tvos" => (TV_UI, TV_UI_SLIM, TV_UI_SLIM, ""),
+        "watchos" => (WATCH_UI, WATCH_UI_SLIM, WATCH_UI_SLIM, ""),
+        "xros" => (XR_UI, XR_UI_SLIM, XR_UI_SLIM, ""),
+        _ => (UI, UI_SLIM, UI_CI_FAST, FULL_UI),
     };
     let sets: &[&str] = match profile {
         "min" => &[MIN],
         "slim" => &[MIN, slim],
+        "ci-fast" | "xctest" => &[MIN, ci_fast],
         "full" => &[MIN, ui, full],
         _ => &[MIN, ui],
     };
@@ -522,5 +532,11 @@ mod tests {
         let ios_slim = list("ios", "arm64", "slim", false, false);
         assert!(ios_slim.contains(&"com.apple.installcoordinationd".into()));
         assert!(!ios_slim.contains(&"com.apple.usernotificationsd".into()));
+        let ios_fast = list("ios", "arm64", "ci-fast", false, false);
+        assert!(ios_fast.contains(&"com.apple.SpringBoard".into()));
+        assert!(ios_fast.contains(&"com.apple.storekitd".into()));
+        assert!(!ios_fast.contains(&"com.apple.searchd".into()));
+        assert!(!ios_fast.contains(&"com.apple.passd".into()));
+        assert!(!ios_fast.contains(&"com.apple.managedappdistributiond".into()));
     }
 }

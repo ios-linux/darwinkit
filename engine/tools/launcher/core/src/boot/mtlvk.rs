@@ -190,19 +190,29 @@ fn spawn_once(bin: &Path, base: &Path, env: &[(String, String)], append_log: boo
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    sock.exists().then_some(pid)
+    if sock.exists() {
+        return Some(pid);
+    }
+    // Timed out before mtlvk bound its socket: terminate the stuck helper so a fallback spawn
+    // never orphans a second mtlvk without a pidfile (P2-11 #14).
+    proc::kill(pid, libc::SIGTERM);
+    for _ in 0..10 {
+        if !proc::is(pid, "mtlvk") && !p.alive() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if p.alive() {
+        proc::kill(pid, libc::SIGKILL);
+    }
+    let _ = std::fs::remove_file(with(base, "pid"));
+    None
 }
 
 /// Blocking exclusive flock on `base.lock` so concurrent boots serialize helper start checks (#316).
+/// Uses `devlife::flock_exclusive` for EINTR retry and inode-stability verification (P2-11 #20).
 pub fn lock(base: &Path) -> Option<std::fs::File> {
-    use std::os::unix::io::AsRawFd;
-    let f = std::fs::OpenOptions::new().create(true).write(true).open(with(base, "lock")).ok()?;
-    // SAFETY: f is a valid open file descriptor; LOCK_EX is blocking advisory flock.
-    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
-        Some(f)
-    } else {
-        None
-    }
+    crate::devlife::flock_exclusive(&with(base, "lock")).ok()
 }
 
 fn try_lock_base(base: &Path) -> Option<std::fs::File> {

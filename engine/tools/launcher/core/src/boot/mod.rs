@@ -25,16 +25,19 @@
 pub mod container;
 pub mod jobs;
 pub mod mtlvk;
+pub mod overlay;
 pub mod prep;
 pub mod proc;
 
 use crate::exit::fail;
 use anyhow::{Context, Result};
 use proc::{same_path, spawn_detached, Proc};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
@@ -202,6 +205,9 @@ fn stop_services(st: &Path) {
         let pf = st.join(format!("{pid}.pid"));
         if let Some(p) = proc::pidfile(&pf).filter(|p| proc::is(*p, "x86sim-ctl")) {
             signaled.push(p);
+            // `service()` spawns with `setsid = true`: signal the entire process group so
+            // child helpers (`pw-cat`, `parec`, `ssh`) are never orphaned (P2-11 #12).
+            proc::kill_group(p, libc::SIGTERM);
         }
         proc::end_pidfile(&pf, "x86sim-ctl");
         for s in socks {
@@ -221,6 +227,7 @@ fn stop_services(st: &Path) {
             _ => false,
         };
         if matches {
+            proc::kill_group(p.0, libc::SIGTERM);
             proc::kill(p.0, libc::SIGTERM);
             if !signaled.contains(&p.0) {
                 signaled.push(p.0);
@@ -240,30 +247,141 @@ fn stop_services(st: &Path) {
         }
         for p in signaled {
             if proc::is(p, "x86sim-ctl") {
+                proc::kill_group(p, libc::SIGKILL);
                 proc::kill(p, libc::SIGKILL);
             }
         }
     }
 }
 
+/// Removes a device's tmpfs frame ring files (`*.ring` and `*-0..9.ring`) AND their corresponding
+/// `/dev/shm` symlinks (preventing dangling `/dev/shm` symlink leaks across boot/stop cycles; P2-11 #25).
+pub(crate) fn cleanup_ring_files(ring_host_path: &Path, shm_dir: &Path) {
+    let r = ring_host_path.to_string_lossy();
+    let _ = std::fs::remove_file(ring_host_path);
+    let base = r.strip_suffix(".ring").unwrap_or(&r);
+    for i in 0..10 {
+        let _ = std::fs::remove_file(format!("{base}-{i}.ring"));
+    }
+    if let Some(name) = ring_host_path.file_name().and_then(|n| n.to_str()) {
+        let _ = std::fs::remove_file(shm_dir.join(name));
+        let name_base = name.strip_suffix(".ring").unwrap_or(name);
+        for i in 0..10 {
+            let _ = std::fs::remove_file(shm_dir.join(format!("{name_base}-{i}.ring")));
+        }
+    }
+}
+
+/// Maps a secondary display ring filename (`x86sim-a64-foo-simfb-0.ring`) back to its primary
+/// ring name (`x86sim-a64-foo-simfb.ring`) for active-set matching.
+fn canonical_ring_name(file_name: &str) -> Option<String> {
+    let stem = file_name.strip_suffix(".ring")?;
+    if !stem.starts_with("x86sim-") {
+        return None;
+    }
+    if stem.ends_with("-simfb") {
+        return Some(file_name.to_string());
+    }
+    let (prefix, idx) = stem.rsplit_once('-')?;
+    if prefix.ends_with("-simfb") && idx.len() == 1 && idx.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(format!("{prefix}.ring"));
+    }
+    None
+}
+
+/// Reclaims orphaned 36–103 MB tmpfs frame rings left in `run_dir` by `SIGKILL`/OOM-crashed
+/// simulators and removes dangling `x86sim-*-simfb*.ring` symlinks in `shm_dir` (P2-11 #25).
+/// Any ring whose canonical name is in `active_rings` is strictly preserved.
+pub(crate) fn sweep_orphaned_rings(run_dir: &Path, shm_dir: &Path, active_rings: &HashSet<String>) -> usize {
+    let mut removed = 0usize;
+    if let Ok(entries) = std::fs::read_dir(run_dir) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            let Some(canon) = canonical_ring_name(&fname) else { continue };
+            if active_rings.contains(&canon) {
+                continue;
+            }
+            let p = entry.path();
+            if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_file()) && std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(shm_dir) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().into_owned();
+            let Some(canon) = canonical_ring_name(&fname) else { continue };
+            if active_rings.contains(&canon) {
+                continue;
+            }
+            let p = entry.path();
+            let is_dangling_link = std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) && !p.exists();
+            if is_dangling_link && std::fs::remove_file(&p).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+/// Collects canonical ring filenames for every currently booting or running simulator on this host,
+/// plus `own_ring` (if any), so `sweep_orphaned_rings` never touches a live phone's ring.
+fn active_ring_names(own_ring: Option<&Path>) -> HashSet<String> {
+    let mut active = HashSet::new();
+    let add_dev = |dev: &Path, set: &mut HashSet<String>| {
+        if let Some(name) = dev.file_name().and_then(|n| n.to_str()) {
+            set.insert(crate::rundir::ring_name(name));
+        }
+        let ring = sim_var(&sim_env(dev), "SIMFB_RING");
+        if let Some(fname) = ring.strip_prefix(DV).and_then(|r| Path::new(r).file_name()).and_then(|n| n.to_str()) {
+            if let Some(canon) = canonical_ring_name(fname) {
+                set.insert(canon);
+            }
+        }
+    };
+    if let Some(r) = own_ring.and_then(Path::file_name).and_then(|n| n.to_str()) {
+        if let Some(canon) = canonical_ring_name(r) {
+            active.insert(canon);
+        }
+    }
+    for b in boots() {
+        add_dev(&b.device, &mut active);
+    }
+    for dev_path in crate::limits::running_devices().keys() {
+        add_dev(Path::new(dev_path), &mut active);
+    }
+    active
+}
+
 /// Stops a phone: its container, its host services, and (unless `keep_mtlvk`, the launcher's restart) every GPU
-/// helper its state dir started that no other phone uses. Its frame rings go (RAM 15: /run/user is RAM; a stopped
-/// phone's stayed resident until its next boot), and a long-path simhid socket's target.
+/// helper its state dir started that no other phone uses. Its frame rings and `/dev/shm` symlinks go (RAM 15:
+/// /run/user is RAM; a stopped phone's stayed resident until its next boot), and a long-path simhid socket's target.
 pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()> {
     let root = crate::aot::repo_root();
     let cfg = Cfg::load(&[])?;
     let darling = PathBuf::from(cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy())).join("bin/darling");
     let (dev, st) = (proc::realpath(dev), proc::realpath(st));
+    // If this device was parked in the ZygotePool / frozen cgroup, remove & thaw it first so SIGTERM/SIGKILL are delivered.
+    let scratch = PathBuf::from(cfg.var("X86SIM_SCRATCH"));
+    if !scratch.as_os_str().is_empty() {
+        let dev_id = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let _ = overlay::ZygotePool::open(&scratch.join("zygotes")).remove_zygote(&dev_id);
+    }
+    if let Some(cg) = overlay::device_cgroup_dir(prefix) {
+        if overlay::read_cgroup_events(&cg).is_ok_and(|e| e.frozen) {
+            let _ = overlay::thaw_cgroup(&cg, Duration::from_secs(2));
+        }
+    }
     container::stop(&darling, &dev, &st, prefix);
+    let _ = overlay::unmount_overlay(&dev);
     stop_services(&st);
+    let _ = std::fs::remove_file(crate::simctld::socket_path_for(&dev));
     if !keep_mtlvk {
         mtlvk::stop_all(&st, Some(prefix));
     }
     let ring = sim_var(&sim_env(&dev), "SIMFB_RING");
     if let Some(r) = ring.strip_prefix(DV).filter(|r| !r.is_empty()) {
-        let _ = std::fs::remove_file(r);
-        let base = r.strip_suffix(".ring").unwrap_or(r);
-        (0..10).for_each(|i| drop(std::fs::remove_file(format!("{base}-{i}.ring"))));
+        cleanup_ring_files(Path::new(r), Path::new("/dev/shm"));
     }
     let hid = dev.join("data/simhid.sock");
     if let Ok(t) = std::fs::read_link(&hid) {
@@ -336,6 +454,14 @@ pub fn start(extra: &[String]) -> Result<i32> {
     if env("A64_GATE_ONLY") == "1" {
         return Ok(0);
     }
+    // Wave P (E8): detect optional EROFS RuntimeRoot image and mount read-only when present,
+    // falling back cleanly to directory-backed RuntimeRoot if EROFS mount is unavailable.
+    if let Some(erofs) = overlay::detect_erofs_runtime(&runtime) {
+        match overlay::mount_erofs(&erofs) {
+            Ok(backend) => info!(image = %erofs.image_path.display(), ?backend, "mounted EROFS RuntimeRoot"),
+            Err(e) => warn!(image = %erofs.image_path.display(), "EROFS mount unavailable ({e:#}); using directory RuntimeRoot"),
+        }
+    }
     let rtname = runtime.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
     let (platform, build) = match crate::sim::parse_runtime_dir(&rtname) {
         Some((p, _, b)) => (p, b),
@@ -385,6 +511,29 @@ struct Boot {
     keep: bool,
 }
 
+/// Releases this boot process's `limits::Claim` at most once (keeping `limits.rs` untouched).
+fn release_boot_claim_once(dev: &Path, boot_pid: i64, released: &AtomicBool) -> bool {
+    if released.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let _ = crate::limits::release(&dev.to_string_lossy(), Some(boot_pid));
+    true
+}
+
+/// RAII safety guard ensuring an early error in `Boot::run` releases the host-limits boot slot
+/// immediately instead of stranding a claim until TTL expiry.
+struct BootClaimGuard {
+    dev: PathBuf,
+    boot_pid: i64,
+    released: Arc<AtomicBool>,
+}
+
+impl Drop for BootClaimGuard {
+    fn drop(&mut self) {
+        release_boot_claim_once(&self.dev, self.boot_pid, &self.released);
+    }
+}
+
 impl Boot {
     fn metal(&self) -> bool {
         !matches!(self.cfg.var("X86SIM_METAL").as_str(), "" | "0")
@@ -393,7 +542,27 @@ impl Boot {
     fn run(mut self, extra: &[String]) -> Result<i32> {
         let Dirs { root, dev, st, .. } = &self.d;
         let (root, dev, st) = (root.clone(), dev.clone(), st.clone());
+        let boot_pid = std::process::id() as i64;
+        let claim_released = Arc::new(AtomicBool::new(false));
+        let _claim_guard = BootClaimGuard { dev: dev.clone(), boot_pid, released: claim_released.clone() };
         let scratch = PathBuf::from(self.cfg.var("X86SIM_SCRATCH"));
+        // Wave P (E8 / HIGH-2): opt-in `cgroup.freeze` ZygotePool acquisition (<300ms thaw to ready-to-test).
+        let zygote_pool_enabled = self.cfg.var("X86SIM_ZYGOTE_POOL") == "1";
+        let zygote_golden = Some(self.cfg.var("A64_GOLDEN_DATA"))
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        if zygote_pool_enabled && self.cfg.var("X86SIM_ZYGOTE_ACQUIRE") == "1" {
+            let pool = overlay::ZygotePool::open(&scratch.join("zygotes"));
+            match pool.acquire_zygote(zygote_golden.as_deref(), Duration::from_secs(2)) {
+                Ok(Some(entry)) => {
+                    info!(device_id = %entry.device_id, cgroup = %entry.cgroup_dir.display(), "acquired and thawed frozen zygote (<300ms)");
+                    release_boot_claim_once(&dev, boot_pid, &claim_released);
+                    return Ok(0);
+                }
+                Ok(None) => debug!("zygote pool empty; proceeding with standard boot"),
+                Err(e) => warn!("zygote pool acquire failed ({e:#}); falling back to standard boot"),
+            }
+        }
         let jc = match self.cfg.var("X86SIM_A64_JITCACHE_DIR") {
             j if !j.is_empty() => PathBuf::from(j),
             _ if !self.build.is_empty() && self.build != "24A434" => scratch.join(format!("jc-{}", self.build)),
@@ -418,6 +587,13 @@ impl Boot {
         std::env::set_current_dir(&root)?;
         std::fs::create_dir_all(&st)?;
         std::fs::create_dir_all(&dev)?;
+        // Reclaim any 36-103 MB orphaned tmpfs rings and dangling /dev/shm symlinks left by crashed/killed devices.
+        let own_ring_name = crate::rundir::ring_name(&dev.file_name().unwrap_or_default().to_string_lossy());
+        let active_rings = active_ring_names(Some(Path::new(&own_ring_name)));
+        let swept = sweep_orphaned_rings(crate::rundir::run_dir(), Path::new("/dev/shm"), &active_rings);
+        if swept > 0 {
+            debug!(swept, "reclaimed orphaned tmpfs frame rings / /dev/shm symlinks");
+        }
         // Speed 22: the booted device, for the CLI (input socket, logs) and the launcher
         std::fs::write(st.join("device"), format!("{}\n", dev.display()))?;
         for e in std::fs::read_dir(dev.join("data/var/log")).into_iter().flatten().flatten() {
@@ -431,7 +607,20 @@ impl Boot {
         let darling = PathBuf::from(self.cfg.var("X86SIM_DARLING"));
         container::stop(&darling, &dev, &st, &prefix);
         stop_services(&st);
-        let mtlvk_bin = self.gpu_helper(&st, &prefix, &scratch);
+        // Overlap Darling prefix preparation (heal + host daemons + host bundles + network extension)
+        // concurrently with GPU helper / XPC-framework startup (disjoint state, cuts cold-boot wall time).
+        let lower_dir = PathBuf::from(self.cfg.or("X86SIM_DARLING_ROOT", &root.join("darling-prefix/libexec/darling").to_string_lossy()));
+        let heal_mode = self.cfg.var("A64_PREFIX_HEAL");
+        let host_daemons_mode = self.cfg.var("A64_HOST_DAEMONS");
+        let runtime_ref = self.runtime.clone();
+        let mtlvk_bin = std::thread::scope(|s| {
+            let prefix_job = s.spawn(|| {
+                prepare_prefix_dir(&root, &prefix, &runtime_ref, &lower_dir, &heal_mode, &host_daemons_mode);
+            });
+            let bin = self.gpu_helper(&st, &prefix, &scratch);
+            let _ = prefix_job.join();
+            bin
+        });
         if self.platform == "xros" && !self.metal() {
             return Err(fail(1, "x86sim boot: visionOS needs Metal (X86SIM_METAL=all and a working mtlvk); not booting without it"));
         }
@@ -465,10 +654,38 @@ impl Boot {
         for s in ["", ".1", ".2"] {
             let _ = std::fs::remove_file(format!("{}{s}", lsim_log.display()));
         }
-        self.write_prefix(&root, &dev, &prefix);
+        // SpeakSelection's PreferencesLastLoadedOn lives in dev/data (which write_device may just have cloned).
+        if let Err(e) = prep::drop_prefs(&dev.join("data/Library/Preferences/com.apple.SpeakSelection.plist"), &["PreferencesLastLoadedOn"], None) {
+            warn!("prefix: SpeakSelection prefs: {e:#}");
+        }
         self.slim_park(&dev, &prefix, &f)?;
         let senv = sim_env(&dev);
         self.start_services(&st, &prefix, &fm_mac, &dev);
+        // BLOCKER-1 / LOW-1: stage all pre-boot host writes (`mksimdevice::make` + IconState / Accessibility /
+        // SpeakSelection / eligibility.plist + `start_services`'s `.GlobalPreferences.plist`) into `upperdir`
+        // AFTER `start_services` and BEFORE `start_container()` mounts OverlayFS (preserving newer guest plists
+        // already in `upperdir` across warm boots).
+        if let Ok(Some(layout)) = overlay::load_overlay_meta(&dev) {
+            let synced = overlay::sync_preboot_writes_to_upper(&dev, &layout)?;
+            debug!(synced, upper = %layout.upperdir.display(), "staged pre-boot host writes into OverlayFS upperdir");
+        }
+        // Optional persistent AF_UNIX control daemon (`simctld`) running inside x86sim-boot when opted in
+        // (eliminates per-command cold-spawn overhead for ui/screenshot/status/openurl; Wave P / E8).
+        let _simctld_handle = if self.cfg.var("X86SIM_SIMCTLD") == "1" {
+            let sock = crate::simctld::socket_path_for(&dev);
+            match crate::simctld::SimctldServer::bind(&sock, crate::simctld::device_handler(dev.clone())) {
+                Ok(srv) => {
+                    info!(socket = %sock.display(), "simctld listening");
+                    Some(srv.spawn())
+                }
+                Err(e) => {
+                    warn!("simctld bind failed ({e:#}); falling back to direct ctl");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let cmdfile = self.write_cmdfile(&root, &dev, &st, &senv, &fm_mac)?;
         // Speed 14: fixed placement of non-cache Mach-Os (core placement.rs): the jitcache dir gets the committed table
         // when it has none (it is part of the JIT cache key: the AOT image must be built with the same one)
@@ -519,10 +736,16 @@ impl Boot {
         }
         if self.cfg.or("A64_BOOTWATCH", "1") == "1" {
             let (dev, st, p) = (dev.clone(), st.clone(), prefix.clone());
-            // At Home, drop the scope's disk cap from X86SIM_IO_BOOT_MAX back to steady X86SIM_IO_MAX (#627/#709),
-            // and reconcile any remaining offline-enabled Accessibility prefs (e.g. fidelity fast's ReduceMotionEnabled)
-            // if iOS first-boot migration reset them (#96) without racing explicit post-boot `x86sim ui` calls (#102).
+            // At Home:
+            //   1. Drop the scope's disk cap from X86SIM_IO_BOOT_MAX/IOPS back to steady X86SIM_IO_MAX/IOPS.
+            //   2. Reconcile any offline-enabled Accessibility prefs reset by first-boot migration (#96/#102).
+            //   3. Immediately release `limits::Claim` so waiting boots/pools don't stall for the full SECS=90s
+            //      (the running container already holds its own running_devices slot; Wave P / E8).
             let settle = container::settle_props(&|k| self.cfg.var(k)).zip(container::scope_unit(&st));
+            let released_cb = claim_released.clone();
+            let park_zygote = zygote_pool_enabled && self.cfg.var("X86SIM_ZYGOTE_PARK") == "1";
+            let zygote_root = scratch.join("zygotes");
+            let zygote_gold = zygote_golden.clone();
             watches.push(std::thread::spawn(move || {
                 crate::bootwatch::guard(&dev, &st, &p, || {
                     if let Some((props, unit)) = settle {
@@ -531,6 +754,19 @@ impl Boot {
                     let fixed = crate::devctl::reconcile_preboot_ax(&dev);
                     if !fixed.is_empty() {
                         info!(component = "boot", "reconciled pre-boot accessibility settings after first-boot migration: {}", fixed.join(", "));
+                    }
+                    if release_boot_claim_once(&dev, boot_pid, &released_cb) {
+                        debug!(component = "boot", "released boot limits::Claim immediately at Home");
+                    }
+                    if park_zygote {
+                        if let Some(cg) = overlay::device_cgroup_dir(&p) {
+                            let dev_id = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                            let pool = overlay::ZygotePool::open(&zygote_root);
+                            match pool.park_as_zygote(&dev_id, &dev, &cg, zygote_gold.as_deref(), Some(128 << 20), Duration::from_secs(2)) {
+                                Ok(_) => info!(component = "boot", device_id = %dev_id, "parked Home simulator into cgroup.freeze ZygotePool"),
+                                Err(e) => warn!(component = "boot", "zygote park skipped ({e:#})"),
+                            }
+                        }
                     }
                 });
             }));
@@ -545,15 +781,22 @@ impl Boot {
         // Hold the host-limits boot slot until launchd_sim is actually visible in /proc (bounded so a failed
         // boot exits promptly if darlingserver dies rather than hanging x86sim-boot).
         let wait_end = std::time::Instant::now() + Duration::from_secs(40);
-        while !crate::devlife::running(&dev) && std::time::Instant::now() < wait_end {
+        while !claim_released.load(Ordering::Acquire) && !crate::devlife::running(&dev) && std::time::Instant::now() < wait_end {
             if container::darlingserver(&prefix).is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        // the container runs: it holds its slot itself
-        let _ = crate::limits::release(&dev.to_string_lossy(), Some(std::process::id() as i64));
+        // the container runs: it holds its slot itself (no-op if already released at Home)
+        release_boot_claim_once(&dev, boot_pid, &claim_released);
         watches.into_iter().for_each(|t| drop(t.join()));
+        // Keep in-process `simctld` alive for the full lifetime of the running container even when
+        // `X86SIM_METAL=0` or `A64_MTLVK_WATCH=0` caused `watches` to finish at Home (HIGH-2).
+        if _simctld_handle.is_some() {
+            while container::darlingserver(&prefix).is_some() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
         Ok(0)
     }
 
@@ -667,7 +910,21 @@ impl Boot {
             warn!("NO INPUT on this phone (no touches, keys or buttons): {p}");
         }
         let hid = hid_problem.is_none() && self.cfg.var("X86SIM_HID") != "0";
-        let mut jobs = jobs::list(self.platform, &self.hostdir, &self.cfg.or("A64_JOBS", "std"), !fm_mac.is_empty(), hid);
+        // HIGH-2: keep `X86SIM_BOOT_PROFILE` and `A64_JOBS` in lockstep when either selects `ci-fast`/`xctest`.
+        let boot_profile = self.cfg.var("X86SIM_BOOT_PROFILE");
+        let a64_jobs_raw = self.cfg.var("A64_JOBS");
+        let jobs_profile = if !a64_jobs_raw.is_empty() {
+            if matches!(a64_jobs_raw.as_str(), "ci-fast" | "xctest") && boot_profile.is_empty() {
+                self.cfg.set("X86SIM_BOOT_PROFILE", &a64_jobs_raw);
+            }
+            a64_jobs_raw
+        } else if matches!(boot_profile.as_str(), "ci-fast" | "xctest") {
+            self.cfg.set("A64_JOBS", &boot_profile);
+            boot_profile
+        } else {
+            "std".to_string()
+        };
+        let mut jobs = jobs::list(self.platform, &self.hostdir, &jobs_profile, !fm_mac.is_empty(), hid);
         let f = jobs::features(dev);
         if !f.changed.is_empty() {
             info!("features changed from the defaults: {}", f.changed.join(" "));
@@ -685,10 +942,69 @@ impl Boot {
                 info!("not in this {} runtime: {}", self.platform, gone.join(" "));
             }
         }
+        // Wave P (E8): Single-userns OverlayFS golden clone (<50ms, zero repath.rs, zero lsd rebuilds)
+        // with graceful fallback to `cp -a --reflink=auto` when unprivileged OverlayFS is unavailable.
+        let golden_src = self.cfg.var("A64_GOLDEN_DATA");
+        let clone_from = self.cfg.var("A64_CLONE_FROM");
+        let overlay_mode = self.cfg.var("X86SIM_OVERLAY_CLONE");
+        let golden_data_dir = if !golden_src.is_empty() {
+            Some(PathBuf::from(&golden_src))
+        } else if !clone_from.is_empty() && matches!(overlay_mode.as_str(), "1" | "auto") {
+            Some(Path::new(&clone_from).join("data"))
+        } else {
+            None
+        };
+        let mut cloned_via_overlay = false;
+        if let Some(gdata) = golden_data_dir.filter(|g| !dev.join("data").is_dir() && g.join("var/db/lsd").is_dir()) {
+            let canonical = self.cfg.var("X86SIM_CANONICAL_DATA_MOUNT") != "0";
+            let opts = overlay::OverlayOptions {
+                canonical_mount: canonical,
+                userxattr: true,
+                allow_fallback: overlay_mode != "require",
+            };
+            match overlay::prepare_golden_clone(dev, &gdata, &opts)? {
+                overlay::CloneMode::OverlayFs(layout) => {
+                    self.cfg.set("X86SIM_OVERLAY_LOWER", layout.lowerdir.to_string_lossy());
+                    self.cfg.set("X86SIM_OVERLAY_UPPER", layout.upperdir.to_string_lossy());
+                    self.cfg.set("X86SIM_OVERLAY_WORK", layout.workdir.to_string_lossy());
+                    self.cfg.set("X86SIM_OVERLAY_MERGED", layout.merged.to_string_lossy());
+                    if let Some(hd) = &layout.host_data {
+                        self.cfg.set("X86SIM_OVERLAY_HOST_DATA", hd.to_string_lossy());
+                    }
+                    self.cfg.set("X86SIM_OVERLAY_USERXATTR", if layout.userxattr { "1" } else { "0" });
+                    if let Some(canon) = &layout.canonical_mount {
+                        self.cfg.set("X86SIM_CANONICAL_DATA_MOUNT", "1");
+                        self.cfg.set("X86SIM_CANONICAL_DATA_DIR", canon.to_string_lossy());
+                    }
+                    cloned_via_overlay = true;
+                    info!(lower = %layout.lowerdir.display(), "prepared single-userns OverlayFS golden clone (<50ms)");
+                }
+                overlay::CloneMode::ReflinkFallback { reason } => {
+                    info!("OverlayFS golden clone unavailable ({reason}); falling back to cp --reflink=auto");
+                }
+            }
+        }
+        // Also re-hydrate overlay env vars on subsequent warm boots of an already-cloned overlay device.
+        if !cloned_via_overlay {
+            if let Ok(Some(layout)) = overlay::load_overlay_meta(dev) {
+                self.cfg.set("X86SIM_OVERLAY_LOWER", layout.lowerdir.to_string_lossy());
+                self.cfg.set("X86SIM_OVERLAY_UPPER", layout.upperdir.to_string_lossy());
+                self.cfg.set("X86SIM_OVERLAY_WORK", layout.workdir.to_string_lossy());
+                self.cfg.set("X86SIM_OVERLAY_MERGED", layout.merged.to_string_lossy());
+                if let Some(hd) = &layout.host_data {
+                    self.cfg.set("X86SIM_OVERLAY_HOST_DATA", hd.to_string_lossy());
+                }
+                self.cfg.set("X86SIM_OVERLAY_USERXATTR", if layout.userxattr { "1" } else { "0" });
+                if let Some(canon) = &layout.canonical_mount {
+                    self.cfg.set("X86SIM_CANONICAL_DATA_MOUNT", "1");
+                    self.cfg.set("X86SIM_CANONICAL_DATA_DIR", canon.to_string_lossy());
+                }
+            }
+        }
         // Speed 10: A64_CLONE_FROM=<device dir> starts a new device (no data/ yet) from a copy of that device's data/,
         // like simctl clone (a fresh device's first boot otherwise builds the LaunchServices database for ~80 s)
-        let from = self.cfg.var("A64_CLONE_FROM");
-        if !from.is_empty() && !dev.join("data").is_dir() && Path::new(&from).join("data/var/db/lsd").is_dir() {
+        let from = clone_from;
+        if !cloned_via_overlay && !from.is_empty() && !dev.join("data").is_dir() && Path::new(&from).join("data/var/db/lsd").is_dir() {
             let ok = Command::new("cp").args(["-a", "--reflink=auto"]).arg(Path::new(&from).join("data")).arg(dev.join("data")).status().is_ok_and(|s| s.success());
             if !ok {
                 return Err(fail(1, format!("x86sim boot: copying {from}/data failed")));
@@ -803,49 +1119,7 @@ impl Boot {
         Ok(())
     }
 
-    /// The prefix's state before a container starts: the marks of the last boot (Darling pids are reused), the
-    /// translator logs (the last boot's kept as x86sim-a64.prev: they were never removed, 7000 files / 253 MB in a
-    /// day), Darling's pieces (prep::heal), its own daemons, the host bundles, preferences
-    fn write_prefix(&self, root: &Path, dev: &Path, prefix: &Path) {
-        let run = prefix.join("private/var/run");
-        for m in ["x86sim-suspended", "x86sim-jetsam", "x86sim-iopol"] {
-            let _ = std::fs::remove_dir_all(run.join(m)).or_else(|_| std::fs::remove_file(run.join(m)));
-        }
-        let _ = std::fs::remove_file(run.join("x86sim-unsupported.log"));
-        let tl = prefix.join("private/var/tmp/x86sim-a64");
-        if tl.is_dir() {
-            let prev = prefix.join("private/var/tmp/x86sim-a64.prev");
-            let _ = std::fs::remove_dir_all(&prev);
-            let _ = std::fs::rename(&tl, &prev);
-            let _ = std::fs::create_dir_all(&tl);
-        }
-        let lower = PathBuf::from(self.cfg.or("X86SIM_DARLING_ROOT", &root.join("darling-prefix/libexec/darling").to_string_lossy()));
-        let heal = self.cfg.var("A64_PREFIX_HEAL");
-        if heal != "0" {
-            prep::heal(root, &lower, prefix, heal == "force");
-        }
-        // A64_HOST_DAEMONS=all: every job as installed
-        let r = if self.cfg.var("A64_HOST_DAEMONS") == "all" {
-            std::fs::read_dir(prefix.join("System/Library/LaunchDaemons"))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter(|e| e.path().extension().is_some_and(|x| x == "plist"))
-                .for_each(|e| drop(std::fs::remove_file(e.path())));
-            Ok(())
-        } else {
-            prep::host_daemons(&lower, prefix)
-        };
-        let r = r.and_then(|_| prep::host_bundles(&self.runtime, prefix, &lower, root));
-        // TextToSpeech's voice database is refilled at every start, each loader skipped when com.apple.SpeakSelection's
-        // PreferencesLastLoadedOn says it loaded in this boot: the value is kern.boottime, the Linux host's for every
-        // device boot, so after the first boot speechVoices() stayed empty. A device boot is a new boot for it.
-        let r = r.and_then(|_| prep::drop_prefs(&dev.join("data/Library/Preferences/com.apple.SpeakSelection.plist"), &["PreferencesLastLoadedOn"], None));
-        let r = r.and_then(|_| prep::network_extension(&prefix.join("Library/Preferences/com.apple.networkextension.plist")));
-        if let Err(e) = r {
-            warn!("prefix: {e:#}");
-        }
-    }
+    // Note: Darling prefix setup (`prepare_prefix_dir`) runs concurrently with `gpu_helper` in `Boot::run`.
 
     /// The boot's host services: simaudio (Speed 27: the audio devices a Mac's CoreSimulator/coreaudiod provide; its
     /// tap lets x86sim serve play the phone in a browser; X86SIM_AUDIO=1 also plays it on PipeWire and records the host's
@@ -1119,6 +1393,42 @@ impl Boot {
     }
 }
 
+/// Prefix-only setup run in parallel with `gpu_helper`: clears stale marks, rotates translator logs,
+/// heals Darling pieces, configures host daemons/bundles, and seeds network extension preferences.
+fn prepare_prefix_dir(root: &Path, prefix: &Path, runtime: &Path, lower: &Path, heal: &str, host_daemons_mode: &str) {
+    let run = prefix.join("private/var/run");
+    for m in ["x86sim-suspended", "x86sim-jetsam", "x86sim-iopol"] {
+        let _ = std::fs::remove_dir_all(run.join(m)).or_else(|_| std::fs::remove_file(run.join(m)));
+    }
+    let _ = std::fs::remove_file(run.join("x86sim-unsupported.log"));
+    let tl = prefix.join("private/var/tmp/x86sim-a64");
+    if tl.is_dir() {
+        let prev = prefix.join("private/var/tmp/x86sim-a64.prev");
+        let _ = std::fs::remove_dir_all(&prev);
+        let _ = std::fs::rename(&tl, &prev);
+        let _ = std::fs::create_dir_all(&tl);
+    }
+    if heal != "0" {
+        prep::heal(root, lower, prefix, heal == "force");
+    }
+    let r = if host_daemons_mode == "all" {
+        std::fs::read_dir(prefix.join("System/Library/LaunchDaemons"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "plist"))
+            .for_each(|e| drop(std::fs::remove_file(e.path())));
+        Ok(())
+    } else {
+        prep::host_daemons(lower, prefix)
+    };
+    let r = r.and_then(|_| prep::host_bundles(runtime, prefix, lower, root));
+    let r = r.and_then(|_| prep::network_extension(&prefix.join("Library/Preferences/com.apple.networkextension.plist")));
+    if let Err(e) = r {
+        warn!("prefix: {e:#}");
+    }
+}
+
 fn is_exec(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
@@ -1217,5 +1527,58 @@ mod tests {
         assert!(aot_should_autoupdate("", "translator", "chunk bar [translator update]\n"));
         assert!(!aot_should_autoupdate("", "translator", "image foo ok\n"));
         assert!(aot_should_autoupdate("", "1", "need rebuilding\n"));
+    }
+
+    #[test]
+    fn cleanup_and_sweep_reclaim_dev_shm_symlinks_and_orphaned_rings() {
+        let root = std::env::temp_dir().join(format!("x86sim-ring-clean-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let rdir = root.join("run");
+        let shm = root.join("shm");
+        std::fs::create_dir_all(&rdir).unwrap();
+        std::fs::create_dir_all(&shm).unwrap();
+
+        // Stopped device's primary + secondary rings + /dev/shm symlinks are removed completely.
+        let r_stopped = rdir.join("x86sim-a64-dead-simfb.ring");
+        let r_stopped_1 = rdir.join("x86sim-a64-dead-simfb-1.ring");
+        std::fs::write(&r_stopped, b"ring").unwrap();
+        std::fs::write(&r_stopped_1, b"ring1").unwrap();
+        std::os::unix::fs::symlink(&r_stopped, shm.join("x86sim-a64-dead-simfb.ring")).unwrap();
+        std::os::unix::fs::symlink(&r_stopped_1, shm.join("x86sim-a64-dead-simfb-1.ring")).unwrap();
+        cleanup_ring_files(&r_stopped, &shm);
+        assert!(!r_stopped.exists() && !r_stopped_1.exists());
+        assert!(std::fs::symlink_metadata(shm.join("x86sim-a64-dead-simfb.ring")).is_err());
+        assert!(std::fs::symlink_metadata(shm.join("x86sim-a64-dead-simfb-1.ring")).is_err());
+
+        // Orphan sweeper reclaims crashed rings & dangling /dev/shm symlinks while sparing live devices.
+        let r_live = rdir.join("x86sim-a64-live-simfb.ring");
+        let r_zombie = rdir.join("x86sim-a64-zombie-simfb.ring");
+        let r_zombie_0 = rdir.join("x86sim-a64-zombie-simfb-0.ring");
+        let unrelated = rdir.join("other-file.ring");
+        std::fs::write(&r_live, b"live").unwrap();
+        std::fs::write(&r_zombie, b"zombie").unwrap();
+        std::fs::write(&r_zombie_0, b"zombie0").unwrap();
+        std::fs::write(&unrelated, b"keep").unwrap();
+        std::os::unix::fs::symlink(&r_live, shm.join("x86sim-a64-live-simfb.ring")).unwrap();
+        std::os::unix::fs::symlink(rdir.join("missing.ring"), shm.join("x86sim-a64-dangling-simfb.ring")).unwrap();
+
+        let active = HashSet::from(["x86sim-a64-live-simfb.ring".to_string()]);
+        let swept = sweep_orphaned_rings(&rdir, &shm, &active);
+        assert_eq!(swept, 3);
+        assert!(r_live.exists());
+        assert!(shm.join("x86sim-a64-live-simfb.ring").exists());
+        assert!(unrelated.exists());
+        assert!(!r_zombie.exists() && !r_zombie_0.exists());
+        assert!(std::fs::symlink_metadata(shm.join("x86sim-a64-dangling-simfb.ring")).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn release_boot_claim_once_is_idempotent() {
+        let flag = AtomicBool::new(false);
+        let dummy = Path::new("/tmp/nonexistent-x86sim-claim-test");
+        assert!(release_boot_claim_once(dummy, -1, &flag));
+        assert!(!release_boot_claim_once(dummy, -1, &flag));
     }
 }

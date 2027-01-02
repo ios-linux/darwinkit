@@ -431,7 +431,22 @@ fn screenshot(a: &[String], ring_given: bool) -> Result<Done> {
         Some(d) => (d.ring.clone(), d.rotation),
         None => ("ring".into(), 0),
     };
-    ctl::fb2png::write(&src, std::path::Path::new(&out), div, rot)?;
+    let abs_out = std::path::absolute(std::path::Path::new(&out)).unwrap_or_else(|_| std::path::PathBuf::from(&out));
+    let via_ctld = !ring_given
+        && src == std::path::Path::new("ring")
+        && abs_out.is_absolute()
+        && x86sim_core::simctld::try_call(
+            &dev.dir,
+            "screenshot",
+            serde_json::json!({"out": abs_out.display().to_string(), "div": div, "rot": rot}),
+            std::time::Duration::from_secs(15),
+        )
+        .ok()
+        .flatten()
+        .is_some();
+    if !via_ctld {
+        ctl::fb2png::write(&src, std::path::Path::new(&out), div, rot)?;
+    }
     println!("{out}");
     Ok(Done::Code(0))
 }
