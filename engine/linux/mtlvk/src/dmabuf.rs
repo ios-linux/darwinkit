@@ -24,12 +24,22 @@ pub const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 /// One DRM format modifier advertised by the Vulkan physical device for a given `VkFormat`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
 pub struct DrmModifierInfo {
     pub modifier: u64,
     pub plane_count: u32,
     pub tiling_features: vk::FormatFeatureFlags,
+}
+
+impl std::fmt::Debug for DrmModifierInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DrmModifierInfo")
+            .field("modifier", &format_args!("{:#x}", self.modifier))
+            .field("plane_count", &self.plane_count)
+            .field("tiling_features", &format_args!("{:#x}", self.tiling_features.as_raw()))
+            .finish()
+    }
 }
 
 /// Probed Linux DMA-BUF export capabilities on the active Vulkan physical device.
@@ -173,7 +183,7 @@ impl ExportedFrameDescriptor {
     /// Little-endian wire encoding for IPC transfer alongside an `SCM_RIGHTS` fd.
     #[allow(dead_code)]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(40 + self.planes.len() * 16);
+        let mut out = Vec::with_capacity(44 + self.planes.len() * 16);
         out.extend_from_slice(b"DKDB");
         out.extend_from_slice(&1u32.to_le_bytes());
         let flags = (u32::from(self.is_dmabuf)) | (u32::from(self.in_place) << 1);
@@ -260,11 +270,19 @@ pub fn allocate_shm_fallback(
     let min_stride = u64::from(width)
         .checked_mul(4)
         .ok_or_else(|| "shm stride overflow".to_string())?;
-    let stride = (min_stride + 63) & !63;
+    let stride = min_stride
+        .checked_add(63)
+        .ok_or_else(|| "shm stride alignment overflow".to_string())?
+        & !63;
     let raw_size = stride
         .checked_mul(u64::from(height))
         .ok_or_else(|| "shm size overflow".to_string())?;
-    let page_size = (raw_size + 4095) & !4095;
+    let page_size = raw_size
+        .checked_add(4095)
+        .ok_or_else(|| "shm page alignment overflow".to_string())?
+        & !4095;
+    let off_len = libc::off_t::try_from(page_size)
+        .map_err(|_| format!("shm size {page_size} exceeds off_t"))?;
 
     // SAFETY: `memfd_create` with valid static NUL-terminated name and CLOEXEC|ALLOW_SEALING flags.
     let raw_fd = unsafe {
@@ -278,8 +296,8 @@ pub fn allocate_shm_fallback(
     }
     // SAFETY: we own `raw_fd`.
     let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-    // SAFETY: valid owned fd and positive size within `off_t`.
-    if unsafe { libc::ftruncate(fd.as_raw_fd(), page_size as libc::off_t) } != 0 {
+    // SAFETY: valid owned fd and positive size verified to fit in `off_t`.
+    if unsafe { libc::ftruncate(fd.as_raw_fd(), off_len) } != 0 {
         return Err(format!("memfd ftruncate({page_size}): {}", std::io::Error::last_os_error()));
     }
     // Seal against shrinking so consumers mapping `page_size` bytes can never take SIGBUS.

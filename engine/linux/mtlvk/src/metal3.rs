@@ -224,24 +224,44 @@ impl SubgroupCaps {
 // ---------------------------------------------------------------------------
 
 /// RAII wrapper around a Vulkan `VK_QUERY_TYPE_OCCLUSION` `VkQueryPool`.
+///
+/// Holds an optional `metal2vulkan_runtime::Device` clone when constructed via
+/// [`Self::from_runtime`] so the underlying `VkDevice` is guaranteed to outlive the pool.
 #[allow(dead_code)]
 pub struct OcclusionQueryPool {
     device: ash::Device,
     pool: vk::QueryPool,
     capacity: u32,
     next_slot: u32,
+    // Dropped AFTER `Drop::drop` destroys `self.pool`.
+    _owner: Option<metal2vulkan_runtime::Device>,
 }
 
 #[allow(dead_code)]
 impl OcclusionQueryPool {
-    pub fn new(device: ash::Device, capacity: u32) -> Result<Self, String> {
+    /// Creates an occlusion query pool from a live `metal2vulkan_runtime::Device`, guaranteeing
+    /// safe `VkDevice` lifetime across `Drop`.
+    pub fn from_runtime(runtime_device: &metal2vulkan_runtime::Device, capacity: u32) -> Result<Self, String> {
+        let raw_dev = runtime_device.raw().device.clone();
+        // SAFETY: `runtime_device` clone is stored in `_owner` and dropped after `destroy_query_pool`.
+        let mut pool = unsafe { Self::new(raw_dev, capacity)? };
+        pool._owner = Some(runtime_device.clone());
+        Ok(pool)
+    }
+
+    /// Creates an occlusion query pool on a raw `ash::Device`.
+    ///
+    /// # Safety
+    /// The caller MUST guarantee that the underlying `VkDevice` handle remains valid and is not
+    /// destroyed until after this `OcclusionQueryPool` has been dropped.
+    pub unsafe fn new(device: ash::Device, capacity: u32) -> Result<Self, String> {
         if capacity == 0 {
             return Err("occlusion query pool capacity must be > 0".into());
         }
         let info = vk::QueryPoolCreateInfo::default()
             .query_type(vk::QueryType::OCCLUSION)
             .query_count(capacity);
-        // SAFETY: `device` is a live Vulkan 1.3 `ash::Device`.
+        // SAFETY: caller guarantees `device` is a live Vulkan 1.3 `ash::Device`.
         let pool = unsafe { device.create_query_pool(&info, None) }
             .map_err(|e| format!("vkCreateQueryPool(OCCLUSION, {capacity}): {e:?}"))?;
         // SAFETY: Vulkan 1.2/1.3 `hostQueryReset` resets pool queries cleanly before first use.
@@ -251,6 +271,7 @@ impl OcclusionQueryPool {
             pool,
             capacity,
             next_slot: 0,
+            _owner: None,
         })
     }
 
@@ -511,6 +532,8 @@ impl ReflectionSummary {
                 Stage::Kernel => 2,
                 Stage::Mesh => 3,
                 Stage::Object => 4,
+                #[allow(unreachable_patterns)]
+                _ => continue,
             };
             let (kind, access_bits, byte_size) = match si {
                 SlotInterface::Buffer(bs) => {
@@ -575,7 +598,11 @@ impl ReflectionSummary {
         }
         let flags = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
         let count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
-        if bytes.len() != 12 + count * 12 {
+        let expected_len = count
+            .checked_mul(12)
+            .and_then(|n| n.checked_add(12))
+            .ok_or_else(|| format!("DKRF length overflow (count={count})"))?;
+        if bytes.len() != expected_len {
             return Err(format!("DKRF length mismatch (count={count}, len={})", bytes.len()));
         }
         let mut bindings = Vec::with_capacity(count);
@@ -633,18 +660,28 @@ fn encode_spv_string(s: &str) -> Vec<u32> {
     out
 }
 
-/// Emits a structurally valid SPIR-V 1.3 GLCompute shader module template for `MetalFX` spatial
-/// upscaling (`OpEntryPoint GLCompute %main "metalfx_spatial_upscale"`, `LocalSize 8 8 1`,
-/// reading `GlobalInvocationId` and push-constant dimensions `(src_w, src_h, dst_w, dst_h, sharpness)`
-/// with bounds guard `if (gid.x >= dst_w || gid.y >= dst_h) return;`).
+/// Emits a structurally valid, executable SPIR-V 1.3 GLCompute shader module for `MetalFX` spatial
+/// upscaling (`OpEntryPoint GLCompute %10 "metalfx_spatial_upscale"`, `LocalSize 8 8 1`).
+///
+/// Bindings:
+/// - Set 0, Binding 0 (`%16`): `NonWritable` input `image2D` (`Rgba8`)
+/// - Set 0, Binding 1 (`%17`): `NonReadable` output `image2D` (`Rgba8`)
+/// - Push Constants (`%15`): `{ src_w: u32, src_h: u32, dst_w: u32, dst_h: u32, sharpness: f32 }`
+///
+/// Kernel logic:
+/// 1. Bounds check with `OpUGreaterThanEqual` (174): `if (gid.x >= dst_w || gid.y >= dst_h) return;`
+/// 2. Coordinate map `(sx, sy) = (gid.x * src_w / dst_w, gid.y * src_h / dst_h)` with clamped
+///    4-neighbor cross `(xm, xp, ym, yp)`.
+/// 3. Reads 5 taps `(c, n, s, w, e)` via `OpImageRead` (98), applies RCAS cross sharpening
+///    `out = c + (c - 0.25 * (n + s + w + e)) * (sharpness * 0.25)`, and writes via `OpImageWrite` (99).
 #[allow(dead_code)]
 pub fn metalfx_spatial_upscaler_spirv() -> Vec<u32> {
-    let mut w = Vec::with_capacity(128);
+    let mut w = Vec::with_capacity(384);
     // SPIR-V 1.3 header
     w.push(SPIRV_MAGIC_U32);
     w.push(0x0001_0300); // SPIR-V 1.3
     w.push(0x444B_0001); // DarwinKit generator ID
-    w.push(32); // ID bound (highest ID used is 29 < 32)
+    w.push(100); // ID bound (highest ID used is 97 < 100)
     w.push(0); // reserved schema
 
     // Capabilities & MemoryModel
@@ -661,15 +698,21 @@ pub fn metalfx_spatial_upscaler_spirv() -> Vec<u32> {
     push_spv_inst(&mut w, 16, &[10, 17, 8, 8, 1]);
 
     // Decorations:
-    // %14 = BuiltIn GlobalInvocationId (28)
     push_spv_inst(&mut w, 71, &[14, 11, 28]); // OpDecorate %14 BuiltIn GlobalInvocationId
-    // %6 = Block struct { u32 src_w, u32 src_h, u32 dst_w, u32 dst_h, f32 sharpness }
     push_spv_inst(&mut w, 71, &[6, 2]); // OpDecorate %6 Block
     for (member, byte_off) in [(0u32, 0u32), (1, 4), (2, 8), (3, 12), (4, 16)] {
         push_spv_inst(&mut w, 72, &[6, member, 35, byte_off]); // OpMemberDecorate Offset
     }
+    // Set 0, Binding 0: src_img (NonWritable)
+    push_spv_inst(&mut w, 71, &[16, 34, 0]); // DescriptorSet 0
+    push_spv_inst(&mut w, 71, &[16, 33, 0]); // Binding 0
+    push_spv_inst(&mut w, 71, &[16, 24]); // NonWritable
+    // Set 0, Binding 1: dst_img (NonReadable)
+    push_spv_inst(&mut w, 71, &[17, 34, 0]); // DescriptorSet 0
+    push_spv_inst(&mut w, 71, &[17, 33, 1]); // Binding 1
+    push_spv_inst(&mut w, 71, &[17, 25]); // NonReadable
 
-    // Types & Constants
+    // Types
     push_spv_inst(&mut w, 19, &[1]); // %1 = OpTypeVoid
     push_spv_inst(&mut w, 33, &[2, 1]); // %2 = OpTypeFunction %1
     push_spv_inst(&mut w, 21, &[3, 32, 0]); // %3 = OpTypeInt 32 0 (u32)
@@ -680,37 +723,122 @@ pub fn metalfx_spatial_upscaler_spirv() -> Vec<u32> {
     push_spv_inst(&mut w, 32, &[8, 9, 3]); // %8 = OpTypePointer PushConstant(9) %3
     push_spv_inst(&mut w, 32, &[9, 1, 5]); // %9 = OpTypePointer Input(1) %5
     push_spv_inst(&mut w, 20, &[11]); // %11 = OpTypeBool
-    push_spv_inst(&mut w, 43, &[3, 12, 2]); // %12 = OpConstant %3 2 (member dst_w)
-    push_spv_inst(&mut w, 43, &[3, 13, 3]); // %13 = OpConstant %3 3 (member dst_h)
+    push_spv_inst(&mut w, 21, &[12, 32, 1]); // %12 = OpTypeInt 32 1 (i32)
+    push_spv_inst(&mut w, 23, &[13, 12, 2]); // %13 = OpTypeVector %12 2 (ivec2)
+    push_spv_inst(&mut w, 23, &[18, 4, 4]); // %18 = OpTypeVector %4 4 (vec4)
+    push_spv_inst(&mut w, 25, &[19, 4, 1, 0, 0, 0, 2, 4]); // %19 = OpTypeImage %4 2D 0 0 0 2 Rgba8(4)
+    push_spv_inst(&mut w, 32, &[20, 0, 19]); // %20 = OpTypePointer UniformConstant(0) %19
+    push_spv_inst(&mut w, 32, &[21, 9, 4]); // %21 = OpTypePointer PushConstant(9) %4
+
+    // Constants
+    push_spv_inst(&mut w, 43, &[3, 22, 0]); // %22 = 0u (src_w member)
+    push_spv_inst(&mut w, 43, &[3, 23, 1]); // %23 = 1u (src_h member)
+    push_spv_inst(&mut w, 43, &[3, 24, 2]); // %24 = 2u (dst_w member)
+    push_spv_inst(&mut w, 43, &[3, 25, 3]); // %25 = 3u (dst_h member)
+    push_spv_inst(&mut w, 43, &[3, 26, 4]); // %26 = 4u (sharpness member)
+    push_spv_inst(&mut w, 43, &[12, 27, 0]); // %27 = 0i
+    push_spv_inst(&mut w, 43, &[12, 28, 1]); // %28 = 1i
+    push_spv_inst(&mut w, 43, &[4, 29, 0.25f32.to_bits()]); // %29 = 0.25f
 
     // Module variables
     push_spv_inst(&mut w, 59, &[9, 14, 1]); // %14 = OpVariable %9 Input (gl_GlobalInvocationID)
     push_spv_inst(&mut w, 59, &[7, 15, 9]); // %15 = OpVariable %7 PushConstant
+    push_spv_inst(&mut w, 59, &[20, 16, 0]); // %16 = OpVariable %20 UniformConstant (src_img)
+    push_spv_inst(&mut w, 59, &[20, 17, 0]); // %17 = OpVariable %20 UniformConstant (dst_img)
 
-    // Function %10 (void main())
+    // Function %10 (void metalfx_spatial_upscale())
     push_spv_inst(&mut w, 54, &[1, 10, 0, 2]); // OpFunction %1 %10 None %2
-    push_spv_inst(&mut w, 248, &[16]); // OpLabel %16
-    push_spv_inst(&mut w, 61, &[5, 17, 14]); // %17 = OpLoad %5 %14 (gid)
-    push_spv_inst(&mut w, 81, &[3, 18, 17, 0]); // %18 = OpCompositeExtract %3 %17 0 (gid.x)
-    push_spv_inst(&mut w, 81, &[3, 19, 17, 1]); // %19 = OpCompositeExtract %3 %17 1 (gid.y)
-    push_spv_inst(&mut w, 65, &[8, 20, 15, 12]); // %20 = OpAccessChain %8 %15 %12 (&pc.dst_w)
-    push_spv_inst(&mut w, 61, &[3, 21, 20]); // %21 = OpLoad %3 %20 (dst_w)
-    push_spv_inst(&mut w, 65, &[8, 22, 15, 13]); // %22 = OpAccessChain %8 %15 %13 (&pc.dst_h)
-    push_spv_inst(&mut w, 61, &[3, 23, 22]); // %23 = OpLoad %3 %22 (dst_h)
-    push_spv_inst(&mut w, 175, &[11, 24, 18, 21]); // %24 = OpUGreaterThanEqual %11 %18 %21
-    push_spv_inst(&mut w, 175, &[11, 25, 19, 23]); // %25 = OpUGreaterThanEqual %11 %19 %23
-    push_spv_inst(&mut w, 166, &[11, 26, 24, 25]); // %26 = OpLogicalOr %11 %24 %25
-    push_spv_inst(&mut w, 247, &[28, 0]); // OpSelectionMerge %28 None
-    push_spv_inst(&mut w, 250, &[26, 27, 28]); // OpBranchConditional %26 %27 %28
-    push_spv_inst(&mut w, 248, &[27]); // OpLabel %27 (oob)
+    push_spv_inst(&mut w, 248, &[34]); // OpLabel %34
+    push_spv_inst(&mut w, 61, &[5, 35, 14]); // %35 = OpLoad %5 %14 (gid)
+    push_spv_inst(&mut w, 81, &[3, 36, 35, 0]); // %36 = gid.x
+    push_spv_inst(&mut w, 81, &[3, 37, 35, 1]); // %37 = gid.y
+    push_spv_inst(&mut w, 65, &[8, 38, 15, 24]); // %38 = &pc.dst_w
+    push_spv_inst(&mut w, 61, &[3, 39, 38]); // %39 = dst_w
+    push_spv_inst(&mut w, 65, &[8, 40, 15, 25]); // %40 = &pc.dst_h
+    push_spv_inst(&mut w, 61, &[3, 41, 40]); // %41 = dst_h
+    // Unsigned bounds check: OpUGreaterThanEqual (opcode 174)
+    push_spv_inst(&mut w, 174, &[11, 42, 36, 39]); // %42 = gid.x >= dst_w
+    push_spv_inst(&mut w, 174, &[11, 43, 37, 41]); // %43 = gid.y >= dst_h
+    push_spv_inst(&mut w, 166, &[11, 44, 42, 43]); // %44 = oob
+    push_spv_inst(&mut w, 247, &[46, 0]); // OpSelectionMerge %46 None
+    push_spv_inst(&mut w, 250, &[44, 45, 46]); // OpBranchConditional %44 %45 %46
+    push_spv_inst(&mut w, 248, &[45]); // OpLabel %45 (out of bounds)
     push_spv_inst(&mut w, 253, &[]); // OpReturn
-    push_spv_inst(&mut w, 248, &[28]); // OpLabel %28 (in-bounds merge)
+
+    // In-bounds RCAS spatial upscaler body
+    push_spv_inst(&mut w, 248, &[46]); // OpLabel %46
+    push_spv_inst(&mut w, 65, &[8, 47, 15, 22]); // %47 = &pc.src_w
+    push_spv_inst(&mut w, 61, &[3, 48, 47]); // %48 = src_w
+    push_spv_inst(&mut w, 65, &[8, 49, 15, 23]); // %49 = &pc.src_h
+    push_spv_inst(&mut w, 61, &[3, 50, 49]); // %50 = src_h
+    push_spv_inst(&mut w, 65, &[21, 51, 15, 26]); // %51 = &pc.sharpness
+    push_spv_inst(&mut w, 61, &[4, 52, 51]); // %52 = sharpness
+
+    // Source pixel coordinates: sx = (gid.x * src_w) / dst_w, sy = (gid.y * src_h) / dst_h
+    push_spv_inst(&mut w, 132, &[3, 53, 36, 48]); // %53 = OpIMul gid.x * src_w
+    push_spv_inst(&mut w, 134, &[3, 54, 53, 39]); // %54 = OpUDiv %53 / dst_w
+    push_spv_inst(&mut w, 132, &[3, 55, 37, 50]); // %55 = OpIMul gid.y * src_h
+    push_spv_inst(&mut w, 134, &[3, 56, 55, 41]); // %56 = OpUDiv %55 / dst_h
+    push_spv_inst(&mut w, 124, &[12, 57, 54]); // %57 = i32(sx)
+    push_spv_inst(&mut w, 124, &[12, 58, 56]); // %58 = i32(sy)
+
+    // Clamped 4-neighbor coordinates (xm, xp, ym, yp) within [0, src_w-1] x [0, src_h-1]
+    push_spv_inst(&mut w, 130, &[3, 59, 48, 23]); // %59 = src_w - 1u
+    push_spv_inst(&mut w, 124, &[12, 60, 59]); // %60 = i32(src_w - 1)
+    push_spv_inst(&mut w, 130, &[3, 61, 50, 23]); // %61 = src_h - 1u
+    push_spv_inst(&mut w, 124, &[12, 62, 61]); // %62 = i32(src_h - 1)
+    push_spv_inst(&mut w, 130, &[12, 63, 57, 28]); // %63 = sx - 1
+    push_spv_inst(&mut w, 177, &[11, 64, 63, 27]); // %64 = OpSLessThan %63 < 0
+    push_spv_inst(&mut w, 169, &[12, 65, 64, 27, 63]); // %65 = xm
+    push_spv_inst(&mut w, 128, &[12, 66, 57, 28]); // %66 = sx + 1
+    push_spv_inst(&mut w, 173, &[11, 67, 66, 60]); // %67 = OpSGreaterThan %66 > src_w-1
+    push_spv_inst(&mut w, 169, &[12, 68, 67, 60, 66]); // %68 = xp
+    push_spv_inst(&mut w, 130, &[12, 69, 58, 28]); // %69 = sy - 1
+    push_spv_inst(&mut w, 177, &[11, 70, 69, 27]); // %70 = OpSLessThan %69 < 0
+    push_spv_inst(&mut w, 169, &[12, 71, 70, 27, 69]); // %71 = ym
+    push_spv_inst(&mut w, 128, &[12, 72, 58, 28]); // %72 = sy + 1
+    push_spv_inst(&mut w, 173, &[11, 73, 72, 62]); // %73 = OpSGreaterThan %72 > src_h-1
+    push_spv_inst(&mut w, 169, &[12, 74, 73, 62, 72]); // %74 = yp
+
+    // 5-tap storage image reads via OpImageRead (opcode 98)
+    push_spv_inst(&mut w, 61, &[19, 75, 16]); // %75 = OpLoad %19 %16 (src_img)
+    push_spv_inst(&mut w, 80, &[13, 76, 57, 58]); // %76 = ivec2(sx, sy)
+    push_spv_inst(&mut w, 98, &[18, 77, 75, 76]); // %77 = OpImageRead center
+    push_spv_inst(&mut w, 80, &[13, 78, 57, 71]); // %78 = ivec2(sx, ym)
+    push_spv_inst(&mut w, 98, &[18, 79, 75, 78]); // %79 = OpImageRead north
+    push_spv_inst(&mut w, 80, &[13, 80, 57, 74]); // %80 = ivec2(sx, yp)
+    push_spv_inst(&mut w, 98, &[18, 81, 75, 80]); // %81 = OpImageRead south
+    push_spv_inst(&mut w, 80, &[13, 82, 65, 58]); // %82 = ivec2(xm, sy)
+    push_spv_inst(&mut w, 98, &[18, 83, 75, 82]); // %83 = OpImageRead west
+    push_spv_inst(&mut w, 80, &[13, 84, 68, 58]); // %84 = ivec2(xp, sy)
+    push_spv_inst(&mut w, 98, &[18, 85, 75, 84]); // %85 = OpImageRead east
+
+    // RCAS sharpening: out = center + (center - 0.25 * (n + s + w + e)) * (sharpness * 0.25)
+    push_spv_inst(&mut w, 129, &[18, 86, 79, 81]); // %86 = n + s
+    push_spv_inst(&mut w, 129, &[18, 87, 83, 85]); // %87 = w + e
+    push_spv_inst(&mut w, 129, &[18, 88, 86, 87]); // %88 = n + s + w + e
+    push_spv_inst(&mut w, 142, &[18, 89, 88, 29]); // %89 = OpVectorTimesScalar avg
+    push_spv_inst(&mut w, 131, &[18, 90, 77, 89]); // %90 = detail = c - avg
+    push_spv_inst(&mut w, 133, &[4, 91, 52, 29]); // %91 = k = sharpness * 0.25
+    push_spv_inst(&mut w, 142, &[18, 92, 90, 91]); // %92 = detail * k
+    push_spv_inst(&mut w, 129, &[18, 93, 77, 92]); // %93 = out_color = c + detail * k
+
+    // Write sharpened pixel to dst_img via OpImageWrite (opcode 99)
+    push_spv_inst(&mut w, 61, &[19, 94, 17]); // %94 = OpLoad %19 %17 (dst_img)
+    push_spv_inst(&mut w, 124, &[12, 95, 36]); // %95 = i32(gid.x)
+    push_spv_inst(&mut w, 124, &[12, 96, 37]); // %96 = i32(gid.y)
+    push_spv_inst(&mut w, 80, &[13, 97, 95, 96]); // %97 = ivec2(gid.x, gid.y)
+    push_spv_inst(&mut w, 99, &[94, 97, 93]); // OpImageWrite dst_img dst_coord out_color
     push_spv_inst(&mut w, 253, &[]); // OpReturn
     push_spv_inst(&mut w, 56, &[]); // OpFunctionEnd
 
     debug_assert!(validate_spirv_words(&w).is_ok());
     w
 }
+
+/// Maximum supported dimension per axis for `MetalFxSpatialScaler` (16K cap prevents overflow/OOM).
+#[allow(dead_code)]
+pub const MAX_METALFX_DIM: u32 = 16_384;
 
 /// `MetalFX` spatial upscaler (`MTLFXSpatialScaler` adapter) implementing two-pass FSR-style
 /// EASU-bilinear reconstruction + RCAS (Robust Contrast Adaptive Sharpening).
@@ -733,8 +861,18 @@ impl MetalFxSpatialScaler {
         output_height: u32,
         sharpness: f32,
     ) -> Result<Self, String> {
-        if input_width == 0 || input_height == 0 || output_width == 0 || output_height == 0 {
-            return Err("MetalFX spatial scaler dimensions must be non-zero".into());
+        if input_width == 0
+            || input_height == 0
+            || output_width == 0
+            || output_height == 0
+            || input_width > MAX_METALFX_DIM
+            || input_height > MAX_METALFX_DIM
+            || output_width > MAX_METALFX_DIM
+            || output_height > MAX_METALFX_DIM
+        {
+            return Err(format!(
+                "MetalFX spatial scaler dimensions must be in 1..={MAX_METALFX_DIM} (got {input_width}x{input_height} -> {output_width}x{output_height})"
+            ));
         }
         Ok(Self {
             input_width,
@@ -768,9 +906,15 @@ impl MetalFxSpatialScaler {
         if src.len() < expected_src {
             return Err(format!("MetalFX src buffer too small ({} < {expected_src})", src.len()));
         }
+        let dst_pixels = dw
+            .checked_mul(dh)
+            .ok_or_else(|| "MetalFX dst pixel count overflow".to_string())?;
+        let dst_bytes = dst_pixels
+            .checked_mul(4)
+            .ok_or_else(|| "MetalFX dst byte size overflow".to_string())?;
 
         // Stage 1: bilinear spatial reconstruction into float RGB + alpha.
-        let mut stage1 = vec![[0.0f32; 4]; dw * dh];
+        let mut stage1 = vec![[0.0f32; 4]; dst_pixels];
         let sx_scale = sw as f32 / dw as f32;
         let sy_scale = sh as f32 / dh as f32;
         let fetch = |x: usize, y: usize| -> [f32; 4] {
@@ -810,7 +954,7 @@ impl MetalFxSpatialScaler {
         }
 
         // Stage 2: FSR RCAS (Robust Contrast Adaptive Sharpening) cross-filter on BGR channels.
-        let mut out = vec![0u8; dw * dh * 4];
+        let mut out = vec![0u8; dst_bytes];
         let k = self.sharpness * 0.25; // negative-lobe upper limit preventing ringing/halo clipping
         for dy in 0..dh {
             let ym = dy.saturating_sub(1);
@@ -964,11 +1108,13 @@ impl Mtl4ArgumentTable {
         }
         for &(slot, samp_id) in &self.samplers {
             if let Some(st) = stage {
-                out.u32(C_RE_SAMPLER).u32(16);
-                out.u64(samp_id).u32(st).u32(slot);
+                // C_RE_SAMPLER body is 28 bytes: {u64 sampler, u32 stage, u32 index, u32 has_lod, f32 lod_min, f32 lod_max}
+                out.u32(C_RE_SAMPLER).u32(28);
+                out.u64(samp_id).u32(st).u32(slot).u32(0).u32(0).u32(0);
             } else {
-                out.u32(C_CS_SAMPLER).u32(12);
-                out.u64(samp_id).u32(slot);
+                // C_CS_SAMPLER body is 24 bytes: {u64 sampler, u32 index, u32 has_lod, f32 lod_min, f32 lod_max}
+                out.u32(C_CS_SAMPLER).u32(24);
+                out.u64(samp_id).u32(slot).u32(0).u32(0).u32(0);
             }
             count += 1;
         }
@@ -1247,6 +1393,32 @@ mod tests {
         let spv = metalfx_spatial_upscaler_spirv();
         validate_spirv_words(&spv).expect("MetalFX SPIR-V template must pass structural validation");
         assert_eq!(spv[0], SPIRV_MAGIC_U32);
+        // Walk instructions to verify real compute shader opcodes (no empty stub, no signed opcode 175).
+        let mut opcodes = Vec::new();
+        let mut idx = 5usize;
+        while idx < spv.len() {
+            let wc = (spv[idx] >> 16) as usize;
+            let op = (spv[idx] & 0xffff) as u16;
+            opcodes.push(op);
+            idx += wc;
+        }
+        assert!(opcodes.contains(&174), "must use OpUGreaterThanEqual (174) for unsigned bounds check");
+        assert!(!opcodes.contains(&175), "must NOT use OpSGreaterThanEqual (175) on unsigned u32");
+        assert!(opcodes.contains(&25), "must declare OpTypeImage (25) storage images");
+        assert!(opcodes.contains(&98), "must sample input pixels via OpImageRead (98)");
+        assert!(opcodes.contains(&99), "must write upscaled pixels via OpImageWrite (99)");
+
+        // If a Vulkan ICD is available, verify vkCreateShaderModule accepts our generated SPIR-V.
+        if let Ok((device, _)) = crate::open_device() {
+            let info = vk::ShaderModuleCreateInfo::default().code(&spv);
+            let raw = device.raw();
+            let sm = unsafe { raw.device.create_shader_module(&info, None) }
+                .expect("Vulkan driver must accept MetalFX SPIR-V module");
+            unsafe { raw.device.destroy_shader_module(sm, None) };
+        }
+
+        // Reject oversized dimensions (> MAX_METALFX_DIM).
+        assert!(MetalFxSpatialScaler::new(MAX_METALFX_DIM + 1, 64, 64, 64, 0.5).is_err());
 
         // 4x4 step edge (left half black, right half white) upscaled 2x -> 8x8 with RCAS.
         let mut src = vec![0u8; 4 * 4 * 4];
@@ -1300,14 +1472,15 @@ mod tests {
         assert_eq!(r.u32(), 4); // cmd_count: buf + tex + samp + C_TOUCH
         assert_eq!(r.u32(), 0); // pad
         assert_eq!(r.u32(), C_RE_BUFFER);
-        let sz = r.u32() as usize;
-        let _ = r.bytes(sz);
+        assert_eq!(r.u32(), 24);
+        let _ = r.bytes(24);
         assert_eq!(r.u32(), C_RE_TEXTURE);
-        let sz = r.u32() as usize;
-        let _ = r.bytes(sz);
+        assert_eq!(r.u32(), 16);
+        let _ = r.bytes(16);
         assert_eq!(r.u32(), C_RE_SAMPLER);
-        let sz = r.u32() as usize;
-        let _ = r.bytes(sz);
+        assert_eq!(r.u32(), 28, "C_RE_SAMPLER must carry 28 bytes including LOD clamp fields");
+        let mut re_samp = Rd::new(r.bytes(28));
+        assert_eq!((re_samp.u64(), re_samp.u32(), re_samp.u32(), re_samp.u32(), re_samp.u32(), re_samp.u32()), (0x303, 1, 1, 0, 0, 0));
         assert_eq!(r.u32(), C_TOUCH);
         let sz = r.u32() as usize;
         let mut touch_r = Rd::new(r.bytes(sz));
@@ -1316,6 +1489,22 @@ mod tests {
         assert_eq!(touch_r.u64(), 0x101);
         assert_eq!(touch_r.u64(), 0x202);
         assert!(!r.short);
+
+        // Also verify compute stage C_CS_SAMPLER carries 24 bytes including LOD clamp fields.
+        let mut cs_wr = Wr::default();
+        assert_eq!(table.emit_vkmtl_commands(None, &mut cs_wr), 3);
+        let mut cr = Rd::new(&cs_wr.0);
+        assert_eq!(cr.u32(), C_CS_BUFFER);
+        assert_eq!(cr.u32(), 20);
+        let _ = cr.bytes(20);
+        assert_eq!(cr.u32(), C_CS_TEXTURE);
+        assert_eq!(cr.u32(), 12);
+        let _ = cr.bytes(12);
+        assert_eq!(cr.u32(), C_CS_SAMPLER);
+        assert_eq!(cr.u32(), 24, "C_CS_SAMPLER must carry 24 bytes including LOD clamp fields");
+        let mut cs_samp = Rd::new(cr.bytes(24));
+        assert_eq!((cs_samp.u64(), cs_samp.u32(), cs_samp.u32(), cs_samp.u32(), cs_samp.u32()), (0x303, 1, 0, 0, 0));
+        assert!(!cr.short);
 
         alloc.reset();
         assert_eq!(alloc.allocated_bytes(), 0);

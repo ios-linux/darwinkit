@@ -155,7 +155,7 @@ impl<'a> Rd<'a> {
 }
 
 /// Little-endian writer.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Wr(pub Vec<u8>);
 
 impl Wr {

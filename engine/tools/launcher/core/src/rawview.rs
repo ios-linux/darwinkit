@@ -135,10 +135,15 @@ pub fn decode_frm2_header(bytes: &[u8; FRM2_HDR_LEN]) -> Option<Frm2Header> {
         return None;
     }
     let min_stride = width.checked_mul(4)?;
-    if stride < min_stride || stride > MAX_FRAME_DIM.saturating_mul(4) {
+    if stride < min_stride || stride % 4 != 0 || stride > MAX_FRAME_DIM.saturating_mul(4) {
         return None;
     }
     if (rect_count as usize) > MAX_FRM2_RECTS {
+        return None;
+    }
+    // Canonical Seam B rule: rect_count == 0 is a 0-payload heartbeat/no-op ONLY;
+    // a KEYFRAME must carry at least one full-frame rect (1, (0, 0, width, height)).
+    if rect_count == 0 && (flags & FRM2_FLAG_KEYFRAME) != 0 {
         return None;
     }
     Some(Frm2Header { seq, width, height, stride, rect_count, flags })
@@ -165,11 +170,16 @@ pub fn decode_frm2_rect_header(bytes: &[u8; FRM2_RECT_HDR_LEN]) -> Option<Frm2Re
 
 /// Encodes one `FRM2` dirty-rect wire frame from a full BGRA framebuffer and dirty rectangles
 /// `(x, y, w, h)` in pixel coordinates.
+///
+/// Canonical Seam B contract:
+/// - Wire header ALWAYS emits tightly packed `stride == width * 4` (even if `src_stride > width * 4`).
+/// - `rects.is_empty()` is permitted ONLY for 0-payload heartbeats (`(flags & FRM2_FLAG_KEYFRAME) == 0`);
+///   a keyframe with `rect_count == 0` is rejected (full-frame keyframes use 1 rect `(0, 0, width, height)`).
 pub fn encode_frm2_frame(
     seq: u64,
     width: u32,
     height: u32,
-    stride: u32,
+    src_stride: u32,
     flags: u16,
     full_bgra: &[u8],
     rects: &[(u32, u32, u32, u32)],
@@ -178,9 +188,9 @@ pub fn encode_frm2_frame(
         bail!("invalid FRM2 dimensions {width}x{height}");
     }
     let min_stride = (width as usize).checked_mul(4).context("stride overflow")?;
-    let stride_usize = stride as usize;
+    let stride_usize = src_stride as usize;
     if stride_usize < min_stride {
-        bail!("FRM2 stride {stride} smaller than row bytes {min_stride}");
+        bail!("FRM2 source stride {src_stride} smaller than row bytes {min_stride}");
     }
     let frame_need = stride_usize.checked_mul(height as usize).context("frame size overflow")?;
     if full_bgra.len() < frame_need {
@@ -188,6 +198,9 @@ pub fn encode_frm2_frame(
     }
     if rects.len() > MAX_FRM2_RECTS {
         bail!("FRM2 rect count {} exceeds limit {MAX_FRM2_RECTS}", rects.len());
+    }
+    if rects.is_empty() && (flags & FRM2_FLAG_KEYFRAME) != 0 {
+        bail!("invalid FRM2 keyframe with rect_count == 0 (keyframes must supply rect (0,0,width,height))");
     }
     let mut total_bytes = FRM2_HDR_LEN;
     for &(x, y, w, h) in rects {
@@ -213,7 +226,8 @@ pub fn encode_frm2_frame(
         seq,
         width,
         height,
-        stride,
+        // Canonical Seam B wire invariant: encoder ALWAYS emits tightly packed `width * 4`.
+        stride: min_stride as u32,
         rect_count: rects.len() as u16,
         flags,
     };
@@ -394,6 +408,24 @@ pub fn compute_dirty_rects(
         .into_iter()
         .map(|(lx, rx, y0, y1)| (lx as u32, y0 as u32, (rx - lx + 1) as u32, (y1 - y0 + 1) as u32))
         .collect()
+}
+
+/// Selects whether a `ring_hdr` v4 single-frame `DamageRect` is valid to pass to
+/// [`encode_raw_frame_auto`] for the current stream transition (`last_seq -> cur_seq`).
+///
+/// Only strictly consecutive publishes (`last_seq > 0 && cur_seq == last_seq + 1`) may trust
+/// single-frame v4 damage metadata; whenever one or more frames were skipped (`cur_seq > last_seq + 1`),
+/// returns `None` so full pixel diffing captures dirty regions from every skipped frame.
+pub fn select_ring_damage_for_stream(
+    last_seq: u64,
+    cur_seq: u64,
+    ring_damage: Option<crate::ring::DamageRect>,
+) -> Option<crate::ring::DamageRect> {
+    if last_seq > 0 && cur_seq == last_seq.saturating_add(1) {
+        ring_damage
+    } else {
+        None
+    }
 }
 
 /// Automatically encodes a packed BGRA frame as `FRM2` dirty rects when beneficial, falling back
@@ -1009,6 +1041,7 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
                     let write_res = if use_frm2 {
                         let prev_slice = (prev_dim == (w, h) && prev_packed.len() == packed.len())
                             .then_some(prev_packed.as_slice());
+                        let effective_damage = select_ring_damage_for_stream(last_seq, seq, damage);
                         match encode_raw_frame_auto(
                             seq,
                             t_ns,
@@ -1017,7 +1050,7 @@ pub fn run_raw_stream(args: &[String]) -> Result<i32> {
                             out_stride,
                             &packed,
                             prev_slice,
-                            damage,
+                            effective_damage,
                             true,
                         ) {
                             Ok(encoded) => encoded.write_to(&mut stream),
@@ -2104,5 +2137,96 @@ mod tests {
         let all_changed = vec![0xeeu8; (stride * h) as usize];
         let heavy = encode_raw_frame_auto(4, 0, w, h, stride, &all_changed, Some(&base), None, true).unwrap();
         assert!(!heavy.is_frm2(), "full-screen mutation must fall back cleanly to FRM1");
+    }
+
+    #[test]
+    fn frm2_seam_b_heartbeat_keyframe_stride_and_skipped_frame_damage_rules() {
+        let (w, h) = (32u32, 24u32);
+        let packed_stride = w * 4;
+        // Strided source buffer (64-byte padded rows) must still encode wire header.stride == width * 4!
+        let padded_stride = packed_stride + 32;
+        let padded_bgra = vec![0x55u8; (padded_stride * h) as usize];
+
+        // 1. Heartbeat (rect_count == 0, flags == 0): 28-byte packet, 0 payload bytes, canvas untouched.
+        let hb = encode_frm2_frame(10, w, h, padded_stride, 0, &padded_bgra, &[]).unwrap();
+        assert_eq!(hb.len(), FRM2_HDR_LEN);
+        let dec_hb = decode_frm2_frame(&hb).expect("heartbeat must decode cleanly");
+        assert_eq!(dec_hb.header.stride, packed_stride);
+        assert_eq!(dec_hb.header.rect_count, 0);
+        assert!(dec_hb.rects.is_empty());
+        let mut canvas = vec![0x12u8; (packed_stride * h) as usize];
+        let canvas_before = canvas.clone();
+        apply_frm2_to_canvas(&dec_hb, &mut canvas, packed_stride as usize).unwrap();
+        assert_eq!(canvas, canvas_before);
+
+        // 2. Invalid keyframe with rect_count == 0 MUST be rejected by BOTH encoder and decoder.
+        assert!(
+            encode_frm2_frame(11, w, h, padded_stride, FRM2_FLAG_KEYFRAME, &padded_bgra, &[]).is_err(),
+            "encoder must reject rect_count == 0 with FRM2_FLAG_KEYFRAME"
+        );
+        let bad_kf_hdr = encode_frm2_header(&Frm2Header {
+            seq: 11,
+            width: w,
+            height: h,
+            stride: packed_stride,
+            rect_count: 0,
+            flags: FRM2_FLAG_KEYFRAME,
+        });
+        assert_eq!(
+            decode_frm2_header(&bad_kf_hdr),
+            None,
+            "decoder must reject rect_count == 0 with FRM2_FLAG_KEYFRAME"
+        );
+        assert_eq!(decode_frm2_frame(&bad_kf_hdr), None);
+
+        // 3. Valid keyframe uses rect_count == 1 covering (0, 0, w, h) with wire stride == w * 4.
+        let kf = encode_frm2_frame(
+            12,
+            w,
+            h,
+            padded_stride,
+            FRM2_FLAG_KEYFRAME,
+            &padded_bgra,
+            &[(0, 0, w, h)],
+        )
+        .unwrap();
+        let dec_kf = decode_frm2_frame(&kf).expect("full-frame FRM2 keyframe must decode");
+        assert_eq!(dec_kf.header.stride, packed_stride);
+        assert_eq!(dec_kf.header.rect_count, 1);
+        assert_eq!(dec_kf.rects[0].bgra.len(), (w * h * 4) as usize);
+
+        // 4. Non-4-aligned stride rejected by decoder.
+        let bad_stride_hdr = encode_frm2_header(&Frm2Header {
+            seq: 13,
+            width: w,
+            height: h,
+            stride: packed_stride + 2,
+            rect_count: 0,
+            flags: 0,
+        });
+        assert_eq!(decode_frm2_header(&bad_stride_hdr), None);
+
+        // 5. Skipped-frame safety (H2): v4 damage applies ONLY on seq == last_seq + 1.
+        let dmg = crate::ring::DamageRect::partial(0, 0, 4, 4);
+        assert_eq!(select_ring_damage_for_stream(5, 6, Some(dmg)), Some(dmg));
+        assert_eq!(select_ring_damage_for_stream(5, 7, Some(dmg)), None);
+        assert_eq!(select_ring_damage_for_stream(0, 1, Some(dmg)), None);
+
+        // When frame 6 changed top-left and frame 7 changed bottom-right, skipping 6->7 drops v4
+        // damage so pixel-diff reconstructs BOTH regions accurately!
+        let f5 = vec![0x00u8; (packed_stride * h) as usize];
+        let mut f7 = f5.clone();
+        f7[0..4].copy_from_slice(&[0xaa, 0xbb, 0xcc, 0xff]); // changed on skipped frame 6
+        let br = ((h - 1) * packed_stride + (w - 1) * 4) as usize;
+        f7[br..br + 4].copy_from_slice(&[0x11, 0x22, 0x33, 0xff]); // changed on frame 7
+        let stale_v4 = crate::ring::DamageRect::partial(w - 1, h - 1, 1, 1);
+        let eff_dmg = select_ring_damage_for_stream(5, 7, Some(stale_v4));
+        assert_eq!(eff_dmg, None);
+        let enc = encode_raw_frame_auto(7, 0, w, h, packed_stride, &f7, Some(&f5), eff_dmg, true).unwrap();
+        let EncodedRawFrame::Frm2(pkt) = enc else { panic!("expected FRM2 for 2 changed pixels") };
+        let dec = decode_frm2_frame(&pkt).unwrap();
+        let mut recon = f5.clone();
+        apply_frm2_to_canvas(&dec, &mut recon, packed_stride as usize).unwrap();
+        assert_eq!(recon, f7, "skipped-frame diff must reconstruct BOTH skipped and current mutations");
     }
 }

@@ -49,6 +49,8 @@ const SPVC_HEADER_LEN: usize = 4 + 4 + 32 + 4 + 32; // 76 bytes
 const MAX_DKSV_ENTRY_NAME_LEN: usize = 4096;
 const MAX_DKSV_SPIRV_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_SPIRV_CACHE_MAX_BYTES: u64 = 128 << 20;
+const BUDGET_CHECK_STORE_INTERVAL: u64 = 32;
+const BUDGET_CHECK_BYTE_INTERVAL: u64 = 8 << 20;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -346,6 +348,9 @@ pub fn parse_dksv_envelope(data: &[u8]) -> Result<(DksvModule, usize), String> {
     }
     let stage = DksvStage::from_u8(data[12])
         .ok_or_else(|| format!("invalid DKSV stage {}", data[12]))?;
+    if data[13..16] != [0, 0, 0] {
+        return Err(format!("non-zero DKSV reserved bytes {:02x?}", &data[13..16]));
+    }
     let spirv_byte_len = u32::from_le_bytes(data[16..20].try_into().unwrap()) as usize;
     if spirv_byte_len == 0 || spirv_byte_len % 4 != 0 || spirv_byte_len > MAX_DKSV_SPIRV_BYTES {
         return Err(format!("invalid DKSV spirv_byte_len {spirv_byte_len}"));
@@ -402,6 +407,7 @@ pub fn encode_dksv_envelope(
 struct MtlbFuncRecord<'a> {
     name: Option<String>,
     stage: Option<DksvStage>,
+    hash: Option<[u8; 32]>,
     bitcode_off: Option<u64>,
     mdsz: Option<u64>,
     inline_dksv: Option<&'a [u8]>,
@@ -415,6 +421,7 @@ fn parse_mtlb_tag_list<'a>(
     let mut rec = MtlbFuncRecord {
         name: None,
         stage: None,
+        hash: None,
         bitcode_off: None,
         mdsz: None,
         inline_dksv: None,
@@ -449,6 +456,9 @@ fn parse_mtlb_tag_list<'a>(
             b"TYPE" if !val.is_empty() => {
                 rec.stage = DksvStage::from_u8(val[0]);
             }
+            b"HASH" if val.len() == 32 => {
+                rec.hash = Some(val.try_into().unwrap());
+            }
             b"OFFT" if val.len() >= 24 => {
                 // MTLB OFFT: (public_off: u64, private_off: u64, bitcode_off: u64)
                 rec.bitcode_off = Some(u64::from_le_bytes(val[16..24].try_into().unwrap()));
@@ -470,6 +480,9 @@ fn parse_mtlb_tag_list<'a>(
                     }
                     if rec.stage.is_none() {
                         rec.stage = nested.stage;
+                    }
+                    if rec.hash.is_none() {
+                        rec.hash = nested.hash;
                     }
                     if rec.bitcode_off.is_none() {
                         rec.bitcode_off = nested.bitcode_off;
@@ -579,21 +592,45 @@ pub fn try_extract_dksv_library(data: &[u8]) -> Result<Option<DksvLibrary>, Stri
     }
 
     // Check function records for inline DKSV tags or bitcode slices starting with `DKSV`.
+    let has_any_dksv = (bc_slice.len() >= 4 && bc_slice[..4] == DKSV_MAGIC)
+        || records.iter().any(|r| {
+            r.inline_dksv.is_some()
+                || r.bitcode_off
+                    .and_then(|off| usize::try_from(off).ok())
+                    .and_then(|o| bc_slice.get(o..o.saturating_add(4)))
+                    .is_some_and(|m| m == DKSV_MAGIC)
+        });
+
     let mut modules = Vec::new();
     let mut saw_dksv = false;
     let mut sorted_starts: Vec<u64> = records.iter().filter_map(|r| r.bitcode_off).collect();
     sorted_starts.sort_unstable();
     sorted_starts.dedup();
+    let mut seen_ranges: Vec<(u64, u64)> = Vec::new();
+    let mut cumulative_spirv_bytes: usize = 0;
+    let max_total_spirv = MAX_DKSV_SPIRV_BYTES.min(bc_size as usize);
 
     for rec in &records {
         if let Some(inline) = rec.inline_dksv {
             saw_dksv = true;
+            if let Some(expected_hash) = rec.hash {
+                if sha256(inline) != expected_hash {
+                    return Err("MTLB HASH tag mismatch on inline DKSV module".into());
+                }
+            }
             let (m, _) = parse_dksv_envelope(inline)?;
+            cumulative_spirv_bytes = cumulative_spirv_bytes
+                .checked_add(m.spirv_bytes.len())
+                .filter(|&tot| tot <= MAX_DKSV_SPIRV_BYTES)
+                .ok_or_else(|| "cumulative MTLB DKSV SPIR-V size exceeds budget".to_string())?;
             modules.push(m);
             continue;
         }
         let Some(off) = rec.bitcode_off else { continue };
         if off >= bc_size {
+            if has_any_dksv {
+                return Err(format!("MTLB OFFT {off} out of bounds for bitcode size {bc_size}"));
+            }
             continue;
         }
         let len = match rec.mdsz {
@@ -606,12 +643,42 @@ pub fn try_extract_dksv_library(data: &[u8]) -> Result<Option<DksvLibrary>, Stri
                 .saturating_sub(off),
         };
         let Some(end) = off.checked_add(len).filter(|&e| e <= bc_size) else {
+            if has_any_dksv {
+                return Err(format!(
+                    "MTLB OFFT/MDSZ range ({off} + {len}) exceeds bitcode size {bc_size}"
+                ));
+            }
             continue;
         };
         let slice = &bc_slice[off as usize..end as usize];
         if slice.len() >= 4 && slice[..4] == DKSV_MAGIC {
+            // Reject duplicate or overlapping bitcode slices to prevent O(N * 64 MiB) OOM DoS.
+            if seen_ranges
+                .iter()
+                .any(|&(prev_s, prev_e)| off < prev_e && prev_s < end)
+            {
+                return Err(format!(
+                    "overlapping or duplicate MTLB DKSV bitcode slice [{off}..{end})"
+                ));
+            }
+            seen_ranges.push((off, end));
+            if let Some(expected_hash) = rec.hash {
+                if sha256(slice) != expected_hash {
+                    return Err(format!(
+                        "MTLB HASH tag SHA-256 mismatch for bitcode slice [{off}..{end})"
+                    ));
+                }
+            }
             saw_dksv = true;
             let (m, _) = parse_dksv_envelope(slice)?;
+            cumulative_spirv_bytes = cumulative_spirv_bytes
+                .checked_add(m.spirv_bytes.len())
+                .filter(|&tot| tot <= max_total_spirv)
+                .ok_or_else(|| {
+                    format!(
+                        "cumulative MTLB DKSV SPIR-V size exceeds budget ({max_total_spirv} bytes)"
+                    )
+                })?;
             if let Some(tag_name) = &rec.name {
                 if tag_name != &m.entry_name {
                     return Err(format!(
@@ -639,10 +706,144 @@ pub fn try_extract_dksv_library(data: &[u8]) -> Result<Option<DksvLibrary>, Stri
     // Fallback: MTLB bitcode section itself starts directly with concatenated DKSV envelopes.
     if bc_slice.len() >= 4 && bc_slice[..4] == DKSV_MAGIC {
         let modules = parse_concatenated_dksv(bc_slice)?;
+        let total: usize = modules.iter().map(|m| m.spirv_bytes.len()).sum();
+        if total > max_total_spirv {
+            return Err("concatenated MTLB DKSV SPIR-V exceeds bitcode budget".into());
+        }
         return Ok(Some(DksvLibrary { modules }));
     }
 
     Ok(None)
+}
+
+/// Reflected descriptor binding declared by a SPIR-V shader module (`OpDecorate` + `OpVariable`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SpirvBindingInfo {
+    pub set: u32,
+    pub binding: u32,
+    pub descriptor_type: ash::vk::DescriptorType,
+}
+
+impl std::fmt::Debug for SpirvBindingInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpirvBindingInfo")
+            .field("set", &self.set)
+            .field("binding", &self.binding)
+            .field("descriptor_type", &self.descriptor_type.as_raw())
+            .finish()
+    }
+}
+
+/// Minimal SPIR-V descriptor-set & push-constant reflection extracted directly from SPIR-V words
+/// so `DKSV` pipelines construct exact matching `VkDescriptorSetLayout` and `VkPipelineLayout`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SpirvReflection {
+    pub bindings: Vec<SpirvBindingInfo>,
+    pub has_push_constants: bool,
+}
+
+pub fn reflect_spirv_bindings(words: &[u32]) -> SpirvReflection {
+    let mut sets: HashMap<u32, u32> = HashMap::new();
+    let mut bindings: HashMap<u32, u32> = HashMap::new();
+    let mut buffer_block_types: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut ptr_pointee: HashMap<u32, (u32, u32)> = HashMap::new(); // ptr_id -> (storage_class, pointee_id)
+    let mut image_sampled: HashMap<u32, u32> = HashMap::new(); // image_type_id -> sampled (1=sampled, 2=storage)
+    let mut sampler_types: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut sampled_image_types: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut vars: Vec<(u32, u32, u32)> = Vec::new(); // (res_type, res_id, storage_class)
+
+    let mut idx = 5usize;
+    while idx < words.len() {
+        let wc = (words[idx] >> 16) as usize;
+        let op = (words[idx] & 0xffff) as u16;
+        if wc == 0 || idx + wc > words.len() {
+            break;
+        }
+        let ops = &words[idx + 1..idx + wc];
+        match op {
+            71 if ops.len() >= 2 => {
+                // OpDecorate target decoration [literals...]
+                let target = ops[0];
+                let deco = ops[1];
+                if deco == 34 && ops.len() >= 3 {
+                    sets.insert(target, ops[2]);
+                } else if deco == 33 && ops.len() >= 3 {
+                    bindings.insert(target, ops[2]);
+                } else if deco == 3 {
+                    buffer_block_types.insert(target);
+                }
+            }
+            32 if ops.len() >= 3 => {
+                // OpTypePointer id storage_class type
+                ptr_pointee.insert(ops[0], (ops[1], ops[2]));
+            }
+            25 if ops.len() >= 7 => {
+                // OpTypeImage id sampled_type dim depth arrayed ms sampled [format]
+                image_sampled.insert(ops[0], ops[6]);
+            }
+            26 if !ops.is_empty() => {
+                sampler_types.insert(ops[0]);
+            }
+            27 if !ops.is_empty() => {
+                sampled_image_types.insert(ops[0]);
+            }
+            59 if ops.len() >= 3 => {
+                // OpVariable res_type res_id storage_class
+                vars.push((ops[0], ops[1], ops[2]));
+            }
+            _ => {}
+        }
+        idx += wc;
+    }
+
+    let mut has_push_constants = false;
+    let mut out_bindings = Vec::new();
+    for (res_type, res_id, storage_class) in vars {
+        if storage_class == 9 {
+            has_push_constants = true;
+            continue;
+        }
+        let Some(&binding) = bindings.get(&res_id) else {
+            continue;
+        };
+        let set = sets.get(&res_id).copied().unwrap_or(0);
+        let pointee = ptr_pointee.get(&res_type).map(|&(_, pt)| pt).unwrap_or(0);
+        let descriptor_type = match storage_class {
+            12 => ash::vk::DescriptorType::STORAGE_BUFFER, // StorageBuffer
+            2 => {
+                // Uniform: legacy BufferBlock => STORAGE_BUFFER, else UNIFORM_BUFFER
+                if buffer_block_types.contains(&pointee) {
+                    ash::vk::DescriptorType::STORAGE_BUFFER
+                } else {
+                    ash::vk::DescriptorType::UNIFORM_BUFFER
+                }
+            }
+            0 => {
+                // UniformConstant
+                if sampled_image_types.contains(&pointee) {
+                    ash::vk::DescriptorType::COMBINED_IMAGE_SAMPLER
+                } else if sampler_types.contains(&pointee) {
+                    ash::vk::DescriptorType::SAMPLER
+                } else if image_sampled.get(&pointee) == Some(&2) {
+                    ash::vk::DescriptorType::STORAGE_IMAGE
+                } else {
+                    ash::vk::DescriptorType::SAMPLED_IMAGE
+                }
+            }
+            _ => ash::vk::DescriptorType::STORAGE_BUFFER,
+        };
+        out_bindings.push(SpirvBindingInfo {
+            set,
+            binding,
+            descriptor_type,
+        });
+    }
+    out_bindings.sort_by_key(|b| (b.set, b.binding));
+    out_bindings.dedup_by_key(|b| (b.set, b.binding));
+    SpirvReflection {
+        bindings: out_bindings,
+        has_push_constants,
+    }
 }
 
 /// Builds a spec-valid `MTLB` (v2.7) container holding `DKSV` envelopes in its bitcode section,
@@ -822,6 +1023,8 @@ pub struct SpirvCache {
     max_bytes: u64,
     mem: Mutex<HashMap<[u8; 32], Arc<Vec<u32>>>>,
     stats: Mutex<SpirvCacheStats>,
+    stores_since_evict: AtomicU64,
+    bytes_since_evict: AtomicU64,
 }
 
 impl SpirvCache {
@@ -835,6 +1038,8 @@ impl SpirvCache {
             max_bytes: max_bytes.max(1 << 20),
             mem: Mutex::new(HashMap::new()),
             stats: Mutex::new(SpirvCacheStats::default()),
+            stores_since_evict: AtomicU64::new(0),
+            bytes_since_evict: AtomicU64::new(0),
         }
     }
 
@@ -907,7 +1112,16 @@ impl SpirvCache {
             let blob = encode_spvc_blob(&digest, spirv_bytes);
             if write_atomic(&path, &blob).is_ok() {
                 self.stats.lock().unwrap_or_else(|e| e.into_inner()).stores += 1;
-                self.enforce_disk_budget();
+                let n_stores = self.stores_since_evict.fetch_add(1, Ordering::Relaxed) + 1;
+                let n_bytes = self
+                    .bytes_since_evict
+                    .fetch_add(blob.len() as u64, Ordering::Relaxed)
+                    .saturating_add(blob.len() as u64);
+                if n_stores >= BUDGET_CHECK_STORE_INTERVAL || n_bytes >= BUDGET_CHECK_BYTE_INTERVAL {
+                    self.stores_since_evict.store(0, Ordering::Relaxed);
+                    self.bytes_since_evict.store(0, Ordering::Relaxed);
+                    self.enforce_disk_budget();
+                }
             }
         }
         Ok(arc)
@@ -1154,11 +1368,60 @@ pub(crate) mod tests {
         bad_stage[12] = 7;
         assert!(parse_dksv_envelope(&bad_stage).is_err());
 
+        // Non-zero reserved bytes data[13..16] must be rejected (M1).
+        let mut bad_reserved = env.clone();
+        bad_reserved[14] = 1;
+        assert!(parse_dksv_envelope(&bad_reserved).is_err());
+
         let mut bad_spv = env.clone();
         bad_spv[27] = 0xFF;
         assert!(parse_dksv_envelope(&bad_spv).is_err());
 
         assert!(parse_dksv_envelope(&env[..env.len() - 4]).is_err());
+    }
+
+    #[test]
+    fn mtlb_dksv_rejects_corrupt_hash_overlapping_slices_and_oob_offt() {
+        let spv = minimal_valid_spirv_bytes();
+        let mtlb = build_mtlb_with_dksv(&[
+            ("fn_a", DksvStage::Compute, &spv),
+            ("fn_b", DksvStage::Compute, &spv),
+        ])
+        .unwrap();
+        assert!(try_extract_dksv_library(&mtlb).unwrap().is_some());
+
+        // 1. Corrupt HASH tag byte -> must fail SHA-256 verification (M1).
+        let mut bad_hash = mtlb.clone();
+        let hash_pos = bad_hash.windows(4).position(|w| w == b"HASH").unwrap();
+        bad_hash[hash_pos + 6] ^= 0xFF;
+        assert!(
+            try_extract_dksv_library(&bad_hash).is_err(),
+            "corrupted MTLB HASH tag must fail closed"
+        );
+
+        // 2. Duplicate/overlapping OFFT slice (fn_b points to offset 0 == fn_a) -> rejected (H4).
+        let mut dup_offt = mtlb.clone();
+        let offt_positions: Vec<usize> = dup_offt
+            .windows(4)
+            .enumerate()
+            .filter_map(|(i, w)| (w == b"OFFT").then_some(i))
+            .collect();
+        assert_eq!(offt_positions.len(), 2);
+        let second_bc_off_pos = offt_positions[1] + 6 + 16;
+        dup_offt[second_bc_off_pos..second_bc_off_pos + 8].copy_from_slice(&0u64.to_le_bytes());
+        assert!(
+            try_extract_dksv_library(&dup_offt).is_err(),
+            "overlapping OFFT slice must be rejected to prevent O(N*64MiB) DoS"
+        );
+
+        // 3. Out-of-bounds OFFT/MDSZ -> fail closed instead of silently skipping (M1).
+        let mut oob_offt = mtlb.clone();
+        oob_offt[second_bc_off_pos..second_bc_off_pos + 8]
+            .copy_from_slice(&999_999u64.to_le_bytes());
+        assert!(
+            try_extract_dksv_library(&oob_offt).is_err(),
+            "out-of-bounds OFFT must fail closed"
+        );
     }
 
     #[test]

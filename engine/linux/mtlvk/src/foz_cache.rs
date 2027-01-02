@@ -180,9 +180,26 @@ pub fn should_persist_cache(size: u64, written: u64, max_bytes: u64, force: bool
     size >= threshold
 }
 
+struct LiveVkCache {
+    device: metal2vulkan_runtime::Device,
+    cache: vk::PipelineCache,
+}
+
+impl Drop for LiveVkCache {
+    fn drop(&mut self) {
+        if self.cache != vk::PipelineCache::null() {
+            // SAFETY: `self.device` clone keeps `VkDevice` alive until after `destroy_pipeline_cache`.
+            unsafe { self.device.raw().device.destroy_pipeline_cache(self.cache, None) };
+            self.cache = vk::PipelineCache::null();
+        }
+    }
+}
+
 struct FozInner {
     last_written_bytes: u64,
     pending_data: Option<Vec<u8>>,
+    live_vk: Option<LiveVkCache>,
+    runtime_cache_dir: Option<PathBuf>,
     #[allow(dead_code)]
     flushed_on_shutdown: bool,
     flush_count: u64,
@@ -200,6 +217,7 @@ pub struct FozCacheManager {
 
 impl FozCacheManager {
     pub fn new(dir: Option<PathBuf>, key: FozCacheKey, max_bytes: u64) -> Self {
+        let runtime_cache_dir = dir.clone();
         let dir = dir.map(|d| d.join("foz-sku-v1"));
         if let Some(ref d) = dir {
             let _ = fs::create_dir_all(d);
@@ -212,9 +230,65 @@ impl FozCacheManager {
             inner: Mutex::new(FozInner {
                 last_written_bytes: 0,
                 pending_data: None,
+                live_vk: None,
+                runtime_cache_dir,
                 flushed_on_shutdown: false,
                 flush_count: 0,
             }),
+        }
+    }
+
+    /// Creates a live `VkPipelineCache` on `device` seeded from `load_verified()` so `DKSV`
+    /// pipeline builds share and grow the SKU-isolated Vulkan binary cache, and flushes it via
+    /// `vkGetPipelineCacheData` on clean shutdown / `SIGTERM`.
+    pub fn attach_vk_device(&self, device: metal2vulkan_runtime::Device) -> Result<vk::PipelineCache, String> {
+        let initial = self.load_verified().ok().flatten();
+        let raw_dev = device.raw().device;
+        let cache = if let Some(ref bytes) = initial {
+            let info = vk::PipelineCacheCreateInfo::default().initial_data(bytes);
+            // SAFETY: `raw_dev` is live and `bytes` stays pinned for `create_pipeline_cache`.
+            match unsafe { raw_dev.create_pipeline_cache(&info, None) } {
+                Ok(c) => c,
+                Err(_) => {
+                    let empty = vk::PipelineCacheCreateInfo::default();
+                    unsafe { raw_dev.create_pipeline_cache(&empty, None) }
+                        .map_err(|e| format!("vkCreatePipelineCache(empty fallback): {e:?}"))?
+                }
+            }
+        } else {
+            let empty = vk::PipelineCacheCreateInfo::default();
+            // SAFETY: `raw_dev` is live.
+            unsafe { raw_dev.create_pipeline_cache(&empty, None) }
+                .map_err(|e| format!("vkCreatePipelineCache: {e:?}"))?
+        };
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.live_vk = Some(LiveVkCache { device, cache });
+        Ok(cache)
+    }
+
+    /// Returns the attached live `VkPipelineCache`, or `vk::PipelineCache::null()` if unattached.
+    pub fn vk_pipeline_cache(&self) -> vk::PipelineCache {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .live_vk
+            .as_ref()
+            .map_or(vk::PipelineCache::null(), |l| l.cache)
+    }
+
+    /// Marks the attached `VkPipelineCache` dirty after compiling a pipeline and performs a
+    /// non-blocking incremental persistence check when the cache grows past the flush threshold.
+    pub fn note_vk_pipeline_compiled(&self) {
+        self.dirty.store(true, Ordering::Release);
+        let maybe_data = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.live_vk.as_ref().and_then(|live| {
+                // SAFETY: `live.device` and `live.cache` are valid under lock.
+                unsafe { live.device.raw().device.get_pipeline_cache_data(live.cache) }.ok()
+            })
+        };
+        if let Some(data) = maybe_data {
+            let _ = self.persist_bytes(&data, false);
         }
     }
 
@@ -338,21 +412,65 @@ impl FozCacheManager {
         self.persist_bytes(&data, force)
     }
 
-    /// Flushes any staged dirty bytes during `SIGTERM` / `SIGINT` / clean shutdown.
+    /// Flushes staged dirty bytes and/or live `VkPipelineCache` data during `SIGTERM` / `SIGINT`
+    /// / clean shutdown, destroying the attached `VkPipelineCache` cleanly before `Device` drop.
     pub fn flush_staged_on_shutdown(&self) -> Result<FlushOutcome, String> {
-        if !self.dirty.load(Ordering::Acquire) {
-            return Ok(FlushOutcome::SkippedEmpty);
-        }
-        let data = {
+        let (staged, live_data, runtime_blob) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.pending_data.take()
+            let staged = g.pending_data.take();
+            let live_vk = g.live_vk.take();
+            let live_data = live_vk.as_ref().and_then(|live| {
+                // SAFETY: `live.device` clone keeps `VkDevice` alive while extracting cache bytes.
+                unsafe { live.device.raw().device.get_pipeline_cache_data(live.cache) }.ok()
+            });
+            // Drop `live_vk` explicitly so `vkDestroyPipelineCache` runs before `Device` teardown.
+            drop(live_vk);
+            let runtime_blob = g
+                .runtime_cache_dir
+                .as_deref()
+                .and_then(read_newest_runtime_pipeline_blob);
+            (staged, live_data, runtime_blob)
         };
-        let Some(bytes) = data else {
-            self.dirty.store(false, Ordering::Release);
-            return Ok(FlushOutcome::SkippedEmpty);
-        };
-        self.persist_bytes(&bytes, true)
+        self.dirty.store(false, Ordering::Release);
+
+        if let Some(bytes) = staged {
+            return self.persist_bytes(&bytes, true);
+        }
+        if let Some(bytes) = live_data.filter(|b| !b.is_empty()) {
+            let res = self.persist_bytes(&bytes, true);
+            if !matches!(res, Ok(FlushOutcome::SkippedEmpty | FlushOutcome::SkippedThreshold)) {
+                return res;
+            }
+        }
+        if let Some(bytes) = runtime_blob.filter(|b| !b.is_empty()) {
+            return self.persist_bytes(&bytes, true);
+        }
+        Ok(FlushOutcome::SkippedEmpty)
     }
+}
+
+/// Reads the newest `metal2vulkan-runtime` `pipelines-*` blob in `dir` (if present) so
+/// `FozCacheManager` mirrors runtime pipeline cache state into its SKU-isolated `DKFZ` archive.
+fn read_newest_runtime_pipeline_blob(dir: &Path) -> Option<Vec<u8>> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let s = name.to_string_lossy();
+        if !s.starts_with("pipelines-") || s.contains(".tmp") {
+            continue;
+        }
+        let Ok(md) = entry.metadata() else { continue };
+        if !md.is_file() || md.len() == 0 {
+            continue;
+        }
+        let mtime = md.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
+            best = Some((mtime, entry.path()));
+        }
+    }
+    let (_, path) = best?;
+    fs::read(path).ok()
 }
 
 fn encode_foz_envelope(sku: CpuIsaSku, payload: &[u8]) -> Vec<u8> {
@@ -386,11 +504,11 @@ fn decode_foz_envelope(raw: &[u8], expected_sku: CpuIsaSku) -> Result<Vec<u8>, S
             expected_sku.id()
         ));
     }
-    let payload_len = u64::from_le_bytes(raw[16..24].try_into().unwrap()) as usize;
-    if raw.len() != FOZ_ENVELOPE_HEADER_LEN + payload_len {
+    let payload_len = u64::from_le_bytes(raw[16..24].try_into().unwrap());
+    let actual_payload = (raw.len() - FOZ_ENVELOPE_HEADER_LEN) as u64;
+    if actual_payload != payload_len {
         return Err(format!(
-            "DKFZ length mismatch (header={payload_len}, actual={})",
-            raw.len() - FOZ_ENVELOPE_HEADER_LEN
+            "DKFZ length mismatch (header={payload_len}, actual={actual_payload})"
         ));
     }
     let expected_hash: [u8; 32] = raw[24..56].try_into().unwrap();
@@ -450,6 +568,20 @@ pub fn flush_active_on_shutdown() -> Result<FlushOutcome, String> {
     match mgr {
         Some(m) => m.flush_staged_on_shutdown(),
         None => Ok(FlushOutcome::SkippedEmpty),
+    }
+}
+
+/// Returns the active manager's live `VkPipelineCache` handle (or `vk::PipelineCache::null()`).
+pub fn active_vk_pipeline_cache() -> vk::PipelineCache {
+    let mgr = active_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    mgr.map_or(vk::PipelineCache::null(), |m| m.vk_pipeline_cache())
+}
+
+/// Notifies the active manager that a Vulkan pipeline was compiled into `active_vk_pipeline_cache()`.
+pub fn note_vk_pipeline_compiled() {
+    let mgr = active_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(m) = mgr {
+        m.note_vk_pipeline_compiled();
     }
 }
 
@@ -698,5 +830,15 @@ mod tests {
         assert!(!GplCapabilities::decide_enable(true, true, true, true, None));
         assert!(GplCapabilities::decide_enable(true, true, true, true, Some("1")));
         assert!(!GplCapabilities::decide_enable(false, true, true, true, Some("0")));
+    }
+
+    #[test]
+    fn decode_foz_envelope_rejects_u64_max_payload_len_without_overflow() {
+        let mut raw = encode_foz_envelope(CpuIsaSku::Avx2, b"ok");
+        // Overwrite payload_len with u64::MAX and u64::MAX - 10; must fail cleanly without panic/wrap.
+        raw[16..24].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(decode_foz_envelope(&raw, CpuIsaSku::Avx2).is_err());
+        raw[16..24].copy_from_slice(&(u64::MAX - 10).to_le_bytes());
+        assert!(decode_foz_envelope(&raw, CpuIsaSku::Avx2).is_err());
     }
 }

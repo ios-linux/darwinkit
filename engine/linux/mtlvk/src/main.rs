@@ -331,33 +331,37 @@ fn open_device_with(diag_mode: diag::MtlvkDiagMode) -> Result<(Device, gpus::Gpu
     let cpu_sku = foz_cache::CpuIsaSku::detect();
     let gpl_env = std::env::var("MTLVK_GPL").ok();
     let gpl_caps = foz_cache::GplCapabilities::probe(vk_inst, vk_phys, is_cpu, gpl_env.as_deref());
-    let subgroup_caps = metal3::SubgroupCaps::query(vk_inst, vk_phys);
-    let (vk_video_caps, video_backend) = video_encode::detect_best_backend(vk_inst, vk_phys);
-    #[cfg(target_os = "linux")]
-    let dmabuf_caps = dmabuf::DmaBufCapabilities::probe(vk_inst, vk_phys);
 
-    diag_mode.emit_verbose("mtlvk_device_capabilities", || {
+    // Gate optional capability probes (SubgroupCaps, Vulkan Video / VA-API / MF dlopen, DMA-BUF)
+    // strictly on `diag_mode.is_verbose()` so `MTLVK_DIAG=none` pays ZERO startup probe overhead.
+    if diag_mode.is_verbose() {
+        let subgroup_caps = metal3::SubgroupCaps::query(vk_inst, vk_phys);
+        let (vk_video_caps, video_backend) = video_encode::detect_best_backend(vk_inst, vk_phys);
         #[cfg(target_os = "linux")]
-        let dmabuf_json = format!(
-            ",\"dmabuf_export\":{},\"dmabuf_modifiers\":{}",
-            dmabuf_caps.can_export_dmabuf(),
-            dmabuf_caps.bgra8_modifiers.len(),
-        );
-        #[cfg(not(target_os = "linux"))]
-        let dmabuf_json = "";
-        format!(
-            "\"cpu_sku\":{},\"gpl_ext\":{},\"gpl_fast_link\":{},\"gpl_enable\":{},\"subgroup_size\":{},\"metal3_simd\":{},\"vk_video_h264\":{},\"video_backend\":{}{}",
-            gpus::json_str(cpu_sku.as_str()),
-            gpl_caps.has_gpl_ext,
-            gpl_caps.fast_linking,
-            gpl_caps.recommended_enable,
-            subgroup_caps.subgroup_size,
-            subgroup_caps.supports_metal3_simd(),
-            vk_video_caps.has_hw_h264(),
-            gpus::json_str(video_backend.name()),
-            dmabuf_json,
-        )
-    });
+        let dmabuf_caps = dmabuf::DmaBufCapabilities::probe(vk_inst, vk_phys);
+        diag_mode.emit_verbose("mtlvk_device_capabilities", || {
+            #[cfg(target_os = "linux")]
+            let dmabuf_json = format!(
+                ",\"dmabuf_export\":{},\"dmabuf_modifiers\":{}",
+                dmabuf_caps.can_export_dmabuf(),
+                dmabuf_caps.bgra8_modifiers.len(),
+            );
+            #[cfg(not(target_os = "linux"))]
+            let dmabuf_json = "";
+            format!(
+                "\"cpu_sku\":{},\"gpl_ext\":{},\"gpl_fast_link\":{},\"gpl_enable\":{},\"subgroup_size\":{},\"metal3_simd\":{},\"vk_video_h264\":{},\"video_backend\":{}{}",
+                gpus::json_str(cpu_sku.as_str()),
+                gpl_caps.has_gpl_ext,
+                gpl_caps.fast_linking,
+                gpl_caps.recommended_enable,
+                subgroup_caps.subgroup_size,
+                subgroup_caps.supports_metal3_simd(),
+                vk_video_caps.has_hw_h264(),
+                gpus::json_str(video_backend.name()),
+                dmabuf_json,
+            )
+        });
+    }
 
     let mut o = DeviceOptions::default();
     let dir = default_pipeline_cache_dir();
@@ -373,14 +377,12 @@ fn open_device_with(diag_mode: diag::MtlvkDiagMode) -> Result<(Device, gpus::Gpu
         foz_key,
         foz_cap,
     ));
-    let _ = foz_mgr.load_verified();
     // Ensure Mesa's on-disk Fossilize `.foz` shader cache is SKU-isolated (AVX2 vs AVX-512 vs ARM64)
     // and persisted beside MTLVK_PIPELINE_CACHE with a 512M cap.
     if let Some(ref d) = dir {
         eprintln!("mtlvk: pipeline cache {} (sku={}, diag={})", d.display(), cpu_sku.as_str(), diag_mode.as_str());
         foz_mgr.configure_mesa_foz_env(d, is_cpu);
     }
-    foz_cache::register_active_manager(foz_mgr);
     o.pipeline_cache_dir = dir;
     o.pipeline_cache_cap = std::env::var("MTLVK_PIPELINE_CACHE_MB").ok().and_then(|v| v.parse::<u64>().ok()).map(|mb| mb << 20);
     o.disable_timestamps = disable_timestamps_for(
@@ -424,6 +426,9 @@ fn open_device_with(diag_mode: diag::MtlvkDiagMode) -> Result<(Device, gpus::Gpu
     }
     conn::set_cpu_icd(is_cpu);
     let device = Device::new(&physical, o).map_err(|e| format!("device: {e}"))?;
+    let _ = foz_mgr.attach_vk_device(device.clone());
+    #[cfg(not(test))]
+    foz_cache::register_active_manager(foz_mgr);
     conn::grant_indices(&device)?;
     Ok((device, gpu))
 }

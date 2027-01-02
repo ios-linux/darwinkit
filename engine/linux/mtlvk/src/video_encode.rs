@@ -273,6 +273,9 @@ impl VideoEncodeConfig {
         if self.fps == 0 || self.fps > 240 {
             return Err(format!("invalid fps {}", self.fps));
         }
+        if self.codec != VideoCodec::H264 {
+            return Err("H.265/HEVC software bitstream encoding is not implemented; request VideoCodec::H264".into());
+        }
         Ok(())
     }
 }
@@ -456,6 +459,26 @@ fn append_annex_b_nal(out: &mut Vec<u8>, nal_header: u8, rbsp: &[u8]) {
     }
 }
 
+/// Computes the minimum ITU-T H.264 Table A-1 `level_idc` whose `MaxFS` (macroblocks per frame)
+/// accommodates `width x height` (e.g., iPhone Pro Max `1206x2622` = 12,464 MBs -> Level 5.0 = 50).
+#[allow(dead_code)]
+pub fn h264_level_idc_for_dimensions(width: u32, height: u32) -> u8 {
+    let mb_w = u64::from(width.div_ceil(16));
+    let mb_h = u64::from(height.div_ceil(16));
+    let total_mbs = mb_w.saturating_mul(mb_h);
+    match total_mbs {
+        0..=1_620 => 30,       // Level 3.0
+        1_621..=3_600 => 31,   // Level 3.1
+        3_601..=5_120 => 32,   // Level 3.2
+        5_121..=8_192 => 40,   // Level 4.0
+        8_193..=8_704 => 42,   // Level 4.2
+        8_705..=22_080 => 50,  // Level 5.0 (covers iPhone Pro Max 1206x2622)
+        22_081..=36_864 => 51, // Level 5.1 (covers 4K UHD 3840x2160)
+        36_865..=139_264 => 60, // Level 6.0 (covers 8K)
+        _ => 62,               // Level 6.2
+    }
+}
+
 /// Encodes a spec-compliant H.264 Baseline Sequence Parameter Set (NAL type 7, `0x67`).
 #[allow(dead_code)]
 pub fn encode_h264_sps_rbsp(width: u32, height: u32) -> Vec<u8> {
@@ -463,10 +486,11 @@ pub fn encode_h264_sps_rbsp(width: u32, height: u32) -> Vec<u8> {
     let mb_h = height.div_ceil(16);
     let crop_r = (mb_w * 16 - width) / 2;
     let crop_b = (mb_h * 16 - height) / 2;
+    let level_idc = h264_level_idc_for_dimensions(width, height);
     let mut bw = BitWriter::new();
     bw.write_bits(66, 8); // profile_idc = Baseline (66)
     bw.write_bits(0xC0, 8); // constraint_set0_flag | constraint_set1_flag
-    bw.write_bits(40, 8); // level_idc = 4.0
+    bw.write_bits(u32::from(level_idc), 8); // level_idc scaled to frame macroblock count
     bw.write_ue(0); // seq_parameter_set_id
     bw.write_ue(0); // log2_max_frame_num_minus4 = 0 (max 16)
     bw.write_ue(2); // pic_order_cnt_type = 2 (no POC delta needed)
@@ -590,7 +614,7 @@ pub fn encode_h264_annex_b_idr(
 #[allow(dead_code)]
 pub struct VideoEncodeSession {
     config: VideoEncodeConfig,
-    backend: VideoEncodeBackend,
+    detected_hw_backend: VideoEncodeBackend,
     vk_caps: VulkanVideoCapabilities,
     frame_seq: u64,
     idr_counter: u32,
@@ -601,20 +625,27 @@ impl VideoEncodeSession {
     pub fn new(
         config: VideoEncodeConfig,
         vk_caps: VulkanVideoCapabilities,
-        backend: VideoEncodeBackend,
+        detected_hw_backend: VideoEncodeBackend,
     ) -> Result<Self, String> {
         config.validate()?;
         Ok(Self {
             config,
-            backend,
+            detected_hw_backend,
             vk_caps,
             frame_seq: 0,
             idr_counter: 0,
         })
     }
 
+    /// Returns the probed hardware/OS encode backend capability on this host.
+    /// Note: `encode_bgra_frame()` honestly tags emitted packets with the backend that actually
+    /// encoded the bitstream (`"software-h264-ipcm"` for the portable Annex-B I_PCM path).
+    pub fn detected_hw_backend(&self) -> &VideoEncodeBackend {
+        &self.detected_hw_backend
+    }
+
     pub fn backend(&self) -> &VideoEncodeBackend {
-        &self.backend
+        &self.detected_hw_backend
     }
 
     pub fn vk_caps(&self) -> VulkanVideoCapabilities {
@@ -625,36 +656,41 @@ impl VideoEncodeSession {
         self.config
     }
 
-    /// Encodes one BGRA8 frame into a valid Annex-B packet, attaching ROI dirty-rect metadata
+    /// Encodes one BGRA8 frame into a valid Annex-B H.264 packet, attaching ROI dirty-rect metadata
     /// and emitting SPS/PPS on keyframes (every `gop_length` frames or frame 0).
+    /// Increments `idr_pic_id` on every emitted IDR slice per ITU-T H.264 §7.4.1.2.4 and honestly
+    /// tags `EncodedPacket.backend = "software-h264-ipcm"`.
     pub fn encode_bgra_frame(
         &mut self,
         bgra: &[u8],
         stride: u32,
         dirty_rects: &[[u32; 4]],
     ) -> Result<EncodedPacket, String> {
+        if self.config.codec != VideoCodec::H264 {
+            return Err("H.265/HEVC software bitstream encoding is not implemented; request VideoCodec::H264".into());
+        }
         let (y_plane, uv_plane) =
             bgra_to_nv12(bgra, self.config.width, self.config.height, stride)?;
         let gop = self.config.gop_length.max(1) as u64;
         let is_keyframe = self.frame_seq == 0 || self.frame_seq % gop == 0;
+        let idr_id = self.idr_counter;
         let annex_b = encode_h264_annex_b_idr(
             &y_plane,
             &uv_plane,
             self.config.width,
             self.config.height,
-            self.idr_counter,
+            idr_id,
             is_keyframe,
         );
         let seq = self.frame_seq;
         self.frame_seq += 1;
-        if is_keyframe {
-            self.idr_counter = self.idr_counter.wrapping_add(1);
-        }
+        // Every emitted slice is an IDR picture (NAL type 5); consecutive IDRs MUST advance idr_pic_id.
+        self.idr_counter = self.idr_counter.wrapping_add(1);
         Ok(EncodedPacket {
             seq,
             is_keyframe,
-            codec: self.config.codec,
-            backend: self.backend.name(),
+            codec: VideoCodec::H264,
+            backend: VideoEncodeBackend::SoftwareFallback.name(),
             width: self.config.width,
             height: self.config.height,
             annex_b,
@@ -727,10 +763,17 @@ mod tests {
         }
 
         // Verify VkVideoProfileInfoKHR chains cleanly with VideoEncodeH264ProfileInfoKHR.
+        // Compare `.as_raw()` because `ash/debug` feature is disabled in `mtlvk`.
         let mut h264 = vk::VideoEncodeH264ProfileInfoKHR::default();
         let prof = build_vk_h264_profile_info(&mut h264);
-        assert_eq!(prof.video_codec_operation, vk::VideoCodecOperationFlagsKHR::ENCODE_H264);
-        assert_eq!(prof.chroma_subsampling, vk::VideoChromaSubsamplingFlagsKHR::TYPE_420);
+        assert_eq!(
+            prof.video_codec_operation.as_raw(),
+            vk::VideoCodecOperationFlagsKHR::ENCODE_H264.as_raw()
+        );
+        assert_eq!(
+            prof.chroma_subsampling.as_raw(),
+            vk::VideoChromaSubsamplingFlagsKHR::TYPE_420.as_raw()
+        );
         assert!(!prof.p_next.is_null());
     }
 
@@ -815,5 +858,46 @@ mod tests {
 
         let p2 = sess.encode_bgra_frame(&bgra, stride, &[]).unwrap();
         assert!(p2.is_keyframe);
+        // Frame 1 and Frame 3 (both non-keyframe IDRs under gop=2) must advance idr_pic_id
+        // so consecutive IDR slices are distinct per ITU-T H.264 §7.4.1.2.4.
+        let p3 = sess.encode_bgra_frame(&bgra, stride, &[]).unwrap();
+        assert!(!p3.is_keyframe);
+        assert_ne!(p1.annex_b, p3.annex_b, "consecutive IDR slices must advance idr_pic_id");
+
+        // Dynamic level_idc scales cleanly for iPhone Pro Max (1206x2622 -> Level 5.0) & 4K (Level 5.1).
+        assert_eq!(h264_level_idc_for_dimensions(393, 852), 30);
+        assert_eq!(h264_level_idc_for_dimensions(1206, 2622), 50);
+        assert_eq!(h264_level_idc_for_dimensions(3840, 2160), 51);
+        let sps_promax = encode_h264_sps_rbsp(1206, 2622);
+        assert_eq!(sps_promax[2], 50, "iPhone Pro Max SPS must declare Level 5.0 (50)");
+
+        // H.265 is rejected explicitly instead of emitting mislabeled H.264 bytes.
+        let h265_cfg = VideoEncodeConfig { codec: VideoCodec::H265, ..cfg };
+        assert!(VideoEncodeSession::new(
+            h265_cfg,
+            VulkanVideoCapabilities::default(),
+            VideoEncodeBackend::SoftwareFallback,
+        )
+        .is_err());
+
+        // Software fallback packets ALWAYS report `"software-h264-ipcm"` even when HW caps exist.
+        let mut hw_tagged_sess = VideoEncodeSession::new(
+            cfg,
+            VulkanVideoCapabilities {
+                has_video_queue: true,
+                has_video_encode_queue: true,
+                has_encode_h264: true,
+                has_encode_h265: false,
+                encode_queue_family: Some(2),
+            },
+            VideoEncodeBackend::VulkanVideoH264 { queue_family: 2 },
+        )
+        .unwrap();
+        assert_eq!(
+            hw_tagged_sess.detected_hw_backend(),
+            &VideoEncodeBackend::VulkanVideoH264 { queue_family: 2 }
+        );
+        let honest_pkt = hw_tagged_sess.encode_bgra_frame(&bgra, stride, &[]).unwrap();
+        assert_eq!(honest_pkt.backend, "software-h264-ipcm");
     }
 }
