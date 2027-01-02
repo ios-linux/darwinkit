@@ -93,7 +93,15 @@ const STUBBED_DAEMON_SERVICES: &[(&str, StubProtocol, &[&str])] = &[
 ];
 
 /// Seam C: Daemons that `simstubd` must NEVER park or strip under any configuration.
-const SIMHW_ALWAYS_EXEMPT_DAEMONS: &[&str] = &["com.apple.storekitd"];
+const SIMHW_ALWAYS_EXEMPT_DAEMONS: &[&str] = &[
+    "com.apple.storekitd",
+    "com.x86sim.simhw.cam",
+    "com.x86sim.simhw.ble",
+    "com.x86sim.simhw.storekit",
+    "com.x86sim.simhw.apns",
+    "com.x86sim.simhw.auth",
+    "com.x86sim.simhw.motion",
+];
 
 /// Seam C: Per-subsystem `simhw` daemon exemptions when virtual hardware is active (`M1` `simhw`).
 const SIMHW_SUBSYSTEM_DAEMONS: &[(&[&str], &[&str])] = &[
@@ -182,7 +190,10 @@ impl SimStubdPlan {
             }
             let mut claimed_any = false;
             for svc in *svcs {
-                if exempt.contains(*svc) || svc.starts_with("com.apple.storekit") {
+                if exempt.contains(*svc)
+                    || svc.starts_with("com.apple.storekit")
+                    || svc.starts_with("com.x86sim.simhw.")
+                {
                     continue;
                 }
                 claimed_any = true;
@@ -215,7 +226,7 @@ impl SimStubdPlan {
 /// never encounters duplicate MachService claims. If a stubbed daemon has no remaining unstubbed
 /// MachServices, removes `RunAtLoad`/`KeepAlive`/`LaunchEvents` and sets `Disabled = true`.
 pub fn strip_stubbed_mach_services(job: &str, p: &mut Dictionary, plan: &SimStubdPlan) -> Vec<String> {
-    if !plan.enabled || SIMHW_ALWAYS_EXEMPT_DAEMONS.contains(&job) {
+    if !plan.enabled || SIMHW_ALWAYS_EXEMPT_DAEMONS.contains(&job) || job.starts_with("com.x86sim.simhw.") {
         return Vec::new();
     }
     let mut stripped = Vec::new();
@@ -1202,6 +1213,9 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
             ("OS_ACTIVITY_MODE", "disable"),
             ("X86SIM_SIMSTUBD_CONFIG", &format!("{}/var/run/simstubd-services.json", c.guest_home)),
         ]);
+        if env_truthy(env, "X86SIM_SIMHW") || dev.join("simhw.json").is_file() {
+            senv.insert("X86SIM_SIMHW".into(), "1".into());
+        }
         if !xpc_csv.is_empty() {
             senv.insert("X86SIM_SIMSTUBD_XPC_SERVICES".into(), xpc_csv);
         }
@@ -2005,6 +2019,34 @@ mod tests {
         let mut extra_d = sample_daemon_plist(true);
         trim_runtime_plist("com.apple.some.extra.daemon", &mut extra_d, &jobs_ci_env);
         assert!(!extra_d.contains_key("LaunchEvents"));
+
+        // Seam C: `<device>/simhw.json` alone (written by M1 whenever any simhw subsystem is active)
+        // exempts ALL real iOS Simulator Mach services & `com.x86sim.simhw.*` services.
+        std::fs::write(dir.join("simhw.json"), b"{\"enabled\":true}\n").unwrap();
+        let file_exempt = simhw_exempt_daemons(&env, &dir);
+        for svc in [
+            "com.apple.storekitd",
+            "com.apple.bluetoothd",
+            "com.apple.apsd",
+            "com.apple.locationd",
+            "com.apple.usernotificationsd",
+            "com.apple.CoreAuthentication.daemon",
+            "com.apple.LocalAuthenticationUIService",
+            "com.apple.cameracaptured",
+            "com.apple.cmio.registerassistantservice",
+            "com.x86sim.simhw.cam",
+            "com.x86sim.simhw.ble",
+            "com.x86sim.simhw.storekit",
+            "com.x86sim.simhw.apns",
+            "com.x86sim.simhw.auth",
+            "com.x86sim.simhw.motion",
+        ] {
+            assert!(file_exempt.contains(svc), "simhw.json must exempt {svc}");
+        }
+        let file_plan = SimStubdPlan::build_with_binary(&env, &dir, true);
+        assert!(!file_plan.stubbed_daemons.contains("com.apple.locationd"));
+        assert!(!file_plan.stubbed_daemons.contains("com.apple.usernotificationsd"));
+        let _ = std::fs::remove_file(dir.join("simhw.json"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

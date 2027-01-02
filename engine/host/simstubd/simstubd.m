@@ -66,8 +66,15 @@ extern pid_t stub_xpc_get_pid(xpc_connection_t conn) __asm__("_xpc_connection_ge
 #define SIMSTUBD_MAX_DYN_MSG_SIZE (4u * 1024u * 1024u)
 #define SIMSTUBD_MAX_SERVICES 128
 
-// Seam C defense-in-depth: never claim StoreKit or active simhw virtual-hardware services,
-// even if misconfigured via JSON config or environment variables.
+static bool g_verbose = false;
+static bool g_simhw_active = false;
+static _Atomic uint64_t g_xpc_served = 0;
+static _Atomic uint64_t g_mig_served = 0;
+static _Atomic uint64_t g_xpc_peers_active = 0;
+
+// Seam C defense-in-depth: unconditionally refuse StoreKit and `com.x86sim.simhw.*` services,
+// and when `X86SIM_SIMHW` is active refuse all real iOS Simulator Mach services owned by M1 simhw
+// (even if invoked directly without mksimdevice's JSON config).
 static bool is_exempt_service(NSString *serviceName) {
     if (!serviceName.length) {
         return true;
@@ -77,13 +84,26 @@ static bool is_exempt_service(NSString *serviceName) {
         [serviceName hasPrefix:@"com.x86sim.simhw."]) {
         return true;
     }
+    if (g_simhw_active) {
+        if ([serviceName isEqualToString:@"com.apple.bluetoothd"] ||
+            [serviceName hasPrefix:@"com.apple.bluetoothd."] ||
+            [serviceName isEqualToString:@"com.apple.apsd"] ||
+            [serviceName hasPrefix:@"com.apple.apsd."] ||
+            [serviceName isEqualToString:@"com.apple.locationd"] ||
+            [serviceName hasPrefix:@"com.apple.locationd."] ||
+            [serviceName isEqualToString:@"com.apple.usernotificationsd"] ||
+            [serviceName hasPrefix:@"com.apple.usernotifications."] ||
+            [serviceName isEqualToString:@"com.apple.CoreAuthentication.daemon"] ||
+            [serviceName hasPrefix:@"com.apple.CoreAuthentication."] ||
+            [serviceName isEqualToString:@"com.apple.LocalAuthenticationUIService"] ||
+            [serviceName hasPrefix:@"com.apple.LocalAuthentication"] ||
+            [serviceName isEqualToString:@"com.apple.cameracaptured"] ||
+            [serviceName isEqualToString:@"com.apple.cmio.registerassistantservice"]) {
+            return true;
+        }
+    }
     return false;
 }
-
-static bool g_verbose = false;
-static _Atomic uint64_t g_xpc_served = 0;
-static _Atomic uint64_t g_mig_served = 0;
-static _Atomic uint64_t g_xpc_peers_active = 0;
 
 #define STUB_LOG(fmt, ...) do { fprintf(stderr, "simstubd: " fmt "\n", ##__VA_ARGS__); } while (0)
 #define STUB_DBG(fmt, ...) do { if (g_verbose) STUB_LOG(fmt, ##__VA_ARGS__); } while (0)
@@ -436,6 +456,8 @@ int main(void) {
 
         const char *verb = getenv("X86SIM_SIMSTUBD_VERBOSE");
         g_verbose = (verb && strcmp(verb, "1") == 0);
+        const char *hw = getenv("X86SIM_SIMHW");
+        g_simhw_active = (hw && *hw && strcmp(hw, "0") != 0 && strcmp(hw, "false") != 0 && strcmp(hw, "off") != 0 && strcmp(hw, "no") != 0);
 
         g_xpc_listeners = [NSMutableArray array];
         g_mig_sources = [NSMutableArray array];
