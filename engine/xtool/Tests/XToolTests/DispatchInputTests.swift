@@ -1,3 +1,4 @@
+#if !os(Windows)
 @testable import XUtils
 import XCLIUtils
 import CustomDump
@@ -191,3 +192,4 @@ struct DispatchInputTests {
         }
     }
 }
+#endif

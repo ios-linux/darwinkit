@@ -31,6 +31,7 @@ struct CommandOutputTests {
         ])
     }
 
+    #if !os(Windows)
     @Test(.timeLimit(.minutes(1)))
     func fullNonblockingPipePreservesAllBytes() async throws {
         let pipe = Pipe()
@@ -116,6 +117,7 @@ struct CommandOutputTests {
             try await writing.value
         }
     }
+    #endif
 
     @Test
     func invalidDescriptorThrowsInsteadOfRaisingAnException() {

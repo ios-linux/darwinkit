@@ -286,6 +286,27 @@ struct SecurityRegressionTests {
         #expect(try Data(contentsOf: extracted) == Data("<plist/>".utf8))
     }
 
+    @Test func zipCompressorLiveRoundTripProducesValidZipAndExtractsSafely() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xtool-sec10-roundtrip-\(UUID().uuidString)", isDirectory: true)
+        let payloadDir = root.appendingPathComponent("Payload", isDirectory: true)
+        let appDir = payloadDir.appendingPathComponent("Demo.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let plist = Data("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>\n".utf8)
+        try plist.write(to: appDir.appendingPathComponent("Info.plist"))
+
+        let ipa = try await ZIPCompressor.liveValue.compress(payloadDir) { _ in }
+        let header = try Data(contentsOf: ipa).prefix(4)
+        #expect(header == Data([0x50, 0x4B, 0x03, 0x04]))
+
+        let outDir = root.appendingPathComponent("extracted", isDirectory: true)
+        try await ZIPCompressor.liveValue.decompress(ipa, outDir) { _ in }
+        let roundTripped = try Data(contentsOf: outDir.appendingPathComponent("Payload/Demo.app/Info.plist"))
+        #expect(roundTripped == plist)
+    }
+
     @Test func directoryStorageRejectsTraversalKeysHardensPermissionsAndRoundTrips() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("xtool-sec11-kv-\(UUID().uuidString)", isDirectory: true)

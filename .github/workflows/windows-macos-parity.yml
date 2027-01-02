@@ -538,7 +538,7 @@ jobs:
           & python scripts/check-swift-macos-binary.py $uni --arch arm64 --arch x86_64 --minos 13.0 --signed --hardened-runtime --identifier HelloSwiftMacOS
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: SwiftPM (swift-build-macos.cmd) with @Observable and CounterModel static library on Windows
+      - name: SwiftPM (swift-build-macos wrapper) with @Observable and CounterModel static library on Windows
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
