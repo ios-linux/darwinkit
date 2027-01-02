@@ -158,10 +158,17 @@ impl Ring {
         Ring { path: path.to_path_buf(), mm: None, ino: None, fx: None, stamped: None }
     }
 
+    fn clear_mapping(&mut self) {
+        self.mm = None;
+        self.ino = None;
+        self.fx = None;
+        self.stamped = None;
+    }
+
     fn open(&mut self) -> bool {
         use std::os::unix::fs::MetadataExt;
         let Ok(st) = std::fs::metadata(&self.path) else {
-            self.mm = None;
+            self.clear_mapping();
             return false;
         };
         let key = (st.dev(), st.ino());
@@ -171,10 +178,17 @@ impl Ring {
             }
         }
         if st.len() < HDR as u64 {
+            self.clear_mapping();
             return false;
         }
-        let Ok(f) = std::fs::File::open(&self.path) else { return false };
-        let Ok(mm) = (unsafe { Mmap::map(&f) }) else { return false };
+        let Ok(f) = std::fs::File::open(&self.path) else {
+            self.clear_mapping();
+            return false;
+        };
+        let Ok(mm) = (unsafe { Mmap::map(&f) }) else {
+            self.clear_mapping();
+            return false;
+        };
         self.mm = Some(mm);
         self.ino = Some(key);
         self.fx = None;
@@ -671,5 +685,65 @@ mod tests {
         assert_eq!(f.seq, 2, "Ring::latest() must wait for GPU-deferred frame instead of returning stale seq=1");
         assert_eq!(f.bgra[0], 0x22);
         assert!(elapsed < Duration::from_secs(2), "GPU-deferred wakeup took too long: {elapsed:?}");
+    }
+
+    #[test]
+    fn stale_ino_and_fx_cleared_when_ring_unlinked_and_recreated() {
+        let t = std::env::temp_dir().join(format!("x86sim-ring-unlink-{}.ring", std::process::id()));
+        let make_ring = |seq: u64, px0: u8| {
+            let (w, h, stride, nslots) = (2u32, 1u32, 8u32, 2u32);
+            let slot = stride * h;
+            let mut b = vec![0u8; HDR + (slot * nslots) as usize];
+            b[0..4].copy_from_slice(b"SFBR");
+            for (o, v) in [(4usize, 3u32), (8, nslots), (12, slot), (16, w), (20, h), (24, stride)] {
+                b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            b[32..40].copy_from_slice(&seq.to_le_bytes());
+            b[40..44].copy_from_slice(&0u32.to_le_bytes());
+            b[64..72].copy_from_slice(&seq.to_le_bytes());
+            for (k, v) in [(16usize, w), (20, h), (24, stride)] {
+                b[64 + k..64 + k + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            b[HDR] = px0;
+            b
+        };
+
+        std::fs::write(&t, make_ring(5, 0xaa)).unwrap();
+        let mut ring = Ring::new(&t);
+        let f1 = ring.latest().expect("initial ring must read");
+        assert_eq!((f1.seq, f1.bgra[0]), (5, 0xaa));
+        assert!(ring.generation().is_some());
+        assert!(ring.fx.is_some());
+        assert!(ring.stamped.is_some());
+
+        // Unlink the ring: open() must clear mm, ino, fx, and stamped so generation() resets
+        // (preventing tmpfs inode-recycle freeze) and wait() sleeps cleanly without busy-spinning.
+        std::fs::remove_file(&t).unwrap();
+        assert_eq!(ring.seq(), 0);
+        assert!(ring.mm.is_none());
+        assert!(ring.generation().is_none());
+        assert!(ring.fx.is_none());
+        assert!(ring.stamped.is_none());
+
+        let t0 = Instant::now();
+        assert_eq!(ring.wait(0, Duration::from_millis(80)), 0);
+        assert!(t0.elapsed() >= Duration::from_millis(50), "wait() on missing ring must sleep instead of busy-spinning");
+
+        // Recreate ring with reset seq=1 and verify fresh mapping & read.
+        std::fs::write(&t, make_ring(1, 0xbb)).unwrap();
+        let f2 = ring.latest().expect("recreated ring must read");
+        assert_eq!((f2.seq, f2.bgra[0]), (1, 0xbb));
+        assert!(ring.generation().is_some());
+        assert!(ring.fx.is_some());
+
+        // Truncated ring (< HDR) while currently mapped must also drop stale mm/ino/fx.
+        std::fs::write(&t, [0u8; 16]).unwrap();
+        assert_eq!(ring.seq(), 0);
+        assert!(ring.mm.is_none());
+        assert!(ring.generation().is_none());
+        assert!(ring.fx.is_none());
+        assert!(ring.stamped.is_none());
+
+        let _ = std::fs::remove_file(&t);
     }
 }

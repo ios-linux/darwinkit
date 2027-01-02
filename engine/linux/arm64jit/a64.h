@@ -88,6 +88,7 @@ struct GuestThread final : Dynarmic::A64::UserCallbacks {
     bool native = false;                  // inside a thunk handler (not in a nested call())
     int tid = 0;
     std::atomic<int> susp_pending{0}, susp_at_safe{0}, susp_parked{0};
+    std::atomic<int> in_runtime_lock{0};  // non-zero while holding internal runtime locks (never force-park)
     int susp_tries = 0;
     void *susp_timer = nullptr;
     bool susp_timer_valid = false;        // Linux glibc timer_create() returns timer_t == 0 == nullptr on first timer (darwinkit#33)
@@ -201,6 +202,19 @@ void dbg_exiting(int linux_sig);
 void dbg_exit_code(int status);
 bool dbg_started();
 std::mutex &dbg_threads_mutex();
+// Prevents susp_handler's 2 s timeout from force-parking this thread while it holds an internal
+// runtime lock (e.g. dbg_threads_mutex or Dynarmic's shared emitter mutex), avoiding AB-BA deadlocks.
+struct RuntimeLockGuard {
+    GuestThread *t;
+    RuntimeLockGuard() : t(GuestThread::current()) {
+        if (t) t->in_runtime_lock.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~RuntimeLockGuard() {
+        if (t) t->in_runtime_lock.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    RuntimeLockGuard(const RuntimeLockGuard &) = delete;
+    RuntimeLockGuard &operator=(const RuntimeLockGuard &) = delete;
+};
 void agout_dump(u32 attr);
 // "svc #0xfffc": Swift type-by-name conformance walk step (swiftscan.cpp), substituted by MemoryReadCode.
 constexpr u32 kSwiftTypeSvc = 0xfffc;

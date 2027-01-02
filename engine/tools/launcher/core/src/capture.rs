@@ -449,12 +449,21 @@ fn dump(snap: &[Kept], path: &Path, secs: f64, fps: f64, until: Option<f64>) -> 
     Ok(Dump { frames_dir: Some(dir), frames: snap.len(), note: "ffmpeg not available or failed: frames as JPEGs".into(), ..Default::default() })
 }
 
-/// Waits for a child at most `d`, then kills it (by its pid)
+/// Waits for a child at most `d`, then kills it (by its pid), draining stdout and stderr concurrently
+/// on separate threads so >64 KiB pipe output cannot deadlock the child before exit.
 fn wait_bounded(mut c: std::process::Child, d: Duration) -> Option<std::process::Output> {
+    let out_t = crate::cancel::drain(c.stdout.take());
+    let err_t = crate::cancel::drain(c.stderr.take());
     let t0 = Instant::now();
     loop {
         match c.try_wait() {
-            Ok(Some(_)) => return c.wait_with_output().ok(),
+            Ok(Some(status)) => {
+                return Some(std::process::Output {
+                    status,
+                    stdout: out_t.join().unwrap_or_default(),
+                    stderr: err_t.join().unwrap_or_default(),
+                });
+            }
             Ok(None) if t0.elapsed() < d => std::thread::sleep(Duration::from_millis(50)),
             _ => {
                 let _ = c.kill();
@@ -726,5 +735,42 @@ mod tests {
     fn dump_needs_frames_and_an_absolute_path() {
         assert!(dump(&[], Path::new("/x/v.mp4"), 12.0, 8.0, None).is_err());
         assert!(dump(&[kept(1.0, 1)], Path::new("v.mp4"), 12.0, 8.0, None).is_err());
+    }
+
+    #[test]
+    fn wait_bounded_drains_large_stdout_and_stderr_without_deadlock() {
+        // Write 160 KiB concurrently to both stdout and stderr (> 64 KiB Linux pipe capacity).
+        let c = Command::new("sh")
+            .args([
+                "-c",
+                "dd if=/dev/zero bs=4096 count=40 2>/dev/null | tr '\\000' 'O' & \
+                 dd if=/dev/zero bs=4096 count=40 2>/dev/null | tr '\\000' 'E' >&2 & \
+                 wait",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let t0 = Instant::now();
+        let out = wait_bounded(c, Duration::from_secs(5)).expect("wait_bounded must drain >128 KiB stdout+stderr without deadlock");
+        assert!(t0.elapsed() < Duration::from_secs(4));
+        assert!(out.status.success());
+        assert_eq!(out.stdout.len(), 40 * 4096);
+        assert_eq!(out.stderr.len(), 40 * 4096);
+        assert!(out.stdout.iter().all(|&b| b == b'O'));
+        assert!(out.stderr.iter().all(|&b| b == b'E'));
+
+        // Timeout kills a slow child promptly and returns None.
+        let slow = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let t1 = Instant::now();
+        assert!(wait_bounded(slow, Duration::from_millis(150)).is_none());
+        assert!(t1.elapsed() < Duration::from_secs(2));
     }
 }

@@ -167,7 +167,7 @@ impl Drop for BrokerCpuWriteGuard<'_> {
 
 impl Drop for BrokerPlane {
     fn drop(&mut self) {
-        let mut surfaces = SURFACES.lock().unwrap();
+        let mut surfaces = SURFACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Entry::Occupied(entry) = surfaces.entry(self.key) {
             if entry.get().strong_count() == 0 {
                 entry.remove();
@@ -712,7 +712,7 @@ impl State {
             _index: self.idx.remove(&id),
         });
         {
-            let mut surfaces = SURFACES.lock().unwrap();
+            let mut surfaces = SURFACES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             // Never call Weak::upgrade() while holding SURFACES: if the last external Arc drops
             // concurrently, dropping the temporary Arc here would re-enter BrokerPlane::drop and
             // self-deadlock on SURFACES (darwinkit#31).
@@ -831,7 +831,10 @@ impl State {
                 access: BrokerAccessGate::new(),
                 _index: self.idx.remove(&id),
             });
-            SURFACES.lock().unwrap().insert(key, Arc::downgrade(&plane));
+            SURFACES
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(key, Arc::downgrade(&plane));
             self.broker_planes.insert(id, plane);
         }
         self.objs.insert(id, Obj::Tex(t));

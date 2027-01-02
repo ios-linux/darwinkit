@@ -132,6 +132,7 @@ typedef struct {
 	uint32_t objDelCount;
 	uint32_t bindCount;
 	uint32_t resetCount;
+	uint32_t syncCount;
 	_Atomic uint32_t layoutCount;
 	_Atomic uint32_t lastFormat;
 } MockServer;
@@ -276,6 +277,11 @@ static void* mockServerThread(void* arg) {
 		} else if (h.op == VKMTL_TEX_RESET_SURFACE) {
 			assert(fd < 0 && h.size == sizeof(uint64_t));
 			srv->resetCount++;
+		} else if (h.op == VKMTL_SYNC) {
+			assert(fd < 0 && h.size == 0 && h.seq != 0);
+			srv->syncCount++;
+			vkmtl_hdr rh = {VKMTL_SYNC | VKMTL_REPLY, 0, h.seq};
+			assert(writeExact(srv->fd, &rh, sizeof(rh)));
 		} else {
 			assert(!"unexpected op");
 		}
@@ -486,6 +492,6 @@ int main(void) {
 	assert(gLiveShmems == 0);
 	assert(pthread_join(thr, NULL) == 0);
 	close(sv[1]);
-	assert(srv.objDelCount == 13 && srv.bindCount == 15 && srv.resetCount == 1 && atomic_load(&srv.layoutCount) == 17);
+	assert(srv.objDelCount == 13 && srv.bindCount == 15 && srv.resetCount == 1 && srv.syncCount == 1 && atomic_load(&srv.layoutCount) == 17);
 	return 0;
 }

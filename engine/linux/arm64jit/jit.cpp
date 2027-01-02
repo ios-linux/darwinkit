@@ -1475,6 +1475,7 @@ void dbg_invalidate(u64 addr, u64 len) {
     if (shared_translations() && g_shared_code) {
         // any Jit over the shared code: the shared path only takes the shared mutex and the emitter
         struct A { u64 a, n; bool done; } x{addr, len, false};
+        RuntimeLockGuard rlg;
         std::lock_guard<std::mutex> l(dbg_threads_mutex());
         for_each_guest_thread([](GuestThread *t, void *p) {
             auto *x = (A *)p;
@@ -1483,6 +1484,7 @@ void dbg_invalidate(u64 addr, u64 len) {
         return;
     }
     u64 r[2] = {addr, len};
+    RuntimeLockGuard rlg;
     std::lock_guard<std::mutex> l(dbg_threads_mutex());
     for_each_guest_thread([](GuestThread *t, void *p) {
         auto *x = (u64 *)p;
@@ -1493,6 +1495,7 @@ void dbg_invalidate(u64 addr, u64 len) {
 // RAM 4 (host.cpp file trim): fn(arg) under the shared emitter lock; false when there is no shared cache (yet).
 bool with_shared_code_lock(void (*fn)(void *), void *arg) {
     if (!shared_translations() || !g_shared_code) return false;
+    RuntimeLockGuard rlg;
     Dynarmic::A64::Jit::WithSharedLock(*g_shared_code, fn, arg);
     return true;
 }
@@ -1638,7 +1641,19 @@ void GuestThread::CallSVC(uint32_t swi) {
         return;
     }
     if (swi == kLinuxSvc) {  // our in-simulator code's escape to a Linux syscall (x8 = x86_64 number, x0-x5 args)
-        set_x(0, (u64)syscall((long)x(8), x(0), x(1), x(2), x(3), x(4), x(5)));
+        susp_safe_point();
+        const bool outer_native = native;
+        native = true;
+        susp_at_safe.store(1, std::memory_order_release);
+        errno = 0;
+        const long r = syscall((long)x(8), x(0), x(1), x(2), x(3), x(4), x(5));
+        const int err = errno;
+        susp_at_safe.store(0, std::memory_order_release);
+        native = outer_native;
+        // Return raw Linux -errno on error so guest shims (fseventsd, openurl) see -4 (-EINTR)
+        // instead of glibc's collapsed -1.
+        set_x(0, (r == -1 && err != 0) ? (u64)(long)(-err) : (u64)r);
+        susp_safe_point();
     } else {
     thunk_call:
         svc_count++;

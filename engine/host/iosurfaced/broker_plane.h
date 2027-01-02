@@ -84,7 +84,7 @@ static bool transferGPU(void* bytes, size_t length, bool sending) {
 
 static bool sendGPU(uint32_t op, uint64_t sequence, void* body, uint32_t size) {
 	vkmtl_hdr h = {op, size, sequence};
-	return transferGPU(&h, sizeof(h), true) && transferGPU(body, size, true);
+	return transferGPU(&h, sizeof(h), true) && (!size || transferGPU(body, size, true));
 }
 
 static bool sendGPUFd(uint32_t op, uint64_t sequence, void* body, uint32_t size, int fd) {
@@ -418,7 +418,16 @@ static bool takePooledGPUPlane(Surf* s, uint32_t format, uint32_t inBpr, uint64_
 		brokerPoolBytes -= e.mapsize;
 		brokerPoolSyncTimer();
 		memset(e.mem, 0, e.mapsize);
-		if (!sendGPU(VKMTL_TEX_RESET_SURFACE, 0, &e.gpuObject, sizeof(e.gpuObject))) {
+		// Follow TEX_RESET_SURFACE with a synchronous VKMTL_SYNC barrier so mtlvk has cleared
+		// BrokerPlane.alpha_state BEFORE this recycled IOSurface is returned to any other client
+		// connection over XPC (eliminates cross-connection stale Opaque race).
+		uint64_t syncSeq = nextGPUObject++;
+		vkmtl_hdr syncReply;
+		if (!sendGPU(VKMTL_TEX_RESET_SURFACE, 0, &e.gpuObject, sizeof(e.gpuObject)) ||
+		    !sendGPU(VKMTL_SYNC, syncSeq, NULL, 0) ||
+		    !transferGPU(&syncReply, sizeof(syncReply), false) ||
+		    syncReply.op != (VKMTL_SYNC | VKMTL_REPLY) || syncReply.seq != syncSeq ||
+		    syncReply.size != 0) {
 			if (e.memory) xpc_release(e.memory);
 			if (e.mem) munmap(e.mem, e.mapsize);
 			disconnectGPU();

@@ -439,11 +439,23 @@ type IdSet = HashSet<u64, BuildIdHasher>;
 ///  nattrs x vkmtl_vattr}; a layout's stride ~0 is MTLBufferLayoutStrideDynamic.
 fn stage_input_desc(r: &mut Rd) -> Res<Option<StageInputDescriptor>> {
     let (has, index_type, index_buffer, nl, na, _) = (r.u32(), r.u32(), r.u32(), r.u32(), r.u32(), r.u32());
+    let rem = r.b.len().saturating_sub(r.at);
+    if r.short
+        || (nl as u64)
+            .checked_add(na as u64)
+            .and_then(|tot| tot.checked_mul(16))
+            .is_none_or(|need| need > rem as u64)
+    {
+        return Err("truncated CPS_NEW stage input".into());
+    }
     let mut d = StageInputDescriptor::new();
     d.index_type = IndexType::try_from(index_type).map_err(err("stage input index type"))?;
     d.index_buffer_index = index_buffer;
     for _ in 0..nl {
         let (index, stride, step, rate) = (r.u32(), r.u32(), r.u32(), r.u32());
+        if r.short {
+            return Err("truncated CPS_NEW stage input".into());
+        }
         let mut l = StageInputLayoutDescriptor::new(if stride == u32::MAX { None } else { Some(stride) });
         l.step_function = StepFunction::try_from(step).map_err(err("stage input step function"))?;
         l.step_rate = rate;
@@ -451,6 +463,9 @@ fn stage_input_desc(r: &mut Rd) -> Res<Option<StageInputDescriptor>> {
     }
     for _ in 0..na {
         let (index, format, offset, bi) = (r.u32(), r.u32(), r.u32(), r.u32());
+        if r.short {
+            return Err("truncated CPS_NEW stage input".into());
+        }
         let f = AttributeFormat::try_from(format).map_err(err("stage input attribute format"))?;
         d.attributes.insert(index, StageInputAttributeDescriptor::new(f, offset, bi));
     }
@@ -1758,16 +1773,22 @@ impl BufferSyncTracker {
             C_TOUCH => {
                 let n = c.u32();
                 c.u32();
-                for _ in 0..n {
-                    let res = c.u64();
-                    if res != 0 {
-                        if let Some((backing, _)) = self.tex_backing.get(&res).copied() {
-                            Self::note_buf_read(access, backing);
-                            access.writes.insert(backing);
-                            access.tex_writes.insert(res);
-                        } else {
-                            Self::note_buf_read(access, res);
-                            Self::note_buf_write(access, res);
+                let max_n = c.b.len().saturating_sub(c.at) / 8;
+                if !c.short {
+                    for _ in 0..(n as usize).min(max_n) {
+                        let res = c.u64();
+                        if c.short {
+                            break;
+                        }
+                        if res != 0 {
+                            if let Some((backing, _)) = self.tex_backing.get(&res).copied() {
+                                Self::note_buf_read(access, backing);
+                                access.writes.insert(backing);
+                                access.tex_writes.insert(res);
+                            } else {
+                                Self::note_buf_read(access, res);
+                                Self::note_buf_write(access, res);
+                            }
                         }
                     }
                 }
@@ -6616,7 +6637,7 @@ pub struct State {
     /// Descriptor keys for live sampler IDs shared via `SAMPLERS`.
     sampler_keys: IdMap<SamplerKey>,
     proxy_views: IdMap<u64>,
-    shared_vram: HashMap<VramKey, Texture>,
+    shared_vram: HashMap<VramKey, (Texture, Option<Arc<HeldIndex>>)>,
     /// x86Sim RAM 2: the `shared_vram` key of each proxied texture: the VRAM texture goes with the last proxy of its
     /// surface (it was kept for good: 8 full-screen surfaces, ~100 MB of VRAM, after Settings and Maps).
     proxy_keys: IdMap<VramKey>,
@@ -6652,6 +6673,11 @@ pub struct State {
     in_flight_buf_counts: Arc<Mutex<IdMap<u32>>>,
     /// Lock-free hint avoiding `in_flight_buf_counts.lock().clear()` when already empty.
     in_flight_buf_counts_nonempty: Arc<std::sync::atomic::AtomicBool>,
+    /// Per-event count of in-flight GPU CBs that encoded `C_SIGNAL` on that event.
+    in_flight_event_signals: Arc<Mutex<IdMap<u32>>>,
+    /// SharedEvents removed via `OBJ_DEL` while an in-flight CB still had a pending `C_SIGNAL` on them;
+    /// force-signaled to `u64::MAX` in `State::drop` so client disconnects can never freeze global `INDICES`.
+    deleted_events: Vec<SharedEvent>,
     /// Reusable command-index scratch vector across `cb_commit` calls (always kept empty between calls).
     cmds_scratch: Vec<(u32, &'static [u8])>,
     empty_cbs_elided: u64,
@@ -6820,31 +6846,178 @@ enum Kind {
     TexProxy,
 }
 
+fn check_func_new_const_count(nconst: u32, remaining_bytes: usize) -> Res<()> {
+    if (nconst as u64)
+        .checked_mul(16)
+        .is_none_or(|need| need > remaining_bytes as u64)
+    {
+        return Err("truncated FUNC_NEW".into());
+    }
+    Ok(())
+}
+
+/// Validates a client-supplied buffer fd before `mmap` so truncated/undersized files or
+/// non-regular fds (e.g. `/dev/null`, pipes, directories) are rejected cleanly instead of
+/// triggering `SIGBUS` inside `mtlvk`.
+#[cfg(unix)]
+fn validate_buf_fd_bounds(fd: std::os::unix::io::RawFd, off: u64, length: u64) -> Res<libc::stat> {
+    // SAFETY: `fstat` on a valid open file descriptor.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 {
+        return Err(format!("buf_new fstat: {}", std::io::Error::last_os_error()));
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Err("buf_new fd is not a regular file".into());
+    }
+    if st.st_size < 0 {
+        return Err(format!("buf_new negative file size {}", st.st_size));
+    }
+    let file_size = st.st_size as u64;
+    let end = off
+        .checked_add(length)
+        .ok_or_else(|| format!("buf_new offset+length overflow: off={off} length={length}"))?;
+    if end > file_size {
+        return Err(format!(
+            "buf_new backing too small: need {end} bytes (off={off} len={length}), file is {file_size} bytes"
+        ));
+    }
+    Ok(st)
+}
+
+/// CPU broker-blit clear-elision predicate: when a pass has an un-emitted `pending_clear`,
+/// a `PremulSrcOver` draw with a non-opaque cutout (`has_hole_dst`) MUST NOT bypass the clear
+/// because `try_execute_cpu_broker_blit` blends the hole directly over stale destination pixels.
+fn cpu_broker_clear_ok(
+    has_pending_clear: bool,
+    is_full_target: bool,
+    has_hole_dst: bool,
+    cpu_premul_only: bool,
+    dst_is_clear_zero: bool,
+) -> bool {
+    !has_pending_clear || (is_full_target && !has_hole_dst && (!cpu_premul_only || dst_is_clear_zero))
+}
+
+/// Emitting the 4 opaque strips `D \ H` BEFORE opening the Hole render pass is only safe when
+/// the Hole render pass will either preserve `D \ H` via `LoadAction::Load` or restrict
+/// `LOAD_OP_CLEAR`/`LOAD_OP_DONT_CARE` strictly to `H` via `KNOBS.scoped_render_area`.
+fn should_strip_first(
+    pass_opened: bool,
+    is_full_target: bool,
+    scoped_render_area: bool,
+    load_action: LoadAction,
+) -> bool {
+    !pass_opened && is_full_target && (scoped_render_area || load_action == LoadAction::Load)
+}
+
+/// Intervening subpass elision during Load-pass coalescing lookahead: Pass 0 (targeting
+/// `target_root`) has NOT yet bumped `tex_gen_state`, so any candidate pass that reads
+/// `target_root` (or any root written by a hoisted pass) MUST NOT be elided against stale gens.
+fn subpass_elide_between_safe(
+    target_root: u64,
+    hoisted_written_roots: &IdSet,
+    cand_reads: &IdSet,
+) -> bool {
+    !cand_reads.contains(&target_root)
+        && (hoisted_written_roots.is_empty()
+            || cand_reads.iter().all(|r| !hoisted_written_roots.contains(r)))
+}
+
 fn tex_bytes(d: &TextureDescriptor) -> u64 {
-    let base = d.width as u64 * d.height as u64 * d.depth as u64 * d.array_length as u64 * d.sample_count as u64 * 4;
+    let bpp = uncompressed_bpp(d.pixel_format).max(4);
+    let base = u64::from(d.width)
+        .saturating_mul(u64::from(d.height))
+        .saturating_mul(u64::from(d.depth))
+        .saturating_mul(u64::from(d.array_length))
+        .saturating_mul(u64::from(d.sample_count))
+        .saturating_mul(bpp);
     if d.mipmap_level_count > 1 {
-        base * 4 / 3
+        base.saturating_mul(4) / 3
     } else {
         base
+    }
+}
+
+/// Handles `OBJ_DEL` of a `SharedEvent` while command buffers may be in flight.
+/// If no in-flight CB will signal this event, nobody can ever signal it again once removed from `objs`,
+/// so force-signal it immediately to `u64::MAX` so waiting CBs retire their `FlightGuard`s and global
+/// `INDICES` never freezes. Otherwise retain it in `deleted_events` so `State::drop` guarantees wakeup
+/// if the client disconnects before the signaling CB finishes.
+fn handle_deleted_event<E: SignalableEvent>(
+    ev: E,
+    has_in_flight_cbs: bool,
+    has_in_flight_signal: bool,
+    deleted_events: &mut Vec<E>,
+) -> bool {
+    if !has_in_flight_cbs || ev.signaled_value() == u64::MAX {
+        return false;
+    }
+    if has_in_flight_signal {
+        deleted_events.push(ev);
+        false
+    } else {
+        ev.set_signaled_value(u64::MAX);
+        true
+    }
+}
+
+fn force_signal_deleted_events<E: SignalableEvent>(deleted_events: &mut Vec<E>) {
+    for ev in deleted_events.drain(..) {
+        if ev.signaled_value() < u64::MAX {
+            ev.set_signaled_value(u64::MAX);
+        }
+    }
+}
+
+/// Inserts or reuses a refcounted `shared_vram` entry, cloning its `Arc<H>` into `idx[id]`
+/// so identity `TEX_VIEW`s over any proxy keep the set-1 descriptor slot alive until all views drop.
+fn shared_vram_attach<K: Eq + std::hash::Hash + Copy, T, H>(
+    shared_vram: &mut HashMap<K, (T, Option<Arc<H>>)>,
+    proxy_keys: &mut IdMap<K>,
+    idx: &mut IdMap<Arc<H>>,
+    id: u64,
+    key: K,
+    tex: T,
+) {
+    let held = if let Some((_, existing_held)) = shared_vram.get(&key) {
+        existing_held.clone()
+    } else {
+        let h = idx.get(&id).cloned();
+        shared_vram.insert(key, (tex, h.clone()));
+        h
+    };
+    if let Some(h) = held {
+        idx.entry(id).or_insert(h);
+    }
+    proxy_keys.insert(id, key);
+}
+
+fn shared_vram_detach<K: Eq + std::hash::Hash + Copy, T, H>(
+    shared_vram: &mut HashMap<K, (T, Option<Arc<H>>)>,
+    proxy_keys: &IdMap<K>,
+    key: K,
+) {
+    if !proxy_keys.values().any(|o| *o == key) {
+        shared_vram.remove(&key);
     }
 }
 
 impl Drop for State {
     fn drop(&mut self) {
         self.conn_closed.store(true, std::sync::atomic::Ordering::Release);
-        notify_wait_timeout_monitor();
-        #[cfg(feature = "surface-diag")]
-        if let Some(diag) = &self.surface_diag {
-            diag.report(self.conn, true);
-        }
-        // Unblock any in-flight CB waiting on a per-connection SharedEvent so its FlightGuard
-        // retires from global INDICES and its resource clones drop cleanly on client disconnect.
+        // Unblock any in-flight CB waiting on a live or previously-OBJ_DEL'd SharedEvent so its
+        // FlightGuard retires from global INDICES and its resource clones drop cleanly on disconnect.
         for obj in self.objs.values() {
             if let Obj::Event(ev) = obj {
                 if ev.signaled_value() < u64::MAX {
                     ev.set_signaled_value(u64::MAX);
                 }
             }
+        }
+        force_signal_deleted_events(&mut self.deleted_events);
+        notify_wait_timeout_monitor();
+        #[cfg(feature = "surface-diag")]
+        if let Some(diag) = &self.surface_diag {
+            diag.report(self.conn, true);
         }
         self.objs.clear();
         for (_, key) in self.sampler_keys.drain() {
@@ -6889,7 +7062,7 @@ impl State {
             e.0 += 1;
             e.1 += b;
         }
-        let shared_vram: u64 = self.shared_vram.values().map(|t| t.descriptor().width as u64 * t.descriptor().height as u64 * 4).sum();
+        let shared_vram: u64 = self.shared_vram.values().map(|(t, _)| tex_bytes(t.descriptor())).sum();
         let kinds: Vec<String> = by.iter().map(|(k, (n, b))| format!("{k} {n}/{}MB", b >> 20)).collect();
         eprintln!("mtlvk stats: kinds [{}] shared_vram {} MB", kinds.join(", "), shared_vram >> 20);
         eprintln!(
@@ -7084,18 +7257,22 @@ fn is_identity_texture_view(
         && swz_ok
 }
 
-/// Returns `Some(helper_epoch)` when `queue` has not yet waited on the latest async helper blit epoch,
-/// recording the updated epoch for `queue` so subsequent commits on the same queue skip redundant waits.
-fn helper_wait_epoch(queue_epochs: &mut IdMap<u64>, queue: u64, helper_epoch: u64) -> Option<u64> {
+/// Pure check for whether `queue` needs to wait on `helper_epoch` without mutating `queue_epochs`
+/// (callers commit the epoch only after `cb.commit()` succeeds so a failed CB never drops the wait).
+fn pending_helper_wait_epoch(queue_epochs: &IdMap<u64>, queue: u64, helper_epoch: u64) -> Option<u64> {
     if helper_epoch == 0 {
         return None;
     }
-    if queue_epochs.get(&queue).copied().unwrap_or(0) < helper_epoch {
-        queue_epochs.insert(queue, helper_epoch);
-        Some(helper_epoch)
-    } else {
-        None
-    }
+    (queue_epochs.get(&queue).copied().unwrap_or(0) < helper_epoch).then_some(helper_epoch)
+}
+
+/// Returns `Some(helper_epoch)` when `queue` has not yet waited on the latest async helper blit epoch,
+/// recording the updated epoch for `queue` so subsequent commits on the same queue skip redundant waits.
+#[cfg_attr(not(test), allow(dead_code))]
+fn helper_wait_epoch(queue_epochs: &mut IdMap<u64>, queue: u64, helper_epoch: u64) -> Option<u64> {
+    let ep = pending_helper_wait_epoch(queue_epochs, queue, helper_epoch)?;
+    queue_epochs.insert(queue, ep);
+    Some(ep)
 }
 
 impl State {
@@ -7162,6 +7339,8 @@ impl State {
             orphaned_in_flight_cbs: Vec::new(),
             in_flight_buf_counts: Arc::new(Mutex::new(IdMap::default())),
             in_flight_buf_counts_nonempty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            in_flight_event_signals: Arc::new(Mutex::new(IdMap::default())),
+            deleted_events: Vec::new(),
             cmds_scratch: Vec::new(),
             empty_cbs_elided: 0,
             pso_names: IdMap::default(),
@@ -7467,9 +7646,9 @@ impl State {
                 continue;
             }
             if let Ok(b) = self.buf(bid) {
-                if let Some(p) = b.contents() {
-                    let n = 64usize.min(b.length().saturating_sub(off) as usize);
-                    // SAFETY: `n` is clamped within `b.length() - off`.
+                if let (Some(p), true) = (b.contents(), off < b.length()) {
+                    let n = 64usize.min((b.length() - off) as usize);
+                    // SAFETY: `off < b.length()` and `n <= b.length() - off`.
                     let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize), n) };
                     let u32s: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
                     let f32s: Vec<String> = u32s.iter().map(|&w| format!("{:.3}", f32::from_bits(w))).collect();
@@ -7614,13 +7793,13 @@ impl State {
         }
         if let Some((ib, off, it, count)) = idx_info {
             if let Ok(b) = self.buf(ib) {
-                if let Some(p) = b.contents() {
+                if let (Some(p), true) = (b.contents(), off < b.length()) {
                     let elem = match it {
                         IndexType::UInt16 => 2usize,
                         _ => 4usize,
                     };
-                    let n = ((count as usize).saturating_mul(elem)).min(32).min(b.length().saturating_sub(off) as usize);
-                    // SAFETY: `n` is clamped within `b.length() - off`.
+                    let n = ((count as usize).saturating_mul(elem)).min(32).min((b.length() - off) as usize);
+                    // SAFETY: `off < b.length()` and `n <= b.length() - off`.
                     let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize), n) };
                     if elem == 2 {
                         let idxs: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
@@ -7652,10 +7831,10 @@ impl State {
                     continue;
                 }
                 if let Ok(b) = self.buf(bid) {
-                    if let Some(p) = b.contents() {
+                    if let (Some(p), true) = (b.contents(), off < b.length()) {
                         let cap = if meta.fixed_lpf_diag { 96usize } else { 64usize };
-                        let n = cap.min(b.length().saturating_sub(off) as usize);
-                        // SAFETY: `n` is clamped within `b.length() - off`.
+                        let n = cap.min((b.length() - off) as usize);
+                        // SAFETY: `off < b.length()` and `n <= b.length() - off`.
                         let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize), n) };
                         let u32s: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
                         let f32s: Vec<String> = u32s.iter().map(|&w| format!("{:.4}", f32::from_bits(w))).collect();
@@ -7666,9 +7845,9 @@ impl State {
                             f32s.join(", ")
                         );
                         if stage == 1 && index == 1 {
-                            let full_n = 512usize.min(b.length().saturating_sub(off) as usize);
+                            let full_n = 512usize.min((b.length() - off) as usize);
                             if full_n > 64 {
-                                // SAFETY: `full_n` is clamped within `b.length() - off`.
+                                // SAFETY: `off < b.length()` and `full_n <= b.length() - off`.
                                 let full_bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize), full_n) };
                                 let nz: Vec<String> = full_bytes[64..]
                                     .chunks_exact(4)
@@ -7860,6 +8039,9 @@ impl State {
             }
             OBJ_DEL => {
                 self.reap_completed_helper();
+                if self.in_flight_gpu_cbs.count() == 0 {
+                    self.deleted_events.clear();
+                }
                 let mut flush_helper = false;
                 for id in obj_del_ids(&mut r) {
                     if !flush_helper && self.pending_helper.is_some() {
@@ -7878,6 +8060,21 @@ impl State {
                         }
                     }
                     let removed_obj = self.objs.remove(&id);
+                    if let Some(Obj::Event(ref ev)) = removed_obj {
+                        let has_sig = self
+                            .in_flight_event_signals
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .contains_key(&id);
+                        if handle_deleted_event(
+                            ev.clone(),
+                            self.in_flight_gpu_cbs.count() > 0,
+                            has_sig,
+                            &mut self.deleted_events,
+                        ) {
+                            notify_wait_timeout_monitor();
+                        }
+                    }
                     if let Some(key) = self.sampler_keys.remove(&id) {
                         give_sampler(&key);
                     }
@@ -7885,9 +8082,13 @@ impl State {
                     self.queue_stats.remove(&id);
                     self.queue_tails.remove(&id);
                     if let Some(cb) = self.queue_last_cb.remove(&id) {
-                        if self.in_flight_gpu_cbs.count() > 0 {
+                        if !matches!(cb.status(), CommandBufferStatus::Completed) {
                             self.orphaned_in_flight_cbs.push(cb);
                         }
+                    }
+                    if !self.orphaned_in_flight_cbs.is_empty() {
+                        self.orphaned_in_flight_cbs
+                            .retain(|cb| !matches!(cb.status(), CommandBufferStatus::Completed));
                     }
                     self.pass_content_shadows.retain(|s| s.key.queue != id);
                     self.seen_shadow_keys.retain(|k| k.queue != id);
@@ -7930,17 +8131,10 @@ impl State {
                     let removed_proxy_key = self.proxy_keys.remove(&id);
                     let was_helper_written = self.helper_written_tex.contains(&id);
                     if let Some(k) = removed_proxy_key {
-                        match self.proxy_keys.iter().find(|(_, o)| **o == k).map(|(o, _)| *o) {
-                            // the shared VRAM texture lives on in another proxy: its index goes with it
-                            Some(other) => {
-                                if let Some(h) = held.take() {
-                                    self.idx.entry(other).or_insert(h);
-                                }
-                            }
-                            None => {
-                                self.shared_vram.remove(&k);
-                            }
-                        }
+                        // Each proxy and any identity TEX_VIEW holds its own refcounted Arc<HeldIndex>
+                        // in `self.idx`, so dropping `shared_vram[k]` once the last proxy disappears
+                        // keeps the descriptor index alive until every surviving view also drops.
+                        shared_vram_detach(&mut self.shared_vram, &self.proxy_keys, k);
                     } else if KNOBS.tex_pool
                         && !was_proxy
                         && !was_proxy_view
@@ -8021,6 +8215,7 @@ impl State {
                 self.commits += 1;
                 let (queue, cb) = (r.u64(), r.u64());
                 if let Err(e) = self.cb_commit(queue, cb, &mut r) {
+                    self.written.borrow_mut().clear();
                     eprintln!("mtlvk: command buffer {cb:#x}: {e}");
                     let ev = encode_cb_done(cb, 5, 1, 0.0, 0.0);
                     (self.out)(EV_CB_DONE, 0, &ev);
@@ -8397,6 +8592,7 @@ impl State {
             self.kinds.insert(id, (Kind::BufOwn, length));
             return Ok(false);
         };
+        let st = validate_buf_fd_bounds(fd.as_raw_fd(), off, length)?;
         if is_private {
             // MTLStorageModePrivate buffers have no legal CPU access: never import, mirror, or mark copied.
             // If a peer still supplied an initial-contents fd, seed once and drop the mapping.
@@ -8410,11 +8606,11 @@ impl State {
                     .ok_or_else(|| format!("buf_new map_len overflow: off={off} length={length}"))?
                     & !(PAGE - 1);
                 let map_len = usize::try_from(map_len_u64).map_err(|_| "buf_new map_len too large".to_string())?;
-                // SAFETY: mapping a memfd we were given for one-shot seeding; unmapped when `m` drops.
+                // SAFETY: mapping a validated regular file fd (st_size >= off + length); unmapped when `map` drops.
                 let base = unsafe { libc::mmap(std::ptr::null_mut(), map_len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, fd.as_raw_fd(), map_off as libc::off_t) };
                 if base != libc::MAP_FAILED {
                     let map = Arc::new(Mapping { base: base.cast(), len: map_len });
-                    // SAFETY: inside the mapping.
+                    // SAFETY: inside the mapping and within validated file bounds.
                     let ptr = unsafe { map.base.add(delta as usize) };
                     if let Some(c) = b.contents() {
                         // SAFETY: both ranges are `length` bytes of live mappings.
@@ -8428,41 +8624,37 @@ impl State {
         }
         let mut alias_plane: Option<Arc<surface::BrokerPlane>> = None;
         if self.vram_targets || shared {
-            // SAFETY: fstat of the fd we were given.
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstat(fd.as_raw_fd(), &mut st) } == 0 {
-                let key = (st.st_dev as u64, st.st_ino as u64);
-                if shared {
-                    if let Some(plane) = surface::BrokerPlane::lookup(key) {
-                        if off == 0 && plane.buffer.length() == length {
-                            #[cfg(feature = "surface-diag")]
-                            if let Some(diag) = &mut self.surface_diag {
-                                diag.broker_lookup_hits += 1;
-                            }
-                            self.objs.insert(id, Obj::Buf(plane.buffer.clone()));
-                            self.kinds.insert(id, (Kind::BufImported, length));
-                            self.broker_planes.insert(id, plane);
-                            return Ok(false);
-                        }
-                        #[cfg(feature = "surface-diag")]
-                        if off == 0 {
-                            if let Some(diag) = &mut self.surface_diag {
-                                diag.broker_lookup_misses += 1;
-                                diag.broker_lookup_miss_len += 1;
-                            }
-                        }
-                        alias_plane = Some(plane);
-                    } else if off == 0 {
+            let key = (st.st_dev as u64, st.st_ino as u64);
+            if shared {
+                if let Some(plane) = surface::BrokerPlane::lookup(key) {
+                    if off == 0 && plane.buffer.length() == length {
                         #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
+                            diag.broker_lookup_hits += 1;
+                        }
+                        self.objs.insert(id, Obj::Buf(plane.buffer.clone()));
+                        self.kinds.insert(id, (Kind::BufImported, length));
+                        self.broker_planes.insert(id, plane);
+                        return Ok(false);
+                    }
+                    #[cfg(feature = "surface-diag")]
+                    if off == 0 {
+                        if let Some(diag) = &mut self.surface_diag {
                             diag.broker_lookup_misses += 1;
-                            diag.broker_lookup_miss_not_found += 1;
+                            diag.broker_lookup_miss_len += 1;
                         }
                     }
+                    alias_plane = Some(plane);
+                } else if off == 0 {
+                    #[cfg(feature = "surface-diag")]
+                    if let Some(diag) = &mut self.surface_diag {
+                        diag.broker_lookup_misses += 1;
+                        diag.broker_lookup_miss_not_found += 1;
+                    }
                 }
-                if self.vram_targets {
-                    self.buf_keys.insert(id, (key.0, key.1, off));
-                }
+            }
+            if self.vram_targets {
+                self.buf_keys.insert(id, (key.0, key.1, off));
             }
         }
         let map_off = off & !(PAGE - 1);
@@ -8588,13 +8780,22 @@ impl State {
     fn func_new(&mut self, id: u64, r: &mut Rd) -> Res<u32> {
         let lib = r.u64();
         let (name_len, nconst) = (r.u32(), r.u32());
-        let name = String::from_utf8_lossy(r.bytes(name_len as usize)).into_owned();
+        let name_bytes = r.bytes(name_len as usize);
+        if r.short {
+            return Err("truncated FUNC_NEW".into());
+        }
+        check_func_new_const_count(nconst, r.b.len().saturating_sub(r.at))?;
+        let name = String::from_utf8_lossy(name_bytes).into_owned();
         let mut consts = FunctionConstantValues::defaults();
         for _ in 0..nconst {
             let (index, ty, size, nl) = (r.u32(), r.u32(), r.u32(), r.u32());
-            let cname = String::from_utf8_lossy(r.bytes(nl as usize)).into_owned();
-            let bytes = r.bytes(size as usize).to_vec();
-            let v = FunctionConstantValue::new(DataType::try_from(ty).map_err(err("constant type"))?, bytes);
+            let cname_bytes = r.bytes(nl as usize);
+            let val_bytes = r.bytes(size as usize);
+            if r.short {
+                return Err("truncated FUNC_NEW".into());
+            }
+            let cname = String::from_utf8_lossy(cname_bytes).into_owned();
+            let v = FunctionConstantValue::new(DataType::try_from(ty).map_err(err("constant type"))?, val_bytes.to_vec());
             consts = if index == u32::MAX { consts.with_name(cname, v) } else { consts.with_index(index, v) };
         }
         if r.short {
@@ -8942,12 +9143,12 @@ impl State {
             if let Some(diag) = &mut self.surface_diag {
                 diag.proxy_eligible += 1;
             }
-            let shared = key.and_then(|k| self.shared_vram.get(&k).cloned());
+            let shared = key.and_then(|k| self.shared_vram.get(&k).map(|(v, _)| v.clone()));
             #[cfg(feature = "surface-diag")]
             let reused = shared.is_some();
             let vram = match shared {
                 Some(v) => {
-                    // the VRAM texture's own index stays with the proxy that made it; this one needs none of its own
+                    // Refcounted HeldIndex is cloned into `self.idx[id]` by `shared_vram_attach` below.
                     Ok(v)
                 }
                 None => {
@@ -9007,8 +9208,7 @@ impl State {
                         }
                     }
                     if let Some(k) = key {
-                        self.shared_vram.insert(k, v.clone());
-                        self.proxy_keys.insert(id, k);
+                        shared_vram_attach(&mut self.shared_vram, &mut self.proxy_keys, &mut self.idx, id, k, v.clone());
                     }
                     if self.log {
                         eprintln!("mtlvk: texture {id:#x}: drawn in VRAM, copied to the surface after each command buffer");
@@ -11984,8 +12184,13 @@ impl State {
                     allow_cpu_premul,
                 ) {
                     let prior_pass_alpha = active_pass.pass_alpha;
-                    let cpu_clear_ok = pending_clear.is_none()
-                        || (plan.is_full_target && (!plan.cpu_premul_only || dst_is_clear_zero));
+                    let cpu_clear_ok = cpu_broker_clear_ok(
+                        pending_clear.is_some(),
+                        plan.is_full_target,
+                        plan.hole_dst.is_some(),
+                        plan.cpu_premul_only,
+                        dst_is_clear_zero,
+                    );
                     if conn_gpu_idle
                         && cpu_clear_ok
                         && self.try_execute_cpu_broker_blit(active_pass.color0_id, &plan)
@@ -12047,7 +12252,12 @@ impl State {
                         // even on `LoadAction::Clear` (Vulkan LOAD_OP_CLEAR clears strictly inside
                         // `renderArea`, preserving D \ H and eliminating ~3.7-5.2 GB of wasted
                         // full-screen Lavapipe clears on 2x!).
-                        let strip_first = !pass_opened && plan.is_full_target;
+                        let strip_first = should_strip_first(
+                            pass_opened,
+                            plan.is_full_target,
+                            KNOBS.scoped_render_area,
+                            pass.color_attachments[0].load_action,
+                        );
                         let (src_root, dst_root) = {
                             let tg = self.tex_gen_state.borrow();
                             (tg.root_of(plan.src_id), tg.root_of(active_pass.color0_id))
@@ -12370,7 +12580,8 @@ impl State {
         let cb_timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut cb_gpu_touched_roots = IdSet::default();
         let mut cb_gpu_touched_all = false;
-        if let Some(wait_epoch) = helper_wait_epoch(&mut self.queue_helper_epoch, queue, self.helper_epoch) {
+        let wait_helper_epoch = pending_helper_wait_epoch(&self.queue_helper_epoch, queue, self.helper_epoch);
+        if let Some(wait_epoch) = wait_helper_epoch {
             cb.encode_wait_for_event(&self.helper_event, wait_epoch).map_err(err("helper wait"))?;
             cb_has_gpu_work = true;
             cb_gpu_touched_all = true;
@@ -12407,6 +12618,11 @@ impl State {
             }
             self.queue_last_cb.clear();
             self.orphaned_in_flight_cbs.clear();
+            self.deleted_events.clear();
+            self.in_flight_event_signals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
         }
         let mut cb_gpu_written_bufs = IdSet::default();
         // Pre-index command slices (zero-copy borrow of payload), reusing `self.cmds_scratch`'s
@@ -12685,11 +12901,12 @@ impl State {
                                                         );
                                                         if KNOBS.elide_unchanged_subpass {
                                                             let mut cand_reads = IdSet::default();
-                                                            if !hoisted_written_roots.is_empty() {
-                                                                self.collect_pass_read_roots(&cmds, next_idx, next_end, &mut cand_reads);
-                                                            }
-                                                            let elide_safe = hoisted_written_roots.is_empty()
-                                                                || cand_reads.iter().all(|r| !hoisted_written_roots.contains(r));
+                                                            self.collect_pass_read_roots(&cmds, next_idx, next_end, &mut cand_reads);
+                                                            let elide_safe = subpass_elide_between_safe(
+                                                                target_root,
+                                                                &hoisted_written_roots,
+                                                                &cand_reads,
+                                                            );
                                                             if elide_safe {
                                                                 if let Some(SubpassElisionPlan::SameTarget {
                                                                     cache_key,
@@ -12705,7 +12922,9 @@ impl State {
                                                                     du,
                                                                     su,
                                                                 ) {
-                                                                    if !hoisted_written_roots.contains(&cache_key.0) {
+                                                                    if cache_key.0 != target_root
+                                                                        && !hoisted_written_roots.contains(&cache_key.0)
+                                                                    {
                                                                         let hit = {
                                                                             let tg = self.tex_gen_state.borrow();
                                                                             let cur_dst_gen = tg.gen_of_root(cache_key.0);
@@ -13173,8 +13392,14 @@ impl State {
                 C_TOUCH => {
                     let n = c.u32();
                     c.u32();
+                    if c.short || (n as usize) > c.b.len().saturating_sub(c.at) / 8 {
+                        return Err("truncated touch list".into());
+                    }
                     for _ in 0..n {
                         let rid = c.u64();
+                        if c.short {
+                            return Err("truncated touch list".into());
+                        }
                         if rid != 0 {
                             self.touch(rid);
                             if (KNOBS.quad_blit_bypass || KNOBS.elide_unchanged_subpass)
@@ -13283,6 +13508,14 @@ impl State {
         // only for (WriteSet ∪ exposed), skipping untouched mirrors and read-only to_host copies.
         let to_host_mirrors: Vec<MirrorSnapshot> = if track_mirrors {
             let (to_gpu_ids, to_host_ids) = self.sync.select_sync_ids(&self.cb_access, &self.mirrors);
+            // Serialize before mutating a mirrored buffer or its shared `sent` snapshot while a prior
+            // pipelined CB referencing that mirror is still executing on the GPU.
+            if self.in_flight_gpu_cbs.count() > 0
+                && (to_gpu_ids.iter().any(|&mid| self.buf_is_in_flight(mid))
+                    || to_host_ids.iter().any(|&mid| self.buf_is_in_flight(mid)))
+            {
+                self.drain_in_flight_guest_cbs();
+            }
             let mut snaps = Vec::with_capacity(to_host_ids.len());
             for &mid in &to_gpu_ids {
                 self.drain_helper_if_reading(mid)?;
@@ -13445,6 +13678,16 @@ impl State {
         let buf_counts_done = buf_counts_ref.clone();
         let buf_counts_nonempty_done = buf_counts_nonempty_ref.clone();
         let cb_tracked_bufs_err = cb_tracked_bufs.clone();
+        let cb_signaled_events: Vec<u64> = cb_signaled.keys().copied().collect();
+        let ev_sig_counts_ref = self.in_flight_event_signals.clone();
+        if !cb_signaled_events.is_empty() {
+            let mut m = ev_sig_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for &eid in &cb_signaled_events {
+                *m.entry(eid).or_insert(0) += 1;
+            }
+        }
+        let ev_sig_counts_done = ev_sig_counts_ref.clone();
+        let cb_signaled_events_err = cb_signaled_events.clone();
         // Track per-surface in-flight GPU ops across connections so CPU SIMD broker blits on
         // sibling connections (e.g. backboardd compositing double-buffered IOSurfaces at 2x)
         // never race with active GPU work on the SAME surface and never stall on unrelated surfaces.
@@ -13499,6 +13742,30 @@ impl State {
                 map: buf_counts_done,
                 nonempty: buf_counts_nonempty_done,
                 ids: cb_tracked_bufs,
+            };
+            struct EvSigRefGuard {
+                map: Arc<Mutex<IdMap<u32>>>,
+                ids: Vec<u64>,
+            }
+            impl Drop for EvSigRefGuard {
+                fn drop(&mut self) {
+                    if !self.ids.is_empty() {
+                        let mut m = self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        for &eid in &self.ids {
+                            if let Some(c) = m.get_mut(&eid) {
+                                if *c <= 1 {
+                                    m.remove(&eid);
+                                } else {
+                                    *c -= 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ev_sig_ref_guard = EvSigRefGuard {
+                map: ev_sig_counts_done,
+                ids: cb_signaled_events,
             };
             // GPU execution has already retired; release the submission epoch before any blocking socket/file I/O.
             drop(flight);
@@ -13593,6 +13860,7 @@ impl State {
             // Drop per-buffer & per-surface refcounts BEFORE decrementing `in_flight_gpu_cbs` and sending `EV_CB_DONE`,
             // so a subsequent commit/BUF_WRITE/CPU broker blit can never race with our decrement.
             drop(_buf_ref_guard);
+            drop(_ev_sig_ref_guard);
             drop(_plane_ref_guard);
             drop(in_flight_guard);
             if cb_has_signal && !timed_out {
@@ -13640,6 +13908,18 @@ impl State {
             for plane in &cb_tracked_planes_err {
                 plane.dec_in_flight_gpu_ops();
             }
+            if !cb_signaled_events_err.is_empty() {
+                let mut m = ev_sig_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                for &eid in &cb_signaled_events_err {
+                    if let Some(c) = m.get_mut(&eid) {
+                        if *c <= 1 {
+                            m.remove(&eid);
+                        } else {
+                            *c -= 1;
+                        }
+                    }
+                }
+            }
             in_flight.dec();
             crate::hang::done(token, false);
         })
@@ -13668,10 +13948,25 @@ impl State {
                 for plane in &cb_tracked_planes_err {
                     plane.dec_in_flight_gpu_ops();
                 }
+                if !cb_signaled_events_err.is_empty() {
+                    let mut m = ev_sig_counts_ref.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for &eid in &cb_signaled_events_err {
+                        if let Some(c) = m.get_mut(&eid) {
+                            if *c <= 1 {
+                                m.remove(&eid);
+                            } else {
+                                *c -= 1;
+                            }
+                        }
+                    }
+                }
                 in_flight.dec();
                 crate::hang::done(token, false);
             })
             .map_err(err("commit"))?;
+        if let Some(wait_epoch) = wait_helper_epoch {
+            self.queue_helper_epoch.insert(queue, wait_epoch);
+        }
         if !pending_timed_waits.is_empty() {
             wait_timeout_monitor().register(pending_timed_waits);
         }
@@ -13735,6 +14030,20 @@ impl State {
                         let raw = read_att(&mut c);
                         note(raw.tex);
                         note(raw.resolve_tex);
+                    }
+                }
+                C_TOUCH => {
+                    let n = c.u32();
+                    c.u32();
+                    let max_n = c.b.len().saturating_sub(c.at) / 8;
+                    if !c.short {
+                        for _ in 0..(n as usize).min(max_n) {
+                            let rid = c.u64();
+                            if c.short {
+                                break;
+                            }
+                            note(rid);
+                        }
                     }
                 }
                 _ => {}
@@ -14178,10 +14487,15 @@ impl State {
                 }
                 let b = if b == 0 { None } else { Some(self.buf(b)?) };
                 if render_debug && SAMPLED_MATCH.with(|c| c.get()) {
-                    if let Some(Some(p)) = b.map(|b| b.contents()) {
-                        let n = 64.min(b.map(|b| b.length()).unwrap_or(0).saturating_sub(off)) as usize;
-                        let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize) as *const u8, n) };
-                        eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: {:02x?}", bytes);
+                    if let Some((buf, Some(p))) = b.map(|b| (b, b.contents())) {
+                        if off < buf.length() {
+                            let n = 64.min(buf.length() - off) as usize;
+                            // SAFETY: `off < buf.length()` and `n <= buf.length() - off`.
+                            let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize) as *const u8, n) };
+                            eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: {:02x?}", bytes);
+                        } else {
+                            eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: offset out of bounds (len={})", buf.length());
+                        }
                     } else {
                         eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: not host-visible");
                     }
@@ -14368,8 +14682,9 @@ impl State {
                         let bound: Vec<((u32, u32), (u64, u64))> = BOUND.with(|m| m.borrow().iter().map(|(k, v)| (*k, *v)).collect());
                         for ((stage, index), (b, off)) in bound {
                             if let Ok(b) = self.buf(b) {
-                                if let Some(p) = b.contents() {
-                                    let n = 48.min(b.length().saturating_sub(off)) as usize;
+                                if let (Some(p), true) = (b.contents(), off < b.length()) {
+                                    let n = 48.min(b.length() - off) as usize;
+                                    // SAFETY: `off < b.length()` and `n <= b.length() - off`.
                                     let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize) as *const u8, n) };
                                     eprintln!("mtlvk:     at draw: stage {stage} buffer {index} +{off}: {:02x?}", bytes);
                                 }
@@ -19397,5 +19712,199 @@ mod tests {
         assert_eq!(ev3.signaled_value(), 0);
 
         mon.stop();
+    }
+
+    #[test]
+    fn deleted_shared_event_signals_unawaited_and_retains_in_flight_signaled_events() {
+        #[derive(Clone)]
+        struct FakeEvent(Arc<std::sync::atomic::AtomicU64>);
+        impl SignalableEvent for FakeEvent {
+            fn signaled_value(&self) -> u64 {
+                self.0.load(std::sync::atomic::Ordering::Acquire)
+            }
+            fn set_signaled_value(&self, v: u64) {
+                self.0.store(v, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let mk = |v| FakeEvent(Arc::new(std::sync::atomic::AtomicU64::new(v)));
+        let mut deleted = Vec::new();
+
+        // 1) No in-flight CBs: OBJ_DEL does not mutate or retain.
+        let ev_idle = mk(0);
+        assert!(!handle_deleted_event(ev_idle.clone(), false, false, &mut deleted));
+        assert_eq!(ev_idle.signaled_value(), 0);
+        assert!(deleted.is_empty());
+
+        // 2) In-flight CB waiting on ev, NO in-flight CB will signal ev: force-signals immediately!
+        let ev_orphan = mk(3);
+        assert!(handle_deleted_event(ev_orphan.clone(), true, false, &mut deleted));
+        assert_eq!(ev_orphan.signaled_value(), u64::MAX);
+        assert!(deleted.is_empty());
+
+        // 3) In-flight CB will signal ev: stays unmutated during normal execution, retained for drop.
+        let ev_signaled = mk(5);
+        assert!(!handle_deleted_event(ev_signaled.clone(), true, true, &mut deleted));
+        assert_eq!(ev_signaled.signaled_value(), 5);
+        assert_eq!(deleted.len(), 1);
+
+        // On client disconnect (State::drop), force_signal_deleted_events unblocks waiters immediately.
+        force_signal_deleted_events(&mut deleted);
+        assert_eq!(ev_signaled.signaled_value(), u64::MAX);
+        assert!(deleted.is_empty());
+    }
+
+    #[test]
+    fn shared_vram_held_index_survives_parent_deletes_until_identity_view_drops() {
+        struct TrackedIndex(Arc<std::sync::atomic::AtomicBool>);
+        impl Drop for TrackedIndex {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut shared_vram: HashMap<u64, (u32, Option<Arc<TrackedIndex>>)> = HashMap::new();
+        let mut proxy_keys: IdMap<u64> = IdMap::default();
+        let mut idx: IdMap<Arc<TrackedIndex>> = IdMap::default();
+
+        // id1 creates VRAM proxy for key 77 with HeldIndex.
+        idx.insert(1, Arc::new(TrackedIndex(dropped.clone())));
+        shared_vram_attach(&mut shared_vram, &mut proxy_keys, &mut idx, 1, 77, 100u32);
+        // id2 reuses shared_vram[77] -> MUST receive cloned Arc<TrackedIndex> in idx[2].
+        shared_vram_attach(&mut shared_vram, &mut proxy_keys, &mut idx, 2, 77, 100u32);
+        assert!(idx.contains_key(&2));
+        // id3 is an identity TEX_VIEW of id2 -> inherits cloned Arc from idx[2].
+        let view_held = idx.get(&2).cloned().expect("id2 must hold refcounted index for identity views");
+        idx.insert(3, view_held);
+
+        // Delete id1 and id2 (all direct proxies of key 77).
+        idx.remove(&1);
+        let k1 = proxy_keys.remove(&1).unwrap();
+        shared_vram_detach(&mut shared_vram, &proxy_keys, k1);
+        assert!(shared_vram.contains_key(&77));
+        assert!(!dropped.load(std::sync::atomic::Ordering::Acquire));
+
+        idx.remove(&2);
+        let k2 = proxy_keys.remove(&2).unwrap();
+        shared_vram_detach(&mut shared_vram, &proxy_keys, k2);
+        assert!(!shared_vram.contains_key(&77));
+        // Descriptor slot MUST remain alive while identity TEX_VIEW id3 is still live!
+        assert!(
+            !dropped.load(std::sync::atomic::Ordering::Acquire),
+            "HeldIndex must not drop while identity TEX_VIEW id3 is still alive"
+        );
+
+        // Deleting id3 finally releases the descriptor slot.
+        idx.remove(&3);
+        assert!(dropped.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn wire_dos_loops_reject_truncated_giant_counts_immediately() {
+        // 1) stage_input_desc with nl = u32::MAX on a 24-byte header must fail immediately.
+        let mut w = Wr::default();
+        w.u32(1).u32(0).u32(0).u32(u32::MAX).u32(0).u32(0);
+        assert!(stage_input_desc(&mut Rd::new(&w.0)).is_err());
+
+        // Also overflow check: nl = u32::MAX, na = u32::MAX.
+        let mut w2 = Wr::default();
+        w2.u32(1).u32(0).u32(0).u32(u32::MAX).u32(u32::MAX).u32(0);
+        assert!(stage_input_desc(&mut Rd::new(&w2.0)).is_err());
+
+        // 2) FUNC_NEW constant count check rejects u32::MAX on short buffer.
+        assert!(check_func_new_const_count(u32::MAX, 32).is_err());
+        assert!(check_func_new_const_count(2, 31).is_err());
+        assert!(check_func_new_const_count(2, 32).is_ok());
+
+        // 3) BufferSyncTracker::record_command(C_TOUCH) with n = u32::MAX on 16-byte payload.
+        let mut touch_dos = Wr::default();
+        touch_dos.u32(u32::MAX).u32(0).u64(0x999);
+        let tracker = BufferSyncTracker::default();
+        let mut access = CbBufferAccess::default();
+        tracker.record_command(&mut access, C_TOUCH, &touch_dos.0);
+        assert!(access.reads.contains(&0x999));
+        assert!(access.writes.contains(&0x999));
+
+        // 4) for_each_cmd_resource_id(C_TOUCH) extracts real IDs and bounds truncated giant counts.
+        let mut seen = Vec::new();
+        let cmds: Vec<(u32, &[u8])> = vec![(C_TOUCH, &touch_dos.0)];
+        State::for_each_cmd_resource_id(&cmds, |id| {
+            if id != 0 {
+                seen.push(id);
+            }
+        });
+        assert_eq!(seen, vec![0x999]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn buf_new_fd_bounds_rejects_undersized_and_non_regular_fds() {
+        use std::os::unix::io::AsRawFd;
+        let path = std::env::temp_dir().join(format!("mtlvk-buf-bounds-{}.bin", std::process::id()));
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        f.set_len(4096).unwrap();
+        let fd = f.as_raw_fd();
+
+        assert!(validate_buf_fd_bounds(fd, 0, 4096).is_ok());
+        assert!(validate_buf_fd_bounds(fd, 1024, 3072).is_ok());
+        assert!(validate_buf_fd_bounds(fd, 0, 4097).is_err());
+        assert!(validate_buf_fd_bounds(fd, 4096, 1).is_err());
+        assert!(validate_buf_fd_bounds(fd, u64::MAX, 1).is_err());
+        drop(f);
+        let _ = std::fs::remove_file(&path);
+
+        // Non-regular file (/dev/null) must be rejected before mmap.
+        let devnull = std::fs::File::open("/dev/null").unwrap();
+        assert!(validate_buf_fd_bounds(devnull.as_raw_fd(), 0, 0).is_err());
+    }
+
+    #[test]
+    fn quad_fast_subpass_elision_and_helper_epoch_guards() {
+        // 1) OpaqueWithHole (has_hole_dst=true) MUST NOT elide a non-empty pending_clear.
+        assert!(!cpu_broker_clear_ok(true, true, true, false, false));
+        assert!(!cpu_broker_clear_ok(true, true, true, false, true));
+        assert!(cpu_broker_clear_ok(true, true, false, false, false));
+        assert!(cpu_broker_clear_ok(false, false, true, false, false));
+
+        // 2) strip_first MUST be false when SCOPED_RENDER_AREA=0 on Clear/DontCare passes,
+        //    and true when SCOPED_RENDER_AREA=1 or LoadAction::Load.
+        assert!(!should_strip_first(false, true, false, LoadAction::Clear));
+        assert!(!should_strip_first(false, true, false, LoadAction::DontCare));
+        assert!(should_strip_first(false, true, false, LoadAction::Load));
+        assert!(should_strip_first(false, true, true, LoadAction::Clear));
+        assert!(!should_strip_first(true, true, true, LoadAction::Clear));
+
+        // 3) elided_between MUST reject any intervening pass reading Pass 0's target_root
+        //    even when hoisted_written_roots is empty.
+        let empty_hoisted = IdSet::default();
+        let mut reads_target = IdSet::default();
+        reads_target.insert(42);
+        assert!(!subpass_elide_between_safe(42, &empty_hoisted, &reads_target));
+        let mut reads_other = IdSet::default();
+        reads_other.insert(99);
+        assert!(subpass_elide_between_safe(42, &empty_hoisted, &reads_other));
+        let mut hoisted = IdSet::default();
+        hoisted.insert(99);
+        assert!(!subpass_elide_between_safe(42, &hoisted, &reads_other));
+
+        // 4) pending_helper_wait_epoch does NOT mutate queue_epochs on check (failed CB rollback safety).
+        let mut queue_epochs = IdMap::default();
+        assert_eq!(pending_helper_wait_epoch(&queue_epochs, 7, 3), Some(3));
+        assert_eq!(queue_epochs.get(&7), None);
+        assert_eq!(pending_helper_wait_epoch(&queue_epochs, 7, 3), Some(3));
+        queue_epochs.insert(7, 3);
+        assert_eq!(pending_helper_wait_epoch(&queue_epochs, 7, 3), None);
+
+        // 5) tex_bytes uses saturating arithmetic and accounts for >4 bpp formats without overflow.
+        let mut d = TextureDescriptor::new(TextureType::Type2D, PixelFormat::RGBA32Float, 16, 16);
+        assert_eq!(tex_bytes(&d), 16 * 16 * 16);
+        d.width = u32::MAX;
+        d.height = u32::MAX;
+        assert_eq!(tex_bytes(&d), u64::MAX);
     }
 }
