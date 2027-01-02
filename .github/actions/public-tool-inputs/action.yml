@@ -21,6 +21,7 @@ runs:
       run: |
         set -euo pipefail
         [[ "$BUNDLE" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]  # Kotlin pre-releases are mixed case (kotlin-2.5.0-Beta2)
+        case "$RUNNER_TEMP" in *$'\n'*|*$'\r'*) echo "::error::RUNNER_TEMP must not contain newlines"; exit 1 ;; esac
         manifest="integrations/kotlin-linux-apple/public-tool-inputs/$BUNDLE.sha256"
         test -s "$manifest"
         digest=$(sha256sum "$manifest" | cut -d' ' -f1)
@@ -28,7 +29,7 @@ runs:
         printf 'key=public-tool-inputs-v2-%s-%s-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$BUNDLE" "$digest" >> "$GITHUB_OUTPUT"
     - name: Restore public download bundle
       id: restore
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ steps.bundle.outputs.directory }}
         key: ${{ steps.bundle.outputs.key }}
@@ -43,7 +44,7 @@ runs:
         "$PY" qualification/scripts/setup/public-tool-inputs.py "$BUNDLE"
     - name: Save verified public download bundle
       if: inputs.publish == 'true' && steps.restore.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ steps.bundle.outputs.directory }}
         key: ${{ steps.bundle.outputs.key }}

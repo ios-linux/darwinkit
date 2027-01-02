@@ -55,7 +55,7 @@ jobs:
       LP_NUM_THREADS: '1'
       EVIDENCE: /mnt/darwinkit-evidence/boot-memory
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Runner dependencies
@@ -197,7 +197,7 @@ jobs:
         run: |
           if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
           bash scripts/apple-inputs/cleanup.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: x86sim-boot-memory
@@ -216,7 +216,7 @@ jobs:
     env:
       EVIDENCE: /mnt/darwinkit-evidence/xcodebuild-settings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - id: engine
@@ -262,7 +262,7 @@ jobs:
         run: |
           if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
           bash scripts/apple-inputs/cleanup.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: x86sim-xcodebuild-settings
@@ -279,7 +279,7 @@ jobs:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - id: engine
@@ -321,7 +321,7 @@ jobs:
           PY
           (cd "$pkg/xtool" && zip -q -r "$out/capabilities-fixture.zip" CapabilitiesProbeApp.app)
           printf 'ubuntu_fixture_build_seconds=%d\n' "$(( $(date +%s) - start ))" | tee "$out/build-timing.txt"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: capabilities-fixture-${{ github.run_attempt }}
           path: |
@@ -378,17 +378,17 @@ jobs:
       - name: Limit llvmpipe workers for same-host qualification
         if: matrix.mode == 'same-host'
         run: echo 'LP_NUM_THREADS=1' >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: matrix.wireguard
         with:
           repository: ui-test-actions/ui-test-actions
           ref: eb4aa1116513de6228b23a599782a7a2c2e16f41
           path: .deps/ui-test-actions
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: capabilities-fixture-${{ github.run_attempt }}
           path: ${{ runner.temp }}/fixture
@@ -412,7 +412,7 @@ jobs:
           "$RUNNER_TEMP/private-relay-venv/bin/python" -m pip --disable-pip-version-check install websockets==15.0.1
           cd .deps/ui-test-actions
           bash verification/transports/cross-host.sh identity "$WIREGUARD_ROLE"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.wireguard-identity.outcome == 'success'
         with:
           name: wg-identity-${{ env.WIREGUARD_ROLE }}-${{ github.run_attempt }}
@@ -455,7 +455,7 @@ jobs:
             sleep 1
           done
           exit 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.wireguard-link.outcome == 'success' && matrix.role == 'host'
         with:
           name: wg-relay-${{ github.run_attempt }}
@@ -534,7 +534,7 @@ jobs:
         run: |
           if [[ "${X86SIM_RESTORE_USERNS:-}" == 1 ]]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1; fi
           bash scripts/apple-inputs/cleanup.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: x86sim-capabilities-${{ matrix.mode }}-${{ github.run_attempt }}

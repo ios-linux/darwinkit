@@ -113,6 +113,28 @@ runs:
         LEGACY_INPUTS: ${{ inputs.xtool_release_url }}${{ inputs.xtool_sha256 }}${{ inputs.x86sim_release_url }}${{ inputs.x86sim_appimage_name }}${{ inputs.x86sim_sha256 }}
       run: |
         set -euo pipefail
+        assert_safe_gh_val() {
+          local label=$1 val=$2
+          case "$val" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::${label} must not contain newline characters"
+              exit 1
+              ;;
+          esac
+        }
+        assert_safe_wrapper_path() {
+          local label=$1 val=$2
+          assert_safe_gh_val "$label" "$val"
+          case "$val" in
+            *\"*|*\$*|*\`*|*\\*)
+              echo "::error::${label} contains unsafe shell metacharacters: $val"
+              exit 1
+              ;;
+          esac
+        }
+        assert_safe_wrapper_path "RUNNER_TEMP" "$RUNNER_TEMP"
+        assert_safe_gh_val "darwinkit_release_url" "$DARWINKIT_RELEASE_URL"
+        assert_safe_gh_val "pkg_tools_release_url" "$PKG_TOOLS_RELEASE_URL"
         tools="$RUNNER_TEMP/darwinkit-tools"
         bin="$tools/bin"
         mkdir -p "$bin"
@@ -167,6 +189,10 @@ runs:
 
         pt_dir="$tools/pkg-tools"
         if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
+          [[ "$PKG_TOOLS_SHA256" =~ ^[0-9a-f]{64}$ ]] || {
+            echo "::error::pkg_tools_sha256 must be a pinned 64-digit lowercase hex SHA-256 (got: '${PKG_TOOLS_SHA256}'); refusing unpinned download"
+            exit 1
+          }
           mkdir -p "$pt_dir"
           start_dl "macos-pkg-tools" "$pt_dir/macos-pkg-tools-x86_64.tar.gz" "$PKG_TOOLS_RELEASE_URL/macos-pkg-tools-x86_64.tar.gz"
           start_dl "macos-pkg-tools SHA256SUMS" "$pt_dir/SHA256SUMS" "$PKG_TOOLS_RELEASE_URL/SHA256SUMS"
@@ -245,10 +271,8 @@ runs:
           else
             echo "Reusing verified darwinkit AppImage extraction at $dk_dir ($DARWINKIT_SHA256)"
           fi
-          cat > "$bin/darwinkit" <<EOF
-        #!/bin/sh
-        exec "$dk_dir/AppRun" "\$@"
-        EOF
+          assert_safe_wrapper_path "DARWINKIT_APPIMAGE_DIR" "$dk_dir"
+          printf '#!/bin/sh\nexec "%s/AppRun" "$@"\n' "$dk_dir" > "$bin/darwinkit"
           chmod 755 "$bin/darwinkit"
           echo "DARWINKIT_BIN=$bin/darwinkit" >> "$GITHUB_ENV"
           echo "DARWINKIT_APPIMAGE_DIR=$dk_dir" >> "$GITHUB_ENV"
@@ -260,18 +284,12 @@ runs:
           [[ -x "$dk_dir/usr/share/x86sim/xtool/usr/bin/xtool" ]] || { echo "::error::$DARWINKIT_APPIMAGE_NAME has no xtool"; exit 1; }
           # xtool runs on its own RUNPATH inside the AppImage tree: LD_LIBRARY_PATH stays the caller's, so the git and
           # curl it starts keep the host's libnghttp2 (the ios-on-linux shim needed git/curl wrappers for that)
-          cat > "$bin/xtool" <<EOF
-        #!/bin/sh
-        exec "$dk_dir/AppRun" xtool "\$@"
-        EOF
+          printf '#!/bin/sh\nexec "%s/AppRun" xtool "$@"\n' "$dk_dir" > "$bin/xtool"
           chmod 755 "$bin/xtool"
           echo "XTOOL_BIN=$bin/xtool" >> "$GITHUB_ENV"
           "$bin/xtool" --version
           if [[ -x "$dk_dir/usr/share/x86sim/xtool/usr/bin/actool" ]]; then
-            cat > "$bin/actool" <<EOF
-        #!/bin/sh
-        exec "$dk_dir/AppRun" actool "\$@"
-        EOF
+            printf '#!/bin/sh\nexec "%s/AppRun" actool "$@"\n' "$dk_dir" > "$bin/actool"
             chmod 755 "$bin/actool"
             echo "ACTOOL_BIN=$bin/actool" >> "$GITHUB_ENV"
             "$bin/actool" --version >/dev/null
@@ -280,10 +298,7 @@ runs:
 
         if [[ "$INSTALL_X86SIM" == "true" ]]; then
           x86sim_dir="$dk_dir"
-          cat > "$bin/x86sim" <<EOF
-        #!/bin/sh
-        exec "$x86sim_dir/AppRun" x86sim "\$@"
-        EOF
+          printf '#!/bin/sh\nexec "%s/AppRun" x86sim "$@"\n' "$x86sim_dir" > "$bin/x86sim"
           chmod 755 "$bin/x86sim"
           echo "X86SIM_BIN=$bin/x86sim" >> "$GITHUB_ENV"
           echo "X86SIM_APPIMAGE_DIR=$x86sim_dir" >> "$GITHUB_ENV"
@@ -304,13 +319,10 @@ runs:
         if [[ "$INSTALL_PACKAGING_TOOLS" == "true" ]]; then
           (
             cd "$pt_dir"
-            if [[ -n "$PKG_TOOLS_SHA256" ]]; then
-              printf '%s  macos-pkg-tools-x86_64.tar.gz\n' "$PKG_TOOLS_SHA256" | sha256sum -c -
-              grep -Fx "$PKG_TOOLS_SHA256  macos-pkg-tools-x86_64.tar.gz" SHA256SUMS >/dev/null \
-                || { echo "::error::macos-pkg-tools SHA256SUMS mismatch with pinned digest"; exit 1; }
-            else
-              sha256sum --check SHA256SUMS
-            fi
+            # Fail closed: require both pinned digest match and SHA256SUMS agreement.
+            printf '%s  macos-pkg-tools-x86_64.tar.gz\n' "$PKG_TOOLS_SHA256" | sha256sum -c -
+            grep -Fx "$PKG_TOOLS_SHA256  macos-pkg-tools-x86_64.tar.gz" SHA256SUMS >/dev/null \
+              || { echo "::error::macos-pkg-tools SHA256SUMS mismatch with pinned digest"; exit 1; }
           )
           tar -xzf "$pt_dir/macos-pkg-tools-x86_64.tar.gz" --strip-components=1 -C "$bin"
           chmod 755 "$bin/hfsplus" "$bin/dmg" "$bin/mkbom" "$bin/dumpbom"

@@ -20,22 +20,27 @@ Apple SDKs Agreement.
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
 from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
+import hmac
 import http.client
 import io
 import lzma
 import os
 import plistlib
 import random
+import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zlib
@@ -48,6 +53,64 @@ CATALOG = (
 SDK_PKG = "CLTools_macOSNMOS_SDK.pkg"
 EXECUTABLES_PKGS = ("CLTools_Executables.pkg", "CLTools_Executables_Universal.pkg")
 RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
+# Official Apple Root CA SHA-256 certificate fingerprints (DER).
+# Apple CLT xar packages chain to Apple Root CA (CN=Apple Root CA, O=Apple Inc.).
+APPLE_ROOT_CA_SHA256S = frozenset({
+    # Apple Root CA (G1)
+    "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024",
+    # Apple Root CA - G2
+    "c2b9b042dd57830e7d117dac55ac8ae19407d38e41d88f3215bc3a890444a050",
+    # Apple Root CA - G3
+    "63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179",
+})
+# Allowed xar checksum algorithms. MD5 (xar header id 2) and NONE (0) are strictly rejected.
+# Note: Apple's live CLTools_macOSNMOS_SDK.pkg / CLTools_Executables.pkg xar archives still use
+# SHA-1 for the xar TOC checksum and Payload archived-checksum while signed with Apple's CMS/RSA
+# certificate chain; removing SHA-1 would break real apple-clt runs, so we enforce cryptographic
+# Apple Root CA signature verification + HTTPS and allow sha256/sha512/sha1 (dropping md5).
+XAR_HEADER_ALGS: dict[int, str] = {1: "sha1", 3: "sha256", 4: "sha512"}
+XAR_CHECKSUMS = ("sha256", "sha512", "sha1")
+MAX_TOC_COMPRESSED = 64 << 20
+MAX_TOC_UNCOMPRESSED = 64 << 20
+MAX_SIG_BYTES = 1 << 20
+
+
+def validate_https_url(url: str) -> str:
+    """Require an https:// URL with a non-empty hostname; reject plaintext http:// and other schemes."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        sys.exit(f"fetch-macos-sdk: refusing non-HTTPS URL: {url!r}")
+    return url
+
+
+def upgrade_apple_catalog_url(url: str) -> str:
+    """Upgrade legacy http://swcdn.apple.com/ catalog entries to https:// and reject any non-HTTPS URL."""
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme.lower() == "http" and (host == "swcdn.apple.com" or host.endswith(".apple.com")):
+        url = urllib.parse.urlunsplit(("https", parsed.netloc, parsed.path, parsed.query, parsed.fragment))
+    return validate_https_url(url)
+
+
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        validate_https_url(resolved)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+_HTTPS_OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
+
+
+def _urlopen_https(url: str, *, timeout: int):
+    validate_https_url(url)
+    # Use urllib.request.urlopen when patched in unit tests; otherwise enforce HTTPS-only redirects.
+    if urllib.request.urlopen is _ORIG_URLOPEN:
+        return _HTTPS_OPENER.open(url, timeout=timeout)
+    return urllib.request.urlopen(url, timeout=timeout)
+
+
+_ORIG_URLOPEN = urllib.request.urlopen
 
 
 def _is_retryable_exc(exc: BaseException) -> bool:
@@ -74,10 +137,11 @@ def _retry_sleep(attempt: int) -> None:
 
 
 def fetch_bytes(url: str) -> bytes:
+    validate_https_url(url)
     last_err: BaseException | None = None
     for attempt in range(1, 5):
         try:
-            with urllib.request.urlopen(url, timeout=60) as resp:
+            with _urlopen_https(url, timeout=60) as resp:
                 return resp.read()
         except Exception as exc:
             last_err = exc
@@ -94,28 +158,38 @@ def fetch_bytes(url: str) -> bytes:
 
 def list_releases(catalog_url: str) -> list[tuple[object, str, str, int, dict[str, tuple[str, int]]]]:
     """(date, product id, SDK pkg URL, SDK pkg size, {pkg name: (URL, size)}) per CLT release, oldest first."""
+    validate_https_url(catalog_url)
     data = fetch_bytes(catalog_url)
     if data[:2] == b"\x1f\x8b":
         data = gzip.decompress(data)
     out = []
     for pid, product in plistlib.loads(data).get("Products", {}).items():
-        pkgs = {
-            pkg.get("URL", "").rsplit("/", 1)[-1]: (pkg.get("URL", ""), int(pkg.get("Size", 0)))
-            for pkg in product.get("Packages", [])
-        }
+        pkgs: dict[str, tuple[str, int]] = {}
+        for pkg in product.get("Packages", []):
+            raw_url = pkg.get("URL", "")
+            if not raw_url:
+                continue
+            pkgs[raw_url.rsplit("/", 1)[-1]] = (raw_url, int(pkg.get("Size", 0)))
         if SDK_PKG in pkgs:
-            url, size = pkgs[SDK_PKG]
-            out.append((product.get("PostDate"), pid, url, size, pkgs))
+            upgraded_pkgs: dict[str, tuple[str, int]] = {}
+            for name, (pkg_url, pkg_size) in pkgs.items():
+                if name == SDK_PKG or name in EXECUTABLES_PKGS:
+                    upgraded_pkgs[name] = (upgrade_apple_catalog_url(pkg_url), pkg_size)
+                else:
+                    upgraded_pkgs[name] = (pkg_url, pkg_size)
+            url, size = upgraded_pkgs[SDK_PKG]
+            out.append((product.get("PostDate"), pid, url, size, upgraded_pkgs))
     return sorted(out, key=lambda row: (str(row[0]), row[1]))
 
 
 def download_file(url: str, expected_size: int, dest: str) -> None:
+    validate_https_url(url)
     part = f"{dest}.{os.getpid()}.part"
     last_err: BaseException | None = None
     for attempt in range(1, 5):
         written = 0
         try:
-            with urllib.request.urlopen(url, timeout=120) as resp, open(part, "wb") as out:
+            with _urlopen_https(url, timeout=120) as resp, open(part, "wb") as out:
                 while True:
                     chunk = resp.read(1 << 20)
                     if not chunk:
@@ -146,28 +220,371 @@ def download_file(url: str, expected_size: int, dest: str) -> None:
     sys.exit(f"fetch-macos-sdk: failed to download {url}: {last_err}")
 
 
-def xar_payload_info(fp) -> tuple[int, int, tuple[str, str]]:
-    magic, hsize, _, toc_c, _toc_u = struct.unpack(">4sHHQQ", fp.read(24))
+def _find_openssl() -> str:
+    exe = shutil.which("openssl")
+    if exe:
+        return exe
+    if os.name == "nt":
+        for cand in (
+            r"C:\Program Files\Git\usr\bin\openssl.exe",
+            r"C:\Program Files\Git\mingw64\bin\openssl.exe",
+            r"C:\Program Files\OpenSSL-Win64\bin\openssl.exe",
+        ):
+            if os.path.isfile(cand):
+                return cand
+    sys.exit("fetch-macos-sdk: openssl CLI not found (required to verify Apple xar package signatures)")
+
+
+def _der_to_pem(der: bytes) -> str:
+    b64 = base64.b64encode(der).decode("ascii")
+    lines = [b64[i : i + 64] for i in range(0, len(b64), 64)]
+    return "-----BEGIN CERTIFICATE-----\n" + "\n".join(lines) + "\n-----END CERTIFICATE-----\n"
+
+
+def _extract_der_sequence(raw: bytes, label: str) -> bytes:
+    """Return the exact outer ASN.1 DER SEQUENCE bytes and reject any non-zero trailing garbage."""
+    if len(raw) < 2 or raw[0] != 0x30:
+        sys.exit(f"fetch-macos-sdk: {label}: invalid DER CMS signature header")
+    length_byte = raw[1]
+    if length_byte & 0x80:
+        nlen = length_byte & 0x7F
+        if nlen == 0 or nlen > 4 or len(raw) < 2 + nlen:
+            sys.exit(f"fetch-macos-sdk: {label}: unsupported/truncated DER length in CMS signature")
+        der_len = 2 + nlen + int.from_bytes(raw[2 : 2 + nlen], "big")
+    else:
+        der_len = 2 + length_byte
+    if der_len > len(raw):
+        sys.exit(f"fetch-macos-sdk: {label}: truncated DER CMS signature ({der_len} > {len(raw)})")
+    trailing = raw[der_len:]
+    if trailing and any(b != 0 for b in trailing):
+        sys.exit(f"fetch-macos-sdk: {label}: unexpected non-zero trailing bytes after CMS signature")
+    return raw[:der_len]
+
+
+def _extract_keyinfo_certs(sig_el: ET.Element) -> list[bytes]:
+    certs: list[bytes] = []
+    for el in sig_el.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "X509Certificate" and el.text:
+            try:
+                certs.append(base64.b64decode("".join(el.text.split()), validate=True))
+            except Exception as exc:
+                sys.exit(f"fetch-macos-sdk: malformed X509Certificate in xar signature: {exc}")
+    return certs
+
+
+def _read_heap_slice(fp, heap: int, off: int, size: int, label: str) -> bytes:
+    if off < 0 or size <= 0 or size > MAX_SIG_BYTES:
+        sys.exit(f"fetch-macos-sdk: {label}: invalid xar heap range (offset={off}, size={size})")
+    fp.seek(heap + off)
+    data = fp.read(size)
+    if len(data) != size:
+        sys.exit(f"fetch-macos-sdk: {label}: truncated xar heap slice")
+    return data
+
+
+def _run_openssl_isolated(openssl: str, base_args: list[str], extra_ca_flags: bool = True) -> subprocess.CompletedProcess[str]:
+    if extra_ca_flags:
+        res = subprocess.run(
+            [openssl, *base_args[:1], "-no-CApath", "-no-CAstore", *base_args[1:]],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0 and "Unrecognized flag no-CAstore" in res.stderr:
+            res = subprocess.run(
+                [openssl, *base_args[:1], "-no-CApath", *base_args[1:]],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+            )
+        return res
+    return subprocess.run([openssl, *base_args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+
+def _check_apple_signer_subject(openssl: str, cert_pem_path: str, label: str) -> None:
+    res = subprocess.run(
+        [openssl, "x509", "-in", cert_pem_path, "-noout", "-subject"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        sys.exit(f"fetch-macos-sdk: {label}: failed to inspect signer certificate: {res.stderr.strip()}")
+    subj = res.stdout.strip()
+    if not re.search(r"\bO\s*=\s*Apple Inc\.", subj):
+        sys.exit(f"fetch-macos-sdk: {label}: refusing package signed by non-Apple subject: {subj!r}")
+
+
+def _verify_cms_signature(
+    openssl: str,
+    sig_el: ET.Element,
+    fp,
+    heap: int,
+    toc_digest: bytes,
+    label: str,
+    trusted_root_sha256s: frozenset[str],
+    require_apple_org: bool,
+) -> None:
+    style = (sig_el.get("style") or "").strip().upper()
+    if style != "CMS":
+        sys.exit(f"fetch-macos-sdk: {label}: unsupported <x-signature> style {style!r} (expected CMS)")
+    try:
+        off = int(sig_el.findtext("offset") or "-1")
+        sz = int(sig_el.findtext("size") or "-1")
+    except ValueError:
+        sys.exit(f"fetch-macos-sdk: {label}: malformed <x-signature> offset/size")
+    sig_der = _extract_der_sequence(_read_heap_slice(fp, heap, off, sz, label), label)
+    certs = _extract_keyinfo_certs(sig_el)
+    root_der = next((c for c in certs if hashlib.sha256(c).hexdigest() in trusted_root_sha256s), None)
+    if root_der is None:
+        sys.exit(f"fetch-macos-sdk: {label}: CMS signature does not include a pinned Apple Root CA certificate")
+
+    with tempfile.TemporaryDirectory(prefix="dk-xar-cms-") as td:
+        if os.name != "nt":
+            os.chmod(td, 0o700)
+        root_pem = os.path.join(td, "root.pem")
+        sig_path = os.path.join(td, "sig.der")
+        content_path = os.path.join(td, "toc.digest")
+        out_path = os.path.join(td, "verified.out")
+        signer_pem = os.path.join(td, "signer.pem")
+        with open(root_pem, "w", encoding="ascii") as rfp:
+            rfp.write(_der_to_pem(root_der))
+        with open(sig_path, "wb") as sfp:
+            sfp.write(sig_der)
+        with open(content_path, "wb") as cfp:
+            cfp.write(toc_digest)
+
+        # Pass -binary (TOC digest is raw binary bytes, not MIME text!) and -CAfile root.pem
+        # with -no-CApath/-no-CAstore so ONLY the hash-pinned Root CA is trusted.
+        res = _run_openssl_isolated(
+            openssl,
+            [
+                "cms",
+                "-verify",
+                "-binary",
+                "-inform",
+                "DER",
+                "-in",
+                sig_path,
+                "-content",
+                content_path,
+                "-CAfile",
+                root_pem,
+                "-purpose",
+                "any",
+                "-no_check_time",
+                "-signer",
+                signer_pem,
+                "-out",
+                out_path,
+            ],
+        )
+        if res.returncode != 0:
+            sys.exit(f"fetch-macos-sdk: {label}: xar CMS signature verification failed: {res.stderr.strip()}")
+        with open(out_path, "rb") as ofp:
+            verified_bytes = ofp.read()
+        if not hmac.compare_digest(verified_bytes, toc_digest):
+            sys.exit(f"fetch-macos-sdk: {label}: CMS verified content does not match TOC digest")
+        if require_apple_org:
+            _check_apple_signer_subject(openssl, signer_pem, label)
+
+
+def _verify_rsa_signature(
+    openssl: str,
+    sig_el: ET.Element,
+    fp,
+    heap: int,
+    toc_digest: bytes,
+    toc_alg: str,
+    label: str,
+    trusted_root_sha256s: frozenset[str],
+    require_apple_org: bool,
+) -> None:
+    style = (sig_el.get("style") or "").strip().upper()
+    if style != "RSA":
+        sys.exit(f"fetch-macos-sdk: {label}: unsupported <signature> style {style!r} (expected RSA)")
+    try:
+        off = int(sig_el.findtext("offset") or "-1")
+        sz = int(sig_el.findtext("size") or "-1")
+    except ValueError:
+        sys.exit(f"fetch-macos-sdk: {label}: malformed <signature> offset/size")
+    sig_bytes = _read_heap_slice(fp, heap, off, sz, label)
+    certs = _extract_keyinfo_certs(sig_el)
+    if len(certs) < 2:
+        sys.exit(f"fetch-macos-sdk: {label}: xar RSA signature carries no certificate chain")
+    root_idx = next((i for i, c in enumerate(certs) if hashlib.sha256(c).hexdigest() in trusted_root_sha256s), None)
+    if root_idx is None:
+        sys.exit(f"fetch-macos-sdk: {label}: RSA signature does not chain to a pinned Apple Root CA certificate")
+
+    with tempfile.TemporaryDirectory(prefix="dk-xar-rsa-") as td:
+        if os.name != "nt":
+            os.chmod(td, 0o700)
+        leaf_pem = os.path.join(td, "leaf.pem")
+        root_pem = os.path.join(td, "root.pem")
+        chain_pem = os.path.join(td, "chain.pem")
+        leaf_pub = os.path.join(td, "leaf.pub")
+        digest_path = os.path.join(td, "toc.digest")
+        sig_path = os.path.join(td, "sig.bin")
+        with open(leaf_pem, "w", encoding="ascii") as lfp:
+            lfp.write(_der_to_pem(certs[0]))
+        with open(root_pem, "w", encoding="ascii") as rfp:
+            rfp.write(_der_to_pem(certs[root_idx]))
+        intermediates = [c for i, c in enumerate(certs) if i not in (0, root_idx)]
+        verify_args = ["verify", "-no_check_time", "-CAfile", root_pem]
+        if intermediates:
+            with open(chain_pem, "w", encoding="ascii") as cfp:
+                cfp.write("".join(_der_to_pem(c) for c in intermediates))
+            verify_args.extend(["-untrusted", chain_pem])
+        verify_args.append(leaf_pem)
+
+        res_v = _run_openssl_isolated(openssl, verify_args)
+        if res_v.returncode != 0:
+            sys.exit(f"fetch-macos-sdk: {label}: xar certificate chain verification failed: {res_v.stderr.strip()}")
+        res_pub = subprocess.run(
+            [openssl, "x509", "-in", leaf_pem, "-pubkey", "-noout", "-out", leaf_pub],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if res_pub.returncode != 0:
+            sys.exit(f"fetch-macos-sdk: {label}: failed to extract leaf public key: {res_pub.stderr.strip()}")
+        with open(digest_path, "wb") as dfp:
+            dfp.write(toc_digest)
+        with open(sig_path, "wb") as sfp:
+            sfp.write(sig_bytes)
+        res_sig = subprocess.run(
+            [
+                openssl,
+                "pkeyutl",
+                "-verify",
+                "-pubin",
+                "-inkey",
+                leaf_pub,
+                "-in",
+                digest_path,
+                "-sigfile",
+                sig_path,
+                "-pkeyopt",
+                f"digest:{toc_alg}",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        if res_sig.returncode != 0:
+            sys.exit(f"fetch-macos-sdk: {label}: xar RSA signature verification failed: {res_sig.stderr.strip()}")
+        if require_apple_org:
+            _check_apple_signer_subject(openssl, leaf_pem, label)
+
+
+def verify_xar_toc_and_signature(
+    fp,
+    label: str = "xar",
+    *,
+    trusted_root_sha256s: frozenset[str] = APPLE_ROOT_CA_SHA256S,
+    require_apple_org: bool = True,
+) -> tuple[ET.Element, int]:
+    """Verify xar header, bounded TOC decompression, TOC checksum, and Apple Root CA CMS/RSA signature."""
+    fp.seek(0)
+    hdr = fp.read(28)
+    if len(hdr) != 28:
+        sys.exit(f"fetch-macos-sdk: {label}: truncated xar header")
+    magic, hsize, _ver, toc_c, toc_u, cksum_alg = struct.unpack(">4sHHQQI", hdr)
     if magic != b"xar!":
-        sys.exit("fetch-macos-sdk: downloaded package is not a valid xar archive")
+        sys.exit(f"fetch-macos-sdk: {label}: downloaded package is not a valid xar archive")
+    if hsize < 28 or toc_c == 0 or toc_c > MAX_TOC_COMPRESSED or toc_u == 0 or toc_u > MAX_TOC_UNCOMPRESSED:
+        sys.exit(f"fetch-macos-sdk: {label}: invalid xar header sizes (hsize={hsize}, toc_c={toc_c}, toc_u={toc_u})")
+    hdr_alg = XAR_HEADER_ALGS.get(cksum_alg)
+    if hdr_alg is None:
+        sys.exit(f"fetch-macos-sdk: {label}: unsupported/weak xar header checksum algorithm id {cksum_alg}")
+
     fp.seek(hsize)
-    toc = ET.fromstring(zlib.decompress(fp.read(toc_c)))
+    tocz = fp.read(toc_c)
+    if len(tocz) != toc_c:
+        sys.exit(f"fetch-macos-sdk: {label}: truncated xar TOC")
+    decomp = zlib.decompressobj()
+    try:
+        toc_xml = decomp.decompress(tocz, MAX_TOC_UNCOMPRESSED + 1)
+        if not decomp.eof:
+            toc_xml += decomp.flush(MAX_TOC_UNCOMPRESSED + 1 - len(toc_xml))
+    except zlib.error as exc:
+        sys.exit(f"fetch-macos-sdk: {label}: failed to decompress xar TOC: {exc}")
+    if len(toc_xml) > MAX_TOC_UNCOMPRESSED or decomp.unconsumed_tail:
+        sys.exit(f"fetch-macos-sdk: {label}: uncompressed xar TOC exceeds safety limit")
+    try:
+        toc = ET.fromstring(toc_xml)
+    except ET.ParseError as exc:
+        sys.exit(f"fetch-macos-sdk: {label}: malformed xar TOC XML: {exc}")
+
+    toc_el = toc.find("toc")
+    if toc_el is None:
+        sys.exit(f"fetch-macos-sdk: {label}: xar XML missing <toc> element")
+
+    ck_el = toc_el.find("checksum")
+    if ck_el is None:
+        sys.exit(f"fetch-macos-sdk: {label}: xar TOC missing <checksum> element")
+    ck_style = (ck_el.get("style") or "").strip().lower()
+    if ck_style not in XAR_CHECKSUMS or ck_style != hdr_alg:
+        sys.exit(
+            f"fetch-macos-sdk: {label}: unsupported or mismatched TOC checksum style {ck_style!r} (header={hdr_alg!r})"
+        )
+    try:
+        ck_off = int(ck_el.findtext("offset") or "-1")
+        ck_sz = int(ck_el.findtext("size") or "-1")
+    except ValueError:
+        sys.exit(f"fetch-macos-sdk: {label}: malformed TOC <checksum> offset/size")
     heap = hsize + toc_c
+    stored_ck = _read_heap_slice(fp, heap, ck_off, ck_sz, label)
+    calc_ck = hashlib.new(ck_style, tocz).digest()
+    if not hmac.compare_digest(stored_ck, calc_ck):
+        sys.exit(f"fetch-macos-sdk: {label}: xar TOC checksum mismatch")
+
+    xsig_el = toc_el.find("x-signature")
+    rsig_el = toc_el.find("signature")
+    if xsig_el is None and rsig_el is None:
+        sys.exit(f"fetch-macos-sdk: {label}: refusing unsigned xar package (missing <x-signature>/<signature>)")
+
+    openssl = _find_openssl()
+    if xsig_el is not None:
+        _verify_cms_signature(
+            openssl, xsig_el, fp, heap, calc_ck, label, trusted_root_sha256s, require_apple_org
+        )
+    if rsig_el is not None:
+        _verify_rsa_signature(
+            openssl, rsig_el, fp, heap, calc_ck, ck_style, label, trusted_root_sha256s, require_apple_org
+        )
+    return toc, heap
+
+
+def xar_payload_info(
+    fp,
+    label: str = "xar",
+    *,
+    trusted_root_sha256s: frozenset[str] = APPLE_ROOT_CA_SHA256S,
+    require_apple_org: bool = True,
+) -> tuple[int, int, tuple[str, str]]:
+    toc, heap = verify_xar_toc_and_signature(
+        fp,
+        label=label,
+        trusted_root_sha256s=trusted_root_sha256s,
+        require_apple_org=require_apple_org,
+    )
     for fe in toc.iter("file"):
         if fe.findtext("name") == "Payload":
             data_node = fe.find("data")
             sha_node = data_node.find("archived-checksum") if data_node is not None else None
             if sha_node is None or not (sha_node.text or "").strip():
                 sys.exit("fetch-macos-sdk: xar Payload has no archived-checksum; refusing an unverified payload")
+            alg = sha_node.get("style", "").strip().lower()
+            if alg not in XAR_CHECKSUMS:
+                sys.exit(f"fetch-macos-sdk: {label}: unsupported xar Payload checksum style {alg!r}")
             return (
                 heap + int(data_node.findtext("offset")),
                 int(data_node.findtext("length")),
-                (sha_node.get("style", "").lower(), sha_node.text.strip().lower()),
+                (alg, sha_node.text.strip().lower()),
             )
     sys.exit("fetch-macos-sdk: no Payload entry found inside xar package")
-
-
-XAR_CHECKSUMS = ("sha1", "sha256", "sha512", "md5")
 
 
 def verify_payload(fp, off: int, length: int, alg: str, expected_digest: str, name: str) -> None:
@@ -183,7 +600,7 @@ def verify_payload(fp, off: int, length: int, alg: str, expected_digest: str, na
             sys.exit(f"fetch-macos-sdk: {name}: truncated xar Payload")
         hasher.update(chunk)
         remaining -= len(chunk)
-    if hasher.hexdigest() != expected_digest:
+    if not hmac.compare_digest(hasher.hexdigest(), expected_digest.lower()):
         sys.exit(f"fetch-macos-sdk: {name}: xar Payload checksum mismatch")
 
 
@@ -552,7 +969,7 @@ def fetch_payload(
         download_file(url, size, pkg_path)
     try:
         with open(pkg_path, "rb") as fp:
-            off, length, (alg, expected_digest) = xar_payload_info(fp)
+            off, length, (alg, expected_digest) = xar_payload_info(fp, label=name)
             verify_payload(fp, off, length, alg, expected_digest, name)
             fp.seek(off)
             os.makedirs(dest_parent, exist_ok=True)
@@ -709,7 +1126,7 @@ def main() -> int:
             pkg_path = os.path.join(tmp, SDK_PKG)
             download_file(url, size, pkg_path)
             with open(pkg_path, "rb") as fp:
-                off, length, (alg, expected_digest) = xar_payload_info(fp)
+                off, length, (alg, expected_digest) = xar_payload_info(fp, label=SDK_PKG)
                 verify_payload(fp, off, length, alg, expected_digest, SDK_PKG)
                 fp.seek(off)
                 sdk_root_tmp = os.path.join(tmp, "SDKs")

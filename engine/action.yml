@@ -15,8 +15,11 @@ inputs:
     description: The simulator runtime build, downloaded from Apple (24B8117 is iOS 27.2).
     default: 24B8117
   version:
-    description: The x86Sim release (latest or a tag such as v0.8.0), or the path of an AppImage on the runner.
-    default: latest
+    description: The darwinkit release tag (pinned default v1.2.6), or the path of an AppImage on the runner.
+    default: v1.2.6
+  sha256:
+    description: Optional expected SHA-256 digest of the AppImage (defaults to pinned v1.2.6 digest when version is v1.2.6).
+    default: ""
   fidelity:
     description: fast (fewer pixels, reduced effects; quicker on a CPU-only runner) or high (native scale, every effect).
     default: fast
@@ -59,6 +62,16 @@ runs:
         MODEL: ${{ inputs.model }}
         FIDELITY: ${{ inputs.fidelity }}
       run: |
+        set -euo pipefail
+        assert_single_line() {
+          case "$2" in
+            *$'\n'*|*$'\r'*) echo "::error::$1 must not contain newline characters"; exit 1 ;;
+          esac
+        }
+        assert_single_line "data-dir" "$DATA_DIR"
+        assert_single_line "runtime" "$RUNTIME"
+        assert_single_line "model" "$MODEL"
+        assert_single_line "fidelity" "$FIDELITY"
         dir=$DATA_DIR
         if [ -z "$dir" ] && [ -d /mnt ] && sudo -n true 2>/dev/null; then dir=/mnt/x86sim; fi
         if [ -n "$dir" ]; then
@@ -78,17 +91,26 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
         GITHUB_TOKEN: ${{ github.token }}
-      run: '"$GITHUB_ACTION_PATH/ci/x86sim-ci.sh" install "$VERSION"'
+      run: |
+        set -euo pipefail
+        sha="$SHA256"
+        if [ -z "$sha" ] && [ "$VERSION" = "v1.2.6" ]; then
+          sha="51436637dd8a847eedb2cfaa566b9da6fa26f3648dd79321f8affd10b47c3523"
+        fi
+        X86SIM_CI_SHA256="$sha" "$GITHUB_ACTION_PATH/ci/x86sim-ci.sh" install "$VERSION"
 
     - name: Cache keys
       id: keys
       shell: bash
       run: |
+        set -euo pipefail
+        delim="X86SIM_EOF_$(od -An -tx1 -N8 /dev/urandom | tr -d ' \n')"
         "$GITHUB_ACTION_PATH/ci/x86sim-ci.sh" cache-keys | while IFS='=' read -r k v; do
           if [ "${k%-path}" != "$k" ]; then
-            # actions/cache takes one path per line
-            { echo "$k<<X86SIM_EOF"; tr ' ' '\n' <<<"$v"; echo X86SIM_EOF; } >> "$GITHUB_OUTPUT"
+            # actions/cache takes one path per line; x86sim-ci.sh separates multiple paths with tabs
+            { echo "$k<<$delim"; tr '\t' '\n' <<<"$v"; echo "$delim"; } >> "$GITHUB_OUTPUT"
           else
             echo "$k=$v" >> "$GITHUB_OUTPUT"
           fi
@@ -97,7 +119,7 @@ runs:
     - name: Restore the runtime
       id: runtime-cache
       if: inputs.cache == 'true' && github.event.repository.private == true
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         key: ${{ steps.keys.outputs.runtime-key }}
         path: ${{ steps.keys.outputs.runtime-path }}
@@ -105,7 +127,7 @@ runs:
     - name: Restore the pre-translated code and the base device
       id: prepared-cache
       if: inputs.cache == 'true' && github.event.repository.private == true
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         key: ${{ steps.keys.outputs.prepared-key }}
         path: ${{ steps.keys.outputs.prepared-path }}
@@ -117,14 +139,14 @@ runs:
     # saved before any device boots from them: the next run starts from the same files
     - name: Save the runtime
       if: inputs.cache == 'true' && github.event.repository.private == true && steps.runtime-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         key: ${{ steps.keys.outputs.runtime-key }}
         path: ${{ steps.keys.outputs.runtime-path }}
 
     - name: Save the pre-translated code and the base device
       if: inputs.cache == 'true' && github.event.repository.private == true && steps.prepared-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         key: ${{ steps.keys.outputs.prepared-key }}
         path: ${{ steps.keys.outputs.prepared-path }}

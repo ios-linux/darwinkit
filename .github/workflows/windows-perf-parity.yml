@@ -47,7 +47,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -59,7 +59,7 @@ jobs:
           python3 scripts/check-free-runner-policy.py
           python3 scripts/validate-repo-contracts.py
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.cargo/registry
@@ -79,7 +79,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -90,7 +90,7 @@ jobs:
           git submodule update --init --depth 1 engine/external/metal2vulkan
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~\.cargo\registry
@@ -143,18 +143,24 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Failed to register Lavapipe ICD in HKLM Vulkan Drivers" }
           # Ensure vulkan-1.dll loader is available on headless Windows Server runners
           if (-not (Test-Path 'C:\Windows\System32\vulkan-1.dll')) {
-            Write-Host "System32\vulkan-1.dll absent; fetching official Khronos/LunarG Vulkan Runtime components..."
+            Write-Host "System32\vulkan-1.dll absent; fetching pinned Khronos/LunarG Vulkan Runtime 1.4.370.0 components..."
             $vkZip = 'D:\dk-w5\vulkan-rt.zip'
-            curl.exe -fsSL --retry 5 --retry-all-errors 'https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-runtime-components.zip' -o $vkZip
+            $vkUrl = 'https://sdk.lunarg.com/sdk/download/1.4.370.0/windows/VulkanRT-X64-1.4.370.0-Components.zip'
+            $vkSha = 'c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f'
+            curl.exe -fsSL --retry 5 --retry-all-errors $vkUrl -o $vkZip
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $vkGot = (Get-FileHash $vkZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($vkGot -ne $vkSha) {
+              throw "LunarG Vulkan Runtime 1.4.370.0 SHA-256 mismatch: expected $vkSha, got $vkGot"
+            }
             Expand-Archive -Force $vkZip 'D:\dk-w5\vkrt'
             $vkDll = (Get-ChildItem -Recurse -File 'D:\dk-w5\vkrt' -Filter 'vulkan-1.dll' | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1)
             if (-not $vkDll) { $vkDll = (Get-ChildItem -Recurse -File 'D:\dk-w5\vkrt' -Filter 'vulkan-1.dll' | Select-Object -First 1) }
             if (-not $vkDll) { throw "vulkan-1.dll not found in LunarG runtime zip" }
             $sig = Get-AuthenticodeSignature -FilePath $vkDll.FullName
             Write-Host "vulkan-1.dll Authenticode Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
-            if ($sig.Status -ne 'Valid') {
-              throw "Refusing unsigned/untrusted vulkan-1.dll (Authenticode Status=$($sig.Status))"
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*LunarG, Inc.*') {
+              throw "Refusing untrusted vulkan-1.dll (Authenticode Status=$($sig.Status), Signer=$($sig.SignerCertificate.Subject))"
             }
             Copy-Item -Force $vkDll.FullName "$lvpDir\vulkan-1.dll"
           }
@@ -213,7 +219,7 @@ jobs:
           & reg.exe delete 'HKLM\SOFTWARE\Khronos\Vulkan\Drivers' /v 'D:\dk-w5\lavapipe\lvp_icd.json' /f 2>$null
           $global:LASTEXITCODE = 0
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: w5-mtlvk-windows
           path: engine/linux/mtlvk/target/release/mtlvk.exe
@@ -225,16 +231,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - id: kernel-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/kernel-out
           key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
       - id: rootfs-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/simrootfs-out
           key: w4-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
@@ -257,7 +263,7 @@ jobs:
           rm -f "$appimage"
       - name: Save assembled darwinkit-simrootfs to cache
         if: steps.rootfs-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/simrootfs-out
           key: w4-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
@@ -265,7 +271,7 @@ jobs:
         run: |
           test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.2.6-win-x86_64.tar.zst"
           ls -lh "${RUNNER_TEMP}/simrootfs-out"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: w5-simrootfs
           path: ${{ runner.temp }}/simrootfs-out/darwinkit-simrootfs-1.2.6-win-x86_64.tar.zst
@@ -293,16 +299,16 @@ jobs:
       MTLVK_DIAG: 'none'
       X86SIM_DARLING_MODE: 'userns'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: w5-simrootfs
           path: D:\dk-w5\simrootfs-out
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~\.cargo\registry

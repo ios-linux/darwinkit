@@ -58,11 +58,25 @@ def main(argv: list[str] | None = None) -> int:
         home / ".cache" / "xtool",
     ])
 
+    failures: list[str] = []
     for t in targets:
         try:
             secure_rmtree(t)
-        except Exception:
-            pass
+        except Exception as exc:
+            msg = f"cleanup.py: failed to remove {t}: {exc}"
+            print(msg, file=sys.stderr)
+            failures.append(msg)
+            continue
+        if t.exists() or t.is_symlink():
+            msg = f"cleanup.py: target still exists after removal attempt: {t}"
+            print(msg, file=sys.stderr)
+            failures.append(msg)
+    if failures:
+        print(
+            f"cleanup.py: refusing to exit 0; {len(failures)} Apple input/SDK path(s) could not be scrubbed",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

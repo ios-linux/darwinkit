@@ -43,6 +43,11 @@ export X86SIM_NO_AUTO_AOT=${X86SIM_NO_AUTO_AOT:-1}
 
 say() { printf 'x86sim-ci: %s\n' "$*" >&2; }
 die() { say "$*"; [ -n "${GITHUB_ACTIONS:-}" ] && printf '::error::%s\n' "$*"; exit 1; }
+assert_single_line() {
+	case $2 in
+		*$'\n'*|*$'\r'*) die "$1 must not contain newline characters" ;;
+	esac
+}
 # a command that changes something: printed instead under X86SIM_CI_DRY=1
 run() {
 	if [ "${X86SIM_CI_DRY:-0}" = 1 ]; then printf 'would run:'; printf ' %q' "$@"; printf '\n'; return 0; fi
@@ -52,19 +57,42 @@ x86sim() { "$CI_DIR/bin/x86sim" "$@"; }
 group() { if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::group::$*"; else say "$*"; fi; }
 endgroup() { [ -z "${GITHUB_ACTIONS:-}" ] || echo "::endgroup::"; }
 
-# the release's AppImage URL: a tag, or the newest release
-asset_url() {
+# the release's AppImage name, URL, and SHA256SUMS URL: a tag, or the newest release
+release_assets() {
 	local api=https://api.github.com/repos/$REPO/releases
 	if [ "$1" = latest ]; then api=$api/latest; else api=$api/tags/$1; fi
 	local auth=()
 	[ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
 	curl -fsSL --max-time 60 --retry 3 "${auth[@]}" "$api" |
-		python3 -c 'import json,sys; a=[x["browser_download_url"] for x in json.load(sys.stdin)["assets"] if x["name"].endswith("-x86_64.AppImage")]; print(a[0] if a else "")'
+		python3 -c '
+import json, sys
+assets = json.load(sys.stdin).get("assets", [])
+img = next((x for x in assets if x["name"].endswith("-x86_64.AppImage")), None)
+sums = next((x for x in assets if x["name"] == "SHA256SUMS"), None)
+if img:
+    print(img["name"])
+    print(img["browser_download_url"])
+    print(sums["browser_download_url"] if sums else "")
+'
+}
+
+verify_appimage_sha256() {
+	local file=$1 asset_name=$2 sums_file=$3 pinned=${4:-}
+	local sums_digest
+	sums_digest=$(awk -v f="$asset_name" '$2 == f && $1 ~ /^[0-9a-f]{64}$/ {print $1; exit}' "$sums_file")
+	[ -n "$sums_digest" ] || die "SHA256SUMS does not contain a valid SHA-256 entry for $asset_name"
+	if [ -n "$pinned" ]; then
+		[[ "$pinned" =~ ^[0-9a-f]{64}$ ]] || die "X86SIM_CI_SHA256 must be a 64-character lowercase hex SHA-256"
+		[ "$sums_digest" = "$pinned" ] || die "release SHA256SUMS digest ($sums_digest) does not match pinned X86SIM_CI_SHA256 ($pinned) for $asset_name"
+	fi
+	local expected=${pinned:-$sums_digest}
+	printf '%s  %s\n' "$expected" "$file" | sha256sum -c - >/dev/null || die "SHA-256 verification failed for $asset_name"
 }
 
 cmd_install() {
 	local want=${1:-latest}
 	[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || die "x86Sim runs on x86-64 Linux (this is $(uname -s)-$(uname -m))"
+	assert_single_line "X86SIM_CI_DIR" "$CI_DIR"
 	mkdir -p "$CI_DIR/bin"
 	if [ "$want" = installed ]; then
 		command -v x86sim >/dev/null || die "install installed: no x86sim on PATH"
@@ -72,14 +100,31 @@ cmd_install() {
 	else
 		local img=$CI_DIR/x86sim.AppImage
 		if [ -f "$want" ]; then
+			if [ -n "${X86SIM_CI_SHA256:-}" ]; then
+				[[ "$X86SIM_CI_SHA256" =~ ^[0-9a-f]{64}$ ]] || die "X86SIM_CI_SHA256 must be a 64-character lowercase hex SHA-256"
+				printf '%s  %s\n' "$X86SIM_CI_SHA256" "$want" | sha256sum -c - >/dev/null || die "SHA-256 verification failed for $want"
+			fi
 			cp "$want" "$img"
 		else
-			local url
-			url=$(asset_url "$want") || die "no release $want of $REPO"
+			local meta asset_name url sums_url
+			meta=$(release_assets "$want") || die "no release $want of $REPO"
+			asset_name=$(printf '%s\n' "$meta" | sed -n '1p')
+			url=$(printf '%s\n' "$meta" | sed -n '2p')
+			sums_url=$(printf '%s\n' "$meta" | sed -n '3p')
 			[ -n "$url" ] || die "release $want has no x86_64 AppImage"
+			[ -n "$sums_url" ] || die "release $want has no SHA256SUMS asset; refusing unverified AppImage download"
+			local part="$img.part.$$" sums="$CI_DIR/SHA256SUMS.$$"
+			# shellcheck disable=SC2064
+			trap "rm -f -- $(printf '%q %q' "$part" "$sums")" EXIT
 			group "download $url"
-			run curl -fsSL --max-time 1800 --retry 3 -o "$img.part" "$url"
-			[ "${X86SIM_CI_DRY:-0}" = 1 ] || mv "$img.part" "$img"
+			run curl -fsSL --max-time 60 --retry 3 -o "$sums" "$sums_url"
+			run curl -fsSL --max-time 1800 --retry 3 -o "$part" "$url"
+			if [ "${X86SIM_CI_DRY:-0}" != 1 ]; then
+				verify_appimage_sha256 "$part" "$asset_name" "$sums" "${X86SIM_CI_SHA256:-}"
+				mv "$part" "$img"
+				rm -f -- "$sums"
+			fi
+			trap - EXIT
 			endgroup
 		fi
 		if [ "${X86SIM_CI_DRY:-0}" != 1 ]; then
@@ -88,7 +133,9 @@ cmd_install() {
 			rm -rf "$CI_DIR/appimage" "$CI_DIR/squashfs-root"
 			(cd "$CI_DIR" && ./x86sim.AppImage --appimage-extract >/dev/null) && mv "$CI_DIR/squashfs-root" "$CI_DIR/appimage"
 		fi
-		printf '#!/bin/sh\nexec "%s/appimage/AppRun" x86sim "$@"\n' "$CI_DIR" > "$CI_DIR/bin/x86sim"
+		local q_apprun
+		printf -v q_apprun '%q' "$CI_DIR/appimage/AppRun"
+		printf '#!/bin/sh\nexec %s x86sim "$@"\n' "$q_apprun" > "$CI_DIR/bin/x86sim"
 		chmod +x "$CI_DIR/bin/x86sim"
 	fi
 	[ -z "${GITHUB_PATH:-}" ] || echo "$CI_DIR/bin" >> "$GITHUB_PATH"
@@ -106,7 +153,7 @@ cmd_cache_keys() {
 	echo "runtime-path=$DATA/runtimes"
 	echo "runtime-key=x86sim-runtime-$RUNTIME-v1"
 	# the pre-translated code is x86Sim's own (its translator), the base device the model's and fidelity's
-	echo "prepared-path=$CACHE/jitcache $DATA/var/saved/$BASE"
+	printf 'prepared-path=%s\t%s\n' "$CACHE/jitcache" "$DATA/var/saved/$(slug "$BASE")"
 	echo "prepared-key=x86sim-prepared-$v-$RUNTIME-$(printf %s "$MODEL" | tr -c 'A-Za-z0-9' -)-$FIDELITY-v1"
 }
 
@@ -156,7 +203,7 @@ cmd_prepare() {
 	fi
 	group "base device $BASE ($MODEL), first boot"
 	local b=ci-prep-$$
-	run "$CI_DIR/bin/x86sim" device create --model "$MODEL" "$b"
+	run "$CI_DIR/bin/x86sim" device create --model "$MODEL" --ios "$RUNTIME" "$b"
 	run "$CI_DIR/bin/x86sim" fidelity "$b" "$FIDELITY"
 	run "$CI_DIR/bin/x86sim" start "$b" --wait 120
 	if ! run timeout $((BOOT_SECS + 60)) "$CI_DIR/bin/x86sim" --phone "$b" wait home "$BOOT_SECS"; then
@@ -189,6 +236,8 @@ cmd_boot() {
 		for d in ${devs//,/ }; do run "$CI_DIR/bin/x86sim" env "$d" --file "$X86SIM_CI_ENV"; done
 	fi
 	echo "$devs"
+	assert_single_line "devices" "$devs"
+	assert_single_line "X86SIM_CI_POOL" "$POOL"
 	if [ -n "${GITHUB_OUTPUT:-}" ]; then
 		{
 			echo "devices=$devs"

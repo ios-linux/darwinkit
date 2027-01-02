@@ -45,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           read -r rel_url rel_name < <(python3 -c 'import yaml; i=yaml.safe_load(open("actions/setup-toolchain/action.yml"))["inputs"]; print(i["darwinkit_release_url"]["default"], i["darwinkit_appimage_name"]["default"])')
-          for attempt in $(seq 1 18); do
+          for _ in $(seq 1 18); do
             if curl -fsI --connect-timeout 15 --max-time 30 "$rel_url/$rel_name" >/dev/null 2>&1; then exit 0; fi
             sleep 5
           done
@@ -96,7 +96,7 @@ jobs:
         run: |
           set -euo pipefail
           read -r rel_url rel_name < <(python3 -c 'import yaml; i=yaml.safe_load(open("actions/setup-toolchain/action.yml"))["inputs"]; print(i["darwinkit_release_url"]["default"], i["darwinkit_appimage_name"]["default"])')
-          for attempt in $(seq 1 18); do
+          for _ in $(seq 1 18); do
             if curl -fsI --connect-timeout 15 --max-time 30 "$rel_url/$rel_name" >/dev/null 2>&1; then exit 0; fi
             sleep 5
           done

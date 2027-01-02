@@ -255,6 +255,11 @@ runs:
           python3 "$ACTION_ROOT/scripts/verify-macos-artifacts.py" "${pkg_verify[@]}"
         fi
 
+        for val in "$app_out" "$dmg_out" "$pkg_out"; do
+          case "$val" in
+            *$'\n'*|*$'\r'*) echo "::error::Output path must not contain newline characters"; exit 1 ;;
+          esac
+        done
         {
           echo "app_bundle=$app_out"
           echo "dmg_path=$dmg_out"
@@ -406,6 +411,11 @@ runs:
             if ($LASTEXITCODE -ne 0) { throw "verify-pkg failed" }
           }
 
+          foreach ($val in @($appOut, $dmgOut, $pkgOut)) {
+            if ($null -ne $val -and ($val.Contains("`r") -or $val.Contains("`n"))) {
+              throw "Output path must not contain newline characters"
+            }
+          }
           Add-Content -Path $env:GITHUB_OUTPUT -Value @(
             "app_bundle=$appOut"
             "dmg_path=$dmgOut"

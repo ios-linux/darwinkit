@@ -137,6 +137,11 @@ runs:
           esac
         done <<< "$parsed_log"
 
+        for val in "$submission_id" "$status"; do
+          case "$val" in
+            *$'\n'*|*$'\r'*) echo "::error::Parsed notary output contains newline characters"; exit 1 ;;
+          esac
+        done
         stapled="false"
         if [[ "$rc" -ne 0 || "$status" != "Accepted" ]]; then
           echo "::error::macOS notarization failed (rc=$rc, status=$status, submission_id=${submission_id:-unknown})."
@@ -259,6 +264,11 @@ runs:
           $parsed = if ($LASTEXITCODE -eq 0 -and $parsedJson) { $parsedJson | ConvertFrom-Json } else { @{ submission_id = ''; status = 'Failed' } }
           $subId = [string]$parsed.submission_id
           $status = [string]$parsed.status
+          foreach ($val in @($subId, $status)) {
+            if ($val.Contains("`r") -or $val.Contains("`n")) {
+              throw "Parsed notary output contains newline characters"
+            }
+          }
 
           if ($timedOut) {
             Add-Content -Path $env:GITHUB_OUTPUT -Value @("submission_id=$subId", "status=Timeout", "stapled=false")

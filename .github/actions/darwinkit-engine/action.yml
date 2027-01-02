@@ -98,7 +98,13 @@ runs:
         app="$CI_DIR/appimage/AppRun"
         test -x "$app"
         test -x "$CI_DIR/appimage/usr/share/x86sim/xtool/usr/bin/xtool"
-        printf '#!/bin/sh\nexec "%s" xtool "$@"\n' "$app" > "$CI_DIR/bin/xtool"
+        for val in "$CI_DIR" "$(basename "$img")" "$sha" "$source"; do
+          case "$val" in
+            *$'\n'*|*$'\r'*) echo "::error::darwinkit-engine value must not contain newline characters"; exit 1 ;;
+          esac
+        done
+        printf -v q_app '%q' "$app"
+        printf '#!/bin/sh\nexec %s xtool "$@"\n' "$q_app" > "$CI_DIR/bin/xtool"
         chmod 755 "$CI_DIR/bin/xtool"
         {
           echo "X86SIM_CI_DIR=$CI_DIR"

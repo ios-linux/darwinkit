@@ -101,6 +101,22 @@ runs:
           echo "::add-mask::$XCODE_SDK_URL"
         fi
 
+        assert_safe_gh_val() {
+          local label=$1 val=$2
+          case "$val" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::${label} must not contain newline characters"
+              exit 1
+              ;;
+          esac
+        }
+        assert_safe_gh_val "platform" "$PLATFORM"
+        assert_safe_gh_val "sdk_mode" "$REQ_MODE"
+        assert_safe_gh_val "xcode_app" "$XCODE_APP_IN"
+        assert_safe_gh_val "swift_version" "$SWIFT_VERSION_REQ"
+        assert_safe_gh_val "swift_toolchain_sha256" "$SWIFT_TOOLCHAIN_SHA256"
+        assert_safe_gh_val "RUNNER_TEMP" "$RUNNER_TEMP"
+
         # Deployment targets are spliced into compiler wrappers, CMake files and GITHUB_ENV lines.
         version_re='^[0-9]+\.[0-9]+(\.[0-9]+)?$'
         for pair in "macos_deployment_target=$MACOS_MIN" "ios_deployment_target=$IOS_MIN"; do
@@ -340,40 +356,61 @@ runs:
 
         # Create clean clang/lld linker wrappers for macOS Rust/Cargo & C/C++ builds
         MAC_SYS="${MACOSX_SDKROOT:-$ACTIVE_SDKROOT}"
-        cat > "$wrap_bin/apple-clang-aarch64-darwin" <<EOF
-        #!/usr/bin/env bash
-        exec clang-18 --target=arm64-apple-macos${MACOS_MIN} -isysroot "${MAC_SYS}" -fuse-ld=lld "\$@"
-        EOF
-        cat > "$wrap_bin/apple-clang-x86_64-darwin" <<EOF
-        #!/usr/bin/env bash
-        exec clang-18 --target=x86_64-apple-macos${MACOS_MIN} -isysroot "${MAC_SYS}" -fuse-ld=lld "\$@"
-        EOF
+        for pair in \
+          "ACTIVE_SDKROOT=$ACTIVE_SDKROOT" \
+          "MACOSX_SDKROOT=$MACOSX_SDKROOT" \
+          "IPHONEOS_SDKROOT=$IPHONEOS_SDKROOT" \
+          "IPHONESIMULATOR_SDKROOT=$IPHONESIMULATOR_SDKROOT" \
+          "MAC_SYS=$MAC_SYS" \
+          "wrap_bin=$wrap_bin" \
+          "cmake_dir=$cmake_dir"; do
+          assert_safe_gh_val "${pair%%=*}" "${pair#*=}"
+        done
+        printf -v q_mac_sys '%q' "$MAC_SYS"
+        {
+          printf '%s\n' '#!/usr/bin/env bash'
+          printf 'exec clang-18 --target=arm64-apple-macos%s -isysroot %s -fuse-ld=lld "$@"\n' "$MACOS_MIN" "$q_mac_sys"
+        } > "$wrap_bin/apple-clang-aarch64-darwin"
+        {
+          printf '%s\n' '#!/usr/bin/env bash'
+          printf 'exec clang-18 --target=x86_64-apple-macos%s -isysroot %s -fuse-ld=lld "$@"\n' "$MACOS_MIN" "$q_mac_sys"
+        } > "$wrap_bin/apple-clang-x86_64-darwin"
         chmod 755 "$wrap_bin/apple-clang-aarch64-darwin" "$wrap_bin/apple-clang-x86_64-darwin"
         echo "$wrap_bin" >> "$GITHUB_PATH"
 
-        # Generate ready-to-use CMake toolchain files
+        # Generate ready-to-use CMake toolchain files (escape CMake string metacharacters)
+        cmake_escape() {
+          local s=$1
+          s=${s//\\/\\\\}
+          s=${s//\"/\\\"}
+          s=${s//\$/\\\$}
+          printf '%s' "$s"
+        }
         write_cmake_tc() {
           local file=$1 sysname=$2 arch=$3 target=$4 sysroot=$5
-          cat > "$file" <<EOF
-        set(CMAKE_SYSTEM_NAME ${sysname})
-        set(CMAKE_SYSTEM_PROCESSOR ${arch})
-        set(CMAKE_OSX_ARCHITECTURES ${arch})
-        set(CMAKE_OSX_SYSROOT "${sysroot}")
-        set(CMAKE_C_COMPILER clang-18)
-        set(CMAKE_CXX_COMPILER clang++-18)
-        set(CMAKE_C_COMPILER_TARGET ${target})
-        set(CMAKE_CXX_COMPILER_TARGET ${target})
-        set(CMAKE_ASM_COMPILER_TARGET ${target})
-        set(CMAKE_AR llvm-ar-18)
-        set(CMAKE_RANLIB llvm-ranlib-18)
-        set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")
-        set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld")
-        set(CMAKE_FIND_ROOT_PATH "${sysroot}")
-        set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
-        set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
-        set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
-        set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
-        EOF
+          assert_safe_gh_val "cmake_sysroot" "$sysroot"
+          local esc_sysroot
+          esc_sysroot=$(cmake_escape "$sysroot")
+          {
+            printf 'set(CMAKE_SYSTEM_NAME %s)\n' "$sysname"
+            printf 'set(CMAKE_SYSTEM_PROCESSOR %s)\n' "$arch"
+            printf 'set(CMAKE_OSX_ARCHITECTURES %s)\n' "$arch"
+            printf 'set(CMAKE_OSX_SYSROOT "%s")\n' "$esc_sysroot"
+            printf '%s\n' 'set(CMAKE_C_COMPILER clang-18)'
+            printf '%s\n' 'set(CMAKE_CXX_COMPILER clang++-18)'
+            printf 'set(CMAKE_C_COMPILER_TARGET %s)\n' "$target"
+            printf 'set(CMAKE_CXX_COMPILER_TARGET %s)\n' "$target"
+            printf 'set(CMAKE_ASM_COMPILER_TARGET %s)\n' "$target"
+            printf '%s\n' 'set(CMAKE_AR llvm-ar-18)'
+            printf '%s\n' 'set(CMAKE_RANLIB llvm-ranlib-18)'
+            printf '%s\n' 'set(CMAKE_EXE_LINKER_FLAGS_INIT "-fuse-ld=lld")'
+            printf '%s\n' 'set(CMAKE_SHARED_LINKER_FLAGS_INIT "-fuse-ld=lld")'
+            printf 'set(CMAKE_FIND_ROOT_PATH "%s")\n' "$esc_sysroot"
+            printf '%s\n' 'set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)'
+            printf '%s\n' 'set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)'
+            printf '%s\n' 'set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)'
+            printf '%s\n' 'set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)'
+          } > "$file"
         }
         write_cmake_tc "$cmake_dir/macos-arm64.cmake" Darwin arm64 "arm64-apple-macos${MACOS_MIN}" "$MAC_SYS"
         write_cmake_tc "$cmake_dir/macos-x86_64.cmake" Darwin x86_64 "x86_64-apple-macos${MACOS_MIN}" "$MAC_SYS"
@@ -455,9 +492,11 @@ runs:
             --swift-version "$SWIFT_VERSION_REQ" \
             "${pin_args[@]}"
           cat "$swift_out/env" >> "$GITHUB_ENV"
-          SWIFTC_OUT=$(sed -n 's/^SWIFTC=//p' "$swift_out/env")
-          SWIFT_BUNDLE_OUT=$(sed -n 's/^SWIFT_SDK_BUNDLE_MACOS=//p' "$swift_out/env")
+          SWIFTC_OUT=$(sed -n 's/^SWIFTC=//p' "$swift_out/env" | head -n 1)
+          SWIFT_BUNDLE_OUT=$(sed -n 's/^SWIFT_SDK_BUNDLE_MACOS=//p' "$swift_out/env" | head -n 1)
         fi
+        assert_safe_gh_val "swiftc" "$SWIFTC_OUT"
+        assert_safe_gh_val "swift_sdk_bundle" "$SWIFT_BUNDLE_OUT"
 
         {
           echo "sdk_mode=$mode"
@@ -489,6 +528,16 @@ runs:
       run: |
         $ErrorActionPreference = 'Stop'
         $ProgressPreference = 'SilentlyContinue'
+        function Assert-SafeGhVal([string]$Name, [string]$Val) {
+          if ($null -ne $Val -and ($Val.Contains("`r") -or $Val.Contains("`n"))) {
+            throw "$Name must not contain newline characters"
+          }
+        }
+        Assert-SafeGhVal 'platform' $env:PLATFORM
+        Assert-SafeGhVal 'sdk_mode' $env:REQ_MODE
+        Assert-SafeGhVal 'xcode_app' $env:XCODE_APP_IN
+        Assert-SafeGhVal 'swift_version' $env:SWIFT_VERSION_REQ
+        Assert-SafeGhVal 'swift_toolchain_sha256' $env:SWIFT_TOOLCHAIN_SHA256
         if (-not [string]::IsNullOrWhiteSpace($env:XCODE_SDK_URL) -and -not $env:XCODE_SDK_URL.StartsWith('file://')) {
           Write-Host "::add-mask::$($env:XCODE_SDK_URL)"
         }
@@ -752,15 +801,23 @@ runs:
             --arg "--target=x86_64-apple-macos$($env:MACOS_MIN)" --arg '-isysroot' --arg $macSysFwd --arg '-fuse-ld=lld'
           if ($LASTEXITCODE -ne 0) { throw "Failed to write $x64Linker via darwinkit-shim" }
         } else {
+          if ($clangExe -match '[&|<>%^"\r\n]' -or $macSysFwd -match '[&|<>%^"\r\n]') {
+            throw "Refusing to generate .cmd wrapper with unsafe metacharacters in clang or sysroot path"
+          }
           $arm64Linker = Join-Path $wrapBin 'apple-clang-aarch64-darwin.cmd'
           $x64Linker = Join-Path $wrapBin 'apple-clang-x86_64-darwin.cmd'
           Set-Content -Encoding ASCII -Path $arm64Linker -Value "@echo off`r`n`"$clangExe`" --target=arm64-apple-macos$($env:MACOS_MIN) -isysroot `"$macSysFwd`" -fuse-ld=lld %*`r`n"
           Set-Content -Encoding ASCII -Path $x64Linker -Value "@echo off`r`n`"$clangExe`" --target=x86_64-apple-macos$($env:MACOS_MIN) -isysroot `"$macSysFwd`" -fuse-ld=lld %*`r`n"
         }
+        Assert-SafeGhVal 'ACTIVE_SDKROOT' $ACTIVE_SDKROOT
+        Assert-SafeGhVal 'MACOSX_SDKROOT' $MACOSX_SDKROOT
+        Assert-SafeGhVal 'IPHONEOS_SDKROOT' $IPHONEOS_SDKROOT
+        Assert-SafeGhVal 'IPHONESIMULATOR_SDKROOT' $IPHONESIMULATOR_SDKROOT
         Add-Content -Path $env:GITHUB_PATH -Value $wrapBin
 
         function Write-CmakeTc([string]$File, [string]$SysName, [string]$Arch, [string]$Target, [string]$Sysroot) {
-          $sr = $Sysroot.Replace('\', '/')
+          Assert-SafeGhVal 'cmake_sysroot' $Sysroot
+          $sr = $Sysroot.Replace('\', '/').Replace('"', '\"').Replace('$', '\$')
           $content = @(
             "set(CMAKE_SYSTEM_NAME $SysName)"
             "set(CMAKE_SYSTEM_PROCESSOR $Arch)"
