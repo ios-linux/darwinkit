@@ -423,6 +423,32 @@ struct WaveO1WindowsXToolTests {
         try MachOUUID.verify(executable: execSlices, symbols: symSlices)
     }
 
+    @Test func secretFileAndDirectoryStorageHandleRepeatedAtomicReplacements() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("xtool-o1-kv-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let secretFile = root.appendingPathComponent("key.pem")
+        try SecretFileSecurity.writeSecretFile(Data("SECRET-PAYLOAD".utf8), to: secretFile)
+        #expect(try Data(contentsOf: secretFile) == Data("SECRET-PAYLOAD".utf8))
+        SecretFileSecurity.zeroAndRemoveFile(at: secretFile)
+        #expect(!FileManager.default.fileExists(atPath: secretFile.nativeFileSystemPath))
+
+        try withDependencies {
+            $0.persistentDirectory = root
+        } operation: {
+            let store = DirectoryStorage()
+            for version in 1...4 {
+                let value = Data("token-v\(version)".utf8)
+                try store.setData(value, forKey: "O1ReplacementKey")
+                #expect(try store.data(forKey: "O1ReplacementKey") == value)
+            }
+            try store.setData(nil, forKey: "O1ReplacementKey")
+            #expect(try store.data(forKey: "O1ReplacementKey") == nil)
+        }
+    }
+
     #if !os(Windows)
     @Test func ipaUploaderWriteChunkAllSlicesPartialWritesAndRejectsZeroProgress() throws {
         let payload = Data("0123456789abcdefghijklmnopqrstuvwxyz".utf8)

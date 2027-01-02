@@ -99,6 +99,43 @@ public enum SecretFileSecurity: Sendable {
         cachedWindowsSID.setValue(sid)
         return sid
     }
+
+    /// Atomically replaces `destination` with `source` via `MoveFileExW`, retrying transient
+    /// Windows Defender / indexer `ERROR_SHARING_VIOLATION` (32) and `ERROR_ACCESS_DENIED` (5)
+    /// errors with short linear backoff.
+    package static func moveFileReplacingWithRetry(
+        from source: URL,
+        to destination: URL,
+        maxAttempts: Int = 10
+    ) throws {
+        let srcWide: [WCHAR] = Array(source.nativeFileSystemPath.utf16) + [0]
+        let dstWide: [WCHAR] = Array(destination.nativeFileSystemPath.utf16) + [0]
+        let flags = DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+        let errorAccessDenied: DWORD = 5
+        let errorSharingViolation: DWORD = 32
+        let attempts = max(1, maxAttempts)
+        var lastError: DWORD = 0
+
+        for attempt in 1...attempts {
+            let moved = srcWide.withUnsafeBufferPointer { sPtr in
+                dstWide.withUnsafeBufferPointer { dPtr in
+                    MoveFileExW(sPtr.baseAddress, dPtr.baseAddress, flags)
+                }
+            }
+            if moved {
+                return
+            }
+            lastError = GetLastError()
+            let isTransient = (lastError == errorSharingViolation || lastError == errorAccessDenied)
+            if !isTransient || attempt == attempts {
+                break
+            }
+            Sleep(DWORD(25 * attempt))
+        }
+        throw KeyValueStorageError.securityFailure(
+            "MoveFileExW failed while replacing '\(destination.lastPathComponent)' (Win32 error \(lastError))"
+        )
+    }
     #endif
 
     /// Overwrites an in-memory secret buffer with zero bytes via `xkit_secure_zero` (immune to DSE)
@@ -158,11 +195,17 @@ public enum SecretFileSecurity: Sendable {
     /// and zeroing/removing the file if permission hardening fails.
     public static func writeSecretFile(_ data: Data, to url: URL) throws {
         #if os(Windows)
+        // Write directly to a unique sibling temp file (avoiding Foundation's `.atomic`
+        // double-rename), apply owner-only ACL BEFORE moving into place, and retry transient
+        // Defender `ERROR_SHARING_VIOLATION` during `MoveFileExW`.
+        let temporary = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         do {
-            try data.write(to: url, options: .atomic)
-            try restrictOwnerOnly(at: url, isDirectory: false)
+            try data.write(to: temporary, options: [])
+            try restrictOwnerOnly(at: temporary, isDirectory: false)
+            try moveFileReplacingWithRetry(from: temporary, to: url)
         } catch {
-            zeroAndRemoveFile(at: url)
+            zeroAndRemoveFile(at: temporary)
             throw error
         }
         #else
@@ -431,24 +474,11 @@ public struct DirectoryStorage: KeyValueStorage {
         payload.append(try WindowsDPAPI.protect(data))
         let temporary = base.appendingPathComponent(".\(key).\(UUID().uuidString).tmp")
         do {
-            try payload.write(to: temporary, options: .atomic)
+            // `temporary` is already unique; write directly without `.atomic` double-rename,
+            // harden owner-only ACL, then atomically replace with Defender sharing-violation retry.
+            try payload.write(to: temporary, options: [])
             try SecretFileSecurity.restrictOwnerOnly(at: temporary, isDirectory: false)
-            let srcWide: [WCHAR] = Array(temporary.nativeFileSystemPath.utf16) + [0]
-            let dstWide: [WCHAR] = Array(url.nativeFileSystemPath.utf16) + [0]
-            let moved = srcWide.withUnsafeBufferPointer { sPtr in
-                dstWide.withUnsafeBufferPointer { dPtr in
-                    MoveFileExW(
-                        sPtr.baseAddress,
-                        dPtr.baseAddress,
-                        DWORD(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-                    )
-                }
-            }
-            guard moved else {
-                throw KeyValueStorageError.securityFailure(
-                    "MoveFileExW failed while replacing credential file (Win32 error \(GetLastError()))"
-                )
-            }
+            try SecretFileSecurity.moveFileReplacingWithRetry(from: temporary, to: url)
         } catch {
             SecretFileSecurity.zeroAndRemoveFile(at: temporary)
             throw error
