@@ -205,6 +205,7 @@ type Res<T> = Result<T, String>;
 struct CachedRpsAnalysis {
     meta: RpsMeta,
     elision: Option<ElisionPsoInfo>,
+    reads_unbound: bool,
 }
 
 type RpsCacheKey = (metal2vulkan::cache::PipelineKey, Arc<str>, bool);
@@ -217,19 +218,20 @@ fn rps_analysis_cache() -> &'static Mutex<HashMap<RpsCacheKey, CachedRpsAnalysis
 
 const CPS_WRITE_MASK_CACHE_CAP: usize = 4096;
 
-fn cps_write_mask_cache() -> &'static Mutex<HashMap<metal2vulkan::cache::PipelineKey, PipeBufWriteMask>> {
-    static CACHE: OnceLock<Mutex<HashMap<metal2vulkan::cache::PipelineKey, PipeBufWriteMask>>> = OnceLock::new();
+fn cps_write_mask_cache() -> &'static Mutex<HashMap<metal2vulkan::cache::PipelineKey, (PipeBufWriteMask, bool)>> {
+    static CACHE: OnceLock<Mutex<HashMap<metal2vulkan::cache::PipelineKey, (PipeBufWriteMask, bool)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cps_write_mask_cache_get_or_insert<K, F>(
-    cache_mutex: &Mutex<HashMap<K, PipeBufWriteMask>>,
+fn cps_write_mask_cache_get_or_insert<K, V, F>(
+    cache_mutex: &Mutex<HashMap<K, V>>,
     key: K,
     compute: F,
-) -> PipeBufWriteMask
+) -> V
 where
     K: Eq + std::hash::Hash,
-    F: FnOnce() -> PipeBufWriteMask,
+    V: Copy,
+    F: FnOnce() -> V,
 {
     // Drop the guard before computing so `compute()` runs unlocked and never self-deadlocks
     // when re-locking to insert (Rust `if let` holds scrutinee temporaries across `else`).
@@ -1826,17 +1828,511 @@ impl BufferSyncTracker {
     }
 }
 
+/// Wave S / E13: precompiled `DKSV` SPIR-V function with optional `VkSpecializationInfo` data.
+#[derive(Clone)]
+struct DksvFuncObj {
+    module: crate::spirv_cache::DksvModule,
+    spec_entries: Vec<ash::vk::SpecializationMapEntry>,
+    spec_data: Vec<u8>,
+}
+
+/// Wave S / E13: real compiled Vulkan compute pipeline built directly from a `DKSV` SPIR-V module.
+struct DksvComputePipeline {
+    device: Device,
+    shader_module: ash::vk::ShaderModule,
+    desc_set_layout: ash::vk::DescriptorSetLayout,
+    pipeline_layout: ash::vk::PipelineLayout,
+    pipeline: ash::vk::Pipeline,
+    reflection: crate::spirv_cache::SpirvReflection,
+}
+
+impl Drop for DksvComputePipeline {
+    fn drop(&mut self) {
+        let dev = self.device.raw().device;
+        // SAFETY: `self.device` clone keeps `VkDevice` alive until after every destroy call.
+        unsafe {
+            if self.pipeline != ash::vk::Pipeline::null() {
+                dev.destroy_pipeline(self.pipeline, None);
+            }
+            if self.pipeline_layout != ash::vk::PipelineLayout::null() {
+                dev.destroy_pipeline_layout(self.pipeline_layout, None);
+            }
+            if self.desc_set_layout != ash::vk::DescriptorSetLayout::null() {
+                dev.destroy_descriptor_set_layout(self.desc_set_layout, None);
+            }
+            if self.shader_module != ash::vk::ShaderModule::null() {
+                dev.destroy_shader_module(self.shader_module, None);
+            }
+        }
+    }
+}
+
+/// Wave S / E13: real compiled Vulkan 1.3 dynamic-rendering graphics pipeline built from `DKSV` SPIR-V.
+struct DksvRenderPipeline {
+    device: Device,
+    vert_module: ash::vk::ShaderModule,
+    frag_module: ash::vk::ShaderModule,
+    desc_set_layout: ash::vk::DescriptorSetLayout,
+    pipeline_layout: ash::vk::PipelineLayout,
+    pipeline: ash::vk::Pipeline,
+    reflection: crate::spirv_cache::SpirvReflection,
+    color_format: ash::vk::Format,
+}
+
+impl Drop for DksvRenderPipeline {
+    fn drop(&mut self) {
+        let dev = self.device.raw().device;
+        // SAFETY: `self.device` clone keeps `VkDevice` alive until after every destroy call.
+        unsafe {
+            if self.pipeline != ash::vk::Pipeline::null() {
+                dev.destroy_pipeline(self.pipeline, None);
+            }
+            if self.pipeline_layout != ash::vk::PipelineLayout::null() {
+                dev.destroy_pipeline_layout(self.pipeline_layout, None);
+            }
+            if self.desc_set_layout != ash::vk::DescriptorSetLayout::null() {
+                dev.destroy_descriptor_set_layout(self.desc_set_layout, None);
+            }
+            if self.frag_module != ash::vk::ShaderModule::null() {
+                dev.destroy_shader_module(self.frag_module, None);
+            }
+            if self.vert_module != ash::vk::ShaderModule::null() {
+                dev.destroy_shader_module(self.vert_module, None);
+            }
+        }
+    }
+}
+
+struct DksvStagedColor {
+    target_tex_id: u64,
+    width: u32,
+    height: u32,
+    bpr: u64,
+    buf: Buffer,
+}
+
+#[derive(Default)]
+struct DksvPassBindings {
+    compute_pso: Option<Arc<DksvComputePipeline>>,
+    render_rps: Option<Arc<DksvRenderPipeline>>,
+    cs_buffers: IdMap<(u64, u64)>,
+    cs_bytes: IdMap<Vec<u8>>,
+    re_buffers: IdMap<(u64, u64)>,
+    re_bytes: IdMap<Vec<u8>>,
+    re_push: Vec<u8>,
+    re_staged_color: Option<DksvStagedColor>,
+}
+
+impl DksvPassBindings {
+    fn clear_compute(&mut self) {
+        self.compute_pso = None;
+        self.cs_buffers.clear();
+        self.cs_bytes.clear();
+    }
+
+    fn clear_render(&mut self) {
+        self.render_rps = None;
+        self.re_buffers.clear();
+        self.re_bytes.clear();
+        self.re_push.clear();
+        self.re_staged_color = None;
+    }
+
+    fn take_staged_color(&mut self) -> Option<DksvStagedColor> {
+        self.re_staged_color.take()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DksvDrawKind {
+    Direct {
+        start: u32,
+        count: u32,
+        inst: u32,
+        base_inst: u32,
+    },
+    Indexed {
+        ib: u64,
+        off: u64,
+        index_type: IndexType,
+        count: u32,
+        inst: u32,
+        base_vertex: i32,
+        base_inst: u32,
+    },
+}
+
+fn validate_dksv_supported_bindings(
+    stage_label: &str,
+    entry_name: &str,
+    reflection: &crate::spirv_cache::SpirvReflection,
+) -> Res<()> {
+    use ash::vk;
+    for b in &reflection.bindings {
+        if b.set != 0 {
+            return Err(format!(
+                "DKSV {stage_label} '{entry_name}' declares unsupported descriptor set {} (only set 0 is supported)",
+                b.set
+            ));
+        }
+        if !matches!(
+            b.descriptor_type,
+            vk::DescriptorType::STORAGE_BUFFER | vk::DescriptorType::UNIFORM_BUFFER
+        ) {
+            return Err(format!(
+                "DKSV {stage_label} '{entry_name}' declares unsupported descriptor type {} at set 0 binding {} (only STORAGE_BUFFER/UNIFORM_BUFFER supported)",
+                b.descriptor_type.as_raw(),
+                b.binding
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn find_vk_memory_type(
+    instance: &ash::Instance,
+    physical: ash::vk::PhysicalDevice,
+    type_bits: u32,
+    required: ash::vk::MemoryPropertyFlags,
+) -> Option<u32> {
+    // SAFETY: `physical` belongs to `instance`.
+    let props = unsafe { instance.get_physical_device_memory_properties(physical) };
+    for i in 0..props.memory_type_count {
+        let bit = 1u32 << i;
+        if (type_bits & bit) != 0 && props.memory_types[i as usize].property_flags.contains(required) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+fn metal_pixel_format_to_vk(raw_pf: u32) -> ash::vk::Format {
+    match raw_pf {
+        70 => ash::vk::Format::R8G8B8A8_UNORM,
+        71 => ash::vk::Format::R8G8B8A8_SRGB,
+        80 => ash::vk::Format::B8G8R8A8_UNORM,
+        81 => ash::vk::Format::B8G8R8A8_SRGB,
+        90 => ash::vk::Format::A2B10G10R10_UNORM_PACK32,
+        115 => ash::vk::Format::R16G16B16A16_SFLOAT,
+        _ => ash::vk::Format::B8G8R8A8_UNORM,
+    }
+}
+
+fn build_dksv_compute_pipeline(
+    device: &Device,
+    func: &DksvFuncObj,
+) -> Res<Arc<DksvComputePipeline>> {
+    use ash::vk;
+    let raw = device.raw();
+    let entry_c = std::ffi::CString::new(func.module.entry_name.as_str())
+        .map_err(|_| format!("DKSV entry '{}' contains NUL byte", func.module.entry_name))?;
+    let sm_info = vk::ShaderModuleCreateInfo::default().code(&func.module.spirv_words);
+    // SAFETY: `func.module.spirv_words` is validated SPIR-V and `raw.device` is live.
+    let shader_module = unsafe { raw.device.create_shader_module(&sm_info, None) }
+        .map_err(|e| format!("DKSV vkCreateShaderModule({}): {e:?}", func.module.entry_name))?;
+
+    let reflection = crate::spirv_cache::reflect_spirv_bindings(&func.module.spirv_words);
+    if let Err(why) = validate_dksv_supported_bindings("compute", &func.module.entry_name, &reflection) {
+        unsafe { raw.device.destroy_shader_module(shader_module, None) };
+        return Err(why);
+    }
+    let set0_bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = reflection
+        .bindings
+        .iter()
+        .map(|b| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(b.binding)
+                .descriptor_type(b.descriptor_type)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)
+        })
+        .collect();
+    let dsl_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&set0_bindings);
+    let desc_set_layout = match unsafe { raw.device.create_descriptor_set_layout(&dsl_info, None) } {
+        Ok(l) => l,
+        Err(e) => {
+            unsafe { raw.device.destroy_shader_module(shader_module, None) };
+            return Err(format!("DKSV vkCreateDescriptorSetLayout: {e:?}"));
+        }
+    };
+
+    let set_layouts = [desc_set_layout];
+    let push_ranges = [vk::PushConstantRange::default()
+        .stage_flags(vk::ShaderStageFlags::COMPUTE)
+        .offset(0)
+        .size(128)];
+    let mut pl_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts);
+    if reflection.has_push_constants {
+        pl_info = pl_info.push_constant_ranges(&push_ranges);
+    }
+    let pipeline_layout = match unsafe { raw.device.create_pipeline_layout(&pl_info, None) } {
+        Ok(pl) => pl,
+        Err(e) => {
+            unsafe {
+                raw.device.destroy_descriptor_set_layout(desc_set_layout, None);
+                raw.device.destroy_shader_module(shader_module, None);
+            }
+            return Err(format!("DKSV vkCreatePipelineLayout: {e:?}"));
+        }
+    };
+
+    let spec_info = vk::SpecializationInfo::default()
+        .map_entries(&func.spec_entries)
+        .data(&func.spec_data);
+    let mut stage = vk::PipelineShaderStageCreateInfo::default()
+        .stage(vk::ShaderStageFlags::COMPUTE)
+        .module(shader_module)
+        .name(&entry_c);
+    if !func.spec_entries.is_empty() {
+        stage = stage.specialization_info(&spec_info);
+    }
+    let ci = vk::ComputePipelineCreateInfo::default()
+        .stage(stage)
+        .layout(pipeline_layout);
+    let cache_guard = crate::foz_cache::active_vk_pipeline_cache();
+    let cache = cache_guard.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw());
+    let pipeline = match unsafe { raw.device.create_compute_pipelines(cache, &[ci], None) } {
+        Ok(mut pipes) => pipes.pop().unwrap_or(vk::Pipeline::null()),
+        Err((pipes, e)) => {
+            unsafe {
+                for p in pipes {
+                    if p != vk::Pipeline::null() {
+                        raw.device.destroy_pipeline(p, None);
+                    }
+                }
+                raw.device.destroy_pipeline_layout(pipeline_layout, None);
+                raw.device.destroy_descriptor_set_layout(desc_set_layout, None);
+                raw.device.destroy_shader_module(shader_module, None);
+            }
+            return Err(format!(
+                "DKSV vkCreateComputePipelines({}): {e:?}",
+                func.module.entry_name
+            ));
+        }
+    };
+    crate::foz_cache::note_vk_pipeline_compiled();
+    Ok(Arc::new(DksvComputePipeline {
+        device: device.clone(),
+        shader_module,
+        desc_set_layout,
+        pipeline_layout,
+        pipeline,
+        reflection,
+    }))
+}
+
+fn build_dksv_render_pipeline(
+    device: &Device,
+    vert: &DksvFuncObj,
+    frag: Option<&DksvFuncObj>,
+    color_format: ash::vk::Format,
+) -> Res<Arc<DksvRenderPipeline>> {
+    use ash::vk;
+    let raw = device.raw();
+    let v_entry = std::ffi::CString::new(vert.module.entry_name.as_str())
+        .map_err(|_| format!("DKSV vertex entry '{}' contains NUL", vert.module.entry_name))?;
+    let v_info = vk::ShaderModuleCreateInfo::default().code(&vert.module.spirv_words);
+    let vert_module = unsafe { raw.device.create_shader_module(&v_info, None) }
+        .map_err(|e| format!("DKSV vert vkCreateShaderModule: {e:?}"))?;
+
+    let (frag_module, f_entry) = if let Some(fm) = frag {
+        let fe = std::ffi::CString::new(fm.module.entry_name.as_str())
+            .map_err(|_| format!("DKSV fragment entry '{}' contains NUL", fm.module.entry_name))?;
+        let f_info = vk::ShaderModuleCreateInfo::default().code(&fm.module.spirv_words);
+        match unsafe { raw.device.create_shader_module(&f_info, None) } {
+            Ok(m) => (m, Some(fe)),
+            Err(e) => {
+                unsafe { raw.device.destroy_shader_module(vert_module, None) };
+                return Err(format!("DKSV frag vkCreateShaderModule: {e:?}"));
+            }
+        }
+    } else {
+        (vk::ShaderModule::null(), None)
+    };
+
+    let mut reflection = crate::spirv_cache::reflect_spirv_bindings(&vert.module.spirv_words);
+    if let Some(fm) = frag {
+        let fr = crate::spirv_cache::reflect_spirv_bindings(&fm.module.spirv_words);
+        reflection.has_push_constants |= fr.has_push_constants;
+        reflection.bindings.extend(fr.bindings);
+    }
+    // Validate BEFORE dedup_by_key so an unsupported fragment descriptor sharing `(set, binding)`
+    // with a vertex buffer cannot be silently deduplicated away.
+    if let Err(why) = validate_dksv_supported_bindings("render", &vert.module.entry_name, &reflection) {
+        unsafe {
+            if frag_module != vk::ShaderModule::null() {
+                raw.device.destroy_shader_module(frag_module, None);
+            }
+            raw.device.destroy_shader_module(vert_module, None);
+        }
+        return Err(why);
+    }
+    reflection.bindings.sort_by_key(|b| (b.set, b.binding));
+    reflection.bindings.dedup_by_key(|b| (b.set, b.binding));
+
+    let set0_bindings: Vec<vk::DescriptorSetLayoutBinding<'_>> = reflection
+        .bindings
+        .iter()
+        .map(|b| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(b.binding)
+                .descriptor_type(b.descriptor_type)
+                .descriptor_count(1)
+                .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+        })
+        .collect();
+    let dsl_info = vk::DescriptorSetLayoutCreateInfo::default().bindings(&set0_bindings);
+    let desc_set_layout = match unsafe { raw.device.create_descriptor_set_layout(&dsl_info, None) } {
+        Ok(l) => l,
+        Err(e) => {
+            unsafe {
+                if frag_module != vk::ShaderModule::null() {
+                    raw.device.destroy_shader_module(frag_module, None);
+                }
+                raw.device.destroy_shader_module(vert_module, None);
+            }
+            return Err(format!("DKSV rps vkCreateDescriptorSetLayout: {e:?}"));
+        }
+    };
+
+    let set_layouts = [desc_set_layout];
+    let push_ranges = [vk::PushConstantRange::default()
+        .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
+        .offset(0)
+        .size(128)];
+    let mut pl_info = vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts);
+    if reflection.has_push_constants {
+        pl_info = pl_info.push_constant_ranges(&push_ranges);
+    }
+    let pipeline_layout = match unsafe { raw.device.create_pipeline_layout(&pl_info, None) } {
+        Ok(pl) => pl,
+        Err(e) => {
+            unsafe {
+                raw.device.destroy_descriptor_set_layout(desc_set_layout, None);
+                if frag_module != vk::ShaderModule::null() {
+                    raw.device.destroy_shader_module(frag_module, None);
+                }
+                raw.device.destroy_shader_module(vert_module, None);
+            }
+            return Err(format!("DKSV rps vkCreatePipelineLayout: {e:?}"));
+        }
+    };
+
+    let v_spec = vk::SpecializationInfo::default()
+        .map_entries(&vert.spec_entries)
+        .data(&vert.spec_data);
+    let mut stages = Vec::with_capacity(2);
+    let mut v_stage = vk::PipelineShaderStageCreateInfo::default()
+        .stage(vk::ShaderStageFlags::VERTEX)
+        .module(vert_module)
+        .name(&v_entry);
+    if !vert.spec_entries.is_empty() {
+        v_stage = v_stage.specialization_info(&v_spec);
+    }
+    stages.push(v_stage);
+
+    let f_spec = frag.map(|fm| {
+        vk::SpecializationInfo::default()
+            .map_entries(&fm.spec_entries)
+            .data(&fm.spec_data)
+    });
+    if let (Some(fm), Some(fe), Some(fs)) = (frag, f_entry.as_ref(), f_spec.as_ref()) {
+        let mut f_stage = vk::PipelineShaderStageCreateInfo::default()
+            .stage(vk::ShaderStageFlags::FRAGMENT)
+            .module(frag_module)
+            .name(fe);
+        if !fm.spec_entries.is_empty() {
+            f_stage = f_stage.specialization_info(fs);
+        }
+        stages.push(f_stage);
+    }
+
+    let vi = vk::PipelineVertexInputStateCreateInfo::default();
+    let ia = vk::PipelineInputAssemblyStateCreateInfo::default()
+        .topology(vk::PrimitiveTopology::TRIANGLE_LIST);
+    let vp = vk::PipelineViewportStateCreateInfo::default()
+        .viewport_count(1)
+        .scissor_count(1);
+    let rast = vk::PipelineRasterizationStateCreateInfo::default()
+        .polygon_mode(vk::PolygonMode::FILL)
+        .cull_mode(vk::CullModeFlags::NONE)
+        .front_face(vk::FrontFace::COUNTER_CLOCKWISE)
+        .line_width(1.0);
+    let ms = vk::PipelineMultisampleStateCreateInfo::default()
+        .rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let blend_att = [vk::PipelineColorBlendAttachmentState::default()
+        .color_write_mask(vk::ColorComponentFlags::RGBA)];
+    let cb_state = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blend_att);
+    let dyn_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
+    let ds = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dyn_states);
+    let color_formats = [color_format];
+    let mut rendering = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&color_formats);
+    let gpci = vk::GraphicsPipelineCreateInfo::default()
+        .stages(&stages)
+        .vertex_input_state(&vi)
+        .input_assembly_state(&ia)
+        .viewport_state(&vp)
+        .rasterization_state(&rast)
+        .multisample_state(&ms)
+        .color_blend_state(&cb_state)
+        .dynamic_state(&ds)
+        .layout(pipeline_layout)
+        .push_next(&mut rendering);
+
+    let cache_guard = crate::foz_cache::active_vk_pipeline_cache();
+    let cache = cache_guard.as_ref().map_or(vk::PipelineCache::null(), |c| c.raw());
+    let pipeline = match unsafe { raw.device.create_graphics_pipelines(cache, &[gpci], None) } {
+        Ok(mut pipes) => pipes.pop().unwrap_or(vk::Pipeline::null()),
+        Err((pipes, e)) => {
+            unsafe {
+                for p in pipes {
+                    if p != vk::Pipeline::null() {
+                        raw.device.destroy_pipeline(p, None);
+                    }
+                }
+                raw.device.destroy_pipeline_layout(pipeline_layout, None);
+                raw.device.destroy_descriptor_set_layout(desc_set_layout, None);
+                if frag_module != vk::ShaderModule::null() {
+                    raw.device.destroy_shader_module(frag_module, None);
+                }
+                raw.device.destroy_shader_module(vert_module, None);
+            }
+            return Err(format!("DKSV vkCreateGraphicsPipelines: {e:?}"));
+        }
+    };
+    crate::foz_cache::note_vk_pipeline_compiled();
+    Ok(Arc::new(DksvRenderPipeline {
+        device: device.clone(),
+        vert_module,
+        frag_module,
+        desc_set_layout,
+        pipeline_layout,
+        pipeline,
+        reflection,
+        color_format,
+    }))
+}
+
 enum Obj {
     Buf(Buffer),
     Tex(Texture),
     Queue(CommandQueue),
     Event(SharedEvent),
-    Lib(Library),
+    Lib(Library, [u8; 32]),
+    /// Wave S / E13: precompiled `DKSV` SPIR-V library loaded directly without AIR translation.
+    DksvLib(Arc<crate::spirv_cache::DksvLibrary>),
     /// a library function with the constant values it was made with
     Func(FunctionDescriptor),
+    /// Wave S / E13: precompiled `DKSV` SPIR-V entry point with optional specialization constants.
+    DksvFunc(DksvFuncObj),
     Pso(ComputePipelineState),
+    /// Wave S / E13: real executable Vulkan compute pipeline compiled directly from `DKSV` SPIR-V.
+    DksvPso(Arc<DksvComputePipeline>),
     Sampler(SamplerState),
     Rps(RenderPipelineState),
+    /// Wave S / E13: real executable Vulkan 1.3 dynamic-rendering pipeline compiled from `DKSV` SPIR-V.
+    DksvRps(Arc<DksvRenderPipeline>),
     /// A render pipeline whose functions did not translate. The app gets a pipeline object anyway: draws with it are
     /// skipped. Refusing it (a nil pipeline) let the app draw with nil, and Apple's MTLSimImplementation in metalhostd
     /// aborts the whole host for that ("Attempting to draw with nil pipeline state"): every app lost its GPU connection
@@ -6365,7 +6861,6 @@ fn obj_del_ids<'a, 'b>(r: &'a mut Rd<'b>) -> ObjDelIds<'a, 'b> {
 
 pub type Sink = Arc<dyn Fn(u32, u64, &[u8]) + Send + Sync>;
 
-#[cfg(feature = "surface-diag")]
 #[derive(Default)]
 struct SurfaceDiag {
     tex_new_buf_calls: u64,
@@ -6414,7 +6909,6 @@ struct SurfaceDiag {
     proxy_offset_nonzero: u64,
 }
 
-#[cfg(feature = "surface-diag")]
 #[derive(Default)]
 struct ProxyBlits {
     count: u64,
@@ -6422,7 +6916,6 @@ struct ProxyBlits {
     unknown_bytes: u64,
 }
 
-#[cfg(feature = "surface-diag")]
 impl ProxyBlits {
     fn record(&mut self, texture: &Texture) {
         self.count += 1;
@@ -6439,7 +6932,6 @@ impl ProxyBlits {
     }
 }
 
-#[cfg(feature = "surface-diag")]
 impl SurfaceDiag {
     fn report(&self, conn: usize, final_report: bool) {
         eprintln!(
@@ -6581,10 +7073,90 @@ impl Drop for InFlightGuard {
     }
 }
 
+/// Unified Wave S / M3.2 + `TexShared` command-buffer retirement tracker.
+///
+/// Tracks exact in-flight monotonic CB sequence numbers across all queues on a connection and
+/// advances `safe_retired_seq` inside the existing GPU completion callback (zero duplicate fence
+/// polling, out-of-order multi-queue safe). Both deferred `TexShared` pooling and M3.2 CPU
+/// broker strip safety query `safe_retired_seq` with a single lock-free `Acquire` load.
+struct CbRetirementState {
+    next_seq: std::sync::atomic::AtomicU64,
+    safe_retired_seq: std::sync::atomic::AtomicU64,
+    in_flight_seqs: Mutex<BTreeSet<u64>>,
+}
+
+impl CbRetirementState {
+    fn new() -> Self {
+        Self {
+            next_seq: std::sync::atomic::AtomicU64::new(0),
+            safe_retired_seq: std::sync::atomic::AtomicU64::new(0),
+            in_flight_seqs: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    fn begin_cb(&self) -> u64 {
+        let mut active = self
+            .in_flight_seqs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let seq = self
+            .next_seq
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
+        active.insert(seq);
+        seq
+    }
+
+    fn finish_cb(&self, seq: u64) {
+        let mut active = self
+            .in_flight_seqs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.remove(&seq);
+        let safe = match active.iter().next().copied() {
+            Some(min_active) => min_active.saturating_sub(1),
+            None => self.next_seq.load(std::sync::atomic::Ordering::Acquire),
+        };
+        self.safe_retired_seq
+            .fetch_max(safe, std::sync::atomic::Ordering::Release);
+    }
+
+    #[inline]
+    fn safe_retired_seq(&self) -> u64 {
+        self.safe_retired_seq
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[inline]
+    fn is_seq_retired(&self, seq: u64) -> bool {
+        seq == 0 || seq <= self.safe_retired_seq()
+    }
+}
+
+struct CbRetirementGuard {
+    state: Arc<CbRetirementState>,
+    seq: u64,
+}
+
+impl Drop for CbRetirementGuard {
+    fn drop(&mut self) {
+        self.state.finish_cb(self.seq);
+    }
+}
+
+struct PendingTexRetirement {
+    retire_after_seq: u64,
+    key: TexPoolKey,
+    // Drop `tex` before `index` so the set-1 descriptor slot stays valid until VkImageView dies.
+    tex: Texture,
+    index: Option<Arc<HeldIndex>>,
+    bytes: u64,
+}
+
 pub struct State {
     device: Device,
-    #[cfg(feature = "surface-diag")]
-    surface_diag: Option<SurfaceDiag>,
+    diag_mode: crate::diag::MtlvkDiagMode,
+    surface_diag: Option<Box<SurfaceDiag>>,
     objs: IdMap<Obj>,
     /// The current encoder's pipeline is an Obj::RpsFailed / PsoFailed: its draws / dispatches are skipped
     skip_draws: Cell<bool>,
@@ -6595,6 +7167,9 @@ pub struct State {
     push_readback: bool,
     /// True when the peer negotiated `CAP_SHADER_WRITE_MASKS` in `HELLO`.
     shader_write_masks: bool,
+    /// True when the peer negotiated `CAP_TOUCH` in `HELLO`; peers without it conservatively
+    /// advance `last_unbound_cb_seq` on every GPU CB so bindless/unlisted textures never recycle early.
+    client_has_touch: bool,
     /// x86Sim: selective mirror synchronization metadata (tex_backing + addr_exposed) and reusable per-CB sets.
     sync: BufferSyncTracker,
     cb_access: CbBufferAccess,
@@ -6732,6 +7307,17 @@ pub struct State {
     tex_pool_seq: u64,
     tex_pool_hits: u64,
     tex_pool_parks: u64,
+    cb_retirement: Arc<CbRetirementState>,
+    tex_last_cb_seq: IdMap<u64>,
+    /// Highest CB sequence that may access unlisted/bindless/unbound resources (`cb_gpu_touched_all`,
+    /// `!client_has_touch`, or any pipeline with `reads_unbound_resources || writes_unbound_resources`).
+    last_unbound_cb_seq: u64,
+    /// Pipeline IDs whose interface may read or write unbound resources (bindless/argument buffers).
+    pipe_reads_unbound: IdSet,
+    pending_tex_retirements: VecDeque<PendingTexRetirement>,
+    pending_tex_retirement_bytes: u64,
+    /// Active direct-SPIR-V `DKSV` pass bindings for real Vulkan execution without `skip_draws`.
+    dksv_pass: RefCell<DksvPassBindings>,
     tex_view_parent: IdMap<u64>,
     tex_child_views: IdMap<u32>,
 }
@@ -6739,6 +7325,7 @@ pub struct State {
 const MAX_TEX_POOL_SINGLE_BYTES: u64 = 16 << 20;
 const MAX_TEX_POOL_TOTAL_BYTES: u64 = 192 << 20;
 const MAX_TEX_POOL_ENTRIES: usize = 384;
+const MAX_PENDING_TEX_RETIREMENT_BYTES: u64 = 128 << 20;
 
 const MAX_PASS_SHADOW_SLOTS: usize = 2;
 const MAX_SEEN_SHADOW_KEYS: usize = 4;
@@ -7111,10 +7698,13 @@ impl Drop for State {
         }
         force_signal_deleted_events(&mut self.deleted_events);
         notify_wait_timeout_monitor();
-        #[cfg(feature = "surface-diag")]
         if let Some(diag) = &self.surface_diag {
             diag.report(self.conn, true);
         }
+        self.dksv_pass.borrow_mut().clear_compute();
+        self.dksv_pass.borrow_mut().clear_render();
+        self.pending_tex_retirements.clear();
+        self.pending_tex_retirement_bytes = 0;
         self.objs.clear();
         for (_, key) in self.sampler_keys.drain() {
             give_sampler(&key);
@@ -7141,11 +7731,11 @@ impl State {
                 Obj::Tex(_) => 1,
                 Obj::Queue(_) => 2,
                 Obj::Event(_) => 3,
-                Obj::Lib(_) => 4,
-                Obj::Func(_) => 5,
-                Obj::Pso(_) | Obj::PsoFailed => 6,
+                Obj::Lib(_, _) | Obj::DksvLib(_) => 4,
+                Obj::Func(_) | Obj::DksvFunc(_) => 5,
+                Obj::Pso(_) | Obj::DksvPso(_) | Obj::PsoFailed => 6,
                 Obj::Sampler(_) => 7,
-                Obj::Rps(_) | Obj::RpsFailed => 8,
+                Obj::Rps(_) | Obj::DksvRps(_) | Obj::RpsFailed => 8,
                 Obj::Dss(_) => 9,
             };
             n[k] += 1;
@@ -7256,7 +7846,6 @@ impl State {
         }
         let m = self.device.counters().metrics();
         eprintln!("mtlvk metrics: {m:?}");
-        #[cfg(feature = "surface-diag")]
         if let Some(diag) = &self.surface_diag {
             diag.report(self.conn, false);
             eprintln!(
@@ -7385,7 +7974,7 @@ impl State {
         }
         Ok(State {
             device,
-            #[cfg(feature = "surface-diag")]
+            diag_mode: crate::diag::MtlvkDiagMode::None,
             surface_diag: None,
             objs: IdMap::default(),
             skip_draws: Cell::new(false),
@@ -7393,6 +7982,7 @@ impl State {
             copied_bufs: IdMap::default(),
             push_readback: false,
             shader_write_masks: false,
+            client_has_touch: false,
             sync: BufferSyncTracker::default(),
             cb_access: CbBufferAccess::default(),
             helper,
@@ -7476,9 +8066,55 @@ impl State {
             tex_pool_seq: 0,
             tex_pool_hits: 0,
             tex_pool_parks: 0,
+            cb_retirement: Arc::new(CbRetirementState::new()),
+            tex_last_cb_seq: IdMap::default(),
+            last_unbound_cb_seq: 0,
+            pipe_reads_unbound: IdSet::default(),
+            pending_tex_retirements: VecDeque::new(),
+            pending_tex_retirement_bytes: 0,
+            dksv_pass: RefCell::new(DksvPassBindings::default()),
             tex_view_parent: IdMap::default(),
             tex_child_views: IdMap::default(),
         })
+    }
+
+    #[inline]
+    fn is_tex_gpu_idle(&self, tex_id: u64) -> bool {
+        let last_seq = self
+            .tex_last_cb_seq
+            .get(&tex_id)
+            .copied()
+            .unwrap_or(0)
+            .max(self.last_unbound_cb_seq);
+        self.cb_retirement.is_seq_retired(last_seq)
+    }
+
+    /// Unified M3.2 broker strip retirement check: verifies neither `src_root` nor `dst_root`
+    /// is referenced by any in-flight GPU CB (explicit or unbound/bindless) on this connection.
+    #[inline]
+    fn is_surface_pair_idle_for_cpu_broker(&self, src_root: u64, dst_root: u64) -> bool {
+        self.is_tex_gpu_idle(src_root) && self.is_tex_gpu_idle(dst_root)
+    }
+
+    /// Promotes deferred `TexShared` retirements whose last GPU CB has completed into `tex_pool`
+    /// using a single lock-free `Acquire` load (zero duplicate Vulkan fence polling).
+    fn reap_retired_textures(&mut self) {
+        if self.pending_tex_retirements.is_empty() {
+            return;
+        }
+        let safe = self.cb_retirement.safe_retired_seq();
+        let mut remaining = VecDeque::with_capacity(self.pending_tex_retirements.len());
+        let mut remaining_bytes = 0u64;
+        while let Some(entry) = self.pending_tex_retirements.pop_front() {
+            if entry.retire_after_seq <= safe {
+                self.tex_pool_park(entry.key, entry.tex, entry.index, entry.bytes);
+            } else {
+                remaining_bytes = remaining_bytes.saturating_add(entry.bytes);
+                remaining.push_back(entry);
+            }
+        }
+        self.pending_tex_retirements = remaining;
+        self.pending_tex_retirement_bytes = remaining_bytes;
     }
 
     /// Returns the lock-free cross-connection `TexAlphaState` for mip 0 / slice 0 of texture `id`.
@@ -7563,6 +8199,7 @@ impl State {
                     .clear();
             }
             self.pending_gpu_written_bufs.clear();
+            self.reap_retired_textures();
             return;
         }
         let cbs: Vec<CommandBuffer> = self
@@ -7588,6 +8225,7 @@ impl State {
                 .clear();
         }
         self.pending_gpu_written_bufs.clear();
+        self.reap_retired_textures();
     }
 
     /// Invalidates `alpha_state` on any writable texture bound in `active_pass` when the active
@@ -8023,8 +8661,15 @@ impl State {
     }
     fn lib(&self, id: u64) -> Res<&Library> {
         match self.objs.get(&id) {
-            Some(Obj::Lib(l)) => Ok(l),
+            Some(Obj::Lib(l, _)) => Ok(l),
             _ => Err(format!("no library {id:#x}")),
+        }
+    }
+
+    fn lib_sha256(&self, id: u64) -> Option<[u8; 32]> {
+        match self.objs.get(&id) {
+            Some(Obj::Lib(_, hash)) => Some(*hash),
+            _ => None,
         }
     }
     fn func(&self, id: u64) -> Res<&FunctionDescriptor> {
@@ -8074,6 +8719,7 @@ impl State {
                 let (_ver, _pid, client_caps) = (r.u32(), r.u32(), r.u32());
                 self.push_readback = (client_caps & CAP_PUSH_READBACK) != 0;
                 self.shader_write_masks = (client_caps & CAP_SHADER_WRITE_MASKS) != 0;
+                self.client_has_touch = (client_caps & CAP_TOUCH) != 0;
                 // Keep CAP_PUSH_READBACK peers in strict agreement from CB #1: legacy push-readback
                 // clients without CAP_SHADER_WRITE_MASKS stay conservative, while negotiated peers
                 // and non-push Linux mirror peers use exact per-slot shader write masks immediately.
@@ -8226,6 +8872,10 @@ impl State {
                     let mut held = self.idx.remove(&id);
                     let removed_proxy_key = self.proxy_keys.remove(&id);
                     let was_helper_written = self.helper_written_tex.contains(&id);
+                    self.reap_retired_textures();
+                    let last_tex_seq = self.tex_last_cb_seq.remove(&id).unwrap_or(0);
+                    let effective_seq = last_tex_seq.max(self.last_unbound_cb_seq);
+                    self.pipe_reads_unbound.remove(&id);
                     if let Some(k) = removed_proxy_key {
                         // Each proxy and any identity TEX_VIEW holds its own refcounted Arc<HeldIndex>
                         // in `self.idx`, so dropping `shared_vram[k]` once the last proxy disappears
@@ -8239,14 +8889,32 @@ impl State {
                         && !has_children
                         && !was_helper_written
                         && !was_backing_buf
-                        && self.in_flight_gpu_cbs.count() == 0
                     {
-                        // TexPrivate is already pooled safely by metal2vulkan-runtime's retirement-gated
-                        // device-wide TexturePool; only pool TexShared here when zero GPU CBs are in-flight
-                        // so recycled textures can never race with active draws (darwinkit#32).
+                        // Unified M3.2 / TexShared CB retirement: park immediately ONLY if BOTH
+                        // explicit per-texture AND bindless/unbound CB sequences have retired;
+                        // otherwise defer in `pending_tex_retirements` (capped by count & bytes)
+                        // keeping both `Texture` and its `Arc<HeldIndex>` alive until retirement.
                         if let (Some(Obj::Tex(tex)), Some((Kind::TexShared, bytes))) = (removed_obj, removed_kind) {
                             if let Some(key) = TexPoolKey::from_desc(tex.descriptor()) {
-                                self.tex_pool_park(key, tex, held.take(), bytes);
+                                if self.cb_retirement.is_seq_retired(effective_seq) {
+                                    self.tex_pool_park(key, tex, held.take(), bytes);
+                                } else if self.pending_tex_retirements.len() < MAX_TEX_POOL_ENTRIES / 2
+                                    && bytes <= MAX_TEX_POOL_SINGLE_BYTES
+                                    && self
+                                        .pending_tex_retirement_bytes
+                                        .saturating_add(bytes)
+                                        <= MAX_PENDING_TEX_RETIREMENT_BYTES
+                                {
+                                    self.pending_tex_retirement_bytes =
+                                        self.pending_tex_retirement_bytes.saturating_add(bytes);
+                                    self.pending_tex_retirements.push_back(PendingTexRetirement {
+                                        retire_after_seq: effective_seq,
+                                        key,
+                                        tex,
+                                        index: held.take(),
+                                        bytes,
+                                    });
+                                }
                             }
                         }
                     }
@@ -8278,13 +8946,11 @@ impl State {
                 None
             }
             TEX_GETBYTES => {
-                #[cfg(feature = "surface-diag")]
                 if let Some(diag) = &mut self.surface_diag {
                     diag.getbytes_calls += 1;
                 }
                 match self.tex_getbytes(&mut r) {
                     Ok(data) => {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.getbytes_bytes += data.len() as u64;
                         }
@@ -8435,6 +9101,7 @@ impl State {
                 Some(w.0)
             }
             SYNC => {
+                self.reap_retired_textures();
                 if let Err(e) = self.flush_helper() {
                     eprintln!("mtlvk: SYNC flush_helper: {e}");
                 }
@@ -8443,25 +9110,78 @@ impl State {
             LIB_NEW => {
                 let (id, len) = (r.u64(), r.u64());
                 let data = r.bytes(len as usize);
-                match Library::parse(data) {
-                    Ok(l) => {
-                        // Metal's functionNames omits a Core Image library's extern functions
-                        let funcs: Vec<(u32, String)> = l.functions().filter(|f| !matches!(f.stage, FunctionStage::Extern)).map(|f| (function_type(f.stage), f.name.to_string())).collect();
+                // Wave S / E13 Seam A: check for precompiled `DKSV` SPIR-V inside `MTLB` or standalone
+                // `DKSV` stream before invoking `metal2vulkan::library::Library::parse` AIR lowering.
+                match crate::spirv_cache::try_extract_dksv_library(data) {
+                    Ok(Some(dksv_lib)) => {
+                        let spv_cache = crate::spirv_cache::global_spirv_cache();
+                        let lib_hash = crate::spirv_cache::sha256(data);
+                        let empty_consts_hash = crate::spirv_cache::sha256(&[]);
+                        let funcs: Vec<(u32, String)> = dksv_lib
+                            .modules
+                            .iter()
+                            .map(|m| {
+                                let key = crate::spirv_cache::SpirvCacheKey::from_hashes(
+                                    lib_hash,
+                                    &m.entry_name,
+                                    m.stage as u8,
+                                    empty_consts_hash,
+                                );
+                                if spv_cache.get(&key).is_none() {
+                                    let _ = spv_cache.put_bytes(&key, &m.spirv_bytes);
+                                }
+                                spv_cache.note_dksv_direct_load();
+                                (m.stage.to_metal_function_type(), m.entry_name.clone())
+                            })
+                            .collect();
                         let names: Vec<&str> = funcs.iter().map(|f| f.1.as_str()).collect();
                         w.i32(0).u32(funcs.len() as u32);
                         for (ty, n) in &funcs {
                             w.u32(*ty).text(n);
                         }
+                        self.diag_mode.emit_verbose("mtlvk_dksv_lib_new", || {
+                            let st = spv_cache.stats();
+                            format!(
+                                "\"lib_id\":{},\"bytes\":{},\"functions\":{},\"spv_mem_hits\":{},\"spv_disk_hits\":{},\"dksv_loads\":{}",
+                                id,
+                                len,
+                                funcs.len(),
+                                st.mem_hits,
+                                st.disk_hits,
+                                st.dksv_direct_loads,
+                            )
+                        });
                         if self.log {
-                            eprintln!("mtlvk: library {id:#x}: {len} bytes, functions {names:?}");
+                            eprintln!("mtlvk: DKSV library {id:#x}: {len} bytes, direct SPIR-V functions {names:?}");
                         }
-                        self.objs.insert(id, Obj::Lib(l));
+                        self.objs.insert(id, Obj::DksvLib(Arc::new(dksv_lib)));
                         self.lib_bytes.insert(id, data.to_vec());
                     }
                     Err(e) => {
-                        eprintln!("mtlvk: LIB_NEW {id:#x} ({len} bytes): {e}");
-                        w.i32(-1).u32(0).text(&e.to_string());
+                        eprintln!("mtlvk: LIB_NEW {id:#x} DKSV ({len} bytes): {e}");
+                        w.i32(-1).u32(0).text(&e);
                     }
+                    Ok(None) => match Library::parse(data) {
+                        Ok(l) => {
+                            // Metal's functionNames omits a Core Image library's extern functions
+                            let funcs: Vec<(u32, String)> = l.functions().filter(|f| !matches!(f.stage, FunctionStage::Extern)).map(|f| (function_type(f.stage), f.name.to_string())).collect();
+                            let names: Vec<&str> = funcs.iter().map(|f| f.1.as_str()).collect();
+                            w.i32(0).u32(funcs.len() as u32);
+                            for (ty, n) in &funcs {
+                                w.u32(*ty).text(n);
+                            }
+                            if self.log {
+                                eprintln!("mtlvk: library {id:#x}: {len} bytes, functions {names:?}");
+                            }
+                            let lib_hash = crate::spirv_cache::sha256(data);
+                            self.objs.insert(id, Obj::Lib(l, lib_hash));
+                            self.lib_bytes.insert(id, data.to_vec());
+                        }
+                        Err(e) => {
+                            eprintln!("mtlvk: LIB_NEW {id:#x} ({len} bytes): {e}");
+                            w.i32(-1).u32(0).text(&e.to_string());
+                        }
+                    },
                 }
                 Some(w.0)
             }
@@ -8550,7 +9270,6 @@ impl State {
                 Some(w.0)
             }
             TEX_NEW_BUF => {
-                #[cfg(feature = "surface-diag")]
                 if let Some(diag) = &mut self.surface_diag {
                     diag.tex_new_buf_calls += 1;
                 }
@@ -8582,7 +9301,6 @@ impl State {
                 None
             }
             TEX_SURFACE_LAYOUT => {
-                #[cfg(feature = "surface-diag")]
                 if let Some(diag) = &mut self.surface_diag {
                     diag.broker_layout_queries += 1;
                 }
@@ -8596,14 +9314,12 @@ impl State {
                 };
                 match result {
                     Ok(layout) => {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_layout_hits += 1;
                         }
                         w.i32(0).u32(layout.pitch).u64(layout.logical).u64(layout.mapped);
                     }
                     Err(e) => {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             match e.kind {
                                 surface::LayoutMissKind::Decode => diag.broker_layout_miss_decode += 1,
@@ -8632,13 +9348,11 @@ impl State {
                 Some(w.0)
             }
             TEX_BIND_SURFACE => {
-                #[cfg(feature = "surface-diag")]
                 if let Some(diag) = &mut self.surface_diag {
                     diag.broker_bind_calls += 1;
                 }
                 match self.bind_surface(p, fd) {
                     Ok((rid, pitch)) => {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_bind_hits += 1;
                         }
@@ -8730,7 +9444,6 @@ impl State {
             if shared {
                 if let Some(plane) = surface::BrokerPlane::lookup(key) {
                     if off == 0 && plane.buffer.length() == length {
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_lookup_hits += 1;
                         }
@@ -8739,7 +9452,6 @@ impl State {
                         self.broker_planes.insert(id, plane);
                         return Ok(false);
                     }
-                    #[cfg(feature = "surface-diag")]
                     if off == 0 {
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_lookup_misses += 1;
@@ -8748,7 +9460,6 @@ impl State {
                     }
                     alias_plane = Some(plane);
                 } else if off == 0 {
-                    #[cfg(feature = "surface-diag")]
                     if let Some(diag) = &mut self.surface_diag {
                         diag.broker_lookup_misses += 1;
                         diag.broker_lookup_miss_not_found += 1;
@@ -8817,7 +9528,6 @@ impl State {
                 Ok((b, how)) => {
                     let is_udmabuf = how == "a udmabuf";
                     crate::bufstate::imported(is_udmabuf);
-                    #[cfg(feature = "surface-diag")]
                     if let Some(diag) = &mut self.surface_diag {
                         if is_udmabuf {
                             diag.udmabuf_imports += 1;
@@ -8859,7 +9569,6 @@ impl State {
             if let Some(plane) = alias_plane {
                 self.broker_plane_aliases.insert(id, plane);
             }
-            #[cfg(feature = "surface-diag")]
             if let Some(diag) = &mut self.surface_diag {
                 diag.mirror_buffers += 1;
             }
@@ -8889,6 +9598,9 @@ impl State {
         check_func_new_const_count(nconst, r.b.len().saturating_sub(r.at))?;
         let name = String::from_utf8_lossy(name_bytes).into_owned();
         let mut consts = FunctionConstantValues::defaults();
+        let mut dksv_spec_entries: Vec<ash::vk::SpecializationMapEntry> = Vec::new();
+        let mut dksv_spec_data: Vec<u8> = Vec::new();
+        let mut dksv_named_const: Option<String> = None;
         for _ in 0..nconst {
             let (index, ty, size, nl) = (r.u32(), r.u32(), r.u32(), r.u32());
             let cname_bytes = r.bytes(nl as usize);
@@ -8897,11 +9609,54 @@ impl State {
                 return Err("truncated FUNC_NEW".into());
             }
             let cname = String::from_utf8_lossy(cname_bytes).into_owned();
+            if index == u32::MAX {
+                if dksv_named_const.is_none() {
+                    dksv_named_const = Some(cname.clone());
+                }
+            } else {
+                let off = u32::try_from(dksv_spec_data.len())
+                    .map_err(|_| "DKSV specialization data overflow".to_string())?;
+                dksv_spec_entries.push(
+                    ash::vk::SpecializationMapEntry::default()
+                        .constant_id(index)
+                        .offset(off)
+                        .size(val_bytes.len()),
+                );
+                dksv_spec_data.extend_from_slice(val_bytes);
+            }
             let v = FunctionConstantValue::new(DataType::try_from(ty).map_err(err("constant type"))?, val_bytes.to_vec());
             consts = if index == u32::MAX { consts.with_name(cname, v) } else { consts.with_index(index, v) };
         }
         if r.short {
             return Err("truncated FUNC_NEW".into());
+        }
+        if let Some(Obj::DksvLib(dksv)) = self.objs.get(&lib).cloned() {
+            if let Some(bad_name) = dksv_named_const {
+                return Err(format!(
+                    "DKSV function '{name}' does not support named-only specialization constant '{bad_name}'; use constant_id index"
+                ));
+            }
+            let module = dksv
+                .function(&name)
+                .cloned()
+                .ok_or_else(|| format!("DKSV library {lib:#x} has no function '{name}'"))?;
+            let ty = module.stage.to_metal_function_type();
+            if self.log {
+                eprintln!(
+                    "mtlvk: DKSV function {id:#x}: {name} type {ty} ({} spec constants, direct SPIR-V)",
+                    dksv_spec_entries.len()
+                );
+            }
+            self.objs.insert(
+                id,
+                Obj::DksvFunc(DksvFuncObj {
+                    module,
+                    spec_entries: dksv_spec_entries,
+                    spec_data: dksv_spec_data,
+                }),
+            );
+            self.func_src.insert(id, (lib, name));
+            return Ok(ty);
         }
         let l = self.lib(lib)?;
         let func = l.function(&name).map_err(err("new_function"))?;
@@ -8920,7 +9675,17 @@ impl State {
         if let Some((_, name)) = self.func_src.get(&f) {
             self.pso_names.insert(id, Arc::from(name.as_str()));
         }
-        let f = self.func(f)?;
+        if let Some(Obj::DksvFunc(dksv_func)) = self.objs.get(&f).cloned() {
+            let pso = build_dksv_compute_pipeline(&self.device, &dksv_func)?;
+            let mask = PipeBufWriteMask::FAIL_CLOSED;
+            let max = if max_total == 0 { 1024 } else { max_total.min(1024) };
+            self.pipe_reads_unbound.insert(id);
+            self.sync.on_pipe_new(id, mask);
+            self.objs.insert(id, Obj::DksvPso(pso));
+            return Ok((32, max, 0, mask));
+        }
+        let f_id = f;
+        let f = self.func(f_id)?;
         let mut desc = ComputePipelineDescriptor::new(StageSource::Function(f.clone()));
         desc.max_total_threads_per_threadgroup = if max_total == 0 { None } else { Some(max_total) };
         desc.threadgroup_size_is_multiple_of_execution_width = multiple;
@@ -8933,12 +9698,39 @@ impl State {
         let t0 = std::time::Instant::now();
         let p = self.device.new_compute_pipeline_state(&desc, sampler_ids).map_err(err("new_compute_pipeline_state"))?;
         let cps_key = self.device.translator().compute_pipeline_key(&desc);
-        let mask = cps_write_mask_cache_get_or_insert(cps_write_mask_cache(), cps_key, || {
+        let spv_key = self.func_src.get(&f_id).and_then(|(lib_id, fn_name)| {
+            self.lib_sha256(*lib_id).map(|lib_hash| {
+                crate::spirv_cache::SpirvCacheKey::from_hashes(
+                    lib_hash,
+                    fn_name,
+                    2,
+                    *cps_key.digest(),
+                )
+            })
+        });
+        let spv_cache = crate::spirv_cache::global_spirv_cache();
+        if let Some(ref k) = spv_key {
+            let _ = spv_cache.get(k);
+        }
+        let (mask, reads_unbound) = cps_write_mask_cache_get_or_insert(cps_write_mask_cache(), cps_key, || {
             match self.device.translator().compile_compute_pipeline(&desc, &Budget::default()) {
-                Ok(cp) => pipeline_buf_write_masks_from_interface(&cp.interface),
-                Err(_) => PipeBufWriteMask::FAIL_CLOSED,
+                Ok(cp) => {
+                    if let Some(ref k) = spv_key {
+                        let _ = spv_cache.put_words(k, &cp.stage.spirv);
+                    }
+                    let unbound = cp.interface.reads_unbound_resources
+                        || cp.interface.writes_unbound_resources
+                        || cp.interface.reaches_unbound_handles;
+                    (pipeline_buf_write_masks_from_interface(&cp.interface), unbound)
+                }
+                Err(_) => (PipeBufWriteMask::FAIL_CLOSED, true),
             }
         });
+        if reads_unbound || mask.writes_unbound {
+            self.pipe_reads_unbound.insert(id);
+        } else {
+            self.pipe_reads_unbound.remove(&id);
+        }
         enqueue_pipeline_precompile(PrecompileJob::Compute(p.clone()));
         let r = (p.thread_execution_width(), p.max_total_threads_per_threadgroup(), p.static_threadgroup_memory_length(), mask);
         if self.log {
@@ -9090,6 +9882,7 @@ impl State {
     fn tex_new(&mut self, id: u64, r: &mut Rd) -> Res<u64> {
         let desc = Self::texdesc(r)?;
         if KNOBS.tex_pool {
+            self.reap_retired_textures();
             if let Some(key) = TexPoolKey::from_desc(&desc) {
                 if let Some(entry) = self.tex_pool.get_mut(&key).and_then(Vec::pop) {
                     if self.tex_pool.get(&key).is_some_and(Vec::is_empty) {
@@ -9184,7 +9977,6 @@ impl State {
                             self.kinds.insert(id, (Kind::TexView, 0));
                             self.broker_planes.insert(id, plane);
                             self.broker_views_created += 1;
-                            #[cfg(feature = "surface-diag")]
                             if let Some(diag) = &mut self.surface_diag {
                                 diag.broker_views_created += 1;
                                 match desc.pixel_format {
@@ -9206,27 +9998,17 @@ impl State {
                             }
                             return Ok(rid);
                         }
-                        #[cfg(feature = "surface-diag")]
                         if let Some(diag) = &mut self.surface_diag {
                             diag.broker_view_miss_create += 1;
                         }
-                    } else {
-                        #[cfg(feature = "surface-diag")]
-                        if let Some(diag) = &mut self.surface_diag {
-                            diag.broker_view_miss_desc += 1;
-                        }
+                    } else if let Some(diag) = &mut self.surface_diag {
+                        diag.broker_view_miss_desc += 1;
                     }
-                } else {
-                    #[cfg(feature = "surface-diag")]
-                    if let Some(diag) = &mut self.surface_diag {
-                        diag.broker_view_miss_unsynced += 1;
-                    }
+                } else if let Some(diag) = &mut self.surface_diag {
+                    diag.broker_view_miss_unsynced += 1;
                 }
-            } else {
-                #[cfg(feature = "surface-diag")]
-                if let Some(diag) = &mut self.surface_diag {
-                    diag.broker_view_miss_no_plane += 1;
-                }
+            } else if let Some(diag) = &mut self.surface_diag {
+                diag.broker_view_miss_no_plane += 1;
             }
         }
         if self.vram_targets
@@ -9241,12 +10023,10 @@ impl State {
             && desc.width as u64 * desc.height as u64 >= *VRAM_MIN_PIXELS
         {
             let key = self.buf_keys.get(&buf).map(|k| (k.0, k.1, k.2 + offset, bpr, desc.width as u64, desc.height as u64, desc.pixel_format.as_raw()));
-            #[cfg(feature = "surface-diag")]
             if let Some(diag) = &mut self.surface_diag {
                 diag.proxy_eligible += 1;
             }
             let shared = key.and_then(|k| self.shared_vram.get(&k).map(|(v, _)| v.clone()));
-            #[cfg(feature = "surface-diag")]
             let reused = shared.is_some();
             let vram = match shared {
                 Some(v) => {
@@ -9281,7 +10061,6 @@ impl State {
             };
             match vram {
                 Ok(v) => {
-                    #[cfg(feature = "surface-diag")]
                     if let Some(diag) = &mut self.surface_diag {
                         diag.proxy_textures += 1;
                         match desc.pixel_format {
@@ -9338,7 +10117,6 @@ impl State {
         self.kinds.insert(id, (Kind::TexOverBuf, 0));
         self.sync.on_tex_new_buf(id, buf, shader_writable);
         self.tex_gen_state.borrow_mut().on_new(id, true);
-        #[cfg(feature = "surface-diag")]
         if let Some(diag) = &mut self.surface_diag {
             diag.over_buffer_textures += 1;
         }
@@ -9491,6 +10269,31 @@ impl State {
         let fname = |f: u64| self.func_src.get(&f).map_or("?", |(_, n)| n.as_str());
         let names: Arc<str> = if ff == 0 { Arc::from(fname(vf)) } else { Arc::from(format!("{}/{}", fname(vf), fname(ff))) };
         self.pso_names.insert(id, names.clone());
+        if let Some(Obj::DksvFunc(v_func)) = self.objs.get(&vf).cloned() {
+            let f_func = if ff != 0 {
+                match self.objs.get(&ff).cloned() {
+                    Some(Obj::DksvFunc(m)) => Some(m),
+                    _ => return Err(format!("DKSV vertex {vf:#x} paired with non-DKSV fragment {ff:#x}")),
+                }
+            } else {
+                None
+            };
+            // Parse color attachment 0 format if present in the RPS_NEW body.
+            let raw_pf0 = if r.b.len().saturating_sub(r.at) >= 4 {
+                u32::from_le_bytes(r.b[r.at..r.at + 4].try_into().unwrap())
+            } else {
+                80 // BGRA8Unorm
+            };
+            let vk_fmt = metal_pixel_format_to_vk(raw_pf0);
+            let rps = build_dksv_render_pipeline(&self.device, &v_func, f_func.as_ref(), vk_fmt)?;
+            let mask = PipeBufWriteMask::FAIL_CLOSED;
+            self.pipe_reads_unbound.insert(id);
+            self.rps_has_stencil.insert(id, false);
+            self.rps_has_depth.insert(id, false);
+            self.sync.on_pipe_new(id, mask);
+            self.objs.insert(id, Obj::DksvRps(rps));
+            return Ok(mask);
+        }
         let mut desc = RenderPipelineDescriptor::new(StageSource::Function(self.func(vf)?.clone()));
         if ff != 0 {
             desc.fragment = Some(StageSource::Function(self.func(ff)?.clone()));
@@ -9567,8 +10370,8 @@ impl State {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&cache_key)
             .cloned();
-        let (mut meta, cached_elision, compiled_once) = if let Some(hit) = cached_analysis {
-            (hit.meta, hit.elision, None)
+        let (mut meta, cached_elision, compiled_once, rps_reads_unbound) = if let Some(hit) = cached_analysis {
+            (hit.meta, hit.elision, None, hit.reads_unbound)
         } else {
             let compiled_res = self.device.translator().compile_render_pipeline(&desc, &Budget::default());
             let compiled_ref = compiled_res.as_ref().map_err(|e| e.to_string());
@@ -9719,6 +10522,14 @@ impl State {
             } else {
                 None
             };
+            let rps_reads_unbound = match compiled_ref.as_ref() {
+                Ok(rp) => {
+                    rp.interface.reads_unbound_resources
+                        || rp.interface.writes_unbound_resources
+                        || rp.interface.reaches_unbound_handles
+                }
+                Err(_) => true,
+            };
             {
                 let mut cache = rps_analysis_cache().lock().unwrap();
                 if cache.len() >= RPS_ANALYSIS_CACHE_CAP {
@@ -9729,12 +10540,37 @@ impl State {
                     CachedRpsAnalysis {
                         meta,
                         elision: elision_template.clone(),
+                        reads_unbound: rps_reads_unbound,
                     },
                 );
             }
-            (meta, elision_template, compiled_res.ok())
+            (meta, elision_template, compiled_res.ok(), rps_reads_unbound)
         };
-        let _ = &compiled_once;
+        if let Some(ref rp) = compiled_once {
+            let spv_cache = crate::spirv_cache::global_spirv_cache();
+            for (idx, st) in rp.stages.iter().enumerate() {
+                let stage_tag = (idx as u8).min(1);
+                let fid = if idx == 0 { vf } else { ff };
+                if let Some((lib_id, fn_name)) = self.func_src.get(&fid) {
+                    if let Some(lib_hash) = self.lib_sha256(*lib_id) {
+                        let k = crate::spirv_cache::SpirvCacheKey::from_hashes(
+                            lib_hash,
+                            fn_name,
+                            stage_tag,
+                            *cache_key.0.digest(),
+                        );
+                        if spv_cache.get(&k).is_none() {
+                            let _ = spv_cache.put_words(&k, &st.spirv);
+                        }
+                    }
+                }
+            }
+        }
+        if rps_reads_unbound || meta.buf_write_mask.writes_unbound {
+            self.pipe_reads_unbound.insert(id);
+        } else {
+            self.pipe_reads_unbound.remove(&id);
+        }
         meta.fixed_lpf_diag = KNOBS.quad_diag && names.starts_with("fixed_vert_lpf_");
         if KNOBS.quad_diag && (meta.quad_kind != QuadFastKind::None || meta.fixed_lpf_diag) {
             if let Some(a) = &desc.color_attachments[0] {
@@ -12385,7 +13221,7 @@ impl State {
                                 && KNOBS.cpu_premul_blit
                                 && !cb_has_unsignaled_wait
                                 && !cb_gpu_touched_all
-                                && self.in_flight_gpu_cbs.count() == 0
+                                && self.is_surface_pair_idle_for_cpu_broker(src_root, dst_root)
                                 && !cb_gpu_touched_roots.contains(&src_root)
                                 && !cb_gpu_touched_roots.contains(&dst_root);
                             if !(cpu_strips_ok
@@ -12477,6 +13313,7 @@ impl State {
                         self.render_command(re, kind, &mut Rd::new(draw_body), active_pass, dirty_bufs, false)
                             .map_err(|e| format!("render command {kind}: {e}"))?;
                         enc.end()?;
+                        self.flush_dksv_staged_color(cb, cb_has_gpu_work)?;
                         pass_opened = false;
                         pass.color_attachments[0].load_action = LoadAction::Load;
                         pending_clear = None;
@@ -12523,6 +13360,7 @@ impl State {
                     if !plan.cpu_premul_only {
                     if pass_opened {
                         enc.end()?;
+                        self.flush_dksv_staged_color(cb, cb_has_gpu_work)?;
                         pass_opened = false;
                         pass.color_attachments[0].load_action = LoadAction::Load;
                         pending_clear = None;
@@ -12668,6 +13506,8 @@ impl State {
         let captured_alpha = active_pass.pass_alpha;
         let pending_shadow = active_pass.pending_shadow_capture.take();
         self.finalize_active_pass(active_pass);
+        self.flush_dksv_staged_color(cb, cb_has_gpu_work)?;
+        self.dksv_pass.borrow_mut().clear_render();
         if let Some((shadow_key, dst_id)) = pending_shadow {
             if self.capture_pass_shadow(cb, dst_id, shadow_key, captured_alpha) {
                 *cb_has_gpu_work = true;
@@ -12688,6 +13528,7 @@ impl State {
         if r.short || (count as usize) > r.b.len().saturating_sub(r.at) / 8 {
             return Err(format!("invalid command count {count}"));
         }
+        self.reap_retired_textures();
         self.flush_helper()?;
         let cb: CommandBuffer = q.command_buffer().map_err(err("command buffer"))?;
         let mut cb_has_gpu_work = false;
@@ -12698,11 +13539,13 @@ impl State {
         let cb_timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut cb_gpu_touched_roots = IdSet::default();
         let mut cb_gpu_touched_all = false;
+        let mut cb_had_helper_wait = false;
         let wait_helper_epoch = pending_helper_wait_epoch(&self.queue_helper_epoch, queue, self.helper_epoch);
         if let Some(wait_epoch) = wait_helper_epoch {
             cb.encode_wait_for_event(&self.helper_event, wait_epoch).map_err(err("helper wait"))?;
             cb_has_gpu_work = true;
             cb_gpu_touched_all = true;
+            cb_had_helper_wait = true;
         }
         let mut enc = Enc::None;
         // x86Sim: diagnostics, MTLVK_DUMP_PASSES=<dir>: every render pass's colour attachments are copied out
@@ -12776,6 +13619,8 @@ impl State {
                     if is_elidable_empty_load_pass(&pass) {
                         enc.end()?;
                         self.finalize_active_pass(&mut active_pass);
+                        self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                        self.dksv_pass.borrow_mut().clear_render();
                         self.empty_passes_elided.set(self.empty_passes_elided.get() + 1);
                         cmd_idx = end_idx + 1;
                         continue;
@@ -12798,6 +13643,8 @@ impl State {
                     if let Some(end_idx) = pass_end_idx {
                         enc.end()?;
                         self.finalize_active_pass(&mut active_pass);
+                        self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                        self.dksv_pass.borrow_mut().clear_render();
                         if let Some(plan) = self.compute_subpass_elision_digest(
                             queue,
                             &pass,
@@ -12890,6 +13737,8 @@ impl State {
                         // so `tex_alpha_state` and `tex_gen_state` reflect the just-finished pass.
                         enc.end()?;
                         self.finalize_active_pass(&mut active_pass);
+                        self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                        self.dksv_pass.borrow_mut().clear_render();
                         let mut pass_ranges = vec![(cmd_idx, first_end)];
                         let mut elided_between: Vec<(usize, usize)> = Vec::new();
                         let mut hoisted_before: Vec<(usize, usize)> = Vec::new();
@@ -13304,6 +14153,8 @@ impl State {
                 }
                 enc.end()?;
                 self.finalize_active_pass(&mut active_pass);
+                self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                self.dksv_pass.borrow_mut().clear_render();
                 rp_count += 1;
                 active_pass = ap;
                 if render_debug {
@@ -13383,6 +14234,8 @@ impl State {
                     if !matches!(enc, Enc::Blit(_)) {
                         enc.end()?;
                         self.finalize_active_pass(&mut active_pass);
+                        self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                        self.dksv_pass.borrow_mut().clear_render();
                         enc = Enc::Blit(Box::new(cb.blit_command_encoder().map_err(err("blit encoder"))?));
                     }
                     let Enc::Blit(enc) = &mut enc else { unreachable!() };
@@ -13393,6 +14246,12 @@ impl State {
                     cb_gpu_touched_all = true;
                     enc.end()?;
                     self.finalize_active_pass(&mut active_pass);
+                    self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                    {
+                        let mut dp = self.dksv_pass.borrow_mut();
+                        dp.clear_render();
+                        dp.clear_compute();
+                    }
                     let dt = if c.u32() == 1 { DispatchType::Concurrent } else { DispatchType::Serial };
                     self.skip_draws.set(false);
                     let mut ce = cb.compute_command_encoder(dt).map_err(err("compute encoder"))?;
@@ -13403,6 +14262,7 @@ impl State {
                 }
                 C_CS_END => {
                     enc.end()?;
+                    self.dksv_pass.borrow_mut().clear_compute();
                     // x86Sim: MTLVK_DUMP_PASSES also dumps the textures a compute encoder bound (every level)
                     if let Some(dir) = dump_dir.filter(|_| KNOBS.dump_compute && !dump_targets.is_empty() && DUMPED.load(std::sync::atomic::Ordering::Relaxed) < 400) {
                         let ts = std::mem::take(&mut dump_targets);
@@ -13433,6 +14293,8 @@ impl State {
                     let captured_alpha = active_pass.pass_alpha;
                     let pending_shadow = active_pass.pending_shadow_capture.take();
                     self.finalize_active_pass(&mut active_pass);
+                    self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                    self.dksv_pass.borrow_mut().clear_render();
                     if let Some((shadow_key, dst_id)) = pending_shadow {
                         if self.capture_pass_shadow(&cb, dst_id, shadow_key, captured_alpha) {
                             cb_has_gpu_work = true;
@@ -13463,6 +14325,8 @@ impl State {
                 C_SIGNAL | C_WAIT => {
                     enc.end()?;
                     self.finalize_active_pass(&mut active_pass);
+                    self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+                    self.dksv_pass.borrow_mut().clear_render();
                     if kind == C_SIGNAL {
                         let (e, v) = (c.u64(), c.u64());
                         let ev = self.event(e)?;
@@ -13538,10 +14402,15 @@ impl State {
         }
         enc.end()?;
         self.finalize_active_pass(&mut active_pass);
+        self.flush_dksv_staged_color(&cb, &mut cb_has_gpu_work)?;
+        {
+            let mut dp = self.dksv_pass.borrow_mut();
+            dp.clear_render();
+            dp.clear_compute();
+        }
         let written = std::mem::take(&mut *self.written.borrow_mut());
         let mut proxy_ranges: IdMap<(u64, u64)> = IdMap::default();
         let mut written_proxy_roots: IdSet = IdSet::default();
-        #[cfg(feature = "surface-diag")]
         let mut writebacks = self.surface_diag.as_ref().map(|_| ProxyBlits::default());
         if !written.is_empty() {
             let mut planned = Vec::with_capacity(written.len());
@@ -13612,7 +14481,6 @@ impl State {
                         .copy_from_texture_to_buffer(v, place(0, 0, origin), size, &p.buf, layout)
                         .map_err(err("copy back"));
                     r = r.and(copy);
-                    #[cfg(feature = "surface-diag")]
                     if let Some(diag) = &mut writebacks {
                         // These totals are published only if every blit and the commit succeed.
                         diag.record(v);
@@ -13796,6 +14664,54 @@ impl State {
         // sibling connections (e.g. backboardd compositing double-buffered IOSurfaces at 2x)
         // never race with active GPU work on the SAME surface and never stall on unrelated surfaces.
         let cb_tracked_planes = self.collect_cb_broker_planes(&cmds, &cb_gpu_touched_roots, &cb_blocking_bufs);
+        // Unified M3.2 / TexShared CB retirement sequence: stamp every texture referenced directly
+        // OR via buffer-backed aliasing (`sync.textures_backed_by`), and record `last_unbound_cb_seq`
+        // ONLY when truly unbound/bindless access is possible (`!client_has_touch`, helper-epoch
+        // wait, or any pipeline in `pipe_reads_unbound`), never over-throttling tracked CBs.
+        let cb_retire_seq = self.cb_retirement.begin_cb();
+        let mut cb_has_unbound = !self.client_has_touch || cb_had_helper_wait;
+        for &(kind, body) in &cmds {
+            if matches!(kind, C_RE_PIPELINE | C_CS_PIPELINE) && body.len() >= 8 {
+                let pid = u64::from_le_bytes(body[0..8].try_into().unwrap());
+                if self.pipe_reads_unbound.contains(&pid) {
+                    cb_has_unbound = true;
+                    break;
+                }
+            }
+        }
+        if cb_has_unbound {
+            self.last_unbound_cb_seq = cb_retire_seq;
+        }
+        {
+            let tg = self.tex_gen_state.borrow();
+            let mut stamp_tex = |tid: u64| {
+                self.tex_last_cb_seq.insert(tid, cb_retire_seq);
+                let root = tg.root_of(tid);
+                if root != 0 && root != tid {
+                    self.tex_last_cb_seq.insert(root, cb_retire_seq);
+                }
+            };
+            let mut note_res = |rid: u64| {
+                if rid == 0 {
+                    return;
+                }
+                match self.objs.get(&rid) {
+                    Some(Obj::Tex(_)) => stamp_tex(rid),
+                    Some(Obj::Buf(_)) => {
+                        for tid in self.sync.textures_backed_by(rid) {
+                            stamp_tex(tid);
+                        }
+                    }
+                    _ => {}
+                }
+            };
+            for &rid in &cb_gpu_touched_roots {
+                note_res(rid);
+            }
+            Self::for_each_cmd_resource_id(&cmds, note_res);
+        }
+        let cb_retirement_done = self.cb_retirement.clone();
+        let cb_retirement_err = self.cb_retirement.clone();
         cmds.clear();
         if cmds.capacity() > 4096 {
             cmds.shrink_to(4096);
@@ -13815,6 +14731,10 @@ impl State {
             // Keep `in_flight` elevated until `dumps`, `to_host_mirrors`, and `push_readbacks` have
             // finished reading `buf.contents()`, preventing concurrent `BUF_WRITE` overwrites/UB.
             let in_flight_guard = InFlightGuard(in_flight_done.clone());
+            let _cb_retire_guard = CbRetirementGuard {
+                state: cb_retirement_done,
+                seq: cb_retire_seq,
+            };
             // Release per-surface GPU refcounts once this CB finishes (via drop guard).
             let _plane_ref_guard = PlaneRefGuard(cb_tracked_planes);
             // Release per-buffer in-flight refcounts after GPU + readback copies finish (via drop guard).
@@ -13960,6 +14880,7 @@ impl State {
             drop(_buf_ref_guard);
             drop(_ev_sig_ref_guard);
             drop(_plane_ref_guard);
+            drop(_cb_retire_guard);
             drop(in_flight_guard);
             if cb_has_signal && !timed_out {
                 notify_wait_timeout_monitor();
@@ -14010,6 +14931,7 @@ impl State {
                     }
                 }
             }
+            cb_retirement_err.finish_cb(cb_retire_seq);
             in_flight.dec();
             crate::hang::done(token, false);
         })
@@ -14042,6 +14964,7 @@ impl State {
                         }
                     }
                 }
+                cb_retirement_err.finish_cb(cb_retire_seq);
                 in_flight.dec();
                 crate::hang::done(token, false);
             })
@@ -14054,7 +14977,6 @@ impl State {
         }
         self.queue_tails.insert(queue, tail_chain);
         self.queue_last_cb.insert(queue, cb);
-        #[cfg(feature = "surface-diag")]
         if let (Some(diag), Some(blits)) = (&mut self.surface_diag, writebacks) {
             diag.writeback.count += blits.count;
             diag.writeback.bytes += blits.bytes;
@@ -14374,25 +15296,1181 @@ impl State {
         Ok(())
     }
 
+    /// Executes a direct-SPIR-V `DKSV` compute pipeline (`Obj::DksvPso`) on Vulkan via
+    /// `Device::raw()` + `Device::with_present_queue`, binding host-visible storage/uniform
+    /// buffers and push constants and copying storage buffer writes back to Metal `Buffer`s.
+    fn execute_dksv_compute_dispatch(
+        &self,
+        pso: &DksvComputePipeline,
+        gx: u32,
+        gy: u32,
+        gz: u32,
+    ) -> Res<()> {
+        use ash::vk;
+        if gx == 0 || gy == 0 || gz == 0 {
+            return Ok(());
+        }
+        let raw = self.device.raw();
+        let dev = raw.device;
+        let pass = self.dksv_pass.borrow();
+
+        struct StagingBuf {
+            binding: u32,
+            descriptor_type: vk::DescriptorType,
+            vk_buf: vk::Buffer,
+            vk_mem: vk::DeviceMemory,
+            size: usize,
+            metal_buf: Option<(u64, u64)>,
+        }
+        let mut staged: Vec<StagingBuf> = Vec::new();
+        let set0_buf_bindings: Vec<_> = pso
+            .reflection
+            .bindings
+            .iter()
+            .filter(|b| {
+                b.set == 0
+                    && matches!(
+                        b.descriptor_type,
+                        vk::DescriptorType::STORAGE_BUFFER | vk::DescriptorType::UNIFORM_BUFFER
+                    )
+            })
+            .copied()
+            .collect();
+
+        let cleanup_staged = |dev: &ash::Device, items: &mut Vec<StagingBuf>| {
+            for s in items.drain(..) {
+                // SAFETY: transient Vulkan buffer/memory owned exclusively by this dispatch.
+                unsafe {
+                    dev.destroy_buffer(s.vk_buf, None);
+                    dev.free_memory(s.vk_mem, None);
+                }
+            }
+        };
+
+        for binfo in &set0_buf_bindings {
+            let (init_bytes, metal_src): (Vec<u8>, Option<(u64, u64)>) =
+                if let Some(&(bid, off)) = pass.cs_buffers.get(&u64::from(binfo.binding)) {
+                    let b = match self.buf(bid) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            cleanup_staged(dev, &mut staged);
+                            return Err(e);
+                        }
+                    };
+                    let Some(ptr) = b.contents() else {
+                        cleanup_staged(dev, &mut staged);
+                        return Err(format!(
+                            "DKSV compute binding {} buffer {bid:#x} is StorageMode::Private (host-visible Shared buffer required)",
+                            binfo.binding
+                        ));
+                    };
+                    let copy_len = usize::try_from(b.length().saturating_sub(off)).unwrap_or(0);
+                    let mut copy = vec![0u8; copy_len.max(4)];
+                    if copy_len > 0 {
+                        // SAFETY: `off + copy_len <= b.length()` inside host-visible mapping.
+                        let src = unsafe {
+                            std::slice::from_raw_parts(ptr.as_ptr().add(off as usize), copy_len)
+                        };
+                        copy[..copy_len].copy_from_slice(src);
+                    }
+                    (copy, Some((bid, off)))
+                } else if let Some(inline) = pass.cs_bytes.get(&u64::from(binfo.binding)) {
+                    let mut v = inline.clone();
+                    if v.is_empty() {
+                        v.resize(4, 0);
+                    }
+                    (v, None)
+                } else {
+                    (vec![0u8; 64], None)
+                };
+
+            let usage = if binfo.descriptor_type == vk::DescriptorType::UNIFORM_BUFFER {
+                vk::BufferUsageFlags::UNIFORM_BUFFER
+            } else {
+                vk::BufferUsageFlags::STORAGE_BUFFER
+            };
+            let bci = vk::BufferCreateInfo::default()
+                .size(init_bytes.len() as u64)
+                .usage(usage)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            let vk_buf = match unsafe { dev.create_buffer(&bci, None) } {
+                Ok(b) => b,
+                Err(e) => {
+                    cleanup_staged(dev, &mut staged);
+                    return Err(format!("DKSV staging create_buffer: {e:?}"));
+                }
+            };
+            let req = unsafe { dev.get_buffer_memory_requirements(vk_buf) };
+            let Some(mem_ty) = find_vk_memory_type(
+                raw.instance,
+                raw.physical_device,
+                req.memory_type_bits,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            ) else {
+                unsafe { dev.destroy_buffer(vk_buf, None) };
+                cleanup_staged(dev, &mut staged);
+                return Err("DKSV staging buffer: no HOST_VISIBLE|HOST_COHERENT memory type".into());
+            };
+            let mai = vk::MemoryAllocateInfo::default()
+                .allocation_size(req.size)
+                .memory_type_index(mem_ty);
+            let vk_mem = match unsafe { dev.allocate_memory(&mai, None) } {
+                Ok(m) => m,
+                Err(e) => {
+                    unsafe { dev.destroy_buffer(vk_buf, None) };
+                    cleanup_staged(dev, &mut staged);
+                    return Err(format!("DKSV staging allocate_memory: {e:?}"));
+                }
+            };
+            if let Err(e) = unsafe { dev.bind_buffer_memory(vk_buf, vk_mem, 0) } {
+                unsafe {
+                    dev.free_memory(vk_mem, None);
+                    dev.destroy_buffer(vk_buf, None);
+                }
+                cleanup_staged(dev, &mut staged);
+                return Err(format!("DKSV staging bind_buffer_memory: {e:?}"));
+            }
+            match unsafe { dev.map_memory(vk_mem, 0, init_bytes.len() as u64, vk::MemoryMapFlags::empty()) } {
+                Ok(ptr) => {
+                    // SAFETY: mapped host-coherent staging memory is at least `init_bytes.len()` bytes.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(init_bytes.as_ptr(), ptr.cast::<u8>(), init_bytes.len());
+                        dev.unmap_memory(vk_mem);
+                    }
+                }
+                Err(e) => {
+                    unsafe {
+                        dev.free_memory(vk_mem, None);
+                        dev.destroy_buffer(vk_buf, None);
+                    }
+                    cleanup_staged(dev, &mut staged);
+                    return Err(format!("DKSV staging map_memory: {e:?}"));
+                }
+            }
+            staged.push(StagingBuf {
+                binding: binfo.binding,
+                descriptor_type: binfo.descriptor_type,
+                vk_buf,
+                vk_mem,
+                size: init_bytes.len(),
+                metal_buf: metal_src,
+            });
+        }
+
+        let mut desc_pool = vk::DescriptorPool::null();
+        let mut desc_set = vk::DescriptorSet::null();
+        if !staged.is_empty() {
+            let pool_sizes: Vec<vk::DescriptorPoolSize> = staged
+                .iter()
+                .map(|s| {
+                    vk::DescriptorPoolSize::default()
+                        .ty(s.descriptor_type)
+                        .descriptor_count(1)
+                })
+                .collect();
+            let dpci = vk::DescriptorPoolCreateInfo::default()
+                .max_sets(1)
+                .pool_sizes(&pool_sizes);
+            desc_pool = match unsafe { dev.create_descriptor_pool(&dpci, None) } {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup_staged(dev, &mut staged);
+                    return Err(format!("DKSV create_descriptor_pool: {e:?}"));
+                }
+            };
+            let set_layouts = [pso.desc_set_layout];
+            let dsai = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(desc_pool)
+                .set_layouts(&set_layouts);
+            desc_set = match unsafe { dev.allocate_descriptor_sets(&dsai) } {
+                Ok(mut sets) => sets.pop().unwrap_or(vk::DescriptorSet::null()),
+                Err(e) => {
+                    unsafe { dev.destroy_descriptor_pool(desc_pool, None) };
+                    cleanup_staged(dev, &mut staged);
+                    return Err(format!("DKSV allocate_descriptor_sets: {e:?}"));
+                }
+            };
+            let buf_infos: Vec<vk::DescriptorBufferInfo> = staged
+                .iter()
+                .map(|s| {
+                    vk::DescriptorBufferInfo::default()
+                        .buffer(s.vk_buf)
+                        .offset(0)
+                        .range(s.size as u64)
+                })
+                .collect();
+            let writes: Vec<vk::WriteDescriptorSet<'_>> = staged
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(desc_set)
+                        .dst_binding(s.binding)
+                        .descriptor_type(s.descriptor_type)
+                        .buffer_info(&buf_infos[i..i + 1])
+                })
+                .collect();
+            unsafe { dev.update_descriptor_sets(&writes, &[]) };
+        }
+
+        let cpci = vk::CommandPoolCreateInfo::default()
+            .flags(vk::CommandPoolCreateFlags::TRANSIENT)
+            .queue_family_index(raw.queue_family_index);
+        let cmd_pool = match unsafe { dev.create_command_pool(&cpci, None) } {
+            Ok(p) => p,
+            Err(e) => {
+                if desc_pool != vk::DescriptorPool::null() {
+                    unsafe { dev.destroy_descriptor_pool(desc_pool, None) };
+                }
+                cleanup_staged(dev, &mut staged);
+                return Err(format!("DKSV create_command_pool: {e:?}"));
+            }
+        };
+        let cbai = vk::CommandBufferAllocateInfo::default()
+            .command_pool(cmd_pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        let exec_res = (|| -> Res<()> {
+            let cmd = unsafe { dev.allocate_command_buffers(&cbai) }
+                .map_err(|e| format!("DKSV allocate_command_buffers: {e:?}"))?[0];
+            let bi = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            unsafe {
+                dev.begin_command_buffer(cmd, &bi)
+                    .map_err(|e| format!("DKSV begin_command_buffer: {e:?}"))?;
+                dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pso.pipeline);
+                if desc_set != vk::DescriptorSet::null() {
+                    dev.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::COMPUTE,
+                        pso.pipeline_layout,
+                        0,
+                        &[desc_set],
+                        &[],
+                    );
+                }
+                if pso.reflection.has_push_constants {
+                    if let Some(pc) = pass.cs_bytes.get(&0) {
+                        let len = pc.len().min(128);
+                        if len > 0 {
+                            let mut aligned = [0u8; 128];
+                            aligned[..len].copy_from_slice(&pc[..len]);
+                            let padded = (len + 3) & !3;
+                            dev.cmd_push_constants(
+                                cmd,
+                                pso.pipeline_layout,
+                                vk::ShaderStageFlags::COMPUTE,
+                                0,
+                                &aligned[..padded],
+                            );
+                        }
+                    }
+                }
+                dev.cmd_dispatch(cmd, gx, gy, gz);
+                dev.end_command_buffer(cmd)
+                    .map_err(|e| format!("DKSV end_command_buffer: {e:?}"))?;
+            }
+            let cbs = [cmd];
+            let submit = vk::SubmitInfo::default().command_buffers(&cbs);
+            self.device
+                .with_present_queue(|vk_q| unsafe {
+                    dev.queue_submit(vk_q, &[submit], vk::Fence::null())?;
+                    dev.queue_wait_idle(vk_q)
+                })
+                .map_err(|e| format!("DKSV compute queue_submit: {e:?}"))?;
+            // Copy STORAGE_BUFFER writes back into bound host-visible Metal Buffers.
+            for s in &staged {
+                if s.descriptor_type != vk::DescriptorType::STORAGE_BUFFER {
+                    continue;
+                }
+                if let Some((bid, off)) = s.metal_buf {
+                    if let Ok(b) = self.buf(bid) {
+                        if let Some(dst_ptr) = b.contents() {
+                            let avail = usize::try_from(b.length().saturating_sub(off)).unwrap_or(0);
+                            let copy_len = avail.min(s.size);
+                            if copy_len > 0 {
+                                if let Ok(src_ptr) = unsafe {
+                                    dev.map_memory(s.vk_mem, 0, copy_len as u64, vk::MemoryMapFlags::empty())
+                                } {
+                                    unsafe {
+                                        std::ptr::copy_nonoverlapping(
+                                            src_ptr.cast::<u8>(),
+                                            dst_ptr.as_ptr().add(off as usize),
+                                            copy_len,
+                                        );
+                                        dev.unmap_memory(s.vk_mem);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+
+        unsafe {
+            dev.destroy_command_pool(cmd_pool, None);
+            if desc_pool != vk::DescriptorPool::null() {
+                dev.destroy_descriptor_pool(desc_pool, None);
+            }
+        }
+        cleanup_staged(dev, &mut staged);
+        exec_res
+    }
+
+    /// Encodes a GPU blit copying staged `DKSV` render pixels into the target Metal `Texture`
+    /// strictly AFTER `enc.end()` (so `C_RENDER_PASS`'s `LoadAction::Clear` never wipes them,
+    /// and BOTH `StorageMode::Private` and `StorageMode::Shared` render targets work identically).
+    fn flush_dksv_staged_color(&self, cb: &CommandBuffer, cb_has_gpu_work: &mut bool) -> Res<()> {
+        let Some(staged) = self.dksv_pass.borrow_mut().take_staged_color() else {
+            return Ok(());
+        };
+        let target_tex = self.tex(staged.target_tex_id)?;
+        let mut be = cb.blit_command_encoder().map_err(err("dksv blit encoder"))?;
+        let layout = BufferLayout {
+            offset: 0,
+            bytes_per_row: staged.bpr,
+            bytes_per_image: staged.bpr.saturating_mul(u64::from(staged.height)),
+        };
+        let r = be
+            .copy_from_buffer(
+                &staged.buf,
+                layout,
+                [staged.width, staged.height, 1],
+                target_tex,
+                place(0, 0, [0; 3]),
+            )
+            .map_err(err("dksv copy_from_buffer"));
+        be.end_encoding();
+        r?;
+        *cb_has_gpu_work = true;
+        self.mark(staged.target_tex_id);
+        self.set_tex_opaque_alpha(staged.target_tex_id, false);
+        self.tex_gen_state.borrow_mut().bump(staged.target_tex_id);
+        Ok(())
+    }
+
+    /// Executes a direct-SPIR-V `DKSV` graphics pipeline (`Obj::DksvRps`) on Vulkan 1.3 dynamic
+    /// rendering (`vkCmdBeginRendering` -> `vkCmdBindPipeline(GRAPHICS)` -> `vkCmdDraw` /
+    /// `vkCmdDrawIndexed`), binding `set 0` uniform/storage buffers, accumulating draws within the
+    /// same pass into a `MemoryClass::Shared` staging `Buffer` flushed onto `active_pass.color0_id`
+    /// via `BlitCommandEncoder::copy_from_buffer` immediately after `enc.end()`.
+    fn execute_dksv_render_draw(
+        &self,
+        rps: &DksvRenderPipeline,
+        active_pass: &ActivePass,
+        draw: DksvDrawKind,
+    ) -> Res<()> {
+        use ash::vk;
+        let (count, inst) = match draw {
+            DksvDrawKind::Direct { count, inst, .. } | DksvDrawKind::Indexed { count, inst, .. } => {
+                (count, inst)
+            }
+        };
+        if count == 0 || inst == 0 {
+            return Ok(());
+        }
+        let raw = self.device.raw();
+        let dev = raw.device;
+        let w = active_pass.pass_w.max(1);
+        let h = active_pass.pass_h.max(1);
+
+        // Snapshot render-pass DKSV bindings and any prior staged pixels from earlier draws
+        // in this same pass, dropping the RefCell borrow before Vulkan/Buffer work.
+        let (push_bytes, re_buffers, re_bytes, prior_staged_buf) = {
+            let dp = self.dksv_pass.borrow();
+            let prior = dp.re_staged_color.as_ref().and_then(|s| {
+                (s.target_tex_id == active_pass.color0_id && s.width == w && s.height == h)
+                    .then(|| s.buf.clone())
+            });
+            (dp.re_push.clone(), dp.re_buffers.clone(), dp.re_bytes.clone(), prior)
+        };
+
+        struct RenderStagingBuf {
+            binding: u32,
+            descriptor_type: vk::DescriptorType,
+            vk_buf: vk::Buffer,
+            vk_mem: vk::DeviceMemory,
+            size: usize,
+            metal_buf: Option<(u64, u64)>,
+        }
+        let cleanup_bufs = |dev: &ash::Device, items: &mut Vec<RenderStagingBuf>| {
+            for s in items.drain(..) {
+                unsafe {
+                    dev.destroy_buffer(s.vk_buf, None);
+                    dev.free_memory(s.vk_mem, None);
+                }
+            }
+        };
+        let mut staged_desc_bufs: Vec<RenderStagingBuf> = Vec::new();
+        for binfo in &rps.reflection.bindings {
+            let (init_bytes, metal_src): (Vec<u8>, Option<(u64, u64)>) =
+                if let Some(&(bid, off)) = re_buffers.get(&u64::from(binfo.binding)) {
+                    let b = match self.buf(bid) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            cleanup_bufs(dev, &mut staged_desc_bufs);
+                            return Err(e);
+                        }
+                    };
+                    let Some(ptr) = b.contents() else {
+                        cleanup_bufs(dev, &mut staged_desc_bufs);
+                        return Err(format!(
+                            "DKSV render binding {} buffer {bid:#x} is StorageMode::Private (host-visible Shared buffer required)",
+                            binfo.binding
+                        ));
+                    };
+                    let copy_len = usize::try_from(b.length().saturating_sub(off)).unwrap_or(0);
+                    let mut copy = vec![0u8; copy_len.max(4)];
+                    if copy_len > 0 {
+                        // SAFETY: `off + copy_len <= b.length()` inside host-visible mapping.
+                        let src = unsafe {
+                            std::slice::from_raw_parts(ptr.as_ptr().add(off as usize), copy_len)
+                        };
+                        copy[..copy_len].copy_from_slice(src);
+                    }
+                    (copy, Some((bid, off)))
+                } else if let Some(inline) = re_bytes.get(&u64::from(binfo.binding)) {
+                    let mut v = inline.clone();
+                    if v.is_empty() {
+                        v.resize(4, 0);
+                    }
+                    (v, None)
+                } else {
+                    (vec![0u8; 64], None)
+                };
+            let usage = if binfo.descriptor_type == vk::DescriptorType::UNIFORM_BUFFER {
+                vk::BufferUsageFlags::UNIFORM_BUFFER
+            } else {
+                vk::BufferUsageFlags::STORAGE_BUFFER
+            };
+            let bci = vk::BufferCreateInfo::default()
+                .size(init_bytes.len() as u64)
+                .usage(usage)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            let vk_buf = match unsafe { dev.create_buffer(&bci, None) } {
+                Ok(b) => b,
+                Err(e) => {
+                    cleanup_bufs(dev, &mut staged_desc_bufs);
+                    return Err(format!("DKSV render desc create_buffer: {e:?}"));
+                }
+            };
+            let breq = unsafe { dev.get_buffer_memory_requirements(vk_buf) };
+            let Some(mty) = find_vk_memory_type(
+                raw.instance,
+                raw.physical_device,
+                breq.memory_type_bits,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            ) else {
+                unsafe { dev.destroy_buffer(vk_buf, None) };
+                cleanup_bufs(dev, &mut staged_desc_bufs);
+                return Err("DKSV render desc buffer: no HOST_VISIBLE|HOST_COHERENT memory type".into());
+            };
+            let bmai = vk::MemoryAllocateInfo::default()
+                .allocation_size(breq.size)
+                .memory_type_index(mty);
+            let vk_mem = match unsafe { dev.allocate_memory(&bmai, None) } {
+                Ok(m) => m,
+                Err(e) => {
+                    unsafe { dev.destroy_buffer(vk_buf, None) };
+                    cleanup_bufs(dev, &mut staged_desc_bufs);
+                    return Err(format!("DKSV render desc allocate_memory: {e:?}"));
+                }
+            };
+            if let Err(e) = unsafe { dev.bind_buffer_memory(vk_buf, vk_mem, 0) } {
+                unsafe {
+                    dev.free_memory(vk_mem, None);
+                    dev.destroy_buffer(vk_buf, None);
+                }
+                cleanup_bufs(dev, &mut staged_desc_bufs);
+                return Err(format!("DKSV render desc bind_buffer_memory: {e:?}"));
+            }
+            match unsafe { dev.map_memory(vk_mem, 0, init_bytes.len() as u64, vk::MemoryMapFlags::empty()) } {
+                Ok(ptr) => unsafe {
+                    std::ptr::copy_nonoverlapping(init_bytes.as_ptr(), ptr.cast::<u8>(), init_bytes.len());
+                    dev.unmap_memory(vk_mem);
+                },
+                Err(e) => {
+                    unsafe {
+                        dev.free_memory(vk_mem, None);
+                        dev.destroy_buffer(vk_buf, None);
+                    }
+                    cleanup_bufs(dev, &mut staged_desc_bufs);
+                    return Err(format!("DKSV render desc map_memory: {e:?}"));
+                }
+            }
+            staged_desc_bufs.push(RenderStagingBuf {
+                binding: binfo.binding,
+                descriptor_type: binfo.descriptor_type,
+                vk_buf,
+                vk_mem,
+                size: init_bytes.len(),
+                metal_buf: metal_src,
+            });
+        }
+
+        // Stage optional index buffer for C_RE_DRAW_INDEXED.
+        let mut vk_ib_buf = vk::Buffer::null();
+        let mut vk_ib_mem = vk::DeviceMemory::null();
+        let mut vk_ib_type = vk::IndexType::UINT16;
+        if let DksvDrawKind::Indexed { ib, off, index_type, count, .. } = draw {
+            let elem_bytes: usize = match index_type {
+                IndexType::UInt16 => {
+                    vk_ib_type = vk::IndexType::UINT16;
+                    2
+                }
+                IndexType::UInt32 => {
+                    vk_ib_type = vk::IndexType::UINT32;
+                    4
+                }
+            };
+            let Some(need_bytes) = (count as usize).checked_mul(elem_bytes) else {
+                cleanup_bufs(dev, &mut staged_desc_bufs);
+                return Err("DKSV index buffer byte size overflow".to_string());
+            };
+            let b = match self.buf(ib) {
+                Ok(b) => b,
+                Err(e) => {
+                    cleanup_bufs(dev, &mut staged_desc_bufs);
+                    return Err(e);
+                }
+            };
+            let Some(ptr) = b.contents() else {
+                cleanup_bufs(dev, &mut staged_desc_bufs);
+                return Err(format!(
+                    "DKSV indexed draw index buffer {ib:#x} is StorageMode::Private (host-visible Shared buffer required)"
+                ));
+            };
+            let avail = usize::try_from(b.length().saturating_sub(off)).unwrap_or(0);
+            if avail < need_bytes {
+                cleanup_bufs(dev, &mut staged_desc_bufs);
+                return Err(format!(
+                    "DKSV index buffer {ib:#x} +{off} too small ({avail} < {need_bytes} bytes)"
+                ));
+            }
+            let bci = vk::BufferCreateInfo::default()
+                .size(need_bytes as u64)
+                .usage(vk::BufferUsageFlags::INDEX_BUFFER)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE);
+            vk_ib_buf = match unsafe { dev.create_buffer(&bci, None) } {
+                Ok(v) => v,
+                Err(e) => {
+                    cleanup_bufs(dev, &mut staged_desc_bufs);
+                    return Err(format!("DKSV index create_buffer: {e:?}"));
+                }
+            };
+            let ireq = unsafe { dev.get_buffer_memory_requirements(vk_ib_buf) };
+            let Some(mty) = find_vk_memory_type(
+                raw.instance,
+                raw.physical_device,
+                ireq.memory_type_bits,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            ) else {
+                unsafe { dev.destroy_buffer(vk_ib_buf, None) };
+                cleanup_bufs(dev, &mut staged_desc_bufs);
+                return Err("DKSV index buffer: no HOST_VISIBLE|HOST_COHERENT memory type".into());
+            };
+            let imai = vk::MemoryAllocateInfo::default()
+                .allocation_size(ireq.size)
+                .memory_type_index(mty);
+            vk_ib_mem = match unsafe { dev.allocate_memory(&imai, None) } {
+                Ok(m) => m,
+                Err(e) => {
+                    unsafe { dev.destroy_buffer(vk_ib_buf, None) };
+                    cleanup_bufs(dev, &mut staged_desc_bufs);
+                    return Err(format!("DKSV index allocate_memory: {e:?}"));
+                }
+            };
+            if let Err(e) = unsafe { dev.bind_buffer_memory(vk_ib_buf, vk_ib_mem, 0) } {
+                unsafe {
+                    dev.free_memory(vk_ib_mem, None);
+                    dev.destroy_buffer(vk_ib_buf, None);
+                }
+                cleanup_bufs(dev, &mut staged_desc_bufs);
+                return Err(format!("DKSV index bind_buffer_memory: {e:?}"));
+            }
+            match unsafe { dev.map_memory(vk_ib_mem, 0, need_bytes as u64, vk::MemoryMapFlags::empty()) } {
+                Ok(dst_ptr) => unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        ptr.as_ptr().add(off as usize),
+                        dst_ptr.cast::<u8>(),
+                        need_bytes,
+                    );
+                    dev.unmap_memory(vk_ib_mem);
+                },
+                Err(e) => {
+                    unsafe {
+                        dev.free_memory(vk_ib_mem, None);
+                        dev.destroy_buffer(vk_ib_buf, None);
+                    }
+                    cleanup_bufs(dev, &mut staged_desc_bufs);
+                    return Err(format!("DKSV index map_memory: {e:?}"));
+                }
+            }
+        }
+
+        let cleanup_all_staging = |dev: &ash::Device,
+                                   desc_bufs: &mut Vec<RenderStagingBuf>,
+                                   ib_buf: vk::Buffer,
+                                   ib_mem: vk::DeviceMemory| {
+            if ib_buf != vk::Buffer::null() {
+                unsafe {
+                    dev.destroy_buffer(ib_buf, None);
+                    dev.free_memory(ib_mem, None);
+                }
+            }
+            cleanup_bufs(dev, desc_bufs);
+        };
+
+        let mut desc_pool = vk::DescriptorPool::null();
+        let mut desc_set = vk::DescriptorSet::null();
+        if !staged_desc_bufs.is_empty() {
+            let pool_sizes: Vec<vk::DescriptorPoolSize> = staged_desc_bufs
+                .iter()
+                .map(|s| {
+                    vk::DescriptorPoolSize::default()
+                        .ty(s.descriptor_type)
+                        .descriptor_count(1)
+                })
+                .collect();
+            let dpci = vk::DescriptorPoolCreateInfo::default()
+                .max_sets(1)
+                .pool_sizes(&pool_sizes);
+            desc_pool = match unsafe { dev.create_descriptor_pool(&dpci, None) } {
+                Ok(p) => p,
+                Err(e) => {
+                    cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+                    return Err(format!("DKSV render create_descriptor_pool: {e:?}"));
+                }
+            };
+            let set_layouts = [rps.desc_set_layout];
+            let dsai = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(desc_pool)
+                .set_layouts(&set_layouts);
+            desc_set = match unsafe { dev.allocate_descriptor_sets(&dsai) } {
+                Ok(mut sets) => sets.pop().unwrap_or(vk::DescriptorSet::null()),
+                Err(e) => {
+                    unsafe { dev.destroy_descriptor_pool(desc_pool, None) };
+                    cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+                    return Err(format!("DKSV render allocate_descriptor_sets: {e:?}"));
+                }
+            };
+            let buf_infos: Vec<vk::DescriptorBufferInfo> = staged_desc_bufs
+                .iter()
+                .map(|s| {
+                    vk::DescriptorBufferInfo::default()
+                        .buffer(s.vk_buf)
+                        .offset(0)
+                        .range(s.size as u64)
+                })
+                .collect();
+            let writes: Vec<vk::WriteDescriptorSet<'_>> = staged_desc_bufs
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    vk::WriteDescriptorSet::default()
+                        .dst_set(desc_set)
+                        .dst_binding(s.binding)
+                        .descriptor_type(s.descriptor_type)
+                        .buffer_info(&buf_infos[i..i + 1])
+                })
+                .collect();
+            unsafe { dev.update_descriptor_sets(&writes, &[]) };
+        }
+
+        let ici = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_2D)
+            .format(rps.color_format)
+            .extent(vk::Extent3D { width: w, height: h, depth: 1 })
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(
+                vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST,
+            )
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        let img = match unsafe { dev.create_image(&ici, None) } {
+            Ok(i) => i,
+            Err(e) => {
+                if desc_pool != vk::DescriptorPool::null() {
+                    unsafe { dev.destroy_descriptor_pool(desc_pool, None) };
+                }
+                cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+                return Err(format!("DKSV render create_image: {e:?}"));
+            }
+        };
+        let req = unsafe { dev.get_image_memory_requirements(img) };
+        let Some(mem_ty) = find_vk_memory_type(
+            raw.instance,
+            raw.physical_device,
+            req.memory_type_bits,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )
+        .or_else(|| {
+            find_vk_memory_type(
+                raw.instance,
+                raw.physical_device,
+                req.memory_type_bits,
+                vk::MemoryPropertyFlags::empty(),
+            )
+        }) else {
+            unsafe {
+                dev.destroy_image(img, None);
+                if desc_pool != vk::DescriptorPool::null() {
+                    dev.destroy_descriptor_pool(desc_pool, None);
+                }
+            }
+            cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+            return Err("DKSV render image: no compatible memory type".into());
+        };
+        let mai = vk::MemoryAllocateInfo::default()
+            .allocation_size(req.size)
+            .memory_type_index(mem_ty);
+        let mem = match unsafe { dev.allocate_memory(&mai, None) } {
+            Ok(m) => m,
+            Err(e) => {
+                unsafe {
+                    dev.destroy_image(img, None);
+                    if desc_pool != vk::DescriptorPool::null() {
+                        dev.destroy_descriptor_pool(desc_pool, None);
+                    }
+                }
+                cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+                return Err(format!("DKSV render allocate_memory: {e:?}"));
+            }
+        };
+        if let Err(e) = unsafe { dev.bind_image_memory(img, mem, 0) } {
+            unsafe {
+                dev.free_memory(mem, None);
+                dev.destroy_image(img, None);
+                if desc_pool != vk::DescriptorPool::null() {
+                    dev.destroy_descriptor_pool(desc_pool, None);
+                }
+            }
+            cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+            return Err(format!("DKSV render bind_image_memory: {e:?}"));
+        }
+        let sub = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .base_mip_level(0)
+            .level_count(1)
+            .base_array_layer(0)
+            .layer_count(1);
+        let ivci = vk::ImageViewCreateInfo::default()
+            .image(img)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(rps.color_format)
+            .subresource_range(sub);
+        let view = match unsafe { dev.create_image_view(&ivci, None) } {
+            Ok(v) => v,
+            Err(e) => {
+                unsafe {
+                    dev.free_memory(mem, None);
+                    dev.destroy_image(img, None);
+                    if desc_pool != vk::DescriptorPool::null() {
+                        dev.destroy_descriptor_pool(desc_pool, None);
+                    }
+                }
+                cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+                return Err(format!("DKSV render create_image_view: {e:?}"));
+            }
+        };
+        let cpci = vk::CommandPoolCreateInfo::default()
+            .flags(vk::CommandPoolCreateFlags::TRANSIENT)
+            .queue_family_index(raw.queue_family_index);
+        let cmd_pool = match unsafe { dev.create_command_pool(&cpci, None) } {
+            Ok(p) => p,
+            Err(e) => {
+                unsafe {
+                    dev.destroy_image_view(view, None);
+                    dev.free_memory(mem, None);
+                    dev.destroy_image(img, None);
+                    if desc_pool != vk::DescriptorPool::null() {
+                        dev.destroy_descriptor_pool(desc_pool, None);
+                    }
+                }
+                cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+                return Err(format!("DKSV render create_command_pool: {e:?}"));
+            }
+        };
+        let exec_res = (|| -> Res<()> {
+            let cbai = vk::CommandBufferAllocateInfo::default()
+                .command_pool(cmd_pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1);
+            let cmd = unsafe { dev.allocate_command_buffers(&cbai) }
+                .map_err(|e| format!("DKSV render allocate_command_buffers: {e:?}"))?[0];
+            let bi = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            let want_readback = active_pass.color0_id != 0
+                && matches!(
+                    rps.color_format,
+                    vk::Format::B8G8R8A8_UNORM
+                        | vk::Format::B8G8R8A8_SRGB
+                        | vk::Format::R8G8B8A8_UNORM
+                        | vk::Format::R8G8B8A8_SRGB
+                )
+                && self.tex(active_pass.color0_id).ok().is_some_and(|t| {
+                    let td = t.descriptor();
+                    td.width == w && td.height == h && td.sample_count == 1
+                });
+            let rb_bytes = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
+            let mut rb_buf = vk::Buffer::null();
+            let mut rb_mem = vk::DeviceMemory::null();
+            let mut has_prior_upload = false;
+            if want_readback && rb_bytes > 0 && rb_bytes <= (64 << 20) {
+                let bci = vk::BufferCreateInfo::default()
+                    .size(rb_bytes)
+                    .usage(vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC)
+                    .sharing_mode(vk::SharingMode::EXCLUSIVE);
+                if let Ok(b) = unsafe { dev.create_buffer(&bci, None) } {
+                    let breq = unsafe { dev.get_buffer_memory_requirements(b) };
+                    if let Some(mty) = find_vk_memory_type(
+                        raw.instance,
+                        raw.physical_device,
+                        breq.memory_type_bits,
+                        vk::MemoryPropertyFlags::HOST_VISIBLE
+                            | vk::MemoryPropertyFlags::HOST_COHERENT,
+                    ) {
+                        let bmai = vk::MemoryAllocateInfo::default()
+                            .allocation_size(breq.size)
+                            .memory_type_index(mty);
+                        if let Ok(m) = unsafe { dev.allocate_memory(&bmai, None) } {
+                            if unsafe { dev.bind_buffer_memory(b, m, 0) }.is_ok() {
+                                rb_buf = b;
+                                rb_mem = m;
+                                // Seed `rb_buf` from earlier DKSV draws in the same render pass.
+                                if let Some(ref prev_buf) = prior_staged_buf {
+                                    if let Some(prev_ptr) = prev_buf.contents() {
+                                        if prev_buf.length() >= rb_bytes {
+                                            if let Ok(dst_ptr) = unsafe {
+                                                dev.map_memory(rb_mem, 0, rb_bytes, vk::MemoryMapFlags::empty())
+                                            } {
+                                                unsafe {
+                                                    std::ptr::copy_nonoverlapping(
+                                                        prev_ptr.as_ptr(),
+                                                        dst_ptr.cast::<u8>(),
+                                                        rb_bytes as usize,
+                                                    );
+                                                    dev.unmap_memory(rb_mem);
+                                                }
+                                                has_prior_upload = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                unsafe {
+                                    dev.free_memory(m, None);
+                                    dev.destroy_buffer(b, None);
+                                }
+                            }
+                        } else {
+                            unsafe { dev.destroy_buffer(b, None) };
+                        }
+                    } else {
+                        unsafe { dev.destroy_buffer(b, None) };
+                    }
+                }
+            }
+            let copy = vk::BufferImageCopy::default()
+                .buffer_offset(0)
+                .buffer_row_length(0)
+                .buffer_image_height(0)
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                })
+                .image_offset(vk::Offset3D { x: 0, y: 0, z: 0 })
+                .image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
+            let color_att = [vk::RenderingAttachmentInfo::default()
+                .image_view(view)
+                .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                .load_op(if has_prior_upload {
+                    vk::AttachmentLoadOp::LOAD
+                } else {
+                    vk::AttachmentLoadOp::CLEAR
+                })
+                .store_op(vk::AttachmentStoreOp::STORE)];
+            let area = vk::Rect2D {
+                offset: vk::Offset2D { x: 0, y: 0 },
+                extent: vk::Extent2D { width: w, height: h },
+            };
+            let ri = vk::RenderingInfo::default()
+                .render_area(area)
+                .layer_count(1)
+                .color_attachments(&color_att);
+            let vp = vk::Viewport {
+                x: 0.0,
+                y: 0.0,
+                width: w as f32,
+                height: h as f32,
+                min_depth: 0.0,
+                max_depth: 1.0,
+            };
+            let submit_res = (|| -> Res<()> {
+                unsafe {
+                    dev.begin_command_buffer(cmd, &bi)
+                        .map_err(|e| format!("DKSV render begin_command_buffer: {e:?}"))?;
+                    if has_prior_upload && rb_buf != vk::Buffer::null() {
+                        let to_dst = [vk::ImageMemoryBarrier2::default()
+                            .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                            .old_layout(vk::ImageLayout::UNDEFINED)
+                            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                            .image(img)
+                            .subresource_range(sub)];
+                        dev.cmd_pipeline_barrier2(
+                            cmd,
+                            &vk::DependencyInfo::default().image_memory_barriers(&to_dst),
+                        );
+                        dev.cmd_copy_buffer_to_image(
+                            cmd,
+                            rb_buf,
+                            img,
+                            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                            &[copy],
+                        );
+                        let to_att = [vk::ImageMemoryBarrier2::default()
+                            .src_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+                            .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                            .dst_access_mask(
+                                vk::AccessFlags2::COLOR_ATTACHMENT_READ
+                                    | vk::AccessFlags2::COLOR_ATTACHMENT_WRITE,
+                            )
+                            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                            .image(img)
+                            .subresource_range(sub)];
+                        dev.cmd_pipeline_barrier2(
+                            cmd,
+                            &vk::DependencyInfo::default().image_memory_barriers(&to_att),
+                        );
+                    } else {
+                        let to_att = [vk::ImageMemoryBarrier2::default()
+                            .src_stage_mask(vk::PipelineStageFlags2::TOP_OF_PIPE)
+                            .dst_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                            .dst_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                            .old_layout(vk::ImageLayout::UNDEFINED)
+                            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                            .image(img)
+                            .subresource_range(sub)];
+                        dev.cmd_pipeline_barrier2(
+                            cmd,
+                            &vk::DependencyInfo::default().image_memory_barriers(&to_att),
+                        );
+                    }
+                    dev.cmd_begin_rendering(cmd, &ri);
+                    dev.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, rps.pipeline);
+                    if desc_set != vk::DescriptorSet::null() {
+                        dev.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            rps.pipeline_layout,
+                            0,
+                            &[desc_set],
+                            &[],
+                        );
+                    }
+                    if rps.reflection.has_push_constants && !push_bytes.is_empty() {
+                        let len = push_bytes.len().min(128);
+                        let mut aligned = [0u8; 128];
+                        aligned[..len].copy_from_slice(&push_bytes[..len]);
+                        let padded = (len + 3) & !3;
+                        dev.cmd_push_constants(
+                            cmd,
+                            rps.pipeline_layout,
+                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                            0,
+                            &aligned[..padded],
+                        );
+                    }
+                    dev.cmd_set_viewport(cmd, 0, &[vp]);
+                    dev.cmd_set_scissor(cmd, 0, &[area]);
+                    match draw {
+                        DksvDrawKind::Direct { start, count, inst, base_inst } => {
+                            dev.cmd_draw(cmd, count, inst, start, base_inst);
+                        }
+                        DksvDrawKind::Indexed { count, inst, base_vertex, base_inst, .. } => {
+                            dev.cmd_bind_index_buffer(cmd, vk_ib_buf, 0, vk_ib_type);
+                            dev.cmd_draw_indexed(cmd, count, inst, 0, base_vertex, base_inst);
+                        }
+                    }
+                    dev.cmd_end_rendering(cmd);
+                    if rb_buf != vk::Buffer::null() {
+                        let to_src = [vk::ImageMemoryBarrier2::default()
+                            .src_stage_mask(vk::PipelineStageFlags2::COLOR_ATTACHMENT_OUTPUT)
+                            .src_access_mask(vk::AccessFlags2::COLOR_ATTACHMENT_WRITE)
+                            .dst_stage_mask(vk::PipelineStageFlags2::TRANSFER)
+                            .dst_access_mask(vk::AccessFlags2::TRANSFER_READ)
+                            .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                            .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
+                            .image(img)
+                            .subresource_range(sub)];
+                        dev.cmd_pipeline_barrier2(
+                            cmd,
+                            &vk::DependencyInfo::default().image_memory_barriers(&to_src),
+                        );
+                        dev.cmd_copy_image_to_buffer(
+                            cmd,
+                            img,
+                            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                            rb_buf,
+                            &[copy],
+                        );
+                    }
+                    dev.end_command_buffer(cmd)
+                        .map_err(|e| format!("DKSV render end_command_buffer: {e:?}"))?;
+                }
+                let cbs = [cmd];
+                let submit = vk::SubmitInfo::default().command_buffers(&cbs);
+                self.device
+                    .with_present_queue(|vk_q| unsafe {
+                        dev.queue_submit(vk_q, &[submit], vk::Fence::null())?;
+                        dev.queue_wait_idle(vk_q)
+                    })
+                    .map_err(|e| format!("DKSV render queue_submit: {e:?}"))?;
+                // Copy STORAGE_BUFFER writes back into bound host-visible Metal Buffers.
+                for s in &staged_desc_bufs {
+                    if s.descriptor_type != vk::DescriptorType::STORAGE_BUFFER {
+                        continue;
+                    }
+                    if let Some((bid, off)) = s.metal_buf {
+                        if let Ok(b) = self.buf(bid) {
+                            if let Some(dst_ptr) = b.contents() {
+                                let avail = usize::try_from(b.length().saturating_sub(off)).unwrap_or(0);
+                                let copy_len = avail.min(s.size);
+                                if copy_len > 0 {
+                                    if let Ok(src_ptr) = unsafe {
+                                        dev.map_memory(s.vk_mem, 0, copy_len as u64, vk::MemoryMapFlags::empty())
+                                    } {
+                                        unsafe {
+                                            std::ptr::copy_nonoverlapping(
+                                                src_ptr.cast::<u8>(),
+                                                dst_ptr.as_ptr().add(off as usize),
+                                                copy_len,
+                                            );
+                                            dev.unmap_memory(s.vk_mem);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Stage rendered pixels in a MemoryClass::Shared runtime Buffer to be blitted onto
+                // `active_pass.color0_id` strictly AFTER `enc.end()` (preserving Private targets &
+                // surviving C_RENDER_PASS LoadAction::Clear!).
+                if rb_buf != vk::Buffer::null() {
+                    let shared_buf = match prior_staged_buf {
+                        Some(b) if b.length() >= rb_bytes => b,
+                        _ => own_buffer(&self.device, rb_bytes)?,
+                    };
+                    let dst_ptr = shared_buf
+                        .contents()
+                        .ok_or_else(|| "DKSV shared staging buffer not host-mapped".to_string())?;
+                    let src_ptr = unsafe {
+                        dev.map_memory(rb_mem, 0, rb_bytes, vk::MemoryMapFlags::empty())
+                    }
+                    .map_err(|e| format!("DKSV render readback map_memory: {e:?}"))?;
+                    // SAFETY: `rb_mem` is HOST_COHERENT, `queue_wait_idle` finished, and `shared_buf.length() >= rb_bytes`.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            src_ptr.cast::<u8>(),
+                            dst_ptr.as_ptr(),
+                            rb_bytes as usize,
+                        );
+                        dev.unmap_memory(rb_mem);
+                    }
+                    self.dksv_pass.borrow_mut().re_staged_color = Some(DksvStagedColor {
+                        target_tex_id: active_pass.color0_id,
+                        width: w,
+                        height: h,
+                        bpr: u64::from(w) * 4,
+                        buf: shared_buf,
+                    });
+                }
+                Ok(())
+            })();
+            if rb_buf != vk::Buffer::null() {
+                unsafe {
+                    dev.destroy_buffer(rb_buf, None);
+                    dev.free_memory(rb_mem, None);
+                }
+            }
+            submit_res
+        })();
+        unsafe {
+            dev.destroy_command_pool(cmd_pool, None);
+            dev.destroy_image_view(view, None);
+            dev.free_memory(mem, None);
+            dev.destroy_image(img, None);
+            if desc_pool != vk::DescriptorPool::null() {
+                dev.destroy_descriptor_pool(desc_pool, None);
+            }
+        }
+        cleanup_all_staging(dev, &mut staged_desc_bufs, vk_ib_buf, vk_ib_mem);
+        exec_res
+    }
+
     fn compute_command(&self, enc: &mut ComputeCommandEncoder, kind: u32, c: &mut Rd) -> Res<()> {
         let e = |e: metal2vulkan_runtime::Error| e.to_string();
         match kind {
             C_CS_PIPELINE => {
                 let id = c.u64();
-                let failed = matches!(self.objs.get(&id), Some(Obj::PsoFailed));
-                self.skip_draws.set(failed);
-                if !failed {
-                    enc.set_compute_pipeline_state(self.pso(id)?).map_err(e)?;
+                match self.objs.get(&id) {
+                    Some(Obj::DksvPso(pso)) => {
+                        // Direct-SPIR-V DKSV compute pipeline: NEVER skip dispatches!
+                        self.skip_draws.set(false);
+                        self.dksv_pass.borrow_mut().compute_pso = Some(pso.clone());
+                    }
+                    Some(Obj::PsoFailed) => {
+                        self.dksv_pass.borrow_mut().compute_pso = None;
+                        self.skip_draws.set(true);
+                    }
+                    _ => {
+                        self.dksv_pass.borrow_mut().compute_pso = None;
+                        self.skip_draws.set(false);
+                        enc.set_compute_pipeline_state(self.pso(id)?).map_err(e)?;
+                    }
                 }
             }
             C_CS_BUFFER => {
                 let (b, off, index) = (c.u64(), c.u64(), c.u32());
-                let b = if b == 0 { None } else { Some(self.buf(b)?) };
-                enc.set_buffer(b, off, index).map_err(e)?;
+                let is_dksv = {
+                    let mut dp = self.dksv_pass.borrow_mut();
+                    if b == 0 {
+                        dp.cs_buffers.remove(&u64::from(index));
+                    } else {
+                        dp.cs_buffers.insert(u64::from(index), (b, off));
+                    }
+                    dp.compute_pso.is_some()
+                };
+                if !is_dksv {
+                    let b = if b == 0 { None } else { Some(self.buf(b)?) };
+                    enc.set_buffer(b, off, index).map_err(e)?;
+                }
             }
             C_CS_BUFFER_OFFSET => {
                 let (off, index) = (c.u64(), c.u32());
-                enc.set_buffer_offset(off, index).map_err(e)?;
+                let is_dksv = {
+                    let mut dp = self.dksv_pass.borrow_mut();
+                    if let Some(entry) = dp.cs_buffers.get_mut(&u64::from(index)) {
+                        entry.1 = off;
+                    }
+                    dp.compute_pso.is_some()
+                };
+                if !is_dksv {
+                    enc.set_buffer_offset(off, index).map_err(e)?;
+                }
             }
             C_CS_STAGE_IN_REGION => {
                 let v = [c.u64(), c.u64(), c.u64(), c.u64(), c.u64(), c.u64()];
@@ -14401,7 +16479,15 @@ impl State {
             }
             C_CS_BYTES => {
                 let (index, len) = (c.u32(), c.u32());
-                enc.set_bytes(c.bytes(len as usize), index).map_err(e)?;
+                let bytes = c.bytes(len as usize);
+                let is_dksv = {
+                    let mut dp = self.dksv_pass.borrow_mut();
+                    dp.cs_bytes.insert(u64::from(index), bytes.to_vec());
+                    dp.compute_pso.is_some()
+                };
+                if !is_dksv {
+                    enc.set_bytes(bytes, index).map_err(e)?;
+                }
             }
             C_CS_TEXTURE => {
                 let (t, index) = (c.u64(), c.u32());
@@ -14433,7 +16519,18 @@ impl State {
                 let (k, _) = (c.u32(), c.u32());
                 let grid = origin3(c.u64(), c.u64(), c.u64());
                 let group = origin3(c.u64(), c.u64(), c.u64());
-                if !self.skip_draws.get() {
+                if let Some(dksv_pso) = self.dksv_pass.borrow().compute_pso.clone() {
+                    let (gx, gy, gz) = if k == 0 {
+                        (
+                            grid[0].div_ceil(group[0].max(1)),
+                            grid[1].div_ceil(group[1].max(1)),
+                            grid[2].div_ceil(group[2].max(1)),
+                        )
+                    } else {
+                        (grid[0], grid[1], grid[2])
+                    };
+                    self.execute_dksv_compute_dispatch(&dksv_pso, gx, gy, gz)?;
+                } else if !self.skip_draws.get() {
                     if k == 0 { enc.dispatch_threads(grid, group) } else { enc.dispatch_threadgroups(grid, group) }.map_err(e)?;
                 }
             }
@@ -14516,38 +16613,54 @@ impl State {
             C_RE_PIPELINE => {
                 let id = c.u64();
                 active_pass.cur_rps = id;
-                let failed = matches!(self.objs.get(&id), Some(Obj::RpsFailed));
-                if render_debug {
-                    if KNOBS.log_passes {
-                        eprintln!("mtlvk:   pipeline {id:#x}{}", if failed { " (failed: draws skipped)" } else { "" });
-                    }
-                    if let Some(want) = &KNOBS.dump_sampled_by {
-                        let m = PIPE_NAMES.with(|p| p.borrow().get(&id).is_some_and(|n| n == want));
-                        SAMPLED_MATCH.with(|c| c.set(m));
-                    }
-                    let skip_named = SKIP_PASS_RESOLVES.with(|c| c.get())
-                        && KNOBS.skip_frag.as_ref().is_some_and(|l| PIPE_NAMES.with(|p| p.borrow().get(&id).is_some_and(|n| l.split(',').any(|x| x == n))));
-                    // x86Sim perf: MTLVK_SKIP_PSO=a,b skips the draws of pipelines whose name ("vertex/fragment")
-                    // holds any of them (what a pipeline costs the GPU, by leaving it out)
-                    let mut skip_pso = false;
-                    if let Some(l) = &KNOBS.skip_pso {
-                        let name: &str = self.pso_names.get(&id).map_or("?", |s| s);
-                        skip_pso = l.split(',').any(|x| !x.is_empty() && name.contains(x));
-                    }
-                    self.skip_draws.set(failed || SKIP_PASS.with(|c| c.get()) || skip_named || skip_pso);
+                if let Some(Obj::DksvRps(rps)) = self.objs.get(&id).cloned() {
+                    // Direct-SPIR-V DKSV render pipeline: NEVER skip draws!
+                    self.dksv_pass.borrow_mut().render_rps = Some(rps);
+                    self.skip_draws.set(false);
                 } else {
-                    self.skip_draws.set(failed);
-                }
-                if KNOBS.draw_stats {
-                    let name: &str = self.pso_names.get(&id).map_or("?", |s| s);
-                    CUR_PSO.with(|c| *c.borrow_mut() = name.to_string());
-                }
-                if !failed {
-                    enc.set_render_pipeline_state(self.rps(id)?).map_err(e)?;
+                    self.dksv_pass.borrow_mut().render_rps = None;
+                    let failed = matches!(self.objs.get(&id), Some(Obj::RpsFailed));
+                    if render_debug {
+                        if KNOBS.log_passes {
+                            eprintln!("mtlvk:   pipeline {id:#x}{}", if failed { " (failed: draws skipped)" } else { "" });
+                        }
+                        if let Some(want) = &KNOBS.dump_sampled_by {
+                            let m = PIPE_NAMES.with(|p| p.borrow().get(&id).is_some_and(|n| n == want));
+                            SAMPLED_MATCH.with(|c| c.set(m));
+                        }
+                        let skip_named = SKIP_PASS_RESOLVES.with(|c| c.get())
+                            && KNOBS.skip_frag.as_ref().is_some_and(|l| PIPE_NAMES.with(|p| p.borrow().get(&id).is_some_and(|n| l.split(',').any(|x| x == n))));
+                        // x86Sim perf: MTLVK_SKIP_PSO=a,b skips the draws of pipelines whose name ("vertex/fragment")
+                        // holds any of them (what a pipeline costs the GPU, by leaving it out)
+                        let mut skip_pso = false;
+                        if let Some(l) = &KNOBS.skip_pso {
+                            let name: &str = self.pso_names.get(&id).map_or("?", |s| s);
+                            skip_pso = l.split(',').any(|x| !x.is_empty() && name.contains(x));
+                        }
+                        self.skip_draws.set(failed || SKIP_PASS.with(|c| c.get()) || skip_named || skip_pso);
+                    } else {
+                        self.skip_draws.set(failed);
+                    }
+                    if KNOBS.draw_stats {
+                        let name: &str = self.pso_names.get(&id).map_or("?", |s| s);
+                        CUR_PSO.with(|c| *c.borrow_mut() = name.to_string());
+                    }
+                    if !failed {
+                        enc.set_render_pipeline_state(self.rps(id)?).map_err(e)?;
+                    }
                 }
             }
             C_RE_BUFFER => {
                 let (b, off, stage, index) = (c.u64(), c.u64(), c.u32(), c.u32());
+                let is_dksv = {
+                    let mut dp = self.dksv_pass.borrow_mut();
+                    if b == 0 {
+                        dp.re_buffers.remove(&u64::from(index));
+                    } else {
+                        dp.re_buffers.insert(u64::from(index), (b, off));
+                    }
+                    dp.render_rps.is_some()
+                };
                 if stage == 0 && (index as usize) < active_pass.s0_bufs.len() {
                     active_pass.s0_bufs[index as usize] = (b, off);
                     if index == 0 {
@@ -14567,25 +16680,34 @@ impl State {
                         eprintln!("mtlvk:   buffer {b:#x} +{off} stage {stage} index {index}");
                     }
                 }
-                let b = if b == 0 { None } else { Some(self.buf(b)?) };
-                if render_debug && SAMPLED_MATCH.with(|c| c.get()) {
-                    if let Some((buf, Some(p))) = b.map(|b| (b, b.contents())) {
-                        if off < buf.length() {
-                            let n = 64.min(buf.length() - off) as usize;
-                            // SAFETY: `off < buf.length()` and `n <= buf.length() - off`.
-                            let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize) as *const u8, n) };
-                            eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: {:02x?}", bytes);
+                if !is_dksv {
+                    let b = if b == 0 { None } else { Some(self.buf(b)?) };
+                    if render_debug && SAMPLED_MATCH.with(|c| c.get()) {
+                        if let Some((buf, Some(p))) = b.map(|b| (b, b.contents())) {
+                            if off < buf.length() {
+                                let n = 64.min(buf.length() - off) as usize;
+                                // SAFETY: `off < buf.length()` and `n <= buf.length() - off`.
+                                let bytes = unsafe { std::slice::from_raw_parts(p.as_ptr().add(off as usize) as *const u8, n) };
+                                eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: {:02x?}", bytes);
+                            } else {
+                                eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: offset out of bounds (len={})", buf.length());
+                            }
                         } else {
-                            eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: offset out of bounds (len={})", buf.length());
+                            eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: not host-visible");
                         }
-                    } else {
-                        eprintln!("mtlvk:   stage {stage} buffer {index} +{off}: not host-visible");
                     }
+                    if stage == 0 { enc.set_vertex_buffer(b, off, index) } else { enc.set_fragment_buffer(b, off, index) }.map_err(e)?;
                 }
-                if stage == 0 { enc.set_vertex_buffer(b, off, index) } else { enc.set_fragment_buffer(b, off, index) }.map_err(e)?;
             }
             C_RE_BUFFER_OFFSET => {
                 let (off, stage, index) = (c.u64(), c.u32(), c.u32());
+                let is_dksv = {
+                    let mut dp = self.dksv_pass.borrow_mut();
+                    if let Some(entry) = dp.re_buffers.get_mut(&u64::from(index)) {
+                        entry.1 = off;
+                    }
+                    dp.render_rps.is_some()
+                };
                 if stage == 0 && (index as usize) < active_pass.s0_bufs.len() {
                     active_pass.s0_bufs[index as usize].1 = off;
                     if index == 0 {
@@ -14603,11 +16725,22 @@ impl State {
                         eprintln!("mtlvk:   buffer offset +{off} stage {stage} index {index}");
                     }
                 }
-                if stage == 0 { enc.set_vertex_buffer_offset(off, index) } else { enc.set_fragment_buffer_offset(off, index) }.map_err(e)?;
+                if !is_dksv {
+                    if stage == 0 { enc.set_vertex_buffer_offset(off, index) } else { enc.set_fragment_buffer_offset(off, index) }.map_err(e)?;
+                }
             }
             C_RE_BYTES => {
                 let (stage, index, len, _) = (c.u32(), c.u32(), c.u32(), c.u32());
                 let bytes = c.bytes(len as usize);
+                let is_dksv = {
+                    let mut dp = self.dksv_pass.borrow_mut();
+                    dp.re_bytes.insert(u64::from(index), bytes.to_vec());
+                    if index == 0 {
+                        dp.re_push.clear();
+                        dp.re_push.extend_from_slice(&bytes[..bytes.len().min(128)]);
+                    }
+                    dp.render_rps.is_some()
+                };
                 if stage == 0 && (index as usize) < active_pass.s0_bufs.len() {
                     active_pass.s0_bufs[index as usize] = (0, 0);
                     if index == 0 {
@@ -14624,7 +16757,9 @@ impl State {
                 if render_debug && SAMPLED_MATCH.with(|c| c.get()) {
                     eprintln!("mtlvk:   stage {stage} bytes {index}: {:02x?}", &bytes[..bytes.len().min(64)]);
                 }
-                if stage == 0 { enc.set_vertex_bytes(bytes, index) } else { enc.set_fragment_bytes(bytes, index) }.map_err(e)?;
+                if !is_dksv {
+                    if stage == 0 { enc.set_vertex_bytes(bytes, index) } else { enc.set_fragment_bytes(bytes, index) }.map_err(e)?;
+                }
             }
             C_RE_TEXTURE => {
                 let (tid, stage, index) = (c.u64(), c.u32(), c.u32());
@@ -14854,7 +16989,15 @@ impl State {
                         }
                     }
                     self.invalidate_pass_writable_textures(active_pass);
-                    self.drawn(enc.draw_primitives(p, start, count, inst, base));
+                    if let Some(dksv_rps) = self.dksv_pass.borrow().render_rps.clone() {
+                        self.execute_dksv_render_draw(
+                            &dksv_rps,
+                            active_pass,
+                            DksvDrawKind::Direct { start, count, inst, base_inst: base },
+                        )?;
+                    } else {
+                        self.drawn(enc.draw_primitives(p, start, count, inst, base));
+                    }
                 }
             }
             C_RE_DRAW_INDEXED => {
@@ -14904,8 +17047,24 @@ impl State {
                         }
                     }
                     self.invalidate_pass_writable_textures(active_pass);
-                    let indices = IndexBuffer { buffer: self.buf(ib)?, offset: off, index_type: it };
-                    self.drawn(enc.draw_indexed_primitives(p, count, indices, inst, base_vertex, base_inst));
+                    if let Some(dksv_rps) = self.dksv_pass.borrow().render_rps.clone() {
+                        self.execute_dksv_render_draw(
+                            &dksv_rps,
+                            active_pass,
+                            DksvDrawKind::Indexed {
+                                ib,
+                                off,
+                                index_type: it,
+                                count,
+                                inst,
+                                base_vertex,
+                                base_inst,
+                            },
+                        )?;
+                    } else {
+                        let indices = IndexBuffer { buffer: self.buf(ib)?, offset: off, index_type: it };
+                        self.drawn(enc.draw_indexed_primitives(p, count, indices, inst, base_vertex, base_inst));
+                    }
                 }
             }
             C_RE_DRAW_INDIRECT => {
@@ -15489,7 +17648,7 @@ pub fn serve_channel<B: AsRef<[u8]>>(
     peer: String,
     rx: std::sync::mpsc::Receiver<B>,
     out: Sink,
-    #[cfg(feature = "surface-diag")] surface_diag: bool,
+    diag_mode: crate::diag::MtlvkDiagMode,
 ) {
     let mut state = match State::new_for_gpu(device, out.clone(), is_cpu) {
         Ok(s) => s,
@@ -15500,10 +17659,8 @@ pub fn serve_channel<B: AsRef<[u8]>>(
     };
     state.conn = n;
     state.peer = peer;
-    #[cfg(feature = "surface-diag")]
-    {
-        state.surface_diag = surface_diag.then(SurfaceDiag::default);
-    }
+    state.diag_mode = diag_mode;
+    state.surface_diag = diag_mode.is_enabled().then(|| Box::new(SurfaceDiag::default()));
     eprintln!("mtlvk: conn{n}: connected ({})", state.peer);
     while let Ok(frame_buf) = rx.recv() {
         let frame = frame_buf.as_ref();
@@ -15740,7 +17897,7 @@ pub fn serve(
     device: Device,
     is_cpu: bool,
     stream: UnixStream,
-    #[cfg(feature = "surface-diag")] surface_diag: bool,
+    diag_mode: crate::diag::MtlvkDiagMode,
 ) {
     let writer_stream = match stream.try_clone() {
         Ok(s) => s,
@@ -15796,10 +17953,8 @@ pub fn serve(
         }
     };
     state.conn = n;
-    #[cfg(feature = "surface-diag")]
-    {
-        state.surface_diag = surface_diag.then(SurfaceDiag::default);
-    }
+    state.diag_mode = diag_mode;
+    state.surface_diag = diag_mode.is_enabled().then(|| Box::new(SurfaceDiag::default()));
     let fd = stream.as_raw_fd();
     state.peer = peer_of(fd);
     let mut rx = RecvBuf::new(fd);
@@ -16469,8 +18624,7 @@ mod tests {
                 device,
                 false,
                 server,
-                #[cfg(feature = "surface-diag")]
-                false,
+                crate::diag::MtlvkDiagMode::None,
             )
         });
         let mut new = Wr::default();
@@ -20042,5 +22196,465 @@ mod tests {
         d.width = u32::MAX;
         d.height = u32::MAX;
         assert_eq!(tex_bytes(&d), u64::MAX);
+    }
+
+    #[test]
+    fn unified_cb_retirement_handles_out_of_order_multi_queue_completion_and_deferred_tex_pool() {
+        let tracker = CbRetirementState::new();
+        assert_eq!(tracker.safe_retired_seq(), 0);
+        assert!(tracker.is_seq_retired(0));
+
+        // Queue 1 submits slow CB seq=1; Queue 2 submits fast CB seq=2; Queue 3 submits CB seq=3.
+        let s1 = tracker.begin_cb();
+        let s2 = tracker.begin_cb();
+        let s3 = tracker.begin_cb();
+        assert_eq!((s1, s2, s3), (1, 2, 3));
+        assert!(!tracker.is_seq_retired(s1));
+        assert!(!tracker.is_seq_retired(s2));
+
+        // Fast CB seq=2 finishes BEFORE slow CB seq=1: safe_retired_seq MUST stay 0 so seq=1 is
+        // never prematurely retired!
+        tracker.finish_cb(s2);
+        assert_eq!(tracker.safe_retired_seq(), 0);
+        assert!(!tracker.is_seq_retired(s1));
+
+        // Once slow CB seq=1 finishes, both seq=1 and already-finished seq=2 retire together
+        // (minimum active is now seq=3, so safe_retired_seq advances to 2).
+        tracker.finish_cb(s1);
+        assert_eq!(tracker.safe_retired_seq(), 2);
+        assert!(tracker.is_seq_retired(s1));
+        assert!(tracker.is_seq_retired(s2));
+        assert!(!tracker.is_seq_retired(s3));
+
+        // Finishing seq=3 retires everything up through 3.
+        tracker.finish_cb(s3);
+        assert_eq!(tracker.safe_retired_seq(), 3);
+        assert!(tracker.is_seq_retired(s3));
+
+        // When a Vulkan device is available, verify deferred TexShared retirement under an active
+        // pipelined CB parks only after retirement and preserves HeldIndex across the in-flight window.
+        let Ok((device, _)) = crate::open_device() else { return };
+        let mut s = State::new(device.clone(), Arc::new(|_, _, _| {})).unwrap();
+        let make_shared_tex = |id: u64| {
+            let mut td = Wr::default();
+            td.u64(id)
+                .u32(2) // Type2D
+                .u32(80) // BGRA8Unorm
+                .u64(64)
+                .u64(64)
+                .u64(1)
+                .u32(1)
+                .u32(1)
+                .u64(1)
+                .u64(0x00) // StorageMode::Shared
+                .u64(5) // ShaderRead | RenderTarget
+                .u32(0x05040302)
+                .u32(1);
+            td
+        };
+        assert_eq!(&s.handle(TEX_NEW, &make_shared_tex(501).0, None).unwrap()[..4], &[0; 4]);
+        assert_eq!(&s.handle(TEX_NEW, &make_shared_tex(502).0, None).unwrap()[..4], &[0; 4]);
+
+        // Simulate in-flight CB seq=1 touching texture 501 (not 502).
+        let inflight = s.cb_retirement.begin_cb();
+        s.tex_last_cb_seq.insert(501, inflight);
+        // Surface 502 is idle even while CB seq=1 is in flight (M3.2 per-surface broker check!).
+        assert!(!s.is_surface_pair_idle_for_cpu_broker(501, 502));
+        assert!(s.is_surface_pair_idle_for_cpu_broker(502, 502));
+
+        // Deleting 501 while seq=1 is active defers retirement instead of parking immediately or destroying.
+        let mut del = Wr::default();
+        del.u64(501);
+        assert!(s.handle(OBJ_DEL, &del.0, None).is_none());
+        assert_eq!(s.tex_pool_count, 0);
+        assert_eq!(s.pending_tex_retirements.len(), 1);
+        assert!(s.pending_tex_retirements[0].index.is_some(), "HeldIndex must remain alive until CB retires");
+
+        // Completing CB seq=1 and allocating a matching Shared texture reaps 501 into tex_pool and hits!
+        s.cb_retirement.finish_cb(inflight);
+        assert_eq!(&s.handle(TEX_NEW, &make_shared_tex(503).0, None).unwrap()[..4], &[0; 4]);
+        assert!(s.pending_tex_retirements.is_empty());
+        assert_eq!(s.pending_tex_retirement_bytes, 0);
+        assert_eq!(s.tex_pool_hits, 1);
+        assert_eq!(s.tex_pool_parks, 1);
+
+        // B9: Unbound/bindless CB in flight MUST block immediate TexShared recycling even for
+        // textures NOT explicitly stamped in `tex_last_cb_seq` (prevents darwinkit#32 use-after-recycle).
+        let unbound_seq = s.cb_retirement.begin_cb();
+        s.last_unbound_cb_seq = unbound_seq;
+        assert!(!s.is_tex_gpu_idle(502), "in-flight unbound CB must mark unlisted textures busy");
+        assert!(!s.is_surface_pair_idle_for_cpu_broker(502, 503));
+        let mut del502 = Wr::default();
+        del502.u64(502);
+        assert!(s.handle(OBJ_DEL, &del502.0, None).is_none());
+        assert_eq!(s.pending_tex_retirements.len(), 1, "unlisted texture must defer while unbound CB is active");
+        assert!(s.pending_tex_retirement_bytes > 0);
+        s.cb_retirement.finish_cb(unbound_seq);
+        assert!(s.is_tex_gpu_idle(502));
+        s.reap_retired_textures();
+        assert!(s.pending_tex_retirements.is_empty());
+        assert_eq!(s.pending_tex_retirement_bytes, 0);
+
+        // M2: Byte cap prevents unbounded growth of `pending_tex_retirements`.
+        let cap_seq = s.cb_retirement.begin_cb();
+        s.last_unbound_cb_seq = cap_seq;
+        s.pending_tex_retirement_bytes = MAX_PENDING_TEX_RETIREMENT_BYTES;
+        assert_eq!(&s.handle(TEX_NEW, &make_shared_tex(504).0, None).unwrap()[..4], &[0; 4]);
+        let mut del504 = Wr::default();
+        del504.u64(504);
+        assert!(s.handle(OBJ_DEL, &del504.0, None).is_none());
+        assert!(
+            s.pending_tex_retirements.is_empty(),
+            "byte cap must prevent deferring beyond MAX_PENDING_TEX_RETIREMENT_BYTES"
+        );
+        s.cb_retirement.finish_cb(cap_seq);
+        s.pending_tex_retirement_bytes = 0;
+
+        // B9: Buffer-backed texture alias (`sync.textures_backed_by`) is stamped when buffer is referenced.
+        s.sync.on_tex_new_buf(505, 900, true);
+        let backed = s.sync.textures_backed_by(900);
+        assert!(backed.contains(&505));
+    }
+
+    #[test]
+    fn lib_new_func_new_cps_new_and_dispatch_execute_mtlb_dksv_on_vulkan() {
+        let Ok((device, _)) = crate::open_device() else { return };
+        let (tx, rx) = mpsc::channel::<(u32, Vec<u8>)>();
+        let mut s = State::new(
+            device,
+            Arc::new(move |op, _, payload| {
+                let _ = tx.send((op, payload.to_vec()));
+            }),
+        )
+        .unwrap();
+        let words_to_bytes = |w: &[u32]| -> Vec<u8> {
+            let mut b = Vec::with_capacity(w.len() * 4);
+            for &word in w {
+                b.extend_from_slice(&word.to_le_bytes());
+            }
+            b
+        };
+        // Fullscreen-triangle vertex SPIR-V 1.3 shader using BuiltIn VertexIndex:
+        // vid 0 -> (-1,-1), vid 1 -> (3,-1), vid 2 -> (-1,3), covering [-1,1]x[-1,1].
+        let vert_spv: Vec<u8> = {
+            let mut w: Vec<u32> = vec![
+                crate::spirv_cache::SPIRV_MAGIC_U32,
+                0x0001_0300,
+                0,
+                32,
+                0,
+            ];
+            let mut inst = |op: u16, ops: &[u32]| {
+                w.push((((1 + ops.len()) as u32) << 16) | u32::from(op));
+                w.extend_from_slice(ops);
+            };
+            inst(17, &[1]); // OpCapability Shader
+            inst(14, &[0, 1]); // OpMemoryModel Logical GLSL450
+            inst(
+                15,
+                &[
+                    0,
+                    25,
+                    u32::from_le_bytes(*b"dk_v"),
+                    u32::from_le_bytes(*b"ert\0"),
+                    8,
+                    15,
+                ],
+            ); // OpEntryPoint Vertex %25 "dk_vert" %8 %15
+            inst(71, &[5, 2]); // OpDecorate %5 Block
+            inst(72, &[5, 0, 11, 0]); // OpMemberDecorate %5 0 BuiltIn Position
+            inst(71, &[15, 11, 42]); // OpDecorate %15 BuiltIn VertexIndex(42)
+            inst(19, &[1]); // %1 = void
+            inst(33, &[2, 1]); // %2 = fn()->void
+            inst(22, &[3, 32]); // %3 = f32
+            inst(23, &[4, 3, 4]); // %4 = vec4<f32>
+            inst(30, &[5, 4]); // %5 = struct { vec4 }
+            inst(32, &[6, 3, 5]); // %6 = *Output %5
+            inst(32, &[7, 3, 4]); // %7 = *Output %4
+            inst(21, &[9, 32, 0]); // %9 = u32
+            inst(32, &[14, 1, 9]); // %14 = *Input u32
+            inst(43, &[9, 10, 0]); // %10 = 0u
+            inst(43, &[9, 11, 1]); // %11 = 1u
+            inst(43, &[9, 12, 2]); // %12 = 2u
+            inst(43, &[3, 13, 0.0f32.to_bits()]); // %13 = 0.0
+            inst(43, &[3, 16, 1.0f32.to_bits()]); // %16 = 1.0
+            inst(59, &[6, 8, 3]); // %8 = OpVariable %6 Output
+            inst(59, &[14, 15, 1]); // %15 = OpVariable %14 Input (VertexIndex)
+            inst(54, &[1, 25, 0, 2]); // OpFunction %25
+            inst(248, &[26]); // OpLabel %26
+            inst(61, &[9, 17, 15]); // %17 = vid
+            inst(199, &[9, 18, 17, 11]); // %18 = vid & 1u
+            inst(196, &[9, 19, 18, 12]); // %19 = (vid & 1u) << 2u
+            inst(112, &[3, 20, 19]); // %20 = f32(%19)
+            inst(131, &[3, 21, 20, 16]); // %21 = x = %20 - 1.0
+            inst(199, &[9, 22, 17, 12]); // %22 = vid & 2u
+            inst(196, &[9, 23, 22, 11]); // %23 = (vid & 2u) << 1u
+            inst(112, &[3, 24, 23]); // %24 = f32(%23)
+            inst(131, &[3, 27, 24, 16]); // %27 = y = %24 - 1.0
+            inst(80, &[4, 28, 21, 27, 13, 16]); // %28 = vec4(x, y, 0.0, 1.0)
+            inst(65, &[7, 29, 8, 10]); // %29 = OpAccessChain %7 %8 %10
+            inst(62, &[29, 28]); // OpStore %29 %28
+            inst(253, &[]); // OpReturn
+            inst(56, &[]); // OpFunctionEnd
+            words_to_bytes(&w)
+        };
+        // Real fragment SPIR-V 1.3 shader writing Location 0 = vec4(1, 0, 0, 1) (solid opaque red).
+        let frag_spv: Vec<u8> = {
+            let mut w: Vec<u32> = vec![
+                crate::spirv_cache::SPIRV_MAGIC_U32,
+                0x0001_0300,
+                0,
+                16,
+                0,
+            ];
+            let mut inst = |op: u16, ops: &[u32]| {
+                w.push((((1 + ops.len()) as u32) << 16) | u32::from(op));
+                w.extend_from_slice(ops);
+            };
+            inst(17, &[1]); // OpCapability Shader
+            inst(14, &[0, 1]); // OpMemoryModel Logical GLSL450
+            inst(
+                15,
+                &[
+                    4,
+                    10,
+                    u32::from_le_bytes(*b"dk_f"),
+                    u32::from_le_bytes(*b"rag\0"),
+                    6,
+                ],
+            ); // OpEntryPoint Fragment %10 "dk_frag" %6
+            inst(16, &[10, 7]); // OpExecutionMode %10 OriginUpperLeft
+            inst(71, &[6, 30, 0]); // OpDecorate %6 Location 0
+            inst(19, &[1]); // %1 = void
+            inst(33, &[2, 1]); // %2 = fn()->void
+            inst(22, &[3, 32]); // %3 = f32
+            inst(23, &[4, 3, 4]); // %4 = vec4<f32>
+            inst(32, &[5, 3, 4]); // %5 = *Output %4
+            inst(59, &[5, 6, 3]); // %6 = OpVariable %5 Output
+            inst(43, &[3, 7, 0.0f32.to_bits()]); // %7 = 0.0
+            inst(43, &[3, 8, 1.0f32.to_bits()]); // %8 = 1.0
+            inst(44, &[4, 9, 8, 7, 7, 8]); // %9 = vec4(1,0,0,1)
+            inst(54, &[1, 10, 0, 2]); // OpFunction %10
+            inst(248, &[11]); // OpLabel %11
+            inst(62, &[6, 9]); // OpStore %6 %9
+            inst(253, &[]); // OpReturn
+            inst(56, &[]); // OpFunctionEnd
+            words_to_bytes(&w)
+        };
+        // Real compute SPIR-V shader that writes `0x1357_2468u` into set 0 binding 0 storage buffer.
+        let writer_spv: Vec<u8> = {
+            let mut w: Vec<u32> = vec![
+                crate::spirv_cache::SPIRV_MAGIC_U32,
+                0x0001_0300, // SPIR-V 1.3
+                0,
+                16, // Bound
+                0,
+            ];
+            let mut inst = |op: u16, ops: &[u32]| {
+                w.push((((1 + ops.len()) as u32) << 16) | u32::from(op));
+                w.extend_from_slice(ops);
+            };
+            inst(17, &[1]); // OpCapability Shader
+            inst(14, &[0, 1]); // OpMemoryModel Logical GLSL450
+            inst(15, &[5, 10, u32::from_le_bytes(*b"main"), 0]); // OpEntryPoint GLCompute %10 "main"
+            inst(16, &[10, 17, 1, 1, 1]); // LocalSize 1 1 1
+            inst(71, &[4, 2]); // OpDecorate %4 Block
+            inst(72, &[4, 0, 35, 0]); // OpMemberDecorate %4 0 Offset 0
+            inst(71, &[7, 34, 0]); // DescriptorSet 0
+            inst(71, &[7, 33, 0]); // Binding 0
+            inst(19, &[1]); // %1 = void
+            inst(33, &[2, 1]); // %2 = fn()->void
+            inst(21, &[3, 32, 0]); // %3 = u32
+            inst(30, &[4, 3]); // %4 = struct { u32 }
+            inst(32, &[5, 12, 4]); // %5 = *StorageBuffer %4
+            inst(32, &[6, 12, 3]); // %6 = *StorageBuffer %3
+            inst(59, &[5, 7, 12]); // %7 = OpVariable %5 StorageBuffer
+            inst(43, &[3, 8, 0]); // %8 = 0u
+            inst(43, &[3, 9, 0x1357_2468]); // %9 = 0x1357_2468u
+            inst(54, &[1, 10, 0, 2]); // OpFunction %10
+            inst(248, &[11]); // OpLabel %11
+            inst(65, &[6, 12, 7, 8]); // %12 = OpAccessChain %6 %7 %8
+            inst(62, &[12, 9]); // OpStore %12 %9
+            inst(253, &[]); // OpReturn
+            inst(56, &[]); // OpFunctionEnd
+            words_to_bytes(&w)
+        };
+        let mtlb = crate::spirv_cache::build_mtlb_with_dksv(&[
+            ("dk_vert", crate::spirv_cache::DksvStage::Vertex, &vert_spv),
+            ("dk_frag", crate::spirv_cache::DksvStage::Fragment, &frag_spv),
+            ("main", crate::spirv_cache::DksvStage::Compute, &writer_spv),
+        ])
+        .unwrap();
+
+        let mut lib_req = Wr::default();
+        lib_req.u64(700).u64(mtlb.len() as u64).bytes(&mtlb);
+        let rep = s.handle(LIB_NEW, &lib_req.0, None).expect("LIB_NEW reply");
+        let mut r = Rd::new(&rep);
+        assert_eq!(r.i32(), 0, "LIB_NEW must accept MTLB+DKSV directly");
+        assert_eq!(r.u32(), 3);
+
+        // FUNC_NEW rejects named-only specialization constants instead of silently ignoring them.
+        let mut bad_fn = Wr::default();
+        bad_fn
+            .u64(709)
+            .u64(700)
+            .u32(4)
+            .u32(1)
+            .bytes(b"main")
+            .u32(u32::MAX)
+            .u32(3)
+            .u32(4)
+            .u32(3)
+            .bytes(b"foo")
+            .u32(1);
+        let bad_rep = s.handle(FUNC_NEW, &bad_fn.0, None).unwrap();
+        assert_ne!(Rd::new(&bad_rep).i32(), 0, "named-only spec constant must fail explicitly");
+
+        // FUNC_NEW retrieves `main`, `dk_vert`, and `dk_frag` directly from Obj::DksvLib.
+        let mut fn_req = Wr::default();
+        fn_req.u64(701).u64(700).u32(4).u32(0).bytes(b"main");
+        let frep = s.handle(FUNC_NEW, &fn_req.0, None).expect("FUNC_NEW reply");
+        let mut fr = Rd::new(&frep);
+        assert_eq!(fr.i32(), 0);
+        assert_eq!(fr.u32(), 3); // MTLFunctionTypeKernel
+
+        let mut vfn_req = Wr::default();
+        vfn_req.u64(710).u64(700).u32(7).u32(0).bytes(b"dk_vert");
+        assert_eq!(Rd::new(&s.handle(FUNC_NEW, &vfn_req.0, None).unwrap()).i32(), 0);
+        let mut ffn_req = Wr::default();
+        ffn_req.u64(711).u64(700).u32(7).u32(0).bytes(b"dk_frag");
+        assert_eq!(Rd::new(&s.handle(FUNC_NEW, &ffn_req.0, None).unwrap()).i32(), 0);
+
+        // RPS_NEW builds a REAL Vulkan 1.3 dynamic-rendering VkPipeline for RGBA8Unorm (70)!
+        let mut rps_req = Wr::default();
+        rps_req.u64(712).u64(710).u64(711).u32(70); // RGBA8Unorm
+        let rrep = s.handle(RPS_NEW, &rps_req.0, None).expect("RPS_NEW reply");
+        assert_eq!(Rd::new(&rrep).i32(), 0);
+        match s.objs.get(&712) {
+            Some(Obj::DksvRps(rps)) => {
+                assert!(rps.pipeline != ash::vk::Pipeline::null(), "must create real graphics VkPipeline");
+            }
+            _ => panic!("expected Obj::DksvRps with real VkPipeline"),
+        }
+
+        // Verify fail-closed rejection of unsupported non-buffer (STORAGE_IMAGE) SPIR-V bindings.
+        let mfx_refl = crate::spirv_cache::reflect_spirv_bindings(&crate::metal3::metalfx_spatial_upscaler_spirv());
+        assert!(
+            validate_dksv_supported_bindings("compute", "metalfx_spatial_upscale", &mfx_refl).is_err(),
+            "DKSV validator must fail closed on unsupported STORAGE_IMAGE bindings"
+        );
+
+        // CPS_NEW builds a REAL Vulkan compute VkPipeline (not PsoFailed / null)!
+        let mut cps_req = Wr::default();
+        cps_req.u64(702).u64(701).u32(64).u32(0);
+        let crep = s.handle(CPS_NEW, &cps_req.0, None).expect("CPS_NEW reply");
+        assert_eq!(Rd::new(&crep).i32(), 0);
+        match s.objs.get(&702) {
+            Some(Obj::DksvPso(pso)) => {
+                assert!(pso.pipeline != ash::vk::Pipeline::null(), "must create real VkPipeline");
+            }
+            _ => panic!("expected Obj::DksvPso with real VkPipeline"),
+        }
+
+        // Allocate output buffer + queue and execute a REAL GPU compute dispatch via CB_COMMIT!
+        let mut b_req = Wr::default();
+        b_req.u64(703).u64(64).u64(0).u64(0).u32(0).u32(0);
+        assert_eq!(Rd::new(&s.handle(BUF_NEW, &b_req.0, None).unwrap()).i32(), 0);
+        let mut q_req = Wr::default();
+        q_req.u64(704);
+        assert!(s.handle(QUEUE_NEW, &q_req.0, None).is_none());
+
+        let mut cmds = Wr::default();
+        cmds.u32(C_CS_BEGIN).u32(4).u32(0);
+        cmds.u32(C_CS_PIPELINE).u32(8).u64(702);
+        cmds.u32(C_CS_BUFFER).u32(20).u64(703).u64(0).u32(0);
+        cmds.u32(C_CS_DISPATCH)
+            .u32(56)
+            .u32(1)
+            .u32(0)
+            .u64(1)
+            .u64(1)
+            .u64(1)
+            .u64(1)
+            .u64(1)
+            .u64(1);
+        cmds.u32(C_CS_END).u32(0);
+
+        let mut cb_req = Wr::default();
+        cb_req.u64(704).u64(705).u32(5).u32(0).bytes(&cmds.0);
+        assert!(s.handle(CB_COMMIT, &cb_req.0, None).is_none());
+        let (done_op, done_p) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("compute CB_DONE");
+        assert_eq!(done_op, EV_CB_DONE);
+        let mut dr = Rd::new(&done_p);
+        assert_eq!(dr.u64(), 705);
+        assert_eq!(dr.u32(), 4); // Completed
+
+        // Read back buffer 703 and verify the DKSV Vulkan compute shader actually wrote 0x1357_2468!
+        let out_buf = s.buf(703).unwrap();
+        let out_ptr = out_buf.contents().expect("host-visible output buffer");
+        let got_word = unsafe { u32::from_le_bytes(*(out_ptr.as_ptr() as *const [u8; 4])) };
+        assert_eq!(
+            got_word, 0x1357_2468,
+            "DKSV Vulkan compute pipeline must execute and write real GPU output"
+        );
+
+        // End-to-end live Vulkan DKSV graphics render test on a StorageMode::Private 16x16 RGBA8Unorm
+        // texture with LoadAction::Clear(black) -> C_RE_PIPELINE(DksvRps) -> C_RE_DRAW -> C_RE_END ->
+        // C_COPY_TB -> readback verifying solid red pixels [255, 0, 0, 255] survived cb.commit()!
+        let mut t_req = Wr::default();
+        t_req.u64(720).u32(2).u32(70).u64(16).u64(16).u64(1).u32(1).u32(1).u64(1).u64(0x20).u64(0x4 | 0x1).u32(0x05040302).u32(1);
+        assert_eq!(Rd::new(&s.handle(TEX_NEW, &t_req.0, None).unwrap()).i32(), 0);
+        let mut rb_req = Wr::default();
+        rb_req.u64(721).u64(16 * 16 * 4).u64(0).u64(0).u32(0).u32(0);
+        assert_eq!(Rd::new(&s.handle(BUF_NEW, &rb_req.0, None).unwrap()).i32(), 0);
+
+        let mut pass = Wr::default();
+        for i in 0..MAX_COLOR {
+            pass.u64(if i == 0 { 720 } else { 0 }).u32(0).u32(0).u32(0).u32(2).u32(1).u32(0);
+            pass.f64(0.0).f64(0.0).f64(0.0).f64(1.0).u64(0).u32(0).u32(0);
+        }
+        for _ in 0..2 {
+            pass.u64(0).u32(0).u32(0).u32(0).u32(0).u32(0).u32(0).f64(0.0).f64(0.0).f64(0.0).f64(0.0).u64(0).u32(0).u32(0);
+        }
+        pass.u64(16).u64(16).u64(0).u64(1);
+
+        let mut rcmds = Wr::default();
+        rcmds.u32(C_RENDER_PASS).u32(pass.0.len() as u32).bytes(&pass.0);
+        rcmds.u32(C_RE_PIPELINE).u32(8).u64(712);
+        // C_RE_DRAW: PrimitiveType::Triangle(3), start=0, count=3, inst=1, base=0
+        rcmds.u32(C_RE_DRAW).u32(20).u32(3).u32(0).u32(3).u32(1).u32(0);
+        rcmds.u32(C_RE_END).u32(0);
+        let mut tb = Wr::default();
+        tb.u64(720).u32(0).u32(0).u64(0).u64(0).u64(0).u64(16).u64(16).u64(1).u64(721).u64(0).u64(64).u64(1024).u64(0);
+        rcmds.u32(C_COPY_TB).u32(tb.0.len() as u32).bytes(&tb.0);
+
+        let mut rcb_req = Wr::default();
+        rcb_req.u64(704).u64(706).u32(5).u32(0).bytes(&rcmds.0);
+        assert!(s.handle(CB_COMMIT, &rcb_req.0, None).is_none());
+        let (rdone_op, rdone_p) = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("render CB_DONE");
+        assert_eq!(rdone_op, EV_CB_DONE);
+        let mut rdr = Rd::new(&rdone_p);
+        assert_eq!(rdr.u64(), 706);
+        assert_eq!(rdr.u32(), 4, "render CB with DKSV draw must complete cleanly");
+
+        let rb_buf = s.buf(721).unwrap();
+        let rb_ptr = rb_buf.contents().expect("host-visible readback buffer");
+        let pixels = unsafe { std::slice::from_raw_parts(rb_ptr.as_ptr(), 16 * 16 * 4) };
+        assert_eq!(
+            &pixels[0..4],
+            &[255, 0, 0, 255],
+            "DKSV red triangle on Private RGBA8 target must survive LoadAction::Clear(black)"
+        );
+        let center = (8 * 16 + 8) * 4;
+        assert_eq!(&pixels[center..center + 4], &[255, 0, 0, 255]);
+
+        // Clean OBJ_DEL destroys VkPipeline / VkPipelineLayout / VkDescriptorSetLayout / VkShaderModule.
+        let mut del_rps = Wr::default();
+        del_rps.u64(712);
+        assert!(s.handle(OBJ_DEL, &del_rps.0, None).is_none());
+        let mut del = Wr::default();
+        del.u64(702);
+        assert!(s.handle(OBJ_DEL, &del.0, None).is_none());
+        assert!(!s.objs.contains_key(&702));
     }
 }

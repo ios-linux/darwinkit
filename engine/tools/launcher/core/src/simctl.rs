@@ -133,8 +133,21 @@ pub(crate) fn request_retry(dev: &Dev, cmd: &str, kw: Value, timeout: u64, idemp
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("x86sim {cmd}: request failed")))
 }
 
-/// One request to the device's host/openurl and its answer (a JSON object, ok or not)
+/// One request to the device's host/openurl and its answer (a JSON object, ok or not).
+/// Fast-paths through persistent `simctld` (`AF_UNIX`) when running for `dev`, falling back
+/// transparently to direct `openurl::request` ONLY when no daemon socket is present (Ok(None)),
+/// and propagating daemon errors without double-executing non-idempotent requests (HIGH-2/MEDIUM-1).
 pub fn request(dev: &Dev, cmd: &str, kw: Value, timeout: u64) -> Result<Value> {
+    match crate::simctld::try_call(
+        &dev.dir,
+        "openurl",
+        json!({"cmd": cmd, "args": &kw, "timeout_ms": timeout.saturating_mul(1000)}),
+        Duration::from_secs(timeout.saturating_add(2)),
+    ) {
+        Ok(Some(ans)) => return Ok(ans),
+        Ok(None) => {}
+        Err(e) => anyhow::bail!("x86sim {cmd}: {e:#}"),
+    }
     let data = dev.data();
     crate::openurl::request(&data, cmd, &kw, Duration::from_secs(timeout))
         .map_err(|e| anyhow::anyhow!("x86sim {cmd}: {e}"))?
@@ -241,7 +254,7 @@ pub fn pidof(dev: &Dev, bid: &str, wait: f64) -> Result<Option<u32>> {
         let app_at = |i: usize| a.get(i).is_some_and(|x| x.ends_with(&exe) && x.contains(&path));
         app_at(0) || (a[0].ends_with("/arm64host") && app_at(1)) || (a.iter().take(2).any(|x| x.ends_with("xpcproxy_sim")) && a.iter().skip(1).take(2).any(|x| x.contains(&label)))
     };
-    let end = Instant::now() + Duration::from_secs_f64(wait.max(0.0));
+    let end = Instant::now() + crate::safe_duration_secs(wait, 0.0, 86_400.0);
     let min_tries = if wait > 0.0 { 3usize } else { 1usize };
     for tries in 1usize.. {
         let candidates = dev_subtree_pids(dev).unwrap_or_default();
@@ -658,6 +671,24 @@ pub fn screenshot(ring: &Path, out: &Path) -> Result<()> {
     std::fs::write(out, f.png(0)?).with_context(|| format!("x86sim io screenshot: {}", out.display()))
 }
 
+/// Captures a PNG screenshot for `dev` via persistent `simctld` when available, resolving `out`
+/// to an absolute path first (since `x86sim-boot` chdirs to `root`; HIGH-1), and falling back
+/// cleanly to direct shared-memory ring capture (`screenshot`).
+pub fn screenshot_for_device(dev: &Path, ring: &Path, out: &Path) -> Result<()> {
+    let abs_out = std::path::absolute(out).unwrap_or_else(|_| out.to_path_buf());
+    if abs_out.is_absolute() {
+        if let Ok(Some(_)) = crate::simctld::try_call(
+            dev,
+            "screenshot",
+            json!({"out": abs_out.display().to_string(), "rot": 0, "div": 1}),
+            Duration::from_secs(15),
+        ) {
+            return Ok(());
+        }
+    }
+    screenshot(ring, out)
+}
+
 /// io recordVideo's settings
 #[derive(Debug, Clone)]
 pub struct Record {
@@ -783,7 +814,7 @@ pub fn run_in_device(dev: &Dev, path: &str, args: &[String], env: &Map<String, V
     let r = check(request(dev, "spawn", json!({"path": path, "args": args, "env": env, "stdout": o}), 60)?, "spawn")?;
     let (outf, exitf) = (dev.data().join(&o), dev.data().join(format!("{o}.exit")));
     let mut pos = 0u64;
-    let end = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
+    let end = Instant::now() + crate::safe_duration_secs(timeout, 0.0, 86_400.0);
     let st = loop {
         let done = exitf.exists();
         if let Ok(mut f) = std::fs::File::open(&outf) {

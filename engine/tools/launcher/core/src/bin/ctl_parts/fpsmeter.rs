@@ -8,6 +8,7 @@ use x86sim_core::ring;
 
 pub fn main(a: Vec<String>) -> Result<i32> {
     let secs: f64 = a.first().map_or(Ok(10.0), |s| s.parse().with_context(|| format!("fpsmeter: not a number of seconds: {s}")))?;
+    anyhow::ensure!(secs.is_finite() && secs >= 0.0, "fpsmeter: seconds must be a finite non-negative number");
     let label = a.get(1).cloned().unwrap_or_default();
     let mut r = ring::Ring::new(&ring::default_path());
     let use_ring = r.seq() > 0;
@@ -23,7 +24,7 @@ pub fn main(a: Vec<String>) -> Result<i32> {
     let st0 = r.stats().filter(|_| use_ring);
     let mut times: Vec<(Instant, u64)> = vec![];
     let mut last = cur(&mut r);
-    let t_end = Instant::now() + Duration::from_secs_f64(secs.max(0.0));
+    let t_end = Instant::now() + x86sim_core::safe_duration_secs(secs, 10.0, 86_400.0);
     while Instant::now() < t_end {
         if let Some(s) = cur(&mut r).filter(|s| Some(*s) != last) {
             times.push((Instant::now(), last.filter(|l| s > *l).map_or(1, |l| s - l)));
@@ -48,7 +49,7 @@ pub fn main(a: Vec<String>) -> Result<i32> {
             extra = format!(
                 "\n    simfb: {} submits ({:.1}/s), {} superseded, {} watchdog, {} copied; GPU wait avg {:.1} ms (max ever {:.1}); copy avg {:.1} ms",
                 d[0],
-                d[0] as f64 / secs,
+                if secs > 0.0 { d[0] as f64 / secs } else { 0.0 },
                 d[1],
                 d[2],
                 d[3],

@@ -10,6 +10,20 @@ pub fn hex(b: &[u8]) -> String {
     })
 }
 
+/// Converts a floating-point seconds value into a `Duration` without ever panicking on `NaN`,
+/// `±inf`, negative values, or overflow (`Duration::from_secs_f64` panics on all of those).
+pub fn safe_duration_secs(secs: f64, default_s: f64, max_s: f64) -> std::time::Duration {
+    let cap = if max_s.is_finite() && max_s >= 0.0 { max_s } else { 86_400.0 };
+    let val = if secs.is_finite() {
+        secs
+    } else if default_s.is_finite() {
+        default_s
+    } else {
+        0.0
+    };
+    std::time::Duration::from_secs_f64(val.clamp(0.0, cap))
+}
+
 /// Strips Windows extended-length verbatim prefixes from a path string:
 /// - `\\?\UNC\server\share` / `\\?\unc\...` -> `\\server\share`
 /// - `//?/UNC/server/share` / `//?/unc/...` -> `//server/share`
@@ -96,15 +110,33 @@ pub fn darwinkit_version() -> String {
 }
 
 pub mod platform;
+pub mod proc_guard;
 pub mod sim_backend;
 pub mod aar;
 pub mod applesim;
+/// Deterministic simulator chaos fault-injection runner (`x86sim ctl chaos`, Wave S)
+pub mod chaos;
+/// Host-only 0o700 Unix-socket native DAP adapter with Windows sourceMap translation (`darwinkit debug --dap`)
+pub mod dap;
 pub mod dev;
 pub mod dyldcache;
 /// a command's failure with its exit status (x86sim ctl)
 pub mod exit;
+/// Event-driven cgroups v2 PSI + pidfd_open + reversible bg/cgroup.freeze Jetsam supervisor (Wave S)
+pub mod jetsam;
 pub mod macho;
+/// Windows -> Linux/WSL2 MCP path proxy preserving Wave O0 SEC-9 containment checks
+pub mod mcp_path;
 pub mod safepath;
+/// Self-contained offline HTML DVR trace generator + FRM1/FRM2 frame decoder (`darwinkit-trace.html`)
+#[path = "share/dvr.rs"]
+pub mod share_dvr;
+/// Single multiplexed SSE state stream for the Web Hub
+#[path = "share/sse.rs"]
+pub mod share_sse;
+/// WebRTC preview signaling, TURN ephemeral credentials, RTP H.264 packetizer & PR bug-capture formatter
+#[path = "share/webrtc.rs"]
+pub mod share_webrtc;
 pub mod symbols;
 pub mod xip;
 
@@ -259,7 +291,6 @@ pub mod saved;
 #[cfg(unix)]
 pub mod xctest;
 /// the services a phone's boot starts (jetsam, simaudio, mdnsresponder, fmrelay, prefetch): x86sim ctl <tool>
-#[cfg(unix)]
 pub mod services;
 #[cfg(unix)]
 pub mod setup;
@@ -273,6 +304,9 @@ pub mod sim;
 /// simctl's developer commands for a device (x86sim ctl simctl): host/openurl requests, apps, the screen, spawn
 #[cfg(unix)]
 pub mod simctl;
+/// persistent host-side AF_UNIX control daemon eliminating per-command cold-spawn overhead (Wave P / E8)
+#[cfg(unix)]
+pub mod simctld;
 /// the Swift toolchain's lldb set up for x86sim debug
 #[cfg(unix)]
 pub mod swiftlldb;

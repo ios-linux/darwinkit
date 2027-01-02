@@ -394,6 +394,26 @@ fn gather_into(sink: &mut Sink, pick: &[Instance], scan: &Scan, note: &mut dyn F
 /// The translator's log lines that mean a crash
 const CRASH: [&str; 6] = ["no guest handler", "SIGABRT (code", "fatal native fault", "guest fault at pc", "stack overflow", "translator fatal: "];
 
+/// Normalizes an output folder path by stripping trailing slashes so archiving into `<out>.tar.gz`
+/// never places the archive inside `<out>/` (where `remove_dir_all(&out)` would delete it).
+/// Returns `(normalized_out, parent_dir_for_tar, entry_name, archive_path)`.
+fn archive_paths(out: &Path) -> Result<(PathBuf, PathBuf, std::ffi::OsString, PathBuf)> {
+    let norm: PathBuf = out.components().collect();
+    let name = norm
+        .file_name()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("x86sim diagnose: invalid output path '{}'", out.display()))?
+        .to_os_string();
+    let parent = match norm.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let mut arc_name = name.clone();
+    arc_name.push(".tar.gz");
+    let arc = parent.join(arc_name);
+    Ok((norm, parent, name, arc))
+}
+
 /// simctl diagnose: gathers into the output folder (default under ~/.cache/x86sim/diagnose), then archives it
 /// unless --no-archive; each progress line to `say`. The archive's (or folder's) path.
 pub fn run(o: &Opts, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
@@ -408,13 +428,14 @@ pub fn run(o: &Opts, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
         booted
     };
     let stamp = chrono_stamp();
-    let out = o.output.clone().unwrap_or_else(|| {
+    let raw_out = o.output.clone().unwrap_or_else(|| {
         let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".cache"));
         cache.join("x86sim/diagnose").join(format!("simctl_diagnose_{stamp}"))
     });
+    let (out, parent, name, arc) = archive_paths(&raw_out)?;
     std::fs::create_dir_all(&out).with_context(|| format!("x86sim diagnose: {}", out.display()))?;
     let mut log = std::fs::OpenOptions::new().create(true).append(true).open(out.join("diagnose.log")).with_context(|| format!("x86sim diagnose: {}", out.display()))?;
-    let deadline = o.timeout.map(|t| Instant::now() + Duration::from_secs_f64(t.max(0.0)));
+    let deadline = o.timeout.filter(|t| t.is_finite()).map(|t| Instant::now() + Duration::from_secs_f64(t.clamp(0.0, 86400.0)));
     let mut note = |s: &str, log: &mut std::fs::File| {
         say(s);
         let _ = writeln!(log, "{s}");
@@ -451,7 +472,7 @@ pub fn run(o: &Opts, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
     gather_into(&mut sink, &pick, &scan, &mut keep, deadline, true);
     // x86Sim's own, besides Apple's files: each device's settings, other logs, boot state, translator crash logs,
     // processes and apps
-    let x = root.join("cli/x86sim");
+    let x = crate::aot::bin();
     for d in &pick {
         let st = scan.state(&d.dir);
         let u = if d.udid.is_empty() { d.id.clone() } else { d.udid.clone() };
@@ -498,9 +519,7 @@ pub fn run(o: &Opts, say: &mut dyn FnMut(&str)) -> Result<PathBuf> {
         return Ok(out);
     }
     say("Compressing Archive...");
-    let name = out.file_name().unwrap_or_default();
-    let arc = PathBuf::from(format!("{}.tar.gz", out.display()));
-    let st = Command::new("tar").arg("-czf").arg(&arc).arg("-C").arg(out.parent().unwrap_or(Path::new("/"))).arg(name).status();
+    let st = Command::new("tar").arg("-czf").arg(&arc).arg("-C").arg(&parent).arg(&name).status();
     if !st.is_ok_and(|s| s.success()) {
         anyhow::bail!("Error creating archive at '{}'. Files are still in {}", arc.display(), out.display());
     }
@@ -539,5 +558,23 @@ mod tests {
         assert_eq!(end.get("UUID").unwrap().as_string(), Some("11111111-1111-1111-1111-111111111111"));
         assert_eq!(i.get("PersistMetadata").unwrap().as_dictionary().unwrap().get("OldestTimeRef").unwrap().as_dictionary().unwrap().get("WallTime").unwrap().as_signed_integer(), Some(100));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn archive_paths_strips_trailing_slash_and_handles_relative_names() {
+        let (out, parent, name, arc) = archive_paths(Path::new("/tmp/diag-out///")).unwrap();
+        assert_eq!(out, PathBuf::from("/tmp/diag-out"));
+        assert_eq!(parent, PathBuf::from("/tmp"));
+        assert_eq!(name, "diag-out");
+        assert_eq!(arc, PathBuf::from("/tmp/diag-out.tar.gz"));
+        assert!(!arc.starts_with(&out), "archive must never sit inside the folder about to be deleted");
+
+        let (out2, parent2, name2, arc2) = archive_paths(Path::new("diag-rel/")).unwrap();
+        assert_eq!(out2, PathBuf::from("diag-rel"));
+        assert_eq!(parent2, PathBuf::from("."));
+        assert_eq!(name2, "diag-rel");
+        assert_eq!(arc2, PathBuf::from("./diag-rel.tar.gz"));
+
+        assert!(archive_paths(Path::new("/")).is_err());
     }
 }

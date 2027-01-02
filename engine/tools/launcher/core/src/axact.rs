@@ -34,10 +34,39 @@ fn resolve_audio_pid(inst: &Instance, bundle: Option<&str>) -> Result<u32> {
         let pid = states.into_iter().flat_map(|s| s.processes).map(|p| p.pid).find(|&p| p > 0);
         return pid.ok_or_else(|| anyhow::anyhow!("app {b} is not running"));
     }
+    if let Some(snap) = ax::last(inst) {
+        if let Some(front_bundle) = snap.front.iter().find(|b| {
+            let s = b.as_str();
+            s != "com.apple.springboard" && s != "com.apple.InputUI" && !s.to_ascii_lowercase().contains("wallpaper") && !s.to_ascii_lowercase().contains("poster")
+        }) {
+            if let Some(pid) = snap.elements.iter().find(|e| e.app == *front_bundle && e.pid > 0).map(|e| e.pid) {
+                return Ok(pid);
+            }
+        }
+    }
     let sb = ax::last(inst).and_then(|s| s.elements.iter().find(|e| e.app == "com.apple.springboard").map(|e| e.pid));
-    let mut pids: Vec<u32> = ax::endpoints(inst).into_iter().filter(|e| e.fg).map(|e| ax::pid_of_sock(&e.sock)).filter(|&p| p > 0).collect();
-    pids.sort_by_key(|&p| Some(p) == sb);
-    pids.into_iter().next().ok_or_else(|| anyhow::anyhow!("no foreground app endpoint available (pass --bundle)"))
+    let mut pids: Vec<(u8, u32)> = ax::endpoints(inst)
+        .into_iter()
+        .filter(|e| e.fg)
+        .filter_map(|e| {
+            let pid = ax::pid_of_sock(&e.sock);
+            if pid == 0 {
+                return None;
+            }
+            let b = ax::fg_bundle(&e.sock);
+            let bl = b.to_ascii_lowercase();
+            let rank = if Some(pid) == sb || b == "com.apple.springboard" {
+                2
+            } else if b == "com.apple.InputUI" || bl.contains("wallpaper") || bl.contains("poster") {
+                3
+            } else {
+                0
+            };
+            Some((rank, pid))
+        })
+        .collect();
+    pids.sort_by_key(|&(rank, pid)| (rank, pid));
+    pids.into_iter().map(|(_, p)| p).next().ok_or_else(|| anyhow::anyhow!("no foreground app endpoint available (pass --bundle)"))
 }
 
 /// Inspect a running app's public AVAudioSession and MPNowPlayingInfoCenter state through libsimax.
@@ -506,7 +535,7 @@ fn returns(did: &str) -> String {
 // Fields by what is written next to them, and `fill`
 
 fn is_field(e: &El) -> bool {
-    matches!(e.role.as_str(), "textfield" | "searchfield" | "securefield")
+    editor(e)
 }
 
 /// How far a field is from a label beside it: to its right on the same row (closest first), else below it in the same
@@ -647,9 +676,15 @@ pub fn clear_of_keyboard(inst: &Instance, e: El) -> Result<El> {
         if cy < top - 8.0 {
             return Ok(cur);
         }
-        // drag the content up from the middle of the visible part above the keyboard
-        let amount = ((cy - (top - 60.0)) / s.screen.1.max(1.0)).clamp(0.08, 0.6);
-        ax::scroll(inst, "down", amount, None, After::None)?;
+        // Drag strictly inside the visible corridor above the software keyboard ([0.15*H, min(top-20, 0.85*H)])
+        // so the gesture never lands on keyboard keys or the suggestion bar.
+        let h = s.screen.1.max(1.0);
+        let y_min = (0.15 * h).min(top - 24.0).max(20.0);
+        let y_start = (top - 20.0).min(0.85 * h).max(y_min);
+        let want_delta = (cy - (top - 60.0)).clamp(h * 0.08, (y_start - y_min).max(16.0));
+        let y_end = (y_start - want_delta).max(y_min);
+        let x = s.screen.0 * 0.5;
+        ax::drag(inst, s.space(), (x, y_start), (x, y_end), 320, 80);
         ax::settle(inst, Duration::from_millis(200), Duration::from_millis(1500));
     }
     let s = ax::snapshot(inst, SnapOpts::default())?;
@@ -870,7 +905,7 @@ fn untitled_wheel(inst: &Instance, e: &El, want: &str, info: &Value, before: Opt
         }
         let v = if k == 0 { was.clone() } else { read() };
         let l = ax::fold(v.trim());
-        if !l.is_empty() && (l == w || l.starts_with(&format!("{w},")) || l.starts_with(&w)) {
+        if !l.is_empty() && (l == w || l.starts_with(&format!("{w},")) || ax::holds_at(&l, &w, true)) {
             ask(row, false)?;
             let did = format!("set @{} (picker wheel, row {row} of {n}) from {} to {}", e.r, ax::quote(&was), ax::quote(&v));
             return Ok(ax::outcome(inst, did, before, after));
@@ -901,8 +936,9 @@ fn shown_number(e: &El) -> Option<f64> {
 /// A SwiftUI Stepper to an absolute count: its UIStepper only says + or -, the count lives in the app. Steps toward
 /// the count its label shows (re-read after each round; the step size is learnt from the first round).
 fn swiftui_stepper(inst: &Instance, e: &El, want: f64, before: Option<Snapshot>, after: After) -> Result<Outcome> {
-    let read = || ax::snapshot(inst, SnapOpts::default()).ok().and_then(|s| s.get(&e.r).cloned()).and_then(|x| shown_number(&x));
-    let Some(start) = read().or_else(|| shown_number(e)) else {
+    anyhow::ensure!(want.is_finite(), "set_value @{}: invalid stepper target {want}", e.r);
+    let read = || ax::snapshot(inst, SnapOpts::default()).ok().and_then(|s| s.get(&e.r).cloned()).and_then(|x| shown_number(&x)).filter(|v| v.is_finite());
+    let Some(start) = read().or_else(|| shown_number(e).filter(|v| v.is_finite())) else {
         bail!("set_value @{}: a SwiftUI stepper whose label shows no number: its count is the app's; step it with value \"+N\" / \"-N\"", e.r)
     };
     let mut cur = start;
@@ -912,7 +948,12 @@ fn swiftui_stepper(inst: &Instance, e: &El, want: f64, before: Option<Snapshot>,
             let did = format!("set @{} (SwiftUI stepper) from {start} to {cur}", e.r);
             return Ok(ax::outcome(inst, did, before, after));
         }
-        let n = ((want - cur) / step).round() as i64;
+        let raw_n = ((want - cur) / step).round();
+        anyhow::ensure!(raw_n.is_finite(), "set_value @{}: stepper delta overflow", e.r);
+        let n = (raw_n.clamp(-200.0, 200.0)) as i64;
+        if n == 0 {
+            break;
+        }
         let r = ax::ask_pid(inst, e.pid, &json!({"op": "setvalue", "oid": e.oid, "value": format!("{n:+}")}), Duration::from_secs(10))?;
         if let Some(err) = r["error"].as_str() {
             bail!("set_value @{}: {err}", e.r);
@@ -1075,10 +1116,11 @@ fn nearest<'a>(snap: &'a Snapshot, text: &str, n: usize) -> Vec<&'a El> {
             // the best part of the label of the target's length (a word in a sentence), or the whole
             let words: Vec<&str> = l.split(' ').collect();
             let k = t.split(' ').count().max(1);
-            let mut best = distance(&l, &t) as f64 / l.len().max(t.len()) as f64;
+            let t_chars = t.chars().count();
+            let mut best = distance(&l, &t) as f64 / l.chars().count().max(t_chars).max(1) as f64;
             for w in words.windows(k.min(words.len())) {
                 let p = w.join(" ");
-                best = best.min(distance(&p, &t) as f64 / p.len().max(t.len()) as f64);
+                best = best.min(distance(&p, &t) as f64 / p.chars().count().max(t_chars).max(1) as f64);
             }
             (best < 0.6).then_some((best, e))
         })
@@ -1088,7 +1130,7 @@ fn nearest<'a>(snap: &'a Snapshot, text: &str, n: usize) -> Vec<&'a El> {
 }
 
 /// Checks the screen once: pass, and one line saying what was seen
-fn expect_once(snap: &Snapshot, target: &str, x: &Expect) -> (bool, String) {
+pub fn expect_once(snap: &Snapshot, target: &str, x: &Expect) -> (bool, String) {
     let m = expect_matches(snap, target, x);
     let meets: Vec<&El> = m.iter().filter(|e| x.miss(e).is_none()).collect();
     let line = |e: &El| e.line(snap.screen);

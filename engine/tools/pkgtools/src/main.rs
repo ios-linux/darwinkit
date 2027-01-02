@@ -1,10 +1,4 @@
-mod bom;
-mod dmg;
-mod hfsplus;
-mod libtool;
-mod lipo;
-mod mode;
-mod unicode_hfs;
+use darwinkit_pkgtools::{bom, dmg, libtool, lipo};
 
 use std::env;
 use std::path::PathBuf;

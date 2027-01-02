@@ -208,9 +208,13 @@ static NSDictionary* describe(UIView* c, id e) {
 		d[@"kind"] = @"datepicker";
 		UIDatePickerMode m = p.datePickerMode;
 		d[@"mode"] = m == UIDatePickerModeTime ? @"time" : m == UIDatePickerModeDate ? @"date" : m == UIDatePickerModeCountDownTimer ? @"countdown" : @"dateAndTime";
-		d[@"value"] = iso(p.date, m);
-		if (p.minimumDate) d[@"min"] = iso(p.minimumDate, m);
-		if (p.maximumDate) d[@"max"] = iso(p.maximumDate, m);
+		if (m == UIDatePickerModeCountDownTimer) {
+			d[@"value"] = [NSString stringWithFormat:@"%.0f", p.countDownDuration];
+		} else {
+			d[@"value"] = iso(p.date, m);
+			if (p.minimumDate) d[@"min"] = iso(p.minimumDate, m);
+			if (p.maximumDate) d[@"max"] = iso(p.maximumDate, m);
+		}
 	} else if (isa_(c, @"UIPickerView")) {
 		UIPickerView* p = (UIPickerView*)c;
 		d[@"kind"] = @"picker";
@@ -250,10 +254,11 @@ static NSInteger row_of(NSArray<NSString*>* rows, NSString* want) {
 			NSString* r = norm(rows[i]);
 			if ((pass == 0 && [r isEqualToString:w]) || (pass == 1 && [r hasPrefix:w]) || (pass == 2 && [r containsString:w])) return i;
 		}
-	NSScanner* sc = [NSScanner scannerWithString:w];
-	NSInteger n;
-	if ([w hasPrefix:@"#"] && [[NSScanner scannerWithString:[w substringFromIndex:1]] scanInteger:&n] && n >= 0 && n < (NSInteger)rows.count) return n;
-	(void)sc;
+	if ([w hasPrefix:@"#"]) {
+		NSScanner* nsc = [NSScanner scannerWithString:[w substringFromIndex:1]];
+		NSInteger n = -1;
+		if ([nsc scanInteger:&n] && nsc.isAtEnd && n >= 0 && n < (NSInteger)rows.count) return n;
+	}
 	return -1;
 }
 
@@ -291,8 +296,10 @@ static BOOL number(NSString* v, double min, double max, double* out) {
 	if (pct) s = [s substringToIndex:s.length - 1];
 	NSScanner* sc = [NSScanner scannerWithString:s];
 	double x;
-	if (![sc scanDouble:&x] || !sc.isAtEnd) return NO;
-	*out = pct ? min + (max - min) * x / 100.0 : x;
+	if (![sc scanDouble:&x] || !sc.isAtEnd || !isfinite(x)) return NO;
+	double res = pct ? min + (max - min) * x / 100.0 : x;
+	if (!isfinite(res)) return NO;
+	*out = res;
 	return YES;
 }
 
@@ -351,7 +358,9 @@ static NSDictionary* set_adjustable(id e, NSString* want) {
 }
 
 static NSDictionary* set_value(NSDictionary* req) {
-	NSString* oid = req[@"oid"];
+	id rawOid = req[@"oid"];
+	NSString* oid = [rawOid isKindOfClass:[NSString class]] ? rawOid : nil;
+	if (!oid.length) return err(@"missing oid");
 	if ([oid rangeOfString:@"#"].location != NSNotFound) return err(@"web content: set_value works on native controls (tap / type into web fields)");
 	id e = simax_find_oid(oid);
 	if (!e) return err(@"element gone");
@@ -428,12 +437,20 @@ static NSDictionary* set_value(NSDictionary* req) {
 		}
 	} else if ([kind isEqualToString:@"datepicker"]) {
 		UIDatePicker* p = (UIDatePicker*)c;
-		NSDate* d = parse_date(want, p.date);
-		if (!d) return err(@"date picker (%@): a date as 2026-05-01, 2026-05-01T14:30 or a time 14:30", before[@"mode"]);
-		if ((p.minimumDate && [d compare:p.minimumDate] == NSOrderedAscending) || (p.maximumDate && [d compare:p.maximumDate] == NSOrderedDescending))
-			return err(@"date picker: %@ is outside %@ to %@", want, before[@"min"] ?: @"-", before[@"max"] ?: @"-");
-		[p setDate:d animated:NO];
-		changed(p);
+		if (p.datePickerMode == UIDatePickerModeCountDownTimer) {
+			double secs = 0;
+			if (!number(want, 0, 86400, &secs) || secs < 0 || secs > 86400)
+				return err(@"date picker (countdown): seconds between 0 and 86400");
+			p.countDownDuration = secs;
+			changed(p);
+		} else {
+			NSDate* d = parse_date(want, p.date);
+			if (!d) return err(@"date picker (%@): a date as 2026-05-01, 2026-05-01T14:30 or a time 14:30", before[@"mode"]);
+			if ((p.minimumDate && [d compare:p.minimumDate] == NSOrderedAscending) || (p.maximumDate && [d compare:p.maximumDate] == NSOrderedDescending))
+				return err(@"date picker: %@ is outside %@ to %@", want, before[@"min"] ?: @"-", before[@"max"] ?: @"-");
+			[p setDate:d animated:NO];
+			changed(p);
+		}
 	} else if ([kind isEqualToString:@"picker"]) {
 		UIPickerView* p = (UIPickerView*)c;
 		NSArray* comps = before[@"components"];
@@ -460,7 +477,7 @@ static NSDictionary* set_value(NSDictionary* req) {
 			NSInteger n = [p numberOfRowsInComponent:comp];
 			NSScanner* sc = [NSScanner scannerWithString:[want hasPrefix:@"#"] ? [want substringFromIndex:1] : @""];
 			NSInteger row;
-			if (![want hasPrefix:@"#"] || ![sc scanInteger:&row] || row < 0 || row >= n)
+			if (![want hasPrefix:@"#"] || ![sc scanInteger:&row] || !sc.isAtEnd || row < 0 || row >= n)
 				return @{ @"error": @"picker: its rows have no titles", @"kind": @"picker", @"titles": @NO, @"rows": @(n),
 					@"row": @([p selectedRowInComponent:comp]), @"component": @(comp) };
 			[p selectRow:row inComponent:comp animated:NO];
@@ -497,7 +514,9 @@ static NSDictionary* set_value(NSDictionary* req) {
 }
 
 static NSDictionary* control_info(NSDictionary* req) {
-	id e = simax_find_oid(req[@"oid"] ?: @"");
+	id rawOid = req[@"oid"];
+	NSString* oid = [rawOid isKindOfClass:[NSString class]] ? rawOid : @"";
+	id e = oid.length ? simax_find_oid(oid) : nil;
 	if (!e) return err(@"element gone");
 	UIView* c = control_of(e);
 	if (c) return describe(c, e);

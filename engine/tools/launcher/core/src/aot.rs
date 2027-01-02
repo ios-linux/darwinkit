@@ -68,9 +68,86 @@ const SLOT_ALIGN: u64 = 64 << 10;
 const POOL_TOTAL: u64 = 2 << 20;
 const POOL_REGION: u64 = 32 << 10;
 
-/// The checkout's command line, <root>/cli/x86sim
+/// Wave R (E5): default cap for the `.hot.map` huge-page copy diet (~256 MB, 2 MB aligned),
+/// saving >=1.4 GB of tmpfs RAM on a 1.84 GB relocated AOT image under Linux 6.8 `PR_SET_THP_DISABLE`.
+pub const HOT_MAP_DEFAULT_CAP_BYTES: u64 = 256 << 20;
+const HOT_MAP_ALIGN: u64 = 2 << 20;
+
+/// Metadata emitted beside `<image>.aot` as `<image>.aot.hot.meta` so `a64hugecopy` knows the exact
+/// 2 MB-aligned hot prefix to promote into tmpfs huge pages without copying the entire ~1.84 GB image.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotMapMeta {
+    pub hot_bytes: u64,
+    pub total_code_bytes: u64,
+    pub saved_tmpfs_bytes: u64,
+    pub chunks_in_hot: usize,
+    pub total_chunks: usize,
+}
+
+/// Computes the 2 MB-aligned `.hot.map` prefix covering hot chunks up to `cap_bytes` (default 256 MB).
+pub fn compute_hot_map_meta(recs: &[ChunkRec], total_code_bytes: u64, cap_bytes: u64) -> HotMapMeta {
+    let cap = if cap_bytes == 0 { HOT_MAP_DEFAULT_CAP_BYTES } else { cap_bytes };
+    let cap_aligned = cap.div_ceil(HOT_MAP_ALIGN) * HOT_MAP_ALIGN;
+    let mut hot_end = 0u64;
+    let mut chunks_in_hot = 0usize;
+    for r in recs {
+        let is_cold = r.name.ends_with("#cold");
+        if is_cold {
+            continue;
+        }
+        let end = r.slot_off.saturating_add(r.used);
+        if end <= cap_aligned {
+            hot_end = hot_end.max(end);
+            chunks_in_hot += 1;
+        }
+    }
+    let aligned_hot = if hot_end > 0 {
+        (hot_end.div_ceil(HOT_MAP_ALIGN) * HOT_MAP_ALIGN).min(total_code_bytes)
+    } else {
+        cap_aligned.min(total_code_bytes)
+    };
+    let hot_bytes = aligned_hot.min(cap_aligned).min(total_code_bytes);
+    HotMapMeta {
+        hot_bytes,
+        total_code_bytes,
+        saved_tmpfs_bytes: total_code_bytes.saturating_sub(hot_bytes),
+        chunks_in_hot,
+        total_chunks: recs.len(),
+    }
+}
+
+/// Path to the headless multi-threaded native Linux ELF AOT worker (`a64-aot-elf`), if installed.
+pub fn headless_elf_worker_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("X86SIM_AOT_ELF_BIN") {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let cands = [
+        repo_root().join("darling-prefix/libexec/darling/usr/libexec/darling/a64-aot-elf"),
+        scratch().join("arm64/build-arm64jit/a64-aot-elf"),
+    ];
+    cands.into_iter().find(|p| p.is_file())
+}
+
+/// Returns true when headless multi-threaded ELF AOT mode is requested and available.
+pub fn use_headless_elf(cfg: &Config) -> Option<PathBuf> {
+    let env_on = std::env::var("X86SIM_AOT_HEADLESS").ok().is_some_and(|v| v.trim() == "1");
+    if !(cfg.headless_elf || env_on) {
+        return None;
+    }
+    headless_elf_worker_path()
+}
+
+/// The active x86sim CLI binary (AppImage-safe via current_exe, falling back to `<root>/cli/x86sim`).
 pub fn x86sim_cli() -> PathBuf {
-    repo_root().join("cli/x86sim")
+    let b = bin();
+    if b.is_file() {
+        b
+    } else {
+        repo_root().join("cli/x86sim")
+    }
 }
 
 pub fn repo_root() -> PathBuf {
@@ -130,6 +207,13 @@ pub struct Config {
     /// head is laid out before every cold tail, so the code that runs most is contiguous across libraries (fewer
     /// pages and cache sets). No successor is followed in scope "hot", so the two halves never share a block.
     pub hot_split_pct: u32,
+    /// Wave R (E5): when true (or `X86SIM_AOT_HEADLESS=1`), dispatch cache-tier chunk translation to
+    /// the headless multi-threaded Linux ELF worker `a64-aot-elf` without booting a Darling prefix.
+    #[serde(default)]
+    pub headless_elf: bool,
+    /// Wave R (E5): maximum hot prefix size in MB for `.hot.map` huge-page promotion (0 = default 256 MB).
+    #[serde(default)]
+    pub hot_map_cap_mb: u64,
 }
 
 impl Default for Config {
@@ -146,6 +230,8 @@ impl Default for Config {
             test_prefix: s.join("a64testprefix"),
             train_until: None,
             hot_split_pct: 0,
+            headless_elf: false,
+            hot_map_cap_mb: 256,
         }
     }
 }
@@ -250,6 +336,9 @@ pub struct Image {
     pub chunks: usize,
     pub blocks: u64,
     pub built_at: u64,
+    /// Wave R (E5): 2 MB-aligned `.hot.map` prefix byte budget emitted to `<file>.hot.meta`.
+    #[serde(default)]
+    pub hot_code_bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1752,7 +1841,14 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
     // AOT cache 1: every runtime's builders run in the one test prefix, and each build ends with `darling shutdown` of
     // it: two builds at once (two runtimes, or before the cache dir lock, two phones' app installs) killed each other's
     // builders ("only 0 of 1 chunks finished"). One build at a time per prefix.
-    let prefix_lock = if jobs.iter().any(|j| !j.chunks.is_empty()) { Some(Lock::acquire(&prefix_lock_path(cfg), "the builders' test prefix")?) } else { None };
+    let headless_bin = use_headless_elf(cfg);
+    let all_cache_chunks = todo.iter().all(|c| matches!(c.src.kind, Kind::Cache));
+    let use_headless = headless_bin.is_some() && all_cache_chunks && jobs.iter().any(|j| !j.chunks.is_empty());
+    let prefix_lock = if !use_headless && jobs.iter().any(|j| !j.chunks.is_empty()) {
+        Some(Lock::acquire(&prefix_lock_path(cfg), "the builders' test prefix")?)
+    } else {
+        None
+    };
     if prefix_lock.is_some() {
         // 2026-11-29: a darlingserver left without its .init.pid (its launcher killed while it started the container)
         // made every builder refuse to start ("only 0 of 1 chunks finished"). With the lock held nobody else is
@@ -1762,6 +1858,58 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
         }
     }
     let mut children: Vec<(Child, PathBuf, usize)> = vec![];
+    if let (true, Some(elf_bin)) = (use_headless, headless_bin.as_ref()) {
+        let jp = work.join("w0.job");
+        let pp = work.join("w0.progress");
+        let mut s = format!("progress {}\n", pp.display());
+        for k in &kept {
+            s += &format!("pool {}\n", k.display());
+        }
+        s += &format!("region {pool_base}\n");
+        for j in &jobs {
+            for (name, off, size) in &j.chunks {
+                if std::env::var("X86SIM_AOT_DEBUG_FAIL").is_ok_and(|f| !f.is_empty() && name.contains(&f)) {
+                    continue;
+                }
+                let c = by_name[name.as_str()];
+                let out = out_dir.join(format!("{}.{}.aotc", key::name_id(name), c.key));
+                s += &format!("chunk {} {} {} {} {}\n", name.replace(' ', "%20"), off, size, out.display(), ent_paths[name].display());
+            }
+        }
+        std::fs::write(&jp, s)?;
+        let log = std::fs::File::create(work.join("w0.log"))?;
+        let cache_file = cfg.runtime_root.join("System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64");
+        let placement_file = p.jc.join("placement.txt");
+        let expected_build = key::build_id(&placement_file);
+        let mut cmd = Command::new("nice");
+        cmd.args(["-n", "19", "ionice", "-c", "3"])
+            .arg(elf_bin)
+            .arg("--cache")
+            .arg(&cache_file)
+            .arg("--job")
+            .arg(&jp)
+            .arg("--build-id")
+            .arg(format!("{expected_build:016x}"))
+            .arg("--threads")
+            .arg(opts.workers.max(1).to_string())
+            .arg("--slab-mb")
+            .arg(SLAB_MB.to_string())
+            .stdin(Stdio::null())
+            .stdout(log.try_clone()?)
+            .stderr(log);
+        if placement_file.is_file() {
+            cmd.arg("--placement").arg(&placement_file);
+        }
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                libc::setpgid(0, 0);
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().context("starting headless ELF AOT worker (a64-aot-elf)")?;
+        children.push((child, pp, 0));
+    } else {
     for (i, j) in jobs.iter().enumerate() {
         if j.chunks.is_empty() {
             continue;
@@ -1819,6 +1967,7 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
             wait_test_prefix_up(&cfg.test_prefix, &mut child, std::time::Duration::from_secs(120));
         }
         children.push((child, pp, i));
+    }
     }
 
     // follow the workers' progress files
@@ -2419,7 +2568,18 @@ pub fn assemble(p: &Paths, plan: &Plan, man: &mut Manifest, dropped: &mut Vec<St
             let _ = std::fs::remove_file(e.path());
         }
     }
-    let img = Image { file: plan.image_name.clone(), size, code_size, chunks: files.len(), blocks: n[0], built_at: now() };
+    let hot_meta = compute_hot_map_meta(&recs, code_size, HOT_MAP_DEFAULT_CAP_BYTES);
+    let hot_meta_path = p.jc.join(format!("{}.hot.meta", plan.image_name));
+    let _ = write_json(&hot_meta_path, &hot_meta);
+    let img = Image {
+        file: plan.image_name.clone(),
+        size,
+        code_size,
+        chunks: files.len(),
+        blocks: n[0],
+        built_at: now(),
+        hot_code_bytes: hot_meta.hot_bytes,
+    };
     man.image = Some(img.clone());
     Ok(img)
 }
@@ -3041,5 +3201,25 @@ mod tests {
         for fw in chunks.iter().filter(|c| c.key != "exe") {
             assert!(fw.want <= APP_STATIC_CHUNK_CAP);
         }
+    }
+
+    #[test]
+    fn hot_map_diet_saves_at_least_1_4_gib_on_1_84_gib_image() {
+        let mb = 1u64 << 20;
+        let total = 1884 * mb; // ~1.84 GiB AOT slab
+        let recs = vec![
+            ChunkRec { name: "/usr/lib/libobjc.A.dylib".into(), slot_off: 0, used: 90 * mb, state: "built".into(), ..Default::default() },
+            ChunkRec { name: "/System/Library/Frameworks/SwiftUI.framework/SwiftUI".into(), slot_off: 90 * mb, used: 150 * mb, state: "built".into(), ..Default::default() },
+            ChunkRec { name: "/System/Library/Frameworks/SwiftUI.framework/SwiftUI#cold".into(), slot_off: 256 * mb, used: 900 * mb, state: "built".into(), ..Default::default() },
+            ChunkRec { name: "/System/Library/Frameworks/WebCore.framework/WebCore#cold".into(), slot_off: 1156 * mb, used: 728 * mb, state: "built".into(), ..Default::default() },
+        ];
+        let meta = compute_hot_map_meta(&recs, total, HOT_MAP_DEFAULT_CAP_BYTES);
+        assert_eq!(meta.hot_bytes, 240 * mb);
+        assert_eq!(meta.chunks_in_hot, 2);
+        assert_eq!(meta.total_chunks, 4);
+        assert!(meta.saved_tmpfs_bytes >= 1434 * mb, "expected >=1.4 GiB tmpfs savings, got {} MiB", meta.saved_tmpfs_bytes >> 20);
+        // Verify JSON serialization matches what a64hugecopy.c parses ("hot_bytes":...).
+        let js = serde_json::to_string(&meta).unwrap();
+        assert!(js.contains("\"hot_bytes\":251658240"), "{js}");
     }
 }

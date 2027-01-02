@@ -152,7 +152,9 @@ impl Relay {
             unsafe { libc::kill(m.id() as i32, libc::SIGTERM) };
             std::thread::spawn(move || m.wait());
         }
-        let master = self.ssh(&["-M", "-N", "-o", "ControlPersist=no"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().ok()?;
+        let mut master_cmd = self.ssh(&["-M", "-N", "-o", "ControlPersist=no"]);
+        master_cmd.stdin(Stdio::null()).stdout(Stdio::null());
+        let master = crate::proc_guard::spawn_guarded(&mut master_cmd).ok()?;
         self.master_pid.store(master.id() as i32, Ordering::SeqCst);
         let m = st.master.insert(master);
         // up to 10 s for the master's socket
@@ -169,11 +171,13 @@ impl Relay {
         }
         let d = format!("Library/Caches/x86sim-fmrelay/{}", self.tag);
         let build = format!(
-            "set -e; d=$HOME/{d}; [ -x $d/fmrelay-mac ] && exit 0; rm -rf $HOME/Library/Caches/x86sim-fmrelay; \
-             mkdir -p $d; cd $d; tar xf -; clang -O1 -Wall -o fmrelay-mac.tmp fmrelay-mac.c >&2; mv fmrelay-mac.tmp fmrelay-mac"
+            "set -e; d=\"$HOME/{d}\"; [ -x \"$d/fmrelay-mac\" ] && exit 0; rm -rf \"$HOME/Library/Caches/x86sim-fmrelay\"; \
+             mkdir -p \"$d\"; cd \"$d\"; tar xf -; clang -O1 -Wall -o fmrelay-mac.tmp fmrelay-mac.c >&2; mv fmrelay-mac.tmp fmrelay-mac"
         );
         let tar = Command::new("tar").args(["cf", "-", "-C"]).arg(&self.src).args(FILES).stderr(Stdio::null()).output().ok().filter(|o| up && o.status.success())?.stdout;
-        let mut c = self.ssh(&[]).arg(&build).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().ok()?;
+        let mut build_cmd = self.ssh(&[]);
+        build_cmd.arg(&build).stdin(Stdio::piped()).stdout(Stdio::null());
+        let mut c = crate::proc_guard::spawn_guarded(&mut build_cmd).ok()?;
         let mut si = c.stdin.take()?;
         let w = std::thread::spawn(move || si.write_all(&tar));
         let ok = c.wait().is_ok_and(|s| s.success());
@@ -183,13 +187,15 @@ impl Relay {
         }
         let tr: String = std::env::var("X86SIM_FMRELAY_TRACE").unwrap_or_default().chars().filter(char::is_ascii_digit).collect();
         tracing::info!("relaying to {} (fmrelay-mac {})", self.mac, self.tag);
-        Some(format!("X86SIM_FMRELAY_TRACE={tr} exec $HOME/{d}/fmrelay-mac"))
+        Some(format!("X86SIM_FMRELAY_TRACE={tr} exec \"$HOME/{d}/fmrelay-mac\""))
     }
 
     /// One connection pumped both ways through its own ssh; without the Mac it is just closed (mmhost cancels it)
     fn serve(&self, c: UnixStream) {
         let Some(remote) = self.ready() else { return };
-        let Ok(mut p) = self.ssh(&[]).arg(&remote).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else { return };
+        let mut conn_cmd = self.ssh(&[]);
+        conn_cmd.arg(&remote).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let Ok(mut p) = crate::proc_guard::spawn_guarded(&mut conn_cmd) else { return };
         let pid = p.id();
         tracing::debug!("connection -> ssh pid {pid}");
         let (mut si, mut so) = (p.stdin.take().unwrap(), p.stdout.take().unwrap());
@@ -207,11 +213,25 @@ impl Relay {
 
     /// SIGTERM / SIGINT / SIGHUP: the ssh master ends, the socket goes
     fn stop(&self) -> ! {
-        let pid = self.master_pid.load(Ordering::SeqCst);
-        // SAFETY: kill(2) on our own child's pid
-        if pid > 0 && unsafe { libc::kill(pid, 0) } == 0 {
-            quiet(self.ssh(&["-O", "exit"]));
-            unsafe { libc::kill(pid, libc::SIGTERM) };
+        // Avoid signaling a reused PID: prefer terminating the live Child handle under st when available.
+        let mut stopped = false;
+        if let Ok(mut st) = self.st.try_lock() {
+            if let Some(mut m) = st.master.take() {
+                if alive(&mut m) {
+                    quiet(self.ssh(&["-O", "exit"]));
+                    unsafe { libc::kill(m.id() as i32, libc::SIGTERM) };
+                    let _ = super::wait_timeout(&mut m, Duration::from_secs(2));
+                }
+                self.master_pid.store(0, Ordering::SeqCst);
+                stopped = true;
+            }
+        }
+        if !stopped {
+            let pid = self.master_pid.swap(0, Ordering::SeqCst);
+            if pid > 0 {
+                quiet(self.ssh(&["-O", "exit"]));
+                unsafe { libc::kill(pid, libc::SIGTERM) };
+            }
         }
         // Only unlink self.sock if this process bound it and the path still refers to that exact inode.
         if let Some(mine) = *self.sock_id.lock().unwrap() {
@@ -233,6 +253,13 @@ pub fn run(sock: PathBuf, mac: String, src: PathBuf) -> std::io::Result<()> {
     ensure_private_socket_dir(run_dir)?;
     let d = run_dir.join(format!("x86sim-fmrelay-{}-{}", std::process::id(), &crate::share::random_token()[..12]));
     std::fs::DirBuilder::new().mode(0o700).create(&d)?;
+    struct DirCleanup(PathBuf);
+    impl Drop for DirCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _dir_guard = DirCleanup(d.clone());
     let relay = Arc::new(Relay {
         sock: sock.clone(),
         sock_id: Mutex::new(None),
@@ -256,7 +283,14 @@ pub fn run(sock: PathBuf, mac: String, src: PathBuf) -> std::io::Result<()> {
         }
         let relay = relay.clone();
         std::thread::spawn(move || {
-            unsafe { libc::read(fds[0], [0u8].as_mut_ptr().cast(), 1) };
+            let mut b = [0u8; 1];
+            loop {
+                let n = unsafe { libc::read(fds[0], b.as_mut_ptr().cast(), 1) };
+                if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
             relay.stop();
         });
     }
@@ -275,7 +309,6 @@ pub fn run(sock: PathBuf, mac: String, src: PathBuf) -> std::io::Result<()> {
         let relay = relay.clone();
         std::thread::spawn(move || relay.serve(c));
     }
-    let _ = std::fs::remove_dir_all(&d);
     Ok(())
 }
 

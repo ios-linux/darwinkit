@@ -224,6 +224,38 @@ impl Build {
         if !bh.is_empty() {
             f.extend(["-import-objc-header".into(), path::join(&s.get("SRCROOT"), &bh)]);
         }
+        // E12: Swift 6 Explicit Modules + gated private relocatable CAS (fail-open when unsupported).
+        let cas_dir_setting = s.get("DARWINKIT_SWIFT_CAS_DIR");
+        let cas_cfg = super::cas::CasConfig::from_env_and_settings(
+            s.yes("SWIFT_ENABLE_EXPLICIT_MODULES", false),
+            if cas_dir_setting.is_empty() { None } else { Some(cas_dir_setting.as_str()) },
+        );
+        if cas_cfg.explicit_modules {
+            let caps = super::cas::probe_toolchain(Path::new(&self.swiftc));
+            let tc_root = Path::new(&self.tc)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.toolchain.clone());
+            let src_root_str = s.get("SRCROOT");
+            let bh_dir = if bh.is_empty() {
+                None
+            } else {
+                Some(path::dirname(&path::join(&src_root_str, &bh)).to_string())
+            };
+            let prefix_paths = super::cas::PrefixMapPaths {
+                sdk_root: Some(self.sdkroot.clone()),
+                toolchain_root: Some(tc_root),
+                bridging_header_dir: bh_dir,
+                macro_plugin_dir: Some(self.bundle.clone()),
+                src_root: if src_root_str.is_empty() { None } else { Some(src_root_str.clone()) },
+            };
+            let src_root_path = if src_root_str.is_empty() { None } else { Some(Path::new(&src_root_str)) };
+            f.extend(super::cas::swift_flags(&cas_cfg, &caps, &prefix_paths, src_root_path));
+        }
+        // E14: Live hot-reload (-enable-implicit-dynamic / -enable-private-imports).
+        if s.yes("DARWINKIT_HOT_RELOAD", false) || crate::dev::hotreload::is_enabled_env() {
+            f.extend(crate::dev::hotreload::xcbuild_swift_flags(true));
+        }
         let other = s.list("OTHER_SWIFT_FLAGS");
         let mut i = 0;
         while i < other.len() {

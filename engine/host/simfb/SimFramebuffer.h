@@ -350,6 +350,7 @@ uint32_t     SFBDisplayGetID(SFBDisplayRef d);                    /* +0x114 */
 uint32_t     SFBDisplayGetType(SFBDisplayRef d);                  /* +0x118; 0 = main */
 CFStringRef  SFBDisplayGetName(SFBDisplayRef d);                  /* +0x10, borrowed */
 CFStringRef  SFBDisplayGetDisplayUID(SFBDisplayRef d);            /* +0x18, borrowed, MUST be non-NULL */
+CFStringRef  SFBDisplayGetDeviceName(SFBDisplayRef d);            /* +0x20, borrowed (iOS 27+) */
 CFStringRef  SFBDisplayGetMaskPath(SFBDisplayRef d);              /* +0x168, may be NULL */
 uint64_t     SFBDisplayGetFlags(SFBDisplayRef d);                 /* +0xf8 */
 uint32_t     SFBDisplayGetPowerState(SFBDisplayRef d);            /* flags & 1 */

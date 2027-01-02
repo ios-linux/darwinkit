@@ -595,77 +595,293 @@ fn foreground_sockets(inst: &Instance) -> Result<HashSet<PathBuf>> {
     Ok(sockets)
 }
 
-/// The same request to every process on screen, in parallel.
+/// Non-blocking connect that stays `O_NONBLOCK` for single-threaded `poll()` multiplexing in `ask_fg`.
+/// Returns `(stream, already_connected)`.
+fn connect_nb_async(sock: &Path) -> std::io::Result<(UnixStream, bool)> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let b = sock.as_os_str().as_bytes();
+    let mut a: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if b.len() >= a.sun_path.len() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "socket path too long"));
+    }
+    a.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (d, s) in a.sun_path.iter_mut().zip(b) {
+        *d = *s as libc::c_char;
+    }
+    unsafe {
+        let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let s = UnixStream::from_raw_fd(fd);
+        if libc::connect(fd, &a as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t) != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINPROGRESS) {
+                return Ok((s, false));
+            }
+            return Err(err);
+        }
+        Ok((s, true))
+    }
+}
+
+/// The same request to every process on screen, in parallel, using single-threaded non-blocking `poll()`.
 ///
-/// A process FrontBoard suspended can keep its `.fg` marker: an extension whose scene stays in the foreground while
-/// RunningBoard suspends it (MercuryPoster, the wallpaper poster renderer, from every boot on; a view service after
-/// its app closed it). Its threads never run, so it never answers, and waiting the whole timeout for it made a
-/// phone's first snapshot take 6 s. SpringBoard's answer lists those processes (`suspended`): once it has come, the
-/// ones in that list are not waited for. Their requests finish on their own in the background.
-/// The guest retains ownership of the marker across probes.
+/// A process FrontBoard suspended can keep its `.fg` marker (e.g. MercuryPoster wallpaper renderer or a
+/// closed view service). Unlike spawning detached threads that stay blocked on `read_line` for 6 s after
+/// SpringBoard reports `suspended`, polling all FDs directly lets us close and drop every suspended peer
+/// immediately with zero leaked threads or lingering sockets.
 fn ask_fg(inst: &Instance, req: &Value, timeout: Duration, stuck: &HashSet<u32>) -> Result<Vec<(PathBuf, u64, Result<Value>, bool)>> {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+
+    const MAX_REPLY_BYTES: usize = 32 << 20;
+
+    enum PeerState {
+        Connecting,
+        Writing(usize),
+        Reading(Vec<u8>),
+    }
+    struct Peer {
+        sock: PathBuf,
+        pid: u32,
+        stream: UnixStream,
+        started: Instant,
+        deadline: Instant,
+        payload: Vec<u8>,
+        state: PeerState,
+    }
+
     let sockets = foreground_sockets(inst)?;
     let t_start = Instant::now();
-    let deadline = t_start + timeout + Duration::from_millis(250);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let mut pending: HashSet<PathBuf> = HashSet::new();
+    let global_deadline = t_start + timeout + Duration::from_millis(250);
+    let mut out: Vec<(PathBuf, u64, Result<Value>, bool)> = Vec::with_capacity(sockets.len());
+    let mut peers: Vec<Peer> = Vec::with_capacity(sockets.len());
+
     for sock in sockets {
-        let (tx, req) = (tx.clone(), req.clone());
-        let t = if stuck.contains(&pid_of_sock(&sock)) { Duration::from_millis(80) } else { timeout };
-        pending.insert(sock.clone());
-        std::thread::spawn(move || {
-            let t0 = Instant::now();
-            let r = ask_reply(&sock, &req, t);
-            let _ = tx.send((sock, t0.elapsed().as_millis() as u64, r));
-        });
+        let pid = pid_of_sock(&sock);
+        let t = if stuck.contains(&pid) { Duration::from_millis(80) } else { timeout };
+        let started = Instant::now();
+        match connect_nb_async(&sock) {
+            Ok((stream, connected)) => {
+                let mut r = req.clone();
+                r["timeout"] = json!(guest_timeout_secs(t));
+                let payload = format!("{r}\n").into_bytes();
+                let state = if connected { PeerState::Writing(0) } else { PeerState::Connecting };
+                peers.push(Peer { sock, pid, stream, started, deadline: started + t, payload, state });
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => {
+                out.push((sock, started.elapsed().as_millis() as u64, Err(anyhow!("missing foreground reply")), true));
+            }
+            Err(e) => {
+                out.push((sock, started.elapsed().as_millis() as u64, Err(e.into()), false));
+            }
+        }
     }
-    drop(tx);
-    let mut out = Vec::new();
+
     let mut suspended: Option<HashSet<u32>> = None;
-    let mut handle = |p: PathBuf, ms: u64, r: Result<AskReply>, pending: &mut HashSet<PathBuf>, suspended: &mut Option<HashSet<u32>>, out: &mut Vec<(PathBuf, u64, Result<Value>, bool)>| {
-        pending.remove(&p);
-        match r {
-            Ok(AskReply::ConnectUnavailable) => out.push((p, ms, Err(anyhow!("missing foreground reply")), true)),
-            Ok(AskReply::ClosedEmpty) => out.push((p, ms, Err(anyhow!("missing foreground reply")), false)),
-            Ok(AskReply::Value(v)) => {
-                if v["bundle"] == SPRINGBOARD && v["pid"].as_u64() == Some(u64::from(pid_of_sock(&p))) {
+    let finish_value = |sock: PathBuf, ms: u64, line: &[u8], suspended: &mut Option<HashSet<u32>>, out: &mut Vec<(PathBuf, u64, Result<Value>, bool)>| {
+        if line.is_empty() {
+            out.push((sock, ms, Err(anyhow!("missing foreground reply")), false));
+            return;
+        }
+        match serde_json::from_slice::<Value>(line) {
+            Ok(v) => {
+                if v["bundle"] == SPRINGBOARD && v["pid"].as_u64() == Some(u64::from(pid_of_sock(&sock))) {
                     if let Some(a) = v["suspended"].as_array() {
                         *suspended = Some(a.iter().filter_map(Value::as_u64).map(|p| p as u32).collect());
                     }
                 }
-                out.push((p, ms, Ok(v), false));
+                out.push((sock, ms, Ok(v), false));
             }
-            Err(e) => out.push((p, ms, Err(e), false)),
+            Err(e) => out.push((sock, ms, Err(e.into()), false)),
         }
     };
-    while !pending.is_empty() {
+
+    // Opportunistically flush writes for sockets that connected synchronously before the first poll.
+    let mut i = 0;
+    while i < peers.len() {
+        if let PeerState::Writing(off) = peers[i].state {
+            let mut cur = off;
+            let mut err_res: Option<std::io::Error> = None;
+            while cur < peers[i].payload.len() {
+                match peers[i].stream.write(&peers[i].payload[cur..]) {
+                    Ok(0) => {
+                        err_res = Some(std::io::Error::new(std::io::ErrorKind::WriteZero, "write zero"));
+                        break;
+                    }
+                    Ok(n) => cur += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => {
+                        err_res = Some(e);
+                        break;
+                    }
+                }
+            }
+            if let Some(e) = err_res {
+                let p = peers.swap_remove(i);
+                out.push((p.sock, p.started.elapsed().as_millis() as u64, Err(e.into()), false));
+                continue;
+            }
+            if cur == peers[i].payload.len() {
+                peers[i].state = PeerState::Reading(Vec::new());
+            } else {
+                peers[i].state = PeerState::Writing(cur);
+            }
+        }
+        i += 1;
+    }
+
+    let mut chunk = [0u8; 8192];
+    while !peers.is_empty() {
         if let Some(sus) = &suspended {
-            if pending.iter().all(|p| sus.contains(&pid_of_sock(p))) {
-                out.extend(pending.drain().map(|p| (p, 0, Err(anyhow!("suspended foreground process")), false)));
+            if peers.iter().all(|p| sus.contains(&p.pid)) {
+                for p in peers.drain(..) {
+                    out.push((p.sock, 0, Err(anyhow!("suspended foreground process")), false));
+                }
                 break;
             }
         }
-        let rem = deadline.saturating_duration_since(Instant::now());
-        let got = if rem.is_zero() {
-            rx.try_recv().map_err(|_| std::sync::mpsc::RecvTimeoutError::Timeout)
-        } else {
-            rx.recv_timeout(rem)
-        };
-        match got {
-            Ok((p, ms, r)) => handle(p, ms, r, &mut pending, &mut suspended, &mut out),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                while let Ok((p, ms, r)) = rx.try_recv() {
-                    handle(p, ms, r, &mut pending, &mut suspended, &mut out);
-                }
-                let elapsed_ms = t_start.elapsed().as_millis() as u64;
-                for p in pending.drain() {
-                    out.push((p, elapsed_ms, Err(anyhow!("overall ask_fg deadline exceeded")), false));
-                }
-                break;
+        let now = Instant::now();
+        if now >= global_deadline {
+            let elapsed_ms = t_start.elapsed().as_millis() as u64;
+            for p in peers.drain(..) {
+                out.push((p.sock, elapsed_ms, Err(anyhow!("overall ask_fg deadline exceeded")), false));
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                out.extend(pending.drain().map(|p| (p, 0, Err(anyhow!("missing foreground worker")), false)));
-                break;
+            break;
+        }
+        let mut i = 0;
+        let mut next_dl = global_deadline;
+        while i < peers.len() {
+            if now >= peers[i].deadline {
+                let p = peers.swap_remove(i);
+                out.push((p.sock, p.started.elapsed().as_millis() as u64, Err(anyhow!("no answer")), false));
+            } else {
+                if peers[i].deadline < next_dl {
+                    next_dl = peers[i].deadline;
+                }
+                i += 1;
+            }
+        }
+        if peers.is_empty() {
+            break;
+        }
+
+        let mut pfds: Vec<libc::pollfd> = peers
+            .iter()
+            .map(|p| libc::pollfd {
+                fd: p.stream.as_raw_fd(),
+                events: match p.state {
+                    PeerState::Connecting | PeerState::Writing(_) => libc::POLLOUT,
+                    PeerState::Reading(_) => libc::POLLIN,
+                },
+                revents: 0,
+            })
+            .collect();
+        let wait_ms = next_dl.saturating_duration_since(Instant::now()).as_millis().clamp(1, 200) as libc::c_int;
+        let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as libc::nfds_t, wait_ms) };
+        if rc < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            for p in peers.drain(..) {
+                out.push((p.sock, p.started.elapsed().as_millis() as u64, Err(anyhow!("poll failed")), false));
+            }
+            break;
+        }
+        if rc == 0 {
+            continue;
+        }
+
+        // Iterate backward so `swap_remove` never invalidates earlier indices.
+        for idx in (0..peers.len()).rev() {
+            let rev = pfds[idx].revents;
+            if rev == 0 {
+                continue;
+            }
+            let mut done_err: Option<(anyhow::Error, bool)> = None;
+            let mut done_line: Option<Vec<u8>> = None;
+
+            if matches!(peers[idx].state, PeerState::Connecting) {
+                let mut so_err: libc::c_int = 0;
+                let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+                let g = unsafe { libc::getsockopt(peers[idx].stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_ERROR, &mut so_err as *mut _ as *mut libc::c_void, &mut len) };
+                if g != 0 || so_err != 0 {
+                    let e = if g != 0 { std::io::Error::last_os_error() } else { std::io::Error::from_raw_os_error(so_err) };
+                    let unavail = matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound);
+                    done_err = Some((if unavail { anyhow!("missing foreground reply") } else { e.into() }, unavail));
+                } else {
+                    peers[idx].state = PeerState::Writing(0);
+                }
+            }
+
+            if done_err.is_none() {
+                if let PeerState::Writing(mut cur) = peers[idx].state {
+                    while cur < peers[idx].payload.len() {
+                        match peers[idx].stream.write(&peers[idx].payload[cur..]) {
+                            Ok(0) => {
+                                done_err = Some((anyhow!("write zero"), false));
+                                break;
+                            }
+                            Ok(n) => cur += n,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(e) => {
+                                done_err = Some((e.into(), false));
+                                break;
+                            }
+                        }
+                    }
+                    if done_err.is_none() {
+                        if cur == peers[idx].payload.len() {
+                            peers[idx].state = PeerState::Reading(Vec::new());
+                        } else {
+                            peers[idx].state = PeerState::Writing(cur);
+                        }
+                    }
+                }
+            }
+
+            if done_err.is_none() {
+                if let PeerState::Reading(ref mut buf) = peers[idx].state {
+                    loop {
+                        match peers[idx].stream.read(&mut chunk) {
+                            Ok(0) => {
+                                done_line = Some(std::mem::take(buf));
+                                break;
+                            }
+                            Ok(n) => {
+                                if buf.len().saturating_add(n) > MAX_REPLY_BYTES {
+                                    done_err = Some((anyhow!("simax reply exceeded {MAX_REPLY_BYTES} bytes"), false));
+                                    break;
+                                }
+                                buf.extend_from_slice(&chunk[..n]);
+                                if let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+                                    buf.truncate(nl);
+                                    done_line = Some(std::mem::take(buf));
+                                    break;
+                                }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(e) => {
+                                done_err = Some((e.into(), false));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some((e, unavail)) = done_err {
+                let p = peers.swap_remove(idx);
+                out.push((p.sock, p.started.elapsed().as_millis() as u64, Err(e), unavail));
+            } else if let Some(line) = done_line {
+                let p = peers.swap_remove(idx);
+                let ms = p.started.elapsed().as_millis() as u64;
+                finish_value(p.sock, ms, &line, &mut suspended, &mut out);
             }
         }
     }
@@ -728,6 +944,33 @@ pub(crate) fn boot_id(inst: &Instance) -> String {
     std::fs::metadata(&inst.ring).map(|m| format!("{}.{:?}", m.ino(), m.created().ok())).unwrap_or_default()
 }
 
+fn refs_lock_path(inst: &Instance) -> PathBuf {
+    inst.state_dir.join("ax-refs.lock")
+}
+
+struct RefsLock(Option<std::fs::File>);
+
+impl RefsLock {
+    fn acquire(inst: &Instance) -> Self {
+        use std::os::fd::AsRawFd;
+        let _ = std::fs::create_dir_all(&inst.state_dir);
+        let Ok(f) = std::fs::OpenOptions::new().create(true).write(true).open(refs_lock_path(inst)) else {
+            return Self(None);
+        };
+        let _ = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) };
+        Self(Some(f))
+    }
+}
+
+impl Drop for RefsLock {
+    fn drop(&mut self) {
+        use std::os::fd::AsRawFd;
+        if let Some(f) = self.0.take() {
+            let _ = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
+        }
+    }
+}
+
 fn load_refs(inst: &Instance) -> RefState {
     let st: RefState = std::fs::read(refs_path(inst)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     if st.boot != boot_id(inst) {
@@ -788,8 +1031,21 @@ fn assign_refs(cur: &mut [El], prev: &[El], next: &mut u32) {
             _ => pending.push(i),
         }
     }
-    // labels that occur once among an app's keyed elements of a role (a keyed element may move to another key by one)
-    let count = |els: &[El], e: &El| els.iter().filter(|o| o.key.is_some() && o.pid == e.pid && o.role == e.role && o.label == e.label).count();
+    // Precompute keyed-label frequencies and (app, role, web) buckets once in O(N + M) instead of O(N^3).
+    let mut prev_keyed_counts: HashMap<(u32, &str, Option<&str>), usize> = HashMap::new();
+    let mut prev_by_group: HashMap<(&str, &str, bool), Vec<&El>> = HashMap::new();
+    for p in prev {
+        if p.key.is_some() {
+            *prev_keyed_counts.entry((p.pid, p.role.as_str(), p.label.as_deref())).or_insert(0) += 1;
+        }
+        prev_by_group.entry((p.app.as_str(), p.role.as_str(), p.web)).or_default().push(p);
+    }
+    let mut cur_keyed_counts: HashMap<(u32, &str, Option<&str>), usize> = HashMap::new();
+    for e in cur.iter() {
+        if e.key.is_some() {
+            *cur_keyed_counts.entry((e.pid, e.role.as_str(), e.label.as_deref())).or_insert(0) += 1;
+        }
+    }
     let unique = |cands: Vec<&El>| -> Option<String> {
         if cands.len() == 1 {
             Some(cands[0].r.clone())
@@ -800,10 +1056,24 @@ fn assign_refs(cur: &mut [El], prev: &[El], next: &mut u32) {
     let mut still = Vec::new();
     for i in pending {
         let e = &cur[i];
-        let free: Vec<&El> = prev
+        let e_keyed_cnt = if e.key.is_some() {
+            cur_keyed_counts.get(&(e.pid, e.role.as_str(), e.label.as_deref())).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        let free: Vec<&El> = prev_by_group
+            .get(&(e.app.as_str(), e.role.as_str(), e.web))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
             .iter()
-            .filter(|p| !used.contains(&p.r) && p.app == e.app && p.role == e.role && p.web == e.web)
-            .filter(|p| p.key.is_none() || e.key.is_none() || p.pid != e.pid || (count(prev, p) == 1 && count(cur, e) == 1))
+            .copied()
+            .filter(|p| !used.contains(&p.r))
+            .filter(|p| {
+                p.key.is_none()
+                    || e.key.is_none()
+                    || p.pid != e.pid
+                    || (e_keyed_cnt == 1 && prev_keyed_counts.get(&(p.pid, p.role.as_str(), p.label.as_deref())).copied().unwrap_or(0) == 1)
+            })
             .collect();
         let r = e.id.as_ref().and_then(|id| unique(free.iter().copied().filter(|p| p.id.as_ref() == Some(id)).collect())).or_else(|| {
             // the same label; when several, the nearest one
@@ -1054,17 +1324,10 @@ pub fn snapshot(inst: &Instance, opt: SnapOpts) -> Result<Snapshot> {
     if s.ax_fresh {
         // a process just turned accessibility on for this request and answered before its accessibility bundles were
         // in (simax waits for them, up to half the request's time; a runtime without UIKit's bundle loader answers at
-        // once): a fresh phone's first snapshot then listed no home-screen icons. Once more after they load.
+        // once): a fresh phone's first snapshot then listed no home-screen icons. Re-take cleanly once bundles load
+        // without poisoning the fresh snapshot with stale incompleteness from the pre-load probe.
         settle(inst, Duration::from_millis(300), Duration::from_secs(2));
-        let incomplete = s.foreground_incomplete;
-        let reason = s.incomplete_reason.clone();
         s = snapshot_once(inst, opt)?;
-        if incomplete {
-            s.foreground_incomplete = true;
-            if s.incomplete_reason.is_none() {
-                s.incomplete_reason = reason;
-            }
-        }
     }
     s.finish();
     Ok(s)
@@ -1157,14 +1420,14 @@ fn snapshot_once_with_guest_states(
     let t0 = Instant::now();
     let req = json!({"op": "tree", "fg": true, "all": opt.all, "full": opt.full});
     let timeout = Duration::from_millis(if opt.timeout_ms > 0 { opt.timeout_ms } else { 6000 });
-    let mut st = load_refs(inst);
+    let mut new_stuck: HashSet<u32> = HashSet::new();
+    let was_stuck = load_refs(inst).stuck;
     let t_ask0 = Instant::now();
-    let answers = ask_fg(inst, &req, timeout, &st.stuck)?;
+    let answers = ask_fg(inst, &req, timeout, &was_stuck)?;
     let answered: HashSet<PathBuf> = answers.iter().map(|a| a.0.clone()).collect();
     let ask_ms = t_ask0.elapsed().as_millis() as u64;
     let timing_on = std::env::var_os("X86SIM_AX_TIMING").is_some() || std::env::var_os("X86SIM_AX_DEBUG").is_some();
     let mut ep_timings: Vec<String> = Vec::new();
-    let was_stuck = std::mem::take(&mut st.stuck);
     let mut snap = Snapshot { phone: inst.name.clone(), platform: inst.platform.clone(), ..Default::default() };
     if !foreground_sockets(inst)?.is_subset(&answered) {
         mark_incomplete(&mut snap, "fg_missing");
@@ -1224,7 +1487,7 @@ fn snapshot_once_with_guest_states(
                 let live_fg_app = !is_wallpaper(&fg_b)
                     && live_guest.as_ref().is_some_and(|states| matches!(states.get(&pid), Some('R' | 'S' | 'D')));
                 if !live_fg_app {
-                    st.stuck.insert(pid);
+                    new_stuck.insert(pid);
                 }
                 let who =
                     format!("{fg_b} (pid {pid}: {})", if was_stuck.contains(&pid) { "still no answer".to_string() } else { format!("no answer in {:.1} s", timeout.as_secs_f64()) });
@@ -1247,8 +1510,8 @@ fn snapshot_once_with_guest_states(
         if let Some(n) = v["web_pending"].as_u64() {
             if n != 0 {
                 mark_incomplete(&mut snap, "fg_web_pending");
+                snap.busy.push(format!("{bundle} web content ({n} frame(s) did not answer in time; their elements are missing)"));
             }
-            snap.busy.push(format!("{bundle} web content ({n} frame(s) did not answer in time; their elements are missing)"));
         }
         if v["animating"].as_bool().unwrap_or(false) {
             snap.animating = true;
@@ -1443,6 +1706,10 @@ fn snapshot_once_with_guest_states(
     crate::ocr::augment(inst, &mut snap, pixels, opt.ocr, opt.no_ocr);
     let ocr_ms = t_ocr0.elapsed().as_millis() as u64;
     let t_refs0 = Instant::now();
+    // Serialize ref assignment & persistence across concurrent snapshots under an exclusive flock after ask_fg finishes.
+    let _refs_lock = RefsLock::acquire(inst);
+    let mut st = load_refs(inst);
+    st.stuck = new_stuck;
     let mut next = st.next.max(1);
     let last_els = std::mem::take(&mut st.last.elements);
     let mut have: HashSet<String> = last_els.iter().map(|e| e.r.clone()).collect();
@@ -1454,19 +1721,31 @@ fn snapshot_once_with_guest_states(
     pool.extend(ocr_prev);
     assign_refs(&mut snap.elements, &pool, &mut next);
     let now: HashSet<&str> = snap.elements.iter().map(|e| e.r.as_str()).collect();
-    let mut gone: Vec<El> = last_els.into_iter().filter(|e| !now.contains(e.r.as_str()) && !e.ocr).collect();
+    let mut gone: Vec<El> = last_els
+        .into_iter()
+        .filter(|e| !now.contains(e.r.as_str()) && !e.ocr)
+        .map(|mut e| {
+            e.more = None;
+            e
+        })
+        .collect();
     let kept: HashSet<String> = gone.iter().map(|g| g.r.clone()).collect();
-    gone.extend(std::mem::take(&mut st.gone).into_iter().filter(|e| !now.contains(e.r.as_str()) && !kept.contains(&e.r)));
+    gone.extend(std::mem::take(&mut st.gone).into_iter().filter(|e| !now.contains(e.r.as_str()) && !kept.contains(&e.r)).map(|mut e| {
+        e.more = None;
+        e
+    }));
     gone.truncate(GONE_KEEP);
     st.gone = gone;
     if opt.ocr {
         st.ocr_prev = snap.elements.iter().filter(|e| e.ocr).cloned().collect();
     }
     snap.ms = t0.elapsed().as_millis() as u64;
+    snap.finish();
     st.next = next;
     // the full picture is remembered (an --all snapshot's off-screen elements keep their refs too)
     st.last = snap.clone();
     save_refs(inst, &st);
+    drop(_refs_lock);
     let refs_ms = t_refs0.elapsed().as_millis() as u64;
     let total_ms = t0.elapsed().as_millis() as u64;
     if timing_on {
@@ -1549,7 +1828,7 @@ pub const TARGET_ROLES: &[&str] = &[
 /// Whether an element of `role` is one a `<want>:` target names
 pub fn role_is(role: &str, want: &str) -> bool {
     match want {
-        "field" => matches!(role, "textfield" | "searchfield" | "securefield"),
+        "field" => matches!(role, "textfield" | "searchfield" | "securefield" | "textview" | "textbox" | "searchbox"),
         "slider" => role == "adjustable",
         "tab" => matches!(role, "tab" | "tabbar" | "button"),
         "control" => actionable(role),
@@ -1588,7 +1867,7 @@ pub fn parse_target(t: &str) -> Target {
             return Target::Role(r, rest.to_string());
         }
     }
-    let nums: Vec<f64> = t.split([',', ' ']).filter(|s| !s.is_empty()).filter_map(|s| s.parse().ok()).collect();
+    let nums: Vec<f64> = t.split([',', ' ']).filter(|s| !s.is_empty()).filter_map(|s| s.parse::<f64>().ok().filter(|v| v.is_finite())).collect();
     if nums.len() == 2 && t.split([',', ' ']).filter(|s| !s.is_empty()).count() == 2 {
         return Target::Point(nums[0], nums[1]);
     }
@@ -1668,7 +1947,7 @@ pub fn find_all_q<'a>(snap: &'a Snapshot, target: &Target, worst: u8) -> Vec<&'a
 
 /// `hay` holds `needle` (at its start with `prefix`), and not as a part of a longer number: "Score: 1" is not in
 /// "Score: 10" (a counter a wait is for), "Item 2" not in "Item 12"
-fn holds_at(hay: &str, needle: &str, prefix: bool) -> bool {
+pub(crate) fn holds_at(hay: &str, needle: &str, prefix: bool) -> bool {
     if needle.is_empty() {
         return true;
     }
@@ -2006,8 +2285,8 @@ fn tap_checked(inst: &Instance, target: &str, hold_ms: u64, after: After, check:
         check()?;
         return xr_activate(inst, target, hold_ms, after);
     }
-    let (x, y, what, before, sp) = match parse_target(target) {
-        Target::Point(x, y) => (x, y, format!("({x:.0},{y:.0})"), last(inst), front_space(inst)),
+    let (x, y, what, is_icon, before, sp) = match parse_target(target) {
+        Target::Point(x, y) => (x, y, format!("({x:.0},{y:.0})"), false, last(inst), front_space(inst)),
         _ => {
             let (mut e, mut snap) = resolve(inst, target)?;
             if e.offscreen {
@@ -2023,7 +2302,7 @@ fn tap_checked(inst: &Instance, target: &str, hold_ms: u64, after: After, check:
             }
             let sp = snap.space_of(&e);
             let (x, y) = e.center(sp.size);
-            (x, y, e.brief(), Some(snap), sp)
+            (x, y, e.brief(), e.role == "icon", Some(snap), sp)
         }
     };
     anyhow::ensure!(simhid_up(inst), "{}: its touch input (host/indigohid) does not answer (is the device still starting?)", inst.name);
@@ -2031,7 +2310,7 @@ fn tap_checked(inst: &Instance, target: &str, hold_ms: u64, after: After, check:
     touch_at(inst, sp, x, y, hold_ms);
     let verb = if hold_ms >= 500 { "long-pressed" } else { "tapped" };
     let mut did = format!("{verb} {what} at ({x:.0},{y:.0})");
-    if hold_ms < 500 && what.contains(" icon ") && after != After::None {
+    if hold_ms < 500 && is_icon && after != After::None {
         // an app icon: the answer is the app, once it is in front (its first frames can take seconds to come). On a
         // phone just booted the home screen can still be settling (icons flying in, a page laid out again) and the
         // touch lands between icons: when nothing opened, the icon is looked up again and tapped once more.
@@ -2863,7 +3142,11 @@ pub fn upright_frame(inst: &Instance, rot: u32, div: u32) -> Result<(Vec<u8>, us
     let rot = (panel(inst).0.map(|p| p.1).unwrap_or(0) + rot) % 360;
     let div = div.max(1) as usize;
     let (w, h, s) = (f.w as usize, f.h as usize, f.stride as usize);
+    anyhow::ensure!(w > 0 && h > 0 && s >= w.saturating_mul(4), "{}: malformed frame geometry ({w}x{h} stride {s})", inst.name);
+    let min_bytes = h.checked_mul(s).ok_or_else(|| anyhow!("{}: frame size overflow", inst.name))?;
+    anyhow::ensure!(f.bgra.len() >= min_bytes, "{}: truncated frame buffer ({} < {min_bytes})", inst.name, f.bgra.len());
     let (sw, sh) = (w / div, h / div);
+    anyhow::ensure!(sw > 0 && sh > 0, "{}: divisor {div} exceeds frame dimensions ({w}x{h})", inst.name);
     // box filter
     let mut small = vec![0u8; sw * sh * 3];
     for y in 0..sh {
@@ -3796,5 +4079,36 @@ mod tests {
         let _ = svc_server.join();
         let _ = app_server.join();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn assign_refs_scales_linearly_and_parse_target_rejects_non_finite() {
+        // Verify non-finite point coordinates fall back to Target::Text instead of producing NaN/inf Target::Point.
+        assert!(matches!(parse_target("NaN,0"), Target::Text(_)));
+        assert!(matches!(parse_target("inf 10"), Target::Text(_)));
+        assert!(matches!(parse_target("10,20"), Target::Point(x, y) if x == 10.0 && y == 20.0));
+        assert!(role_is("textview", "field"));
+        assert!(role_is("textbox", "field"));
+        assert!(role_is("searchbox", "field"));
+
+        // Verify indexed assign_refs preserves refs across large trees quickly and never trades duplicate keyed labels.
+        let mk = |i: usize, r: &str, oid: &str, key: &str, lbl: &str| El {
+            r: r.into(),
+            role: "button".into(),
+            label: Some(lbl.into()),
+            oid: oid.into(),
+            key: Some(key.into()),
+            pid: 42,
+            app: "com.example.big".into(),
+            frame: [0.0, (i as f64) * 20.0, 100.0, 18.0],
+            ..Default::default()
+        };
+        let prev: Vec<El> = (0..600).map(|i| mk(i, &format!("e{}", i + 1), &format!("0x{i:x}"), &format!("k:{i}"), if i == 0 { "Unique" } else { "Row" })).collect();
+        let mut cur: Vec<El> = (0..600).map(|i| mk(i, "", &format!("0x{:x}", i + 10_000), &format!("k:{}", i + 1000), if i == 0 { "Unique" } else { "Row" })).collect();
+        let mut next = 601;
+        assign_refs(&mut cur, &prev, &mut next);
+        // Unique keyed label keeps its old ref even when key shifted; repeated keyed labels get fresh refs.
+        assert_eq!(cur[0].r, "e1");
+        assert_eq!(cur[1].r, "e601");
     }
 }

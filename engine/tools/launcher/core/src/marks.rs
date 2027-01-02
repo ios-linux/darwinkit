@@ -166,6 +166,7 @@ pub fn element_shot(inst: &Instance, target: &str, div: u32) -> Result<(Vec<u8>,
         bail!("@{} is scrolled out of view (scroll_to it first)", e.r);
     }
     let (rgb, w, h, _) = ax::upright_frame(inst, snap.rot, div)?;
+    anyhow::ensure!(w > 0 && h > 0, "empty frame dimensions ({w}x{h})");
     let f = w as f64 / snap.screen.0.max(1.0);
     let [x, y, ew, eh] = e.frame;
     let mx = (ew / 4.0).clamp(12.0, 60.0);

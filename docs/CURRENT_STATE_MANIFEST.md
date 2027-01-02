@@ -1,7 +1,7 @@
-# Current State Manifest (Post-Wave L Freeze)
+# Current State Manifest (Post-Wave L → Wave O/P Monorepo State)
 
-**Snapshot Date:** 2026-12-09  
-**Pipeline Status:** Frozen after **Wave L** (`Investigation 176`). Ready for **Wave M** continuation (see [`docs/NEXT_WAVES_ROADMAP.md`](NEXT_WAVES_ROADMAP.md)).
+**Snapshot Updated:** 2027-01-02
+**Pipeline Status:** Unified `ios-linux/darwinkit` monorepo (`v1.2.6` baseline, `kCodegenVersion=0x60`) advancing through Waves **O0–P** hardening, boot acceleration (`E8`), release diet (`E18`), and **Wave M / 0x61** continuation (see [`docs/NEXT_WAVES_ROADMAP.md`](NEXT_WAVES_ROADMAP.md) and [`docs/CODE_SIGNING_POLICY.md`](CODE_SIGNING_POLICY.md)).
 
 ---
 
@@ -19,7 +19,7 @@
 | **Public `xtool` Release** | `https://github.com/ios-linux/ios-on-linux/releases/tag/xtool-280c93a8c` | Public zero-auth `xtool-x86_64.AppImage` (`SHA-256: 1284b002e34b00788b5929f49d836d69dc8c92c39ff02deb9bc387f78a15c7c2`, built on `ubuntu-24.04` in run `48460581938`) |
 | **Public `macos-pkg-tools` Release** | `https://github.com/ios-linux/darwinkit/releases/tag/macos-pkg-tools-v1` | Public zero-auth `hfsplus`, `dmg`, `mkbom`, `dumpbom` (`SHA-256: 2243e9de48ef5c12e7b467323529878be1a6498766830a60d98dab389129d407`, built on `ubuntu-24.04` in run `48883742467`) |
 | **Org-Internal `xtool` OCI** | `ghcr.io/ios-linux/qualification-xtool-ci@sha256:f4ea07662d0179453a23ffae018bba1fbe478012990da68b97773c0499a5c5ca` | `ios-linux/xtool@280c93a8c2` (org-private package; external repos use public release `xtool-280c93a8c`) |
-| **`kCodegenVersion`** | `0x0000005full` (`0x5f`) | `ios-linux/x86sim/linux/arm64jit/jitcache.cpp:123` |
+| **`kCodegenVersion`** | `0x00000060ull` (`0x60`) | `engine/linux/arm64jit/jitcache.cpp:124` (updated from historical Wave L `0x5f` by `FEAT_FRINTTS` + `FEAT_FP16` AVX2+F16C; next unified codegen train is `0x61`) |
 | **Target iOS Simulator Runtime** | iOS 27.2 (`24B8117`), `iPhone 17 Pro` | `1x` (`402×874`) and `2x` Retina (`804×1748`) |
 
 ---

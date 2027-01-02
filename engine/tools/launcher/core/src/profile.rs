@@ -95,7 +95,7 @@ pub fn resolve(inst: &Instance, app: &str) -> Result<Target> {
         p
     } else {
         let out =
-            Command::new(repo_root().join("cli/x86sim")).arg("--phone").arg(&inst.dir).args(["pidof", app]).current_dir(repo_root()).stdin(Stdio::null()).output().context("running x86sim pidof")?;
+            Command::new(crate::aot::x86sim_cli()).arg("--phone").arg(&inst.dir).args(["pidof", app]).current_dir(repo_root()).stdin(Stdio::null()).output().context("running x86sim pidof")?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         s.parse().map_err(|_| anyhow!("{app} is not running on {} (x86sim launch {app})", inst.name))?
     };
@@ -812,8 +812,9 @@ pub fn take(inst: &Instance, app: Option<&str>, secs: f64, format: Format) -> Re
         None => crate::ax::snapshot(inst, crate::ax::SnapOpts::default())?.front.first().cloned().filter(|f| !f.is_empty()).ok_or_else(|| anyhow!("no app in front"))?,
     };
     let t = resolve(inst, &app)?;
+    let secs = if secs.is_finite() { secs.clamp(0.5, 120.0) } else { 5.0 };
     let s = start(&t, 1000, secs.ceil() as u32 + 60)?;
-    std::thread::sleep(Duration::from_secs_f64(secs.clamp(0.5, 120.0)));
+    std::thread::sleep(crate::safe_duration_secs(secs, 5.0, 120.0));
     let raw = stop(&s)?;
     let (path, _, _) = report(&raw, Some(&inst.runtime_root), format, None, 25)?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "profile.json".into());
@@ -904,13 +905,145 @@ fn cli_inner(args: &[String]) -> Result<()> {
         .ok_or_else(|| anyhow!("which device? ({})", crate::instance::list().iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(", ")))?;
         (resolve(&inst, &app)?, Some(runtime.unwrap_or(inst.runtime_root.clone())))
     };
+    anyhow::ensure!(secs.is_finite() && secs > 0.0, "--secs must be a finite positive number");
+    let secs = secs.clamp(0.1, 3600.0);
     let s = start(&target, period, (secs.ceil() as u32).saturating_add(60))?;
     eprintln!("x86sim profile: sampling {} (pid {}) for {secs} s", target.label, target.gpid);
-    std::thread::sleep(Duration::from_secs_f64(secs));
+    std::thread::sleep(crate::safe_duration_secs(secs, 10.0, 3600.0));
     let raw = stop(&s)?;
     let (path, summary, _) = report(&raw, rt.as_deref(), format, out.as_deref(), top)?;
     print!("{summary}");
     println!("\nprofile: {}", path.display());
     println!("raw samples: {}", raw.display());
     Ok(())
+}
+
+/// Wave R (E4 & E5): Top-50 guest hotspot classifier evaluating the E4 >= 6% Go/No-Go gate
+/// across Swift ARC (`swift_retain`/`swift_release`/`swift_bridgeObject*`) and Wave M3.3 targets
+/// (`objc_retain`/`objc_release`/`dispatch_sync`/`os_unfair_lock`/`CFString`/`NSArray`/`memmove`/`bzero`).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct E4HotspotReport {
+    pub total_samples: u64,
+    pub swift_arc_samples: u64,
+    pub wave_m33_samples: u64,
+    pub swift_arc_pct: f64,
+    pub wave_m33_pct: f64,
+    pub combined_target_pct: f64,
+    pub e4_gate_go: bool,
+    pub top_symbols: Vec<(String, String, u64, f64)>,
+}
+
+pub fn classify_e4_targets(p: &Profile, top_n: usize) -> E4HotspotReport {
+    let all: Vec<&(u64, usize)> = p.threads.iter().flat_map(|t| t.samples.iter()).collect();
+    let (total, rows) = tally(p, all.iter().copied());
+    let is_swift_arc = |name: &str| {
+        name.contains("swift_retain")
+            || name.contains("swift_release")
+            || name.contains("swift_bridgeObjectRetain")
+            || name.contains("swift_bridgeObjectRelease")
+            || name.contains("swift_unknownObjectRetain")
+            || name.contains("swift_unknownObjectRelease")
+    };
+    let is_m33_target = |name: &str| {
+        name.contains("objc_retain")
+            || name.contains("objc_release")
+            || name.contains("objc_autoreleasePoolPop")
+            || name.contains("dispatch_sync")
+            || name.contains("os_unfair_lock")
+            || name.contains("CFString")
+            || name.contains("NSArray")
+            || name.contains("_platform_memmove")
+            || name.contains("_platform_bzero")
+    };
+    let mut swift_arc_samples = 0u64;
+    let mut wave_m33_samples = 0u64;
+    let mut top_symbols = Vec::new();
+    for &(fi, self_cnt, _) in &rows {
+        let fr = &p.frames[fi];
+        if is_swift_arc(&fr.name) {
+            swift_arc_samples += self_cnt;
+        } else if is_m33_target(&fr.name) {
+            wave_m33_samples += self_cnt;
+        }
+        if top_symbols.len() < top_n.max(1) {
+            let pct = if total == 0 { 0.0 } else { 100.0 * self_cnt as f64 / total as f64 };
+            top_symbols.push((fr.name.clone(), fr.image.clone(), self_cnt, pct));
+        }
+    }
+    let pct = |n: u64| if total == 0 { 0.0 } else { 100.0 * n as f64 / total as f64 };
+    let swift_arc_pct = pct(swift_arc_samples);
+    let wave_m33_pct = pct(wave_m33_samples);
+    let combined_target_pct = swift_arc_pct + wave_m33_pct;
+    E4HotspotReport {
+        total_samples: total,
+        swift_arc_samples,
+        wave_m33_samples,
+        swift_arc_pct,
+        wave_m33_pct,
+        combined_target_pct,
+        e4_gate_go: combined_target_pct >= 6.0,
+        top_symbols,
+    }
+}
+
+/// Extracts hottest guest block PCs from a raw profile (`Raw`) sorted by sample frequency for
+/// `.hot.map` AOT ordering and TBI hot-PC profiling.
+pub fn export_hot_pcs(raw: &Raw, limit: usize) -> Vec<(u64, u64)> {
+    let mut counts: HashMap<u64, u64> = HashMap::new();
+    for s in &raw.samples {
+        let pc = raw.blocks.get(&s.ip).copied().unwrap_or(s.pc);
+        if pc != 0 {
+            *counts.entry(pc).or_default() += 1;
+        }
+    }
+    let mut out: Vec<(u64, u64)> = counts.into_iter().collect();
+    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    out.truncate(limit);
+    out
+}
+
+#[cfg(test)]
+mod e4_tests {
+    use super::*;
+
+    #[test]
+    fn classify_e4_targets_evaluates_6pct_gate_and_hot_pcs() {
+        let prof = Profile {
+            process: "Qualification".into(),
+            pid: 42,
+            mode: "perf".into(),
+            period_ns: 1_000_000,
+            duration_ns: 10_000_000_000,
+            lost: 0,
+            complete: true,
+            warning: None,
+            frames: vec![
+                Frame { name: "_swift_retain".into(), image: "libswiftCore.dylib".into(), kind: Kind::Guest },
+                Frame { name: "_swift_release".into(), image: "libswiftCore.dylib".into(), kind: Kind::Guest },
+                Frame { name: "_os_unfair_lock_lock".into(), image: "libsystem_platform.dylib".into(), kind: Kind::Guest },
+                Frame { name: "-[UIView layoutSubviews]".into(), image: "UIKitCore".into(), kind: Kind::Guest },
+            ],
+            stacks: vec![vec![0], vec![1], vec![2], vec![3]],
+            threads: vec![Thread {
+                tid: 1,
+                name: "main".into(),
+                samples: (0..4)
+                    .map(|t| (t, 0))
+                    .chain((4..7).map(|t| (t, 1)))
+                    .chain((7..10).map(|t| (t, 2)))
+                    .chain((10..100).map(|t| (t, 3)))
+                    .collect(),
+            }],
+        };
+        let rep = classify_e4_targets(&prof, 50);
+        assert_eq!(rep.total_samples, 100);
+        assert_eq!(rep.swift_arc_samples, 7);
+        assert_eq!(rep.wave_m33_samples, 3);
+        assert!((rep.combined_target_pct - 10.0).abs() < 1e-6);
+        assert!(rep.e4_gate_go);
+
+        let raw = parse_raw("P 42 Demo\nB 7fffa0001000 1c1000040\nS 1 1 7fffa0001000 -1 1c1000040 0\nS 2 1 7fffa0001000 -1 1c1000040 0\nS 3 1 7fffa0002000 -1 1c2000080 0\n");
+        let hot = export_hot_pcs(&raw, 10);
+        assert_eq!(hot, vec![(0x1c1000040, 2), (0x1c2000080, 1)]);
+    }
 }

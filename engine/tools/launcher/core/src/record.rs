@@ -90,7 +90,7 @@ pub fn start(inst: &Instance, path: &Path, max_secs: f64, codec: &str) -> Result
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).with_context(|| format!("{}", d.display()))?;
     }
-    let max_secs = max_secs.clamp(1.0, 3600.0);
+    let max_secs = if max_secs.is_finite() { max_secs } else { 300.0 }.clamp(1.0, 3600.0);
     let log = scratch().join(format!("record-{}.log", inst.id));
     let out = std::fs::File::create(&log)?;
     let mut cmd = crate::aot::tool("ctl");

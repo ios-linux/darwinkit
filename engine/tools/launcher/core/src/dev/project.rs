@@ -311,7 +311,10 @@ fn last_app(d: &Path, k: Kind) -> Option<PathBuf> {
             newest(entries(&d.join("bin")).iter().flat_map(|c| entries(c)).map(|t| t.join("iossimulator-arm64").join(format!("{name}.app"))).filter(|a| a.is_dir()))
         }
         Kind::Expo | Kind::Reactnative => newest_app(&d.join("ios/build/xcbuild/Build/Products"), "-iphonesimulator"),
+        #[cfg(unix)]
         Kind::Flutter => Some(super::build::flutter::app_path(d, true)).filter(|a| a.is_dir()),
+        #[cfg(not(unix))]
+        Kind::Flutter => Some(d.join("build/ios/iphonesimulator/Runner.app")).filter(|a| a.is_dir()),
         // an iOS device build (converted for the simulator at install)
         Kind::Godot => {
             entries(&shell_native_dir(d, k).join("build/x86sim/Build/Products")).into_iter().filter(|e| e.to_string_lossy().ends_with("-iphoneos")).flat_map(|e| entries(&e)).find(|a| ext_is(a, "app"))
@@ -348,7 +351,7 @@ pub fn env_setting(file: &std::collections::HashMap<String, String>, key: &str) 
 
 /// {dir, kind, name, bundle_id, app} of the project in D
 pub fn describe(d: &Path) -> Result<Project> {
-    let d = d.canonicalize().unwrap_or_else(|_| d.to_path_buf());
+    let d = crate::strip_win_verbatim_prefix(&d.canonicalize().unwrap_or_else(|_| d.to_path_buf()));
     let Some(k) = kind(&d) else {
         bail!("{}: not an app project (no xtool.yml + Package.swift, pubspec.yaml, net*-ios .csproj, Cargo.toml, Cartfile, project.yml, Project.swift or .xcodeproj)", d.display())
     };

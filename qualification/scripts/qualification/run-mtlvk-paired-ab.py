@@ -76,6 +76,64 @@ CANVAS_PALETTES = (
     ((163, 81, 36), (155, 182, 48)),
     ((111, 55, 25), (105, 124, 33)),
 )
+# Complete list of per-leg benchmark/renderer environment knobs scrubbed before every Arm A/B leg
+# so runner environment contamination can never leak across arms (Wave O2/P BUG-CI-1).
+SCRUBBED_ENV_VARS = (
+    "GITHUB_PATH",
+    "LP_NUM_THREADS",
+    "LP_NATIVE_VECTOR_WIDTH",
+    "MTLVK_VRAM_TARGETS",
+    "MTLVK_VRAM_MIN_PIXELS",
+    "MTLVK_TIMING",
+    "MTLVK_DRAW_STATS",
+    "MTLVK_LOG_PASSES",
+    "MTLVK_QUAD_DIAG",
+    "SIMFB_RING",
+    "SIMFB_RING_LINUX",
+    "SIMFB_FILE_WRITE",
+    "X86SIM_METAL",
+    "X86SIM_OS_LOG",
+    "X86SIM_DIRECT_VKMTL",
+    "X86SIM_A64_PERFMAP",
+    "X86SIM_VKMTL_PROBE_CAPS",
+)
+
+
+def scrub_leg_env(env: dict[str, str]) -> dict[str, str]:
+    """Remove all per-leg benchmark/renderer overrides from `env` in place and return it."""
+    for key in SCRUBBED_ENV_VARS:
+        env.pop(key, None)
+    return env
+
+
+def check_direct_vkmtl_activation(direct_spec: str, peers: dict[str, dict]) -> list[str]:
+    """Verify `X86SIM_DIRECT_VKMTL` activated on EVERY requested target process with >0 committed CBs.
+
+    When `direct_spec` is e.g. `"backboardd,Qualification"` (AGENTS.md Rule 5 standard), BOTH
+    `backboardd` AND `Qualification` must appear in `peers` with `cbs > 0`; activating only
+    `backboardd` while `Qualification` silently fell back through `metalhostd` MUST fail loudly.
+    """
+    spec = (direct_spec or "none").strip()
+    if spec in ("", "none", "0"):
+        return []
+    active_direct = [p for p in peers.values() if p.get("peer") != "metalhostd" and int(p.get("cbs", 0)) > 0]
+    if spec == "all":
+        if not active_direct:
+            return [f"X86SIM_DIRECT_VKMTL=all never activated (peers={peers})"]
+        return []
+    required = [tok.strip() for tok in spec.split(",") if tok.strip()]
+    if not required:
+        return []
+    active_names = {str(p.get("peer", "")) for p in active_direct}
+    missing = [
+        name for name in required
+        if not any(peer == name or peer.endswith(f"/{name}") for peer in active_names)
+    ]
+    if missing:
+        return [
+            f"X86SIM_DIRECT_VKMTL={spec} missing active direct peer(s) {missing} with cbs>0 (peers={peers})"
+        ]
+    return []
 
 
 def write_json(path, value):
@@ -158,6 +216,11 @@ def finish_perf_capture(capture, folder):
     finally:
         handle.close()
     if not perf_data.is_file() or perf_data.stat().st_size == 0:
+        if perf_data.exists():
+            try:
+                perf_data.unlink()
+            except OSError:
+                subprocess.run(["sudo", "-n", "rm", "-f", "--", str(perf_data)], check=False, timeout=15)
         return
     try:
         report = subprocess.run(
@@ -237,10 +300,13 @@ def cpu_snapshot():
 def cpu_interval(previous, current, pids, identities, hz, page_mib):
     (total0, idle0), start, before, _ = previous
     (total1, idle1), end, after, skipped = current
-    scale = 100 * NANOSECONDS / (hz * (end - start))
-    busy = total1 - total0 - (idle1 - idle0)
-    sample = {"host_cpu_busy_pct": 100 * busy / (total1 - total0),
-              "host_busy_core_pct": busy * scale, "interval_ns": end - start,
+    elapsed_ns = end - start
+    scale = (100 * NANOSECONDS / (hz * elapsed_ns)) if elapsed_ns > 0 and hz > 0 else 0.0
+    total_delta = total1 - total0
+    busy = total_delta - (idle1 - idle0)
+    host_cpu_busy_pct = (100 * busy / total_delta) if total_delta > 0 else 0.0
+    sample = {"host_cpu_busy_pct": host_cpu_busy_pct,
+              "host_busy_core_pct": busy * scale, "interval_ns": elapsed_ns,
               "end_monotonic_ns": end, "unreadable_or_vanished": skipped}
     ranked = []
     tracked = 0
@@ -590,8 +656,7 @@ def run_leg(args, fixture, image, folder, work, leg):
                X86SIM_CI_DIR=str(install), X86SIM_MAX_DEVICES="1", X86SIM_OCR="0",
                X86SIM_NO_AUTO_AOT="1", A64_BOOTWATCH="0",
                MESA_SHADER_CACHE_DIR=str(cache / "mesa"))
-    for key in ("GITHUB_PATH", "LP_NUM_THREADS", "LP_NATIVE_VECTOR_WIDTH", "MTLVK_VRAM_TARGETS", "MTLVK_VRAM_MIN_PIXELS", "MTLVK_TIMING", "MTLVK_DRAW_STATS", "MTLVK_LOG_PASSES", "SIMFB_RING", "SIMFB_RING_LINUX", "X86SIM_METAL"):
-        env.pop(key, None)
+    scrub_leg_env(env)
 
     def sim(*argv, **options):
         return command([str(install / "bin/x86sim"), *argv], env=env, **options)
@@ -863,12 +928,7 @@ def run_leg(args, fixture, image, folder, work, leg):
                 peers[f"conn{m.group(1)}"] = {"pid": int(m.group(2)), "peer": m.group(3), "cbs": int(m.group(4))}
         leg["mtlvk_peers"] = peers
         direct_spec = leg.get("direct_vkmtl") or "none"
-        if direct_spec != "none":
-            direct_active = [p for p in peers.values() if p["peer"] != "metalhostd" and p["cbs"] > 0]
-            if not direct_active:
-                leg["errors"].append(
-                    f"X86SIM_DIRECT_VKMTL={direct_spec} never activated (peers={peers})"
-                )
+        leg["errors"].extend(check_direct_vkmtl_activation(direct_spec, peers))
     except Exception as exc:
         leg["errors"].append(f"{type(exc).__name__}: {exc}")
     finally:

@@ -27,6 +27,9 @@ public struct OriginalHostCompiler: Sendable {
         package var symbolObjectsDirectory: URL?
         public let entitlementsSectionURL: URL?
         public let outputExecutableURL: URL
+        public let moduleCacheDirectory: URL?
+        public let accelerationFlags: [String]
+        public let hotReload: Bool
 
         public init(
             moduleName: String,
@@ -48,7 +51,10 @@ public struct OriginalHostCompiler: Sendable {
             extraLinkerFlags: [String] = [],
             lto: String? = nil,
             entitlementsSectionURL: URL? = nil,
-            outputExecutableURL: URL
+            outputExecutableURL: URL,
+            moduleCacheDirectory: URL? = nil,
+            accelerationFlags: [String] = [],
+            hotReload: Bool = false
         ) {
             self.moduleName = moduleName
             self.executableName = executableName
@@ -70,6 +76,9 @@ public struct OriginalHostCompiler: Sendable {
             self.lto = lto
             self.entitlementsSectionURL = entitlementsSectionURL
             self.outputExecutableURL = outputExecutableURL
+            self.moduleCacheDirectory = moduleCacheDirectory
+            self.accelerationFlags = accelerationFlags
+            self.hotReload = hotReload
         }
     }
 
@@ -104,6 +113,15 @@ public struct OriginalHostCompiler: Sendable {
         // The SDK's Swift resource directory supplies the target's Clang importer resources.
         if let swiftResourcesPath = request.destination.swiftResourcesPath {
             args += ["-resource-dir", swiftResourcesPath]
+        }
+        if let moduleCacheDir = request.moduleCacheDirectory {
+            args += ["-module-cache-path", moduleCacheDir.nativeFileSystemPath]
+        }
+        if !request.accelerationFlags.isEmpty {
+            args += request.accelerationFlags
+        }
+        if request.hotReload {
+            args += SwiftExplicitModulesCAS.hotReloadFlags(wrapForSwiftPM: false)
         }
         // Debug info goes to the frontend only: the objects keep their DWARF and the driver plans no dSYM job for the
         // linked executable (dsymutil is not on Linux runners: "unableToFind(tool: dsymutil)"); release dSYMs are made
@@ -804,6 +822,9 @@ public struct OriginalHostCompiler: Sendable {
             "-fobjc-arc",
             "-fmodules",
         ]
+        if let moduleCacheDir = request.moduleCacheDirectory {
+            args.append("-fmodules-cache-path=\(moduleCacheDir.nativeFileSystemPath)")
+        }
         if let clangResourceDir = request.destination.clangResourceDirPath,
            !hasCustomResourceDir(in: request.extraObjCFlags) {
             args += ["-resource-dir", clangResourceDir]

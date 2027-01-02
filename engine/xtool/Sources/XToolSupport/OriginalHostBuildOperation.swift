@@ -15,6 +15,29 @@ struct OriginalHostBuildOperation: Sendable {
     let configuration: BuildConfiguration
     let receiptPath: String?
     let frameworkOnly: Bool
+    let explicitModules: Bool?
+    let casDirectory: String?
+    let hotReload: Bool?
+
+    init(
+        schema: PackSchema,
+        triple: String,
+        configuration: BuildConfiguration,
+        receiptPath: String?,
+        frameworkOnly: Bool,
+        explicitModules: Bool? = nil,
+        casDirectory: String? = nil,
+        hotReload: Bool? = nil
+    ) {
+        self.schema = schema
+        self.triple = triple
+        self.configuration = configuration
+        self.receiptPath = receiptPath
+        self.frameworkOnly = frameworkOnly
+        self.explicitModules = explicitModules
+        self.casDirectory = casDirectory
+        self.hotReload = hotReload
+    }
 
     func run() async throws -> URL {
         guard let product = schema.product, let host = schema.host else {
@@ -193,6 +216,43 @@ struct OriginalHostBuildOperation: Sendable {
             entitlementsSectionURL = nil
         }
 
+        let accelConfig = SwiftBuildAccelerationConfig.resolve(
+            explicitModules: explicitModules,
+            casDirectory: casDirectory,
+            hotReload: hotReload
+        )
+        var accelerationFlags: [String] = []
+        if accelConfig.explicitModules, let swiftcPath = try? await BuildSettings.swiftcURL() {
+            let caps = await SwiftExplicitModulesCAS.probeToolchain(swiftcPath: swiftcPath.string)
+            let toolchainRoot = URL(fileURLWithPath: swiftcPath.string)
+                .resolvingSymlinksInPath()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .nativeFileSystemPath
+            #if !os(macOS)
+            let macroPluginDir: String? = darwinSDK.bundle.nativeFileSystemPath
+            #else
+            let macroPluginDir: String? = darwinSDK?.bundle.nativeFileSystemPath
+            #endif
+            let prefixPaths = SwiftPrefixMapPaths(
+                sdkRoot: destination.sdkRootPath,
+                toolchainRoot: toolchainRoot,
+                bridgingHeaderDir: bridgingHeader?.deletingLastPathComponent().nativeFileSystemPath,
+                macroPluginDir: macroPluginDir,
+                projectRoot: workingDir.nativeFileSystemPath
+            )
+            accelerationFlags = SwiftExplicitModulesCAS.buildSwiftcAccelerationFlags(
+                config: accelConfig,
+                capabilities: caps,
+                paths: prefixPaths,
+                projectRoot: workingDir,
+                wrapForSwiftPM: false
+            )
+        }
+        let persistentModuleCache = XToolCache.directory
+            .appendingPathComponent("module-cache/\(destination.clangTriple)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: persistentModuleCache, withIntermediateDirectories: true)
+
         var request = OriginalHostCompiler.Request(
             moduleName: moduleName,
             executableName: executableName,
@@ -213,7 +273,10 @@ struct OriginalHostBuildOperation: Sendable {
             extraLinkerFlags: host.extraLinkerFlags ?? [],
             lto: host.lto,
             entitlementsSectionURL: entitlementsSectionURL,
-            outputExecutableURL: compiledExecutable
+            outputExecutableURL: compiledExecutable,
+            moduleCacheDirectory: persistentModuleCache,
+            accelerationFlags: accelerationFlags,
+            hotReload: accelConfig.hotReload
         )
         let objectDir = buildTmp.url.appendingPathComponent(UUID().uuidString)
         if symbolTool != nil {

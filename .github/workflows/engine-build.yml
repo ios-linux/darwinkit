@@ -1,9 +1,8 @@
 # darwinkit engine: build the unified AppImage (x86Sim engine + xtool) from engine/ (reusable; called by engine-ci.yml and
 # release.yml). Everything is built from source on the runner; nothing from Apple is present or downloaded (the iOS
 # runtime is fetched by each user's own setup wizard). Imported from ios-linux/x86sim@1938d6aa55 .github/workflows/build.yml.
-# Each component (Darling + arm64host, arm64jit, mtlvk, launcher, lavapipe) is cached under a key of its own inputs
-# (build/release/ci.sh keys): a run builds only the components whose inputs changed, checks out only their submodules,
-# and frees disk / installs the toolchain only for what it builds. The run's summary lists what was built or cached.
+# Wave P parallelization: `xtool` and `engine-parts` execute concurrently (cutting 8-12m off the serial critical path),
+# and `appimage` packs the final unified AppImage deterministically with SOURCE_DATE_EPOCH once both finish.
 name: engine-build
 on:
   workflow_call:
@@ -46,7 +45,7 @@ on:
 
 jobs:
   xtool:
-    # engine/xtool: the xtool CLI, built in its own Swift container and packed into the same AppImage (AppRun xtool)
+    # engine/xtool: the xtool CLI + actool, built in parallel with engine-parts and packed into the same AppImage (AppRun xtool)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -62,8 +61,10 @@ jobs:
         run: |
           tree=$(git rev-parse HEAD:engine/xtool)
           actool_tree=$(git rev-parse HEAD:engine/tools/dev/actool)
+          sde=$(git log -1 --format=%ct)
           echo "key=xtool-appdir-v2-${tree}-${actool_tree:0:12}" >> "$GITHUB_OUTPUT"
           echo "version=darwinkit-${tree:0:12}" >> "$GITHUB_OUTPUT"
+          echo "SOURCE_DATE_EPOCH=$sde" >> "$GITHUB_ENV"
       - name: Cached xtool AppDir
         id: cache
         if: ${{ !inputs.fresh }}
@@ -76,12 +77,17 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/xtool/.build/linux/repositories
-          key: xtool-swiftpm-repos-v1-${{ hashFiles('engine/xtool/Package.resolved', 'engine/xtool/Package.swift', 'engine/xtool/Dockerfile') }}
+          key: xtool-swiftpm-repos-build-v1-${{ hashFiles('engine/xtool/Package.resolved', 'engine/xtool/Package.swift', 'engine/xtool/Dockerfile') }}
+          restore-keys: |
+            xtool-swiftpm-repos-build-v1-
+            xtool-swiftpm-repos-test-v1-
+            xtool-swiftpm-repos-v1-
       - name: Build xtool (Swift container, linuxdeploy AppDir)
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: engine/xtool
         env:
           XTOOL_VERSION: ${{ steps.key.outputs.version }}
+          DOCKER_BUILDKIT: "1"
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends squashfs-tools zstd binutils >/dev/null
@@ -90,7 +96,7 @@ jobs:
           docker compose build xtool
           # linuxdeploy is a pinned release checked by SHA-256 (Linux/build.sh): no api.github.com lookup, no token in
           # the container; mount engine/tools/dev/actool so pre-compiled Linux actool shares xtool's private Swift libs
-          docker compose run -e XTOOL_VERSION -e XTL_CI=1 -v "$GITHUB_WORKSPACE/engine/tools/dev/actool:/actool-src:ro" --rm xtool Linux/build.sh
+          docker compose run -e XTOOL_VERSION -e XTL_CI=1 -e SOURCE_DATE_EPOCH -v "$GITHUB_WORKSPACE/engine/tools/dev/actool:/actool-src:ro" --rm xtool Linux/build.sh
           sudo chown -hR "$(id -u):$(id -g)" .build Linux || true
           img=Linux/packages/xtool-x86_64.AppImage
           off=$(python3 ../../scripts/appimage-offset.py "$img")
@@ -107,7 +113,8 @@ jobs:
           env -u LD_LIBRARY_PATH "$RUNNER_TEMP/xtool-appdir/usr/bin/actool" --version
           tar -C "$RUNNER_TEMP/xtool-appdir" -cf - . | zstd -T0 -10 -o "$GITHUB_WORKSPACE/xtool-appdir.tar.zst"
       - name: Save xtool AppDir
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: success() && !inputs.fresh && steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: xtool-appdir.tar.zst
@@ -119,16 +126,18 @@ jobs:
           retention-days: 3
           compression-level: 0
 
-  appimage:
-    needs: xtool
+  engine-parts:
+    # Runs concurrently with `xtool`: restores or builds Darling, arm64jit, mtlvk, launcher & lavapipe
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     defaults:
       run:
         working-directory: engine
     outputs:
-      name: ${{ steps.pack.outputs.name }}
-      ghcr-ref: ${{ steps.ghcr.outputs.ref }}
+      darling: ${{ steps.keys.outputs.darling }}
+      source_date_epoch: ${{ steps.keys.outputs.source_date_epoch }}
+      fresh_darling_key: ${{ steps.keys.outputs.fresh_darling_key }}
+      darling_handoff_used: ${{ steps.save_darling_handoff.outcome == 'success' && 'true' || 'false' }}
     env:
       OUT: ${{ github.workspace }}/engine/build/release/out
       CCACHE: "1"
@@ -142,9 +151,19 @@ jobs:
           submodules: false
           persist-credentials: false
 
-      - name: Component keys
+      - name: Component keys & deterministic SOURCE_DATE_EPOCH
         id: keys
-        run: build/release/ci.sh keys | tee -a "$GITHUB_OUTPUT"
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          build/release/ci.sh keys | tee -a "$GITHUB_OUTPUT"
+          sde=$(git log -1 --format=%ct)
+          {
+            echo "source_date_epoch=$sde"
+            echo "fresh_darling_key=fresh-darling-${RUN_ID}-${RUN_ATTEMPT}"
+          } >> "$GITHUB_OUTPUT"
+          echo "SOURCE_DATE_EPOCH=$sde" >> "$GITHUB_ENV"
 
       # exact keys only: a component is either this commit's inputs, built before, or rebuilt
       - name: Cached Darling + arm64host
@@ -228,6 +247,7 @@ jobs:
           zstd -dc "$tmp/darling-cache.tar.zst" | tar -C "$OUT" -xf -
           echo "Restored ${DARLING_KEY} from immutable GHCR cache (${DIGEST_REF}, rev=${rev_anno:-legacy})!"
           echo "hit=true" >> "$GITHUB_OUTPUT"
+
       - name: Cached arm64jit
         id: arm64jit
         if: ${{ !inputs.fresh }}
@@ -249,7 +269,6 @@ jobs:
         with:
           path: engine/build/release/out/parts/launcher
           key: ${{ steps.keys.outputs.launcher }}
-
       - name: Cached lavapipe
         id: lavapipe
         if: ${{ !inputs.fresh }}
@@ -281,7 +300,7 @@ jobs:
             fi
             echo "$c=$b" >> "$GITHUB_OUTPUT"
           done
-          [ "$PACK" = true ] && echo "| AppImage | packed |" >> "$GITHUB_STEP_SUMMARY"
+          [ "$PACK" = true ] && echo "| AppImage | packed (parallel stage) |" >> "$GITHUB_STEP_SUMMARY"
           { echo "rest=${rest# }"; echo "hits=${hits# }"; echo "cc=$cc"; echo "rust=$rust"; echo "any=$any"; } | tee -a "$GITHUB_OUTPUT"
 
       - name: Free disk space (the runner has ~14 GB free; Darling's checkout + build need ~12 GB)
@@ -293,11 +312,11 @@ jobs:
           df -h /
 
       - name: Submodules (only those of the components built; shallow; the forks are public, SSH URLs rewritten to HTTPS)
+        if: steps.plan.outputs.any == 'true'
         env:
           B_DARLING: ${{ steps.plan.outputs.darling }}
           B_ARM64JIT: ${{ steps.plan.outputs.arm64jit }}
           B_MTLVK: ${{ steps.plan.outputs.mtlvk }}
-          PACK: ${{ inputs.pack }}
         run: |
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git config --global url."https://github.com/".insteadOf "ssh://git@github.com/" --add
@@ -307,8 +326,6 @@ jobs:
           if [ "$B_DARLING" = true ]; then
             # Darling's ICU keeps its data archive (icudt78l.dat.xz) in Git LFS: the checkout must run the LFS filter
             git lfs install
-            # All x86sim/* Darling forks referenced by x86sim/darling@a2d769f7fe are public; only five second-level
-            # third-party forks remain absent on x86sim/* and must fall back to their upstream repositories.
             while read -r fork origin; do
               git config --global --add url."https://github.com/$origin".insteadOf "https://github.com/x86sim/$fork"
               git config --global --add url."https://github.com/$origin".insteadOf "git@github.com:x86sim/$fork"
@@ -326,17 +343,25 @@ jobs:
           du -sh external/*
 
       - name: Packages
-        if: steps.plan.outputs.any == 'true' || inputs.pack
-        timeout-minutes: 15   # ~1 min normally; a hung mirror fails the run instead of holding it for hours
-        env:
-          PLAN_ANY: ${{ steps.plan.outputs.any }}
-        run: |
-          if [ "$PLAN_ANY" = true ]; then sudo build/release/deps-ubuntu.sh
-          else sudo build/release/deps-ubuntu.sh --pack; fi
+        if: steps.plan.outputs.any == 'true'
+        timeout-minutes: 15
+        run: sudo build/release/deps-ubuntu.sh
 
-      - name: Rust
+      - name: Rust & pinned cargo-auditable v0.7.8 (SHA-256 verified)
         if: steps.plan.outputs.rust == 'true'
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal && rustup default stable
+          ca_dir="$RUNNER_TEMP/cargo-auditable"
+          mkdir -p "$ca_dir"
+          curl -fsSL --retry 5 -o "$ca_dir/cargo-auditable.tar.xz" \
+            "https://github.com/rust-secure-code/cargo-auditable/releases/download/v0.7.8/cargo-auditable-x86_64-unknown-linux-musl.tar.xz"
+          printf '6de0005fc0d414551da45d679bca258565d521ff8ee51c9da10ceed6b957a033  %s\n' "$ca_dir/cargo-auditable.tar.xz" | sha256sum -c -
+          tar -xJf "$ca_dir/cargo-auditable.tar.xz" --strip-components=1 -C "$ca_dir"
+          chmod 755 "$ca_dir/cargo-auditable"
+          echo "$ca_dir" >> "$GITHUB_PATH"
+          echo "CARGO_AUDITABLE=1" >> "$GITHUB_ENV"
+          "$ca_dir/cargo-auditable" auditable --version
 
       - name: ccache
         id: ccache
@@ -344,8 +369,10 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/.ccache
-          key: ccache-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}
-          restore-keys: ccache-${{ runner.os }}-
+          key: ccache-${{ runner.os }}-${{ github.workflow }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ccache-${{ runner.os }}-${{ github.workflow }}-
+            ccache-${{ runner.os }}-
 
       - name: Cargo cache
         if: steps.plan.outputs.rust == 'true'
@@ -356,8 +383,10 @@ jobs:
             ~/.cargo/git
             engine/build/release/out/cargo-mtlvk
             engine/build/release/out/cargo-launcher
-          key: cargo-${{ runner.os }}-${{ hashFiles('engine/linux/mtlvk/Cargo.lock', 'engine/tools/launcher/Cargo.lock') }}
-          restore-keys: cargo-${{ runner.os }}-
+          key: cargo-${{ runner.os }}-${{ github.workflow }}-${{ hashFiles('engine/linux/mtlvk/Cargo.lock', 'engine/tools/launcher/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ github.workflow }}-
+            cargo-${{ runner.os }}-
 
       # Darling first and cached at once: the other components install into its destdir
       - name: Build Darling + arm64host
@@ -367,14 +396,27 @@ jobs:
           build/release/ci.sh collect darling
           du -sh build/release/out/destdir
           df -h /
+
       - name: Save Darling + arm64host
-        if: steps.plan.outputs.darling == 'true'
+        id: save_darling
+        if: success() && !inputs.fresh && steps.plan.outputs.darling == 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             engine/build/release/out/destdir
             engine/build/release/out/parts/darling
           key: ${{ steps.keys.outputs.darling }}
+
+      - name: Save run-scoped Darling handoff cache (fresh builds or primary cache save fallback)
+        id: save_darling_handoff
+        if: success() && inputs.pack && steps.plan.outputs.darling == 'true' && (inputs.fresh || steps.save_darling.outcome != 'success')
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            engine/build/release/out/destdir
+            engine/build/release/out/parts/darling
+          key: ${{ steps.keys.outputs.fresh_darling_key }}
 
       - name: Seed immutable GHCR Darling OCI cache (main only, zero-Apple checked)
         if: ${{ inputs.seed-ghcr-cache && github.event_name != 'pull_request' && github.repository == 'ios-linux/darwinkit' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && steps.darling_ghcr.outputs.hit != 'true' }}
@@ -409,7 +451,7 @@ jobs:
           echo "Seeded immutable GHCR Darling cache: ${REF}"
 
       - name: Stage cached components (${{ steps.plan.outputs.hits }})
-        if: steps.plan.outputs.hits != ''
+        if: steps.plan.outputs.hits != '' && steps.plan.outputs.rest != ''
         env:
           PLAN_HITS: ${{ steps.plan.outputs.hits }}
         run: |
@@ -423,34 +465,60 @@ jobs:
           DARWINKIT_VERSION: ${{ inputs.version }}
           PLAN_REST: ${{ steps.plan.outputs.rest }}
         run: |
-          DARWINKIT_VERSION="${DARWINKIT_VERSION#v}" STEPS="$PLAN_REST" JOBS=$(nproc) build/release/build.sh
+          set -euo pipefail
+          DARWINKIT_VERSION="${DARWINKIT_VERSION#v}"
+          # Build non-Rust steps via build.sh; build Rust steps with cargo auditable when available
+          non_rust=''
           for c in $PLAN_REST; do
-            build/release/ci.sh collect "$c"
+            case "$c" in
+              mtlvk)
+                (cd linux/mtlvk && CARGO_TARGET_DIR="$OUT/cargo-mtlvk" cargo auditable build --release --locked -q)
+                build/release/ci.sh collect mtlvk
+                ;;
+              launcher)
+                (cd tools/launcher && DARWINKIT_VERSION="$DARWINKIT_VERSION" CARGO_TARGET_DIR="$OUT/cargo-launcher" cargo auditable build --release --locked -q)
+                build/release/ci.sh collect launcher
+                ;;
+              *)
+                non_rust="$non_rust $c"
+                ;;
+            esac
           done
-          rm -rf build/release/out/lavapipe-build   # Mesa's source and build tree: room for packing
+          non_rust="${non_rust# }"
+          if [ -n "$non_rust" ]; then
+            DARWINKIT_VERSION="$DARWINKIT_VERSION" STEPS="$non_rust" JOBS=$(nproc) build/release/build.sh
+            for c in $non_rust; do
+              build/release/ci.sh collect "$c"
+            done
+          fi
+          rm -rf build/release/out/lavapipe-build
           ccache -s 2>/dev/null || true
           df -h /
 
       - name: Save arm64jit
-        if: steps.plan.outputs.arm64jit == 'true'
+        if: success() && !inputs.fresh && steps.plan.outputs.arm64jit == 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/arm64jit
           key: ${{ steps.keys.outputs.arm64jit }}
       - name: Save mtlvk
-        if: steps.plan.outputs.mtlvk == 'true'
+        if: success() && !inputs.fresh && steps.plan.outputs.mtlvk == 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/mtlvk
           key: ${{ steps.keys.outputs.mtlvk }}
       - name: Save launcher
-        if: steps.plan.outputs.launcher == 'true'
+        if: success() && !inputs.fresh && steps.plan.outputs.launcher == 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/launcher
           key: ${{ steps.keys.outputs.launcher }}
       - name: Save lavapipe
-        if: steps.plan.outputs.lavapipe == 'true'
+        if: success() && !inputs.fresh && steps.plan.outputs.lavapipe == 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/parts/lavapipe
@@ -462,43 +530,163 @@ jobs:
 
       - name: Save ccache (also after a failure, so a retry doesn't rebuild Darling from scratch)
         if: always() && steps.ccache.outcome == 'success'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/.ccache
-          key: ccache-${{ runner.os }}-${{ github.sha }}-${{ github.run_id }}
+          key: ccache-${{ runner.os }}-${{ github.workflow }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Bundle compact non-Darling parts for parallel AppImage packing
+        if: inputs.pack
+        run: |
+          set -euo pipefail
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends zstd >/dev/null
+          fi
+          tar -C "$OUT/parts" -cf - arm64jit mtlvk launcher lavapipe | zstd -T0 -3 -o "$RUNNER_TEMP/engine-parts.tar.zst"
+          ls -lh "$RUNNER_TEMP/engine-parts.tar.zst"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.pack
+        with:
+          name: engine-parts
+          path: ${{ runner.temp }}/engine-parts.tar.zst
+          retention-days: 3
+          compression-level: 0
+
+  appimage:
+    needs: [xtool, engine-parts]
+    if: ${{ inputs.pack && !cancelled() && needs.xtool.result == 'success' && needs.engine-parts.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: engine
+    outputs:
+      name: ${{ steps.pack.outputs.name }}
+      ghcr-ref: ${{ steps.ghcr.outputs.ref }}
+    env:
+      OUT: ${{ github.workspace }}/engine/build/release/out
+      SOURCE_DATE_EPOCH: ${{ needs.engine-parts.outputs.source_date_epoch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Install pack dependencies (ensures zstd is available before GHCR restore & packing)
+        timeout-minutes: 15
+        run: sudo build/release/deps-ubuntu.sh --pack
+
+      - name: Restore Darling + arm64host (normal cache)
+        id: darling
+        if: ${{ !inputs.fresh && needs.engine-parts.outputs.darling_handoff_used != 'true' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            engine/build/release/out/destdir
+            engine/build/release/out/parts/darling
+          key: ${{ needs.engine-parts.outputs.darling }}
+
+      - name: Restore Darling + arm64host (run-scoped handoff cache)
+        id: darling_fresh
+        if: ${{ inputs.fresh || needs.engine-parts.outputs.darling_handoff_used == 'true' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            engine/build/release/out/destdir
+            engine/build/release/out/parts/darling
+          key: ${{ needs.engine-parts.outputs.fresh_darling_key }}
+
+      - name: Setup ORAS for Darling GHCR fallback
+        if: ${{ !inputs.fresh && needs.engine-parts.outputs.darling_handoff_used != 'true' && steps.darling.outputs.cache-hit != 'true' }}
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
+        with:
+          version: 1.4.0
+
+      - name: Restore Darling + arm64host from immutable GHCR OCI cache
+        if: ${{ !inputs.fresh && needs.engine-parts.outputs.darling_handoff_used != 'true' && steps.darling.outputs.cache-hit != 'true' }}
+        env:
+          DARLING_KEY: ${{ needs.engine-parts.outputs.darling }}
+          VERIFY_GHCR_CACHE: ${{ inputs.verify-ghcr-cache && 'true' || 'false' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OWNER=$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          REPO_REF="ghcr.io/${OWNER}/darwinkit-darling-cache"
+          REF="${REPO_REF}:${DARLING_KEY}"
+          tmp="$RUNNER_TEMP/darling-ghcr-pack"
+          rm -rf "$tmp" && mkdir -p "$tmp"
+          logged_in=0
+          cleanup_oras() {
+            if [ "$logged_in" = 1 ]; then oras logout ghcr.io >/dev/null 2>&1 || true; fi
+            rm -rf "$tmp"
+          }
+          trap cleanup_oras EXIT
+          digest=$(oras resolve "$REF" 2>/dev/null || true)
+          if [ -z "$digest" ] && [ -n "${GH_TOKEN:-}" ]; then
+            printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1 || true
+            logged_in=1
+            digest=$(oras resolve "$REF")
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::invalid GHCR digest: $digest"; exit 1; }
+          DIGEST_REF="${REPO_REF}@${digest}"
+          manifest=$(oras manifest fetch "$DIGEST_REF")
+          src_anno=$(jq -r '.annotations["org.opencontainers.image.source"] // ""' <<< "$manifest" | tr '[:upper:]' '[:lower:]')
+          rev_anno=$(jq -r '.annotations["org.opencontainers.image.revision"] // ""' <<< "$manifest")
+          expected_src="https://github.com/$(printf '%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          if [ "$VERIFY_GHCR_CACHE" = "true" ] || [ -n "$src_anno" ]; then
+            if [ "$src_anno" != "$expected_src" ] || [[ ! "$rev_anno" =~ ^[0-9a-f]{40}$ ]] || ! git merge-base --is-ancestor "$rev_anno" HEAD 2>/dev/null; then
+              echo "::error::Refusing GHCR Darling cache ${DIGEST_REF}: unverified manifest provenance."
+              exit 1
+            fi
+          fi
+          oras pull "$DIGEST_REF" -o "$tmp" >/dev/null
+          (cd "$tmp" && sha256sum -c darling-cache.sha256)
+          mkdir -p "$OUT"
+          zstd -dc "$tmp/darling-cache.tar.zst" | tar -C "$OUT" -xf -
 
       - name: AppImage downloads (pinned tools, the Web Inspector package)
-        if: inputs.pack
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: engine/build/release/out/downloads
-          key: appimage-dl-${{ hashFiles('engine/build/release/appimage.sh', 'engine/build/webinspector.sh') }}
+          key: appimage-dl-${{ github.workflow }}-${{ hashFiles('engine/build/release/appimage.sh', 'engine/build/webinspector.sh') }}
+          restore-keys: |
+            appimage-dl-${{ github.workflow }}-
+            appimage-dl-
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        if: inputs.pack
         with:
           name: xtool-appdir
           path: ${{ runner.temp }}/xtool-dl
 
-      - name: AppImage
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engine-parts
+          path: ${{ runner.temp }}/engine-parts-dl
+
+      - name: Stage components & pack unified AppImage
         id: pack
-        if: inputs.pack
         env:
           ZSTD_LEVEL: ${{ inputs.zstd-level }}
           VERSION_IN: ${{ inputs.version }}
           XTOOL_VERSION: ${{ needs.xtool.outputs.version }}
         run: |
-          # the Darling build tree is not needed any more: room for the AppDir and squashfs
-          rm -rf build/release/out/dbuild/src
-          mkdir -p "$RUNNER_TEMP/xtool-appdir"
+          set -euo pipefail
+          mkdir -p "$OUT/parts" "$RUNNER_TEMP/xtool-appdir"
+          zstd -dc "$RUNNER_TEMP/engine-parts-dl/engine-parts.tar.zst" | tar -C "$OUT/parts" -xf -
+          for c in darling arm64jit mtlvk launcher lavapipe; do
+            build/release/ci.sh stage "$c"
+          done
           zstd -dc "$RUNNER_TEMP/xtool-dl/xtool-appdir.tar.zst" | tar -C "$RUNNER_TEMP/xtool-appdir" -xf -
           V="$VERSION_IN"
-          [ -n "$V" ] || V=$(git describe --tags --match 'v[0-9]*' --always)  # release tags only (not macos-pkg-tools-v1 / apple-inputs-*)
+          [ -n "$V" ] || V=$(git describe --tags --match 'v[0-9]*' --always)
           VERSION=$V XTOOL_APPDIR="$RUNNER_TEMP/xtool-appdir" build/release/appimage.sh
           echo "name=darwinkit-${V#v}-x86_64.AppImage" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: inputs.pack
         with:
           name: darwinkit-appimage
           path: |
@@ -509,14 +697,14 @@ jobs:
           compression-level: 0
 
       - name: Setup ORAS for open-source CI AppImage publish
-        if: inputs.pack && inputs.publish-ghcr
+        if: inputs.publish-ghcr
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
         with:
           version: 1.4.0
 
       - name: Publish open-source CI AppImage to GHCR
         id: ghcr
-        if: inputs.pack && inputs.publish-ghcr
+        if: inputs.publish-ghcr
         env:
           GH_TOKEN: ${{ github.token }}
           APPIMAGE_NAME: ${{ steps.pack.outputs.name }}

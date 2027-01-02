@@ -24,6 +24,7 @@ UIResponder* simax_first_responder(void);
 NSString* simax_hex(id o);
 NSString* simax_input_binding(UIResponder* r, NSString* oid, int* verifiedPrivacy, const char** missOut);
 int simax_input_privacy(id e, uint64_t t);
+CGRect simax_view_screen_frame(UIView* v);
 
 static BOOL isa_(id o, NSString* cls) {
 	Class c = NSClassFromString(cls);
@@ -87,7 +88,7 @@ static NSDictionary* focus_info(NSString* expected) {
 	d[@"privacy"] = privacy == 1 ? @"secure" : (privacy == 2 ? @"unknown" : @"plain");
 	if ([r isKindOfClass:[UIView class]]) {
 		UIView* v = (UIView*)r;
-		if (v.window) d[@"frame"] = rect_a(UIAccessibilityConvertFrameToScreenCoordinates(v.bounds, v));
+		if (v.window) d[@"frame"] = rect_a(simax_view_screen_frame(v));
 		NSMutableArray* up = [NSMutableArray array];
 		for (UIView* p = v.superview; p && up.count < 40; p = p.superview) [up addObject:simax_hex(p)];
 		d[@"inside"] = up;
@@ -97,9 +98,13 @@ static NSDictionary* focus_info(NSString* expected) {
 			NSString* t = s_(kv(r, @"text"));
 			if (t) d[@"value"] = t;
 		}
-		NSString* ph = [r respondsToSelector:@selector(placeholder)] ? s_(((id(*)(id, SEL))objc_msgSend)(r, @selector(placeholder))) : nil;
+		NSString* ph = nil;
+		@try {
+			ph = [r respondsToSelector:@selector(placeholder)] ? s_(((id(*)(id, SEL))objc_msgSend)(r, @selector(placeholder))) : nil;
+		} @catch (id ex) { ph = nil; }
 		if (ph) d[@"placeholder"] = ph;
-		NSString* l = s_([r accessibilityLabel]);
+		NSString* l = nil;
+		@try { l = s_([r accessibilityLabel]); } @catch (id ex) { l = nil; }
 		if (l) d[@"label"] = l;
 		NSString* i = s_(kv(r, @"accessibilityIdentifier"));
 		if (i) d[@"id"] = i;

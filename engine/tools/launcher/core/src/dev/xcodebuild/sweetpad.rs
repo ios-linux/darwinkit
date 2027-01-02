@@ -187,6 +187,9 @@ pub fn passthrough(x: &Ctx) -> Result<Vec<String>> {
             oam.display()
         ));
     }
+    // E14: Live hot-reload (-enable-implicit-dynamic / -enable-private-imports), merged cleanly
+    // with any existing OTHER_SWIFT_FLAGS without coupling to ENABLE_XOJIT_PREVIEWS.
+    super::hotreload::inject_passthrough_settings(&mut out, super::hotreload::is_enabled(a));
     // Xcode's previews engine (XOJIT): a Debug app's code in <Name>.debug.dylib loaded by a stub executable, as Xcode
     // 27 builds it (sweetpad asks for the older dynamic-replacement previews); off for optimized builds and archives.
     // ld64.lld cannot yet link .debug.dylib alias symbols (kind 3) in app extensions, so disable debug dylibs when the

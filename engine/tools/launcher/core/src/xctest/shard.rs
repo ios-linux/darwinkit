@@ -20,7 +20,17 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const SHARD_OPTS: [&str; 7] = ["--shards", "--shard-on", "--shard-by", "--shard-recover", "--shard-rerun-failed", "--shard-timeout", "--shard-pool"];
+const SHARD_OPTS: [&str; 8] = [
+    "--shards",
+    "--shard-on",
+    "--shard-by",
+    "--shard-recover",
+    "--shard-rerun-failed",
+    "--shard-timeout",
+    "--shard-pool",
+    "--duration-history",
+];
+const SHARD_FLAGS: [&str; 1] = ["--shard-work-stealing"];
 /// a single run's own outputs and device choices: set per share (or merged)
 const DROP_WITH_VALUE: [&str; 11] = [
     "--out",
@@ -68,6 +78,287 @@ pub fn plan(units: &[Unit], n: usize) -> Vec<Vec<Unit>> {
         load[k] += u.tests.len();
     }
     shares.into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+/// Historical test/unit durations used to drive duration-weighted LPT scheduling and work-stealing.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct DurationHistory {
+    /// Observed duration in seconds keyed by unit key (`Target/Class`, `Target`) or test id.
+    #[serde(default)]
+    pub durations_s: std::collections::HashMap<String, f64>,
+    /// Fallback duration (seconds) per test when no historical observation exists.
+    #[serde(default = "default_per_test_s")]
+    pub default_per_test_s: f64,
+}
+
+fn default_per_test_s() -> f64 {
+    1.0
+}
+
+impl Default for DurationHistory {
+    fn default() -> Self {
+        Self {
+            durations_s: std::collections::HashMap::new(),
+            default_per_test_s: default_per_test_s(),
+        }
+    }
+}
+
+impl DurationHistory {
+    pub fn with_default(default_per_test_s: f64) -> Self {
+        Self {
+            durations_s: std::collections::HashMap::new(),
+            default_per_test_s: default_per_test_s.max(0.01),
+        }
+    }
+
+    /// Builds a [`DurationHistory`] from an existing `results.json` [`Summary`].
+    pub fn from_summary(sum: &Summary) -> Self {
+        let mut durations_s: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+        for t in &sum.targets {
+            let mut target_total = 0.0f64;
+            for test in &t.tests {
+                let d = test.duration.unwrap_or(0.0).max(0.001);
+                let full_id = format!("{}/{}", t.name, test.identifier);
+                let cls_key = format!("{}/{}", t.name, test.short_class());
+                durations_s.insert(full_id, d);
+                *durations_s.entry(cls_key).or_insert(0.0) += d;
+                target_total += d;
+            }
+            if target_total > 0.0 {
+                *durations_s.entry(t.name.clone()).or_insert(0.0) += target_total;
+            } else if t.duration > 0.0 {
+                durations_s.insert(t.name.clone(), t.duration);
+            }
+        }
+        Self { durations_s, default_per_test_s: default_per_test_s() }
+    }
+
+    /// Loads duration history from a `results.json` Summary, a `shards.json` report
+    /// (`unit_durations_s`), a `{ "durations_s": ... }` document, or a flat `{ "key": seconds }` map.
+    pub fn load(path: &Path) -> Result<Self> {
+        let raw = std::fs::read(path)?;
+        if let Ok(sum) = serde_json::from_slice::<Summary>(&raw) {
+            if !sum.targets.is_empty() {
+                return Ok(Self::from_summary(&sum));
+            }
+        }
+        let v: Value = serde_json::from_slice(&raw)?;
+        if let Some(obj) = v.get("unit_durations_s").or_else(|| v.get("durations_s")).and_then(Value::as_object) {
+            let mut h = Self::default();
+            if let Some(d) = v.get("default_per_test_s").and_then(Value::as_f64) {
+                h.default_per_test_s = d.max(0.01);
+            }
+            for (k, val) in obj {
+                if let Some(secs) = val.as_f64().filter(|x| x.is_finite() && *x > 0.0) {
+                    h.durations_s.insert(k.clone(), secs);
+                }
+            }
+            return Ok(h);
+        }
+        if let Some(obj) = v.as_object() {
+            let mut h = Self::default();
+            for (k, val) in obj {
+                if let Some(secs) = val.as_f64().filter(|x| x.is_finite() && *x > 0.0) {
+                    h.durations_s.insert(k.clone(), secs);
+                }
+            }
+            return Ok(h);
+        }
+        anyhow::bail!("duration history at {} must be a JSON object or results.json", path.display());
+    }
+
+    /// Estimates wall-clock runtime (seconds) for a [`Unit`].
+    pub fn estimate_unit(&self, u: &Unit) -> f64 {
+        let mut known_sum = 0.0f64;
+        let mut known_count = 0usize;
+        for id in &u.tests {
+            let norm = id.trim_end_matches("()");
+            if let Some(&d) = self.durations_s.get(id).or_else(|| self.durations_s.get(norm)) {
+                known_sum += d.max(0.001);
+                known_count += 1;
+            }
+        }
+        if known_count > 0 {
+            let missing = u.tests.len().saturating_sub(known_count) as f64;
+            return (known_sum + missing * self.default_per_test_s).max(0.001);
+        }
+        if let Some(&d) = self.durations_s.get(&u.key) {
+            return d.max(0.001);
+        }
+        (u.tests.len().max(1) as f64 * self.default_per_test_s).max(0.001)
+    }
+}
+
+/// Duration-weighted Longest Processing Time first (LPT) shard planner: assigns heaviest units first
+/// to the shard with the lowest estimated total duration (seconds), dropping empty shards.
+pub fn plan_weighted(units: &[Unit], n: usize, history: &DurationHistory) -> Vec<Vec<Unit>> {
+    let mut shares: Vec<Vec<Unit>> = vec![vec![]; n.max(1)];
+    let mut load = vec![0.0f64; shares.len()];
+    let mut sorted: Vec<(&Unit, f64)> = units.iter().map(|u| (u, history.estimate_unit(u))).collect();
+    sorted.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| b.0.tests.len().cmp(&a.0.tests.len()))
+            .then_with(|| a.0.key.cmp(&b.0.key))
+    });
+    for (u, weight) in sorted {
+        let k = (0..shares.len())
+            .min_by(|a, b| load[*a].total_cmp(&load[*b]).then_with(|| a.cmp(b)))
+            .unwrap();
+        shares[k].push(u.clone());
+        load[k] += weight;
+    }
+    shares.into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+/// Thread-safe LPT work-stealing queue: workers dynamically pull the heaviest remaining unit as soon
+/// as they become idle, eliminating slow-device tail stragglers.
+pub struct WorkStealingQueue {
+    items: std::sync::Mutex<std::collections::VecDeque<(usize, Unit, f64)>>,
+}
+
+impl WorkStealingQueue {
+    /// Creates a queue sorted by descending estimated duration (LPT order).
+    pub fn new(units: &[Unit], history: &DurationHistory) -> Self {
+        let mut weighted: Vec<(usize, Unit, f64)> = units
+            .iter()
+            .enumerate()
+            .map(|(i, u)| (i + 1, u.clone(), history.estimate_unit(u)))
+            .collect();
+        weighted.sort_by(|a, b| {
+            b.2.total_cmp(&a.2)
+                .then_with(|| b.1.tests.len().cmp(&a.1.tests.len()))
+                .then_with(|| a.1.key.cmp(&b.1.key))
+        });
+        Self { items: std::sync::Mutex::new(weighted.into()) }
+    }
+
+    pub fn pop_next(&self) -> Option<(usize, Unit, f64)> {
+        self.items.lock().unwrap().pop_front()
+    }
+
+    pub fn requeue(&self, item: (usize, Unit, f64)) {
+        self.items.lock().unwrap().push_front(item);
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.items.lock().unwrap().len()
+    }
+}
+
+/// Runs `units` dynamically across `devs` using duration-weighted work stealing. Each worker pulls
+/// the next heaviest unit as soon as its previous unit completes; infrastructure failures trigger
+/// device replacement and up to `recover` retries per unit.
+#[allow(clippy::too_many_arguments)]
+pub fn drive_work_stealing(
+    runner: &Runner,
+    devices: &mut (dyn Devices + Send),
+    recover: usize,
+    units: &[Unit],
+    history: &DurationHistory,
+    args_of: &(dyn Fn(&[Unit]) -> Vec<String> + Sync),
+    devs: Vec<PathBuf>,
+    say: &(dyn Fn(&str) + Sync),
+) -> (Vec<Ran>, Vec<Attempt>) {
+    let queue = WorkStealingQueue::new(units, history);
+    let devices = std::sync::Mutex::new(devices);
+    let attempts = std::sync::Mutex::new(vec![]);
+    let retry_counts: std::sync::Mutex<std::collections::HashMap<usize, usize>> = std::sync::Mutex::new(Default::default());
+    let results: std::sync::Mutex<Vec<Ran>> = std::sync::Mutex::new(vec![]);
+
+    std::thread::scope(|s| {
+        let hs: Vec<_> = devs
+            .into_iter()
+            .map(|initial_dev| {
+                let (queue, devices, attempts, retry_counts, results) = (&queue, &devices, &attempts, &retry_counts, &results);
+                s.spawn(move || {
+                    let mut dev = initial_dev;
+                    while let Some((unit_id, unit, est_s)) = queue.pop_next() {
+                        let attempt = {
+                            let mut map = retry_counts.lock().unwrap();
+                            let entry = map.entry(unit_id).or_insert(0);
+                            *entry += 1;
+                            *entry
+                        };
+                        let args = args_of(std::slice::from_ref(&unit));
+                        let t0 = Instant::now();
+                        let (sum, status) = runner(unit_id, attempt, &dev, &args);
+                        let infra = match status {
+                            "timeout" => Some("hung: ran past the share's time limit".to_string()),
+                            "device-stopped" => Some("the device stopped during the share".into()),
+                            _ if !devices.lock().unwrap().alive(&dev) => Some("the device stopped during the share".into()),
+                            _ if sum.is_none() => Some(format!("no result from the share ({status})")),
+                            _ => None,
+                        };
+                        attempts.lock().unwrap().push(Attempt {
+                            share: unit_id,
+                            attempt,
+                            device: dev.display().to_string(),
+                            status: status.into(),
+                            infra: infra.clone(),
+                            tests: unit.tests.len(),
+                            duration: super::round(t0.elapsed().as_secs_f64(), 1),
+                            counts: sum.as_ref().map(|s| s.counts.clone()),
+                        });
+                        if let Some(why) = infra {
+                            if attempt > recover {
+                                say(&format!(
+                                    "work-steal unit {unit_id} ({}) on {}: {why}; not run again (--shard-recover {recover})",
+                                    unit.key,
+                                    name_of(&dev)
+                                ));
+                                results.lock().unwrap().push((unit_id, None, dev.clone(), Some(why)));
+                                continue;
+                            }
+                            let replacement = devices.lock().unwrap().replace(&dev);
+                            let Some(new_dev) = replacement else {
+                                say(&format!(
+                                    "work-steal unit {unit_id} ({}) on {}: {why}; no replacement device",
+                                    unit.key,
+                                    name_of(&dev)
+                                ));
+                                results.lock().unwrap().push((unit_id, None, dev.clone(), Some(why)));
+                                break;
+                            };
+                            say(&format!(
+                                "work-steal unit {unit_id} ({}) on {}: {why}; requeuing onto {} (retry {attempt} of {recover})",
+                                unit.key,
+                                name_of(&dev),
+                                name_of(&new_dev)
+                            ));
+                            dev = new_dev;
+                            queue.requeue((unit_id, unit, est_s));
+                        } else {
+                            results.lock().unwrap().push((unit_id, sum, dev.clone(), None));
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+    });
+
+    // If all workers exited early (e.g. `replacement == None` on every device), drain any
+    // remaining unpopped units from `WorkStealingQueue` into `results` so callers record them
+    // cleanly in `not_run` rather than silently dropping them (LOW-5).
+    while let Some((unit_id, unit, _)) = queue.pop_next() {
+        say(&format!(
+            "work-steal unit {unit_id} ({}): not run (no healthy shard devices remaining)",
+            unit.key
+        ));
+        results.lock().unwrap().push((
+            unit_id,
+            None,
+            PathBuf::from("unassigned"),
+            Some("no healthy shard devices remaining".into()),
+        ));
+    }
+
+    let mut out = results.into_inner().unwrap();
+    out.sort_by_key(|r| r.0);
+    (out, attempts.into_inner().unwrap())
 }
 
 /// An enumerated identifier as an --only-testing value (XCTest's tests without Swift's "()")
@@ -434,7 +725,7 @@ fn spm_prebuilt(spm: &str, a: &Args, base: &[String], dev: &Path, out: &Path) ->
 }
 
 pub fn main(a: &Args, con: &Console) -> Result<i32> {
-    let ta_argv = strip_args(&a.argv, &SHARD_OPTS, &[]);
+    let ta_argv = strip_args(&a.argv, &SHARD_OPTS, &SHARD_FLAGS);
     if a.enumerate_tests || !a.also_on.is_empty() || a.build_only {
         return Err(fail(2, "x86sim test: --shards / --shard-on run tests: not with --enumerate-tests, --also-on or --build-only"));
     }
@@ -474,40 +765,73 @@ pub fn main(a: &Args, con: &Console) -> Result<i32> {
             base = spm_prebuilt(spm, a, &base, &first, &out)?;
         }
         say(&format!("Listing the tests on {}", name_of(&first)));
-        let ids = enumerate_tests(&strip_args(&base, &["--capture-on-failure"], &[]), &first, &work)?;
+        let ids = if a.discover_macho {
+            super::targets::discover_args_tests(a)?
+        } else {
+            enumerate_tests(&strip_args(&base, &["--capture-on-failure"], &[]), &first, &work)?
+        };
         if ids.is_empty() {
             say("No tests to run");
             return Ok(2);
         }
+        let history = match &a.duration_history {
+            Some(p) => DurationHistory::load(Path::new(p))
+                .map_err(|e| fail(2, format!("x86sim test: --duration-history {p}: {e:#}")))?,
+            None => DurationHistory::default(),
+        };
         let units = units_of(&ids, a.shard_by == "target");
-        let mut shares = plan(&units, n.min(units.len()));
-        while taken.len() < shares.len() {
+        let want_workers = n.min(units.len()).max(1);
+        while taken.len() < want_workers {
             match provider.take() {
                 Some(d) => taken.push(d),
                 None => break,
             }
         }
-        if taken.len() < shares.len() {
-            shares = plan(&units, taken.len()); // (fewer devices than planned: dealt again)
-        }
         let exact = !a.only_testing.is_empty();
-        for (i, s) in shares.iter().enumerate() {
-            say(&format!(
-                "shard {} on {}: {} tests in {} {}",
-                i + 1,
-                name_of(&taken[i]),
-                s.iter().map(|u| u.tests.len()).sum::<usize>(),
-                s.len(),
-                if a.shard_by == "target" { "targets" } else { "classes" }
-            ));
-        }
         // (the run's own --only-testing: each share's tests replace it; --skip-testing stays)
         let mut base_run: Vec<String> = strip_args(&base, &["--only-testing"], &[]).into_iter().filter(|x| !x.starts_with("-only-testing:")).collect();
         base_run.push("--quiet".into());
         let timeout = a.shard_timeout.unwrap_or(a.timeout + 300.0);
         let runner = |k: usize, attempt: usize, dev: &Path, args: &[String]| child(&base_run, &out, timeout, k, attempt, dev, args);
         let t0 = Instant::now();
-        let (results, attempts) = drive(&runner, &mut *provider, a.shard_recover, &shares, &|s| share_args(s, exact), taken[..shares.len()].to_vec(), &say);
+        let (shares, results, attempts, mode_label) = if a.shard_work_stealing {
+            let ws_shares: Vec<Vec<Unit>> = units.iter().cloned().map(|u| vec![u]).collect();
+            say(&format!(
+                "work-stealing {} {} across {} devices",
+                units.len(),
+                if a.shard_by == "target" { "targets" } else { "classes" },
+                taken.len()
+            ));
+            let (res, at) = drive_work_stealing(
+                &runner,
+                &mut *provider,
+                a.shard_recover,
+                &units,
+                &history,
+                &|s| share_args(s, exact),
+                taken.clone(),
+                &say,
+            );
+            (ws_shares, res, at, "work-stealing")
+        } else {
+            let shares = if a.duration_history.is_some() {
+                plan_weighted(&units, taken.len(), &history)
+            } else {
+                plan(&units, taken.len())
+            };
+            for (i, s) in shares.iter().enumerate() {
+                say(&format!(
+                    "shard {} on {}: {} tests in {} {}",
+                    i + 1,
+                    name_of(&taken[i]),
+                    s.iter().map(|u| u.tests.len()).sum::<usize>(),
+                    s.len(),
+                    if a.shard_by == "target" { "targets" } else { "classes" }
+                ));
+            }
+            let (res, at) = drive(&runner, &mut *provider, a.shard_recover, &shares, &|s| share_args(s, exact), taken[..shares.len()].to_vec(), &say);
+            (shares, res, at, if a.duration_history.is_some() { "weighted-lpt" } else { "static" })
+        };
         for (k, s, dev, _) in &results {
             if let Some(s) = s {
                 say(&format!("shard {k} on {}: {} passed, {} failed, {} skipped", name_of(dev), s.counts.passed, s.counts.failed, s.counts.skipped));
@@ -540,11 +864,13 @@ pub fn main(a: &Args, con: &Console) -> Result<i32> {
             }
         }
         let infra: Vec<&Attempt> = attempts.iter().filter(|x| x.infra.is_some()).collect();
-        let mut report = json!({"schema": 1, "out": out, "shards": shares.iter().enumerate().map(|(i, s)| json!({"share": i + 1, "units": s.iter().map(|u| &u.key).collect::<Vec<_>>(), "tests": s.iter().map(|u| u.tests.len()).sum::<usize>()})).collect::<Vec<_>>(),
-            "attempts": attempts, "infra_retries": infra, "not_run": not_run, "reruns": reruns, "flaky": flaky, "duration": super::round(t0.elapsed().as_secs_f64(), 1)});
+        let observed_durations = merged.as_ref().map(|m| DurationHistory::from_summary(m).durations_s).unwrap_or_default();
+        let mut report = json!({"schema": 2, "mode": mode_label, "out": out, "shards": shares.iter().enumerate().map(|(i, s)| json!({"share": i + 1, "units": s.iter().map(|u| &u.key).collect::<Vec<_>>(), "tests": s.iter().map(|u| u.tests.len()).sum::<usize>()})).collect::<Vec<_>>(),
+            "attempts": attempts, "infra_retries": infra, "not_run": not_run, "reruns": reruns, "flaky": flaky, "unit_durations_s": observed_durations, "duration": super::round(t0.elapsed().as_secs_f64(), 1)});
         if let Some(m) = merged.as_mut() {
+            let active_devs = taken.len().min(shares.len());
             m.out = out.display().to_string();
-            m.shards = Some(json!({"devices": taken[..shares.len()].iter().map(|d| name_of(d)).collect::<Vec<_>>(), "report": "shards.json"}));
+            m.shards = Some(json!({"mode": mode_label, "devices": taken[..active_devs].iter().map(|d| name_of(d)).collect::<Vec<_>>(), "report": "shards.json"}));
             std::fs::write(out.join("results.json"), serde_json::to_string_pretty(m)?)?;
             let x = super::report::junit(m);
             std::fs::write(out.join("junit.xml"), &x)?;
@@ -682,5 +1008,152 @@ mod tests {
         let mut f = Fake { dead: [PathBuf::from("/dead")].into(), spare: vec![] };
         let (r, _) = drive(&runner, &mut f, 0, &shares, &|s| share_args(s, false), vec!["/ok".into(), "/dead".into()], &say);
         assert_eq!(r[1].3.as_deref(), Some("the device stopped during the share"));
+    }
+
+    #[test]
+    fn duration_weighted_lpt_balances_heavy_class_against_light_classes() {
+        let units = units_of(
+            &ids(&[
+                "T/SlowUI/test1()",
+                "T/FastA/test1()",
+                "T/FastA/test2()",
+                "T/FastB/test1()",
+                "T/FastB/test2()",
+                "T/FastC/test1()",
+                "T/FastC/test2()",
+            ]),
+            false,
+        );
+        let mut hist = DurationHistory::with_default(1.0);
+        hist.durations_s.insert("T/SlowUI".into(), 30.0);
+        hist.durations_s.insert("T/FastA".into(), 8.0);
+        hist.durations_s.insert("T/FastB".into(), 9.0);
+        hist.durations_s.insert("T/FastC".into(), 10.0);
+
+        let shares = plan_weighted(&units, 2, &hist);
+        assert_eq!(shares.len(), 2);
+        // SlowUI (30s) gets its own shard; FastA+FastB+FastC (27s) pack onto the second shard.
+        assert_eq!(shares[0].iter().map(|u| u.key.as_str()).collect::<Vec<_>>(), vec!["T/SlowUI"]);
+        assert_eq!(shares[1].len(), 3);
+    }
+
+    #[test]
+    fn duration_history_loads_from_summary_and_flat_map() {
+        let dir = std::env::temp_dir().join(format!("xct-hist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut s = sum("T", &[("a", "passed"), ("b", "passed")]);
+        s.targets[0].tests[0].duration = Some(4.5);
+        s.targets[0].tests[1].duration = Some(2.5);
+        let p_sum = dir.join("results.json");
+        std::fs::write(&p_sum, serde_json::to_string(&s).unwrap()).unwrap();
+        let h1 = DurationHistory::load(&p_sum).unwrap();
+        assert!((h1.durations_s["T/C"] - 7.0).abs() < 1e-6);
+
+        let p_flat = dir.join("flat.json");
+        std::fs::write(&p_flat, r#"{"T/Slow": 42.0}"#).unwrap();
+        let h2 = DurationHistory::load(&p_flat).unwrap();
+        assert!((h2.durations_s["T/Slow"] - 42.0).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn work_stealing_fast_worker_steals_from_slow_worker() {
+        let units = units_of(
+            &ids(&[
+                "T/U1/test1()",
+                "T/U2/test2()",
+                "T/U3/test3()",
+                "T/U4/test4()",
+                "T/U5/test5()",
+                "T/U6/test6()",
+            ]),
+            false,
+        );
+        let mut hist = DurationHistory::with_default(1.0);
+        hist.durations_s.insert("T/U1".into(), 20.0);
+        let counts_by_dev: std::sync::Mutex<std::collections::HashMap<PathBuf, usize>> = Default::default();
+        let runner = |_: usize, _: usize, d: &Path, args: &[String]| {
+            if d == Path::new("/slow") {
+                std::thread::sleep(Duration::from_millis(60));
+            } else {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            *counts_by_dev.lock().unwrap().entry(d.to_path_buf()).or_insert(0) += 1;
+            let name = args.last().cloned().unwrap_or_else(|| "x".into());
+            (Some(sum("T", &[(&name, "passed")])), "ok")
+        };
+        let say = |_: &str| {};
+        let mut f = Fake { dead: Default::default(), spare: vec![] };
+        let (ran, attempts) = drive_work_stealing(
+            &runner,
+            &mut f,
+            0,
+            &units,
+            &hist,
+            &|s| share_args(s, false),
+            vec!["/slow".into(), "/fast".into()],
+            &say,
+        );
+        assert_eq!(ran.len(), 6);
+        assert!(ran.iter().all(|r| r.1.is_some()));
+        assert_eq!(attempts.len(), 6);
+        let map = counts_by_dev.into_inner().unwrap();
+        assert!(
+            map.get(Path::new("/fast")).copied().unwrap_or(0) > map.get(Path::new("/slow")).copied().unwrap_or(0),
+            "expected fast worker to steal more units than slow worker: {map:?}"
+        );
+    }
+
+    #[test]
+    fn work_stealing_recovers_dead_device_and_retries_unit() {
+        let units = units_of(&ids(&["T/A/testA()", "T/B/testB()"]), false);
+        let hist = DurationHistory::default();
+        let runner = |_: usize, _: usize, d: &Path, args: &[String]| {
+            if d == Path::new("/dead") {
+                (None, "device-stopped")
+            } else {
+                let name = args.last().cloned().unwrap_or_else(|| "x".into());
+                (Some(sum("T", &[(&name, "passed")])), "ok")
+            }
+        };
+        let say = |_: &str| {};
+        let mut f = Fake { dead: [PathBuf::from("/dead")].into(), spare: vec!["/fresh".into()] };
+        let (ran, attempts) = drive_work_stealing(
+            &runner,
+            &mut f,
+            1,
+            &units,
+            &hist,
+            &|s| share_args(s, false),
+            vec!["/ok".into(), "/dead".into()],
+            &say,
+        );
+        assert_eq!(ran.len(), 2);
+        assert!(ran.iter().all(|r| r.1.is_some()));
+        assert!(attempts.iter().any(|a| a.infra.is_some()));
+    }
+
+    #[test]
+    fn work_stealing_drains_remaining_units_into_not_run_when_all_devices_die() {
+        let units = units_of(&ids(&["T/A/testA()", "T/B/testB()", "T/C/testC()"]), false);
+        let hist = DurationHistory::default();
+        let runner = |_: usize, _: usize, _: &Path, _: &[String]| (None, "device-stopped");
+        let say = |_: &str| {};
+        let mut f = Fake { dead: [PathBuf::from("/dead")].into(), spare: vec![] };
+        let (ran, _) = drive_work_stealing(
+            &runner,
+            &mut f,
+            1,
+            &units,
+            &hist,
+            &|s| share_args(s, false),
+            vec!["/dead".into()],
+            &say,
+        );
+        // Unit 1 failed with no replacement; units 2 and 3 must be drained into `ran` as not_run (`None`).
+        assert_eq!(ran.len(), 3);
+        assert!(ran.iter().all(|r| r.1.is_none() && r.3.is_some()));
     }
 }

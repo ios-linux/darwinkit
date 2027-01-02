@@ -34,6 +34,31 @@ HEIGHT_AT = 20
 HDR_LEN = 4096
 
 
+def collect_guest_crashes(dev: str) -> list[str]:
+    """Collect guest CrashReporter/DiagnosticReports .ips and .crash files BEFORE device delete."""
+    data_root = Path(_data_root())
+    roots = [
+        data_root / "var" / f"device-a64-{dev}",
+        data_root / "var" / f"run-a64-{dev}",
+    ]
+    found: set[str] = set()
+    for base in roots:
+        if not base.is_dir():
+            continue
+        for dirpath, _dirnames, filenames in os.walk(base):
+            norm = dirpath.replace("\\", "/")
+            if "/Library/Logs/DiagnosticReports" not in norm and "/Library/Logs/CrashReporter" not in norm:
+                continue
+            for fn in filenames:
+                if fn.endswith((".ips", ".crash")):
+                    full = Path(dirpath) / fn
+                    try:
+                        found.add(str(full.relative_to(data_root)))
+                    except ValueError:
+                        found.add(str(full))
+    return sorted(found)
+
+
 def _data_root() -> str:
     return os.environ.get("X86SIM_DATA", "/mnt/darwinkit/x86sim/data").rstrip("/")
 
@@ -770,6 +795,11 @@ def main() -> int:
     cadence_fast = measure_active_cadence(x86sim_bin, args.dev, "fast", ring_fast, args.secs)
     print("  cadence_fast:", json.dumps(cadence_fast), flush=True)
 
+    # Collect guest CrashReporter logs BEFORE deleting the device so ABBA 0-fault gate sees real crashes
+    guest_crash_files = collect_guest_crashes(args.dev)
+    if guest_crash_files:
+        print(f"  guest_crashes ({len(guest_crash_files)}):", json.dumps(guest_crash_files), flush=True)
+
     # Clean shutdown & delete
     subprocess.run([x86sim_bin, "device", "delete", args.dev, "--stop"], capture_output=True, timeout=180)
     time.sleep(1.0)
@@ -786,6 +816,8 @@ def main() -> int:
         "settings_and_keyboard_1x": settings_1x,
         "cadence_1x": cadence_1x,
         "cadence_fast": cadence_fast,
+        "guest_crashes": len(guest_crash_files),
+        "guest_crash_files": guest_crash_files,
         "resources_5state": resources_5state,
     }
     out_path = Path(args.out)

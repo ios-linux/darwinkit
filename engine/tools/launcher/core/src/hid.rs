@@ -161,13 +161,15 @@ impl Hid {
 
     /// `swipe` along `at(f)` (f 0..1 the progress, the point normalized)
     pub fn swipe_path(&mut self, ms: f64, hold_ms: f64, edge: Option<&str>, at: impl Fn(f64) -> (f32, f32)) {
+        let ms = if ms.is_finite() { ms.clamp(0.0, 60_000.0) } else { 300.0 };
+        let hold_ms = if hold_ms.is_finite() { hold_ms.clamp(0.0, 60_000.0) } else { 0.0 };
         let n = ((ms / 16.0) as i64).max(2);
         let t0 = std::time::Instant::now();
         let step_s = (ms / 1000.0 / n as f64).max(0.0);
         let (x, y) = at(0.0);
         self.touch("down", x, y, edge);
         for i in 1..=n {
-            let target = t0 + Duration::from_secs_f64(step_s * i as f64);
+            let target = t0 + crate::safe_duration_secs(step_s * i as f64, 0.0, 60.0);
             if let Some(rem) = target.checked_duration_since(std::time::Instant::now()) {
                 std::thread::sleep(rem);
             }
@@ -176,7 +178,7 @@ impl Hid {
             self.touch("move", x, y, None);
         }
         let (x, y) = at(1.0);
-        let end = std::time::Instant::now() + Duration::from_secs_f64((hold_ms / 1000.0).max(0.0));
+        let end = std::time::Instant::now() + crate::safe_duration_secs(hold_ms / 1000.0, 0.0, 60.0);
         while std::time::Instant::now() < end {
             let next = (std::time::Instant::now() + Duration::from_millis(16)).min(end);
             if let Some(rem) = next.checked_duration_since(std::time::Instant::now()) {
@@ -190,13 +192,14 @@ impl Hid {
     /// Two fingers along a path over `ms` in `n` moves: `at(t)` (t 0..1) gives both fingers, normalized. They rest
     /// 50 ms at the end before lifting, so the gesture ends without a fling.
     pub fn touch2_path(&mut self, ms: f64, n: u64, at: impl Fn(f64) -> (f32, f32, f32, f32)) {
+        let ms = if ms.is_finite() { ms.clamp(0.0, 60_000.0) } else { 500.0 };
         let n = n.max(1);
         let t0 = std::time::Instant::now();
         let step_s = (ms / 1000.0 / n as f64).max(0.0);
         let (x1, y1, x2, y2) = at(0.0);
         self.touch2("down", x1, y1, x2, y2);
         for i in 1..=n {
-            let target = t0 + Duration::from_secs_f64(step_s * i as f64);
+            let target = t0 + crate::safe_duration_secs(step_s * i as f64, 0.0, 60.0);
             if let Some(rem) = target.checked_duration_since(std::time::Instant::now()) {
                 std::thread::sleep(rem);
             }

@@ -1,0 +1,26 @@
+# Wave R (E16): C11 libFuzzer + CI-safe standalone smoke harness for simfb compositor.
+cmake_minimum_required(VERSION 3.20)
+project(darwinkit_fuzz_c C)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+enable_testing()
+
+option(FUZZ_LIBFUZZER "Build fuzz_simfb with Clang -fsanitize=fuzzer,address,undefined" OFF)
+
+add_executable(fuzz_simfb fuzz_simfb.c)
+if(FUZZ_LIBFUZZER)
+    target_compile_definitions(fuzz_simfb PRIVATE FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION=1)
+    target_compile_options(fuzz_simfb PRIVATE -O1 -g -Wall -Wextra -Werror -fsanitize=fuzzer,address,undefined)
+    target_link_options(fuzz_simfb PRIVATE -fsanitize=fuzzer,address,undefined)
+elseif(MSVC)
+    target_compile_options(fuzz_simfb PRIVATE /W4 /WX /O2)
+else()
+    target_compile_options(fuzz_simfb PRIVATE -O2 -Wall -Wextra -Werror)
+endif()
+if(UNIX)
+    target_link_libraries(fuzz_simfb PRIVATE m)
+endif()
+
+if(NOT FUZZ_LIBFUZZER)
+    add_test(NAME fuzz_simfb_smoke COMMAND fuzz_simfb --smoke)
+endif()

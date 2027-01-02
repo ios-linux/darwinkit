@@ -1,0 +1,20 @@
+[package]
+name = "darwinkit-cache"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Unified local/shared HTTP/1.1 build cache sidecar speaking REAPI v2 HTTP CAS, sccache WebDAV/HTTP, and Gradle Remote Build Cache with LRU eviction"
+
+[lib]
+name = "darwinkit_cache"
+path = "src/lib.rs"
+
+[[bin]]
+name = "darwinkit-cache"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

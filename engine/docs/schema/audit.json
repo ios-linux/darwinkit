@@ -111,6 +111,10 @@
     "platform": {
       "type": "string"
     },
+    "rtl_toggled": {
+      "description": "whether simulator locale was live-toggled to RTL during the audit (false: requires locale + relaunch)",
+      "type": "boolean"
+    },
     "rules": {
       "items": {
         "type": "string"
@@ -155,6 +159,7 @@
     "infos",
     "findings",
     "rules",
+    "rtl_toggled",
     "ms"
   ],
   "title": "Report",

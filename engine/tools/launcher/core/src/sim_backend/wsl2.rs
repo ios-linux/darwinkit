@@ -87,6 +87,8 @@ pub(crate) fn run_wsl_capture(args: &[&str], timeout: Duration) -> Result<(i32, 
         .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("spawning {} {:?}", wsl.display(), args))?;
+    // Bind helper wsl.exe to a kill-on-close Win32 Job Object so timeouts/exits never orphan helpers.
+    let _job = super::win_job::WinJobObject::bind_child(&child);
 
     let mut out_reader = child.stdout.take();
     let mut err_reader = child.stderr.take();
@@ -226,9 +228,10 @@ pub fn import_rootfs(archive: &Path, install_dir: &Path) -> Result<()> {
     let distro = distro_name();
     // Apply strictly CI-only `.wslconfig` tuning (memory=12GB, swap=0) before first WSL2 VM boot
     // when both GITHUB_ACTIONS=true and DARWINKIT_CI_TUNE_WSLCONFIG=1 are set (Fix #2).
-    // Note: WSL2 `kernel=` requires an uncompressed ELF `vmlinux` (not OpenVMM's `bzImage`);
-    // leave Microsoft's stock WSL2 6.18+ kernel unless `DARWINKIT_WSL_VMLINUX` is explicitly provided.
-    let custom_vmlinux = std::env::var_os("DARWINKIT_WSL_VMLINUX").map(PathBuf::from);
+    // Note: WSL2 `kernel=` requires an uncompressed ELF `vmlinux` (exported alongside `bzImage`
+    // by `engine/tools/win-kernel/build-kernel.sh`); prefer explicit `DARWINKIT_WSL_VMLINUX`,
+    // then staged `darwinkit-vmlinux` under `<DARWINKIT_HOME>\kernel\` in CI.
+    let custom_vmlinux = find_wsl_vmlinux();
     maybe_tune_ci_wslconfig(custom_vmlinux.as_deref())?;
 
     if is_distro_installed()? {
@@ -251,6 +254,7 @@ pub fn import_rootfs(archive: &Path, install_dir: &Path) -> Result<()> {
             .stderr(Stdio::inherit())
             .spawn()
             .with_context(|| format!("spawning {} --import {}", wsl.display(), distro))?;
+        let _import_job = super::win_job::WinJobObject::bind_child(&child);
 
         let mut stdin = std::io::BufWriter::with_capacity(
             1 << 20,
@@ -370,6 +374,26 @@ pub fn kernel_probe_json_for_distro(distro: &str) -> Result<String> {
     Ok(out.trim().to_string())
 }
 
+/// Locates the uncompressed Linux 6.12+ ELF `vmlinux` for WSL2 `.wslconfig kernel=`.
+pub fn find_wsl_vmlinux() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("DARWINKIT_WSL_VMLINUX").filter(|v| !v.is_empty()) {
+        let pb = PathBuf::from(p);
+        if pb.is_file() {
+            return Some(pb);
+        }
+    }
+    let name = if cfg!(target_arch = "aarch64") {
+        "darwinkit-arm64-vmlinux"
+    } else {
+        "darwinkit-vmlinux"
+    };
+    let staged = super::workstation::darwinkit_home().join("kernel").join(name);
+    if staged.is_file() {
+        return Some(staged);
+    }
+    None
+}
+
 /// Runs `/usr/local/bin/darwinkit-kernel-probe` inside `darwinkit-runtime` and returns JSON.
 pub fn kernel_probe_json() -> Result<String> {
     let (wsl_ok, wsl_note) = is_wsl2_functional();
@@ -386,6 +410,13 @@ pub fn kernel_probe_json() -> Result<String> {
         );
     }
     kernel_probe_json_for_distro(&distro)
+}
+
+/// Queries the guest Linux kernel inside `darwinkit-runtime` and parses 6.12+ capabilities
+/// (`PROCMAP_QUERY`, `PAGEMAP_SCAN`, OverlayFS, EROFS, 16K pages).
+pub fn kernel_probe_capabilities() -> Result<super::kernel_probe::KernelCapabilities> {
+    let raw = kernel_probe_json()?;
+    super::kernel_probe::parse_probe_json(&raw)
 }
 
 /// Auto-detects the native Windows `mtlvk.exe` path once per process when a usable hardware
@@ -749,6 +780,7 @@ fn ensure_host_gpu_bridge(wsl: &Path, distro: &str, args: &[String]) -> Option<S
         let _ = srv_child.wait();
         return None;
     };
+    let _wait_job = super::win_job::WinJobObject::bind_child(&wait_child);
     let deadline = Instant::now() + Duration::from_secs(18);
     while Instant::now() < deadline {
         if let Ok(Some(st)) = wait_child.try_wait() {
@@ -892,9 +924,18 @@ pub fn run_x86sim_in_dir(args: &[String], guest_cwd: Option<&str>) -> Result<i32
         cmd.arg(win_to_guest_path(a));
     }
 
-    let status = cmd
-        .status()
+    let mut child = cmd
+        .spawn()
         .with_context(|| format!("running {} -d {distro} x86sim", wsl.display()))?;
+    // Bind foreground commands to a kill-on-close Job Object (leave detached background starts unbound).
+    let _fg_job = if command_spawns_background_daemon(args) {
+        None
+    } else {
+        super::win_job::WinJobObject::bind_child(&child)
+    };
+    let status = child
+        .wait()
+        .with_context(|| format!("waiting for {} -d {distro} x86sim", wsl.display()))?;
     let code = status.code().unwrap_or(1);
     if code != 0 && !is_distro_installed().unwrap_or(true) {
         bail!(

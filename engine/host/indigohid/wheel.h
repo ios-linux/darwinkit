@@ -92,6 +92,10 @@ static void wheel_tick(void) {
 	double sw, sh;
 	wheel_screen_pt(&sw, &sh);
 	const double rx = (wh.to[0] - wh.at[0]) * sw, ry = (wh.to[1] - wh.at[1]) * sh, dist = sqrt(rx * rx + ry * ry);
+	if (!isfinite(dist) || !isfinite(wh.at[0]) || !isfinite(wh.at[1]) || !isfinite(wh.to[0]) || !isfinite(wh.to[1])) {
+		wheel_lift();
+		return;
+	}
 	if (dist < 0.5) {
 		if (wh.end) { wheel_lift(); return; }   // the touchpad's fingers left: up at the speed it had (UIKit flings)
 		if (wh.hold < 0) {
@@ -136,30 +140,46 @@ static bool wheel_command(const char* line) {
 	double dx = 0, dy = 0, nx = 0.5, ny = 0.5, pw = 0, ph = 0;
 	const int n = sscanf(line, "wheel %7s %lf %lf %lf %lf %lf %lf", unit, &dx, &dy, &nx, &ny, &pw, &ph);
 	const bool px = !strcmp(unit, "px");
-	if (n < 3 || (!px && strcmp(unit, "notch")) || (px && (n < 7 || pw <= 0 || ph <= 0)) || !isfinite(dx) || !isfinite(dy)) {
+	if (n < 3 || (!px && strcmp(unit, "notch")) || (px && (n < 7 || !isfinite(pw) || !isfinite(ph) || pw <= 0 || ph <= 0)) ||
+	    !isfinite(dx) || !isfinite(dy) || !isfinite(nx) || !isfinite(ny)) {
 		wheel_log(line);
 		return false;
 	}
+	// Clamp huge deltas so pdx/pdy never overflow to inf/NaN and WK_TV never spins indefinitely.
+	const double max_delta = px ? 100000.0 : 10000.0;
+	if (dx > max_delta) dx = max_delta;
+	else if (dx < -max_delta) dx = -max_delta;
+	if (dy > max_delta) dy = max_delta;
+	else if (dy < -max_delta) dy = -max_delta;
 	if (!dx && !dy) return false;
 	double sw, sh;
 	wheel_screen_pt(&sw, &sh);
+	if (!isfinite(sw) || !isfinite(sh) || sw <= 0 || sh <= 0) return false;
 	// notches (the crown, the TV) and points (a finger, the pointer)
 	const double ndx = px ? dx / WHEEL_NOTCH_PX : dx, ndy = px ? dy / WHEEL_NOTCH_PX : dy;
 	const double pdx = px ? dx / pw * sw : dx * WHEEL_NOTCH_PT, pdy = px ? dy / ph * sh : dy * WHEEL_NOTCH_PT;
+	if (!isfinite(pdx) || !isfinite(pdy)) return false;
 	nx = fmin(1, fmax(0, nx)); ny = fmin(1, fmax(0, ny));
 	const uint64_t t = wheel_now();
 	switch (wheel_kind()) {
-	case WK_TV:
+	case WK_TV: {
 		wh.acc[0] += ndx; wh.acc[1] += ndy;
-		while (fabs(wh.acc[0]) >= 1 || fabs(wh.acc[1]) >= 1) {
+		if (!isfinite(wh.acc[0])) wh.acc[0] = 0;
+		if (!isfinite(wh.acc[1])) wh.acc[1] = 0;
+		int emitted = 0;
+		while ((fabs(wh.acc[0]) >= 1 || fabs(wh.acc[1]) >= 1) && emitted < 32) {
 			unsigned u;
 			if (wh.acc[1] >= 1) { wh.acc[1] -= 1; u = 0x51; }          // down arrow
 			else if (wh.acc[1] <= -1) { wh.acc[1] += 1; u = 0x52; }    // up
 			else if (wh.acc[0] >= 1) { wh.acc[0] -= 1; u = 0x4f; }     // right
 			else { wh.acc[0] += 1; u = 0x50; }                         // left
 			wheel_out_key(u);
+			emitted++;
 		}
+		// Discard excess backlog if clamped so subsequent scrolls stay responsive.
+		if (emitted >= 32) { wh.acc[0] = 0; wh.acc[1] = 0; }
 		return false;
+	}
 	case WK_CROWN:
 		if (!ndy) return false;
 		if (wh.mode != WM_CROWN) { if (wh.mode) wheel_lift(); wh.mode = WM_CROWN; wheel_out_scroll(1, 1, 0, 0); }
@@ -171,7 +191,10 @@ static bool wheel_command(const char* line) {
 			wh.mode = WM_POINTER;
 			wheel_out_pointer_at(nx, ny);
 			wheel_out_scroll(0, 1, 0, 0);
+		} else if (fabs(nx - wh.at[0]) > 1e-4 || fabs(ny - wh.at[1]) > 1e-4) {
+			wheel_out_pointer_at(nx, ny);
 		}
+		wh.at[0] = nx; wh.at[1] = ny;
 		wheel_out_scroll(0, 2, pdx, pdy);
 		break;
 	case WK_FINGER:

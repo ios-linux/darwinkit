@@ -16,6 +16,7 @@ public struct BuildSettings: Sendable {
 
     public var sdkOptions: [String]
     public var sdkEnvironment: [Environment.Key: String?]
+    public let accelerationConfig: SwiftBuildAccelerationConfig
 
     private var configOptions: [String] {
         return [
@@ -34,7 +35,10 @@ public struct BuildSettings: Sendable {
         triple: String,
         buildSystem: BuildSystem? = nil,
         packagePath: String = ".",
-        options: [String] = []
+        options: [String] = [],
+        explicitModules: Bool? = nil,
+        casDirectory: String? = nil,
+        hotReload: Bool? = nil
     ) async throws {
         self.packagePath = packagePath
         self.configuration = configuration
@@ -203,6 +207,43 @@ public struct BuildSettings: Sendable {
                 (Environment.Key(rawValue: pathKey) ?? "PATH"): "\(toolsetBinPath)\(pathSep)\(pathVal)",
             ]) { $1 }
             #endif
+        }
+
+        let accel = SwiftBuildAccelerationConfig.resolve(
+            explicitModules: explicitModules,
+            casDirectory: casDirectory,
+            hotReload: hotReload
+        )
+        self.accelerationConfig = accel
+        if accel.explicitModules, let swiftcPath = try? await Self.swiftcURL() {
+            let caps = await SwiftExplicitModulesCAS.probeToolchain(swiftcPath: swiftcPath.string)
+            let darwinSDK: DarwinSDK? = (try? DarwinSDK.current()) ?? nil
+            let sdkRootPath: String? = darwinSDK.flatMap { sdk in
+                (try? AppleBuildDestination.resolve(triple: triple, minimumOS: "16.0", darwinSDK: sdk))?.sdkRootPath
+            }
+            let toolchainRootPath = URL(fileURLWithPath: swiftcPath.string)
+                .resolvingSymlinksInPath()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .nativeFileSystemPath
+            let macroPluginDir = darwinSDK?.bundle.nativeFileSystemPath
+            let projectRootURL = URL(fileURLWithPath: packagePath, isDirectory: true).standardizedFileURL
+            let prefixPaths = SwiftPrefixMapPaths(
+                sdkRoot: sdkRootPath,
+                toolchainRoot: toolchainRootPath,
+                macroPluginDir: macroPluginDir,
+                projectRoot: projectRootURL.nativeFileSystemPath
+            )
+            self.sdkOptions += SwiftExplicitModulesCAS.buildSwiftcAccelerationFlags(
+                config: accel,
+                capabilities: caps,
+                paths: prefixPaths,
+                projectRoot: projectRootURL,
+                wrapForSwiftPM: true
+            )
+        }
+        if accel.hotReload {
+            self.sdkOptions += SwiftExplicitModulesCAS.hotReloadFlags(wrapForSwiftPM: true)
         }
     }
 

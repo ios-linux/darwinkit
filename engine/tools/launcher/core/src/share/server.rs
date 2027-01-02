@@ -94,8 +94,60 @@ pub struct Server {
     pub hub: super::hub::Hub,
     /// MCP sessions over HTTP (/mcp, mcphttp.rs)
     pub mcp: super::mcphttp::Sessions,
+    /// Multiplexed SSE state broker (/api/hub/events, share/sse.rs)
+    pub sse_hub: Arc<crate::share_sse::SseHub>,
     started: u64,
     pub stop: AtomicBool,
+}
+
+/// RAII guard for a streamed temporary upload file (and its parent `<scratch>/upload-<rand>` directory).
+/// Any rejected, 404, or errored request automatically removes the up-to-8 GiB upload on drop unless explicitly disarmed.
+pub struct TempFileGuard {
+    path: Option<std::path::PathBuf>,
+    remove_parent: bool,
+}
+
+impl TempFileGuard {
+    pub fn new(path: std::path::PathBuf, remove_parent: bool) -> Self {
+        Self { path: Some(path), remove_parent }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        self.path.as_deref().expect("TempFileGuard already consumed")
+    }
+
+    pub fn into_path(mut self) -> std::path::PathBuf {
+        self.path.take().expect("TempFileGuard already consumed")
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(&p);
+            if self.remove_parent {
+                if let Some(d) = p.parent() {
+                    let _ = std::fs::remove_dir_all(d);
+                }
+            }
+        }
+    }
+}
+
+/// Removes orphaned `<scratch>/upload-*` directories left behind by a previous crashed server.
+fn cleanup_stale_uploads(max_age: Duration) {
+    let Ok(rd) = std::fs::read_dir(crate::aot::scratch()) else { return };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("upload-") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        let stale = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > max_age);
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 pub struct Req {
@@ -109,8 +161,8 @@ pub struct Req {
     pub local: SocketAddr,
     /// a body too big to hold (an app to install, `stream_upload`): its whole length; `body` has what came with the head
     pub big: usize,
-    /// where `stream_upload` put that body
-    pub upload: Option<std::path::PathBuf>,
+    /// where `stream_upload` put that body (RAII-cleaned on drop unless consumed)
+    pub upload: Option<TempFileGuard>,
 }
 
 #[derive(Clone, Debug)]
@@ -357,33 +409,27 @@ fn sanitize_disposition_filename(name: &str) -> String {
 }
 
 /// The rest of a big body into `<scratch>/upload-<random>/<name>` (the name from `?name=`, a plain file name): the
-/// path, or why not. 10 minutes at most.
-fn stream_upload(s: &mut TcpStream, req: &mut Req) -> anyhow::Result<std::path::PathBuf> {
+/// RAII-guarded path, or why not. 10 minutes at most.
+fn stream_upload(s: &mut TcpStream, req: &mut Req) -> anyhow::Result<TempFileGuard> {
     let name = req.query.get("name").map(|n| n.rsplit('/').next().unwrap_or("").to_string()).unwrap_or_default();
     anyhow::ensure!(!name.is_empty() && !name.starts_with('.') && !name.contains('\0'), "name: the file's name");
     let dir = crate::aot::scratch().join(format!("upload-{}", &random_token()[..12]));
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(&name);
-    let res = (|| -> anyhow::Result<()> {
-        let mut f = std::fs::File::create(&path)?;
-        f.write_all(&req.body)?;
-        let mut left = req.big.saturating_sub(req.body.len());
-        let end = Instant::now() + Duration::from_secs(600);
-        let mut buf = vec![0u8; 1 << 20];
-        while left > 0 {
-            let n = Deadline { s, end }.read(&mut buf[..left.min(1 << 20)])?;
-            anyhow::ensure!(n > 0, "the upload ended early");
-            f.write_all(&buf[..n])?;
-            left -= n;
-        }
-        Ok(())
-    })();
-    if let Err(e) = res {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(e);
+    let guard = TempFileGuard::new(path.clone(), true);
+    let mut f = std::fs::File::create(&path)?;
+    f.write_all(&req.body)?;
+    let mut left = req.big.saturating_sub(req.body.len());
+    let end = Instant::now() + Duration::from_secs(600);
+    let mut buf = vec![0u8; 1 << 20];
+    while left > 0 {
+        let n = Deadline { s, end }.read(&mut buf[..left.min(1 << 20)])?;
+        anyhow::ensure!(n > 0, "the upload ended early");
+        f.write_all(&buf[..n])?;
+        left -= n;
     }
     req.body.clear();
-    Ok(path)
+    Ok(guard)
 }
 
 fn answer(s: &mut TcpStream, r: super::device::Answer) {
@@ -540,6 +586,9 @@ impl Server {
             kept.iter().find(|r| r.label == label && r.expires.is_none()).cloned().unwrap_or(TokenRec { token: random_token(), role, phone: None, expires: exp, label: label.into() })
         };
         let now = now_s();
+        if port != 0 {
+            cleanup_stale_uploads(Duration::from_secs(3600));
+        }
         let mut tokens = vec![main("control", Role::Control), main("view", Role::View)];
         tokens.extend(kept.iter().filter(|r| r.label.starts_with("link:") && r.expires.is_none_or(|e| e > now)).cloned());
         Arc::new(Server {
@@ -552,6 +601,7 @@ impl Server {
             devices: Default::default(),
             hub: Default::default(),
             mcp: Default::default(),
+            sse_hub: Arc::new(crate::share_sse::SseHub::default()),
             started: now_s(),
             stop: AtomicBool::new(false),
         })
@@ -667,21 +717,32 @@ impl Server {
         if matches!(kind, Kind::Tailscale | Kind::Funnel) {
             self.adopt_tailscale();
         }
-        {
+        let to_stop = {
             let mut ts = self.tunnels.lock().unwrap();
             // tailscale serve and funnel share the port mapping: one of them at a time
             let same = |k: &Kind| *k == kind || (matches!(kind, Kind::Tailscale | Kind::Funnel) && matches!(k, Kind::Tailscale | Kind::Funnel));
-            ts.retain_mut(|t| {
-                let i = t.info.lock().unwrap().clone();
-                if same(&i.kind) && (i.state == "failed" || i.kind != kind) {
-                    t.stop();
-                    return false;
+            let mut stop_list = Vec::new();
+            let mut i = 0;
+            while i < ts.len() {
+                let info = ts[i].info.lock().unwrap().clone();
+                if same(&info.kind) && (info.state == "failed" || info.kind != kind) {
+                    stop_list.push(ts.remove(i));
+                } else {
+                    i += 1;
                 }
-                true
-            });
-            if let Some(t) = ts.iter().find(|t| t.info.lock().unwrap().kind == kind) {
-                return serde_json::to_value(t.info.lock().unwrap().clone()).unwrap_or_default();
             }
+            if let Some(t) = ts.iter().find(|t| t.info.lock().unwrap().kind == kind) {
+                let val = serde_json::to_value(t.info.lock().unwrap().clone()).unwrap_or_default();
+                drop(ts);
+                for mut dead in stop_list {
+                    dead.stop();
+                }
+                return val;
+            }
+            stop_list
+        };
+        for mut dead in to_stop {
+            dead.stop();
         }
         let named = if kind == Kind::Cloudflared { self.opts.cf_named.clone() } else { None };
         let t = Tunnel::start(kind, self.port, self.opts.ts_port, named);
@@ -708,14 +769,22 @@ impl Server {
     }
 
     pub fn remove_tunnel(&self, kind: &Kind) {
-        self.tunnels.lock().unwrap().retain_mut(|t| {
-            if t.info.lock().unwrap().kind == *kind {
-                t.stop();
-                false
-            } else {
-                true
+        let to_stop = {
+            let mut ts = self.tunnels.lock().unwrap();
+            let mut stop_list = Vec::new();
+            let mut i = 0;
+            while i < ts.len() {
+                if ts[i].info.lock().unwrap().kind == *kind {
+                    stop_list.push(ts.remove(i));
+                } else {
+                    i += 1;
+                }
             }
-        });
+            stop_list
+        };
+        for mut t in to_stop {
+            t.stop();
+        }
         // every other port tailscaled maps to this server for that kind too (two made by hand, say)
         if matches!(kind, Kind::Tailscale | Kind::Funnel) {
             for (k, port, _) in tunnel::ts_existing(self.port) {
@@ -749,9 +818,11 @@ impl Server {
 
     /// Every phone for the page: the hub's summary plus what the page needs to draw controls
     fn phones(&self) -> Value {
-        let mut c = self.phones_cache.lock().unwrap();
-        if c.0.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
-            return c.1.clone();
+        {
+            let c = self.phones_cache.lock().unwrap();
+            if c.0.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+                return c.1.clone();
+            }
         }
         let insts = instance::list();
         let pairs = crate::pairs::list();
@@ -831,6 +902,7 @@ impl Server {
                 serde_json::to_value(p).unwrap_or_default()
             })
             .collect();
+        let mut c = self.phones_cache.lock().unwrap();
         *c = (Some(Instant::now()), Value::Array(v));
         c.1.clone()
     }
@@ -1011,6 +1083,54 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             Some(b) => respond(&mut s, 200, "application/octet-stream", &[], &b),
             None => respond(&mut s, 404, "text/plain", &[], b"no device model: x86sim account download-xcode"),
         },
+        ("GET", ["api", "hub", "events"]) => {
+            // Single multiplexed SSE state stream (Wave P / FEAT-P-BOOT).
+            // Enforce strict phone/owner scoping matching `/api/phones` & MCP `Scope::Devices`.
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(allowed_phone) = g.phone.as_deref() {
+                parts.push(format!("phone={allowed_phone}"));
+                let allowed = ["device.state", "device.logs", "device.net"];
+                let requested = req.query.get("channels").map(String::as_str).unwrap_or("");
+                let filtered: Vec<&str> = if requested.is_empty() {
+                    allowed.to_vec()
+                } else {
+                    requested.split(',').map(str::trim).filter(|c| allowed.contains(c)).collect()
+                };
+                if filtered.is_empty() {
+                    return error(&mut s, 403, "this link is scoped to device channels only");
+                }
+                parts.push(format!("channels={}", filtered.join(",")));
+            } else {
+                if let Some(phone) = req.query.get("phone").filter(|v| !v.is_empty()) {
+                    parts.push(format!("phone={phone}"));
+                }
+                if let Some(ch) = req.query.get("channels").filter(|v| !v.is_empty()) {
+                    if owner {
+                        parts.push(format!("channels={ch}"));
+                    } else {
+                        let non_owner = ["phones", "device.state", "device.logs", "device.net"];
+                        let filtered: Vec<&str> = ch.split(',').map(str::trim).filter(|c| non_owner.contains(c)).collect();
+                        if filtered.is_empty() {
+                            return error(&mut s, 403, "owner token required for hub state channels");
+                        }
+                        parts.push(format!("channels={}", filtered.join(",")));
+                    }
+                } else if !owner {
+                    parts.push("channels=phones,device.state,device.logs,device.net".to_string());
+                }
+            }
+            let query_str = (!parts.is_empty()).then(|| parts.join("&"));
+            let last_id = req.headers.get("last-event-id").map(String::as_str);
+            let _ = crate::share_sse::handle_sse_upgrade(
+                &srv.sse_hub,
+                &mut s,
+                query_str.as_deref(),
+                last_id,
+                crate::share_sse::DEFAULT_KEEPALIVE,
+                &srv.stop,
+                &[],
+            );
+        }
         ("GET", ["api", "me"]) => {
             let server = json!({"started": srv.started, "version": env!("CARGO_PKG_VERSION")});
             let is_local = local_trusted(&req) && peer_uid(req.peer, req.local) == Some(unsafe { libc::getuid() });
@@ -1458,13 +1578,13 @@ fn device_limits(inst: &instance::Instance, owner: bool) -> Value {
 /// One viewer's socket: video out (from the shared stream), input in (control role only), phone state changes out
 fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMap<String, String>) {
     let codec = if q.get("codec").map(String::as_str) == Some("jpeg") { Codec::Jpeg } else { Codec::H264 };
-    let width = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16;
+    let mut width = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16;
     let quality = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(2);
     let fps = q.get("fps").and_then(|v| v.parse::<u32>().ok()).unwrap_or(60).clamp(5, 120);
     // a two-screen phone drawn in 3D (duo3d.js): both screens, the inner one as kind 1 / 2, the outer one as
     // video::OUTER + 1 / 2, each at its own width (`w`, `w2`)
     let both = q.get("duo").map(String::as_str) == Some("1") && inst.inner.is_some();
-    let width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
+    let mut width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
     // Disable Nagle's algorithm so interactive frames, pongs, and small control messages leave immediately.
     let _ = s.set_nodelay(true);
     // 200ms headroom at 60 FPS so brief browser GC/tab jitter does not trigger H.264 IDR keyframe storms.
@@ -1548,8 +1668,8 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
         .to_string(),
     ));
     let key = |screen, width| StreamKey { phone: inst.id.clone(), codec, width, quality, fps, screen };
-    let (streamer, sub) = video::join(&inst, key(if both { Screen::Inner } else { Screen::Auto }, width), tx.clone());
-    let outer = both.then(|| video::join(&inst, key(Screen::Outer, width2), tx.clone()));
+    let (mut streamer, mut sub) = video::join(&inst, key(if both { Screen::Inner } else { Screen::Auto }, width), tx.clone());
+    let mut outer = both.then(|| video::join(&inst, key(Screen::Outer, width2), tx.clone()));
     let mut r = s;
     let _ = r.set_read_timeout(Some(Duration::from_millis(if inst.inner.is_some() { 250 } else { 1000 })));
     let mut input = Input::new(&inst);
@@ -1568,6 +1688,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
             let st = state(&inst);
             if st != last_state {
                 last_state = st.clone();
+                srv.sse_hub.publish(crate::share_sse::SseChannel::DeviceState(inst.id.clone()), st.clone(), true);
                 if !send_ctrl(Out::Text(st.to_string())) {
                     break;
                 }
@@ -1592,6 +1713,27 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                     }
                     Some("ping") => {
                         let _ = send_ctrl(Out::Text(json!({"t": "pong", "c": v["c"]}).to_string()));
+                    }
+                    Some("resize") => {
+                        // In-band WebSocket resize (Wave P / FEAT-P-BOOT): swap encoder width without reconnecting.
+                        if let Some((new_w, new_w2_opt)) = crate::share_sse::parse_ws_resize_msg(&v) {
+                            if new_w != width {
+                                width = new_w;
+                                streamer.leave(sub);
+                                let (ns, nsub) = video::join(&inst, key(if both { Screen::Inner } else { Screen::Auto }, width), tx.clone());
+                                streamer = ns;
+                                sub = nsub;
+                            }
+                            if both {
+                                if let Some(new_w2) = new_w2_opt.filter(|&w| w != width2) {
+                                    width2 = new_w2;
+                                    if let Some((o, id)) = outer.take() {
+                                        o.leave(id);
+                                    }
+                                    outer = Some(video::join(&inst, key(Screen::Outer, width2), tx.clone()));
+                                }
+                            }
+                        }
                     }
                     Some("audio") => {
                         if let Some((a, id)) = sound.take() {
@@ -2292,5 +2434,37 @@ mod tests {
         assert_eq!(pct_decode("a%20b+c%2F"), "a b c/");
         assert_eq!(host_only("[::1]:7380"), "[::1]");
         assert!(is_loopback_name("localhost:1"));
+    }
+
+    #[test]
+    fn temp_file_guard_removes_upload_on_drop_and_disarms_on_into_path() {
+        let base = std::env::temp_dir().join(format!("x86sim-upload-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        // Dropping without disarming deletes both the uploaded file and its parent staging dir.
+        let dir1 = base.join("upload-drop");
+        std::fs::create_dir_all(&dir1).unwrap();
+        let file1 = dir1.join("App.ipa");
+        std::fs::write(&file1, b"payload").unwrap();
+        {
+            let g = TempFileGuard::new(file1.clone(), true);
+            assert_eq!(g.path(), file1.as_path());
+        }
+        assert!(!file1.exists(), "TempFileGuard must delete uploaded file on drop");
+        assert!(!dir1.exists(), "TempFileGuard must delete staging upload dir on drop");
+
+        // Disarming via into_path leaves the file intact for ownership transfer.
+        let dir2 = base.join("upload-keep");
+        std::fs::create_dir_all(&dir2).unwrap();
+        let file2 = dir2.join("App.ipa");
+        std::fs::write(&file2, b"keep").unwrap();
+        let kept = {
+            let g = TempFileGuard::new(file2.clone(), true);
+            g.into_path()
+        };
+        assert_eq!(kept, file2);
+        assert!(file2.exists(), "disarmed TempFileGuard must keep file");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

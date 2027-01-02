@@ -1,7 +1,6 @@
 //! x86sim's agent commands (snapshot / tap / type / ...): read a phone's screen as text and act on its elements, in
 //! points. Same core as the MCP server's tools (x86sim_core::ax).
 use anyhow::{anyhow, bail, Result};
-use std::time::Duration;
 use x86sim_core::ax::{self, After, SnapOpts};
 use x86sim_core::instance;
 mod capture;
@@ -45,7 +44,7 @@ pub fn main(args: Vec<String>) -> std::process::ExitCode {
 fn run(mut args: Vec<String>) -> Result<()> {
     // the commands with options of their own (x86sim net ...)
     let first = if matches!(args.first().map(String::as_str), Some("--phone" | "-p")) { 2 } else { 0 };
-    if let Some(sub) = args.get(first).filter(|c| matches!(c.as_str(), "compare" | "net" | "documents" | "capture" | "translator" | "ps" | "gpu")).cloned() {
+    if let Some(sub) = args.get(first).filter(|c| matches!(c.as_str(), "compare" | "net" | "documents" | "docs" | "capture" | "translator" | "ps" | "gpu")).cloned() {
         let phone = (first == 2).then(|| args[1].clone());
         let rest = args.split_off(first + 1);
         let device = || pick(phone.as_deref());
@@ -53,7 +52,7 @@ fn run(mut args: Vec<String>) -> Result<()> {
             "compare" => compare::run(device, rest),
             "capture" => capture::run(device, rest),
             "net" => net::run(&device()?, rest),
-            "documents" => documents::run(&device()?, rest),
+            "documents" | "docs" => documents::run(&device()?, rest),
             "translator" => translator::run(&device()?, rest),
             "ps" => x86sim_core::procs::cli(&device()?, rest),
             // a list needs no device: the one picked, if any
@@ -110,18 +109,19 @@ fn run(mut args: Vec<String>) -> Result<()> {
     let hold = opt("--hold");
     let bundle = opt("--bundle");
     let (xlabel, xvalue, xcontains, xcount) = (opt("--label"), opt("--value"), opt("--contains"), opt("--count"));
-    // --marks [actionable]: the value is optional (after every opt(): the closure borrows args)
-    let marks = match args.iter().position(|a| a == "--marks") {
-        Some(i) => {
+    // --marks [actionable] or --marks=all|actionable: the value is optional (after every opt(): the closure borrows args)
+    let marks = if let Some(i) = args.iter().position(|a| a == "--marks" || a.starts_with("--marks=")) {
+        let raw = args.remove(i);
+        if let Some(val) = raw.strip_prefix("--marks=") {
+            Some(x86sim_core::marks::Marks::parse(val).ok_or_else(|| anyhow!("--marks: expected all or actionable, got {val:?}"))?)
+        } else if let Some(next) = args.get(i).and_then(|s| x86sim_core::marks::Marks::parse(s)) {
             args.remove(i);
-            if args.get(i).map(String::as_str) == Some("actionable") {
-                args.remove(i);
-                Some(x86sim_core::marks::Marks::Actionable)
-            } else {
-                Some(x86sim_core::marks::Marks::All)
-            }
+            Some(next)
+        } else {
+            Some(x86sim_core::marks::Marks::All)
         }
-        None => None,
+    } else {
+        None
     };
     anyhow::ensure!(!args.is_empty(), "a command (x86sim help)");
     let inst = pick(phone.as_deref())?;
@@ -184,7 +184,12 @@ fn run(mut args: Vec<String>) -> Result<()> {
             }
         }
         "audit" => {
-            let o = x86sim_core::axaudit::AuditOpts { dynamic_type, all, rules: rules.map(|r| r.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default() };
+            let o = x86sim_core::axaudit::AuditOpts {
+                dynamic_type,
+                all,
+                rules: rules.map(|r| r.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default(),
+                ..Default::default()
+            };
             let r = x86sim_core::axaudit::audit(&inst, &o)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
@@ -278,12 +283,28 @@ fn run(mut args: Vec<String>) -> Result<()> {
             let x =
                 x86sim_core::axact::Expect { exists: gone.then_some(false), label: xlabel, value: xvalue, contains: xcontains, enabled, selected, focused, count: xcount.and_then(|c| c.parse().ok()) };
             let dflt = if cmd == "expect" { 0.0 } else { 20.0 };
-            let t = Duration::from_secs_f64(timeout.and_then(|t| t.parse().ok()).unwrap_or(dflt));
+            let secs = match timeout.as_deref() {
+                Some(raw) => {
+                    let v: f64 = raw.parse().map_err(|_| anyhow!("--timeout: invalid number {raw:?}"))?;
+                    anyhow::ensure!(v.is_finite() && v >= 0.0, "--timeout must be a finite non-negative number, got {raw:?}");
+                    v
+                }
+                None => dflt,
+            };
+            let t = x86sim_core::safe_duration_secs(secs, dflt, 86_400.0);
             print(x86sim_core::axact::expect(&inst, &rest, &x, t)?)
         }
         "wait-for" | "waitfor" => {
             need("a target")?;
-            let t = Duration::from_secs_f64(timeout.and_then(|t| t.parse().ok()).unwrap_or(20.0));
+            let secs = match timeout.as_deref() {
+                Some(raw) => {
+                    let v: f64 = raw.parse().map_err(|_| anyhow!("--timeout: invalid number {raw:?}"))?;
+                    anyhow::ensure!(v.is_finite() && v >= 0.0, "--timeout must be a finite non-negative number, got {raw:?}");
+                    v
+                }
+                None => 20.0,
+            };
+            let t = x86sim_core::safe_duration_secs(secs, 20.0, 86_400.0);
             print(ax::wait_for(&inst, &rest, gone, t)?)
         }
         "press" => {

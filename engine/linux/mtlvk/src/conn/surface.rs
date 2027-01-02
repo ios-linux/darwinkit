@@ -325,7 +325,6 @@ fn broker_format_bpp(format: PixelFormat) -> Option<u64> {
 const MAX_LOGICAL_TAIL: u64 = 1024 * 1024;
 const MAX_MAPPED_TAIL: u64 = 65536;
 
-#[cfg_attr(not(feature = "surface-diag"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LayoutMissKind {
     Decode,
@@ -339,7 +338,6 @@ pub(super) enum LayoutMissKind {
 
 #[derive(Debug)]
 pub(super) struct LayoutQueryError {
-    #[cfg_attr(not(feature = "surface-diag"), allow(dead_code))]
     pub(super) kind: LayoutMissKind,
     pub(super) message: String,
 }

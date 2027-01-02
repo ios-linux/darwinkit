@@ -97,6 +97,26 @@ pub fn meta(s: &str) -> Option<Meta> {
     serde_json::from_slice(&std::fs::read(saved_dir().join(s).join("saved.json")).ok()?).ok()
 }
 
+/// Swaps a fully written `stage` directory into `dst` without ever deleting a prior `dst` before `stage` is complete.
+fn swap_staged_dir(stage: &Path, dst: &Path, replace: bool) -> Result<()> {
+    if dst.exists() {
+        anyhow::ensure!(replace, "{} exists (--replace to save over it)", dst.display());
+        let fname = dst.file_name().and_then(|s| s.to_str()).unwrap_or("saved");
+        let backup = dst.with_file_name(format!(".{fname}.backup.{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&backup);
+        std::fs::rename(dst, &backup).with_context(|| format!("backing up {}", dst.display()))?;
+        if let Err(e) = std::fs::rename(stage, dst) {
+            // Roll back prior saved state on rename failure so user data is never lost.
+            let _ = std::fs::rename(&backup, dst);
+            return Err(e).with_context(|| format!("committing {}", dst.display()));
+        }
+        let _ = std::fs::remove_dir_all(&backup);
+    } else {
+        std::fs::rename(stage, dst).with_context(|| format!("committing {}", dst.display()))?;
+    }
+    Ok(())
+}
+
 /// Keeps the state of the device `phone` (off) under `name`: the line `x86sim saved save` prints
 pub fn save(phone: &str, name: &str, replace: bool) -> Result<String> {
     let src = device_dir(phone).ok_or_else(|| fail(2, format!("no device {phone} (x86sim device list)")))?;
@@ -105,7 +125,6 @@ pub fn save(phone: &str, name: &str, replace: bool) -> Result<String> {
     let dst = saved_dir().join(&s);
     if dst.exists() {
         anyhow::ensure!(replace, "{name} is saved already (--replace to save over it)");
-        std::fs::remove_dir_all(&dst).with_context(|| dst.display().to_string())?;
     }
     // a device just stopped can have processes still going away (x86sim stop answers first)
     let end = Instant::now() + Duration::from_secs(60);
@@ -113,15 +132,30 @@ pub fn save(phone: &str, name: &str, replace: bool) -> Result<String> {
         std::thread::sleep(Duration::from_secs(1));
     }
     let t0 = Instant::now();
+    std::fs::create_dir_all(saved_dir())?;
+    let stage = saved_dir().join(format!(".{s}.staging.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage);
+    struct StageCleanup(Option<PathBuf>);
+    impl Drop for StageCleanup {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                let _ = std::fs::remove_dir_all(p);
+            }
+        }
+    }
+    let mut stage_guard = StageCleanup(Some(stage.clone()));
     {
         let _l = Lifecycle::take(&src, "save")?;
-        copy(&src, &dst.join("device"))?;
+        anyhow::ensure!(!devlife::running(&src), "{phone} started while preparing to save");
+        copy(&src, &stage.join("device"))?;
     }
     let from = Some(read(&src.join("name"))).filter(|n| !n.is_empty()).unwrap_or_else(|| src.file_name().unwrap_or_default().to_string_lossy().into_owned());
     let home = src.join(".home-reached").exists();
     let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     let m = Meta { name: name.into(), from: from.clone(), from_path: src.display().to_string(), model: read(&src.join("model")), runtime: read(&src.join("runtime")), home_reached: home, created };
-    std::fs::write(dst.join("saved.json"), serde_json::to_string_pretty(&m)?).with_context(|| dst.display().to_string())?;
+    std::fs::write(stage.join("saved.json"), serde_json::to_string_pretty(&m)?).with_context(|| stage.display().to_string())?;
+    swap_staged_dir(&stage, &dst, replace)?;
+    stage_guard.0 = None;
     let note = if home { "" } else { "; it never reached its home screen: its copies boot as new" };
     Ok(format!("saved {from} as {name} ({}, {:.1} s){note}", dst.display(), t0.elapsed().as_secs_f64()))
 }
@@ -191,7 +225,7 @@ pub fn restore(name: &str, new: &str, replace: bool) -> Result<(PathBuf, String)
     copy(&saved_dir().join(&s).join("device"), &dst)?;
     std::fs::write(dst.join("name"), format!("{new}\n")).with_context(|| dst.display().to_string())?;
     // the copy's stores hold the saved device's absolute paths: rewritten to its own, then its sim.env and UDID
-    let _ = crate::repath::repath(&dst, Path::new(&m.from_path), false, &mut std::io::sink());
+    crate::repath::repath(&dst, Path::new(&m.from_path), false, &mut std::io::sink()).context("rewriting saved device paths")?;
     devlife::regenerate(&dst, &repo_root())?;
     Ok((dst, format!("made {new} from {} in {:.1} s", m.name, t0.elapsed().as_secs_f64())))
 }
@@ -215,5 +249,28 @@ mod tests {
         let v = serde_json::to_value(&e).unwrap();
         assert_eq!((v["name"].as_str(), v["id"].as_str(), v["size_mb"].as_i64()), (Some("home"), Some("home"), Some(12)));
         assert!(list_text(&[e]).ends_with("  12 MB\n"));
+    }
+
+    #[test]
+    fn swap_staged_dir_preserves_prior_state_until_commit() {
+        let base = std::env::temp_dir().join(format!("x86sim-saved-swap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dst = base.join("home");
+        let stage = base.join(".home.staging");
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(dst.join("saved.json"), b"old").unwrap();
+
+        // Refuses overwrite when replace=false without touching prior state.
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("saved.json"), b"new").unwrap();
+        assert!(swap_staged_dir(&stage, &dst, false).is_err());
+        assert_eq!(std::fs::read(dst.join("saved.json")).unwrap(), b"old");
+
+        // Atomically replaces prior state when replace=true.
+        swap_staged_dir(&stage, &dst, true).unwrap();
+        assert_eq!(std::fs::read(dst.join("saved.json")).unwrap(), b"new");
+        assert!(!stage.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

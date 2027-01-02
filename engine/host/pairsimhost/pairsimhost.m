@@ -117,20 +117,24 @@ static NSData* read_frame(int fd, uint32_t* kind)
 // routines have exactly one); a port descriptor cannot cross to the other device: NO.
 static BOOL msg_to_bytes(mach_msg_header_t* m, NSMutableData* out)
 {
+	if (!m || m->msgh_size < sizeof(*m)) return NO;
 	uint32_t bits = m->msgh_bits & MACH_MSGH_BITS_COMPLEX, id = (uint32_t)m->msgh_id, nd = 0;
 	char* p = (char*)(m + 1);
 	char* end = (char*)m + m->msgh_size;
 	NSMutableArray* ools = [NSMutableArray array];
 	if (bits) {
+		if ((size_t)(end - p) < sizeof(mach_msg_body_t)) return NO;
 		nd = ((mach_msg_body_t*)p)->msgh_descriptor_count;
 		p += sizeof(mach_msg_body_t);
+		if (nd > 16 || (size_t)(end - p) < (size_t)nd * sizeof(mach_msg_ool_descriptor_t)) return NO;
 		for (uint32_t i = 0; i < nd; i++) {
 			mach_msg_ool_descriptor_t* o = (mach_msg_ool_descriptor_t*)p;
 			if (o->type != MACH_MSG_OOL_DESCRIPTOR && o->type != MACH_MSG_OOL_VOLATILE_DESCRIPTOR) {
 				LOG("message %d has a descriptor of type %d: not carried", m->msgh_id, o->type);
 				return NO;
 			}
-			[ools addObject:[NSData dataWithBytes:o->address length:o->size]];
+			if (o->size && !o->address) return NO;
+			[ools addObject:o->size ? [NSData dataWithBytes:o->address length:o->size] : [NSData data]];
 			p += sizeof *o;
 		}
 	}
@@ -149,10 +153,12 @@ static BOOL msg_to_bytes(mach_msg_header_t* m, NSMutableData* out)
 // the OOL memory a received message carries (the receiver owns it)
 static void free_ool(mach_msg_header_t* m)
 {
-	if (!(m->msgh_bits & MACH_MSGH_BITS_COMPLEX)) return;
+	if (!m || !(m->msgh_bits & MACH_MSGH_BITS_COMPLEX) || m->msgh_size < sizeof(*m) + sizeof(mach_msg_body_t)) return;
 	mach_msg_body_t* b = (mach_msg_body_t*)(m + 1);
 	mach_msg_ool_descriptor_t* o = (mach_msg_ool_descriptor_t*)(b + 1);
-	for (uint32_t i = 0; i < b->msgh_descriptor_count; i++, o++)
+	size_t max_nd = (m->msgh_size - sizeof(*m) - sizeof(mach_msg_body_t)) / sizeof(mach_msg_ool_descriptor_t);
+	uint32_t nd = b->msgh_descriptor_count < max_nd ? b->msgh_descriptor_count : (uint32_t)max_nd;
+	for (uint32_t i = 0; i < nd; i++, o++)
 		if ((o->type == MACH_MSG_OOL_DESCRIPTOR || o->type == MACH_MSG_OOL_VOLATILE_DESCRIPTOR) && o->address && o->size)
 			vm_deallocate(mach_task_self(), (vm_address_t)o->address, o->size);
 }
@@ -161,29 +167,42 @@ static void free_ool(mach_msg_header_t* m)
 static mach_msg_size_t bytes_to_msg(const uint8_t* b, size_t n, mach_msg_header_t* m, size_t cap)
 {
 	const uint8_t* e = b + n;
-#define GET32(v) do { if (b + 4 > e) return 0; memcpy(&(v), b, 4); b += 4; } while (0)
+#define GET32(v) do { if ((size_t)(e - b) < 4) return 0; memcpy(&(v), b, 4); b += 4; } while (0)
 	uint32_t bits, id, nd, il;
 	GET32(bits); GET32(id); GET32(nd);
 	if (nd > 16) return 0;
 	uint32_t sz[16];
 	for (uint32_t i = 0; i < nd; i++) GET32(sz[i]);
 	GET32(il);
-	if (b + il > e) return 0;
+	if ((size_t)(e - b) < (size_t)il) return 0;
 	const uint8_t* inl = b; b += il;
-	size_t total = sizeof *m + (bits ? sizeof(mach_msg_body_t) + nd * sizeof(mach_msg_ool_descriptor_t) : 0) + il;
-	if (total > cap) return 0;
+	size_t hdr_bytes = sizeof *m + (bits ? sizeof(mach_msg_body_t) + (size_t)nd * sizeof(mach_msg_ool_descriptor_t) : 0);
+	if (hdr_bytes > cap || (size_t)il > cap - hdr_bytes) return 0;
+	size_t total = hdr_bytes + (size_t)il;
 	memset(m, 0, sizeof *m);
 	m->msgh_bits = bits ? MACH_MSGH_BITS_COMPLEX : 0;
 	m->msgh_id = (mach_msg_id_t)id;
 	char* p = (char*)(m + 1);
 	if (bits) {
-		((mach_msg_body_t*)p)->msgh_descriptor_count = nd;
+		mach_msg_body_t* body = (mach_msg_body_t*)p;
+		body->msgh_descriptor_count = nd;
 		p += sizeof(mach_msg_body_t);
+		mach_msg_ool_descriptor_t* first_o = (mach_msg_ool_descriptor_t*)p;
 		for (uint32_t i = 0; i < nd; i++) {
-			if (b + sz[i] > e) return 0;
-			mach_msg_ool_descriptor_t* o = (mach_msg_ool_descriptor_t*)p;
+			if ((size_t)(e - b) < (size_t)sz[i]) {
+				for (uint32_t j = 0; j < i; j++)
+					if (first_o[j].address && first_o[j].size)
+						vm_deallocate(mach_task_self(), (vm_address_t)first_o[j].address, first_o[j].size);
+				return 0;
+			}
+			mach_msg_ool_descriptor_t* o = &first_o[i];
 			vm_address_t a = 0;
-			if (sz[i] && vm_allocate(mach_task_self(), &a, sz[i], VM_FLAGS_ANYWHERE) != KERN_SUCCESS) return 0;
+			if (sz[i] && vm_allocate(mach_task_self(), &a, sz[i], VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+				for (uint32_t j = 0; j < i; j++)
+					if (first_o[j].address && first_o[j].size)
+						vm_deallocate(mach_task_self(), (vm_address_t)first_o[j].address, first_o[j].size);
+				return 0;
+			}
 			if (sz[i]) memcpy((void*)a, b, sz[i]);
 			b += sz[i];
 			o->address = (void*)a; o->size = sz[i]; o->deallocate = TRUE; o->copy = MACH_MSG_VIRTUAL_COPY;
@@ -200,18 +219,29 @@ static mach_msg_size_t bytes_to_msg(const uint8_t* b, size_t n, mach_msg_header_
 // ---- the peer connection (this device's requests out, their replies back) ----
 
 static pthread_mutex_t peerLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t peerWriteLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t peerCond = PTHREAD_COND_INITIALIZER;
 static int peerFd = -1;
 static uint32_t seqNext = 1;
-// replies by seq, filled by the reader thread
+// replies by seq, filled by the reader thread (only for in-flight seqs in waiters)
 static NSMutableDictionary<NSNumber*, NSData*>* replies;
+static NSMutableSet<NSNumber*>* waitingSeqs;
 
 static void peer_dropped(int fd)
 {
 	pthread_mutex_lock(&peerLock);
-	if (peerFd == fd) { peerFd = -1; pthread_cond_broadcast(&peerCond); }
+	if (peerFd == fd) {
+		peerFd = -1;
+		[replies removeAllObjects];
+		[waitingSeqs removeAllObjects];
+		pthread_cond_broadcast(&peerCond);
+	}
 	pthread_mutex_unlock(&peerLock);
+	shutdown(fd, SHUT_RDWR);
+	// Acquire peerWriteLock before closing fd so no concurrent peer_call writes to a reused FD.
+	pthread_mutex_lock(&peerWriteLock);
 	close(fd);
+	pthread_mutex_unlock(&peerWriteLock);
 }
 
 // a request to the peer and its reply body (kind REPLY: the message bytes after seq), nil when it could not be
@@ -221,14 +251,26 @@ static NSData* peer_call(NSData* msgBytes, int32_t* err)
 	pthread_mutex_lock(&peerLock);
 	int fd = peerFd;
 	uint32_t seq = seqNext++;
+	if (fd >= 0) [waitingSeqs addObject:@(seq)];
 	pthread_mutex_unlock(&peerLock);
 	if (fd < 0) { *err = MACH_SEND_INVALID_DEST; return nil; }
 	NSMutableData* body = [NSMutableData dataWithBytes:&seq length:4];
 	[body appendData:msgBytes];
+	// Serialize writes under dedicated peerWriteLock so full-duplex writeall() never blocks outbound_reader on peerLock.
+	pthread_mutex_lock(&peerWriteLock);
 	pthread_mutex_lock(&peerLock);
-	int bad = peerFd != fd || send_frame(fd, K_MSG, body);
+	int curFd = peerFd;
 	pthread_mutex_unlock(&peerLock);
-	if (bad) { *err = MACH_SEND_INVALID_DEST; return nil; }
+	int bad = (curFd != fd) || send_frame(fd, K_MSG, body);
+	pthread_mutex_unlock(&peerWriteLock);
+	if (bad) {
+		pthread_mutex_lock(&peerLock);
+		[waitingSeqs removeObject:@(seq)];
+		[replies removeObjectForKey:@(seq)];
+		pthread_mutex_unlock(&peerLock);
+		*err = MACH_SEND_INVALID_DEST;
+		return nil;
+	}
 	NSData* r = nil;
 	struct timespec until;
 	clock_gettime(CLOCK_REALTIME, &until);
@@ -236,6 +278,7 @@ static NSData* peer_call(NSData* msgBytes, int32_t* err)
 	pthread_mutex_lock(&peerLock);
 	while (!(r = replies[@(seq)]) && peerFd == fd)
 		if (pthread_cond_timedwait(&peerCond, &peerLock, &until) == ETIMEDOUT) break;
+	[waitingSeqs removeObject:@(seq)];
 	[replies removeObjectForKey:@(seq)];
 	pthread_mutex_unlock(&peerLock);
 	if (!r) { *err = MACH_RCV_TIMED_OUT; return nil; }
@@ -252,6 +295,8 @@ static void* remote_server(void* arg)
 	mach_port_t port = (mach_port_t)(uintptr_t)arg;
 	size_t cap = 1 << 16;
 	mach_msg_header_t* m = malloc(cap);
+	size_t out_cap = 1 << 20;
+	uint8_t* out = malloc(out_cap);
 	for (;;) @autoreleasepool {
 		kern_return_t kr = mach_msg(m, MACH_RCV_MSG | MACH_RCV_LARGE, 0, (mach_msg_size_t)cap, port, 0, MACH_PORT_NULL);
 		if (kr == MACH_RCV_TOO_LARGE) {
@@ -269,12 +314,18 @@ static void* remote_server(void* arg)
 		int32_t err = 0;
 		NSData* r = ok ? peer_call(bytes, &err) : nil;
 		if (!reply) continue;
-		uint8_t out[8192];
-		mach_msg_header_t* rm = (mach_msg_header_t*)out;
-		mach_msg_size_t rs = r ? bytes_to_msg(r.bytes, r.length, rm, sizeof out) : 0;
+		if (r && r.length + 1024 > out_cap) {
+			size_t ncap = r.length + 4096;
+			uint8_t* grown = realloc(out, ncap);
+			if (grown) { out = grown; out_cap = ncap; }
+		}
+		mig_reply_error_t fallback_err;
+		mach_msg_header_t* rm = out ? (mach_msg_header_t*)out : &fallback_err.Head;
+		mach_msg_size_t rs = (r && out) ? bytes_to_msg(r.bytes, r.length, rm, out_cap) : 0;
 		if (!rs) {
 			// a MIG error reply (mig_reply_error_t): the client's routine returns err, as when the remote end is gone
-			mig_reply_error_t* e = (mig_reply_error_t*)out;
+			mig_reply_error_t* e = out ? (mig_reply_error_t*)out : &fallback_err;
+			rm = &e->Head;
 			memset(e, 0, sizeof *e);
 			e->Head.msgh_id = m->msgh_id + 100;
 			e->Head.msgh_size = sizeof *e;
@@ -291,6 +342,8 @@ static void* remote_server(void* arg)
 			mach_msg_destroy(rm);
 		}
 	}
+	free(out);
+	free(m);
 	return NULL;
 }
 
@@ -348,6 +401,7 @@ static void deliver(int fd, NSData* body, pthread_mutex_t* wl)
 		} else
 			err = MIG_TYPE_ERROR;
 		free_ool(m);
+		if (m->msgh_voucher_port) mach_port_deallocate(mach_task_self(), m->msgh_voucher_port);
 		break;
 	}
 	mach_port_mod_refs(mach_task_self(), rp, MACH_PORT_RIGHT_RECEIVE, -1);
@@ -366,9 +420,11 @@ static void deliver(int fd, NSData* body, pthread_mutex_t* wl)
 static void* inbound(void* arg)
 {
 	int fd = (int)(intptr_t)arg;
-	// replies go out from the delivery blocks, one frame at a time (freed with the connection, below)
+	// replies go out from the delivery blocks, one frame at a time; dispatch_group_t guarantees
+	// fd and wl outlive every in-flight deliver() (up to 120 s) without a hardcoded 70 s timer UAF.
 	pthread_mutex_t* wl = malloc(sizeof *wl);
 	pthread_mutex_init(wl, NULL);
+	dispatch_group_t grp = dispatch_group_create();
 	uint32_t kind;
 	NSData* f;
 	while ((f = read_frame(fd, &kind))) @autoreleasepool {
@@ -377,12 +433,19 @@ static void* inbound(void* arg)
 			LOG("peer %s connected", who.UTF8String);
 		} else if (kind == K_MSG && f.length >= 4) {
 			NSData* body = f;
-			dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool { deliver(fd, body, wl); } });
+			dispatch_group_enter(grp);
+			dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+				@autoreleasepool { deliver(fd, body, wl); }
+				dispatch_group_leave(grp);
+			});
 		}
 	}
-	// the dispatch blocks may still write: leave the descriptor to them (shutdown, then a late close)
 	shutdown(fd, SHUT_RDWR);
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 70 * NSEC_PER_SEC), dispatch_get_global_queue(0, 0), ^{ close(fd); pthread_mutex_destroy(wl); free(wl); });
+	dispatch_group_notify(grp, dispatch_get_global_queue(0, 0), ^{
+		close(fd);
+		pthread_mutex_destroy(wl);
+		free(wl);
+	});
 	return NULL;
 }
 
@@ -390,11 +453,14 @@ static void* listener(void* arg)
 {
 	int s = (int)(intptr_t)arg;
 	for (;;) {
-		int c = accept(s, NULL, NULL);
+		// Darling's accept() crashes with a NULL address buffer.
+		struct sockaddr_un peer;
+		socklen_t plen = sizeof(peer);
+		int c = accept(s, (struct sockaddr*)&peer, &plen);
 		if (c < 0) { if (errno != EINTR) sleep(1); continue; }
 		pthread_t t;
-		pthread_create(&t, NULL, inbound, (void*)(intptr_t)c);
-		pthread_detach(t);
+		if (pthread_create(&t, NULL, inbound, (void*)(intptr_t)c) == 0) pthread_detach(t);
+		else close(c);
 	}
 	return NULL;
 }
@@ -412,8 +478,10 @@ static void* outbound_reader(void* arg)
 		NSData* rest = [f subdataWithRange:NSMakeRange(4, f.length - 4)];
 		// REPLY: seq, i32 0, message bytes; NOREPLY: seq, i32 error
 		pthread_mutex_lock(&peerLock);
-		replies[@(seq)] = rest;
-		pthread_cond_broadcast(&peerCond);
+		if ([waitingSeqs containsObject:@(seq)]) {
+			replies[@(seq)] = rest;
+			pthread_cond_broadcast(&peerCond);
+		}
 		pthread_mutex_unlock(&peerLock);
 	}
 	peer_dropped(fd);
@@ -539,6 +607,7 @@ int main(void)
 		signal(SIGPIPE, SIG_IGN);
 		setvbuf(stderr, NULL, _IOLBF, 0);
 		replies = [NSMutableDictionary dictionary];
+		waitingSeqs = [NSMutableSet set];
 		peerUDID = env("PAIRSIM_PEER") ? @(env("PAIRSIM_PEER")) : nil;
 		selfUDID = env("SIMULATOR_UDID") ? @(env("SIMULATOR_UDID")) : @"";
 		BOOL active = !env("PAIRSIM_ACTIVE") || strcmp(env("PAIRSIM_ACTIVE"), "0") != 0;

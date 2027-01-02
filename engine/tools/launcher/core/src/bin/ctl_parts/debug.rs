@@ -38,6 +38,15 @@ struct Args {
     /// end the session; the app runs on (JSON)
     #[arg(long)]
     stop: bool,
+    /// run native Debug Adapter Protocol (DAP) server (host-only 0o700 Unix socket or stdio)
+    #[arg(long)]
+    dap: bool,
+    /// Unix socket path for --dap ("auto" picks host-only $XDG_RUNTIME_DIR/darwinkit-dap/<device>.sock; omitted uses stdio)
+    #[arg(long, value_name = "PATH")]
+    dap_socket: Option<String>,
+    /// bidirectional DAP sourceMap rule GUEST_PREFIX=HOST_PREFIX (repeatable, supports Windows paths)
+    #[arg(long = "source-map", value_name = "GUEST=HOST")]
+    source_map: Vec<String>,
     #[arg(long, hide = true, value_name = "CONFIG")]
     serve_session: Option<String>,
     /// passed to lldb
@@ -59,6 +68,33 @@ fn run(a: Args) -> Result<i32> {
         return ask(json!({"cmd": "__stop__"}), 10.0).map(|_| 0);
     }
     let target = a.target.ok_or_else(|| fail(2, "x86sim debug: BUNDLEID or PID needed (--help)"))?;
+    if a.dap {
+        let sm = x86sim_core::dap::SourceMap::parse_cli_specs(&a.source_map)?;
+        let sock = a.dap_socket.as_deref().map(|s| {
+            if s == "auto" {
+                let key = dev
+                    .dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "default".into());
+                x86sim_core::dap::unix_socket::dap_socket_path(&key)
+            } else {
+                std::path::PathBuf::from(s)
+            }
+        });
+        x86sim_core::dap::unix_socket::serve_for_device(
+            &dev,
+            &Request {
+                target: &target,
+                launch: a.launch,
+                wait: a.wait,
+                symbols: a.symbols.as_deref(),
+            },
+            sm,
+            sock,
+        )?;
+        return Ok(0);
+    }
     let ll = Lldb::choose()?;
     let at = debug::prepare(&dev, &Request { target: &target, launch: a.launch, wait: a.wait, symbols: a.symbols.as_deref() }, &ll)?;
     if a.start {

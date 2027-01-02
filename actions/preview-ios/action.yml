@@ -1,0 +1,574 @@
+name: "darwinkit: Live iOS PR Preview (WebRTC + Offline DVR)"
+description: "Boot an iOS simulator app on a free ubuntu-24.04 runner, stream an interactive WebRTC/Web Hub preview link on the PR with 1-click Capture Bug -> PR Comment, and export a self-contained offline darwinkit-trace.html DVR."
+
+inputs:
+  app:
+    description: "Path to the built iOS simulator .app bundle to preview"
+    required: true
+  bundle_id:
+    description: "Override CFBundleIdentifier (auto-detected from Info.plist when omitted)"
+    required: false
+    default: ""
+  device:
+    description: "Simulator device name or profile to boot for the preview"
+    required: false
+    default: "preview-pr"
+  duration_minutes:
+    description: "How long to keep the live preview session active in minutes (1..=60)"
+    required: false
+    default: "10"
+  tunnel_mode:
+    description: "Ingress transport mode: 'webrtc-turn' (default), 'cloudflared', or 'tailscale'"
+    required: false
+    default: "webrtc-turn"
+  turn_url:
+    description: "STUN/TURN server URL (e.g. turns:turn.example.com:5349?transport=tcp)"
+    required: false
+    default: ""
+  turn_secret:
+    description: "Shared coturn REST secret for ephemeral HMAC-SHA1 TURN credentials (auto-masked)"
+    required: false
+    default: ""
+  turn_username:
+    description: "Static TURN username (alternative to turn_secret)"
+    required: false
+    default: ""
+  turn_credential:
+    description: "Static TURN credential (auto-masked; alternative to turn_secret)"
+    required: false
+    default: ""
+  ice_policy:
+    description: "WebRTC ICE transport policy: 'all' (default) or 'relay'"
+    required: false
+    default: "all"
+  dvr_trace:
+    description: "Export a self-contained offline darwinkit-trace.html DVR trace ('true' or 'false')"
+    required: false
+    default: "true"
+  dvr_trace_path:
+    description: "Destination path for the offline darwinkit-trace.html DVR file"
+    required: false
+    default: ""
+  post_pr_comment:
+    description: "Post or update a PR comment with the preview URL and 1-click Capture Bug link ('true' or 'false')"
+    required: false
+    default: "true"
+  github_token:
+    description: "GitHub token used to upsert the PR preview comment (auto-masked)"
+    required: false
+    default: "${{ github.token }}"
+  artifact_url:
+    description: "Optional CI artifact URL to link the offline DVR trace in the PR comment"
+    required: false
+    default: ""
+  dry_run:
+    description: "Validate inputs, synthesize WebRTC/ICE config, DVR trace, and PR comment without booting or blocking ('true' or 'false')"
+    required: false
+    default: "false"
+
+outputs:
+  preview_url:
+    description: "Interactive preview URL for the booted iOS simulator"
+    value: ${{ steps.preview.outputs.preview_url }}
+  session_id:
+    description: "Unique preview session identifier"
+    value: ${{ steps.prepare.outputs.session_id }}
+  dvr_trace_path:
+    description: "Path to the self-contained offline darwinkit-trace.html DVR trace"
+    value: ${{ steps.dvr.outputs.dvr_trace_path }}
+  bug_capture_endpoint:
+    description: "Interactive hub preview URL (capture screenshots, AX tree, and offline darwinkit-trace.html DVR)"
+    value: ${{ steps.preview.outputs.bug_capture_endpoint }}
+  pr_comment_path:
+    description: "Path to the rendered PR preview Markdown comment"
+    value: ${{ steps.comment.outputs.pr_comment_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs and generate ephemeral WebRTC/ICE config
+      id: prepare
+      shell: bash
+      env:
+        PREVIEW_APP: ${{ inputs.app }}
+        PREVIEW_BUNDLE_ID: ${{ inputs.bundle_id }}
+        PREVIEW_DEVICE: ${{ inputs.device }}
+        PREVIEW_DURATION: ${{ inputs.duration_minutes }}
+        PREVIEW_TUNNEL_MODE: ${{ inputs.tunnel_mode }}
+        PREVIEW_TURN_URL: ${{ inputs.turn_url }}
+        PREVIEW_TURN_SECRET: ${{ inputs.turn_secret }}
+        PREVIEW_TURN_USER: ${{ inputs.turn_username }}
+        PREVIEW_TURN_CRED: ${{ inputs.turn_credential }}
+        PREVIEW_ICE_POLICY: ${{ inputs.ice_policy }}
+        PREVIEW_DVR_PATH: ${{ inputs.dvr_trace_path }}
+        PREVIEW_GH_TOKEN: ${{ inputs.github_token }}
+        PREVIEW_DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$PREVIEW_TURN_SECRET" ]]; then echo "::add-mask::$PREVIEW_TURN_SECRET"; fi
+        if [[ -n "$PREVIEW_TURN_CRED" ]]; then echo "::add-mask::$PREVIEW_TURN_CRED"; fi
+        if [[ -n "$PREVIEW_GH_TOKEN" ]]; then echo "::add-mask::$PREVIEW_GH_TOKEN"; fi
+
+        WORK_DIR="${RUNNER_TEMP:-/tmp}/darwinkit-preview-$$"
+        mkdir -p "$WORK_DIR"
+        chmod 700 "$WORK_DIR"
+
+        python3 - "$WORK_DIR" <<'PY'
+        import base64, hashlib, hmac, json, os, plistlib, secrets, sys, time
+        from pathlib import Path
+
+        work_dir = Path(sys.argv[1])
+        app_path = Path(os.environ["PREVIEW_APP"])
+        bundle_id = os.environ["PREVIEW_BUNDLE_ID"].strip()
+        device = os.environ["PREVIEW_DEVICE"].strip() or "preview-pr"
+        tunnel_mode = os.environ["PREVIEW_TUNNEL_MODE"].strip().lower()
+        ice_policy = os.environ["PREVIEW_ICE_POLICY"].strip().lower()
+        dry_run = os.environ["PREVIEW_DRY_RUN"].strip().lower() == "true"
+
+        if tunnel_mode not in ("webrtc-turn", "cloudflared", "tailscale"):
+            sys.exit(f"Unsupported tunnel_mode {tunnel_mode!r}; expected webrtc-turn, cloudflared, or tailscale")
+        if ice_policy not in ("all", "relay"):
+            sys.exit(f"Unsupported ice_policy {ice_policy!r}; expected all or relay")
+
+        try:
+            duration_min = int(os.environ["PREVIEW_DURATION"].strip())
+        except ValueError:
+            sys.exit("duration_minutes must be an integer between 1 and 60")
+        if not (1 <= duration_min <= 60):
+            sys.exit(f"duration_minutes={duration_min} out of allowed bounds 1..=60")
+
+        if not dry_run:
+            if not app_path.is_dir():
+                sys.exit(f"App bundle directory not found: {app_path}")
+            plist_path = app_path / "Info.plist"
+            if not bundle_id:
+                if not plist_path.is_file():
+                    sys.exit(f"Missing Info.plist in {app_path} and bundle_id input not provided")
+                with plist_path.open("rb") as f:
+                    info = plistlib.load(f)
+                bundle_id = str(info.get("CFBundleIdentifier", "")).strip()
+                if not bundle_id:
+                    sys.exit(f"CFBundleIdentifier missing in {plist_path}")
+        elif not bundle_id:
+            plist_path = app_path / "Info.plist"
+            if plist_path.is_file():
+                with plist_path.open("rb") as f:
+                    bundle_id = str(plistlib.load(f).get("CFBundleIdentifier", "")).strip()
+            bundle_id = bundle_id or "com.example.preview"
+
+        session_id = f"dkp-{secrets.token_hex(8)}"
+        ttl_secs = duration_min * 60 + 300
+        now_s = int(time.time())
+        expires_at = now_s + duration_min * 60
+
+        turn_url = os.environ["PREVIEW_TURN_URL"].strip()
+        turn_secret = os.environ["PREVIEW_TURN_SECRET"]
+        turn_user = os.environ["PREVIEW_TURN_USER"].strip()
+        turn_cred = os.environ["PREVIEW_TURN_CRED"]
+
+        ice_servers = []
+        if turn_url:
+            if not turn_url.startswith(("stun:", "stuns:", "turn:", "turns:")):
+                sys.exit(f"Invalid turn_url scheme: {turn_url!r}")
+            entry = {"urls": [turn_url]}
+            if turn_secret:
+                ephemeral_user = f"{now_s + ttl_secs}:{session_id}"
+                digest = hmac.new(turn_secret.encode("utf-8"), ephemeral_user.encode("utf-8"), hashlib.sha1).digest()
+                ephemeral_cred = base64.b64encode(digest).decode("ascii")
+                print(f"::add-mask::{ephemeral_cred}")
+                entry["username"] = ephemeral_user
+                entry["credential"] = ephemeral_cred
+            elif turn_user or turn_cred:
+                entry["username"] = turn_user
+                entry["credential"] = turn_cred
+            ice_servers.append(entry)
+        else:
+            ice_servers.append({"urls": ["stun:stun.l.google.com:19302"]})
+
+        ice_cfg = {
+            "sessionId": session_id,
+            "tunnelMode": tunnel_mode,
+            "iceTransportPolicy": ice_policy,
+            "iceServers": ice_servers,
+            "datachannelLabel": "darwinkit-input",
+            "h264PayloadType": 96,
+            "expiresAtUnix": expires_at,
+        }
+        ice_path = work_dir / "webrtc-ice.json"
+        ice_path.write_text(json.dumps(ice_cfg, indent=2) + "\n", encoding="utf-8")
+        os.chmod(ice_path, 0o600)
+
+        dvr_path = os.environ["PREVIEW_DVR_PATH"].strip() or str(work_dir / "darwinkit-trace.html")
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        out_lines = [
+            f"work_dir={work_dir}",
+            f"session_id={session_id}",
+            f"bundle_id={bundle_id}",
+            f"device={device}",
+            f"duration_secs={duration_min * 60}",
+            f"expires_at={expires_at}",
+            f"ice_config_path={ice_path}",
+            f"dvr_trace_path={dvr_path}",
+        ]
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                f.write("\n".join(out_lines) + "\n")
+        PY
+
+    - name: Boot simulator and start interactive preview session
+      id: preview
+      shell: bash
+      env:
+        PREVIEW_APP: ${{ inputs.app }}
+        PREVIEW_BUNDLE_ID: ${{ steps.prepare.outputs.bundle_id }}
+        PREVIEW_DEVICE: ${{ steps.prepare.outputs.device }}
+        PREVIEW_DURATION_SECS: ${{ steps.prepare.outputs.duration_secs }}
+        PREVIEW_SESSION_ID: ${{ steps.prepare.outputs.session_id }}
+        PREVIEW_TUNNEL_MODE: ${{ inputs.tunnel_mode }}
+        PREVIEW_ICE_POLICY: ${{ inputs.ice_policy }}
+        PREVIEW_ICE_CONFIG: ${{ steps.prepare.outputs.ice_config_path }}
+        PREVIEW_WORK_DIR: ${{ steps.prepare.outputs.work_dir }}
+        PREVIEW_DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        if [[ "$PREVIEW_DRY_RUN" == "true" ]]; then
+          preview_url="https://preview.invalid/session/${PREVIEW_SESSION_ID}"
+          bug_endpoint="${preview_url}"
+          {
+            echo "preview_url=${preview_url}"
+            echo "bug_capture_endpoint=${bug_endpoint}"
+            echo "share_pid="
+          } >> "$GITHUB_OUTPUT"
+          echo "Dry-run preview prepared: session=${PREVIEW_SESSION_ID} bundle=${PREVIEW_BUNDLE_ID} mode=${PREVIEW_TUNNEL_MODE}"
+          exit 0
+        fi
+
+        dk_bin="${DARWINKIT_BIN:-$(command -v x86sim || command -v darwinkit || true)}"
+        if [[ -z "$dk_bin" ]]; then
+          echo "::error::x86sim/darwinkit not found on PATH; run ios-linux/darwinkit/actions/setup-toolchain@v1.2.6 first."
+          exit 1
+        fi
+
+        export DARWINKIT_WEBRTC_ICE_CONFIG="$PREVIEW_ICE_CONFIG"
+        export DARWINKIT_ICE_POLICY="$PREVIEW_ICE_POLICY"
+        export DARWINKIT_PREVIEW_SESSION="$PREVIEW_SESSION_ID"
+
+        "$dk_bin" start "$PREVIEW_DEVICE"
+        "$dk_bin" --phone "$PREVIEW_DEVICE" install "$PREVIEW_APP"
+        "$dk_bin" --phone "$PREVIEW_DEVICE" launch "$PREVIEW_BUNDLE_ID"
+
+        share_log="${PREVIEW_WORK_DIR}/serve.log"
+        serve_args=(serve --phone "$PREVIEW_DEVICE" --ttl "${PREVIEW_DURATION_SECS}s")
+        case "$PREVIEW_TUNNEL_MODE" in
+          cloudflared) serve_args+=(--cloudflared) ;;
+          tailscale)   serve_args+=(--tailscale) ;;
+          webrtc-turn) serve_args+=(--funnel) ;;
+        esac
+
+        "$dk_bin" "${serve_args[@]}" >"$share_log" 2>&1 &
+        share_pid=$!
+
+        preview_url=""
+        for _ in $(seq 1 30); do
+          if ! kill -0 "$share_pid" 2>/dev/null; then
+            echo "::error::x86sim serve exited prematurely:"
+            tail -n 40 "$share_log" || true
+            exit 1
+          fi
+          preview_url="$(grep -Eo 'https://[^[:space:]]+' "$share_log" | head -n 1 || true)"
+          if [[ -n "$preview_url" ]]; then
+            break
+          fi
+          sleep 1
+        done
+
+        if [[ -z "$preview_url" ]]; then
+          echo "::error::Timed out waiting for HTTPS preview URL from x86sim serve"
+          tail -n 40 "$share_log" || true
+          kill "$share_pid" 2>/dev/null || true
+          exit 1
+        fi
+
+        bug_endpoint="${preview_url}"
+        {
+          echo "preview_url=${preview_url}"
+          echo "bug_capture_endpoint=${bug_endpoint}"
+          echo "share_pid=${share_pid}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Render and post PR preview comment (1-click Capture Bug)
+      id: comment
+      shell: bash
+      env:
+        PREVIEW_URL: ${{ steps.preview.outputs.preview_url }}
+        PREVIEW_BUG_ENDPOINT: ${{ steps.preview.outputs.bug_capture_endpoint }}
+        PREVIEW_SESSION_ID: ${{ steps.prepare.outputs.session_id }}
+        PREVIEW_BUNDLE_ID: ${{ steps.prepare.outputs.bundle_id }}
+        PREVIEW_DEVICE: ${{ steps.prepare.outputs.device }}
+        PREVIEW_EXPIRES_AT: ${{ steps.prepare.outputs.expires_at }}
+        PREVIEW_TUNNEL_MODE: ${{ inputs.tunnel_mode }}
+        PREVIEW_ARTIFACT_URL: ${{ inputs.artifact_url }}
+        PREVIEW_WORK_DIR: ${{ steps.prepare.outputs.work_dir }}
+        PREVIEW_POST_COMMENT: ${{ inputs.post_pr_comment }}
+        PREVIEW_GH_TOKEN: ${{ inputs.github_token }}
+        PREVIEW_DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        if [[ -n "$PREVIEW_GH_TOKEN" ]]; then echo "::add-mask::$PREVIEW_GH_TOKEN"; fi
+
+        python3 - <<'PY'
+        import datetime, json, os, urllib.error, urllib.parse, urllib.request
+        from pathlib import Path
+
+        def sanitize(s: str) -> str:
+            # Strip CR/LF and all control chars, then escape Markdown table/link/HTML syntax chars.
+            cleaned = "".join("" if (ord(c) < 0x20 or ord(c) == 0x7F) else c for c in s).strip()
+            for ch, repl in (
+                ("\\", "\\\\"),
+                ("|", "\\|"),
+                ("`", "'"),
+                ("[", "\\["),
+                ("]", "\\]"),
+                ("(", "\\("),
+                (")", "\\)"),
+                ("<", "&lt;"),
+                (">", "&gt;"),
+            ):
+                cleaned = cleaned.replace(ch, repl)
+            return cleaned
+
+        def sanitize_https_url(raw: str) -> str:
+            cleaned = "".join("" if (ord(c) < 0x20 or ord(c) == 0x7F) else c for c in raw).strip()
+            if not cleaned or any(ch.isspace() for ch in cleaned):
+                return ""
+            parsed = urllib.parse.urlparse(cleaned)
+            if parsed.scheme != "https" or not parsed.netloc:
+                return ""
+            for ch, enc in (
+                (")", "%29"),
+                ("(", "%28"),
+                ("[", "%5B"),
+                ("]", "%5D"),
+                ("<", "%3C"),
+                (">", "%3E"),
+                ('"', "%22"),
+                ("'", "%27"),
+                ("|", "%7C"),
+                ("`", "%60"),
+            ):
+                cleaned = cleaned.replace(ch, enc)
+            return cleaned
+
+        work_dir = Path(os.environ["PREVIEW_WORK_DIR"])
+        session_id = sanitize(os.environ["PREVIEW_SESSION_ID"])
+        bundle_id = sanitize(os.environ["PREVIEW_BUNDLE_ID"])
+        device = sanitize(os.environ["PREVIEW_DEVICE"])
+        tunnel_mode = sanitize(os.environ["PREVIEW_TUNNEL_MODE"])
+        preview_url = sanitize_https_url(os.environ["PREVIEW_URL"])
+        artifact_url = sanitize_https_url(os.environ["PREVIEW_ARTIFACT_URL"])
+        expires_unix = int(os.environ["PREVIEW_EXPIRES_AT"])
+        expires_iso = datetime.datetime.fromtimestamp(expires_unix, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+        marker = "<!-- darwinkit-preview-ios:v2 -->"
+        lines = [
+            marker,
+            "### DarwinKit Live iOS Preview (`preview-ios@v2`)",
+            "",
+            "| Field | Value |",
+            "|---|---|",
+            f"| **App** | `{bundle_id}` |",
+            f"| **Device** | `{device}` |",
+            f"| **Transport** | `{tunnel_mode}` (WebRTC/ICE + DataChannel `darwinkit-input`) |",
+            f"| **Session** | `{session_id}` |",
+            f"| **Expires** | `{expires_iso}` |",
+            "",
+        ]
+        if preview_url:
+            lines.append(f"- **Open Interactive Simulator:** [{sanitize(preview_url)}]({preview_url})")
+            lines.append("- **Capture Bug / DVR Trace:** open the live simulator hub above or download the offline `darwinkit-trace.html` artifact containing the screenshot, Accessibility tree, and logs.")
+        else:
+            lines.append("- **Interactive Simulator:** (no HTTPS preview URL published for this run)")
+        if artifact_url:
+            lines.append(f"- **Offline HTML DVR Trace (`darwinkit-trace.html`):** [Download trace artifact]({artifact_url})")
+        else:
+            lines.append("- **Offline HTML DVR Trace:** `darwinkit-trace.html` exported on teardown (zero external CDN dependencies).")
+
+        body = "\n".join(lines) + "\n"
+        comment_path = work_dir / "pr-comment.md"
+        comment_path.write_text(body, encoding="utf-8")
+
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as f:
+                f.write(f"pr_comment_path={comment_path}\n")
+
+        post_comment = os.environ["PREVIEW_POST_COMMENT"].strip().lower() == "true"
+        dry_run = os.environ["PREVIEW_DRY_RUN"].strip().lower() == "true"
+        token = os.environ["PREVIEW_GH_TOKEN"].strip()
+        repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+        event_path = os.environ.get("GITHUB_EVENT_PATH", "").strip()
+
+        if not (post_comment and not dry_run and token and repo and event_path and Path(event_path).is_file()):
+            print(f"Rendered PR preview comment to {comment_path} (API post skipped)")
+            raise SystemExit(0)
+
+        event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+        pr_num = (event.get("pull_request") or {}).get("number") or (event.get("issue") or {}).get("number")
+        if not pr_num:
+            print("Not a pull_request event; skipping PR comment post")
+            raise SystemExit(0)
+
+        api_base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "darwinkit-preview-ios-v2",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+        existing_id = None
+        list_req = urllib.request.Request(f"{api_base}/repos/{repo}/issues/{pr_num}/comments?per_page=100", headers=headers)
+        try:
+            with urllib.request.urlopen(list_req, timeout=20) as resp:
+                for c in json.loads(resp.read().decode("utf-8")):
+                    if marker in (c.get("body") or ""):
+                        existing_id = c.get("id")
+                        break
+        except urllib.error.URLError as exc:
+            print(f"::warning::Failed to list PR comments: {exc}")
+
+        payload = json.dumps({"body": body}).encode("utf-8")
+        if existing_id:
+            url = f"{api_base}/repos/{repo}/issues/comments/{existing_id}"
+            method = "PATCH"
+        else:
+            url = f"{api_base}/repos/{repo}/issues/{pr_num}/comments"
+            method = "POST"
+
+        req = urllib.request.Request(url, data=payload, method=method, headers={**headers, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            print(f"Upserted PR preview comment on {repo}#{pr_num} (HTTP {resp.status})")
+        PY
+
+    - name: Hold preview session, export offline DVR trace, and scrub secrets
+      id: dvr
+      if: always()
+      shell: bash
+      env:
+        PREVIEW_DURATION_SECS: ${{ steps.prepare.outputs.duration_secs }}
+        PREVIEW_SESSION_ID: ${{ steps.prepare.outputs.session_id }}
+        PREVIEW_BUNDLE_ID: ${{ steps.prepare.outputs.bundle_id }}
+        PREVIEW_DEVICE: ${{ steps.prepare.outputs.device }}
+        PREVIEW_DVR_ENABLED: ${{ inputs.dvr_trace }}
+        PREVIEW_DVR_PATH: ${{ steps.prepare.outputs.dvr_trace_path }}
+        PREVIEW_ICE_CONFIG: ${{ steps.prepare.outputs.ice_config_path }}
+        PREVIEW_WORK_DIR: ${{ steps.prepare.outputs.work_dir }}
+        PREVIEW_SHARE_PID: ${{ steps.preview.outputs.share_pid }}
+        PREVIEW_DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        set -euo pipefail
+        if [[ "$PREVIEW_DRY_RUN" != "true" && -n "${PREVIEW_SHARE_PID:-}" ]]; then
+          end_ts=$(( $(date +%s) + ${PREVIEW_DURATION_SECS:-600} ))
+          while kill -0 "$PREVIEW_SHARE_PID" 2>/dev/null; do
+            if [[ $(date +%s) -ge $end_ts ]]; then
+              break
+            fi
+            sleep 5
+          done
+        fi
+
+        dvr_out=""
+        if [[ "$PREVIEW_DVR_ENABLED" == "true" && -n "${PREVIEW_DVR_PATH:-}" ]]; then
+          mkdir -p "$(dirname "$PREVIEW_DVR_PATH")"
+          dk_bin="${DARWINKIT_BIN:-$(command -v x86sim || command -v darwinkit || true)}"
+          shot_file="${PREVIEW_WORK_DIR}/final-frame.png"
+          ax_file="${PREVIEW_WORK_DIR}/final-ax.json"
+          rm -f "$shot_file"
+          printf '[]\n' > "$ax_file"
+          if [[ "$PREVIEW_DRY_RUN" != "true" && -n "$dk_bin" ]]; then
+            "$dk_bin" --phone "$PREVIEW_DEVICE" screenshot "$shot_file" >/dev/null 2>&1 || true
+            "$dk_bin" --phone "$PREVIEW_DEVICE" snapshot --json > "$ax_file" 2>/dev/null || printf '[]\n' > "$ax_file"
+          fi
+
+          # Pass the file path (never raw base64 on argv) to prevent E2BIG on large retina frames.
+          python3 - "$PREVIEW_DVR_PATH" "$shot_file" "$ax_file" <<'PY'
+        import base64, html, json, os, sys, time
+        from pathlib import Path
+
+        out_path = Path(sys.argv[1])
+        shot_file = Path(sys.argv[2])
+        ax_file = Path(sys.argv[3])
+        shot_b64 = ""
+        if shot_file.is_file() and shot_file.stat().st_size > 0:
+            shot_b64 = base64.b64encode(shot_file.read_bytes()).decode("ascii")
+        try:
+            ax_tree = json.loads(ax_file.read_text(encoding="utf-8"))
+        except Exception:
+            ax_tree = []
+        session_id = os.environ.get("PREVIEW_SESSION_ID", "preview")
+        device = os.environ.get("PREVIEW_DEVICE", "preview-pr")
+        bundle_id = os.environ.get("PREVIEW_BUNDLE_ID", "")
+        trace = {
+            "version": 1,
+            "session_id": session_id,
+            "device": device,
+            "app_bundle_id": bundle_id,
+            "captured_at_unix": int(time.time()),
+            "frames": ([{"seq": 1, "t_ms": 0, "mime": "image/png", "data_b64": shot_b64}] if shot_b64 else []),
+            "ax_snapshots": ([{"t_ms": 0, "tree": ax_tree}] if ax_tree else []),
+            "logs": [{"t_ms": 0, "level": "info", "source": "preview-ios@v2", "message": f"Session {session_id} completed"}],
+        }
+        payload = (
+            json.dumps(trace)
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("&", "\\u0026")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
+        doc = f"""<!doctype html>
+        <html lang="en">
+        <head>
+        <meta charset="utf-8">
+        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+        <title>DarwinKit DVR Trace — {html.escape(device)}</title>
+        <style>body{{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:16px}}img{{max-height:70vh;border-radius:12px;border:1px solid #334155}}pre{{background:#1e293b;padding:12px;border-radius:8px;overflow:auto}}</style>
+        </head>
+        <body>
+        <h1>DarwinKit Offline DVR Trace</h1>
+        <p id="meta"></p>
+        <div id="stage"></div>
+        <h2>Accessibility Tree</h2>
+        <pre id="ax"></pre>
+        <h2>Logs</h2>
+        <pre id="logs"></pre>
+        <script id="dvr-data" type="application/json">{payload}</script>
+        <script>
+        const trace = JSON.parse(document.getElementById('dvr-data').textContent);
+        document.getElementById('meta').textContent = 'Session: ' + trace.session_id + ' | Device: ' + trace.device + ' | App: ' + trace.app_bundle_id;
+        if (trace.frames.length) {{
+          const img = document.createElement('img');
+          img.src = 'data:' + trace.frames[0].mime + ';base64,' + trace.frames[0].data_b64;
+          img.alt = 'Captured simulator frame';
+          document.getElementById('stage').appendChild(img);
+        }}
+        document.getElementById('ax').textContent = trace.ax_snapshots.length ? JSON.stringify(trace.ax_snapshots[0].tree, null, 2) : '(no accessibility snapshot)';
+        document.getElementById('logs').textContent = trace.logs.map(l => '[' + l.level + '] ' + l.message).join('\\n');
+        </script>
+        </body>
+        </html>
+        """
+        out_path.write_text(doc, encoding="utf-8")
+        PY
+          dvr_out="$PREVIEW_DVR_PATH"
+        fi
+
+        if [[ -n "${PREVIEW_SHARE_PID:-}" ]]; then
+          kill "$PREVIEW_SHARE_PID" 2>/dev/null || true
+          wait "$PREVIEW_SHARE_PID" 2>/dev/null || true
+        fi
+        # Scrub ephemeral TURN credentials and temporary files unconditionally.
+        if [[ -n "${PREVIEW_ICE_CONFIG:-}" ]]; then
+          rm -f "$PREVIEW_ICE_CONFIG"
+        fi
+        echo "dvr_trace_path=${dvr_out}" >> "$GITHUB_OUTPUT"

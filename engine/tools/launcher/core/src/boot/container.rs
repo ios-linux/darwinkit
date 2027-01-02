@@ -150,8 +150,9 @@ pub fn stop(darling: &Path, dev: &Path, st: &Path, prefix: &Path) {
 /// so a change applies to the devices already running). X86SIM_DEVICE_SWAP (auto|on|off): may the devices' memory go
 /// to swap (core limits::device_swap: zram yes, a disk no). Delegate=yes: the scope owns its controllers so the
 /// cgroup.procs joins below work. Without a systemd user manager the command runs as it is, uncapped.
-/// `booting`: with `X86SIM_IO_BOOT_MAX` set (default `400M` on headless hosts, else opt-in), a boot's scope reads and
-/// writes at that higher cap until Home, when `settle_io` puts it back to `X86SIM_IO_MAX` (#627/#709).
+/// `booting`: lifts boot disk caps (`X86SIM_IO_BOOT_MAX`, default `400M`, and `X86SIM_IO_BOOT_IOPS`, default `40000`)
+/// on both desktop and headless hosts until Home, when `settle_io` restores steady `X86SIM_IO_MAX` / `X86SIM_IO_IOPS`
+/// (`X86SIM_IO_BOOT_MAX=steady|0` opts out; #627/#709/Wave P E8).
 pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr], booting: bool) -> Command {
     let io = io_max(var);
     let plain = || {
@@ -179,7 +180,7 @@ pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr]
         ctl(&["MemoryMax=infinity".into(), "MemorySwapMax=infinity".into()]);
     }
     let dev = io_dev(var);
-    let iops = io_iops(var);
+    let iops = if booting { io_boot_iops(var) } else { io_iops(var) };
     let weight = Some(var("X86SIM_CPU_WEIGHT")).filter(|v| !v.is_empty()).unwrap_or_else(|| "40".into());
     let mut c = Command::new("systemd-run");
     c.args(["--user", "--scope", "--quiet", "--collect", &format!("--unit={unit}"), "--slice=x86sim.slice", "-p", "Delegate=yes"]);
@@ -226,18 +227,34 @@ fn lifted(lift: &str, steady: String) -> String {
     }
 }
 
-/// Cap while booting (#627/#709): `X86SIM_IO_BOOT_MAX` when set (defaults to `400M` on headless hosts)
-/// and higher than steady `X86SIM_IO_MAX`, else steady.
-fn io_boot_max(var: &dyn Fn(&str) -> String) -> String {
+/// Cap while booting (Wave P / E8): defaults to `400M` on BOTH desktop and headless hosts during
+/// the boot window so cold dyld-cache / AOT reads aren't throttled to 40 MB/s, then `settle_io`
+/// restores steady `X86SIM_IO_MAX` as soon as Home is reached. Set `X86SIM_IO_BOOT_MAX=0` or
+/// `steady` to disable the boot lift explicitly.
+pub(crate) fn io_boot_max(var: &dyn Fn(&str) -> String) -> String {
     let raw = var("X86SIM_IO_BOOT_MAX");
-    let effective = if !raw.is_empty() {
-        raw
-    } else if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        "400M".into()
-    } else {
-        String::new()
+    let effective = match raw.trim() {
+        "" => "400M".to_string(),
+        "0" | "steady" | "off" => String::new(),
+        other => other.to_string(),
     };
     lifted(&effective, io_max(var))
+}
+
+/// Read IOPS cap while booting: lifts to `40000` (or `X86SIM_IO_BOOT_IOPS`) alongside `io_boot_max`
+/// unless boot lift is disabled, then `settle_io` restores steady `X86SIM_IO_IOPS` (`4000`) at Home.
+pub(crate) fn io_boot_iops(var: &dyn Fn(&str) -> String) -> String {
+    let steady = io_iops(var);
+    if matches!(var("X86SIM_IO_BOOT_MAX").trim(), "0" | "steady" | "off") {
+        return steady;
+    }
+    let raw = var("X86SIM_IO_BOOT_IOPS");
+    let effective = match raw.trim() {
+        "" => "40000".to_string(),
+        "0" | "steady" | "off" => String::new(),
+        other => other.to_string(),
+    };
+    lifted(&effective, steady)
 }
 
 fn io_dev(var: &dyn Fn(&str) -> String) -> String {
@@ -256,20 +273,28 @@ pub fn scope_unit(st: &Path) -> Option<String> {
     std::fs::read_to_string(st.join("scope.unit")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// Steady-state IO properties to apply once Home is reached (returns `None` when boot cap == steady cap or no scope).
+/// Steady-state IO properties to apply once Home is reached (returns `None` when boot caps == steady caps or no scope).
 pub fn settle_props(var: &dyn Fn(&str) -> String) -> Option<Vec<String>> {
+    if !crate::sim::user_systemd() {
+        return None;
+    }
+    settle_props_for(var, &io_dev(var))
+}
+
+fn settle_props_for(var: &dyn Fn(&str) -> String, dev: &str) -> Option<Vec<String>> {
     let io = io_max(var);
-    if io == "0" || !crate::sim::user_systemd() {
+    let iops = io_iops(var);
+    if io == "0" || !dev.starts_with("/dev/") {
         return None;
     }
-    if io_boot_max(var) == io {
-        return None;
+    let mut props = Vec::new();
+    if io_boot_max(var) != io {
+        props.extend(io_cap(dev, &io));
     }
-    let dev = io_dev(var);
-    if !dev.starts_with("/dev/") {
-        return None;
+    if io_boot_iops(var) != iops {
+        props.push(format!("IOReadIOPSMax={dev} {iops}"));
     }
-    Some(io_cap(&dev, &io).to_vec())
+    (!props.is_empty()).then_some(props)
 }
 
 fn set_props(unit: &str, props: &[String]) -> Command {
@@ -462,5 +487,34 @@ mod tests {
         }
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         churn.join().unwrap();
+    }
+
+    #[test]
+    fn io_boot_caps_lift_regardless_of_display_and_settle_at_home() {
+        let empty = |_: &str| String::new();
+        // Default lifts bandwidth and IOPS during boot on both desktop and headless hosts.
+        assert_eq!(io_boot_max(&empty), "400M");
+        assert_eq!(io_boot_iops(&empty), "40000");
+        let props = settle_props_for(&empty, "/dev/nvme0n1").unwrap();
+        assert_eq!(
+            props,
+            vec![
+                "IOReadBandwidthMax=/dev/nvme0n1 40M",
+                "IOWriteBandwidthMax=/dev/nvme0n1 40M",
+                "IOReadIOPSMax=/dev/nvme0n1 4000",
+            ]
+        );
+
+        // Explicit opt-out (`X86SIM_IO_BOOT_MAX=steady` or `0`) keeps steady caps and produces no settle props.
+        let steady = |k: &str| if k == "X86SIM_IO_BOOT_MAX" { "steady".into() } else { String::new() };
+        assert_eq!(io_boot_max(&steady), "40M");
+        assert_eq!(io_boot_iops(&steady), "4000");
+        assert_eq!(settle_props_for(&steady, "/dev/nvme0n1"), None);
+
+        // Steady cap higher than default boot lift is preserved without downgrading.
+        let fast = |k: &str| if k == "X86SIM_IO_MAX" { "800M".into() } else { String::new() };
+        assert_eq!(io_boot_max(&fast), "800M");
+        let fast_props = settle_props_for(&fast, "/dev/nvme0n1").unwrap();
+        assert_eq!(fast_props, vec!["IOReadIOPSMax=/dev/nvme0n1 4000"]);
     }
 }

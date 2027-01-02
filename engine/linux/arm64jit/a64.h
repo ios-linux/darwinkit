@@ -184,6 +184,9 @@ constexpr u32 kAgChkSvc = 0xffd0;
 constexpr u32 kBlWatchSvc = 0xffcf;
 // "svc #0xffce": a debugger breakpoint (gdbstub.cpp), substituted by MemoryReadCode, never in memory
 constexpr u32 kDbgSvc = 0xffce;
+// "svc #0xffcd".."#0xffca": Wave R (E4) gated Swift ARC fast paths (swift_arc.cpp, X86SIM_A64_SWIFT_ARC=1)
+constexpr u32 kSwiftRetainSvc = 0xffcd, kSwiftReleaseSvc = 0xffcc,
+              kSwiftBridgeRetainSvc = 0xffcb, kSwiftBridgeReleaseSvc = 0xffca;
 extern std::atomic<int> g_dbg_on;   // a debugger is attached (or awaited): threads check the safe points
 extern std::atomic<int> g_dbg_nbp;  // breakpoints set: the code fetch looks them up
 std::optional<uint32_t> dbg_read_code(u64 a);
@@ -270,6 +273,17 @@ void swiftconf_step(GuestThread &t);
 void swiftconf_verify(GuestThread &t);
 std::optional<u32> swifttype_read_code(u64 a);  // swiftscan.cpp: svc at the type-by-name conformance walk
 void swifttype_step(GuestThread &t);
+void swiftscan_prepare(const std::string &cache_path);
+void swift_arc_prepare(const std::string &cache_path);
+std::optional<u32> swift_arc_read_code(u64 a);
+void swift_arc_step(GuestThread &t, u32 swi);
+void swift_arc_stats();
+void tbi_init();
+void tbi_stats_dump();
+bool tbi_adaptive_enabled();
+void tbi_adaptive_drain(GuestThread &t);
+bool tbi_should_mask_pc(u64 guest_pc);
+void tbi_note_masked_code_fetch(u64 guest_pc);
 u32 device_conf_key_bits();  // host.cpp: hash of <device>/translator.conf's code-shaping settings, 0 without
 const std::string &scratch_dir();  // jitcache.cpp: $X86SIM_SCRATCH, else <real user home>/scratch/x86sim
 const std::string &jitcache_cache_file();  // jitcache.cpp: the main dyld cache file

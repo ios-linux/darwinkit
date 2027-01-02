@@ -82,6 +82,78 @@ fn expand_response_files(args: &[String]) -> Result<Vec<String>> {
     expand_response_files_depth(args, 0)
 }
 
+/// Decodes a Darwin/Windows `libtool` `@response` file (UTF-16LE/BE BOM or UTF-8) into shell-unquoted tokens.
+pub fn decode_response_bytes(bytes: &[u8]) -> Result<Vec<String>> {
+    let text = if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() % 2 == 0 {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() % 2 == 0 {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        let s = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        String::from_utf8(s.to_vec()).context("libtool: response file is not valid UTF-8")?
+    };
+    let mut nested = Vec::new();
+    let mut cur = String::new();
+    let mut has_token = false;
+    let mut in_quote: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if let Some(q) = in_quote {
+            if c == q {
+                in_quote = None;
+            } else if c == '\\' && q == '"' {
+                match chars.peek().copied() {
+                    Some('"') => {
+                        chars.next();
+                        cur.push('"');
+                    }
+                    Some('\\') => {
+                        chars.next();
+                        cur.push('\\');
+                    }
+                    _ => cur.push('\\'),
+                }
+            } else {
+                cur.push(c);
+            }
+        } else if (c == '"' || c == '\'') && !has_token {
+            in_quote = Some(c);
+            has_token = true;
+        } else if c.is_whitespace() {
+            if has_token {
+                nested.push(std::mem::take(&mut cur));
+                has_token = false;
+            }
+        } else {
+            #[cfg(not(windows))]
+            if c == '\\' {
+                if let Some(next) = chars.peek().copied() {
+                    if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') {
+                        chars.next();
+                        cur.push(next);
+                        has_token = true;
+                        continue;
+                    }
+                }
+            }
+            cur.push(c);
+            has_token = true;
+        }
+    }
+    if has_token {
+        nested.push(cur);
+    }
+    Ok(nested)
+}
+
 fn expand_response_files_depth(args: &[String], depth: usize) -> Result<Vec<String>> {
     if depth > 16 {
         bail!("libtool: response file @include nesting exceeded limit (16)");
@@ -91,78 +163,8 @@ fn expand_response_files_depth(args: &[String], depth: usize) -> Result<Vec<Stri
         if let Some(file_path) = a.strip_prefix('@') {
             let bytes = fs::read(file_path)
                 .with_context(|| format!("libtool: reading response file {file_path}"))?;
-            // Support UTF-16LE/BE response files emitted by Windows LLVM/Swift tools (darwinkit#39).
-            let text = if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len() % 2 == 0 {
-                let u16s: Vec<u16> = bytes[2..]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                    .collect();
-                String::from_utf16_lossy(&u16s)
-            } else if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len() % 2 == 0 {
-                let u16s: Vec<u16> = bytes[2..]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
-                    .collect();
-                String::from_utf16_lossy(&u16s)
-            } else {
-                let s = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-                String::from_utf8(s.to_vec())
-                    .with_context(|| format!("libtool: response file {file_path} is not valid UTF-8"))?
-            };
-            // Parse whitespace/newline separated tokens with quote handling.
-            // Only treat `'` or `"` as opening a quote at the start of a token so unquoted
-            // apostrophes in paths like `C:\Users\O'Brien\foo.o` stay literal.
-            let mut nested = Vec::new();
-            let mut cur = String::new();
-            let mut has_token = false;
-            let mut in_quote: Option<char> = None;
-            let mut chars = text.chars().peekable();
-            while let Some(c) = chars.next() {
-                if let Some(q) = in_quote {
-                    if c == q {
-                        in_quote = None;
-                    } else if c == '\\' && q == '"' {
-                        match chars.peek().copied() {
-                            Some('"') => {
-                                chars.next();
-                                cur.push('"');
-                            }
-                            Some('\\') => {
-                                chars.next();
-                                cur.push('\\');
-                            }
-                            _ => cur.push('\\'),
-                        }
-                    } else {
-                        cur.push(c);
-                    }
-                } else if (c == '"' || c == '\'') && !has_token {
-                    in_quote = Some(c);
-                    has_token = true;
-                } else if c.is_whitespace() {
-                    if has_token {
-                        nested.push(std::mem::take(&mut cur));
-                        has_token = false;
-                    }
-                } else {
-                    #[cfg(not(windows))]
-                    if c == '\\' {
-                        if let Some(next) = chars.peek().copied() {
-                            if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') {
-                                chars.next();
-                                cur.push(next);
-                                has_token = true;
-                                continue;
-                            }
-                        }
-                    }
-                    cur.push(c);
-                    has_token = true;
-                }
-            }
-            if has_token {
-                nested.push(cur);
-            }
+            let nested = decode_response_bytes(&bytes)
+                .with_context(|| format!("libtool: decoding response file {file_path}"))?;
             let expanded = expand_response_files_depth(&nested, depth + 1)?;
             out.extend(expanded);
         } else {

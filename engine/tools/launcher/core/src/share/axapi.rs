@@ -20,10 +20,16 @@ pub fn handle(req: &Req, inst: &Instance, what: &str, control: bool) -> (u16, Va
                    "elements": s.elements.iter().map(axinspect::inspected).collect::<Vec<_>>(), "hidden": s.hidden})
         }),
         ("GET", "audit") => {
-            if flag("dynamic_type") && !control {
-                return (403, json!({"error": "the Dynamic Type check changes the device's text size: it needs a control link"}));
+            if (flag("dynamic_type") || flag("dark_mode")) && !control {
+                return (403, json!({"error": "Dynamic Type and Dark Mode checks change the device's appearance/text size: they need a control link"}));
             }
-            let o = axaudit::AuditOpts { dynamic_type: flag("dynamic_type"), all: flag("all"), rules: vec![] };
+            let o = axaudit::AuditOpts {
+                dynamic_type: flag("dynamic_type"),
+                rtl: flag("rtl"),
+                dark_mode: flag("dark_mode"),
+                all: flag("all"),
+                rules: vec![],
+            };
             axaudit::audit(inst, &o).and_then(|r| Ok(serde_json::to_value(r)?))
         }
         ("POST", "action") if control => {

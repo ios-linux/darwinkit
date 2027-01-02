@@ -220,6 +220,9 @@ pub fn bplist_encode(top: &Pl) -> Vec<u8> {
     out
 }
 
+const BPLIST_MAX_OBJECTS: usize = 250_000;
+const BPLIST_MAX_BYTES: usize = 64 << 20;
+
 pub fn bplist_decode(b: &[u8]) -> Result<Pl> {
     if b.len() < 40 || &b[..8] != b"bplist00" {
         bail!("not a binary plist");
@@ -227,10 +230,22 @@ pub fn bplist_decode(b: &[u8]) -> Result<Pl> {
     let t = &b[b.len() - 32..];
     let os = t[6] as usize;
     let rs = t[7] as usize;
-    let n = u64::from_be_bytes(t[8..16].try_into()?) as usize;
-    let top = u64::from_be_bytes(t[16..24].try_into()?) as usize;
-    let table = u64::from_be_bytes(t[24..32].try_into()?) as usize;
-    if !(1..=8).contains(&os) || !(1..=8).contains(&rs) || n > b.len() || table.checked_add(n * os).is_none_or(|e| e > b.len()) {
+    let n_u64 = u64::from_be_bytes(t[8..16].try_into()?);
+    let top_u64 = u64::from_be_bytes(t[16..24].try_into()?);
+    let table_u64 = u64::from_be_bytes(t[24..32].try_into()?);
+    let n = usize::try_from(n_u64).map_err(|_| anyhow!("bad plist trailer"))?;
+    let top = usize::try_from(top_u64).map_err(|_| anyhow!("bad plist trailer"))?;
+    let table = usize::try_from(table_u64).map_err(|_| anyhow!("bad plist trailer"))?;
+    let table_bytes = n.checked_mul(os).ok_or_else(|| anyhow!("bad plist trailer"))?;
+    let table_end = table.checked_add(table_bytes).ok_or_else(|| anyhow!("bad plist trailer"))?;
+    if !(1..=8).contains(&os)
+        || !(1..=8).contains(&rs)
+        || n == 0
+        || n > b.len()
+        || top >= n
+        || table < 8
+        || table_end > b.len() - 32
+    {
         bail!("bad plist trailer");
     }
     let be = |s: &[u8]| s.iter().fold(0u64, |a, x| a << 8 | *x as u64);
@@ -238,24 +253,67 @@ pub fn bplist_decode(b: &[u8]) -> Result<Pl> {
         if i >= n {
             bail!("plist object {i} out of range");
         }
-        Ok(be(&b[table + i * os..table + (i + 1) * os]) as usize)
+        let start = table.checked_add(i.checked_mul(os).ok_or_else(|| anyhow!("plist offset overflow"))?).ok_or_else(|| anyhow!("plist offset overflow"))?;
+        let end = start.checked_add(os).ok_or_else(|| anyhow!("plist offset overflow"))?;
+        let slice = b.get(start..end).ok_or_else(|| anyhow!("plist offset table out of range"))?;
+        let pos = usize::try_from(be(slice)).map_err(|_| anyhow!("plist offset overflow"))?;
+        if pos < 8 || pos >= table {
+            bail!("plist object offset {pos} out of bounds");
+        }
+        Ok(pos)
     };
-    fn obj(b: &[u8], i: usize, depth: usize, off: &dyn Fn(usize) -> Result<usize>, rs: usize, be: &dyn Fn(&[u8]) -> u64) -> Result<Pl> {
+    struct Budget {
+        objects: usize,
+        bytes: usize,
+    }
+    impl Budget {
+        fn take_obj(&mut self) -> Result<()> {
+            if self.objects == 0 {
+                bail!("plist object budget exceeded (DAG bomb)");
+            }
+            self.objects -= 1;
+            Ok(())
+        }
+        fn take_bytes(&mut self, n: usize) -> Result<()> {
+            if n > self.bytes {
+                bail!("plist decoded byte budget exceeded");
+            }
+            self.bytes -= n;
+            Ok(())
+        }
+    }
+    fn obj(b: &[u8], i: usize, depth: usize, off: &dyn Fn(usize) -> Result<usize>, rs: usize, be: &dyn Fn(&[u8]) -> u64, budget: &mut Budget) -> Result<Pl> {
         if depth > 64 {
             bail!("plist too deep");
         }
+        budget.take_obj()?;
         let o = off(i)?;
-        let get = |a: usize, l: usize| b.get(a..a + l).ok_or_else(|| anyhow!("plist object past the end"));
+        let get = |a: usize, l: usize| -> Result<&[u8]> {
+            let end = a.checked_add(l).ok_or_else(|| anyhow!("plist range overflow"))?;
+            b.get(a..end).ok_or_else(|| anyhow!("plist object past the end"))
+        };
         let m = *b.get(o).ok_or_else(|| anyhow!("plist offset past the end"))?;
         let (kind, low) = (m >> 4, (m & 0xf) as usize);
-        // a length: in the marker, or an int object after it
+        // a length: in the marker, or an int object (marker 0x10..=0x13) after it
         let len = |o: usize| -> Result<(usize, usize)> {
             if low != 0xf {
-                return Ok((low, o + 1));
+                return Ok((low, o.checked_add(1).ok_or_else(|| anyhow!("plist length overflow"))?));
             }
-            let im = *b.get(o + 1).ok_or_else(|| anyhow!("plist length past the end"))?;
-            let w = 1usize << (im & 0xf);
-            Ok((be(get(o + 2, w)?) as usize, o + 2 + w))
+            let im_pos = o.checked_add(1).ok_or_else(|| anyhow!("plist length overflow"))?;
+            let im = *b.get(im_pos).ok_or_else(|| anyhow!("plist length past the end"))?;
+            if (im >> 4) != 1 {
+                bail!("plist extended length is not an integer marker (0x{im:02x})");
+            }
+            let pow = (im & 0xf) as usize;
+            if pow > 3 {
+                bail!("plist extended length width 2^{pow} out of bounds");
+            }
+            let w = 1usize << pow;
+            let data_start = o.checked_add(2).ok_or_else(|| anyhow!("plist length overflow"))?;
+            let l_u64 = be(get(data_start, w)?);
+            let l = usize::try_from(l_u64).map_err(|_| anyhow!("plist length overflow"))?;
+            let after = data_start.checked_add(w).ok_or_else(|| anyhow!("plist length overflow"))?;
+            Ok((l, after))
         };
         Ok(match kind {
             0 => match m {
@@ -264,43 +322,79 @@ pub fn bplist_decode(b: &[u8]) -> Result<Pl> {
                 _ => Pl::Null,
             },
             1 => {
+                if low > 4 {
+                    bail!("plist int width 2^{low} out of bounds");
+                }
                 let w = 1usize << low;
-                let v = get(o + 1, w)?;
-                Pl::Int(if w == 8 { i64::from_be_bytes(v.try_into()?) } else { be(v) as i64 })
+                let v = get(o.checked_add(1).ok_or_else(|| anyhow!("plist int overflow"))?, w)?;
+                Pl::Int(match w {
+                    8 => i64::from_be_bytes(v.try_into()?),
+                    16 => {
+                        let hi = i64::from_be_bytes(v[..8].try_into()?);
+                        let lo = i64::from_be_bytes(v[8..16].try_into()?);
+                        if hi == 0 || (hi == -1 && lo < 0) {
+                            lo
+                        } else {
+                            bail!("plist 128-bit integer out of i64 range");
+                        }
+                    }
+                    _ => be(v) as i64,
+                })
             }
             2 => match low {
-                2 => Pl::Real(f32::from_be_bytes(get(o + 1, 4)?.try_into()?) as f64),
-                _ => Pl::Real(f64::from_be_bytes(get(o + 1, 8)?.try_into()?)),
+                2 => Pl::Real(f32::from_be_bytes(get(o.checked_add(1).ok_or_else(|| anyhow!("plist real overflow"))?, 4)?.try_into()?) as f64),
+                3 => Pl::Real(f64::from_be_bytes(get(o.checked_add(1).ok_or_else(|| anyhow!("plist real overflow"))?, 8)?.try_into()?)),
+                _ => bail!("plist real width 2^{low} unsupported"),
             },
-            3 => Pl::Real(f64::from_be_bytes(get(o + 1, 8)?.try_into()?)),
+            3 => Pl::Real(f64::from_be_bytes(get(o.checked_add(1).ok_or_else(|| anyhow!("plist date overflow"))?, 8)?.try_into()?)),
             4 => {
                 let (l, s) = len(o)?;
-                Pl::Data(get(s, l)?.to_vec())
+                let data = get(s, l)?;
+                budget.take_bytes(l)?;
+                Pl::Data(data.to_vec())
             }
             5 => {
                 let (l, s) = len(o)?;
-                Pl::Str(String::from_utf8_lossy(get(s, l)?).into_owned())
+                let bytes = get(s, l)?;
+                budget.take_bytes(l)?;
+                Pl::Str(String::from_utf8_lossy(bytes).into_owned())
             }
             6 => {
                 let (l, s) = len(o)?;
-                let u: Vec<u16> = get(s, l * 2)?.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                let nbytes = l.checked_mul(2).ok_or_else(|| anyhow!("plist utf16 length overflow"))?;
+                let bytes = get(s, nbytes)?;
+                budget.take_bytes(nbytes)?;
+                let u: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
                 Pl::Str(String::from_utf16_lossy(&u))
             }
-            8 => Pl::Int(be(get(o + 1, low + 1)?) as i64),
+            8 => {
+                if low >= 8 {
+                    bail!("plist uid width {} out of bounds", low + 1);
+                }
+                Pl::Int(be(get(o.checked_add(1).ok_or_else(|| anyhow!("plist uid overflow"))?, low + 1)?) as i64)
+            }
             0xa | 0xc => {
                 let (l, s) = len(o)?;
+                let ref_bytes = l.checked_mul(rs).ok_or_else(|| anyhow!("plist array ref overflow"))?;
+                let refs = get(s, ref_bytes)?;
                 let mut v = Vec::with_capacity(l.min(4096));
                 for k in 0..l {
-                    v.push(obj(b, be(get(s + k * rs, rs)?) as usize, depth + 1, off, rs, be)?);
+                    let idx = usize::try_from(be(&refs[k * rs..(k + 1) * rs])).map_err(|_| anyhow!("plist ref overflow"))?;
+                    v.push(obj(b, idx, depth + 1, off, rs, be, budget)?);
                 }
                 Pl::Array(v)
             }
             0xd => {
                 let (l, s) = len(o)?;
+                let pairs = l.checked_mul(2).ok_or_else(|| anyhow!("plist dict count overflow"))?;
+                let ref_bytes = pairs.checked_mul(rs).ok_or_else(|| anyhow!("plist dict ref overflow"))?;
+                let refs = get(s, ref_bytes)?;
                 let mut v = Vec::with_capacity(l.min(4096));
                 for k in 0..l {
-                    let key = obj(b, be(get(s + k * rs, rs)?) as usize, depth + 1, off, rs, be)?;
-                    let val = obj(b, be(get(s + (l + k) * rs, rs)?) as usize, depth + 1, off, rs, be)?;
+                    let ki = usize::try_from(be(&refs[k * rs..(k + 1) * rs])).map_err(|_| anyhow!("plist key ref overflow"))?;
+                    let vi = usize::try_from(be(&refs[(l + k) * rs..(l + k + 1) * rs])).map_err(|_| anyhow!("plist val ref overflow"))?;
+                    let key = obj(b, ki, depth + 1, off, rs, be, budget)?;
+                    let val = obj(b, vi, depth + 1, off, rs, be, budget)?;
                     v.push((key.text().unwrap_or_default(), val));
                 }
                 Pl::Dict(v)
@@ -308,7 +402,8 @@ pub fn bplist_decode(b: &[u8]) -> Result<Pl> {
             _ => Pl::Null,
         })
     }
-    obj(b, top, 0, &off, rs, &be)
+    let mut budget = Budget { objects: BPLIST_MAX_OBJECTS, bytes: BPLIST_MAX_BYTES };
+    obj(b, top, 0, &off, rs, &be, &mut budget)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -360,6 +455,7 @@ impl Conn {
                 std::thread::sleep(Duration::from_millis(400));
             }
             let s = Self::connect(inst)?;
+            let _ = s.set_write_timeout(Some(Duration::from_secs(5)));
             let mut c = Conn { s, id: uuid(), buf: vec![] };
             let ok = c.send("_rpc_reportIdentifier:", vec![]).and_then(|_| c.recv(Duration::from_secs(5)));
             match ok {
@@ -427,6 +523,7 @@ impl Conn {
             match self.s.read(&mut b) {
                 Ok(0) => bail!("webinspectord closed the connection"),
                 Ok(k) => self.buf.extend(&b[..k]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => return Ok(None),
                 Err(e) => return Err(e).context("reading from webinspectord"),
             }
@@ -533,8 +630,13 @@ pub fn targets_on(c: &mut Conn, wait: Duration) -> Result<Vec<WebApp>> {
             }
             "_rpc_applicationConnected:" | "_rpc_applicationUpdated:" => {
                 let id = a.get("WIRApplicationIdentifierKey").and_then(Pl::text).unwrap_or_default();
-                if !apps.iter().any(|x| x.id == id) {
-                    apps.push(app_of(&id, &a));
+                let updated = app_of(&id, &a);
+                if let Some(existing) = apps.iter_mut().find(|x| x.id == id) {
+                    let pages = std::mem::take(&mut existing.pages);
+                    *existing = updated;
+                    existing.pages = pages;
+                } else {
+                    apps.push(updated);
                 }
                 if !asked.contains(&id) {
                     asked.push(id.clone());
@@ -695,10 +797,20 @@ impl Session {
                     let d = d.clone();
                     let d = match a.get("WIRMessageDataTypeKey").and_then(Pl::str) {
                         Some("WIRMessageDataTypeChunk") => {
+                            const MAX_CHUNKS: usize = 64 << 20;
+                            if self.chunks.len().saturating_add(d.len()) > MAX_CHUNKS {
+                                self.chunks.clear();
+                                bail!("webinspectord chunked message exceeded {MAX_CHUNKS} bytes");
+                            }
                             self.chunks.extend(d);
                             continue;
                         }
                         Some("WIRMessageDataTypeFinalChunk") => {
+                            const MAX_CHUNKS: usize = 64 << 20;
+                            if self.chunks.len().saturating_add(d.len()) > MAX_CHUNKS {
+                                self.chunks.clear();
+                                bail!("webinspectord chunked message exceeded {MAX_CHUNKS} bytes");
+                            }
                             self.chunks.extend(d);
                             std::mem::take(&mut self.chunks)
                         }
@@ -795,6 +907,9 @@ impl Page {
             Some("Target.targetDestroyed") => {
                 let id = v["params"]["targetId"].as_str().unwrap_or("");
                 self.targets.retain(|(t, _)| t != id);
+                if self.target.as_deref() == Some(id) {
+                    self.target = None;
+                }
                 None
             }
             Some("Target.didCommitProvisionalTarget") => {
@@ -816,6 +931,8 @@ impl Page {
                 None
             }
             None if self.direct => Some(v),
+            // Surface outer Target.sendMessageToTarget errors immediately instead of waiting for timeout.
+            None if v.get("error").is_some() => Some(v),
             None => None,
         }
     }
@@ -829,12 +946,13 @@ impl Page {
     pub fn call_to(&mut self, target: Option<&str>, method: &str, params: Value, timeout: Duration) -> Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
+        let outer_id = id + 1_000_000;
         let inner = json!({"id": id, "method": method, "params": params});
         if self.direct {
             self.s.send(&inner.to_string())?;
         } else {
             let t = target.map(String::from).or_else(|| self.target.clone()).ok_or_else(|| anyhow!("the page has no target"))?;
-            let outer = json!({"id": id + 1_000_000, "method": "Target.sendMessageToTarget", "params": {"targetId": t, "message": inner.to_string()}});
+            let outer = json!({"id": outer_id, "method": "Target.sendMessageToTarget", "params": {"targetId": t, "message": inner.to_string()}});
             self.s.send(&outer.to_string())?;
         }
         let end = Instant::now() + timeout;
@@ -845,11 +963,14 @@ impl Page {
             }
             let Some(m) = self.s.recv(left)? else { continue };
             if let Some(r) = self.take(&m) {
-                if r["id"].as_i64() == Some(id) {
+                let rid = r["id"].as_i64();
+                if rid == Some(id) || (!self.direct && rid == Some(outer_id)) {
                     if let Some(e) = r.get("error") {
                         bail!("{method}: {}", e["message"].as_str().unwrap_or(&e.to_string()));
                     }
-                    return Ok(r["result"].clone());
+                    if rid == Some(id) {
+                        return Ok(r["result"].clone());
+                    }
                 }
             }
         }
@@ -1150,5 +1271,59 @@ mod tests {
         assert_eq!(pick(&apps, Some("PID:9/2")).unwrap().page, 2);
         assert!(pick(&apps, Some("nothing")).is_err());
         assert!(pick(&[], None).is_err());
+    }
+
+    #[test]
+    fn bplist_decode_rejects_integer_overflow_and_bad_markers() {
+        // 1. Trailer table offset + n*os overflow.
+        let mut bad = b"bplist00\x00".to_vec();
+        bad.extend([0u8; 6]);
+        bad.push(8); // os
+        bad.push(1); // rs
+        bad.extend(u64::MAX.to_be_bytes()); // n
+        bad.extend(0u64.to_be_bytes()); // top
+        bad.extend(8u64.to_be_bytes()); // table
+        assert!(bplist_decode(&bad).is_err());
+
+        // 2. Extended length with bogus non-int marker or huge shift (low = 0xf -> 1<<15).
+        let mut bad_len = b"bplist00".to_vec();
+        bad_len.push(0x4f); // Data with extended length
+        bad_len.push(0x1f); // Int with 2^15 width (must fail cleanly, never shift/OOB panic)
+        bad_len.extend([0u8; 8]);
+        let table = bad_len.len();
+        bad_len.push(8); // offset of obj 0
+        bad_len.extend([0u8; 6]);
+        bad_len.push(1); // os
+        bad_len.push(1); // rs
+        bad_len.extend(1u64.to_be_bytes()); // n
+        bad_len.extend(0u64.to_be_bytes()); // top
+        bad_len.extend((table as u64).to_be_bytes());
+        assert!(bplist_decode(&bad_len).is_err());
+    }
+
+    #[test]
+    fn bplist_decode_rejects_exponential_dag_oom_bomb() {
+        // Build a tiny 25-level binary DAG: obj[k] = [obj[k+1], obj[k+1]] (2^24 = 16.7M expanded nodes in <120 bytes!).
+        let levels: usize = 25;
+        let mut out = b"bplist00".to_vec();
+        let mut offsets = Vec::with_capacity(levels + 1);
+        for k in 0..levels {
+            offsets.push(out.len() as u8);
+            out.push(0xa2); // array of 2 elements
+            out.push((k + 1) as u8);
+            out.push((k + 1) as u8);
+        }
+        offsets.push(out.len() as u8);
+        out.push(0x09); // leaf: true
+        let table = out.len();
+        out.extend(&offsets);
+        out.extend([0u8; 6]);
+        out.push(1); // os
+        out.push(1); // rs
+        out.extend((offsets.len() as u64).to_be_bytes());
+        out.extend(0u64.to_be_bytes()); // top = 0
+        out.extend((table as u64).to_be_bytes());
+        let err = bplist_decode(&out).unwrap_err();
+        assert!(err.to_string().contains("budget"), "expected DAG budget error, got {err:#}");
     }
 }

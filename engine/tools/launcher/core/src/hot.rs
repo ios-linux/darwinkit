@@ -61,6 +61,56 @@ pub fn read_descs(p: &Path) -> Option<Vec<u64>> {
     read_descs_filtered(p, false)
 }
 
+/// Reads descriptors from a `.live` file using v2 filtering (`flags & 1 != 0`, darwinkit#33).
+pub fn read_live_descs(p: &Path) -> Option<Vec<u64>> {
+    read_descs_filtered(p, true)
+}
+
+/// Reads `(is_v2_live, Vec<(desc, flags)>)` from a `.bin`, `.aotc`, or `.live` file so `appcache`
+/// can fold v2 `.live` files into archives without losing per-entry `flags` (darwinkit#33).
+pub fn read_descs_with_flags(p: &Path) -> Option<(bool, Vec<(u64, u32)>)> {
+    let mut f = std::fs::File::open(p).ok()?;
+    let file_len = f.metadata().ok()?.len();
+    let mut h = [0u8; 168];
+    f.read_exact(&mut h[..160]).ok()?;
+    let n = u64::from_le_bytes(h[40..48].try_into().unwrap()) as usize;
+    if n > 1 << 26 {
+        return None;
+    }
+    let start = match &h[..8] {
+        b"A64JC06\0" => {
+            if file_len == 160 + (n as u64) * 24 {
+                160
+            } else {
+                168
+            }
+        }
+        b"A64JC05\0" => 152,
+        b"A64CK01\0" => 176,
+        _ => return None,
+    };
+    let is_v2 = &h[..8] == b"A64JC06\0"
+        && start == 160
+        && u64::from_le_bytes(h[48..56].try_into().unwrap()) == 2;
+    f.seek(SeekFrom::Start(start)).ok()?;
+    const CHUNK_ENTRIES: usize = 10_922;
+    let mut raw = vec![0u8; CHUNK_ENTRIES.min(n) * 24];
+    let mut out = Vec::with_capacity(n);
+    let mut rem = n;
+    while rem > 0 {
+        let take = rem.min(CHUNK_ENTRIES);
+        let buf = &mut raw[..take * 24];
+        f.read_exact(buf).ok()?;
+        for rec in buf.chunks_exact(24) {
+            let desc = u64::from_le_bytes(rec[0..8].try_into().unwrap());
+            let flags = if is_v2 { u32::from_le_bytes(rec[8..12].try_into().unwrap()) } else { 1 };
+            out.push((desc, flags));
+        }
+        rem -= take;
+    }
+    Some((is_v2, out))
+}
+
 /// Reads descriptors from a `.bin`, `.aotc`, or `.live` file; when `live_only` is true, v2 `.live`
 /// files (`A64JC06`, `h[48] == 2`) keep only entries translated live (`flags & 1 != 0`), ignoring
 /// already-cached AOT image hits (`flags == 0`, darwinkit#33).

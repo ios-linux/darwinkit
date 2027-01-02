@@ -469,14 +469,17 @@ pub fn check_contained(root: &Path) -> Result<()> {
 
 /// Size and file count of a tree (symlinks not followed)
 fn tree_size(root: &Path) -> (u64, u64) {
-    let (mut bytes, mut files) = (0, 0);
+    let (mut bytes, mut files) = (0u64, 0u64);
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-            files += 1;
+            files = files.saturating_add(1);
             match e.file_type() {
                 Ok(t) if t.is_dir() => stack.push(e.path()),
-                _ => bytes += e.metadata().map(|m| m.len()).unwrap_or(0),
+                _ => {
+                    let len = e.path().symlink_metadata().map(|m| m.len()).unwrap_or(0);
+                    bytes = bytes.saturating_add(len);
+                }
             }
         }
     }
@@ -631,7 +634,7 @@ fn archive_format(p: &Path) -> Result<Archive> {
 fn unpack_tar(tarball: &Path, un: &Path, max_bytes: u64, max_files: u64) -> Result<()> {
     let out = Command::new("tar").args(["--numeric-owner", "-tvf"]).arg(tarball).env("LC_ALL", "C").output().context("running tar")?;
     anyhow::ensure!(out.status.success(), "tar -t: {}", String::from_utf8_lossy(&out.stderr).trim());
-    let names = Command::new("tar").args(["-tf"]).arg(tarball).output().context("running tar")?;
+    let names = Command::new("tar").args(["-tf"]).arg(tarball).env("LC_ALL", "C").output().context("running tar")?;
     anyhow::ensure!(names.status.success(), "tar -tf: {}", String::from_utf8_lossy(&names.stderr).trim());
     let long_text = String::from_utf8_lossy(&out.stdout);
     let name_text = String::from_utf8_lossy(&names.stdout);
@@ -698,15 +701,15 @@ fn unpack_tar(tarball: &Path, un: &Path, max_bytes: u64, max_files: u64) -> Resu
             cur = anc.parent();
         }
     }
-    let child = Command::new("tar")
+    let mut tar_cmd = Command::new("tar");
+    tar_cmd
         .args(["-xf"])
         .arg(tarball)
         .args(["--no-same-owner", "--no-overwrite-dir", "-C"])
         .arg(un)
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .context("running tar")?;
+        .stderr(std::process::Stdio::piped());
+    let child = crate::proc_guard::spawn_guarded(&mut tar_cmd).context("running tar")?;
     watch(child, "tar", un, (max_bytes, max_files), Duration::from_millis(250), Duration::ZERO)?;
     let (b, f) = tree_size(un);
     anyhow::ensure!(b <= max_bytes && f <= max_files, "the archive unpacks to more than {max_bytes} bytes or {max_files} files");

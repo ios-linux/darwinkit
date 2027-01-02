@@ -38,6 +38,39 @@ pub fn pooled(list: &[Value]) -> std::collections::HashSet<String> {
     list.iter().flat_map(|s| s["members"].as_array().cloned().unwrap_or_default()).flat_map(|m| [m["id"].as_str().map(String::from), m["watch"]["id"].as_str().map(String::from)]).flatten().collect()
 }
 
+/// Filter and sort pool entries before rendering so a non-matching pool is omitted without aborting the entire component.
+fn visible_pool_entries(
+    list: &[Value],
+    visible: &std::collections::HashSet<String>,
+    filtering: bool,
+    order: &[String],
+) -> Vec<(Value, Vec<Value>, Vec<Value>)> {
+    let pass = |m: &Value| {
+        !filtering
+            || [m["id"].as_str(), m["watch"]["id"].as_str()]
+                .into_iter()
+                .flatten()
+                .any(|id| visible.contains(id))
+    };
+    let rank = |m: &Value| {
+        m["id"]
+            .as_str()
+            .and_then(|id| order.iter().position(|o| o == id))
+            .unwrap_or(usize::MAX)
+    };
+    let mut entries = Vec::with_capacity(list.len());
+    for s in list {
+        let members = s["members"].as_array().cloned().unwrap_or_default();
+        let mut shown: Vec<Value> = members.iter().filter(|m| pass(m)).cloned().collect();
+        shown.sort_by_key(|m| rank(m));
+        if filtering && shown.is_empty() {
+            continue;
+        }
+        entries.push((s.clone(), members, shown));
+    }
+    entries
+}
+
 /// The pool groups. `visible`: the devices that pass the page's search and type filter (a member passes when it or
 /// its watch does); `filtering`: a pool none of whose members passes is left out; `order`: the page's sort, by id;
 /// `acted`: a pool action finished (read the pools again)
@@ -52,15 +85,11 @@ pub fn PoolGroups(list: Vec<Value>, visible: std::collections::HashSet<String>, 
             hub().reload();
         });
     };
-    let pass = |m: &Value| !filtering || [m["id"].as_str(), m["watch"]["id"].as_str()].into_iter().flatten().any(|id| visible.contains(id));
-    let rank = |m: &Value| m["id"].as_str().and_then(|id| order.iter().position(|o| o == id)).unwrap_or(usize::MAX);
+    let entries = visible_pool_entries(&list, &visible, filtering, &order);
     rsx! {
-        for s in list {
+        for (s, members, shown) in entries {
             {
                 let name = s["pool"].as_str().unwrap_or("").to_string();
-                let members = s["members"].as_array().cloned().unwrap_or_default();
-                let mut shown: Vec<Value> = members.iter().filter(|m| pass(m)).cloned().collect();
-                shown.sort_by_key(|m| rank(m));
                 let n = members.len();
                 let on = members.iter().filter(|m| !m["phase"].as_str().unwrap_or("").eq_ignore_ascii_case("off")).count();
                 let leased = members.iter().filter(|m| m["state"] == "leased").count();
@@ -69,9 +98,6 @@ pub fn PoolGroups(list: Vec<Value>, visible: std::collections::HashSet<String>, 
                 let watch = !s["watch_model"].as_str().unwrap_or("").is_empty();
                 let info = [s["model"].as_str().unwrap_or("").to_string(), if n > 0 { format!("{} free", s["free"].as_u64().unwrap_or(0)) } else { String::new() }, if n > 0 { format!("{} each", fmt::mem(s["cost_mb"].as_f64().unwrap_or(0.0))) } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
                 let (a, b, c, d) = (name.clone(), name.clone(), name.clone(), name.clone());
-                if filtering && shown.is_empty() {
-                    return rsx! {};
-                }
                 rsx! {
                     Group { key: "{name}", title: name.clone(), count: n,
                         actions: rsx! {
@@ -167,5 +193,40 @@ pub fn Group(#[props(into)] title: String, #[props(default)] count: usize, actio
             }
             ul { class: "card divide-y", role: "list", {children} }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn filter_omits_non_matching_pool_without_wiping_later_pools() {
+        let pools = vec![
+            json!({"pool": "pool-a", "members": [{"id": "d1", "phone": "iPhone-1"}]}),
+            json!({"pool": "pool-b", "members": [{"id": "d2", "phone": "iPhone-2"}, {"id": "d3", "phone": "iPhone-3"}]}),
+            json!({"pool": "pool-c", "members": [{"id": "d4", "watch": {"id": "w4"}}]}),
+        ];
+        let visible: HashSet<String> = ["d3", "w4"].into_iter().map(String::from).collect();
+        let order = vec!["d4".into(), "d3".into(), "d2".into(), "d1".into()];
+        let out = visible_pool_entries(&pools, &visible, true, &order);
+        let names: Vec<&str> = out.iter().map(|(s, _, _)| s["pool"].as_str().unwrap()).collect();
+        assert_eq!(names, vec!["pool-b", "pool-c"]);
+        assert_eq!(out[0].2.len(), 1);
+        assert_eq!(out[0].2[0]["id"], "d3");
+        assert_eq!(out[1].2.len(), 1);
+        assert_eq!(out[1].2[0]["id"], "d4");
+    }
+
+    #[test]
+    fn unfiltered_preserves_empty_pools() {
+        let pools = vec![
+            json!({"pool": "empty", "members": []}),
+            json!({"pool": "full", "members": [{"id": "d1"}]}),
+        ];
+        let out = visible_pool_entries(&pools, &HashSet::new(), false, &[]);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0["pool"], "empty");
     }
 }

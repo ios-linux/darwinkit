@@ -344,6 +344,16 @@ static void flush_conns(void) {
 	}
 }
 
+static bool har_or_chaos_present(const char* dir) {
+	struct stat st;
+	char p[1024];
+	snprintf(p, sizeof p, "%s/har.json", dir);
+	if (stat(p, &st) == 0 && st.st_size > 0) return true;
+	snprintf(p, sizeof p, "%s/chaos.json", dir);
+	if (stat(p, &st) == 0 && st.st_size > 0) return true;
+	return false;
+}
+
 __attribute__((constructor)) static void shim_net_init(void) {
 	const char* dir = getenv("X86SIM_NET_DIR");
 	if (!dir || !*dir) return;
@@ -355,15 +365,18 @@ __attribute__((constructor)) static void shim_net_init(void) {
 	char bundle[256];
 	if (!id || !CFStringGetCString(id, bundle, sizeof bundle, kCFStringEncodingUTF8) || strchr(bundle, '/')) return;
 	snprintf(g_capfile, sizeof g_capfile, "%s/capture/%s", dir, bundle);
-	if (!capture_still_on()) return;
+	bool cap_on = capture_still_on();
+	if (!cap_on && !har_or_chaos_present(dir)) return;
 	char logdir[1024], logpath[1024], mocks[1024];
 	snprintf(logdir, sizeof logdir, "%s/log", dir);
 	mkdir(logdir, 0755);
 	snprintf(logpath, sizeof logpath, "%s/%s-%d.jsonl", logdir, bundle, getpid());
 	snprintf(g_connlog, sizeof g_connlog, "%s/%s-%d.conn.jsonl", logdir, bundle, getpid());
 	snprintf(mocks, sizeof mocks, "%s/mocks.json", dir);
-	g_on = true;
-	atexit(flush_conns);
+	if (cap_on) {
+		g_on = true;
+		atexit(flush_conns);
+	}
 	const char* lib = getenv("X86SIM_NET_DYLIB");
 	if (!lib || !*lib) return;
 	void* h = dlopen(lib, RTLD_NOW | RTLD_LOCAL);

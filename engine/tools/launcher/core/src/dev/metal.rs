@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub const PINNED_BUILD: &str = "27B47";
+/// Exit code emitted by `darwinkit-metalc` when a shader requires Tier-2 Apple `metal` fallback.
+pub const METALC_TIER2_FALLBACK_EXIT: i32 = 42;
 const ASSET_TYPE: &str = "com.apple.MobileAsset.MetalToolchain";
 const XCODE_SIM_AUDIENCE: &str = "02d8e57e-dd1c-4090-aa50-b4ed2aef0062";
 const KEEP: &[&str] = &["bin/metal", "bin/air-lld", "bin/metallib", "lib/clang", "lib/metalfe", "ToolchainInfo.plist"];
@@ -415,14 +417,150 @@ impl PrefixLock {
     }
 }
 
+/// Execution mode for `darwinkit-metalc` Tier-1 shader compilation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetalcMode {
+    /// Try `darwinkit-metalc` Tier-1 first; fall back automatically to Darling Apple `metal` on exit 42.
+    Auto,
+    /// Require `darwinkit-metalc` Tier-1 (never spawn Darling).
+    Tier1Only,
+    /// Bypass `darwinkit-metalc` and invoke Darling Apple `metal` directly.
+    DarlingOnly,
+}
+
+/// Resolves the `darwinkit-metalc` mode from `DARWINKIT_METALC` / `DARWINKIT_METALC_MODE`.
+pub fn metalc_mode_from(raw_toggle: Option<&str>, raw_mode: Option<&str>) -> MetalcMode {
+    if let Some(m) = raw_mode.map(|s| s.trim().to_ascii_lowercase()) {
+        match m.as_str() {
+            "darling" | "off" | "disabled" | "0" => return MetalcMode::DarlingOnly,
+            "tier1" | "strict" | "only" => return MetalcMode::Tier1Only,
+            "auto" | "1" | "on" => return MetalcMode::Auto,
+            _ => {}
+        }
+    }
+    if let Some(t) = raw_toggle.map(|s| s.trim().to_ascii_lowercase()) {
+        if matches!(t.as_str(), "0" | "false" | "no" | "off") {
+            return MetalcMode::DarlingOnly;
+        }
+    }
+    MetalcMode::Auto
+}
+
+pub fn metalc_mode() -> MetalcMode {
+    metalc_mode_from(
+        var("DARWINKIT_METALC").as_deref(),
+        var("DARWINKIT_METALC_MODE").as_deref(),
+    )
+}
+
+/// Locates the native `darwinkit-metalc` binary (zero-Darling Tier-1 compiler).
+pub fn metalc_bin() -> Option<PathBuf> {
+    if let Some(p) = var("DARWINKIT_METALC") {
+        let lower = p.to_ascii_lowercase();
+        if !matches!(lower.as_str(), "0" | "1" | "true" | "false" | "yes" | "no" | "off" | "on") {
+            let pb = PathBuf::from(&p);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+    }
+    let mut cands = Vec::new();
+    if let Ok(exe) = crate::canonical_current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("darwinkit-metalc"));
+        }
+    }
+    cands.push(super::dev_home().join("bin/darwinkit-metalc"));
+    cands.push(repo_root().join("tools/metalc/target/release/darwinkit-metalc"));
+    cands.push(repo_root().join("tools/metalc/target/debug/darwinkit-metalc"));
+    for c in cands {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    super::which("darwinkit-metalc")
+}
+
+/// Outcome of attempting native Tier-1 `darwinkit-metalc` execution before Tier-2 Darling fallback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetalcDispatch {
+    Completed(i32),
+    FallbackToTier2(String),
+}
+
+/// Attempts Tier-1 native compilation via `darwinkit-metalc`, returning `FallbackToTier2` on
+/// missing binary, `DarlingOnly` mode, or exit code 42 (`METALC_TIER2_FALLBACK_EXIT`).
+pub fn try_metalc_with(
+    metalc: Option<&Path>,
+    mode: MetalcMode,
+    tool: &str,
+    args: &[String],
+) -> Result<MetalcDispatch> {
+    if mode == MetalcMode::DarlingOnly {
+        return Ok(MetalcDispatch::FallbackToTier2("DARWINKIT_METALC disabled".into()));
+    }
+    let Some(bin) = metalc else {
+        if mode == MetalcMode::Tier1Only {
+            bail!("DARWINKIT_METALC_MODE=tier1 requested, but darwinkit-metalc binary was not found");
+        }
+        return Ok(MetalcDispatch::FallbackToTier2("darwinkit-metalc binary not found".into()));
+    };
+    let status = Command::new(bin)
+        .arg(tool)
+        .args(args)
+        .status()
+        .with_context(|| format!("running darwinkit-metalc ({})", bin.display()))?;
+    let code = status.code().unwrap_or(1);
+    if code == METALC_TIER2_FALLBACK_EXIT {
+        if mode == MetalcMode::Tier1Only {
+            bail!("shader requires Tier-2 Metal features under DARWINKIT_METALC_MODE=tier1");
+        }
+        eprintln!("metal: Tier-1 darwinkit-metalc requested Tier-2 fallback; delegating to Darling Apple {tool}");
+        return Ok(MetalcDispatch::FallbackToTier2("Tier-2 shader feature".into()));
+    }
+    Ok(MetalcDispatch::Completed(code))
+}
+
+/// Optional warm pooled `metal-worker` daemon (`X86SIM_METAL_WORKER_SOCK`) dispatch for Tier-2 fallback.
+fn try_pooled_metal_worker(tool: &str, args: &[String], cwd: &Path) -> Option<i32> {
+    let sock_path = var("X86SIM_METAL_WORKER_SOCK")?;
+    let mut stream = std::os::unix::net::UnixStream::connect(&sock_path).ok()?;
+    let req = serde_json::json!({
+        "tool": tool,
+        "cwd": cwd.to_string_lossy(),
+        "args": args,
+    });
+    use std::io::{BufRead, BufReader, Write};
+    writeln!(stream, "{req}").ok()?;
+    stream.flush().ok()?;
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).ok()?;
+    let resp: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
+    if let Some(err) = resp["stderr"].as_str().filter(|s| !s.is_empty()) {
+        eprint!("{err}");
+    }
+    resp["exit_code"].as_i64().map(|c| c as i32)
+}
+
 fn run_tool(tool: &str, argv: Vec<OsString>) -> Result<i32> {
-    let tc = toolchain_dir().context("no Metal toolchain installed: run `x86sim dev setup metal` (zero Apple ID)")?;
-    let darling = darling_bin()?;
     let args = strings(argv);
+    let mode = metalc_mode();
+    let metalc = metalc_bin();
+    match try_metalc_with(metalc.as_deref(), mode, tool, &args)? {
+        MetalcDispatch::Completed(code) => return Ok(code),
+        MetalcDispatch::FallbackToTier2(_) => {}
+    }
+
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    if let Some(rc) = try_pooled_metal_worker(tool, &args, &cwd) {
+        return Ok(rc);
+    }
+
+    let tc = toolchain_dir().context("no Metal toolchain installed: run `x86sim dev setup metal` (zero Apple ID) or install `darwinkit-metalc`")?;
+    let darling = darling_bin()?;
     let bundle = sdk_bundle();
     let (translated, sdk_from_arg, depfile) = translate_args(&args, &bundle)?;
     let sdkroot = sdk_from_arg.or_else(|| var("SDKROOT").map(PathBuf::from).filter(|p| p.is_dir()));
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
 
     let mut env_prefix = format!(
         "DYLD_FORCE_FLAT_NAMESPACE=1 DYLD_INSERT_LIBRARIES={}",
@@ -511,6 +649,43 @@ mod tests {
         }
         let _g2 = PrefixLock::acquire(&dprefix).unwrap();
         drop(_g2);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn metalc_mode_and_tier2_fallback_dispatch() {
+        assert_eq!(metalc_mode_from(None, None), MetalcMode::Auto);
+        assert_eq!(metalc_mode_from(Some("0"), None), MetalcMode::DarlingOnly);
+        assert_eq!(metalc_mode_from(None, Some("darling")), MetalcMode::DarlingOnly);
+        assert_eq!(metalc_mode_from(None, Some("tier1")), MetalcMode::Tier1Only);
+
+        // Missing binary in Auto mode cleanly requests Tier-2 fallback; Tier1Only returns Err.
+        assert!(matches!(
+            try_metalc_with(None, MetalcMode::Auto, "metal", &[]).unwrap(),
+            MetalcDispatch::FallbackToTier2(_)
+        ));
+        assert!(try_metalc_with(None, MetalcMode::Tier1Only, "metal", &[]).is_err());
+
+        // Fake script exiting 0 completes in Tier-1; exiting 42 triggers Tier-2 fallback.
+        let root = std::env::temp_dir().join(format!("x86sim-metalc-dispatch-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let ok_bin = root.join("ok-metalc");
+        std::fs::write(&ok_bin, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&ok_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            try_metalc_with(Some(&ok_bin), MetalcMode::Auto, "metal", &["a.metal".into()]).unwrap(),
+            MetalcDispatch::Completed(0)
+        );
+
+        let t2_bin = root.join("t2-metalc");
+        std::fs::write(&t2_bin, "#!/bin/sh\nexit 42\n").unwrap();
+        std::fs::set_permissions(&t2_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(
+            try_metalc_with(Some(&t2_bin), MetalcMode::Auto, "metal", &["fconst.metal".into()]).unwrap(),
+            MetalcDispatch::FallbackToTier2(_)
+        ));
+        assert!(try_metalc_with(Some(&t2_bin), MetalcMode::Tier1Only, "metal", &[]).is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

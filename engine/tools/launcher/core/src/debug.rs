@@ -69,7 +69,7 @@ fn ensure_stub(dir: &Path, udid: &str, gpid: i32, exe: Option<&Path>) -> Result<
     if let Some(exe) = exe {
         let is_exe = || argv0(hp).is_some_and(|a| Path::new(&a).file_name() == exe.file_name());
         while !is_exe() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(10));
             if linux_pid(gpid, udid).is_none() {
                 return Ok(Err(Gone));
             }
@@ -93,7 +93,7 @@ fn ensure_stub(dir: &Path, udid: &str, gpid: i32, exe: Option<&Path>) -> Result<
                 return Err(anyhow!("no process {gpid} in this device"));
             }
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
     }
     Err(anyhow!("process {gpid} did not start its debug stub (an older translator: use --launch)"))
 }
@@ -475,11 +475,39 @@ pub fn start(dev: &Dev, a: &Attach, ll: &Lldb, extra: &[String]) -> Result<Value
 /// One request to the session: its answer line
 pub fn ask(dev: &Dev, req: &Value, timeout: f64) -> Result<String> {
     let mut s = UnixStream::connect(session_sock(dev)).map_err(|_| anyhow!("no debug session on this device (x86sim debug --start BUNDLEID)"))?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs_f64(timeout.max(0.0) + 30.0)));
+    let safe_t = if timeout.is_finite() && timeout >= 0.0 { timeout.min(86_400.0) } else { 30.0 };
+    let _ = s.set_read_timeout(Some(Duration::from_secs_f64(safe_t + 30.0)));
     writeln!(s, "{req}").context("the session")?;
     let mut line = String::new();
     BufReader::new(s).read_line(&mut line).context("the session")?;
     Ok(line.trim_end().to_string())
+}
+
+/// Returns true for LLDB commands that can resume or step the inferior process
+/// (and therefore may emit asynchronous `continued`/`stopped` DAP events).
+fn may_resume_target(cmd: &str) -> bool {
+    let mut parts = cmd.split_whitespace();
+    let Some(first) = parts.next() else { return false };
+    let f = first.to_ascii_lowercase();
+    match f.as_str() {
+        "c" | "cont" | "continue" | "n" | "next" | "ni" | "nexti" | "s" | "step" | "si" | "stepi"
+        | "fin" | "finish" | "r" | "run" | "kill" | "detach" | "jump" | "j" | "until" | "u" => true,
+        "process" | "pro" => matches!(
+            parts.next().map(|s| s.to_ascii_lowercase()).as_deref(),
+            Some("continue" | "c" | "launch" | "attach" | "detach" | "kill" | "signal")
+        ),
+        "thread" | "th" => matches!(
+            parts.next().map(|s| s.to_ascii_lowercase()).as_deref(),
+            Some("continue" | "c" | "step-in" | "step-out" | "step-over" | "step-inst" | "step-inst-over" | "until" | "return")
+        ),
+        // Read-only inspection, breakpoint, symbol, frame, and settings commands never resume execution.
+        "bt" | "backtrace" | "frame" | "fr" | "up" | "down" | "register" | "reg" | "memory" | "mem"
+        | "x" | "breakpoint" | "br" | "b" | "watchpoint" | "wa" | "image" | "im" | "target" | "ta"
+        | "settings" | "set" | "disassemble" | "di" | "dis" | "source" | "list" | "l" | "help" | "h"
+        | "version" | "platform" | "type" | "p" | "po" | "v" | "e" | "expr" | "expression" | "print" => false,
+        // Unknown aliases might resume; allow a brief condvar check.
+        _ => true,
+    }
 }
 
 #[derive(Default)]
@@ -495,22 +523,33 @@ struct DapState {
 /// An lldb-dap child: requests out, responses and events in (a reader thread)
 struct Dap {
     stdin: ChildStdin,
-    _child: Child,
+    child: Child,
     seq: i64,
     sh: Arc<(Mutex<DapState>, Condvar)>,
+}
+
+impl Drop for Dap {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None) | Err(_)) {
+            let _ = self.child.kill();
+        }
+        let _ = self.child.wait();
+    }
 }
 
 impl Dap {
     fn spawn(prog: &Path) -> std::io::Result<Dap> {
         // repl-mode command: every evaluate is an lldb command
-        let mut child = Command::new(prog).args(["--repl-mode", "command"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let mut cmd = Command::new(prog);
+        cmd.args(["--repl-mode", "command"]).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = crate::proc_guard::spawn_guarded(&mut cmd)?;
         let sh = Arc::new((Mutex::new(DapState { state: "none", ..Default::default() }), Condvar::new()));
         let (out, sh2) = (child.stdout.take().unwrap(), sh.clone());
         std::thread::spawn(move || {
             let mut r = BufReader::new(out);
             while let Some(m) = read_frame(&mut r) {
                 let (lock, cv) = &*sh2;
-                let mut s = lock.lock().unwrap();
+                let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
                 match (m["type"].as_str(), m["event"].as_str()) {
                     (Some("response"), _) => {
                         s.responses.insert(m["request_seq"].as_i64().unwrap_or(-1), m);
@@ -526,10 +565,10 @@ impl Dap {
                 }
                 cv.notify_all();
             }
-            sh2.0.lock().unwrap().ended = true;
+            sh2.0.lock().unwrap_or_else(|e| e.into_inner()).ended = true;
             sh2.1.notify_all();
         });
-        Ok(Dap { stdin: child.stdin.take().unwrap(), _child: child, seq: 0, sh })
+        Ok(Dap { stdin: child.stdin.take().unwrap(), child, seq: 0, sh })
     }
 
     fn send(&mut self, command: &str, args: Value) -> i64 {
@@ -540,11 +579,11 @@ impl Dap {
         self.seq
     }
 
-    /// Waits until `f` gives a value or `timeout` passes
+    /// Waits until `f` gives a value or `timeout` passes (10 ms wakeup slices for responsive readiness polling)
     fn wait<T>(&self, timeout: Duration, mut f: impl FnMut(&mut DapState) -> Option<T>) -> Option<T> {
         let (lock, cv) = &*self.sh;
         let end = Instant::now() + timeout;
-        let mut s = lock.lock().unwrap();
+        let mut s = lock.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if let Some(v) = f(&mut s) {
                 return Some(v);
@@ -553,7 +592,7 @@ impl Dap {
             if s.ended {
                 return None;
             }
-            s = cv.wait_timeout(s, left.min(Duration::from_millis(100))).unwrap().0;
+            s = cv.wait_timeout(s, left.min(Duration::from_millis(10))).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
@@ -574,7 +613,7 @@ impl Dap {
     }
 
     fn snapshot(&self) -> (&'static str, u64) {
-        let s = self.sh.0.lock().unwrap();
+        let s = self.sh.0.lock().unwrap_or_else(|e| e.into_inner());
         (s.state, s.stops)
     }
 
@@ -585,9 +624,16 @@ impl Dap {
             Ok(o) => o,
             Err(e) => return json!({"ok": false, "error": e}),
         };
-        // a resume may not have its event yet; then wait for the stop
-        let _ = self.wait(Duration::from_millis(500), |s| (s.state == "running" || s.stops != stops).then_some(()));
-        let _ = self.wait(Duration::from_secs_f64(timeout.max(0.0)), |s| (s.state != "running").then_some(()));
+        let safe_t = if timeout.is_finite() && timeout >= 0.0 { timeout.min(86_400.0) } else { 30.0 };
+        if may_resume_target(cmd) {
+            // A resume command may emit its `continued`/`stopped` DAP event right after the evaluate
+            // response. Poll/wait via condvar in 10 ms slices (up to 150 ms) instead of sleeping 500 ms
+            // unconditionally on every non-resuming inspection command.
+            let _ = self.wait(Duration::from_millis(150), |s| (s.state == "running" || s.stops != stops || s.state == "exited").then_some(()));
+        }
+        if self.snapshot().0 == "running" {
+            let _ = self.wait(Duration::from_secs_f64(safe_t), |s| (s.state != "running").then_some(()));
+        }
         let ok = !has_error(&out);
         let (state, now) = self.snapshot();
         if state == "stopped" && (before != "stopped" || now != stops) {
@@ -829,5 +875,22 @@ mod tests {
 
         let too_long = "a".repeat(MAX_SESSION_LINE as usize + 16) + "\n";
         assert!(read_session_line(std::io::Cursor::new(too_long.into_bytes())).is_err());
+    }
+
+    #[test]
+    fn may_resume_target_distinguishes_inspection_from_resume_commands() {
+        assert!(!may_resume_target("bt"));
+        assert!(!may_resume_target("thread backtrace"));
+        assert!(!may_resume_target("frame variable x"));
+        assert!(!may_resume_target("po self"));
+        assert!(!may_resume_target("breakpoint set -n main"));
+        assert!(!may_resume_target("register read"));
+        assert!(may_resume_target("c"));
+        assert!(may_resume_target("continue"));
+        assert!(may_resume_target("n"));
+        assert!(may_resume_target("step"));
+        assert!(may_resume_target("finish"));
+        assert!(may_resume_target("process continue"));
+        assert!(may_resume_target("thread step-over"));
     }
 }

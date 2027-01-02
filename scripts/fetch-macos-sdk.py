@@ -318,7 +318,7 @@ def _check_apple_signer_subject(openssl: str, cert_pem_path: str, label: str) ->
         sys.exit(f"fetch-macos-sdk: {label}: signer PEM contains no X.509 certificate blocks")
     for idx, block in enumerate(cert_blocks):
         res = subprocess.run(
-            [openssl, "x509", "-noout", "-subject", "-nameopt", "sep_multiline,utf8"],
+            [openssl, "x509", "-noout", "-subject", "-nameopt", "sep_multiline,utf8,esc_ctrl"],
             input=block,
             capture_output=True,
             text=True,

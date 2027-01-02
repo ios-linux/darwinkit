@@ -48,6 +48,7 @@ typedef struct __attribute__((packed)) {
 	uint32_t mode_id, width, height, unknown_0c, unknown_10, pixel_format, colorspace, refresh_centihz;
 	uint8_t is_preferred, unknown_21, is_current;
 } SFBDisplayMode;
+_Static_assert(sizeof(SFBDisplayMode) == 0x23, "SFBDisplayMode layout");
 
 // CF runtime (private, stable)
 typedef struct {
@@ -184,6 +185,8 @@ struct disp {
 	SFBDisplayRef ref;
 	uint32_t id, w, h;
 	uint32_t type;   // SFBDisplayGetType: 0 a built-in panel, 1 an external display (see main_display_type)
+	uint32_t refresh_centihz;   // configured refresh rate in centi-Hz (6000 = 60 Hz, 12000 = 120 Hz)
+	uint64_t vs_period_ns;      // per-display vsync pacing period in ns (1 = pacing disabled via SIMFB_HZ<=0)
 	CFStringRef name, devname, uid;
 	char ring_path[1024];
 	// frame ring
@@ -317,6 +320,98 @@ static void swapchain_clear_callback(SFBSwapchainRef sc) {
 	sc->cb_context = NULL;
 }
 
+// Per SimFramebuffer.h: QuartzCore heap-allocates `context` and frees it inside SFBSwapchainCallback.
+// Cancelling a pending swap must complete any registered callback with a non-NULL CFErrorRef so
+// QuartzCore frees `context` and unblocks CAImageQueue without corrupting the front buffer.
+static void swapchain_cancel_callback(SFBSwapchainRef sc) {
+	if (!sc) return;
+	SFBSwapchainCallback cb = sc->cb;
+	void* ctx = sc->cb_context;
+	dispatch_queue_t own_q = sc->cb_queue;
+	sc->cb = NULL;
+	sc->cb_context = NULL;
+	sc->cb_queue = NULL;
+	if (cb) {
+		dispatch_queue_t q = own_q ?: dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+		CFErrorRef err = CFErrorCreate(kCFAllocatorDefault, CFSTR("SimFramebufferClientErrorDomain"),
+			ECANCELED, NULL);
+		CFRetain(sc);
+		dispatch_async(q, ^{
+			cb(err, sc, 0, 0, ctx);
+			if (err) CFRelease(err);
+			Block_release(cb);
+			CFRelease(sc);
+		});
+	}
+	if (own_q) dispatch_release(own_q);
+}
+
+// Configured display refresh rate in Hz (supports 60 Hz default and 120 Hz ProMotion pacing).
+// SIMFB_REFRESH_HZ or SIMFB_HZ (>0) overrides; defaults to 60 Hz (or capabilities maxRefreshRate if 120 Hz).
+static double configured_refresh_hz(void) {
+	static double hz_cached = 0.0;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		const char* env = getenv("SIMFB_REFRESH_HZ");
+		if (!env || !*env) env = getenv("SIMFB_HZ");
+		double f = 0.0;
+		if (env && *env) {
+			f = strtod(env, NULL);
+		}
+		if (!isfinite(f) || f <= 0.0) {
+			// Check capabilities.plist for explicit refresh rate (e.g. 120 Hz ProMotion).
+			const char* cap = getenv("SIMULATOR_CAPABILITIES");
+			if (cap && *cap) {
+				CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8*)cap, strlen(cap), false);
+				CFReadStreamRef st = url ? CFReadStreamCreateWithFile(NULL, url) : NULL;
+				CFPropertyListRef pl = NULL;
+				if (st && CFReadStreamOpen(st)) {
+					pl = CFPropertyListCreateWithStream(NULL, st, 0, kCFPropertyListImmutable, NULL, NULL);
+					CFReadStreamClose(st);
+				}
+				if (st) CFRelease(st);
+				if (url) CFRelease(url);
+				CFTypeRef arr = dict_get(dict_get(pl, "capabilities"), "displays");
+				if (!arr) arr = dict_get(pl, "displays");
+				if (arr && CFGetTypeID(arr) == CFArrayGetTypeID() && CFArrayGetCount(arr) > 0) {
+					CFTypeRef d0 = CFArrayGetValueAtIndex(arr, 0);
+					long r = dict_int(d0, "maxRefreshRate");
+					if (r <= 0) r = dict_int(d0, "refreshRate");
+					if (r >= 30 && r <= 240) f = (double)r;
+				}
+				if (pl) CFRelease(pl);
+			}
+		}
+		if (!isfinite(f) || f < 1.0) f = 60.0;
+		if (f > 240.0) f = 240.0;
+		hz_cached = f;
+	});
+	return hz_cached;
+}
+
+static uint32_t disp_refresh_centihz(const struct disp* D) {
+	if (D && D->refresh_centihz >= 100u && D->refresh_centihz <= 24000u) return D->refresh_centihz;
+	double hz = configured_refresh_hz();
+	long chz = lround(hz * 100.0);
+	if (chz < 100) chz = 6000;
+	if (chz > 24000) chz = 24000;
+	return (uint32_t)chz;
+}
+
+static uint64_t frame_duration_ticks_for_disp(const struct disp* D) {
+	static mach_timebase_info_data_t tb = { 0, 0 };
+	static dispatch_once_t tb_once;
+	dispatch_once(&tb_once, ^{
+		tb.numer = 1;
+		tb.denom = 1;
+		mach_timebase_info(&tb);
+	});
+	uint32_t chz = disp_refresh_centihz(D);
+	// 1e9 ns/s * 100 centiHz/Hz = 1e11 ns*centiHz
+	uint64_t frame_ns = 100000000000ull / (uint64_t)chz;
+	return tb.numer ? (frame_ns * (uint64_t)tb.denom) / (uint64_t)tb.numer : frame_ns;
+}
+
 static void swapchain_finalize(CFTypeRef ref) {
 	SFBSwapchainRef sc = (SFBSwapchainRef)ref;
 	swapchain_clear_pending(sc);
@@ -338,6 +433,7 @@ static void init_types(void) {
 			struct disp* d = &disps[i];
 			d->ref = (SFBDisplayRef)_CFRuntimeCreateInstance(NULL, display_type, sizeof(*d->ref) - sizeof(CFRuntimeBase), NULL);
 			d->ref->idx = i;
+			d->refresh_centihz = (uint32_t)lround(configured_refresh_hz() * 100.0);
 			CFTypeRef e = integ ? CFArrayGetValueAtIndex(integ, i) : NULL;
 			if (i == 0) {
 				d->id = 1;
@@ -366,11 +462,12 @@ static void init_types(void) {
 
 static void fill_mode(SFBDisplayRef d, SFBDisplayMode* m) {
 	memset(m, 0, sizeof(*m));
-	m->width = disp_of(d)->w;
-	m->height = disp_of(d)->h;
+	struct disp* D = disp_of(d);
+	m->width = D->w;
+	m->height = D->h;
 	m->pixel_format = 'BGRA';
 	m->colorspace = 1;
-	m->refresh_centihz = 6000;
+	m->refresh_centihz = disp_refresh_centihz(D);
 	// x86Sim: 0x0C is the mode's preferred UI scale (QuartzCore -[CADisplayMode preferredScale] returns it when
 	// non-zero; else 2 for a virtual device or a mode at least 1080 high). It was 0, so the 1080p Apple TV's mode said
 	// 2 and FrontBoard made its display "960x540@2x": UIScreen.scale 2 (Apple: 1), HeadBoard asked for 3840x2160
@@ -413,9 +510,18 @@ EXPORT SFBDisplayRef SFBConnectionCopyDisplayByUID(SFBConnectionRef c, CFStringR
 EXPORT void SFBConnectionSetDisplayConnectedHandler(SFBConnectionRef c, dispatch_queue_t q, void* handler) {}
 EXPORT void SFBConnectionSetDisplayDisconnectedHandler(SFBConnectionRef c, dispatch_queue_t q, void* handler) {}
 EXPORT void SFBConnectionSetDisplayUpdatedHandler(SFBConnectionRef c, dispatch_queue_t q, void* handler) {}
-EXPORT SFBDisplayRef SFBConnectionCreateDisplay(SFBConnectionRef c, void* a, void* b, void* d, void* e) { return NULL; }
-EXPORT bool SFBConnectionUpdateDisplay(SFBConnectionRef c, SFBDisplayRef d, void* a, void* b) { return false; }
-EXPORT bool SFBConnectionRemoveDisplay(SFBConnectionRef c, SFBDisplayRef d, void* a) { return false; }
+EXPORT SFBDisplayRef SFBConnectionCreateDisplay(SFBConnectionRef c, void* a1, void* a2, void* a3, void* a4, void* a5, CFErrorRef* error) {
+	(void)c; (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)error;
+	return NULL;
+}
+EXPORT bool SFBConnectionUpdateDisplay(SFBConnectionRef c, SFBDisplayRef d, void* a2, void* a3, void* a4, void* a5, CFErrorRef* error) {
+	(void)c; (void)d; (void)a2; (void)a3; (void)a4; (void)a5; (void)error;
+	return false;
+}
+EXPORT bool SFBConnectionRemoveDisplay(SFBConnectionRef c, SFBDisplayRef d, void* a2, void* a3) {
+	(void)c; (void)d; (void)a2; (void)a3;
+	return false;
+}
 
 // --- display
 
@@ -449,7 +555,40 @@ EXPORT void SFBDisplayGetPreferredMode(SFBDisplayRef d, SFBDisplayMode* out) { f
 EXPORT void SFBDisplayGetCurrentMode(SFBDisplayRef d, SFBDisplayMode* out) { fill_mode(d, out); }
 EXPORT bool SFBDisplayGetExtendedProperties(SFBDisplayRef d, void* out) { return false; }
 EXPORT CFArrayRef SFBDisplayCopyExtendedPropertyProtocols(SFBDisplayRef d) { return CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks); }
-EXPORT bool SFBDisplaySetCurrentMode(SFBDisplayRef d, const SFBDisplayMode* m, CFErrorRef* e) { return true; }
+static bool simfb_pacing_disabled_env(void) {
+	const char* hz = getenv("SIMFB_HZ");
+	if (!hz || !*hz) hz = getenv("SIMFB_REFRESH_HZ");
+	if (!hz || !*hz) return false;
+	char* end = NULL;
+	double v = strtod(hz, &end);
+	return end != hz && isfinite(v) && v <= 0.0;
+}
+
+static uint64_t simfb_vsync_period_ns(struct disp* D) {
+	if (simfb_pacing_disabled_env()) {
+		D->vs_period_ns = 1;
+		return 1;
+	}
+	if (D->vs_period_ns <= 1) {
+		uint32_t chz = disp_refresh_centihz(D);
+		D->vs_period_ns = 100000000000ull / (uint64_t)chz;
+	}
+	return D->vs_period_ns;
+}
+
+EXPORT bool SFBDisplaySetCurrentMode(SFBDisplayRef d, const SFBDisplayMode* m, CFErrorRef* e) {
+	(void)e;
+	if (m && m->refresh_centihz >= 100u && m->refresh_centihz <= 24000u) {
+		struct disp* D = disp_of(d);
+		pthread_mutex_lock(&gpu_lock);
+		D->refresh_centihz = m->refresh_centihz;
+		D->vs_period_ns = simfb_pacing_disabled_env()
+			? 1
+			: (100000000000ull / (uint64_t)m->refresh_centihz);
+		pthread_mutex_unlock(&gpu_lock);
+	}
+	return true;
+}
 EXPORT bool SFBDisplaySetCurrentUIOrientation(SFBDisplayRef d, uint32_t o, CFErrorRef* e) { return true; }
 EXPORT bool SFBDisplaySetCanvasSize(SFBDisplayRef d, CGSize s, CFErrorRef* e) { return true; }
 EXPORT bool SFBDisplaySetBacklightState(SFBDisplayRef d, int32_t s, CFErrorRef* e) {
@@ -483,7 +622,10 @@ EXPORT uint32_t SFBSwapchainGetColorspace(SFBSwapchainRef sc) { return 1; }
 EXPORT uint32_t SFBSwapchainGetHDRMode(SFBSwapchainRef sc) { return 0; }
 EXPORT uint32_t SFBSwapchainGetPresentationMode(SFBSwapchainRef sc) { return sc ? sc->presentation_mode : 0; }
 EXPORT uint32_t SFBSwapchainGetMaxSurfacesPerOperation(SFBSwapchainRef sc) { return SIMFB_MAX_SURFACES; }
-EXPORT bool SFBSwapchainAcquireSurfaceFence(SFBSwapchainRef sc, IOSurfaceRef s, void* a, void* b) { return true; }
+EXPORT bool SFBSwapchainAcquireSurfaceFence(SFBSwapchainRef sc, IOSurfaceRef s, dispatch_time_t timeout) {
+	(void)sc; (void)s; (void)timeout;
+	return true;
+}
 
 static void gpu_hook(void);
 // x86Sim: backpressure. A swap begins only once fewer than SIMFB_MAX_INFLIGHT (default 2, matching PRESENT_QUEUE) of
@@ -521,10 +663,11 @@ static void begin_backpressure(struct disp* D) {
 	pthread_mutex_unlock(&gpu_lock);
 }
 EXPORT bool SFBSwapchainSwapBegin(SFBSwapchainRef sc, uint64_t t, CFErrorRef* e) {
+	(void)t; (void)e;
 	if (!sc) return false;
 	gpu_hook();
 	swapchain_clear_pending(sc);
-	swapchain_clear_callback(sc);
+	swapchain_cancel_callback(sc);
 	sc->has_pending_swap = true;
 	begin_backpressure(sc->d ?: &disps[0]);
 	return true;
@@ -693,6 +836,21 @@ static void ring_open(struct disp* D, size_t stride, size_t height) {
 	}
 }
 
+static bool write_all_eintr(int fd, const void* data, size_t len) {
+	const uint8_t* p = (const uint8_t*)data;
+	while (len > 0) {
+		ssize_t w = write(fd, p, len);
+		if (w < 0) {
+			if (errno == EINTR) continue;
+			return false;
+		}
+		if (w == 0) return false;
+		p += (size_t)w;
+		len -= (size_t)w;
+	}
+	return true;
+}
+
 static void file_write(const void* px, uint32_t w, uint32_t h, uint32_t stride, uint64_t seq) {   // on dump_q
 	static const char* path;
 	static char buf[1024];
@@ -705,10 +863,13 @@ static void file_write(const void* px, uint32_t w, uint32_t h, uint32_t stride, 
 	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
 	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd >= 0) {
-		write(fd, hdr, sizeof(hdr));
-		write(fd, px, (size_t)stride * h);
-		close(fd);
-		rename(tmp, path);
+		bool ok = write_all_eintr(fd, hdr, sizeof(hdr)) && write_all_eintr(fd, px, (size_t)stride * h);
+		if (close(fd) != 0) ok = false;
+		if (ok) {
+			rename(tmp, path);
+		} else {
+			unlink(tmp);
+		}
 	}
 	file_last_ns = now_ns();
 }
@@ -1306,8 +1467,8 @@ static bool gpu_done_upto(uint64_t target) {
 // the replaced buffer's seed), so presents came whenever CA rendered: up to ~94 a second while dragging, unevenly
 // spaced. A present whose GPU work is done now waits for the next refresh slot after the previous publish (a display
 // shows a frame at vsync); a newer ready present replaces one still waiting (counted as superseded). Frames that come
-// slower than the refresh are published at once. SIMFB_HZ (default 60) sets the rate, 0 publishes immediately.
-static uint64_t vs_period_ns;
+// slower than the refresh are published at once. SIMFB_HZ / SIMFB_REFRESH_HZ (default 60; 120 for ProMotion) sets the
+// rate, 0 in SIMFB_HZ publishes immediately.
 struct simfb_async_present {
 	SFBSwapchainRef sc;
 	struct simfb_present p;
@@ -1328,8 +1489,9 @@ static void vsync_fire(struct disp* D) {   // on dump_q
 	D->vs_sc = NULL; D->vs_armed = false;
 	if (p.count == 0u) { pthread_mutex_unlock(&gpu_lock); if (sc) CFRelease(sc); return; }
 	uint64_t now = now_ns();
+	uint64_t period_ns = simfb_vsync_period_ns(D);
 	// keep the slot grid while frames keep coming; start a new one after a pause
-	D->vs_last_ns = (now - D->vs_last_ns < 2 * vs_period_ns) ? D->vs_last_ns + vs_period_ns : now;
+	D->vs_last_ns = (now - D->vs_last_ns < 2 * period_ns) ? D->vs_last_ns + period_ns : now;
 	if (D->vs_last_ns > now) D->vs_last_ns = now;
 	pthread_mutex_unlock(&gpu_lock);
 	dump(sc, &p, t0ns, avoid_sync);
@@ -1350,12 +1512,8 @@ static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync, struc
 	memmove(&present[i], &present[i + 1], (D->npresent - i - 1) * sizeof(present[0]));
 	D->npresent--;
 	stat_frames++;
-	if (!vs_period_ns) {
-		const char* hz = getenv("SIMFB_HZ");
-		double f = hz ? atof(hz) : 60;
-		vs_period_ns = f > 0 ? (uint64_t)(1e9 / f) : 1;
-	}
-	if (vs_period_ns <= 1) {
+	uint64_t period_ns = simfb_vsync_period_ns(D);
+	if (period_ns <= 1) {
 		struct simfb_async_present* ap = (struct simfb_async_present*)malloc(sizeof(*ap));
 		if (ap) {
 			ap->sc = sc;
@@ -1377,7 +1535,7 @@ static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync, struc
 	D->vs_sc = sc; D->vs_t0ns = t0ns; D->vs_avoid_sync = avoid_sync;
 	if (!D->vs_armed) {
 		D->vs_armed = true;
-		uint64_t now = now_ns(), next = D->vs_last_ns + vs_period_ns;
+		uint64_t now = now_ns(), next = D->vs_last_ns + period_ns;
 		if (next <= now) {
 			dispatch_async_f(dump_q, D, vsync_fire_cb);
 		} else {
@@ -1387,8 +1545,9 @@ static void present_fire_locked(struct disp* D, size_t i, bool avoid_sync, struc
 				dispatch_source_set_event_handler_f(D->vs_timer, vsync_fire_cb);
 				dispatch_resume(D->vs_timer);
 			}
+			uint64_t leeway = period_ns <= 10000000ull ? (500ull * NSEC_PER_USEC) : (1ull * NSEC_PER_MSEC);
 			dispatch_source_set_timer(D->vs_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(next - now)),
-				DISPATCH_TIME_FOREVER, 1 * NSEC_PER_MSEC);
+				DISPATCH_TIME_FOREVER, leeway);
 		}
 	}
 }
@@ -1578,15 +1737,8 @@ EXPORT bool SFBSwapchainSwapSubmit(SFBSwapchainRef sc, CFErrorRef* e) {
 	sc->cb_queue = NULL;
 	if (cb) {
 		dispatch_queue_t q = own_q ?: dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
-		// Convert 16.67 ms into mach_absolute_time() ticks (400,000 ticks at 24 MHz instead of
-		// 16,666,666 ticks = 694.4 ms; darwinkit#34).
-		static uint64_t frame_ticks = 0;
-		static dispatch_once_t tb_once;
-		dispatch_once(&tb_once, ^{
-			mach_timebase_info_data_t tb = {1, 1};
-			mach_timebase_info(&tb);
-			frame_ticks = tb.numer ? (16666666ull * (uint64_t)tb.denom) / (uint64_t)tb.numer : 16666666ull;
-		});
+		// Convert display frame period (16.67 ms @ 60 Hz, 8.33 ms @ 120 Hz) into mach_absolute_time() ticks.
+		uint64_t frame_ticks = frame_duration_ticks_for_disp(sc->d ?: &disps[0]);
 		uint64_t now = mach_absolute_time();
 		CFRetain(sc);
 		dispatch_async(q, ^{
@@ -1599,8 +1751,10 @@ EXPORT bool SFBSwapchainSwapSubmit(SFBSwapchainRef sc, CFErrorRef* e) {
 	return true;
 }
 EXPORT bool SFBSwapchainSwapCancel(SFBSwapchainRef sc, CFErrorRef* e) {
+	(void)e;
 	if (!sc) return false;
+	if (!sc->has_pending_swap && sc->npending == 0u && !sc->cb) return true;
 	swapchain_clear_pending(sc);
-	swapchain_clear_callback(sc);
+	swapchain_cancel_callback(sc);
 	return true;
 }

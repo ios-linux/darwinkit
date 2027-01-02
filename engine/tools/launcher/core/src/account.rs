@@ -110,16 +110,33 @@ fn now() -> u64 {
 }
 
 fn write_private(p: &Path, data: &[u8]) -> Result<()> {
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
-    let tmp = p.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
-    f.write_all(data)?;
-    drop(f);
-    std::fs::rename(&tmp, p)?;
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("account");
+    let tmp = p.with_file_name(format!(".{fname}.{}.{n}.tmp", std::process::id()));
+    let res = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            f.write_all(data)?;
+            f.sync_data()
+        });
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("writing {}", tmp.display()));
+    }
+    if let Err(e) = std::fs::rename(&tmp, p) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("committing {}", p.display()));
+    }
     Ok(())
 }
 
@@ -131,16 +148,16 @@ fn secret_tool() -> Option<PathBuf> {
 fn store_session(s: &Session) -> Result<&'static str> {
     // base64: secret-tool's round trip turns the JSON's \n / \t escapes into the characters themselves
     let data = B64.encode(serde_json::to_vec(s)?).into_bytes();
-    let _ = std::fs::remove_file(file_store_path());
     if let Some(st) = secret_tool() {
         let mut c = Command::new(st);
         c.args(["store", "--label", "x86Sim Apple Account"]).args(SECRET_ATTRS).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
-        if let Ok(mut ch) = c.spawn() {
+        if let Ok(mut ch) = crate::proc_guard::spawn_guarded(&mut c) {
             if let Some(mut i) = ch.stdin.take() {
                 let _ = i.write_all(&data);
             }
             if let Ok(o) = ch.wait_with_output() {
                 if o.status.success() {
+                    let _ = remove_if_exists(&file_store_path());
                     return Ok("keyring");
                 }
             }
@@ -230,10 +247,23 @@ fn load_password(apple_id: &str) -> Option<String> {
     (o.status.success() && !o.stdout.is_empty()).then(|| String::from_utf8(o.stdout).ok()).flatten()
 }
 
-fn forget_password() {
-    if let Some(st) = secret_tool() {
-        let _ = Command::new(st).arg("clear").args(PASSWORD_ATTRS).stdin(Stdio::null()).stderr(Stdio::null()).status();
+fn remove_if_exists(p: &Path) -> Result<()> {
+    match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", p.display())),
     }
+}
+
+fn forget_password() -> Result<()> {
+    if let Some(st) = secret_tool() {
+        let o = Command::new(st).arg("clear").args(PASSWORD_ATTRS).stdin(Stdio::null()).stderr(Stdio::piped()).output().context("clearing saved password from keyring")?;
+        if !o.status.success() {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            bail!("could not clear saved password from keyring: {err}");
+        }
+    }
+    Ok(())
 }
 
 fn set_meta_renew(on: bool) -> Result<()> {
@@ -248,7 +278,7 @@ fn set_meta_renew(on: bool) -> Result<()> {
 /// Renewal on or off. Off forgets the password; on needs it (a sign-in with `remember`), so here only off is done.
 pub fn set_renew(on: bool) -> Result<()> {
     anyhow::ensure!(!on, "renewal starts with a sign-in (the password is asked for once)");
-    forget_password();
+    forget_password()?;
     set_meta_renew(false)
 }
 
@@ -277,6 +307,26 @@ impl Ask for Quiet {
     }
 }
 
+struct RenewingGuard;
+impl RenewingGuard {
+    fn enter() -> Self {
+        RENEWING.with(|r| r.set(true));
+        Self
+    }
+}
+impl Drop for RenewingGuard {
+    fn drop(&mut self) {
+        RENEWING.with(|r| r.set(false));
+    }
+}
+
+struct WipeGuard<'a>(&'a mut String);
+impl Drop for WipeGuard<'_> {
+    fn drop(&mut self) {
+        wipe(self.0);
+    }
+}
+
 /// Signs in again with the kept password once Apple has ended the session (renewal on). No prompt: only while this
 /// computer is trusted; a code needed (or a wrong password, the password changed) ends it with the reason.
 pub fn renew() -> Result<()> {
@@ -284,9 +334,9 @@ pub fn renew() -> Result<()> {
     anyhow::ensure!(!m.renew_paused, "{NEEDS_CODE}");
     anyhow::ensure!(m.trusted_until > now(), "{NEEDS_CODE}");
     let mut pw = load_password(&m.apple_id).context("the saved password is gone from the keyring: sign in again")?;
-    RENEWING.with(|r| r.set(true));
-    let r = login_inner(&m.apple_id, &pw, false, false, &mut Quiet);
-    RENEWING.with(|r| r.set(false));
+    let pw_guard = WipeGuard(&mut pw);
+    let _renew_guard = RenewingGuard::enter();
+    let r = login_inner(&m.apple_id, pw_guard.0, false, false, &mut Quiet);
     // Apple wants a code: pause (another try would only make Apple send one again)
     if r.as_ref().err().is_some_and(|e| e.to_string() == NEEDS_CODE) {
         if let Some(mut m) = load_meta() {
@@ -294,19 +344,43 @@ pub fn renew() -> Result<()> {
             let _ = write_private(&meta_path(), &serde_json::to_vec_pretty(&m)?);
         }
     }
-    wipe(&mut pw);
     r.map(|_| ())
 }
 
 /// Forgets the session (keyring item, file and the status file) and a saved password
 pub fn logout() -> Result<bool> {
-    let had = load_meta().is_some() || load_session().is_some();
-    forget_password();
-    if let Some(st) = secret_tool() {
-        let _ = Command::new(st).arg("clear").args(SECRET_ATTRS).stdin(Stdio::null()).stderr(Stdio::null()).status();
+    let meta = load_meta();
+    let had = meta.is_some() || load_session().is_some();
+    let mut errs = Vec::new();
+    if let Err(e) = forget_password() {
+        if meta.as_ref().is_some_and(|m| m.renew) {
+            errs.push(format!("{e:#}"));
+        }
     }
-    let _ = std::fs::remove_file(file_store_path());
-    let _ = std::fs::remove_file(meta_path());
+    if let Some(st) = secret_tool() {
+        match Command::new(st).arg("clear").args(SECRET_ATTRS).stdin(Stdio::null()).stderr(Stdio::piped()).output() {
+            Ok(o) if !o.status.success() => {
+                if meta.as_ref().is_some_and(|m| m.store == "keyring") {
+                    errs.push(format!("clearing keyring session failed: {}", String::from_utf8_lossy(&o.stderr).trim()));
+                }
+            }
+            Err(e) => {
+                if meta.as_ref().is_some_and(|m| m.store == "keyring") {
+                    errs.push(format!("running secret-tool clear: {e}"));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Err(e) = remove_if_exists(&file_store_path()) {
+        errs.push(format!("{e:#}"));
+    }
+    if let Err(e) = remove_if_exists(&meta_path()) {
+        errs.push(format!("{e:#}"));
+    }
+    if !errs.is_empty() {
+        bail!("logout incomplete: {}", errs.join("; "));
+    }
     Ok(had)
 }
 
@@ -395,6 +469,18 @@ struct Http {
     dir: PrivateTempDir,
 }
 
+fn build_curl_headers(headers: &[(&str, &str)]) -> Result<String> {
+    let mut hs = format!("User-Agent: {UA}\n");
+    for (k, v) in headers {
+        anyhow::ensure!(
+            !k.contains(['\r', '\n', '\0']) && !v.contains(['\r', '\n', '\0']),
+            "invalid control character in HTTP header {k:?}"
+        );
+        hs.push_str(&format!("{k}: {v}\n"));
+    }
+    Ok(hs)
+}
+
 impl Http {
     fn new(cookies: &str) -> Result<Http> {
         let base = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| config_dir().join("run"));
@@ -418,10 +504,7 @@ impl Http {
     }
     fn req_opts(&self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>, follow: bool) -> Result<Resp> {
         let hfile = self.dir.path().join("req-headers");
-        let mut hs = format!("User-Agent: {UA}\n");
-        for (k, v) in headers {
-            hs.push_str(&format!("{k}: {v}\n"));
-        }
+        let hs = build_curl_headers(headers)?;
         write_private(&hfile, hs.as_bytes())?;
         let (dout, bout) = (self.dir.path().join("resp-headers"), self.dir.path().join("resp-body"));
         let _ = std::fs::remove_file(&dout);
@@ -444,7 +527,7 @@ impl Http {
             c.args(["-L", "--max-redirs", "8"]);
         }
         c.arg(url).stdin(if body.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::null()).stderr(Stdio::piped());
-        let mut ch = c.spawn().context("running curl")?;
+        let mut ch = crate::proc_guard::spawn_guarded(&mut c).context("running curl")?;
         if let (Some(b), Some(mut i)) = (body, ch.stdin.take()) {
             i.write_all(b)?;
         }
@@ -511,6 +594,7 @@ impl Srp {
     }
     /// M1 and the expected M2 for the server's challenge
     fn proof(&self, user: &str, password: &str, salt: &[u8], iterations: u32, fo: bool, raw_b: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+        anyhow::ensure!((1..=1_000_000).contains(&iterations), "Apple's sign-in sent an out-of-range PBKDF2 iteration count ({iterations})");
         let (n, g) = (&self.n, &self.g);
         let len = n.to_bytes_be().len();
         let b = BigUint::from_bytes_be(raw_b);
@@ -522,6 +606,7 @@ impl Srp {
         let x = BigUint::from_bytes_be(&sha256(&[salt, &sha256(&[b":", &key])]));
         let a_bytes = self.a_bytes();
         let u = BigUint::from_bytes_be(&sha256(&[&pad(&a_bytes, len), &pad(raw_b, len)]));
+        anyhow::ensure!(u != BigUint::from(0u32), "Apple's sign-in produced a zero SRP scrambling parameter");
         let k = BigUint::from_bytes_be(&sha256(&[&n.to_bytes_be(), &pad(&g.to_bytes_be(), len)]));
         let kgx = (&k * g.modpow(&x, n)) % n;
         let base = ((&b + n) - kgx) % n;
@@ -545,8 +630,10 @@ pub fn pem(der: &[u8]) -> String {
 }
 
 
-/// Apple's hashcash for the sign-in: "1:bits:date:challenge::counter" whose SHA-1 starts with `bits` zero bits
-fn hashcash(bits: u32, challenge: &str) -> String {
+/// Apple's hashcash for the sign-in: "1:bits:date:challenge::counter" whose SHA-1 starts with `bits` zero bits.
+/// Rejects unreasonable difficulty (> 28 bits) so a malformed header cannot hang CPU indefinitely.
+fn hashcash(bits: u32, challenge: &str) -> Result<String> {
+    anyhow::ensure!(bits <= 28, "Apple sent an excessive hashcash difficulty ({bits} bits)");
     let date = {
         let t = now() as i64;
         let (d, s) = (t.div_euclid(86400), t.rem_euclid(86400));
@@ -564,7 +651,7 @@ fn hashcash(bits: u32, challenge: &str) -> String {
             Some(z)
         });
         if zero.sum::<u32>() >= bits {
-            return s;
+            return Ok(s);
         }
     }
     unreachable!()
@@ -638,7 +725,8 @@ fn auth_headers<'a>(key: &'a str, sess: &'a (String, String)) -> Vec<(&'a str, &
 /// `remember`: Some(true) keeps the password in the keyring for renewal, Some(false) forgets a kept one, None leaves
 /// renewal as it was.
 pub fn login(apple_id: &str, password: &mut String, xtool: bool, remember: Option<bool>, ask: &mut dyn Ask) -> Result<Status> {
-    let mut r = login_inner(apple_id.trim(), password, xtool, true, ask);
+    let pw_guard = WipeGuard(password);
+    let mut r = login_inner(apple_id.trim(), pw_guard.0, xtool, true, ask);
     if r.is_ok() {
         // a sign-in by hand: background renewal may try again
         if let Some(mut m) = load_meta().filter(|m| m.renew_paused) {
@@ -647,7 +735,7 @@ pub fn login(apple_id: &str, password: &mut String, xtool: bool, remember: Optio
         }
         match remember {
             Some(true) => {
-                let kept = save_password(apple_id.trim(), password).and_then(|_| set_meta_renew(true));
+                let kept = save_password(apple_id.trim(), pw_guard.0).and_then(|_| set_meta_renew(true));
                 match kept {
                     Ok(()) => {
                         ask.say("Password kept in the Secret Service keyring: the sign-in renews on its own");
@@ -657,13 +745,12 @@ pub fn login(apple_id: &str, password: &mut String, xtool: bool, remember: Optio
                 }
             }
             Some(false) => {
-                forget_password();
+                let _ = forget_password();
                 let _ = set_meta_renew(false);
             }
             None => {}
         }
     }
-    wipe(password);
     r
 }
 
@@ -693,7 +780,7 @@ fn login_inner(apple_id: &str, password: &str, xtool: bool, interactive: bool, a
     let none = (String::new(), String::new());
     let hc = http.req("GET", &format!("{IDMSA}/signin?widgetKey={key}"), &[("Accept", "text/html")], None)?;
     let hashcash = match (hc.header("X-Apple-HC-Bits").and_then(|b| b.parse::<u32>().ok()), hc.header("X-Apple-HC-Challenge")) {
-        (Some(bits), Some(ch)) => Some(hashcash(bits, ch)),
+        (Some(bits), Some(ch)) => Some(hashcash(bits, ch)?),
         _ => None,
     };
     let srp = Srp::new()?;
@@ -757,7 +844,7 @@ fn login_inner(apple_id: &str, password: &str, xtool: bool, interactive: bool, a
             ask.say(&format!("signing (xtool) not signed in: {e:#}"));
         }
     }
-    status(true)
+    status_inner(true, false)
 }
 
 /// Signs xtool in with the Apple ID unless it already is (its token lasts about a year; a new sign-in replaces it)
@@ -773,9 +860,8 @@ fn signing_login(apple_id: &str, password: &str, ask: &mut dyn Ask) -> Result<()
 
 /// Only the signing sign-in (xtool), with the password asked once: for when the account is signed in but xtool isn't
 pub fn login_signing(apple_id: &str, password: &mut String, ask: &mut dyn Ask) -> Result<()> {
-    let r = xtool_login(apple_id.trim(), password, ask);
-    wipe(password);
-    r
+    let pw_guard = WipeGuard(password);
+    xtool_login(apple_id.trim(), pw_guard.0, ask)
 }
 
 /// The sign-in widget key of developer.apple.com's own sign-in page (the page /account redirects to carries it). Fetched
@@ -937,13 +1023,17 @@ fn xtool_login(apple_id: &str, password: &str, ask: &mut dyn Ask) -> Result<()> 
     ask.say("Signing in xtool (device builds and installs) with the same Apple ID…");
     let mut c = crate::dev::command(xt);
     c.args(["auth", "login", "--mode", "password", "--username", apple_id]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut ch = c.spawn().context("running xtool auth login")?;
-    let mut stdin = ch.stdin.take().unwrap();
+    let mut ch = crate::proc_guard::ChildGuard::new(crate::proc_guard::spawn_guarded(&mut c).context("running xtool auth login")?);
+    let mut stdin = ch.child_mut().context("xtool child missing")?.stdin.take().unwrap();
     stdin.write_all(password.as_bytes())?;
     stdin.write_all(b"\n")?;
     // stdout and stderr in one stream, read by a thread; prompts end without a newline
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    for mut r in [Box::new(ch.stdout.take().unwrap()) as Box<dyn Read + Send>, Box::new(ch.stderr.take().unwrap())] {
+    let (stdout, stderr) = {
+        let child = ch.child_mut().context("xtool child missing")?;
+        (child.stdout.take().unwrap(), child.stderr.take().unwrap())
+    };
+    for mut r in [Box::new(stdout) as Box<dyn Read + Send>, Box::new(stderr)] {
         let tx = tx.clone();
         std::thread::spawn(move || {
             let mut b = [0u8; 4096];
@@ -966,7 +1056,6 @@ fn xtool_login(apple_id: &str, password: &str, ask: &mut dyn Ask) -> Result<()> 
             Err(_) => break,
         };
         if Instant::now() > deadline {
-            let _ = ch.kill();
             bail!("xtool's sign-in took too long");
         }
         let Some(chunk) = chunk else { continue };
@@ -1046,6 +1135,10 @@ pub struct Status {
 
 /// The account's state; `live` asks Apple whether the session still works and what it can download
 pub fn status(live: bool) -> Result<Status> {
+    status_inner(live, true)
+}
+
+fn status_inner(live: bool, allow_renew: bool) -> Result<Status> {
     let mut st = Status::default();
     let xs = xtool_status();
     st.signing = match &xs {
@@ -1084,11 +1177,11 @@ pub fn status(live: bool) -> Result<Status> {
             Ok(Listing::Unexpected(code)) => format!("unexpected answer from developer.apple.com (HTTP {code})"),
             Err(e) => format!("{e:#}"),
         };
-        // renewal: sign in again with the kept password (once; not inside a renewal's own sign-in)
-        if st.expired && m.renew && !RENEWING.with(|r| r.get()) {
+        // renewal: sign in again with the kept password (bounded strictly to a single attempt)
+        if allow_renew && st.expired && m.renew && !RENEWING.with(|r| r.get()) {
             drop(http);
             match renew() {
-                Ok(()) => return status(true),
+                Ok(()) => return status_inner(true, false),
                 Err(e) => st.renew_error = format!("{e:#}"),
             }
             return Ok(finish(st, &m));
@@ -1405,15 +1498,21 @@ pub fn download_xcode(version: Option<&str>, dir: &Path, say: &mut dyn FnMut(&st
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
-        let mut ch = c.spawn().context("running curl")?;
+        let mut ch = crate::proc_guard::ChildGuard::new(crate::proc_guard::spawn_guarded(&mut c).context("running curl")?);
+        // Drain curl stderr concurrently so verbose retries never fill the 64 KiB pipe buffer and deadlock curl.
+        let stderr_reader = ch.child_mut().and_then(|child| child.stderr.take()).map(|mut er| {
+            std::thread::spawn(move || {
+                let mut e = String::new();
+                let _ = er.read_to_string(&mut e);
+                e
+            })
+        });
         let t0 = Instant::now();
         let mut last = (Instant::now(), have);
         loop {
-            if let Some(st) = ch.try_wait()? {
-                let mut e = String::new();
-                if let Some(mut er) = ch.stderr.take() {
-                    let _ = er.read_to_string(&mut e);
-                }
+            if let Some(st) = ch.child_mut().context("curl child missing")?.try_wait()? {
+                let _ = ch.take();
+                let e = stderr_reader.and_then(|t| t.join().ok()).unwrap_or_default();
                 if !st.success() {
                     bail!("the download stopped ({}): run it again to resume from {}", e.trim(), part.display());
                 }
@@ -2021,5 +2120,26 @@ mod tests {
         assert_eq!(std::fs::symlink_metadata(&p).unwrap().permissions().mode() & 0o777, 0o700);
         drop(t);
         assert!(!p.exists());
+    }
+
+    #[test]
+    fn srp_hashcash_headers_and_remove_if_exists_hardened() {
+        // Hashcash rejects excessive difficulty (> 28 bits) and computes easy challenges cleanly.
+        assert!(hashcash(29, "challenge").is_err());
+        assert!(hashcash(4, "test").unwrap().starts_with("1:4:"));
+
+        // SRP rejects out-of-range PBKDF2 iteration counts (0 or > 1_000_000).
+        let srp = Srp::new().unwrap();
+        assert!(srp.proof("u", "p", b"salt", 0, false, &[1u8; 32]).is_err());
+        assert!(srp.proof("u", "p", b"salt", 2_000_000, false, &[1u8; 32]).is_err());
+
+        // Curl headers reject CRLF/NUL injection.
+        assert!(build_curl_headers(&[("X-Ok", "value")]).is_ok());
+        assert!(build_curl_headers(&[("X-Bad", "a\r\nEvil: 1")]).is_err());
+        assert!(build_curl_headers(&[("X-Bad\n", "a")]).is_err());
+
+        // remove_if_exists succeeds on missing file without swallowing real errors.
+        let missing = std::env::temp_dir().join(format!("x86sim-acc-missing-{}", std::process::id()));
+        assert!(remove_if_exists(&missing).is_ok());
     }
 }
