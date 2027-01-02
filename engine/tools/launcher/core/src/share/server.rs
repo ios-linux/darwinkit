@@ -94,6 +94,8 @@ pub struct Server {
     pub hub: super::hub::Hub,
     /// MCP sessions over HTTP (/mcp, mcphttp.rs)
     pub mcp: super::mcphttp::Sessions,
+    /// Multiplexed SSE state broker (/api/hub/events, share/sse.rs)
+    pub sse_hub: Arc<crate::share_sse::SseHub>,
     started: u64,
     pub stop: AtomicBool,
 }
@@ -599,6 +601,7 @@ impl Server {
             devices: Default::default(),
             hub: Default::default(),
             mcp: Default::default(),
+            sse_hub: Arc::new(crate::share_sse::SseHub::default()),
             started: now_s(),
             stop: AtomicBool::new(false),
         })
@@ -1080,6 +1083,54 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             Some(b) => respond(&mut s, 200, "application/octet-stream", &[], &b),
             None => respond(&mut s, 404, "text/plain", &[], b"no device model: x86sim account download-xcode"),
         },
+        ("GET", ["api", "hub", "events"]) => {
+            // Single multiplexed SSE state stream (Wave P / FEAT-P-BOOT).
+            // Enforce strict phone/owner scoping matching `/api/phones` & MCP `Scope::Devices`.
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(allowed_phone) = g.phone.as_deref() {
+                parts.push(format!("phone={allowed_phone}"));
+                let allowed = ["device.state", "device.logs", "device.net"];
+                let requested = req.query.get("channels").map(String::as_str).unwrap_or("");
+                let filtered: Vec<&str> = if requested.is_empty() {
+                    allowed.to_vec()
+                } else {
+                    requested.split(',').map(str::trim).filter(|c| allowed.contains(c)).collect()
+                };
+                if filtered.is_empty() {
+                    return error(&mut s, 403, "this link is scoped to device channels only");
+                }
+                parts.push(format!("channels={}", filtered.join(",")));
+            } else {
+                if let Some(phone) = req.query.get("phone").filter(|v| !v.is_empty()) {
+                    parts.push(format!("phone={phone}"));
+                }
+                if let Some(ch) = req.query.get("channels").filter(|v| !v.is_empty()) {
+                    if owner {
+                        parts.push(format!("channels={ch}"));
+                    } else {
+                        let non_owner = ["phones", "device.state", "device.logs", "device.net"];
+                        let filtered: Vec<&str> = ch.split(',').map(str::trim).filter(|c| non_owner.contains(c)).collect();
+                        if filtered.is_empty() {
+                            return error(&mut s, 403, "owner token required for hub state channels");
+                        }
+                        parts.push(format!("channels={}", filtered.join(",")));
+                    }
+                } else if !owner {
+                    parts.push("channels=phones,device.state,device.logs,device.net".to_string());
+                }
+            }
+            let query_str = (!parts.is_empty()).then(|| parts.join("&"));
+            let last_id = req.headers.get("last-event-id").map(String::as_str);
+            let _ = crate::share_sse::handle_sse_upgrade(
+                &srv.sse_hub,
+                &mut s,
+                query_str.as_deref(),
+                last_id,
+                crate::share_sse::DEFAULT_KEEPALIVE,
+                &srv.stop,
+                &[],
+            );
+        }
         ("GET", ["api", "me"]) => {
             let server = json!({"started": srv.started, "version": env!("CARGO_PKG_VERSION")});
             let is_local = local_trusted(&req) && peer_uid(req.peer, req.local) == Some(unsafe { libc::getuid() });
@@ -1527,13 +1578,13 @@ fn device_limits(inst: &instance::Instance, owner: bool) -> Value {
 /// One viewer's socket: video out (from the shared stream), input in (control role only), phone state changes out
 fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMap<String, String>) {
     let codec = if q.get("codec").map(String::as_str) == Some("jpeg") { Codec::Jpeg } else { Codec::H264 };
-    let width = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16;
+    let mut width = q.get("w").and_then(|v| v.parse::<u32>().ok()).unwrap_or(720).clamp(160, 2048) / 16 * 16;
     let quality = q.get("q").and_then(|v| v.parse::<u8>().ok()).unwrap_or(1).min(2);
     let fps = q.get("fps").and_then(|v| v.parse::<u32>().ok()).unwrap_or(60).clamp(5, 120);
     // a two-screen phone drawn in 3D (duo3d.js): both screens, the inner one as kind 1 / 2, the outer one as
     // video::OUTER + 1 / 2, each at its own width (`w`, `w2`)
     let both = q.get("duo").map(String::as_str) == Some("1") && inst.inner.is_some();
-    let width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
+    let mut width2 = q.get("w2").and_then(|v| v.parse::<u32>().ok()).unwrap_or(width / 2).clamp(160, 2048) / 16 * 16;
     // Disable Nagle's algorithm so interactive frames, pongs, and small control messages leave immediately.
     let _ = s.set_nodelay(true);
     // 200ms headroom at 60 FPS so brief browser GC/tab jitter does not trigger H.264 IDR keyframe storms.
@@ -1617,8 +1668,8 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
         .to_string(),
     ));
     let key = |screen, width| StreamKey { phone: inst.id.clone(), codec, width, quality, fps, screen };
-    let (streamer, sub) = video::join(&inst, key(if both { Screen::Inner } else { Screen::Auto }, width), tx.clone());
-    let outer = both.then(|| video::join(&inst, key(Screen::Outer, width2), tx.clone()));
+    let (mut streamer, mut sub) = video::join(&inst, key(if both { Screen::Inner } else { Screen::Auto }, width), tx.clone());
+    let mut outer = both.then(|| video::join(&inst, key(Screen::Outer, width2), tx.clone()));
     let mut r = s;
     let _ = r.set_read_timeout(Some(Duration::from_millis(if inst.inner.is_some() { 250 } else { 1000 })));
     let mut input = Input::new(&inst);
@@ -1637,6 +1688,7 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
             let st = state(&inst);
             if st != last_state {
                 last_state = st.clone();
+                srv.sse_hub.publish(crate::share_sse::SseChannel::DeviceState(inst.id.clone()), st.clone(), true);
                 if !send_ctrl(Out::Text(st.to_string())) {
                     break;
                 }
@@ -1661,6 +1713,27 @@ fn session(srv: &Arc<Server>, s: TcpStream, inst: Instance, g: Grant, q: &HashMa
                     }
                     Some("ping") => {
                         let _ = send_ctrl(Out::Text(json!({"t": "pong", "c": v["c"]}).to_string()));
+                    }
+                    Some("resize") => {
+                        // In-band WebSocket resize (Wave P / FEAT-P-BOOT): swap encoder width without reconnecting.
+                        if let Some((new_w, new_w2_opt)) = crate::share_sse::parse_ws_resize_msg(&v) {
+                            if new_w != width {
+                                width = new_w;
+                                streamer.leave(sub);
+                                let (ns, nsub) = video::join(&inst, key(if both { Screen::Inner } else { Screen::Auto }, width), tx.clone());
+                                streamer = ns;
+                                sub = nsub;
+                            }
+                            if both {
+                                if let Some(new_w2) = new_w2_opt.filter(|&w| w != width2) {
+                                    width2 = new_w2;
+                                    if let Some((o, id)) = outer.take() {
+                                        o.leave(id);
+                                    }
+                                    outer = Some(video::join(&inst, key(Screen::Outer, width2), tx.clone()));
+                                }
+                            }
+                        }
                     }
                     Some("audio") => {
                         if let Some((a, id)) = sound.take() {

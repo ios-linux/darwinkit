@@ -78,8 +78,27 @@ jobs:
             ~/.cargo/registry
             engine/tools/launcher/web/target
           key: web-${{ runner.os }}-${{ hashFiles('engine/tools/launcher/web/Cargo.lock', 'engine/tools/launcher/web/rust-toolchain.toml', 'engine/build/web.sh') }}
-      - run: build/web.sh --check
+      - name: Check committed Web Hub dist matches source
+        id: web_check
+        continue-on-error: ${{ github.event_name == 'workflow_dispatch' }}
+        run: build/web.sh --check
         working-directory: engine
+      - name: Rebuild Web Hub dist for artifact download on workflow_dispatch mismatch
+        if: github.event_name == 'workflow_dispatch' && steps.web_check.outcome == 'failure'
+        run: build/web.sh
+        working-directory: engine
+      - name: Upload rebuilt Web Hub dist artifact (workflow_dispatch mismatch only)
+        if: github.event_name == 'workflow_dispatch' && steps.web_check.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-dist-rebuilt
+          path: engine/tools/launcher/core/src/share/dist
+          retention-days: 1
+      - name: Fail job when committed Web Hub dist is out of date
+        if: github.event_name == 'workflow_dispatch' && steps.web_check.outcome == 'failure'
+        run: |
+          echo "::error::Committed engine/tools/launcher/core/src/share/dist did not match build/web.sh output (uploaded as artifact web-dist-rebuilt)."
+          exit 1
 
   rust-launcher-tests:
     if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
