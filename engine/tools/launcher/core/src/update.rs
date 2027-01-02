@@ -1,15 +1,34 @@
-//! Self-update for the AppImage: the newest GitHub release of x86sim/x86sim (pre-releases included while there are
-//! only pre-releases), downloaded next to the running AppImage, checked against the release's SHA256SUMS and swapped in
-//! with a rename (the running copy keeps working: its file stays open). The next start runs the new version; AppRun
-//! copies its payload into the data dir once per version, so phones and data carry over.
+//! Self-update for the AppImage: the newest GitHub release of ios-linux/darwinkit (pre-releases included while there
+//! are only pre-releases), downloaded next to the running AppImage, checked against the release's SHA256SUMS and
+//! swapped in with a rename (the running copy keeps working: its file stays open). The next start runs the new version;
+//! AppRun copies its payload into the data dir once per version, so phones and data carry over.
 //! Uses curl (a required program, see setup::checks) so the launcher needs no HTTP or TLS crates.
 use anyhow::{bail, Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-pub const REPO: &str = "x86sim/x86sim";
+pub const REPO: &str = "ios-linux/darwinkit";
+
+/// Validates that a GitHub release asset name is a single safe AppImage filename (no path separators,
+/// no `..`, no hidden leading dot, ASCII safe characters only).
+pub fn validate_asset_name(name: &str) -> Result<&str> {
+    anyhow::ensure!(
+        !name.is_empty()
+            && !name.starts_with('.')
+            && name.ends_with("-x86_64.AppImage")
+            && !name.contains("..")
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')),
+        "unsafe release asset name: {name:?}"
+    );
+    let mut comps = Path::new(name).components();
+    anyhow::ensure!(
+        matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none(),
+        "release asset name is not a single filename: {name:?}"
+    );
+    Ok(name)
+}
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct Release {
@@ -50,7 +69,7 @@ pub fn version_key(v: &str) -> Option<(u32, u32, u32, u32)> {
 
 fn curl_json(url: &str) -> Result<serde_json::Value> {
     let out = Command::new("curl")
-        .args(["-fsSL", "--connect-timeout", "15", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: x86sim-launcher", url])
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "20", "-H", "Accept: application/vnd.github+json", "-H", "User-Agent: x86sim-launcher", url])
         .stdin(Stdio::null())
         .output()
         .context("running curl")?;
@@ -83,7 +102,7 @@ pub fn latest(channel: &str) -> Result<Option<Release>> {
         let tag = r["tag_name"].as_str().unwrap_or("").to_string();
         let Some(k) = version_key(&tag) else { continue };
         let assets = r["assets"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let Some(a) = assets.iter().find(|a| a["name"].as_str().is_some_and(|n| n.ends_with("-x86_64.AppImage"))) else { continue };
+        let Some(a) = assets.iter().find(|a| a["name"].as_str().is_some_and(|n| validate_asset_name(n).is_ok())) else { continue };
         let sums = assets.iter().find(|a| a["name"] == "SHA256SUMS").and_then(|a| a["browser_download_url"].as_str()).map(String::from);
         let rel = Release {
             tag,
@@ -112,17 +131,28 @@ pub fn check(channel: &str) -> Result<Option<Release>> {
 /// Downloads the release's AppImage next to `target`, checks its sha256 and renames it over `target`. `done` gets the
 /// bytes written so far (for progress). Returns the installed path.
 pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<PathBuf> {
+    let asset_name = validate_asset_name(&rel.asset_name)?;
+    anyhow::ensure!(rel.asset_url.starts_with("https://"), "refusing non-HTTPS release asset URL: {:?}", rel.asset_url);
+    let sums_url = rel.sums_url.as_deref().context("the release has no SHA256SUMS")?;
+    anyhow::ensure!(sums_url.starts_with("https://"), "refusing non-HTTPS SHA256SUMS URL: {sums_url:?}");
     let dir = target.parent().context("AppImage path has no folder")?;
-    let part = dir.join(format!(".{}.part", rel.asset_name));
+    let part = dir.join(format!(".{asset_name}.part"));
     let _ = std::fs::remove_file(&part);
     let mut child = Command::new("curl")
-        .args(["-fsSL", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-H", "User-Agent: x86sim-launcher", "-o"])
+        .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-H", "User-Agent: x86sim-launcher", "-o"])
         .arg(&part)
         .arg(&rel.asset_url)
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .context("running curl")?;
+    let stderr_handle = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut e = String::new();
+            let _ = std::io::Read::read_to_string(&mut s, &mut e);
+            e
+        })
+    });
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break s;
@@ -130,23 +160,18 @@ pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<Pat
         done.store(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
         std::thread::sleep(std::time::Duration::from_millis(250));
     };
+    let stderr_text = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
     if !status.success() {
-        let mut e = String::new();
-        if let Some(mut s) = child.stderr.take() {
-            use std::io::Read;
-            let _ = s.read_to_string(&mut e);
-        }
         let _ = std::fs::remove_file(&part);
-        bail!("download failed: {}", e.trim());
+        bail!("download failed: {}", stderr_text.trim());
     }
     done.store(std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0), Ordering::Relaxed);
     // checksum (the release's SHA256SUMS); refuse an AppImage that doesn't match or can't be checked
     let check = (|| -> Result<()> {
-        let url = rel.sums_url.as_deref().context("the release has no SHA256SUMS")?;
-        let out = Command::new("curl").args(["-fsSL", "--connect-timeout", "15", "--max-time", "30", url]).stdin(Stdio::null()).output()?;
+        let out = Command::new("curl").args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "15", "--max-time", "30", sums_url]).stdin(Stdio::null()).output()?;
         anyhow::ensure!(out.status.success(), "couldn't fetch SHA256SUMS");
         let sums = String::from_utf8_lossy(&out.stdout);
-        let want = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| n.trim() == rel.asset_name).map(|(h, _)| h.to_string())).context("SHA256SUMS doesn't list the AppImage")?;
+        let want = sums.lines().find_map(|l| l.split_once("  ").filter(|(_, n)| n.trim() == asset_name).map(|(h, _)| h.to_string())).context("SHA256SUMS doesn't list the AppImage")?;
         let got = crate::ocr::sha256_file(&part)?;
         anyhow::ensure!(got == want, "checksum mismatch (got {got}, expected {want})");
         Ok(())
@@ -157,9 +182,13 @@ pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<Pat
     }
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))?;
-    // the file keeps its name when it is version-less ("x86sim.AppImage"); a versioned name follows the release
+    // the file keeps its name when it is version-less ("darwinkit.AppImage" / "x86sim.AppImage"); a versioned name follows the release
     let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("");
-    let dest = if version_key(name.trim_start_matches("x86sim-").trim_end_matches("-x86_64.AppImage")).is_some() { dir.join(&rel.asset_name) } else { target.to_path_buf() };
+    let stem = name
+        .trim_start_matches("darwinkit-")
+        .trim_start_matches("x86sim-")
+        .trim_end_matches("-x86_64.AppImage");
+    let dest = if version_key(stem).is_some() { dir.join(asset_name) } else { target.to_path_buf() };
     std::fs::rename(&part, &dest).with_context(|| format!("replacing {}", dest.display()))?;
     if dest != target {
         let _ = std::fs::remove_file(target);
@@ -177,7 +206,8 @@ pub fn relaunch(app: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::version_key;
+    use super::*;
+
     #[test]
     fn order() {
         assert!(version_key("v0.1.0-pre4") > version_key("0.1.0-pre2"));
@@ -185,5 +215,34 @@ mod tests {
         assert!(version_key("v0.2.0-pre1") > version_key("0.1.0"));
         assert_eq!(version_key("0.1.0-pre2-3-gabc1234"), version_key("v0.1.0-pre2"));
         assert_eq!(version_key("0.1.0 (checkout)"), None);
+    }
+
+    #[test]
+    fn repo_isolated_and_asset_name_traversal_blocked() {
+        assert_eq!(REPO, "ios-linux/darwinkit");
+        assert_eq!(validate_asset_name("darwinkit-1.2.7-x86_64.AppImage").unwrap(), "darwinkit-1.2.7-x86_64.AppImage");
+        for bad in [
+            "../evil-x86_64.AppImage",
+            "sub/evil-x86_64.AppImage",
+            "sub\\evil-x86_64.AppImage",
+            ".hidden-x86_64.AppImage",
+            "foo..bar-x86_64.AppImage",
+            "darwinkit-1.2.7.tar.gz",
+            "",
+        ] {
+            assert!(validate_asset_name(bad).is_err(), "must reject {bad:?}");
+        }
+        // install() rejects traversal asset_name immediately before invoking curl.
+        let bad_rel = Release {
+            tag: "v1.2.7".into(),
+            url: "https://github.com/ios-linux/darwinkit/releases/tag/v1.2.7".into(),
+            prerelease: false,
+            asset_name: "../../pwn-x86_64.AppImage".into(),
+            asset_url: "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/pwn".into(),
+            asset_size: 10,
+            sums_url: Some("https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/SHA256SUMS".into()),
+        };
+        let err = install(&bad_rel, Path::new("/tmp/darwinkit.AppImage"), Arc::new(AtomicU64::new(0))).unwrap_err();
+        assert!(err.to_string().contains("unsafe release asset name"), "{err:#}");
     }
 }

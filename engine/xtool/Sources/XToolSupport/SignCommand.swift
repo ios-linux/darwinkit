@@ -103,7 +103,7 @@ struct SignCommand: AsyncParsableCommand {
         }
 
         var cmd = SignCommand()
-        cmd.target = targetURL.path
+        cmd.target = targetURL.nativeFileSystemPath
         cmd.adhoc = adhoc
         cmd.signingCert = signingCert
         cmd.signingKey = signingKey
@@ -193,37 +193,23 @@ struct SignCommand: AsyncParsableCommand {
         }
         let resolvedPassword = p12Password
             ?? p12PasswordEnv.flatMap { ProcessInfo.processInfo.environment[$0] }
-        var tempDir: URL?
+        let tempDir = try TemporaryDirectory(name: "xtool-sign")
+        defer { withExtendedLifetime(tempDir) {} }
+        try SecretFileSecurity.restrictOwnerOnly(at: tempDir.url, isDirectory: true)
+        var secretFilesToWipe: [URL] = []
         defer {
-            if let tempDir {
-                try? FileManager.default.removeItem(at: tempDir)
+            for file in secretFilesToWipe {
+                SecretFileSecurity.zeroAndRemoveFile(at: file)
             }
-        }
-        func ensureTempDir() throws -> URL {
-            if let tempDir { return tempDir }
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("xtool-sign-\(UUID().uuidString)", isDirectory: true)
-            #if os(Windows)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            #else
-            try FileManager.default.createDirectory(
-                at: dir,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            #endif
-            tempDir = dir
-            return dir
         }
 
         var passwordFile: URL?
         if let resolvedPassword, p12 != nil {
-            let dir = try ensureTempDir()
-            let pwURL = dir.appendingPathComponent("pw")
-            try Data(resolvedPassword.utf8).write(to: pwURL, options: .atomic)
-            #if !os(Windows)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pwURL.path)
-            #endif
+            let pwURL = tempDir.url.appendingPathComponent("pw")
+            var pwData = Data(resolvedPassword.utf8)
+            defer { SecretFileSecurity.zeroBytes(&pwData) }
+            secretFilesToWipe.append(pwURL)
+            try SecretFileSecurity.writeSecretFile(pwData, to: pwURL)
             passwordFile = pwURL
         }
 
@@ -237,12 +223,9 @@ struct SignCommand: AsyncParsableCommand {
                 let certDER = try cert.data()
                 let certB64 = certDER.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
                 let certPEM = "-----BEGIN CERTIFICATE-----\n\(certB64)\n-----END CERTIFICATE-----\n"
-                let dir = try ensureTempDir()
-                let pemURL = dir.appendingPathComponent("signing-cert.pem")
-                try Data(certPEM.utf8).write(to: pemURL, options: .atomic)
-                #if !os(Windows)
-                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: pemURL.path)
-                #endif
+                let pemURL = tempDir.url.appendingPathComponent("signing-cert.pem")
+                secretFilesToWipe.append(pemURL)
+                try SecretFileSecurity.writeSecretFile(Data(certPEM.utf8), to: pemURL)
                 effectiveCertPath = pemURL.nativeFileSystemPath
             }
         }
@@ -263,12 +246,9 @@ struct SignCommand: AsyncParsableCommand {
                 let encoder = PropertyListEncoder()
                 encoder.outputFormat = .xml
                 let entData = try encoder.encode(profile.digest().entitlements)
-                let dir = try ensureTempDir()
-                let entURL = dir.appendingPathComponent("profile-entitlements.plist")
-                try entData.write(to: entURL, options: .atomic)
-                #if !os(Windows)
-                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: entURL.path)
-                #endif
+                let entURL = tempDir.url.appendingPathComponent("profile-entitlements.plist")
+                secretFilesToWipe.append(entURL)
+                try SecretFileSecurity.writeSecretFile(entData, to: entURL)
                 effectiveEntitlementsPath = entURL.nativeFileSystemPath
             }
         }
@@ -509,21 +489,21 @@ struct SignCommand: AsyncParsableCommand {
     /// `rcodesign verify` only accepts Mach-O binaries or `.dmg` files, not bundle directories.
     package static func resolveVerificationTarget(for targetURL: URL) -> URL {
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir),
+        guard FileManager.default.fileExists(atPath: targetURL.nativeFileSystemPath, isDirectory: &isDir),
               isDir.boolValue else {
             return targetURL
         }
         let macOSInfo = targetURL.appendingPathComponent("Contents/Info.plist")
         if let execName = bundleExecutableName(fromInfoPlist: macOSInfo) {
             let macOSExec = targetURL.appendingPathComponent("Contents/MacOS/\(execName)")
-            if FileManager.default.fileExists(atPath: macOSExec.path) {
+            if FileManager.default.fileExists(atPath: macOSExec.nativeFileSystemPath) {
                 return macOSExec
             }
         }
         let iosInfo = targetURL.appendingPathComponent("Info.plist")
         if let execName = bundleExecutableName(fromInfoPlist: iosInfo) {
             let iosExec = targetURL.appendingPathComponent(execName)
-            if FileManager.default.fileExists(atPath: iosExec.path) {
+            if FileManager.default.fileExists(atPath: iosExec.nativeFileSystemPath) {
                 return iosExec
             }
         }
@@ -534,7 +514,7 @@ struct SignCommand: AsyncParsableCommand {
                 targetURL.appendingPathComponent(execName),
                 targetURL.appendingPathComponent("Versions/Current/\(execName)"),
             ] {
-                if FileManager.default.fileExists(atPath: cand.path) {
+                if FileManager.default.fileExists(atPath: cand.nativeFileSystemPath) {
                     return cand
                 }
             }
@@ -610,7 +590,8 @@ struct SignCommand: AsyncParsableCommand {
     ) -> String? {
         let fm = FileManager.default
         for key in ["XTOOL_RCODESIGN", "IOS_ON_LINUX_RCODESIGN"] {
-            if let explicit = environment[key], !explicit.isEmpty,
+            if let explicit = environment.first(where: { $0.key.caseInsensitiveCompare(key) == .orderedSame })?.value,
+               !explicit.isEmpty,
                fm.isExecutableFile(atPath: explicit) {
                 return explicit
             }
@@ -634,9 +615,9 @@ struct SignCommand: AsyncParsableCommand {
         for dirURL in winDirURLs {
             for name in ["rcodesign.exe", "rcodesign"] {
                 let candidate = dirURL.appendingPathComponent(name)
-                if fm.fileExists(atPath: candidate.path) {
-                    return candidate.withUnsafeFileSystemRepresentation { $0.map { String(cString: $0) } }
-                        ?? candidate.path
+                let native = candidate.nativeFileSystemPath
+                if fm.fileExists(atPath: native) {
+                    return native
                 }
             }
         }

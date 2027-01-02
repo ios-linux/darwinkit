@@ -259,6 +259,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib symbols
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib safepath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib applesim
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --manifest-path engine/tools/launcher/Cargo.toml --lib platform::windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/shim/Cargo.toml
@@ -337,6 +343,8 @@ jobs:
           python engine/xtool/scripts/patch-windows-checkouts.py D:\dk-rel\xtool-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & swift.exe build --package-path engine/xtool -c release --product xtool --scratch-path D:\dk-rel\xtool-build -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & swift.exe test --package-path engine/xtool --scratch-path D:\dk-rel\xtool-build -Xcc -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --filter SecurityRegressionTests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $xtoolStage = 'D:\dk-w6\xtool-private'

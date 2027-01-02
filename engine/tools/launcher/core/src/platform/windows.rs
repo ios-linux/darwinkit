@@ -52,8 +52,9 @@ pub fn set_executable(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Creates a symlink on Windows (directory or file), falling back to a hardlink or
-/// copy if unprivileged symlink creation fails (non-Developer-Mode Windows 10/11 PCs).
+/// Creates a symlink on Windows (directory or file), falling back to a **copy** (never a
+/// hard link) if unprivileged symlink creation fails (non-Developer-Mode Windows 10/11 PCs).
+/// Hard-linking is never used because a subsequent write/truncate on `dst` would mutate `src`.
 pub fn symlink_auto(src: &Path, dst: &Path) -> std::io::Result<()> {
     let is_dir = if src.is_absolute() {
         src.is_dir()
@@ -76,7 +77,55 @@ pub fn symlink_auto(src: &Path, dst: &Path) -> std::io::Result<()> {
     if is_dir {
         copy_dir_recursive(&resolved, dst)
     } else {
-        std::fs::hard_link(&resolved, dst).or_else(|_| std::fs::copy(&resolved, dst).map(|_| ()))
+        std::fs::copy(&resolved, dst).map(|_| ())
+    }
+}
+
+/// Archive-safe symlink creation on Windows: `target` must already be validated to resolve strictly
+/// inside `root` (`safepath::validate_symlink_target`). Canonicalizes both `dst.parent()` AND
+/// `dst.parent().join(target)` against `root.canonicalize()` BEFORE creating a symlink OR falling
+/// back to a copy (when Developer Mode is OFF) — never hard-linking and never escaping `root` even
+/// through pre-existing intermediate symlinks.
+pub fn symlink_archive_confined(root: &Path, target: &Path, dst: &Path) -> std::io::Result<()> {
+    let canon_root = std::fs::canonicalize(root)?;
+    let dst_parent = dst.parent().unwrap_or(root);
+    let canon_parent = std::fs::canonicalize(dst_parent)?;
+    if !canon_parent.starts_with(&canon_root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing archive symlink with parent outside root: {}", canon_parent.display()),
+        ));
+    }
+    let joined_target = dst_parent.join(target);
+    let canon_src = std::fs::canonicalize(&joined_target)?;
+    if !canon_src.starts_with(&canon_root) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing archive symlink outside root: {}", canon_src.display()),
+        ));
+    }
+    let meta = std::fs::symlink_metadata(&canon_src)?;
+    if is_reparse_or_symlink(&meta) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing archive symlink through reparse point: {}", canon_src.display()),
+        ));
+    }
+    let is_dir = meta.is_dir();
+    let res = if is_dir {
+        std::os::windows::fs::symlink_dir(target, dst)
+    } else {
+        std::os::windows::fs::symlink_file(target, dst)
+    };
+    if res.is_ok() {
+        return Ok(());
+    }
+    if is_dir {
+        copy_dir_recursive(&canon_src, dst)
+    } else if meta.is_file() {
+        std::fs::copy(&canon_src, dst).map(|_| ())
+    } else {
+        Ok(())
     }
 }
 
@@ -482,5 +531,40 @@ pub fn to_msys_path(p: &str) -> String {
         }
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symlink_archive_confined_never_hardlinks_or_escapes_root() {
+        let base = std::env::temp_dir().join(format!("x86sim-win-sec8-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("root");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let victim = outside.join("victim.txt");
+        std::fs::write(&victim, b"secret-outside").unwrap();
+        let inside_src = root.join("src.txt");
+        std::fs::write(&inside_src, b"inside-data").unwrap();
+
+        // Confined fallback on an inside file succeeds; overwriting dst via safepath::create_file
+        // must never mutate inside_src (no hard link sharing the same file identity).
+        let dst = root.join("alias.txt");
+        symlink_archive_confined(&root, Path::new("src.txt"), &dst).unwrap();
+        std::io::Write::write_all(&mut crate::safepath::create_file(&dst).unwrap(), b"overwritten").unwrap();
+        assert_eq!(std::fs::read(&inside_src).unwrap(), b"inside-data");
+
+        // Attempting to materialize a symlink whose canonical target lies outside root is always rejected
+        // (both with Developer Mode ON and OFF).
+        let esc_dst = root.join("escape.txt");
+        assert!(symlink_archive_confined(&root, Path::new("../outside/victim.txt"), &esc_dst).is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"secret-outside");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

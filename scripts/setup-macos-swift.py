@@ -499,20 +499,36 @@ def write_bundle(out: str, sdk: str, resource: str, toolchain: str, ld64: str, l
     return bundle
 
 
+def _find_windows_shim_exe() -> str | None:
+    """Locate bundled `darwinkit-shim.exe` so Windows wrappers launch Python via CreateProcessW without cmd.exe."""
+    explicit = os.environ.get("DARWINKIT_SHIM_EXE", "").strip()
+    if explicit and os.path.isfile(explicit):
+        return explicit
+    dk_home = os.environ.get("DARWINKIT_HOME", "").strip()
+    if dk_home:
+        cand = os.path.join(dk_home, "bin", "darwinkit-shim.exe")
+        if os.path.isfile(cand):
+            return cand
+    found = shutil.which("darwinkit-shim.exe")
+    if found and os.path.isfile(found):
+        return found
+    return None
+
+
 def write_build_wrapper(out: str, toolchain: str, tools: str, runtime_bin: str = "", win_sdk: str = "") -> str:
     """`swift-build-macos <triple> [swift build args]`: SwiftPM against the bundle."""
     if os.name == "nt":
-        # Use a Python helper invoked by the .cmd wrapper so arbitrary flags containing
-        # '=', ';', or '&' (e.g. -Xswiftc -DKEY=VAL) are never split or executed by cmd.exe.
+        # Never generate a `.cmd` batch file expanding `%*` (CVE-2024-24576 / BatBadBut):
+        # prefer a native PE64 `darwinkit-shim.exe` sidecar (`swift-build-macos.exe` + `.shim`),
+        # falling back to a PowerShell `.ps1` launcher that forwards `@args` directly without `cmd.exe`.
         py_path = os.path.join(out, "swift-build-macos.py")
-        cmd_path = os.path.join(out, "swift-build-macos.cmd")
         swift_exe = os.path.join(toolchain, "usr", "bin", "swift.exe")
         tc_bin = os.path.join(toolchain, "usr", "bin")
         extra_path = f"{tools};{tc_bin}" + (f";{runtime_bin}" if runtime_bin else "")
         with open(py_path, "w", encoding="utf-8", newline="\n") as fp:
             fp.write(
-                "import os, subprocess, sys\n"
-                "if len(sys.argv) < 2 or not sys.argv[1]:\n"
+                "import os, re, subprocess, sys\n"
+                "if len(sys.argv) < 2 or not re.fullmatch(r'[A-Za-z0-9._-]+', sys.argv[1]):\n"
                 "    sys.stderr.write('usage: swift-build-macos <arm64-apple-macosx|x86_64-apple-macosx> [swift build args...]\\n')\n"
                 "    sys.exit(2)\n"
                 "env = os.environ.copy()\n"
@@ -521,14 +537,25 @@ def write_build_wrapper(out: str, toolchain: str, tools: str, runtime_bin: str =
                 + f"cmd = [{swift_exe!r}, 'build', '--build-system', 'native', '--swift-sdks-path', {out!r}, '--swift-sdk', sys.argv[1], *sys.argv[2:]]\n"
                 "sys.exit(subprocess.call(cmd, env=env))\n"
             )
-        with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as fp:
+        py_exe = sys.executable or shutil.which("python.exe") or shutil.which("python") or "python.exe"
+        shim_src = _find_windows_shim_exe()
+        if shim_src:
+            exe_path = os.path.join(out, "swift-build-macos.exe")
+            shim_path = os.path.join(out, "swift-build-macos.shim")
+            shutil.copy2(shim_src, exe_path)
+            with open(shim_path, "w", encoding="utf-8", newline="\n") as fp:
+                fp.write(f"mode=passthrough\ntarget={py_exe}\narg={py_path}\n")
+            return exe_path
+        ps1_path = os.path.join(out, "swift-build-macos.ps1")
+        py_exe_q = py_exe.replace("'", "''")
+        py_path_q = py_path.replace("'", "''")
+        with open(ps1_path, "w", encoding="utf-8", newline="\r\n") as fp:
             fp.write(
-                "@echo off\n"
-                "setlocal\n"
-                f"python \"{py_path}\" %*\n"
-                "exit /b %ERRORLEVEL%\n"
+                "$ErrorActionPreference = 'Stop'\n"
+                f"& '{py_exe_q}' '{py_path_q}' @args\n"
+                "exit $LASTEXITCODE\n"
             )
-        return cmd_path
+        return ps1_path
 
     path = os.path.join(out, "swift-build-macos")
     with open(path, "w") as fp:

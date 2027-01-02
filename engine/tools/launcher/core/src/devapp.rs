@@ -372,9 +372,76 @@ pub const MAX_UNPACKED_BYTES: u64 = 16 << 30;
 pub const MAX_UNPACKED_FILES: u64 = 200_000;
 
 /// Refuses an archive entry name that would land outside the extraction dir (unzip strips these, but we don't rely on
-/// it): absolute, or with a ".." component.
+/// it): absolute, with a ".." component, backslash, NUL, or control characters.
 fn safe_entry_name(n: &str) -> bool {
-    !n.starts_with('/') && !n.starts_with('\\') && !n.split(['/', '\\']).any(|c| c == "..") && !n.contains('\0')
+    !n.is_empty()
+        && !n.starts_with('/')
+        && !n.starts_with('\\')
+        && !n.contains('\\')
+        && !n.contains('\0')
+        && !n.bytes().any(|b| b < 0x20 || b == 0x7f)
+        && !n.split('/').any(|c| c == "..")
+}
+
+/// Normalizes a tar entry name strictly via `Path::components()`, rejecting internal `.`, `..`, `//`,
+/// control chars, and backslashes (C-escaped tar names). Returns `Ok(None)` only for top-level `.`/`./` dir.
+fn normalize_tar_path(raw: &str, is_dir: bool) -> Result<Option<String>> {
+    anyhow::ensure!(safe_entry_name(raw), "the archive has an entry outside its own folder: {raw:?}");
+    let stripped = raw.strip_prefix("./").unwrap_or(raw);
+    let trimmed = stripped.strip_suffix('/').unwrap_or(stripped);
+    if trimmed.is_empty() || trimmed == "." {
+        if is_dir && (raw == "." || raw == "./") {
+            return Ok(None);
+        }
+        bail!("the archive has an entry outside its own folder: {raw:?}");
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        anyhow::ensure!(
+            !seg.is_empty() && seg != "." && seg != "..",
+            "the archive has an unsafe path segment {seg:?} in {raw:?}"
+        );
+        parts.push(seg);
+    }
+    // Cross-check with Path::components() to guarantee exclusively Normal segments.
+    let joined = parts.join("/");
+    for c in Path::new(&joined).components() {
+        anyhow::ensure!(
+            matches!(c, std::path::Component::Normal(_)),
+            "the archive has an entry outside its own folder: {raw:?}"
+        );
+    }
+    Ok(Some(joined))
+}
+
+/// Parses the 5 fixed columns of `LC_ALL=C tar --numeric-owner -tvf` (`perms owner size date time <rest>`)
+/// and returns `(kind, size, rest)` so symlink targets can be extracted by stripping exact `name + " -> "`
+/// rather than splitting on the first `" -> "` (which fails when `name` itself contains `" -> "`).
+fn split_tar_long_columns(long: &str) -> Option<(char, u64, &str)> {
+    let bytes = long.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut cols: [&str; 5] = [""; 5];
+    for col in &mut cols {
+        while i < len && bytes[i] == b' ' {
+            i += 1;
+        }
+        let start = i;
+        while i < len && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if start == i {
+            return None;
+        }
+        *col = &long[start..i];
+    }
+    if i >= len || bytes[i] != b' ' {
+        return None;
+    }
+    i += 1;
+    let kind = cols[0].chars().next()?;
+    let size = cols[2].parse::<u64>().ok().unwrap_or(0);
+    Some((kind, size, &long[i..]))
 }
 
 /// Every symlink under `root` must resolve inside `root` (a link to /home/... or ../../ would let the conversion write
@@ -416,25 +483,121 @@ fn tree_size(root: &Path) -> (u64, u64) {
     (bytes, files)
 }
 
-/// Unpacks an .ipa into `un` safely: entry names checked first, the declared size and count capped, unzip watched (a
-/// lying header can't get past MAX_UNPACKED_BYTES on disk either), then every symlink checked to stay inside.
+/// Unpacks an .ipa/.zip into `un` safely in-process using `zip::ZipArchive` + `crate::safepath`:
+/// entry names, types, declared sizes, and streamed decompressed bytes are strictly capped, and all
+/// symlinks are validated against `un` and materialized ONLY after regular files and directories so
+/// a symlink-then-file zip-slip archive can never write outside `un`.
 fn unpack(ipa: &Path, un: &Path, max_bytes: u64, max_files: u64) -> Result<()> {
-    let out = Command::new("unzip").arg("-Z1").arg(ipa).output().context("running unzip")?;
-    anyhow::ensure!(out.status.success(), "unzip -Z1: {}", String::from_utf8_lossy(&out.stderr).trim());
-    let names = String::from_utf8_lossy(&out.stdout);
-    let mut n = 0u64;
-    for name in names.lines() {
-        anyhow::ensure!(safe_entry_name(name), "the archive has an entry outside its own folder: {name:?}");
-        n += 1;
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    let file = std::fs::File::open(ipa).with_context(|| format!("opening {}", ipa.display()))?;
+    let mut archive = zip::ZipArchive::new(file).with_context(|| format!("reading zip {}", ipa.display()))?;
+    let count = archive.len() as u64;
+    anyhow::ensure!(count <= max_files, "the archive has {count} entries (more than {max_files})");
+
+    // Pass 1: validate every entry's name, type, and declared size before touching the filesystem.
+    let mut declared_bytes = 0u64;
+    let mut symlink_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut entry_paths: Vec<String> = Vec::with_capacity(archive.len());
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        let raw = entry.name()?.into_owned();
+        anyhow::ensure!(safe_entry_name(&raw), "the archive has an entry outside its own folder: {raw:?}");
+        let enclosed = entry
+            .enclosed_name()
+            .ok_or_else(|| anyhow::anyhow!("the archive has an entry outside its own folder: {raw:?}"))?;
+        if let Some(mode) = entry.unix_mode() {
+            let ftype = mode & 0o170000;
+            anyhow::ensure!(
+                matches!(ftype, 0 | 0o040000 | 0o100000 | 0o120000),
+                "the archive has an entry that is not a file, folder or symbolic link: {raw:?}"
+            );
+        }
+        declared_bytes = declared_bytes.saturating_add(entry.size());
+        anyhow::ensure!(declared_bytes <= max_bytes, "the archive unpacks to {declared_bytes} bytes (more than {max_bytes})");
+        let norm = enclosed.to_string_lossy().trim_end_matches('/').to_string();
+        if entry.is_symlink() {
+            symlink_dirs.insert(norm.clone());
+        }
+        entry_paths.push(norm);
     }
-    anyhow::ensure!(n <= max_files, "the archive has {n} entries (more than {max_files})");
-    // "N files, X bytes uncompressed, Y bytes compressed: Z%"
-    let out = Command::new("unzip").arg("-Zt").arg(ipa).output().context("running unzip")?;
-    let t = String::from_utf8_lossy(&out.stdout);
-    let declared: u64 = t.split(',').nth(1).and_then(|x| x.split_whitespace().next()).and_then(|x| x.parse().ok()).unwrap_or(0);
-    anyhow::ensure!(declared <= max_bytes, "the archive unpacks to {declared} bytes (more than {max_bytes})");
-    let child = Command::new("unzip").args(["-q", "-o"]).arg(ipa).arg("-d").arg(un).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).spawn().context("running unzip")?;
-    watch(child, "unzip", un, (max_bytes, max_files), Duration::from_millis(100), Duration::from_secs(1))?;
+    // Reject any archive where an entry traverses beneath a symlink entry declared in the same archive.
+    for p in &entry_paths {
+        let mut cur = Path::new(p).parent();
+        while let Some(anc) = cur {
+            let anc_s = anc.to_string_lossy();
+            if anc_s.is_empty() {
+                break;
+            }
+            anyhow::ensure!(
+                !symlink_dirs.contains(anc_s.as_ref()),
+                "the archive writes {p:?} through symbolic link {anc_s:?}"
+            );
+            cur = anc.parent();
+        }
+    }
+
+    // Pass 2: extract directories and regular files via safepath; defer symlinks until all files are written.
+    let mut total_bytes = 0u64;
+    let mut deferred_symlinks: Vec<(PathBuf, PathBuf, String)> = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let raw = entry.name()?.into_owned();
+        let rel = entry
+            .enclosed_name()
+            .ok_or_else(|| anyhow::anyhow!("the archive has an entry outside its own folder: {raw:?}"))?;
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        if entry.is_symlink() {
+            let mut raw_target = Vec::new();
+            entry.by_ref().take(4097).read_to_end(&mut raw_target)?;
+            anyhow::ensure!(raw_target.len() <= 4096, "symlink {raw:?} target exceeds 4096 bytes");
+            let target = String::from_utf8(raw_target).map_err(|_| anyhow::anyhow!("symlink {raw:?} has non-UTF-8 target"))?;
+            let _ = crate::safepath::validate_symlink_target(un, &rel, Path::new(&target))?;
+            let dst = crate::safepath::join(un, &rel)?;
+            deferred_symlinks.push((rel, dst, target));
+        } else if entry.is_dir() {
+            crate::safepath::create_dir_all(un, &rel)?;
+        } else {
+            let dst = crate::safepath::join(un, &rel)?;
+            if let Some(parent_rel) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+                crate::safepath::create_dir_all(un, parent_rel)?;
+            }
+            let mut out = crate::safepath::create_file(&dst)?;
+            loop {
+                let n = entry.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                total_bytes = total_bytes.saturating_add(n as u64);
+                anyhow::ensure!(
+                    total_bytes <= max_bytes,
+                    "the archive unpacks to more than {max_bytes} bytes: stopped"
+                );
+                std::io::Write::write_all(&mut out, &buf[..n])?;
+            }
+            if let Some(mode) = entry.unix_mode() {
+                let safe_mode = (mode & 0o777) | 0o600;
+                let _ = std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(safe_mode));
+            }
+        }
+    }
+
+    for (rel, dst, target) in deferred_symlinks {
+        if let Some(parent_rel) = rel.parent().filter(|p| !p.as_os_str().is_empty()) {
+            crate::safepath::create_dir_all(un, parent_rel)?;
+        }
+        anyhow::ensure!(
+            dst.symlink_metadata().is_err(),
+            "archive symlink {} collides with existing entry",
+            rel.display()
+        );
+        std::os::unix::fs::symlink(&target, &dst)?;
+    }
+
     let (b, f) = tree_size(un);
     anyhow::ensure!(b <= max_bytes && f <= max_files, "the archive unpacks to more than {max_bytes} bytes or {max_files} files");
     check_contained(un)
@@ -462,21 +625,79 @@ fn archive_format(p: &Path) -> Result<Archive> {
     }
 }
 
-/// unpack() for a tarball (plain or gzip): member names checked first and every member a plain file, directory or
-/// symlink (no devices, hard links or fifos), tar watched against the same caps, links checked to stay inside
+/// unpack() for a tarball (plain or gzip): member names, types, symlink targets, and symlink-parent
+/// escapes checked BEFORE extraction, tar watched against byte/file caps (with stderr drained to avoid
+/// pipe deadlock), final tree_size checked post-extraction, and links checked to stay inside.
 fn unpack_tar(tarball: &Path, un: &Path, max_bytes: u64, max_files: u64) -> Result<()> {
-    let out = Command::new("tar").args(["-tvf"]).arg(tarball).env("LC_ALL", "C").output().context("running tar")?;
+    let out = Command::new("tar").args(["--numeric-owner", "-tvf"]).arg(tarball).env("LC_ALL", "C").output().context("running tar")?;
     anyhow::ensure!(out.status.success(), "tar -t: {}", String::from_utf8_lossy(&out.stderr).trim());
     let names = Command::new("tar").args(["-tf"]).arg(tarball).output().context("running tar")?;
+    anyhow::ensure!(names.status.success(), "tar -tf: {}", String::from_utf8_lossy(&names.stderr).trim());
+    let long_text = String::from_utf8_lossy(&out.stdout);
+    let name_text = String::from_utf8_lossy(&names.stdout);
+    let longs: Vec<&str> = long_text.lines().collect();
+    let shorts: Vec<&str> = name_text.lines().collect();
+    anyhow::ensure!(longs.len() == shorts.len(), "tar listing mismatch ({} vs {})", longs.len(), shorts.len());
+
     let (mut n, mut declared) = (0u64, 0u64);
-    for (long, name) in String::from_utf8_lossy(&out.stdout).lines().zip(String::from_utf8_lossy(&names.stdout).lines()) {
-        anyhow::ensure!(safe_entry_name(name), "the archive has an entry outside its own folder: {name:?}");
-        anyhow::ensure!(matches!(long.chars().next(), Some('-' | 'd' | 'l')), "the archive has an entry that is not a file, folder or symbolic link: {name:?}");
-        declared += long.split_whitespace().nth(2).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+    let mut symlink_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut non_symlink_paths: Vec<String> = Vec::with_capacity(shorts.len());
+    let mut all_paths: Vec<String> = Vec::with_capacity(shorts.len());
+    for (&long, &name) in longs.iter().zip(shorts.iter()) {
+        let (kind, size, rest) = split_tar_long_columns(long)
+            .ok_or_else(|| anyhow::anyhow!("tar listing line could not be parsed: {long:?}"))?;
+        anyhow::ensure!(
+            matches!(kind, '-' | 'd' | 'l'),
+            "the archive has an entry that is not a file, folder or symbolic link: {name:?}"
+        );
+        let Some(norm) = normalize_tar_path(name, kind == 'd')? else {
+            n += 1;
+            continue;
+        };
+        if kind == 'l' {
+            let target = rest
+                .strip_prefix(name)
+                .and_then(|s| s.strip_prefix(" -> "))
+                .ok_or_else(|| anyhow::anyhow!("tar symlink entry {name:?} has unreadable or mismatched target"))?;
+            anyhow::ensure!(
+                !target.contains('\\') && !target.bytes().any(|b| b < 0x20 || b == 0x7f),
+                "tar symlink entry {name:?} has unsafe target {target:?}"
+            );
+            let _ = crate::safepath::validate_symlink_target(un, Path::new(&norm), Path::new(target))?;
+            symlink_dirs.insert(norm.clone());
+        } else {
+            anyhow::ensure!(
+                rest == name,
+                "tar listing name mismatch (possible C-escaped path): {name:?}"
+            );
+            non_symlink_paths.push(norm.clone());
+        }
+        declared = declared.saturating_add(size);
+        all_paths.push(norm);
         n += 1;
     }
     anyhow::ensure!(n <= max_files, "the archive has {n} entries (more than {max_files})");
     anyhow::ensure!(declared <= max_bytes, "the archive unpacks to {declared} bytes (more than {max_bytes})");
+    for p in &non_symlink_paths {
+        anyhow::ensure!(
+            !symlink_dirs.contains(p.as_str()),
+            "the archive overwrites symbolic link {p:?}"
+        );
+    }
+    for p in &all_paths {
+        let mut cur = Path::new(p).parent();
+        while let Some(anc) = cur {
+            let anc_s = anc.to_string_lossy();
+            if anc_s.is_empty() {
+                break;
+            }
+            anyhow::ensure!(
+                !symlink_dirs.contains(anc_s.as_ref()),
+                "the archive writes {p:?} through symbolic link {anc_s:?}"
+            );
+            cur = anc.parent();
+        }
+    }
     let child = Command::new("tar")
         .args(["-xf"])
         .arg(tarball)
@@ -487,12 +708,22 @@ fn unpack_tar(tarball: &Path, un: &Path, max_bytes: u64, max_files: u64) -> Resu
         .spawn()
         .context("running tar")?;
     watch(child, "tar", un, (max_bytes, max_files), Duration::from_millis(250), Duration::ZERO)?;
+    let (b, f) = tree_size(un);
+    anyhow::ensure!(b <= max_bytes && f <= max_files, "the archive unpacks to more than {max_bytes} bytes or {max_files} files");
     check_contained(un)
 }
 
 /// Waits for an unpacker (`what`) writing into `un`, its tree measured every `every` (polled each `tick`) and the
-/// unpacker stopped once it is past the caps (bytes, files); its stderr when it fails
+/// unpacker stopped once it is past the caps (bytes, files); drains stderr on a background thread so >64 KiB of
+/// warnings can never deadlock the child.
 fn watch(mut child: std::process::Child, what: &str, un: &Path, (max_bytes, max_files): (u64, u64), tick: Duration, every: Duration) -> Result<()> {
+    let stderr_handle = child.stderr.take().map(|mut e| {
+        std::thread::spawn(move || {
+            let mut err = String::new();
+            let _ = std::io::Read::read_to_string(&mut e, &mut err);
+            err
+        })
+    });
     let mut last = Instant::now();
     let status = loop {
         if let Some(st) = child.try_wait()? {
@@ -505,14 +736,14 @@ fn watch(mut child: std::process::Child, what: &str, un: &Path, (max_bytes, max_
             if b > max_bytes || f > max_files {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
                 bail!("the archive unpacks to more than {max_bytes} bytes or {max_files} files: stopped");
             }
         }
     };
-    let mut err = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        let _ = std::io::Read::read_to_string(&mut e, &mut err);
-    }
+    let err = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
     anyhow::ensure!(status.success(), "{what}: {}", err.trim());
     Ok(())
 }
@@ -558,12 +789,20 @@ pub fn is_url(s: &str) -> bool {
     l.starts_with("https://") || l.starts_with("http://")
 }
 
+fn ensure_remote_fetch_allowed(input: &str, devices_only: bool) -> Result<()> {
+    if devices_only {
+        bail!("remote app URL downloads are disabled when X86SIM_MCP_DEVICES_ONLY is set: {input:?}");
+    }
+    Ok(())
+}
+
 /// An http(s) URL downloaded (curl) into downloads_dir()/<hash of the URL>/<its file name>; asked again, the copy is
 /// kept when the server says it has not changed (If-Modified-Since). Anything else is returned as it is.
 pub fn fetch(input: &str) -> Result<PathBuf> {
     if !is_url(input) {
         return Ok(PathBuf::from(input));
     }
+    ensure_remote_fetch_allowed(input, std::env::var_os("X86SIM_MCP_DEVICES_ONLY").is_some())?;
     use sha2::Digest;
     let key = crate::hex(&sha2::Sha256::digest(input.as_bytes())[..8]);
     let name = input.split(['?', '#']).next().unwrap_or("").rsplit('/').next().filter(|n| !n.is_empty() && *n != "." && *n != "..").unwrap_or("download");
@@ -1252,6 +1491,130 @@ mod tests {
         // 6) Valid iOS Simulator arm64 bundle -> accepted!
         let sim_app = make_app("SimOk.app", 7, Some("com.test.ok"), Some("iPhoneSimulator"));
         validate_simulator_bundle(&sim_app).unwrap();
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn unpack_blocks_zip_slip_and_symlink_then_file_escape() {
+        use std::io::Write;
+        let d = crate::aot::scratch().join(format!("devapp-sec10-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let outside = d.join("outside");
+        let un = d.join("un");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(&un).unwrap();
+
+        // 1. Symlink-then-file zip-slip (Payload -> <outside>, then Payload/pwned.txt) must be rejected without writing outside.
+        let evil_zip = d.join("symlink-slip.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&evil_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.add_symlink("Payload", outside.to_string_lossy(), opts).unwrap();
+            z.start_file("Payload/pwned.txt", opts).unwrap();
+            z.write_all(b"pwned").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(unpack(&evil_zip, &un, 1 << 20, 100).is_err());
+        assert!(!outside.join("pwned.txt").exists(), "symlink-then-file zip must never write outside extraction root");
+
+        // 2. Relative symlink-then-file zip-slip (Payload -> ../outside, then Payload/pwned.txt) must also be rejected.
+        let rel_zip = d.join("rel-symlink-slip.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&rel_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.add_symlink("Payload", "../outside", opts).unwrap();
+            z.start_file("Payload/pwned.txt", opts).unwrap();
+            z.write_all(b"pwned").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(unpack(&rel_zip, &un, 1 << 20, 100).is_err());
+        assert!(!outside.join("pwned.txt").exists());
+
+        // 3. Direct ../ traversal in zip must be rejected.
+        let dotdot_zip = d.join("dotdot.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&dotdot_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("../outside/pwned.txt", opts).unwrap();
+            z.write_all(b"pwned").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(unpack(&dotdot_zip, &un, 1 << 20, 100).is_err());
+        assert!(!outside.join("pwned.txt").exists());
+
+        // 4. Streaming byte cap enforcement in zip (rejects archive unpacking past max_bytes).
+        let big_zip = d.join("big.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&big_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("Payload/big.bin", opts).unwrap();
+            z.write_all(&vec![b'A'; 4096]).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(unpack(&big_zip, &un, 1024, 100).is_err());
+
+        // 5. Tar symlink-then-file escape rejected before tar -xf touches disk.
+        let tar_src = d.join("tar-src");
+        std::fs::create_dir_all(&tar_src).unwrap();
+        std::os::unix::fs::symlink(&outside, tar_src.join("Payload")).unwrap();
+        let tar_path = d.join("symlink-slip.tar");
+        assert!(Command::new("tar").args(["-cf"]).arg(&tar_path).args(["-C"]).arg(&tar_src).arg("Payload").status().unwrap().success());
+        let un_tar = d.join("un-tar");
+        std::fs::create_dir_all(&un_tar).unwrap();
+        assert!(unpack_tar(&tar_path, &un_tar, 1 << 20, 100).is_err());
+
+        // 6. Tar internal `/./` normalization bypass (`a/./s1/pwned.txt`) rejected before extraction.
+        let dot_src = d.join("dot-src");
+        std::fs::create_dir_all(dot_src.join("a/real")).unwrap();
+        std::fs::write(dot_src.join("a/real/pwned.txt"), b"pwn").unwrap();
+        let dot_tar = d.join("dot-seg.tar");
+        assert!(
+            Command::new("tar")
+                .args(["-cf"])
+                .arg(&dot_tar)
+                .args(["--transform", "s,^a/real,a/./s1,", "-C"])
+                .arg(&dot_src)
+                .arg("a/real/pwned.txt")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(unpack_tar(&dot_tar, &un_tar, 1 << 20, 100).is_err(), "internal /./ tar entry must be rejected");
+
+        // 7. Tar symlink whose own filename contains `" -> "` pointing outside must NOT fool target extraction
+        //    (old split_once(" -> ") parsed `"safe -> ../outside"` as a harmless relative path!).
+        let arrow_src = d.join("arrow-src");
+        std::fs::create_dir_all(&arrow_src).unwrap();
+        std::os::unix::fs::symlink("../outside", arrow_src.join("innocent -> safe")).unwrap();
+        let arrow_tar = d.join("arrow-sym.tar");
+        assert!(
+            Command::new("tar")
+                .args(["-cf"])
+                .arg(&arrow_tar)
+                .args(["-C"])
+                .arg(&arrow_src)
+                .arg("innocent -> safe")
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(unpack_tar(&arrow_tar, &un_tar, 1 << 20, 100).is_err(), "symlink name containing ' -> ' must not bypass target validation");
+
+        // 8. Chained-symlink `..`-after-normal escape in zip rejected.
+        let chain_zip = d.join("chain-sym.zip");
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&chain_zip).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            z.add_symlink("a/b/c/s1", "../../..", opts).unwrap();
+            z.add_symlink("escape", "a/b/c/s1/../../../../etc/passwd", opts).unwrap();
+            z.finish().unwrap();
+        }
+        assert!(unpack(&chain_zip, &un, 1 << 20, 100).is_err(), "chained-symlink escape in zip must be rejected");
+
+        // 9. Hermetic SSRF defense-in-depth: remote URLs rejected when X86SIM_MCP_DEVICES_ONLY is active.
+        assert!(ensure_remote_fetch_allowed("https://example.com/a.ipa", true).is_err());
+        assert!(ensure_remote_fetch_allowed("https://example.com/a.ipa", false).is_ok());
 
         let _ = std::fs::remove_dir_all(&d);
     }

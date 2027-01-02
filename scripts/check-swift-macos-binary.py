@@ -174,7 +174,7 @@ def check_slice(data: bytes, offset: int, size: int, minos: int, signed: bool,
     cmds_end = offset + 32 + sizeofcmds
     if cmds_end > slice_end:
         raise Malformed(f"{arch}: sizeofcmds {sizeofcmds} runs past the slice")
-    dylibs: list[str] = []
+    dylibs: list[tuple[str, str]] = []
     build = None
     signature = None
     pos = offset + 32
@@ -186,7 +186,7 @@ def check_slice(data: bytes, offset: int, size: int, minos: int, signed: bool,
         if cmd in DYLIB_COMMANDS:
             name_offset = unpack("<I", data, pos + 8, cmd_end, "dylib name offset")[0]
             name = cstring(data, pos + name_offset, cmd_end, "dylib name")
-            dylibs.append(name + DYLIB_COMMANDS[cmd])
+            dylibs.append((name, DYLIB_COMMANDS[cmd]))
         elif cmd == LC_RPATH:
             path_offset = unpack("<I", data, pos + 8, cmd_end, "rpath offset")[0]
             rpath = cstring(data, pos + path_offset, cmd_end, "rpath")
@@ -195,6 +195,8 @@ def check_slice(data: bytes, offset: int, size: int, minos: int, signed: bool,
                 # checked below); SwiftPM adds its toolchain's back-deployment dir, as it does on a Mac.
                 print(f"warning: {arch}: LC_RPATH {rpath} (unused: no @rpath dylib loads)", file=sys.stderr)
         elif cmd == LC_BUILD_VERSION:
+            if build is not None:
+                errors.append(f"{arch}: duplicate LC_BUILD_VERSION")
             build = unpack("<III", data, pos + 8, cmd_end, "build_version_command")
         elif cmd == LC_CODE_SIGNATURE:
             signature = unpack("<II", data, pos + 8, cmd_end, "linkedit_data_command")
@@ -209,7 +211,8 @@ def check_slice(data: bytes, offset: int, size: int, minos: int, signed: bool,
             errors.append(f"{arch}: minos {version(min_version)}, expected {version(minos)}")
         if sdk_version < min_version:
             errors.append(f"{arch}: sdk {version(sdk_version)} is older than minos {version(min_version)}")
-    names = [d.split(" (", 1)[0] for d in dylibs]
+    names = [name for name, _ in dylibs]
+    dylib_lines = [f"{name}{suffix}" for name, suffix in dylibs]
     for dylib in names:
         if not dylib.startswith(SYSTEM_PREFIXES):
             errors.append(f"{arch}: links non-system dylib {dylib}")
@@ -222,7 +225,7 @@ def check_slice(data: bytes, offset: int, size: int, minos: int, signed: bool,
     summary = (f"{arch}: platform macOS minos {version(build[1])} sdk {version(build[2])}"
                if build else f"{arch}: no build version")
     identifier = None
-    if signed:
+    if signed or runtime:
         if signature is None:
             errors.append(f"{arch}: no LC_CODE_SIGNATURE")
         else:
@@ -230,18 +233,20 @@ def check_slice(data: bytes, offset: int, size: int, minos: int, signed: bool,
                 data, offset, slice_end, signature[0], signature[1], arch, runtime)
             errors += signature_errors
             summary += f"; signature {described}"
-    return arch, summary, dylibs, identifier, errors
+    return arch, summary, dylib_lines, identifier, errors
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("binary")
     parser.add_argument("--arch", action="append", required=True, help="Expected slice (repeat)")
     parser.add_argument("--minos", required=True, help="Expected deployment target, e.g. 13.0")
     parser.add_argument("--signed", action="store_true", help="Require a valid code signature in every slice")
-    parser.add_argument("--hardened-runtime", action="store_true", help="With --signed: require the runtime flag")
-    parser.add_argument("--identifier", help="With --signed: the code-signing identifier every slice must carry")
-    args = parser.parse_args()
+    parser.add_argument("--hardened-runtime", action="store_true", help="Require the hardened runtime flag (implies --signed)")
+    parser.add_argument("--identifier", help="Code-signing identifier every slice must carry (implies --signed)")
+    args = parser.parse_args(argv)
+    if args.hardened_runtime or args.identifier is not None:
+        args.signed = True
     minos = parse_version(args.minos)
     with open(args.binary, "rb") as fp:
         data = fp.read()
@@ -266,7 +271,7 @@ def main() -> int:
         distinct = set(identifiers.values())
         if len(distinct) > 1:
             errors.append(f"slices carry different signing identifiers: {identifiers}")
-        if args.identifier and distinct != {args.identifier}:
+        if args.identifier is not None and distinct != {args.identifier}:
             errors.append(f"signing identifiers {identifiers}, expected {args.identifier!r}")
     for error in errors:
         print(f"ERROR: {error}", file=sys.stderr)
@@ -274,7 +279,7 @@ def main() -> int:
         print(f"OK: {', '.join(seen)}; macOS minos {version(minos)}; system-only dylibs"
               + ("; code signature hashes verified" if args.signed else "")
               + (f"; identifier {next(iter(set(identifiers.values())))}" if args.signed else "")
-              + ("; hardened runtime" if args.hardened_runtime else ""))
+              + ("; hardened runtime" if (args.signed and args.hardened_runtime) else ""))
     return 1 if errors else 0
 
 

@@ -349,19 +349,103 @@ fn image_links(dmg: &Path) -> Result<Vec<(String, String)>> {
     Ok(v)
 }
 
-/// A link's target as it must be: an absolute one points into the runtime, relative to the link inside RuntimeRoot
-fn link_target(path: &str, target: &str) -> PathBuf {
-    match path.find("/RuntimeRoot/").filter(|_| target.starts_with('/')) {
-        Some(i) => {
-            let depth = path[i + 1..].matches('/').count() - 1;
-            PathBuf::from("../".repeat(depth)).join(&target[1..])
+/// A link's target as it must be: an absolute one points into the runtime, relative to the link inside RuntimeRoot.
+/// Rejects double-slash escapes (`//etc/passwd`), `..` escaping `RuntimeRoot`/root, `..` after a normal segment
+/// (chained-symlink escape), NUL bytes, `.` / `//` depth inflation in `path`, and absolute targets outside `RuntimeRoot`.
+fn link_target(path: &str, target: &str) -> Result<PathBuf> {
+    use std::path::Component;
+    anyhow::ensure!(!path.is_empty() && !path.contains('\0'), "unsafe symlink path {path:?}");
+    anyhow::ensure!(!path.contains("//"), "refusing double-slash in symlink path {path:?}");
+    anyhow::ensure!(!target.is_empty() && !target.contains('\0'), "unsafe symlink target {target:?} for {path:?}");
+    anyhow::ensure!(!target.starts_with("//") && !target.contains("//"), "refusing double-slash symlink target {target:?} for {path:?}");
+
+    if target.starts_with('/') {
+        let Some(i) = path.find("/RuntimeRoot/") else {
+            bail!("refusing absolute symlink target {target:?} outside RuntimeRoot ({path:?})");
+        };
+        let rel = &path[i + "/RuntimeRoot/".len()..];
+        anyhow::ensure!(
+            !rel.is_empty() && !rel.starts_with('/') && !rel.ends_with('/'),
+            "unsafe RuntimeRoot symlink path {path:?}"
+        );
+        // Reject `.` or `..` segments in `rel` so depth can never be inflated past actual directory nesting.
+        let mut normal_segments = 0usize;
+        for seg in rel.split('/') {
+            anyhow::ensure!(
+                !seg.is_empty() && seg != "." && seg != "..",
+                "unsafe segment {seg:?} in RuntimeRoot symlink path {path:?}"
+            );
+            normal_segments += 1;
         }
-        None => target.into(),
+        let depth = normal_segments.saturating_sub(1);
+        let stripped = target.trim_start_matches('/');
+        let mut norm: Vec<&std::ffi::OsStr> = Vec::new();
+        for c in Path::new(stripped).components() {
+            match c {
+                Component::Normal(n) => norm.push(n),
+                Component::CurDir => {}
+                Component::ParentDir => bail!("refusing '..' in absolute runtime symlink target {target:?} for {path:?}"),
+                _ => bail!("refusing rooted component in runtime symlink target {target:?} for {path:?}"),
+            }
+        }
+        let mut out = PathBuf::from("../".repeat(depth));
+        for c in norm {
+            out.push(c);
+        }
+        if out.as_os_str().is_empty() {
+            out.push(".");
+        }
+        anyhow::ensure!(!out.is_absolute(), "resolved runtime symlink target remained absolute: {}", out.display());
+        return Ok(out);
     }
+
+    // Relative target: verify `..` segments cannot appear after a normal component or escape RuntimeRoot/root.
+    let scope_rel = match path.find("/RuntimeRoot/") {
+        Some(i) => &path[i + "/RuntimeRoot/".len()..],
+        None => path.strip_prefix("./").unwrap_or(path),
+    };
+    for seg in scope_rel.split('/') {
+        anyhow::ensure!(
+            !seg.is_empty() && seg != "." && seg != "..",
+            "unsafe segment {seg:?} in symlink path {path:?}"
+        );
+    }
+    let mut stack: Vec<String> = Vec::new();
+    if let Some(parent) = Path::new(scope_rel).parent() {
+        for c in parent.components() {
+            match c {
+                Component::Normal(n) => stack.push(n.to_string_lossy().into_owned()),
+                _ => bail!("unsafe symlink path {path:?}"),
+            }
+        }
+    }
+    let mut seen_normal = false;
+    for c in Path::new(target).components() {
+        match c {
+            Component::CurDir => {}
+            Component::Normal(n) => {
+                seen_normal = true;
+                stack.push(n.to_string_lossy().into_owned());
+            }
+            Component::ParentDir => {
+                if seen_normal {
+                    bail!("refusing '..' after normal component in relative symlink {path:?} -> {target:?}");
+                }
+                if stack.pop().is_none() {
+                    bail!("refusing escaping relative symlink {path:?} -> {target:?}");
+                }
+            }
+            _ => bail!("unsafe relative symlink target {target:?} for {path:?}"),
+        }
+    }
+    Ok(PathBuf::from(target))
 }
 
 fn link_ok(out: &Path, path: &str, target: &str) -> bool {
-    crate::safepath::join(out, path).is_ok_and(|p| std::fs::read_link(p).is_ok_and(|t| t == link_target(path, target)))
+    link_target(path, target)
+        .ok()
+        .zip(crate::safepath::join(out, path).ok())
+        .is_some_and(|(want, p)| std::fs::read_link(p).is_ok_and(|t| t == want))
 }
 
 /// 7-Zip skips links to links and writes others empty or absolute: each of the image's links is made again
@@ -369,12 +453,13 @@ fn fix_links(links: &[(String, String)], out: &Path) -> Result<()> {
     for (path, target) in links.iter().filter(|(p, t)| !link_ok(out, p, t)) {
         // the listing's path is the image's: relative, below `out`, through no link
         let full = crate::safepath::join(out, path)?;
+        let want = link_target(path, target)?;
         match full.symlink_metadata() {
             Ok(m) if m.is_dir() => continue,
             Ok(_) => std::fs::remove_file(&full)?,
             Err(_) => std::fs::create_dir_all(full.parent().unwrap_or(out))?,
         }
-        std::os::unix::fs::symlink(link_target(path, target), &full)?;
+        std::os::unix::fs::symlink(&want, &full)?;
     }
     Ok(())
 }
@@ -502,9 +587,30 @@ mod tests {
     #[test]
     fn absolute_links_stay_in_the_runtime() {
         let p = "L/RuntimeRoot/usr/lib/libinfo.dylib";
-        assert_eq!(super::link_target(p, "/System/Library/F"), std::path::Path::new("../../System/Library/F"));
-        assert_eq!(super::link_target("L/RuntimeRoot/x", "/y"), std::path::Path::new("y"));
-        assert_eq!(super::link_target(p, "libSystem.dylib"), std::path::Path::new("libSystem.dylib"));
+        assert_eq!(super::link_target(p, "/System/Library/F").unwrap(), std::path::Path::new("../../System/Library/F"));
+        assert_eq!(super::link_target("L/RuntimeRoot/x", "/y").unwrap(), std::path::Path::new("y"));
+        assert_eq!(super::link_target(p, "libSystem.dylib").unwrap(), std::path::Path::new("libSystem.dylib"));
+        assert_eq!(super::link_target(p, "../share/zoneinfo").unwrap(), std::path::Path::new("../share/zoneinfo"));
+
+        // SEC-10 exploit regressions: double-slash, `..` traversal, chained-symlink `..`-after-normal,
+        // `//`/`.` depth inflation, and outside-RuntimeRoot absolute links must fail.
+        assert!(super::link_target(p, "//etc/passwd").is_err(), "double-slash escape must fail");
+        assert!(super::link_target(p, "///etc/passwd").is_err(), "triple-slash escape must fail");
+        assert!(super::link_target(p, "/usr/../../etc/passwd").is_err(), "absolute target with .. must fail");
+        assert!(super::link_target(p, "../../../etc/passwd").is_err(), "relative target escaping RuntimeRoot must fail");
+        assert!(
+            super::link_target("L/RuntimeRoot/escape", "a/b/c/s1/../../../../etc/passwd").is_err(),
+            "chained-symlink '..' after normal component must fail"
+        );
+        assert!(
+            super::link_target("L/RuntimeRoot/usr//lib/x", "/etc/passwd").is_err(),
+            "double-slash depth inflation in path must fail"
+        );
+        assert!(
+            super::link_target("L/RuntimeRoot/usr/./lib/x", "/etc/passwd").is_err(),
+            "dot segment depth inflation in path must fail"
+        );
+        assert!(super::link_target("L/Other/x", "/etc/passwd").is_err(), "absolute link outside RuntimeRoot must fail");
     }
 
     #[test]

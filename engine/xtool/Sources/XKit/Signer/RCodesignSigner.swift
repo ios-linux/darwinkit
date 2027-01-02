@@ -1,6 +1,8 @@
 import Foundation
 #if canImport(RCodesign)
 import RCodesign
+#else
+import XUtils
 #endif
 
 public actor RCodesignSigner: Signer {
@@ -75,7 +77,7 @@ public actor RCodesignSigner: Signer {
         proc.standardError = FileHandle.nullDevice
         try proc.run()
         // Drain stdout before waitUntilExit() to avoid pipe-buffer deadlock on Windows.
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let data = (try? outPipe.fileHandleForReading.readToEnd()) ?? Data()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else { return nil }
         return data.isEmpty ? nil : data
@@ -94,19 +96,38 @@ public actor RCodesignSigner: Signer {
     private static func findRCodesign() throws -> String {
         let env = ProcessInfo.processInfo.environment
         let fm = FileManager.default
+        let envValue: (String) -> String? = { name in
+            env.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
         for key in ["XTOOL_RCODESIGN", "IOS_ON_LINUX_RCODESIGN", "RCODESIGN_BIN"] {
-            if let explicit = env[key], !explicit.isEmpty, fm.fileExists(atPath: explicit) {
+            if let explicit = envValue(key), !explicit.isEmpty, fm.fileExists(atPath: explicit) {
                 return explicit
             }
         }
+        var searchDirs: [URL] = []
+        if let argv0 = CommandLine.arguments.first, !argv0.isEmpty {
+            let exeDir = URL(fileURLWithPath: argv0).standardizedFileURL.deletingLastPathComponent()
+            searchDirs.append(exeDir)
+            searchDirs.append(exeDir.deletingLastPathComponent().appendingPathComponent("bin", isDirectory: true))
+        }
+        if let dkHome = envValue("DARWINKIT_HOME"), !dkHome.isEmpty {
+            searchDirs.append(URL(fileURLWithPath: dkHome, isDirectory: true).appendingPathComponent("bin", isDirectory: true))
+        }
+        #if os(Windows)
         let sep: Character = ";"
-        let pathVal = env.first { $0.key.caseInsensitiveCompare("PATH") == .orderedSame }?.value ?? ""
-        let dirs = pathVal.split(separator: sep).map(String.init)
-        for dir in dirs where !dir.isEmpty {
+        #else
+        let sep: Character = ":"
+        #endif
+        let pathVal = envValue("PATH") ?? ""
+        for dir in pathVal.split(separator: sep).map(String.init) where !dir.isEmpty {
+            searchDirs.append(URL(fileURLWithPath: dir, isDirectory: true))
+        }
+        for dirURL in searchDirs {
             for name in ["rcodesign.exe", "rcodesign"] {
-                let cand = URL(fileURLWithPath: dir).appendingPathComponent(name).path
-                if fm.fileExists(atPath: cand) {
-                    return cand
+                let candURL = dirURL.appendingPathComponent(name)
+                let native = candURL.nativeFileSystemPath
+                if fm.fileExists(atPath: native) {
+                    return native
                 }
             }
         }
@@ -120,10 +141,15 @@ public actor RCodesignSigner: Signer {
         deep: Bool
     ) throws {
         let rcodesign = try Self.findRCodesign()
-        let fm = FileManager.default
-        let tmpDir = fm.temporaryDirectory.appendingPathComponent("xtool-sign-\(UUID().uuidString)", isDirectory: true)
-        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: tmpDir) }
+        let tmpDir = try TemporaryDirectory(name: "xtool-sign")
+        defer { withExtendedLifetime(tmpDir) {} }
+        try SecretFileSecurity.restrictOwnerOnly(at: tmpDir.url, isDirectory: true)
+        var secretFilesToWipe: [URL] = []
+        defer {
+            for file in secretFilesToWipe {
+                SecretFileSecurity.zeroAndRemoveFile(at: file)
+            }
+        }
 
         var args: [String] = ["sign"]
         if !deep {
@@ -136,17 +162,20 @@ public actor RCodesignSigner: Signer {
             let certDER = try certificate.data()
             let certB64 = certDER.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
             let certPEM = "-----BEGIN CERTIFICATE-----\n\(certB64)\n-----END CERTIFICATE-----\n"
-            let pemFile = tmpDir.appendingPathComponent("identity.pem")
+            let pemFile = tmpDir.url.appendingPathComponent("identity.pem")
             var combined = Data(certPEM.utf8)
+            defer { SecretFileSecurity.zeroBytes(&combined) }
             combined.append(Data("\n".utf8))
             combined.append(privateKey.data)
-            try combined.write(to: pemFile)
+            secretFilesToWipe.append(pemFile)
+            try SecretFileSecurity.writeSecretFile(combined, to: pemFile)
             args.append(contentsOf: ["--pem-file", Self.hostPath(pemFile)])
         }
 
         for (idx, entry) in entitlements.sorted(by: { $0.key < $1.key }).enumerated() {
-            let entFile = tmpDir.appendingPathComponent("entitlements-\(idx).plist")
-            try entry.value.write(to: entFile)
+            let entFile = tmpDir.url.appendingPathComponent("entitlements-\(idx).plist")
+            secretFilesToWipe.append(entFile)
+            try SecretFileSecurity.writeSecretFile(entry.value, to: entFile)
             // rcodesign splits `--entitlements-xml-file` on the first `:` as `<scope>:<path>`.
             // Always provide an explicit scope (`@main` for the main bundle) so Windows drive
             // paths (`C:\...`) are never misparsed as scope `"C"` with path `"\..."`.
@@ -164,7 +193,7 @@ public actor RCodesignSigner: Signer {
         proc.standardError = errPipe
         try proc.run()
         // Drain stderr before waitUntilExit() to avoid pipe-buffer deadlock on Windows.
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = (try? errPipe.fileHandleForReading.readToEnd()) ?? Data()
         proc.waitUntilExit()
         if proc.terminationStatus != 0 {
             let detail = String(decoding: errData, as: UTF8.self)
