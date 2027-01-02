@@ -28,12 +28,20 @@ SwiftArcSite g_sites[4]{};
 bool g_enabled = false;
 std::atomic<u64> g_fast_retain{0}, g_fast_release{0}, g_fallback_retain{0}, g_fallback_release{0};
 
-bool env_enabled() {
-    static const bool on = [] {
+// Without Dynarmic direct InlineHookKind::SwiftRetain..SwiftBridgeObjectRelease support,
+// intercepting via CallSVC would cross the host boundary on every ARC call (net slowdown).
+// Therefore `X86SIM_A64_SWIFT_ARC=1` arms ONLY when DYNARMIC_HAS_SWIFT_ARC_HOOKS is defined;
+// `X86SIM_A64_SWIFT_ARC=force` explicitly enables the CallSVC test/validation path!
+enum class ArcMode { Off, InlineOnly, ForceSvc };
+
+ArcMode env_mode() {
+    static const ArcMode m = [] {
         const char *e = getenv("X86SIM_A64_SWIFT_ARC");
-        return e && atoi(e) == 1;
+        if (!e || !*e || !strcmp(e, "0")) return ArcMode::Off;
+        if (!strcmp(e, "force")) return ArcMode::ForceSvc;
+        return atoi(e) == 1 ? ArcMode::InlineOnly : ArcMode::Off;
     }();
-    return on;
+    return m;
 }
 
 struct GuestStateAdapter {
@@ -50,7 +58,16 @@ struct GuestStateAdapter {
 }  // namespace
 
 void swift_arc_prepare(const std::string &cache_path) {
-    if (!env_enabled()) return;
+    const ArcMode mode = env_mode();
+    if (mode == ArcMode::Off) return;
+#if !defined(DYNARMIC_HAS_SWIFT_ARC_HOOKS)
+    if (mode == ArcMode::InlineOnly) {
+        if (getenv("X86SIM_A64_STATS") || getenv("X86SIM_A64_SWIFT_ARC_STATS")) {
+            logf("swift_arc: X86SIM_A64_SWIFT_ARC=1 skipped (dynarmic built without DYNARMIC_HAS_SWIFT_ARC_HOOKS; set =force for CallSVC validation)");
+        }
+        return;
+    }
+#endif
     std::vector<u64> addrs;
     auto names = cache_exports(cache_path, "/usr/lib/swift/libswiftCore.dylib", &addrs, nullptr, nullptr, /*optional=*/true);
     if (names.empty()) return;
@@ -148,7 +165,11 @@ void swift_arc_step(GuestThread &t, u32 swi) {
                                            : (static_cast<int64_t>(obj) < 0);
         if (!tagged) {
             const u64 ptr = obj & GuestThread::kTbi;
-            if (ptr >= 0x10000ull && ptr < 0x800000000000ull && (ptr & 7u) == 0) {
+            uint64_t probe_rc = 0;
+            // M1: probe guest HeapObject refCounts address via safe_read before atomic host deref
+            // so a corrupted/unmapped guest pointer NEVER crashes the host with SIGSEGV!
+            if (ptr >= 0x10000ull && ptr < 0x800000000000ull && (ptr & 7u) == 0 &&
+                safe_read(ptr + swift_arc::kRefCountOffset, &probe_rc, sizeof probe_rc)) {
                 rc_word = reinterpret_cast<uint64_t *>(ptr + swift_arc::kRefCountOffset);
             }
         }

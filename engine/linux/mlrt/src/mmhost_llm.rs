@@ -361,27 +361,38 @@ impl<'a> JsonCursor<'a> {
     fn parse_string(&mut self) -> Result<String, String> {
         self.expect_byte(b'"')?;
         let mut out = String::new();
+        let mut chunk_start = self.pos;
         while let Some(c) = self.peek() {
-            self.pos += 1;
             if c == b'"' {
+                let s = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
+                    .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                out.push_str(s);
+                self.pos += 1;
                 return Ok(out);
             }
             if c == b'\\' {
+                let s = std::str::from_utf8(&self.bytes[chunk_start..self.pos])
+                    .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
+                out.push_str(s);
+                self.pos += 1;
                 let esc = self.peek().ok_or_else(|| "unterminated escape".to_string())?;
                 self.pos += 1;
                 match esc {
                     b'"' => out.push('"'),
                     b'\\' => out.push('\\'),
                     b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000C}'),
                     b'n' => out.push('\n'),
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
                     _ => return Err(format!("unsupported escape \\{}", esc as char)),
                 }
+                chunk_start = self.pos;
             } else if c < 0x20 {
                 return Err("unescaped control character in JSON string".into());
             } else {
-                out.push(c as char);
+                self.pos += 1;
             }
         }
         Err("unterminated JSON string".into())
@@ -409,6 +420,19 @@ impl<'a> JsonCursor<'a> {
             }
             if self.pos == start {
                 return Err("expected fractional digits".into());
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let start = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == start {
+                return Err("expected exponent digits".into());
             }
         }
         Ok(())

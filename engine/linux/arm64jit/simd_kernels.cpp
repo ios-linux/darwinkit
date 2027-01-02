@@ -261,7 +261,7 @@ SimdTier active_tier() {
         if (ov && std::strcmp(ov, "avx2") == 0) {
             return c.has_avx2_f16c() ? SimdTier::Avx2F16c : (c.sse41 ? SimdTier::Sse41 : SimdTier::Scalar);
         }
-        if (c.has_avx512_core() && c.f16c) return SimdTier::Avx512;
+        if (c.has_avx512_core() && c.avx2 && c.f16c) return SimdTier::Avx512;
         if (c.has_avx2_f16c()) return SimdTier::Avx2F16c;
         if (c.sse41) return SimdTier::Sse41;
         return SimdTier::Scalar;

@@ -21,9 +21,11 @@ use std::time::Instant;
 // Zero-copy shared-memory arena mapping (Unix MAP_SHARED memfd)
 
 #[cfg(unix)]
-struct MappedArena {
+pub(crate) struct MappedArena {
     ptr: *mut u8,
-    len: usize,
+    map_len: usize,
+    data_offset: usize,
+    data_len: usize,
     fd: std::os::unix::io::RawFd,
 }
 
@@ -34,48 +36,88 @@ unsafe impl Sync for MappedArena {}
 
 #[cfg(unix)]
 impl MappedArena {
-    fn map_fd(fd: std::os::unix::io::RawFd, len: usize, offset: u64) -> io::Result<Self> {
+    /// H6-hardened fd mapper:
+    /// 1. Validates `fstat(fd).st_size >= offset + len` (prevents SIGBUS DoS from short FDs!).
+    /// 2. Aligns `mmap` offset down to system page size (`page_off = offset & !(page_size - 1)`)
+    ///    so unaligned sub-page offsets (e.g., IOSurface plane offsets) succeed cleanly.
+    /// 3. Maps read-only input FDs with `PROT_READ` (`writable = false`) and RW arenas with `PROT_READ | PROT_WRITE`.
+    pub(crate) fn map_fd(
+        fd: std::os::unix::io::RawFd,
+        len: usize,
+        offset: u64,
+        writable: bool,
+    ) -> io::Result<Self> {
         if len == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero-length arena"));
         }
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if st.st_size < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "negative fd size"));
+        }
+        let end = offset
+            .checked_add(len as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "fd range overflow"))?;
+        if end > st.st_size as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "mapped range exceeds fd size (SIGBUS guard)",
+            ));
+        }
+
+        let ps_raw = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page_size: u64 = if ps_raw > 0 { ps_raw as u64 } else { 4096 };
+        let page_off = offset & !(page_size - 1);
+        let delta = usize::try_from(offset - page_off)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "page delta overflow"))?;
+        let map_len = delta
+            .checked_add(len)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "map_len overflow"))?;
+        let prot = if writable {
+            libc::PROT_READ | libc::PROT_WRITE
+        } else {
+            libc::PROT_READ
+        };
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
+                map_len,
+                prot,
                 libc::MAP_SHARED,
                 fd,
-                offset as libc::off_t,
+                page_off as libc::off_t,
             )
         };
         if p == libc::MAP_FAILED {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { ptr: p as *mut u8, len, fd })
+        Ok(Self { ptr: p as *mut u8, map_len, data_offset: delta, data_len: len, fd })
     }
 
-    fn read_slice(&self, offset: u64, byte_len: u64) -> Option<&[u8]> {
+    pub(crate) fn read_slice(&self, offset: u64, byte_len: u64) -> Option<&[u8]> {
         let off = usize::try_from(offset).ok()?;
         let len = usize::try_from(byte_len).ok()?;
         let end = off.checked_add(len)?;
-        if end > self.len {
+        if end > self.data_len {
             return None;
         }
-        Some(unsafe { std::slice::from_raw_parts(self.ptr.add(off), len) })
+        Some(unsafe { std::slice::from_raw_parts(self.ptr.add(self.data_offset + off), len) })
     }
 
-    fn write_slice(&self, offset: u64, src: &[u8]) -> bool {
+    pub(crate) fn write_slice(&self, offset: u64, src: &[u8]) -> bool {
         let Ok(off) = usize::try_from(offset) else {
             return false;
         };
         let Some(end) = off.checked_add(src.len()) else {
             return false;
         };
-        if end > self.len {
+        if end > self.data_len {
             return false;
         }
         unsafe {
-            std::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.add(off), src.len());
+            std::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr.add(self.data_offset + off), src.len());
         }
         true
     }
@@ -85,8 +127,8 @@ impl MappedArena {
 impl Drop for MappedArena {
     fn drop(&mut self) {
         unsafe {
-            if !self.ptr.is_null() && self.len > 0 {
-                libc::munmap(self.ptr as *mut libc::c_void, self.len);
+            if !self.ptr.is_null() && self.map_len > 0 {
+                libc::munmap(self.ptr as *mut libc::c_void, self.map_len);
             }
             if self.fd >= 0 {
                 libc::close(self.fd);
@@ -225,7 +267,7 @@ pub fn handle_request(
                     unsafe { libc::close(fd) };
                     return (SimmlStatus::ErrInvalidArg, Vec::new());
                 };
-                match MappedArena::map_fd(fd, len, req.fd_offset) {
+                match MappedArena::map_fd(fd, len, req.fd_offset, true) {
                     Ok(mapped) => {
                         state.arenas.insert(req.arena_id, mapped);
                         (SimmlStatus::Ok, Vec::new())
@@ -359,7 +401,7 @@ pub fn handle_request(
                 Some(SimmlBufKind::ScmFd) => match scm_fd.take() {
                     Some(fd) => match usize::try_from(in_desc.byte_len)
                         .ok()
-                        .and_then(|len| MappedArena::map_fd(fd, len, in_desc.offset).ok())
+                        .and_then(|len| MappedArena::map_fd(fd, len, in_desc.offset, false).ok())
                     {
                         Some(mapped) => match mapped.read_slice(0, in_desc.byte_len) {
                             Some(sl) => decode_tensor_bytes(&in_desc, sl).map_err(|_| SimmlStatus::ErrInvalidArg),
@@ -534,7 +576,12 @@ pub mod unix_transport {
             msg.msg_control = cbuf.as_mut_ptr() as *mut libc::c_void;
             msg.msg_controllen = space as _;
 
-            let n = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut msg, 0) };
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            let recv_flags = libc::MSG_CMSG_CLOEXEC;
+            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+            let recv_flags = 0;
+
+            let n = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut msg, recv_flags) };
             if n < 0 {
                 let e = io::Error::last_os_error();
                 if e.kind() == io::ErrorKind::Interrupted {
@@ -553,10 +600,14 @@ pub mod unix_transport {
             }
             got += n as usize;
 
+            let need_cmsg_len = unsafe { libc::CMSG_LEN(std::mem::size_of::<RawFd>() as u32) as usize };
             unsafe {
                 let mut cm = libc::CMSG_FIRSTHDR(&msg);
                 while !cm.is_null() {
-                    if (*cm).cmsg_level == libc::SOL_SOCKET && (*cm).cmsg_type == libc::SCM_RIGHTS {
+                    if (*cm).cmsg_level == libc::SOL_SOCKET
+                        && (*cm).cmsg_type == libc::SCM_RIGHTS
+                        && ((*cm).cmsg_len as usize) >= need_cmsg_len
+                    {
                         let mut fd: RawFd = -1;
                         std::ptr::copy_nonoverlapping(
                             libc::CMSG_DATA(cm),

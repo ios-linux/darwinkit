@@ -1,114 +1,10 @@
-//! Wave R (E16): libFuzzer + CI-safe smoke harness for `darwinkit-pkgtools` parsers:
-//!   1. Apple TN1150 HFS+ UTF-16 decomposition & `hfs_fast_unicode_compare` (strict weak ordering!)
-//!   2. Apple BOMStore v1 header / block index / vars table parser
-//!   3. BSD static archive (`!<arch>\n`) & Mach-O universal slice parser
-//!   4. Apple UDIF `koly` trailer parser
+//! Wave R (E16, M6): libFuzzer + CI-safe smoke harness exercising the REAL `darwinkit-pkgtools` library parsers:
+//!   1. `darwinkit_pkgtools::unicode_hfs::{hfs_decompose_utf16, hfs_fast_unicode_compare}` (strict weak ordering!)
+//!   2. `darwinkit_pkgtools::lipo::parse_macho_or_archive_for_fuzz` (real Fat32/Fat64/Mach-O/BSD-archive parser!)
+//!   3. `darwinkit_pkgtools::libtool::decode_response_bytes` (real UTF-16LE/BE/UTF-8 quote/escape tokenizer!)
 
-#[path = "../../tools/pkgtools/src/unicode_hfs.rs"]
-mod unicode_hfs;
-
+use darwinkit_pkgtools::{libtool, lipo, unicode_hfs};
 use std::cmp::Ordering;
-
-fn fuzz_bom_store(data: &[u8]) {
-    if data.len() < 512 || &data[0..8] != b"BOMStore" {
-        return;
-    }
-    let version = u32::from_be_bytes(data[8..12].try_into().unwrap());
-    let num_blocks = u32::from_be_bytes(data[12..16].try_into().unwrap());
-    let index_offset = u32::from_be_bytes(data[16..20].try_into().unwrap()) as usize;
-    let index_length = u32::from_be_bytes(data[20..24].try_into().unwrap()) as usize;
-    let vars_offset = u32::from_be_bytes(data[24..28].try_into().unwrap()) as usize;
-    let vars_length = u32::from_be_bytes(data[28..32].try_into().unwrap()) as usize;
-    if version != 1 || num_blocks > 1_000_000 {
-        return;
-    }
-    if let Some(idx_end) = index_offset.checked_add(index_length) {
-        if let Some(idx_slice) = data.get(index_offset..idx_end) {
-            if idx_slice.len() >= 4 {
-                let count = u32::from_be_bytes(idx_slice[0..4].try_into().unwrap()) as usize;
-                let cap = count.min((idx_slice.len() - 4) / 8).min(512);
-                for i in 0..cap {
-                    let o = 4 + i * 8;
-                    let addr = u32::from_be_bytes(idx_slice[o..o + 4].try_into().unwrap()) as usize;
-                    let len = u32::from_be_bytes(idx_slice[o + 4..o + 8].try_into().unwrap()) as usize;
-                    if let Some(end) = addr.checked_add(len) {
-                        let _ = data.get(addr..end);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(vars_end) = vars_offset.checked_add(vars_length) {
-        if let Some(vslice) = data.get(vars_offset..vars_end) {
-            if vslice.len() >= 4 {
-                let mut pos = 4usize;
-                let count = u32::from_be_bytes(vslice[0..4].try_into().unwrap()).min(256);
-                for _ in 0..count {
-                    if pos + 5 > vslice.len() {
-                        break;
-                    }
-                    let _blk = u32::from_be_bytes(vslice[pos..pos + 4].try_into().unwrap());
-                    let nlen = vslice[pos + 4] as usize;
-                    pos += 5;
-                    if pos + nlen > vslice.len() {
-                        break;
-                    }
-                    let _ = std::str::from_utf8(&vslice[pos..pos + nlen]);
-                    pos += nlen;
-                }
-            }
-        }
-    }
-}
-
-fn fuzz_bsd_archive(data: &[u8]) {
-    if data.len() < 68 || &data[0..8] != b"!<arch>\n" {
-        return;
-    }
-    let mut off = 8usize;
-    let mut members = 0usize;
-    while off + 60 <= data.len() && members < 256 {
-        members += 1;
-        let hdr = &data[off..off + 60];
-        if &hdr[58..60] != b"`\n" {
-            break;
-        }
-        let Ok(name) = std::str::from_utf8(&hdr[0..16]) else {
-            break;
-        };
-        let Ok(sz_s) = std::str::from_utf8(&hdr[48..58]) else {
-            break;
-        };
-        let Ok(sz) = sz_s.trim().parse::<usize>() else {
-            break;
-        };
-        let Some(body_end) = (off + 60).checked_add(sz) else {
-            break;
-        };
-        if body_end > data.len() {
-            break;
-        }
-        let _ = name.trim();
-        off = body_end.saturating_add(sz & 1);
-    }
-}
-
-fn fuzz_udif_koly(data: &[u8]) {
-    if data.len() < 512 {
-        return;
-    }
-    let koly = &data[data.len() - 512..];
-    if &koly[0..4] != b"koly" {
-        return;
-    }
-    let xml_off = u64::from_be_bytes(koly[216..224].try_into().unwrap()) as usize;
-    let xml_len = u64::from_be_bytes(koly[224..232].try_into().unwrap()) as usize;
-    if let Some(end) = xml_off.checked_add(xml_len) {
-        if let Some(xml) = data.get(xml_off..end) {
-            let _ = std::str::from_utf8(xml);
-        }
-    }
-}
 
 fn fuzz_unicode_tn1150(data: &[u8]) {
     let mid = data.len() / 2;
@@ -126,9 +22,8 @@ fn fuzz_unicode_tn1150(data: &[u8]) {
 
 pub fn fuzz_one(data: &[u8]) {
     fuzz_unicode_tn1150(data);
-    fuzz_bom_store(data);
-    fuzz_bsd_archive(data);
-    fuzz_udif_koly(data);
+    lipo::parse_macho_or_archive_for_fuzz(data);
+    let _ = libtool::decode_response_bytes(data);
 }
 
 #[cfg(feature = "libfuzzer")]
@@ -147,21 +42,31 @@ fn adversarial_corpus() -> Vec<Vec<u8>> {
         "Caf\u{00e9}|Cafe\u{0301}".as_bytes().to_vec(),
         "\u{212b}\u{f900}\u{20d0}|\u{00c5}\u{f901}\u{0301}".as_bytes().to_vec(),
         "Info.plist|info.PLIST".as_bytes().to_vec(),
-        // BOMStore seed
+        // BSD archive seed (exercising lipo::parse_archive_cpu)
+        b"!<arch>\n#1/12           0           0     0     100644  16        `\nfoo.o\0\0\0\0\0\0\0\xcf\xfa\xed\xfe".to_vec(),
+        // Fat32 header with overflowing slice
         {
-            let mut v = vec![0u8; 560];
-            v[0..8].copy_from_slice(b"BOMStore");
-            v[8..12].copy_from_slice(&1u32.to_be_bytes());
-            v[16..20].copy_from_slice(&512u32.to_be_bytes());
-            v[20..24].copy_from_slice(&48u32.to_be_bytes());
+            let mut v = vec![0u8; 40];
+            v[0..4].copy_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+            v[4..8].copy_from_slice(&1u32.to_be_bytes());
+            v[16..20].copy_from_slice(&0xFFFF_FFF0u32.to_be_bytes());
+            v[20..24].copy_from_slice(&0x100u32.to_be_bytes());
             v
         },
-        // BSD archive seed
-        b"!<arch>\n#1/12           0           0     0     100644  16        `\nfoo.o\0\0\0\0\0\0\0\xcf\xfa\xed\xfe".to_vec(),
-        // UDIF koly trailer seed
+        // UTF-16LE response file with quotes & escapes (exercising libtool::decode_response_bytes)
         {
-            let mut v = vec![0u8; 512];
-            v[0..4].copy_from_slice(b"koly");
+            let mut v = vec![0xFFu8, 0xFE];
+            for ch in "\"C:\\Users\\O'Brien\\a b.o\" 'libfoo.a' -arch_only arm64".encode_utf16() {
+                v.extend_from_slice(&ch.to_le_bytes());
+            }
+            v
+        },
+        // UTF-16BE response file
+        {
+            let mut v = vec![0xFEu8, 0xFF];
+            for ch in "foo.o bar.o".encode_utf16() {
+                v.extend_from_slice(&ch.to_be_bytes());
+            }
             v
         },
     ];
@@ -174,17 +79,19 @@ fn adversarial_corpus() -> Vec<Vec<u8>> {
         z ^ (z >> 31)
     };
     for i in 0..2000 {
-        let len = if i % 10 == 0 { 520 + (next() as usize % 64) } else { 4 + (next() as usize % 96) };
+        let len = 4 + (next() as usize % 160);
         let mut v = vec![0u8; len];
         for b in &mut v {
             *b = (next() & 0xff) as u8;
         }
-        if i % 10 == 0 {
-            v[0..8].copy_from_slice(b"BOMStore");
-        } else if i % 10 == 1 {
+        if i % 5 == 0 && len >= 8 {
             v[0..8].copy_from_slice(b"!<arch>\n");
-        } else if i % 10 == 2 && len >= 512 {
-            v[len - 512..len - 508].copy_from_slice(b"koly");
+        } else if i % 5 == 1 && len >= 8 {
+            v[0..4].copy_from_slice(&0xCAFE_BABEu32.to_be_bytes());
+        } else if i % 5 == 2 && len >= 8 {
+            v[0..4].copy_from_slice(&0xFEED_FACFu32.to_le_bytes());
+        } else if i % 5 == 3 && len >= 4 {
+            v[0..2].copy_from_slice(&[0xFF, 0xFE]);
         }
         seeds.push(v);
     }
@@ -197,7 +104,7 @@ fn main() {
     for item in &corpus {
         fuzz_one(item);
     }
-    println!("fuzz_pkgtools: PASS ({} smoke inputs, 0 panics)", corpus.len());
+    println!("fuzz_pkgtools: PASS ({} smoke inputs via real darwinkit-pkgtools parsers, 0 panics)", corpus.len());
 }
 
 #[cfg(test)]

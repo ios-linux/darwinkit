@@ -91,7 +91,8 @@ struct GuestCodePage {
 };
 
 bool build_aarch64_guest_page(GuestCodePage* out) {
-    void* p = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    // L3: strict W^X (mmap RW -> emit code -> flush icache -> mprotect RX; never RWX!).
+    void* p = ::mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (p == MAP_FAILED) return false;
     auto* code = static_cast<uint32_t*>(p);
 
@@ -154,6 +155,10 @@ bool build_aarch64_guest_page(GuestCodePage* out) {
     l[k++] = 0xD65F03C0u; // ret
 
     a64native::flush_icache_range(p, 4096);
+    if (::mprotect(p, 4096, PROT_READ | PROT_EXEC) != 0) {
+        ::munmap(p, 4096);
+        return false;
+    }
     out->mem = static_cast<uint8_t*>(p);
     out->sud_fn = code;
     out->loop_fn = l;
@@ -165,18 +170,29 @@ bool build_aarch64_guest_page(GuestCodePage* out) {
 
 int main(int argc, char** argv) {
     bool json = false;
+    std::string out_path;
     uint64_t sud_iters = 10000;
     uint64_t loop_iters = 2000000;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--json") json = true;
+        else if (arg == "--out" && i + 1 < argc) out_path = argv[++i];
         else if (arg == "--sud-iters" && i + 1 < argc) sud_iters = std::strtoull(argv[++i], nullptr, 10);
         else if (arg == "--loop-iters" && i + 1 < argc) loop_iters = std::strtoull(argv[++i], nullptr, 10);
         else if (arg == "--help" || arg == "-h") {
-            std::printf("Usage: a64native_microbench [--json] [--sud-iters N] [--loop-iters N]\n");
+            std::printf("Usage: a64native_microbench [--json] [--out FILE] [--sud-iters N] [--loop-iters N]\n");
             return 0;
         }
     }
+    auto emit_text = [&](const std::string& text) {
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        if (!out_path.empty()) {
+            if (FILE* f = std::fopen(out_path.c_str(), "wb")) {
+                std::fwrite(text.data(), 1, text.size(), f);
+                std::fclose(f);
+            }
+        }
+    };
 
     const uint64_t guest_tls = 0x0000123400005678ull;
 
@@ -250,7 +266,9 @@ int main(int argc, char** argv) {
     const bool speedup_gate_pass = checksum_match && (speedup >= 5.0);
 
     if (json) {
-        std::printf(
+        char buf[1024];
+        std::snprintf(
+            buf, sizeof(buf),
             "{\"arch\":\"aarch64\",\"sud_supported\":%s,\"sud_correct\":%s,"
             "\"sud_median_us\":%.3f,\"sud_p95_us\":%.3f,\"sud_gate_lt_3us\":%s,"
             "\"loop_iters\":%" PRIu64 ",\"emu_ms\":%.3f,\"native_ms\":%.3f,"
@@ -258,14 +276,18 @@ int main(int argc, char** argv) {
             sud_supported ? "true" : "false", sud_correct ? "true" : "false", sud_median_us, sud_p95_us,
             sud_gate_pass ? "true" : "false", loop_iters, emu_ns / 1e6, nat_ns / 1e6, speedup,
             checksum_match ? "true" : "false", speedup_gate_pass ? "true" : "false");
+        emit_text(buf);
     } else {
-        std::printf(
+        char buf[1024];
+        std::snprintf(
+            buf, sizeof(buf),
             "a64native_microbench (aarch64):\n"
             "  SUD round-trip: supported=%s correct=%s median=%.3f us p95=%.3f us (gate <3.0 us: %s)\n"
             "  Native vs Emu:  emu=%.3f ms native=%.3f ms speedup=%.2fx checksum=%s (gate >=5.0x: %s)\n",
             sud_supported ? "yes" : "no", sud_correct ? "yes" : "no", sud_median_us, sud_p95_us,
             sud_gate_pass ? "PASS" : "FAIL", emu_ns / 1e6, nat_ns / 1e6, speedup,
             checksum_match ? "MATCH" : "MISMATCH", speedup_gate_pass ? "PASS" : "FAIL");
+        emit_text(buf);
     }
     return (checksum_match && (!sud_supported || sud_correct)) ? 0 : 1;
 #else
@@ -284,13 +306,20 @@ int main(int argc, char** argv) {
     const bool checksum_match = (acc == emu_checksum);
     const double speedup = nat_ns > 0.0 ? (emu_ns / nat_ns) : 0.0;
     if (json) {
-        std::printf(
+        char buf[512];
+        std::snprintf(
+            buf, sizeof(buf),
             "{\"arch\":\"non-aarch64\",\"sud_supported\":false,\"loop_iters\":%" PRIu64 ","
             "\"emu_ms\":%.3f,\"native_ms\":%.3f,\"speedup_x\":%.2f,\"checksum_match\":%s}\n",
             loop_iters, emu_ns / 1e6, nat_ns / 1e6, speedup, checksum_match ? "true" : "false");
+        emit_text(buf);
     } else {
-        std::printf("a64native_microbench (non-aarch64 portable check): speedup=%.2fx checksum=%s (run on ubuntu-24.04-arm for live SUD <3us gate)\n",
-                    speedup, checksum_match ? "MATCH" : "MISMATCH");
+        char buf[512];
+        std::snprintf(
+            buf, sizeof(buf),
+            "a64native_microbench (non-aarch64 portable check): speedup=%.2fx checksum=%s (run on ubuntu-24.04-arm for live SUD <3us gate)\n",
+            speedup, checksum_match ? "MATCH" : "MISMATCH");
+        emit_text(buf);
     }
     return checksum_match ? 0 : 1;
 #endif

@@ -54,7 +54,8 @@ collect)
 		# private/var/tmp 1777): keep those modes for stage (they are part of DARLING_ID and needed at install)
 		(cd "$OUT/destdir" && find . ! -type l -perm /7022 -printf '%m %p\n') > "$P/modes" ;;
 	arm64jit)
-		cp -p "$OUT/build-arm64jit/libarm64jit.so" "$OUT/build-arm64jit/a64hugecopy" "$P/"
+		cp -p "$OUT/build-arm64jit/libarm64jit.so" "$OUT/build-arm64jit/a64hugecopy" "$OUT/build-arm64jit/a64-aot-elf" "$P/"
+		[ -f "$OUT/build-arm64jit/libastcenc_avx2.so" ] && cp -p "$OUT/build-arm64jit/libastcenc_avx2.so" "$P/"
 		cp "$X/external/dynarmic/LICENSE.txt" "$P/licenses/dynarmic-LICENSE" ;;
 	mtlvk)
 		cp -p "$OUT/cargo-mtlvk/release/mtlvk" "$P/"
@@ -75,7 +76,10 @@ stage)
 	darling)
 		[ -x "$OUT/destdir/opt/x86sim/darling/bin/darling" ] || { echo "ci: darling: no restored destdir" >&2; exit 1; }
 		(cd "$OUT/destdir" && while read -r m f; do chmod "$m" "$f"; done) < "$P/modes" ;;
-	arm64jit) mkdir -p "$L" && cp -p "$P/libarm64jit.so" "$P/a64hugecopy" "$L/" ;;
+	arm64jit)
+		mkdir -p "$L" && cp -p "$P/libarm64jit.so" "$P/a64hugecopy" "$P/a64-aot-elf" "$L/"
+		[ -f "$P/libastcenc_avx2.so" ] && cp -p "$P/libastcenc_avx2.so" "$L/"
+		;;
 	mtlvk) mkdir -p "$OUT/cargo-mtlvk/release" && cp -p "$P/mtlvk" "$OUT/cargo-mtlvk/release/" ;;
 	launcher) mkdir -p "$OUT/cargo-launcher/release" && cp -p "$P/x86sim" "$OUT/cargo-launcher/release/" ;;
 	lavapipe) rm -rf "$OUT/lavapipe" && cp -a "$P/lavapipe" "$OUT/lavapipe" ;;

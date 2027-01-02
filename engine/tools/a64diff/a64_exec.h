@@ -366,36 +366,61 @@ inline CpuState exec_reference(const std::vector<uint32_t> &insns, const CpuStat
             const bool dbl = ((w >> 22) & 1u) != 0;
             const uint32_t op = (w >> 12) & 7u;
             if (!dbl) {
+                uint32_t ab = 0, bb = 0;
+                std::memcpy(&ab, &st.v[rn][0], 4);
+                std::memcpy(&bb, &st.v[rm][0], 4);
                 float a = 0, b = 0, r = 0;
-                std::memcpy(&a, &st.v[rn][0], 4);
-                std::memcpy(&b, &st.v[rm][0], 4);
+                std::memcpy(&a, &ab, 4);
+                std::memcpy(&b, &bb, 4);
+                const bool a_nan = f32_bits_isnan(ab), b_nan = f32_bits_isnan(bb);
+                const bool a_snan = f32_bits_issnan(ab), b_snan = f32_bits_issnan(bb);
+                const auto fmax_num = [&]() -> float {
+                    if (a == 0.0f && b == 0.0f) return (std::signbit(a) && std::signbit(b)) ? -0.0f : 0.0f;
+                    return a > b ? a : b;
+                };
+                const auto fmin_num = [&]() -> float {
+                    if (a == 0.0f && b == 0.0f) return (std::signbit(a) || std::signbit(b)) ? -0.0f : 0.0f;
+                    return a < b ? a : b;
+                };
                 switch (op) {
                 case 0: r = a * b; break;
                 case 1: r = a / b; break;
                 case 2: r = a + b; break;
                 case 3: r = a - b; break;
-                case 4: r = (std::isnan(a) || std::isnan(b)) ? NAN : (a == 0 && b == 0 ? (std::signbit(a) && std::signbit(b) ? -0.0f : 0.0f) : std::fmax(a, b)); break;
-                case 5: r = (std::isnan(a) || std::isnan(b)) ? NAN : (a == 0 && b == 0 ? (std::signbit(a) && std::signbit(b) ? -0.0f : 0.0f) : std::fmin(a, b)); break;
-                case 6: r = std::isnan(a) ? b : (std::isnan(b) ? a : std::fmax(a, b)); break;
-                default: r = std::isnan(a) ? b : (std::isnan(b) ? a : std::fmin(a, b)); break;
+                case 4: r = (a_nan || b_nan) ? NAN : fmax_num(); break;
+                case 5: r = (a_nan || b_nan) ? NAN : fmin_num(); break;
+                // ARM64 FMAXNM / FMINNM: signaling NaN ALWAYS propagates as qNaN; only qNaN yields the numeric operand!
+                case 6: r = (a_snan || b_snan || (a_nan && b_nan)) ? NAN : (a_nan ? b : (b_nan ? a : fmax_num())); break;
+                default: r = (a_snan || b_snan || (a_nan && b_nan)) ? NAN : (a_nan ? b : (b_nan ? a : fmin_num())); break;
                 }
                 uint32_t bits = 0;
                 std::memcpy(&bits, &r, 4);
                 st.v[rd][0] = bits;
                 st.v[rd][1] = 0;
             } else {
+                const uint64_t ab = st.v[rn][0], bb = st.v[rm][0];
                 double a = 0, b = 0, r = 0;
-                std::memcpy(&a, &st.v[rn][0], 8);
-                std::memcpy(&b, &st.v[rm][0], 8);
+                std::memcpy(&a, &ab, 8);
+                std::memcpy(&b, &bb, 8);
+                const bool a_nan = f64_bits_isnan(ab), b_nan = f64_bits_isnan(bb);
+                const bool a_snan = f64_bits_issnan(ab), b_snan = f64_bits_issnan(bb);
+                const auto fmax_num = [&]() -> double {
+                    if (a == 0.0 && b == 0.0) return (std::signbit(a) && std::signbit(b)) ? -0.0 : 0.0;
+                    return a > b ? a : b;
+                };
+                const auto fmin_num = [&]() -> double {
+                    if (a == 0.0 && b == 0.0) return (std::signbit(a) || std::signbit(b)) ? -0.0 : 0.0;
+                    return a < b ? a : b;
+                };
                 switch (op) {
                 case 0: r = a * b; break;
                 case 1: r = a / b; break;
                 case 2: r = a + b; break;
                 case 3: r = a - b; break;
-                case 4: r = (std::isnan(a) || std::isnan(b)) ? static_cast<double>(NAN) : std::fmax(a, b); break;
-                case 5: r = (std::isnan(a) || std::isnan(b)) ? static_cast<double>(NAN) : std::fmin(a, b); break;
-                case 6: r = std::isnan(a) ? b : (std::isnan(b) ? a : std::fmax(a, b)); break;
-                default: r = std::isnan(a) ? b : (std::isnan(b) ? a : std::fmin(a, b)); break;
+                case 4: r = (a_nan || b_nan) ? static_cast<double>(NAN) : fmax_num(); break;
+                case 5: r = (a_nan || b_nan) ? static_cast<double>(NAN) : fmin_num(); break;
+                case 6: r = (a_snan || b_snan || (a_nan && b_nan)) ? static_cast<double>(NAN) : (a_nan ? b : (b_nan ? a : fmax_num())); break;
+                default: r = (a_snan || b_snan || (a_nan && b_nan)) ? static_cast<double>(NAN) : (a_nan ? b : (b_nan ? a : fmin_num())); break;
                 }
                 uint64_t bits = 0;
                 std::memcpy(&bits, &r, 8);
@@ -511,19 +536,35 @@ inline bool exec_native_arm64(const std::vector<uint32_t> &insns, const CpuState
     emit(0xd65f03c0u);  // ret
 
     const size_t byte_len = code.size() * 4u;
-    const size_t page_len = (byte_len + 4095u) & ~4095u;
-    void *page = mmap(nullptr, page_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (page == MAP_FAILED) return false;
-    std::memcpy(page, code.data(), byte_len);
-    if (mprotect(page, page_len, PROT_READ | PROT_EXEC) != 0) {
-        munmap(page, page_len);
-        return false;
-    }
-    __builtin___clear_cache(static_cast<char *>(page), static_cast<char *>(page) + byte_len);
+    // B3: reuse a single persistent W^X code buffer across all blocks (avoids 100k mmap/munmap VMA shootdowns!).
+    struct PersistentExecBuf {
+        void *ptr = nullptr;
+        size_t cap = 0;
+        ~PersistentExecBuf() {
+            if (ptr && cap) munmap(ptr, cap);
+        }
+        bool ensure(size_t want) {
+            if (ptr && cap >= want) return true;
+            if (ptr && cap) munmap(ptr, cap);
+            cap = std::max<size_t>(65536u, (want + 4095u) & ~4095u);
+            ptr = mmap(nullptr, cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            if (ptr == MAP_FAILED) {
+                ptr = nullptr;
+                cap = 0;
+                return false;
+            }
+            return true;
+        }
+    };
+    static thread_local PersistentExecBuf exec_buf;
+    if (!exec_buf.ensure(byte_len)) return false;
+    if (mprotect(exec_buf.ptr, exec_buf.cap, PROT_READ | PROT_WRITE) != 0) return false;
+    std::memcpy(exec_buf.ptr, code.data(), byte_len);
+    __builtin___clear_cache(static_cast<char *>(exec_buf.ptr), static_cast<char *>(exec_buf.ptr) + byte_len);
+    if (mprotect(exec_buf.ptr, exec_buf.cap, PROT_READ | PROT_EXEC) != 0) return false;
 
     using Fn = void (*)(CpuState *);
-    reinterpret_cast<Fn>(page)(&out);
-    munmap(page, page_len);
+    reinterpret_cast<Fn>(exec_buf.ptr)(&out);
     out.x[28] = 0;
     return true;
 }

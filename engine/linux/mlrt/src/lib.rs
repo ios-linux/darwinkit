@@ -271,6 +271,7 @@ mod tests {
             fields: vec![
                 GenerableField { name: "city".into(), ty: GenerableType::String },
                 GenerableField { name: "temp_c".into(), ty: GenerableType::Integer },
+                GenerableField { name: "pressure".into(), ty: GenerableType::Number },
                 GenerableField {
                     name: "condition".into(),
                     ty: GenerableType::Enum(vec!["sunny".into(), "cloudy".into(), "rain".into()]),
@@ -282,18 +283,61 @@ mod tests {
         assert!(gbnf.contains("root ::="));
         assert!(gbnf.contains("\"sunny\""));
 
-        let good = r#"{"city":"Cupertino","temp_c":22,"condition":"sunny","alerts":["UV"]}"#;
+        // M3: test multi-byte UTF-8 JSON strings + scientific notation numbers!
+        let good = r#"{"city":"東京 Café 🚀","temp_c":22,"pressure":1.01325e+3,"condition":"sunny","alerts":["UV"]}"#;
         assert!(schema.validate_json(good).is_ok());
 
-        let bad_enum = r#"{"city":"Cupertino","temp_c":22,"condition":"blizzard","alerts":[]}"#;
+        let good_neg_exp = r#"{"city":"Zürich","temp_c":-5,"pressure":-2.5E-4,"condition":"cloudy","alerts":[]}"#;
+        assert!(schema.validate_json(good_neg_exp).is_ok());
+
+        let bad_enum = r#"{"city":"Cupertino","temp_c":22,"pressure":101.3,"condition":"blizzard","alerts":[]}"#;
         assert!(schema.validate_json(bad_enum).is_err());
+
+        // M4: conv2d_nchw must reject kernel > padded input without underflow panic!
+        let tiny_in = tensor::Tensor::zeros(vec![1, 1, 1, 1]);
+        let big_w = tensor::Tensor::zeros(vec![1, 1, 3, 3]);
+        assert!(matches!(
+            tensor::conv2d_nchw(&tiny_in, &big_w, None, 1, 0, 1),
+            Err(MlError::InvalidShape(_))
+        ));
 
         // Without local GGUF model & libllama, adapter must fail closed with ErrModelNotReady!
         let probe = backend::BackendProbe::detect();
+        assert_eq!(probe.selected, backend::BackendKind::CpuSimd);
         let llm = MmhostLlmAdapter::from_probe(&probe);
         if !llm.is_ready() {
             assert_eq!(llm.generate_structured("hi", Some(&schema)), Err(SimmlStatus::ErrModelNotReady));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mapped_arena_rejects_short_fd_and_handles_unaligned_offset() {
+        use crate::server::MappedArena;
+        use std::io::Write;
+        use std::os::unix::io::IntoRawFd;
+
+        let path = std::env::temp_dir().join(format!("mlrt_h6_guard_{}.bin", std::process::id()));
+        {
+            let mut f = std::fs::File::create(&path).unwrap();
+            let mut data = vec![0u8; 8192];
+            data[4100..4108].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+            f.write_all(&data).unwrap();
+        }
+        // Short-FD SIGBUS guard: requesting 16384 bytes from an 8192-byte file MUST fail!
+        let f_short = std::fs::File::open(&path).unwrap();
+        let fd_short = f_short.into_raw_fd();
+        let res = MappedArena::map_fd(fd_short, 16384, 0, false);
+        assert!(res.is_err());
+        unsafe { libc::close(fd_short) };
+
+        // Unaligned offset (4100 = 4096 + 4) read-only mapping MUST succeed and read exact bytes!
+        let f_ok = std::fs::File::open(&path).unwrap();
+        let arena = MappedArena::map_fd(f_ok.into_raw_fd(), 8, 4100, false).expect("unaligned ro map");
+        let got = arena.read_slice(0, 8).expect("slice");
+        assert_eq!(u64::from_le_bytes(got.try_into().unwrap()), 0x1122_3344_5566_7788u64);
+        drop(arena);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[cfg(unix)]

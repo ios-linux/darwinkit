@@ -13,7 +13,9 @@
 namespace a64diff {
 
 constexpr size_t kScratchBytes = 4096;
-constexpr uint32_t kTraceMagic = 0x31464441u;  // "ADF1"
+constexpr uint32_t kTraceMagicV1 = 0x31464441u;  // "ADF1" (legacy dense format)
+constexpr uint32_t kTraceMagicV2 = 0x32464441u;  // "ADF2" (compact delta format: ~200-350 B/block!)
+constexpr uint32_t kTraceMagic = kTraceMagicV2;
 
 enum class NanMode : uint8_t {
     Canonical = 0,  // Matches production Unsafe_InaccurateNaN: isnan(a) == isnan(b)
@@ -34,9 +36,11 @@ struct DiffReport {
 };
 
 inline bool f32_bits_isnan(uint32_t u) { return ((u & 0x7f800000u) == 0x7f800000u) && ((u & 0x007fffffu) != 0); }
+inline bool f32_bits_issnan(uint32_t u) { return f32_bits_isnan(u) && ((u & 0x00400000u) == 0); }
 inline bool f64_bits_isnan(uint64_t u) {
     return ((u & 0x7ff0000000000000ull) == 0x7ff0000000000000ull) && ((u & 0x000fffffffffffffull) != 0);
 }
+inline bool f64_bits_issnan(uint64_t u) { return f64_bits_isnan(u) && ((u & 0x0008000000000000ull) == 0); }
 inline bool f16_bits_isnan(uint16_t u) { return ((u & 0x7c00u) == 0x7c00u) && ((u & 0x03ffu) != 0); }
 
 inline bool vec_lane_match(const uint64_t a[2], const uint64_t b[2], NanMode mode) {
@@ -174,25 +178,151 @@ inline std::string disasm_a64(uint32_t w) {
     return buf;
 }
 
+struct Rng {
+    uint64_t state;
+    explicit Rng(uint64_t seed) : state(seed ? seed : 0x9e3779b97f4a7c15ull) {}
+    uint64_t next() {
+        uint64_t z = (state += 0x9e3779b97f4a7c15ull);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+        return z ^ (z >> 31);
+    }
+    uint32_t u32(uint32_t bound) { return static_cast<uint32_t>(next() % bound); }
+};
+
+inline uint64_t interesting_u64(Rng &r) {
+    static constexpr uint64_t kEdge[] = {
+        0ull, 1ull, 31ull, 32ull, 62ull, 63ull, 64ull, 65ull, 127ull, 255ull,
+        0x7fffffffull, 0x80000000ull, 0xffffffffull,
+        0x7fffffffffffffffull, 0x8000000000000000ull, 0xffffffffffffffffull,
+        0x0123456789abcdefull, 0xfedcba9876543210ull,
+    };
+    if (r.u32(3) == 0) return kEdge[r.u32(sizeof(kEdge) / sizeof(kEdge[0]))];
+    return r.next();
+}
+
+inline uint32_t interesting_f32_bits(Rng &r) {
+    static constexpr uint32_t kEdge[] = {
+        0x00000000u, 0x80000000u, 0x3f800000u, 0xbf800000u, 0x40490fdbu,
+        0x00000001u, 0x7f7fffffu, 0x7f800000u, 0xff800000u, 0x7fc00000u, 0x7fa00001u,
+    };
+    if (r.u32(3) == 0) return kEdge[r.u32(sizeof(kEdge) / sizeof(kEdge[0]))];
+    return static_cast<uint32_t>(r.next());
+}
+
+inline CpuState random_state(Rng &r) {
+    CpuState st{};
+    for (int i = 0; i < 28; i++) st.x[i] = interesting_u64(r);
+    st.nzcv = (r.u32(16) << 28);
+    for (int i = 0; i < 32; i++) {
+        uint32_t lanes[4] = {interesting_f32_bits(r), interesting_f32_bits(r),
+                             interesting_f32_bits(r), interesting_f32_bits(r)};
+        std::memcpy(st.v[i], lanes, 16);
+    }
+    for (size_t i = 0; i < kScratchBytes; i += 8) {
+        const uint64_t w = r.next();
+        std::memcpy(&st.mem[i], &w, 8);
+    }
+    return st;
+}
+
 struct TraceCase {
     uint64_t seed = 0;
+    uint64_t input_seed = 0;  // Non-zero => input reconstructed deterministically from random_state(Rng(input_seed))!
     std::vector<uint32_t> insns;
     CpuState input{};
     CpuState expected{};
 };
 
+namespace detail_trace {
+
+inline bool write_sparse_state(std::FILE *f, const CpuState &st, const CpuState *base) {
+    uint32_t x_mask = 0;
+    for (int i = 0; i < 28; i++) {
+        const uint64_t ref = base ? base->x[i] : 0ull;
+        if (st.x[i] != ref) x_mask |= (1u << i);
+    }
+    uint32_t v_mask = 0;
+    for (int i = 0; i < 32; i++) {
+        const uint64_t r0 = base ? base->v[i][0] : 0ull;
+        const uint64_t r1 = base ? base->v[i][1] : 0ull;
+        if (st.v[i][0] != r0 || st.v[i][1] != r1) v_mask |= (1u << i);
+    }
+    std::vector<uint16_t> mem_offs;
+    std::vector<uint64_t> mem_vals;
+    for (size_t off = 0; off < kScratchBytes; off += 8u) {
+        uint64_t cur = 0, ref = 0;
+        std::memcpy(&cur, &st.mem[off], 8);
+        if (base) std::memcpy(&ref, &base->mem[off], 8);
+        if (cur != ref) {
+            mem_offs.push_back(static_cast<uint16_t>(off));
+            mem_vals.push_back(cur);
+        }
+    }
+    const uint16_t mc = static_cast<uint16_t>(mem_offs.size());
+    if (std::fwrite(&x_mask, 4, 1, f) != 1 || std::fwrite(&v_mask, 4, 1, f) != 1 ||
+        std::fwrite(&st.nzcv, 4, 1, f) != 1 || std::fwrite(&mc, 2, 1, f) != 1) {
+        return false;
+    }
+    for (int i = 0; i < 28; i++) {
+        if ((x_mask & (1u << i)) != 0 && std::fwrite(&st.x[i], 8, 1, f) != 1) return false;
+    }
+    for (int i = 0; i < 32; i++) {
+        if ((v_mask & (1u << i)) != 0 && std::fwrite(st.v[i], 16, 1, f) != 1) return false;
+    }
+    for (size_t i = 0; i < mem_offs.size(); i++) {
+        if (std::fwrite(&mem_offs[i], 2, 1, f) != 1 || std::fwrite(&mem_vals[i], 8, 1, f) != 1) return false;
+    }
+    return true;
+}
+
+inline bool read_sparse_state(std::FILE *f, CpuState &st, const CpuState *base) {
+    if (base) st = *base;
+    else st = CpuState{};
+    uint32_t x_mask = 0, v_mask = 0;
+    uint16_t mc = 0;
+    if (std::fread(&x_mask, 4, 1, f) != 1 || std::fread(&v_mask, 4, 1, f) != 1 ||
+        std::fread(&st.nzcv, 4, 1, f) != 1 || std::fread(&mc, 2, 1, f) != 1 || mc > kScratchBytes / 8u) {
+        return false;
+    }
+    for (int i = 0; i < 28; i++) {
+        if ((x_mask & (1u << i)) != 0 && std::fread(&st.x[i], 8, 1, f) != 1) return false;
+    }
+    for (int i = 0; i < 32; i++) {
+        if ((v_mask & (1u << i)) != 0 && std::fread(st.v[i], 16, 1, f) != 1) return false;
+    }
+    for (uint16_t i = 0; i < mc; i++) {
+        uint16_t off = 0;
+        uint64_t val = 0;
+        if (std::fread(&off, 2, 1, f) != 1 || std::fread(&val, 8, 1, f) != 1 || off + 8u > kScratchBytes) {
+            return false;
+        }
+        std::memcpy(&st.mem[off], &val, 8);
+    }
+    return true;
+}
+
+}  // namespace detail_trace
+
+// Compact ADF2 trace writer: seed-derived inputs take 0 bytes on disk (only 8B input_seed),
+// custom inputs use sparse encoding, and expected state is stored strictly as a sparse delta
+// over input (~200-350 bytes/block -> ~20-35 MB for 100k blocks instead of 977 MB!).
 inline bool write_trace_file(const std::string &path, const std::vector<TraceCase> &cases) {
     std::FILE *f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
-    const uint32_t magic = kTraceMagic;
+    const uint32_t magic = kTraceMagicV2;
     const uint32_t count = static_cast<uint32_t>(cases.size());
     bool ok = std::fwrite(&magic, 4, 1, f) == 1 && std::fwrite(&count, 4, 1, f) == 1;
     for (const auto &tc : cases) {
         const uint32_t n = static_cast<uint32_t>(tc.insns.size());
-        ok = ok && std::fwrite(&tc.seed, 8, 1, f) == 1 && std::fwrite(&n, 4, 1, f) == 1 &&
-             (n == 0 || std::fwrite(tc.insns.data(), 4, n, f) == n) &&
-             std::fwrite(&tc.input, sizeof(CpuState), 1, f) == 1 &&
-             std::fwrite(&tc.expected, sizeof(CpuState), 1, f) == 1;
+        ok = ok && std::fwrite(&tc.seed, 8, 1, f) == 1 && std::fwrite(&tc.input_seed, 8, 1, f) == 1 &&
+             std::fwrite(&n, 4, 1, f) == 1 && (n == 0 || std::fwrite(tc.insns.data(), 4, n, f) == n);
+        if (ok && tc.input_seed == 0) {
+            ok = detail_trace::write_sparse_state(f, tc.input, nullptr);
+        }
+        if (ok) {
+            ok = detail_trace::write_sparse_state(f, tc.expected, &tc.input);
+        }
         if (!ok) break;
     }
     if (std::fclose(f) != 0) ok = false;
@@ -203,7 +333,8 @@ inline bool read_trace_file(const std::string &path, std::vector<TraceCase> &cas
     std::FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
     uint32_t magic = 0, count = 0;
-    if (std::fread(&magic, 4, 1, f) != 1 || std::fread(&count, 4, 1, f) != 1 || magic != kTraceMagic || count > 2000000u) {
+    if (std::fread(&magic, 4, 1, f) != 1 || std::fread(&count, 4, 1, f) != 1 ||
+        (magic != kTraceMagicV1 && magic != kTraceMagicV2) || count > 2000000u) {
         std::fclose(f);
         return false;
     }
@@ -213,16 +344,41 @@ inline bool read_trace_file(const std::string &path, std::vector<TraceCase> &cas
     for (uint32_t i = 0; i < count; i++) {
         TraceCase tc{};
         uint32_t n = 0;
-        if (std::fread(&tc.seed, 8, 1, f) != 1 || std::fread(&n, 4, 1, f) != 1 || n > 1024u) {
+        if (std::fread(&tc.seed, 8, 1, f) != 1) {
+            ok = false;
+            break;
+        }
+        if (magic == kTraceMagicV2 && std::fread(&tc.input_seed, 8, 1, f) != 1) {
+            ok = false;
+            break;
+        }
+        if (std::fread(&n, 4, 1, f) != 1 || n > 1024u) {
             ok = false;
             break;
         }
         tc.insns.resize(n);
-        if ((n > 0 && std::fread(tc.insns.data(), 4, n, f) != n) ||
-            std::fread(&tc.input, sizeof(CpuState), 1, f) != 1 ||
-            std::fread(&tc.expected, sizeof(CpuState), 1, f) != 1) {
+        if (n > 0 && std::fread(tc.insns.data(), 4, n, f) != n) {
             ok = false;
             break;
+        }
+        if (magic == kTraceMagicV2) {
+            if (tc.input_seed != 0) {
+                Rng ir(tc.input_seed);
+                tc.input = random_state(ir);
+            } else if (!detail_trace::read_sparse_state(f, tc.input, nullptr)) {
+                ok = false;
+                break;
+            }
+            if (!detail_trace::read_sparse_state(f, tc.expected, &tc.input)) {
+                ok = false;
+                break;
+            }
+        } else {
+            if (std::fread(&tc.input, sizeof(CpuState), 1, f) != 1 ||
+                std::fread(&tc.expected, sizeof(CpuState), 1, f) != 1) {
+                ok = false;
+                break;
+            }
         }
         cases.push_back(std::move(tc));
     }

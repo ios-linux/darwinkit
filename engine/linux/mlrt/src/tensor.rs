@@ -204,7 +204,7 @@ pub fn matmul_2d_scalar(a: &[f32], b: &[f32], bias: Option<&[f32]>, m: usize, k:
 #[target_feature(enable = "avx2,fma")]
 unsafe fn dot_avx2_fma(a: &[f32], b: &[f32]) -> f32 {
     use std::arch::x86_64::*;
-    let len = a.len();
+    let len = a.len().min(b.len());
     let mut acc = _mm256_setzero_ps();
     let mut i = 0usize;
     while i + 8 <= len {
@@ -273,8 +273,13 @@ pub fn conv2d_nchw(
     if c_in % groups != 0 || c_out % groups != 0 || c_per_grp != c_in / groups {
         return Err(MlError::InvalidShape("conv2d group/channel mismatch".into()));
     }
-    let h_out = (h_in + 2 * pad - kh) / stride + 1;
-    let w_out = (w_in + 2 * pad - kw) / stride + 1;
+    let h_pad = h_in.saturating_add(2 * pad);
+    let w_pad = w_in.saturating_add(2 * pad);
+    if kh == 0 || kw == 0 || h_pad < kh || w_pad < kw {
+        return Err(MlError::InvalidShape("conv2d kernel exceeds padded input dimensions".into()));
+    }
+    let h_out = (h_pad - kh) / stride + 1;
+    let w_out = (w_pad - kw) / stride + 1;
     let c_out_per_grp = c_out / groups;
     let mut out = vec![0.0f32; n * c_out * h_out * w_out];
 

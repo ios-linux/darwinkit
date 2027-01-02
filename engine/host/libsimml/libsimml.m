@@ -432,6 +432,22 @@ static int simml_model_lookup(const void *model_ptr, uint32_t *model_id_out) {
     return 0;
 }
 
+static uint32_t simml_model_unregister(const void *model_ptr) {
+    uint32_t removed_id = 0;
+    pthread_mutex_lock(&g_models_lock);
+    for (int i = 0; i < SIMML_MODEL_TABLE_CAP; ++i) {
+        if (g_models[i].model_ptr == model_ptr) {
+            removed_id = g_models[i].supported ? g_models[i].model_id : 0u;
+            g_models[i].model_ptr = NULL;
+            g_models[i].model_id  = 0;
+            g_models[i].supported = 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_models_lock);
+    return removed_id;
+}
+
 static void simml_model_mark_fallback(const void *model_ptr) {
     pthread_mutex_lock(&g_models_lock);
     for (int i = 0; i < SIMML_MODEL_TABLE_CAP; ++i) {
@@ -466,34 +482,34 @@ static id simml_mlma_init_with_shape(id self, SEL _cmd, NSArray<NSNumber *> *sha
             total_elems *= (size_t)v;
         }
         size_t total_bytes = (!overflow && total_elems <= SIZE_MAX / elem_bytes) ? total_elems * elem_bytes : 0;
-        void *arena_ptr = total_bytes > 0 ? simml_arena_alloc(total_bytes) : NULL;
-        if (arena_ptr) {
-            // Compute row-major strides expected by CoreML MLMultiArray.
-            NSMutableArray<NSNumber *> *strides = [NSMutableArray arrayWithCapacity:ndim];
-            size_t running = 1;
-            NSUInteger raw_strides[SIMML_MAX_DIMS] = {0};
-            for (NSInteger i = (NSInteger)ndim - 1; i >= 0; --i) {
-                raw_strides[i] = running;
-                running *= (size_t)[[shape objectAtIndex:(NSUInteger)i] integerValue];
-            }
-            for (NSUInteger i = 0; i < ndim; ++i) {
-                [strides addObject:@(raw_strides[i])];
-            }
+        SEL ptrSel = sel_registerName("initWithDataPointer:shape:dataType:strides:deallocator:error:");
+        // H5: check selector availability BEFORE allocating or calling initWithDataPointer:.
+        // Under MRC, once initWithDataPointer: is called on `self`, it consumes `self` (releasing it on nil return);
+        // therefore NEVER message `self` again via g_orig_mlma_init_shape after initWithDataPointer: fails!
+        if (total_bytes > 0 && [self respondsToSelector:ptrSel]) {
+            void *arena_ptr = simml_arena_alloc(total_bytes);
+            if (arena_ptr) {
+                NSMutableArray<NSNumber *> *strides = [NSMutableArray arrayWithCapacity:ndim];
+                size_t running = 1;
+                NSUInteger raw_strides[SIMML_MAX_DIMS] = {0};
+                for (NSInteger i = (NSInteger)ndim - 1; i >= 0; --i) {
+                    raw_strides[i] = running;
+                    running *= (size_t)[[shape objectAtIndex:(NSUInteger)i] integerValue];
+                }
+                for (NSUInteger i = 0; i < ndim; ++i) {
+                    [strides addObject:@(raw_strides[i])];
+                }
 
-            SEL ptrSel = sel_registerName("initWithDataPointer:shape:dataType:strides:deallocator:error:");
-            if ([self respondsToSelector:ptrSel]) {
                 void (^deallocBlock)(void *) = ^(void *bytes) {
                     simml_arena_free(bytes);
                 };
                 typedef id (*InitPtrFn)(id, SEL, void *, NSArray *, NSInteger, NSArray *, void (^)(void *), NSError **);
                 id res = ((InitPtrFn)objc_msgSend)(self, ptrSel, arena_ptr, shape, dataType, strides,
                                                    deallocBlock, error);
-                if (res) {
-                    return res;
+                if (!res) {
+                    simml_arena_free(arena_ptr);
                 }
-                simml_arena_free(arena_ptr);
-            } else {
-                simml_arena_free(arena_ptr);
+                return res;
             }
         }
     }
@@ -501,13 +517,25 @@ static id simml_mlma_init_with_shape(id self, SEL _cmd, NSArray<NSNumber *> *sha
 }
 
 // ---------------------------------------------------------------------------------------------------------
-// MLModel swizzle: offload supported models, fail closed to Apple CPU CoreML otherwise
+// MLModel swizzle: offload supported models, unregister on dealloc (no ABA), fail closed to CPU CoreML
 
-typedef id (*ModelWithUrlIMP)(id, SEL, NSURL *, id, NSError **);
-typedef id (*PredictIMP)(id, SEL, id, id, NSError **);
+typedef id   (*ModelWithUrlIMP)(id, SEL, NSURL *, id, NSError **);
+typedef id   (*PredictIMP)(id, SEL, id, id, NSError **);
+typedef void (*ModelDeallocIMP)(id, SEL);
 
 static ModelWithUrlIMP g_orig_model_with_url = NULL;
 static PredictIMP      g_orig_predict        = NULL;
+static ModelDeallocIMP g_orig_model_dealloc  = NULL;
+
+static void simml_model_dealloc(id self, SEL _cmd) {
+    uint32_t model_id = simml_model_unregister((const void *)self);
+    if (model_id != 0) {
+        SimmlModelUnloadReq ureq = { model_id, 0u };
+        SimmlHeader rh;
+        (void)simml_rpc(SIMML_OP_MODEL_UNLOAD, &ureq, (uint32_t)sizeof(ureq), -1, &rh, NULL);
+    }
+    g_orig_model_dealloc(self, _cmd);
+}
 
 static id simml_model_with_url(id self, SEL _cmd, NSURL *url, id config, NSError **error) {
     id model = g_orig_model_with_url(self, _cmd, url, config, error);
@@ -596,7 +624,7 @@ static int simml_fill_tensor_from_feature(id featureValue, SimmlTensorDesc *desc
     // 2. CVPixelBuffer (IOSurface) zero-copy path via Darling syscall 599!
     SEL pbSel = sel_registerName("imageBufferValue");
     if ([featureValue respondsToSelector:pbSel] && p_CVPixelBufferGetIOSurface && p_IOSurfaceLock &&
-        p_IOSurfaceGetBaseAddress && p_IOSurfaceGetWidth && p_IOSurfaceGetHeight &&
+        p_IOSurfaceUnlock && p_IOSurfaceGetBaseAddress && p_IOSurfaceGetWidth && p_IOSurfaceGetHeight &&
         p_IOSurfaceGetBytesPerRow && p_IOSurfaceGetAllocSize) {
         void *pb = ((void *(*)(id, SEL))objc_msgSend)(featureValue, pbSel);
         if (pb) {
@@ -671,10 +699,37 @@ static id simml_predict(id self, SEL _cmd, id inputFeatures, id options, NSError
         }
     }
 
-    // Reserve output tensor in shared arena and dispatch SIMML_OP_INFER.
-    size_t out_bytes = 4096u;
-    void *out_ptr = simml_arena_alloc(out_bytes);
-    if (!out_ptr) {
+    // H5: derive actual output feature name, shape, strides, dtype, and byte size from
+    // `MLModel.modelDescription.outputDescriptionsByName` (never hardcode 4096 bytes or @"output"!).
+    NSString *outFeatureName = nil;
+    NSArray<NSNumber *> *outShapeArr = nil;
+    NSInteger outMlDtype = 65568; /* MLMultiArrayDataTypeFloat32 */
+    size_t out_elem_bytes = 4u;
+    uint32_t out_simml_dtype = SIMML_DTYPE_FP32;
+    size_t out_bytes = 0;
+
+    SEL descSel = sel_registerName("modelDescription");
+    if ([self respondsToSelector:descSel]) {
+        id modelDesc = ((id (*)(id, SEL))objc_msgSend)(self, descSel);
+        if (modelDesc && [modelDesc respondsToSelector:sel_registerName("outputDescriptionsByName")]) {
+            NSDictionary *outMap = ((id (*)(id, SEL))objc_msgSend)(modelDesc, sel_registerName("outputDescriptionsByName"));
+            if (outMap && [outMap count] == 1) {
+                outFeatureName = [[outMap allKeys] firstObject];
+                id fdDesc = [outMap objectForKey:outFeatureName];
+                if (fdDesc && [fdDesc respondsToSelector:sel_registerName("multiArrayConstraint")]) {
+                    id cstr = ((id (*)(id, SEL))objc_msgSend)(fdDesc, sel_registerName("multiArrayConstraint"));
+                    if (cstr) {
+                        outShapeArr = ((id (*)(id, SEL))objc_msgSend)(cstr, sel_registerName("shape"));
+                        outMlDtype  = ((NSInteger (*)(id, SEL))objc_msgSend)(cstr, sel_registerName("dataType"));
+                        out_simml_dtype = ml_dtype_to_simml(outMlDtype, &out_elem_bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    if (!outFeatureName || !outShapeArr || [outShapeArr count] == 0 || [outShapeArr count] > SIMML_MAX_DIMS ||
+        out_simml_dtype == 0 || out_elem_bytes == 0) {
         if (attached_fd >= 0) close(attached_fd);
         if (locked_surf && p_IOSurfaceUnlock) p_IOSurfaceUnlock(locked_surf, 1u, NULL);
         return g_orig_predict(self, _cmd, inputFeatures, options, error);
@@ -682,11 +737,43 @@ static id simml_predict(id self, SEL _cmd, id inputFeatures, id options, NSError
 
     SimmlTensorDesc out_desc;
     memset(&out_desc, 0, sizeof(out_desc));
-    out_desc.kind     = SIMML_BUF_ARENA;
-    out_desc.dtype    = SIMML_DTYPE_FP32;
-    out_desc.ndim     = 1;
-    out_desc.shape[0] = (uint32_t)(out_bytes / sizeof(float));
-    out_desc.strides[0] = 1;
+    out_desc.kind  = SIMML_BUF_ARENA;
+    out_desc.dtype = out_simml_dtype;
+    out_desc.ndim  = (uint32_t)[outShapeArr count];
+    size_t out_elems = 1u;
+    BOOL shape_ok = YES;
+    for (uint32_t i = 0; i < out_desc.ndim; ++i) {
+        NSInteger d = [[outShapeArr objectAtIndex:i] integerValue];
+        if (d <= 0 || out_elems > (SIZE_MAX / (size_t)d)) {
+            shape_ok = NO;
+            break;
+        }
+        out_desc.shape[i] = (uint32_t)d;
+        out_elems *= (size_t)d;
+    }
+    if (!shape_ok || out_elems > (SIZE_MAX / out_elem_bytes)) {
+        if (attached_fd >= 0) close(attached_fd);
+        if (locked_surf && p_IOSurfaceUnlock) p_IOSurfaceUnlock(locked_surf, 1u, NULL);
+        return g_orig_predict(self, _cmd, inputFeatures, options, error);
+    }
+    out_bytes = out_elems * out_elem_bytes;
+
+    NSMutableArray<NSNumber *> *outStridesArr = [NSMutableArray arrayWithCapacity:out_desc.ndim];
+    size_t run_stride = 1u;
+    for (int i = (int)out_desc.ndim - 1; i >= 0; --i) {
+        out_desc.strides[i] = (uint32_t)run_stride;
+        run_stride *= out_desc.shape[i];
+    }
+    for (uint32_t i = 0; i < out_desc.ndim; ++i) {
+        [outStridesArr addObject:@(out_desc.strides[i])];
+    }
+
+    void *out_ptr = simml_arena_alloc(out_bytes);
+    if (!out_ptr) {
+        if (attached_fd >= 0) close(attached_fd);
+        if (locked_surf && p_IOSurfaceUnlock) p_IOSurfaceUnlock(locked_surf, 1u, NULL);
+        return g_orig_predict(self, _cmd, inputFeatures, options, error);
+    }
     out_desc.byte_len = (uint64_t)out_bytes;
     (void)simml_arena_lookup_offset(out_ptr, out_bytes, &out_desc.arena_id, &out_desc.offset);
 
@@ -715,6 +802,7 @@ static id simml_predict(id self, SEL _cmd, id inputFeatures, id options, NSError
     }
 
     // Wrap zero-copy output buffer back into an MLMultiArray + MLDictionaryFeatureProvider (MRC: autoreleased).
+    // H5: once `outArr` owns `out_ptr` via `deallocBlock`, clear `out_ptr = NULL` to prevent double-free!
     Class maCls   = objc_getClass("MLMultiArray");
     Class fvCls   = objc_getClass("MLFeatureValue");
     Class provCls = objc_getClass("MLDictionaryFeatureProvider");
@@ -723,17 +811,20 @@ static id simml_predict(id self, SEL _cmd, id inputFeatures, id options, NSError
         typedef id (*InitPtrFn)(id, SEL, void *, NSArray *, NSInteger, NSArray *, void (^)(void *), NSError **);
         id outArr = ((InitPtrFn)objc_msgSend)([maCls alloc],
                                               sel_registerName("initWithDataPointer:shape:dataType:strides:deallocator:error:"),
-                                              out_ptr, @[ @(out_desc.shape[0]) ], 65568 /* Float32 */, @[ @1 ],
+                                              out_ptr, outShapeArr, outMlDtype, outStridesArr,
                                               deallocBlock, error);
         if (outArr) {
+            out_ptr = NULL;  // Ownership transferred to outArr's deallocBlock!
             [outArr autorelease];
             id outFv = ((id (*)(id, SEL, id))objc_msgSend)(fvCls, sel_registerName("featureValueWithMultiArray:"), outArr);
-            id provider = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(
-                [provCls alloc], sel_registerName("initWithDictionary:error:"), @{ @"output" : outFv }, error);
-            if (provider) return [provider autorelease];
+            if (outFv) {
+                id provider = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(
+                    [provCls alloc], sel_registerName("initWithDictionary:error:"), @{ outFeatureName : outFv }, error);
+                if (provider) return [provider autorelease];
+            }
         }
     }
-    simml_arena_free(out_ptr);
+    if (out_ptr) simml_arena_free(out_ptr);
     return g_orig_predict(self, _cmd, inputFeatures, options, error);
 }
 
@@ -783,6 +874,10 @@ static void simml_bootstrap(void) {
         if (mPred) {
             g_orig_predict = (PredictIMP)method_setImplementation(mPred, (IMP)simml_predict);
         }
-        SIMML_LOG("swizzled MLModel load/predict with fail-closed CPU CoreML fallback");
+        Method mDealloc = class_getInstanceMethod(modelCls, sel_registerName("dealloc"));
+        if (mDealloc) {
+            g_orig_model_dealloc = (ModelDeallocIMP)method_setImplementation(mDealloc, (IMP)simml_model_dealloc);
+        }
+        SIMML_LOG("swizzled MLModel load/predict/dealloc with fail-closed CPU CoreML fallback");
     }
 }

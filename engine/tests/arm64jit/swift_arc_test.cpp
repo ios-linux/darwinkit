@@ -5,11 +5,19 @@
 #include "swift_arc.h"
 
 #include <array>
-#include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 #include <vector>
+
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);          \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while (0)
 
 namespace {
 
@@ -21,35 +29,35 @@ struct FakeHeapObject {
 };
 
 void test_initial_refcounts_and_retain_release_fast_path() {
-    assert(initial_heap_refcounts() == 0x3ull);
+    CHECK(initial_heap_refcounts() == 0x3ull);
     FakeHeapObject obj{};
     const uint64_t ptr = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&obj));
 
     // Nil is always a fast no-op.
-    assert(try_swift_retain_word(0, false, nullptr) == ArcFastResult::FastNil);
-    assert(try_swift_release_word(0, false, nullptr) == ArcFastResult::FastNil);
-    assert(try_swift_retain_word(0, true, nullptr) == ArcFastResult::FastNil);
-    assert(try_swift_release_word(0, true, nullptr) == ArcFastResult::FastNil);
+    CHECK(try_swift_retain_word(0, false, nullptr) == ArcFastResult::FastNil);
+    CHECK(try_swift_release_word(0, false, nullptr) == ArcFastResult::FastNil);
+    CHECK(try_swift_retain_word(0, true, nullptr) == ArcFastResult::FastNil);
+    CHECK(try_swift_release_word(0, true, nullptr) == ArcFastResult::FastNil);
 
     // Newly allocated object has StrongExtraRefCount == 0 -> releasing immediately MUST fall back to dealloc!
-    assert(strong_extra_count(obj.refCounts) == 0);
-    assert(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackDealloc);
-    assert(obj.refCounts == 0x3ull);
+    CHECK(strong_extra_count(obj.refCounts) == 0);
+    CHECK(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackDealloc);
+    CHECK(obj.refCounts == 0x3ull);
 
     // Retain increments StrongExtraRefCount by 1 (1ULL << 33), preserving PureSwiftDealloc & UnownedRC = 0x3.
-    assert(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FastHandled);
-    assert(strong_extra_count(obj.refCounts) == 1);
-    assert((obj.refCounts & 0xffffffffull) == 0x3ull);
+    CHECK(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FastHandled);
+    CHECK(strong_extra_count(obj.refCounts) == 1);
+    CHECK((obj.refCounts & 0xffffffffull) == 0x3ull);
 
-    assert(try_swift_retain_word(ptr, true, &obj.refCounts) == ArcFastResult::FastHandled);
-    assert(strong_extra_count(obj.refCounts) == 2);
+    CHECK(try_swift_retain_word(ptr, true, &obj.refCounts) == ArcFastResult::FastHandled);
+    CHECK(strong_extra_count(obj.refCounts) == 2);
 
     // Two fast releases return back to 0x3, third falls back for deinit/dealloc.
-    assert(try_swift_release_word(ptr, true, &obj.refCounts) == ArcFastResult::FastHandled);
-    assert(strong_extra_count(obj.refCounts) == 1);
-    assert(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FastHandled);
-    assert(obj.refCounts == 0x3ull);
-    assert(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackDealloc);
+    CHECK(try_swift_release_word(ptr, true, &obj.refCounts) == ArcFastResult::FastHandled);
+    CHECK(strong_extra_count(obj.refCounts) == 1);
+    CHECK(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FastHandled);
+    CHECK(obj.refCounts == 0x3ull);
+    CHECK(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackDealloc);
 }
 
 void test_fail_closed_edge_cases() {
@@ -58,36 +66,36 @@ void test_fail_closed_edge_cases() {
 
     // 1. PureSwiftDealloc == 0 (ObjC-bridged Swift class): MUST fall back!
     obj.refCounts = (1ull << 1) | kStrongExtraRefCountStep;  // bit 0 clear!
-    assert(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackNotPureSwift);
-    assert(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackNotPureSwift);
+    CHECK(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackNotPureSwift);
+    CHECK(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackNotPureSwift);
 
     // 2. IsDeiniting == 1: MUST fall back!
     obj.refCounts = kInitialRefCounts | kIsDeinitingBit | kStrongExtraRefCountStep;
-    assert(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackDeiniting);
-    assert(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackDeiniting);
+    CHECK(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackDeiniting);
+    CHECK(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackDeiniting);
 
     // 3. UseSlowRC == 1 (side table or immortal): MUST fall back!
     obj.refCounts = kInitialRefCounts | kUseSlowRCBit | kStrongExtraRefCountStep;
-    assert(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackSlowOrImmortal);
-    assert(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackSlowOrImmortal);
+    CHECK(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackSlowOrImmortal);
+    CHECK(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackSlowOrImmortal);
 
     // 4. Immortal object (all bits set: bit 0 + bit 63 set): MUST fall back!
     obj.refCounts = ~0ull;
-    assert(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackSlowOrImmortal);
-    assert(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackSlowOrImmortal);
+    CHECK(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackSlowOrImmortal);
+    CHECK(try_swift_release_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackSlowOrImmortal);
 
     // 5. StrongExtraRefCount overflow into UseSlowRC (bit 63): MUST fall back without corrupting refCounts!
     obj.refCounts = kInitialRefCounts | kStrongExtraRefCountMask;
     const uint64_t before = obj.refCounts;
-    assert(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackOverflow);
-    assert(obj.refCounts == before);
+    CHECK(try_swift_retain_word(ptr, false, &obj.refCounts) == ArcFastResult::FallbackOverflow);
+    CHECK(obj.refCounts == before);
 
     // 6. Tagged / bridge object tag bits [63:61] (0xE000000000000000): MUST fall back!
     obj.refCounts = kInitialRefCounts | kStrongExtraRefCountStep;
-    assert(try_swift_retain_word(ptr | (1ull << 63), false, &obj.refCounts) == ArcFastResult::FallbackTagged);
-    assert(try_swift_retain_word(ptr | (1ull << 62), true, &obj.refCounts) == ArcFastResult::FallbackTagged);
-    assert(try_swift_retain_word(ptr | (1ull << 61), true, &obj.refCounts) == ArcFastResult::FallbackTagged);
-    assert(try_swift_release_word(ptr | (1ull << 62), true, &obj.refCounts) == ArcFastResult::FallbackTagged);
+    CHECK(try_swift_retain_word(ptr | (1ull << 63), false, &obj.refCounts) == ArcFastResult::FallbackTagged);
+    CHECK(try_swift_retain_word(ptr | (1ull << 62), true, &obj.refCounts) == ArcFastResult::FallbackTagged);
+    CHECK(try_swift_retain_word(ptr | (1ull << 61), true, &obj.refCounts) == ArcFastResult::FallbackTagged);
+    CHECK(try_swift_release_word(ptr | (1ull << 62), true, &obj.refCounts) == ArcFastResult::FallbackTagged);
 }
 
 void test_concurrent_atomic_retain_release() {
@@ -106,8 +114,8 @@ void test_concurrent_atomic_retain_release() {
         });
     }
     for (auto &th : threads) th.join();
-    assert(strong_extra_count(obj.refCounts) == 1000ull);
-    assert((obj.refCounts & 0xffffffffull) == 0x3ull);
+    CHECK(strong_extra_count(obj.refCounts) == 1000ull);
+    CHECK((obj.refCounts & 0xffffffffull) == 0x3ull);
 }
 
 struct MockGuestState {
@@ -137,42 +145,42 @@ void test_emit_replay_w0_fallback() {
     st.sp_val = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&st.mem[16]));
 
     // 1. cbz x0, +0x20 (0xb4000100)
-    assert(swift_arc_w0_supported(0xb4000100u));
+    CHECK(swift_arc_w0_supported(0xb4000100u));
     st.regs[0] = 0;
-    assert(emit_replay_w0_fallback(st, entry, 0xb4000100u));
-    assert(st.pc_val == entry + 0x20);
+    CHECK(emit_replay_w0_fallback(st, entry, 0xb4000100u));
+    CHECK(st.pc_val == entry + 0x20);
     st.regs[0] = 0x1234;
-    assert(emit_replay_w0_fallback(st, entry, 0xb4000100u));
-    assert(st.pc_val == entry + 4);
+    CHECK(emit_replay_w0_fallback(st, entry, 0xb4000100u));
+    CHECK(st.pc_val == entry + 4);
 
     // 2. tbnz x0, #63, +0x18 (b5=1, op=1, b40=31, imm14=6, rt=0 -> 0xb7f800c0)
     const uint32_t tbnz_bit63 = 0xb7f800c0u;
-    assert(swift_arc_w0_supported(tbnz_bit63));
+    CHECK(swift_arc_w0_supported(tbnz_bit63));
     st.regs[0] = 1ull << 63;
-    assert(emit_replay_w0_fallback(st, entry, tbnz_bit63));
-    assert(st.pc_val == entry + 0x18);
+    CHECK(emit_replay_w0_fallback(st, entry, tbnz_bit63));
+    CHECK(st.pc_val == entry + 0x18);
     st.regs[0] = 0x4000;
-    assert(emit_replay_w0_fallback(st, entry, tbnz_bit63));
-    assert(st.pc_val == entry + 4);
+    CHECK(emit_replay_w0_fallback(st, entry, tbnz_bit63));
+    CHECK(st.pc_val == entry + 4);
 
     // 3. stp x29, x30, [sp, #-16]! (0xa9bf7bfdu)
-    assert(swift_arc_w0_supported(0xa9bf7bfdu));
+    CHECK(swift_arc_w0_supported(0xa9bf7bfdu));
     st.regs[29] = 0xaaaa;
     st.regs[30] = 0xbbbb;
     const uint64_t sp0 = st.sp_val;
-    assert(emit_replay_w0_fallback(st, entry, 0xa9bf7bfdu));
-    assert(st.sp_val == sp0 - 16);
-    assert(st.rd64(st.sp_val) == 0xaaaa && st.rd64(st.sp_val + 8) == 0xbbbb);
-    assert(st.pc_val == entry + 4);
+    CHECK(emit_replay_w0_fallback(st, entry, 0xa9bf7bfdu));
+    CHECK(st.sp_val == sp0 - 16);
+    CHECK(st.rd64(st.sp_val) == 0xaaaa && st.rd64(st.sp_val + 8) == 0xbbbb);
+    CHECK(st.pc_val == entry + 4);
 
     // 4. pacibsp (0xd503237fu)
-    assert(swift_arc_w0_supported(0xd503237fu));
-    assert(emit_replay_w0_fallback(st, entry, 0xd503237fu));
-    assert(st.pc_val == entry + 4);
+    CHECK(swift_arc_w0_supported(0xd503237fu));
+    CHECK(emit_replay_w0_fallback(st, entry, 0xd503237fu));
+    CHECK(st.pc_val == entry + 4);
 
     // 5. Unsupported instruction (e.g., udf #0) fails closed.
-    assert(!swift_arc_w0_supported(0x00000000u));
-    assert(!emit_replay_w0_fallback(st, entry, 0x00000000u));
+    CHECK(!swift_arc_w0_supported(0x00000000u));
+    CHECK(!emit_replay_w0_fallback(st, entry, 0x00000000u));
 }
 
 }  // namespace

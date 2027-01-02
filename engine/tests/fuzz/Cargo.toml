@@ -11,7 +11,7 @@ libfuzzer = []
 
 [dependencies]
 x86sim-core = { path = "../../tools/launcher/core" }
-unicode-normalization = "0.1"
+darwinkit-pkgtools = { path = "../../tools/pkgtools" }
 
 [[bin]]
 name = "fuzz_bplist"

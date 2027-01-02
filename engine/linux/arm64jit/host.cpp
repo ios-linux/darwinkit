@@ -15,6 +15,7 @@
 // libraries, then runs _dyld_sim_prepare() and main under the JIT on this (the main) thread. dyld_sim maps the
 // runtime's prebuilt shared cache itself (fixed at 0x1C0000000) through the SyscallHelpers table we hand it.
 #include "a64.h"
+#include "build_id.h"
 #include "fastdispatch_trim.h"
 #include "tbi_stats.h"
 namespace Dynarmic::Backend { bool IsJitCodeAddress(unsigned long host_pc); }
@@ -721,37 +722,54 @@ void die_with_signal(int sig, bool core) {
     __builtin_unreachable();
 }
 static tbi::TbiTracker g_tbi_tracker;
+// Async-signal-safe plain atomics initialized ONCE in tbi_init() during a64_host_main() startup,
+// strictly BEFORE sigaction() installs on_fault(). on_fault() NEVER calls getenv/fopen/logf or
+// function-local static lambda guards (__cxa_guard_acquire).
+static std::atomic<bool> g_tbi_stats_on{false};
+static std::atomic<bool> g_tbi_adaptive_on{false};
+static std::atomic<bool> g_tbi_shared_off{false};
+static std::atomic<u64> g_tbi_masked_fetches{0};
 
-static bool tbi_stats_enabled() {
-    static const bool on = [] {
-        const char *e = getenv("X86SIM_A64_TBISTATS");
-        return e && atoi(e) == 1;
-    }();
-    return on;
+void tbi_init() {
+    const char *es = getenv("X86SIM_A64_TBISTATS");
+    const bool stats_en = es && atoi(es) == 1;
+    g_tbi_stats_on.store(stats_en, std::memory_order_release);
+
+    const char *sh = getenv("X86SIM_A64_SHARED");
+    g_tbi_shared_off.store(sh && atoi(sh) == 0, std::memory_order_release);
+
+    const char *ea = getenv("X86SIM_A64_TBI_ADAPTIVE");
+    const bool adap_en = ea && atoi(ea) == 1;
+    if (adap_en) {
+        if (const char *th = getenv("X86SIM_A64_TBI_THRESHOLD")) {
+            const long v = atol(th);
+            if (v > 0) g_tbi_tracker.adaptive_threshold.store(static_cast<uint64_t>(v), std::memory_order_release);
+        }
+        if (const char *pf = getenv("X86SIM_A64_TBI_PROFILE")) {
+            const size_t n = g_tbi_tracker.load_profile(pf);
+            if (n) logf("tbistats: loaded %zu pre-profiled hot TBI PCs from %s", n, pf);
+        }
+        g_tbi_tracker.adaptive_enabled.store(true, std::memory_order_release);
+    }
+    g_tbi_adaptive_on.store(adap_en, std::memory_order_release);
+}
+
+static inline bool tbi_stats_enabled() {
+    return g_tbi_stats_on.load(std::memory_order_relaxed);
 }
 
 bool tbi_adaptive_enabled() {
-    static const bool on = [] {
-        const char *e = getenv("X86SIM_A64_TBI_ADAPTIVE");
-        const bool en = e && atoi(e) == 1;
-        if (en) {
-            g_tbi_tracker.adaptive_enabled.store(true, std::memory_order_release);
-            if (const char *th = getenv("X86SIM_A64_TBI_THRESHOLD")) {
-                const long v = atol(th);
-                if (v > 0) g_tbi_tracker.adaptive_threshold.store(static_cast<uint64_t>(v), std::memory_order_release);
-            }
-            if (const char *pf = getenv("X86SIM_A64_TBI_PROFILE")) {
-                const size_t n = g_tbi_tracker.load_profile(pf);
-                if (n) logf("tbistats: loaded %zu pre-profiled hot TBI PCs from %s", n, pf);
-            }
-        }
-        return en;
-    }();
-    return on;
+    return g_tbi_adaptive_on.load(std::memory_order_relaxed);
 }
 
 bool tbi_should_mask_pc(u64 guest_pc) {
-    return tbi_adaptive_enabled() && g_tbi_tracker.is_masked(guest_pc);
+    return g_tbi_adaptive_on.load(std::memory_order_relaxed) && g_tbi_tracker.is_masked(guest_pc);
+}
+
+void tbi_note_masked_code_fetch(u64 guest_pc) {
+    if (__builtin_expect(tbi_should_mask_pc(guest_pc), 0)) {
+        g_tbi_masked_fetches.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void tbi_adaptive_drain(GuestThread &t) {
@@ -761,13 +779,14 @@ void tbi_adaptive_drain(GuestThread &t) {
         return;
     }
     // Epoch-safe promotion outside SIGSEGV/SIGBUS: never patches live shared translations in signal context.
-    // Under non-shared single-thread mode we can safely invalidate the hot block range; under shared mode we
-    // publish the masked PC set for the next cache epoch / offline AOT TBI profile export.
-    const bool shared_off = getenv("X86SIM_A64_SHARED") && atoi(getenv("X86SIM_A64_SHARED")) == 0;
+    // Note: gpc recorded from GuestThread::st.pc is the faulting block's entry PC; under X86SIM_A64_SHARED=0
+    // (where recompile_on_fastmem_failure is enabled), invalidating the block triggers checked fastmem recompile.
+    // Under shared translations, the promoted PC set is published for next-epoch / offline AOT TBI profile export.
+    const bool shared_off = g_tbi_shared_off.load(std::memory_order_relaxed);
     const size_t promoted = g_tbi_tracker.drain_pending_safe([&](uint64_t gpc) {
         if (shared_off && t.jit) t.jit->InvalidateCacheRange(gpc & ~3ull, 4);
         if (tbi_stats_enabled()) {
-            logf("tbi_adaptive: promoted hot guest pc %#lx to masked epoch %llu",
+            logf("tbi_adaptive: promoted hot guest block pc %#lx to masked epoch %llu",
                  static_cast<unsigned long>(gpc),
                  static_cast<unsigned long long>(g_tbi_tracker.pending_epoch.load(std::memory_order_relaxed)));
         }
@@ -778,17 +797,28 @@ void tbi_adaptive_drain(GuestThread &t) {
 void tbi_stats_dump() {
     if (!tbi_stats_enabled() && !tbi_adaptive_enabled()) return;
     const auto s = g_tbi_tracker.compute_summary();
-    logf("tbistats: total=%llu (gp=%llu ss=%llu) rate=%.1f/s top32_cov=%.1f%% e2_gate=%s adaptive=%s masked=%llu",
+    logf("tbistats: total=%llu (gp=%llu ss=%llu) rate=%.1f/s top32_cov=%.1f%% e2_gate=%s adaptive=%s masked=%llu masked_fetches=%llu",
          static_cast<unsigned long long>(s.total_faults), static_cast<unsigned long long>(s.gp_faults),
          static_cast<unsigned long long>(s.ss_faults), s.faults_per_sec, s.top32_coverage_pct,
          s.e2_gate_triggered ? "GO" : "NO-GO", tbi_adaptive_enabled() ? "on" : "off",
-         static_cast<unsigned long long>(g_tbi_tracker.masked_count.load(std::memory_order_relaxed)));
+         static_cast<unsigned long long>(g_tbi_tracker.masked_count.load(std::memory_order_relaxed)),
+         static_cast<unsigned long long>(g_tbi_masked_fetches.load(std::memory_order_relaxed)));
     const size_t show = std::min<size_t>(s.top_pcs.size(), 32);
     for (size_t i = 0; i < show; i++) {
         logf("tbistats: #%02zu rip=%#lx gpc=%#lx count=%llu", i + 1,
              static_cast<unsigned long>(s.top_pcs[i].host_rip),
              static_cast<unsigned long>(s.top_pcs[i].guest_pc),
              static_cast<unsigned long long>(s.top_pcs[i].count));
+    }
+    if (const char *outp = getenv("X86SIM_A64_TBI_PROFILE_OUT"); outp && *outp) {
+        if (FILE *f = fopen(outp, "w")) {
+            for (size_t i = 0; i < show; i++) {
+                if (s.top_pcs[i].guest_pc) {
+                    fprintf(f, "0x%llx\n", static_cast<unsigned long long>(s.top_pcs[i].guest_pc));
+                }
+            }
+            fclose(f);
+        }
     }
 }
 
@@ -1769,6 +1799,7 @@ extern "C" __attribute__((visibility("default"))) int a64_host_main(int argc, ch
     if (const char *tp = getenv("X86SIM_A64_TRACE_PROC"); tp && getenv("X86SIM_A64_EXE")) g_trace = exe_listed(tp);
     if (const char *sp = getenv("X86SIM_A64_STEP_PROC"); sp && getenv("X86SIM_A64_EXE")) g_step = exe_listed(sp);
     d_open = (int (*)(const char *, int, ...))dsym("open");
+    tbi_init();
     boundary_init();
     if (g_conf_applied[0]) logf("translator settings (device): %s", g_conf_applied);
 
@@ -2030,7 +2061,7 @@ static void penv_file(const char *path, const char *b, bool device) {
         }
     }
     fclose(f);
-    if (g_conf_key_bits) g_conf_key_bits = (g_conf_key_bits & 0x3ff) | 0x400;  // 11 bits, never 0 when set
+    g_conf_key_bits = a64::buildkey::pack_device_conf_bits(g_conf_key_bits);  // 7 bits (21..27), disjoint from bits 28..31
 }
 __attribute__((constructor(101))) static void a64_penv() {
     // (g_penv_applied: declared above main's environment loop)

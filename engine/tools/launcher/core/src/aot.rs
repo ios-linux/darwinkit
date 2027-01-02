@@ -1874,6 +1874,8 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
         std::fs::write(&jp, s)?;
         let log = std::fs::File::create(work.join("w0.log"))?;
         let cache_file = cfg.runtime_root.join("System/Library/Caches/com.apple.dyld/dyld_sim_shared_cache_arm64");
+        let placement_file = p.jc.join("placement.txt");
+        let expected_build = key::build_id(&placement_file);
         let mut cmd = Command::new("nice");
         cmd.args(["-n", "19", "ionice", "-c", "3"])
             .arg(elf_bin)
@@ -1881,6 +1883,8 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
             .arg(&cache_file)
             .arg("--job")
             .arg(&jp)
+            .arg("--build-id")
+            .arg(format!("{expected_build:016x}"))
             .arg("--threads")
             .arg(opts.workers.max(1).to_string())
             .arg("--slab-mb")
@@ -1888,6 +1892,9 @@ fn build_once(p: &Paths, cfg: &Config, opts: &BuildOpts, on_progress: &mut dyn F
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
+        if placement_file.is_file() {
+            cmd.arg("--placement").arg(&placement_file);
+        }
         unsafe {
             use std::os::unix::process::CommandExt;
             cmd.pre_exec(|| {

@@ -3,12 +3,20 @@
 // scalar reference across unaligned tails, all 65536 FP16 values, BGRA/RGBA swizzles, and diff counts.
 #include "simd_dispatch.h"
 
-#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
+
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);          \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while (0)
 
 namespace {
 
@@ -22,11 +30,11 @@ void test_pixel_copy_and_swizzle() {
         std::vector<uint8_t> got(n * 4u, 0xaa), ref(n * 4u, 0xaa);
         copy_pixels_rgba32(got.data(), src.data(), n, false);
         copy_pixels_rgba32_scalar(ref.data(), src.data(), n, false);
-        assert(got == ref);
+        CHECK(got == ref);
 
         copy_pixels_rgba32(got.data(), src.data(), n, true);
         copy_pixels_rgba32_scalar(ref.data(), src.data(), n, true);
-        assert(got == ref);
+        CHECK(got == ref);
     }
 }
 
@@ -42,9 +50,9 @@ void test_fp16_batch_conversions() {
         std::memcpy(&a, &f_got[i], 4);
         std::memcpy(&b, &f_ref[i], 4);
         if (std::isnan(f_ref[i])) {
-            assert(std::isnan(f_got[i]));
+            CHECK(std::isnan(f_got[i]));
         } else {
-            assert(a == b);
+            CHECK(a == b);
         }
     }
 
@@ -62,7 +70,7 @@ void test_fp16_batch_conversions() {
     std::vector<uint16_t> h_got(sample_f.size()), h_ref(sample_f.size());
     batch_f32_to_f16(h_got.data(), sample_f.data(), sample_f.size());
     batch_f32_to_f16_scalar(h_ref.data(), sample_f.data(), sample_f.size());
-    assert(h_got == h_ref);
+    CHECK(h_got == h_ref);
 }
 
 void test_count_bytes_diff_gt() {
@@ -75,7 +83,7 @@ void test_count_bytes_diff_gt() {
         for (uint8_t tol : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{3}, uint8_t{4}}) {
             const size_t got = count_bytes_diff_gt(a.data(), b.data(), n, tol);
             const size_t ref = count_bytes_diff_gt_scalar(a.data(), b.data(), n, tol);
-            assert(got == ref);
+            CHECK(got == ref);
         }
     }
 }

@@ -1006,6 +1006,7 @@ struct Forward final : Dynarmic::A64::UserCallbacks {
         if (auto w = agchk_read_code(a)) return w;
         if (__builtin_expect(!blwatch_sites().empty() || blwatch_named_init(), 0))
             if (auto w = blwatch_read_code(a)) return w;
+        tbi_note_masked_code_fetch(a);
         return guest_code_word(a);
     }
     uint8_t MemoryRead8(u64 a) override { return GuestThread::rd<uint8_t>(a); }
@@ -1167,7 +1168,7 @@ static std::shared_ptr<Dynarmic::A64::Jit::SharedCode> shared_code(const Dynarmi
             c.unsafe_optimizations = true;
             c.optimizations |= Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
         }
-        c.recompile_on_fastmem_failure = false;
+        c.recompile_on_fastmem_failure = tbi_adaptive_enabled() && !shared_translations();
         c.recompile_on_exclusive_fastmem_failure = false;
         // Per process (reserved; only emitted pages are resident). Stage 2's per-thread 8 MB is too small here.
         // Speed 8: 384 MB (was 256): the AOT image with MTLCompilerService and iconservicesagent holds ~230 MB of
@@ -1819,6 +1820,7 @@ std::optional<uint32_t> GuestThread::MemoryReadCode(u64 a) {
     if (__builtin_expect(g_dbg_nbp.load(std::memory_order_relaxed) != 0, 0))
         if (auto w = dbg_read_code(a)) return w;
     if (__builtin_expect((a & GuestThread::kTbi) == dbg_notifier(), 0) && a) return 0xD65F03C0u;  // see Forward
+    tbi_note_masked_code_fetch(a);
     return guest_code_word(a);
 }
 

@@ -10,54 +10,6 @@
 
 namespace a64diff {
 
-struct Rng {
-    uint64_t state;
-    explicit Rng(uint64_t seed) : state(seed ? seed : 0x9e3779b97f4a7c15ull) {}
-    uint64_t next() {
-        uint64_t z = (state += 0x9e3779b97f4a7c15ull);
-        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
-        z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
-        return z ^ (z >> 31);
-    }
-    uint32_t u32(uint32_t bound) { return static_cast<uint32_t>(next() % bound); }
-};
-
-inline uint64_t interesting_u64(Rng &r) {
-    static constexpr uint64_t kEdge[] = {
-        0ull, 1ull, 31ull, 32ull, 62ull, 63ull, 64ull, 65ull, 127ull, 255ull,
-        0x7fffffffull, 0x80000000ull, 0xffffffffull,
-        0x7fffffffffffffffull, 0x8000000000000000ull, 0xffffffffffffffffull,
-        0x0123456789abcdefull, 0xfedcba9876543210ull,
-    };
-    if (r.u32(3) == 0) return kEdge[r.u32(sizeof(kEdge) / sizeof(kEdge[0]))];
-    return r.next();
-}
-
-inline uint32_t interesting_f32_bits(Rng &r) {
-    static constexpr uint32_t kEdge[] = {
-        0x00000000u, 0x80000000u, 0x3f800000u, 0xbf800000u, 0x40490fdbu,
-        0x00000001u, 0x7f7fffffu, 0x7f800000u, 0xff800000u, 0x7fc00000u, 0x7fa00001u,
-    };
-    if (r.u32(3) == 0) return kEdge[r.u32(sizeof(kEdge) / sizeof(kEdge[0]))];
-    return static_cast<uint32_t>(r.next());
-}
-
-inline CpuState random_state(Rng &r) {
-    CpuState st{};
-    for (int i = 0; i < 28; i++) st.x[i] = interesting_u64(r);
-    st.nzcv = (r.u32(16) << 28);
-    for (int i = 0; i < 32; i++) {
-        uint32_t lanes[4] = {interesting_f32_bits(r), interesting_f32_bits(r),
-                             interesting_f32_bits(r), interesting_f32_bits(r)};
-        std::memcpy(st.v[i], lanes, 16);
-    }
-    for (size_t i = 0; i < kScratchBytes; i += 8) {
-        const uint64_t w = r.next();
-        std::memcpy(&st.mem[i], &w, 8);
-    }
-    return st;
-}
-
 inline uint32_t enc_shift_var(bool sf, uint32_t op2, uint32_t rd, uint32_t rn, uint32_t rm) {
     // Data-processing (2 source): sf 0 0 11010110 Rm 0010 op2 Rn Rd
     return (static_cast<uint32_t>(sf) << 31) | 0x1ac02000u | (rm << 16) | ((op2 & 3u) << 10) | (rn << 5) | rd;

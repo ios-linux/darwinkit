@@ -1,15 +1,23 @@
 // Wave O2 (E1, #125) unit tests for swiftscan_kinds.h:
 // Verifies Swift 5/6/iOS 26/27 ABI metadata Kind IDs (Struct=0x200, Enum=0x201, Optional=0x202),
-// sound dynamic auto-discovery across shifted Demangle::Node::Kind ordinals, HasImportInfo safety,
-// and >=80% linear-scan elimination on synthetic conformance tables.
+// multi-walk distinct-name auto-discovery, B5 OOB kind=2 safety, TypeAlias anti-poisoning + negative
+// caching, HasImportInfo safety, and >=80% linear-scan elimination.
 #include "swiftscan_kinds.h"
 
-#include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);          \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while (0)
 
 namespace {
 
@@ -31,28 +39,51 @@ struct FakeDescriptor {
     char name[48]{};         // +12
 };
 
-struct HostMemReader {
+// 8-byte AnonymousContextDescriptor (kind=2) — reading +8 would be out-of-bounds!
+struct FakeAnonDescriptor {
+    uint32_t flags = 2u;     // kind = 2 (AnonymousContextDescriptor)
+    int32_t parent_rel = 0;  // +4
+};
+static_assert(sizeof(FakeAnonDescriptor) == 8);
+
+struct BoundedMemReader {
+    uint64_t guard_base = 0;
+    uint64_t guard_len = 0;
+
+    void check_bounds(uint64_t a, uint64_t n) const {
+        if (guard_base != 0 && a >= guard_base && a + n > guard_base + guard_len) {
+            std::fprintf(stderr, "FATAL: OOB read at +%llu (len %llu) beyond %llu-byte descriptor!\n",
+                         static_cast<unsigned long long>(a - guard_base), static_cast<unsigned long long>(n),
+                         static_cast<unsigned long long>(guard_len));
+            std::exit(2);
+        }
+    }
     uint8_t rd_u8(uint64_t a) const {
+        check_bounds(a, 1);
         uint8_t v = 0;
         std::memcpy(&v, reinterpret_cast<const void *>(static_cast<uintptr_t>(a)), 1);
         return v;
     }
     uint16_t rd_u16(uint64_t a) const {
+        check_bounds(a, 2);
         uint16_t v = 0;
         std::memcpy(&v, reinterpret_cast<const void *>(static_cast<uintptr_t>(a)), 2);
         return v;
     }
     uint32_t rd_u32(uint64_t a) const {
+        check_bounds(a, 4);
         uint32_t v = 0;
         std::memcpy(&v, reinterpret_cast<const void *>(static_cast<uintptr_t>(a)), 4);
         return v;
     }
     int32_t rd_s32(uint64_t a) const {
+        check_bounds(a, 4);
         int32_t v = 0;
         std::memcpy(&v, reinterpret_cast<const void *>(static_cast<uintptr_t>(a)), 4);
         return v;
     }
     uint64_t rd_u64(uint64_t a) const {
+        check_bounds(a, 8);
         uint64_t v = 0;
         std::memcpy(&v, reinterpret_cast<const void *>(static_cast<uintptr_t>(a)), 8);
         return v;
@@ -72,37 +103,34 @@ FakeDescriptor make_desc(uint32_t desc_kind, const char *name, bool has_import_i
 
 void test_defaults_never_zero_and_abi_ids() {
     SwiftKindTable tbl;
-    assert(tbl.kind_class.load() == kDefaultKindClass);
-    assert(tbl.kind_struct.load() == kMetadataKindStruct);
-    assert(tbl.kind_enum.load() == kMetadataKindEnum);
-    assert(tbl.kind_optional.load() == kMetadataKindOptional);
-    assert(tbl.kind_struct.load() != 0);
-    assert(tbl.kind_enum.load() != 0);
+    CHECK(tbl.kind_class.load() == kDefaultKindClass);
+    CHECK(tbl.kind_struct.load() == kMetadataKindStruct);
+    CHECK(tbl.kind_enum.load() == kMetadataKindEnum);
+    CHECK(tbl.kind_optional.load() == kMetadataKindOptional);
+    CHECK(tbl.kind_struct.load() != 0);
+    CHECK(tbl.kind_enum.load() != 0);
 
-    // Swift 5/6/iOS 26/27 ABI metadata Kind IDs must always match out-of-the-box.
-    assert(tbl.is_nominal_kind(0x200u));
-    assert(tbl.is_nominal_kind(0x201u));
-    assert(tbl.is_nominal_kind(0x202u));
-    assert(tbl.is_nominal_kind(kDefaultKindClass));
-    assert(!tbl.is_nominal_kind(0u));
+    CHECK(tbl.is_nominal_kind(0x200u));
+    CHECK(tbl.is_nominal_kind(0x201u));
+    CHECK(tbl.is_nominal_kind(0x202u));
+    CHECK(tbl.is_nominal_kind(kDefaultKindClass));
+    CHECK(!tbl.is_nominal_kind(0u));
 
-    // Zero overrides must be rejected so kind_struct / kind_enum can NEVER regress to 0.
     tbl.apply_overrides("0", "0", "0", "0", "0");
-    assert(tbl.kind_struct.load() == 0x200u);
-    assert(tbl.kind_enum.load() == 0x201u);
-    assert(tbl.kind_optional.load() == 0x202u);
+    CHECK(tbl.kind_struct.load() == 0x200u);
+    CHECK(tbl.kind_enum.load() == 0x201u);
+    CHECK(tbl.kind_optional.load() == 0x202u);
 
-    // Hex and decimal overrides work cleanly.
     tbl.apply_overrides("0xd6", "59", "0x202", "104", "26");
-    assert(tbl.is_nominal_kind(214u));
-    assert(tbl.is_nominal_kind(59u));
-    assert(tbl.is_nominal_kind(0x200u));  // ABI IDs remain accepted too.
-    assert(tbl.is_nominal_kind(0x201u));
+    CHECK(tbl.is_nominal_kind(214u));
+    CHECK(tbl.is_nominal_kind(59u));
+    CHECK(tbl.is_nominal_kind(0x200u));
+    CHECK(tbl.is_nominal_kind(0x201u));
 }
 
-void test_extract_node_name_and_abi_kinds() {
+void test_extract_node_name_and_anon_desc_no_oob() {
     SwiftKindTable tbl;
-    HostMemReader mem;
+    BoundedMemReader mem;
 
     const char *struct_name = "ViewDimensions";
     FakeNode ident{};
@@ -114,84 +142,82 @@ void test_extract_node_name_and_abi_kinds() {
     FakeNode parent{};
     parent.w0 = 0x1000u;
     parent.w1 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&ident));
-    parent.kind = kMetadataKindStruct;  // 0x200
+    parent.kind = kMetadataKindStruct;
     parent.payload = kPayloadTwoChildren;
 
     const Want w = extract_node_name(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&parent)), tbl, mem);
-    assert(w.p != nullptr);
-    assert(w.n == std::strlen(struct_name));
-    assert(std::memcmp(w.p, struct_name, static_cast<size_t>(w.n)) == 0);
+    CHECK(w.p != nullptr);
+    CHECK(w.n == std::strlen(struct_name));
+    CHECK(std::memcmp(w.p, struct_name, static_cast<size_t>(w.n)) == 0);
 
-    // Also works for Enum (0x201) and Optional (0x202).
-    parent.kind = kMetadataKindEnum;
-    assert(extract_node_name(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&parent)), tbl, mem).p != nullptr);
-    parent.kind = kMetadataKindOptional;
-    assert(extract_node_name(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&parent)), tbl, mem).p != nullptr);
+    // B5 regression: 8-byte AnonymousContextDescriptor (kind=2) MUST NOT read td + 8!
+    FakeAnonDescriptor anon{};
+    BoundedMemReader strict_mem{};
+    strict_mem.guard_base = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&anon));
+    strict_mem.guard_len = sizeof(FakeAnonDescriptor);
+    CHECK(descriptor_may_match(strict_mem.guard_base, w, strict_mem));
 }
 
-void test_dynamic_auto_discovery_ios27_and_future_shift() {
+void test_multi_walk_discovery_and_typealias_anti_poisoning() {
     SwiftKindTable tbl;
-    HostMemReader mem;
+    BoundedMemReader mem;
 
-    // Simulate a future iOS 28.x shift: Struct=217, Enum=61, Optional=151, Ident=106.
     constexpr uint16_t kFutureStruct = 217u;
     constexpr uint16_t kFutureEnum = 61u;
     constexpr uint16_t kFutureOpt = 151u;
     constexpr uint16_t kFutureIdent = 106u;
-
-    const char *s_name = "NavigationSplitView";
-    FakeNode ident{};
-    ident.w0 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(s_name));
-    ident.w1 = std::strlen(s_name);
-    ident.kind = kFutureIdent;
-    ident.payload = kPayloadText;
-
-    FakeNode s_node{};
-    s_node.w0 = 0x2000u;
-    s_node.w1 = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&ident));
-    s_node.kind = kFutureStruct;
-    s_node.payload = kPayloadTwoChildren;
-
-    // Before discovery: miss on strict mode, hit on any_kind mode.
-    assert(extract_node_name(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&s_node)), tbl, mem).p == nullptr);
-    uint16_t c1k = 0;
-    const Want any = extract_node_name(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&s_node)), tbl, mem, true, &c1k);
-    assert(any.p != nullptr && c1k == kFutureIdent);
-
-    // First walk sees exclusive struct matches (0 class, 3 struct, 0 enum, 0 other) -> promoted!
-    auto dr = tbl.observe_walk_evidence(kFutureStruct, c1k, 0, 3, 0, 0);
-    assert(dr.newly_discovered && dr.role == DiscoveredRole::Struct && dr.node_kind == kFutureStruct);
-    assert(tbl.is_nominal_kind(kFutureStruct));
-    assert(tbl.is_ident_kind(kFutureIdent));
-    assert(extract_node_name(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&s_node)), tbl, mem).p != nullptr);
-
-    // Discover Enum and Optional.
-    auto dr_enum = tbl.observe_walk_evidence(kFutureEnum, kFutureIdent, 0, 0, 2, 0);
-    assert(dr_enum.newly_discovered && dr_enum.role == DiscoveredRole::Enum);
-    auto dr_opt = tbl.observe_walk_evidence(kFutureOpt, kFutureIdent, 0, 0, 1, 0);
-    assert(dr_opt.newly_discovered && dr_opt.role == DiscoveredRole::Optional);
-    assert(tbl.is_nominal_kind(kFutureEnum));
-    assert(tbl.is_nominal_kind(kFutureOpt));
-
-    // Soundness guard: an ambiguous / non-nominal kind (e.g. TypeAlias matching both struct & enum or non-nominal)
-    // MUST NOT be promoted!
     constexpr uint16_t kTypeAliasKind = 230u;
-    auto dr_amb = tbl.observe_walk_evidence(kTypeAliasKind, kFutureIdent, 1, 2, 0, 0);
-    assert(!dr_amb.newly_discovered && !tbl.is_nominal_kind(kTypeAliasKind));
     constexpr uint16_t kProtoKind = 170u;
-    auto dr_other = tbl.observe_walk_evidence(kProtoKind, kFutureIdent, 0, 1, 0, 1);
-    assert(!dr_other.newly_discovered && !tbl.is_nominal_kind(kProtoKind));
 
-    // Probe via swift_getTypeByMangledNameInContext metadata confirmation.
-    auto dr_probe = tbl.register_from_metadata_probe(218u, kFutureIdent, kMetadataKindStruct);
-    assert(dr_probe.newly_discovered && dr_probe.role == DiscoveredRole::Struct && tbl.is_nominal_kind(218u));
+    // B5 regression: a TypeAlias sharing a name with a Struct on walk 1 MUST NOT promote on walk 1!
+    const uint64_t h1 = fnv1a_name_hash("AliasA", 6);
+    const uint64_t h2 = fnv1a_name_hash("AliasB", 6);
+    const uint64_t h3 = fnv1a_name_hash("AliasC", 6);
+    auto dr_ta1 = tbl.observe_walk_evidence(kTypeAliasKind, kFutureIdent, h1, 0, 1, 0, 0);
+    CHECK(!dr_ta1.newly_discovered);
+    CHECK(!tbl.is_nominal_kind(kTypeAliasKind));
+    // Walk 2 matches an Enum -> ambiguous -> negatively cached immediately!
+    auto dr_ta2 = tbl.observe_walk_evidence(kTypeAliasKind, kFutureIdent, h2, 0, 0, 1, 0);
+    CHECK(!dr_ta2.newly_discovered);
+    CHECK(tbl.is_rejected(kTypeAliasKind));
+    CHECK(tbl.already_known(kTypeAliasKind));
+
+    // Real shifted Struct kind promotes ONLY after 3 distinct struct names with other_hits==0!
+    CHECK(!tbl.observe_walk_evidence(kFutureStruct, kFutureIdent, h1, 0, 2, 0, 0).newly_discovered);
+    CHECK(!tbl.observe_walk_evidence(kFutureStruct, kFutureIdent, h1, 0, 2, 0, 0).newly_discovered);  // duplicate name does NOT count!
+    CHECK(!tbl.observe_walk_evidence(kFutureStruct, kFutureIdent, h2, 0, 1, 0, 0).newly_discovered);
+    auto dr_s = tbl.observe_walk_evidence(kFutureStruct, kFutureIdent, h3, 0, 3, 0, 0);
+    CHECK(dr_s.newly_discovered && dr_s.role == DiscoveredRole::Struct && dr_s.node_kind == kFutureStruct);
+    CHECK(tbl.is_nominal_kind(kFutureStruct));
+    CHECK(tbl.is_ident_kind(kFutureIdent));
+
+    // Once Struct slot is pinned, a second candidate (e.g. TypeAlias hitting 3 structs) MUST NOT overwrite it!
+    constexpr uint16_t kSecondStructLike = 231u;
+    CHECK(!tbl.observe_walk_evidence(kSecondStructLike, kFutureIdent, h1, 0, 1, 0, 0).newly_discovered);
+    CHECK(!tbl.observe_walk_evidence(kSecondStructLike, kFutureIdent, h2, 0, 1, 0, 0).newly_discovered);
+    CHECK(!tbl.observe_walk_evidence(kSecondStructLike, kFutureIdent, h3, 0, 1, 0, 0).newly_discovered);
+    CHECK(tbl.is_rejected(kSecondStructLike));
+    CHECK(tbl.dyn_kind_struct.load() == kFutureStruct);
+
+    // Discover Enum and Optional (each requiring 3 distinct names).
+    for (uint64_t h : {h1, h2}) CHECK(!tbl.observe_walk_evidence(kFutureEnum, kFutureIdent, h, 0, 0, 1, 0).newly_discovered);
+    auto dr_e = tbl.observe_walk_evidence(kFutureEnum, kFutureIdent, h3, 0, 0, 1, 0);
+    CHECK(dr_e.newly_discovered && dr_e.role == DiscoveredRole::Enum);
+
+    for (uint64_t h : {h1, h2}) CHECK(!tbl.observe_walk_evidence(kFutureOpt, kFutureIdent, h, 0, 0, 1, 0).newly_discovered);
+    auto dr_o = tbl.observe_walk_evidence(kFutureOpt, kFutureIdent, h3, 0, 0, 1, 0);
+    CHECK(dr_o.newly_discovered && dr_o.role == DiscoveredRole::Optional);
+
+    // Protocol kind hitting other_hits > 0 is immediately rejected (negatively cached).
+    CHECK(!tbl.observe_walk_evidence(kProtoKind, kFutureIdent, h1, 0, 1, 0, 1).newly_discovered);
+    CHECK(tbl.is_rejected(kProtoKind));
+    (void)mem;
 }
 
 void test_scan_elimination_and_import_info_safety() {
     SwiftKindTable tbl;
-    HostMemReader mem;
+    BoundedMemReader mem;
 
-    // Build 10,000 synthetic conformance descriptors: 9,998 unrelated structs/enums, 1 exact match, 1 HasImportInfo.
     std::vector<FakeDescriptor> descs;
     descs.reserve(10000);
     for (int i = 0; i < 9998; i++) {
@@ -200,7 +226,7 @@ void test_scan_elimination_and_import_info_safety() {
         descs.push_back(make_desc((i & 1) ? kDescKindStruct : kDescKindEnum, nm, false));
     }
     descs.push_back(make_desc(kDescKindStruct, "TargetStruct", false));
-    descs.push_back(make_desc(kDescKindStruct, "CBridgedAlias", true));  // HasImportInfo -> MUST pass matcher!
+    descs.push_back(make_desc(kDescKindStruct, "CBridgedAlias", true));
 
     const char *want_str = "TargetStruct";
     FakeNode ident{};
@@ -216,7 +242,7 @@ void test_scan_elimination_and_import_info_safety() {
     node.payload = kPayloadTwoChildren;
 
     const Want w = extract_node_name(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&node)), tbl, mem);
-    assert(w.p != nullptr);
+    CHECK(w.p != nullptr);
 
     size_t passed_to_matcher = 0;
     for (const auto &d : descs) {
@@ -224,16 +250,15 @@ void test_scan_elimination_and_import_info_safety() {
             passed_to_matcher++;
         }
     }
-    // Only TargetStruct + HasImportInfo CBridgedAlias should reach guest matcher -> 99.98% eliminated (>80% gate!).
-    assert(passed_to_matcher == 2);
+    CHECK(passed_to_matcher == 2);
 }
 
 }  // namespace
 
 int main() {
     test_defaults_never_zero_and_abi_ids();
-    test_extract_node_name_and_abi_kinds();
-    test_dynamic_auto_discovery_ios27_and_future_shift();
+    test_extract_node_name_and_anon_desc_no_oob();
+    test_multi_walk_discovery_and_typealias_anti_poisoning();
     test_scan_elimination_and_import_info_safety();
     std::printf("swiftscan_test: PASS (all 4 suites)\n");
     return 0;

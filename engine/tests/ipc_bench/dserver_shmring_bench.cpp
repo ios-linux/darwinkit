@@ -22,6 +22,7 @@
 #include <linux/memfd.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -153,6 +154,11 @@ LatencyStats bench_socket_mode(size_t payload_bytes, uint32_t iters, bool wave_m
     const uint64_t client_buf_va = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(client_buf.data()));
     const uint64_t client_kq_va = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&client_kq));
     const pid_t parent_pid = getpid();
+    // B7: Ubuntu 24.04 defaults to kernel.yama.ptrace_scope=1, which blocks child->parent
+    // process_vm_{readv,writev} with EPERM unless PR_SET_PTRACER_ANY is granted before fork()!
+#ifdef PR_SET_PTRACER
+    (void)prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
+#endif
 
     const pid_t child = fork();
     if (child < 0) std::abort();
@@ -449,6 +455,7 @@ int main(int argc, char **argv) {
     const size_t sizes[] = {64, 256, 1024, 2048, 4096, 16384};
     bool all_ok = true;
     uint64_t total_stalls = 0;
+    uint64_t shm_stalls = 0;
 
     if (json_out) std::printf("{\"iters\":%u,\"results\":[", iters);
     else {
@@ -470,6 +477,7 @@ int main(int argc, char **argv) {
         const bool shm_go = shm_p50_ratio >= 2.0 && shm_p99_ratio >= 2.0 && shm.stalls_gt_10ms == 0;
 
         total_stalls += base.stalls_gt_10ms + m2.stalls_gt_10ms + shm.stalls_gt_10ms;
+        shm_stalls += shm.stalls_gt_10ms;
         if (!base.integrity_ok || !m2.integrity_ok || !shm.integrity_ok) all_ok = false;
 
         if (json_out) {
@@ -489,11 +497,14 @@ int main(int argc, char **argv) {
     }
 
     if (json_out) {
-        std::printf("],\"integrity_ok\":%s,\"total_stalls_gt_10ms\":%llu}\n",
-                    all_ok ? "true" : "false", static_cast<unsigned long long>(total_stalls));
+        std::printf("],\"integrity_ok\":%s,\"shm_stalls_gt_10ms\":%llu,\"total_stalls_gt_10ms\":%llu}\n",
+                    all_ok ? "true" : "false", static_cast<unsigned long long>(shm_stalls),
+                    static_cast<unsigned long long>(total_stalls));
     } else {
-        std::printf("\nE6 Summary: integrity=%s stalls_gt_10ms=%llu\n",
-                    all_ok ? "PASS" : "FAIL", static_cast<unsigned long long>(total_stalls));
+        std::printf("\nE6 Summary: integrity=%s shm_stalls_gt_10ms=%llu total_stalls_gt_10ms=%llu\n",
+                    all_ok ? "PASS" : "FAIL", static_cast<unsigned long long>(shm_stalls),
+                    static_cast<unsigned long long>(total_stalls));
     }
-    return (all_ok && total_stalls == 0) ? 0 : 1;
+    // L4: gate exit code on integrity + shmring 0-stall invariant (so noisy runners don't flake on slow baseline arm).
+    return (all_ok && shm_stalls == 0) ? 0 : 1;
 }

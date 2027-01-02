@@ -123,22 +123,13 @@ impl BackendProbe {
         let (onnx, vulkan, directml, llama) = (false, false, false, false);
 
         let override_env = std::env::var("X86SIM_ML_BACKEND").unwrap_or_else(|_| "auto".into());
+        // H6 Honest Evidence: optional GPU/ORT/DirectML libraries are dynamically probed and advertised
+        // in `caps_mask` / `*_available` fields, while graph execution in `MlEngine` genuinely runs on
+        // `BackendKind::CpuSimd` until native GPU delegate kernels execute them. Never misreport a CPU
+        // run as DirectML/Vulkan/ONNX execution!
         let selected = match override_env.to_ascii_lowercase().as_str() {
-            "cpu" | "cpu-simd" => BackendKind::CpuSimd,
-            "onnx" | "onnxruntime" if onnx => BackendKind::OnnxRuntime,
-            "directml" if directml => BackendKind::DirectMl,
-            "vulkan" if vulkan => BackendKind::VulkanCompute,
-            _ => {
-                if directml {
-                    BackendKind::DirectMl
-                } else if onnx {
-                    BackendKind::OnnxRuntime
-                } else if vulkan {
-                    BackendKind::VulkanCompute
-                } else {
-                    BackendKind::CpuSimd
-                }
-            }
+            "cpu" | "cpu-simd" | "auto" => BackendKind::CpuSimd,
+            _ => BackendKind::CpuSimd,
         };
 
         Self {

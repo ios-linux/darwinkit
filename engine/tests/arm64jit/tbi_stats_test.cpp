@@ -1,12 +1,22 @@
-// Wave R (E2) unit tests for tbi_stats.h:
+// Wave R (E2 + H3/B6) unit tests for tbi_stats.h & build_id.h:
 // Verifies lock-free fault counting, top-32 PC coverage math, E2 Go/No-Go gate (>5k/s & >70%),
-// epoch-safe deferred Pending -> Masked promotion, and concurrent multi-thread safety.
+// epoch-safe deferred Pending -> Masked promotion, concurrent multi-thread safety, and zero bit
+// collision / parity in build_id.h across all 64 bits.
+#include "build_id.h"
 #include "tbi_stats.h"
 
-#include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 #include <vector>
+
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        if (!(cond)) {                                                                             \
+            std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);          \
+            std::exit(1);                                                                          \
+        }                                                                                          \
+    } while (0)
 
 namespace {
 
@@ -14,8 +24,6 @@ using namespace a64::tbi;
 
 void test_e2_gate_and_top32_coverage() {
     TbiTracker tr;
-    // Simulate 10,000 faults over 1.0 second (10,000 faults/s > 5,000/s):
-    // 80% concentrated in 4 hot PCs, 20% spread across 20 cold PCs.
     const uint64_t t0 = 1000000000ull;
     for (uint64_t i = 0; i < 8000; i++) {
         const uint64_t hot_id = i & 3u;
@@ -29,58 +37,53 @@ void test_e2_gate_and_top32_coverage() {
     }
 
     const TbiSummary s = tr.compute_summary();
-    assert(s.total_faults == 10000);
-    assert(s.ss_faults == 1000);
-    assert(s.gp_faults == 9000);
-    assert(s.faults_per_sec > 9000.0);
-    assert(s.top32_coverage_pct > 99.0);
-    assert(s.e2_gate_triggered);
-    assert(!s.top_pcs.empty());
-    assert(s.top_pcs[0].count == 2000);
+    CHECK(s.total_faults == 10000);
+    CHECK(s.ss_faults == 1000);
+    CHECK(s.gp_faults == 9000);
+    CHECK(s.faults_per_sec > 9000.0);
+    CHECK(s.top32_coverage_pct > 99.0);
+    CHECK(s.e2_gate_triggered);
+    CHECK(!s.top_pcs.empty());
+    CHECK(s.top_pcs[0].count == 2000);
 }
 
 void test_e2_gate_nogo_when_below_rate() {
     TbiTracker tr;
-    // 100 faults over 10 seconds -> 10 faults/s -> E2 gate MUST remain NO-GO.
     for (uint64_t i = 0; i < 100; i++) {
         tr.record_fault(0x7fffa0001000ull, 0x1c1000000ull, false, 1, 1000000000ull + i * 100000000ull);
     }
     const TbiSummary s = tr.compute_summary();
-    assert(s.total_faults == 100);
-    assert(s.faults_per_sec < 50.0);
-    assert(!s.e2_gate_triggered);
+    CHECK(s.total_faults == 100);
+    CHECK(s.faults_per_sec < 50.0);
+    CHECK(!s.e2_gate_triggered);
 }
 
 void test_epoch_safe_adaptive_promotion() {
     TbiTracker tr;
-    // Default OFF: never promotes even after 1000 faults.
-    assert(!tr.adaptive_enabled.load());
+    CHECK(!tr.adaptive_enabled.load());
     for (uint64_t i = 0; i < 200; i++) {
         tr.record_fault(0x7fffa0002000ull, 0x1c3000000ull, false, 1, 1000ull + i);
     }
-    assert(tr.pending_epoch.load() == 0);
-    assert(!tr.is_masked(0x1c3000000ull));
+    CHECK(tr.pending_epoch.load() == 0);
+    CHECK(!tr.is_masked(0x1c3000000ull));
 
-    // Enable gated adaptive masking with threshold 16.
     tr.reset();
     tr.adaptive_threshold.store(16, std::memory_order_release);
     tr.adaptive_enabled.store(true, std::memory_order_release);
     for (uint64_t i = 0; i < 15; i++) {
         tr.record_fault(0x7fffa0002000ull, 0x1c3000000ull, false, 1, 1000ull + i);
     }
-    assert(tr.pending_epoch.load() == 0);
+    CHECK(tr.pending_epoch.load() == 0);
     tr.record_fault(0x7fffa0002000ull, 0x1c3000000ull, false, 1, 1016ull);
-    assert(tr.pending_epoch.load() == 1);
-    // Still Pending (not Masked yet) until safe-point drain outside signal handler!
-    assert(!tr.is_masked(0x1c3000000ull));
+    CHECK(tr.pending_epoch.load() == 1);
+    CHECK(!tr.is_masked(0x1c3000000ull));
 
     std::vector<uint64_t> promoted;
     const size_t n = tr.drain_pending_safe([&](uint64_t gpc) { promoted.push_back(gpc); });
-    assert(n == 1 && promoted.size() == 1 && promoted[0] == 0x1c3000000ull);
-    assert(tr.is_masked(0x1c3000000ull));
-    assert(tr.applied_epoch.load() == tr.pending_epoch.load());
-    // Subsequent drain is a fast no-op.
-    assert(tr.drain_pending_safe([&](uint64_t) { assert(false); }) == 0);
+    CHECK(n == 1 && promoted.size() == 1 && promoted[0] == 0x1c3000000ull);
+    CHECK(tr.is_masked(0x1c3000000ull));
+    CHECK(tr.applied_epoch.load() == tr.pending_epoch.load());
+    CHECK(tr.drain_pending_safe([&](uint64_t) { CHECK(false); }) == 0);
 }
 
 void test_multithreaded_lockfree_stress() {
@@ -100,11 +103,38 @@ void test_multithreaded_lockfree_stress() {
     }
     for (auto &th : threads) th.join();
 
-    assert(tr.total_faults.load() == 8000);
+    CHECK(tr.total_faults.load() == 8000);
     size_t promoted = 0;
     tr.drain_pending_safe([&](uint64_t) { promoted++; });
-    assert(promoted == 8);
-    assert(tr.masked_count.load() == 8);
+    CHECK(promoted == 8);
+    CHECK(tr.masked_count.load() == 8);
+}
+
+void test_build_id_disjoint_and_parity() {
+    using namespace a64::buildkey;
+    BuildIdInputs def{};
+    const uint64_t b0 = compute_build_id(def);
+    CHECK((b0 & kMaskCodegen) == 0x61ull);
+    CHECK((b0 & (kBitFuseSvc | kBitInlineObjc | kBitTimebaseApple)) == (0x7ull << 16));
+
+    // Verify setting device_conf_bits (all 7 bits 21..27) NEVER collides with TBI_ADAPTIVE (28) or SWIFT_ARC (29)!
+    BuildIdInputs with_conf = def;
+    with_conf.device_conf_bits = pack_device_conf_bits(0xffffffffu);
+    CHECK(with_conf.device_conf_bits == 0x7fu);
+    const uint64_t b_conf = compute_build_id(with_conf);
+    CHECK((b_conf & (kBitTbiAdaptive | kBitSwiftArc | kBitInlineMemOff | kBitInlineArcOff)) == 0);
+
+    BuildIdInputs with_all = with_conf;
+    with_all.tbi_adaptive = true;
+    with_all.swift_arc = true;
+    with_all.inline_mem = false;
+    with_all.inline_arc = false;
+    const uint64_t b_all = compute_build_id(with_all);
+    CHECK((b_all & kMaskDeviceConf) == (b_conf & kMaskDeviceConf));
+    CHECK((b_all & kBitTbiAdaptive) != 0);
+    CHECK((b_all & kBitSwiftArc) != 0);
+    CHECK((b_all & kBitInlineMemOff) != 0);
+    CHECK((b_all & kBitInlineArcOff) != 0);
 }
 
 }  // namespace
@@ -114,6 +144,7 @@ int main() {
     test_e2_gate_nogo_when_below_rate();
     test_epoch_safe_adaptive_promotion();
     test_multithreaded_lockfree_stress();
-    std::printf("tbi_stats_test: PASS (all 4 suites)\n");
+    test_build_id_disjoint_and_parity();
+    std::printf("tbi_stats_test: PASS (all 5 suites)\n");
     return 0;
 }

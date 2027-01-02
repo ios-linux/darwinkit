@@ -13,6 +13,7 @@
 //   a64-aot-elf --cache <dyld_sim_shared_cache_arm64> --job <w.job> [--threads N] [--slab-mb 2000]
 //   a64-aot-elf --hot-map-split <in.map> <out.hot.map> [--max-mb 256]
 //   a64-aot-elf --self-test
+#include "build_id.h"
 #include <dynarmic/interface/A64/a64.h>
 #include <dynarmic/interface/A64/config.h>
 #include <dynarmic/interface/exclusive_monitor.h>
@@ -43,34 +44,69 @@ namespace {
 using u64 = uint64_t;
 using u32 = uint32_t;
 
-constexpr u64 kCodegenVersion = 0x00000061ull;
+constexpr u64 kCodegenVersion = a64::buildkey::kCodegenVersion;
 constexpr u64 kCacheLo = 0x180000000ull;
 constexpr u64 kCacheHi = 0x300000000ull;
 constexpr u64 kTwoMb = 2ull << 20;
 constexpr u64 kDefaultHotCapMb = 256ull;
 
 u32 host_feature_hash() {
-    const u64 m = Dynarmic::A64::Jit::HostFeatures();
-    u32 h = 2166136261u;
-    for (int i = 0; i < 8; i++) h = (h ^ static_cast<uint8_t>(m >> (8 * i))) * 16777619u;
-    return h;
+    return a64::buildkey::host_feature_hash_from_mask(Dynarmic::A64::Jit::HostFeatures());
 }
 
-u64 compute_default_build_id() {
+u32 load_placement_hash(const std::string &path) {
+    if (path.empty()) return 0;
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return 0;
+    std::vector<uint8_t> bytes;
+    uint8_t buf[4096];
+    for (;;) {
+        const size_t n = std::fread(buf, 1, sizeof buf, f);
+        if (n > 0) bytes.insert(bytes.end(), buf, buf + n);
+        if (n < sizeof buf) break;
+    }
+    std::fclose(f);
+    if (bytes.empty()) return 0;
+    // Mirror jitcache.cpp placement_load / key.rs placement_hash: return 0 if table has no valid entries.
+    bool has_entry = false;
+    const std::string text(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const size_t nl = text.find('\n', pos);
+        const std::string line = text.substr(pos, nl == std::string::npos ? text.size() - pos : nl - pos);
+        pos = (nl == std::string::npos) ? text.size() : nl + 1;
+        if (!line.empty() && line[0] != '#' && line.find(' ') != std::string::npos) {
+            has_entry = true;
+            break;
+        }
+    }
+    if (!has_entry) return 0;
+    return a64::buildkey::fnv1a_32_bytes(bytes.data(), static_cast<unsigned long>(bytes.size()));
+}
+
+a64::buildkey::BuildIdInputs default_build_inputs(const std::string &placement_path, uint32_t device_conf_bits,
+                                                  int timebase_apple_override) {
     auto on = [](const char *e, bool dflt) {
         const char *v = std::getenv(e);
         return v ? std::atoi(v) == 1 : dflt;
     };
-    u64 build = kCodegenVersion | (static_cast<u64>(on("X86SIM_A64_FUSE_SVC", true)) << 16) |
-                (static_cast<u64>(on("X86SIM_A64_INLINE_OBJC", true)) << 17) | (1ull << 18) |
-                (static_cast<u64>(on("X86SIM_A64_STRICT_MONITOR", false)) << 19) |
-                (static_cast<u64>(on("X86SIM_A64_MEMCHECK", false)) << 20);
-    if (!on("X86SIM_A64_INLINE_ARC", true)) build ^= (1ull << 31);
-    if (!on("X86SIM_A64_INLINE_MEM", true)) build ^= (1ull << 30);
-    if (on("X86SIM_A64_SWIFT_ARC", false)) build ^= (1ull << 29);
-    if (on("X86SIM_A64_TBI_ADAPTIVE", false)) build ^= (1ull << 28);
-    build ^= static_cast<u64>(host_feature_hash()) << 32;
-    return build;
+    const char *tb = std::getenv("X86SIM_A64_TIMEBASE");
+    const bool tb_apple = timebase_apple_override >= 0 ? (timebase_apple_override != 0)
+                                                       : (!tb || std::strcmp(tb, "ns") != 0);
+    a64::buildkey::BuildIdInputs bi{};
+    bi.fuse_svc = on("X86SIM_A64_FUSE_SVC", true);
+    bi.inline_objc = on("X86SIM_A64_INLINE_OBJC", true);
+    bi.timebase_apple = tb_apple;
+    bi.strict_monitor = on("X86SIM_A64_STRICT_MONITOR", false);
+    bi.memcheck = on("X86SIM_A64_MEMCHECK", false);
+    bi.device_conf_bits = device_conf_bits;
+    bi.tbi_adaptive = on("X86SIM_A64_TBI_ADAPTIVE", false);
+    bi.swift_arc = on("X86SIM_A64_SWIFT_ARC", false);
+    bi.inline_mem = on("X86SIM_A64_INLINE_MEM", true);
+    bi.inline_arc = on("X86SIM_A64_INLINE_ARC", true);
+    bi.placement_hash = load_placement_hash(placement_path);
+    bi.host_feature_hash = host_feature_hash();
+    return bi;
 }
 
 double now_sec() {
@@ -336,8 +372,13 @@ int run_self_test() {
 int main(int argc, char **argv) {
     std::string cache_path;
     std::string job_path;
+    std::string placement_path;
     std::string split_in;
     std::string split_out;
+    u64 explicit_build_id = 0;
+    bool has_explicit_build_id = false;
+    u32 device_conf_bits = 0;
+    int timebase_apple_override = -1;
     u64 max_mb = kDefaultHotCapMb;
     u64 slab_mb = 2000;
     unsigned threads = std::max(1u, std::thread::hardware_concurrency());
@@ -347,7 +388,15 @@ int main(int argc, char **argv) {
         const std::string arg = argv[i];
         if (arg == "--cache" && i + 1 < argc) cache_path = argv[++i];
         else if (arg == "--job" && i + 1 < argc) job_path = argv[++i];
-        else if (arg == "--threads" && i + 1 < argc) threads = static_cast<unsigned>(std::max(1, std::atoi(argv[++i])));
+        else if (arg == "--placement" && i + 1 < argc) placement_path = argv[++i];
+        else if (arg == "--build-id" && i + 1 < argc) {
+            explicit_build_id = std::strtoull(argv[++i], nullptr, 16);
+            has_explicit_build_id = true;
+        } else if (arg == "--device-conf-bits" && i + 1 < argc) {
+            device_conf_bits = static_cast<u32>(std::strtoul(argv[++i], nullptr, 0));
+        } else if (arg == "--timebase-apple" && i + 1 < argc) {
+            timebase_apple_override = std::atoi(argv[++i]) != 0 ? 1 : 0;
+        } else if (arg == "--threads" && i + 1 < argc) threads = static_cast<unsigned>(std::max(1, std::atoi(argv[++i])));
         else if (arg == "--slab-mb" && i + 1 < argc) slab_mb = static_cast<u64>(std::clamp(std::atoi(argv[++i]), 64, 2000));
         else if (arg == "--hot-map-split" && i + 2 < argc) {
             split_in = argv[++i];
@@ -358,7 +407,8 @@ int main(int argc, char **argv) {
             self_test = true;
         } else {
             std::fprintf(stderr,
-                         "usage: a64-aot-elf --cache <dyld_cache> --job <jobfile> [--threads N] [--slab-mb 2000]\n"
+                         "usage: a64-aot-elf --cache <dyld_cache> --job <jobfile> [--placement PATH] [--build-id HEX]\n"
+                         "                   [--device-conf-bits N] [--timebase-apple 0|1] [--threads N] [--slab-mb 2000]\n"
                          "       a64-aot-elf --hot-map-split <in.map> <out.hot.map> [--max-mb 256]\n"
                          "       a64-aot-elf --self-test\n");
             return 2;
@@ -393,11 +443,21 @@ int main(int argc, char **argv) {
         std::fflush(prog);
     };
 
-    const u64 build_id = compute_default_build_id();
+    const auto bi = default_build_inputs(placement_path, device_conf_bits, timebase_apple_override);
+    const u64 computed_build_id = a64::buildkey::compute_build_id(bi);
+    if (has_explicit_build_id && explicit_build_id != computed_build_id) {
+        std::fprintf(stderr,
+                     "a64-aot-elf: build-id mismatch (caller=%016llx vs computed=%016llx); check --placement/env flags\n",
+                     static_cast<unsigned long long>(explicit_build_id),
+                     static_cast<unsigned long long>(computed_build_id));
+        if (prog) std::fclose(prog);
+        return 3;
+    }
+    const u64 build_id = computed_build_id;
     const double t0 = now_sec();
     const unsigned nworkers = std::min<unsigned>(threads, std::max<unsigned>(1u, static_cast<unsigned>(job.chunks.size())));
-    emit(fmt::format("{{\"event\":\"start\",\"chunks\":{},\"pid\":{},\"codegen\":{},\"mode\":\"headless-elf\",\"threads\":{}}}",
-                     job.chunks.size(), getpid(), kCodegenVersion, nworkers));
+    emit(fmt::format("{{\"event\":\"start\",\"chunks\":{},\"pid\":{},\"codegen\":{},\"build_id\":\"{:016x}\",\"mode\":\"headless-elf\",\"threads\":{}}}",
+                     job.chunks.size(), getpid(), kCodegenVersion, build_id, nworkers));
 
     std::atomic<size_t> next_idx{0};
     constexpr size_t kWorkerPoolSlice = 32u << 10;
@@ -413,19 +473,38 @@ int main(int argc, char **argv) {
         cfg.fastmem_pointer = 0;
         cfg.fastmem_address_space_bits = 47;
         cfg.silently_mirror_fastmem = false;
-        cfg.fastmem_unchecked = true;
+        cfg.fastmem_unchecked = !bi.memcheck;
         cfg.fastmem_exclusive_access = true;
         cfg.enable_cycle_counting = false;
         cfg.wall_clock_cntpct = true;
-        cfg.cntfrq_el0 = 24000000;
-        cfg.fuse_svc_ret = true;
-        cfg.max_side_exits = 2;
-        cfg.link_import_stubs = true;
-        cfg.canonical_user_pc = true;
-        cfg.pinned_regs = {32, 0, 8, 31};
-        cfg.unsafe_optimizations = true;
-        cfg.optimizations |= Dynarmic::OptimizationFlag::Unsafe_IgnoreGlobalMonitor;
-        cfg.optimizations |= Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
+        cfg.cntfrq_el0 = bi.timebase_apple ? 24000000 : 1000000000;
+        cfg.fuse_svc_ret = bi.fuse_svc;
+        if (const char *se = std::getenv("X86SIM_A64_SIDE_EXITS")) {
+            cfg.max_side_exits = static_cast<size_t>(std::max(0, std::atoi(se)));
+        } else {
+            cfg.max_side_exits = 2;
+        }
+        cfg.link_import_stubs = !(std::getenv("X86SIM_A64_STUBLINK") && std::atoi(std::getenv("X86SIM_A64_STUBLINK")) == 0);
+        cfg.halt_check_all_links = std::getenv("X86SIM_A64_HALT_ALL") && std::atoi(std::getenv("X86SIM_A64_HALT_ALL")) == 1;
+        cfg.canonical_user_pc = !(std::getenv("X86SIM_A64_CANONICAL_PC") && std::atoi(std::getenv("X86SIM_A64_CANONICAL_PC")) == 0);
+        {
+            const char *pin = std::getenv("X86SIM_A64_PIN");
+            if (!pin) pin = "32,0,8,31";
+            int pi = 0;
+            for (const char *q = pin; *q && pi < 4;) {
+                cfg.pinned_regs[pi++] = static_cast<int8_t>(std::atoi(q));
+                while (*q && *q != ',') q++;
+                if (*q == ',') q++;
+            }
+        }
+        if (!bi.strict_monitor) {
+            cfg.unsafe_optimizations = true;
+            cfg.optimizations |= Dynarmic::OptimizationFlag::Unsafe_IgnoreGlobalMonitor;
+        }
+        if (!(std::getenv("X86SIM_A64_STRICT_NAN") && std::atoi(std::getenv("X86SIM_A64_STRICT_NAN")) == 1)) {
+            cfg.unsafe_optimizations = true;
+            cfg.optimizations |= Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
+        }
         cfg.recompile_on_fastmem_failure = false;
         cfg.recompile_on_exclusive_fastmem_failure = false;
         cfg.code_cache_size = static_cast<size_t>(slab_mb) << 20;

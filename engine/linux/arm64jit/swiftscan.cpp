@@ -391,8 +391,13 @@ void swifttype_step(GuestThread &t) {
                             const u32 k = GuestThread::rd<u32>(td) & 0x1f;
                             if (k >= 16 && k <= 18) {
                                 if (name_equals(td, a)) c[k - 16]++;
-                            } else if (GuestThread::rd<s32>(td + 8) && name_equals(td, a)) {
-                                other_hits++;
+                            } else if (k == swiftscan::kDescKindProtocol) {
+                                // ProtocolDescriptor (kind 3) has a C-string relative name at +8;
+                                // NEVER dereference td + 8 on Anonymous (kind 2, 8 bytes!) or Extension (kind 1)!
+                                s32 rel = 0;
+                                if (safe_read(td + 8, &rel, sizeof rel) && rel != 0 && name_equals(td, a)) {
+                                    other_hits++;
+                                }
                             }
                         }
                     }
@@ -402,7 +407,8 @@ void swifttype_step(GuestThread &t) {
                     e2 = GuestThread::rd<u64>(s2 + 8);
                 }
                 if (need_discover) {
-                    const auto dr = kind_table().observe_walk_evidence(nk, child1_kind, c[0], c[1], c[2], other_hits);
+                    const u64 nh = swiftscan::fnv1a_name_hash(a.p, a.n);
+                    const auto dr = kind_table().observe_walk_evidence(nk, child1_kind, nh, c[0], c[1], c[2], other_hits);
                     if (dr.newly_discovered) {
                         const char *role = dr.role == swiftscan::DiscoveredRole::Struct     ? "struct"
                                          : dr.role == swiftscan::DiscoveredRole::Enum       ? "enum"

@@ -19,6 +19,7 @@
 // absolute host Imm64s (objc counters, RSB patch sites, …). Relative jumps to terminal handlers
 // stay valid when prelude_size matches. FastDispatch is cleared and refills on use.
 #include "a64.h"
+#include "build_id.h"
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <algorithm>
@@ -124,6 +125,7 @@ constexpr u64 kCacheHi = 0x300000000ull;
 //   0x4a PR #76: inline _objc_msgSendSuper2, _dispatch_once/_f, _tlv_get_addr; kFastRealloc, kFastZoneFromPtr, kFastZoneMallocOpt fix
 //   0x49 PR #74: inline x86-64 platform memmove/memcpy/bzero, msgSend nil PopRSBHint, voucher/malloc_opt fast paths
 constexpr u64 kCodegenVersion = 0x00000061ull;
+static_assert(kCodegenVersion == a64::buildkey::kCodegenVersion);
 // kCodegenVersion (bits 0-15), code-shaping env flags (16-18), placement table hash (32-63) xor the host CPU's
 // features (below). The load base is not part of it (relocations cover every base; a mapped image is keyed by its
 // layout instead, see LoadPersistentCache).
@@ -365,19 +367,23 @@ void jitcache_prepare(const std::string &cache_path, const std::string &exe) {
     char hex[40];
     for (int i = 0; i < 16; i++) sprintf(hex + 2 * i, "%02x", g_uuid[i]);
     auto on = [](const char *e, bool dflt) { const char *v = getenv(e); return v ? atoi(v) == 1 : dflt; };
-    g_build = kCodegenVersion | (u64)on("X86SIM_A64_FUSE_SVC", true) << 16 | (u64)on("X86SIM_A64_INLINE_OBJC", true) << 17 |
-              (u64)timebase_apple() << 18 |
-              (u64)strict_monitor() << 19 | (u64)memcheck() << 20 |  // CNTFRQ and the Swift deadline patch are in the code
-              (u64)device_conf_key_bits() << 21;  // code-shaping settings from <device>/translator.conf (host.cpp)
-    if (!on("X86SIM_A64_INLINE_ARC", true)) g_build ^= (1ull << 31);
-    if (!on("X86SIM_A64_INLINE_MEM", true)) g_build ^= (1ull << 30);
-    if (on("X86SIM_A64_SWIFT_ARC", false)) g_build ^= (1ull << 29);
-    if (on("X86SIM_A64_TBI_ADAPTIVE", false)) g_build ^= (1ull << 28);
+    a64::buildkey::BuildIdInputs bi{};
+    bi.fuse_svc = on("X86SIM_A64_FUSE_SVC", true);
+    bi.inline_objc = on("X86SIM_A64_INLINE_OBJC", true);
+    bi.timebase_apple = timebase_apple();
+    bi.strict_monitor = strict_monitor();
+    bi.memcheck = memcheck();
+    bi.device_conf_bits = device_conf_key_bits();
+    bi.tbi_adaptive = on("X86SIM_A64_TBI_ADAPTIVE", false);
+    bi.swift_arc = on("X86SIM_A64_SWIFT_ARC", false);
+    bi.inline_mem = on("X86SIM_A64_INLINE_MEM", true);
+    bi.inline_arc = on("X86SIM_A64_INLINE_ARC", true);
     if (u32 ph = placement_load(g_dir)) {
-        g_build |= (u64)ph << 32;
+        bi.placement_hash = ph;
         if (getenv("X86SIM_A64_STATS")) logf("placement: %zu files, table %08x", g_place.size(), ph);
     }
-    g_build ^= (u64)host_feature_hash() << 32;  // another CPU's code is another key (see host_feature_hash)
+    bi.host_feature_hash = host_feature_hash();
+    g_build = a64::buildkey::compute_build_id(bi);
     char bh[24];
     snprintf(bh, sizeof bh, "%016llx", (unsigned long long)g_build);
     g_key = std::string(hex) + "-" + bh;

@@ -40,9 +40,7 @@ static unsigned long long align_up_2mb(unsigned long long v) {
     return (v + A64_TWO_MB - 1ULL) & ~(A64_TWO_MB - 1ULL);
 }
 
-static unsigned long long read_hot_meta_bytes(const char *map_path) {
-    char meta_path[4200];
-    snprintf(meta_path, sizeof meta_path, "%s.hot.meta", map_path);
+static unsigned long long parse_hot_meta_file(const char *meta_path) {
     FILE *f = fopen(meta_path, "r");
     if (!f) return 0;
     char buf[1024];
@@ -54,6 +52,39 @@ static unsigned long long read_hot_meta_bytes(const char *map_path) {
     k = strchr(k, ':');
     if (!k) return 0;
     return strtoull(k + 1, NULL, 10);
+}
+
+static unsigned long long read_hot_meta_bytes(const char *map_path) {
+    char meta_path[4200];
+    // 1. Direct sidecar `<MAP>.hot.meta`
+    snprintf(meta_path, sizeof meta_path, "%s.hot.meta", map_path);
+    unsigned long long v = parse_hot_meta_file(meta_path);
+    if (v > 0) return v;
+
+    // 2. Relocated layout maps look like `<dir>/<uuid>-<build>.aot.<layout>.map` or `<dir>/<uuid>-<build>.<layout>.map`;
+    //    `aot.rs` writes `<dir>/<uuid>-<build>.aot.hot.meta`! Check both patterns cleanly.
+    const char *aot = strstr(map_path, ".aot.");
+    if (aot) {
+        size_t prefix_len = (size_t)(aot - map_path) + 4u;  // include ".aot"
+        if (prefix_len + 10u < sizeof meta_path) {
+            memcpy(meta_path, map_path, prefix_len);
+            snprintf(meta_path + prefix_len, sizeof meta_path - prefix_len, ".hot.meta");
+            v = parse_hot_meta_file(meta_path);
+            if (v > 0) return v;
+        }
+    }
+    const char *slash = strrchr(map_path, '/');
+    const char *dot = strchr(slash ? slash + 1 : map_path, '.');
+    if (dot) {
+        size_t prefix_len = (size_t)(dot - map_path);
+        if (prefix_len + 16u < sizeof meta_path) {
+            memcpy(meta_path, map_path, prefix_len);
+            snprintf(meta_path + prefix_len, sizeof meta_path - prefix_len, ".aot.hot.meta");
+            v = parse_hot_meta_file(meta_path);
+            if (v > 0) return v;
+        }
+    }
+    return 0;
 }
 
 static int take_marker(const char *mk) {
@@ -116,17 +147,22 @@ int main(int argc, char **argv) {
 
     const char *env_hot = getenv("X86SIM_A64_AOT_HOT_ONLY");
     if (env_hot && atoi(env_hot) == 1) hot_only = 1;
-    if (!hot_limit && !hot_only) {
-        unsigned long long sidecar = read_hot_meta_bytes(map);
-        if (sidecar > 0) {
-            hot_only = 1;
-            hot_limit = sidecar;
-        }
-    }
+    if (hot_limit > 0ULL) hot_only = 1;
+
+    // Read sidecar `.hot.meta` budget (from `<MAP>.hot.meta` or `<uuid>-<build>.aot.hot.meta`).
+    // IMPORTANT (H2 SIGBUS safety): NEVER silently truncate `HP` when invoked by legacy HugeImageFd
+    // without explicit `--hot-only`, `HOT_BYTES`, or `X86SIM_A64_AOT_HOT_ONLY=1`!
+    // In legacy full-image mode, `hot_bytes` only restricts MADV_HUGEPAGE/MADV_COLLAPSE to the hot prefix
+    // while preserving full `total_src + pad` file length so cold blocks never SIGBUS.
+    unsigned long long sidecar = read_hot_meta_bytes(map);
     if (hot_only && hot_limit == 0ULL) {
-        const char *env_mb = getenv("X86SIM_A64_HOT_MAP_MAX_MB");
-        unsigned long long cap_mb = env_mb && atol(env_mb) > 0 ? (unsigned long long)atol(env_mb) : A64_DEFAULT_HOT_MB;
-        hot_limit = cap_mb << 20;
+        if (sidecar > 0ULL) {
+            hot_limit = sidecar;
+        } else {
+            const char *env_mb = getenv("X86SIM_A64_HOT_MAP_MAX_MB");
+            unsigned long long cap_mb = env_mb && atol(env_mb) > 0 ? (unsigned long long)atol(env_mb) : A64_DEFAULT_HOT_MB;
+            hot_limit = cap_mb << 20;
+        }
     }
 
     // Guests run with PR_SET_THP_DISABLE (host.cpp, RAM 1), which a child inherits: it also kept this copy off
@@ -154,12 +190,18 @@ int main(int argc, char **argv) {
         return 1;
     }
     const unsigned long long total_src = (unsigned long long)ms.st_size;
-    unsigned long long copy_src = total_src;
-    if (hot_limit > 0ULL && hot_limit < total_src) {
+    unsigned long long hot_src = total_src;
+    if (hot_only && hot_limit > 0ULL && hot_limit < total_src) {
         unsigned long long aligned = align_up_2mb(hot_limit);
-        copy_src = aligned < total_src ? aligned : total_src;
+        hot_src = aligned < total_src ? aligned : total_src;
+    } else if (!hot_only && sidecar > 0ULL && sidecar < total_src) {
+        unsigned long long aligned = align_up_2mb(sidecar);
+        hot_src = aligned < total_src ? aligned : total_src;
     }
+    // Only truncate output HP to `hot_src + pad` when caller explicitly opted into split `.hot.map` mode!
+    const unsigned long long copy_src = hot_only ? hot_src : total_src;
     const unsigned long long len = copy_src + pad;
+    const unsigned long long huge_len = hot_src + pad;
     if (access(small, F_OK) == 0) {
         close(mfd);
         return 0;
@@ -204,7 +246,10 @@ int main(int argc, char **argv) {
     if (w >= 0 && ftruncate(w, (off_t)len) == 0) {
         unsigned char *m = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED, w, 0);
         if (m != MAP_FAILED) {
-            madvise(m, (size_t)len, MADV_HUGEPAGE);
+            madvise(m, (size_t)huge_len, MADV_HUGEPAGE);
+            if (len > huge_len) {
+                madvise(m + huge_len, (size_t)(len - huge_len), MADV_NOHUGEPAGE);
+            }
             done = pad;
             while (done < len) {
                 size_t want = (size_t)(len - done < (64ULL << 20) ? len - done : (64ULL << 20));
@@ -214,7 +259,7 @@ int main(int argc, char **argv) {
             }
             ok = done == len;
 #ifdef MADV_COLLAPSE
-            if (ok) madvise(m, (size_t)len, MADV_COLLAPSE);
+            if (ok) madvise(m, (size_t)huge_len, MADV_COLLAPSE);
 #endif
             if (ok) {
                 FILE *sm = fopen("/proc/self/smaps", "r");
@@ -226,7 +271,7 @@ int main(int argc, char **argv) {
                     else if (in && sscanf(line, "ShmemPmdMapped: %lu", &a) == 1) pmd_kb = a;
                 }
                 if (sm) fclose(sm);
-                if (pmd_kb * 1024ULL * 2ULL < len) {
+                if (pmd_kb * 1024ULL * 2ULL < huge_len) {
                     ok = 0;
                     int s = open(small, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
                     if (s >= 0) close(s);
