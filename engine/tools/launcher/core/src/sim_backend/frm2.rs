@@ -7,9 +7,10 @@
 //!   - `4..12`  `seq: u64`
 //!   - `12..16` `width: u32`
 //!   - `16..20` `height: u32`
-//!   - `20..24` `stride: u32` (must equal `width * 4`)
-//!   - `24..26` `rect_count: u16`
-//!   - `26..28` `flags: u16` (`bit 0` = `FRM2_FLAG_FULL_FRAME`)
+//!   - `20..24` `stride: u32` (`>= width * 4`, 4-byte aligned; supports padded producer strides)
+//!   - `24..26` `rect_count: u16` (`0` = 0-byte heartbeat; full-frame uses `FRM1` or 1 full rect)
+//!   - `26..28` `flags: u16` (`bit 0` = `FRM2_FLAG_KEYFRAME`, `bit 1` = `FRM2_FLAG_PARTIAL`,
+//!     `bit 2` = `FRM2_FLAG_RING_V4_DAMAGE`)
 //! - Followed by `rect_count` **interleaved** dirty-rect entries, each:
 //!   - Rect header (`20` bytes LE): `(x: u32, y: u32, w: u32, h: u32, payload_len: u32)`
 //!   - Immediately followed by `payload_len` (`== w * h * 4`) raw packed BGRA pixel bytes.
@@ -24,7 +25,9 @@ pub const FRM1_HDR_LEN: usize = 32;
 pub const FRM2_MAGIC: [u8; 4] = *b"FRM2";
 pub const FRM2_HDR_LEN: usize = 28;
 pub const FRM2_RECT_HDR_LEN: usize = 20;
-pub const FRM2_FLAG_FULL_FRAME: u16 = 0x0001;
+pub const FRM2_FLAG_KEYFRAME: u16 = 1 << 0;
+pub const FRM2_FLAG_PARTIAL: u16 = 1 << 1;
+pub const FRM2_FLAG_RING_V4_DAMAGE: u16 = 1 << 2;
 
 pub const MAX_FRAME_DIM: u32 = 8192;
 pub const MAX_FRM2_RECTS: usize = 256;
@@ -146,7 +149,13 @@ pub fn decode_frm2_header(hdr: &[u8; FRM2_HDR_LEN]) -> Option<Frm2Header> {
     if width == 0 || height == 0 || width > MAX_FRAME_DIM || height > MAX_FRAME_DIM {
         return None;
     }
-    if stride != width.saturating_mul(4) || (rect_count as usize) > MAX_FRM2_RECTS {
+    let min_stride = width.saturating_mul(4);
+    let max_stride = MAX_FRAME_DIM.saturating_mul(8);
+    if stride < min_stride
+        || stride > max_stride
+        || (stride % 4) != 0
+        || (rect_count as usize) > MAX_FRM2_RECTS
+    {
         return None;
     }
     Some(Frm2Header {
@@ -251,7 +260,7 @@ pub fn encode_frm2_or_frm1_packet(
         height: h,
         stride,
         rect_count: valid_rects.len() as u16,
-        flags: 0,
+        flags: FRM2_FLAG_PARTIAL,
     };
     out.extend_from_slice(&encode_frm2_header(&hdr));
     let src_stride = stride as usize;
@@ -377,7 +386,8 @@ pub fn read_next_frame_into_canvas<R: Read>(
             return None;
         }
         let h = decode_frm2_header(&hdr)?;
-        let full_need = (h.stride as usize).checked_mul(h.height as usize)?;
+        let packed_stride = (h.width as usize).checked_mul(4)?;
+        let full_need = packed_stride.checked_mul(h.height as usize)?;
         let resized = *canvas_w != h.width || *canvas_h != h.height || canvas.len() != full_need;
         if resized {
             canvas.resize(full_need, 0);
@@ -385,22 +395,9 @@ pub fn read_next_frame_into_canvas<R: Read>(
             *canvas_h = h.height;
         }
 
-        // Full-frame FRM2 fallback (rect_count == 0 with FRM2_FLAG_FULL_FRAME).
+        // Per Seam B contract with M7 `rawview.rs`: `rect_count == 0` has 0 payload bytes
+        // (zero-damage heartbeat; full-frame updates use `FRM1` or a 1-rect `FRM2_FLAG_KEYFRAME`).
         if h.rect_count == 0 {
-            if (h.flags & FRM2_FLAG_FULL_FRAME) != 0 {
-                if !read_full_resumable(reader, canvas, stop) {
-                    return None;
-                }
-                return Some(DecodedFrameInfo {
-                    is_frm2: true,
-                    width: h.width,
-                    height: h.height,
-                    seq: h.seq,
-                    wire_bytes: FRM2_HDR_LEN + full_need,
-                    dirty_rects: None,
-                });
-            }
-            // Zero-damage heartbeat: canvas stays intact.
             return Some(DecodedFrameInfo {
                 is_frm2: true,
                 width: h.width,
@@ -439,14 +436,19 @@ pub fn read_next_frame_into_canvas<R: Read>(
             wire_bytes += FRM2_RECT_HDR_LEN + plen;
         }
 
+        let is_keyframe = (h.flags & FRM2_FLAG_KEYFRAME) != 0;
         return Some(DecodedFrameInfo {
             is_frm2: true,
             width: h.width,
             height: h.height,
             seq: h.seq,
             wire_bytes,
-            // If frame dimensions changed, force a full destination repaint.
-            dirty_rects: if resized { None } else { Some(rects) },
+            // Force a full destination repaint on resize or keyframe.
+            dirty_rects: if resized || is_keyframe {
+                None
+            } else {
+                Some(rects)
+            },
         });
     }
 
@@ -991,9 +993,9 @@ mod tests {
             seq: 0x0102_0304_0506_0708,
             width: 393,
             height: 852,
-            stride: 393 * 4,
+            stride: 393 * 4 + 64, // padded producer stride must be accepted
             rect_count: 2,
-            flags: 0,
+            flags: FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE,
         };
         let raw = encode_frm2_header(&hdr);
         assert_eq!(raw.len(), 28);
@@ -1001,10 +1003,42 @@ mod tests {
         assert_eq!(u64::from_le_bytes(raw[4..12].try_into().unwrap()), 0x0102_0304_0506_0708);
         assert_eq!(u32::from_le_bytes(raw[12..16].try_into().unwrap()), 393);
         assert_eq!(u32::from_le_bytes(raw[16..20].try_into().unwrap()), 852);
-        assert_eq!(u32::from_le_bytes(raw[20..24].try_into().unwrap()), 393 * 4);
+        assert_eq!(u32::from_le_bytes(raw[20..24].try_into().unwrap()), 393 * 4 + 64);
         assert_eq!(u16::from_le_bytes(raw[24..26].try_into().unwrap()), 2);
-        assert_eq!(u16::from_le_bytes(raw[26..28].try_into().unwrap()), 0);
+        assert_eq!(
+            u16::from_le_bytes(raw[26..28].try_into().unwrap()),
+            FRM2_FLAG_PARTIAL | FRM2_FLAG_RING_V4_DAMAGE
+        );
         assert_eq!(decode_frm2_header(&raw), Some(hdr));
+
+        // Stride smaller than width * 4 or unaligned must still be rejected.
+        let mut bad_stride = raw;
+        bad_stride[20..24].copy_from_slice(&(393u32 * 4 - 4).to_le_bytes());
+        assert_eq!(decode_frm2_header(&bad_stride), None);
+
+        // rect_count == 0 carries 0 payload bytes even if FRM2_FLAG_KEYFRAME is set.
+        let hb_hdr = encode_frm2_header(&Frm2Header {
+            seq: 99,
+            width: 16,
+            height: 16,
+            stride: 64,
+            rect_count: 0,
+            flags: FRM2_FLAG_KEYFRAME,
+        });
+        let mut hb_cur = Cursor::new(hb_hdr.to_vec());
+        let (mut hbw, mut hbh) = (0u32, 0u32);
+        let (mut hb_canvas, mut hb_scratch) = (Vec::new(), Vec::new());
+        let hb_info = read_next_frame_into_canvas(
+            &mut hb_cur,
+            &mut hbw,
+            &mut hbh,
+            &mut hb_canvas,
+            &mut hb_scratch,
+            &AtomicBool::new(false),
+        )
+        .expect("0-rect FRM2 frame");
+        assert_eq!(hb_info.wire_bytes, FRM2_HDR_LEN);
+        assert_eq!(hb_info.dirty_rects, Some(Vec::new()));
 
         let rh = Frm2RectHeader {
             x: 10,

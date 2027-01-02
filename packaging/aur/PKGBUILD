@@ -29,7 +29,7 @@ exec /opt/darwinkit/darwinkit.AppImage "$@"
 EOF
   chmod 755 "${pkgdir}/usr/bin/darwinkit"
 
-  for tool in x86sim xtool actool rcodesign; do
+  for tool in x86sim xtool actool; do
     cat > "${pkgdir}/usr/bin/${tool}" <<EOF
 #!/usr/bin/env bash
 exec /opt/darwinkit/darwinkit.AppImage "${tool}" "\$@"

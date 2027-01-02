@@ -1,115 +1,132 @@
-From: DarwinKit Kernel Team <noreply@ios-linux.org>
-Subject: [PATCH] arm64: add PR_ARM64_SET_TPIDRRO_EL0 prctl for Darwin/iOS TSD compatibility
+From: DarwinKit Kernel Maintainers <darwinkit@ios-linux.org>
+Subject: [PATCH] arm64: add PR_ARM64_SET_TPIDRRO_EL0 / PR_ARM64_GET_TPIDRRO_EL0 prctl
 
-Apple Darwin ARM64 binaries read per-thread TSD (pthread_self / fast TSD slots)
-directly from user-readable system register TPIDRRO_EL0, while Linux uses
-TPIDR_EL0 for glibc TLS and reserves TPIDRRO_EL0 for compat/zero.
+Apple ARM64 (iOS / macOS) user-space ABI reads the thread-local pointer from
+TPIDRRO_EL0 (masked with ~7) whereas stock Linux/arm64 zeroes TPIDRRO_EL0 on
+every non-compat context switch. Add PR_ARM64_SET_TPIDRRO_EL0 /
+PR_ARM64_GET_TPIDRRO_EL0, persist tpidrro_user_value across tls_thread_switch()
+(outside thread_struct::uw hardened usercopy whitelist), and zero it in
+tls_thread_flush() across execve(). Rebased against Linux v6.12.28.
 
-Add prctl(PR_ARM64_SET_TPIDRRO_EL0, val, 0, 0, 0) and PR_ARM64_GET_TPIDRRO_EL0
-on 64-bit ARM64 tasks so a64native user-space Darwin runtimes inside OpenVMM
-WHPX 16K-page Linux 6.12 guests can maintain a per-thread TPIDRRO_EL0 value
-across context switches without binary-patching every `mrs xN, tpidrro_el0`.
-
-Signed-off-by: DarwinKit Kernel Team <noreply@ios-linux.org>
+Signed-off-by: DarwinKit Kernel Maintainers <darwinkit@ios-linux.org>
 ---
- arch/arm64/include/asm/processor.h |  4 ++++
- arch/arm64/kernel/process.c        | 24 ++++++++++++++++++++++++
- include/uapi/linux/prctl.h         |  4 ++++
- kernel/sys.c                       | 10 ++++++++++
- 4 files changed, 42 insertions(+)
-
-diff --git a/arch/arm64/include/asm/processor.h b/arch/arm64/include/asm/processor.h
-index 111111111111..222222222222 100644
 --- a/arch/arm64/include/asm/processor.h
 +++ b/arch/arm64/include/asm/processor.h
-@@ -162,6 +162,7 @@ struct thread_struct {
- 	struct cpu_context	cpu_context;	/* cpu context */
- 	unsigned long		tp_value;	/* TLS register */
- 	unsigned long		tp2_value;
-+	unsigned long		tpidrro_user_value; /* PR_ARM64_SET_TPIDRRO_EL0 */
- 	struct user_fpsimd_state fpsimd_state;
- 	unsigned long		fault_address;	/* fault info */
- 	unsigned long		fault_code;	/* ESR_EL1 value */
-@@ -395,6 +396,9 @@ extern void release_thread(struct task_struct *);
- extern int arch_prctl_spec_ctrl_get(struct task_struct *task, unsigned long which);
- extern int arch_prctl_spec_ctrl_set(struct task_struct *task, unsigned long which,
- 				     unsigned long ctrl);
-+extern long arm64_set_tpidrro_el0(unsigned long val);
-+extern long arm64_get_tpidrro_el0(unsigned long __user *dst);
-+
- #define SET_TAGGED_ADDR_CTRL(arg)	set_tagged_addr_ctrl(current, arg)
- #define GET_TAGGED_ADDR_CTRL()		get_tagged_addr_ctrl(current)
+@@ -185,6 +185,7 @@
+ 	u64			svcr;
+ 	u64			tpidr2_el0;
+ 	u64			por_el0;
++	u64			tpidrro_user_value;
+ };
  
-diff --git a/arch/arm64/kernel/process.c b/arch/arm64/kernel/process.c
-index 333333333333..444444444444 100644
+ static inline unsigned int thread_get_vl(struct thread_struct *thread,
+@@ -408,5 +409,10 @@
+ #define GET_TSC_CTL(adr)        get_tsc_mode((adr))
+ #define SET_TSC_CTL(val)        set_tsc_mode((val))
+ 
++long arm64_set_tpidrro_el0(struct task_struct *task, unsigned long val);
++long arm64_get_tpidrro_el0(struct task_struct *task, unsigned long __user *out);
++#define ARM64_SET_TPIDRRO_EL0(arg)	arm64_set_tpidrro_el0(current, (arg))
++#define ARM64_GET_TPIDRRO_EL0(arg)	arm64_get_tpidrro_el0(current, (unsigned long __user *)(arg))
++
+ #endif /* __ASSEMBLY__ */
+ #endif /* __ASM_PROCESSOR_H */
 --- a/arch/arm64/kernel/process.c
 +++ b/arch/arm64/kernel/process.c
-@@ -512,6 +512,30 @@ static void tls_thread_switch(struct task_struct *next)
- 	write_sysreg(tpidr, tpidr_el0);
- 	write_sysreg(tpidr2, tpidr2_el0);
- 	write_sysreg(tpidrro, tpidrro_el0);
-+	if (!is_compat_thread(task_thread_info(next)))
-+		write_sysreg(next->thread.tpidrro_user_value, tpidrro_el0);
-+}
-+
-+long arm64_set_tpidrro_el0(unsigned long val)
-+{
+@@ -253,17 +253,17 @@
+ 	if (system_supports_tpidr2())
+ 		write_sysreg_s(0, SYS_TPIDR2_EL0);
+ 
+-	if (is_compat_task()) {
++	current->thread.tpidrro_user_value = 0;
 +	if (is_compat_task())
+ 		current->thread.uw.tp_value = 0;
+ 
+-		/*
+-		 * We need to ensure ordering between the shadow state and the
+-		 * hardware state, so that we don't corrupt the hardware state
+-		 * with a stale shadow state during context switch.
+-		 */
+-		barrier();
+-		write_sysreg(0, tpidrro_el0);
+-	}
++	/*
++	 * We need to ensure ordering between the shadow state and the
++	 * hardware state, so that we don't corrupt the hardware state
++	 * with a stale shadow state during context switch (including execve).
++	 */
++	barrier();
++	write_sysreg(0, tpidrro_el0);
+ }
+ 
+ static void flush_tagged_addr_state(void)
+@@ -443,7 +443,7 @@
+ 	if (is_compat_thread(task_thread_info(next)))
+ 		write_sysreg(next->thread.uw.tp_value, tpidrro_el0);
+ 	else
+-		write_sysreg(0, tpidrro_el0);
++		write_sysreg(next->thread.tpidrro_user_value, tpidrro_el0);
+ 
+ 	write_sysreg(*task_user_tls(next), tpidr_el0);
+ 	if (system_supports_tpidr2())
+@@ -830,3 +830,27 @@
+ 
+ 	return do_set_tsc_mode(val);
+ }
++
++long arm64_set_tpidrro_el0(struct task_struct *task, unsigned long val)
++{
++	if (is_compat_thread(task_thread_info(task)))
 +		return -EINVAL;
++
 +	preempt_disable();
-+	current->thread.tpidrro_user_value = val;
-+	write_sysreg(val, tpidrro_el0);
++	task->thread.tpidrro_user_value = val;
++	barrier();
++	if (task == current)
++		write_sysreg(val, tpidrro_el0);
 +	preempt_enable();
 +	return 0;
 +}
 +
-+long arm64_get_tpidrro_el0(unsigned long __user *dst)
++long arm64_get_tpidrro_el0(struct task_struct *task, unsigned long __user *out)
 +{
-+	if (is_compat_task())
++	if (is_compat_thread(task_thread_info(task)))
 +		return -EINVAL;
-+	if (!dst)
++	if (!out)
 +		return -EFAULT;
-+	if (put_user(current->thread.tpidrro_user_value, dst))
-+		return -EFAULT;
-+	return 0;
- }
- 
- /*
-diff --git a/include/uapi/linux/prctl.h b/include/uapi/linux/prctl.h
-index 555555555555..666666666666 100644
++
++	return put_user((unsigned long)task->thread.tpidrro_user_value, out);
++}
 --- a/include/uapi/linux/prctl.h
 +++ b/include/uapi/linux/prctl.h
-@@ -328,4 +328,8 @@ struct prctl_mm_map {
- #define PR_PPC_DEXCR_CTRL_CLEAR_ONEXEC	0x10 /* Clear the DEXCR value on exec */
- #define PR_PPC_DEXCR_CTRL_MASK		0x1f
+@@ -328,4 +328,9 @@
+ # define PR_PPC_DEXCR_CTRL_CLEAR_ONEXEC	0x10 /* Clear the aspect on exec */
+ # define PR_PPC_DEXCR_CTRL_MASK		0x1f
  
-+/* DarwinKit ARM64 user TPIDRRO_EL0 support (a64native / OpenVMM 16K guests) */
-+#define PR_ARM64_SET_TPIDRRO_EL0	0x54504944
-+#define PR_ARM64_GET_TPIDRRO_EL0	0x54504945
++
++/* DarwinKit / Apple ARM64 ABI: set/get per-thread TPIDRRO_EL0 (TLS pointer) */
++#define PR_ARM64_SET_TPIDRRO_EL0	0x41524d01
++#define PR_ARM64_GET_TPIDRRO_EL0	0x41524d02
 +
  #endif /* _LINUX_PRCTL_H */
-diff --git a/kernel/sys.c b/kernel/sys.c
-index 777777777777..888888888888 100644
 --- a/kernel/sys.c
 +++ b/kernel/sys.c
-@@ -2760,6 +2760,16 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
- 	case PR_GET_AUXV:
- 		error = prctl_get_auxv((void __user *)arg2, arg3);
+@@ -2784,6 +2784,18 @@
+ 	case PR_RISCV_SET_ICACHE_FLUSH_CTX:
+ 		error = RISCV_SET_ICACHE_FLUSH_CTX(arg2, arg3);
  		break;
-+#ifdef CONFIG_ARM64
++#ifdef ARM64_SET_TPIDRRO_EL0
 +	case PR_ARM64_SET_TPIDRRO_EL0:
 +		if (arg3 || arg4 || arg5)
 +			return -EINVAL;
-+		error = arm64_set_tpidrro_el0(arg2);
++		error = ARM64_SET_TPIDRRO_EL0(arg2);
 +		break;
 +	case PR_ARM64_GET_TPIDRRO_EL0:
 +		if (arg3 || arg4 || arg5)
 +			return -EINVAL;
-+		error = arm64_get_tpidrro_el0((unsigned long __user *)arg2);
++		error = ARM64_GET_TPIDRRO_EL0(arg2);
 +		break;
 +#endif
  	default:
  		error = -EINVAL;
  		break;
--- 
-2.47.0

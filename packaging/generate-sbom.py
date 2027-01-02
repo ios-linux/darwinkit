@@ -25,8 +25,10 @@ CARGO_LOCK_GLOBS = (
     "engine/tools/launcher/Cargo.lock",
     "engine/tools/pkgtools/Cargo.lock",
     "engine/tools/shim/Cargo.lock",
-    "engine/tools/win-tools/Cargo.lock",
     "engine/linux/mtlvk/Cargo.lock",
+)
+ZERO_DEP_CARGO_TOMLS = (
+    "engine/tools/win-tools/Cargo.toml",
 )
 SWIFT_RESOLVED_GLOBS = (
     "engine/xtool/Package.resolved",
@@ -47,7 +49,8 @@ def parse_cargo_lock(path: Path) -> tuple[list[dict[str, object]], list[tuple[st
     """Parse Cargo.lock v3/v4 [[package]] blocks without external TOML dependencies."""
     text = path.read_text(encoding="utf-8", errors="replace")
     packages: list[dict[str, object]] = []
-    edges: list[tuple[str, str]] = []
+    raw_edges: list[tuple[str, str, str]] = []
+    versions_by_name: dict[str, list[str]] = {}
 
     blocks = re.split(r"(?m)^\[\[package\]\]\s*$", text)[1:]
     for block in blocks:
@@ -57,6 +60,7 @@ def parse_cargo_lock(path: Path) -> tuple[list[dict[str, object]], list[tuple[st
             continue
         name = m_name.group(1)
         version = m_ver.group(1)
+        versions_by_name.setdefault(name, []).append(version)
         m_src = re.search(r'(?m)^source\s*=\s*"([^"]+)"', block)
         m_chk = re.search(r'(?m)^checksum\s*=\s*"([0-9a-fA-F]{64})"', block)
         deps: list[str] = []
@@ -79,9 +83,39 @@ def parse_cargo_lock(path: Path) -> tuple[list[dict[str, object]], list[tuple[st
             parts = dep.split()
             dep_name = parts[0]
             dep_ver = parts[1] if len(parts) >= 2 and re.match(r"^[0-9]", parts[1]) else ""
-            dep_ref = f"pkg:cargo/{dep_name}@{dep_ver}" if dep_ver else f"pkg:cargo/{dep_name}"
-            edges.append((ref, dep_ref))
+            raw_edges.append((ref, dep_name, dep_ver))
+
+    edges: list[tuple[str, str]] = []
+    for src_ref, dep_name, dep_ver in raw_edges:
+        if dep_ver:
+            edges.append((src_ref, f"pkg:cargo/{dep_name}@{dep_ver}"))
+        else:
+            candidates = versions_by_name.get(dep_name, [])
+            if len(candidates) == 1:
+                edges.append((src_ref, f"pkg:cargo/{dep_name}@{candidates[0]}"))
+            elif candidates:
+                for cand in sorted(candidates):
+                    edges.append((src_ref, f"pkg:cargo/{dep_name}@{cand}"))
     return packages, edges
+
+
+def parse_zero_dep_cargo_toml(path: Path) -> dict[str, object] | None:
+    """Record a zero-dependency Rust crate (no Cargo.lock required) in the inventory."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    m_name = re.search(r'(?m)^name\s*=\s*"([^"]+)"', text)
+    m_ver = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
+    if not (m_name and m_ver):
+        return None
+    name, version = m_name.group(1), m_ver.group(1)
+    return {
+        "name": name,
+        "version": version,
+        "ecosystem": "cargo",
+        "purl": f"pkg:cargo/{name}@{version}",
+        "source": "workspace",
+        "sha256": None,
+        "lockfile": path.as_posix(),
+    }
 
 
 def parse_swift_resolved(path: Path) -> list[dict[str, object]]:
@@ -159,6 +193,13 @@ def collect_inventory(
                 if purl not in by_purl:
                     by_purl[purl] = pkg
             all_edges.extend(edges)
+
+    for rel in ZERO_DEP_CARGO_TOMLS:
+        tp = repo_root / rel
+        if tp.is_file():
+            pkg = parse_zero_dep_cargo_toml(tp)
+            if pkg:
+                by_purl.setdefault(str(pkg["purl"]), pkg)
 
     for rel in SWIFT_RESOLVED_GLOBS:
         sp = repo_root / rel
@@ -388,6 +429,10 @@ def run_self_test(repo_root: Path) -> int:
         assert cdx["bomFormat"] == "CycloneDX"
         assert cdx["specVersion"] == "1.5"
         assert len(cdx["components"]) == len(components)
+        transitive_nodes = [
+            d for d in cdx["dependencies"] if d["ref"] != f"pkg:github/ios-linux/darwinkit@1.2.6" and d["dependsOn"]
+        ]
+        assert len(transitive_nodes) > 0, "expected resolved transitive Cargo dependency edges in CycloneDX"
         assert spdx["spdxVersion"] == "SPDX-2.3"
         assert spdx["dataLicense"] == "CC0-1.0"
         assert len(spdx["packages"]) == len(components) + 1

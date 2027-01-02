@@ -972,7 +972,7 @@ mod win_dev_dispatch {
                     let mut fwd = Vec::with_capacity(args.len() + 1);
                     fwd.push("dev".to_string());
                     fwd.extend(args.iter().cloned());
-                    crate::sim_backend::dispatch_x86sim(&fwd)
+                    crate::sim_backend::dispatch_guest_x86sim(&fwd)
                 }
                 #[cfg(not(windows))]
                 {
@@ -1009,7 +1009,7 @@ mod win_dev_dispatch {
         #[cfg(windows)]
         {
             let fwd = build_windows_ocr_args(args);
-            crate::sim_backend::dispatch_x86sim(&fwd)
+            crate::sim_backend::dispatch_guest_x86sim(&fwd)
         }
         #[cfg(not(windows))]
         {

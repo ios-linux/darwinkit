@@ -76,6 +76,10 @@ def validate_homebrew(root: Path) -> list[str]:
     for needle in ("class Darwinkit < Formula", "https://github.com/ios-linux/darwinkit", "GPL-3.0-or-later", "sha256 "):
         if needle not in text:
             errs.append(f"packaging/Formula/darwinkit.rb: missing '{needle}'")
+    if "rcodesign" in text:
+        errs.append("packaging/Formula/darwinkit.rb: must not wrap unsupported AppImage subcommand 'rcodesign'")
+    if "darwinkit check" in text:
+        errs.append("packaging/Formula/darwinkit.rb: must not reference nonexistent 'darwinkit check'")
     proc = subprocess.run(["ruby", "-c", str(p)], capture_output=True, text=True)
     if proc.returncode != 0:
         errs.append(f"packaging/Formula/darwinkit.rb: ruby -c failed: {proc.stderr.strip()}")
@@ -94,6 +98,8 @@ def validate_aur(root: Path) -> list[str]:
         return errs
     pb_text = pkgbuild.read_text(encoding="utf-8")
     si_text = srcinfo.read_text(encoding="utf-8")
+    if "rcodesign" in pb_text:
+        errs.append("packaging/aur/PKGBUILD: must not wrap unsupported AppImage subcommand 'rcodesign'")
     proc = subprocess.run(["bash", "-n", str(pkgbuild)], capture_output=True, text=True)
     if proc.returncode != 0:
         errs.append(f"packaging/aur/PKGBUILD: bash -n failed: {proc.stderr.strip()}")
@@ -133,8 +139,11 @@ def validate_signpath(root: Path) -> list[str]:
         errs.append("packaging/signpath-submit.json: signingPolicySlug != 'release-signing'")
     if doc.get("branchRestrictions", {}).get("allowPullRequests") is not False:
         errs.append("packaging/signpath-submit.json: allowPullRequests must be false")
-    if not (root / "docs/CODE_SIGNING_POLICY.md").is_file():
-        errs.append("Missing docs/CODE_SIGNING_POLICY.md referenced by signpath-submit.json")
+    if not doc.get("codeSigningPolicyUrl", "").endswith("/docs/CODE_SIGNING_POLICY.md"):
+        errs.append("packaging/signpath-submit.json: codeSigningPolicyUrl must reference docs/CODE_SIGNING_POLICY.md")
+    patterns = [a.get("archivePattern", "") for a in doc.get("artifactsToSign", [])]
+    if "darwinkit-*-windows-arm64.zip" not in patterns:
+        errs.append("packaging/signpath-submit.json: missing canonical darwinkit-*-windows-arm64.zip pattern")
     return errs
 
 

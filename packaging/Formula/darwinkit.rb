@@ -24,7 +24,7 @@ class Darwinkit < Formula
     EOS
     chmod 0755, bin/"darwinkit"
 
-    %w[x86sim xtool actool rcodesign].each do |tool|
+    %w[x86sim xtool actool].each do |tool|
       (bin/tool).write <<~EOS
         #!/bin/bash
         export APPIMAGE_EXTRACT_AND_RUN="${APPIMAGE_EXTRACT_AND_RUN:-1}"
@@ -37,8 +37,9 @@ class Darwinkit < Formula
   def caveats
     <<~EOS
       DarwinKit ships as a self-contained AppImage wrapped with APPIMAGE_EXTRACT_AND_RUN=1.
-      Verify host readiness with:
-        darwinkit check
+      Verify installation and host readiness with:
+        darwinkit --version
+        x86sim check
       Report issues at:
         https://github.com/ios-linux/darwinkit/issues
     EOS

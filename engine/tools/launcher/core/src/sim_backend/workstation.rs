@@ -132,12 +132,7 @@ fn long_paths_enabled() -> bool {
 
 fn check_ntfs_case_sensitivity(dir: &Path) -> bool {
     let _ = std::fs::create_dir_all(dir);
-    let out = Command::new("fsutil.exe")
-        .args(["file", "queryCaseSensitiveInfo"])
-        .arg(dir)
-        .stdin(Stdio::null())
-        .output();
-    out.is_ok_and(|o| o.status.success())
+    crate::platform::query_dir_case_sensitivity(dir).is_ok()
 }
 
 pub(crate) fn find_mtlvk_exe(home: &Path) -> Option<PathBuf> {
@@ -754,8 +749,11 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
 
     let home = darwinkit_home();
     let tc_dir = home.join("toolchains");
+    let sdk_dir = home.join("sdks");
     let posix_dir = crate::platform::posix_root_dir();
     std::fs::create_dir_all(&tc_dir)?;
+    // Enable unprivileged per-directory case sensitivity via NtSetInformationFile for Apple SDK headers.
+    let _ = crate::platform::enable_dir_case_sensitivity(&sdk_dir);
 
     let mut missing: Vec<String> = Vec::new();
     let mut hard_error = false;

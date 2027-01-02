@@ -140,6 +140,12 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
         if first == "view" {
             return win_viewer::run_view(&args[1..]);
         }
+        if first == "dev" {
+            return crate::dev::run_windows_dev(&args[1..]);
+        }
+        if first == "ocr" {
+            return crate::dev::run_windows_ocr(&args[1..]);
+        }
         if first == "open" {
             let sub_args = &args[1..];
             if sub_args
@@ -193,10 +199,24 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
             return wsl2::run_x86sim(&open_serve_args(port));
         }
     }
+    dispatch_guest_x86sim(args)
+}
+
+/// Dispatches a simulator guest command strictly to the selected `SimBackend` (`whpx` or `wsl2`)
+/// without re-entering host-side subcommand interceptors (`dev`, `ocr`, `doctor`, `view`).
+#[cfg(windows)]
+pub fn dispatch_guest_x86sim(args: &[String]) -> Result<i32> {
+    let explicit_whpx = matches!(
+        std::env::var("DARWINKIT_SIM_BACKEND")
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str(),
+        "whpx" | "openvmm"
+    );
     match select_backend() {
         SimBackendKind::Wsl2 => wsl2::run_x86sim(args),
         SimBackendKind::WhpxMicroVm => {
-            if whpx::is_ready() {
+            if explicit_whpx || whpx::is_snapshot_ready() {
                 whpx::run_x86sim(args)
             } else {
                 wsl2::run_x86sim(args)

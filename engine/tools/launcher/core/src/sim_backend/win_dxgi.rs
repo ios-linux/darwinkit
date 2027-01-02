@@ -46,10 +46,10 @@ const IID_ID3D11_DEVICE5: Guid = Guid {
     data4: [0x9e, 0x01, 0xe8, 0x37, 0x80, 0x1b, 0x5e, 0xa0],
 };
 const IID_ID3D11_DEVICE1: Guid = Guid {
-    data1: 0xa047_cbfc,
-    data2: 0x27cc,
-    data3: 0x4be1,
-    data4: [0x93, 0x35, 0xd0, 0x04, 0xd5, 0xb0, 0x6f, 0x80],
+    data1: 0xa04b_fb29,
+    data2: 0x08ef,
+    data3: 0x43d6,
+    data4: [0xa4, 0x9c, 0xa9, 0xbd, 0xbd, 0xcb, 0xe6, 0x86],
 };
 const IID_ID3D11_TEXTURE2D: Guid = Guid {
     data1: 0x6f15_aaf2,
@@ -308,6 +308,7 @@ pub struct DxgiPresenter {
     pub is_hardware: bool,
     pub allow_tearing: bool,
     pub swap_effect: u32,
+    pub first_present: bool,
     pub mode: DxgiPresentMode,
 }
 
@@ -512,6 +513,7 @@ impl DxgiPresenter {
             is_hardware,
             allow_tearing,
             swap_effect,
+            first_present: true,
             mode: DxgiPresentMode::SharedMemStaging,
         })
     }
@@ -582,6 +584,7 @@ impl DxgiPresenter {
         self.shared_mem = new_shmem;
         self.width = width;
         self.height = height;
+        self.first_present = true;
         Ok(())
     }
 
@@ -614,6 +617,43 @@ impl DxgiPresenter {
         };
         if hr < 0 || shared_tex.is_null() {
             bail!("ID3D11Device5::OpenSharedResource1 failed: hr=0x{hr:08x}");
+        }
+
+        // Verify shared texture dimensions & format via ID3D11Texture2D::GetDesc (vtable slot 10).
+        // CopyResource requires identical dimensions and compatible BGRA format; when the window
+        // has been resized to a different aspect/size, return an explicit error so win_viewer
+        // cleanly scales through its AVX2 bilinear scaler rather than silently dropping the frame.
+        let get_desc: unsafe extern "system" fn(*mut c_void, *mut D3d11Texture2dDesc) =
+            unsafe { std::mem::transmute(vtable_fn(shared_tex, 10)) };
+        let mut tex_desc = D3d11Texture2dDesc {
+            width: 0,
+            height: 0,
+            mip_levels: 0,
+            array_size: 0,
+            format: 0,
+            sample_desc: DxgiSampleDesc {
+                count: 0,
+                quality: 0,
+            },
+            usage: 0,
+            bind_flags: 0,
+            cpu_access_flags: 0,
+            misc_flags: 0,
+        };
+        unsafe { get_desc(shared_tex, &mut tex_desc) };
+        if tex_desc.width != self.width
+            || tex_desc.height != self.height
+            || tex_desc.format != DXGI_FORMAT_B8G8R8A8_UNORM
+        {
+            unsafe { com_release(shared_tex) };
+            bail!(
+                "shared NT texture {}x{} (fmt={}) does not match backbuffer {}x{}; falling back to scaled staging present",
+                tex_desc.width,
+                tex_desc.height,
+                tex_desc.format,
+                self.width,
+                self.height
+            );
         }
 
         let res = self.copy_tex_and_present(shared_tex, dirty_rects);
@@ -700,14 +740,18 @@ impl DxgiPresenter {
             copy_res(self.context, back_buf, src_tex);
             com_release(back_buf);
 
-            // IDXGISwapChain1::Present1 (vtable slot 22)
+            // IDXGISwapChain1::Present1 (vtable slot 22).
+            // DXGI Flip-Model requires dirty_rects_count == 0 on the very first present after
+            // swap-chain creation or ResizeBuffers.
             let present1: unsafe extern "system" fn(
                 *mut c_void,
                 u32,
                 u32,
                 *const DxgiPresentParameters,
             ) -> i32 = std::mem::transmute(vtable_fn(self.swap_chain, 22));
-            let dxgi_rects: Vec<DxgiRect> = if self.swap_effect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL {
+            let dxgi_rects: Vec<DxgiRect> = if !self.first_present
+                && self.swap_effect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL
+            {
                 dirty_rects
                     .unwrap_or(&[])
                     .iter()
@@ -752,6 +796,7 @@ impl DxgiPresenter {
                     bail!("IDXGISwapChain1::Present1 (0x{hr:08x}) & Present (0x{hr2:08x}) failed");
                 }
             }
+            self.first_present = false;
         }
         Ok(())
     }
@@ -783,6 +828,18 @@ mod tests {
         assert_eq!(
             &buf.as_bytes()[buf.byte_len - 4..buf.byte_len],
             &[0x11, 0x22, 0x33, 0xFF]
+        );
+    }
+
+    #[test]
+    fn d3d11_device1_guid_matches_windows_sdk_d3d11_1_h() {
+        assert_eq!(
+            IID_ID3D11_DEVICE1.to_braced_string(),
+            "{a04bfb29-08ef-43d6-a49c-a9bdbdcbe686}"
+        );
+        assert_eq!(
+            IID_ID3D11_DEVICE5.to_braced_string(),
+            "{8ffde202-a0e7-45df-9e01-e837801b5ea0}"
         );
     }
 }

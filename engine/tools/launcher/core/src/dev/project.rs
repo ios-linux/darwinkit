@@ -351,7 +351,7 @@ pub fn env_setting(file: &std::collections::HashMap<String, String>, key: &str) 
 
 /// {dir, kind, name, bundle_id, app} of the project in D
 pub fn describe(d: &Path) -> Result<Project> {
-    let d = d.canonicalize().unwrap_or_else(|_| d.to_path_buf());
+    let d = crate::strip_win_verbatim_prefix(&d.canonicalize().unwrap_or_else(|_| d.to_path_buf()));
     let Some(k) = kind(&d) else {
         bail!("{}: not an app project (no xtool.yml + Package.swift, pubspec.yaml, net*-ios .csproj, Cargo.toml, Cartfile, project.yml, Project.swift or .xcodeproj)", d.display())
     };

@@ -37,6 +37,9 @@ FRM1_HDR_LEN = 32
 FRM2_MAGIC = b"FRM2"
 FRM2_HDR_LEN = 28
 FRM2_RECT_HDR_LEN = 20
+FRM2_FLAG_KEYFRAME = 1 << 0
+FRM2_FLAG_PARTIAL = 1 << 1
+FRM2_FLAG_RING_V4_DAMAGE = 1 << 2
 
 
 def _is_valid_ring(path: str) -> bool:
@@ -193,7 +196,8 @@ def encode_frm2_packet(
     rects: list[tuple[int, int, int, int]],
 ) -> bytes:
     stride = width * 4
-    parts = [struct.pack("<4sQIIIHH", FRM2_MAGIC, seq, width, height, stride, len(rects), 0)]
+    flags = FRM2_FLAG_PARTIAL if rects else 0
+    parts = [struct.pack("<4sQIIIHH", FRM2_MAGIC, seq, width, height, stride, len(rects), flags)]
     mv = memoryview(frame_bytes)
     for (rx, ry, rw, rh) in rects:
         plen = rw * rh * 4
@@ -259,7 +263,7 @@ def run_viewer_microbench(
     sample_frm2 = encode_frm2_packet(width, height, 42, bytes(frame), rects)
     magic, seq, w_out, h_out, st_out, rcnt, flags = struct.unpack_from("<4sQIIIHH", sample_frm2, 0)
     assert magic == FRM2_MAGIC and seq == 42 and (w_out, h_out, st_out) == (width, height, stride)
-    assert rcnt == 1 and flags == 0
+    assert rcnt == 1 and flags == FRM2_FLAG_PARTIAL
     rx, ry, rw, rh, plen = struct.unpack_from("<IIIII", sample_frm2, FRM2_HDR_LEN)
     assert (rx, ry, rw, rh, plen) == (0, dirty_y, width, dirty_h, width * dirty_h * 4)
 

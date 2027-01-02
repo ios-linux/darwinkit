@@ -68,36 +68,18 @@ fn main() -> ExitCode {
     match first {
         "" | "help" | "-h" | "--help" => {
             println!("{prog} {ver} (Windows native CLI + SimBackend)");
-            println!("Usage: darwinkit <doctor|setup|self-update|uninstall|view|open|symbols|dev|ocr> [ARGS]");
-            println!("       darwinkit view [DEVICE] [--start] [--scale F] [--no-audio] [--bench-secs N]  (native Win32/DXGI viewer)");
-            println!("       darwinkit dev <status|project|convert|tools|build|run|test> [ARGS]");
-            println!("       darwinkit ocr [DEVICE] [ARGS]");
+            println!("Usage: darwinkit <doctor|setup|self-update|uninstall|view|open|symbols> [ARGS]");
+            println!("       darwinkit view [DEVICE] [--start] [--scale F] [--bench-secs N]  (native 60 FPS Win32 viewer)");
             println!("       darwinkit symbols <verify|upload-crashlytics> [ARGS]");
             println!("       x86sim tool <NAME> [ARGS]");
-            println!("       x86sim sim-backend <status|import|terminate|kernel-probe|bridge|whpx-save|whpx-restore> [ARGS]");
-            println!("       x86sim [--phone NAME] <device|start|stop|wait|install|launch|spawn|screenshot|snapshot|tap|type|openurl|logs|ps|fidelity|runtime|ctl|dev|ocr> [ARGS]");
+            println!("       x86sim sim-backend <status|import|terminate|kernel-probe|bridge> [ARGS]");
+            println!("       x86sim [--phone NAME] <device|start|stop|wait|install|launch|spawn|screenshot|snapshot|tap|type|openurl|logs|ps|fidelity|runtime|ctl|dev> [ARGS]");
             ExitCode::from(0)
         }
         "-V" | "--version" | "version" => {
             println!("{prog} {ver}");
             ExitCode::from(0)
         }
-        "dev" => match x86sim_core::dev::run_windows_dev(&args[1..]) {
-            Ok(0) => ExitCode::from(0),
-            Ok(code) => std::process::exit(code),
-            Err(e) => {
-                eprintln!("{prog} dev: {e:#}");
-                ExitCode::from(1)
-            }
-        },
-        "ocr" => match x86sim_core::dev::run_windows_ocr(&args[1..]) {
-            Ok(0) => ExitCode::from(0),
-            Ok(code) => std::process::exit(code),
-            Err(e) => {
-                eprintln!("{prog} ocr: {e:#}");
-                ExitCode::from(1)
-            }
-        },
         _ => match x86sim_core::sim_backend::dispatch_x86sim(&args) {
             Ok(0) => ExitCode::from(0),
             Ok(code) => std::process::exit(code),

@@ -4,9 +4,11 @@
 //! - Little-endian `u64` byte length prefix (`8` bytes)
 //! - UTF-8 JSON `HostToPluginMessage` / `PluginToHostMessage` payload
 //!
-//! Supports `getCapability`, `loadPluginLibrary`, `expandFreestandingMacro`, and
+//! Supports `getCapability` (respecting `hostCapability.hasExpandMacroResult` for Swift 5.9/5.10
+//! vs Swift 6.x response envelope selection), `loadPluginLibrary`, `expandFreestandingMacro`, and
 //! `expandAttachedMacro` for Apple SDK macros (`SwiftUIMacros`, `FoundationMacros`,
-//! `SwiftDataMacros`, `ObservationMacros`, `PreviewsMacros`, `AppIntentsMacros`, `TipKitMacros`).
+//! `SwiftDataMacros`, `ObservationMacros`, `PreviewsMacros`, `AppIntentsMacros`, `TipKitMacros`,
+//! `TestingMacros`).
 
 use crate::json::{obj, parse_json, JsonValue};
 use std::collections::BTreeSet;
@@ -28,9 +30,16 @@ pub const BUILTIN_APPLE_MACRO_MODULES: &[&str] = &[
 ];
 
 /// Stateful Swift compiler macro plugin server speaking Apple's framed `PluginMessage` protocol.
-#[derive(Default)]
 pub struct MacroPluginServer {
     loaded_modules: BTreeSet<String>,
+    host_has_expand_macro_result: bool,
+    preview_counter: u64,
+}
+
+impl Default for MacroPluginServer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MacroPluginServer {
@@ -39,7 +48,11 @@ impl MacroPluginServer {
         for &m in BUILTIN_APPLE_MACRO_MODULES {
             loaded_modules.insert(m.to_string());
         }
-        Self { loaded_modules }
+        Self {
+            loaded_modules,
+            host_has_expand_macro_result: true,
+            preview_counter: 0,
+        }
     }
 
     pub fn loaded_modules(&self) -> Vec<String> {
@@ -84,7 +97,11 @@ impl MacroPluginServer {
     }
 
     /// Runs the blocking stdin/stdout plugin message loop until EOF.
-    pub fn serve_stdio<R: Read, W: Write>(&mut self, reader: &mut R, writer: &mut W) -> Result<(), String> {
+    pub fn serve_stdio<R: Read, W: Write>(
+        &mut self,
+        reader: &mut R,
+        writer: &mut W,
+    ) -> Result<(), String> {
         while let Some(req) = Self::read_frame(reader)? {
             let resp = self.handle_message(&req);
             Self::write_frame(writer, &resp)?;
@@ -92,14 +109,67 @@ impl MacroPluginServer {
         Ok(())
     }
 
+    fn wrap_expansion_result(
+        &self,
+        is_attached: bool,
+        expanded: Option<String>,
+        diagnostics: Vec<JsonValue>,
+    ) -> JsonValue {
+        if self.host_has_expand_macro_result {
+            obj([(
+                "expandMacroResult",
+                obj([
+                    (
+                        "expandedSource",
+                        expanded.map(JsonValue::String).unwrap_or(JsonValue::Null),
+                    ),
+                    ("diagnostics", JsonValue::Array(diagnostics)),
+                ]),
+            )])
+        } else if is_attached {
+            let sources = match expanded {
+                Some(s) if !s.is_empty() => vec![JsonValue::String(s)],
+                _ => Vec::new(),
+            };
+            obj([(
+                "expandAttachedMacroResult",
+                obj([
+                    ("expandedSources", JsonValue::Array(sources)),
+                    ("diagnostics", JsonValue::Array(diagnostics)),
+                ]),
+            )])
+        } else {
+            obj([(
+                "expandFreestandingMacroResult",
+                obj([
+                    (
+                        "expandedSource",
+                        expanded.map(JsonValue::String).unwrap_or(JsonValue::Null),
+                    ),
+                    ("diagnostics", JsonValue::Array(diagnostics)),
+                ]),
+            )])
+        }
+    }
+
     /// Handles a single `HostToPluginMessage` JSON object and returns a `PluginToHostMessage`.
     pub fn handle_message(&mut self, msg: &JsonValue) -> JsonValue {
-        if msg.get("getCapability").is_some() {
+        if let Some(cap_req) = msg.get("getCapability") {
+            if let Some(hc) = cap_req.get("capability") {
+                if let Some(JsonValue::Bool(b)) = hc.get("hasExpandMacroResult") {
+                    self.host_has_expand_macro_result = *b;
+                } else if let Some(ver) = hc.get("protocolVersion").and_then(|v| v.as_u64()) {
+                    self.host_has_expand_macro_result = ver >= 6;
+                }
+            }
             return obj([(
                 "getCapabilityResult",
                 obj([(
                     "capability",
-                    obj([("protocolVersion", JsonValue::Number(PROTOCOL_VERSION as f64))]),
+                    obj([
+                        ("protocolVersion", JsonValue::Number(PROTOCOL_VERSION as f64)),
+                        ("features", JsonValue::Array(vec![JsonValue::String("load-plugin-library".into())])),
+                    ]),
                 )]),
             )]);
         }
@@ -126,17 +196,8 @@ impl MacroPluginServer {
         if let Some(req) = msg.get("expandFreestandingMacro") {
             let macro_name = extract_macro_name(req);
             let source = extract_syntax_source(req, "syntax");
-            let (expanded, diagnostics) = expand_freestanding(&macro_name, &source);
-            return obj([(
-                "expandMacroResult",
-                obj([
-                    (
-                        "expandedSource",
-                        expanded.map(JsonValue::String).unwrap_or(JsonValue::Null),
-                    ),
-                    ("diagnostics", JsonValue::Array(diagnostics)),
-                ]),
-            )]);
+            let (expanded, diagnostics) = self.expand_freestanding(&macro_name, &source);
+            return self.wrap_expansion_result(false, expanded, diagnostics);
         }
 
         if let Some(req) = msg.get("expandAttachedMacro") {
@@ -148,29 +209,105 @@ impl MacroPluginServer {
             let decl_src = extract_syntax_source(req, "declarationSyntax");
             let attr_src = extract_syntax_source(req, "attributeSyntax");
             let (expanded, diagnostics) = expand_attached(&macro_name, role, &attr_src, &decl_src);
-            return obj([(
-                "expandMacroResult",
-                obj([
-                    (
-                        "expandedSource",
-                        expanded.map(JsonValue::String).unwrap_or(JsonValue::Null),
-                    ),
-                    ("diagnostics", JsonValue::Array(diagnostics)),
-                ]),
-            )]);
+            return self.wrap_expansion_result(true, expanded, diagnostics);
         }
 
-        obj([(
-            "expandMacroResult",
-            obj([
-                ("expandedSource", JsonValue::Null),
-                (
-                    "diagnostics",
-                    JsonValue::Array(vec![diagnostic_error("unsupported plugin message request")]),
-                ),
-            ]),
-        )])
+        self.wrap_expansion_result(
+            false,
+            None,
+            vec![diagnostic_error("unsupported plugin message request")],
+        )
     }
+
+    fn expand_freestanding(&mut self, macro_name: &str, src: &str) -> (Option<String>, Vec<JsonValue>) {
+        match macro_name {
+            "PreviewMacro" | "Preview" => {
+                self.preview_counter += 1;
+                let suffix = fnv1a_64_hex(src, self.preview_counter);
+                let body = src
+                    .find('{')
+                    .and_then(|i| src.rfind('}').map(|j| &src[i..=j]))
+                    .unwrap_or("{ EmptyView() }");
+                let expanded = format!(
+                    "enum _DarwinKitPreview_{suffix} {{\n    @MainActor static func _make() -> some View {body}\n}}"
+                );
+                (Some(expanded), Vec::new())
+            }
+            "URLMacro" | "URL" => {
+                if let Some(url) = extract_first_quoted_literal(src) {
+                    if url.contains("://") {
+                        let escaped = url.replace('\\', "\\\\").replace('"', "\\\"");
+                        return (
+                            Some(format!("Foundation.URL(string: \"{escaped}\")!")),
+                            Vec::new(),
+                        );
+                    }
+                    return (
+                        None,
+                        vec![diagnostic_error(&format!("invalid URL literal: {url:?}"))],
+                    );
+                }
+                (
+                    None,
+                    vec![diagnostic_error("#URL requires a static string literal argument")],
+                )
+            }
+            "PredicateMacro" | "Predicate" => {
+                let body = src
+                    .find('{')
+                    .and_then(|i| src.rfind('}').map(|j| &src[i..=j]))
+                    .unwrap_or("{ _ in true }");
+                (Some(format!("Foundation.Predicate {body}")), Vec::new())
+            }
+            "StringifyMacro" | "stringify" => {
+                let inner = src
+                    .find('(')
+                    .and_then(|i| src.rfind(')').map(|j| src[i + 1..j].trim()))
+                    .unwrap_or("");
+                let escaped = inner.replace('\\', "\\\\").replace('"', "\\\"");
+                (Some(format!("({inner}, \"{escaped}\")")), Vec::new())
+            }
+            "ExpectMacro" | "expect" => {
+                let inner = src
+                    .find('(')
+                    .and_then(|i| src.rfind(')').map(|j| src[i + 1..j].trim()))
+                    .unwrap_or("true");
+                (Some(format!("assert({inner})")), Vec::new())
+            }
+            "RequireMacro" | "require" => {
+                let Some(inner) = src
+                    .find('(')
+                    .and_then(|i| src.rfind(')').map(|j| src[i + 1..j].trim()))
+                    .filter(|s| !s.is_empty())
+                else {
+                    return (
+                        None,
+                        vec![diagnostic_error("#require expects a non-empty optional or boolean expression")],
+                    );
+                };
+                let escaped = inner.replace('\\', "\\\\").replace('"', "\\\"");
+                let expanded = format!(
+                    "try ({{ () throws -> _ in\n    guard let _dkValue = ({inner}) else {{\n        throw NSError(domain: \"DarwinKit.Testing\", code: 1, userInfo: [NSLocalizedDescriptionKey: \"Expectation failed: {escaped}\"])\n    }}\n    return _dkValue\n}})()"
+                );
+                (Some(expanded), Vec::new())
+            }
+            _ => (
+                None,
+                vec![diagnostic_error(&format!(
+                    "unsupported freestanding macro '{macro_name}' in Windows shim"
+                ))],
+            ),
+        }
+    }
+}
+
+fn fnv1a_64_hex(text: &str, salt: u64) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ salt;
+    for &b in text.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 fn extract_macro_name(req: &JsonValue) -> String {
@@ -246,66 +383,45 @@ fn extract_decl_ident(decl: &str) -> String {
     "value".to_string()
 }
 
-fn expand_freestanding(macro_name: &str, src: &str) -> (Option<String>, Vec<JsonValue>) {
-    match macro_name {
-        "PreviewMacro" | "Preview" => {
-            // Strip #Preview(...) into an inert registry helper compatible with non-Xcode builds.
-            let body = src
-                .find('{')
-                .and_then(|i| src.rfind('}').map(|j| &src[i..=j]))
-                .unwrap_or("{ EmptyView() }");
-            let expanded = format!(
-                "enum _DarwinKitPreviewPlaceholder {{\n    @MainActor static func _make() -> some View {body}\n}}"
-            );
-            (Some(expanded), Vec::new())
-        }
-        "URLMacro" | "URL" => {
-            if let Some(url) = extract_first_quoted_literal(src) {
-                if url.contains("://") {
-                    let escaped = url.replace('\\', "\\\\").replace('"', "\\\"");
-                    return (
-                        Some(format!("Foundation.URL(string: \"{escaped}\")!")),
-                        Vec::new(),
-                    );
-                }
-                return (
-                    None,
-                    vec![diagnostic_error(&format!("invalid URL literal: {url:?}"))],
-                );
-            }
-            (
-                None,
-                vec![diagnostic_error("#URL requires a static string literal argument")],
-            )
-        }
-        "PredicateMacro" | "Predicate" => {
-            let body = src
-                .find('{')
-                .and_then(|i| src.rfind('}').map(|j| &src[i..=j]))
-                .unwrap_or("{ _ in true }");
-            (Some(format!("Foundation.Predicate {body}")), Vec::new())
-        }
-        "StringifyMacro" | "stringify" => {
-            let inner = src
-                .find('(')
-                .and_then(|i| src.rfind(')').map(|j| src[i + 1..j].trim()))
-                .unwrap_or("");
-            let escaped = inner.replace('\\', "\\\\").replace('"', "\\\"");
-            (Some(format!("({inner}, \"{escaped}\")")), Vec::new())
-        }
-        "ExpectMacro" | "expect" | "RequireMacro" | "require" => {
-            let inner = src
-                .find('(')
-                .and_then(|i| src.rfind(')').map(|j| src[i + 1..j].trim()))
-                .unwrap_or("true");
-            (Some(format!("assert({inner})")), Vec::new())
-        }
-        _ => (
-            None,
-            vec![diagnostic_error(&format!(
-                "unsupported freestanding macro '{macro_name}' in Windows shim"
-            ))],
-        ),
+/// Parses `var <ident>: <Type> = <DefaultExpr>` from a Swift `@Entry` property declaration.
+/// Returns `Ok((ident, type_name, default_expr))` or `Err(reason)` if either type or initializer is missing.
+fn parse_entry_property(decl: &str) -> Result<(String, String, String), String> {
+    let var_pos = decl
+        .find("var ")
+        .ok_or_else(|| "@Entry can only be applied to a 'var' property declaration".to_string())?;
+    let after_var = decl[var_pos + 4..].trim();
+    let ident: String = after_var
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if ident.is_empty() {
+        return Err("@Entry property declaration is missing an identifier".to_string());
+    }
+    let rest = after_var[ident.len()..].trim_start();
+    let after_colon = rest
+        .strip_prefix(':')
+        .ok_or_else(|| format!("@Entry property '{ident}' must declare an explicit Swift type annotation"))?
+        .trim_start();
+    let eq_pos = after_colon
+        .find('=')
+        .ok_or_else(|| format!("@Entry property '{ident}' must provide a default value initializer"))?;
+    let ty = after_colon[..eq_pos].trim();
+    let default_expr = after_colon[eq_pos + 1..].trim();
+    if ty.is_empty() || default_expr.is_empty() {
+        return Err(format!(
+            "@Entry property '{ident}' has empty type or default value expression"
+        ));
+    }
+    Ok((ident, ty.to_string(), default_expr.to_string()))
+}
+
+/// Strips leading Swift visibility/storage modifiers before `var <ident>` so the generated
+/// `@ObservationIgnored private var _<ident>` storage peer is always valid Swift syntax.
+fn strip_leading_var_modifiers(decl: &str) -> &str {
+    if let Some(pos) = decl.find("var ") {
+        &decl[pos..]
+    } else {
+        decl.trim_start()
     }
 }
 
@@ -348,28 +464,46 @@ fn expand_attached(
             Vec::new(),
         ),
         ("ObservationTrackedMacro" | "ObservationTracked", "peer") => {
-            let backing = decl_src.replacen(&format!("var {ident}"), &format!("@ObservationIgnored private var _{ident}"), 1);
+            // Strip leading access/storage modifiers (e.g. `public`, `internal`, `weak`) so we
+            // NEVER emit invalid Swift like `public @ObservationIgnored private var _x`.
+            let var_tail = strip_leading_var_modifiers(decl_src);
+            let backing = var_tail.replacen(
+                &format!("var {ident}"),
+                &format!("@ObservationIgnored private var _{ident}"),
+                1,
+            );
             (Some(backing), Vec::new())
         }
-        ("EntryMacro" | "Entry", "accessor") => (
-            Some(format!(
-                "{{\n    get {{ self[__Key_{ident}.self] }}\n    set {{ self[__Key_{ident}.self] = newValue }}\n}}"
-            )),
-            Vec::new(),
-        ),
-        ("EntryMacro" | "Entry", "peer") => (
-            Some(format!(
-                "private struct __Key_{ident}: SwiftUI.EnvironmentKey {{\n    static var defaultValue: Any {{ fatalError(\"default value for {ident}\") }}\n}}"
-            )),
-            Vec::new(),
-        ),
+        ("EntryMacro" | "Entry", "accessor") => match parse_entry_property(decl_src) {
+            Ok((name, _, _)) => (
+                Some(format!(
+                    "{{\n    get {{ self[__Key_{name}.self] }}\n    set {{ self[__Key_{name}.self] = newValue }}\n}}"
+                )),
+                Vec::new(),
+            ),
+            Err(reason) => (None, vec![diagnostic_error(&reason)]),
+        },
+        ("EntryMacro" | "Entry", "peer") => match parse_entry_property(decl_src) {
+            Ok((name, ty, default_expr)) => (
+                Some(format!(
+                    "private struct __Key_{name}: SwiftUI.EnvironmentKey {{\n    static let defaultValue: {ty} = {default_expr}\n}}"
+                )),
+                Vec::new(),
+            ),
+            Err(reason) => (None, vec![diagnostic_error(&reason)]),
+        },
         ("ModelMacro" | "Model", "extension") => (
             Some(format!("extension {ident}: SwiftData.PersistentModel {{}}")),
             Vec::new(),
         ),
-        ("ObservationIgnoredMacro" | "ObservationIgnored" | "TransientMacro" | "AttributeMacro" | "RelationshipMacro", _) => {
-            (Some(String::new()), Vec::new())
-        }
+        (
+            "ObservationIgnoredMacro"
+            | "ObservationIgnored"
+            | "TransientMacro"
+            | "AttributeMacro"
+            | "RelationshipMacro",
+            _,
+        ) => (Some(String::new()), Vec::new()),
         _ => (
             None,
             vec![diagnostic_error(&format!(
@@ -388,11 +522,12 @@ mod tests {
     fn framed_plugin_protocol_handles_capability_load_and_macro_expansions() {
         let mut server = MacroPluginServer::new();
         let requests = [
-            r#"{"getCapability":{}}"#,
+            r#"{"getCapability":{"capability":{"protocolVersion":6,"hasExpandMacroResult":true}}}"#,
             r#"{"loadPluginLibrary":{"libraryPath":"C:\\dk\\SwiftUIMacros.dll","moduleName":"SwiftUIMacros"}}"#,
             r##"{"expandFreestandingMacro":{"macro":{"moduleName":"FoundationMacros","typeName":"URLMacro"},"syntax":{"kind":"expression","source":"#URL(\"https://ios-linux.org/darwinkit\")"}}}"##,
             r#"{"expandAttachedMacro":{"macro":{"moduleName":"ObservationMacros","typeName":"ObservableMacro"},"macroRole":"extension","attributeSyntax":{"kind":"attribute","source":"@Observable"},"declarationSyntax":{"kind":"declaration","source":"final class CounterModel { var count = 0 }"}}}"#,
-            r#"{"expandAttachedMacro":{"macro":{"moduleName":"SwiftUIMacros","typeName":"EntryMacro"},"macroRole":"accessor","attributeSyntax":{"kind":"attribute","source":"@Entry"},"declarationSyntax":{"kind":"declaration","source":"var accentTheme: String = \"dark\""}}}"#,
+            r#"{"expandAttachedMacro":{"macro":{"moduleName":"SwiftUIMacros","typeName":"EntryMacro"},"macroRole":"peer","attributeSyntax":{"kind":"attribute","source":"@Entry"},"declarationSyntax":{"kind":"declaration","source":"var accentTheme: String = \"dark\""}}}"#,
+            r#"{"expandAttachedMacro":{"macro":{"moduleName":"ObservationMacros","typeName":"ObservationTrackedMacro"},"macroRole":"peer","attributeSyntax":{"kind":"attribute","source":"@ObservationTracked"},"declarationSyntax":{"kind":"declaration","source":"public var count: Int = 0"}}}"#,
         ];
 
         let mut input = Vec::new();
@@ -437,32 +572,98 @@ mod tests {
             Some("extension CounterModel: Observation.Observable {}")
         );
 
+        // EntryMacro peer must emit concrete Swift type & default value (never Any / fatalError).
         let r4 = MacroPluginServer::read_frame(&mut resp_cursor).unwrap().unwrap();
-        let entry_src = r4
+        let entry_peer = r4
             .get("expandMacroResult")
             .and_then(|v| v.get("expandedSource"))
             .and_then(|v| v.as_str())
             .unwrap();
-        assert!(entry_src.contains("__Key_accentTheme.self"));
+        assert!(entry_peer.contains("static let defaultValue: String = \"dark\""));
+        assert!(!entry_peer.contains("fatalError"));
+
+        // ObservationTracked peer must strip leading `public` modifier cleanly.
+        let r5 = MacroPluginServer::read_frame(&mut resp_cursor).unwrap().unwrap();
+        let obs_peer = r5
+            .get("expandMacroResult")
+            .and_then(|v| v.get("expandedSource"))
+            .and_then(|v| v.as_str())
+            .unwrap();
+        assert_eq!(obs_peer, "@ObservationIgnored private var _count: Int = 0");
 
         assert!(MacroPluginServer::read_frame(&mut resp_cursor).unwrap().is_none());
     }
 
     #[test]
-    fn rejects_invalid_url_macro_and_oversized_frames() {
+    fn handles_unique_previews_require_unwrap_entry_errors_and_swift510_compat() {
         let mut server = MacroPluginServer::new();
-        let bad = parse_json(
-            r##"{"expandFreestandingMacro":{"macro":{"typeName":"URLMacro"},"syntax":{"source":"#URL(\"not a url\")"}}}"##,
+
+        // Two #Preview blocks must generate distinct non-colliding enum names.
+        let p_req = parse_json(
+            r##"{"expandFreestandingMacro":{"macro":{"typeName":"PreviewMacro"},"syntax":{"source":"#Preview { Text(\"A\") }"}}}"##,
         )
         .unwrap();
-        let resp = server.handle_message(&bad);
-        let diags = resp
-            .get("expandMacroResult")
-            .and_then(|v| v.get("diagnostics"))
-            .and_then(|v| v.as_array())
-            .unwrap();
-        assert_eq!(diags.len(), 1);
+        let p1 = server.handle_message(&p_req);
+        let p2 = server.handle_message(&p_req);
+        let s1 = p1.get("expandMacroResult").unwrap().get("expandedSource").unwrap().as_str().unwrap();
+        let s2 = p2.get("expandMacroResult").unwrap().get("expandedSource").unwrap().as_str().unwrap();
+        assert_ne!(s1, s2, "consecutive #Preview blocks must never collide");
 
+        // #require(opt) must expand to a throwing unwrap returning the unwrapped value, NOT assert().
+        let req_req = parse_json(
+            r##"{"expandFreestandingMacro":{"macro":{"typeName":"RequireMacro"},"syntax":{"source":"#require(user.name)"}}}"##,
+        )
+        .unwrap();
+        let req_resp = server.handle_message(&req_req);
+        let req_src = req_resp
+            .get("expandMacroResult")
+            .unwrap()
+            .get("expandedSource")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert!(req_src.contains("guard let _dkValue = (user.name)"));
+        assert!(req_src.contains("return _dkValue"));
+        assert!(!req_src.contains("assert("));
+
+        // @Entry missing explicit type annotation must fail honestly with a diagnostic.
+        let bad_entry = parse_json(
+            r#"{"expandAttachedMacro":{"macro":{"typeName":"EntryMacro"},"macroRole":"peer","declarationSyntax":{"source":"var theme = \"dark\""}}}"#,
+        )
+        .unwrap();
+        let bad_entry_resp = server.handle_message(&bad_entry);
+        assert_eq!(
+            bad_entry_resp.get("expandMacroResult").unwrap().get("expandedSource"),
+            Some(&JsonValue::Null)
+        );
+        assert_eq!(
+            bad_entry_resp
+                .get("expandMacroResult")
+                .unwrap()
+                .get("diagnostics")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Swift 5.9/5.10 host capability (`hasExpandMacroResult: false`) selects legacy response keys.
+        let legacy_cap = parse_json(
+            r#"{"getCapability":{"capability":{"protocolVersion":5,"hasExpandMacroResult":false}}}"#,
+        )
+        .unwrap();
+        let _ = server.handle_message(&legacy_cap);
+        let legacy_free = server.handle_message(&req_req);
+        assert!(legacy_free.get("expandFreestandingMacroResult").is_some());
+        let attached_req = parse_json(
+            r#"{"expandAttachedMacro":{"macro":{"typeName":"ModelMacro"},"macroRole":"extension","declarationSyntax":{"source":"class Item {}"}}}"#,
+        )
+        .unwrap();
+        let legacy_att = server.handle_message(&attached_req);
+        assert!(legacy_att.get("expandAttachedMacroResult").is_some());
+
+        // Oversized frame rejection.
         let mut huge = Cursor::new((u64::MAX).to_le_bytes().to_vec());
         assert!(MacroPluginServer::read_frame(&mut huge).is_err());
     }

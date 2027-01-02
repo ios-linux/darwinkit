@@ -12,7 +12,7 @@
       "hash": "__SHA256_WIN_X64__"
     },
     "arm64": {
-      "url": "https://github.com/ios-linux/darwinkit/releases/download/v__VERSION__/darwinkit-__VERSION__-windows-aarch64.zip",
+      "url": "https://github.com/ios-linux/darwinkit/releases/download/v__VERSION__/darwinkit-__VERSION__-windows-arm64.zip",
       "hash": "__SHA256_WIN_ARM64__"
     }
   },
@@ -39,7 +39,7 @@
         }
       },
       "arm64": {
-        "url": "https://github.com/ios-linux/darwinkit/releases/download/v$version/darwinkit-$version-windows-aarch64.zip",
+        "url": "https://github.com/ios-linux/darwinkit/releases/download/v$version/darwinkit-$version-windows-arm64.zip",
         "hash": {
           "url": "https://github.com/ios-linux/darwinkit/releases/download/v$version/SHA256SUMS"
         }

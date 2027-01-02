@@ -240,6 +240,46 @@ pub fn select_bridge_transport(
     }
 }
 
+/// Parses `reg.exe query ...\HostComputeService\VolatileStore\ComputeSystem /s` output and
+/// returns ONLY the VM GUID belonging to WSL2 (`Owner == "WSL"` or WSL runtime property),
+/// never selecting unrelated Docker Desktop or Hyper-V VM GUIDs.
+pub fn parse_hcs_wsl_vm_guid(reg_output: &str) -> Option<Guid> {
+    let mut current_guid: Option<Guid> = None;
+    let mut is_wsl_entry = false;
+    for raw_line in reg_output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("HKEY_") {
+            if is_wsl_entry {
+                if let Some(g) = current_guid {
+                    return Some(g);
+                }
+            }
+            is_wsl_entry = false;
+            current_guid = line.rsplit('\\').next().and_then(|seg| Guid::parse(seg).ok());
+            continue;
+        }
+        if current_guid.is_some() {
+            let low = line.to_ascii_lowercase();
+            // Match `Owner REG_SZ WSL` or WSL runtime image / system metadata under this ComputeSystem key.
+            if (low.starts_with("owner") && low.split_whitespace().last() == Some("wsl"))
+                || low.contains("wsl2")
+                || low.contains(r"\wsl\")
+                || low.contains("microsoft\\wsl")
+            {
+                is_wsl_entry = true;
+            }
+        }
+    }
+    if is_wsl_entry {
+        current_guid
+    } else {
+        None
+    }
+}
+
 // =================================================================================================
 // Windows-only Winsock2 (`AF_HYPERV` + `AF_UNIX`), ACL, and bridge runtime
 // =================================================================================================
@@ -250,6 +290,14 @@ const INVALID_SOCKET: usize = usize::MAX;
 const SOCKET_ERROR: i32 = -1;
 #[cfg(windows)]
 const SD_SEND: i32 = 1;
+#[cfg(windows)]
+const SD_BOTH: i32 = 2;
+#[cfg(windows)]
+const SOL_SOCKET: i32 = 0xFFFF;
+#[cfg(windows)]
+const SO_RCVTIMEO: i32 = 0x1006;
+#[cfg(windows)]
+const WSAETIMEDOUT: i32 = 10060;
 
 #[cfg(windows)]
 #[allow(dead_code)]
@@ -283,6 +331,7 @@ extern "system" {
     fn connect(s: usize, name: *const u8, namelen: i32) -> i32;
     fn recv(s: usize, buf: *mut u8, len: i32, flags: i32) -> i32;
     fn send(s: usize, buf: *const u8, len: i32, flags: i32) -> i32;
+    fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
     fn shutdown(s: usize, how: i32) -> i32;
     fn closesocket(s: usize) -> i32;
     fn WSAGetLastError() -> i32;
@@ -336,6 +385,7 @@ pub fn discover_wsl_vm_id() -> Option<Guid> {
         .args([
             "query",
             r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\HostComputeService\VolatileStore\ComputeSystem",
+            "/s",
         ])
         .stdin(Stdio::null())
         .output()
@@ -344,14 +394,17 @@ pub fn discover_wsl_vm_id() -> Option<Guid> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        if let Some(last) = line.trim().rsplit('\\').next() {
-            if let Ok(g) = Guid::parse(last) {
-                return Some(g);
-            }
+    parse_hcs_wsl_vm_guid(&text)
+}
+
+/// Immediately shuts down a Winsock2 socket (both directions) to unblock any pending `recv()`.
+#[cfg(windows)]
+pub fn shutdown_raw_socket(fd: usize) {
+    if fd != 0 && fd != INVALID_SOCKET {
+        unsafe {
+            let _ = shutdown(fd, SD_BOTH);
         }
     }
-    None
 }
 
 /// Native Win32 `AF_HYPERV` (`HV_PROTOCOL_RAW`) stream socket.
@@ -389,6 +442,18 @@ impl HyperVStream {
         Ok(Self { fd })
     }
 
+    pub fn set_read_timeout_ms(&self, timeout_ms: u32) {
+        unsafe {
+            let _ = setsockopt(
+                self.fd,
+                SOL_SOCKET,
+                SO_RCVTIMEO,
+                (&timeout_ms as *const u32).cast::<u8>(),
+                std::mem::size_of::<u32>() as i32,
+            );
+        }
+    }
+
     pub fn read_chunk(&self, buf: &mut [u8]) -> Result<usize> {
         let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len() as i32, 0) };
         if n == SOCKET_ERROR {
@@ -396,6 +461,20 @@ impl HyperVStream {
             bail!("ws2_32 AF_HYPERV recv failed: WSA error {err}");
         }
         Ok(n as usize)
+    }
+
+    /// Reads a chunk from `AF_HYPERV`, returning `Ok(None)` on `SO_RCVTIMEO` (`WSAETIMEDOUT`)
+    /// so caller loops can check stop flags cleanly without deadlocking.
+    pub fn try_read_chunk(&self, buf: &mut [u8]) -> Result<Option<usize>> {
+        let n = unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len() as i32, 0) };
+        if n == SOCKET_ERROR {
+            let err = unsafe { WSAGetLastError() };
+            if err == WSAETIMEDOUT {
+                return Ok(None);
+            }
+            bail!("ws2_32 AF_HYPERV recv failed: WSA error {err}");
+        }
+        Ok(Some(n as usize))
     }
 
     pub fn write_all_bytes(&self, mut data: &[u8]) -> Result<()> {
@@ -1115,6 +1194,28 @@ mod tests {
             select_bridge_transport(Some("wsl"), Some(Guid::CHILDREN), Some(tcp), "/run/simhid.sock"),
             BridgeTransport::WslStdioBridge
         );
+    }
+
+    #[test]
+    fn hcs_registry_parser_filters_strictly_for_wsl_vm_guid() {
+        let reg_out = r#"
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\HostComputeService\VolatileStore\ComputeSystem\11111111-2222-3333-4444-555555555555
+    Owner    REG_SZ    DockerDesktopVM
+
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\HostComputeService\VolatileStore\ComputeSystem\aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+    Owner    REG_SZ    Hyper-V
+
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\HostComputeService\VolatileStore\ComputeSystem\90db8b89-0d35-4f79-8ce9-49ea0ac8b7cd
+    Owner    REG_SZ    WSL
+"#;
+        assert_eq!(parse_hcs_wsl_vm_guid(reg_out), Some(Guid::CHILDREN));
+
+        // Must return None when only non-WSL VMs exist.
+        let non_wsl = r#"
+HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\HostComputeService\VolatileStore\ComputeSystem\11111111-2222-3333-4444-555555555555
+    Owner    REG_SZ    DockerDesktopVM
+"#;
+        assert_eq!(parse_hcs_wsl_vm_guid(non_wsl), None);
     }
 
     #[cfg(windows)]

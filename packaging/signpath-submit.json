@@ -38,7 +38,7 @@
       ]
     },
     {
-      "archivePattern": "darwinkit-*-windows-aarch64.zip",
+      "archivePattern": "darwinkit-*-windows-arm64.zip",
       "architecture": "arm64",
       "peMembers": [
         "bin/darwinkit.exe",

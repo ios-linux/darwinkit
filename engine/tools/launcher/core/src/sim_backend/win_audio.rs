@@ -7,9 +7,9 @@
 
 use std::collections::HashMap;
 #[cfg(windows)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(windows)]
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const TAP_OP_OPEN: u8 = 1;
 pub const TAP_OP_DATA: u8 = 2;
@@ -623,16 +623,55 @@ mod wasapi_win {
 #[cfg(windows)]
 pub use wasapi_win::WasapiRenderer;
 
+/// Owns the background WASAPI audio playback bridge and guarantees non-deadlocking shutdown
+/// (unblocks both `AF_HYPERV` via `SO_RCVTIMEO` + `shutdown(SD_BOTH)` and `wsl.exe` pipe reads
+/// by dropping the bound `WinJobObject` BEFORE joining the thread).
+#[cfg(windows)]
+pub struct AudioBridgeHandle {
+    stop: Arc<AtomicBool>,
+    active_hv_fd: Arc<AtomicUsize>,
+    active_job: Arc<Mutex<Option<super::win_job::WinJobObject>>>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl AudioBridgeHandle {
+    /// Signals stop, immediately breaks any blocking `AF_HYPERV` socket or `wsl.exe` stdout read,
+    /// and joins the background audio thread cleanly without ever deadlocking.
+    pub fn stop_and_join(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let fd = self.active_hv_fd.swap(0, Ordering::SeqCst);
+        if fd != 0 {
+            super::socket_bridge::shutdown_raw_socket(fd);
+        }
+        // Dropping the kill-on-close WinJobObject immediately terminates the child wsl.exe
+        // process in the Windows kernel so blocking `out.read()` receives EOF right away.
+        if let Ok(mut guard) = self.active_job.lock() {
+            let _ = guard.take();
+        }
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
 /// Spawns a background WASAPI audio playback bridge thread reading from guest `simaudio-tap.sock`
-/// (preferring `AF_HYPERV` port `HV_PORT_SIMAUDIO`, falling back to `wsl.exe` `darwinkit-guest-bridge`
-/// bound to a kill-on-close `WinJobObject`). Exits cleanly when `stop` becomes `true` or no audio
-/// endpoint is present (headless CI).
+/// (preferring `AF_HYPERV` port `HV_PORT_SIMAUDIO` with 100 ms `SO_RCVTIMEO`, falling back to
+/// `wsl.exe` `darwinkit-guest-bridge` bound to a kill-on-close `WinJobObject`). Exits promptly
+/// when [`AudioBridgeHandle::stop_and_join`] is called or no audio endpoint is present.
 #[cfg(windows)]
 pub fn spawn_wasapi_tap_bridge(
     guest_tap_sock: String,
     stop: Arc<AtomicBool>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> AudioBridgeHandle {
+    let active_hv_fd = Arc::new(AtomicUsize::new(0));
+    let active_job: Arc<Mutex<Option<super::win_job::WinJobObject>>> = Arc::new(Mutex::new(None));
+
+    let stop_t = Arc::clone(&stop);
+    let hv_fd_t = Arc::clone(&active_hv_fd);
+    let job_t = Arc::clone(&active_job);
+
+    let join = std::thread::spawn(move || {
         use std::io::Read;
         use std::process::{Command, Stdio};
 
@@ -648,17 +687,20 @@ pub fn spawn_wasapi_tap_bridge(
         let mut decoder = TapStreamDecoder::default();
         let mut buf = [0u8; 16384];
 
-        // Try direct AF_HYPERV first (<5 ms, zero WSL process fork).
+        // Try direct AF_HYPERV first (<5 ms, zero WSL process fork) with 100ms read timeout.
         if super::socket_bridge::probe_af_hyperv_supported() {
             if let Some(vm_id) = super::socket_bridge::discover_wsl_vm_id() {
                 if let Ok(hv) = super::socket_bridge::HyperVStream::connect(
                     vm_id,
                     super::socket_bridge::HV_PORT_SIMAUDIO,
                 ) {
-                    while !stop.load(Ordering::Relaxed) {
-                        match hv.read_chunk(&mut buf) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
+                    hv.set_read_timeout_ms(100);
+                    hv_fd_t.store(hv.raw_fd(), Ordering::SeqCst);
+                    while !stop_t.load(Ordering::Acquire) {
+                        match hv.try_read_chunk(&mut buf) {
+                            Ok(None) => continue, // 100 ms SO_RCVTIMEO wakeup: re-check stop flag
+                            Ok(Some(0)) | Err(_) => break,
+                            Ok(Some(n)) => {
                                 for msg in decoder.push(&buf[..n]) {
                                     if let Some(samples) = mixer.handle_message(msg) {
                                         let _ = renderer.write_samples(&samples);
@@ -667,6 +709,7 @@ pub fn spawn_wasapi_tap_bridge(
                             }
                         }
                     }
+                    hv_fd_t.store(0, Ordering::SeqCst);
                     return;
                 }
             }
@@ -694,13 +737,23 @@ pub fn spawn_wasapi_tap_bridge(
         else {
             return;
         };
-        let _job = super::win_job::WinJobObject::bind_child(&child);
+        if let Ok(mut guard) = job_t.lock() {
+            *guard = super::win_job::WinJobObject::bind_child(&child);
+        }
+        if stop_t.load(Ordering::Acquire) {
+            if let Ok(mut guard) = job_t.lock() {
+                let _ = guard.take();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return;
+        }
         let Some(mut out) = child.stdout.take() else {
             let _ = child.kill();
             let _ = child.wait();
             return;
         };
-        while !stop.load(Ordering::Relaxed) {
+        while !stop_t.load(Ordering::Acquire) {
             match out.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
@@ -712,9 +765,19 @@ pub fn spawn_wasapi_tap_bridge(
                 }
             }
         }
+        if let Ok(mut guard) = job_t.lock() {
+            let _ = guard.take();
+        }
         let _ = child.kill();
         let _ = child.wait();
-    })
+    });
+
+    AudioBridgeHandle {
+        stop,
+        active_hv_fd,
+        active_job,
+        join: Some(join),
+    }
 }
 
 #[cfg(test)]

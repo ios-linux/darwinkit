@@ -376,6 +376,14 @@ fn try_duplicate_extents_cow(src: &Path, dst: &Path, cluster_bytes: u64) -> std:
         ) -> i32;
     }
 
+    if dst.exists() {
+        if let (Ok(cs), Ok(cd)) = (std::fs::canonicalize(src), std::fs::canonicalize(dst)) {
+            if cs == cd {
+                return Ok(());
+            }
+        }
+    }
+
     let mut src_file = File::open(src)?;
     let src_len = src_file.metadata()?.len();
     let mut dst_file = std::fs::OpenOptions::new()
@@ -471,6 +479,18 @@ fn try_duplicate_extents_cow(src: &Path, dst: &Path, cluster_bytes: u64) -> std:
 /// Clones `src` -> `dst` using zero-copy ReFS block cloning (`FSCTL_DUPLICATE_EXTENTS_TO_FILE`)
 /// on Windows Dev Drives, falling back transparently to `CopyFileExW` on NTFS or cross-volume copies.
 pub fn clone_file_cow(src: &Path, dst: &Path) -> std::io::Result<CloneMethod> {
+    if dst.exists() {
+        if let (Ok(cs), Ok(cd)) = (std::fs::canonicalize(src), std::fs::canonicalize(dst)) {
+            if cs == cd {
+                let src_fs = detect_volume_fs(src);
+                return Ok(if src_fs.supports_block_refcounting {
+                    CloneMethod::RefsCow
+                } else {
+                    CloneMethod::CopyFileExFallback
+                });
+            }
+        }
+    }
     let src_fs = detect_volume_fs(src);
     let dst_parent = dst.parent().unwrap_or_else(|| Path::new("."));
     if !dst_parent.as_os_str().is_empty() && !dst_parent.exists() {
@@ -523,7 +543,7 @@ pub fn enable_dir_case_sensitivity(dir: &Path) -> std::io::Result<bool> {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn LoadLibraryA(name: *const u8) -> *mut std::ffi::c_void;
+        fn GetModuleHandleA(name: *const u8) -> *mut std::ffi::c_void;
         fn GetProcAddress(
             module: *mut std::ffi::c_void,
             proc_name: *const u8,
@@ -549,7 +569,7 @@ pub fn enable_dir_case_sensitivity(dir: &Path) -> std::io::Result<bool> {
     ) -> i32;
 
     std::fs::create_dir_all(dir)?;
-    let ntdll = unsafe { LoadLibraryA(b"ntdll.dll\0".as_ptr()) };
+    let ntdll = unsafe { GetModuleHandleA(b"ntdll.dll\0".as_ptr()) };
     if ntdll.is_null() {
         return Ok(false);
     }
@@ -620,7 +640,7 @@ pub fn query_dir_case_sensitivity(dir: &Path) -> std::io::Result<bool> {
 
     #[link(name = "kernel32")]
     extern "system" {
-        fn LoadLibraryA(name: *const u8) -> *mut std::ffi::c_void;
+        fn GetModuleHandleA(name: *const u8) -> *mut std::ffi::c_void;
         fn GetProcAddress(
             module: *mut std::ffi::c_void,
             proc_name: *const u8,
@@ -645,7 +665,7 @@ pub fn query_dir_case_sensitivity(dir: &Path) -> std::io::Result<bool> {
         file_information_class: u32,
     ) -> i32;
 
-    let ntdll = unsafe { LoadLibraryA(b"ntdll.dll\0".as_ptr()) };
+    let ntdll = unsafe { GetModuleHandleA(b"ntdll.dll\0".as_ptr()) };
     if ntdll.is_null() {
         return Ok(false);
     }
@@ -1151,6 +1171,10 @@ mod tests {
                 assert_eq!(method, CloneMethod::CopyFileExFallback);
             }
             assert_eq!(std::fs::read(&dst).unwrap(), payload);
+
+            // Self-copy must be a safe no-op and never truncate the source file.
+            clone_file_cow(&src, &src).expect("self-copy clone_file_cow must not truncate");
+            assert_eq!(std::fs::read(&src).unwrap(), payload);
 
             // Mutating the clone must never mutate the source (true CoW / independent copy).
             if len > 0 {

@@ -562,7 +562,7 @@ fn dotnet(args: &[String], l: &dyn Look) -> Do {
 struct SimDevice {
     name: String,
     udid: String,
-    state: &'static str,
+    state: String,
     is_available: bool,
     device_type_identifier: String,
 }
@@ -601,15 +601,15 @@ fn simctl(args: &[String]) -> Result<i32> {
         return Ok(1);
     }
     let what = args.get(1).copied().unwrap_or("");
-    // (name, folder, model, os, version): `x86sim device list`'s rows with a one-word name
+    // (name, folder, model, os, version, state): `x86sim device list`'s rows with a one-word name
     #[cfg(unix)]
-    let ps: Vec<[String; 5]> = crate::devices::list()
+    let ps: Vec<[String; 6]> = crate::devices::list()
         .into_iter()
         .filter(|[_, _, screen, _, ver, name]| !name.is_empty() && !name.contains(char::is_whitespace) && ver != "?" && screen.split_once('x').is_some_and(|(w, h)| !w.is_empty() && !h.is_empty()))
-        .map(|[d, model, _, plat, ver, name]| [name, d, model, plat, ver])
+        .map(|[d, model, _, plat, ver, name]| [name, d, model, plat, ver, "Booted".to_string()])
         .collect();
     #[cfg(not(unix))]
-    let ps: Vec<[String; 5]> = {
+    let ps: Vec<[String; 6]> = {
         #[cfg(windows)]
         {
             let distro = crate::sim_backend::wsl2::distro_name();
@@ -647,6 +647,7 @@ fn simctl(args: &[String]) -> Result<i32> {
                                         let udid = item["udid"].as_str().unwrap_or("");
                                         let model =
                                             item["deviceTypeIdentifier"].as_str().unwrap_or("");
+                                        let state = item["state"].as_str().unwrap_or("Shutdown");
                                         if !name.is_empty() && !udid.is_empty() {
                                             rows.push([
                                                 name.to_string(),
@@ -654,6 +655,7 @@ fn simctl(args: &[String]) -> Result<i32> {
                                                 model.to_string(),
                                                 plat.to_string(),
                                                 ver.clone(),
+                                                state.to_string(),
                                             ]);
                                         }
                                     }
@@ -689,7 +691,7 @@ fn simctl(args: &[String]) -> Result<i32> {
                         let devs = ps
                             .iter()
                             .filter(|p| (&p[3], &p[4]) == (o, v))
-                            .map(|p| SimDevice { name: p[0].clone(), udid: p[1].clone(), state: "Booted", is_available: true, device_type_identifier: p[2].clone() })
+                            .map(|p| SimDevice { name: p[0].clone(), udid: p[1].clone(), state: p[5].clone(), is_available: true, device_type_identifier: p[2].clone() })
                             .collect();
                         (runtime_id(o, v), devs)
                     })
@@ -707,7 +709,7 @@ fn simctl(args: &[String]) -> Result<i32> {
         for (o, v) in &runtimes {
             println!("-- {o} {v} --");
             for p in ps.iter().filter(|p| (&p[3], &p[4]) == (o, v)) {
-                println!("    {} ({}) (Booted)", p[0], p[1]);
+                println!("    {} ({}) ({})", p[0], p[1], p[5]);
             }
         }
     }

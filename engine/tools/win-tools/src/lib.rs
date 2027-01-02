@@ -6,4 +6,5 @@
 
 pub mod json;
 pub mod macros_protocol;
+pub mod msgpack;
 pub mod swb_protocol;

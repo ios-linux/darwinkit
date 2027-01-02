@@ -11,11 +11,14 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KERNEL_VER="${KERNEL_VER:-6.12.28}"
+# Official SHA-256 from https://cdn.kernel.org/pub/linux/kernel/v6.x/sha256sums.asc for linux-6.12.28.tar.xz
+# (matches engine/build/release/build-kernel.sh).
 KERNEL_SHA256="${KERNEL_SHA256:-e8a099182562aecff781de72ce769461e706d97af42d740dff20eb450dd5771e}"
 KERNEL_URL="https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
 
 ARCH="x86_64"
 OUT_DIR=""
+JOBS="${JOBS:-}"
 DRY_RUN=0
 
 while [[ $# -gt 0 ]]; do
@@ -24,12 +27,25 @@ while [[ $# -gt 0 ]]; do
       ARCH="${2:?--arch requires x86_64 or arm64}"
       shift 2
       ;;
+    --out-dir)
+      OUT_DIR="${2:?--out-dir requires a directory}"
+      shift 2
+      ;;
+    --kernel-version)
+      KERNEL_VER="${2:?--kernel-version requires a version}"
+      KERNEL_URL="https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${KERNEL_VER}.tar.xz"
+      shift 2
+      ;;
+    --jobs)
+      JOBS="${2:?--jobs requires an integer}"
+      shift 2
+      ;;
     --dry-run)
       DRY_RUN=1
       shift
       ;;
     -h|--help)
-      echo "Usage: build-kernel.sh [--arch x86_64|arm64] [--dry-run] <out_dir>"
+      echo "Usage: build-kernel.sh [--arch x86_64|arm64] [--out-dir DIR] [--kernel-version VER] [--jobs N] [--dry-run] [out_dir]"
       echo "Exports BOTH uncompressed ELF vmlinux (WSL2) and bzImage/Image (OpenVMM WHPX)."
       exit 0
       ;;
@@ -106,7 +122,7 @@ cd "$src"
 if [[ "$APPLY_ARM64_PATCH" -eq 1 ]]; then
   patch_file="$SCRIPT_DIR/patches/0001-arm64-prctl-set-tpidrro-el0.patch"
   echo "Applying $patch_file ..."
-  patch -p1 --forward --fuzz=3 < "$patch_file"
+  patch -p1 --forward --fuzz=0 < "$patch_file"
 fi
 
 MAKE_ARGS=(ARCH="$KARCH")
@@ -130,7 +146,7 @@ if [[ "$ARCH" == "arm64" ]]; then
 fi
 
 # Build BOTH uncompressed ELF vmlinux (WSL2) and bootable bzImage/Image (OpenVMM WHPX)
-make "${MAKE_ARGS[@]}" -j"$(nproc)" vmlinux "$BOOT_TARGET"
+make "${MAKE_ARGS[@]}" -j"${JOBS:-$(nproc)}" vmlinux "$BOOT_TARGET"
 
 cp vmlinux "$OUT_DIR/$VMLINUX_OUT"
 cp "$BOOT_SRC" "$OUT_DIR/$BOOT_OUT"

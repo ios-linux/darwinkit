@@ -132,6 +132,17 @@ pub fn parse_probe_json(raw: &str) -> anyhow::Result<KernelCapabilities> {
     })
 }
 
+/// Computes page-aligned `(start, end)` virtual address bounds for `PAGEMAP_SCAN` probing,
+/// safe on 4K x86_64, 16K ARM64 (`CONFIG_ARM64_16K_PAGES=y`), and 64K Linux kernels.
+pub fn pagemap_scan_probe_range(page_size_bytes: u32) -> (u64, u64) {
+    let ps = if page_size_bytes >= 4096 && page_size_bytes.is_power_of_two() {
+        page_size_bytes as u64
+    } else {
+        65536
+    };
+    (ps, ps.saturating_mul(2))
+}
+
 /// Native Linux kernel capability probe directly invoking `PROCMAP_QUERY` and `PAGEMAP_SCAN`.
 #[cfg(target_os = "linux")]
 pub fn probe_local_kernel() -> KernelCapabilities {
@@ -149,11 +160,12 @@ pub fn probe_local_kernel() -> KernelCapabilities {
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
 
-    let page_size_bytes = unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(4096) as u32;
+    let raw_ps = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let page_size_bytes = if raw_ps >= 4096 { raw_ps as u32 } else { 4096 };
     let arm64_16k_pages = cfg!(target_arch = "aarch64") && page_size_bytes == 16384;
 
     let procmap_query = probe_procmap_query_ioctl();
-    let pagemap_scan = probe_pagemap_scan_ioctl();
+    let pagemap_scan = probe_pagemap_scan_ioctl(if raw_ps >= 4096 { page_size_bytes } else { 65536 });
 
     let note = if procmap_query && pagemap_scan {
         "Full 6.11+/6.12+ kernel fast-path ioctls (PROCMAP_QUERY + PAGEMAP_SCAN) available."
@@ -200,18 +212,19 @@ fn probe_procmap_query_ioctl() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn probe_pagemap_scan_ioctl() -> bool {
+fn probe_pagemap_scan_ioctl(page_size_bytes: u32) -> bool {
     use std::os::fd::AsRawFd;
     let Ok(f) = std::fs::File::open("/proc/self/pagemap") else {
         return false;
     };
+    let (start_addr, end_addr) = pagemap_scan_probe_range(page_size_bytes);
     let mut vec_out = [0u64; 6];
     let mut buf = [0u8; 96];
     let fields: [u64; 12] = [
         96,
         0,
-        0x1000,
-        0x2000,
+        start_addr,
+        end_addr,
         0,
         vec_out.as_mut_ptr() as u64,
         2,
@@ -250,6 +263,11 @@ mod tests {
         assert!(is_at_least_6_12("7.0.0"));
         assert!(!is_at_least_6_12("6.11.9"));
         assert!(!is_at_least_6_12("6.6.87.2-microsoft-standard-WSL2"));
+
+        // Verify page-aligned PAGEMAP_SCAN ranges for 4K x86_64, 16K ARM64, and fallback 64K.
+        assert_eq!(pagemap_scan_probe_range(4096), (0x1000, 0x2000));
+        assert_eq!(pagemap_scan_probe_range(16384), (0x4000, 0x8000));
+        assert_eq!(pagemap_scan_probe_range(0), (0x10000, 0x20000));
     }
 
     #[test]

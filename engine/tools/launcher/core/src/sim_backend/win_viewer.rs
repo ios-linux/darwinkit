@@ -383,30 +383,41 @@ pub fn classify_drop_path(path: &Path) -> DropAction {
     }
 }
 
-/// Multi-touch / pen gesture tracker translating concurrent `WM_POINTER*` contacts into
-/// single-finger `touch` and two-finger `pinch` HID commands.
+/// Multi-touch / pen gesture tracker translating concurrent `WM_POINTER*` contacts strictly into
+/// HID commands accepted by `rawview.rs::apply_hid_command` (`touch down/move/up` and `wheel notch`),
+/// guaranteeing finger 1 is cleanly released (`touch up`) before entering two-finger gestures so
+/// primary touch state can never stick down.
 #[derive(Default)]
 pub struct MultiTouchTracker {
     contacts: HashMap<u32, (f32, f32)>,
     primary_id: Option<u32>,
     last_pinch_dist: Option<f32>,
+    last_centroid: Option<(f32, f32)>,
 }
 
 impl MultiTouchTracker {
     pub fn on_down(&mut self, id: u32, nx: f32, ny: f32) -> Vec<String> {
+        let mut cmds = Vec::new();
         self.contacts.insert(id, (nx, ny));
         if self.contacts.len() == 1 {
             self.primary_id = Some(id);
             self.last_pinch_dist = None;
-            vec![format!("touch down {nx:.5} {ny:.5}")]
+            self.last_centroid = None;
+            cmds.push(format!("touch down {nx:.5} {ny:.5}"));
         } else if self.contacts.len() == 2 {
+            // Release any active single-finger touch so finger 1 never stays stuck down on iOS.
+            if let Some(pid) = self.primary_id.take() {
+                let (px, py) = self.contacts.get(&pid).copied().unwrap_or((nx, ny));
+                cmds.push(format!("touch up {px:.5} {py:.5}"));
+            }
             let pts: Vec<(f32, f32)> = self.contacts.values().copied().collect();
             let dist = ((pts[0].0 - pts[1].0).hypot(pts[0].1 - pts[1].1)).max(0.01);
+            let cx = (pts[0].0 + pts[1].0) * 0.5;
+            let cy = (pts[0].1 + pts[1].1) * 0.5;
             self.last_pinch_dist = Some(dist);
-            Vec::new()
-        } else {
-            Vec::new()
+            self.last_centroid = Some((cx, cy));
         }
+        cmds
     }
 
     pub fn on_update(&mut self, id: u32, nx: f32, ny: f32) -> Vec<String> {
@@ -422,27 +433,52 @@ impl MultiTouchTracker {
             let cx = (pts[0].0 + pts[1].0) * 0.5;
             let cy = (pts[0].1 + pts[1].1) * 0.5;
             let dist = ((pts[0].0 - pts[1].0).hypot(pts[0].1 - pts[1].1)).max(0.01);
+            let mut cmds = Vec::new();
+            if let Some((pcx, pcy)) = self.last_centroid {
+                let dx = (cx - pcx) * 18.0;
+                let dy = (cy - pcy) * 18.0;
+                if dx.abs() >= 0.08 || dy.abs() >= 0.08 {
+                    self.last_centroid = Some((cx, cy));
+                    cmds.push(format!("wheel notch {dx:.3} {dy:.3} {cx:.5} {cy:.5}"));
+                }
+            } else {
+                self.last_centroid = Some((cx, cy));
+            }
             if let Some(prev) = self.last_pinch_dist {
-                let scale = (dist / prev).clamp(0.5, 2.0);
-                if (scale - 1.0).abs() >= 0.01 {
+                let ratio = dist / prev;
+                if (ratio - 1.0).abs() >= 0.03 {
                     self.last_pinch_dist = Some(dist);
-                    return vec![format!("pinch {scale:.4} {cx:.5} {cy:.5}")];
+                    if cmds.is_empty() {
+                        let zoom_notches = ((ratio - 1.0) * 6.0).clamp(-3.0, 3.0);
+                        cmds.push(format!(
+                            "wheel notch 0.000 {zoom_notches:.3} {cx:.5} {cy:.5}"
+                        ));
+                    }
                 }
             } else {
                 self.last_pinch_dist = Some(dist);
             }
+            return cmds;
         }
         Vec::new()
     }
 
     pub fn on_up(&mut self, id: u32, nx: f32, ny: f32) -> Vec<String> {
+        let was_multi = self.contacts.len() >= 2;
         self.contacts.remove(&id);
         self.last_pinch_dist = None;
-        if self.contacts.is_empty() && self.primary_id.take().is_some() {
-            vec![format!("touch up {nx:.5} {ny:.5}")]
-        } else {
-            Vec::new()
+        self.last_centroid = None;
+        if self.contacts.is_empty() {
+            if self.primary_id.take().is_some() {
+                return vec![format!("touch up {nx:.5} {ny:.5}")];
+            }
+            if was_multi {
+                return vec!["wheel_end".to_string()];
+            }
+        } else if was_multi {
+            return vec!["wheel_end".to_string()];
         }
+        Vec::new()
     }
 }
 
@@ -516,6 +552,8 @@ struct RawStreamOffer {
     addrs: Vec<String>,
     token: String,
     device: String,
+    #[serde(default)]
+    device_id: Option<String>,
     model: String,
     width: u32,
     height: u32,
@@ -523,6 +561,18 @@ struct RawStreamOffer {
     audio_tap_sock: Option<String>,
     #[serde(default)]
     shared_nt_handle: Option<u64>,
+}
+
+/// Resolves the guest `simaudio-tap.sock` path matching `instance.rs:212` (`state_dir = var/run-a64{sfx}`)
+/// and `share/audio.rs:70` (`state_dir.join("simaudio-tap.sock")`).
+pub fn resolve_audio_tap_sock(offer_sock: Option<&str>, device_id: Option<&str>) -> String {
+    if let Some(explicit) = offer_sock.map(str::trim).filter(|s| !s.is_empty()) {
+        return explicit.to_string();
+    }
+    let sfx = device_id
+        .and_then(|id| id.strip_prefix("device-a64"))
+        .unwrap_or("");
+    format!("/var/lib/darwinkit/data/var/run-a64{sfx}/simaudio-tap.sock")
 }
 
 struct FrameSlot {
@@ -1037,6 +1087,8 @@ unsafe extern "system" fn wnd_proc(
                     }
 
                     // Tier 3: GDI `CreateDIBSection` + AVX2 partial-rect blitter safety fallback.
+                    // Recompute `gdi_need_full` AFTER DXGI fallback may have reset `rendered_seq = 0`
+                    // so a fresh DIBSection always receives a complete full-frame render.
                     if !presented_via_dxgi {
                         let target_dc = {
                             let off = data.ensure_backbuffer(hdc, cw, ch);
@@ -1047,7 +1099,11 @@ unsafe extern "system" fn wnd_proc(
                                 || data.rendered_w != cw
                                 || data.rendered_h != ch
                             {
-                                let dirty_opt = if need_full_render {
+                                let gdi_need_full = data.rendered_seq == 0
+                                    || data.rendered_w != cw
+                                    || data.rendered_h != ch
+                                    || data.paint_dirty.is_none();
+                                let dirty_opt = if gdi_need_full {
                                     None
                                 } else {
                                     data.paint_dirty.as_deref()
@@ -1295,6 +1351,12 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
             let vk = wparam as u32;
+            let alt_down = (GetKeyState(0x12) < 0) || ((lparam & (1isize << 29)) != 0);
+            // Forward Alt+F4 directly to DefWindowProcW before hotkey dispatch so Alt+F4 closes
+            // the window cleanly without sending "rotate right" to the simulator.
+            if vk == 0x73 && alt_down {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
             let is_repeat = (lparam & (1isize << 30)) != 0;
             let ctrl_down = GetKeyState(0x11) < 0;
             let shift_down = GetKeyState(0x10) < 0;
@@ -1331,9 +1393,6 @@ unsafe extern "system" fn wnd_proc(
                         }
                     }
                 }
-            }
-            if msg == WM_SYSKEYDOWN && vk == 0x73 && GetKeyState(0x12) < 0 {
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
             }
             0
         }
@@ -1580,40 +1639,64 @@ pub fn run_view(args: &[String]) -> Result<i32> {
 
     let wsl = wsl2::find_wsl_exe()?;
     let distro = wsl2::distro_name();
-    let mut cmd = Command::new(&wsl);
-    cmd.args([
-        "-d",
-        &distro,
-        "-u",
-        "darwinkit",
-        "--",
-        "/usr/local/bin/x86sim",
-        "raw-stream",
-    ]);
-    if let Some(dev) = &device {
-        cmd.arg(dev);
-    }
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
 
-    let mut child: Child = cmd.spawn().context("spawning guest x86sim raw-stream")?;
-    let _child_job = WinJobObject::bind_child(&child);
-    let _child_stdin = child.stdin.take();
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| anyhow::anyhow!("missing stdout pipe from x86sim raw-stream"))?;
+    // Request FRM2 dirty-rect streaming first (`--frm2` + `X86SIM_RAW_STREAM_FRM2=1`);
+    // fall back cleanly once to legacy FRM1 if running against an older simrootfs binary.
+    let spawn_raw_stream = |request_frm2: bool| -> Result<(Child, Option<WinJobObject>, Option<std::process::ChildStdin>, String)> {
+        let mut cmd = Command::new(&wsl);
+        cmd.args([
+            "-d",
+            &distro,
+            "-u",
+            "darwinkit",
+            "--",
+            "/usr/bin/env",
+            if request_frm2 {
+                "X86SIM_RAW_STREAM_FRM2=1"
+            } else {
+                "X86SIM_RAW_STREAM_FRM2=0"
+            },
+            "/usr/local/bin/x86sim",
+            "raw-stream",
+        ]);
+        if request_frm2 {
+            cmd.arg("--frm2");
+        }
+        if let Some(dev) = &device {
+            cmd.arg(dev);
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
 
-    let mut offer_line = String::new();
-    let mut out_reader = BufReader::new(stdout);
-    let n = out_reader
-        .read_line(&mut offer_line)
-        .context("reading raw-stream handshake offer")?;
-    if n == 0 {
-        let st = child.wait().ok();
-        bail!("guest x86sim raw-stream exited before offering a stream ({st:?})");
-    }
+        let mut child = cmd.spawn().context("spawning guest x86sim raw-stream")?;
+        let job = WinJobObject::bind_child(&child);
+        let child_stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("missing stdout pipe from x86sim raw-stream"))?;
+        let mut offer_line = String::new();
+        let mut out_reader = BufReader::new(stdout);
+        let n = out_reader
+            .read_line(&mut offer_line)
+            .context("reading raw-stream handshake offer")?;
+        if n == 0 {
+            let st = child.wait().ok();
+            bail!("guest x86sim raw-stream exited before offering a stream ({st:?})");
+        }
+        Ok((child, job, child_stdin, offer_line))
+    };
+
+    let prefer_frm2 = std::env::var("X86SIM_RAW_STREAM_FRM2").as_deref() != Ok("0");
+    let (mut child, _child_job, _child_stdin, offer_line) = if prefer_frm2 {
+        match spawn_raw_stream(true) {
+            Ok(ok) => ok,
+            Err(_) => spawn_raw_stream(false)?,
+        }
+    } else {
+        spawn_raw_stream(false)?
+    };
     let offer: RawStreamOffer = serde_json::from_str(offer_line.trim())
         .with_context(|| format!("invalid raw-stream offer: {}", offer_line.trim()))?;
     if offer.proto != "frm1" && offer.proto != "frm2" {
@@ -1684,13 +1767,11 @@ pub fn run_view(args: &[String]) -> Result<i32> {
 
     // Optional WASAPI audio playback bridge (disabled automatically on headless CI or --no-audio).
     let audio_stop = Arc::new(AtomicBool::new(false));
-    let audio_thread = if enable_audio && bench_secs.is_none() {
-        let tap_sock = offer.audio_tap_sock.clone().unwrap_or_else(|| {
-            format!(
-                "/var/lib/darwinkit/data/var/device-a64-{}/data/simaudio-tap.sock",
-                offer.device
-            )
-        });
+    let audio_handle = if enable_audio && bench_secs.is_none() {
+        let tap_sock = resolve_audio_tap_sock(
+            offer.audio_tap_sock.as_deref(),
+            offer.device_id.as_deref(),
+        );
         Some(win_audio::spawn_wasapi_tap_bridge(
             tap_sock,
             Arc::clone(&audio_stop),
@@ -1827,8 +1908,8 @@ pub fn run_view(args: &[String]) -> Result<i32> {
     let _ = child.wait();
     let _ = tx_thread.join();
     let _ = rx_thread.join();
-    if let Some(at) = audio_thread {
-        let _ = at.join();
+    if let Some(ah) = audio_handle {
+        ah.stop_and_join();
     }
 
     win_res?;
@@ -2160,13 +2241,28 @@ mod tests {
         let mut mt = MultiTouchTracker::default();
         assert_eq!(mt.on_down(1, 0.3, 0.5), vec!["touch down 0.30000 0.50000"]);
         assert_eq!(mt.on_update(1, 0.4, 0.5), vec!["touch move 0.40000 0.50000"]);
-        // Second finger starts a two-finger pinch gesture.
-        assert!(mt.on_down(2, 0.6, 0.5).is_empty());
-        let pinch = mt.on_update(2, 0.8, 0.5);
-        assert_eq!(pinch.len(), 1);
-        assert!(pinch[0].starts_with("pinch "));
-        assert!(mt.on_up(2, 0.8, 0.5).is_empty());
-        assert_eq!(mt.on_up(1, 0.4, 0.5), vec!["touch up 0.40000 0.50000"]);
+        // Second finger cleanly releases finger 1 so iOS touch never sticks down.
+        assert_eq!(mt.on_down(2, 0.6, 0.5), vec!["touch up 0.40000 0.50000"]);
+        // Two-finger spread/pan emits valid `wheel notch` HID commands (never unsupported `pinch`).
+        let gest = mt.on_update(2, 0.9, 0.5);
+        assert_eq!(gest.len(), 1);
+        assert!(gest[0].starts_with("wheel notch "));
+        assert_eq!(mt.on_up(2, 0.9, 0.5), vec!["wheel_end"]);
+        assert!(mt.on_up(1, 0.4, 0.5).is_empty());
+
+        // Verify exact simaudio-tap.sock path resolution matching instance.rs & share/audio.rs.
+        assert_eq!(
+            resolve_audio_tap_sock(None, Some("device-a64")),
+            "/var/lib/darwinkit/data/var/run-a64/simaudio-tap.sock"
+        );
+        assert_eq!(
+            resolve_audio_tap_sock(None, Some("device-a64-qa")),
+            "/var/lib/darwinkit/data/var/run-a64-qa/simaudio-tap.sock"
+        );
+        assert_eq!(
+            resolve_audio_tap_sock(Some("/custom/simaudio-tap.sock"), Some("device-a64-qa")),
+            "/custom/simaudio-tap.sock"
+        );
     }
 
     #[test]
