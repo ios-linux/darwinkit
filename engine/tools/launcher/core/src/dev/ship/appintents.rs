@@ -136,8 +136,16 @@ fn availability(e: &Value) -> Result<Value> {
         let known = a.as_object().is_some_and(|o| o.keys().all(|k| ["platform", "introducedVersion", "isUnavailable", "isDeprecated"].contains(&k.as_str())));
         let flag = |k: &str| a.get(k).is_some_and(|v| v.as_bool().unwrap_or(!v.is_null()));
         ensure!(known && !flag("isUnavailable") && !flag("isDeprecated"), "{}: unsupported availability attribute {a}", st(e, "typeName"));
-        ensure!(st(a, "platform") == "iOS", "{}: unsupported availability platform {}", st(e, "typeName"), st(a, "platform"));
-        out["LNPlatformNameIOS"] = json!({"introducedVersion": a["introducedVersion"]});
+        let key = match st(a, "platform") {
+            "iOS" => "LNPlatformNameIOS",
+            "macOS" => "LNPlatformNameMacOS",
+            "watchOS" => "LNPlatformNameWatchOS",
+            "tvOS" => "LNPlatformNameTVOS",
+            "visionOS" => "LNPlatformNameVisionOS",
+            "macCatalyst" => "LNPlatformNameMacCatalyst",
+            other => bail!("{}: unsupported availability platform {other}", st(e, "typeName")),
+        };
+        out[key] = json!({"introducedVersion": a["introducedVersion"]});
     }
     Ok(out)
 }
@@ -219,7 +227,8 @@ impl ValueType {
         ];
         let intents = [("AppIntents.IntentPerson", 3), ("AppIntents.IntentFile", 12), ("AppIntents.IntentCurrencyAmount", 14)];
         let (kind, element, json) = if base == "Swift.Array" {
-            let el = ValueType::new(m, &args[0], what)?;
+            let elem_t = args.first().with_context(|| format!("{what}: Swift.Array missing element type in {t}"))?;
+            let el = ValueType::new(m, elem_t, what)?;
             ensure!(el.kind != Kind::Array, "{what}: nested arrays are not supported");
             let j = array_of(el.json.clone());
             (Kind::Array, Some(Box::new(el)), j)
@@ -268,10 +277,11 @@ impl ValueType {
 fn unwrap_optional(t: &str) -> (String, bool) {
     let (base, args) = split_generic(t);
     if base == "Swift.Optional" {
-        (args[0].clone(), true)
-    } else {
-        (t.into(), false)
+        if let Some(inner) = args.first() {
+            return (inner.clone(), true);
+        }
     }
+    (t.into(), false)
 }
 
 /// UTType members -> identifiers, from the SDK's UTCoreTypes.h ("UTI: public.jpeg")
@@ -321,7 +331,8 @@ fn parameter(m: &Module, owner: &Value, p: &Value, uts: &[(String, String)]) -> 
     let what = format!("{}.{name}", st(owner, "typeName"));
     let (wrapper, wargs) = split_generic(st(p, "type"));
     ensure!(wrapper == "AppIntents.IntentParameter", "{what}: unsupported property wrapper {wrapper}");
-    let (vtype, optional) = unwrap_optional(&wargs[0]);
+    let inner = wargs.first().with_context(|| format!("{what}: IntentParameter missing value type"))?;
+    let (vtype, optional) = unwrap_optional(inner);
     let vt = ValueType::new(m, &vtype, &what)?;
     ensure!(st(p, "valueKind") == "InitCall", "{what}: @Parameter arguments must be compile-time constants");
     let a = args_of(&p["value"]);
@@ -985,8 +996,9 @@ fn expand(t: &str, vars: &[(String, Vec<String>)]) -> Result<Vec<String>> {
     let mut parts: Vec<Vec<String>> = vec![];
     let mut i = 0;
     while i < b.len() {
-        if t[i..].starts_with("${") {
-            let j = i + t[i..].find('}').context("unclosed ${")?;
+        if b[i..].starts_with(b"${") {
+            let rel_end = b[i..].iter().position(|&c| c == b'}').context("unclosed ${")?;
+            let j = i + rel_end;
             let name = &t[i + 2..j];
             let syn = &vars.iter().find(|v| v.0 == name).with_context(|| format!("undefined SSU variable {name}"))?.1;
             parts.push(syn.iter().map(|s| expand(s, vars)).collect::<Result<Vec<_>>>()?.concat());
@@ -995,8 +1007,9 @@ fn expand(t: &str, vars: &[(String, Vec<String>)]) -> Result<Vec<String>> {
             let (mut depth, mut j) = (1, i + 1);
             while depth > 0 {
                 ensure!(j < b.len(), "unbalanced braces in {t:?}");
-                if t[j..].starts_with("${") {
-                    j += t[j..].find('}').context("unclosed ${")? + 1;
+                if b[j..].starts_with(b"${") {
+                    let rel_end = b[j..].iter().position(|&c| c == b'}').context("unclosed ${")?;
+                    j += rel_end + 1;
                     continue;
                 }
                 depth += match b[j] {
@@ -1012,7 +1025,7 @@ fn expand(t: &str, vars: &[(String, Vec<String>)]) -> Result<Vec<String>> {
             i = j;
         } else {
             let mut j = i;
-            while j < b.len() && b[j] != b'{' && !t[j..].starts_with("${") {
+            while j < b.len() && b[j] != b'{' && !b[j..].starts_with(b"${") {
                 j += 1;
             }
             parts.push(vec![t[i..j].to_string()]);
@@ -1269,6 +1282,29 @@ fn write_file(p: &Path, b: &[u8]) -> Result<()> {
     std::fs::write(p, b).with_context(|| p.display().to_string())
 }
 
+fn unescape_const_list_path(line: &str) -> PathBuf {
+    let trimmed = line.trim();
+    if Path::new(trimmed).exists() {
+        return PathBuf::from(trimmed);
+    }
+    if cfg!(windows) {
+        return PathBuf::from(trimmed.replace("\\ ", " "));
+    }
+    // Unescape shell-escaped whitespace/metacharacters without destroying literal backslashes elsewhere.
+    let mut out = String::with_capacity(trimmed.len());
+    let mut chars = trimmed.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(next) = chars.next() {
+                out.push(next);
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    PathBuf::from(out)
+}
+
 /// Writes OUTPUT/Metadata.appintents for the module (nothing when the binary does not load AppIntents or the module
 /// declares nothing App Intents reads); the lines to print
 pub fn run(o: &Opts) -> Result<Vec<String>> {
@@ -1280,7 +1316,7 @@ pub fn run(o: &Opts) -> Result<Vec<String>> {
     }
     let mut paths = o.const_values.clone();
     for l in &o.lists {
-        paths.extend(std::fs::read_to_string(l)?.lines().filter(|l| !l.trim().is_empty()).map(|l| PathBuf::from(l.replace('\\', ""))));
+        paths.extend(std::fs::read_to_string(l)?.lines().filter(|l| !l.trim().is_empty()).map(unescape_const_list_path));
     }
     ensure!(!paths.is_empty(), "no .swiftconstvalues for module {} (build with -emit-const-values -const-gather-protocols-list)", o.module_name);
     let mut entries: Vec<Value> = vec![];
@@ -1364,6 +1400,25 @@ mod tests {
         let vars = vec![("+p".to_string(), vec!["hey".to_string(), "ok".to_string()]), ("X".to_string(), vec!["a".to_string(), "b".to_string()])];
         assert_eq!(expand("{${+p} }open ${X}", &vars).unwrap(), vec!["open a", "open b", "hey open a", "hey open b", "ok open a", "ok open b"]);
         assert!(expand("${nope}", &vars).is_err());
+
+        // Non-ASCII UTF-8 (accents, CJK, emoji, curly quotes) inside optional groups and plain runs must never panic.
+        let utf8_vars = vec![("app".to_string(), vec!["Café".to_string(), "日本語".to_string()])];
+        assert_eq!(
+            expand("{Ouvrir “l’app” }🚀 dans ${app}", &utf8_vars).unwrap(),
+            vec!["🚀 dans Café", "🚀 dans 日本語", "Ouvrir “l’app” 🚀 dans Café", "Ouvrir “l’app” 🚀 dans 日本語"]
+        );
+
+        // macOS availability attribute must map to LNPlatformNameMacOS instead of failing.
+        let avail = availability(&json!({
+            "typeName": "Mod.MacIntent",
+            "availabilityAttributes": [
+                {"platform": "iOS", "introducedVersion": "17.0"},
+                {"platform": "macOS", "introducedVersion": "14.0"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(avail["LNPlatformNameMacOS"]["introducedVersion"], "14.0");
+        assert_eq!(avail["LNPlatformNameIOS"]["introducedVersion"], "17.0");
     }
 
     /// The fork's tests/appintentsmeta goldens: Xcode 27.0's Metadata.appintents, byte for byte (SSU_RESOURCES:

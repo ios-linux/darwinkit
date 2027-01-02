@@ -20,10 +20,13 @@ typedef NS_ENUM(NSUInteger, UIBackgroundFetchResult) {
   UIBackgroundFetchResultNewData, UIBackgroundFetchResultNoData, UIBackgroundFetchResultFailed
 };
 typedef NS_OPTIONS(NSUInteger, UIInterfaceOrientationMask) {
-  UIInterfaceOrientationMaskPortrait = (1 << 1), UIInterfaceOrientationMaskLandscapeLeft = (1 << 3),
-  UIInterfaceOrientationMaskLandscapeRight = (1 << 2), UIInterfaceOrientationMaskPortraitUpsideDown = (1 << 4),
+  UIInterfaceOrientationMaskPortrait = (1 << 1),
+  UIInterfaceOrientationMaskLandscapeLeft = (1 << 4),
+  UIInterfaceOrientationMaskLandscapeRight = (1 << 3),
+  UIInterfaceOrientationMaskPortraitUpsideDown = (1 << 2),
   UIInterfaceOrientationMaskLandscape = (UIInterfaceOrientationMaskLandscapeLeft | UIInterfaceOrientationMaskLandscapeRight),
-  UIInterfaceOrientationMaskAll = 30, UIInterfaceOrientationMaskAllButUpsideDown = 26
+  UIInterfaceOrientationMaskAll = (UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscapeLeft | UIInterfaceOrientationMaskLandscapeRight | UIInterfaceOrientationMaskPortraitUpsideDown),
+  UIInterfaceOrientationMaskAllButUpsideDown = (UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskLandscapeLeft | UIInterfaceOrientationMaskLandscapeRight)
 };
 typedef NS_ENUM(NSInteger, UIStatusBarStyle) { UIStatusBarStyleDefault, UIStatusBarStyleLightContent, UIStatusBarStyleDarkContent = 3 };
 typedef NS_ENUM(NSInteger, UIUserInterfaceStyle) { UIUserInterfaceStyleUnspecified, UIUserInterfaceStyleLight, UIUserInterfaceStyleDark };
@@ -151,7 +154,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface UIWindow : UIView
 @property(nonatomic, strong, nullable) UIViewController *rootViewController;
-@property(nonatomic, readonly, nullable) UIWindowScene *windowScene;
+@property(nonatomic, weak, nullable) UIWindowScene *windowScene;
 - (void)makeKeyAndVisible;
 - (void)makeKeyWindow;
 @end
@@ -279,7 +282,7 @@ NS_ASSUME_NONNULL_BEGIN
 @end
 
 UIKIT_EXTERN int UIApplicationMain(int argc, char *_Nonnull *_Nonnull argv, NSString *_Nullable principalClassName, NSString *_Nullable delegateClassName);
-UIKIT_EXTERN NSString *const UIApplicationLaunchOptionsURLKey;
+UIKIT_EXTERN UIApplicationLaunchOptionsKey const UIApplicationLaunchOptionsURLKey;
 UIKIT_EXTERN UIApplicationOpenURLOptionsKey const UIApplicationOpenURLOptionsSourceApplicationKey;
 
 NS_ASSUME_NONNULL_END

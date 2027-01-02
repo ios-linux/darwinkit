@@ -84,22 +84,26 @@ impl Generator {
         Ok(Some(plist))
     }
 
-    /// The settings plist placeholders resolve against: every layer's (the first wins) and what Xcode defines
+    /// The settings plist placeholders resolve against: every layer's (highest precedence wins, with $(inherited)) and Xcode defaults
     fn flat_settings(&self, layers: &[Layer], target: &str, dev_region: Option<&str>, extension: bool) -> Layer {
         let mut flat = Layer::new();
-        for (k, v) in layers.iter().flatten() {
-            flat.entry(k.clone()).or_insert_with(|| v.clone());
+        for (k, _) in layers.iter().flatten() {
+            if !flat.contains_key(k) {
+                if let Some(v) = setting(layers, k) {
+                    flat.insert(k.clone(), v);
+                }
+            }
         }
         for (k, v) in [
             ("TARGET_NAME", target.to_string()),
             ("PRODUCT_NAME", "$(TARGET_NAME)".into()),
             ("EXECUTABLE_NAME", "$(PRODUCT_NAME)".into()),
-            ("PRODUCT_MODULE_NAME", c99_identifier(target)),
             ("DEVELOPMENT_LANGUAGE", dev_region.unwrap_or("en").into()),
             ("PRODUCT_BUNDLE_PACKAGE_TYPE", if extension { "XPC!" } else { "APPL" }.into()),
         ] {
-            flat.insert(k.into(), v);
+            flat.entry(k.into()).or_insert(v);
         }
+        flat.insert("PRODUCT_MODULE_NAME".into(), c99_identifier(target));
         if let Some(forced) = &self.forced_bundle_id {
             // an App Group named after the original bundle id cannot be granted to another team: follow --bundle-id
             let orig = format!("{}.", self.bundle_id(layers));
@@ -150,17 +154,19 @@ impl Generator {
     }
 }
 
-/// The INFOPLIST_KEY_* settings as plist keys
+/// The INFOPLIST_KEY_* settings as plist keys (layers are highest-precedence first, so iterate in reverse)
 fn generated_keys(layers: &[Layer]) -> Dictionary {
     let mut g = Dictionary::new();
-    for (k, v) in layers.iter().flatten() {
+    for (k, v) in layers.iter().rev().flatten() {
         let Some(key) = k.strip_prefix("INFOPLIST_KEY_").filter(|_| !k.contains("[sdk=")) else { continue };
         let v = expand(v, layers);
         if key.starts_with("UISupportedInterfaceOrientations") {
             let name = if key.ends_with("_iPad") { "UISupportedInterfaceOrientations~ipad" } else { "UISupportedInterfaceOrientations" };
             g.insert(name.into(), Value::Array(v.split_whitespace().map(|s| Value::String(s.into())).collect()));
-        } else if key == "UILaunchScreen_Generation" && v == "YES" {
-            g.insert("UILaunchScreen".into(), Value::Dictionary(Dictionary::new()));
+        } else if key == "UILaunchScreen_Generation" {
+            if v == "YES" {
+                g.insert("UILaunchScreen".into(), Value::Dictionary(Dictionary::new()));
+            }
         } else if BOOL_KEYS.contains(&key) && (v == "YES" || v == "NO") {
             g.insert(key.into(), Value::Boolean(v == "YES"));
         } else {

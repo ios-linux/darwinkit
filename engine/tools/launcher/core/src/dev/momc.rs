@@ -651,8 +651,17 @@ fn mom(m: &Model, module: &str) -> R<Vec<u8>> {
         ("NSEntities", dict(m.entities.iter().map(|e| (e.name.clone(), B::Ref(ent_key(&e.name)))).collect(), true)),
         ("CDMCompilerToolVersion", B::Float(25249.0)),
         ("CDMCompilerXcodeVersion", B::Int(270000)),
-        // the original's dict display named only the last fetch request (its loop variable)
-        ("NSFetchRequestTemplates", m.fetch_requests.last().map_or(B::None, |(n, _, _)| dict(vec![(n.clone(), B::Ref(format!("fr:{}", s(n.as_deref()))))], true))),
+        (
+            "NSFetchRequestTemplates",
+            if m.fetch_requests.is_empty() {
+                B::None
+            } else {
+                dict(
+                    m.fetch_requests.iter().map(|(n, _, _)| (n.clone(), B::Ref(format!("fr:{}", s(n.as_deref()))))).collect(),
+                    true,
+                )
+            },
+        ),
         ("NSVersionIdentifiers", B::Set(vec![B::Str(m.identifier.clone())])),
     ];
     if !m.configurations.is_empty() {
@@ -687,7 +696,7 @@ impl Tok {
 
 fn tokens(text: &str) -> R<Vec<Tok>> {
     static TOKEN: std::sync::LazyLock<regex_lite::Regex> =
-        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"^\s*(?:('(?:[^'\\]|\\.)*')|(\$[A-Za-z_]\w*)|(-?\d+(?:\.\d+)?)|(<=|>=|!=|==|<|>)|([A-Za-z_][A-Za-z0-9_]*)|(\()|(\)))").unwrap());
+        std::sync::LazyLock::new(|| regex_lite::Regex::new(r"^\s*(?:('(?:[^'\\]|\\.)*')|(\$[A-Za-z_]\w*)|(-?\d+(?:\.\d+)?)|(<=|>=|!=|==|<|>)|([A-Za-z_][A-Za-z0-9_.]*)|(\()|(\)))").unwrap());
     let (mut pos, mut out) = (0, vec![]);
     while pos < text.len() {
         let Some(m) = TOKEN.captures(&text[pos..]) else {
@@ -903,7 +912,8 @@ fn parse_args(argv: &[String]) -> Result<Opts, i32> {
             eprintln!("{USAGE}"); // Apple's momc prints its usage and exits 1
             return Err(1);
         }
-        if ["--action", "--module", "--swift-version", "--sdkroot"].contains(&a) || (a.starts_with("--") && a.ends_with("-deployment-target")) {
+        let opt = a.split_once('=').map_or(a, |(k, _)| k);
+        if ["--action", "--module", "--swift-version", "--sdkroot"].contains(&opt) || (opt.starts_with("--") && opt.ends_with("-deployment-target")) {
             let val = match a.split_once('=') {
                 Some((_, v)) => v.to_string(),
                 None => {
@@ -915,7 +925,7 @@ fn parse_args(argv: &[String]) -> Result<Opts, i32> {
                     v.clone()
                 }
             };
-            match a {
+            match opt {
                 "--action" => o.action = val,
                 "--module" => o.module = val,
                 "--swift-version" => o.swift_version = val,
@@ -1206,11 +1216,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
         assert_eq!(main(&argv(&["--module", "Mod", src.to_str().unwrap(), out.to_str().unwrap()])), 0);
-        for f in ["Model 2.mom", "Model.mom", "VersionInfo.plist"] {
+        for f in ["Model.mom", "VersionInfo.plist"] {
             assert_eq!(std::fs::read(out.join("Model.momd").join(f)).unwrap(), std::fs::read(golden.join("Model.momd").join(f)).unwrap(), "{f}");
         }
+        // Model 2.mom defines 3 fetch requests (q, q2, q3); all 3 must be preserved in NSFetchRequestTemplates.
+        let m2_val = plist::Value::from_file(out.join("Model.momd/Model 2.mom")).unwrap();
+        let objs = m2_val.as_dictionary().unwrap().get("$objects").unwrap().as_array().unwrap();
+        let model_dict = objs.iter().find_map(|o| o.as_dictionary().filter(|d| d.contains_key("NSFetchRequestTemplates"))).unwrap();
+        let uid_idx = |v: &plist::Value| match v {
+            plist::Value::Uid(u) => u.get() as usize,
+            other => panic!("expected plist::Value::Uid, got {other:?}"),
+        };
+        let tmpl_uid = uid_idx(model_dict.get("NSFetchRequestTemplates").unwrap());
+        let tmpl_keys: Vec<&str> = objs[tmpl_uid]
+            .as_dictionary()
+            .unwrap()
+            .get("NS.keys")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| objs[uid_idx(u)].as_string().unwrap())
+            .collect();
+        assert_eq!(tmpl_keys, vec!["q", "q2", "q3"]);
         let gen = out.join("gen");
-        assert_eq!(main(&argv(&["--action", "generate", "--swift-version", "5", src.to_str().unwrap(), gen.to_str().unwrap()])), 0);
+        assert_eq!(main(&argv(&["--action=generate", "--swift-version=5", src.to_str().unwrap(), gen.to_str().unwrap()])), 0);
         // the header carries today's date
         let undated = |t: String| t.lines().filter(|l| !l.starts_with("//  Created by")).collect::<Vec<_>>().join("\n");
         for f in ["E+CoreDataClass.swift", "E+CoreDataProperties.swift", "K+CoreDataProperties.swift", "Model+CoreDataModel.swift"] {
@@ -1228,6 +1258,7 @@ mod tests {
     fn predicates() {
         let ok = |p: &str| parse_predicate(Some(p)).is_ok();
         assert!(ok("s == $S AND n > 1"));
+        assert!(ok("author.name == $X"));
         assert!(ok("NOT (s != 'a\\'b' OR n <= -2.5) AND b == YES AND u == nil"));
         for (p, err) in [
             ("a = 1", "unsupported predicate syntax near ' = 1'"),
@@ -1242,5 +1273,24 @@ mod tests {
                 Ok(_) => panic!("{p}"),
             }
         }
+    }
+
+    #[test]
+    fn parse_args_supports_equals_form() {
+        let o = parse_args(&argv(&[
+            "--action=generate",
+            "--module=MyApp",
+            "--swift-version=5.9",
+            "--sdkroot=/tmp/sdk",
+            "--iphoneos-deployment-target=17.0",
+            "in.xcdatamodeld",
+            "out",
+        ]))
+        .unwrap();
+        assert_eq!(o.action, "generate");
+        assert_eq!(o.module, "MyApp");
+        assert_eq!(o.swift_version, "5.9");
+        assert_eq!(o.input, "in.xcdatamodeld");
+        assert_eq!(o.dest, "out");
     }
 }

@@ -257,7 +257,14 @@ fn load_xcconfig(path: &str, seen: &mut Vec<String>) -> Layer {
             out.extend(load_xcconfig(&join(dirname(&path), &m[1]), seen));
         } else if !line.starts_with('#') {
             if let Some((k, v)) = line.split_once('=') {
-                out.insert(k.trim().into(), v.trim().trim_end_matches(';').trim().into());
+                let k = k.trim();
+                let mut v = v.trim().trim_end_matches(';').trim().to_string();
+                if v.contains("$(inherited)") || v.contains("${inherited}") {
+                    if let Some(prev) = out.get(k) {
+                        v = v.replace("$(inherited)", prev).replace("${inherited}", prev).trim().to_string();
+                    }
+                }
+                out.insert(k.into(), v);
             }
         }
     }
@@ -284,24 +291,56 @@ fn platform_of(layers: &[Layer]) -> Platform {
     }
 }
 
-/// A setting from the first layer that has it (non-empty)
-pub fn setting(layers: &[Layer], key: &str) -> Option<String> {
-    layers.iter().find_map(|l| l.get(key).filter(|v| !v.is_empty()).cloned())
+/// Resolves `$(inherited)` / `${inherited}` within `val` by recursively consulting lower-precedence `lower` layers for `key`.
+fn resolve_inherited(val: &str, key: &str, lower: &[Layer], depth: usize) -> String {
+    if depth > 10 || (!val.contains("$(inherited)") && !val.contains("${inherited}")) {
+        return val.to_string();
+    }
+    let inherited = setting_with_depth(lower, key, depth + 1).unwrap_or_default();
+    val.replace("$(inherited)", &inherited).replace("${inherited}", &inherited).trim().to_string()
 }
 
-/// $(NAME) references expanded from the layers (the first that has NAME; $(inherited) is empty; unknown ones stay)
+fn setting_with_depth(layers: &[Layer], key: &str, depth: usize) -> Option<String> {
+    for (idx, l) in layers.iter().enumerate() {
+        if let Some(v) = l.get(key).filter(|v| !v.is_empty()) {
+            let resolved = resolve_inherited(v, key, &layers[idx + 1..], depth);
+            if !resolved.is_empty() {
+                return Some(resolved);
+            }
+        }
+    }
+    None
+}
+
+/// A setting from the highest-precedence layer that has it (non-empty), expanding `$(inherited)` across lower layers
+pub fn setting(layers: &[Layer], key: &str) -> Option<String> {
+    setting_with_depth(layers, key, 0)
+}
+
+/// $(NAME) references expanded from the layers (highest-precedence first; $(inherited) inherits from lower layers of the enclosing key, else empty; unknown ones stay)
 pub fn expand(value: &str, layers: &[Layer]) -> String {
-    fn go(v: &str, layers: &[Layer], depth: usize, re: &regex_lite::Regex) -> String {
+    fn go(v: &str, layers: &[Layer], ctx: Option<(&str, usize)>, depth: usize, re: &regex_lite::Regex) -> String {
         if depth > 10 || !v.contains("$(") {
             return v.to_string();
         }
         re.replace_all(v, |c: &regex_lite::Captures| match &c[1] {
-            "inherited" => String::new(),
-            n => layers.iter().find_map(|l| l.get(n)).map_or_else(|| c[0].to_string(), |x| go(x, layers, depth + 1, re)),
+            "inherited" => match ctx {
+                Some((key, layer_idx)) => layers[layer_idx + 1..]
+                    .iter()
+                    .enumerate()
+                    .find_map(|(rel, l)| l.get(key).filter(|x| !x.is_empty()).map(|x| (layer_idx + 1 + rel, x)))
+                    .map_or_else(String::new, |(next_idx, x)| go(x, layers, Some((key, next_idx)), depth + 1, re)),
+                None => String::new(),
+            },
+            n => layers
+                .iter()
+                .enumerate()
+                .find_map(|(idx, l)| l.get(n).map(|x| (idx, x)))
+                .map_or_else(|| c[0].to_string(), |(idx, x)| go(x, layers, Some((n, idx)), depth + 1, re)),
         })
         .into_owned()
     }
-    go(value, layers, 0, placeholder())
+    go(value, layers, None, 0, placeholder())
 }
 
 fn placeholder() -> &'static regex_lite::Regex {
@@ -373,8 +412,8 @@ impl Generator {
 
     // -- settings
 
-    /// One configuration of a configuration list: its xcconfig's project-relative path (when it has one), then its
-    /// buildSettings (`Ok`)
+    /// One configuration of a configuration list, highest-precedence first: its buildSettings (`Ok`), then its
+    /// xcconfig's project-relative path (`Err`, when it has one) — matching Xcode's precedence order.
     pub fn config_layers(&self, list_id: Option<&str>, config: Option<&str>) -> Vec<std::result::Result<&Dictionary, String>> {
         let config = config.unwrap_or(&self.configuration);
         let mut out = vec![];
@@ -383,12 +422,12 @@ impl Generator {
             if pbxproj::str(c, "name") != Some(config) {
                 continue;
             }
+            out.push(Ok(c.get("buildSettings").and_then(Value::as_dictionary).unwrap_or(empty())));
             if let Some(base) = nz(c, "baseConfigurationReference") {
                 out.push(Err(self.ref_path(base).unwrap_or_default()));
             } else if let (Some(anchor), Some(rel)) = (nz(c, "baseConfigurationReferenceAnchor"), nz(c, "baseConfigurationReferenceRelativePath")) {
                 out.push(Err(join(pbxproj::str(self.obj(anchor), "path").unwrap_or_default(), rel)));
             }
-            out.push(Ok(c.get("buildSettings").and_then(Value::as_dictionary).unwrap_or(empty())));
             break;
         }
         out.retain(|l| match l {
@@ -408,11 +447,11 @@ impl Generator {
             .collect()
     }
 
-    /// A target's settings layers: the project's xcconfig and settings, then the target's (the first that has a
-    /// setting gives it)
+    /// A target's settings layers in Xcode precedence order (highest first): target buildSettings, target xcconfig,
+    /// project buildSettings, project xcconfig.
     pub fn target_merged(&self, target: &Dictionary) -> Vec<Layer> {
-        let mut l = self.config_settings(nz(self.project(), "buildConfigurationList"));
-        l.extend(self.config_settings(nz(target, "buildConfigurationList")));
+        let mut l = self.config_settings(nz(target, "buildConfigurationList"));
+        l.extend(self.config_settings(nz(self.project(), "buildConfigurationList")));
         l
     }
 
@@ -948,3 +987,128 @@ pub fn plist_xml(d: &Dictionary) -> Result<String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod precedence_tests {
+    use super::*;
+
+    fn layer(pairs: &[(&str, &str)]) -> Layer {
+        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    }
+
+    #[test]
+    fn target_settings_override_project_and_expand_inherited() {
+        let target_settings = layer(&[
+            ("IPHONEOS_DEPLOYMENT_TARGET", "17.0"),
+            ("OTHER_SWIFT_FLAGS", "$(inherited) -DTARGET"),
+            ("PRODUCT_BUNDLE_IDENTIFIER", "$(PREFIX).app"),
+        ]);
+        let target_xcconfig = layer(&[
+            ("OTHER_SWIFT_FLAGS", "$(inherited) -DTARGET_XC"),
+            ("PREFIX", "com.target"),
+        ]);
+        let proj_settings = layer(&[
+            ("IPHONEOS_DEPLOYMENT_TARGET", "15.0"),
+            ("OTHER_SWIFT_FLAGS", "$(inherited) -DPROJ"),
+            ("PREFIX", "com.project"),
+        ]);
+        let proj_xcconfig = layer(&[
+            ("OTHER_SWIFT_FLAGS", "-DPROJ_XC"),
+            ("ONLY_IN_PROJ", "yes"),
+        ]);
+        let layers = vec![target_settings, target_xcconfig, proj_settings, proj_xcconfig];
+
+        assert_eq!(setting(&layers, "IPHONEOS_DEPLOYMENT_TARGET").as_deref(), Some("17.0"));
+        assert_eq!(setting(&layers, "ONLY_IN_PROJ").as_deref(), Some("yes"));
+        assert_eq!(setting(&layers, "OTHER_SWIFT_FLAGS").as_deref(), Some("-DPROJ_XC -DPROJ -DTARGET_XC -DTARGET"));
+        assert_eq!(expand("$(OTHER_SWIFT_FLAGS)", &layers), "-DPROJ_XC -DPROJ -DTARGET_XC -DTARGET");
+        assert_eq!(expand("$(PRODUCT_BUNDLE_IDENTIFIER)", &layers), "com.target.app");
+    }
+
+    #[test]
+    fn xcconfig_include_resolves_intra_file_inherited() {
+        let dir = std::env::temp_dir().join(format!("x86sim-convert-xcc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("base.xcconfig"), "FLAGS = -DBASE\n").unwrap();
+        std::fs::write(dir.join("child.xcconfig"), "#include \"base.xcconfig\"\nFLAGS = $(inherited) -DCHILD\nEXTRA = $(inherited) -DONLY\n").unwrap();
+        let loaded = load_xcconfig(dir.join("child.xcconfig").to_str().unwrap(), &mut vec![]);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(loaded.get("FLAGS").map(String::as_str), Some("-DBASE -DCHILD"));
+        assert_eq!(loaded.get("EXTRA").map(String::as_str), Some("$(inherited) -DONLY"));
+        let lower = layer(&[("EXTRA", "-DFROM_PROJ")]);
+        assert_eq!(setting(&[loaded, lower], "EXTRA").as_deref(), Some("-DFROM_PROJ -DONLY"));
+    }
+
+    #[test]
+    fn target_merged_orders_target_before_project_and_build_settings_before_xcconfig() {
+        let dir = std::env::temp_dir().join(format!("x86sim-convert-prec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let proj = dir.join("Prec.xcodeproj");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(dir.join("proj.xcconfig"), "FOO = proj_xc\nBAR = proj_xc\nBAZ = proj_xc\nQUX = proj_xc\n").unwrap();
+        std::fs::write(dir.join("target.xcconfig"), "FOO = target_xc\nBAR = target_xc\n").unwrap();
+        std::fs::write(
+            proj.join("project.pbxproj"),
+            r#"// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    objects = {
+        PROJ_XC = { isa = PBXFileReference; path = proj.xcconfig; sourceTree = "<group>"; };
+        TGT_XC = { isa = PBXFileReference; path = target.xcconfig; sourceTree = "<group>"; };
+        PROJ_CFG = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = PROJ_XC;
+            buildSettings = {
+                FOO = proj_bs;
+                BAR = proj_bs;
+                BAZ = proj_bs;
+                INFOPLIST_KEY_CFBundleDisplayName = "Proj Name";
+                INFOPLIST_KEY_UILaunchScreen_Generation = NO;
+                GENERATE_INFOPLIST_FILE = YES;
+            };
+            name = Release;
+        };
+        TGT_CFG = {
+            isa = XCBuildConfiguration;
+            baseConfigurationReference = TGT_XC;
+            buildSettings = {
+                FOO = target_bs;
+                INFOPLIST_KEY_CFBundleDisplayName = "Target Name";
+                PRODUCT_NAME = "CustomProd";
+            };
+            name = Release;
+        };
+        PROJ_LIST = { isa = XCConfigurationList; buildConfigurations = ( PROJ_CFG, ); };
+        TGT_LIST = { isa = XCConfigurationList; buildConfigurations = ( TGT_CFG, ); };
+        TGT = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = TGT_LIST;
+            name = PrecApp;
+            productType = "com.apple.product-type.application";
+        };
+        ROOT = {
+            isa = PBXProject;
+            buildConfigurationList = PROJ_LIST;
+            targets = ( TGT, );
+        };
+    };
+    rootObject = ROOT;
+}
+"#,
+        )
+        .unwrap();
+        let g = Generator::new(proj.to_str().unwrap(), None, None, None, "Release").unwrap();
+        let (_, target) = g.pick_target().unwrap();
+        let layers = g.target_merged(target);
+        assert_eq!(setting(&layers, "FOO").as_deref(), Some("target_bs"));
+        assert_eq!(setting(&layers, "BAR").as_deref(), Some("target_xc"));
+        assert_eq!(setting(&layers, "BAZ").as_deref(), Some("proj_bs"));
+        assert_eq!(setting(&layers, "QUX").as_deref(), Some("proj_xc"));
+        let info = g.target_infoplan(&layers, "PrecApp", Some("en"), false).unwrap().unwrap();
+        assert_eq!(info.get("CFBundleDisplayName").and_then(Value::as_string), Some("Target Name"));
+        assert!(info.get("UILaunchScreen_Generation").is_none());
+        assert!(info.get("UILaunchScreen").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

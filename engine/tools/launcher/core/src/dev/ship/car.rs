@@ -66,6 +66,7 @@ impl<'a> Bom<'a> {
         loop {
             ensure!(seen.insert(node), "{name} tree loops");
             let b = self.block(node)?;
+            ensure!(b.len() >= 8, "{name} BOM tree node truncated");
             let (is_leaf, count, forward) = (u16::from_be_bytes([b[0], b[1]]), u16::from_be_bytes([b[2], b[3]]) as usize, be(b, 4)?);
             if is_leaf == 0 {
                 node = be(b, 12)?;
@@ -92,17 +93,34 @@ fn lzfse_raw_size(s: &[u8]) -> Option<u64> {
             b"bvx$" => return Some(total),
             b"bvx-" => {
                 let n = u(pos + 4)?;
-                total += n;
-                pos += 8 + n as usize;
+                total = total.checked_add(n)?;
+                pos = pos.checked_add(8)?.checked_add(usize::try_from(n).ok()?)?;
+                if pos > s.len() {
+                    return None;
+                }
             }
             b"bvxn" if pos + 12 <= s.len() => {
-                total += u(pos + 4)?;
-                pos += 12 + u(pos + 8)? as usize;
+                total = total.checked_add(u(pos + 4)?)?;
+                let payload = usize::try_from(u(pos + 8)?).ok()?;
+                pos = pos.checked_add(12)?.checked_add(payload)?;
+                if pos > s.len() {
+                    return None;
+                }
             }
             b"bvx2" if pos + 32 <= s.len() => {
                 let (p0, p1, p2) = (q(pos + 8)?, q(pos + 16)?, q(pos + 24)?);
-                total += u(pos + 4)?;
-                pos += (p2 & 0xffff_ffff) as usize + ((p0 >> 20) & 0xfffff) as usize + ((p1 >> 40) & 0xfffff) as usize;
+                let hdr = (p2 & 0xffff_ffff) as usize;
+                if hdr < 32 {
+                    return None;
+                }
+                let lit = ((p0 >> 20) & 0xfffff) as usize;
+                let lmd = ((p1 >> 40) & 0xfffff) as usize;
+                let step = hdr.checked_add(lit)?.checked_add(lmd)?;
+                total = total.checked_add(u(pos + 4)?)?;
+                pos = pos.checked_add(step)?;
+                if pos > s.len() {
+                    return None;
+                }
             }
             _ => return None,
         }
@@ -201,22 +219,24 @@ fn image_block(csi: &[u8]) -> Result<Option<Result<(), String>>> {
             "an MLEC body with no TVL 1007 stride".into()
         })));
     };
-    let (mut pos, mut rows_total) = (body + 16, 0);
+    let (mut pos, mut rows_total) = (body + 16, 0u64);
     for chunk in 0..le(csi, body + 12)? {
         if csi.get(pos..pos + 4) != Some(b"KCBC") {
             return Ok(Some(Err(format!("chunk {chunk} has no KCBC magic"))));
         }
         let (rows, size) = (le(csi, pos + 12)?, le(csi, pos + 16)? as usize);
-        let Some(raw) = csi.get(pos + 20..pos + 20 + size).and_then(lzfse_raw_size) else {
+        let data_start = pos.checked_add(20).context("KCBC chunk offset overflow")?;
+        let data_end = data_start.checked_add(size).context("KCBC chunk size overflow")?;
+        let Some(raw) = csi.get(data_start..data_end).and_then(lzfse_raw_size) else {
             return Ok(Some(Err(format!("chunk {chunk}: the LZFSE block kind or length cannot be read"))));
         };
         if raw != rows as u64 * stride {
             return Ok(Some(Err(format!("chunk {chunk}: {rows} rows decode to {raw} bytes, the TVL stride {stride} wants {}", rows as u64 * stride))));
         }
-        rows_total += rows;
-        pos += 20 + size;
+        rows_total = rows_total.checked_add(rows as u64).context("KCBC row count overflow")?;
+        pos = data_end;
     }
-    Ok(Some(if rows_total == height { Ok(()) } else { Err(format!("chunks cover {rows_total} rows, the header says {height}")) }))
+    Ok(Some(if rows_total == height as u64 { Ok(()) } else { Err(format!("chunks cover {rows_total} rows, the header says {height}")) }))
 }
 
 fn image_blocks(bom: &Bom, problems: &mut Vec<String>) -> Result<()> {
@@ -304,5 +324,47 @@ mod tests {
             let norm = |v: &[String]| v.iter().map(|p| if p.starts_with("unreadable car") { "unreadable car".to_string() } else { p.clone() }).collect::<Vec<_>>();
             assert_eq!(norm(&got), norm(&w), "{k}");
         }
+    }
+
+    #[test]
+    fn malformed_bvx2_zero_header_size_returns_none_instead_of_hanging() {
+        // 32-byte bvx2 block with header_size == 0 and zero payload sizes must return None immediately.
+        let mut bad = vec![0u8; 36];
+        bad[0..4].copy_from_slice(b"bvx2");
+        bad[32..36].copy_from_slice(b"bvx$");
+        assert_eq!(lzfse_raw_size(&bad), None);
+
+        // header_size == 31 (< 32) must also be rejected.
+        bad[24..28].copy_from_slice(&31u32.to_le_bytes());
+        assert_eq!(lzfse_raw_size(&bad), None);
+
+        // Valid minimal 32-byte bvx2 block with n_raw_bytes=16 followed by bvx$ returns Some(16).
+        bad[4..8].copy_from_slice(&16u32.to_le_bytes());
+        bad[24..28].copy_from_slice(&32u32.to_le_bytes());
+        assert_eq!(lzfse_raw_size(&bad), Some(16));
+    }
+
+    #[test]
+    fn truncated_bom_tree_node_returns_err_instead_of_panicking() {
+        // Build a minimal BOMStore whose RENDITIONS tree root points to a 0-byte block.
+        let mut data = vec![0u8; 128];
+        data[0..8].copy_from_slice(b"BOMStore");
+        data[16..20].copy_from_slice(&32u32.to_be_bytes()); // index_off
+        data[24..28].copy_from_slice(&80u32.to_be_bytes()); // vars_off
+        data[28..32].copy_from_slice(&40u32.to_be_bytes()); // vars_len
+        // Block table at offset 32: 3 blocks: (0,0), block1=tree header @ 112 len 16, block2=empty node @ 0 len 0
+        data[32..36].copy_from_slice(&3u32.to_be_bytes());
+        data[44..48].copy_from_slice(&112u32.to_be_bytes());
+        data[48..52].copy_from_slice(&16u32.to_be_bytes());
+        // Vars at offset 80: 1 var "RENDITIONS" -> block 1
+        data[80..84].copy_from_slice(&1u32.to_be_bytes());
+        data[84..88].copy_from_slice(&1u32.to_be_bytes());
+        data[88] = 10;
+        data[89..99].copy_from_slice(b"RENDITIONS");
+        // Tree header at offset 112: "tree", version=1, root=block 2 (empty!)
+        data[112..116].copy_from_slice(b"tree");
+        data[120..124].copy_from_slice(&2u32.to_be_bytes());
+        let bom = Bom::new(&data).unwrap();
+        assert!(bom.leaves("RENDITIONS").is_err());
     }
 }

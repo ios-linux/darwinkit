@@ -485,6 +485,15 @@ fn resolve(p: &Path) -> PathBuf {
         }
     }
     let mut out = std::fs::canonicalize(&base).unwrap_or(base);
+    if cfg!(windows) {
+        if let Some(s) = out.to_str() {
+            if let Some(unc) = s.strip_prefix(r"\\?\UNC\") {
+                out = PathBuf::from(format!(r"\\{unc}"));
+            } else if let Some(stripped) = s.strip_prefix(r"\\?\") {
+                out = PathBuf::from(stripped);
+            }
+        }
+    }
     for n in rest.into_iter().rev() {
         if n == ".." {
             out.pop();
@@ -624,7 +633,15 @@ fn identifier(key: &str) -> String {
 }
 
 fn swift_literal(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\t', "\\t")
+    s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t")
+}
+
+fn escape_swift_keyword(name: &str) -> String {
+    if SWIFT_KEYWORDS.split_whitespace().any(|k| k == name) {
+        format!("`{name}`")
+    } else {
+        name.to_string()
+    }
 }
 
 /// (label, variable, Swift type, specifier) in argument-number order: a substitution claims its argNum position, labelled
@@ -644,12 +661,25 @@ fn arguments(key: &str, locs: &J, source: &str) -> R<Vec<Arg>> {
         .unwrap_or(empty.clone());
     let mut args: IndexMap<i64, (Option<String>, String, &'static str, String)> = IndexMap::new();
     let spec_of = |m: &Captures| format!("%{}{}{}", &m[2], m.get(3).map_or("", |g| g.as_str()), &m[4]);
-    for (n, m) in SYMBOL_SPEC.captures_iter(&key.replace("%%", "")).enumerate() {
-        args.insert(n as i64 + 1, (None, format!("arg{}", n + 1), swift_type(m.get(3).map(|g| g.as_str()), &m[4]), spec_of(&m)));
+    let pos_of = |m: &Captures, next_seq: &mut i64| -> i64 {
+        if let Some(p) = m.get(1).and_then(|g| g.as_str().strip_suffix('$')).and_then(|s| s.parse::<i64>().ok()).filter(|&n| n >= 1) {
+            p
+        } else {
+            let p = *next_seq;
+            *next_seq += 1;
+            p
+        }
+    };
+    let mut seq = 1i64;
+    for m in SYMBOL_SPEC.captures_iter(&key.replace("%%", "")) {
+        let pos = pos_of(&m, &mut seq);
+        args.entry(pos).or_insert_with(|| (None, format!("arg{pos}"), swift_type(m.get(3).map(|g| g.as_str()), &m[4]), spec_of(&m)));
     }
     if let Some(v) = value {
-        for (n, m) in SYMBOL_SPEC.captures_iter(&v.replace("%%", "")).enumerate() {
-            args.entry(n as i64 + 1).or_insert_with(|| (None, format!("arg{}", n + 1), swift_type(m.get(3).map(|g| g.as_str()), &m[4]), spec_of(&m)));
+        let mut vseq = 1i64;
+        for m in SYMBOL_SPEC.captures_iter(&v.replace("%%", "")) {
+            let pos = pos_of(&m, &mut vseq);
+            args.entry(pos).or_insert_with(|| (None, format!("arg{pos}"), swift_type(m.get(3).map(|g| g.as_str()), &m[4]), spec_of(&m)));
         }
     }
     for (pos, (name, sub)) in submap.obj()?.iter().enumerate() {
@@ -659,7 +689,7 @@ fn arguments(key: &str, locs: &J, source: &str) -> R<Vec<Arg>> {
             Some(_) => return crash("unsupported argNum"),
         };
         let w = words(name);
-        let label = (!w.is_empty()).then(|| camel(&w));
+        let label = (!w.is_empty()).then(|| escape_swift_keyword(&camel(&w)));
         let fmt = sub.get("formatSpecifier")?.map_or("d".to_string(), J::text);
         let (length, conv) = LEN_CONV.captures(&fmt).map_or((None, "d".to_string()), |m| (m.get(1).map(|g| g.as_str().to_string()), m[2].to_string()));
         let var = label.clone().unwrap_or(format!("arg{n}"));
@@ -673,12 +703,14 @@ fn symbol(key: &str, entry: &J, stem: &str, source: &str) -> R<String> {
     let mut doc = vec![];
     if let Some(c) = entry.get("comment")?.filter(|c| c.truthy()) {
         let Some(c) = c.as_str() else { return crash("object has no attribute 'split'") };
-        let mut lines = c.split('\n');
+        let safe_c = c.replace("*/", "*\\/");
+        let mut lines = safe_c.split('\n');
         doc.push(format!("     {}", lines.next().unwrap()));
         doc.extend(lines.map(String::from));
         doc.push("     ".into());
     }
-    doc.push(format!("     Localized string for key \u{201c}{key}\u{201d} in table \u{201c}{stem}.xcstrings\u{201d}."));
+    let safe_key = key.replace("*/", "*\\/");
+    doc.push(format!("     Localized string for key \u{201c}{safe_key}\u{201d} in table \u{201c}{stem}.xcstrings\u{201d}."));
     let mut out = vec!["    /**".to_string()];
     out.extend(doc);
     out.push("     */".into());
@@ -848,5 +880,49 @@ mod tests {
         assert_eq!(identifier("%lld items"), "items");
         assert_eq!(identifier("It's ok"), "itsOk");
         assert_eq!(identifier("%%"), "string");
+    }
+
+    #[test]
+    fn reordered_positional_specifiers_map_types_by_explicit_index() {
+        let empty = J::Obj(Map::new());
+        let args = arguments("%2$@ sent %1$lld messages (%2$@)", &empty, "en").ok().unwrap();
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], (None, "arg1".to_string(), "Int", "%lld".to_string()));
+        assert_eq!(args[1], (None, "arg2".to_string(), "String", "%@".to_string()));
+
+        // Swift keyword substitution label, carriage return, and doc-comment `*/` sanitization.
+        let catalog: J = serde_json::from_str(
+            r#"{
+                "sourceLanguage": "en",
+                "strings": {
+                    "line1\r\n%2$@ %1$lld": {
+                        "extractionState": "manual",
+                        "comment": "end */ comment",
+                        "localizations": {
+                            "en": {
+                                "stringUnit": { "state": "translated", "value": "line1\r\n%2$@ %1$lld" }
+                            }
+                        }
+                    },
+                    "count %#@default@": {
+                        "extractionState": "manual",
+                        "localizations": {
+                            "en": {
+                                "stringUnit": { "state": "translated", "value": "count %#@default@" },
+                                "substitutions": {
+                                    "default": { "argNum": 1, "formatSpecifier": "lld" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let swift = swift_symbols(&catalog, "Localizable.xcstrings", "Localizable").ok().unwrap();
+        assert!(swift.contains("(_ arg1: Int, _ arg2: String)"), "{swift}");
+        assert!(swift.contains("\\r\\n"), "{swift}");
+        assert!(!swift.contains("end */ comment"), "{swift}");
+        assert!(swift.contains("(`default`: Int)"), "{swift}");
     }
 }

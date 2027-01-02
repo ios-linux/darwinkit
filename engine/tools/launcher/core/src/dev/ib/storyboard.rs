@@ -170,7 +170,10 @@ fn scene_element<'a>(b: &mut B<'a>, el: &'a El, where_: &str, res: &'a Res, id_m
             Ok((kid, g))
         }
         "imageView" => scene_image_view(b, el, where_, res, id_map),
-        "slider" => Ok((build_slider(b, el, where_, id_map, Some(res))?, vec![])),
+        "slider" => {
+            let (o, g, _) = build_slider(b, el, where_, id_map, Some(res))?;
+            Ok((o, g))
+        }
         "button" => {
             let (kid, g) = scene_button(b, el, where_, id_map)?;
             set_id(id_map, el, kid);
@@ -871,20 +874,40 @@ fn prototype_archive(ctx: &Ctx, el: &El, where_: &str, res: &Res) -> R<Vec<u8>> 
 
 // ---------------------------------------------------------------- scene view nibs
 
+/// Walks `root` in document order without descending into prototype cell/reusable-view subtrees
+/// (prototypes compile into their own embedded archives).
+fn non_prototype_nodes<'e>(root: &'e El) -> Vec<&'e El> {
+    fn go<'e>(el: &'e El, out: &mut Vec<&'e El>) {
+        if matches!(el.tag.as_str(), "collectionViewCell" | "collectionReusableView" | "tableViewCell") {
+            return;
+        }
+        out.push(el);
+        for k in &el.kids {
+            go(k, out);
+        }
+    }
+    let mut out = vec![];
+    go(root, &mut out);
+    out
+}
+
 /// True when the view nib needs the Upstream placeholder: an outlet or action crossing between the controller and its
-/// view tree (constraint outlets included)
+/// view tree (constraint outlets included), excluding prototype cell subtrees
 fn has_upstream(vc: &El) -> bool {
     let Some(view) = vc.find("*[@key='view']") else { return false };
-    let inside: Vec<&str> = view.iter().into_iter().filter_map(id).collect();
+    let nodes = non_prototype_nodes(view);
+    let inside: Vec<&str> = nodes.iter().filter_map(|e| id(e)).collect();
     let vid = vc.get("id");
-    if view.findall("connections/outlet").iter().any(|o| o.get("destination") == vid) || view.iter_tag("action").iter().any(|a| a.get("destination") == vid) {
+    if view.findall("connections/outlet").iter().any(|o| o.get("destination") == vid)
+        || nodes.iter().any(|n| n.find("connections").is_some_and(|c| c.findall("action").iter().any(|a| a.get("destination") == vid)))
+    {
         return true;
     }
     vc.find("connections").is_some_and(|c| c.findall("outlet").iter().any(|o| o.get("destination").is_some_and(|d| inside.contains(&d))))
 }
 
 /// <vcId>-view-<viewId>.nib: [FO, FR, (Upstream), view]
-fn scene_view_nib(ctx: &Ctx, vc: &El, root_el: &El, where_: &str, res: &Res, device: Option<(f64, f64)>) -> R<Vec<u8>> {
+fn scene_view_nib(ctx: &Ctx, vc: &El, root_el: &El, where_: &str, res: &Res, device: Option<(f64, f64)>, fr_id: Option<&str>) -> R<Vec<u8>> {
     let mut b = B::new(ctx);
     let root = b.new_obj("NSObject");
     let top = b.new_obj("NSArray");
@@ -955,18 +978,47 @@ fn scene_view_nib(ctx: &Ctx, vc: &El, root_el: &El, where_: &str, res: &Res, dev
     }
     let mut owner: Vec<(&El, usize)> = vec![(root_el, view)];
     owner.extend(st.owners.iter().copied());
-    for node in root_el.iter() {
-        if matches!(node.tag.as_str(), "collectionViewCell" | "collectionReusableView") {
-            continue; // prototypes compile into their own archives
-        }
+    let mut actions: Vec<(Option<String>, usize, usize, Option<i64>)> = vec![];
+    for node in non_prototype_nodes(root_el) {
         let Some(rc) = node.find("connections") else { continue };
         for oc in rc.findall("outlet") {
             if oc.get("destination") != vc_id {
                 refuse!("unroutable outlet {} ({where_})", repr_dict(&oc.attrs));
             }
-            let src = owner.iter().rev().find(|(e, _)| std::ptr::eq(*e, node)).map(|(_, o)| *o);
+            let src = owner
+                .iter()
+                .rev()
+                .find(|(e, _)| std::ptr::eq(*e, node))
+                .map(|(_, o)| *o)
+                .or_else(|| node.get("id").and_then(|nid| known.iter().rev().find(|(k, _)| *k == Some(nid)).map(|(_, o)| *o)));
             let (Some(up), Some(src)) = (up, src) else { refuse!("outlet {} unroutable ({where_})", repr_opt(oc.get("property"))) };
             conns.push((Some(attr(oc, "property", where_)?.into()), src, up));
+        }
+        for ac in rc.findall("action") {
+            let src = owner
+                .iter()
+                .rev()
+                .find(|(e, _)| std::ptr::eq(*e, node))
+                .map(|(_, o)| *o)
+                .or_else(|| node.get("id").and_then(|nid| known.iter().rev().find(|(k, _)| *k == Some(nid)).map(|(_, o)| *o)));
+            let Some(src) = src else { refuse!("action {} source unroutable ({where_})", repr_opt(ac.get("selector"))) };
+            let dst_id = ac.get("destination");
+            let dst = if dst_id == vc_id {
+                up
+            } else if fr_id.is_some() && dst_id == fr_id {
+                Some(fr)
+            } else {
+                known.iter().rev().find(|(k, _)| *k == dst_id).map(|(_, o)| *o)
+            };
+            let Some(dst) = dst else { refuse!("action {} destination {} unroutable ({where_})", repr_opt(ac.get("selector")), repr_opt(dst_id)) };
+            let mask = match ac.get("eventType") {
+                None => None,
+                Some(ev) => match get(&EVENT_MASKS, ev) {
+                    Some(m) => Some(m),
+                    None => refuse!("action eventType {} not supported ({where_})", repr_str(ev)),
+                },
+            };
+            actions.push((ac.get("selector").map(String::from), src, dst, mask));
         }
     }
     let conn_arr = b.array("NSArray", &[]);
@@ -980,6 +1032,19 @@ fn scene_view_nib(ctx: &Ctx, vc: &El, root_el: &El, where_: &str, res: &Res, dev
     }
     let c = outlet(&mut b, "view", fo, view);
     b.push(conn_arr, c);
+    if !actions.is_empty() {
+        for (sel, src, dst, mask) in super::sort_by_opt(&actions, |a| a.0.clone())? {
+            let Some(sel) = sel else { return crash("'NoneType' object has no attribute 'encode'") };
+            let e = b.new_obj("UIRuntimeEventConnection");
+            b.add_str(e, "UILabel", &sel);
+            b.add_ref(e, "UISource", src);
+            b.add_ref(e, "UIDestination", dst);
+            if let Some(m) = mask {
+                b.add_int_fit(e, "UIEventMask", m);
+            }
+            b.push(conn_arr, e);
+        }
+    }
     let empty = b.empty_array();
     b.add_ref(root, "UINibTopLevelObjectsKey", top);
     b.add_ref(root, "UINibObjectsKey", objarr);
@@ -1859,7 +1924,7 @@ fn table_view<'a>(b: &mut B<'a>, tv: &'a El, where_: &str, res: &'a Res, id_map:
         let c = build_color(b, "systemGroupedBackgroundColor", where_, Some(res))?;
         b.insert(o, 3, "UIBackgroundColor", Val::Ref(c));
         b.add_ref(o, "UITableFooterView", f);
-        for [sel, dst, ev, src] in fevents {
+        for [sel, src, dst, ev] in fevents {
             let Some(mask) = mask_of(&ev) else { refuse!("footer action eventType {} not supported ({where_})", ev.repr()) };
             d.events.push((sel, src, dst, mask));
         }
@@ -1998,7 +2063,7 @@ fn embedded_table_cell(ctx: &Ctx, cell_el: &El, where_: &str, res: &Res) -> R<Ve
         b.add_int_fit(e, "UIEventMask", mask);
         b.push(conn_arr, e);
     }
-    let empty = if c.outlets.is_empty() { conn_arr } else { b.array("NSArray", &[]) };
+    let empty = if c.outlets.is_empty() && c.events.is_empty() { conn_arr } else { b.array("NSArray", &[]) };
     b.add_ref(root, "UINibTopLevelObjectsKey", top);
     b.add_ref(root, "UINibObjectsKey", objarr);
     b.add_ref(root, "UINibConnectionsKey", conn_arr);
@@ -2233,9 +2298,10 @@ pub fn compile(ctx: &mut Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
         let Some(view) = vc.find("*[@key='view']").filter(|v| id(v).is_some()) else { refuse!("{where_}: viewController has no keyed view") };
         let Some(vc_id) = id(vc) else { refuse!("{where_}: viewController has no id") };
         let view_nib = format!("{vc_id}-view-{}", view.get("id").unwrap());
+        let fr_id = objs.and_then(|o| o.find("placeholder[@placeholderIdentifier='IBFirstResponder']")).and_then(|p| p.get("id"));
         let varch = match view.tag.as_str() {
             "tableView" => scene_table_view_nib(ctx, vc, view, &where_, &res, device_size.filter(|_| vc.find("simulatedNavigationBarMetrics").is_some()))?,
-            "view" | "collectionView" => scene_view_nib(ctx, vc, view, &where_, &res, device_size)?,
+            "view" | "collectionView" => scene_view_nib(ctx, vc, view, &where_, &res, device_size, fr_id)?,
             t => refuse!("{where_}: unsupported view kind <{t}>"),
         };
         write_nib(&sbc, &view_nib, &varch)?;
@@ -2263,6 +2329,24 @@ pub fn compile(ctx: &mut Ctx, doc: &El, path: &str, dir: &str) -> R<String> {
     let info = info_plist(&order, entry, alias)?;
     std::fs::write(&p, info).map_err(|e| Fail::Crash(super::oserror(&e, &p.to_string_lossy())))?;
     Ok(sbc)
+}
+
+fn bplist_dict(keys: &[usize], vals: &[usize], ref_sz: usize) -> Vec<u8> {
+    let n = keys.len();
+    let mut out = if n <= 14 {
+        vec![0xD0 | n as u8]
+    } else if n <= 0xFF {
+        vec![0xDF, 0x10, n as u8]
+    } else if n <= 0xFFFF {
+        vec![0xDF, 0x11, (n >> 8) as u8, (n & 0xFF) as u8]
+    } else {
+        let b = (n as u32).to_be_bytes();
+        vec![0xDF, 0x12, b[0], b[1], b[2], b[3]]
+    };
+    for &r in keys.iter().chain(vals) {
+        out.extend(&(r as u64).to_be_bytes()[8 - ref_sz..]);
+    }
+    out
 }
 
 /// The storyboardc Info.plist as a binary plist with pre-order object numbers: the identifier map (keys in __NSSetM
@@ -2297,10 +2381,6 @@ fn info_plist(order: &[String], entry: Option<Option<String>>, alias: bool) -> R
     objs.push(vec![]);
     let mk = order.iter().map(|k| s(&mut objs, k)).collect::<R<Vec<_>>>()?;
     let mv = order.iter().map(|k| s(&mut objs, k)).collect::<R<Vec<_>>>()?;
-    if order.len() > 15 {
-        refuse!("Info.plist dict too large: {}", order.len());
-    }
-    objs[mi] = [vec![0xD0 | order.len() as u8], mk.iter().chain(&mv).map(|r| *r as u8).collect()].concat();
     vrefs.push(mi);
     if let Some(entry) = entry {
         let Some(e) = entry else { refuse!("unsupported Info.plist value None") };
@@ -2311,9 +2391,23 @@ fn info_plist(order: &[String], entry: Option<Option<String>>, alias: bool) -> R
     }
     objs.push(vec![0x10, 1]);
     vrefs.push(objs.len() - 1);
-    objs[0] = [vec![0xD0 | top_keys.len() as u8], krefs.iter().chain(&vrefs).map(|r| *r as u8).collect()].concat();
+    let ref_sz = if objs.len() <= 0xFF {
+        1
+    } else if objs.len() <= 0xFFFF {
+        2
+    } else {
+        4
+    };
+    objs[mi] = bplist_dict(&mk, &mv, ref_sz);
+    objs[0] = bplist_dict(&krefs, &vrefs, ref_sz);
     let body: Vec<u8> = objs.concat();
-    let off_sz = if 8 + body.len() + objs.len() <= 255 { 1 } else { 2 };
+    let off_sz = if 8 + body.len() + objs.len() <= 255 {
+        1
+    } else if 8 + body.len() <= 0xFFFF {
+        2
+    } else {
+        4
+    };
     let mut out = b"bplist00".to_vec();
     out.extend(&body);
     let mut pos = 8usize;
@@ -2321,9 +2415,100 @@ fn info_plist(order: &[String], entry: Option<Option<String>>, alias: bool) -> R
         out.extend(&(pos as u64).to_be_bytes()[8 - off_sz..]);
         pos += o.len();
     }
-    out.extend([0, 0, 0, 0, 0, 0, off_sz as u8, 1]);
+    out.extend([0, 0, 0, 0, 0, 0, off_sz as u8, ref_sz as u8]);
     out.extend((objs.len() as u64).to_be_bytes());
     out.extend(0u64.to_be_bytes());
     out.extend(((8 + body.len()) as u64).to_be_bytes());
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dev::ib::nib::Archive;
+
+    #[test]
+    fn info_plist_handles_15_and_150_scenes_cleanly() {
+        for count in [15usize, 20, 150] {
+            let order: Vec<String> = (0..count).map(|i| format!("Scene{i:03}")).collect();
+            let raw = info_plist(&order, Some(Some(order[0].clone())), true).unwrap();
+            let val = plist::Value::from_reader(std::io::Cursor::new(&raw)).unwrap();
+            let root = val.as_dictionary().unwrap();
+            let map = root.get("UIViewControllerIdentifiersToNibNames").unwrap().as_dictionary().unwrap();
+            assert_eq!(map.len(), count);
+            for name in &order {
+                assert_eq!(map.get(name).and_then(plist::Value::as_string), Some(name.as_str()));
+            }
+            assert_eq!(root.get("UIStoryboardDesignatedEntryPointIdentifier").and_then(plist::Value::as_string), Some("Scene000"));
+        }
+    }
+
+    #[test]
+    fn scene_view_nib_preserves_ibaction_connections_and_embedded_cell_empty_array() {
+        let sb = r#"<?xml version="1.0" encoding="UTF-8"?>
+<document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" targetRuntime="iOS.CocoaTouch" initialViewController="vc-1">
+    <scenes>
+        <scene sceneID="sc-1">
+            <objects>
+                <viewController id="vc-1" sceneMemberID="viewController">
+                    <view key="view" contentMode="scaleToFill" id="v-1">
+                        <rect key="frame" x="0.0" y="0.0" width="320" height="480"/>
+                        <subviews>
+                            <button opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" buttonType="system" lineBreakMode="middleTruncation" id="btn-1">
+                                <rect key="frame" x="10" y="10" width="100" height="44"/>
+                                <state key="normal" title="Tap"/>
+                                <buttonConfiguration key="configuration" style="plain">
+                                    <imageReference key="image" image="star" catalog="system"/>
+                                    <color key="baseForegroundColor" systemColor="labelColor"/>
+                                </buttonConfiguration>
+                                <connections>
+                                    <action selector="didTap:" destination="vc-1" eventType="touchUpInside" id="act-1"/>
+                                    <action selector="responderTap:" destination="fr-1" eventType="touchUpInside" id="act-2"/>
+                                </connections>
+                            </button>
+                        </subviews>
+                    </view>
+                </viewController>
+                <placeholder placeholderIdentifier="IBFirstResponder" id="fr-1" sceneMemberID="firstResponder"/>
+            </objects>
+        </scene>
+    </scenes>
+</document>"#;
+        let tmp = std::env::temp_dir().join(format!("x86sim-sb-ibaction-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let doc = crate::dev::xmltree::parse(sb.as_bytes()).unwrap();
+        let sbc = compile(&mut Ctx::default(), &doc, "Actions.storyboard", tmp.to_str().unwrap()).unwrap();
+        let nib_bytes = std::fs::read(std::path::Path::new(&sbc).join("vc-1-view-v-1.nib")).unwrap();
+        let arch = Archive::parse(&nib_bytes).unwrap();
+        let events: Vec<_> = arch.objects.iter().enumerate().filter(|(i, _)| arch.class_of(*i) == "UIRuntimeEventConnection").collect();
+        assert_eq!(events.len(), 2, "expected both VC and FirstResponder @IBAction connections");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // Prototype tableViewCell with actions and no outlets must not reuse conn_arr for empty root lists.
+        let cell_xml = r#"<tableViewCell contentMode="scaleToFill" selectionStyle="default" indentationWidth="10" reuseIdentifier="Cell" customClass="ProtoCell" id="c-1">
+            <rect key="frame" x="0.0" y="0.0" width="320" height="44"/>
+            <autoresizingMask key="autoresizingMask"/>
+            <tableViewCellContentView key="contentView" opaque="NO" clipsSubviews="YES" multipleTouchEnabled="YES" contentMode="center" tableViewCell="c-1" id="cv-1">
+                <rect key="frame" x="0.0" y="0.0" width="320" height="44"/>
+                <autoresizingMask key="autoresizingMask"/>
+                <subviews>
+                    <switch opaque="NO" contentMode="scaleToFill" contentHorizontalAlignment="center" contentVerticalAlignment="center" on="YES" id="sw-1">
+                        <rect key="frame" x="250" y="6" width="51" height="31"/>
+                        <connections>
+                            <action selector="toggled:" destination="c-1" eventType="valueChanged" id="sw-act"/>
+                        </connections>
+                    </switch>
+                </subviews>
+            </tableViewCellContentView>
+        </tableViewCell>"#;
+        let cell_el = crate::dev::xmltree::parse(cell_xml.as_bytes()).unwrap();
+        let raw = embedded_table_cell(&Ctx::default(), &cell_el, "test", &Res::default()).unwrap();
+        let arch = Archive::parse(&raw).unwrap();
+        let root_obj = &arch.objects[0];
+        let ref_of = |key: &str| {
+            root_obj.values.clone().find(|&vi| arch.keys[arch.values[vi].key] == key).map(|vi| arch.values[vi].val.clone())
+        };
+        assert_ne!(ref_of("UINibConnectionsKey"), ref_of("UINibVisibleWindowsKey"));
+    }
 }

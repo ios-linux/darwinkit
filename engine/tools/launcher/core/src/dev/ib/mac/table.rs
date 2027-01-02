@@ -369,7 +369,7 @@ impl<'a> M<'a> {
         if let Some(sd) = col_el.find("sortDescriptor[@key='sortDescriptorPrototype']") {
             let d = self.o("NSSortDescriptor");
             self.so(d, "NSKey", sd.get("sortKey"))?;
-            self.t(d, "NSAscending", sd.get("ascending") == Some("YES"));
+            self.t(d, "NSAscending", sd.get("ascending") != Some("YES"));
             self.s(d, "NSSelector", sd.get("selector").unwrap_or("compare:"));
             self.t(d, "NSReverseNullOrder", true);
             self.r(o, "NSSortDescriptorPrototype", d);

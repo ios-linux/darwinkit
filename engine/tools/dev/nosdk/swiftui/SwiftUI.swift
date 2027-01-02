@@ -104,15 +104,14 @@ public struct VStack<Content: View>: View {
 // stored value was uninitialized stack and the WindowGroup destroy released
 // garbage.
 @frozen public struct Text: View {
-  // Tag byte at offset 0x10: 0 = string, 1 = device text storage.
-  // String is the only payload our clients can produce; the second case
-  // exists to occupy the payload area so the tag lands in a trailing byte
-  // (offset 0x10, size 0x18) exactly like the device enum — a payload-less
-  // second case lets the compiler fold the tag into String's spare bits and
-  // shrink Text to 0x18, which is NOT the device layout.
+  // Tag byte at offset 0x10: 0 = string, 1 = device text storage (AnyTextStorage class reference).
+  // Word 0 of case 1 MUST be an ARC-managed reference (AnyObject) so @frozen value copies and
+  // destroys emit swift_retain/swift_release on AnyTextStorage returned by Text.init<S: StringProtocol>
+  // instead of leaking or causing use-after-free. Word 1 is UInt64 (no spare bits) so the tag byte
+  // remains at offset 0x10 (enum size 0x18, Text size 0x20), matching iOS 27.0.1 SwiftUICore.
   @frozen public enum Storage {
     case string(String)
-    case deviceStorage(UInt64, UInt64)
+    case deviceStorage(AnyObject, UInt64)
   }
   public struct Modifier {}
   public var storage: Storage

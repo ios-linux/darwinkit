@@ -53,14 +53,34 @@ public enum CatalogMerge {
         var iconComposer: IconComposerCompiler.Input? = nil
         var alternateIconComposers: [IconComposerCompiler.Input] = []
 
+        let unsupportedAssetExtensions: Set<String> = [
+            "dataset", "arresourcegroup", "arobject", "arreferenceimage",
+            "complicationset", "cubetextureset", "gcdecision", "gcleaderboard",
+            "gcleaderboardset", "imagestack", "imagestacklayer", "launchimage",
+            "mipset", "spriteatlas", "sticker", "stickerpack", "stickersequence",
+            "stickersiconset", "textureset", "universalimagestack", "iconset",
+        ]
+
         func copy(_ dir: URL, into dest: URL, catalog: URL) throws {
+            let catNative = SingleSizeIcon.nativePath(catalog)
+            let trimmedCat = (catNative.hasSuffix("/") || catNative.hasSuffix("\\"))
+                ? String(catNative.dropLast())
+                : catNative
             for child in try fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey])
                 .sorted(by: { $0.lastPathComponent < $1.lastPathComponent })
             where child.lastPathComponent != "Contents.json" {
                 let target = dest.appendingPathComponent(child.lastPathComponent)
-                let where_ = "\(catalog.path)/\(child.path.dropFirst(catalog.path.count + 1))"
+                let childNative = SingleSizeIcon.nativePath(child)
+                let relWhere: String
+                if childNative.hasPrefix(trimmedCat), childNative.count > trimmedCat.count {
+                    let tail = childNative.dropFirst(trimmedCat.count)
+                    relWhere = String((tail.hasPrefix("/") || tail.hasPrefix("\\")) ? tail.dropFirst() : tail)
+                } else {
+                    relWhere = child.lastPathComponent
+                }
+                let where_ = "\(trimmedCat)/\(relWhere)"
                 let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-                switch child.pathExtension {
+                switch child.pathExtension.lowercased() {
                 case "imageset":
                     if let format = unsupportedImageFormat(child) {
                         skipped.append("\(where_): .\(format) images are not supported by AssetKit")
@@ -109,14 +129,14 @@ public enum CatalogMerge {
                 case "solidimagestack":
                     // visionOS-only: actool 27.0 drops it silently for iphoneos.
                     continue
-                case "" where isDir:
+                case let ext where isDir && !unsupportedAssetExtensions.contains(ext):
                     try fm.createDirectory(at: target, withIntermediateDirectories: true)
                     let folderContents = child.appendingPathComponent("Contents.json")
                     let targetContents = target.appendingPathComponent("Contents.json")
                     // A folder of the same name in two catalogs merges, as in Apple's actool: the first Contents.json stays.
                     // Different properties (provides-namespace) would change what one catalog meant: refused.
-                    if fm.fileExists(atPath: folderContents.path) {
-                        if !fm.fileExists(atPath: targetContents.path) {
+                    if fm.fileExists(atPath: SingleSizeIcon.nativePath(folderContents)) {
+                        if !fm.fileExists(atPath: SingleSizeIcon.nativePath(targetContents)) {
                             try fm.copyItem(at: folderContents, to: targetContents)
                         } else if folderProperties(folderContents) != folderProperties(targetContents) {
                             throw FolderConflict(name: child.lastPathComponent)
@@ -130,7 +150,7 @@ public enum CatalogMerge {
         }
 
         func place(_ source: URL, at target: URL) throws {
-            guard !fm.fileExists(atPath: target.path) else { throw DuplicateEntry(name: target.lastPathComponent) }
+            guard !fm.fileExists(atPath: SingleSizeIcon.nativePath(target)) else { throw DuplicateEntry(name: target.lastPathComponent) }
             try fm.copyItem(at: source, to: target)
         }
 
@@ -176,7 +196,7 @@ public enum CatalogMerge {
                 }
                 hadAnyFile = true
                 let fileURL = setDir.appendingPathComponent(filename)
-                guard fm.fileExists(atPath: fileURL.path) else {
+                guard fm.fileExists(atPath: SingleSizeIcon.nativePath(fileURL)) else {
                     skipped.append("\(where_)/\(filename): referenced image file is missing")
                     changed = true
                     continue
@@ -205,7 +225,7 @@ public enum CatalogMerge {
                 if let nativeExt = actual.nativeAssetKitExtension {
                     let stem = fileURL.deletingPathExtension().lastPathComponent
                     var newName = "\(stem).\(nativeExt)"
-                    if fm.fileExists(atPath: setDir.appendingPathComponent(newName).path) {
+                    if fm.fileExists(atPath: SingleSizeIcon.nativePath(setDir.appendingPathComponent(newName))) {
                         newName = "\(stem)-\(UUID().uuidString.prefix(8)).\(nativeExt)"
                     }
                     let newURL = setDir.appendingPathComponent(newName)
@@ -232,7 +252,7 @@ public enum CatalogMerge {
                     } else {
                         let stem = fileURL.deletingPathExtension().lastPathComponent
                         var newName = "\(stem).png"
-                        if fm.fileExists(atPath: setDir.appendingPathComponent(newName).path) {
+                        if fm.fileExists(atPath: SingleSizeIcon.nativePath(setDir.appendingPathComponent(newName))) {
                             newName = "\(stem)-\(UUID().uuidString.prefix(8)).png"
                         }
                         try fm.removeItem(at: fileURL)
@@ -391,7 +411,7 @@ public enum CatalogMerge {
         return IconComposerCompiler.Input(name: appIcon, directory: icon, idioms: [])
     }
 
-    private enum ImageContainer {
+    enum ImageContainer: Equatable {
         case png, jpeg, heif, pdf, svg, psd, tiff, webp, gif, bmp
         case unknown([UInt8])
 
@@ -425,7 +445,7 @@ public enum CatalogMerge {
         }
     }
 
-    private static func sniffImageContainer(at url: URL) -> ImageContainer {
+    static func sniffImageContainer(at url: URL) -> ImageContainer {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return .unknown([]) }
         defer { try? fh.close() }
         let bytes = [UInt8](fh.readData(ofLength: 64))
@@ -436,7 +456,15 @@ public enum CatalogMerge {
             return .jpeg
         }
         if bytes.count >= 12 && bytes[4] == 0x66 && bytes[5] == 0x74 && bytes[6] == 0x79 && bytes[7] == 0x70 {
-            return .heif
+            // Only classify ISO-BMFF ftyp boxes with HEIF/HEIC major brands as .heif so AVIF,
+            // JPEG 2000, JPEG XL, and MP4 are not misrouted to heif-convert.
+            let brand = String(decoding: bytes[8..<12], as: UTF8.self)
+            let heifBrands: Set<String> = [
+                "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1",
+            ]
+            if heifBrands.contains(brand) {
+                return .heif
+            }
         }
         if bytes.count >= 5 && bytes.prefix(5).elementsEqual([0x25, 0x50, 0x44, 0x46, 0x2D]) {
             return .pdf
@@ -500,22 +528,28 @@ public enum CatalogMerge {
         let pyScript = "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGBA').save(sys.argv[2], 'PNG')"
         var attempts: [(String, [String])] = []
         #if os(Windows)
+        // Guard against ImageMagick `coder:path` injection on colons beyond the Windows drive prefix.
+        let safeForMagick = !srcPath.dropFirst(2).contains(":") && !dstPath.dropFirst(2).contains(":")
         if let py = findExecutableOnPath(["python3.exe", "python.exe"]) {
             attempts.append((py, ["-c", pyScript, srcPath, dstPath]))
         }
-        if let magick = findExecutableOnPath(["magick.exe", "convert.exe"]) {
+        if safeForMagick, let magick = findExecutableOnPath(["magick.exe", "convert.exe"]) {
             attempts.append((magick, ["\(srcPath)[0]", "png:\(dstPath)"]))
         }
         #else
+        let safeForMagick = !srcPath.contains(":") && !dstPath.contains(":")
         attempts = [
             ("/usr/bin/python3", ["-c", pyScript, srcPath, dstPath]),
             ("/usr/bin/env", ["python3", "-c", pyScript, srcPath, dstPath]),
-            ("/usr/bin/magick", ["\(srcPath)[0]", "png:\(dstPath)"]),
-            ("/usr/bin/convert", ["\(srcPath)[0]", "png:\(dstPath)"]),
         ]
+        if safeForMagick {
+            attempts.append(("/usr/bin/magick", ["\(srcPath)[0]", "png:\(dstPath)"]))
+            attempts.append(("/usr/bin/convert", ["\(srcPath)[0]", "png:\(dstPath)"]))
+        }
         #endif
         for (exe, args) in attempts {
             guard fm.isExecutableFile(atPath: exe) else { continue }
+            try? fm.removeItem(at: destination)
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: exe)
             proc.arguments = args
@@ -529,8 +563,9 @@ public enum CatalogMerge {
                     return true
                 }
             } catch {
-                continue
+                // Fall through to clean up any partial output and try the next transcoder.
             }
+            try? fm.removeItem(at: destination)
         }
         return false
     }

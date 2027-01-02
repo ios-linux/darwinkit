@@ -82,9 +82,26 @@ fn placeholder() -> &'static regex_lite::Regex {
     RE.get_or_init(|| regex_lite::Regex::new(r"\$\((\w+)\)").unwrap())
 }
 
-/// $(VAR) placeholders replaced from VALS (unknown ones: empty)
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// $(VAR) placeholders replaced from VALS (unknown ones: empty), XML-escaped for plist substitution
 fn expand(text: &str, vals: &[(&str, String)]) -> String {
-    placeholder().replace_all(text, |c: &regex_lite::Captures| vals.iter().find(|v| v.0 == &c[1]).map(|v| v.1.clone()).unwrap_or_default()).into_owned()
+    placeholder()
+        .replace_all(text, |c: &regex_lite::Captures| vals.iter().find(|v| v.0 == &c[1]).map(|v| xml_escape(&v.1)).unwrap_or_default())
+        .into_owned()
 }
 
 /// Xcode's PRODUCT_MODULE_NAME characters
@@ -174,22 +191,39 @@ fn write_info(p: &Path, d: plist::Dictionary) -> Result<()> {
     std::fs::write(p, ship::xml(plist::Value::Dictionary(d))?).with_context(|| p.display().to_string())
 }
 
-/// rcodesign sign with the Developer ID identity (--for-notarization: hardened runtime, secure timestamp) or ad hoc;
-/// the main executable's identifier is its CFBundleExecutable (Apple's notary wants that, not the bundle id)
-fn sign(d: &Path, bundle: &Path, idir: &Path, ident: &str, ents: Option<&Path>, quiet: bool) -> Result<()> {
-    let mut c = Command::new(sign::rcodesign()?);
-    c.current_dir(d).arg("sign");
+fn sign_args(d: &Path, bundle: &Path, idir: &Path, ident: &str, ents: Option<&Path>, shallow: bool) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec!["sign".into()];
+    if shallow {
+        args.push("--shallow".into());
+    }
     let dev_id = idir.join("key.pem").is_file() && idir.join("cert.pem").is_file();
     if dev_id {
-        c.arg("--pem-file").arg(idir.join("key.pem")).arg("--pem-file").arg(idir.join("cert.pem")).args(["--binary-identifier", ident]);
+        args.push("--pem-file".into());
+        args.push(idir.join("key.pem").into_os_string());
+        args.push("--pem-file".into());
+        args.push(idir.join("cert.pem").into_os_string());
+        args.push("--binary-identifier".into());
+        args.push(ident.into());
     }
     if let Some(e) = ents {
-        c.arg("--entitlements-xml-file").arg(rel(d, e));
+        let mut scoped = std::ffi::OsString::from("@main:");
+        scoped.push(rel(d, e).as_os_str());
+        args.push("--entitlements-xml-file".into());
+        args.push(scoped);
     }
     if dev_id {
-        c.arg("--for-notarization");
+        args.push("--for-notarization".into());
     }
-    c.arg(rel(d, bundle));
+    args.push(rel(d, bundle).as_os_str().to_os_string());
+    args
+}
+
+/// rcodesign sign with the Developer ID identity (--for-notarization: hardened runtime, secure timestamp) or ad hoc;
+/// the main executable's identifier is its CFBundleExecutable (Apple's notary wants that, not the bundle id).
+/// Pass `shallow = true` when signing an outer bundle whose nested frameworks/extensions are already signed inside-out.
+fn sign(d: &Path, bundle: &Path, idir: &Path, ident: &str, ents: Option<&Path>, quiet: bool, shallow: bool) -> Result<()> {
+    let mut c = Command::new(sign::rcodesign()?);
+    c.current_dir(d).args(sign_args(d, bundle, idir, ident, ents, shallow));
     let ok = if quiet {
         // its last line only
         let o = c.stderr(Stdio::piped()).stdout(Stdio::piped()).output().context("rcodesign")?;
@@ -500,7 +534,7 @@ fn ship_mac(d: &Path, notarize: bool) -> Result<i32> {
         if prov.is_file() {
             std::fs::copy(&prov, appex.join("embedded.provisionprofile"))?;
         }
-        sign(d, appex.parent().unwrap(), &idir, ext, ent_out.as_deref(), true)?;
+        sign(d, appex.parent().unwrap(), &idir, ext, ent_out.as_deref(), true, false)?;
     }
 
     println!("== 7. Sign ==");
@@ -568,7 +602,17 @@ fn ship_mac(d: &Path, notarize: bool) -> Result<i32> {
         }
         println!("no Developer ID identity in {}: signing ad hoc (runs on your own Macs only)", idir.display());
     }
-    sign(d, &app, &idir, &product, ent_out.as_deref(), false)?;
+    // Sign nested Contents/Frameworks and Contents/XPCServices inside-out before shallow-signing the outer .app
+    // so PlugIns/*.appex entitlements and binary identifiers are never wiped by a deep outer rcodesign pass.
+    for fw in ship::glob_dir(&contents.join("Frameworks"), "", ".framework")
+        .into_iter()
+        .chain(ship::glob_dir(&contents.join("Frameworks"), "", ".dylib"))
+        .chain(ship::glob_dir(&contents.join("XPCServices"), "", ".xpc"))
+    {
+        let fw_ident = fw.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| name_of(&fw));
+        sign(d, &fw, &idir, &fw_ident, None, true, false)?;
+    }
+    sign(d, &app, &idir, &product, ent_out.as_deref(), false, true)?;
 
     if notarize {
         println!("== 8. Notarize ==");
@@ -645,10 +689,22 @@ mod tests {
         assert_eq!(code(&["provision", "App.entitlements", "--force"]), 0);
         let v = [("PRODUCT_NAME", "Foo".to_string())];
         assert_eq!(expand("$(PRODUCT_NAME).$(TeamIdentifierPrefix)x", &v), "Foo.x");
+        assert_eq!(expand("<string>$(PRODUCT_NAME)</string>", &[("PRODUCT_NAME", "A & B <1>".into())]), "<string>A &amp; B &lt;1&gt;</string>");
         let tmp = std::env::temp_dir().join(format!("x86sim-shipmac-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
         std::fs::write(tmp.join("xtool.yml"), "bundleID: com.a\nextensions:\n  - product: Share\n    bundleID: com.a.share\n    infoPath: Share-Info.plist\n").unwrap();
         assert_eq!(extensions(&tmp), vec![["Share".to_string(), "com.a.share".into(), "Share-Info.plist".into()]]);
+        let app_args: Vec<String> = sign_args(&tmp, &tmp.join("build/App.app"), &tmp.join("missing-id"), "App", Some(&tmp.join("build/App.entitlements")), true)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(app_args, vec!["sign", "--shallow", "--entitlements-xml-file", "@main:build/App.entitlements", "build/App.app"]);
+        let ext_args: Vec<String> = sign_args(&tmp, &tmp.join("build/App.app/Contents/PlugIns/Share.appex"), &tmp.join("missing-id"), "Share", Some(&tmp.join("build/Share-entitlements.plist")), false)
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        assert!(!ext_args.contains(&"--shallow".to_string()));
+        assert!(ext_args.contains(&"@main:build/Share-entitlements.plist".to_string()));
         std::fs::remove_dir_all(&tmp).unwrap();
         assert!(extension_package("Ext", "14.0").contains("name: \"Ext-Builder\",\n    platforms: [.macOS(\"14.0\")]"));
     }
