@@ -76,6 +76,15 @@ void simapns_start(const char* simhw_dir_override);
 void simauth_start(const char* simhw_dir_override);
 void simmotion_start(const char* simhw_dir_override);
 
+// Idempotent hook re-installers invoked on late dyld image loads without resetting
+// runtime state, sequence counters, GPX playback clocks, or ARC directory globals.
+void simcam_install_hooks(void);
+void simble_install_hooks(void);
+void simstorekit_install_hooks(void);
+void simapns_install_hooks(void);
+void simauth_install_hooks(void);
+void simmotion_install_hooks(void);
+
 bool simmotion_read_imu(simhw_imu_sample_t* out);
 bool simmotion_read_gpx(simhw_gpx_sample_t* out);
 

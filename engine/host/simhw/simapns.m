@@ -18,10 +18,13 @@ static ino_t g_apns_inode;
 static NSHashTable* g_pk_registries;
 
 static NSString* apns_root(void) {
-	if (g_apns_dir.length) return g_apns_dir;
-	const char* env = getenv(SIMHW_ENV_DIR);
-	g_apns_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
-	return g_apns_dir;
+	@synchronized([NSProcessInfo class]) {
+		if (!g_apns_dir.length) {
+			const char* env = getenv(SIMHW_ENV_DIR);
+			g_apns_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
+		}
+		return [g_apns_dir copy];
+	}
 }
 
 static NSData* deterministic_device_token(NSString* salt) {
@@ -239,9 +242,17 @@ static void install_apns_hooks(void) {
 }
 
 __attribute__((visibility("default")))
+void simapns_install_hooks(void) {
+	install_apns_hooks();
+}
+
+__attribute__((visibility("default")))
 void simapns_start(const char* simhw_dir_override) {
 	if (simhw_dir_override && simhw_dir_override[0]) {
-		g_apns_dir = [NSString stringWithUTF8String:simhw_dir_override];
+		NSString* dir = [NSString stringWithUTF8String:simhw_dir_override];
+		@synchronized([NSProcessInfo class]) {
+			g_apns_dir = [dir copy];
+		}
 	}
 	install_apns_hooks();
 	static dispatch_once_t once;

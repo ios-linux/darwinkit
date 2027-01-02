@@ -14,6 +14,7 @@
 #include <mach/vm_map.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -39,10 +40,13 @@ enum {
 };
 
 static NSString* auth_root(void) {
-	if (g_auth_dir.length) return g_auth_dir;
-	const char* env = getenv(SIMHW_ENV_DIR);
-	g_auth_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
-	return g_auth_dir;
+	@synchronized([NSProcessInfo class]) {
+		if (!g_auth_dir.length) {
+			const char* env = getenv(SIMHW_ENV_DIR);
+			g_auth_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
+		}
+		return [g_auth_dir copy];
+	}
 }
 
 static NSDictionary* load_auth_config(void) {
@@ -169,8 +173,11 @@ static void rebind_sym_in_image(const struct mach_header_64* mh, intptr_t slide,
 	}
 }
 
+static pthread_mutex_t g_rebind_mu = PTHREAD_MUTEX_INITIALIZER;
+
 static void install_sectrust_rebinds(void) {
 	if (!load_staged_root_certs().count) return;
+	pthread_mutex_lock(&g_rebind_mu);
 	if (!g_orig_SecTrustEvaluateWithError) {
 		g_orig_SecTrustEvaluateWithError = dlsym(RTLD_DEFAULT, "SecTrustEvaluateWithError");
 	}
@@ -193,6 +200,7 @@ static void install_sectrust_rebinds(void) {
 				(void*)g_orig_SecTrustEvaluateAsyncWithError, (void*)simauth_SecTrustEvaluateAsyncWithError);
 		}
 	}
+	pthread_mutex_unlock(&g_rebind_mu);
 }
 
 // ---- WebAuthn Passkeys proxy & P-256 assertion signing ----
@@ -226,7 +234,17 @@ static NSData* b64url_to_data(NSString* s) {
 	return out;
 }
 
-static NSData* sign_passkey_with_pem(NSString* pem, NSData* message) {
+static const uint8_t* find_uncompressed_p256_bitstring(const uint8_t* buf, size_t len, size_t start) {
+	// ASN.1 BIT STRING carrying a 65-byte uncompressed P-256 point: 0x03 0x42 0x00 0x04 <64B XY>
+	for (size_t i = start; i + 68 <= len; i++) {
+		if (buf[i] == 0x03 && buf[i + 1] == 0x42 && buf[i + 2] == 0x00 && buf[i + 3] == 0x04) {
+			return buf + i + 3;
+		}
+	}
+	return NULL;
+}
+
+static NSData* sign_passkey_with_pem(NSString* pem, NSString* spkiB64, NSData* message) {
 	if (![pem isKindOfClass:NSString.class] || !message.length) return nil;
 	NSMutableString* b64 = [NSMutableString string];
 	for (NSString* line in [pem componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
@@ -234,8 +252,8 @@ static NSData* sign_passkey_with_pem(NSString* pem, NSData* message) {
 		[b64 appendString:[line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet]];
 	}
 	NSData* pkcs8 = [[NSData alloc] initWithBase64EncodedString:b64 options:0];
-	if (pkcs8.length < 32) return nil;
-	// Locate 32-byte P-256 private scalar (preceded by OCTET STRING tag 0x04 0x20 inside PKCS#8).
+	if (pkcs8.length < 34) return nil;
+	// Locate 32-byte P-256 private scalar (OCTET STRING tag 0x04 0x20 inside ECPrivateKey).
 	const uint8_t* p = pkcs8.bytes;
 	const uint8_t* priv = NULL;
 	for (size_t i = 0; i + 34 <= pkcs8.length; i++) {
@@ -245,12 +263,15 @@ static NSData* sign_passkey_with_pem(NSString* pem, NSData* message) {
 		}
 	}
 	if (!priv) return nil;
-	// Locate uncompressed 65-byte EC public point (0x04 || X || Y) inside PKCS#8 BIT STRING if present.
-	const uint8_t* pub = NULL;
-	for (size_t i = 0; i + 66 <= pkcs8.length; i++) {
-		if (p[i] == 0x00 && p[i + 1] == 0x04) {
-			pub = p + i + 1;
-			break;
+	// Scan strictly AFTER the 32-byte private scalar for ASN.1 BIT STRING {0x03,0x42,0x00,0x04};
+	// if PKCS#8 omitted the optional publicKey field, fall back to public_key_spki_b64.
+	size_t after_priv = (size_t)(priv - p) + 32u;
+	NSData* spkiData = nil;
+	const uint8_t* pub = find_uncompressed_p256_bitstring(p, pkcs8.length, after_priv);
+	if (!pub && [spkiB64 isKindOfClass:NSString.class] && spkiB64.length) {
+		spkiData = [[NSData alloc] initWithBase64EncodedString:spkiB64 options:0];
+		if (spkiData.length >= 68) {
+			pub = find_uncompressed_p256_bitstring(spkiData.bytes, spkiData.length, 0);
 		}
 	}
 	if (!pub) return nil;
@@ -266,12 +287,18 @@ static NSData* sign_passkey_with_pem(NSString* pem, NSData* message) {
 	};
 	CFErrorRef err = NULL;
 	SecKeyRef key = SecKeyCreateWithData((__bridge CFDataRef)keyData, (__bridge CFDictionaryRef)attrs, &err);
-	if (err) CFRelease(err);
+	if (err) {
+		CFRelease(err);
+		err = NULL;
+	}
 	if (!key) return nil;
 	CFDataRef sig = SecKeyCreateSignature(key, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
 		(__bridge CFDataRef)message, &err);
 	CFRelease(key);
-	if (err) CFRelease(err);
+	if (err) {
+		CFRelease(err);
+		err = NULL;
+	}
 	return (__bridge_transfer NSData*)sig;
 }
 
@@ -407,7 +434,7 @@ static void install_auth_hooks(void) {
 						NSMutableData* toSign = [authData mutableCopy];
 						[toSign appendBytes:cdHash length:sizeof(cdHash)];
 
-						NSData* sig = sign_passkey_with_pem(pk[@"private_key_pem"], toSign);
+						NSData* sig = sign_passkey_with_pem(pk[@"private_key_pem"], pk[@"public_key_spki_b64"], toSign);
 						if (!sig.length) continue;
 
 						X86SimPasskeyAssertion* cred = [X86SimPasskeyAssertion new];
@@ -440,9 +467,18 @@ static void install_auth_hooks(void) {
 }
 
 __attribute__((visibility("default")))
+void simauth_install_hooks(void) {
+	install_auth_hooks();
+	install_sectrust_rebinds();
+}
+
+__attribute__((visibility("default")))
 void simauth_start(const char* simhw_dir_override) {
 	if (simhw_dir_override && simhw_dir_override[0]) {
-		g_auth_dir = [NSString stringWithUTF8String:simhw_dir_override];
+		NSString* dir = [NSString stringWithUTF8String:simhw_dir_override];
+		@synchronized([NSProcessInfo class]) {
+			g_auth_dir = [dir copy];
+		}
 	}
 	install_auth_hooks();
 	install_sectrust_rebinds();

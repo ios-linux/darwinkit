@@ -12,10 +12,13 @@ static struct timespec g_ble_mtime;
 static NSMutableDictionary<NSString*, id>* g_virtual_peripherals;
 
 static NSString* ble_root(void) {
-	if (g_ble_dir.length) return g_ble_dir;
-	const char* env = getenv(SIMHW_ENV_DIR);
-	g_ble_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
-	return g_ble_dir;
+	@synchronized([NSProcessInfo class]) {
+		if (!g_ble_dir.length) {
+			const char* env = getenv(SIMHW_ENV_DIR);
+			g_ble_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
+		}
+		return [g_ble_dir copy];
+	}
 }
 
 static int hex_nibble(char c) {
@@ -430,9 +433,17 @@ static void install_corebluetooth_hooks(void) {
 }
 
 __attribute__((visibility("default")))
+void simble_install_hooks(void) {
+	install_corebluetooth_hooks();
+}
+
+__attribute__((visibility("default")))
 void simble_start(const char* simhw_dir_override) {
 	if (simhw_dir_override && simhw_dir_override[0]) {
-		g_ble_dir = [NSString stringWithUTF8String:simhw_dir_override];
+		NSString* dir = [NSString stringWithUTF8String:simhw_dir_override];
+		@synchronized([NSProcessInfo class]) {
+			g_ble_dir = [dir copy];
+		}
 	}
 	install_corebluetooth_hooks();
 }

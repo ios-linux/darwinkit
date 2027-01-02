@@ -1222,8 +1222,10 @@ __attribute__((visibility("default"))) void simnet_start(const char* capfile, co
 				if (wc) hook_websocket_class(wc);
 			}
 			[NSURLProtocol registerClass:X86NetProtocol.class];
-			write_record(@{ @"k": @"hello", @"ts": @(now_s()), @"pid": @(getpid()), @"bundle": g_bundle,
-				@"process": NSProcessInfo.processInfo.processName ?: @"", @"body_limit": @(atomic_load(&g_limit)) });
+			if (capture_on()) {
+				write_record(@{ @"k": @"hello", @"ts": @(now_s()), @"pid": @(getpid()), @"bundle": g_bundle,
+					@"process": NSProcessInfo.processInfo.processName ?: @"", @"body_limit": @(atomic_load(&g_limit)) });
+			}
 			nlog(@"capturing %@ into %@", g_bundle, g_logpath);
 		}
 	});

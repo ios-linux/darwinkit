@@ -325,6 +325,22 @@ static id make_cl_location(const simhw_gpx_sample_t* g) {
 	return nil;
 }
 
+// RAII dispatch_source_t timer wrapper: cancels timer automatically when owning
+// CMMotionManager or CLLocationManager deallocates without calling stop*.
+@interface X86SimMotionOwnedTimer : NSObject
+@property (strong) dispatch_source_t timer;
+@end
+@implementation X86SimMotionOwnedTimer
+- (void)cancel {
+	dispatch_source_t t = self.timer;
+	self.timer = nil;
+	if (t) dispatch_source_cancel(t);
+}
+- (void)dealloc {
+	[self cancel];
+}
+@end
+
 static char kAccelTimerKey;
 static char kGyroTimerKey;
 static char kMotionTimerKey;
@@ -338,9 +354,9 @@ static uint64_t interval_ns_for_hz(void) {
 }
 
 static void cancel_timer_on(id obj, const void* key) {
-	dispatch_source_t prev = objc_getAssociatedObject(obj, key);
+	X86SimMotionOwnedTimer* prev = objc_getAssociatedObject(obj, key);
 	if (prev) {
-		dispatch_source_cancel(prev);
+		[prev cancel];
 		objc_setAssociatedObject(obj, key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	}
 }
@@ -380,15 +396,20 @@ static void install_motion_location_hooks(void) {
 						uint64_t ns = interval_ns_for_hz();
 						dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
 						dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0), ns, ns / 10);
+						X86SimMotionOwnedTimer* owned = [X86SimMotionOwnedTimer new];
+						owned.timer = t;
 						void (^cb)(id, NSError*) = [handler copy];
+						__weak id weakSelf = self;
+						__weak X86SimMotionOwnedTimer* weakOwned = owned;
 						dispatch_source_set_event_handler(t, ^{
+							if (!weakSelf) { [weakOwned cancel]; return; }
 							simhw_imu_sample_t s;
 							if (!simmotion_read_imu(&s)) return;
 							X86SimAccelerometerData* d = make_accel_data(&s);
 							if (q) [q addOperationWithBlock:^{ cb(d, nil); }];
 							else cb(d, nil);
 						});
-						objc_setAssociatedObject(self, &kAccelTimerKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+						objc_setAssociatedObject(self, &kAccelTimerKey, owned, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 						dispatch_resume(t);
 						return;
 					}
@@ -417,15 +438,20 @@ static void install_motion_location_hooks(void) {
 						uint64_t ns = interval_ns_for_hz();
 						dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
 						dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0), ns, ns / 10);
+						X86SimMotionOwnedTimer* owned = [X86SimMotionOwnedTimer new];
+						owned.timer = t;
 						void (^cb)(id, NSError*) = [handler copy];
+						__weak id weakSelf = self;
+						__weak X86SimMotionOwnedTimer* weakOwned = owned;
 						dispatch_source_set_event_handler(t, ^{
+							if (!weakSelf) { [weakOwned cancel]; return; }
 							simhw_imu_sample_t s;
 							if (!simmotion_read_imu(&s)) return;
 							X86SimGyroData* d = make_gyro_data(&s);
 							if (q) [q addOperationWithBlock:^{ cb(d, nil); }];
 							else cb(d, nil);
 						});
-						objc_setAssociatedObject(self, &kGyroTimerKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+						objc_setAssociatedObject(self, &kGyroTimerKey, owned, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 						dispatch_resume(t);
 						return;
 					}
@@ -454,15 +480,20 @@ static void install_motion_location_hooks(void) {
 						uint64_t ns = interval_ns_for_hz();
 						dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
 						dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0), ns, ns / 10);
+						X86SimMotionOwnedTimer* owned = [X86SimMotionOwnedTimer new];
+						owned.timer = t;
 						void (^cb)(id, NSError*) = [handler copy];
+						__weak id weakSelf = self;
+						__weak X86SimMotionOwnedTimer* weakOwned = owned;
 						dispatch_source_set_event_handler(t, ^{
+							if (!weakSelf) { [weakOwned cancel]; return; }
 							simhw_imu_sample_t s;
 							if (!simmotion_read_imu(&s)) return;
 							X86SimDeviceMotion* dm = make_device_motion(&s);
 							if (q) [q addOperationWithBlock:^{ cb(dm, nil); }];
 							else cb(dm, nil);
 						});
-						objc_setAssociatedObject(self, &kMotionTimerKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+						objc_setAssociatedObject(self, &kMotionTimerKey, owned, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 						dispatch_resume(t);
 						return;
 					}
@@ -507,10 +538,13 @@ static void install_motion_location_hooks(void) {
 					cancel_timer_on(self, &kLocTimerKey);
 					dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
 					dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0), 100 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+					X86SimMotionOwnedTimer* owned = [X86SimMotionOwnedTimer new];
+					owned.timer = t;
 					__weak id weakSelf = self;
+					__weak X86SimMotionOwnedTimer* weakOwned = owned;
 					dispatch_source_set_event_handler(t, ^{
 						id strongSelf = weakSelf;
-						if (!strongSelf) return;
+						if (!strongSelf) { [weakOwned cancel]; return; }
 						simhw_gpx_sample_t g;
 						if (!simmotion_read_gpx(&g)) return;
 						id loc = make_cl_location(&g);
@@ -522,7 +556,7 @@ static void install_motion_location_hooks(void) {
 							((void (*)(id, SEL, id, id))objc_msgSend)(del, updSel, strongSelf, @[ loc ]);
 						}
 					});
-					objc_setAssociatedObject(self, &kLocTimerKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+					objc_setAssociatedObject(self, &kLocTimerKey, owned, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 					dispatch_resume(t);
 				}));
 			}
@@ -540,12 +574,19 @@ static void install_motion_location_hooks(void) {
 }
 
 __attribute__((visibility("default")))
+void simmotion_install_hooks(void) {
+	install_motion_location_hooks();
+}
+
+__attribute__((visibility("default")))
 void simmotion_start(const char* simhw_dir_override) {
 	pthread_mutex_lock(&g_motion_mu);
 	if (simhw_dir_override && simhw_dir_override[0]) {
-		snprintf(g_motion_dir, sizeof(g_motion_dir), "%s", simhw_dir_override);
+		if (strcmp(g_motion_dir, simhw_dir_override) != 0) {
+			snprintf(g_motion_dir, sizeof(g_motion_dir), "%s", simhw_dir_override);
+			g_cfg_loaded = false;
+		}
 	}
-	g_cfg_loaded = false;
 	reload_if_changed_locked();
 	pthread_mutex_unlock(&g_motion_mu);
 	install_motion_location_hooks();

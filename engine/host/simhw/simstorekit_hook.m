@@ -20,10 +20,13 @@ static struct timespec g_state_mtime;
 static NSHashTable* g_payment_observers;
 
 static NSString* simhw_root(void) {
-	if (g_simhw_dir.length) return g_simhw_dir;
-	const char* env = getenv(SIMHW_ENV_DIR);
-	g_simhw_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
-	return g_simhw_dir;
+	@synchronized([NSProcessInfo class]) {
+		if (!g_simhw_dir.length) {
+			const char* env = getenv(SIMHW_ENV_DIR);
+			g_simhw_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
+		}
+		return [g_simhw_dir copy];
+	}
 }
 
 __attribute__((visibility("default")))
@@ -343,9 +346,17 @@ static void install_storekit_hooks(void) {
 }
 
 __attribute__((visibility("default")))
+void simstorekit_install_hooks(void) {
+	install_storekit_hooks();
+}
+
+__attribute__((visibility("default")))
 void simstorekit_start(const char* simhw_dir_override) {
 	if (simhw_dir_override && simhw_dir_override[0]) {
-		g_simhw_dir = [NSString stringWithUTF8String:simhw_dir_override];
+		NSString* dir = [NSString stringWithUTF8String:simhw_dir_override];
+		@synchronized([NSProcessInfo class]) {
+			g_simhw_dir = [dir copy];
+		}
 	}
 	install_storekit_hooks();
 }

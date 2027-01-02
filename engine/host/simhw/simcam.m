@@ -63,10 +63,13 @@ static void resolve_cv_cm(void) {
 }
 
 static NSString* cam_root(void) {
-	if (g_cam_dir.length) return g_cam_dir;
-	const char* env = getenv(SIMHW_ENV_DIR);
-	g_cam_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
-	return g_cam_dir;
+	@synchronized([NSProcessInfo class]) {
+		if (!g_cam_dir.length) {
+			const char* env = getenv(SIMHW_ENV_DIR);
+			g_cam_dir = (env && env[0]) ? [NSString stringWithUTF8String:env] : @SIMHW_DEFAULT_DIR;
+		}
+		return [g_cam_dir copy];
+	}
 }
 
 // MEDIUM-4: reject any staged filename containing path separators or '..' traversal.
@@ -213,8 +216,9 @@ static bool read_mp4_frame_locked(NSString* assetPath, uint8_t* dst_bgra, uint32
 				size_t stride = fn_CVPixelBufferGetBytesPerRow(pb);
 				size_t sw = fn_CVPixelBufferGetWidth ? fn_CVPixelBufferGetWidth(pb) : width;
 				size_t sh = fn_CVPixelBufferGetHeight ? fn_CVPixelBufferGetHeight(pb) : height;
-				if (base && sw > 0 && sh > 0) {
+				if (base && sw > 0 && sh > 0 && stride > 0) {
 					size_t copy_w = (sw < width ? sw : width) * 4u;
+					if (copy_w > stride) copy_w = stride;
 					size_t copy_h = sh < height ? sh : height;
 					memset(dst_bgra, 0, (size_t)width * height * 4u);
 					for (size_t y = 0; y < copy_h; y++) {
@@ -304,6 +308,28 @@ static X86SimCaptureDevice* virtual_camera_device(void) {
 	return dev;
 }
 
+// Zeroing-weak holder for AVCaptureVideoDataOutput delegate (prevents OBJC_ASSOCIATION_ASSIGN UAF).
+@interface X86SimCamWeakBox : NSObject
+@property (weak) id target;
+@end
+@implementation X86SimCamWeakBox
+@end
+
+// RAII dispatch_source_t timer wrapper: cancels timer automatically when owning AVCaptureSession deallocates.
+@interface X86SimCamOwnedTimer : NSObject
+@property (strong) dispatch_source_t timer;
+@end
+@implementation X86SimCamOwnedTimer
+- (void)cancel {
+	dispatch_source_t t = self.timer;
+	self.timer = nil;
+	if (t) dispatch_source_cancel(t);
+}
+- (void)dealloc {
+	[self cancel];
+}
+@end
+
 static char kVideoDelegateKey;
 static char kVideoQueueKey;
 static char kSessionTimerKey;
@@ -315,6 +341,10 @@ static void pump_session_frame(id session) {
 	if (!cfg || ![cfg[@"enabled"] boolValue]) return;
 	uint32_t w = [cfg[@"width"] unsignedIntValue] ?: 1280u;
 	uint32_t h = [cfg[@"height"] unsignedIntValue] ?: 720u;
+	if (w < 16u) w = 16u;
+	if (w > 7680u) w = 7680u;
+	if (h < 16u) h = 16u;
+	if (h > 4320u) h = 4320u;
 
 	if (!fn_CVPixelBufferCreate || !fn_CVPixelBufferLockBaseAddress || !fn_CVPixelBufferUnlockBaseAddress ||
 	    !fn_CVPixelBufferGetBaseAddress || !fn_CVPixelBufferGetBytesPerRow ||
@@ -327,13 +357,14 @@ static void pump_session_frame(id session) {
 	if (fn_CVPixelBufferLockBaseAddress(pb, 0) == 0) {
 		uint8_t* base = fn_CVPixelBufferGetBaseAddress(pb);
 		size_t stride = fn_CVPixelBufferGetBytesPerRow(pb);
-		if (base && stride == (size_t)w * 4u) {
+		size_t row_bytes = (size_t)w * 4u;
+		if (base && stride == row_bytes) {
 			ok = simcam_render_frame(base, w, h, NULL, NULL);
-		} else if (base) {
-			NSMutableData* tmp = [NSMutableData dataWithLength:(NSUInteger)w * h * 4u];
+		} else if (base && stride >= row_bytes) {
+			NSMutableData* tmp = [NSMutableData dataWithLength:(NSUInteger)row_bytes * h];
 			if (simcam_render_frame(tmp.mutableBytes, w, h, NULL, NULL)) {
 				for (uint32_t y = 0; y < h; y++) {
-					memcpy(base + y * stride, (const uint8_t*)tmp.bytes + (size_t)y * w * 4u, (size_t)w * 4u);
+					memcpy(base + y * stride, (const uint8_t*)tmp.bytes + (size_t)y * row_bytes, row_bytes);
 				}
 				ok = true;
 			}
@@ -371,7 +402,8 @@ static void pump_session_frame(id session) {
 	}
 	SEL deliverSel = NSSelectorFromString(@"captureOutput:didOutputSampleBuffer:fromConnection:");
 	for (id outObj in outputs) {
-		id del = objc_getAssociatedObject(outObj, &kVideoDelegateKey);
+		X86SimCamWeakBox* box = objc_getAssociatedObject(outObj, &kVideoDelegateKey);
+		id del = box.target;
 		dispatch_queue_t q = objc_getAssociatedObject(outObj, &kVideoQueueKey);
 		if (!del || ![del respondsToSelector:deliverSel]) continue;
 		CFRetain(sbuf);
@@ -460,7 +492,9 @@ static void install_avfoundation_hooks(void) {
 				[hooked addObject:[NSValue valueWithPointer:mSetDel]];
 				void (*orig)(id, SEL, id, dispatch_queue_t) = (void (*)(id, SEL, id, dispatch_queue_t))method_getImplementation(mSetDel);
 				method_setImplementation(mSetDel, imp_implementationWithBlock(^(id self, id del, dispatch_queue_t q) {
-					objc_setAssociatedObject(self, &kVideoDelegateKey, del, OBJC_ASSOCIATION_ASSIGN);
+					X86SimCamWeakBox* box = del ? [X86SimCamWeakBox new] : nil;
+					box.target = del;
+					objc_setAssociatedObject(self, &kVideoDelegateKey, box, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 					objc_setAssociatedObject(self, &kVideoQueueKey, q, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 					@synchronized([X86SimCaptureDevice class]) { [g_video_outputs addObject:self]; }
 					if (orig) orig(self, NSSelectorFromString(@"setSampleBufferDelegate:queue:"), del, q);
@@ -478,20 +512,27 @@ static void install_avfoundation_hooks(void) {
 					if (orig) orig(self, NSSelectorFromString(@"startRunning"));
 					NSDictionary* cfg = load_cam_config();
 					if (!cfg || ![cfg[@"enabled"] boolValue]) return;
-					dispatch_source_t prev = objc_getAssociatedObject(self, &kSessionTimerKey);
-					if (prev) dispatch_source_cancel(prev);
+					X86SimCamOwnedTimer* prev = objc_getAssociatedObject(self, &kSessionTimerKey);
+					[prev cancel];
 					uint32_t fps = [cfg[@"fps"] unsignedIntValue] ?: 30u;
 					if (fps > 120u) fps = 120u;
 					dispatch_queue_t pq = dispatch_queue_create("com.x86sim.simcam.pump", DISPATCH_QUEUE_SERIAL);
 					dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, pq);
 					uint64_t interval_ns = NSEC_PER_SEC / fps;
 					dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0), interval_ns, interval_ns / 10);
+					X86SimCamOwnedTimer* owned = [X86SimCamOwnedTimer new];
+					owned.timer = t;
 					__weak id weakSess = self;
+					__weak X86SimCamOwnedTimer* weakOwned = owned;
 					dispatch_source_set_event_handler(t, ^{
 						id strongSess = weakSess;
-						if (strongSess) pump_session_frame(strongSess);
+						if (!strongSess) {
+							[weakOwned cancel];
+							return;
+						}
+						pump_session_frame(strongSess);
 					});
-					objc_setAssociatedObject(self, &kSessionTimerKey, t, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+					objc_setAssociatedObject(self, &kSessionTimerKey, owned, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 					dispatch_resume(t);
 				}));
 			}
@@ -500,9 +541,9 @@ static void install_avfoundation_hooks(void) {
 				[hooked addObject:[NSValue valueWithPointer:mStop]];
 				void (*orig)(id, SEL) = (void (*)(id, SEL))method_getImplementation(mStop);
 				method_setImplementation(mStop, imp_implementationWithBlock(^(id self) {
-					dispatch_source_t prev = objc_getAssociatedObject(self, &kSessionTimerKey);
+					X86SimCamOwnedTimer* prev = objc_getAssociatedObject(self, &kSessionTimerKey);
 					if (prev) {
-						dispatch_source_cancel(prev);
+						[prev cancel];
 						objc_setAssociatedObject(self, &kSessionTimerKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 					}
 					if (orig) orig(self, NSSelectorFromString(@"stopRunning"));
@@ -513,10 +554,17 @@ static void install_avfoundation_hooks(void) {
 }
 
 __attribute__((visibility("default")))
+void simcam_install_hooks(void) {
+	install_avfoundation_hooks();
+}
+
+__attribute__((visibility("default")))
 void simcam_start(const char* simhw_dir_override) {
 	if (simhw_dir_override && simhw_dir_override[0]) {
-		g_cam_dir = [NSString stringWithUTF8String:simhw_dir_override];
+		NSString* dir = [NSString stringWithUTF8String:simhw_dir_override];
+		@synchronized([NSProcessInfo class]) {
+			g_cam_dir = [dir copy];
+		}
 	}
-	atomic_store(&g_frame_seq, 0);
 	install_avfoundation_hooks();
 }
