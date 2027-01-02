@@ -1,0 +1,39 @@
+# Maintainer: ios-linux contributors <https://github.com/ios-linux/darwinkit/issues>
+pkgname=darwinkit-bin
+pkgver=1.2.6
+pkgrel=1
+pkgdesc="Build, test, sign, package, notarize, and run iOS & macOS apps on Linux without macOS hardware"
+arch=('x86_64')
+url="https://github.com/ios-linux/darwinkit"
+license=('GPL-3.0-or-later')
+depends=('fuse2' 'glibc' 'zlib')
+optdepends=(
+  'vulkan-icd-loader: hardware Vulkan GPU offload for iOS Simulator'
+  'usbmuxd: physical iPhone USB installation'
+)
+provides=('darwinkit' 'x86sim' 'xtool')
+conflicts=('darwinkit')
+options=('!strip' '!debug')
+source=("darwinkit-${pkgver}-x86_64.AppImage::https://github.com/ios-linux/darwinkit/releases/download/v${pkgver}/darwinkit-${pkgver}-x86_64.AppImage")
+noextract=("darwinkit-${pkgver}-x86_64.AppImage")
+sha256sums=('51436637dd8a847eedb2cfaa566b9da6fa26f3648dd79321f8affd10b47c3523')
+
+package() {
+  install -Dm755 "${srcdir}/darwinkit-${pkgver}-x86_64.AppImage" \
+    "${pkgdir}/opt/darwinkit/darwinkit.AppImage"
+
+  install -dm755 "${pkgdir}/usr/bin"
+  cat > "${pkgdir}/usr/bin/darwinkit" <<'EOF'
+#!/usr/bin/env bash
+exec /opt/darwinkit/darwinkit.AppImage "$@"
+EOF
+  chmod 755 "${pkgdir}/usr/bin/darwinkit"
+
+  for tool in x86sim xtool actool rcodesign; do
+    cat > "${pkgdir}/usr/bin/${tool}" <<EOF
+#!/usr/bin/env bash
+exec /opt/darwinkit/darwinkit.AppImage "${tool}" "\$@"
+EOF
+    chmod 755 "${pkgdir}/usr/bin/${tool}"
+  done
+}

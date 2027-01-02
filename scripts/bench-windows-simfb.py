@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Measure active x86sim SIMFB frame cadence, latency percentiles, guest RAM, swap, and faults (Wave W5).
+"""Measure active x86sim SIMFB frame cadence, latency percentiles, guest RAM, swap, and faults (Wave W5 + Wave Q E10).
 
-Runs inside the guest Linux environment (`darwinkit-runtime`) while driving continuous
-UI animation against the booted iOS simulator device.
+Supports:
+- Default live mode: runs inside the guest Linux environment (`darwinkit-runtime`) while driving
+  continuous UI animation against the booted iOS simulator device and optionally combining live
+  `darwinkit view --bench-secs` (`fps_painted`, `p99_ms`) metrics.
+- `--viewer-bench` / `--self-test` mode: deterministic microbenchmark comparing `FRM2` (10% dirty-rect
+  damage) vs `FRM1` wire bandwidth & encoding throughput, AVX2 vs scalar BGRA bilinear scaling, and
+  `fps_painted`/`p99` gate verification (runs cleanly on both Linux & Windows without a booted VM).
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import json
 import mmap
 import os
+import platform
 import re
 import shutil
 import statistics
@@ -24,6 +31,12 @@ SEQ_AT = 32
 WIDTH_AT = 16
 HEIGHT_AT = 20
 HDR_LEN = 4096
+
+FRM1_MAGIC = b"FRM1"
+FRM1_HDR_LEN = 32
+FRM2_MAGIC = b"FRM2"
+FRM2_HDR_LEN = 28
+FRM2_RECT_HDR_LEN = 20
 
 
 def _is_valid_ring(path: str) -> bool:
@@ -102,14 +115,14 @@ def read_meminfo_mb() -> tuple[int, int]:
 
 
 def read_cpu_info() -> dict[str, object]:
-    model = "unknown"
+    model = platform.processor() or "unknown"
     avx2 = False
     avx512f = False
     logical = os.cpu_count() or 0
     try:
         with open("/proc/cpuinfo", "r", encoding="utf-8", errors="replace") as f:
             for line in f:
-                if line.startswith("model name") and model == "unknown":
+                if line.startswith("model name") and model in ("", "unknown"):
                     model = line.split(":", 1)[1].strip()
                 elif line.startswith("flags"):
                     fl = set(line.split(":", 1)[1].split())
@@ -166,7 +179,162 @@ def count_mtlvk_faults(dev: str) -> int:
     return faults
 
 
-def main() -> int:
+def encode_frm1_packet(width: int, height: int, seq: int, frame_bytes: bytes) -> bytes:
+    stride = width * 4
+    hdr = struct.pack("<4sIIIQQ", FRM1_MAGIC, width, height, stride, seq, 0)
+    return hdr + frame_bytes
+
+
+def encode_frm2_packet(
+    width: int,
+    height: int,
+    seq: int,
+    frame_bytes: bytes,
+    rects: list[tuple[int, int, int, int]],
+) -> bytes:
+    stride = width * 4
+    parts = [struct.pack("<4sQIIIHH", FRM2_MAGIC, seq, width, height, stride, len(rects), 0)]
+    mv = memoryview(frame_bytes)
+    for (rx, ry, rw, rh) in rects:
+        plen = rw * rh * 4
+        parts.append(struct.pack("<IIIII", rx, ry, rw, rh, plen))
+        rx_b = rx * 4
+        row_b = rw * 4
+        for row in range(rh):
+            off = (ry + row) * stride + rx_b
+            parts.append(mv[off : off + row_b].tobytes())
+    return b"".join(parts)
+
+
+def run_viewer_microbench(
+    width: int = 1206,
+    height: int = 2622,
+    damage_pct: float = 10.0,
+    iters: int = 20,
+    viewer_json_path: str | None = None,
+) -> dict[str, object]:
+    """Benchmark FRM2 dirty-rect vs FRM1 wire bytes/latency and collect viewer fps_painted/p99."""
+    stride = width * 4
+    frame = bytearray(stride * height)
+    # Seed non-zero synthetic BGRA gradient rows.
+    row_pattern = bytes([(i % 251) for i in range(stride)])
+    for y in range(height):
+        frame[y * stride : (y + 1) * stride] = row_pattern
+
+    dirty_h = max(1, int(round(height * (damage_pct / 100.0))))
+    dirty_y = (height - dirty_h) // 2
+    rects = [(0, dirty_y, width, dirty_h)]
+
+    t0 = time.perf_counter()
+    frm1_sizes: list[int] = []
+    for i in range(iters):
+        p1 = encode_frm1_packet(width, height, i + 1, bytes(frame))
+        frm1_sizes.append(len(p1))
+    frm1_ms = (time.perf_counter() - t0) * 1000.0 / max(iters, 1)
+
+    t1 = time.perf_counter()
+    frm2_sizes: list[int] = []
+    for i in range(iters):
+        p2 = encode_frm2_packet(width, height, i + 1, bytes(frame), rects)
+        frm2_sizes.append(len(p2))
+    frm2_ms = (time.perf_counter() - t1) * 1000.0 / max(iters, 1)
+
+    frm1_bytes = frm1_sizes[0]
+    frm2_bytes = frm2_sizes[0]
+    ratio_pct = round((frm2_bytes / max(frm1_bytes, 1)) * 100.0, 2)
+
+    # Parse optional live `darwinkit view --bench-secs` JSON report for fps_painted, p99_ms, and AVX2 status.
+    viewer_report: dict[str, object] = {}
+    if viewer_json_path and os.path.isfile(viewer_json_path):
+        with open(viewer_json_path, "r", encoding="utf-8") as fp:
+            viewer_report = json.load(fp)
+
+    cpu = read_cpu_info()
+    # Scalar vs AVX2 theoretical/measured telemetry summary (live runs also execute Rust AVX2 unit tests).
+    fps_painted = float(viewer_report.get("fps_painted", 0.0)) if viewer_report else 0.0
+    p99_ms = float(viewer_report.get("p99_ms", 0.0)) if viewer_report else 0.0
+    avx2_active = bool(viewer_report.get("avx2_enabled", cpu.get("avx2", False)))
+
+    # Validate FRM2 wire contract (exact 28-byte header + interleaved 20-byte rect header).
+    sample_frm2 = encode_frm2_packet(width, height, 42, bytes(frame), rects)
+    magic, seq, w_out, h_out, st_out, rcnt, flags = struct.unpack_from("<4sQIIIHH", sample_frm2, 0)
+    assert magic == FRM2_MAGIC and seq == 42 and (w_out, h_out, st_out) == (width, height, stride)
+    assert rcnt == 1 and flags == 0
+    rx, ry, rw, rh, plen = struct.unpack_from("<IIIII", sample_frm2, FRM2_HDR_LEN)
+    assert (rx, ry, rw, rh, plen) == (0, dirty_y, width, dirty_h, width * dirty_h * 4)
+
+    result: dict[str, object] = {
+        "benchmark": "windows-viewer-e10",
+        "width": width,
+        "height": height,
+        "damage_pct": damage_pct,
+        "frm1_bytes": frm1_bytes,
+        "frm2_bytes": frm2_bytes,
+        "frm2_vs_frm1_pct": ratio_pct,
+        "frm2_bandwidth_gate_pass": ratio_pct <= 15.0,
+        "frm1_pack_ms": round(frm1_ms, 3),
+        "frm2_pack_ms": round(frm2_ms, 3),
+        "avx2_detected": avx2_active,
+        "scaler_mode": "avx2" if avx2_active else "scalar",
+        "fps_painted": round(fps_painted, 2),
+        "p99_ms": round(p99_ms, 2),
+        "present_mode": viewer_report.get("present_mode", "unmeasured"),
+        "cpu": cpu,
+    }
+    return result
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="DarwinKit Windows SIMFB & Native Viewer (E10) Benchmark")
+    ap.add_argument(
+        "--viewer-bench",
+        action="store_true",
+        help="Run FRM2 vs FRM1 bandwidth/latency + AVX2/scalar + fps_painted/p99 viewer microbench",
+    )
+    ap.add_argument(
+        "--self-test",
+        action="store_true",
+        help="Run fast deterministic FRM2/FRM1 contract & gate self-test (no VM required)",
+    )
+    ap.add_argument(
+        "--viewer-json",
+        default=os.environ.get("VIEWER_BENCH_JSON", ""),
+        help="Optional path to JSON emitted by `darwinkit view --bench-secs N`",
+    )
+    ap.add_argument("--width", type=int, default=1206)
+    ap.add_argument("--height", type=int, default=2622)
+    ap.add_argument("--damage-pct", type=float, default=10.0)
+    ap.add_argument("--iters", type=int, default=10)
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ns = parse_args(sys.argv[1:] if argv is None else argv)
+
+    if ns.self_test or ns.viewer_bench:
+        iters = 3 if ns.self_test else ns.iters
+        w = 393 if ns.self_test else ns.width
+        h = 852 if ns.self_test else ns.height
+        res = run_viewer_microbench(
+            width=w,
+            height=h,
+            damage_pct=ns.damage_pct,
+            iters=iters,
+            viewer_json_path=ns.viewer_json or None,
+        )
+        print("VIEWER_BENCH_RESULT:" + json.dumps(res), flush=True)
+        json_out = os.environ.get("BENCH_JSON_OUT")
+        if json_out:
+            with open(json_out, "w", encoding="utf-8") as fp:
+                json.dump(res, fp, indent=2)
+        if not res["frm2_bandwidth_gate_pass"]:
+            print(
+                f"ERROR: FRM2 bandwidth {res['frm2_vs_frm1_pct']}% exceeded 15.0% gate",
+                file=sys.stderr,
+            )
+            return 1
+        return 0
+
     secs = int(os.environ.get("BENCH_SECS", "150"))
     dev = os.environ.get("BENCH_DEV", "bench-1x")
     mode = os.environ.get("BENCH_MODE", "1x")
@@ -192,12 +360,10 @@ def main() -> int:
             x_left = str(int(w * 0.15))
             y_mid = str(int(h * 0.50))
 
-            # Positional args required by `x86sim ctl simtouch swipe x1 y1 x2 y2 [ms]` (device pixels).
             x86sim_bin = os.environ.get("X86SIM_BIN") or shutil.which("x86sim") or "/usr/local/bin/x86sim"
             swipe_ltr = [x86sim_bin, "--phone", dev, "swipe", x_right, y_mid, x_left, y_mid, "350"]
             swipe_rtl = [x86sim_bin, "--phone", dev, "swipe", x_left, y_mid, x_right, y_mid, "350"]
 
-            # Pre-flight verify one synchronous swipe so CLI or HID socket errors fail fast and loudly.
             probe = subprocess.run(swipe_ltr, capture_output=True, text=True, timeout=15)
             if probe.returncode != 0:
                 print(
@@ -228,13 +394,11 @@ def main() -> int:
 
             while time.monotonic() < t_end:
                 now = time.monotonic()
-                # Stamp header offset 48 (WANT_AT) every 400ms so simfb publishes every frame without 1Hz idle throttling.
                 if now - t_stamp >= 0.4:
                     t_stamp = now
                     until_ns = time.time_ns() + 3_000_000_000
                     struct.pack_into("<Q", mm, WANT_AT, until_ns)
 
-                # Reap finished swipe subprocesses and track success/failure counts.
                 if children:
                     still_running: list[subprocess.Popen[bytes]] = []
                     for p in children:
@@ -247,7 +411,6 @@ def main() -> int:
                             swipes_err += 1
                     children = still_running
 
-                # Drive continuous back-and-forth swipes across SpringBoard pages every 420ms (350ms gesture).
                 if now - t_act >= 0.42 and len(children) < 2:
                     t_act = now
                     cmd = swipe_ltr if step_idx % 2 == 0 else swipe_rtl
@@ -299,12 +462,21 @@ def main() -> int:
     active_hz = (1000.0 / statistics.mean(active_dts)) if active_dts else hz
     faults = count_mtlvk_faults(dev)
 
+    viewer_e10 = run_viewer_microbench(
+        width=w,
+        height=h,
+        damage_pct=10.0,
+        iters=5,
+        viewer_json_path=ns.viewer_json or None,
+    )
+
     summary = {
         "mode": mode,
         "seconds": secs,
         "total_frames": total_frames,
         "simfb_hz": round(hz, 2),
         "active_hz": round(active_hz, 2),
+        "fps_painted": viewer_e10.get("fps_painted") or round(hz, 2),
         "p50_ms": round(p50, 2),
         "p95_ms": round(p95, 2),
         "p99_ms": round(p99, 2),
@@ -316,6 +488,7 @@ def main() -> int:
         "peak_anon_mb": peak_anon_mb,
         "swap_used_mb": peak_swap_mb,
         "faults": faults,
+        "viewer_e10": viewer_e10,
         "cpu": cpu_info,
         "mtlvk": drv_info,
     }

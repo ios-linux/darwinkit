@@ -1,0 +1,2 @@
+# Unified diff context lines intentionally start with a leading space before tabs.
+*.patch -whitespace

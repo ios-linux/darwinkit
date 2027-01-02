@@ -123,6 +123,13 @@ fn developer_mode_enabled() -> bool {
     ) == Some(1)
 }
 
+fn long_paths_enabled() -> bool {
+    query_reg_dword(
+        r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem",
+        "LongPathsEnabled",
+    ) == Some(1)
+}
+
 fn check_ntfs_case_sensitivity(dir: &Path) -> bool {
     let _ = std::fs::create_dir_all(dir);
     let out = Command::new("fsutil.exe")
@@ -489,9 +496,13 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     let build = windows_build_number();
     let build_ok = build >= 18362;
     let dev_mode = developer_mode_enabled();
+    let long_paths = long_paths_enabled();
     let ntfs_cs = check_ntfs_case_sensitivity(&home);
+    let volume_fs = crate::platform::detect_volume_fs(&home);
+    let af_hyperv_ok = socket_bridge::probe_af_hyperv_supported();
     let whpx_ok = whpx::probe_hypervisor();
     let openvmm = whpx::find_openvmm();
+    let whpx_snap_ready = whpx::is_snapshot_ready();
     let wsl_exe = wsl2::find_wsl_exe().ok();
     let (wsl_functional, wsl_status_note) = wsl2::is_wsl2_functional();
     let wsl_installed = if wsl_functional {
@@ -528,6 +539,13 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
     let actool_exe = bundled_tool_path(&home, &["actool.exe", "bin/actool.exe", "actool/actool.exe"]);
     let xtool_exe = bundled_tool_path(&home, &["xtool.exe", "bin/xtool.exe", "xtool/xtool.exe"]);
     let pkgtools_exe = bundled_tool_path(&home, &["darwinkit-pkgtools.exe", "bin/darwinkit-pkgtools.exe"]);
+    let macros_server_exe = bundled_tool_path(
+        &home,
+        &["OpenAppleMacrosServer.exe", "bin/OpenAppleMacrosServer.exe"],
+    )
+    .or_else(|| find_in_path(&["OpenAppleMacrosServer.exe"]));
+    let swb_service_exe = bundled_tool_path(&home, &["SWBBuildService.exe", "bin/SWBBuildService.exe"])
+        .or_else(|| find_in_path(&["SWBBuildService.exe"]));
     let defender_hint = format!(
         "Add-MpPreference -ExclusionPath '{}'  # optional: speeds up SDK extraction & builds 2-3x",
         home.display()
@@ -560,9 +578,15 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
         "windows_build": build,
         "windows_build_ok": build_ok,
         "developer_mode": dev_mode,
+        "long_paths_enabled": long_paths,
         "ntfs_case_sensitivity_query_ok": ntfs_cs,
+        "volume_fs": volume_fs.fs_name,
+        "refs_cow_supported": volume_fs.supports_block_refcounting,
+        "dev_drive_detected": volume_fs.is_refs && volume_fs.supports_block_refcounting,
         "short_socket_dir": socket_bridge::short_socket_dir().display().to_string(),
+        "af_hyperv_supported": af_hyperv_ok,
         "whpx_present": whpx_ok,
+        "whpx_snapshot_ready": whpx_snap_ready,
         "openvmm_exe": openvmm.as_ref().map(|p| p.display().to_string()),
         "wsl_exe": wsl_exe.as_ref().map(|p| p.display().to_string()),
         "wsl_functional": wsl_functional,
@@ -585,6 +609,8 @@ pub fn run_doctor(args: &[String]) -> Result<i32> {
             "actool": actool_exe.as_ref().map(|p| p.display().to_string()),
             "pkgtools": pkgtools_exe.as_ref().map(|p| p.display().to_string()),
             "rcodesign": rcodesign_exe.as_ref().map(|p| p.display().to_string()),
+            "open_apple_macros_server": macros_server_exe.as_ref().map(|p| p.display().to_string()),
+            "swb_build_service": swb_service_exe.as_ref().map(|p| p.display().to_string()),
         },
         "host_tools": {
             "git": git_exe.as_ref().map(|p| p.display().to_string()),
@@ -803,9 +829,7 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
             wsl_functional,
             installed
         );
-        let default_ver = option_env!("DARWINKIT_VERSION")
-            .filter(|s| !s.is_empty())
-            .unwrap_or("1.1.1");
+        let default_ver = crate::darwinkit_version();
         let ver = version_override
             .or_else(|| {
                 std::fs::read_to_string(home.join("VERSION"))
@@ -813,7 +837,7 @@ pub fn run_setup(args: &[String]) -> Result<i32> {
                     .map(|s| s.trim().trim_start_matches('v').to_string())
                     .filter(|s| !s.is_empty())
             })
-            .unwrap_or_else(|| default_ver.to_string());
+            .unwrap_or(default_ver);
         anyhow::ensure!(
             !ver.is_empty()
                 && ver != "."

@@ -609,7 +609,73 @@ fn simctl(args: &[String]) -> Result<i32> {
         .map(|[d, model, _, plat, ver, name]| [name, d, model, plat, ver])
         .collect();
     #[cfg(not(unix))]
-    let ps: Vec<[String; 5]> = Vec::new();
+    let ps: Vec<[String; 5]> = {
+        #[cfg(windows)]
+        {
+            let distro = crate::sim_backend::wsl2::distro_name();
+            if crate::sim_backend::wsl2::is_distro_installed().unwrap_or(false) {
+                if let Ok((0, out, _)) = crate::sim_backend::wsl2::run_wsl_capture(
+                    &[
+                        "-d",
+                        &distro,
+                        "-u",
+                        "darwinkit",
+                        "--",
+                        "/usr/local/bin/x86sim",
+                        "tool",
+                        "xcrun",
+                        "simctl",
+                        "list",
+                        "devices",
+                        "-j",
+                    ],
+                    std::time::Duration::from_secs(10),
+                ) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) {
+                        let mut rows = Vec::new();
+                        if let Some(devs) = v.get("devices").and_then(|d| d.as_object()) {
+                            for (rt_id, arr) in devs {
+                                let suffix = rt_id
+                                    .strip_prefix("com.apple.CoreSimulator.SimRuntime.")
+                                    .unwrap_or(rt_id);
+                                let (plat, ver_dash) =
+                                    suffix.split_once('-').unwrap_or(("iOS", "27-2"));
+                                let ver = ver_dash.replace('-', ".");
+                                if let Some(list) = arr.as_array() {
+                                    for item in list {
+                                        let name = item["name"].as_str().unwrap_or("");
+                                        let udid = item["udid"].as_str().unwrap_or("");
+                                        let model =
+                                            item["deviceTypeIdentifier"].as_str().unwrap_or("");
+                                        if !name.is_empty() && !udid.is_empty() {
+                                            rows.push([
+                                                name.to_string(),
+                                                udid.to_string(),
+                                                model.to_string(),
+                                                plat.to_string(),
+                                                ver.clone(),
+                                            ]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        rows
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Vec::new()
+        }
+    };
     let mut runtimes: Vec<(String, String)> = ps.iter().map(|p| (p[3].clone(), p[4].clone())).collect();
     runtimes.sort();
     runtimes.dedup();

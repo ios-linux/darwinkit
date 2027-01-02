@@ -109,9 +109,17 @@ fn mkdirs(p: &str) -> Result<()> {
     std::fs::create_dir_all(if p.is_empty() { "." } else { p }).with_context(|| p.to_string())
 }
 
-/// A file copied with its mode and times (a link's target)
+/// A file copied with its mode and times (a link's target). Uses ReFS Dev Drive CoW cloning on Windows.
 pub fn copy2(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::copy(src, dst).with_context(|| format!("copying {} to {}", src.display(), dst.display()))?;
+    #[cfg(windows)]
+    {
+        crate::platform::clone_file_cow(src, dst)
+            .with_context(|| format!("cloning {} to {}", src.display(), dst.display()))?;
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::copy(src, dst).with_context(|| format!("copying {} to {}", src.display(), dst.display()))?;
+    }
     let m = std::fs::metadata(src)?;
     let times = std::fs::FileTimes::new().set_accessed(m.accessed()?).set_modified(m.modified()?);
     std::fs::File::options().write(true).open(dst)?.set_times(times)?;

@@ -40,7 +40,6 @@ use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 pub mod build;
-#[cfg(unix)]
 pub mod convert;
 #[cfg(unix)]
 pub mod darwin_exec;
@@ -57,7 +56,6 @@ pub mod momc;
 pub mod nosdk;
 pub mod pbxproj;
 pub mod pins;
-#[cfg(unix)]
 pub mod project;
 pub mod py;
 pub mod pyplist;
@@ -77,7 +75,6 @@ pub mod xcrun;
 pub mod xcstrings;
 pub mod xmltree;
 
-#[cfg(unix)]
 pub use project::{Kind, Project};
 #[cfg(unix)]
 pub use setup::job::{cancel_job, job, start_job, tail_bytes, Job};
@@ -826,4 +823,220 @@ mod tests {
 #[cfg(not(unix))]
 pub fn which(cmd: &str) -> Option<PathBuf> {
     crate::platform::find_on_path(cmd)
+}
+
+#[cfg(not(unix))]
+pub use win_dev_dispatch::*;
+
+#[cfg(not(unix))]
+mod win_dev_dispatch {
+    use super::*;
+    use anyhow::{Context, Result};
+
+    /// Locates a bundled or PATH-installed Windows native tool (e.g. `OpenAppleMacrosServer.exe`,
+    /// `SWBBuildService.exe`, `xtool.exe`, `actool.exe`, `rcodesign.exe`, `darwinkit-pkgtools.exe`).
+    pub fn find_win_tool(name: &str) -> Option<PathBuf> {
+        let exe_name = if name.ends_with(".exe") {
+            name.to_string()
+        } else {
+            format!("{name}.exe")
+        };
+        if let Ok(cur) = crate::canonical_current_exe() {
+            if let Some(bin_dir) = cur.parent() {
+                let sib = bin_dir.join(&exe_name);
+                if sib.is_file() {
+                    return Some(sib);
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let home_bin = crate::sim_backend::workstation::darwinkit_home()
+                .join("bin")
+                .join(&exe_name);
+            if home_bin.is_file() {
+                return Some(home_bin);
+            }
+        }
+        crate::platform::find_on_path(&exe_name)
+    }
+
+    /// Describes an Apple/iOS/macOS app project directory natively on Windows.
+    pub fn project(dir: &Path) -> Result<Project> {
+        let canon = dir
+            .canonicalize()
+            .with_context(|| format!("{} not found", dir.display()))?;
+        let clean = crate::strip_win_verbatim_prefix(&canon);
+        anyhow::ensure!(clean.is_dir(), "{} is not a directory", clean.display());
+        super::project::describe(&clean)
+    }
+
+    /// Builds the native Windows `dev status` JSON report (zero WSL spawn required).
+    pub fn windows_dev_status() -> serde_json::Value {
+        let bundle = super::sdk_bundle();
+        let mut platforms: Vec<String> = std::fs::read_dir(bundle.join("Developer/Platforms"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .strip_suffix(".platform")
+                    .map(String::from)
+            })
+            .collect();
+        platforms.sort();
+        let swiftc = find_win_tool("swiftc");
+        let clang = find_win_tool("clang");
+        let ninja = super::xcbuild::find_ninja().map(PathBuf::from);
+        let xtool = find_win_tool("xtool");
+        let actool = find_win_tool("actool");
+        let pkgtools = find_win_tool("darwinkit-pkgtools");
+        let rcodesign = find_win_tool("rcodesign");
+        let macros_server = find_win_tool("OpenAppleMacrosServer");
+        let swb_service = find_win_tool("SWBBuildService");
+        let sdk_ready = bundle.is_dir() && !platforms.is_empty();
+        let ready_sim = swiftc.is_some() && xtool.is_some() && sdk_ready;
+
+        serde_json::json!({
+            "platform": "windows",
+            "arch": std::env::consts::ARCH,
+            "sdk_bundle": bundle.display().to_string(),
+            "sdk_ready": sdk_ready,
+            "platforms": platforms,
+            "ready_sim": ready_sim,
+            "tools": {
+                "swiftc": swiftc.map(|p| p.display().to_string()),
+                "clang": clang.map(|p| p.display().to_string()),
+                "ninja": ninja.map(|p| p.display().to_string()),
+                "xtool": xtool.map(|p| p.display().to_string()),
+                "actool": actool.map(|p| p.display().to_string()),
+                "pkgtools": pkgtools.map(|p| p.display().to_string()),
+                "rcodesign": rcodesign.map(|p| p.display().to_string()),
+                "open_apple_macros_server": macros_server.map(|p| p.display().to_string()),
+                "swb_build_service": swb_service.map(|p| p.display().to_string()),
+            }
+        })
+    }
+
+    /// Un-gated native Windows `x86sim dev ...` dispatch: runs `status`, `project`, `convert`,
+    /// and `tools` natively in-process (zero WSL latency), and delegates simulator-coupled actions
+    /// cleanly via `SimBackend`.
+    pub fn run_windows_dev(args: &[String]) -> Result<i32> {
+        let sub = args.first().map(String::as_str).unwrap_or("status");
+        match sub {
+            "-h" | "--help" | "help" => {
+                println!("Usage: x86sim dev <status|project|convert|tools|build|run|test|ship|ship-mac> [ARGS]");
+                println!();
+                println!("Native Windows subcommands (zero WSL):");
+                println!("  status [--json]           Inspect Windows Swift/LLVM/xtool/SDK/win-tools readiness");
+                println!("  project <DIR>             Detect Apple project kind, bundle ID, and built .app");
+                println!("  convert <App.xcodeproj>   Convert Xcode project to xtool package natively");
+                println!("  tools                     List native Windows dev tool shims");
+                println!();
+                println!("Simulator-coupled subcommands (build/run/test/device/ship/ship-mac) route via SimBackend.");
+                Ok(0)
+            }
+            "status" => {
+                let st = windows_dev_status();
+                if args.iter().any(|a| a == "--json") {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!("darwinkit dev status (Windows native {})", std::env::consts::ARCH);
+                    println!("  SDK bundle : {} (ready={})", st["sdk_bundle"].as_str().unwrap_or(""), st["sdk_ready"]);
+                    println!("  ready_sim  : {}", st["ready_sim"]);
+                    if let Some(tools) = st["tools"].as_object() {
+                        for (k, v) in tools {
+                            println!("  {k:<24}: {}", v.as_str().unwrap_or("missing"));
+                        }
+                    }
+                }
+                Ok(0)
+            }
+            "project" => {
+                let dir = args.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+                let p = project(&dir)?;
+                println!("{}", serde_json::to_string_pretty(&p)?);
+                Ok(0)
+            }
+            "convert" => Ok(super::convert::cli(&args[1..])),
+            "tools" => {
+                for t in super::tools::TOOLS {
+                    println!("{}", t.name);
+                }
+                Ok(0)
+            }
+            _ => {
+                #[cfg(windows)]
+                {
+                    let mut fwd = Vec::with_capacity(args.len() + 1);
+                    fwd.push("dev".to_string());
+                    fwd.extend(args.iter().cloned());
+                    crate::sim_backend::dispatch_x86sim(&fwd)
+                }
+                #[cfg(not(windows))]
+                {
+                    anyhow::bail!("unsupported dev subcommand '{sub}'")
+                }
+            }
+        }
+    }
+
+    /// Translates Windows `ocr` / `snapshot --ocr` arguments for `SimBackend` execution.
+    pub fn build_windows_ocr_args(args: &[String]) -> Vec<String> {
+        let mut fwd = Vec::with_capacity(args.len() + 2);
+        if args.first().map(String::as_str) == Some("snapshot") {
+            fwd.extend(args.iter().map(|a| crate::sim_backend::win_to_guest_path(a)));
+            if !fwd.iter().any(|a| a == "--ocr") {
+                fwd.push("--ocr".to_string());
+            }
+        } else {
+            fwd.push("snapshot".to_string());
+            fwd.push("--ocr".to_string());
+            fwd.extend(args.iter().map(|a| crate::sim_backend::win_to_guest_path(a)));
+        }
+        fwd
+    }
+
+    /// Un-gated Windows `x86sim ocr ...` dispatch routing through `SimBackend` with transparent
+    /// Windows->guest path normalization.
+    pub fn run_windows_ocr(args: &[String]) -> Result<i32> {
+        if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+            println!("Usage: x86sim ocr [DEVICE] [SNAPSHOT_ARGS...]");
+            println!("Captures and runs OCR over the simulator screen via SimBackend (`snapshot --ocr`).");
+            return Ok(0);
+        }
+        #[cfg(windows)]
+        {
+            let fwd = build_windows_ocr_args(args);
+            crate::sim_backend::dispatch_x86sim(&fwd)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = build_windows_ocr_args(args);
+            Ok(0)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn windows_dev_status_and_ocr_args_work_without_wsl() {
+            let st = windows_dev_status();
+            assert_eq!(st["platform"], "windows");
+            assert!(st["tools"].is_object());
+
+            let ocr_args = build_windows_ocr_args(&[
+                "--phone".into(),
+                "dev1".into(),
+                r"--out=D:\dk\ocr.json".into(),
+            ]);
+            assert_eq!(
+                ocr_args,
+                vec!["snapshot", "--ocr", "--phone", "dev1", "--out=/mnt/d/dk/ocr.json"]
+            );
+        }
+    }
 }

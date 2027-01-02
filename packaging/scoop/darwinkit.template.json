@@ -1,0 +1,49 @@
+{
+  "version": "__VERSION__",
+  "description": "Build, test, sign, package, notarize, and run iOS & macOS apps natively on Windows without macOS hardware.",
+  "homepage": "https://github.com/ios-linux/darwinkit",
+  "license": {
+    "identifier": "GPL-3.0-or-later",
+    "url": "https://github.com/ios-linux/darwinkit/blob/main/LICENSE"
+  },
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/ios-linux/darwinkit/releases/download/v__VERSION__/darwinkit-__VERSION__-windows-x86_64.zip",
+      "hash": "__SHA256_WIN_X64__"
+    },
+    "arm64": {
+      "url": "https://github.com/ios-linux/darwinkit/releases/download/v__VERSION__/darwinkit-__VERSION__-windows-aarch64.zip",
+      "hash": "__SHA256_WIN_ARM64__"
+    }
+  },
+  "bin": [
+    "bin\\darwinkit.exe",
+    "bin\\x86sim.exe",
+    "bin\\xtool.exe",
+    "bin\\actool.exe",
+    "bin\\darwinkit-pkgtools.exe",
+    "bin\\rcodesign.exe",
+    "bin\\mtlvk.exe",
+    "bin\\OpenAppleMacrosServer.exe",
+    "bin\\SWBBuildService.exe"
+  ],
+  "checkver": {
+    "github": "https://github.com/ios-linux/darwinkit"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/ios-linux/darwinkit/releases/download/v$version/darwinkit-$version-windows-x86_64.zip",
+        "hash": {
+          "url": "https://github.com/ios-linux/darwinkit/releases/download/v$version/SHA256SUMS"
+        }
+      },
+      "arm64": {
+        "url": "https://github.com/ios-linux/darwinkit/releases/download/v$version/darwinkit-$version-windows-aarch64.zip",
+        "hash": {
+          "url": "https://github.com/ios-linux/darwinkit/releases/download/v$version/SHA256SUMS"
+        }
+      }
+    }
+  }
+}

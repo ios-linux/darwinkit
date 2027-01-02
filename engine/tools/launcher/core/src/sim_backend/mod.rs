@@ -1,13 +1,19 @@
-//! Windows `SimBackend`: routes iOS Simulator lifecycle, runtime, HID/AX sockets,
+//! Windows & Cross-Platform `SimBackend`: routes iOS Simulator lifecycle, runtime, HID/AX sockets,
 //! Metal shader compilation, and `darwin-exec` through either:
-//! - `WhpxMicroVm` (`openvmm.exe` direct Linux 6.12+ kernel boot via WHP, zero WSL/Docker interference)
-//! - `Wsl2` (isolated named distro `darwinkit-runtime` via `C:\Program Files\WSL\wsl.exe`, never touching
-//!   `%USERPROFILE%\.wslconfig` or running `wsl --shutdown` outside `GITHUB_ACTIONS=true`).
+//! - `WhpxMicroVm` (`openvmm.exe` direct Linux 6.12+ kernel boot via WHP with `virtio-net` +
+//!   `virtio-blk` save/restore `kind=clone` `PAGE_WRITECOPY` snapshots & `virtio-pmem` shared RAM)
+//! - `Wsl2` (isolated named distro `darwinkit-runtime` via `C:\Program Files\WSL\wsl.exe`,
+//!   accelerated via `AF_HYPERV` `HV_PROTOCOL_RAW` sockets & bound with Win32 Job Objects).
 
-#[cfg(windows)]
+pub mod frm2;
+pub mod kernel_probe;
 pub mod socket_bridge;
-#[cfg(windows)]
 pub mod whpx;
+pub mod win_audio;
+#[cfg(windows)]
+pub mod win_dxgi;
+#[cfg(windows)]
+pub mod win_job;
 #[cfg(windows)]
 pub mod win_viewer;
 #[cfg(windows)]
@@ -15,6 +21,7 @@ pub mod workstation;
 #[cfg(windows)]
 pub mod wsl2;
 
+#[cfg(windows)]
 use anyhow::Result;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,7 +109,7 @@ pub fn select_backend() -> SimBackendKind {
         "wsl" | "wsl2" => SimBackendKind::Wsl2,
         _ => {
             let in_ci = std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true");
-            if !in_ci && whpx::is_ready() {
+            if !in_ci && whpx::is_snapshot_ready() {
                 SimBackendKind::WhpxMicroVm
             } else {
                 SimBackendKind::Wsl2
@@ -135,7 +142,10 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
         }
         if first == "open" {
             let sub_args = &args[1..];
-            if sub_args.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+            if sub_args
+                .iter()
+                .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+            {
                 println!("Usage: darwinkit open [PORT]");
                 println!();
                 println!("Starts the iOS Simulator web hub on 127.0.0.1:<PORT> (default: 7380) and opens");
@@ -156,18 +166,24 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
                 }
             }
             if sub_args.len() > 1 {
-                eprintln!("darwinkit open: unexpected argument '{}' (try `darwinkit open --help`)", sub_args[1]);
+                eprintln!(
+                    "darwinkit open: unexpected argument '{}' (try `darwinkit open --help`)",
+                    sub_args[1]
+                );
                 return Ok(2);
             }
             let url = format!("http://127.0.0.1:{port}");
-            // Launch the frameless Edge workstation window once the guest hub actually accepts TCP
-            // on loopback (up to 15s), avoiding a fixed 1200ms race on cold WSL2 startup (darwinkit#35).
             let url_bg = url.clone();
             std::thread::spawn(move || {
                 let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
                 while std::time::Instant::now() < deadline {
-                    if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok() {
+                    if std::net::TcpStream::connect_timeout(
+                        &addr,
+                        std::time::Duration::from_millis(200),
+                    )
+                    .is_ok()
+                    {
                         break;
                     }
                     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -183,14 +199,14 @@ pub fn dispatch_x86sim(args: &[String]) -> Result<i32> {
             if whpx::is_ready() {
                 whpx::run_x86sim(args)
             } else {
-                // Clean fallback when explicitly requested without staged openvmm.exe/bzImage
                 wsl2::run_x86sim(args)
             }
         }
     }
 }
 
-/// Routes a guest tool command (`metal`, `metallib`, `darwin-exec`) through `SimBackend` on Windows.
+/// Routes a guest tool command (`metal`, `metallib`, `darwin-exec`) through `SimBackend` on Windows,
+/// honoring `select_backend()` (WHPX microVM or WSL2).
 #[cfg(windows)]
 pub fn run_guest_tool(tool_name: &str, argv: &[String]) -> Result<i32> {
     let mut forwarded = Vec::with_capacity(argv.len() + 2);
@@ -202,7 +218,10 @@ pub fn run_guest_tool(tool_name: &str, argv: &[String]) -> Result<i32> {
     let cwd = std::env::current_dir()
         .ok()
         .map(|p| win_to_guest_path(&p.to_string_lossy()));
-    wsl2::run_x86sim_in_dir(&forwarded, cwd.as_deref())
+    match select_backend() {
+        SimBackendKind::WhpxMicroVm if whpx::is_snapshot_ready() => whpx::run_x86sim(&forwarded),
+        _ => wsl2::run_x86sim_in_dir(&forwarded, cwd.as_deref()),
+    }
 }
 
 #[cfg(windows)]
@@ -210,19 +229,24 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
     let sub = args.first().map(String::as_str).unwrap_or("status");
     match sub {
         "-h" | "--help" | "help" => {
-            println!("Usage: x86sim sim-backend <status|import|terminate|kernel-probe|bridge> [ARGS]");
+            println!("Usage: x86sim sim-backend <status|import|terminate|kernel-probe|bridge|whpx-save|whpx-restore> [ARGS]");
             println!();
             println!("Subcommands:");
-            println!("  status                            Show WHPX/WSL2 simulator backend readiness (JSON)");
+            println!("  status                            Show WHPX/WSL2/AF_HYPERV backend readiness (JSON)");
             println!("  import <simrootfs.tar.zst> [dir]  Import isolated darwinkit-runtime WSL2 rootfs");
             println!("  terminate                         Stop only darwinkit-runtime (never wsl --shutdown)");
-            println!("  kernel-probe                      Verify guest Linux kernel >= 6.12 & namespaces");
-            println!("  bridge <guest_sock> [win_sock]    Bridge Win32 AF_UNIX socket to guest Unix socket");
+            println!("  kernel-probe                      Verify guest Linux kernel >= 6.12 (PROCMAP_QUERY + PAGEMAP_SCAN)");
+            println!("  bridge <guest_sock> [win_sock]    Bridge Win32 AF_UNIX socket via AF_HYPERV/TCP/WSL2");
+            println!("  whpx-save <snapshot_dir>          Save OpenVMM WHPX virtio-net+blk snapshot");
+            println!("  whpx-restore <snapshot_dir>       Restore OpenVMM WHPX snapshot (kind=clone PAGE_WRITECOPY)");
             Ok(0)
         }
         "status" => {
             let rest = &args[1..];
-            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+            if rest
+                .iter()
+                .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+            {
                 println!("Usage: x86sim sim-backend status");
                 return Ok(0);
             }
@@ -233,6 +257,9 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
             let selected = select_backend();
             let whpx_cap = whpx::probe_hypervisor();
             let openvmm = whpx::find_openvmm();
+            let bzimage = whpx::find_bzimage();
+            let vmlinux = wsl2::find_wsl_vmlinux();
+            let af_hyperv_ok = socket_bridge::probe_af_hyperv_supported();
             let wsl_exe = wsl2::find_wsl_exe().ok();
             let (wsl_functional, wsl_status_note) = wsl2::is_wsl2_functional();
             let distro_installed = if wsl_functional {
@@ -243,7 +270,11 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
             let status = serde_json::json!({
                 "selected": selected.as_str(),
                 "whpx_present": whpx_cap,
+                "whpx_snapshot_ready": whpx::is_snapshot_ready(),
                 "openvmm_exe": openvmm.map(|p| p.display().to_string()),
+                "kernel_bzimage": bzimage.map(|p| p.display().to_string()),
+                "kernel_vmlinux": vmlinux.map(|p| p.display().to_string()),
+                "af_hyperv_supported": af_hyperv_ok,
                 "wsl_exe": wsl_exe.map(|p| p.display().to_string()),
                 "wsl_functional": wsl_functional,
                 "wsl_status_note": wsl_status_note,
@@ -256,7 +287,10 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
         }
         "import" => {
             let rest = &args[1..];
-            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+            if rest
+                .iter()
+                .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+            {
                 println!("Usage: x86sim sim-backend import <simrootfs.tar.zst> [install_dir]");
                 return Ok(0);
             }
@@ -264,9 +298,11 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
                 eprintln!("x86sim sim-backend import: unknown option '{flag}'");
                 return Ok(2);
             }
-            let archive = rest
-                .first()
-                .ok_or_else(|| anyhow::anyhow!("usage: x86sim sim-backend import <simrootfs.tar.zst> [install_dir]"))?;
+            let archive = rest.first().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "usage: x86sim sim-backend import <simrootfs.tar.zst> [install_dir]"
+                )
+            })?;
             let install_dir = rest
                 .get(1)
                 .map(std::path::PathBuf::from)
@@ -276,7 +312,10 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
         }
         "terminate" => {
             let rest = &args[1..];
-            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+            if rest
+                .iter()
+                .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+            {
                 println!("Usage: x86sim sim-backend terminate");
                 println!("Stops only the isolated darwinkit-runtime WSL2 distro (never wsl --shutdown).");
                 return Ok(0);
@@ -290,7 +329,10 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
         }
         "kernel-probe" => {
             let rest = &args[1..];
-            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+            if rest
+                .iter()
+                .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+            {
                 println!("Usage: x86sim sim-backend kernel-probe");
                 return Ok(0);
             }
@@ -298,13 +340,16 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
                 eprintln!("x86sim sim-backend kernel-probe: unknown argument '{bad}'");
                 return Ok(2);
             }
-            let json = wsl2::kernel_probe_json()?;
-            println!("{json}");
+            let caps = wsl2::kernel_probe_capabilities()?;
+            println!("{}", serde_json::to_string_pretty(&caps)?);
             Ok(0)
         }
         "bridge" => {
             let rest = &args[1..];
-            if rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help" | "help")) {
+            if rest
+                .iter()
+                .any(|a| matches!(a.as_str(), "-h" | "--help" | "help"))
+            {
                 println!("Usage: x86sim sim-backend bridge <guest_unix_sock> [win_short_sock]");
                 return Ok(0);
             }
@@ -312,9 +357,11 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
                 eprintln!("x86sim sim-backend bridge: unknown option '{flag}'");
                 return Ok(2);
             }
-            let guest_sock = rest
-                .first()
-                .ok_or_else(|| anyhow::anyhow!("usage: x86sim sim-backend bridge <guest_unix_sock> [win_short_sock]"))?;
+            let guest_sock = rest.first().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "usage: x86sim sim-backend bridge <guest_unix_sock> [win_short_sock]"
+                )
+            })?;
             let win_sock = rest
                 .get(1)
                 .map(std::path::PathBuf::from)
@@ -322,12 +369,29 @@ fn handle_backend_command(args: &[String]) -> Result<i32> {
             socket_bridge::serve_wsl_bridge(guest_sock, &win_sock)?;
             Ok(0)
         }
+        "whpx-save" => {
+            let snap_dir = args.get(1).ok_or_else(|| {
+                anyhow::anyhow!("usage: x86sim sim-backend whpx-save <snapshot_dir>")
+            })?;
+            let manifest = whpx::save_snapshot(std::path::Path::new(snap_dir))?;
+            println!("{}", serde_json::to_string_pretty(&manifest)?);
+            Ok(0)
+        }
+        "whpx-restore" => {
+            let snap_dir = args.get(1).ok_or_else(|| {
+                anyhow::anyhow!("usage: x86sim sim-backend whpx-restore <snapshot_dir>")
+            })?;
+            let (mut child, _job) = whpx::restore_snapshot_clone(std::path::Path::new(snap_dir))?;
+            let st = child.wait()?;
+            Ok(st.code().unwrap_or(1))
+        }
         other => anyhow::bail!(
-            "unknown sim-backend subcommand '{other}' (expected status|import|terminate|kernel-probe|bridge)"
+            "unknown sim-backend subcommand '{other}' (expected status|import|terminate|kernel-probe|bridge|whpx-save|whpx-restore)"
         ),
     }
 }
 
+#[cfg(any(windows, test))]
 fn open_serve_args(port: u16) -> Vec<String> {
     vec![
         "serve".to_string(),
@@ -350,15 +414,42 @@ mod tests {
 
     #[test]
     fn converts_windows_paths_to_guest_mnt() {
-        assert_eq!(win_to_guest_path(r"D:\dk\app\Hello.app"), "/mnt/d/dk/app/Hello.app");
-        assert_eq!(win_to_guest_path("C:/Users/dev/out.png"), "/mnt/c/Users/dev/out.png");
-        assert_eq!(win_to_guest_path(r"\\?\D:\dk\Xcode.app"), "/mnt/d/dk/Xcode.app");
-        assert_eq!(win_to_guest_path(r"\\?\UNC\server\share\dir"), r"\\server\share\dir");
-        assert_eq!(win_to_guest_path(r"-oD:\dk\default.metallib"), "-o/mnt/d/dk/default.metallib");
-        assert_eq!(win_to_guest_path(r"-o\\?\D:\dk\default.metallib"), "-o/mnt/d/dk/default.metallib");
-        assert_eq!(win_to_guest_path(r"--out=D:\dk\applesim"), "--out=/mnt/d/dk/applesim");
-        assert_eq!(win_to_guest_path(r"--out=\\?\D:\dk\applesim"), "--out=/mnt/d/dk/applesim");
-        assert_eq!(win_to_guest_path("/var/lib/darwinkit/data"), "/var/lib/darwinkit/data");
+        assert_eq!(
+            win_to_guest_path(r"D:\dk\app\Hello.app"),
+            "/mnt/d/dk/app/Hello.app"
+        );
+        assert_eq!(
+            win_to_guest_path("C:/Users/dev/out.png"),
+            "/mnt/c/Users/dev/out.png"
+        );
+        assert_eq!(
+            win_to_guest_path(r"\\?\D:\dk\Xcode.app"),
+            "/mnt/d/dk/Xcode.app"
+        );
+        assert_eq!(
+            win_to_guest_path(r"\\?\UNC\server\share\dir"),
+            r"\\server\share\dir"
+        );
+        assert_eq!(
+            win_to_guest_path(r"-oD:\dk\default.metallib"),
+            "-o/mnt/d/dk/default.metallib"
+        );
+        assert_eq!(
+            win_to_guest_path(r"-o\\?\D:\dk\default.metallib"),
+            "-o/mnt/d/dk/default.metallib"
+        );
+        assert_eq!(
+            win_to_guest_path(r"--out=D:\dk\applesim"),
+            "--out=/mnt/d/dk/applesim"
+        );
+        assert_eq!(
+            win_to_guest_path(r"--out=\\?\D:\dk\applesim"),
+            "--out=/mnt/d/dk/applesim"
+        );
+        assert_eq!(
+            win_to_guest_path("/var/lib/darwinkit/data"),
+            "/var/lib/darwinkit/data"
+        );
         assert_eq!(win_to_guest_path("org.ioslinux.hello"), "org.ioslinux.hello");
     }
 }
