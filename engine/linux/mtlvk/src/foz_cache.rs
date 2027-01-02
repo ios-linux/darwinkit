@@ -180,9 +180,18 @@ pub fn should_persist_cache(size: u64, written: u64, max_bytes: u64, force: bool
     size >= threshold
 }
 
-struct LiveVkCache {
+/// Ref-counted live `VkPipelineCache` guard keeping both the handle and its parent `Device`
+/// alive until every in-flight pipeline creation using it finishes (eliminates concurrent
+/// `vkDestroyPipelineCache` races on `SIGTERM` / `SetConsoleCtrlHandler`).
+pub struct LiveVkCache {
     device: metal2vulkan_runtime::Device,
     cache: vk::PipelineCache,
+}
+
+impl LiveVkCache {
+    pub fn raw(&self) -> vk::PipelineCache {
+        self.cache
+    }
 }
 
 impl Drop for LiveVkCache {
@@ -198,7 +207,7 @@ impl Drop for LiveVkCache {
 struct FozInner {
     last_written_bytes: u64,
     pending_data: Option<Vec<u8>>,
-    live_vk: Option<LiveVkCache>,
+    live_vk: Option<Arc<LiveVkCache>>,
     runtime_cache_dir: Option<PathBuf>,
     #[allow(dead_code)]
     flushed_on_shutdown: bool,
@@ -262,31 +271,34 @@ impl FozCacheManager {
                 .map_err(|e| format!("vkCreatePipelineCache: {e:?}"))?
         };
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        g.live_vk = Some(LiveVkCache { device, cache });
+        g.live_vk = Some(Arc::new(LiveVkCache { device, cache }));
         Ok(cache)
     }
 
-    /// Returns the attached live `VkPipelineCache`, or `vk::PipelineCache::null()` if unattached.
-    pub fn vk_pipeline_cache(&self) -> vk::PipelineCache {
+    /// Returns a cloned `Arc<LiveVkCache>` guard keeping `VkPipelineCache` alive across
+    /// concurrent pipeline creation even if a shutdown signal detaches it simultaneously.
+    pub fn vk_pipeline_cache(&self) -> Option<Arc<LiveVkCache>> {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .live_vk
-            .as_ref()
-            .map_or(vk::PipelineCache::null(), |l| l.cache)
+            .clone()
     }
 
     /// Marks the attached `VkPipelineCache` dirty after compiling a pipeline and performs a
     /// non-blocking incremental persistence check when the cache grows past the flush threshold.
     pub fn note_vk_pipeline_compiled(&self) {
         self.dirty.store(true, Ordering::Release);
-        let maybe_data = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.live_vk.as_ref().and_then(|live| {
-                // SAFETY: `live.device` and `live.cache` are valid under lock.
-                unsafe { live.device.raw().device.get_pipeline_cache_data(live.cache) }.ok()
-            })
-        };
+        let live = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .live_vk
+            .clone();
+        let maybe_data = live.as_ref().and_then(|live| {
+            // SAFETY: `live` Arc keeps `Device` and `VkPipelineCache` alive across this call.
+            unsafe { live.device.raw().device.get_pipeline_cache_data(live.cache) }.ok()
+        });
         if let Some(data) = maybe_data {
             let _ = self.persist_bytes(&data, false);
         }
@@ -412,40 +424,70 @@ impl FozCacheManager {
         self.persist_bytes(&data, force)
     }
 
-    /// Flushes staged dirty bytes and/or live `VkPipelineCache` data during `SIGTERM` / `SIGINT`
-    /// / clean shutdown, destroying the attached `VkPipelineCache` cleanly before `Device` drop.
-    pub fn flush_staged_on_shutdown(&self) -> Result<FlushOutcome, String> {
-        let (staged, live_data, runtime_blob) = {
+    /// Flushes staged dirty bytes and/or dirty `LiveVkCache` data, then detaches `LiveVkCache`
+    /// so its `Device` clone drops cleanly BEFORE the caller drops the final `Device` handle
+    /// (allowing `metal2vulkan-runtime` to finish writing `pipelines-*` to disk first).
+    ///
+    /// When `LiveVkCache` is clean (`dirty == false`, e.g. normal AIR workloads with zero `DKSV`
+    /// compilations), its empty 32-byte Vulkan header is NOT persisted so it never shadows the
+    /// real `pipelines-*` runtime blob.
+    pub fn flush_live_and_detach_vk(&self) -> Result<FlushOutcome, String> {
+        let was_dirty = self.dirty.swap(false, Ordering::AcqRel);
+        let (staged, live_vk) = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let staged = g.pending_data.take();
-            let live_vk = g.live_vk.take();
-            let live_data = live_vk.as_ref().and_then(|live| {
-                // SAFETY: `live.device` clone keeps `VkDevice` alive while extracting cache bytes.
-                unsafe { live.device.raw().device.get_pipeline_cache_data(live.cache) }.ok()
-            });
-            // Drop `live_vk` explicitly so `vkDestroyPipelineCache` runs before `Device` teardown.
-            drop(live_vk);
-            let runtime_blob = g
-                .runtime_cache_dir
-                .as_deref()
-                .and_then(read_newest_runtime_pipeline_blob);
-            (staged, live_data, runtime_blob)
+            (g.pending_data.take(), g.live_vk.take())
         };
-        self.dirty.store(false, Ordering::Release);
+        let live_data = if was_dirty {
+            live_vk.as_ref().and_then(|live| {
+                // SAFETY: `live` Arc keeps `VkDevice` and `VkPipelineCache` alive here.
+                unsafe { live.device.raw().device.get_pipeline_cache_data(live.cache) }.ok()
+            })
+        } else {
+            None
+        };
+        // Drop our Arc handle so `VkPipelineCache` + our `Device` clone release before `DeviceCore::drop`.
+        drop(live_vk);
 
         if let Some(bytes) = staged {
             return self.persist_bytes(&bytes, true);
         }
         if let Some(bytes) = live_data.filter(|b| !b.is_empty()) {
-            let res = self.persist_bytes(&bytes, true);
-            if !matches!(res, Ok(FlushOutcome::SkippedEmpty | FlushOutcome::SkippedThreshold)) {
-                return res;
-            }
-        }
-        if let Some(bytes) = runtime_blob.filter(|b| !b.is_empty()) {
             return self.persist_bytes(&bytes, true);
         }
         Ok(FlushOutcome::SkippedEmpty)
+    }
+
+    /// Mirrors the newest `metal2vulkan-runtime` `pipelines-*` cache file (written by
+    /// `DeviceCore::drop`) into this manager's SKU-isolated `DKFZ` archive.
+    pub fn mirror_runtime_blob_after_device_drop(&self) -> Result<FlushOutcome, String> {
+        let runtime_dir = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .runtime_cache_dir
+            .clone();
+        let Some(bytes) = runtime_dir
+            .as_deref()
+            .and_then(read_newest_runtime_pipeline_blob)
+            .filter(|b| !b.is_empty())
+        else {
+            return Ok(FlushOutcome::SkippedEmpty);
+        };
+        self.persist_bytes(&bytes, true)
+    }
+
+    /// Flushes staged dirty bytes and/or dirty `LiveVkCache` data during `SIGTERM` / `SIGINT` /
+    /// clean shutdown, falling through cleanly to `pipelines-*` when `LiveVkCache` had no dirty
+    /// `DKSV` compilations.
+    pub fn flush_staged_on_shutdown(&self) -> Result<FlushOutcome, String> {
+        let live_res = self.flush_live_and_detach_vk()?;
+        if !matches!(
+            live_res,
+            FlushOutcome::SkippedEmpty | FlushOutcome::SkippedThreshold
+        ) {
+            return Ok(live_res);
+        }
+        self.mirror_runtime_blob_after_device_drop()
     }
 }
 
@@ -562,7 +604,17 @@ pub fn register_active_manager(mgr: Arc<FozCacheManager>) {
     *active_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(mgr);
 }
 
-/// Flushes the active `FozCacheManager` on clean shutdown (`SIGTERM` / `SIGINT` / exit).
+/// Flushes dirty `LiveVkCache` / staged bytes and detaches the manager's `Device` clone
+/// immediately BEFORE `drop(device)` so `metal2vulkan-runtime` completes its `pipelines-*` flush.
+pub fn detach_active_vk_before_device_drop() -> Result<FlushOutcome, String> {
+    let mgr = active_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match mgr {
+        Some(m) => m.flush_live_and_detach_vk(),
+        None => Ok(FlushOutcome::SkippedEmpty),
+    }
+}
+
+/// Flushes the active `FozCacheManager` on clean shutdown (`SIGTERM` / `SIGINT` / post-`Device` drop).
 pub fn flush_active_on_shutdown() -> Result<FlushOutcome, String> {
     let mgr = active_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
     match mgr {
@@ -571,10 +623,11 @@ pub fn flush_active_on_shutdown() -> Result<FlushOutcome, String> {
     }
 }
 
-/// Returns the active manager's live `VkPipelineCache` handle (or `vk::PipelineCache::null()`).
-pub fn active_vk_pipeline_cache() -> vk::PipelineCache {
+/// Returns a ref-counted `Arc<LiveVkCache>` guard keeping `VkPipelineCache` valid across
+/// pipeline creation even if shutdown runs concurrently.
+pub fn active_vk_pipeline_cache() -> Option<Arc<LiveVkCache>> {
     let mgr = active_slot().lock().unwrap_or_else(|e| e.into_inner()).clone();
-    mgr.map_or(vk::PipelineCache::null(), |m| m.vk_pipeline_cache())
+    mgr.and_then(|m| m.vk_pipeline_cache())
 }
 
 /// Notifies the active manager that a Vulkan pipeline was compiled into `active_vk_pipeline_cache()`.
@@ -840,5 +893,34 @@ mod tests {
         assert!(decode_foz_envelope(&raw, CpuIsaSku::Avx2).is_err());
         raw[16..24].copy_from_slice(&(u64::MAX - 10).to_le_bytes());
         assert!(decode_foz_envelope(&raw, CpuIsaSku::Avx2).is_err());
+    }
+
+    #[test]
+    fn clean_live_vk_cache_does_not_shadow_runtime_pipelines_blob() {
+        let Ok((device, _)) = crate::open_device() else { return };
+        let tmp = temp_dir("clean-live-vk");
+        let key = FozCacheKey::new("6d657361-clean-live", CpuIsaSku::detect());
+        let mgr = FozCacheManager::new(Some(tmp.0.clone()), key.clone(), DEFAULT_MAX_CACHE_BYTES);
+        mgr.attach_vk_device(device.clone()).unwrap();
+
+        // Hold an Arc guard concurrently while detaching to verify ref-counted safety.
+        let guard = mgr.vk_pipeline_cache().expect("live vk cache attached");
+        assert!(guard.raw() != vk::PipelineCache::null());
+
+        // Write a real multi-KiB `pipelines-runtime` blob simulating metal2vulkan-runtime's flush.
+        let runtime_blob = vec![0xABu8; 8192];
+        fs::write(tmp.0.join("pipelines-abc123"), &runtime_blob).unwrap();
+
+        // Because zero DKSV pipelines were compiled (`dirty == false`), flush must NOT shadow
+        // `pipelines-abc123` with an empty 32-byte Vulkan header; it must persist `runtime_blob`!
+        let outcome = mgr.flush_staged_on_shutdown().unwrap();
+        assert_eq!(outcome, FlushOutcome::Persisted(runtime_blob.len() as u64));
+        drop(guard);
+
+        let reloaded = FozCacheManager::new(Some(tmp.0.clone()), key, DEFAULT_MAX_CACHE_BYTES)
+            .load_verified()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded, runtime_blob);
     }
 }

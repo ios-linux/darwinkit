@@ -1014,8 +1014,9 @@ fn main() {
         stop_trim();
         hang::stop();
         memstat::stop();
-        let _ = foz_cache::flush_active_on_shutdown();
+        let _ = foz_cache::detach_active_vk_before_device_drop();
         drop(device);
+        let _ = foz_cache::flush_active_on_shutdown();
     }
 }
 

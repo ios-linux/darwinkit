@@ -1131,8 +1131,9 @@ fn serve_mux_io<R: Read, W: Write + Send + 'static>(
     crate::conn::shutdown_pipeline_precompile();
     crate::hang::stop();
     crate::memstat::stop();
-    let _ = crate::foz_cache::flush_active_on_shutdown();
+    let _ = crate::foz_cache::detach_active_vk_before_device_drop();
     drop(device);
+    let _ = crate::foz_cache::flush_active_on_shutdown();
     Ok(())
 }
 
