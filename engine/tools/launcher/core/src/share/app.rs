@@ -29,10 +29,15 @@ pub fn browser() -> Option<PathBuf> {
     CHROMIUMS.iter().find_map(|c| on_path(c))
 }
 
-/// The page's address for a route: "" (devices), "versions", "aot", "settings", "setup", "develop", or a device
+/// The page's address for a route: "" (devices), "versions", "aot", "settings", "setup", "develop", or a device.
+/// Always passes the control token so the browser establishes an authenticated HttpOnly session cookie (unauthenticated
+/// loopback TCP is never implicitly granted owner access).
 fn url(st: &super::State, route: &str) -> String {
-    // a server that wants a token even here (--require-token): the control link
-    let base = if st.require_token { super::share_urls(st, super::Role::Control, None).into_iter().find(|(k, _, _)| k == "local").map(|(_, _, u)| u).unwrap_or(st.local_url.clone()) } else { st.local_url.clone() };
+    let base = super::share_urls(st, super::Role::Control, None)
+        .into_iter()
+        .find(|(k, _, _)| k == "local")
+        .map(|(_, _, u)| u)
+        .unwrap_or_else(|| format!("{}?t={}", st.local_url, st.control_token));
     let base = base.replace("://0.0.0.0:", "://127.0.0.1:");
     if route.is_empty() { base } else { format!("{base}#/{route}") }
 }

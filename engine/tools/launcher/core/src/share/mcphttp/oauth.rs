@@ -22,6 +22,8 @@ use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 
 const MAX_CLIENTS: usize = 200;
+const MAX_PENDING_TOTAL: usize = 50;
+const MAX_PENDING_PER_CLIENT: usize = 5;
 const PENDING_S: u64 = 600;
 const CODE_S: u64 = 120;
 const DEFAULT_TTL_S: u64 = 7 * 86400;
@@ -71,16 +73,18 @@ fn load_clients() -> Vec<Client> {
 
 static TEST_CLIENTS: Mutex<Vec<Client>> = Mutex::new(vec![]);
 
-fn save_clients(c: &[Client]) {
+fn save_clients(c: &[Client]) -> std::io::Result<()> {
     if cfg!(test) {
         *TEST_CLIENTS.lock().unwrap() = c.to_vec();
-        return;
+        return Ok(());
     }
     let p = clients_path();
     if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
     }
-    super::super::write_private(&p, serde_json::to_string_pretty(c).unwrap_or_default().as_bytes());
+    let data = serde_json::to_string_pretty(c).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    super::super::write_private(&p, data.as_bytes())
 }
 
 /// A link revoked in the hub: nothing kept here refers to it (codes not yet traded are dropped)
@@ -111,21 +115,62 @@ fn metadata(base: &str) -> Value {
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": ["mcp", "mcp:devices"],
-        "service_documentation": "https://github.com/x86sim/x86sim/blob/main/docs/AGENT-TOOLS.md"
+        "service_documentation": "https://github.com/ios-linux/darwinkit/blob/main/engine/docs/AGENT-TOOLS.md"
     })
 }
 
-/// A redirect URI a client may register: https, or http to this machine's loopback (a native app), never a fragment
+/// A redirect URI a client may register: strict `https://` or loopback `http://` (`localhost`, `127.0.0.1`, `[::1]`)
+/// with valid optional numeric port; rejects fragments (`#`), control chars (`\r`, `\n`, `\0`, ...), whitespace,
+/// backslashes, and `@` userinfo authority confusion (`http://localhost:@evil.example/cb`).
 fn redirect_ok(u: &str) -> bool {
-    if u.contains('#') {
+    if u.is_empty() || u.len() > 2048 || u.contains(['#', '\\']) || u.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return false;
     }
-    if let Some(rest) = u.strip_prefix("http://") {
-        let host = rest.split(['/', '?']).next().unwrap_or("");
-        let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
-        return matches!(host, "localhost" | "127.0.0.1" | "[::1]");
+    let (is_http, rest) = if let Some(r) = u.strip_prefix("http://") {
+        (true, r)
+    } else if let Some(r) = u.strip_prefix("https://") {
+        (false, r)
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
     }
-    u.starts_with("https://") && u.len() > "https://".len()
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((inner, tail)) = after_open.split_once(']') else { return false };
+        if inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        if !tail.is_empty() {
+            let Some(p) = tail.strip_prefix(':') else { return false };
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().ok().filter(|&n| n > 0).is_none() {
+                return false;
+            }
+        }
+        &authority[..=inner.len() + 1]
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) => {
+                if p.contains(':') || p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().ok().filter(|&n| n > 0).is_none() {
+                    return false;
+                }
+                h
+            }
+            None => authority,
+        }
+    };
+    if is_http {
+        host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+    } else if host.starts_with('[') {
+        true
+    } else {
+        !host.is_empty()
+            && !host.starts_with('.')
+            && !host.ends_with('.')
+            && !host.contains("..")
+            && host.split('.').all(|lbl| !lbl.is_empty() && !lbl.starts_with('-') && !lbl.ends_with('-') && lbl.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+    }
 }
 
 fn form(body: &[u8]) -> HashMap<String, String> {
@@ -229,7 +274,9 @@ fn register(s: &mut TcpStream, req: &Req) {
         let drop = all.len() - MAX_CLIENTS;
         all.drain(..drop);
     }
-    save_clients(&all);
+    if let Err(e) = save_clients(&all) {
+        return oauth_error(s, 500, "server_error", &format!("failed to persist client registration: {e}"));
+    }
     reply(
         s,
         201,
@@ -251,9 +298,9 @@ fn authorize(s: &mut TcpStream, req: &Req) {
     } else {
         String::new()
     };
-    // never redirect to an address the client didn't register (the error stays here)
-    if !client.redirect_uris.contains(&redirect) {
-        return oauth_error(s, 400, "invalid_request", "redirect_uri is not one the client registered");
+    // never redirect to an address the client didn't register or that fails strict URI validation
+    if !client.redirect_uris.contains(&redirect) || !redirect_ok(&redirect) {
+        return oauth_error(s, 400, "invalid_request", "redirect_uri is not a valid registered URI");
     }
     let state = q.get("state").cloned();
     let back_err = |s: &mut TcpStream, e: &str| {
@@ -276,7 +323,8 @@ fn authorize(s: &mut TcpStream, req: &Req) {
     let mut m = PENDING.lock().unwrap();
     let m = m.get_or_insert_with(HashMap::new);
     m.retain(|_, x| x.expires > now);
-    if m.len() >= 50 {
+    let client_pending = m.values().filter(|x| x.client.client_id == client.client_id).count();
+    if m.len() >= MAX_PENDING_TOTAL || client_pending >= MAX_PENDING_PER_CLIENT {
         return back_err(s, "temporarily_unavailable");
     }
     m.insert(id.clone(), p);
@@ -337,15 +385,19 @@ fn token(srv: &Arc<Server>, s: &mut TcpStream, req: &Req) {
     let Some(c) = CODES.lock().unwrap().as_mut().and_then(|m| m.remove(&get("code"))) else {
         return oauth_error(s, 400, "invalid_grant", "unknown, used or expired code");
     };
-    if c.expires <= now_s() || c.client_id != get("client_id") || (f.contains_key("redirect_uri") && c.redirect_uri != get("redirect_uri")) {
-        return oauth_error(s, 400, "invalid_grant", "the code is not this client's, or expired");
+    // OAuth 2.1: redirect_uri MUST match the original authorization request's redirect_uri exactly (never skipped if omitted).
+    if c.expires <= now_s() || c.client_id != get("client_id") || c.redirect_uri != get("redirect_uri") {
+        return oauth_error(s, 400, "invalid_grant", "the code is not this client's, redirect_uri mismatch, or expired");
     }
     if s256(&get("code_verifier")) != c.challenge {
         return oauth_error(s, 400, "invalid_grant", "code_verifier does not match");
     }
     let client = load_clients().into_iter().find(|x| x.client_id == c.client_id).map(|x| x.client_name).unwrap_or_else(|| "MCP client".into());
     let pre = if c.scope == "mcp" { super::AGENT_LABEL } else { super::AGENT_DEVICES_LABEL };
-    let r = srv.mint(Role::Control, c.phone, Some(c.ttl_s), &format!("{pre}oauth {client}"));
+    let r = match srv.try_mint(Role::Control, c.phone, Some(c.ttl_s), &format!("{pre}oauth {client}")) {
+        Ok(r) => r,
+        Err(e) => return oauth_error(s, 500, "server_error", &format!("failed to persist access token: {e}")),
+    };
     let mut h = cors();
     h.push(("Pragma", "no-cache".into()));
     reply(s, 200, &h, Some(&json!({"access_token": r.token, "token_type": "Bearer", "expires_in": c.ttl_s, "scope": c.scope})))
@@ -360,9 +412,23 @@ mod tests {
         assert!(redirect_ok("https://claude.ai/api/mcp/auth_callback"));
         assert!(redirect_ok("http://localhost:33418/callback"));
         assert!(redirect_ok("http://127.0.0.1/cb"));
+        assert!(redirect_ok("http://[::1]:8080/cb"));
         assert!(!redirect_ok("http://evil.example/cb"));
         assert!(!redirect_ok("https://x/cb#frag"));
         assert!(!redirect_ok("javascript:alert(1)"));
+        // SEC-12 exploit regressions: CRLF response splitting, userinfo loopback bypass, bad ports, backslashes
+        assert!(!redirect_ok("https://example.com/\r\nSet-Cookie: a=b\r\n\r\n<script>"));
+        assert!(!redirect_ok("https://example.com/\nX-Injected: 1"));
+        assert!(!redirect_ok("https://example.com/\0cb"));
+        assert!(!redirect_ok("http://localhost:@evil.example/cb"));
+        assert!(!redirect_ok("http://localhost@evil.example/cb"));
+        assert!(!redirect_ok("https://trusted.example@evil.example/cb"));
+        assert!(!redirect_ok("http://localhost:notaport/cb"));
+        assert!(!redirect_ok("http://localhost:0/cb"));
+        assert!(!redirect_ok("http://localhost.evil.example/cb"));
+        assert!(!redirect_ok("http://localhost\\@evil.example/cb"));
+        assert!(!redirect_ok("https://"));
+        assert!(!redirect_ok("https://example.com/cb with space"));
         // RFC 7636 appendix B
         assert_eq!(s256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
         assert_eq!(norm_scope("mcp:devices"), "mcp:devices");

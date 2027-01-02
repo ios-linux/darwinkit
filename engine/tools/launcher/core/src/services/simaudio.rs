@@ -328,16 +328,20 @@ fn terminate(mut p: Child) {
     });
 }
 
-fn peer_pid(c: &UnixStream) -> i32 {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+fn peer_cred(c: &UnixStream) -> Option<libc::ucred> {
+    let mut cred = libc::ucred { pid: 0, uid: u32::MAX, gid: u32::MAX };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: cred and len are valid out-parameters of the right size
     let r = unsafe { libc::getsockopt(c.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
-    if r == 0 {
-        cred.pid
-    } else {
-        0
-    }
+    (r == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(cred)
+}
+
+fn peer_pid(c: &UnixStream) -> i32 {
+    peer_cred(c).map(|cred| cred.pid).unwrap_or(0)
+}
+
+fn peer_uid_ok(c: &UnixStream) -> bool {
+    peer_cred(c).is_some_and(|cred| cred.uid == unsafe { libc::geteuid() })
 }
 
 impl Service {
@@ -516,6 +520,10 @@ impl Service {
 }
 
 fn listen(path: &Path, mode: u32) -> std::io::Result<UnixListener> {
+    use std::os::unix::fs::DirBuilderExt;
+    if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
+    }
     let _ = std::fs::remove_file(path);
     let l = UnixListener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
@@ -534,9 +542,9 @@ pub fn run(path: &Path) -> std::io::Result<()> {
     let player = if playback { pick_player() } else { None };
     // pacat: the volume, applied to the samples (pw-cat: --volume)
     let gain = volume.trim().parse::<f32>().ok().filter(|g| !g.is_nan()).map_or(0.5, |g| g.clamp(0.0, 1.0));
-    let s = listen(path, 0o777)?;
+    let s = listen(path, 0o600)?;
     let tap_path = abs_dir(path).join("simaudio-tap.sock");
-    let t = listen(&tap_path, 0o700)?;
+    let t = listen(&tap_path, 0o600)?;
     // the marks, a previous boot's removed
     let state_dir = abs_dir(path);
     let out = state_dir.join("simaudio-out");
@@ -548,6 +556,9 @@ pub fn run(path: &Path) -> std::io::Result<()> {
         let svc = svc.clone();
         std::thread::spawn(move || {
             for c in t.incoming().flatten() {
+                if !peer_uid_ok(&c) {
+                    continue;
+                }
                 let svc = svc.clone();
                 std::thread::spawn(move || svc.taps.add(c, &svc.micfeed));
             }
@@ -555,6 +566,9 @@ pub fn run(path: &Path) -> std::io::Result<()> {
     }
     info!("listening on {} tap {} playback {playback} player {player:?} volume {volume} mic {mic}", path.display(), tap_path.display());
     for (i, c) in s.incoming().flatten().enumerate() {
+        if !peer_uid_ok(&c) {
+            continue;
+        }
         let n = i as u64 + 1;
         let svc = svc.clone();
         std::thread::spawn(move || svc.serve(c, n));
@@ -637,5 +651,17 @@ mod tests {
     fn peer_pid_on_unix_socketpair() {
         let (a, _b) = UnixStream::pair().unwrap();
         assert_eq!(peer_pid(&a), std::process::id() as i32);
+        assert!(peer_uid_ok(&a));
+    }
+
+    #[test]
+    fn audio_socket_uses_private_0600_mode() {
+        let dir = std::env::temp_dir().join(format!("x86sim-simaudio-sock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sock = dir.join("simaudio.sock");
+        let _l = listen(&sock, 0o600).unwrap();
+        assert_eq!(std::fs::symlink_metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::symlink_metadata(&sock).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

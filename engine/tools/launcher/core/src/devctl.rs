@@ -617,6 +617,9 @@ impl Ctx<'_, '_> {
             Cmd::Ui { what, value, json } => self.ui(what.as_deref(), value.as_deref().filter(|v| !v.is_empty()), json),
             Cmd::StatusBar { action, opts } => self.status_bar(&action, &opts),
             Cmd::Pbcopy { host, text } => {
+                if host {
+                    check_host_clipboard_allowed()?;
+                }
                 self.need_running("pbcopy")?;
                 let s = if host {
                     host_get()?
@@ -630,6 +633,9 @@ impl Ctx<'_, '_> {
                 self.helper("pasteboard", json!({"action": "set", "string": s})).map(|_| ())
             }
             Cmd::Pbpaste { host } => {
+                if host {
+                    check_host_clipboard_allowed()?;
+                }
                 self.need_running("pbpaste")?;
                 let r = self.helper("pasteboard", json!({"action": "get"}))?;
                 let s = r["string"].as_str().unwrap_or("");
@@ -638,7 +644,10 @@ impl Ctx<'_, '_> {
                 }
                 Ok(self.io.out.write_all(s.as_bytes())?)
             }
-            Cmd::Pbsync { interval } => self.pbsync(interval),
+            Cmd::Pbsync { interval } => {
+                check_host_clipboard_allowed()?;
+                self.pbsync(interval)
+            }
             Cmd::Keychain { .. } => self.keychain(),
             Cmd::Locale { language, locale } => self.locale(language, locale.filter(|l| !l.is_empty())),
             Cmd::Timezone { zone } => self.timezone(zone),
@@ -1894,4 +1903,22 @@ mod tests {
         assert_eq!(ax2.get("LargeTextUsesExtendedRange").and_then(|v| v.as_signed_integer()), Some(0));
         let _ = std::fs::remove_dir_all(&t);
     }
+
+    #[test]
+    fn host_clipboard_is_blocked_in_devices_only_scope() {
+        assert!(check_host_clipboard_policy(false).is_ok());
+        assert!(check_host_clipboard_policy(true).is_err());
+    }
+}
+
+/// Defense-in-depth guard: refuses host OS clipboard access (`--host` / `pbsync`) when running inside an
+/// `agent-devices` MCP session (`X86SIM_MCP_DEVICES_ONLY=1`).
+fn check_host_clipboard_policy(devices_only: bool) -> Result<()> {
+    anyhow::ensure!(!devices_only, "host clipboard access is disabled in devices-only scope");
+    Ok(())
+}
+
+fn check_host_clipboard_allowed() -> Result<()> {
+    let devices_only = std::env::var_os("X86SIM_MCP_DEVICES_ONLY").is_some_and(|v| !v.is_empty() && v != "0");
+    check_host_clipboard_policy(devices_only)
 }

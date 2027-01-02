@@ -1,16 +1,19 @@
 //! Share: the HTTP + WebSocket server behind `x86sim serve`. A thread a connection (a handful of viewers), no TLS of its
 //! own: remote access goes through tailscale / cloudflared (tunnel.rs), which bring HTTPS.
 //!
-//! Access: a token (control: watch and drive, start / stop phones; view: watch only), optionally limited to one phone
-//! and expiring, from `?t=`, a cookie set from it, or `Authorization: Bearer`. Links (share_link, the page's Share
-//! dialog) get their own tokens and can do only what their scope allows: the server-wide endpoints (status, the main
-//! tokens' URLs, tunnels, making / listing / revoking links) are the owner's alone: the main control token, or a local
-//! browser of the user who runs the server.
-//! Without a token only that owner's local browser gets in: a loopback peer whose socket belongs to our own uid (looked
-//! up in /proc/net/tcp: another user on the machine is not the owner), a loopback Host, no proxy headers, a same-origin
-//! Origin. A tunnel's requests arrive from loopback too but carry forwarding headers and their own Host (tailscaled's
-//! also another uid), and a web page elsewhere can neither name a loopback Host through DNS rebinding nor pass the
-//! Origin check on the WebSocket.
+//! Access contract:
+//! - Every loopback and remote client must present an explicit credential: the main control/view token or a scoped
+//!   share/agent link via `?t=`, `Authorization: Bearer`, or the `x86sim_t` (`HttpOnly; SameSite=Strict`) cookie set
+//!   from `?t=` (except `/mcp`, which ignores browser cookies and requires `Authorization: Bearer` / `?t=` or a
+//!   verified tunnel owner identity).
+//! - Unauthenticated loopback TCP connections are NEVER implicitly granted `owner: true` (or any role), because
+//!   Darling simulator guest processes share the host network namespace and user UID. Local CLI tools (`share::api`)
+//!   read `control_token` from the 0600 `$XDG_RUNTIME_DIR/x86sim-serve.json` state file, and `x86sim open` /
+//!   `x86sim serve --open` pass `?t=<control_token>` so the Web Hub establishes its session cookie immediately.
+//! - Unless `--require-token` is set, verified Tailscale Serve (`tailnet_owner`) and Cloudflare Access RS256 JWT
+//!   (`cf_access_owner`) owner identities may sign in without a token, gated by `not_cross_site`.
+//! - `local_trusted()` is used only as an additional locality restriction (e.g. restricting Darling install / Apple
+//!   Account setup in `share/hub` to an authenticated local browser) and enforces `not_cross_site` (`Sec-Fetch-Site`).
 //! Limits before any token is checked: request head 32 KiB / 100 headers, 20 s to send it, 128 connections at a time
 //! (24 from one address other than loopback).
 use super::audio;
@@ -299,13 +302,58 @@ pub(super) fn token_cookie(req: &Req, t: &str) -> (&'static str, String) {
     ("Set-Cookie", format!("x86sim_t={t}; Path=/; HttpOnly; SameSite=Strict{}", if secure { "; Secure" } else { "" }))
 }
 
-/// A WebSocket's Origin, if any, is this page's own (its Host, or the tunnel's forwarded host)
-pub(super) fn socket_origin_ok(req: &Req) -> bool {
+/// Extracts the authority (`host[:port]`) of an `http://` or `https://` Origin header, rejecting `null`, `file://`,
+/// empty hosts, userinfo (`@`), path/query/fragment suffixes, whitespace, and control characters.
+pub(super) fn origin_host(o: &str) -> Option<&str> {
+    let oh = o.strip_prefix("https://").or_else(|| o.strip_prefix("http://"))?;
+    if oh.is_empty() || oh.contains(['/', '?', '#', '@', '\\']) || oh.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    Some(oh)
+}
+
+fn socket_origin_ok_with_forwarded(req: &Req, trust_forwarded: bool) -> bool {
+    if !req.headers.get("sec-fetch-site").is_none_or(|v| v == "same-origin" || v == "none") {
+        return false;
+    }
     let Some(o) = req.headers.get("origin") else { return true };
-    let oh = o.split("://").nth(1).unwrap_or("");
+    let Some(oh) = origin_host(o) else { return false };
     let host = req.headers.get("host").map(String::as_str).unwrap_or("");
-    let fwd = req.headers.get("x-forwarded-host").map(String::as_str).unwrap_or("");
-    oh.eq_ignore_ascii_case(host) || oh.eq_ignore_ascii_case(fwd)
+    if !host.is_empty() && oh.eq_ignore_ascii_case(host) {
+        return true;
+    }
+    // Never trust X-Forwarded-Host unless explicitly enabled for a loopback reverse proxy.
+    if trust_forwarded && req.peer.ip().is_loopback() {
+        let fwd = req.headers.get("x-forwarded-host").map(String::as_str).unwrap_or("");
+        if !fwd.is_empty() && oh.eq_ignore_ascii_case(fwd) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A WebSocket's Origin, if any, is this page's own `Host` (and never `Origin: null`, `file://`, or untrusted
+/// `X-Forwarded-Host` spoofing).
+pub(super) fn socket_origin_ok(req: &Req) -> bool {
+    let trust_fwd = std::env::var("X86SIM_TRUST_FORWARDED_HOST").as_deref() == Ok("1");
+    socket_origin_ok_with_forwarded(req, trust_fwd)
+}
+
+fn clamp_profile_secs(raw: Option<&str>) -> f64 {
+    match raw.and_then(|v| v.parse::<f64>().ok()) {
+        Some(v) if v.is_finite() => v.clamp(1.0, 60.0),
+        _ => 5.0,
+    }
+}
+
+fn sanitize_disposition_filename(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if matches!(c, '"' | '\\' | '/' | ';') { '_' } else { c })
+        .collect();
+    let clean = clean.trim_matches(['.', ' ']);
+    if clean.is_empty() { "profile.json".into() } else { clean.to_string() }
 }
 
 /// The rest of a big body into `<scratch>/upload-<random>/<name>` (the name from `?name=`, a plain file name): the
@@ -435,7 +483,8 @@ fn tailscaled_uids() -> Vec<u32> {
         .collect()
 }
 
-/// A plain local browser (see the module doc); who runs it is checked apart (peer_uid)
+/// A direct, non-proxied, same-origin loopback request (`Sec-Fetch-Site` + `Origin` enforced via `not_cross_site`).
+/// Used only as a locality check alongside explicit token authentication; never grants unauthenticated access.
 pub fn local_trusted(req: &Req) -> bool {
     if !req.peer.ip().is_loopback() {
         return false;
@@ -448,10 +497,7 @@ pub fn local_trusted(req: &Req) -> bool {
     if !is_loopback_name(host) {
         return false;
     }
-    match req.headers.get("origin") {
-        None => true,
-        Some(o) => o.strip_prefix("http://").or(o.strip_prefix("https://")).is_some_and(|oh| oh.eq_ignore_ascii_case(host)),
-    }
+    not_cross_site(req)
 }
 
 /// An agent link's whole label starts so (mint adds "link:"): full, devices-only
@@ -527,12 +573,10 @@ impl Server {
                 _ => {}
             }
         }
-        // only the user running the server: another user's process on this machine is refused
-        if !self.opts.require_token && local_trusted(req) && peer_uid(req.peer, req.local) == Some(unsafe { libc::getuid() }) {
-            return Some(Grant { role: Role::Control, phone: None, token: None, expires: None, owner: true, agent: None });
-        }
-        // the owner on their own tailnet (tailscale serve brings who it is), from a client that is not a web page
-        // elsewhere: a browser says where a request comes from (Sec-Fetch-Site, Origin), other clients send neither
+        // Note: unauthenticated loopback TCP is NEVER implicitly granted access (Darling guests share the host
+        // network namespace and UID). Local clients authenticate via Bearer token, `?t=`, or the HttpOnly cookie.
+        // The owner on their own tailnet (tailscale serve brings who it is), from a client that is not a web page
+        // elsewhere: a browser says where a request comes from (Sec-Fetch-Site, Origin), other clients send neither.
         if !self.opts.require_token && tailnet_owner(req) && not_cross_site(req) {
             return Some(Grant { role: Role::Control, phone: None, token: None, expires: None, owner: true, agent: None });
         }
@@ -572,15 +616,19 @@ impl Server {
         }
     }
 
-    pub fn write_state(&self) {
+    pub fn write_state(&self) -> std::io::Result<()> {
         if self.port == 0 {
-            return;
+            return Ok(());
         }
-        super::write_private(&super::state_path(), serde_json::to_string_pretty(&self.state()).unwrap_or_default().as_bytes());
+        let state_json = serde_json::to_string_pretty(&self.state())
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        super::write_private(&super::state_path(), state_json.as_bytes())?;
         // the tokens for the next run (not --ttl ones: they expire with this server)
         if self.opts.ttl_s.is_none() {
-            super::save_tokens(&self.tokens.lock().unwrap());
+            let toks = self.tokens.lock().unwrap().clone();
+            super::save_tokens(&toks)?;
         }
+        Ok(())
     }
 
     /// Takes on the tailscale serve / funnel mappings tailscaled already has for this server (ts_existing): they show as
@@ -608,7 +656,9 @@ impl Server {
         }
         drop(ts);
         if changed {
-            self.write_state();
+            if let Err(e) = self.write_state() {
+                tracing::warn!("writing serve state: {e}");
+            }
         }
     }
 
@@ -638,7 +688,9 @@ impl Server {
         t.wait(Duration::from_secs(25));
         let info = t.info.lock().unwrap().clone();
         self.tunnels.lock().unwrap().push(t);
-        self.write_state();
+        if let Err(e) = self.write_state() {
+            tracing::warn!("writing serve state: {e}");
+        }
         // cloudflared may print its URL after we stop waiting: keep the state file current
         let me = self.clone();
         std::thread::spawn(move || {
@@ -647,7 +699,9 @@ impl Server {
                 if me.stop.load(Ordering::Relaxed) {
                     break;
                 }
-                me.write_state();
+                if let Err(e) = me.write_state() {
+                    tracing::warn!("writing serve state: {e}");
+                }
             }
         });
         serde_json::to_value(info).unwrap_or_default()
@@ -670,7 +724,9 @@ impl Server {
                 }
             }
         }
-        self.write_state();
+        if let Err(e) = self.write_state() {
+            tracing::warn!("writing serve state: {e}");
+        }
     }
 
     pub fn shutdown(&self) {
@@ -796,11 +852,19 @@ impl Server {
         self.tokens.lock().unwrap().iter().find(|r| ct_eq(&r.token, token)).map(|r| r.label.trim_start_matches("link:").to_string())
     }
 
-    pub(crate) fn mint(&self, role: Role, phone: Option<String>, ttl_s: Option<u64>, label: &str) -> TokenRec {
+    pub(crate) fn try_mint(&self, role: Role, phone: Option<String>, ttl_s: Option<u64>, label: &str) -> std::io::Result<TokenRec> {
         let r = TokenRec { token: random_token(), role, phone, expires: ttl_s.map(|t| now_s().saturating_add(t)), label: format!("link:{label}") };
         self.tokens.lock().unwrap().push(r.clone());
-        self.write_state();
-        r
+        if let Err(e) = self.write_state() {
+            self.tokens.lock().unwrap().retain(|x| !ct_eq(&x.token, &r.token));
+            return Err(e);
+        }
+        Ok(r)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mint(&self, role: Role, phone: Option<String>, ttl_s: Option<u64>, label: &str) -> TokenRec {
+        self.try_mint(role, phone, ttl_s, label).expect("test mint")
     }
 
     fn urls_for(&self, token: &str, phone: Option<&str>) -> Vec<Value> {
@@ -949,11 +1013,12 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
         },
         ("GET", ["api", "me"]) => {
             let server = json!({"started": srv.started, "version": env!("CARGO_PKG_VERSION")});
+            let is_local = local_trusted(&req) && peer_uid(req.peer, req.local) == Some(unsafe { libc::getuid() });
             let me = x86sim_hubapi::Me {
                 role: if control { "control".into() } else { "view".into() },
                 phone: g.phone.clone(),
                 expires: g.expires,
-                local: g.token.is_none(),
+                local: is_local,
                 owner,
                 server,
                 ..Default::default()
@@ -1053,12 +1118,15 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
                     }
                     None => error(&mut s, 409, "no frame: is the device running?"),
                 },
-                // x86sim profile of the front app (or ?app=BUNDLEID) for ?secs (default 5), as a download
+                // x86sim profile of the front app (or ?app=BUNDLEID) for ?secs (default 5, clamped 1..=60), as a download
                 "profile.json" if control => {
-                    let secs = req.query.get("secs").and_then(|v| v.parse().ok()).unwrap_or(5.0f64);
+                    let secs = clamp_profile_secs(req.query.get("secs").map(String::as_str));
                     let fmt = req.query.get("format").and_then(|f| crate::profile::Format::parse(f)).unwrap_or(crate::profile::Format::Speedscope);
                     match crate::profile::take(&inst, req.query.get("app").map(String::as_str), secs, fmt) {
-                        Ok((name, body)) => respond(&mut s, 200, "application/json", &[("Content-Disposition", format!("attachment; filename=\"{name}\""))], &body),
+                        Ok((name, body)) => {
+                            let safe_name = sanitize_disposition_filename(&name);
+                            respond(&mut s, 200, "application/json", &[("Content-Disposition", format!("attachment; filename=\"{safe_name}\""))], &body)
+                        }
                         Err(e) => error(&mut s, 409, format!("{e:#}")),
                     }
                 }
@@ -1143,18 +1211,22 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
         }
         // new main tokens (links stay): what the old ones opened ends
         ("POST", ["api", "tokens", "rotate"]) if owner => {
-            let old: Vec<String> = {
+            let (prev, old): (Vec<TokenRec>, Vec<String>) = {
                 let mut toks = srv.tokens.lock().unwrap();
+                let prev = toks.clone();
                 let mut old = vec![];
                 for r in toks.iter_mut().filter(|r| r.label == "control" || r.label == "view") {
                     old.push(std::mem::replace(&mut r.token, random_token()));
                 }
-                old
+                (prev, old)
             };
+            if let Err(e) = srv.write_state() {
+                *srv.tokens.lock().unwrap() = prev;
+                return error(&mut s, 500, format!("failed to persist rotated tokens: {e}"));
+            }
             for t in &old {
                 srv.mcp.end_token(t);
             }
-            srv.write_state();
             json_resp(&mut s, 200, &json!({"rotated": old.len()}))
         }
         ("GET", ["api", "links"]) if owner => {
@@ -1208,11 +1280,17 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
                     super::AgentKind::Full => (super::mcphttp::AGENT_LABEL, "agent"),
                     super::AgentKind::Devices => (super::mcphttp::AGENT_DEVICES_LABEL, "agent-devices"),
                 };
-                let r = srv.mint(role, phone.clone(), ttl, &format!("{pre}{label}"));
+                let r = match srv.try_mint(role, phone.clone(), ttl, &format!("{pre}{label}")) {
+                    Ok(r) => r,
+                    Err(e) => return error(&mut s, 500, format!("failed to persist link token: {e}")),
+                };
                 let urls = super::urls_json(super::mcp_urls(&srv.state()));
                 return json_resp(&mut s, 200, &json!({"role": name, "phone": r.phone, "expires": r.expires, "token": r.token, "urls": urls}));
             }
-            let r = srv.mint(role, phone.clone(), ttl, label);
+            let r = match srv.try_mint(role, phone.clone(), ttl, label) {
+                Ok(r) => r,
+                Err(e) => return error(&mut s, 500, format!("failed to persist link token: {e}")),
+            };
             json_resp(&mut s, 200, &json!({"role": r.role, "phone": r.phone, "expires": r.expires, "token": r.token, "urls": srv.urls_for(&r.token, phone.as_deref())}))
         }
         ("POST", ["api", "links", "revoke"]) if owner => {
@@ -1222,18 +1300,24 @@ fn handle(srv: &Arc<Server>, mut s: TcpStream, peer: SocketAddr) {
             if id != "all" && !(id.len() >= 6 && id.bytes().all(|c| c.is_ascii_hexdigit())) {
                 return error(&mut s, 400, "id: a link id (6+ hex characters) or \"all\"");
             }
-            let mut toks = srv.tokens.lock().unwrap();
-            let before = toks.len();
-            let gone: Vec<String> = toks.iter().filter(|r| r.label.starts_with("link:") && (r.token.starts_with(id) || id == "all")).map(|r| r.token.clone()).collect();
-            toks.retain(|r| !gone.contains(&r.token));
-            let n = before - toks.len();
-            drop(toks);
+            let (prev, gone, n) = {
+                let mut toks = srv.tokens.lock().unwrap();
+                let prev = toks.clone();
+                let before = toks.len();
+                let gone: Vec<String> = toks.iter().filter(|r| r.label.starts_with("link:") && (r.token.starts_with(id) || id == "all")).map(|r| r.token.clone()).collect();
+                toks.retain(|r| !gone.contains(&r.token));
+                let n = before - toks.len();
+                (prev, gone, n)
+            };
+            if let Err(e) = srv.write_state() {
+                *srv.tokens.lock().unwrap() = prev;
+                return error(&mut s, 500, format!("failed to persist token revocation: {e}"));
+            }
             // an agent link's MCP sessions end now, not at the next sweep
             for t in &gone {
                 srv.mcp.end_token(t);
             }
             super::mcphttp::oauth::forget_tokens(&gone);
-            srv.write_state();
             json_resp(&mut s, 200, &json!({"revoked": n}))
         }
         ("GET", ["api", "urls"]) if owner => {
@@ -1953,6 +2037,25 @@ mod tests {
         assert_eq!(mcp_post(port, &[("Authorization", &format!("Bearer {access}"))], r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#), 400);
         let (_, links) = http(port, "GET", "/api/links", Some(&main), "");
         assert!(links.as_array().unwrap().iter().any(|l| l["role"] == "agent-devices" && l["label"].as_str().is_some_and(|x| x.contains("Test client"))), "{links}");
+
+        // SEC-12 OAuth exploit regressions: CRLF / userinfo redirect registration rejected, and /oauth/token enforces exact redirect_uri
+        assert_eq!(raw(port, "POST /oauth/register HTTP/1.1\r\nContent-Type: application/json", r#"{"redirect_uris":["https://client.example/\r\nSet-Cookie: pwn=1"]}"#).0, 400);
+        assert_eq!(raw(port, "POST /oauth/register HTTP/1.1\r\nContent-Type: application/json", r#"{"redirect_uris":["http://localhost:@evil.example/cb"]}"#).0, 400);
+
+        // Mint a second authorization code and verify omitting or mismatching redirect_uri at /oauth/token is rejected
+        for bad_redirect in [None, Some("https://client.example/other")] {
+            let (code, out) = raw(port, &format!("GET /oauth/authorize?response_type=code&client_id={cid}&redirect_uri=https%3A%2F%2Fclient.example%2Fcb&code_challenge={challenge}&code_challenge_method=S256&scope=mcp%3Adevices HTTP/1.1"), "");
+            assert_eq!(code, 302);
+            let req_id = out.split("Location: /#/oauth/").nth(1).unwrap().split("\r\n").next().unwrap().to_string();
+            let (code, v) = http(port, "POST", "/oauth/approve", Some(&main), &json!({"id": req_id, "scope": "mcp:devices", "ttl_s": 600}).to_string());
+            assert_eq!(code, 200);
+            let code2 = v["redirect"].as_str().unwrap().split("code=").nth(1).unwrap().split('&').next().unwrap();
+            let body = match bad_redirect {
+                None => format!("grant_type=authorization_code&code={code2}&client_id={cid}&code_verifier={verifier}"),
+                Some(r) => format!("grant_type=authorization_code&code={code2}&client_id={cid}&redirect_uri={}&code_verifier={verifier}", pct_encode(r)),
+            };
+            assert_eq!(raw(port, "POST /oauth/token HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded", &body).0, 400);
+        }
     }
 
     #[test]
@@ -2010,11 +2113,41 @@ mod tests {
     }
 
     #[test]
-    fn the_local_owner_is_this_user_only() {
+    fn the_local_owner_requires_explicit_token_over_loopback() {
         let (srv, port) = test_server();
-        // this test process is the server's user: no token needed, and it is the owner
-        let (code, me) = http(port, "GET", "/api/me", None, "");
+        let main = srv.state().control_token;
+        // Unauthenticated loopback TCP (such as a simulator guest app sharing the host netns and UID)
+        // must NEVER receive owner:true or access /mcp, /api/urls, /api/links, or /oauth/approve.
+        assert_eq!(http(port, "GET", "/api/me", None, "").0, 401);
+        assert_eq!(http(port, "GET", "/api/urls", None, "").0, 401);
+        assert_eq!(http(port, "GET", "/api/links", None, "").0, 401);
+        assert_eq!(http(port, "POST", "/api/links", None, r#"{"role":"agent"}"#).0, 401);
+        assert_eq!(http(port, "POST", "/oauth/approve", None, r#"{"id":"x"}"#).0, 403);
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        write!(
+            c,
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping}",
+            ping.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 401"), "unauthenticated loopback /mcp must be 401: {out}");
+
+        // Legitimate local CLI / Web Hub callers authenticating with the owner token or HttpOnly session cookie succeed.
+        let (code, me) = http(port, "GET", "/api/me", Some(&main), "");
         assert_eq!((code, me["owner"].as_bool(), me["local"].as_bool()), (200, Some(true), Some(true)));
+        assert_eq!(http(port, "GET", "/api/urls", Some(&main), "").0, 200);
+        assert_eq!(http(port, "GET", "/api/links", Some(&main), "").0, 200);
+
+        // Session cookie works for browser Hub API calls on loopback, while /mcp still rejects cookies.
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(c, "GET /api/urls HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: x86sim_t={main}\r\nX-X86sim: 1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut out = String::new();
+        c.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 200"), "cookie-authenticated local hub /api/urls should succeed: {out}");
+
         // peer_uid finds our socket's uid; a pair that is no connection has none
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
@@ -2022,11 +2155,55 @@ mod tests {
         assert_eq!(peer_uid(a.peer_addr().unwrap(), a.local_addr().unwrap()), Some(unsafe { libc::getuid() }));
         assert_eq!(peer_uid("127.0.0.1:1".parse().unwrap(), a.local_addr().unwrap()), None);
         drop(c);
-        // a peer that is not ours (no such socket: e.g. another user's, which /proc/net/tcp lists with its uid) is refused
-        let mut r = req("127.0.0.1:1", &[("host", "127.0.0.1:7380")]);
-        r.local = "127.0.0.1:2".parse().unwrap();
-        assert!(srv.grant(&r).is_none());
         srv.stop.store(true, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn websocket_origin_and_sec_fetch_site_block_cswsh() {
+        // Origin: null and Origin: file:// MUST be rejected even when X-Forwarded-Host is absent/empty
+        assert!(!socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "null")]), false));
+        assert!(!socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "file://")]), false));
+        assert!(!socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "file:///tmp/x.html")]), false));
+        assert!(!socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "null")]), true));
+        assert!(!socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "file://")]), true));
+        assert!(!socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "http://")]), false));
+
+        // Untrusted X-Forwarded-Host spoofing must be rejected by default
+        assert!(!socket_origin_ok_with_forwarded(
+            &req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("x-forwarded-host", "evil.example"), ("origin", "https://evil.example")]),
+            false
+        ));
+        // Even with trust_forwarded enabled, non-loopback peers cannot spoof X-Forwarded-Host
+        assert!(!socket_origin_ok_with_forwarded(
+            &req("10.0.0.5:5000", &[("host", "127.0.0.1:7380"), ("x-forwarded-host", "evil.example"), ("origin", "https://evil.example")]),
+            true
+        ));
+        // Legitimate same-origin WS succeeds; cross-site Sec-Fetch-Site is rejected
+        assert!(socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "http://127.0.0.1:7380"), ("sec-fetch-site", "same-origin")]), false));
+        assert!(!socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "http://127.0.0.1:7380"), ("sec-fetch-site", "cross-site")]), false));
+        assert!(!socket_origin_ok_with_forwarded(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("sec-fetch-site", "cross-site")]), false));
+
+        // local_trusted enforces Sec-Fetch-Site and rejects Origin: null / file://
+        assert!(!local_trusted(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("sec-fetch-site", "cross-site")])));
+        assert!(!local_trusted(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("sec-fetch-site", "same-site")])));
+        assert!(!local_trusted(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "null")])));
+        assert!(!local_trusted(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("origin", "file://")])));
+        assert!(local_trusted(&req("127.0.0.1:5000", &[("host", "127.0.0.1:7380"), ("sec-fetch-site", "same-origin")])));
+    }
+
+    #[test]
+    fn profile_secs_clamped_and_disposition_sanitized() {
+        assert_eq!(clamp_profile_secs(Some("999999")), 60.0);
+        assert_eq!(clamp_profile_secs(Some("0")), 1.0);
+        assert_eq!(clamp_profile_secs(Some("-5")), 1.0);
+        assert_eq!(clamp_profile_secs(Some("NaN")), 5.0);
+        assert_eq!(clamp_profile_secs(Some("inf")), 5.0);
+        assert_eq!(clamp_profile_secs(Some("12.5")), 12.5);
+        assert_eq!(clamp_profile_secs(None), 5.0);
+
+        let safe = sanitize_disposition_filename("evil\"\r\nX-Injected: 1; /../../a\\b.json");
+        assert!(!safe.contains(['"', '\r', '\n', '/', '\\', ';']), "{safe:?}");
+        assert_eq!(sanitize_disposition_filename("\r\n..."), "profile.json");
     }
 
     #[test]

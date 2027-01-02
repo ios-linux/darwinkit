@@ -157,20 +157,27 @@ impl Session {
         writeln!(w, "{msg}").and_then(|_| w.flush()).map_err(|e| format!("x86sim-mcp: {e}"))
     }
 
-    /// Ends the process: stdin closed (its loop ends and it lets its leases go), killed after 5 s
+    /// Ends the process: stdin closed (its loop ends and it lets its leases go), killed after 5 s,
+    /// and removes this session's isolated upload/output scratch directories.
     fn end(&self) {
         self.dead.store(true, Ordering::SeqCst);
         *self.stdin.lock().unwrap() = None;
         let mut c = self.child.lock().unwrap();
         let end = Instant::now() + Duration::from_secs(5);
+        let mut exited = false;
         while Instant::now() < end {
             if matches!(c.try_wait(), Ok(Some(_))) {
-                return;
+                exited = true;
+                break;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = c.kill();
-        let _ = c.wait();
+        if !exited {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        drop(c);
+        scope::cleanup_session_dirs(&self.id);
     }
 
     /// The process's answers and notifications, to the requests' streams (reader thread)
@@ -271,15 +278,21 @@ pub fn allowed(g: &Grant) -> bool {
 }
 
 fn spawn(srv: &Arc<Server>, g: &Grant, base: String) -> Result<Arc<Session>, String> {
+    let id = super::random_token();
+    let scope = Scope::of_session(g, &id);
     let exe = crate::aot::bin();
-    let mut child = Command::new(&exe).arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().map_err(|e| format!("starting {}: {e}", exe.display()))?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg("mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    if matches!(scope, Scope::Devices { .. }) {
+        cmd.env("X86SIM_MCP_DEVICES_ONLY", "1");
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("starting {}: {e}", exe.display()))?;
     let stdin = child.stdin.take();
     let out = child.stdout.take().ok_or("x86sim-mcp: no stdout")?;
-    let id = super::random_token();
     let x = Arc::new(Session {
         id: id.clone(),
         grant: g.clone(),
-        scope: Scope::of(g),
+        scope,
         who: who(srv, g),
         started: super::now_s(),
         files: Mutex::new(HashMap::new()),
@@ -327,7 +340,10 @@ pub(super) fn reply(s: &mut TcpStream, code: u16, extra: &[(&str, String)], body
         h.push_str("Content-Type: application/json\r\n");
     }
     for (k, v) in extra {
-        h.push_str(&format!("{k}: {v}\r\n"));
+        // Strip CR/LF from headers as defense-in-depth against HTTP response splitting.
+        let clean_k = k.replace(['\r', '\n'], "");
+        let clean_v = v.replace(['\r', '\n'], "");
+        h.push_str(&format!("{clean_k}: {clean_v}\r\n"));
     }
     h.push_str("\r\n");
     let _ = s.write_all(h.as_bytes());
@@ -342,14 +358,15 @@ fn tool_error(id: &Value, msg: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": msg}], "isError": true}})
 }
 
-/// A request's Origin, when it has one, is its own Host (a browser's same-origin request): anything else is a web page
-/// elsewhere
+/// A request's Origin, when it has one, is its own Host (a browser's same-origin request): rejects `null`, `file://`,
+/// empty hosts, userinfo/path tricks, and any foreign host.
 pub(super) fn origin_ok(req: &Req) -> bool {
     match req.headers.get("origin") {
         None => true,
         Some(o) => {
+            let Some(oh) = super::server::origin_host(o) else { return false };
             let host = req.headers.get("host").map(String::as_str).unwrap_or("");
-            o.strip_prefix("https://").or(o.strip_prefix("http://")).is_some_and(|oh| !host.is_empty() && oh.eq_ignore_ascii_case(host))
+            !host.is_empty() && oh.eq_ignore_ascii_case(host)
         }
     }
 }
@@ -541,7 +558,7 @@ fn post(srv: &Arc<Server>, mut s: TcpStream, req: &Req, g: Grant, sid: Option<St
                 st.push(r, true);
                 continue;
             }
-            m = default_paths(&m);
+            m = default_paths(&sess, &m);
             tool = Some(name);
         }
         let progress = m["params"]["_meta"].get("progressToken").map(|t| t.to_string());
