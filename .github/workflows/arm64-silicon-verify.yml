@@ -60,17 +60,7 @@ jobs:
           echo "Runner arch: $arch ($(nproc) vCPU)"
           [[ "$arch" == "aarch64" ]] || { echo "::error::Expected aarch64 silicon runner, got $arch"; exit 1; }
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            engine/tools/a64diff/target
-          key: arm64-a64diff-oracle-${{ hashFiles('engine/tools/a64diff/**') }}
-          restore-keys: |
-            arm64-a64diff-oracle-
-
-      - name: Build & execute E16 a64diff on native ARM64 silicon (<180s gate)
+      - name: Build & execute E16 a64diff oracle on native ARM64 silicon (<180s execution gate)
         env:
           BLOCKS: ${{ inputs.a64diff_blocks || '100000' }}
           SEED: ${{ inputs.a64diff_seed || '42' }}
@@ -81,48 +71,31 @@ jobs:
           out_dir="$RUNNER_TEMP/a64diff-oracle"
           mkdir -p "$out_dir"
 
-          if [[ ! -d engine/tools/a64diff ]]; then
-            echo "::notice::engine/tools/a64diff/ not yet present on this branch (merged from M5)."
+          if [[ ! -f engine/tools/a64diff/CMakeLists.txt ]]; then
+            echo "::notice::engine/tools/a64diff/CMakeLists.txt not yet present on this branch (merged from M5)."
             printf '{"status":"not_present","arch":"aarch64"}\n' > "$out_dir/oracle-meta.json"
             exit 0
           fi
 
-          t0=$(date +%s)
-          if [[ -f engine/tools/a64diff/Cargo.toml ]]; then
-            rustup toolchain install stable --profile minimal && rustup default stable
-            cargo test --manifest-path engine/tools/a64diff/Cargo.toml -- --nocapture
-            cargo build --release --manifest-path engine/tools/a64diff/Cargo.toml
-            bin=$(find engine/tools/a64diff/target/release -maxdepth 1 -type f -executable -name 'a64diff*' | head -n 1)
-            test -x "$bin"
-          elif [[ -f engine/tools/a64diff/CMakeLists.txt ]]; then
-            sudo apt-get -o Acquire::Retries=3 update -qq
-            sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
-            cmake -S engine/tools/a64diff -B "$RUNNER_TEMP/a64diff-build" -G Ninja -DCMAKE_BUILD_TYPE=Release
-            ninja -C "$RUNNER_TEMP/a64diff-build" -j"$(nproc)"
-            bin=$(find "$RUNNER_TEMP/a64diff-build" -maxdepth 2 -type f -executable -name 'a64diff*' | head -n 1)
-            test -x "$bin"
-          elif [[ -f engine/tools/a64diff/Makefile ]]; then
-            make -C engine/tools/a64diff -j"$(nproc)"
-            bin=$(find engine/tools/a64diff -maxdepth 2 -type f -executable -name 'a64diff*' | head -n 1)
-            test -x "$bin"
-          else
-            echo "::error::engine/tools/a64diff/ has no recognized Cargo.toml, CMakeLists.txt, or Makefile"
-            exit 1
-          fi
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+          bdir="$RUNNER_TEMP/a64diff-build"
+          cmake -S engine/tools/a64diff -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
+          ninja -C "$bdir" -j"$(nproc)"
+          ctest --test-dir "$bdir" --output-on-failure
 
-          help_out=$("$bin" --help 2>&1 || true)
-          args=()
-          if grep -q -- '--mode' <<< "$help_out"; then args+=(--mode oracle); fi
-          if grep -q -- '--blocks' <<< "$help_out"; then args+=(--blocks "$BLOCKS"); elif grep -q -- '--count' <<< "$help_out"; then args+=(--count "$BLOCKS"); fi
-          if grep -q -- '--seed' <<< "$help_out"; then args+=(--seed "$SEED"); fi
-          if grep -q -- '--out' <<< "$help_out"; then args+=(--out "$out_dir/oracle.json"); fi
-          "$bin" "${args[@]}" | tee "$out_dir/oracle.log"
+          bin="$bdir/a64diff"
+          test -x "$bin"
+          # Time ONLY actual a64diff execution (after apt-get, cmake, ninja & ctest)
+          t0=$(date +%s)
+          "$bin" record --count "$BLOCKS" --seed "$SEED" --out "$out_dir/oracle.bin" | tee "$out_dir/oracle.log"
           elapsed=$(( $(date +%s) - t0 ))
-          echo "E16 ARM64 silicon oracle completed in ${elapsed}s (gate < 180s)." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "E16 ARM64 silicon oracle recorded ${BLOCKS} blocks in ${elapsed}s (execution gate < 180s)." | tee -a "$GITHUB_STEP_SUMMARY"
           if (( elapsed >= 180 )); then
-            echo "::error::E16 a64diff ARM64 oracle exceeded 180s gate (${elapsed}s)"
+            echo "::error::E16 a64diff ARM64 oracle exceeded 180s execution gate (${elapsed}s)"
             exit 1
           fi
+          test -s "$out_dir/oracle.bin"
           printf '{"status":"ok","arch":"aarch64","blocks":%s,"seed":%s,"elapsed_s":%s}\n' \
             "$BLOCKS" "$SEED" "$elapsed" > "$out_dir/oracle-meta.json"
 
@@ -150,67 +123,57 @@ jobs:
           name: e16-a64diff-arm64-oracle
           path: ${{ runner.temp }}/a64diff-oracle
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            engine/tools/a64diff/target
-          key: x86-a64diff-dynarmic-${{ hashFiles('engine/tools/a64diff/**', 'engine/linux/arm64jit/CMakeLists.txt') }}
-          restore-keys: |
-            x86-a64diff-dynarmic-
-
-      - name: Run E16 a64diff against x86_64 dynarmic (<180s gate, 0 mismatches)
+      - name: Build a64diff with dynarmic & verify ARM64 silicon trace (<180s execution gate, 0 mismatches)
         env:
           BLOCKS: ${{ inputs.a64diff_blocks || '100000' }}
           SEED: ${{ inputs.a64diff_seed || '42' }}
         run: |
           set -euo pipefail
           oracle_dir="$RUNNER_TEMP/a64diff-oracle"
-          if [[ ! -d engine/tools/a64diff ]]; then
-            echo "::notice::engine/tools/a64diff/ not yet present on this branch (merged from M5)."
+          if [[ ! -f engine/tools/a64diff/CMakeLists.txt ]]; then
+            echo "::notice::engine/tools/a64diff/CMakeLists.txt not yet present on this branch (merged from M5)."
             exit 0
           fi
 
           git config --global url."https://github.com/".insteadOf "git@github.com:"
           git submodule sync
-          engine/build/submodules.sh --depth 1 --jobs 8 engine/external/dynarmic
+          # submodules.sh cd's into engine/, so submodule path is relative to engine/
+          engine/build/submodules.sh --depth 1 --jobs 8 external/dynarmic
 
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+          bdir="$RUNNER_TEMP/a64diff-x86-build"
+          cmake -S engine/tools/a64diff -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DA64DIFF_WITH_DYNARMIC=ON
+          ninja -C "$bdir" -j"$(nproc)"
+          ctest --test-dir "$bdir" --output-on-failure
+
+          bin="$bdir/a64diff"
+          test -x "$bin"
+          test -s "$oracle_dir/oracle.bin"
+          out_dir="$RUNNER_TEMP/a64diff-report"
+          mkdir -p "$out_dir"
+          # Time ONLY actual differential verification (after apt-get, submodules, cmake, ninja & ctest)
           t0=$(date +%s)
-          if [[ -f engine/tools/a64diff/Cargo.toml ]]; then
-            rustup toolchain install stable --profile minimal && rustup default stable
-            cargo test --manifest-path engine/tools/a64diff/Cargo.toml -- --nocapture
-            cargo build --release --manifest-path engine/tools/a64diff/Cargo.toml
-            bin=$(find engine/tools/a64diff/target/release -maxdepth 1 -type f -executable -name 'a64diff*' | head -n 1)
-            test -x "$bin"
-          elif [[ -f engine/tools/a64diff/CMakeLists.txt ]]; then
-            sudo apt-get -o Acquire::Retries=3 update -qq
-            sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
-            cmake -S engine/tools/a64diff -B "$RUNNER_TEMP/a64diff-x86-build" -G Ninja -DCMAKE_BUILD_TYPE=Release
-            ninja -C "$RUNNER_TEMP/a64diff-x86-build" -j"$(nproc)"
-            bin=$(find "$RUNNER_TEMP/a64diff-x86-build" -maxdepth 2 -type f -executable -name 'a64diff*' | head -n 1)
-            test -x "$bin"
-          else
-            make -C engine/tools/a64diff -j"$(nproc)"
-            bin=$(find engine/tools/a64diff -maxdepth 2 -type f -executable -name 'a64diff*' | head -n 1)
-            test -x "$bin"
-          fi
-
-          help_out=$("$bin" --help 2>&1 || true)
-          args=()
-          if grep -q -- '--mode' <<< "$help_out"; then args+=(--mode compare); fi
-          if [[ -f "$oracle_dir/oracle.json" ]] && grep -q -- '--oracle' <<< "$help_out"; then
-            args+=(--oracle "$oracle_dir/oracle.json")
-          fi
-          if grep -q -- '--blocks' <<< "$help_out"; then args+=(--blocks "$BLOCKS"); elif grep -q -- '--count' <<< "$help_out"; then args+=(--count "$BLOCKS"); fi
-          if grep -q -- '--seed' <<< "$help_out"; then args+=(--seed "$SEED"); fi
-          "$bin" "${args[@]}" | tee "$RUNNER_TEMP/a64diff-compare.log"
+          "$bin" verify --trace "$oracle_dir/oracle.bin" --require-dynarmic --nan-mode canonical --out "$out_dir/diff-report.json" \
+            | tee "$out_dir/a64diff-canonical.log"
+          "$bin" verify --trace "$oracle_dir/oracle.bin" --require-dynarmic --nan-mode strict --out "$out_dir/diff-report-strict.json" \
+            | tee "$out_dir/a64diff-strict.log"
           elapsed=$(( $(date +%s) - t0 ))
-          echo "E16 x86_64 dynarmic differential verification completed in ${elapsed}s (gate < 180s, 0 mismatches)." | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "E16 x86_64 dynarmic verified ${BLOCKS} silicon blocks (canonical + strict NaN, --require-dynarmic) in ${elapsed}s (execution gate < 180s, 0 mismatches)." | tee -a "$GITHUB_STEP_SUMMARY"
           if (( elapsed >= 180 )); then
-            echo "::error::E16 a64diff x86_64 differential compare exceeded 180s gate (${elapsed}s)"
+            echo "::error::E16 a64diff x86_64 verification exceeded 180s execution gate (${elapsed}s)"
             exit 1
           fi
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: e16-a64diff-report
+          path: ${{ runner.temp }}/a64diff-report
+          if-no-files-found: warn
+          retention-days: 14
 
   e3-a64native-micro-runner:
     name: E3 a64native — Zero-JIT ARM64 Micro-Runner Benchmark (ubuntu-24.04-arm)
@@ -223,56 +186,34 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            engine/linux/a64native/target
-          key: arm64-a64native-e3-${{ hashFiles('engine/linux/a64native/**') }}
-          restore-keys: |
-            arm64-a64native-e3-
-
-      - name: Build & benchmark E3 a64native micro-runner (SUD <3us, native loop >=5x)
+      - name: Build, CTest & benchmark E3 a64native micro-runner (SUD <3us, native loop >=5x)
         run: |
           set -euo pipefail
           [[ "$(uname -m)" == "aarch64" ]] || { echo "::error::Expected aarch64 runner"; exit 1; }
           out_dir="$RUNNER_TEMP/a64native-e3"
           mkdir -p "$out_dir"
-          if [[ ! -d engine/linux/a64native ]]; then
-            echo "::notice::engine/linux/a64native/ not yet present on this branch (merged from M5)."
+          if [[ ! -f engine/linux/a64native/CMakeLists.txt ]]; then
+            echo "::notice::engine/linux/a64native/CMakeLists.txt not yet present on this branch (merged from M5)."
             printf '{"status":"not_present","arch":"aarch64"}\n' > "$out_dir/e3-summary.json"
             exit 0
           fi
 
-          if [[ -f engine/linux/a64native/Cargo.toml ]]; then
-            rustup toolchain install stable --profile minimal && rustup default stable
-            cargo test --manifest-path engine/linux/a64native/Cargo.toml -- --nocapture
-            cargo build --release --manifest-path engine/linux/a64native/Cargo.toml
-            bin=$(find engine/linux/a64native/target/release -maxdepth 1 -type f -executable -name 'a64native*' | head -n 1)
-            test -x "$bin"
-          elif [[ -f engine/linux/a64native/CMakeLists.txt ]]; then
-            sudo apt-get -o Acquire::Retries=3 update -qq
-            sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
-            cmake -S engine/linux/a64native -B "$RUNNER_TEMP/a64native-build" -G Ninja -DCMAKE_BUILD_TYPE=Release
-            ninja -C "$RUNNER_TEMP/a64native-build" -j"$(nproc)"
-            bin=$(find "$RUNNER_TEMP/a64native-build" -maxdepth 2 -type f -executable -name 'a64native*' | head -n 1)
-            test -x "$bin"
-          elif [[ -f engine/linux/a64native/Makefile ]]; then
-            make -C engine/linux/a64native -j"$(nproc)"
-            bin=$(find engine/linux/a64native -maxdepth 2 -type f -executable -name 'a64native*' | head -n 1)
-            test -x "$bin"
-          else
-            echo "::error::engine/linux/a64native/ has no recognized Cargo.toml, CMakeLists.txt, or Makefile"
-            exit 1
-          fi
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+          bdir="$RUNNER_TEMP/a64native-build"
+          cmake -S engine/linux/a64native -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          ninja -C "$bdir" -j"$(nproc)"
+          ctest --test-dir "$bdir" --output-on-failure
 
-          help_out=$("$bin" --help 2>&1 || true)
-          args=()
-          if grep -q -- '--bench' <<< "$help_out"; then args+=(--bench); elif grep -q -- 'bench' <<< "$help_out"; then args+=(bench); fi
-          if grep -q -- '--out' <<< "$help_out"; then args+=(--out "$out_dir/e3-summary.json"); fi
-          "$bin" "${args[@]}" | tee "$out_dir/e3.log"
-          cat "$out_dir/e3.log" >> "$GITHUB_STEP_SUMMARY"
+          bench="$bdir/a64native_microbench"
+          test -x "$bench"
+          "$bench" --json --out "$out_dir/e3-summary.json" | tee "$out_dir/e3-stdout.json"
+          if [[ ! -s "$out_dir/e3-summary.json" && -s "$out_dir/e3-stdout.json" ]]; then
+            cp "$out_dir/e3-stdout.json" "$out_dir/e3-summary.json"
+          fi
+          test -s "$out_dir/e3-summary.json"
+          cat "$out_dir/e3-summary.json" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -282,7 +223,7 @@ jobs:
           retention-days: 14
 
   e13-metalc-arm64-native:
-    name: E13 darwinkit-metalc — Native Linux ARM64 Build & Test (ubuntu-24.04-arm)
+    name: E13 darwinkit-metalc — Native Linux ARM64 Build, Test & <=100ms Shader Compile (ubuntu-24.04-arm)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     permissions:
@@ -302,7 +243,7 @@ jobs:
           restore-keys: |
             arm64-metalc-e13-
 
-      - name: Build & test darwinkit-metalc natively on ubuntu-24.04-arm (<=100ms/shader, 0 Darling)
+      - name: Build, test & compile Tier-1 MTLB+DKSV shader natively on ubuntu-24.04-arm (<=100ms/shader, 0 Darling)
         run: |
           set -euo pipefail
           [[ "$(uname -m)" == "aarch64" ]] || { echo "::error::Expected aarch64 runner"; exit 1; }
@@ -313,7 +254,34 @@ jobs:
           rustup toolchain install stable --profile minimal && rustup default stable
           cargo test --manifest-path engine/tools/metalc/Cargo.toml -- --nocapture
           cargo build --release --manifest-path engine/tools/metalc/Cargo.toml
-          metalc_bin=$(find engine/tools/metalc/target/release -maxdepth 1 -type f -executable -name '*metalc*' | head -n 1)
+          metalc_bin="engine/tools/metalc/target/release/darwinkit-metalc"
           test -x "$metalc_bin"
-          "$metalc_bin" --version || "$metalc_bin" --help | head -n 10
-          echo "E13 darwinkit-metalc native ARM64 verification PASSED ($metalc_bin)." | tee -a "$GITHUB_STEP_SUMMARY"
+          "$metalc_bin" --version
+
+          # Compile a real Tier-1 vertex+fragment .metal shader natively and verify <=100ms & valid MTLB+DKSV output
+          cat > "$RUNNER_TEMP/e13_sample.metal" <<'MSL'
+          #include <metal_stdlib>
+          using namespace metal;
+          vertex float4 vs_main(uint vid [[vertex_id]]) {
+              return float4(0.0, 0.0, 0.0, 1.0);
+          }
+          fragment float4 fs_main() {
+              return float4(1.0, 0.5, 0.25, 1.0);
+          }
+          MSL
+          python3 - "$metalc_bin" "$RUNNER_TEMP/e13_sample.metal" "$RUNNER_TEMP/e13_sample.metallib" <<'PY'
+          import json, subprocess, sys, time
+          from pathlib import Path
+          bin_p, src_p, out_p = sys.argv[1:]
+          t0 = time.perf_counter()
+          subprocess.run([bin_p, "compile", src_p, "-o", out_p], check=True)
+          elapsed_ms = (time.perf_counter() - t0) * 1000.0
+          raw = Path(out_p).read_bytes()
+          assert raw[:4] == b"MTLB", f"Expected MTLB magic, got {raw[:4]!r}"
+          assert b"DKSV" in raw, "Expected DKSV SPIR-V payload inside MTLB"
+          insp = subprocess.run([bin_p, "inspect", out_p, "--json"], check=True, capture_output=True, text=True)
+          meta = json.loads(insp.stdout)
+          print(f"E13 ARM64 metalc compile: {elapsed_ms:.2f} ms, bytes={len(raw)}, inspect={meta}")
+          assert elapsed_ms <= 100.0, f"E13 latency gate exceeded: {elapsed_ms:.2f} ms > 100.0 ms"
+          PY
+          echo "E13 darwinkit-metalc native ARM64 verification PASSED (<=100ms, valid MTLB+DKSV, 0 Darling)." | tee -a "$GITHUB_STEP_SUMMARY"

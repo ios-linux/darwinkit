@@ -10,6 +10,7 @@ on:
       - 'engine/tools/pkgtools/**'
       - 'engine/tools/launcher/**'
       - 'engine/tools/metalc/**'
+      - 'engine/tools/win-tools/**'
       - 'engine/build/release/win-bundle.py'
       - 'actions/setup-toolchain/action.yml'
       - '.github/workflows/windows-arm64-plane1.yml'
@@ -20,6 +21,7 @@ on:
       - 'engine/tools/pkgtools/**'
       - 'engine/tools/launcher/**'
       - 'engine/tools/metalc/**'
+      - 'engine/tools/win-tools/**'
       - 'engine/build/release/win-bundle.py'
       - 'actions/setup-toolchain/action.yml'
       - '.github/workflows/windows-arm64-plane1.yml'
@@ -65,7 +67,8 @@ jobs:
             engine\tools\shim\target
             engine\tools\launcher\target
             engine\tools\metalc\target
-          key: win-arm64-plane1-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/tools/metalc/Cargo.*') }}
+            engine\tools\win-tools\target
+          key: win-arm64-plane1-cargo-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/tools/metalc/Cargo.*', 'engine/tools/win-tools/Cargo.*') }}
           restore-keys: |
             win-arm64-plane1-cargo-
             win-arm64-rel-cargo-
@@ -89,6 +92,10 @@ jobs:
             cargo test --manifest-path engine/tools/metalc/Cargo.toml
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          if (Test-Path 'engine/tools/win-tools/Cargo.toml') {
+            cargo test --manifest-path engine/tools/win-tools/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
           cargo build --release --manifest-path engine/tools/shim/Cargo.toml
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -96,6 +103,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path 'engine/tools/win-tools/Cargo.toml') {
+            cargo build --release --manifest-path engine/tools/win-tools/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Verify PE ARM64 machine header (0xAA64) & native Plane 1 CLI smoke
         shell: pwsh
@@ -114,10 +125,18 @@ jobs:
               assert machine == 0xAA64, f"{p}: machine=0x{machine:04x} != 0xAA64 (ARM64)"
               print(f"PE ARM64 OK: {p} (0x{machine:04x})")
           '@ | Set-Content -Encoding utf8 $checkPy
-          & python $checkPy `
-            engine/tools/launcher/target/release/x86sim.exe `
-            engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe `
-            engine/tools/shim/target/release/darwinkit-shim.exe
+          $peBins = @(
+            'engine/tools/launcher/target/release/x86sim.exe',
+            'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
+            'engine/tools/shim/target/release/darwinkit-shim.exe'
+          )
+          foreach ($optBin in @(
+            'engine/tools/win-tools/target/release/OpenAppleMacrosServer.exe',
+            'engine/tools/win-tools/target/release/SWBBuildService.exe'
+          )) {
+            if (Test-Path $optBin) { $peBins += $optBin }
+          }
+          & python $checkPy @peBins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $x86 = 'engine/tools/launcher/target/release/x86sim.exe'

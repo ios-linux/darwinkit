@@ -14,6 +14,7 @@ on:
       - 'engine/tools/dev/actool/**'
       - 'engine/tools/pkgtools/**'
       - 'engine/tools/shim/**'
+      - 'engine/tools/win-tools/**'
       - 'engine/xtool/**'
       - 'integrations/kotlin-linux-apple/scripts/prepare.py'
       - 'integrations/kotlin-linux-apple/scripts/sdk.py'
@@ -34,6 +35,7 @@ on:
       - 'engine/tools/dev/actool/**'
       - 'engine/tools/pkgtools/**'
       - 'engine/tools/shim/**'
+      - 'engine/tools/win-tools/**'
       - 'engine/xtool/**'
       - 'integrations/kotlin-linux-apple/scripts/prepare.py'
       - 'integrations/kotlin-linux-apple/scripts/sdk.py'
@@ -198,7 +200,8 @@ jobs:
             engine\tools\pkgtools\target
             engine\tools\shim\target
             engine\tools\launcher\target
-          key: w6-rust-arm64-win-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml') }}
+            engine\tools\win-tools\target
+          key: w6-rust-arm64-win-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/tools/win-tools/Cargo.*') }}
           restore-keys: w6-rust-arm64-win-
 
       - name: Add aarch64-pc-windows-msvc target & cross-compile CLI/Packaging binaries
@@ -213,6 +216,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo check --release --target aarch64-pc-windows-msvc --manifest-path engine/tools/launcher/Cargo.toml --bin x86sim
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path 'engine/tools/win-tools/Cargo.toml') {
+            cargo check --release --target aarch64-pc-windows-msvc --manifest-path engine/tools/win-tools/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           Write-Host "Windows ARM64 (aarch64-pc-windows-msvc) compile verification PASSED!"
 
   assemble-split-bundle-and-clean-user-ux:
@@ -239,8 +246,9 @@ jobs:
             engine\tools\pkgtools\target
             engine\tools\shim\target
             engine\tools\launcher\target
+            engine\tools\win-tools\target
             engine\linux\mtlvk\target
-          key: win-rust-cargo-w6-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/linux/mtlvk/Cargo.toml') }}
+          key: win-rust-cargo-w6-${{ hashFiles('engine/tools/launcher/Cargo.lock', 'engine/tools/pkgtools/Cargo.toml', 'engine/tools/shim/Cargo.toml', 'engine/tools/win-tools/Cargo.*', 'engine/linux/mtlvk/Cargo.toml') }}
           restore-keys: |
             win-rust-cargo-w6-
             win-rust-cargo-rel-
@@ -293,6 +301,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --release --manifest-path engine/linux/mtlvk/Cargo.toml --bin mtlvk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path 'engine/tools/win-tools/Cargo.toml') {
+            cargo test --manifest-path engine/tools/win-tools/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo build --release --manifest-path engine/tools/win-tools/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       - name: Fetch pinned Windows rcodesign.exe 0.29.0 (SHA-256 verified)
         shell: pwsh
@@ -429,15 +443,47 @@ jobs:
           & python @argsList
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+          # Stage Windows auxiliary build tools (OpenAppleMacrosServer.exe & SWBBuildService.exe) when present
+          $winToolsBins = @(
+            'engine/tools/win-tools/target/release/OpenAppleMacrosServer.exe',
+            'engine/tools/win-tools/target/release/SWBBuildService.exe'
+          ) | Where-Object { Test-Path $_ }
+          if ($winToolsBins.Count -gt 0) {
+            $injectPy = Join-Path $env:RUNNER_TEMP 'inject-wintools-w6.py'
+            @'
+          import hashlib, sys, zipfile
+          from pathlib import Path
+          zip_path = Path(sys.argv[1])
+          sums_path = Path(sys.argv[2])
+          extras = [Path(p) for p in sys.argv[3:] if Path(p).is_file()]
+          with zipfile.ZipFile(zip_path, "a", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+              existing = set(zf.namelist())
+              for bin_p in extras:
+                  arc = f"bin/{bin_p.name}"
+                  if arc in existing:
+                      continue
+                  zi = zipfile.ZipInfo(arc, date_time=(2026, 1, 1, 0, 0, 0))
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  zi.external_attr = (0o100755 & 0xFFFF) << 16
+                  zf.writestr(zi, bin_p.read_bytes())
+          digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          sums_path.write_text(f"{digest}  {zip_path.name}\n", encoding="utf-8")
+          print(f"Injected {len(extras)} win-tools binary(ies) into {zip_path.name} ({digest})")
+          '@ | Set-Content -Encoding utf8 $injectPy
+            & python $injectPy 'D:\dk-w6\dist\darwinkit-1.2.6-win-windows-x86_64.zip' 'D:\dk-w6\dist\SHA256SUMS' @winToolsBins
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
           # PE static-CRT import check (zero VCRUNTIME140 / MSVCP140 dependency on Rust bin\*.exe)
           $llvmReadobj = 'C:\Program Files\LLVM\bin\llvm-readobj.exe'
           if (Test-Path $llvmReadobj) {
-            foreach ($p in @(
+            $peTargets = @(
               'engine/tools/launcher/target/release/x86sim.exe',
               'engine/tools/pkgtools/target/release/darwinkit-pkgtools.exe',
               'engine/tools/shim/target/release/darwinkit-shim.exe',
               'engine/linux/mtlvk/target/release/mtlvk.exe'
-            )) {
+            ) + $winToolsBins
+            foreach ($p in $peTargets) {
               $imps = (& $llvmReadobj --coff-imports $p) -join "`n"
               if ($imps -match 'VCRUNTIME140|MSVCP140') {
                 throw "PE static-CRT violation: $p dynamically imports VC++ Redistributable DLLs"

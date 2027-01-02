@@ -7,8 +7,9 @@ name: Benchmark — Unified Paired 150s ABBA x86sim SFBR Graphics Harness
 #       * arm_b_direct_vkmtl=backboardd,Qualification (hard-rejects `all`)
 #       * mtlvk_diag=none (locked)
 #       * Matched-CPU serial ABBA execution (A1 -> B1 -> B2 -> A2) on the exact same runner
-#       * Exact SFBR ring slot timestamps + B - A deltas
-#       * Strict 0-fault gate (0 kernel/dmesg faults, 0 renderer/mtlvk faults, 0 guest crashes, 0 bad/black frames)
+#       * SFBR ring cadence & oscillation telemetry via scripts/bench-sim-smoothness.py + matched-CPU B - A deltas
+#       * Strict 0-fault gate (0 kernel/dmesg faults, 0 renderer/mtlvk faults across 1x & fast, 0 guest CrashReporter
+#         reports, 0 oscillation events, 0 swipe errors, non-zero frames rendered)
 #   - Zero Apple SDK/runtime files are ever uploaded; scripts/apple-inputs/cleanup.sh scrubs everything in if: always().
 on:
   workflow_dispatch:
@@ -22,12 +23,11 @@ on:
         type: string
         required: true
       fidelity:
-        description: Simulator fidelity (fast = 2x Retina 804x1748, 1x = 402x874 Fast CI, standard = 3x)
+        description: Primary comparison fidelity (fast = 2x Retina 804x1748, 1x = 402x874 Fast CI)
         type: choice
         options:
           - fast
           - 1x
-          - standard
         default: fast
       duration_sec:
         description: Measurement window per leg in seconds (canonical = 150; 30..150 for ABBA, 30..600 for AB/BA)
@@ -93,6 +93,10 @@ jobs:
           fi
           [[ "$DIRECT" =~ ^(none|[A-Za-z0-9._-]+(,[A-Za-z0-9._-]+)*)$ ]] || {
             echo "::error::invalid arm_b_direct_vkmtl allowlist: $DIRECT"
+            exit 1
+          }
+          [[ "$FIDELITY" == "fast" || "$FIDELITY" == "1x" ]] || {
+            echo "::error::fidelity must be 'fast' (2x) or '1x' (got: $FIDELITY)"
             exit 1
           }
           [[ "$DURATION" =~ ^[0-9]+$ ]] || { echo "::error::duration_sec must be an integer"; exit 1; }
@@ -241,6 +245,12 @@ jobs:
             *)    echo "::error::Unsupported order: $ORDER"; exit 1 ;;
           esac
 
+          count_dmesg_faults() {
+            local n
+            n=$( (sudo -n dmesg 2>/dev/null || true) | grep -iE 'segfault|out of memory|oom.kill|general protection|vk_error_device_lost|mtlvk.*(fault|hang|trap)' | wc -l || true )
+            printf '%s\n' "${n:-0}"
+          }
+
           sudo -n dmesg -C 2>/dev/null || true
 
           for leg in "${legs[@]}"; do
@@ -251,8 +261,13 @@ jobs:
             root="$arm_dir/squashfs-root"
             lvp=$(find "$root" -name 'libvulkan_lvp.so' -type f | head -n 1 || true)
             if [[ -n "$lvp" ]]; then
+              lvp_icd="$(dirname "$lvp")/lvp_icd.json"
+              lvp_api="1.4.304"
+              if [[ -f "$lvp_icd" ]]; then
+                lvp_api=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["ICD"].get("api_version","1.4.304"))' "$lvp_icd")
+              fi
               sudo mkdir -p /etc/vulkan/icd.d
-              printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"1.4.304"}}\n' "$lvp" \
+              printf '{"file_format_version":"1.0.0","ICD":{"library_path":"%s","api_version":"%s"}}\n' "$lvp" "$lvp_api" \
                 | sudo tee /etc/vulkan/icd.d/lvp_icd.darwinkit.json >/dev/null
             fi
             arm_data="/mnt/darwinkit/data-$leg_id"
@@ -271,9 +286,19 @@ jobs:
             fi
 
             echo "::group::ABBA Leg $leg_id (arm=$arm label=$arm_label direct=${direct_val:-none} mtlvk_diag=none)"
-            dmesg_before=$(sudo -n dmesg 2>/dev/null | grep -iEc 'segfault|out of memory|oom.kill|general protection|vk_error_device_lost|mtlvk.*(fault|hang|trap)' || true)
+            dmesg_before=$(count_dmesg_faults)
+            # Scrub renderer/instrumentation env vars between legs so Arm A and Arm B stay strictly isolated
             env \
               -u X86SIM_DIRECT_VKMTL \
+              -u LP_NATIVE_VECTOR_WIDTH \
+              -u MTLVK_VRAM_TARGETS \
+              -u MTLVK_VRAM_MIN_PIXELS \
+              -u MTLVK_TIMING \
+              -u X86SIM_VKMTL_PROBE_CAPS \
+              -u MTLVK_QUAD_DIAG \
+              -u SIMFB_FILE_WRITE \
+              -u X86SIM_OS_LOG \
+              -u X86SIM_A64_PERFMAP \
               ${direct_val:+X86SIM_DIRECT_VKMTL="$direct_val"} \
               MTLVK_DIAG=none \
               X86SIM_DATA="$arm_data" \
@@ -286,8 +311,14 @@ jobs:
                 --ios-build "$IOS_BUILD" \
                 --secs "$DURATION" \
                 --out "$OUT_DIR/leg-${leg_id}.json"
-            dmesg_after=$(sudo -n dmesg 2>/dev/null | grep -iEc 'segfault|out of memory|oom.kill|general protection|vk_error_device_lost|mtlvk.*(fault|hang|trap)' || true)
-            printf '%s\n' "$((dmesg_after - dmesg_before))" > "$OUT_DIR/leg-${leg_id}.dmesg_faults"
+            dmesg_after=$(count_dmesg_faults)
+            dmesg_delta=$(( dmesg_after > dmesg_before ? dmesg_after - dmesg_before : 0 ))
+            printf '%s\n' "$dmesg_delta" > "$OUT_DIR/leg-${leg_id}.dmesg_faults"
+
+            # Count any guest CrashReporter .ips / .crash reports left under this leg's isolated data root
+            crash_count=$(find "$arm_data" -path '*/Library/Logs/DiagnosticReports/*' \( -name '*.ips' -o -name '*.crash' \) 2>/dev/null | wc -l || true)
+            printf '%s\n' "${crash_count:-0}" > "$OUT_DIR/leg-${leg_id}.crashes"
+
             rm -rf "$arm_data" "$arm_cache"
             echo "::endgroup::"
           done
@@ -297,6 +328,8 @@ jobs:
 
           out_dir = pathlib.Path(sys.argv[1])
           fidelity, order, duration, arm_a, arm_b, direct_b = sys.argv[2:]
+          if fidelity not in ("1x", "fast"):
+              sys.exit(f"Unsupported fidelity {fidelity!r}: expected '1x' or 'fast'")
           cad_key = "cadence_1x" if fidelity == "1x" else "cadence_fast"
 
           legs_a, legs_b = [], []
@@ -305,14 +338,32 @@ jobs:
               leg_id = p.stem.replace("leg-", "")
               data = json.loads(p.read_text(encoding="utf-8"))
               dmesg_f = int((out_dir / f"leg-{leg_id}.dmesg_faults").read_text(encoding="utf-8").strip() or "0")
-              cad = data.get(cad_key) or {}
-              r_faults = int(data.get("renderer_faults", data.get("mtlvk_faults", 0)) or 0)
-              crashes = int(data.get("guest_crashes", 0) or 0)
-              bad_frames = int(cad.get("bad_frames", 0) or 0)
-              if dmesg_f > 0 or r_faults > 0 or crashes > 0 or bad_frames > 0:
+              crashes_file = out_dir / f"leg-{leg_id}.crashes"
+              guest_crashes = int(crashes_file.read_text(encoding="utf-8").strip() or "0") if crashes_file.is_file() else 0
+
+              # Inspect BOTH cadence_1x and cadence_fast for renderer faults, oscillation, swipe errors, and frozen output
+              total_r_faults = 0
+              total_osc = 0
+              total_swipes_err = 0
+              zero_frame_modes = []
+              for mk in ("cadence_1x", "cadence_fast"):
+                  mc = data.get(mk) or {}
+                  f_top = int(mc.get("faults", 0) or 0)
+                  f_nested = int(((mc.get("mtlvk") or {}).get("faults", 0)) or 0)
+                  total_r_faults += max(f_top, f_nested)
+                  total_osc += int(mc.get("oscillation_events", 0) or 0)
+                  total_swipes_err += int(mc.get("swipes_err", 0) or 0)
+                  if int(mc.get("total_frames", 0) or 0) <= 0:
+                      zero_frame_modes.append(mk)
+
+              if dmesg_f > 0 or total_r_faults > 0 or guest_crashes > 0 or total_osc > 0 or total_swipes_err > 0 or zero_frame_modes:
                   fault_failures.append(
-                      f"{leg_id}: dmesg_faults={dmesg_f}, renderer_faults={r_faults}, crashes={crashes}, bad_frames={bad_frames}"
+                      f"{leg_id}: dmesg_faults={dmesg_f}, renderer_faults={total_r_faults}, "
+                      f"guest_crashes={guest_crashes}, oscillation_events={total_osc}, "
+                      f"swipes_err={total_swipes_err}, zero_frame_modes={zero_frame_modes}"
                   )
+
+              cad = data.get(cad_key) or {}
               entry = {
                   "leg": leg_id,
                   "cpu_model": (data.get("cpu") or {}).get("model", "unknown"),
@@ -323,8 +374,10 @@ jobs:
                   "max_stall_ms": float(cad.get("max_stall_ms", 0.0)),
                   "hitches_gt_100ms": float(cad.get("hitches_gt_100ms", 0.0)),
                   "hitches_gt_250ms": float(cad.get("hitches_gt_250ms", 0.0)),
+                  "oscillation_events": total_osc,
                   "dmesg_faults": dmesg_f,
-                  "renderer_faults": r_faults,
+                  "renderer_faults": total_r_faults,
+                  "guest_crashes": guest_crashes,
               }
               if leg_id.startswith("a"):
                   legs_a.append(entry)
@@ -360,8 +413,8 @@ jobs:
               "fault_failures": fault_failures,
           }
 
-          print(f"## Matched-CPU {duration}s {order} SFBR Benchmark ({cpu_model})\n")
-          print(f"- **Arm A:** `{arm_a}` | **Arm B:** `{arm_b}` (`X86SIM_DIRECT_VKMTL={direct_b}`, `MTLVK_DIAG=none`)")
+          print(f"## Matched-CPU {duration}s {order} SIMFB Smoothness Benchmark ({cpu_model})\n")
+          print(f"- **Arm A:** `{arm_a}` | **Arm B:** `{arm_b}` (`X86SIM_DIRECT_VKMTL={direct_b}`, `MTLVK_DIAG=none`, `fidelity={fidelity}`)")
           print(f"- **Strict 0-Fault Gate:** `{'PASS' if not fault_failures else 'FAIL'}`\n")
           print("| Metric | Arm A median | Arm B median | Delta (B - A) |")
           print("|---|---:|---:|---:|")

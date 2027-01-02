@@ -125,7 +125,7 @@ jobs:
           cargo test -- --nocapture
 
   rust-frontier-crates-tests:
-    # Unit tests for Wave R-T standalone Rust crates (darwinkit-metalc, darwinkit-cache, mlrt)
+    # Unit tests for Wave Q-T standalone Rust crates (darwinkit-metalc, darwinkit-cache, mlrt, win-tools)
     if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -144,17 +144,19 @@ jobs:
             ~/.cargo/git
             engine/tools/metalc/target
             engine/tools/cache-sidecar/target
+            engine/tools/win-tools/target
             engine/linux/mlrt/target
-          key: ci-frontier-crates-${{ runner.os }}-${{ hashFiles('engine/tools/metalc/Cargo.*', 'engine/tools/cache-sidecar/Cargo.*', 'engine/linux/mlrt/Cargo.*') }}
+          key: ci-frontier-crates-${{ runner.os }}-${{ hashFiles('engine/tools/metalc/Cargo.*', 'engine/tools/cache-sidecar/Cargo.*', 'engine/tools/win-tools/Cargo.*', 'engine/linux/mlrt/Cargo.*') }}
           restore-keys: |
             ci-frontier-crates-${{ runner.os }}-
-      - name: Run darwinkit-metalc, darwinkit-cache & mlrt unit tests
+      - name: Run darwinkit-metalc, darwinkit-cache, win-tools & mlrt unit tests
         run: |
           set -euo pipefail
           tested=0
           for manifest in \
             engine/tools/metalc/Cargo.toml \
             engine/tools/cache-sidecar/Cargo.toml \
+            engine/tools/win-tools/Cargo.toml \
             engine/linux/mlrt/Cargo.toml
           do
             if [[ -f "$manifest" ]]; then
@@ -167,6 +169,47 @@ jobs:
             fi
           done
           echo "Tested $tested frontier Rust crates."
+
+  cpp-frontier-tests:
+    # CTest suites for Wave O2/R/T C/C++ suites (arm64jit, ipc_bench, fuzz --smoke, a64native, a64diff)
+    if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Run standalone C/C++ CTest suites (arm64jit, ipc_bench, fuzz, a64native, a64diff)
+        run: |
+          set -euo pipefail
+          suites=()
+          for dir in \
+            engine/tests/arm64jit \
+            engine/tests/ipc_bench \
+            engine/tests/fuzz \
+            engine/linux/a64native \
+            engine/tools/a64diff
+          do
+            if [[ -f "$dir/CMakeLists.txt" ]]; then
+              suites+=("$dir")
+            fi
+          done
+          if (( ${#suites[@]} == 0 )); then
+            echo "::notice::No standalone Wave R/T CMake test suites present on this branch yet."
+            exit 0
+          fi
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+          for dir in "${suites[@]}"; do
+            bdir="$RUNNER_TEMP/ctest-$(basename "$dir")"
+            echo "::group::CTest $dir"
+            cmake -S "$dir" -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+            ninja -C "$bdir" -j"$(nproc)"
+            ctest --test-dir "$bdir" --output-on-failure
+            echo "::endgroup::"
+          done
 
   mdns-wire-avahi:
     # ios-linux/ios-on-linux#17: the phone's Bonjour on the host's network (X86SIM_MDNS_WIRE), both ways, against a real

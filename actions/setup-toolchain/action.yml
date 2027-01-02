@@ -394,6 +394,7 @@ runs:
                 grep -Fx "$DARWINKIT_CLI_SHA256  $DARWINKIT_CLI_NAME" SHA256SUMS >/dev/null \
                   || { echo "::error::release SHA256SUMS does not list $DARWINKIT_CLI_NAME with the pinned digest"; exit 1; }
                 if [[ "$ENABLE_CACHE" == "true" ]]; then
+                  rm -f "$cache_dir"/darwinkit-cli-*.tar.zst
                   cp "$DARWINKIT_CLI_NAME" "$cache_dir/$DARWINKIT_CLI_NAME"
                 fi
               fi
@@ -416,9 +417,12 @@ runs:
             echo "DARWINKIT_APPIMAGE_DIR=$dk_dir"
             echo "DARWINKIT_REF=$DARWINKIT_RELEASE_URL/$DARWINKIT_CLI_NAME#sha256=$DARWINKIT_CLI_SHA256"
           } >> "$GITHUB_ENV"
-          if [[ -x "$bin/xtool" ]]; then
+          if [[ "$INSTALL_XTOOL" == "true" ]]; then
+            [[ -x "$bin/xtool" ]] || { echo "::error::$DARWINKIT_CLI_NAME has no xtool binary (required by install_xtool=true)"; exit 1; }
             echo "XTOOL_BIN=$bin/xtool" >> "$GITHUB_ENV"
             "$bin/xtool" --version
+          elif [[ -x "$bin/xtool" ]]; then
+            echo "XTOOL_BIN=$bin/xtool" >> "$GITHUB_ENV"
           fi
           if [[ -x "$bin/actool" ]]; then
             echo "ACTOOL_BIN=$bin/actool" >> "$GITHUB_ENV"
@@ -432,6 +436,7 @@ runs:
                 grep -Fx "$DARWINKIT_SHA256  $DARWINKIT_APPIMAGE_NAME" SHA256SUMS >/dev/null \
                   || { echo "::error::release SHA256SUMS does not list $DARWINKIT_APPIMAGE_NAME with the pinned digest"; exit 1; }
                 if [[ "$ENABLE_CACHE" == "true" ]]; then
+                  rm -f "$cache_dir"/darwinkit-*.AppImage
                   cp "$DARWINKIT_APPIMAGE_NAME" "$cache_dir/$DARWINKIT_APPIMAGE_NAME"
                 fi
               fi
@@ -709,7 +714,10 @@ runs:
             if ($sumsLines -notcontains $expectedLine) {
               throw "Release SHA256SUMS does not list $bundleZipName with pinned digest"
             }
-            if ($env:ENABLE_CACHE -eq 'true') { Copy-Item $zipPath $cachedZip -Force }
+            if ($env:ENABLE_CACHE -eq 'true') {
+              Get-ChildItem -Path $cacheDir -Filter 'darwinkit-*-windows-*.zip' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+              Copy-Item $zipPath $cachedZip -Force
+            }
           }
           & tar.exe -xf $zipPath -C $dkWinDir
           if ($LASTEXITCODE -ne 0) {
@@ -725,7 +733,10 @@ runs:
               if ($sumsLines -notcontains $simExpectedLine) {
                 throw "Release SHA256SUMS does not list $($env:DARWINKIT_SIMROOTFS_NAME) with pinned digest"
               }
-              if ($env:ENABLE_CACHE -eq 'true') { Copy-Item $simPath (Join-Path $cacheDir $env:DARWINKIT_SIMROOTFS_NAME) -Force }
+              if ($env:ENABLE_CACHE -eq 'true') {
+                Get-ChildItem -Path $cacheDir -Filter 'darwinkit-simrootfs-*.tar.zst' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+                Copy-Item $simPath (Join-Path $cacheDir $env:DARWINKIT_SIMROOTFS_NAME) -Force
+              }
             }
             Assert-SafeGhVal 'DARWINKIT_SIMROOTFS_PATH' $simPath
             Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_SIMROOTFS_PATH=$simPath"

@@ -79,7 +79,7 @@ jobs:
           ALL_SHIMS=(
             simshim simnet simax simaudio simfb metalhostd iosurfaced mtlprobe
             openurl netconfig fpsim2host ideagent nisimhost fseventsd mmhost
-            indigohid pairsimhost xcrt
+            indigohid pairsimhost simstubd simhw libsimml hotreload simswt xcrt
           )
           if [[ "$SHIMS" == "all" ]]; then
             targets=("${ALL_SHIMS[@]}")
@@ -96,6 +96,8 @@ jobs:
           clang --version | head -1; ld64.lld --version | head -1
           failed=()
           built=0
+          built_platforms=()
+          declare -A built_targets_map=()
           for p in "${target_platforms[@]}"; do
             # Verify the requested platform SDK is staged before building
             case "$p" in
@@ -108,7 +110,12 @@ jobs:
               echo "::warning::Skipping platform '$p': SDK not staged at $req_sdk"
               continue
             fi
+            built_platforms+=("$p")
             for t in "${targets[@]}"; do
+              if [[ "$SHIMS" == "all" ]] && ! grep -qE "^[[:space:]]*${t}\)" engine/build/mac-build-arm64-shims.sh; then
+                echo "::notice::Skipping '$t' ($p): target not yet registered in engine/build/mac-build-arm64-shims.sh"
+                continue
+              fi
               # pairsimhost is iOS + watchOS only; mtlprobe is committed for ios/tvos/watchos
               if [[ "$t" == "pairsimhost" && "$p" != "ios" && "$p" != "watchos" ]]; then
                 continue
@@ -119,6 +126,7 @@ jobs:
               echo "::group::$t ($p)"
               if X86SIM_PLATFORM=$p bash engine/build/mac-build-arm64-shims.sh "$t"; then
                 built=$((built + 1))
+                built_targets_map["$t"]=1
               else
                 failed+=("$t/$p")
               fi
@@ -132,10 +140,16 @@ jobs:
             exit 1
           fi
 
-          # Stamp .src.sha256 sidecars and verify freshness gate passes cleanly
-          if [[ -f engine/build/release/check-shim-freshness.py ]]; then
-            python3 engine/build/release/check-shim-freshness.py --stamp
-            python3 engine/build/release/check-shim-freshness.py --check
+          # Stamp ONLY the rebuilt shims & actually-built platforms (never stamp unrebuilt stale shims on partial dispatches!)
+          built_targets=()
+          for t in "${targets[@]}"; do
+            if [[ -n "${built_targets_map[$t]:-}" ]]; then
+              built_targets+=("$t")
+            fi
+          done
+          if [[ -f engine/build/release/check-shim-freshness.py ]] && (( ${#built_targets[@]} > 0 )) && (( ${#built_platforms[@]} > 0 )); then
+            python3 engine/build/release/check-shim-freshness.py --stamp --shims "${built_targets[@]}" --platforms "${built_platforms[@]}"
+            python3 engine/build/release/check-shim-freshness.py --check --shims "${built_targets[@]}" --platforms "${built_platforms[@]}"
           fi
 
           git status --short engine/host engine/tests | tee "$RUNNER_TEMP/changed.txt"

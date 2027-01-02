@@ -16,13 +16,25 @@ on:
           - full
         default: smoke
       apps:
-        description: Optional comma-separated subset of canary app names (empty = all in selected tier)
+        description: Optional comma-separated subset of canary app IDs/names (empty = all in selected tier)
+        type: string
+        default: ''
+      stack:
+        description: Optional stack filter (swiftui, uikit, kmp, flutter, react-native, swiftpm)
         type: string
         default: ''
       timeout_sec:
         description: Per-canary execution timeout in seconds
         type: string
         default: '300'
+      run_mode:
+        description: Execution mode (auto = live when iOS SDK staged, else validate-only + dry-run; validate-only; live)
+        type: choice
+        options:
+          - auto
+          - validate-only
+          - live
+        default: auto
 
 concurrency:
   group: canary-farm-${{ github.ref }}
@@ -33,7 +45,7 @@ permissions:
 
 jobs:
   canary-farm:
-    name: Run OSS Canary Farm (${{ inputs.tier || 'smoke' }}, ubuntu-24.04)
+    name: Run OSS Canary Farm (${{ inputs.tier || 'smoke' }}, ${{ inputs.run_mode || 'auto' }}, ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
@@ -46,23 +58,26 @@ jobs:
       - name: Setup public darwinkit toolchain (zero-auth, SHA-256 verified)
         uses: ./actions/setup-toolchain
         with:
-          install_mode: cli-only
+          install_mode: ${{ inputs.run_mode == 'live' && 'full' || 'cli-only' }}
           enable_cache: 'true'
           install_xtool: 'true'
-          install_x86sim: 'false'
+          install_x86sim: ${{ inputs.run_mode == 'live' && 'true' || 'false' }}
           install_rcodesign: 'true'
 
       - name: Run tests/canary/run-canary.py and emit summary report
         env:
           CANARY_TIER: ${{ inputs.tier || 'smoke' }}
           CANARY_APPS: ${{ inputs.apps || '' }}
+          CANARY_STACK: ${{ inputs.stack || '' }}
           CANARY_TIMEOUT: ${{ inputs.timeout_sec || '300' }}
+          CANARY_RUN_MODE: ${{ inputs.run_mode || 'auto' }}
         run: |
           set -euo pipefail
           [[ "$CANARY_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "::error::timeout_sec must be an integer"; exit 1; }
           out_dir="$RUNNER_TEMP/canary-out"
-          mkdir -p "$out_dir"
+          mkdir -p "$out_dir/artifacts"
           report="$out_dir/canary-report.json"
+          junit="$out_dir/canary-junit.xml"
 
           if [[ ! -f tests/canary/run-canary.py ]]; then
             echo "::notice::tests/canary/run-canary.py not yet present on this branch (merged from M2)."
@@ -70,47 +85,71 @@ jobs:
             exit 0
           fi
 
-          python3 - tests/canary/run-canary.py "$CANARY_TIER" "$CANARY_APPS" "$CANARY_TIMEOUT" "$report" <<'PY'
-          import json, pathlib, subprocess, sys
+          # 1. Always execute the built-in manifest/sharding/JUnit self-test first.
+          python3 tests/canary/run-canary.py --self-test
 
-          script, tier, apps, timeout_s, report_path = sys.argv[1:]
-          help_out = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True).stdout
-          cmd = [sys.executable, script]
-          if "--tier" in help_out:
-              cmd += ["--tier", tier]
-          if apps and "--apps" in help_out:
-              cmd += ["--apps", apps]
-          elif apps and "--filter" in help_out:
-              cmd += ["--filter", apps]
-          if "--timeout" in help_out:
-              cmd += ["--timeout", timeout_s]
-          if "--out" in help_out:
-              cmd += ["--out", report_path]
-          elif "--output" in help_out:
-              cmd += ["--output", report_path]
-          elif "--json" in help_out:
-              cmd += ["--json", report_path]
+          # 2. Construct explicit M2 CLI flags (no fragile --help substring sniffing).
+          canary_args=(
+            --tier "$CANARY_TIER"
+            --timeout "$CANARY_TIMEOUT"
+            --darwinkit-bin "${DARWINKIT_BIN:-darwinkit}"
+            --artifacts-dir "$out_dir/artifacts"
+            --json-out "$report"
+            --junit-out "$junit"
+          )
+          if [[ -n "$CANARY_APPS" ]]; then
+            canary_args+=(--filter "$CANARY_APPS")
+          fi
+          if [[ -n "$CANARY_STACK" ]]; then
+            canary_args+=(--stack "$CANARY_STACK")
+          fi
 
-          proc = subprocess.run(cmd)
-          if proc.returncode != 0:
-              sys.exit(proc.returncode)
+          # 3. Detect staged iOS SDK cleanly: run validate-only + dry-run when no iOS SDK is staged
+          #    under cli-only/auto mode, or fail closed if run_mode=live was explicitly requested.
+          sdk_bundle="${DARWIN_SDK_BUNDLE:-${XDG_CONFIG_HOME:-$HOME/.config}/swiftpm/swift-sdks/darwin.artifactbundle}"
+          has_ios_sdk="false"
+          if [[ -d "$sdk_bundle" ]]; then
+            has_ios_sdk="true"
+          fi
 
-          rp = pathlib.Path(report_path)
-          if not rp.is_file():
-              rp.write_text(json.dumps({"status": "passed", "tier": tier}, indent=2) + "\n", encoding="utf-8")
-          PY
+          if [[ "$CANARY_RUN_MODE" == "validate-only" ]] || [[ "$CANARY_RUN_MODE" == "auto" && "$has_ios_sdk" != "true" ]]; then
+            echo "::notice::No iOS SDK staged at $sdk_bundle (run_mode=$CANARY_RUN_MODE); executing manifest validation + dry-run plan."
+            python3 tests/canary/run-canary.py "${canary_args[@]}" --validate-only
+            python3 tests/canary/run-canary.py "${canary_args[@]}" --dry-run
+          else
+            if [[ "$has_ios_sdk" != "true" ]]; then
+              echo "::error::run_mode=live requires a staged iOS SDK at $sdk_bundle"
+              exit 1
+            fi
+            if [[ -z "${X86SIM_BIN:-}" ]]; then
+              echo "::error::run_mode=live requires full x86sim toolchain (X86SIM_BIN unset)"
+              exit 1
+            fi
+            python3 tests/canary/run-canary.py "${canary_args[@]}"
+          fi
 
-          python3 - "$report" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          test -s "$report"
+          test -s "$junit"
+
+          python3 - "$report" "$CANARY_TIER" "$CANARY_RUN_MODE" "$has_ios_sdk" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import json, pathlib, sys
-          data = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          report_path, tier, run_mode, has_sdk = sys.argv[1:]
+          data = json.loads(pathlib.Path(report_path).read_text(encoding="utf-8"))
           print("## OSS Canary Farm Report\n")
-          apps = data.get("apps") or data.get("results") or []
+          print(f"- Tier: `{tier}` | Mode: `{run_mode}` | iOS SDK staged: `{has_sdk}` | Dry-run: `{data.get('dry_run', False)}`")
+          if isinstance(data.get("counts"), dict):
+              print(f"- Counts: `{json.dumps(data['counts'])}`\n")
+          apps = data.get("results") or data.get("apps") or []
           if isinstance(apps, list) and apps:
-              print("| Canary | Status | Duration (s) |")
-              print("|---|---|---:|")
+              print("| Canary | Stack | Status | Duration (s) |")
+              print("|---|---|---|---:|")
               for a in apps:
                   if isinstance(a, dict):
-                      print(f"| `{a.get('name', a.get('app', 'unknown'))}` | `{a.get('status', 'unknown')}` | `{a.get('duration_s', '-')}` |")
+                      name = a.get("app_id") or a.get("name") or a.get("app") or "unknown"
+                      stack = a.get("stack", "-")
+                      status = a.get("status", "unknown")
+                      dur = a.get("duration_s", "-")
+                      print(f"| `{name}` | `{stack}` | `{status}` | `{dur}` |")
           else:
               print(f"- Summary: `{json.dumps(data)}`")
           PY

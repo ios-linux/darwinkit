@@ -137,6 +137,7 @@ jobs:
       darling: ${{ steps.keys.outputs.darling }}
       source_date_epoch: ${{ steps.keys.outputs.source_date_epoch }}
       fresh_darling_key: ${{ steps.keys.outputs.fresh_darling_key }}
+      darling_handoff_used: ${{ steps.save_darling_handoff.outcome == 'success' && 'true' || 'false' }}
     env:
       OUT: ${{ github.workspace }}/engine/build/release/out
       CCACHE: "1"
@@ -397,6 +398,7 @@ jobs:
           df -h /
 
       - name: Save Darling + arm64host
+        id: save_darling
         if: success() && !inputs.fresh && steps.plan.outputs.darling == 'true'
         continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -406,8 +408,9 @@ jobs:
             engine/build/release/out/parts/darling
           key: ${{ steps.keys.outputs.darling }}
 
-      - name: Save fresh Darling + arm64host for parallel pack handoff
-        if: success() && inputs.fresh && inputs.pack && steps.plan.outputs.darling == 'true'
+      - name: Save run-scoped Darling handoff cache (fresh builds or primary cache save fallback)
+        id: save_darling_handoff
+        if: success() && inputs.pack && steps.plan.outputs.darling == 'true' && (inputs.fresh || steps.save_darling.outcome != 'success')
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -573,9 +576,13 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: Install pack dependencies (ensures zstd is available before GHCR restore & packing)
+        timeout-minutes: 15
+        run: sudo build/release/deps-ubuntu.sh --pack
+
       - name: Restore Darling + arm64host (normal cache)
         id: darling
-        if: ${{ !inputs.fresh }}
+        if: ${{ !inputs.fresh && needs.engine-parts.outputs.darling_handoff_used != 'true' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -583,9 +590,9 @@ jobs:
             engine/build/release/out/parts/darling
           key: ${{ needs.engine-parts.outputs.darling }}
 
-      - name: Restore Darling + arm64host (fresh handoff cache)
+      - name: Restore Darling + arm64host (run-scoped handoff cache)
         id: darling_fresh
-        if: ${{ inputs.fresh }}
+        if: ${{ inputs.fresh || needs.engine-parts.outputs.darling_handoff_used == 'true' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
@@ -594,13 +601,13 @@ jobs:
           key: ${{ needs.engine-parts.outputs.fresh_darling_key }}
 
       - name: Setup ORAS for Darling GHCR fallback
-        if: ${{ !inputs.fresh && steps.darling.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.fresh && needs.engine-parts.outputs.darling_handoff_used != 'true' && steps.darling.outputs.cache-hit != 'true' }}
         uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128
         with:
           version: 1.4.0
 
       - name: Restore Darling + arm64host from immutable GHCR OCI cache
-        if: ${{ !inputs.fresh && steps.darling.outputs.cache-hit != 'true' }}
+        if: ${{ !inputs.fresh && needs.engine-parts.outputs.darling_handoff_used != 'true' && steps.darling.outputs.cache-hit != 'true' }}
         env:
           DARLING_KEY: ${{ needs.engine-parts.outputs.darling }}
           VERIFY_GHCR_CACHE: ${{ inputs.verify-ghcr-cache && 'true' || 'false' }}
@@ -640,10 +647,6 @@ jobs:
           (cd "$tmp" && sha256sum -c darling-cache.sha256)
           mkdir -p "$OUT"
           zstd -dc "$tmp/darling-cache.tar.zst" | tar -C "$OUT" -xf -
-
-      - name: Install pack dependencies
-        timeout-minutes: 15
-        run: sudo build/release/deps-ubuntu.sh --pack
 
       - name: AppImage downloads (pinned tools, the Web Inspector package)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

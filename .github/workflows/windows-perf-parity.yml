@@ -238,15 +238,17 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/kernel-out
-          key: w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+          key: w4-kernel-6.12.28-v2-${{ hashFiles('engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh', 'engine/tools/win-kernel/config-*') }}
           restore-keys: |
-            rel-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
+            rel-kernel-6.12.28-v2-${{ hashFiles('engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh', 'engine/tools/win-kernel/config-*') }}
+            w4-kernel-6.12.28-v1-${{ hashFiles('engine/build/release/build-kernel.sh') }}
       - id: rootfs-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/simrootfs-out
-          key: w5-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          key: w5-simrootfs-1.2.6-v2-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh') }}
           restore-keys: |
+            w4-simrootfs-1.2.6-v2-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh') }}
             w4-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
       - name: Assemble darwinkit-simrootfs on cache miss
         if: steps.rootfs-cache.outputs.cache-hit != 'true'
@@ -255,6 +257,16 @@ jobs:
           if [[ -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.2.6-win-x86_64.tar.zst" ]]; then
             echo "Reusing restored darwinkit-simrootfs from Wave W4 cache."
             exit 0
+          fi
+          if [[ ! -f "${RUNNER_TEMP}/kernel-out/darwinkit-bzImage" ]]; then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
+              bc bison flex build-essential libelf-dev libssl-dev cpio xz-utils zstd curl >/dev/null
+            if [[ -f engine/tools/win-kernel/build-kernel.sh ]]; then
+              bash engine/tools/win-kernel/build-kernel.sh --arch x86_64 "${RUNNER_TEMP}/kernel-out"
+            else
+              bash engine/build/release/build-kernel.sh "${RUNNER_TEMP}/kernel-out"
+            fi
           fi
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends \
@@ -275,7 +287,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ runner.temp }}/simrootfs-out
-          key: w5-simrootfs-1.2.6-v1-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh') }}
+          key: w5-simrootfs-1.2.6-v2-${{ hashFiles('engine/build/release/simrootfs.sh', 'engine/build/release/build-kernel.sh', 'engine/tools/win-kernel/build-kernel.sh') }}
       - name: Verify staged simrootfs
         run: |
           test -f "${RUNNER_TEMP}/simrootfs-out/darwinkit-simrootfs-1.2.6-win-x86_64.tar.zst"
