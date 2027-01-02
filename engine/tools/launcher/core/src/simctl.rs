@@ -133,8 +133,18 @@ pub(crate) fn request_retry(dev: &Dev, cmd: &str, kw: Value, timeout: u64, idemp
     Err(last_err.unwrap_or_else(|| anyhow::anyhow!("x86sim {cmd}: request failed")))
 }
 
-/// One request to the device's host/openurl and its answer (a JSON object, ok or not)
+/// One request to the device's host/openurl and its answer (a JSON object, ok or not).
+/// Fast-paths through persistent `simctld` (`AF_UNIX`) when running for `dev`, falling back
+/// transparently to direct `openurl::request` when no daemon socket is present (HIGH-2).
 pub fn request(dev: &Dev, cmd: &str, kw: Value, timeout: u64) -> Result<Value> {
+    if let Ok(Some(ans)) = crate::simctld::try_call(
+        &dev.dir,
+        "openurl",
+        json!({"cmd": cmd, "args": &kw, "timeout_ms": timeout.saturating_mul(1000)}),
+        Duration::from_secs(timeout.saturating_add(2)),
+    ) {
+        return Ok(ans);
+    }
     let data = dev.data();
     crate::openurl::request(&data, cmd, &kw, Duration::from_secs(timeout))
         .map_err(|e| anyhow::anyhow!("x86sim {cmd}: {e}"))?
@@ -656,6 +666,20 @@ pub fn screenshot(ring: &Path, out: &Path) -> Result<()> {
     let f = crate::ring::Ring::new(ring).latest().with_context(|| format!("x86sim io screenshot: no frames in {} (is the device booted?)", ring.display()))?;
     anyhow::ensure!(f.stride as usize >= f.w as usize * 4, "x86sim io screenshot: stride {} < width*4 {}", f.stride, f.w * 4);
     std::fs::write(out, f.png(0)?).with_context(|| format!("x86sim io screenshot: {}", out.display()))
+}
+
+/// Captures a PNG screenshot for `dev` via persistent `simctld` when available, falling back
+/// cleanly to direct shared-memory ring capture (`screenshot`).
+pub fn screenshot_for_device(dev: &Path, ring: &Path, out: &Path) -> Result<()> {
+    if let Ok(Some(_)) = crate::simctld::try_call(
+        dev,
+        "screenshot",
+        json!({"out": out.display().to_string(), "rot": 0, "div": 1}),
+        Duration::from_secs(15),
+    ) {
+        return Ok(());
+    }
+    screenshot(ring, out)
 }
 
 /// io recordVideo's settings

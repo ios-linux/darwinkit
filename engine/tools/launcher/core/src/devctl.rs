@@ -105,6 +105,31 @@ enum Cmd {
 
 /// Runs devctl `cmd` with `args` on `dev`: its exit status (a failure's message written to io.err)
 pub fn run(dev: &Path, cmd: &str, args: &[String], io: &mut Io) -> i32 {
+    // Fast-path `ui` through persistent `simctld` when active (re-entrancy guarded inside simctld; HIGH-2).
+    if cmd == "ui" && args.iter().all(|a| a == "--json" || !a.starts_with('-')) {
+        let mut params = Map::new();
+        let mut pos = Vec::new();
+        for a in args {
+            if a == "--json" {
+                params.insert("json".into(), Value::Bool(true));
+            } else if !a.starts_with('-') {
+                pos.push(a.as_str());
+            }
+        }
+        if let Some(w) = pos.first() {
+            params.insert("what".into(), Value::String((*w).into()));
+        }
+        if let Some(v) = pos.get(1) {
+            params.insert("value".into(), Value::String((*v).into()));
+        }
+        if let Ok(Some(ans)) = crate::simctld::try_call(dev, "ui", Value::Object(params), Duration::from_secs(30)) {
+            if let Some(stdout) = ans.get("stdout").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let _ = writeln!(io.out, "{stdout}");
+                let _ = io.out.flush();
+            }
+            return ans.get("rc").and_then(Value::as_i64).unwrap_or(0) as i32;
+        }
+    }
     let argv: Vec<String> = std::iter::once(cmd.to_string()).chain(args.iter().cloned()).collect();
     let mut c = Ctx { dev: crate::devlife::realpath(dev), io };
     let r = crate::exit::parse::<Cmd>("x86sim", &argv).and_then(|cmd| c.run(cmd));

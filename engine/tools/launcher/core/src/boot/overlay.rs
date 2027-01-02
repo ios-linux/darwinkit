@@ -330,6 +330,8 @@ pub struct OverlayLayout {
     pub upperdir: PathBuf,
     pub workdir: PathBuf,
     pub merged: PathBuf,
+    #[serde(default)]
+    pub host_data: Option<PathBuf>,
     pub canonical_mount: Option<PathBuf>,
     pub userxattr: bool,
     pub created_at_epoch: u64,
@@ -365,6 +367,10 @@ impl OverlayLayout {
         out.push_str(&format!("X86SIM_OVERLAY_UPPER={}\n", self.upperdir.display()));
         out.push_str(&format!("X86SIM_OVERLAY_WORK={}\n", self.workdir.display()));
         out.push_str(&format!("X86SIM_OVERLAY_MERGED={}\n", self.merged.display()));
+        if let Some(hd) = &self.host_data {
+            validate_mount_path(hd)?;
+            out.push_str(&format!("X86SIM_OVERLAY_HOST_DATA={}\n", hd.display()));
+        }
         out.push_str(&format!("X86SIM_OVERLAY_USERXATTR={}\n", if self.userxattr { "1" } else { "0" }));
         if let Some(canon) = &self.canonical_mount {
             validate_mount_path(canon)?;
@@ -399,14 +405,18 @@ pub enum CloneMode {
 }
 
 /// Computes the canonical OverlayFS directory layout for device `dev` over golden `lowerdir`.
+/// `merged` lives at `<dev>/overlay/merged` (never shadowing `<dev>/data`), while live host<->guest
+/// IPC subdirs (`tmp`, `var/log`, `var/run`, `Media`, `x86sim-net`) are bind-mounted from `host_data`
+/// (`<dev>/data`) into `merged` inside `darling-userns.sh` before `mount --rbind` to `canonical_mount`.
 pub fn layout_for(dev: &Path, lowerdir: &Path, canonical_mount: bool, userxattr: bool) -> OverlayLayout {
     let base = dev.join(OVERLAY_DIR);
     OverlayLayout {
         lowerdir: crate::devlife::realpath(lowerdir),
         upperdir: crate::devlife::realpath(&base.join("upper")),
         workdir: crate::devlife::realpath(&base.join("work")),
-        merged: crate::devlife::realpath(&dev.join("data")),
-        canonical_mount: canonical_mount.then(|| PathBuf::from(CANONICAL_DATA_MOUNT)),
+        merged: crate::devlife::realpath(&base.join("merged")),
+        host_data: Some(crate::devlife::realpath(&dev.join("data"))),
+        canonical_mount: canonical_mount.then(resolve_canonical_mount_dir),
         userxattr,
         created_at_epoch: now_epoch_s(),
     }
@@ -454,16 +464,38 @@ pub fn prepare_golden_clone(dev: &Path, golden_data: &Path, opts: &OverlayOption
         }
         bail!("single-userns overlayfs unavailable: {}", support.reason);
     }
-    let mut layout = layout_for(dev, golden_data, opts.canonical_mount, opts.userxattr && support.userxattr_supported);
-    if opts.canonical_mount {
-        layout.canonical_mount = Some(resolve_canonical_mount_dir());
-    }
+    let layout = layout_for(dev, golden_data, opts.canonical_mount, opts.userxattr && support.userxattr_supported);
     prepare_overlay_dirs(&layout)?;
     save_overlay_meta(dev, &layout)?;
     Ok(CloneMode::OverlayFs(layout))
 }
 
-/// Creates fresh `upperdir`, `workdir`, `merged`, and ephemeral runtime subdirs (`var/log`,
+#[cfg(target_os = "linux")]
+fn set_overlay_opaque_xattr(dir: &Path, userxattr: bool) {
+    let Ok(c_path) = CString::new(dir.as_os_str().as_bytes()) else { return };
+    let attrs: &[&[u8]] = if userxattr {
+        &[b"user.overlay.opaque\0", b"trusted.overlay.opaque\0"]
+    } else {
+        &[b"trusted.overlay.opaque\0", b"user.overlay.opaque\0"]
+    };
+    let val = b"y";
+    for attr in attrs {
+        // SAFETY: NUL-terminated path and xattr name; valid 1-byte value pointer.
+        let rc = unsafe { libc::lsetxattr(c_path.as_ptr(), attr.as_ptr().cast(), val.as_ptr().cast(), val.len(), 0) };
+        if rc == 0 {
+            return;
+        }
+        let err = std::io::Error::last_os_error();
+        if !matches!(err.raw_os_error(), Some(libc::EOPNOTSUPP | libc::EPERM | libc::ENOTSUP)) {
+            tracing::debug!("lsetxattr opaque on {} failed: {err}", dir.display());
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_overlay_opaque_xattr(_dir: &Path, _userxattr: bool) {}
+
+/// Creates fresh `upperdir`, `workdir`, `merged`, and opaque ephemeral runtime subdirs (`var/log`,
 /// `var/run`, `tmp`) inside `upperdir` so a cloned boot never inherits stale logs/sockets from
 /// the golden lowerdir.
 pub fn prepare_overlay_dirs(layout: &OverlayLayout) -> Result<()> {
@@ -474,10 +506,70 @@ pub fn prepare_overlay_dirs(layout: &OverlayLayout) -> Result<()> {
     for d in [&layout.upperdir, &layout.workdir, &layout.merged] {
         std::fs::create_dir_all(d).with_context(|| format!("creating overlay dir {}", d.display()))?;
     }
+    if let Some(hd) = &layout.host_data {
+        validate_mount_path(hd)?;
+        for sub in ["tmp", "var/log", "var/run", "Media", "x86sim-net"] {
+            std::fs::create_dir_all(hd.join(sub))?;
+        }
+    }
     for sub in ["var/log", "var/run", "tmp"] {
-        std::fs::create_dir_all(layout.upperdir.join(sub))?;
+        let p = layout.upperdir.join(sub);
+        std::fs::create_dir_all(&p)?;
+        set_overlay_opaque_xattr(&p, layout.userxattr);
     }
     Ok(())
+}
+
+/// Pre-boot host-authored subtrees written by `mksimdevice::make` and `boot::mod` (`IconState.plist`,
+/// `com.apple.Accessibility.plist`, `SpeakSelection.plist`, `.GlobalPreferences.plist`,
+/// `eligibility.plist`, automationmode) that must be staged into `upperdir` BEFORE OverlayFS mounts
+/// so guest processes inside the overlay see them immediately.
+const PREBOOT_UPPER_SUBPATHS: &[&str] = &[
+    "Library/Preferences",
+    "Library/SpringBoard",
+    "Library/.x86sim-samplecontent",
+    "var/db/eligibilityd",
+    "var/db/com.apple.dt.automationmode",
+];
+
+fn copy_tree_no_symlinks(src: &Path, dst: &Path) -> Result<usize> {
+    let Ok(meta) = std::fs::symlink_metadata(src) else {
+        return Ok(0);
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(0);
+    }
+    if meta.file_type().is_file() {
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::copy(src, dst).with_context(|| format!("staging {} -> {}", src.display(), dst.display()))?;
+        return Ok(1);
+    }
+    if meta.file_type().is_dir() {
+        std::fs::create_dir_all(dst)?;
+        let mut copied = 0usize;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            copied += copy_tree_no_symlinks(&entry.path(), &dst.join(entry.file_name()))?;
+        }
+        return Ok(copied);
+    }
+    Ok(0)
+}
+
+/// Copies pre-boot host writes (`mksimdevice::make` + pre-boot plist edits) from `<dev>/data` into
+/// `layout.upperdir` before `darling-userns.sh` mounts OverlayFS (BLOCKER-1).
+pub fn sync_preboot_writes_to_upper(dev: &Path, layout: &OverlayLayout) -> Result<usize> {
+    let host_data = layout.host_data.clone().unwrap_or_else(|| dev.join("data"));
+    let mut total = 0usize;
+    for rel in PREBOOT_UPPER_SUBPATHS {
+        let src = host_data.join(rel);
+        if src.exists() {
+            total += copy_tree_no_symlinks(&src, &layout.upperdir.join(rel))?;
+        }
+    }
+    Ok(total)
 }
 
 /// Mounts `layout` in the current user+mount namespace via `mount(2)`.
@@ -554,17 +646,97 @@ fn validate_safe_rel_path(rel: &str) -> Result<PathBuf> {
     Ok(p.to_path_buf())
 }
 
+fn check_live_state(mounted: bool, running: bool, booting: bool, ds_active: bool, dev: &Path, merged: &Path, prefix: &Path) -> Result<()> {
+    anyhow::ensure!(
+        !mounted,
+        "refusing to mutate upperdir while {} is still mounted; unmount or stop container first",
+        merged.display()
+    );
+    anyhow::ensure!(
+        !running,
+        "refusing to mutate upperdir while simulator {} is running; stop the device first",
+        dev.display()
+    );
+    anyhow::ensure!(
+        !booting,
+        "refusing to mutate upperdir while simulator {} is booting; stop the boot first",
+        dev.display()
+    );
+    anyhow::ensure!(
+        !ds_active,
+        "refusing to mutate upperdir while darlingserver is active for prefix {}; stop container first",
+        prefix.display()
+    );
+    Ok(())
+}
+
+/// Verifies that `dev` is NOT currently running, booting, hosting a live Darling container,
+/// or actively mounted as an overlayfs before mutating `upperdir` (BLOCKER-1 + HIGH-5).
+pub fn ensure_device_not_live(dev: &Path, layout: &OverlayLayout) -> Result<()> {
+    let inst = crate::instance::load(dev);
+    check_live_state(
+        is_overlay_mounted(&layout.merged),
+        crate::devlife::running(dev),
+        super::booting(dev),
+        super::container::darlingserver(&inst.prefix).is_some(),
+        dev,
+        &layout.merged,
+        &inst.prefix,
+    )
+}
+
+/// Resolves `safe_rel` under canonical `canon_root`, checking EVERY intermediate component via
+/// `symlink_metadata` so an attacker/guest-planted symlink inside `upperdir` can never redirect
+/// host deletion outside `upperdir` (BLOCKER-5).
+fn resolve_no_symlink_under(canon_root: &Path, safe_rel: &Path) -> Result<Option<PathBuf>> {
+    let comps: Vec<&std::ffi::OsStr> = safe_rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(seg) => Ok(seg),
+            _ => bail!("unsafe path component in {}", safe_rel.display()),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    anyhow::ensure!(!comps.is_empty(), "empty relative path");
+    let mut cur = canon_root.to_path_buf();
+    for (idx, seg) in comps.iter().enumerate() {
+        cur.push(seg);
+        let is_last = idx + 1 == comps.len();
+        let meta = match std::fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e).with_context(|| format!("stat {}", cur.display())),
+        };
+        if !is_last {
+            anyhow::ensure!(
+                !meta.file_type().is_symlink(),
+                "refusing symlink traversal through intermediate component {}",
+                cur.display()
+            );
+            anyhow::ensure!(
+                meta.file_type().is_dir(),
+                "intermediate path component is not a directory: {}",
+                cur.display()
+            );
+        }
+    }
+    let parent = cur.parent().context("resolved target has no parent")?;
+    let canon_parent = std::fs::canonicalize(parent).with_context(|| format!("canonicalizing parent {}", parent.display()))?;
+    anyhow::ensure!(
+        canon_parent.starts_with(canon_root),
+        "resolved parent {} escaped overlay upperdir {}",
+        canon_parent.display(),
+        canon_root.display()
+    );
+    Ok(Some(cur))
+}
+
 /// Seam C Helper: resets the entire `upperdir` + `workdir` of an OverlayFS-backed device in
 /// `<50ms` while leaving the golden `lowerdir` untouched. Refuses to mutate a live mounted
-/// upperdir without first unmounting (so kernel overlayfs dcache is never corrupted).
+/// upperdir or running simulator (so kernel overlayfs dcache is never corrupted).
 pub fn reset_upperdir(dev: &Path) -> Result<OverlayResetReport> {
     let t0 = Instant::now();
     let layout = load_overlay_meta(dev)?.with_context(|| format!("no overlay metadata for {}", dev.display()))?;
-    anyhow::ensure!(
-        !is_overlay_mounted(&layout.merged),
-        "refusing to wipe upperdir while {} is still mounted; unmount or stop container first",
-        layout.merged.display()
-    );
+    ensure_device_not_live(dev, &layout)?;
     let mut cleared = Vec::new();
     for dir in [&layout.upperdir, &layout.workdir] {
         if dir.exists() {
@@ -584,24 +756,31 @@ pub fn reset_upperdir(dev: &Path) -> Result<OverlayResetReport> {
 /// Clears only targeted per-app/per-class relative subpaths (e.g. `Library/Preferences`,
 /// `Library/Caches`, `Documents`, `Library/Keychains`, `Library/TCC/TCC.db`) inside `upperdir`
 /// while preserving the golden `lowerdir` and installed app bundles.
-/// Reports `daemon_flush_required` (`cfprefsd`, `securityd`, `lsd`, `containermanagerd`) so
-/// live-SpringBoard callers flush daemon caches before launching the next test class.
+/// Refuses to mutate a running/mounted overlay AND rejects any intermediate symlink traversal
+/// (BLOCKER-1 + BLOCKER-5 + HIGH-5).
 pub fn reset_app_container_upperdir(dev: &Path, container_rel_paths: &[&str]) -> Result<OverlayResetReport> {
     let t0 = Instant::now();
     let layout = load_overlay_meta(dev)?.with_context(|| format!("no overlay metadata for {}", dev.display()))?;
+    ensure_device_not_live(dev, &layout)?;
+    let canon_upper = std::fs::canonicalize(&layout.upperdir)
+        .with_context(|| format!("canonicalizing upperdir {}", layout.upperdir.display()))?;
     let mut cleared = Vec::new();
     for rel in container_rel_paths {
         let safe_rel = validate_safe_rel_path(rel)?;
-        let target = layout.upperdir.join(&safe_rel);
-        if let Ok(meta) = std::fs::symlink_metadata(&target) {
-            if meta.file_type().is_dir() {
-                std::fs::remove_dir_all(&target).with_context(|| format!("clearing {}", target.display()))?;
-                std::fs::create_dir_all(&target)?;
-            } else {
-                std::fs::remove_file(&target).with_context(|| format!("removing {}", target.display()))?;
-            }
-            cleared.push(target);
+        let Some(target) = resolve_no_symlink_under(&canon_upper, &safe_rel)? else {
+            continue;
+        };
+        let meta = std::fs::symlink_metadata(&target)?;
+        if meta.file_type().is_symlink() {
+            // Unlink only the symlink itself; never follow or delete its target.
+            std::fs::remove_file(&target).with_context(|| format!("unlinking symlink {}", target.display()))?;
+        } else if meta.file_type().is_dir() {
+            std::fs::remove_dir_all(&target).with_context(|| format!("clearing {}", target.display()))?;
+            std::fs::create_dir_all(&target)?;
+        } else {
+            std::fs::remove_file(&target).with_context(|| format!("removing {}", target.display()))?;
         }
+        cleared.push(target);
     }
     Ok(OverlayResetReport {
         cleared_paths: cleared,
@@ -943,11 +1122,26 @@ mod tests {
 
         let env_txt = std::fs::read_to_string(overlay_mount_env_path(&dev)).unwrap();
         assert!(env_txt.contains("X86SIM_CANONICAL_DATA_MOUNT=1"));
-        assert!(env_txt.contains(&format!("X86SIM_CANONICAL_DATA_DIR={CANONICAL_DATA_MOUNT}")));
+        assert!(env_txt.contains("X86SIM_CANONICAL_DATA_DIR="));
+        assert!(env_txt.contains("X86SIM_OVERLAY_HOST_DATA="));
+        assert!(layout.merged.ends_with("overlay/merged"));
 
         let loaded = load_overlay_meta(&dev).unwrap().unwrap();
         assert_eq!(loaded.lowerdir, layout.lowerdir);
-        assert_eq!(loaded.canonical_mount, Some(PathBuf::from(CANONICAL_DATA_MOUNT)));
+        assert_eq!(loaded.canonical_mount, Some(resolve_canonical_mount_dir()));
+
+        // Verify pre-boot host writes (`mksimdevice` + pre-boot plist edits) sync into upperdir.
+        std::fs::create_dir_all(dev.join("data/Library/SpringBoard")).unwrap();
+        std::fs::create_dir_all(dev.join("data/Library/Preferences")).unwrap();
+        std::fs::create_dir_all(dev.join("data/var/db/eligibilityd")).unwrap();
+        std::fs::write(dev.join("data/Library/SpringBoard/IconState.plist"), b"icons").unwrap();
+        std::fs::write(dev.join("data/Library/Preferences/com.apple.Accessibility.plist"), b"ax").unwrap();
+        std::fs::write(dev.join("data/var/db/eligibilityd/eligibility.plist"), b"elig").unwrap();
+        let synced = sync_preboot_writes_to_upper(&dev, &layout).unwrap();
+        assert_eq!(synced, 3);
+        assert_eq!(std::fs::read(layout.upperdir.join("Library/SpringBoard/IconState.plist")).unwrap(), b"icons");
+        assert_eq!(std::fs::read(layout.upperdir.join("Library/Preferences/com.apple.Accessibility.plist")).unwrap(), b"ax");
+        assert_eq!(std::fs::read(layout.upperdir.join("var/db/eligibilityd/eligibility.plist")).unwrap(), b"elig");
 
         // Simulate per-class XCTest state written into upperdir, then run Seam C targeted reset.
         let prefs = layout.upperdir.join("Library/Preferences");
@@ -961,12 +1155,34 @@ mod tests {
         assert!(reset_app_container_upperdir(&dev, &["../escape"]).is_err());
         assert!(reset_app_container_upperdir(&dev, &["/etc/passwd"]).is_err());
 
+        // BLOCKER-5 regression: intermediate symlink inside upperdir pointing outside MUST fail
+        // closed and MUST NOT touch the external victim directory or file!
+        let external_victim = root.join("external-victim");
+        std::fs::create_dir_all(&external_victim).unwrap();
+        std::fs::write(external_victim.join("precious.db"), b"keep-me").unwrap();
+        std::fs::create_dir_all(layout.upperdir.join("Containers")).unwrap();
+        std::os::unix::fs::symlink(&external_victim, layout.upperdir.join("Containers/Escape")).unwrap();
+        let esc_err = reset_app_container_upperdir(&dev, &["Containers/Escape/precious.db"]).unwrap_err();
+        assert!(esc_err.to_string().contains("symlink"), "expected symlink rejection: {esc_err:#}");
+        assert!(external_victim.join("precious.db").is_file(), "external target must never be deleted!");
+        let _ = std::fs::remove_file(layout.upperdir.join("Containers/Escape"));
+
         let rep = reset_app_container_upperdir(&dev, &["Library/Preferences", "Library/TCC/TCC.db"]).unwrap();
         assert_eq!(rep.cleared_paths.len(), 2);
         assert!(!prefs.join("com.example.app.plist").exists());
         assert!(!tcc.join("TCC.db").exists());
         assert!(rep.daemon_flush_required.iter().any(|d| d == "cfprefsd"));
         assert!(rep.daemon_flush_required.iter().any(|d| d == "securityd"));
+
+        // BLOCKER-1 / HIGH-5 live-state refusal checks (mounted, running, booting, darlingserver active).
+        let p = Path::new("/tmp/dev");
+        let m = Path::new("/tmp/dev/overlay/merged");
+        let pre = Path::new("/tmp/a64prefix");
+        assert!(check_live_state(false, false, false, false, p, m, pre).is_ok());
+        assert!(check_live_state(true, false, false, false, p, m, pre).is_err());
+        assert!(check_live_state(false, true, false, false, p, m, pre).is_err());
+        assert!(check_live_state(false, false, true, false, p, m, pre).is_err());
+        assert!(check_live_state(false, false, false, true, p, m, pre).is_err());
 
         // Full upperdir reset preserves golden lowerdir completely.
         let full = reset_upperdir(&dev).unwrap();

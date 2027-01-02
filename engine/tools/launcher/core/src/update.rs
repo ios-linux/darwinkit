@@ -12,14 +12,50 @@ use std::sync::Arc;
 
 pub const REPO: &str = "ios-linux/darwinkit";
 
-/// Validates that a GitHub release download URL belongs strictly to `https://github.com/ios-linux/darwinkit/`.
+/// Validates that a GitHub release download URL belongs strictly to
+/// `https://github.com/ios-linux/darwinkit/releases/download/` with no traversal,
+/// query/fragment, userinfo (`@`), backslash, or percent-encoded dot bypasses (MEDIUM-1).
 pub fn validate_release_url(url: &str) -> Result<&str> {
-    let prefix = format!("https://github.com/{REPO}/");
+    let prefix = format!("https://github.com/{REPO}/releases/download/");
+    let lower = url.to_ascii_lowercase();
     anyhow::ensure!(
-        url.starts_with(&prefix) && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
+        url.starts_with(&prefix)
+            && url.len() > prefix.len()
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace())
+            && !url.contains("..")
+            && !lower.contains("%2e")
+            && !url.contains('\\')
+            && !url.contains('@')
+            && !url.contains('?')
+            && !url.contains('#'),
         "refusing release URL outside {prefix}: {url:?}"
     );
     Ok(url)
+}
+
+/// Validates a `URL:` field inside a `.zsync` control file: permits only a single safe relative
+/// filename (resolved against the HTTPS `zsync_url` directory) or a full `https://github.com/ios-linux/darwinkit/releases/download/` URL.
+pub fn validate_zsync_target_url(target_url: &str) -> Result<()> {
+    let trimmed = target_url.trim();
+    anyhow::ensure!(!trimmed.is_empty(), "empty zsync target URL");
+    if trimmed.contains("://") {
+        validate_release_url(trimmed)?;
+        return Ok(());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    anyhow::ensure!(
+        !trimmed.starts_with('/')
+            && !trimmed.starts_with('.')
+            && !trimmed.contains('/')
+            && !trimmed.contains('\\')
+            && !trimmed.contains("..")
+            && !lower.contains("%2e")
+            && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+            && !trimmed.contains('?')
+            && !trimmed.contains('#'),
+        "unsafe relative URL in .zsync control file: {trimmed:?}"
+    );
+    Ok(())
 }
 
 /// Validates a 64-character lowercase hex SHA-256 digest.
@@ -273,29 +309,88 @@ fn curl_text(url: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Pre-fetches the first 4 KiB of a `.zsync` control file over HTTPS-only and validates that its
+/// embedded `URL:` header cannot downgrade to `http://` or redirect outside `ios-linux/darwinkit`.
+fn verify_zsync_control_https(zsync_url: &str) -> Result<ZsyncMeta> {
+    validate_release_url(zsync_url)?;
+    let out = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto", "=https",
+            "--proto-redir", "=https",
+            "--connect-timeout", "15",
+            "--max-time", "20",
+            "--range", "0-4095",
+            "-H", "User-Agent: x86sim-launcher",
+            "--",
+            zsync_url,
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .context("fetching .zsync header")?;
+    anyhow::ensure!(out.status.success(), "couldn't fetch .zsync header from {zsync_url}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let meta = parse_zsync_meta(&text).context("invalid .zsync header")?;
+    if let Some(target_url) = &meta.url {
+        validate_zsync_target_url(target_url)?;
+    }
+    Ok(meta)
+}
+
 /// Attempts an incremental `.zsync` delta download seeded from `target` into `part` when `zsync`
-/// is installed on PATH. Returns `true` only if `zsync` succeeded and produced a non-empty `part`.
-fn try_zsync_download(zsync_url: &str, seed_target: &Path, part: &Path) -> bool {
-    if !seed_target.is_file() || validate_release_url(zsync_url).is_err() {
+/// is installed on PATH. Pre-verifies HTTPS-only `.zsync` headers, passes `--` before the URL,
+/// enforces a bounded 180s timeout, reports progress into `done`, and cleans up `<part>` and
+/// `<part>.part` on failure (MEDIUM-3).
+fn try_zsync_download(zsync_url: &str, seed_target: &Path, part: &Path, done: &Arc<AtomicU64>) -> bool {
+    if !seed_target.is_file() || verify_zsync_control_https(zsync_url).is_err() {
         return false;
     }
-    let status = Command::new("zsync")
+    let zsync_part = PathBuf::from(format!("{}.part", part.display()));
+    let _ = std::fs::remove_file(&zsync_part);
+    let mut child = match Command::new("zsync")
         .arg("-i")
         .arg(seed_target)
         .arg("-o")
         .arg(part)
+        .arg("--")
         .arg(zsync_url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-    match status {
-        Ok(s) if s.success() && std::fs::metadata(part).is_ok_and(|m| m.len() > 0) => true,
-        _ => {
-            let _ = std::fs::remove_file(part);
-            false
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s.success() && std::fs::metadata(part).is_ok_and(|m| m.len() > 0),
+            Ok(None) => {
+                let sz = std::fs::metadata(part)
+                    .or_else(|_| std::fs::metadata(&zsync_part))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                done.store(sz, Ordering::Relaxed);
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
         }
+    };
+    if !ok {
+        let _ = std::fs::remove_file(part);
+        let _ = std::fs::remove_file(&zsync_part);
     }
+    ok
 }
 
 /// Downloads the release's AppImage next to `target` (using `.zsync` delta when available, with
@@ -321,7 +416,7 @@ pub fn install(rel: &Release, target: &Path, done: Arc<AtomicU64>) -> Result<Pat
     let used_zsync = rel
         .zsync_url
         .as_deref()
-        .is_some_and(|z| try_zsync_download(z, target, &part));
+        .is_some_and(|z| try_zsync_download(z, target, &part, &done));
     if !used_zsync {
         let mut child = Command::new("curl")
             .args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30", "--speed-limit", "1024", "--speed-time", "60", "--retry", "3", "--retry-delay", "2", "-H", "User-Agent: x86sim-launcher", "-o"])
@@ -452,8 +547,30 @@ mod tests {
     #[test]
     fn release_url_manifest_and_zsync_parsing() {
         assert!(validate_release_url("https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/darwinkit-1.2.7-x86_64.AppImage").is_ok());
-        assert!(validate_release_url("https://github.com/x86sim/x86sim/releases/download/v1.2.7/x86sim.AppImage").is_err());
-        assert!(validate_release_url("http://github.com/ios-linux/darwinkit/releases/download/v1.2.7/a").is_err());
+        for bad_url in [
+            "https://github.com/x86sim/x86sim/releases/download/v1.2.7/x86sim.AppImage",
+            "https://github.com/ios-linux/darwinkit/raw/main/foo",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/../../evil",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/%2e%2e/evil",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/a\\b",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/a@evil.com",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/a?x=1",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/a#frag",
+            "http://github.com/ios-linux/darwinkit/releases/download/v1.2.7/a",
+        ] {
+            assert!(validate_release_url(bad_url).is_err(), "must reject {bad_url:?}");
+        }
+        assert!(validate_zsync_target_url("darwinkit-1.2.7-x86_64.AppImage").is_ok());
+        assert!(validate_zsync_target_url("https://github.com/ios-linux/darwinkit/releases/download/v1.2.7/darwinkit-1.2.7-x86_64.AppImage").is_ok());
+        for bad_zsync_url in [
+            "http://github.com/ios-linux/darwinkit/releases/download/v1.2.7/a.AppImage",
+            "https://evil.example.com/a.AppImage",
+            "../escape.AppImage",
+            "/etc/passwd",
+            "sub/path.AppImage",
+        ] {
+            assert!(validate_zsync_target_url(bad_zsync_url).is_err(), "must reject zsync target {bad_zsync_url:?}");
+        }
 
         let sha = "a".repeat(64);
         let manifest = serde_json::json!({

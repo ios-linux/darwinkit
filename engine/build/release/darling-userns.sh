@@ -48,32 +48,51 @@ if ! p=$(holder); then
 	done
 fi
 exec 9>&-
-# Wave P (E8): optional single-userns OverlayFS golden clone & canonical /var/x86sim/device/data bind-mount.
+# Wave P (E8): optional single-userns OverlayFS golden clone & canonical data bind-mount.
 # Uses `unshare -m` (private mount namespace inside the SAME single userns — zero nested userns, avoiding
 # Ubuntu 24.04 AppArmor nested-userns & CVE-2023-0386 failures while keeping concurrent devices' canonical
-# bind-mounts completely isolated). Strict no-op unless overlay/canonical env vars are set.
+# bind-mounts completely isolated).
+# Live host<->guest IPC subdirs (`tmp`, `var/log`, `var/run`, `Media`, `x86sim-net`) are bind-mounted from
+# `<device>/data` onto `$merged` BEFORE `mount --rbind "$merged" "$canon_dir"`, so host tools (`openurl`,
+# `bootwatch`, `devctl`, `simctl`) and guest daemons share exact live inodes with zero OverlayFS upperdir
+# mutation UB and full inotify delivery!
 if [ -n "${X86SIM_OVERLAY_LOWER:-}" ] && [ -n "${X86SIM_OVERLAY_UPPER:-}" ] && [ -n "${X86SIM_OVERLAY_WORK:-}" ] && [ -n "${X86SIM_OVERLAY_MERGED:-}" ]; then
 	exec nsenter --preserve-credentials -t "$p" -U -m -- unshare -m -- sh -e -c '
-		lower=$1 upper=$2 work=$3 merged=$4 ux=$5 canon=$6 canon_dir=$7
-		shift 7
+		lower=$1 upper=$2 work=$3 merged=$4 ux=$5 canon=$6 canon_dir=$7 host_data=$8
+		shift 8
 		mkdir -p "$upper" "$work" "$merged"
-		if ! grep -Fq " $merged " /proc/self/mountinfo 2>/dev/null; then
+		merged_mi=$(printf "%s" "$merged" | sed -e "s/\\\\/\\\\134/g" -e "s/ /\\\\040/g" -e "s/	/\\\\011/g")
+		if ! grep -Fq " $merged_mi " /proc/self/mountinfo 2>/dev/null; then
 			opts="lowerdir=${lower},upperdir=${upper},workdir=${work},index=off,metacopy=off"
 			[ "$ux" = "1" ] && opts="${opts},userxattr"
 			mount -t overlay overlay -o "$opts" "$merged"
 		fi
+		# Bind-mount live host<->guest IPC directories from host_data into merged so host & guest
+		# share the exact same live inodes (openurl queue/inotify, logs, launchd_bootstrap.plist, Media).
+		if [ -n "$host_data" ] && [ "$host_data" != "$merged" ]; then
+			for sub in tmp var/log var/run Media x86sim-net; do
+				mkdir -p "$host_data/$sub" "$merged/$sub"
+				mount --bind "$host_data/$sub" "$merged/$sub"
+			done
+		fi
 		if [ "$canon" = "1" ] && [ -n "$canon_dir" ]; then
-			[ -d "$canon_dir" ] || mkdir -p "$canon_dir"
-			mount --bind "$merged" "$canon_dir"
+			if [ ! -d "$canon_dir" ] && ! mkdir -p "$canon_dir" 2>/dev/null; then
+				canon_dir="/opt/x86sim/device/data"
+				mkdir -p "$canon_dir"
+			fi
+			mount --rbind "$merged" "$canon_dir"
 		fi
 		exec /opt/x86sim/darling/bin/darling "$@"
-	' sh "$X86SIM_OVERLAY_LOWER" "$X86SIM_OVERLAY_UPPER" "$X86SIM_OVERLAY_WORK" "$X86SIM_OVERLAY_MERGED" "${X86SIM_OVERLAY_USERXATTR:-1}" "${X86SIM_CANONICAL_DATA_MOUNT:-0}" "${X86SIM_CANONICAL_DATA_DIR:-/var/x86sim/device/data}" "$@"
+	' sh "$X86SIM_OVERLAY_LOWER" "$X86SIM_OVERLAY_UPPER" "$X86SIM_OVERLAY_WORK" "$X86SIM_OVERLAY_MERGED" "${X86SIM_OVERLAY_USERXATTR:-1}" "${X86SIM_CANONICAL_DATA_MOUNT:-0}" "${X86SIM_CANONICAL_DATA_DIR:-/var/x86sim/device/data}" "${X86SIM_OVERLAY_HOST_DATA:-${X86SIM_DEVICE:+$X86SIM_DEVICE/data}}" "$@"
 elif [ "${X86SIM_CANONICAL_DATA_MOUNT:-0}" = "1" ] && [ -n "${X86SIM_DEVICE:-}" ]; then
 	exec nsenter --preserve-credentials -t "$p" -U -m -- unshare -m -- sh -e -c '
 		src=$1 canon_dir=$2
 		shift 2
 		mkdir -p "$src"
-		[ -d "$canon_dir" ] || mkdir -p "$canon_dir"
+		if [ ! -d "$canon_dir" ] && ! mkdir -p "$canon_dir" 2>/dev/null; then
+			canon_dir="/opt/x86sim/device/data"
+			mkdir -p "$canon_dir"
+		fi
 		mount --bind "$src" "$canon_dir"
 		exec /opt/x86sim/darling/bin/darling "$@"
 	' sh "$X86SIM_DEVICE/data" "${X86SIM_CANONICAL_DATA_DIR:-/var/x86sim/device/data}" "$@"

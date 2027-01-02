@@ -534,12 +534,12 @@ def capture(sim_base: list[str], ring_path: Path | None, out_png: Path, ref_rgb:
     return {"png": png_info, "ring": ring_info}, rgb
 
 
-def run_mode(sim_base: list[str], ring_path: Path | None, bundle_id: str, mode: str, out_dir: Path, x86sim_data: Path, phone: str) -> dict:
+def run_mode(sim_base: list[str], ring_path: Path | None, bundle_id: str, mode: str, out_dir: Path, dev_dir: Path) -> dict:
     print(f"\n================ MODE: {mode} ================", flush=True)
     run(sim_base + ["terminate", bundle_id], timeout=30, check=False)
     time.sleep(0.5)
     app_log_rel = f"tmp/uimenu-probe-{mode}.log"
-    app_log_host = x86sim_data / "var" / f"device-a64-{phone}" / "data" / app_log_rel
+    app_log_host = dev_dir / "data" / app_log_rel
     if app_log_host.exists():
         app_log_host.unlink()
 
@@ -634,11 +634,18 @@ def run_mode(sim_base: list[str], ring_path: Path | None, bundle_id: str, mode: 
     return brief
 
 
-def dump_sim_logs(x86sim_data: Path, phone: str) -> None:
+def resolve_state_dir(dev_dir: Path, x86sim_data: Path, phone: str) -> Path:
+    sfx = dev_dir.name[len("device-a64"):] if dev_dir.name.startswith("device-a64") else f"-{dev_dir.name}"
+    cand = dev_dir.parent / f"run-a64{sfx}"
+    if cand.is_dir():
+        return cand
+    return x86sim_data / "var" / f"run-a64-{phone}"
+
+
+def dump_sim_logs(dev_dir: Path, x86sim_data: Path, phone: str) -> None:
     print("\n================ SIM DIAGNOSTICS ================", flush=True)
-    dev_dir = x86sim_data / "var" / f"device-a64-{phone}"
     log_dir = dev_dir / "data" / "var" / "log"
-    run_dir = x86sim_data / "var" / f"run-a64-{phone}"
+    run_dir = resolve_state_dir(dev_dir, x86sim_data, phone)
     for name, path in [
         ("backboardd", log_dir / "com.apple.backboardd.log"),
         ("iosurfaced", log_dir / "com.x86sim.iosurfaced.log"),
@@ -764,7 +771,7 @@ def main() -> int:
         run(sim_base + ["ui", "reduce_motion", "enabled"], timeout=30)
 
     if args.expect_bundled_lavapipe:
-        mtlvk_log = x86sim_data / "var" / f"run-a64-{args.phone}" / "mtlvk.log"
+        mtlvk_log = resolve_state_dir(dev_dir, x86sim_data, args.phone) / "mtlvk.log"
         assert mtlvk_log.is_file(), f"Issue #95 regression: missing mtlvk.log at {mtlvk_log}"
         mtlvk_txt = mtlvk_log.read_text(encoding="utf-8", errors="replace")
         assert "falling back to bundled Lavapipe" in mtlvk_txt and "GPU llvmpipe" in mtlvk_txt and "[asked: auto]" in mtlvk_txt, (
@@ -785,16 +792,16 @@ def main() -> int:
         modes = ["pv-exact-nosuper", "pv-with-super", "pv-keep-frame", "metal-direct-tap"] if args.ab_sweep else ["pv-exact-nosuper", "metal-direct-tap"]
         results = []
         for mode in modes:
-            results.append(run_mode(sim_base, ring_path, bundle_id, mode, out_dir, x86sim_data, args.phone))
+            results.append(run_mode(sim_base, ring_path, bundle_id, mode, out_dir, dev_dir))
 
         if args.ab_sweep:
             print("\n== Applying reduce_transparency & reduce_motion LIVE via x86sim ui ==", flush=True)
             run(sim_base + ["ui", "reduce_transparency", "enabled"], timeout=30, check=False)
             run(sim_base + ["ui", "reduce_motion", "enabled"], timeout=30, check=False)
             print("x86sim ui after live set:\n" + run(sim_base + ["ui"], timeout=30, check=False).stdout.strip(), flush=True)
-            results.append(run_mode(sim_base, ring_path, bundle_id, "pv-live-reduced", out_dir, x86sim_data, args.phone))
+            results.append(run_mode(sim_base, ring_path, bundle_id, "pv-live-reduced", out_dir, dev_dir))
 
-        dump_sim_logs(x86sim_data, args.phone)
+        dump_sim_logs(dev_dir, x86sim_data, args.phone)
         print("\n=== ALL MODE SUMMARIES ===", flush=True)
         for r in results:
             print(" ", json.dumps(r), flush=True)

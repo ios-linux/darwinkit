@@ -63,7 +63,22 @@ extern XPC_RETURNS_RETAINED xpc_connection_t stub_xpc_create_mach_service(
 extern pid_t stub_xpc_get_pid(xpc_connection_t conn) __asm__("_xpc_connection_get_pid");
 
 #define SIMSTUBD_MAX_MSG_SIZE 65536u
+#define SIMSTUBD_MAX_DYN_MSG_SIZE (4u * 1024u * 1024u)
 #define SIMSTUBD_MAX_SERVICES 128
+
+// Seam C defense-in-depth: never claim StoreKit or active simhw virtual-hardware services,
+// even if misconfigured via JSON config or environment variables.
+static bool is_exempt_service(NSString *serviceName) {
+    if (!serviceName.length) {
+        return true;
+    }
+    if ([serviceName isEqualToString:@"com.apple.storekitd"] ||
+        [serviceName hasPrefix:@"com.apple.storekit."] ||
+        [serviceName hasPrefix:@"com.x86sim.simhw."]) {
+        return true;
+    }
+    return false;
+}
 
 static bool g_verbose = false;
 static _Atomic uint64_t g_xpc_served = 0;
@@ -186,6 +201,10 @@ static void handle_xpc_peer(NSString *serviceName, xpc_connection_t peer) {
 }
 
 static bool register_xpc_service(NSString *serviceName) {
+    if (is_exempt_service(serviceName)) {
+        STUB_LOG("refusing exempt XPC service: %s", serviceName.UTF8String);
+        return false;
+    }
     xpc_connection_t listener = stub_xpc_create_mach_service(
         serviceName.UTF8String,
         g_xpc_queue,
@@ -209,24 +228,72 @@ static bool register_xpc_service(NSString *serviceName) {
 }
 
 static void handle_mig_message(NSString *serviceName, mach_port_t port, kern_return_t retCode) {
-    // Allocate receive buffer once per message; large enough for arbitrary MIG requests + trailer.
-    uint8_t *buf = (uint8_t *)calloc(1, SIMSTUBD_MAX_MSG_SIZE);
+    mach_msg_size_t bufSize = SIMSTUBD_MAX_MSG_SIZE;
+    uint8_t *buf = (uint8_t *)calloc(1, bufSize);
     if (!buf) {
         return;
     }
     mach_msg_header_t *hdr = (mach_msg_header_t *)buf;
-    hdr->msgh_size = SIMSTUBD_MAX_MSG_SIZE;
+    hdr->msgh_size = bufSize;
     hdr->msgh_local_port = port;
 
     mach_msg_return_t mr = stub_mach_msg(
         hdr,
         MACH_RCV_MSG | MACH_RCV_TIMEOUT | MACH_RCV_LARGE,
         0,
-        SIMSTUBD_MAX_MSG_SIZE,
+        bufSize,
         port,
         0,
         MACH_PORT_NULL
     );
+    if (mr == MACH_RCV_TOO_LARGE) {
+        // Kernel wrote required message size into hdr->msgh_size without dequeuing.
+        // Resize up to SIMSTUBD_MAX_DYN_MSG_SIZE, or drain-discard without MACH_RCV_LARGE
+        // so DISPATCH_SOURCE_TYPE_MACH_RECV never spins at 100% CPU on an oversized message.
+        mach_msg_size_t needed = hdr->msgh_size + (mach_msg_size_t)sizeof(mach_msg_max_trailer_t);
+        if (needed > bufSize && needed <= SIMSTUBD_MAX_DYN_MSG_SIZE) {
+            uint8_t *bigger = (uint8_t *)calloc(1, needed);
+            if (bigger) {
+                free(buf);
+                buf = bigger;
+                bufSize = needed;
+                hdr = (mach_msg_header_t *)buf;
+                hdr->msgh_size = bufSize;
+                hdr->msgh_local_port = port;
+                mr = stub_mach_msg(
+                    hdr,
+                    MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+                    0,
+                    bufSize,
+                    port,
+                    0,
+                    MACH_PORT_NULL
+                );
+            }
+        }
+        if (mr == MACH_RCV_TOO_LARGE) {
+            // Exceeds cap or allocation failed: drain-discard the head message cleanly.
+            memset(buf, 0, bufSize);
+            hdr->msgh_size = bufSize;
+            hdr->msgh_local_port = port;
+            mr = stub_mach_msg(
+                hdr,
+                MACH_RCV_MSG | MACH_RCV_TIMEOUT,
+                0,
+                bufSize,
+                port,
+                0,
+                MACH_PORT_NULL
+            );
+            STUB_LOG("mig[%s] drained oversized message (%u bytes, mr=0x%x)",
+                     serviceName.UTF8String, (unsigned)needed, (unsigned)mr);
+            if (mr == MACH_MSG_SUCCESS) {
+                stub_mach_msg_destroy(hdr);
+            }
+            free(buf);
+            return;
+        }
+    }
     if (mr != MACH_MSG_SUCCESS) {
         free(buf);
         return;
@@ -285,6 +352,10 @@ static void handle_mig_message(NSString *serviceName, mach_port_t port, kern_ret
 }
 
 static bool register_mig_service(NSString *serviceName, kern_return_t retCode) {
+    if (is_exempt_service(serviceName)) {
+        STUB_LOG("refusing exempt MIG service: %s", serviceName.UTF8String);
+        return false;
+    }
     mach_port_t port = MACH_PORT_NULL;
     kern_return_t kr = bootstrap_check_in(bootstrap_port, serviceName.UTF8String, &port);
     if (kr != KERN_SUCCESS || port == MACH_PORT_NULL) {

@@ -425,7 +425,20 @@ fn screenshot(a: &[String], ring_given: bool) -> Result<Done> {
         Some(d) => (d.ring.clone(), d.rotation),
         None => ("ring".into(), 0),
     };
-    ctl::fb2png::write(&src, std::path::Path::new(&out), div, rot)?;
+    let via_ctld = !ring_given
+        && src == std::path::Path::new("ring")
+        && x86sim_core::simctld::try_call(
+            &dev.dir,
+            "screenshot",
+            serde_json::json!({"out": &out, "div": div, "rot": rot}),
+            std::time::Duration::from_secs(15),
+        )
+        .ok()
+        .flatten()
+        .is_some();
+    if !via_ctld {
+        ctl::fb2png::write(&src, std::path::Path::new(&out), div, rot)?;
+    }
     println!("{out}");
     Ok(Done::Code(0))
 }

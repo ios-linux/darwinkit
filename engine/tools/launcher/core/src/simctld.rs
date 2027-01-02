@@ -13,6 +13,8 @@ use anyhow::{bail, Context, Result};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -23,12 +25,38 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Maximum line-delimited JSON-RPC request size (1 MiB).
+/// Maximum line-delimited JSON-RPC request size accepted by the server (1 MiB).
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
+/// Maximum line-delimited JSON-RPC response size accepted by clients (16 MiB — accommodates
+/// full 3x Retina PNG screenshots base64-encoded in JSON responses; HIGH-3).
+pub const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum concurrent connected clients served simultaneously.
 pub const MAX_CLIENTS: usize = 64;
 /// Default socket I/O timeout per request.
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+thread_local! {
+    /// Re-entrancy guard preventing `device_handler`'s in-process calls (`devctl::run`,
+    /// `simctl::request`) from recursing back into `simctld::try_call` on the same thread.
+    static IN_SIMCTLD_HANDLER: Cell<bool> = const { Cell::new(false) };
+}
+
+struct HandlerScopeGuard(bool);
+impl HandlerScopeGuard {
+    fn enter() -> Self {
+        let prev = IN_SIMCTLD_HANDLER.with(|c| {
+            let p = c.get();
+            c.set(true);
+            p
+        });
+        Self(prev)
+    }
+}
+impl Drop for HandlerScopeGuard {
+    fn drop(&mut self) {
+        IN_SIMCTLD_HANDLER.with(|c| c.set(self.0));
+    }
+}
 
 /// Line-delimited JSON-RPC request over `simctld.sock`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,18 +89,23 @@ impl Response {
     }
 }
 
-/// Computes the private `0o700` host-side socket path for `dev` inside `rundir::run_dir()`.
+/// Computes a collision-free, private `0o700` host-side socket path for `dev` inside
+/// `rundir::run_dir()`. Appends an 8-hex-char SHA-256 hash of `realpath(dev)` so devices sharing
+/// a basename across worktrees/UUID prefixes never collide while staying well under `sun_path <= 103`.
 pub fn socket_path_for(dev: &Path) -> PathBuf {
-    let raw = dev.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "a64".into());
+    let canon = crate::devlife::realpath(dev);
+    let raw = canon.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "a64".into());
     let tag: String = raw
         .strip_prefix("device-")
         .unwrap_or(&raw)
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(24)
+        .take(14)
         .collect();
     let tag = if tag.is_empty() { "a64".to_string() } else { tag };
-    crate::rundir::run_dir().join(format!("x86sim-ctld-{tag}.sock"))
+    let digest = Sha256::digest(canon.as_os_str().as_bytes());
+    let suffix = crate::hex(&digest[..4]);
+    crate::rundir::run_dir().join(format!("x86sim-ctld-{tag}-{suffix}.sock"))
 }
 
 /// Verifies that the connected `UnixStream` peer has the exact same effective UID as this daemon.
@@ -382,7 +415,7 @@ impl SimctldClient {
         line.push(b'\n');
         self.writer.write_all(&line)?;
         self.writer.flush()?;
-        let raw = read_bounded_line(&mut self.reader, MAX_LINE_BYTES)?
+        let raw = read_bounded_line(&mut self.reader, MAX_RESPONSE_BYTES)?
             .context("simctld closed connection before replying")?;
         let resp: Response = serde_json::from_str(raw.trim()).context("parsing simctld response")?;
         anyhow::ensure!(resp.id == id, "simctld response id mismatch: got {:?}, expected {id:?}", resp.id);
@@ -395,8 +428,12 @@ impl SimctldClient {
 }
 
 /// Convenience helper: tries calling a running `simctld` for `dev`; returns `Ok(None)` cleanly
-/// when no daemon socket is present so callers fall back to the direct path.
+/// when no daemon socket is present (or when called re-entrantly inside a `simctld` handler thread)
+/// so callers fall back to the direct path.
 pub fn try_call(dev: &Path, method: &str, params: Value, timeout: Duration) -> Result<Option<Value>> {
+    if IN_SIMCTLD_HANDLER.with(Cell::get) {
+        return Ok(None);
+    }
     let sock = socket_path_for(dev);
     if !sock.exists() {
         return Ok(None);
@@ -414,6 +451,7 @@ pub fn device_handler(dev: PathBuf) -> HandlerFn {
     let started = Instant::now();
     let served = Arc::new(AtomicU64::new(0));
     Arc::new(move |req: Request| -> Result<Value> {
+        let _reentry = HandlerScopeGuard::enter();
         let count = served.fetch_add(1, Ordering::Relaxed) + 1;
         match req.method.as_str() {
             "ping" => Ok(json!({
@@ -602,5 +640,27 @@ mod tests {
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_retina_png_response_over_1mib_succeeds_and_socket_paths_avoid_collisions() {
+        let (dir, sock) = temp_sock("bigresp");
+        let payload = "A".repeat(1_500_000);
+        let expected_len = payload.len();
+        let handler: HandlerFn = Arc::new(move |_| Ok(json!({"png_base64": payload})));
+        let handle = SimctldServer::bind(&sock, handler).unwrap().spawn();
+
+        let mut c = SimctldClient::connect(&sock, Duration::from_secs(5)).unwrap();
+        let res = c.call("screenshot", json!({})).unwrap();
+        assert_eq!(res["png_base64"].as_str().unwrap().len(), expected_len);
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Distinct directories sharing a basename or long UUID prefix must get distinct sockets <= 103 B.
+        let s1 = socket_path_for(Path::new("/tmp/worktree-a/device-a64-shared"));
+        let s2 = socket_path_for(Path::new("/tmp/worktree-b/device-a64-shared"));
+        assert_ne!(s1, s2);
+        assert!(s1.as_os_str().as_bytes().len() <= 103);
+        assert!(s2.as_os_str().as_bytes().len() <= 103);
     }
 }

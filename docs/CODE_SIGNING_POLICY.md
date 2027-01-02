@@ -21,6 +21,7 @@ The following Windows PE binaries distributed in official `ios-linux/darwinkit` 
 | `darwinkit.exe` | Unified DarwinKit CLI entrypoint & workstation manager |
 | `x86sim.exe` | iOS simulator controller, native viewer, and MCP server |
 | `darwinkit-shim.exe` | Tooling & cross-linker dispatcher shim |
+| `darwinkit-pkgtools.exe` | macOS `.dmg`/`.pkg` native packaging toolset (`hfsplus`/`mkbom`) |
 | `mtlvk.exe` | Host Vulkan/Metal graphics helper daemon |
 | `xtool.exe` | Swift/Xcode cross-builder & packaging CLI |
 | `actool.exe` | Asset catalog (`.xcassets`) compiler |
@@ -35,7 +36,7 @@ To enforce strict separation of duties in accordance with SignPath Foundation op
 ### 1.3 Build Environment & Reproducibility Controls
 - **100% Public Free GitHub Actions Runners:** Every official artifact is built exclusively on ephemeral GitHub-hosted runners (`ubuntu-24.04`, `ubuntu-24.04-arm`, `windows-2025`, `windows-11-arm`) — never on developer workstations or opaque private build machines.
 - **Zero Unpinned Actions:** Every third-party GitHub Action across `.github/workflows/` and `actions/` is pinned to an immutable 40-character commit SHA with `persist-credentials: false`.
-- **Deterministic Packaging:** Linux AppImage, `simrootfs`, and `darwinkit-cli` bundles honor `SOURCE_DATE_EPOCH`, sorted archive traversal, and deterministic SquashFS layout (`-no-fragments`, `-sort`, `-mkfs-time`, `-all-time`).
+- **Deterministic Packaging:** Linux AppImage, `simrootfs`, and `darwinkit-cli` bundles normalize file timestamps to `SOURCE_DATE_EPOCH`, sort archive traversal deterministically, and pack SquashFS with `-b 131072`, `-no-fragments`, `-no-xattrs`, and directory-priority `-sort` (paired with `appimagetool`'s deterministic `-mkfs-time 0` superblock timestamp).
 - **Atomic Release Manifest & HTTP-200 Verification:** Every release publishes `SHA256SUMS` and `release-manifest.json` (generated and verified by `engine/build/release/release-manifest.py`) with post-publish HTTPS HTTP-200 verification ensuring zero 404s or truncated assets.
 - **Zero Proprietary Apple Material:** No Apple SDK headers, Xcode archives, `.simruntime` payloads, or signing certificates are ever committed to this repository or bundled into any release artifact.
 
@@ -85,7 +86,7 @@ Get-AuthenticodeSignature .\darwinkit.exe | Format-List Status, SignerCertificat
 
 ## 3. Privacy Policy (SignPath Foundation Requirement)
 
-DarwinKit binaries (`darwinkit`, `x86sim`, `darwinkit-shim`, `mtlvk`, `xtool`, `actool`) adhere strictly to a **local-first, zero-telemetry privacy policy**:
+DarwinKit binaries (`darwinkit`, `x86sim`, `darwinkit-shim`, `darwinkit-pkgtools`, `mtlvk`, `xtool`, `actool`) adhere strictly to a **local-first, zero-telemetry privacy policy**:
 
 1. **Zero Telemetry or Tracking:** DarwinKit does **not** collect, transmit, or sell usage analytics, crash telemetry, device fingerprints, or personally identifiable information (PII) to `ios-linux` or any third party.
 2. **Explicit Network Access Only:** Network requests occur **only** when explicitly initiated by the user or CI workflow:

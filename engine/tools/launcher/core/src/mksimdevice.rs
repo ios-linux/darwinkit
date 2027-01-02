@@ -109,6 +109,13 @@ fn env_truthy(env: &Env, key: &str) -> bool {
     env.val(key).is_some_and(|v| !matches!(v, "0" | "false" | "off" | "no"))
 }
 
+/// True when either `X86SIM_BOOT_PROFILE` or `A64_JOBS` selects the lean `ci-fast` / `xctest`
+/// boot profile (HIGH-2: keeps `boot::jobs` and `mksimdevice` Boot-DAG pruning in lockstep).
+pub fn is_ci_fast_profile(env: &Env) -> bool {
+    matches!(env.val("X86SIM_BOOT_PROFILE"), Some("ci-fast" | "xctest"))
+        || matches!(env.val("A64_JOBS"), Some("ci-fast" | "xctest"))
+}
+
 /// Computes the set of daemon labels exempted from `simstubd` parking because `simhw` (Seam C),
 /// PassKit, or explicit `X86SIM_SIMSTUBD_EXEMPT` / `X86SIM_EAGER_JOBS` requires the real daemon.
 pub fn simhw_exempt_daemons(env: &Env, dev: &Path) -> BTreeSet<String> {
@@ -145,12 +152,26 @@ pub struct SimStubdPlan {
 
 impl SimStubdPlan {
     pub fn build(env: &Env, dev: &Path) -> Self {
+        Self::build_with_binary(env, dev, true)
+    }
+
+    /// Resolves the `simstubd` plan only when the compiled guest `simstubd` binary actually exists
+    /// (`binary_present == true`). If the binary has not been built for this platform yet, logs a
+    /// warning and returns a disabled plan so real daemon MachServices are NEVER stripped without a
+    /// live `simstubd` responder (BLOCKER-2).
+    pub fn build_with_binary(env: &Env, dev: &Path, binary_present: bool) -> Self {
         let enabled = if let Some(v) = env.val("X86SIM_SIMSTUBD") {
             !matches!(v, "0" | "false" | "off")
         } else {
-            matches!(env.val("X86SIM_BOOT_PROFILE"), Some("ci-fast" | "xctest"))
+            is_ci_fast_profile(env)
         };
         if !enabled || env.is("X86SIM_EAGER", "1") {
+            return Self::default();
+        }
+        if !binary_present {
+            tracing::warn!(
+                "simstubd requested (X86SIM_SIMSTUBD/ci-fast), but prebuilt host/simstubd binary is absent for this platform; keeping real LaunchDaemons intact"
+            );
             return Self::default();
         }
         let exempt = simhw_exempt_daemons(env, dev);
@@ -554,6 +575,9 @@ struct Ctx<'a> {
     root: PathBuf,
     dev: PathBuf,
     data: PathBuf,
+    /// Guest-visible home/data root (`/Volumes/SystemRoot/<canon_dir>` when canonical bind-mount
+    /// is active, else `/Volumes/SystemRoot/<dev>/data`).
+    guest_home: String,
     runtime: PathBuf,
     platform: Platform,
     /// "/.." enough times that xpcproxy_sim's RuntimeRoot + program climbs back to /
@@ -575,7 +599,7 @@ impl Ctx<'_> {
     }
 
     fn log(&self, label: &str) -> String {
-        dv(self.data.join(format!("var/log/{label}.log")))
+        format!("{}/var/log/{label}.log", self.guest_home)
     }
 
     /// One of our jobs running `args`, logging to the device's var/log
@@ -968,7 +992,7 @@ fn trim_runtime_plist(job: &str, p: &mut Dictionary, env: &Env) {
         if ka == Some(&Value::Boolean(true)) || ka.and_then(Value::as_dictionary).is_some_and(|d| d.contains_key("SuccessfulExit")) {
             p.remove("KeepAlive");
         }
-        let ci_fast_profile = matches!(env.val("X86SIM_BOOT_PROFILE"), Some("ci-fast" | "xctest"));
+        let ci_fast_profile = is_ci_fast_profile(env);
         let should_quiet = QUIET_LAUNCH_EVENTS.contains(&job)
             || (ci_fast_profile && !LAUNCH_EVENTS_ALLOWLIST.contains(&job));
         if !env.is("X86SIM_LAUNCH_EVENTS", "1") && should_quiet {
@@ -1121,8 +1145,17 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let platform = Platform::of_runtime(&runtime);
     let udid = udid(&dev);
     let data = dev.join("data");
+    // Wave P (E8): when single-userns canonical bind-mount is active (`X86SIM_CANONICAL_DATA_DIR`),
+    // every cloned simulator sees the exact same internal path (`/Volumes/SystemRoot/<canon_dir>`),
+    // eliminating `repath.rs` and `lsd` `.csstore` rebuilds across clones.
+    let canonical_active = env.val("X86SIM_CANONICAL_DATA_DIR").is_some_and(|p| p.starts_with('/'));
+    let guest_home = env
+        .val("X86SIM_CANONICAL_DATA_DIR")
+        .filter(|p| p.starts_with('/'))
+        .map(dv)
+        .unwrap_or_else(|| dv(&data));
     let climb = "/..".repeat(dv(realpath(&runtime)).trim_matches('/').split('/').count());
-    let c = Ctx { env, root: root.clone(), dev: dev.clone(), data: data.clone(), runtime: runtime.clone(), platform, climb };
+    let c = Ctx { env, root: root.clone(), dev: dev.clone(), data: data.clone(), guest_home: guest_home.clone(), runtime: runtime.clone(), platform, climb };
     prepare_data(&c)?;
 
     let daemons = dev.join("LaunchDaemons");
@@ -1135,7 +1168,8 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     let _ = std::fs::remove_dir_all(&angels);
     std::fs::create_dir_all(&angels)?;
     let ring = frame_ring(env, &dev);
-    let stubd = SimStubdPlan::build(env, &dev);
+    let stubd_bin = c.host_path("host/simstubd/simstubd");
+    let stubd = SimStubdPlan::build_with_binary(env, &dev, stubd_bin.is_some());
     let mut flags = Flags { runtime: &runtime, data: &data, domains: HashMap::new() };
     for job in jobs {
         match Job::parse(job) {
@@ -1156,33 +1190,32 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     }
 
     // Wave P (E8): write simstubd service manifest and register com.x86sim.simstubd for parked
-    // MachServices stripped above (never claiming storekitd or active simhw services).
+    // MachServices stripped above (never claiming storekitd or active simhw services, and only
+    // active when the compiled platform `simstubd` binary is present; BLOCKER-2).
     let stubd_manifest = data.join("var/run/simstubd-services.json");
-    if stubd.enabled && !stubd.all_services().is_empty() {
+    if let Some(bin) = stubd_bin.filter(|_| stubd.enabled && !stubd.all_services().is_empty()) {
         let json = serde_json::to_vec_pretty(&stubd)?;
         crate::devlife::atomic_write(&stubd_manifest, &json)?;
-        if let Some(bin) = c.host_path("host/simstubd/simstubd") {
-            let xpc_csv = stubd.xpc_services.iter().cloned().collect::<Vec<_>>().join(",");
-            let mig_csv = stubd.mig_services.iter().cloned().collect::<Vec<_>>().join(",");
-            let mut senv = strings([
-                ("OS_ACTIVITY_MODE", "disable"),
-                ("X86SIM_SIMSTUBD_CONFIG", &dv(&stubd_manifest)),
-            ]);
-            if !xpc_csv.is_empty() {
-                senv.insert("X86SIM_SIMSTUBD_XPC_SERVICES".into(), xpc_csv);
-            }
-            if !mig_csv.is_empty() {
-                senv.insert("X86SIM_SIMSTUBD_MIG_SERVICES".into(), mig_csv);
-            }
-            LaunchJob {
-                mach_services: services(stubd.all_services()),
-                environment_variables: senv,
-                keep_alive: Some(false),
-                throttle_interval: Some(2),
-                ..c.job("com.x86sim.simstubd", vec![c.program(&bin)])
-            }
-            .write(&daemons)?;
+        let xpc_csv = stubd.xpc_services.iter().cloned().collect::<Vec<_>>().join(",");
+        let mig_csv = stubd.mig_services.iter().cloned().collect::<Vec<_>>().join(",");
+        let mut senv = strings([
+            ("OS_ACTIVITY_MODE", "disable"),
+            ("X86SIM_SIMSTUBD_CONFIG", &format!("{}/var/run/simstubd-services.json", c.guest_home)),
+        ]);
+        if !xpc_csv.is_empty() {
+            senv.insert("X86SIM_SIMSTUBD_XPC_SERVICES".into(), xpc_csv);
         }
+        if !mig_csv.is_empty() {
+            senv.insert("X86SIM_SIMSTUBD_MIG_SERVICES".into(), mig_csv);
+        }
+        LaunchJob {
+            mach_services: services(stubd.all_services()),
+            environment_variables: senv,
+            keep_alive: Some(false),
+            throttle_interval: Some(2),
+            ..c.job("com.x86sim.simstubd", vec![c.program(&bin)])
+        }
+        .write(&daemons)?;
     } else {
         let _ = std::fs::remove_file(&stubd_manifest);
     }
@@ -1235,7 +1268,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         LaunchJob {
             environment_variables: strings([("X86SIM_HOST_STORE", "1"), ("OS_ACTIVITY_MODE", "disable")]),
             run_at_load: Some(true),
-            ..c.job("com.x86sim.netconfig", vec![c.program(&netconfig), dv(&hostnet)])
+            ..c.job("com.x86sim.netconfig", vec![c.program(&netconfig), format!("{}/var/run/x86sim-hostnet.plist", c.guest_home)])
         }
         .write(&daemons)?;
     }
@@ -1301,14 +1334,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
 
     let host = |rel: &str| c.host_path(rel).map(dv);
     let rt = dv(realpath(&runtime));
-    // Wave P (E8): when single-userns canonical bind-mount is active (`X86SIM_CANONICAL_DATA_DIR`),
-    // every cloned simulator sees the exact same internal path (`/Volumes/SystemRoot/var/x86sim/device/data`),
-    // eliminating `repath.rs` and `lsd` `.csstore` rebuilds across clones.
-    let home = env
-        .val("X86SIM_CANONICAL_DATA_DIR")
-        .filter(|p| p.starts_with('/'))
-        .map(dv)
-        .unwrap_or_else(|| dv(&data));
+    let home = guest_home;
     let audio_socket = env.val("X86SIM_AUDIO_SOCKET").map(String::from).unwrap_or_else(|| state.join("simaudio.sock").display().to_string());
     // libsimshim (stand-ins for host services), libsimaudio (the audio devices), X86SIM_INSERT (diagnostics)
     let insert: Vec<String> = [host("host/simshim/compat/libsimshim.dylib"), host("host/simaudio/libsimaudio.dylib")]
@@ -1316,8 +1342,10 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         .flatten()
         .chain(env.list("X86SIM_INSERT", ':').into_iter().filter(|p| !p.is_empty()).map(|p| dv(std::path::absolute(p).unwrap_or_else(|_| p.into()))))
         .collect();
-    let mut child =
-        Env::default().set("SIMULATOR_AUDIO_SETTINGS_PATH", dv(&audio_settings)).set("SIMULATOR_AUDIO_DEVICES_PLIST_PATH", dv(&audio_devices)).set("DYLD_INSERT_LIBRARIES", insert.join(":"));
+    let mut child = Env::default()
+        .set("SIMULATOR_AUDIO_SETTINGS_PATH", format!("{home}/var/run/simulatoraudio/audiosettings.plist"))
+        .set("SIMULATOR_AUDIO_DEVICES_PLIST_PATH", format!("{home}/var/run/com.apple.coresimulator.audio.plist"))
+        .set("DYLD_INSERT_LIBRARIES", insert.join(":"));
     // simax (the accessibility reader for agents) and simnet (network capture), dlopened by libsimshim
     for (k, lib) in [("X86SIM_AX_DYLIB", "host/simax/libsimax.dylib"), ("X86SIM_NET_DYLIB", "host/simnet/libsimnet.dylib")] {
         if let Some(p) = host(lib) {
@@ -1326,7 +1354,7 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
     }
     let fw = format!("{rt}/System/Library/Frameworks");
     for (k, v) in [
-        ("X86SIM_NET_DIR", &dv(data.join("x86sim-net"))),
+        ("X86SIM_NET_DIR", &format!("{home}/x86sim-net")),
         ("CFFIXED_USER_HOME", &home),
         ("HOME", &home),
         ("TMPDIR", &format!("{home}/tmp/")),
@@ -1336,6 +1364,11 @@ pub fn make(dev: &Path, jobs: &[String], env: &Env) -> Result<String> {
         child.put(k, v.clone());
     }
     let mut sim = child.clone();
+    // When canonical bind-mount is active, point indigohid explicitly at host `<dev>/data/simhid.sock`
+    // so host HID/health/instance readers and guest indigohid share the exact same socket path (BLOCKER-1).
+    if canonical_active {
+        sim.put("SIMHID_SOCKET", dv(data.join("simhid.sock")));
+    }
     for (k, v) in [("DYLD_ROOT_PATH", &rt), ("IPHONE_SIMULATOR_ROOT", &rt), ("SIMULATOR_ROOT", &rt), ("IPHONE_SHARED_RESOURCES_DIRECTORY", &home), ("SIMULATOR_SHARED_RESOURCES_DIRECTORY", &home)] {
         sim.put(k, v.clone());
     }
@@ -1951,6 +1984,27 @@ mod tests {
         let mut ns = sample_daemon_plist(true);
         trim_runtime_plist("com.apple.nsurlsessiond", &mut ns, &ci_env);
         assert!(ns.contains_key("LaunchEvents"));
+
+        // BLOCKER-2 regression: when prebuilt simstubd binary is absent, plan MUST disable itself
+        // and leave real daemon plists 100% untouched (zero MACH_PORT_NULL hangs).
+        let absent_plan = SimStubdPlan::build_with_binary(&env, &dir, false);
+        assert!(!absent_plan.enabled);
+        assert!(absent_plan.all_services().is_empty());
+        let mut loc_untouched = dict([
+            ("RunAtLoad", true.into()),
+            ("MachServices", dict([("com.apple.locationd.desktop.registration", true.into())]).into()),
+        ]);
+        assert!(strip_stubbed_mach_services("com.apple.locationd", &mut loc_untouched, &absent_plan).is_empty());
+        assert!(loc_untouched.contains_key("MachServices"));
+        assert!(!loc_untouched.contains_key("Disabled"));
+
+        // HIGH-2 regression: A64_JOBS=ci-fast activates both LAUNCH_EVENTS_ALLOWLIST and SimStubdPlan.
+        let jobs_ci_env = Env::default().set("A64_JOBS", "ci-fast");
+        assert!(is_ci_fast_profile(&jobs_ci_env));
+        assert!(SimStubdPlan::build_with_binary(&jobs_ci_env, &dir, true).enabled);
+        let mut extra_d = sample_daemon_plist(true);
+        trim_runtime_plist("com.apple.some.extra.daemon", &mut extra_d, &jobs_ci_env);
+        assert!(!extra_d.contains_key("LaunchEvents"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

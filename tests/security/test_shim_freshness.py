@@ -250,6 +250,20 @@ class ShimFreshnessUnitTests(unittest.TestCase):
                 rc = MOD.main(["--check", "--root", str(root), "--shims", "nonexistent_shim"])
             self.assertEqual(rc, 2)
 
+            # 5. MEDIUM-6: --shims simstubd skips optional prebuilt cleanly by default, fails with
+            # --strict-optional, and stamps/checks cleanly once built.
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = MOD.main(["--check", "--root", str(root), "--shims", "simstubd", "--json"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out.getvalue())["failures"], 0)
+
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = MOD.main(["--check", "--root", str(root), "--shims", "simstubd", "--strict-optional", "--json"])
+            self.assertEqual(rc, 1)
+            self.assertEqual(json.loads(out.getvalue())["failures"], 4)
+
     def test_real_repo_list_inventory(self):
         proc = subprocess.run(
             [sys.executable, str(SCRIPT_PATH), "--list", "--root", str(REPO_ROOT), "--json"],

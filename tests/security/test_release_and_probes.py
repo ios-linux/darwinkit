@@ -215,6 +215,57 @@ class ReleaseManifestTests(unittest.TestCase):
             handler.redirect_request(None, None, 302, "Found", {}, "http://objects.example.com/downgraded")
         self.assertIn("non-HTTPS", str(ctx.exception))
 
+        # 6. MEDIUM-2: verify_release_urls enforces strict releases/download/ prefix & blocks traversal/foreign URLs.
+        for bad_url in (
+            "https://evil.example.com/darwinkit.AppImage",
+            "https://github.com/ios-linux/darwinkit/raw/main/foo",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.3.0/../../evil",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.3.0/%2e%2e/evil",
+            "https://github.com/ios-linux/darwinkit/releases/download/v1.3.0/foo?a=1",
+        ):
+            bad_m = {
+                "schema_version": 1,
+                "repo": "ios-linux/darwinkit",
+                "tag": "v1.3.0",
+                "artifacts": {"bad": {"filename": "a", "size_bytes": 1, "url": bad_url}},
+            }
+            with self.assertRaises(ValueError, msg=f"must reject {bad_url}"):
+                MANIFEST_MOD.verify_release_urls(bad_m, retries=1, probe_fn=lambda _u, _t: (200, 1))
+
+    def test_release_manifest_top_level_default_generate_and_m8_aliases(self):
+        with tempfile.TemporaryDirectory() as td:
+            dist = Path(td) / "dist"
+            dist.mkdir()
+            (dist / "darwinkit-cli-1.4.0-linux-x86_64.tar.zst").write_bytes(b"CLI-DATA")
+            out_json = Path(td) / "release-manifest.json"
+
+            # BLOCKER-4: top-level invocation without explicit `generate` subcommand + M8 flag aliases.
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = MANIFEST_MOD.main([
+                    "--tag", "v1.4.0",
+                    "--dist", str(dist),
+                    "--output", str(out_json),
+                    "--commit", "1234567890abcdef" * 2,
+                    "--run-id", "987654321",
+                ])
+            self.assertEqual(rc, 0)
+            m = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(m["tag"], "v1.4.0")
+            self.assertEqual(m["commit_sha"], "1234567890abcdef" * 2)
+            self.assertEqual(m["run_id"], "987654321")
+            self.assertEqual(m["attestations"]["github_run_id"], "987654321")
+            self.assertIn("linux-x86_64-cli", m["artifacts"])
+
+            # Verify --help mentions all top-level generate flags so M8 workflow probes succeed.
+            help_res = subprocess.run(
+                [sys.executable, str(MANIFEST_SCRIPT), "--help"],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            self.assertEqual(help_res.returncode, 0)
+            for flag in ("--tag", "--dist", "--output", "--commit", "--run-id"):
+                self.assertIn(flag, help_res.stdout)
+
     def test_fastcdc_chunking_resists_insertion_shift(self):
         rng = random.Random(20270102)
         base_blob = rng.randbytes(512 * 1024)
@@ -381,6 +432,42 @@ class CliBundleScriptTests(unittest.TestCase):
             )
             self.assertNotEqual(apple_fail.returncode, 0)
             self.assertIn("Apple content", apple_fail.stderr)
+
+            # BLOCKER-3: positional <out_dir> + OUT_DIR env + optional pkgtools/shim binaries + ARM64 SHA pin check.
+            out_pos = root / "out_pos"
+            mock_pkg = root / "darwinkit-pkgtools"
+            mock_pkg.write_text("#!/bin/sh\necho \"mock-pkgtools $*\"\n", encoding="utf-8")
+            mock_pkg.chmod(0o755)
+            pos_res = subprocess.run(
+                [
+                    "bash", str(CLI_BUNDLE_SCRIPT),
+                    str(out_pos),
+                    "--version", "v9.9.9",
+                    "--arch", "arm64",
+                    "--x86sim-bin", str(mock_x86sim),
+                    "--pkgtools-bin", str(mock_pkg),
+                    "--skip-rcodesign",
+                    "--no-build",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(pos_res.returncode, 0, msg=pos_res.stdout + "\n" + pos_res.stderr)
+            arm_arc = out_pos / "darwinkit-cli-9.9.9-linux-arm64.tar.zst"
+            self.assertTrue(arm_arc.is_file())
+            unpack_arm = root / "unpack_arm"
+            unpack_arm.mkdir()
+            subprocess.run(["tar", "--zstd", "-xf", str(arm_arc), "-C", str(unpack_arm)], check=True, timeout=30)
+            self.assertIn(
+                "mock-pkgtools hfs",
+                subprocess.check_output([str(unpack_arm / "bin" / "darwinkit"), "pkgtools", "hfs"], text=True),
+            )
+            # HIGH-4: confirm ARM64 rcodesign SHA-256 is pinned in cli-bundle.sh and matches pins.toml.
+            cli_txt = CLI_BUNDLE_SCRIPT.read_text(encoding="utf-8")
+            self.assertIn('RCS_SHA_ARM64="4af92c87ddf52f5f2d1258a3b4e56c7dcb8f1b2468df744976c5f139e031961f"', cli_txt)
 
 
 class ProbeAndPairedAbTests(unittest.TestCase):

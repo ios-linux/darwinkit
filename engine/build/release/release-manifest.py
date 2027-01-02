@@ -58,10 +58,6 @@ def _build_gear_table() -> tuple[int, ...]:
 
 
 GEAR_TABLE: tuple[int, ...] = _build_gear_table()
-# Normalized FastCDC masks (14-bit normal ~16 KiB, 16-bit average ~64 KiB, shifted masks for
-# Xia et al. FastCDC sub-minimum/super-average chunk size normalization).
-MASK_S = (1 << 17) - 1  # harder mask before avg_size (suppresses tiny chunks)
-MASK_L = (1 << 15) - 1  # easier mask after avg_size (encourages cut before max_size)
 DEFAULT_MIN_CHUNK = 16 * 1024
 DEFAULT_AVG_CHUNK = 64 * 1024
 DEFAULT_MAX_CHUNK = 256 * 1024
@@ -71,6 +67,25 @@ def validate_repo(repo: str) -> str:
     if not repo.startswith(ALLOWED_ORG_PREFIX) or len(repo.split("/")) != 2 or not repo.split("/")[1]:
         raise ValueError(f"strict ios-linux/* org isolation violated: repo={repo!r}")
     return repo
+
+
+def validate_artifact_url(url: str, repo: str) -> str:
+    """Enforce strict `https://github.com/<ios-linux/*>/releases/download/` URL policy."""
+    validate_repo(repo)
+    prefix = f"https://github.com/{repo}/releases/download/"
+    lower = url.lower()
+    if (
+        not url.startswith(prefix)
+        or any(c.isspace() or ord(c) < 0x20 for c in url)
+        or ".." in url
+        or "%2e" in lower
+        or "\\" in url
+        or "@" in url
+        or "?" in url
+        or "#" in url
+    ):
+        raise ValueError(f"unsafe or out-of-policy release URL (expected {prefix}...): {url!r}")
+    return url
 
 
 def sha256_file(path: Path) -> str:
@@ -259,6 +274,7 @@ def generate_manifest(
     version: str | None = None,
     repo: str = DEFAULT_REPO,
     commit_sha: str = "",
+    run_id: str = "",
     with_fastcdc: bool = False,
     allow_empty: bool = False,
 ) -> dict[str, Any]:
@@ -322,20 +338,27 @@ def generate_manifest(
             }
         artifacts[aid] = entry
 
-    return {
+    attestations: dict[str, Any] = {
+        "slsa_level": 3,
+        "oidc_issuer": "https://token.actions.githubusercontent.com",
+        "signpath_policy": "docs/CODE_SIGNING_POLICY.md",
+    }
+    if run_id:
+        attestations["github_run_id"] = run_id
+
+    out: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "repo": repo,
         "tag": tag,
         "version": clean_version,
         "commit_sha": commit_sha,
         "built_at": built_at,
-        "attestations": {
-            "slsa_level": 3,
-            "oidc_issuer": "https://token.actions.githubusercontent.com",
-            "signpath_policy": "docs/CODE_SIGNING_POLICY.md",
-        },
+        "attestations": attestations,
         "artifacts": artifacts,
     }
+    if run_id:
+        out["run_id"] = run_id
+    return out
 
 
 def verify_local_manifest(manifest: dict[str, Any], dist_dir: Path) -> list[str]:
@@ -447,19 +470,19 @@ def verify_release_urls(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> list[UrlProbeResult]:
     """Post-publish HTTP-200 gate verifying zero 404s across every URL in `release-manifest.json`."""
-    validate_repo(str(manifest.get("repo", "")))
+    repo = validate_repo(str(manifest.get("repo", "")))
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict) or not artifacts:
         raise ValueError("manifest contains no artifacts to verify")
 
     checks: list[tuple[str, str, int | None]] = []
     for aid, info in artifacts.items():
-        url = str(info.get("url", ""))
+        url = validate_artifact_url(str(info.get("url", "")), repo)
         size = info.get("size_bytes")
         checks.append((aid, url, int(size) if isinstance(size, int) else None))
         for extra_key in ("zsync_url", "cosign_bundle_url", "slsa_provenance_url"):
             if info.get(extra_key):
-                checks.append((f"{aid}:{extra_key}", str(info[extra_key]), None))
+                checks.append((f"{aid}:{extra_key}", validate_artifact_url(str(info[extra_key]), repo), None))
 
     results: list[UrlProbeResult] = []
     for aid, url, expected_size in checks:
@@ -501,23 +524,41 @@ def verify_release_urls(
     return results
 
 
+SUBCOMMANDS = ("generate", "verify-local", "verify-urls", "delta-plan")
+
+
+def _normalize_argv(argv: list[str]) -> list[str]:
+    """Allow top-level `release-manifest.py --tag ... --dist ... --output ...` as default `generate`."""
+    if argv and argv[0] not in SUBCOMMANDS and argv[0] not in ("-h", "--help"):
+        return ["generate", *argv]
+    return argv
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="DarwinKit atomic release manifest, HTTP-200 verifier & FastCDC delta planner.")
+    raw = list(sys.argv[1:] if argv is None else argv)
+    ap = argparse.ArgumentParser(
+        description=(
+            "DarwinKit atomic release manifest, HTTP-200 verifier & FastCDC delta planner. "
+            "Omitting a subcommand defaults to `generate` (accepting --tag, --dir/--dist/--assets-dir, "
+            "--out/--output, --commit/--commit-sha, --run-id, --version, --repo, --with-fastcdc)."
+        )
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     g = sub.add_parser("generate", help="Generate atomic release-manifest.json for a staged dist directory.")
     g.add_argument("--tag", required=True, help="Release tag (e.g. v1.2.7).")
-    g.add_argument("--dir", type=Path, required=True, help="Directory containing staged release artifacts.")
-    g.add_argument("--out", type=Path, required=True, help="Output path for release-manifest.json.")
+    g.add_argument("--dir", "--dist", "--assets-dir", dest="dir", type=Path, required=True, help="Directory containing staged release artifacts.")
+    g.add_argument("--out", "--output", dest="out", type=Path, required=True, help="Output path for release-manifest.json.")
     g.add_argument("--version", default=None, help="Override version string (default: tag without leading 'v').")
     g.add_argument("--repo", default=DEFAULT_REPO, help="GitHub repository (must be under ios-linux/*).")
-    g.add_argument("--commit-sha", default="", help="Git commit SHA being released.")
+    g.add_argument("--commit-sha", "--commit", dest="commit_sha", default="", help="Git commit SHA being released.")
+    g.add_argument("--run-id", default="", help="Optional GitHub Actions run ID recorded in manifest attestations.")
     g.add_argument("--with-fastcdc", action="store_true", help="Emit .fastcdc.json chunk indices for large artifacts.")
     g.add_argument("--allow-empty", action="store_true", help="Allow empty artifact directory (for dry-run tests).")
 
     vl = sub.add_parser("verify-local", help="Verify staged files on disk match release-manifest.json.")
     vl.add_argument("--manifest", type=Path, required=True)
-    vl.add_argument("--dir", type=Path, required=True)
+    vl.add_argument("--dir", "--dist", "--assets-dir", dest="dir", type=Path, required=True)
 
     vu = sub.add_parser("verify-urls", help="Verify every URL in release-manifest.json returns HTTP 200 (zero 404s).")
     vu.add_argument("--manifest", type=Path, required=True)
@@ -529,12 +570,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     dp = sub.add_parser("delta-plan", help="Plan a FastCDC content-defined chunked delta between two artifacts.")
     dp.add_argument("--old", type=Path, required=True, help="Old artifact file or .fastcdc.json chunk index.")
     dp.add_argument("--new", type=Path, required=True, help="New artifact file.")
-    dp.add_argument("--out", type=Path, default=None, help="Write delta plan JSON to path (default: stdout).")
+    dp.add_argument("--out", "--output", dest="out", type=Path, default=None, help="Write delta plan JSON to path (default: stdout).")
     dp.add_argument("--min-size", type=int, default=DEFAULT_MIN_CHUNK)
     dp.add_argument("--avg-size", type=int, default=DEFAULT_AVG_CHUNK)
     dp.add_argument("--max-size", type=int, default=DEFAULT_MAX_CHUNK)
 
-    return ap.parse_args(argv)
+    return ap.parse_args(_normalize_argv(raw))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -547,6 +588,7 @@ def main(argv: list[str] | None = None) -> int:
                 version=args.version,
                 repo=args.repo,
                 commit_sha=args.commit_sha,
+                run_id=args.run_id,
                 with_fastcdc=args.with_fastcdc,
                 allow_empty=args.allow_empty,
             )

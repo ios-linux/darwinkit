@@ -205,6 +205,7 @@ fn spawn_once(bin: &Path, base: &Path, env: &[(String, String)], append_log: boo
     if p.alive() {
         proc::kill(pid, libc::SIGKILL);
     }
+    let _ = std::fs::remove_file(with(base, "pid"));
     None
 }
 

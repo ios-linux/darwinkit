@@ -178,7 +178,7 @@ if [ "$APPIMAGE_DIET" = "1" ]; then
 	find "$A" -type d \( -name '__pycache__' -o -name '*.dSYM' \) -exec rm -rf {} + 2>/dev/null || true
 	find "$A" -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.DS_Store' -o -name '*.a' \) -delete 2>/dev/null || true
 	if command -v strip >/dev/null 2>&1; then
-		for elf_dir in "$S/bin" "$S/xtool/usr/lib" "$P/linux/mtlvk/target/lavapipe"; do
+		for elf_dir in "$S/bin" "$S/xtool/usr/bin" "$S/xtool/usr/lib" "$P/linux/mtlvk/target/lavapipe"; do
 			[ -d "$elf_dir" ] || continue
 			find "$elf_dir" -type f \( -perm /111 -o -name '*.so*' \) | while IFS= read -r elf; do
 				[ -L "$elf" ] && continue
@@ -218,7 +218,9 @@ for entry in \
 	"AppRun:100"; do
 	rel=${entry%:*}
 	prio=${entry##*:}
-	[ -e "$A/$rel" ] && printf '%s %s\n' "$rel" "$prio" >> "$SORT_FILE"
+	if [ -e "$A/$rel" ]; then
+		printf '%s %s\n' "$rel" "$prio" >> "$SORT_FILE"
+	fi
 done
 
 echo "== pack (SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH, -no-fragments, deterministic -sort)"

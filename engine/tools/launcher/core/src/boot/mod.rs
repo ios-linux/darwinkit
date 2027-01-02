@@ -361,7 +361,12 @@ pub fn stop(dev: &Path, st: &Path, prefix: &Path, keep_mtlvk: bool) -> Result<()
     let cfg = Cfg::load(&[])?;
     let darling = PathBuf::from(cfg.or("X86SIM_PREFIX", &root.join("darling-prefix").to_string_lossy())).join("bin/darling");
     let (dev, st) = (proc::realpath(dev), proc::realpath(st));
-    // If this device was parked in a frozen zygote cgroup, thaw it first so SIGTERM/SIGKILL are delivered.
+    // If this device was parked in the ZygotePool / frozen cgroup, remove & thaw it first so SIGTERM/SIGKILL are delivered.
+    let scratch = PathBuf::from(cfg.var("X86SIM_SCRATCH"));
+    if !scratch.as_os_str().is_empty() {
+        let dev_id = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let _ = overlay::ZygotePool::open(&scratch.join("zygotes")).remove_zygote(&dev_id);
+    }
     if let Some(cg) = overlay::device_cgroup_dir(prefix) {
         if overlay::read_cgroup_events(&cg).is_ok_and(|e| e.frozen) {
             let _ = overlay::thaw_cgroup(&cg, Duration::from_secs(2));
@@ -541,6 +546,23 @@ impl Boot {
         let claim_released = Arc::new(AtomicBool::new(false));
         let _claim_guard = BootClaimGuard { dev: dev.clone(), boot_pid, released: claim_released.clone() };
         let scratch = PathBuf::from(self.cfg.var("X86SIM_SCRATCH"));
+        // Wave P (E8 / HIGH-2): opt-in `cgroup.freeze` ZygotePool acquisition (<300ms thaw to ready-to-test).
+        let zygote_pool_enabled = self.cfg.var("X86SIM_ZYGOTE_POOL") == "1";
+        let zygote_golden = Some(self.cfg.var("A64_GOLDEN_DATA"))
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        if zygote_pool_enabled && self.cfg.var("X86SIM_ZYGOTE_ACQUIRE") == "1" {
+            let pool = overlay::ZygotePool::open(&scratch.join("zygotes"));
+            match pool.acquire_zygote(zygote_golden.as_deref(), Duration::from_secs(2)) {
+                Ok(Some(entry)) => {
+                    info!(device_id = %entry.device_id, cgroup = %entry.cgroup_dir.display(), "acquired and thawed frozen zygote (<300ms)");
+                    release_boot_claim_once(&dev, boot_pid, &claim_released);
+                    return Ok(0);
+                }
+                Ok(None) => debug!("zygote pool empty; proceeding with standard boot"),
+                Err(e) => warn!("zygote pool acquire failed ({e:#}); falling back to standard boot"),
+            }
+        }
         let jc = match self.cfg.var("X86SIM_A64_JITCACHE_DIR") {
             j if !j.is_empty() => PathBuf::from(j),
             _ if !self.build.is_empty() && self.build != "24A434" => scratch.join(format!("jc-{}", self.build)),
@@ -636,6 +658,13 @@ impl Boot {
         if let Err(e) = prep::drop_prefs(&dev.join("data/Library/Preferences/com.apple.SpeakSelection.plist"), &["PreferencesLastLoadedOn"], None) {
             warn!("prefix: SpeakSelection prefs: {e:#}");
         }
+        // BLOCKER-1: stage all pre-boot host writes (`mksimdevice::make` + IconState / Accessibility /
+        // SpeakSelection / eligibility.plist) into `upperdir` BEFORE `darling-userns.sh` mounts OverlayFS
+        // so guest processes inside the overlay observe every pre-boot write immediately!
+        if let Ok(Some(layout)) = overlay::load_overlay_meta(&dev) {
+            let synced = overlay::sync_preboot_writes_to_upper(&dev, &layout)?;
+            debug!(synced, upper = %layout.upperdir.display(), "staged pre-boot host writes into OverlayFS upperdir");
+        }
         self.slim_park(&dev, &prefix, &f)?;
         let senv = sim_env(&dev);
         self.start_services(&st, &prefix, &fm_mac, &dev);
@@ -713,6 +742,9 @@ impl Boot {
             //      (the running container already holds its own running_devices slot; Wave P / E8).
             let settle = container::settle_props(&|k| self.cfg.var(k)).zip(container::scope_unit(&st));
             let released_cb = claim_released.clone();
+            let park_zygote = zygote_pool_enabled && self.cfg.var("X86SIM_ZYGOTE_PARK") == "1";
+            let zygote_root = scratch.join("zygotes");
+            let zygote_gold = zygote_golden.clone();
             watches.push(std::thread::spawn(move || {
                 crate::bootwatch::guard(&dev, &st, &p, || {
                     if let Some((props, unit)) = settle {
@@ -724,6 +756,16 @@ impl Boot {
                     }
                     if release_boot_claim_once(&dev, boot_pid, &released_cb) {
                         debug!(component = "boot", "released boot limits::Claim immediately at Home");
+                    }
+                    if park_zygote {
+                        if let Some(cg) = overlay::device_cgroup_dir(&p) {
+                            let dev_id = dev.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                            let pool = overlay::ZygotePool::open(&zygote_root);
+                            match pool.park_as_zygote(&dev_id, &dev, &cg, zygote_gold.as_deref(), Some(128 << 20), Duration::from_secs(2)) {
+                                Ok(_) => info!(component = "boot", device_id = %dev_id, "parked Home simulator into cgroup.freeze ZygotePool"),
+                                Err(e) => warn!(component = "boot", "zygote park skipped ({e:#})"),
+                            }
+                        }
                     }
                 });
             }));
@@ -747,6 +789,13 @@ impl Boot {
         // the container runs: it holds its slot itself (no-op if already released at Home)
         release_boot_claim_once(&dev, boot_pid, &claim_released);
         watches.into_iter().for_each(|t| drop(t.join()));
+        // Keep in-process `simctld` alive for the full lifetime of the running container even when
+        // `X86SIM_METAL=0` or `A64_MTLVK_WATCH=0` caused `watches` to finish at Home (HIGH-2).
+        if _simctld_handle.is_some() {
+            while container::darlingserver(&prefix).is_some() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
         Ok(0)
     }
 
@@ -860,7 +909,21 @@ impl Boot {
             warn!("NO INPUT on this phone (no touches, keys or buttons): {p}");
         }
         let hid = hid_problem.is_none() && self.cfg.var("X86SIM_HID") != "0";
-        let mut jobs = jobs::list(self.platform, &self.hostdir, &self.cfg.or("A64_JOBS", "std"), !fm_mac.is_empty(), hid);
+        // HIGH-2: keep `X86SIM_BOOT_PROFILE` and `A64_JOBS` in lockstep when either selects `ci-fast`/`xctest`.
+        let boot_profile = self.cfg.var("X86SIM_BOOT_PROFILE");
+        let a64_jobs_raw = self.cfg.var("A64_JOBS");
+        let jobs_profile = if !a64_jobs_raw.is_empty() {
+            if matches!(a64_jobs_raw.as_str(), "ci-fast" | "xctest") && boot_profile.is_empty() {
+                self.cfg.set("X86SIM_BOOT_PROFILE", &a64_jobs_raw);
+            }
+            a64_jobs_raw
+        } else if matches!(boot_profile.as_str(), "ci-fast" | "xctest") {
+            self.cfg.set("A64_JOBS", &boot_profile);
+            boot_profile
+        } else {
+            "std".to_string()
+        };
+        let mut jobs = jobs::list(self.platform, &self.hostdir, &jobs_profile, !fm_mac.is_empty(), hid);
         let f = jobs::features(dev);
         if !f.changed.is_empty() {
             info!("features changed from the defaults: {}", f.changed.join(" "));
@@ -904,6 +967,9 @@ impl Boot {
                     self.cfg.set("X86SIM_OVERLAY_UPPER", layout.upperdir.to_string_lossy());
                     self.cfg.set("X86SIM_OVERLAY_WORK", layout.workdir.to_string_lossy());
                     self.cfg.set("X86SIM_OVERLAY_MERGED", layout.merged.to_string_lossy());
+                    if let Some(hd) = &layout.host_data {
+                        self.cfg.set("X86SIM_OVERLAY_HOST_DATA", hd.to_string_lossy());
+                    }
                     self.cfg.set("X86SIM_OVERLAY_USERXATTR", if layout.userxattr { "1" } else { "0" });
                     if let Some(canon) = &layout.canonical_mount {
                         self.cfg.set("X86SIM_CANONICAL_DATA_MOUNT", "1");
@@ -924,6 +990,9 @@ impl Boot {
                 self.cfg.set("X86SIM_OVERLAY_UPPER", layout.upperdir.to_string_lossy());
                 self.cfg.set("X86SIM_OVERLAY_WORK", layout.workdir.to_string_lossy());
                 self.cfg.set("X86SIM_OVERLAY_MERGED", layout.merged.to_string_lossy());
+                if let Some(hd) = &layout.host_data {
+                    self.cfg.set("X86SIM_OVERLAY_HOST_DATA", hd.to_string_lossy());
+                }
                 self.cfg.set("X86SIM_OVERLAY_USERXATTR", if layout.userxattr { "1" } else { "0" });
                 if let Some(canon) = &layout.canonical_mount {
                     self.cfg.set("X86SIM_CANONICAL_DATA_MOUNT", "1");

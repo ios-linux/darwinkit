@@ -150,8 +150,9 @@ pub fn stop(darling: &Path, dev: &Path, st: &Path, prefix: &Path) {
 /// so a change applies to the devices already running). X86SIM_DEVICE_SWAP (auto|on|off): may the devices' memory go
 /// to swap (core limits::device_swap: zram yes, a disk no). Delegate=yes: the scope owns its controllers so the
 /// cgroup.procs joins below work. Without a systemd user manager the command runs as it is, uncapped.
-/// `booting`: with `X86SIM_IO_BOOT_MAX` set (default `400M` on headless hosts, else opt-in), a boot's scope reads and
-/// writes at that higher cap until Home, when `settle_io` puts it back to `X86SIM_IO_MAX` (#627/#709).
+/// `booting`: lifts boot disk caps (`X86SIM_IO_BOOT_MAX`, default `400M`, and `X86SIM_IO_BOOT_IOPS`, default `40000`)
+/// on both desktop and headless hosts until Home, when `settle_io` restores steady `X86SIM_IO_MAX` / `X86SIM_IO_IOPS`
+/// (`X86SIM_IO_BOOT_MAX=steady|0` opts out; #627/#709/Wave P E8).
 pub fn scope(var: &dyn Fn(&str) -> String, unit: &str, argv: &[&std::ffi::OsStr], booting: bool) -> Command {
     let io = io_max(var);
     let plain = || {

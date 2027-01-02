@@ -119,7 +119,7 @@ if [[ "$SIMROOTFS_DIET" = "1" ]]; then
   done
 
   # 3. Strip Python bytecode caches & unused stdlib test/GUI trees (python3 stdlib remains intact).
-  sudo find "$ROOTFS/usr/lib/python3"* \( -type d -name '__pycache__' -o -name 'test' -o -name 'tests' -o -name 'idlelib' -o -name 'tkinter' -o -name 'ensurepip' -o -name 'turtledemo' \) -exec rm -rf {} + 2>/dev/null || true
+  sudo find "$ROOTFS/usr/lib/python3"* -type d \( -name '__pycache__' -o -name 'test' -o -name 'tests' -o -name 'idlelib' -o -name 'tkinter' -o -name 'ensurepip' -o -name 'turtledemo' \) -prune -exec rm -rf {} + 2>/dev/null || true
   sudo find "$ROOTFS/usr/lib/python3"* -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/null || true
 
   # 4. Remove standalone hardware-only DRI drivers unused in WSL2/OpenVMM (only when nlink == 1 so shared megadriver/swrast is never broken).
