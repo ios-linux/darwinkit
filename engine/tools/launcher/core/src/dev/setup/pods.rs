@@ -149,6 +149,28 @@ pub(crate) fn sh(c: &mut Command) -> Result<()> {
     Ok(())
 }
 
+fn pod_ruby_args(linux_rb: &Path, pod_bin: &Path, args: Vec<OsString>) -> Vec<OsString> {
+    let mut out = Vec::with_capacity(args.len() + 3);
+    out.push(OsString::from("-r"));
+    out.push(linux_rb.as_os_str().to_os_string());
+    out.push(pod_bin.as_os_str().to_os_string());
+    out.extend(args);
+    out
+}
+
+fn effective_locale<'a>(lc_all: Option<&'a str>, lc_ctype: Option<&'a str>, lang: Option<&'a str>) -> &'a str {
+    lc_all
+        .filter(|s| !s.is_empty())
+        .or_else(|| lc_ctype.filter(|s| !s.is_empty()))
+        .or_else(|| lang.filter(|s| !s.is_empty()))
+        .unwrap_or("")
+}
+
+fn is_utf8_locale(loc: &str) -> bool {
+    let lower = loc.to_ascii_lowercase();
+    lower.contains("utf-8") || lower.contains("utf8")
+}
+
 /// `x86sim tool pod ARGS`: CocoaPods in its own Ruby
 pub fn run(args: Vec<OsString>) -> Result<i32> {
     let h = pod_home();
@@ -164,13 +186,15 @@ pub fn run(args: Vec<OsString>) -> Result<i32> {
     path.extend([h.join("gems/bin"), h.join("ruby/bin"), tc]);
     path.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
     let mut c = Command::new(h.join("ruby/bin/ruby"));
-    c.arg(h.join("gems/bin/pod")).args(args);
-    c.env("GEM_HOME", h.join("gems")).env("GEM_PATH", h.join("gems")).env_remove("RUBYLIB").env_remove("BUNDLE_GEMFILE");
-    c.env("RUBYOPT", format!("-r{}", d.join("linux.rb").display())).env("NODE_OPTIONS", node).env("PATH", std::env::join_paths(path)?);
-    // CocoaPods refuses to run without a UTF-8 locale
-    let loc = format!("{}{}", std::env::var("LANG").unwrap_or_default(), std::env::var("LC_ALL").unwrap_or_default());
-    if !loc.contains("UTF-8") && !loc.contains("utf8") {
-        c.env("LANG", "C.UTF-8");
+    c.args(pod_ruby_args(&d.join("linux.rb"), &h.join("gems/bin/pod"), args));
+    c.env("GEM_HOME", h.join("gems")).env("GEM_PATH", h.join("gems")).env_remove("RUBYLIB").env_remove("RUBYOPT").env_remove("BUNDLE_GEMFILE");
+    c.env("NODE_OPTIONS", node).env("PATH", std::env::join_paths(path)?);
+    // CocoaPods refuses to run without a UTF-8 locale; POSIX precedence is LC_ALL > LC_CTYPE > LANG
+    let lc_all = std::env::var("LC_ALL").ok();
+    let lc_ctype = std::env::var("LC_CTYPE").ok();
+    let lang = std::env::var("LANG").ok();
+    if !is_utf8_locale(effective_locale(lc_all.as_deref(), lc_ctype.as_deref(), lang.as_deref())) {
+        c.env("LC_ALL", "C.UTF-8").env("LANG", "C.UTF-8");
     }
     Err(anyhow::Error::from(c.exec()).context(format!("running {}", h.join("ruby/bin/ruby").display())))
 }
@@ -227,5 +251,33 @@ mod tests {
         assert!(t2.0.exists());
         drop(t2);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ruby_args_pass_linux_rb_with_spaces_directly_on_argv() {
+        let rb = Path::new("/home/jane doe/my assets/cocoapods/linux.rb");
+        let pod_bin = Path::new("/home/jane doe/pods/gems/bin/pod");
+        let got = pod_ruby_args(rb, pod_bin, vec![OsString::from("install"), OsString::from("--verbose")]);
+        assert_eq!(
+            got,
+            vec![
+                OsString::from("-r"),
+                OsString::from("/home/jane doe/my assets/cocoapods/linux.rb"),
+                OsString::from("/home/jane doe/pods/gems/bin/pod"),
+                OsString::from("install"),
+                OsString::from("--verbose"),
+            ]
+        );
+    }
+
+    #[test]
+    fn locale_detection_honors_posix_precedence() {
+        assert!(!is_utf8_locale(effective_locale(Some("C"), None, Some("en_US.UTF-8"))));
+        assert!(!is_utf8_locale(effective_locale(Some(""), Some("C"), Some("en_US.UTF-8"))));
+        assert!(!is_utf8_locale(effective_locale(None, Some("POSIX"), Some("en_US.UTF-8"))));
+        assert!(!is_utf8_locale(effective_locale(None, None, None)));
+        assert!(is_utf8_locale(effective_locale(None, None, Some("en_US.UTF-8"))));
+        assert!(is_utf8_locale(effective_locale(Some("C.utf8"), None, Some("C"))));
+        assert!(is_utf8_locale(effective_locale(Some(""), Some("en_US.utf-8"), Some("C"))));
     }
 }

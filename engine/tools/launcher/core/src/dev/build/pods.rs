@@ -107,6 +107,55 @@ fn metro_files(dir: &Path) -> (PathBuf, PathBuf) {
     (work_dir().join(format!("metro-{name}.log")), work_dir().join(format!("metro-{name}.pid")))
 }
 
+fn valid_metro_pid(pid: u32) -> Option<libc::pid_t> {
+    (pid > 1 && pid <= i32::MAX as u32).then_some(pid as libc::pid_t)
+}
+
+/// Parses `(state_char, starttime_ticks)` from Linux `/proc/<pid>/stat`.
+fn parse_proc_stat(stat: &str) -> Option<(char, u64)> {
+    let rest = stat.rsplit(')').next()?.trim_start();
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    // Field 3 is `state`; field 22 is `starttime` (18 fields after `state`).
+    let starttime = fields.nth(18)?.parse::<u64>().ok()?;
+    Some((state, starttime))
+}
+
+fn proc_starttime(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat(&stat).map(|(_, st)| st)
+}
+
+/// Parses `<pid>[ <starttime>]` from a Metro pidfile.
+fn parse_pid_record(raw: &str) -> Option<(u32, Option<u64>)> {
+    let mut parts = raw.split_whitespace();
+    let pid = parts.next()?.parse::<u32>().ok()?;
+    let start = parts.next().and_then(|s| s.parse::<u64>().ok());
+    Some((pid, start))
+}
+
+fn looks_like_metro(pid: u32) -> bool {
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+    let cmd = String::from_utf8_lossy(&raw).to_ascii_lowercase();
+    cmd.contains("metro") || cmd.contains("expo") || cmd.contains("react-native") || cmd.contains("npx") || cmd.contains("node")
+}
+
+fn metro_pid_matches(pid: u32, recorded_start: Option<u64>) -> bool {
+    let Some(p) = valid_metro_pid(pid) else { return false };
+    if unsafe { libc::kill(p, 0) != 0 } {
+        return false;
+    }
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    let Some((state, cur_start)) = parse_proc_stat(&stat) else { return false };
+    if state == 'Z' {
+        return false;
+    }
+    match recorded_start {
+        Some(expected) => cur_start == expected,
+        None => looks_like_metro(pid),
+    }
+}
+
 /// Starts Metro for the app (expo start / react-native start) in the background unless one answers on 8081.
 /// Its log and pid are in the dev work dir; it keeps running for edits (Fast Refresh) until `x86sim dev metro --stop`.
 pub fn start_metro(dir: &Path, kind: &str, say: &mut dyn FnMut(&str)) -> Result<()> {
@@ -127,7 +176,12 @@ pub fn start_metro(dir: &Path, kind: &str, say: &mut dyn FnMut(&str)) -> Result<
     let f = std::fs::File::create(&log)?;
     c.stdin(std::process::Stdio::null()).stdout(f.try_clone()?).stderr(f);
     let mut child = c.spawn().map_err(|e| anyhow::anyhow!("starting Metro: {e}"))?;
-    std::fs::write(&pidf, child.id().to_string())?;
+    let pid = child.id();
+    let record = match proc_starttime(pid) {
+        Some(st) => format!("{pid} {st}"),
+        None => pid.to_string(),
+    };
+    std::fs::write(&pidf, record)?;
     std::thread::spawn(move || child.wait());
     say(&format!("== Metro (log {})", log.display()));
     for _ in 0..90 {
@@ -142,22 +196,69 @@ pub fn start_metro(dir: &Path, kind: &str, say: &mut dyn FnMut(&str)) -> Result<
 /// Stops the Metro this module started for DIR (its process group, by the recorded pid)
 pub fn stop_metro(dir: &Path) -> Result<bool> {
     let (_, pidf) = metro_files(dir);
-    let Some(pid) = std::fs::read_to_string(&pidf).ok().and_then(|s| s.trim().parse::<i32>().ok()) else { return Ok(false) };
-    unsafe {
-        libc::kill(-pid, libc::SIGTERM);
+    let Ok(raw) = std::fs::read_to_string(&pidf) else { return Ok(false) };
+    let Some((pid, recorded_start)) = parse_pid_record(&raw) else {
+        let _ = std::fs::remove_file(&pidf);
+        return Ok(false);
+    };
+    let Some(pgid) = valid_metro_pid(pid) else {
+        let _ = std::fs::remove_file(&pidf);
+        return Ok(false);
+    };
+    let matched = metro_pid_matches(pid, recorded_start);
+    if matched {
+        unsafe {
+            libc::kill(-pgid, libc::SIGTERM);
+        }
     }
     let _ = std::fs::remove_file(pidf);
-    Ok(true)
+    Ok(matched)
 }
 
 /// Reloads the JavaScript of every app connected to Metro (what `r` in Metro's terminal does)
 pub fn reload() -> Result<()> {
     use std::io::{Read, Write};
     anyhow::ensure!(metro_running(), "Metro is not running on localhost:8081 (x86sim dev run starts it)");
-    let mut s = std::net::TcpStream::connect("127.0.0.1:8081")?;
+    let mut s = std::net::TcpStream::connect_timeout(
+        &"127.0.0.1:8081".parse().unwrap(),
+        std::time::Duration::from_secs(1),
+    )?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    s.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
     s.write_all(b"POST /reload HTTP/1.0\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n")?;
     let mut b = String::new();
     let _ = s.read_to_string(&mut b);
     anyhow::ensure!(b.starts_with("HTTP/1.1 200") || b.starts_with("HTTP/1.0 200"), "Metro refused the reload: {}", b.lines().next().unwrap_or(""));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_metro_pid_rejects_kill_all_and_overflow_values() {
+        assert_eq!(valid_metro_pid(0), None);
+        assert_eq!(valid_metro_pid(1), None);
+        assert_eq!(valid_metro_pid((i32::MAX as u32) + 1), None);
+        assert_eq!(valid_metro_pid(u32::MAX), None);
+        assert_eq!(valid_metro_pid(2), Some(2));
+        assert_eq!(valid_metro_pid(i32::MAX as u32), Some(i32::MAX));
+    }
+
+    #[test]
+    fn parse_pid_record_and_proc_stat_guard_against_reuse() {
+        assert_eq!(parse_pid_record("-1"), None);
+        assert_eq!(parse_pid_record("0"), Some((0, None)));
+        assert_eq!(parse_pid_record("12345"), Some((12345, None)));
+        assert_eq!(parse_pid_record("12345 987654\n"), Some((12345, Some(987654))));
+        let stat = "123 (node (metro)) S 1 123 123 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 1 0 987654 123456 10";
+        assert_eq!(parse_proc_stat(stat), Some(('S', 987654)));
+        let me = std::process::id();
+        let my_start = proc_starttime(me).expect("proc starttime for current process");
+        assert!(metro_pid_matches(me, Some(my_start)));
+        assert!(!metro_pid_matches(me, Some(my_start.wrapping_add(1))));
+        assert!(!metro_pid_matches(1, Some(1)));
+        assert!(!metro_pid_matches(0, None));
+    }
 }

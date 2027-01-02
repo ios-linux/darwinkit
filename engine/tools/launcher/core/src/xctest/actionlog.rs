@@ -94,7 +94,9 @@ pub fn run_views(t: &Target) -> Vec<Target> {
 /// Xcode's tests-passed line from XCTest's "Executed N tests, with S skipped and F failures (U unexpected)"
 pub fn passed_string(c: [i64; 5]) -> String {
     let [n, skipped, failures, unexpected, expected] = c;
-    let mut out = format!("{n} test{} total, {} passed", if n == 1 { "" } else { "s" }, (n - skipped - failures - unexpected - expected).max(0));
+    // In XCTest's summary line, `failures` already includes `unexpected` exceptions; use `max` so neither real
+    // XCTest counts (F >= U) double-subtract nor synthetic (F < U) inputs over-count passed tests.
+    let mut out = format!("{n} test{} total, {} passed", if n == 1 { "" } else { "s" }, (n - skipped - failures.max(unexpected) - expected).max(0));
     if skipped != 0 {
         out += &format!(", {skipped} skipped");
     }
@@ -270,10 +272,19 @@ pub fn log_tree(text: &str, tests: &[Test], start: f64, skips: &std::collections
             // a repetition: that run's own results
             let it = base.and_then(|b| m.get(3).and_then(|k| k.as_str().parse::<usize>().ok()).map(|k| k - 1).filter(|k| *k < tests[b].iterations.len()));
             let at = base.and_then(|b| it.map_or(tests[b].started, |k| tests[b].iterations[k].started)).unwrap_or(clock);
+            let is_swift = base.map_or_else(
+                || m[1].contains('.') || &m[1] == "SwiftTesting",
+                |b| tests[b].class.contains('.') || tests[b].class == "SwiftTesting",
+            );
+            let tname = if m[2].contains('(') || !is_swift {
+                m[2].to_string()
+            } else {
+                format!("{}()", &m[2])
+            };
             stack.push(LogNode {
-                title: format!("Run test case {}()", &m[2]),
+                title: format!("Run test case {tname}"),
                 suite: Some(cls),
-                test: Some(format!("{}()", &m[2])),
+                test: Some(tname),
                 start: at,
                 output: ln.into(),
                 of: base.map(|b| (b, it)),
@@ -345,18 +356,23 @@ pub fn swift_log_tree(text: &str, tests: &[Test], start: f64) -> Vec<LogNode> {
     }
     struct S {
         path: Vec<String>,
+        display: Option<String>,
         node: LogNode,
         kids: Vec<Child>,
     }
     let mut suites: Vec<S> = vec![];
     let mut roots: Vec<Child> = vec![];
-    fn suite(path: &[String], suites: &mut Vec<S>, roots: &mut Vec<Child>, start: f64) -> usize {
+    fn suite(path: &[String], traits: &[Traits], suites: &mut Vec<S>, roots: &mut Vec<Child>, start: f64) -> usize {
+        let disp = traits.get(path.len().saturating_sub(1)).and_then(|tr| tr.display()).filter(|d| !d.is_empty()).map(String::from);
         if let Some(k) = suites.iter().position(|x| x.path == path) {
+            if suites[k].display.is_none() && disp.is_some() {
+                suites[k].display = disp;
+            }
             return k;
         }
         let name = path.last().cloned().unwrap_or_default();
-        let parent = (path.len() > 1).then(|| suite(&path[..path.len() - 1], suites, roots, start));
-        suites.push(S { path: path.to_vec(), node: LogNode { suite_kind: true, title: format!("Run test suite {name}"), suite: Some(name), start, ..Default::default() }, kids: vec![] });
+        let parent = (path.len() > 1).then(|| suite(&path[..path.len() - 1], traits, suites, roots, start));
+        suites.push(S { path: path.to_vec(), display: disp, node: LogNode { suite_kind: true, title: format!("Run test suite {name}"), suite: Some(name), start, ..Default::default() }, kids: vec![] });
         let k = suites.len() - 1;
         match parent {
             Some(p) => suites[p].kids.push(Child::Suite(k)),
@@ -366,12 +382,16 @@ pub fn swift_log_tree(text: &str, tests: &[Test], start: f64) -> Vec<LogNode> {
     }
     let marks = ['◇', '✔', '✘', '➜', '↳', '━', '\u{1007c8}', '\u{10105b}', '\u{100884}', '\u{10065f}', '\u{100135}'];
     for t in tests.iter().filter(|t| t.swift_testing) {
+        let quoted_display = t.display_name.as_deref().filter(|d| !d.is_empty()).map(|d| format!("\"{d}\""));
         let own: Vec<usize> = lines
             .iter()
             .enumerate()
             .filter(|(_, l)| {
                 let b = bare(l);
-                (names(b, "Test", &t.name) || names(b, "Suite", &t.name)) && b.trim_start_matches('\u{200b}').trim_start().starts_with(&marks[..])
+                (names(b, "Test", &t.name)
+                    || names(b, "Suite", &t.name)
+                    || quoted_display.as_deref().is_some_and(|q| names(b, "Test", q)))
+                    && b.trim_start_matches('\u{200b}').trim_start().starts_with(&marks[..])
             })
             .map(|(k, _)| k)
             .collect();
@@ -402,12 +422,12 @@ pub fn swift_log_tree(text: &str, tests: &[Test], start: f64) -> Vec<LogNode> {
             if t.suite().is_empty() {
                 roots.push(Child::Case(Box::new(n)));
             } else {
-                let k = suite(t.suite(), &mut suites, &mut roots, start);
+                let k = suite(t.suite(), &t.suite_traits, &mut suites, &mut roots, start);
                 suites[k].kids.push(Child::Case(Box::new(n)));
             }
         }
         for k in 1..=t.suite().len() {
-            let x = suite(&t.suite()[..k], &mut suites, &mut roots, start);
+            let x = suite(&t.suite()[..k], &t.suite_traits, &mut suites, &mut roots, start);
             let c = &mut suites[x].node.counts;
             c[0] += 1;
             c[1] += (t.result == "skipped") as i64;
@@ -422,7 +442,18 @@ pub fn swift_log_tree(text: &str, tests: &[Test], start: f64) -> Vec<LogNode> {
         .enumerate()
         .map(|(k, x)| {
             let name = x.node.suite.clone().unwrap_or_default();
-            let own: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| ["started", "passed", "failed"].iter().any(|w| l.contains(&format!("Suite {name} {w}")))).map(|(k, _)| k).collect();
+            let quoted_disp = x.display.as_deref().filter(|d| !d.is_empty()).map(|d| format!("\"{d}\""));
+            let own: Vec<usize> = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| {
+                    ["started", "passed", "failed"].iter().any(|w| {
+                        l.contains(&format!("Suite {name} {w}"))
+                            || quoted_disp.as_deref().is_some_and(|q| l.contains(&format!("Suite {q} {w}")))
+                    })
+                })
+                .map(|(k, _)| k)
+                .collect();
             (own.last().map_or(-1, |x| *x as i64), k, own)
         })
         .collect();
@@ -576,8 +607,8 @@ impl Writer<'_> {
             passed = sum(tops.iter().map(|n| n.counts).collect());
         }
         if !swift.is_empty() {
-            // Xcode counts the XCTest suite and Swift Testing's top-level suites (not free functions)
-            passed = sum(tops.first().map(|t| t.counts).into_iter().chain(swift.iter().filter(|n| n.suite_kind).map(|n| n.counts)).collect());
+            // Xcode counts the XCTest top suite(s) and Swift Testing's top-level suites (not free functions)
+            passed = sum(tops.iter().map(|t| t.counts).chain(swift.iter().filter(|n| n.suite_kind).map(|n| n.counts)).collect());
         }
         let mut subs = vec![];
         for n in suites.iter().chain(&swift) {
@@ -759,11 +790,17 @@ impl Writer<'_> {
         if subs.is_empty() {
             return None;
         }
-        let with: Vec<&Launch> = targets.iter().filter_map(|t| t.launch.as_ref()).collect();
-        let t0 = with.iter().map(|l| l.install.as_ref().and_then(|v| v.first().copied()).unwrap_or(l.time)).fold(f64::INFINITY, f64::min);
+        let with: Vec<&Launch> = targets.iter().flat_map(Self::launches).collect();
+        if with.is_empty() {
+            return None;
+        }
+        let t0 = with
+            .iter()
+            .map(|l| l.install.as_ref().and_then(|v| v.first().copied()).map_or(l.time, |ins| l.time.min(ins)))
+            .fold(f64::INFINITY, f64::min);
         let t1 = with.iter().map(|l| l.time + l.duration).fold(f64::NEG_INFINITY, f64::max);
         Some(o! {
-            "ActivityLogSection", domainType = vs("Xcode.IDEActivityLogDomainType.LaunchLog"), title = vs("Launch actions"), startTime = vt(t0), duration = vd(t1 - t0), result = vs("succeeded"),
+            "ActivityLogSection", domainType = vs("Xcode.IDEActivityLogDomainType.LaunchLog"), title = vs("Launch actions"), startTime = vt(t0), duration = vd((t1 - t0).max(0.0)), result = vs("succeeded"),
             subsections = subs, messages = [], attachments = []
         })
     }
@@ -1095,7 +1132,69 @@ mod tests {
     fn passed_lines() {
         assert_eq!(passed_string([3, 1, 1, 0, 0]), "3 tests total, 1 passed, 1 skipped");
         assert_eq!(passed_string([1, 0, 0, 1, 0]), "1 test total, 0 passed, 1 uncaught exception");
+        assert_eq!(passed_string([1, 0, 1, 1, 0]), "1 test total, 0 passed, 1 uncaught exception");
+        assert_eq!(passed_string([2, 0, 1, 1, 0]), "2 tests total, 1 passed, 1 uncaught exception");
+        assert_eq!(passed_string([3, 0, 2, 1, 0]), "3 tests total, 1 passed, 1 uncaught exception");
         assert_eq!(passed_string([2, 0, 0, 0, 1]), "2 tests total, 1 passed, 1 expected failure");
+    }
+
+    #[test]
+    fn objc_and_swift_display_names_and_launch_actions() {
+        // Obj-C test (no module dot) must not append "()" to testName.
+        let objc_out = "Test Suite 'All tests' started at 2026-11-28 10:00:00.000.\nTest Suite 'ObjCTests' started at 2026-11-28 10:00:00.001.\nTest Case '-[ObjCTests testLegacy]' started.\nTest Case '-[ObjCTests testLegacy]' passed (0.005 seconds).\n";
+        let objc_test = Test { result: "passed".into(), ..Test::new("ObjCTests", "testLegacy") };
+        let tree = log_tree(objc_out, &[objc_test], 0.0, &Default::default());
+        let case_node = &tree[0].children[0].children[0];
+        assert_eq!(case_node.test.as_deref(), Some("testLegacy"));
+        assert_eq!(case_node.title, "Run test case testLegacy");
+
+        // Swift Testing @Suite("My Suite") / @Test("Does stuff") display names match console output.
+        let st_out = "◇ Test run started.\n◇ Suite \"My Suite\" started.\n◇ Test \"Does stuff\" started.\n✔ Test \"Does stuff\" passed after 0.002 seconds.\n✔ Suite \"My Suite\" passed after 0.003 seconds.\n";
+        let st_test = Test {
+            class: "Demo.RawSuite".into(),
+            name: "rawFunc()".into(),
+            identifier: "RawSuite/rawFunc()".into(),
+            result: "passed".into(),
+            duration: Some(0.002),
+            swift_testing: true,
+            suite: Some(vec!["RawSuite".into()]),
+            display_name: Some("Does stuff".into()),
+            suite_traits: vec![Traits { display: Some(Some("My Suite".into())), ..Default::default() }],
+            ..Default::default()
+        };
+        let st_tree = swift_log_tree(st_out, &[st_test], 100.0);
+        assert_eq!(st_tree.len(), 1);
+        assert!(st_tree[0].summary.contains("Suite \"My Suite\" passed"));
+        assert!(st_tree[0].children[0].summary.contains("Test \"Does stuff\" passed"));
+
+        // launch_actions with launches populated and launch == None must produce finite startTime & duration covering all launches.
+        let d = std::env::temp_dir().join(format!("xct-launch-act-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let summary = Summary {
+            platform: "ios".into(),
+            started_unix: 1_700_000_000.0,
+            out: d.display().to_string(),
+            targets: vec![Target {
+                name: "DemoTests".into(),
+                kind: "logic".into(),
+                result: "passed".into(),
+                launch: None,
+                launches: vec![
+                    Launch { time: 1_700_000_001.0, duration: 2.0, path: "/bin/xctest".into(), ..Default::default() },
+                    Launch { time: 1_700_000_005.0, duration: 3.5, path: "/bin/xctest".into(), ..Default::default() },
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut w = Writer::new(&summary, &d, None, &d).unwrap();
+        let la = w.launch_actions(&summary.targets).expect("Launch actions section");
+        let la_obj = la.as_obj().unwrap();
+        let dur: f64 = la_obj.text("duration").unwrap().parse().unwrap();
+        assert!(dur.is_finite(), "duration must be finite, got {dur}");
+        assert!((dur - 7.5).abs() < 1e-6, "expected 7.5s across both launches, got {dur}");
+        assert!(la_obj.text("startTime").unwrap().starts_with("2023-11-1"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

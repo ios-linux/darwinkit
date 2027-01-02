@@ -79,16 +79,29 @@ impl Llvm {
     }
 }
 
+fn symbolize_args(binary: &Path, base: u64, dsym: Option<&Path>, offsets: &[i64]) -> Vec<String> {
+    let mut a = vec![
+        "--obj".into(),
+        binary.display().to_string(),
+        "--default-arch=arm64".into(),
+        "--output-style=JSON".into(),
+        "--functions=linkage".into(),
+    ];
+    if let Some(d) = dsym {
+        a.extend(["--dsym-hint".into(), d.display().to_string()]);
+    }
+    a.extend(offsets.iter().map(|o| format!("0x{:x}", base.wrapping_add(*o as u64))));
+    a
+}
+
 impl Sym for Llvm {
     fn symbolize(&self, binary: &Path, offsets: &[i64]) -> Vec<Option<Loc>> {
         if offsets.is_empty() || super::llvm_tool("llvm-symbolizer").is_none() {
             return vec![None; offsets.len()];
         }
-        let mut a = vec!["--obj".into(), binary.display().to_string(), "--output-style=JSON".into(), "--functions=linkage".into()];
-        if let Some(d) = self.dsym_of(binary) {
-            a.extend(["--dsym-hint".into(), d.display().to_string()]);
-        }
-        a.extend(offsets.iter().map(|o| format!("0x{o:x}")));
+        let base = text_vmaddr(binary);
+        let dsym = self.dsym_of(binary);
+        let a = symbolize_args(binary, base, dsym.as_deref(), offsets);
         let mut out: Vec<Option<Loc>> = Self::run(&a).iter().take(offsets.len()).map(|e| source_frame(e["Symbol"].as_array().map(Vec::as_slice).unwrap_or(&[]))).collect();
         out.resize(offsets.len(), None);
         out
@@ -98,9 +111,8 @@ impl Sym for Llvm {
         if offsets.is_empty() {
             return vec![];
         }
-        let base = text_vmaddr(binary) as i64;
-        let mut a = vec!["--obj".into(), binary.display().to_string(), "--default-arch=arm64".into(), "--output-style=JSON".into(), "--functions=linkage".into()];
-        a.extend(offsets.iter().map(|o| format!("0x{:x}", base + o)));
+        let base = text_vmaddr(binary);
+        let a = symbolize_args(binary, base, None, offsets);
         let mut out: Vec<Option<String>> = Self::run(&a)
             .iter()
             .take(offsets.len())
@@ -198,7 +210,7 @@ pub fn call_stacks(stacks: &[Vec<Value>], products: Option<&Path>, sym: &dyn Sym
         for (i, fr) in frames.iter().enumerate() {
             let (p, off, _) = frame_parts(fr);
             if in_test_bundle(&p) || p.as_ref().is_some_and(|p| hosts.contains(p) && Path::new(p).is_file()) {
-                want.entry(p.unwrap()).or_default().insert(off - (i > 0) as i64);
+                want.entry(p.unwrap()).or_default().insert(off - (i > 0 && off != 0) as i64);
             }
         }
     }
@@ -228,7 +240,7 @@ pub fn call_stacks(stacks: &[Vec<Value>], products: Option<&Path>, sym: &dyn Sym
                     let (p, off, addr) = frame_parts(fr);
                     let mut f = Frame { address: addr.map(|a| a - (i > 0 && a != 0) as i64), ..Default::default() };
                     if let Some(p) = p {
-                        let k = (p.clone(), off - (i > 0) as i64);
+                        let k = (p.clone(), off - (i > 0 && off != 0) as i64);
                         if let Some(Some(s)) = syms.get(&k) {
                             f.image = Some(super::file_name(&p));
                             f.symbol = Some(names.get(&s.2).cloned().unwrap_or(s.2.clone()));
@@ -254,21 +266,44 @@ pub fn symbolicated(stack: &[Frame]) -> bool {
 /// (file, line) of a thrown error's issue, as Xcode reports it: the first frame of its stack in the test bundle that
 /// symbolicates to a source line (else the first in a source file, at line 0)
 pub fn throw_location(frames: &[Value], products: Option<&Path>, sym: &dyn Sym) -> Option<(String, i64)> {
-    let mine: Vec<(usize, String, i64)> = frames
+    let mine: Vec<(String, i64)> = frames
         .iter()
         .enumerate()
         .filter_map(|(i, fr)| {
             let (p, off, _) = frame_parts(fr);
-            in_test_bundle(&p).then(|| (i, p.unwrap(), off))
+            in_test_bundle(&p).then(|| (p.unwrap(), off - (i > 0 && off != 0) as i64))
         })
         .collect();
-    let binary = mine.first()?.1.clone();
-    let offs: Vec<i64> = mine.iter().filter(|x| x.1 == binary).map(|(i, _, off)| off - (*i > 0) as i64).collect();
-    let syms = sym.symbolize(Path::new(&binary), &offs);
-    if let Some(s) = syms.iter().flatten().find(|s| !s.0.is_empty() && s.1 != 0) {
-        return Some((absolute(&s.0, products), s.1));
+    if mine.is_empty() {
+        return None;
     }
-    syms.iter().flatten().find(|s| !s.0.is_empty()).map(|s| (absolute(&s.0, products), 0))
+    let mut by_bin: indexmap::IndexMap<&str, Vec<i64>> = indexmap::IndexMap::new();
+    for (bin, off) in &mine {
+        let offs = by_bin.entry(bin.as_str()).or_default();
+        if !offs.contains(off) {
+            offs.push(*off);
+        }
+    }
+    let mut resolved: HashMap<(&str, i64), Option<Loc>> = HashMap::new();
+    for (bin, offs) in by_bin {
+        for (o, loc) in offs.iter().zip(sym.symbolize(Path::new(bin), &offs)) {
+            resolved.insert((bin, *o), loc);
+        }
+    }
+    let mut fallback: Option<(String, i64)> = None;
+    for (bin, off) in &mine {
+        if let Some(Some(s)) = resolved.get(&(bin.as_str(), *off)) {
+            if !s.0.is_empty() {
+                if s.1 != 0 {
+                    return Some((absolute(&s.0, products), s.1));
+                }
+                if fallback.is_none() {
+                    fallback = Some((absolute(&s.0, products), 0));
+                }
+            }
+        }
+    }
+    fallback
 }
 
 // ---- crashes: the translator's stack dump in the test process's output
@@ -293,42 +328,67 @@ fn crash_dump(lines: &[&str]) -> Option<(String, Vec<String>)> {
 /// (text vmaddr, sorted (vmaddr, name))
 type Syms = (u64, Vec<(u64, String)>);
 
+fn parse_macho_syms(b: &[u8]) -> Syms {
+    let (base, size) = crate::macho::arm64_slice(b).unwrap_or((0, b.len()));
+    let Some(end) = base.checked_add(size) else { return Default::default() };
+    let Some(slice) = b.get(base..end) else { return Default::default() };
+    let Some(magic) = crate::macho::le32(slice, 0) else { return Default::default() };
+    if magic != crate::macho::MH_MAGIC_64 || slice.len() < 32 {
+        return Default::default();
+    }
+    let Some(ncmds) = crate::macho::le32(slice, 16) else { return Default::default() };
+    let mut o = 32usize;
+    let (mut text, mut syms) = (0u64, vec![]);
+    for _ in 0..ncmds {
+        let (Some(c), Some(cs)) = (crate::macho::le32(slice, o), crate::macho::le32(slice, o + 4).map(|v| v as usize)) else { break };
+        if cs < 8 {
+            break;
+        }
+        let Some(next_o) = o.checked_add(cs) else { break };
+        if next_o > slice.len() {
+            break;
+        }
+        if c == 0x19 && cs >= 32 {
+            if let Some(seg) = slice.get(o + 8..o + 24) {
+                if seg.split(|x| *x == 0).next() == Some(b"__TEXT") {
+                    if let Some(vm) = crate::macho::le64(slice, o + 24) {
+                        text = vm;
+                    }
+                }
+            }
+        } else if c == 2 && cs >= 24 {
+            let so = crate::macho::le32(slice, o + 8).unwrap_or(0) as usize;
+            let ns = crate::macho::le32(slice, o + 12).unwrap_or(0) as usize;
+            let stro = crate::macho::le32(slice, o + 16).unwrap_or(0) as usize;
+            for k in 0..ns {
+                let Some(e) = k.checked_mul(16).and_then(|d| so.checked_add(d)) else { break };
+                if e.checked_add(16).is_none_or(|x| x > slice.len()) {
+                    break;
+                }
+                let Some(sx) = crate::macho::le32(slice, e).map(|v| v as usize) else { break };
+                let (ty, sect) = (slice[e + 4], slice[e + 5]);
+                let Some(v) = crate::macho::le64(slice, e + 8) else { break };
+                if sect != 0 && ty & 0xe0 == 0 && v != 0 {
+                    let Some(a) = stro.checked_add(sx) else { continue };
+                    let Some(tail) = slice.get(a..) else { continue };
+                    let nul = tail.iter().position(|x| *x == 0).unwrap_or(tail.len());
+                    syms.push((v, String::from_utf8_lossy(&tail[..nul]).into_owned()));
+                }
+            }
+        }
+        o = next_o;
+    }
+    syms.sort();
+    (text, syms)
+}
+
 /// A Mach-O's defined section symbols
 fn macho_syms(path: &str) -> Syms {
     static CACHE: LazyLock<Mutex<HashMap<String, Syms>>> = LazyLock::new(Default::default);
     if let Some(r) = CACHE.lock().unwrap().get(path) {
         return r.clone();
     }
-    let r = (|| {
-        let b = std::fs::read(path).ok()?;
-        let (base, _) = crate::macho::arm64_slice(&b).or(Some((0, b.len())))?;
-        let u32le = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes(x.try_into().unwrap()));
-        let mut o = base + 32;
-        let (mut text, mut syms) = (0, vec![]);
-        for _ in 0..u32le(base + 16)? {
-            let (c, cs) = (u32le(o)?, u32le(o + 4)? as usize);
-            if c == 0x19 && b.get(o + 8..o + 24)?.split(|x| *x == 0).next() == Some(b"__TEXT") {
-                text = u64::from_le_bytes(b.get(o + 24..o + 32)?.try_into().ok()?);
-            }
-            if c == 2 {
-                let (so, ns, stro) = (u32le(o + 8)? as usize, u32le(o + 12)? as usize, u32le(o + 16)? as usize);
-                for k in 0..ns {
-                    let e = base + so + 16 * k;
-                    let (sx, ty, sect) = (u32le(e)? as usize, *b.get(e + 4)?, *b.get(e + 5)?);
-                    let v = u64::from_le_bytes(b.get(e + 8..e + 16)?.try_into().ok()?);
-                    if sect != 0 && ty & 0xe0 == 0 && v != 0 {
-                        let a = base + stro + sx;
-                        let end = b[a..].iter().position(|x| *x == 0).map_or(b.len(), |x| a + x);
-                        syms.push((v, String::from_utf8_lossy(&b[a..end]).into_owned()));
-                    }
-                }
-            }
-            o += cs;
-        }
-        syms.sort();
-        Some((text, syms))
-    })()
-    .unwrap_or_default();
+    let r = std::fs::read(path).ok().map(|b| parse_macho_syms(&b)).unwrap_or_default();
     CACHE.lock().unwrap().insert(path.into(), r.clone());
     r
 }
@@ -370,94 +430,122 @@ pub fn crash_site(log: &Path, main_exe: Option<&str>, sym: &dyn Sym) -> Option<S
 /// (exports, function starts), both sorted
 type CacheSyms = (Vec<(u64, String)>, Vec<u64>);
 
-/// An image's exports (its export trie) and function starts (LC_FUNCTION_STARTS: ULEB deltas from __TEXT) in the
-/// dyld shared cache
-fn cache_image_symbols(cache: &crate::dyldcache::Cache, mh: u64) -> CacheSyms {
-    let Some(head) = cache.read(mh, 32) else { return Default::default() };
-    let (ncmds, sz) = (u32::from_le_bytes(head[16..20].try_into().unwrap()), u32::from_le_bytes(head[20..24].try_into().unwrap()) as usize);
-    let Some(cmds) = cache.read(mh + 32, sz) else { return Default::default() };
-    let u32le = |o: usize| u32::from_le_bytes(cmds[o..o + 4].try_into().unwrap());
-    let u64le = |o: usize| u64::from_le_bytes(cmds[o..o + 8].try_into().unwrap());
-    let (mut off, mut le, mut text, mut fs, mut tr) = (0, None, None, None, None);
-    for _ in 0..ncmds {
-        if off + 8 > cmds.len() {
+fn read_uleb(b: &[u8], i: &mut usize) -> u64 {
+    let (mut v, mut s) = (0u64, 0u32);
+    while let Some(&c) = b.get(*i) {
+        *i += 1;
+        v |= ((c & 0x7f) as u64) << s;
+        s += 7;
+        if c < 0x80 || s > 63 {
             break;
         }
-        let (c, cs) = (u32le(off), u32le(off + 4) as usize);
-        if c == 0x19 {
-            let name = cmds[off + 8..off + 24].split(|x| *x == 0).next().unwrap_or(b"");
-            let (vm, fo) = (u64le(off + 24), u64le(off + 40));
-            if name == b"__LINKEDIT" {
-                le = Some(vm.wrapping_sub(fo));
-            }
-            if name == b"__TEXT" {
-                text = Some(vm);
-            }
-        }
-        if c == 0x26 {
-            fs = Some((u32le(off + 8) as u64, u32le(off + 12) as usize));
-        }
-        if c == 0x80000033 {
-            tr = Some((u32le(off + 8) as u64, u32le(off + 12) as usize));
-        }
-        off += cs;
     }
-    let uleb = |b: &[u8], i: &mut usize| -> u64 {
-        let (mut v, mut s) = (0u64, 0);
-        while let Some(&c) = b.get(*i) {
-            *i += 1;
-            v |= ((c & 0x7f) as u64) << s;
-            s += 7;
-            if c < 0x80 || s > 63 {
+    v
+}
+
+fn parse_export_trie(mh: u64, b: &[u8]) -> Vec<(u64, String)> {
+    let mut ex = vec![];
+    if b.is_empty() {
+        return ex;
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![(0usize, String::new())];
+    while let Some((node, pre)) = stack.pop() {
+        if node >= b.len() || !visited.insert(node) {
+            continue;
+        }
+        let mut i = node;
+        let ts = read_uleb(b, &mut i) as usize;
+        if ts != 0 {
+            let mut j = i;
+            let fl = read_uleb(b, &mut j);
+            if fl & 3 == 0 && fl & 8 == 0 {
+                ex.push((mh.wrapping_add(read_uleb(b, &mut j)), pre.clone()));
+            }
+        }
+        let Some(mut k) = i.checked_add(ts) else { continue };
+        let Some(&n) = b.get(k) else { continue };
+        k += 1;
+        for _ in 0..n {
+            let Some(tail) = b.get(k..) else { break };
+            let Some(nul) = tail.iter().position(|x| *x == 0) else { break };
+            let s = String::from_utf8_lossy(&tail[..nul]).into_owned();
+            k = k + nul + 1;
+            if k >= b.len() {
                 break;
             }
-        }
-        v
-    };
-    let mut starts = vec![];
-    if let (Some(fs), Some(le), Some(text)) = (fs, le, text) {
-        if let Some(b) = cache.read(le + fs.0, fs.1) {
-            let (mut i, mut a) = (0, text);
-            while i < b.len() {
-                let v = uleb(b, &mut i);
-                if v == 0 {
-                    break;
-                }
-                a += v;
-                starts.push(a);
-            }
-        }
-    }
-    let mut ex = vec![];
-    if let (Some(tr), Some(le)) = (tr, le) {
-        if let Some(b) = cache.read(le + tr.0, tr.1) {
-            let mut stack = vec![(0usize, String::new())];
-            while let Some((node, pre)) = stack.pop() {
-                let mut i = node;
-                let ts = uleb(b, &mut i) as usize;
-                if ts != 0 {
-                    let mut j = i;
-                    let fl = uleb(b, &mut j);
-                    if fl & 3 == 0 && fl & 8 == 0 {
-                        ex.push((mh + uleb(b, &mut j), pre.clone()));
-                    }
-                }
-                let mut k = i + ts;
-                let Some(&n) = b.get(k) else { continue };
-                k += 1;
-                for _ in 0..n {
-                    let e = b[k..].iter().position(|x| *x == 0).map_or(b.len(), |x| k + x);
-                    let s = String::from_utf8_lossy(&b[k..e]).into_owned();
-                    k = e + 1;
-                    let o = uleb(b, &mut k) as usize;
-                    if o != 0 && o < b.len() {
-                        stack.push((o, format!("{pre}{s}")));
-                    }
-                }
+            let o = read_uleb(b, &mut k) as usize;
+            if o != 0 && o < b.len() && !visited.contains(&o) {
+                stack.push((o, format!("{pre}{s}")));
             }
         }
     }
     ex.sort();
+    ex
+}
+
+/// An image's exports (its export trie) and function starts (LC_FUNCTION_STARTS: ULEB deltas from __TEXT) in the
+/// dyld shared cache
+fn cache_image_symbols(cache: &crate::dyldcache::Cache, mh: u64) -> CacheSyms {
+    let Some(head) = cache.read(mh, 32) else { return Default::default() };
+    if head.len() < 32 || crate::macho::le32(head, 0) != Some(crate::macho::MH_MAGIC_64) {
+        return Default::default();
+    }
+    let (Some(ncmds), Some(sz)) = (crate::macho::le32(head, 16), crate::macho::le32(head, 20).map(|v| v as usize)) else {
+        return Default::default();
+    };
+    let Some(cmds) = mh.checked_add(32).and_then(|a| cache.read(a, sz)) else { return Default::default() };
+    let (mut off, mut le, mut text, mut fs, mut tr) = (0usize, None, None, None, None);
+    for _ in 0..ncmds {
+        let (Some(c), Some(cs)) = (crate::macho::le32(cmds, off), crate::macho::le32(cmds, off + 4).map(|v| v as usize)) else {
+            break;
+        };
+        if cs < 8 {
+            break;
+        }
+        let Some(next_off) = off.checked_add(cs) else { break };
+        if next_off > cmds.len() {
+            break;
+        }
+        if c == 0x19 && cs >= 48 {
+            if let (Some(seg), Some(vm), Some(fo)) = (cmds.get(off + 8..off + 24), crate::macho::le64(cmds, off + 24), crate::macho::le64(cmds, off + 40)) {
+                let name = seg.split(|x| *x == 0).next().unwrap_or(b"");
+                if name == b"__LINKEDIT" {
+                    le = Some(vm.wrapping_sub(fo));
+                }
+                if name == b"__TEXT" {
+                    text = Some(vm);
+                }
+            }
+        } else if c == 0x26 && cs >= 16 {
+            if let (Some(doff), Some(dsize)) = (crate::macho::le32(cmds, off + 8), crate::macho::le32(cmds, off + 12)) {
+                fs = Some((doff as u64, dsize as usize));
+            }
+        } else if c == 0x8000_0033 && cs >= 16 {
+            if let (Some(doff), Some(dsize)) = (crate::macho::le32(cmds, off + 8), crate::macho::le32(cmds, off + 12)) {
+                tr = Some((doff as u64, dsize as usize));
+            }
+        }
+        off = next_off;
+    }
+    let mut starts = vec![];
+    if let (Some(fs), Some(le), Some(text)) = (fs, le, text) {
+        if let Some(b) = cache.read(le.wrapping_add(fs.0), fs.1) {
+            let (mut i, mut a) = (0, text);
+            while i < b.len() {
+                let v = read_uleb(b, &mut i);
+                if v == 0 {
+                    break;
+                }
+                a = a.wrapping_add(v);
+                starts.push(a);
+            }
+        }
+    }
+    let ex = match (tr, le) {
+        (Some(tr), Some(le)) => cache.read(le.wrapping_add(tr.0), tr.1).map(|b| parse_export_trie(mh, b)).unwrap_or_default(),
+        _ => vec![],
+    };
     (ex, starts)
 }
 
@@ -613,5 +701,111 @@ mod tests {
         assert_eq!(throw_location(&frames, None, &sym), Some(("/p/D.swift".into(), 62)));
         assert_eq!(throw_location(&frames[..1], None, &sym), None);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn symbolize_args_includes_text_vmaddr_and_default_arch() {
+        let d = std::env::temp_dir().join(format!("xct-sym-vmaddr-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let make_bin = |vmaddr: u64, filetype: u32| -> Vec<u8> {
+            let mut b = vec![0u8; 128];
+            b[0..4].copy_from_slice(&crate::macho::MH_MAGIC_64.to_le_bytes());
+            b[4..8].copy_from_slice(&crate::macho::CPU_TYPE_ARM64.to_le_bytes());
+            b[12..16].copy_from_slice(&filetype.to_le_bytes());
+            b[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds
+            b[32..36].copy_from_slice(&0x19u32.to_le_bytes()); // LC_SEGMENT_64
+            b[36..40].copy_from_slice(&72u32.to_le_bytes());
+            b[40..46].copy_from_slice(b"__TEXT");
+            b[56..64].copy_from_slice(&vmaddr.to_le_bytes());
+            b
+        };
+        let app = d.join("HostApp");
+        let xct = d.join("UnitTests");
+        std::fs::write(&app, make_bin(0x1_0000_0000, crate::macho::MH_EXECUTE)).unwrap();
+        std::fs::write(&xct, make_bin(0, crate::macho::MH_BUNDLE)).unwrap();
+
+        let app_args = symbolize_args(&app, text_vmaddr(&app), Some(Path::new("/tmp/HostApp.dSYM")), &[0x4000]);
+        assert!(app_args.contains(&"--default-arch=arm64".to_string()));
+        assert!(app_args.contains(&"0x100004000".to_string()), "expected text_vmaddr + offset, got {app_args:?}");
+
+        let xct_args = symbolize_args(&xct, text_vmaddr(&xct), None, &[0x4000]);
+        assert!(xct_args.contains(&"--default-arch=arm64".to_string()));
+        assert!(xct_args.contains(&"0x4000".to_string()), "expected raw offset for MH_BUNDLE, got {xct_args:?}");
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn zero_offset_and_embedded_framework_throw_location() {
+        let d = std::env::temp_dir().join(format!("xct-sym-fw-{}", std::process::id()));
+        let bundle = d.join("FooTests.xctest");
+        let helper = bundle.join("Frameworks/Helper.framework/Helper");
+        let main_bin = bundle.join("FooTests");
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        std::fs::write(&helper, "").unwrap();
+        std::fs::write(&main_bin, "").unwrap();
+        let dv = |p: &Path| json!(super::super::dv(p));
+        let sym = Fake(
+            [(("FooTests".into(), 0x1f), ("/p/FooTests.swift".into(), 42, "testThrow".into()))].into(),
+            HashMap::new(),
+            Mutex::new(vec![]),
+        );
+        // Frame 0 is a stripped embedded helper inside .xctest/Frameworks/; frame 1 has offset 0 (must not underflow to -1);
+        // frame 2 is the real .xctest binary.
+        let frames = vec![
+            json!([dv(&helper), 0x10, 0x1010]),
+            json!([dv(&main_bin), 0, 0]),
+            json!([dv(&main_bin), 0x20, 0x2020]),
+        ];
+        assert_eq!(throw_location(&frames, None, &sym), Some(("/p/FooTests.swift".into(), 42)));
+        let st = &call_stacks(std::slice::from_ref(&frames), None, &sym)[0];
+        assert_eq!(st[1].address, Some(0));
+        assert_eq!(st[2].line, Some(42));
+        // Ensure zero offset was never decremented to -1 when passed to symbolize.
+        let recorded = sym.2.lock().unwrap();
+        assert!(!recorded.iter().any(|(_, offs)| offs.contains(&-1)), "unexpected -1 offset: {recorded:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn malformed_macho_and_cyclic_export_trie_never_panic() {
+        // Non-Mach-O magic
+        assert_eq!(parse_macho_syms(b"not-a-macho-at-all-0123456789abcdef"), (0, vec![]));
+        // Zero cmdsize with huge ncmds must stop immediately without looping/panicking
+        let mut zero_cs = vec![0u8; 64];
+        zero_cs[0..4].copy_from_slice(&crate::macho::MH_MAGIC_64.to_le_bytes());
+        zero_cs[4..8].copy_from_slice(&crate::macho::CPU_TYPE_ARM64.to_le_bytes());
+        zero_cs[16..20].copy_from_slice(&10_000u32.to_le_bytes());
+        assert_eq!(parse_macho_syms(&zero_cs), (0, vec![]));
+        // Out-of-bounds string table offset must be skipped cleanly
+        let mut bad_str = vec![0u8; 96];
+        bad_str[0..4].copy_from_slice(&crate::macho::MH_MAGIC_64.to_le_bytes());
+        bad_str[4..8].copy_from_slice(&crate::macho::CPU_TYPE_ARM64.to_le_bytes());
+        bad_str[16..20].copy_from_slice(&1u32.to_le_bytes());
+        bad_str[32..36].copy_from_slice(&2u32.to_le_bytes()); // LC_SYMTAB
+        bad_str[36..40].copy_from_slice(&24u32.to_le_bytes());
+        bad_str[40..44].copy_from_slice(&64u32.to_le_bytes()); // symoff
+        bad_str[44..48].copy_from_slice(&1u32.to_le_bytes());  // nsyms
+        bad_str[48..52].copy_from_slice(&90u32.to_le_bytes()); // stroff
+        bad_str[64..68].copy_from_slice(&9999u32.to_le_bytes()); // huge strx
+        bad_str[68] = 0x0f;
+        bad_str[69] = 1;
+        bad_str[72..80].copy_from_slice(&0x1000u64.to_le_bytes());
+        assert_eq!(parse_macho_syms(&bad_str), (0, vec![]));
+
+        // Export trie missing NUL terminator on edge
+        assert!(parse_export_trie(0x1000, &[0, 2, b'a', b'b', b'c']).is_empty());
+        // Cyclic export trie: node 0 -> edge "a" -> node 5 -> edge "b" -> node 5 (self-loop) & node 0
+        let cyclic = [
+            0u8, 1, b'a', 0, 5, // node 0: ts=0, 1 child "a" -> offset 5
+            0u8, 1, b'b', 0, 5, // node 5: ts=0, 1 child "b" -> offset 5 (cycle)
+        ];
+        assert!(parse_export_trie(0x1000, &cyclic).is_empty());
+        // Valid export trie still parses
+        let valid = [
+            0u8, 1, b'_', b'f', 0, 6, // node 0 -> "_f" at offset 6
+            2u8, 0, 0x20, 0,          // node 6: ts=2, flags=0, addr=0x20, 0 children
+        ];
+        assert_eq!(parse_export_trie(0x1000, &valid), vec![(0x1020, "_f".to_string())]);
     }
 }
