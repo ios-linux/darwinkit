@@ -318,7 +318,7 @@ int run_hot_map_split(const std::string &in_path, const std::string &out_path, u
 
 int run_self_test() {
     // 1. Validate build ID & codegen 0x61 key differentiation.
-    const u64 b = compute_default_build_id();
+    const u64 b = a64::buildkey::compute_build_id(default_build_inputs("", 0, -1));
     if ((b & 0xffffull) != kCodegenVersion) {
         std::fprintf(stderr, "a64-aot-elf self-test FAIL: expected codegen 0x61, got %#llx\n",
                      static_cast<unsigned long long>(b & 0xffffull));

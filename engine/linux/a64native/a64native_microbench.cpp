@@ -206,7 +206,7 @@ int main(int argc, char** argv) {
 #if defined(__aarch64__) && defined(__linux__)
     GuestCodePage page{};
     if (!build_aarch64_guest_page(&page)) {
-        std::fprintf(stderr, "a64native_microbench: mmap RWX guest page failed\n");
+        std::fprintf(stderr, "a64native_microbench: mmap W^X guest page failed\n");
         return 1;
     }
 

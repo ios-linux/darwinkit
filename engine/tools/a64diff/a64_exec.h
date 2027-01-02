@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <vector>
 
 #if defined(__aarch64__) && defined(__linux__)
@@ -66,6 +68,76 @@ inline uint16_t f2h(float x) {
     const uint32_t half = 1u << (sh - 1);
     q += (rem > half || (rem == half && (q & 1u))) ? 1u : 0u;
     return static_cast<uint16_t>(s | static_cast<uint16_t>(q));
+}
+
+inline bool isnan_h(uint16_t h) { return (h & 0x7c00u) == 0x7c00u && (h & 0x03ffu) != 0; }
+inline bool issnan_h(uint16_t h) { return isnan_h(h) && (h & 0x0200u) == 0; }
+
+// Exact ARM64 FPProcessNaNs (FPCR.DN = 0), matching engine/linux/arm64jit/fp16.cpp:25-32:
+// signaling NaN first (operand 1, then operand 2), then quiet NaN (operand 1, then operand 2),
+// always forcing the quiet bit (0x0200) to 1.
+inline uint16_t fp16_process_nans(uint16_t a, uint16_t b) {
+    if (issnan_h(a)) return static_cast<uint16_t>(a | 0x0200u);
+    if (issnan_h(b)) return static_cast<uint16_t>(b | 0x0200u);
+    return static_cast<uint16_t>((isnan_h(a) ? a : b) | 0x0200u);
+}
+
+// double -> binary16, round-to-nearest-even (matches engine/linux/arm64jit/fp16conv.h::d2h_rn)
+inline uint16_t d2h_rn(double x) {
+    uint64_t d = 0;
+    std::memcpy(&d, &x, 8);
+    const uint16_t s = static_cast<uint16_t>((d >> 48) & 0x8000u);
+    d &= 0x7fffffffffffffffull;
+    if (d >= 0x7ff0000000000000ull) {
+        return static_cast<uint16_t>(
+            s | (d == 0x7ff0000000000000ull ? 0x7c00u : (0x7e00u | static_cast<uint16_t>((d >> 42) & 0x03ffu))));
+    }
+    const int e = static_cast<int>(d >> 52);
+    const uint64_t m = (d & 0xfffffffffffffull) | (e ? 0x10000000000000ull : 0ull);
+    if (e >= 1009) {
+        if (d >= 0x40effe0000000000ull) return static_cast<uint16_t>(s | 0x7c00u);
+        uint64_t q = (static_cast<uint64_t>(e - 1008) << 10) | ((m >> 42) & 0x3ffu);
+        const uint64_t rem = m & ((1ull << 42) - 1ull);
+        const uint64_t half = 1ull << 41;
+        q += (rem > half || (rem == half && (q & 1u))) ? 1ull : 0ull;
+        return static_cast<uint16_t>(s | static_cast<uint16_t>(q));
+    }
+    const int sh = 1051 - e;
+    if (sh > 53) return s;
+    uint64_t q = m >> sh;
+    const uint64_t rem = m & ((1ull << sh) - 1ull);
+    const uint64_t half = 1ull << (sh - 1);
+    q += (rem > half || (rem == half && (q & 1u))) ? 1ull : 0ull;
+    return static_cast<uint16_t>(s | static_cast<uint16_t>(q));
+}
+
+// Exact ARM64 FEAT_FP16 FADD / FSUB lane (RN mode, FPCR = 0), matching fp16.cpp:49-56 & 137:
+// - NaN inputs go through FPProcessNaNs BEFORE negating operand 2 on FSUB.
+// - Invalid operations (inf - inf) return ARM64 default NaN 0x7e00 (never x86 -NaN 0xfe00).
+// - Exact zero sum is -0.0 (0x8000) iff both effective operands are -0.0; else +0.0 (0x0000).
+inline uint16_t fp16_add_sub_lane(uint16_t x, uint16_t y, bool is_sub) {
+    if (isnan_h(x) || isnan_h(y)) return fp16_process_nans(x, y);
+    const uint16_t ye = is_sub ? static_cast<uint16_t>(y ^ 0x8000u) : y;
+    const double r = static_cast<double>(h2f(x)) + static_cast<double>(h2f(ye));
+    if (std::isnan(r)) return 0x7e00u;
+    if (r == 0.0 && !((x & 0x7fffu) == 0 && (ye & 0x7fffu) == 0 && (x >> 15) == (ye >> 15))) return 0x0000u;
+    return d2h_rn(r);
+}
+
+inline bool is_fp16_vec_add_sub(uint32_t w) {
+    return (w & 0xffe0fc00u) == 0x4e401400u || (w & 0xffe0fc00u) == 0x4ec01400u;
+}
+
+inline void exec_fp16_vec_add_sub_lanes(uint32_t w, const uint64_t rn_v[2], const uint64_t rm_v[2],
+                                        uint64_t rd_out[2]) {
+    const bool is_sub = ((w >> 23) & 1u) != 0;
+    uint16_t a[8], b[8], r[8];
+    std::memcpy(a, rn_v, 16);
+    std::memcpy(b, rm_v, 16);
+    for (int k = 0; k < 8; k++) {
+        r[k] = fp16_add_sub_lane(a[k], b[k], is_sub);
+    }
+    std::memcpy(rd_out, r, 16);
 }
 
 inline uint64_t ror64(uint64_t v, uint32_t sh) {
@@ -175,7 +247,7 @@ inline CpuState exec_reference(const std::vector<uint32_t> &insns, const CpuStat
         const uint32_t rn = (w >> 5) & 31u;
         const uint32_t rm = (w >> 16) & 31u;
 
-        if ((w & 0x7fe0fc00u) == 0x1ac02000u) {
+        if ((w & 0x7fe0f000u) == 0x1ac02000u) {
             const uint32_t op2 = (w >> 10) & 3u;
             const uint64_t a = rd_x(rn);
             const uint64_t b = rd_x(rm);
@@ -275,13 +347,13 @@ inline CpuState exec_reference(const std::vector<uint32_t> &insns, const CpuStat
                 }
             }
             wr_x(rd, res, sf);
-        } else if ((w & 0x7fe08000u) == 0x1b000000u) {
+        } else if ((w & 0x7fe00000u) == 0x1b000000u) {
             const bool sub = ((w >> 15) & 1u) != 0;
             const uint32_t ra = (w >> 10) & 31u;
             const uint64_t prod = rd_x(rn) * rd_x(rm);
             const uint64_t acc = rd_x(ra);
             wr_x(rd, sub ? (acc - prod) : (acc + prod), sf);
-        } else if ((w & 0x7fe0fc00u) == 0x1ac00800u) {
+        } else if ((w & 0x7fe0f800u) == 0x1ac00800u) {
             const bool is_s = ((w >> 10) & 1u) != 0;
             uint64_t res = 0;
             if (sf) {
@@ -300,7 +372,7 @@ inline CpuState exec_reference(const std::vector<uint32_t> &insns, const CpuStat
                 } else res = a / b;
             }
             wr_x(rd, res, sf);
-        } else if ((w & 0x5fe00c00u) == 0x1a800000u) {
+        } else if ((w & 0x3fe00800u) == 0x1a800000u) {
             const bool op = ((w >> 30) & 1u) != 0;
             const bool o2 = ((w >> 10) & 1u) != 0;
             const uint32_t cond = (w >> 12) & 15u;
@@ -427,16 +499,8 @@ inline CpuState exec_reference(const std::vector<uint32_t> &insns, const CpuStat
                 st.v[rd][0] = bits;
                 st.v[rd][1] = 0;
             }
-        } else if ((w & 0xff20fc00u) == 0x4e401400u || (w & 0xff20fc00u) == 0x4ec01400u) {
-            const bool is_sub = ((w >> 23) & 1u) != 0;
-            uint16_t a[8], b[8], r[8];
-            std::memcpy(a, st.v[rn], 16);
-            std::memcpy(b, st.v[rm], 16);
-            for (int k = 0; k < 8; k++) {
-                const float fa = detail::h2f(a[k]), fb = detail::h2f(b[k]);
-                r[k] = detail::f2h(is_sub ? (fa - fb) : (fa + fb));
-            }
-            std::memcpy(st.v[rd], r, 16);
+        } else if (detail::is_fp16_vec_add_sub(w)) {
+            detail::exec_fp16_vec_add_sub_lanes(w, st.v[rn], st.v[rm], st.v[rd]);
         } else if ((w & 0xffe0fc00u) == 0x4e20d400u || (w & 0xffe0fc00u) == 0x4ea0d400u ||
                    (w & 0xffe0fc00u) == 0x6e20dc00u || (w & 0xffe0fc00u) == 0x4ea08400u ||
                    (w & 0xffe0fc00u) == 0x6e201c00u) {
@@ -572,82 +636,159 @@ inline bool exec_native_arm64(const std::vector<uint32_t> &insns, const CpuState
 
 #if defined(A64DIFF_WITH_DYNARMIC)
 inline bool exec_dynarmic(const std::vector<uint32_t> &insns, const CpuState &in, NanMode nan_mode, CpuState &out) {
-    constexpr uint64_t kCodeBase = 0x10000000ull;
-    constexpr uint64_t kMemBase = 0x20000000ull;
-    out = in;
+    struct DynarmicSlot {
+        static constexpr uint64_t kCodeArenaBase = 0x10000000ull;
+        static constexpr uint64_t kCodeArenaSize = 0x01000000ull;  // 16 MiB ring of guest block PCs
+        static constexpr uint64_t kMemBase = 0x20000000ull;
 
-    struct Env final : Dynarmic::A64::UserCallbacks {
-        const std::vector<uint32_t> *code;
-        uint8_t *mem;
-        Dynarmic::A64::Jit *jit = nullptr;
+        struct Env final : Dynarmic::A64::UserCallbacks {
+            uint64_t block_base = kCodeArenaBase;
+            const std::vector<uint32_t> *code = nullptr;
+            uint8_t *mem = nullptr;
+            Dynarmic::A64::Jit *jit = nullptr;
+            bool done = false;
 
-        std::optional<uint32_t> MemoryReadCode(uint64_t a) override {
-            if (a < kCodeBase || (a & 3u)) return std::nullopt;
-            const size_t idx = static_cast<size_t>((a - kCodeBase) / 4u);
-            if (idx < code->size()) return (*code)[idx];
-            if (idx == code->size()) return 0xd41fffe1u;  // svc #0xffff terminator
-            return std::nullopt;
-        }
-        template <typename T> T rd(uint64_t a) {
-            T v{};
-            if (a >= kMemBase && a + sizeof(T) <= kMemBase + kScratchBytes) {
-                std::memcpy(&v, mem + (a - kMemBase), sizeof(T));
+            std::optional<uint32_t> MemoryReadCode(uint64_t a) override {
+                if (!code || a < block_base || (a & 3u) != 0) return std::nullopt;
+                const size_t idx = static_cast<size_t>((a - block_base) / 4u);
+                if (idx < code->size()) return (*code)[idx];
+                if (idx == code->size()) return 0xd41fffe1u;  // svc #0xffff terminator
+                return std::nullopt;
             }
-            return v;
-        }
-        template <typename T> void wr(uint64_t a, T v) {
-            if (a >= kMemBase && a + sizeof(T) <= kMemBase + kScratchBytes) {
-                std::memcpy(mem + (a - kMemBase), &v, sizeof(T));
+            template <typename T> T rd(uint64_t a) {
+                T v{};
+                if (mem && a >= kMemBase && a + sizeof(T) <= kMemBase + kScratchBytes) {
+                    std::memcpy(&v, mem + (a - kMemBase), sizeof(T));
+                }
+                return v;
             }
+            template <typename T> void wr(uint64_t a, T v) {
+                if (mem && a >= kMemBase && a + sizeof(T) <= kMemBase + kScratchBytes) {
+                    std::memcpy(mem + (a - kMemBase), &v, sizeof(T));
+                }
+            }
+            uint8_t MemoryRead8(uint64_t a) override { return rd<uint8_t>(a); }
+            uint16_t MemoryRead16(uint64_t a) override { return rd<uint16_t>(a); }
+            uint32_t MemoryRead32(uint64_t a) override { return rd<uint32_t>(a); }
+            uint64_t MemoryRead64(uint64_t a) override { return rd<uint64_t>(a); }
+            Dynarmic::A64::Vector MemoryRead128(uint64_t a) override { return rd<Dynarmic::A64::Vector>(a); }
+            void MemoryWrite8(uint64_t a, uint8_t v) override { wr(a, v); }
+            void MemoryWrite16(uint64_t a, uint16_t v) override { wr(a, v); }
+            void MemoryWrite32(uint64_t a, uint32_t v) override { wr(a, v); }
+            void MemoryWrite64(uint64_t a, uint64_t v) override { wr(a, v); }
+            void MemoryWrite128(uint64_t a, Dynarmic::A64::Vector v) override { wr(a, v); }
+            void InterpreterFallback(uint64_t pc, size_t num_instructions) override {
+                if (!jit) return;
+                // Mirror libarm64jit.so (jit.cpp:1828-1831 + fp16.cpp): execute FEAT_FP16 FADD.8H/FSUB.8H
+                // with exact ARM64 FPProcessNaNs + 0x7e00 default NaN and continue without halting!
+                uint64_t at = pc;
+                for (size_t k = 0; k < num_instructions; k++) {
+                    const auto insn = MemoryReadCode(at);
+                    if (!insn || !detail::is_fp16_vec_add_sub(*insn)) break;
+                    const uint32_t w = *insn;
+                    const size_t rd_i = static_cast<size_t>(w & 31u);
+                    const size_t rn_i = static_cast<size_t>((w >> 5) & 31u);
+                    const size_t rm_i = static_cast<size_t>((w >> 16) & 31u);
+                    const auto vn = jit->GetVector(rn_i);
+                    const auto vm = jit->GetVector(rm_i);
+                    const uint64_t rn_v[2] = {vn[0], vn[1]};
+                    const uint64_t rm_v[2] = {vm[0], vm[1]};
+                    uint64_t rd_v[2] = {0, 0};
+                    detail::exec_fp16_vec_add_sub_lanes(w, rn_v, rm_v, rd_v);
+                    jit->SetVector(rd_i, {rd_v[0], rd_v[1]});
+                    at += 4u;
+                }
+                if (at != pc) {
+                    jit->SetPC(at);
+                    return;
+                }
+                done = true;
+                jit->HaltExecution();
+            }
+            void CallSVC(uint32_t) override {
+                done = true;
+                if (jit) jit->HaltExecution();
+            }
+            void ExceptionRaised(uint64_t, Dynarmic::A64::Exception) override {
+                done = true;
+                if (jit) jit->HaltExecution();
+            }
+            void AddTicks(uint64_t) override {}
+            uint64_t GetTicksRemaining() override { return 1000000ull; }
+            uint64_t GetCNTPCT() override { return 0; }
+        };
+
+        Env env{};
+        Dynarmic::ExclusiveMonitor mon{1};
+        std::unique_ptr<Dynarmic::A64::Jit> jit;
+        uint64_t next_pc = kCodeArenaBase;
+        size_t blocks_since_clear = 0;
+
+        explicit DynarmicSlot(NanMode mode) {
+            Dynarmic::A64::UserConfig cfg{};
+            cfg.callbacks = &env;
+            cfg.global_monitor = &mon;
+            cfg.code_cache_size = 16u << 20;
+            cfg.enable_cycle_counting = false;
+            if (mode == NanMode::Canonical) {
+                cfg.unsafe_optimizations = true;
+                cfg.optimizations |= Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
+            }
+            jit = std::make_unique<Dynarmic::A64::Jit>(cfg);
+            env.jit = jit.get();
         }
-        uint8_t MemoryRead8(uint64_t a) override { return rd<uint8_t>(a); }
-        uint16_t MemoryRead16(uint64_t a) override { return rd<uint16_t>(a); }
-        uint32_t MemoryRead32(uint64_t a) override { return rd<uint32_t>(a); }
-        uint64_t MemoryRead64(uint64_t a) override { return rd<uint64_t>(a); }
-        Dynarmic::A64::Vector MemoryRead128(uint64_t a) override { return rd<Dynarmic::A64::Vector>(a); }
-        void MemoryWrite8(uint64_t a, uint8_t v) override { wr(a, v); }
-        void MemoryWrite16(uint64_t a, uint16_t v) override { wr(a, v); }
-        void MemoryWrite32(uint64_t a, uint32_t v) override { wr(a, v); }
-        void MemoryWrite64(uint64_t a, uint64_t v) override { wr(a, v); }
-        void MemoryWrite128(uint64_t a, Dynarmic::A64::Vector v) override { wr(a, v); }
-        void InterpreterFallback(uint64_t, size_t) override { if (jit) jit->HaltExecution(); }
-        void CallSVC(uint32_t) override { if (jit) jit->HaltExecution(); }
-        void ExceptionRaised(uint64_t, Dynarmic::A64::Exception) override { if (jit) jit->HaltExecution(); }
-        void AddTicks(uint64_t) override {}
-        uint64_t GetTicksRemaining() override { return 1000000ull; }
-        uint64_t GetCNTPCT() override { return 0; }
     };
 
-    Env env{};
-    env.code = &insns;
-    env.mem = out.mem;
-    Dynarmic::ExclusiveMonitor mon(1);
-    Dynarmic::A64::UserConfig cfg{};
-    cfg.callbacks = &env;
-    cfg.global_monitor = &mon;
-    cfg.code_cache_size = 16u << 20;
-    cfg.enable_cycle_counting = false;
-    if (nan_mode == NanMode::Canonical) {
-        cfg.unsafe_optimizations = true;
-        cfg.optimizations |= Dynarmic::OptimizationFlag::Unsafe_InaccurateNaN;
+    // Persistent thread_local JIT instance per NanMode: avoids 200k x 16 MiB mmap/munmap constructions.
+    static thread_local std::unique_ptr<DynarmicSlot> slots[2];
+    const size_t slot_idx = (nan_mode == NanMode::Strict) ? 1u : 0u;
+    if (!slots[slot_idx]) {
+        slots[slot_idx] = std::make_unique<DynarmicSlot>(nan_mode);
+    }
+    DynarmicSlot &slot = *slots[slot_idx];
+
+    const uint64_t block_bytes = (static_cast<uint64_t>(insns.size()) + 2u) * 4u;
+    if (slot.next_pc + block_bytes > DynarmicSlot::kCodeArenaBase + DynarmicSlot::kCodeArenaSize ||
+        slot.blocks_since_clear >= 4096u) {
+        slot.jit->ClearCache();
+        slot.next_pc = DynarmicSlot::kCodeArenaBase;
+        slot.blocks_since_clear = 0;
+    }
+    const uint64_t pc = slot.next_pc;
+    slot.next_pc += (block_bytes + 15ull) & ~15ull;
+    slot.blocks_since_clear++;
+
+    out = in;
+    slot.env.block_base = pc;
+    slot.env.code = &insns;
+    slot.env.mem = out.mem;
+    slot.env.done = false;
+
+    slot.jit->SetPC(pc);
+    slot.jit->SetSP(0);
+    slot.jit->SetPstate(out.nzcv & 0xf0000000u);
+    slot.jit->SetFpcr(0);
+    slot.jit->SetFpsr(0);
+    for (int i = 0; i < 28; i++) slot.jit->SetRegister(static_cast<size_t>(i), out.x[i]);
+    slot.jit->SetRegister(28, DynarmicSlot::kMemBase);
+    slot.jit->SetRegister(29, 0);
+    slot.jit->SetRegister(30, 0);
+    for (int i = 0; i < 32; i++) slot.jit->SetVector(static_cast<size_t>(i), {out.v[i][0], out.v[i][1]});
+
+    for (size_t guard = 0; !slot.env.done && guard <= insns.size() + 4u; guard++) {
+        slot.jit->Run();
     }
 
-    Dynarmic::A64::Jit jit(cfg);
-    env.jit = &jit;
-    jit.SetPC(kCodeBase);
-    jit.SetPstate(out.nzcv);
-    for (int i = 0; i < 28; i++) jit.SetRegister(static_cast<size_t>(i), out.x[i]);
-    jit.SetRegister(28, kMemBase);
-    for (int i = 0; i < 32; i++) jit.SetVector(static_cast<size_t>(i), {out.v[i][0], out.v[i][1]});
-    jit.Run();
-    for (int i = 0; i < 28; i++) out.x[i] = jit.GetRegister(static_cast<size_t>(i));
+    for (int i = 0; i < 28; i++) out.x[i] = slot.jit->GetRegister(static_cast<size_t>(i));
     out.x[28] = 0;
-    out.nzcv = jit.GetPstate();
+    out.nzcv = slot.jit->GetPstate() & 0xf0000000u;
     for (int i = 0; i < 32; i++) {
-        auto v = jit.GetVector(static_cast<size_t>(i));
+        const auto v = slot.jit->GetVector(static_cast<size_t>(i));
         out.v[i][0] = v[0];
         out.v[i][1] = v[1];
     }
+    slot.env.code = nullptr;
+    slot.env.mem = nullptr;
     return true;
 }
 #endif

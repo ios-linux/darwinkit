@@ -58,10 +58,10 @@ arm64jit)
 		-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
 		${CCACHE:+-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache} > "$OUT/arm64jit-cmake.log" 2>&1
 	JIT_TARGETS="arm64jit a64hugecopy a64-aot-elf"
-	[ "$(uname -m)" = "x86_64" ] && JIT_TARGETS="$JIT_TARGETS astcenc_avx2"
+	if [ "$(uname -m)" = "x86_64" ]; then JIT_TARGETS="$JIT_TARGETS astcenc_avx2"; fi
 	ninja -C "$B" -j"$JOBS" $JIT_TARGETS > "$OUT/arm64jit.log" 2>&1 || { grep -E 'FAILED|error:' "$OUT/arm64jit.log" | head; exit 1; }
 	mkdir -p "$L" && cp "$B/libarm64jit.so" "$B/a64hugecopy" "$B/a64-aot-elf" "$L/"
-	[ -f "$B/libastcenc_avx2.so" ] && cp "$B/libastcenc_avx2.so" "$L/"
+	if [ -f "$B/libastcenc_avx2.so" ]; then cp "$B/libastcenc_avx2.so" "$L/"; fi
 	;;
 arm64host)
 	step "arm64host"

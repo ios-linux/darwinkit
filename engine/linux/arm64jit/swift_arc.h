@@ -13,6 +13,9 @@
 
 #include <atomic>
 #include <cstdint>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 namespace a64::swift_arc {
 
@@ -53,6 +56,39 @@ inline uint64_t strong_extra_count(uint64_t bits) {
     return (bits & kStrongExtraRefCountMask) >> kStrongExtraRefCountShift;
 }
 
+namespace detail {
+
+inline uint64_t atomic_load_u64_relaxed(uint64_t *p) {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    return std::atomic_ref<uint64_t>(*p).load(std::memory_order_relaxed);
+#elif defined(_MSC_VER)
+    return static_cast<uint64_t>(_InterlockedOr64(reinterpret_cast<volatile long long *>(p), 0));
+#else
+    return __atomic_load_n(p, __ATOMIC_RELAXED);
+#endif
+}
+
+inline bool atomic_cas_u64(uint64_t *p, uint64_t &expected, uint64_t desired, std::memory_order success_ord) {
+#if defined(__cpp_lib_atomic_ref) && __cpp_lib_atomic_ref >= 201806L
+    return std::atomic_ref<uint64_t>(*p).compare_exchange_strong(expected, desired, success_ord,
+                                                                 std::memory_order_relaxed);
+#elif defined(_MSC_VER)
+    (void)success_ord;
+    const long long prev = _InterlockedCompareExchange64(reinterpret_cast<volatile long long *>(p),
+                                                         static_cast<long long>(desired),
+                                                         static_cast<long long>(expected));
+    const uint64_t prev_u = static_cast<uint64_t>(prev);
+    if (prev_u == expected) return true;
+    expected = prev_u;
+    return false;
+#else
+    const int mo = (success_ord == std::memory_order_acq_rel) ? __ATOMIC_ACQ_REL : __ATOMIC_RELAXED;
+    return __atomic_compare_exchange_n(p, &expected, desired, /*weak=*/false, mo, __ATOMIC_RELAXED);
+#endif
+}
+
+}  // namespace detail
+
 // Fast-path atomic swift_retain / swift_bridgeObjectRetain on a 64-bit refCounts word.
 // Caller supplies the address of *(uint64_t*)((obj & kTbiMask) + kRefCountOffset) after nil/tag checks,
 // or passes nullptr to test nil/tag rejection.
@@ -65,15 +101,14 @@ inline ArcFastResult try_swift_retain_word(uint64_t obj, bool is_bridge, uint64_
     }
     if (!rc_word) return ArcFastResult::FallbackTagged;
 
-    uint64_t bits = __atomic_load_n(rc_word, __ATOMIC_RELAXED);
+    uint64_t bits = detail::atomic_load_u64_relaxed(rc_word);
     for (int tries = 0; tries < 4; tries++) {
         if ((bits & kPureSwiftDeallocBit) == 0) return ArcFastResult::FallbackNotPureSwift;
         if ((bits & kUseSlowRCBit) != 0) return ArcFastResult::FallbackSlowOrImmortal;
         if ((bits & kIsDeinitingBit) != 0) return ArcFastResult::FallbackDeiniting;
         const uint64_t next = bits + kStrongExtraRefCountStep;
         if ((next & kUseSlowRCBit) != 0) return ArcFastResult::FallbackOverflow;
-        if (__atomic_compare_exchange_n(rc_word, &bits, next, /*weak=*/false, __ATOMIC_RELAXED,
-                                        __ATOMIC_RELAXED)) {
+        if (detail::atomic_cas_u64(rc_word, bits, next, std::memory_order_relaxed)) {
             return ArcFastResult::FastHandled;
         }
     }
@@ -92,15 +127,14 @@ inline ArcFastResult try_swift_release_word(uint64_t obj, bool is_bridge, uint64
     }
     if (!rc_word) return ArcFastResult::FallbackTagged;
 
-    uint64_t bits = __atomic_load_n(rc_word, __ATOMIC_RELAXED);
+    uint64_t bits = detail::atomic_load_u64_relaxed(rc_word);
     for (int tries = 0; tries < 4; tries++) {
         if ((bits & kPureSwiftDeallocBit) == 0) return ArcFastResult::FallbackNotPureSwift;
         if ((bits & kUseSlowRCBit) != 0) return ArcFastResult::FallbackSlowOrImmortal;
         if ((bits & kIsDeinitingBit) != 0) return ArcFastResult::FallbackDeiniting;
         if ((bits & kStrongExtraRefCountMask) == 0) return ArcFastResult::FallbackDealloc;
         const uint64_t next = bits - kStrongExtraRefCountStep;
-        if (__atomic_compare_exchange_n(rc_word, &bits, next, /*weak=*/false, __ATOMIC_ACQ_REL,
-                                        __ATOMIC_RELAXED)) {
+        if (detail::atomic_cas_u64(rc_word, bits, next, std::memory_order_acq_rel)) {
             return ArcFastResult::FastHandled;
         }
     }

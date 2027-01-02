@@ -173,13 +173,100 @@ void test_trace_roundtrip_compact_size_and_fuzz_consistency() {
     }
 }
 
+void test_decoder_bitmasks_and_fp16_process_nans() {
+    // Regression tests for all fixed ARM64 decoder bitmasks (LSRV/ASRV/RORV, MSUB, SDIV,
+    // CSINC/CSINV/CSNEG, FADD.8H/FSUB.8H) + exact ARM64 FP16 FPProcessNaNs / 0x7e00 default NaN!
+    CpuState in{};
+    in.x[1] = 0xffffffffffffff00ull;  // -256 signed
+    in.x[2] = 4ull;
+    in.x[3] = 100ull;
+    in.x[4] = 7ull;
+    in.x[5] = static_cast<uint64_t>(-100ll);
+    in.x[6] = static_cast<uint64_t>(7ll);
+    in.nzcv = 0x00000000u;  // Z=0 so EQ (cond=0) is FALSE -> selects Rm variant for CSINC/CSINV/CSNEG!
+
+    const std::vector<uint32_t> int_insns = {
+        enc_shift_var(true, 1, 10, 1, 2),          // LSRV x10, x1, x2
+        enc_shift_var(true, 2, 11, 1, 2),          // ASRV x11, x1, x2
+        enc_shift_var(true, 3, 12, 1, 2),          // RORV x12, x1, x2
+        enc_madd(true, true, 13, 2, 4, 3),         // MSUB x13, x2, x4, x3 = 100 - 4*7 = 72
+        enc_div(true, true, 14, 5, 6),             // SDIV x14, x5, x6 = -100 / 7 = -14
+        enc_csel(true, false, true, 0, 15, 3, 4),  // CSINC x15, x3, x4, EQ (false -> x4 + 1 = 8)
+        enc_csel(true, true, false, 0, 16, 3, 4),  // CSINV x16, x3, x4, EQ (false -> ~x4)
+        enc_csel(true, true, true, 0, 17, 3, 4),   // CSNEG x17, x3, x4, EQ (false -> -x4)
+    };
+    for (uint32_t w : int_insns) {
+        CHECK(disasm_a64(w).rfind(".word", 0) != 0);
+    }
+    const CpuState int_out = exec_reference(int_insns, in, false);
+    CHECK(int_out.x[10] == (in.x[1] >> 4));
+    CHECK(int_out.x[11] == static_cast<uint64_t>(static_cast<int64_t>(in.x[1]) >> 4));
+    CHECK(int_out.x[12] == ((in.x[1] >> 4) | (in.x[1] << 60)));
+    CHECK(int_out.x[13] == 72ull);
+    CHECK(int_out.x[14] == static_cast<uint64_t>(-14ll));
+    CHECK(int_out.x[15] == 8ull);
+    CHECK(int_out.x[16] == ~7ull);
+    CHECK(int_out.x[17] == static_cast<uint64_t>(-7ll));
+
+    // Exact ARM64 FEAT_FP16 FADD.8H / FSUB.8H lane tests:
+    // Lane 0: 1.5 (0x3e00) + 2.25 (0x4080) = 3.75 (0x4380); 1.5 - 2.25 = -0.75 (0xba00)
+    // Lane 1: +inf (0x7c00) + -inf (0xfc00) = 0x7e00 (ARM64 default NaN!); +inf - -inf = +inf (0x7c00)
+    // Lane 2: qNaN (0x7e12) op sNaN (0x7c05) -> sNaN wins & quieted (0x7e05)!
+    // Lane 3: sNaN1 (0x7c03) op sNaN2 (0x7c05) -> op1 sNaN wins & quieted (0x7e03)!
+    // Lane 4: 1.0 (0x3c00) op -sNaN (0xfc01) -> FSUB MUST NOT flip NaN sign -> 0xfe01!
+    // Lane 5: -0.0 (0x8000) + -0.0 (0x8000) = -0.0 (0x8000); -0.0 - -0.0 = +0.0 (0x0000)
+    // Lane 6: +0.0 (0x0000) + -0.0 (0x8000) = +0.0 (0x0000); +0.0 - -0.0 = +0.0 (0x0000)
+    // Lane 7: +inf (0x7c00) - +inf (0x7c00) = 0x7e00 (ARM64 default NaN!)
+    const uint16_t a_lanes[8] = {0x3e00u, 0x7c00u, 0x7e12u, 0x7c03u, 0x3c00u, 0x8000u, 0x0000u, 0x7c00u};
+    const uint16_t b_lanes[8] = {0x4080u, 0xfc00u, 0x7c05u, 0x7c05u, 0xfc01u, 0x8000u, 0x8000u, 0x7c00u};
+    CpuState fp_in{};
+    std::memcpy(fp_in.v[1], a_lanes, 16);
+    std::memcpy(fp_in.v[2], b_lanes, 16);
+    const std::vector<uint32_t> fp16_insns = {
+        enc_neon_f16_add_sub(false, 3, 1, 2),  // fadd v3.8h, v1.8h, v2.8h
+        enc_neon_f16_add_sub(true, 4, 1, 2),   // fsub v4.8h, v1.8h, v2.8h
+    };
+    CHECK(disasm_a64(fp16_insns[0]) == "fadd v3.8h, v1.8h, v2.8h");
+    CHECK(disasm_a64(fp16_insns[1]) == "fsub v4.8h, v1.8h, v2.8h");
+
+    const CpuState fp_out = exec_reference(fp16_insns, fp_in, false);
+    uint16_t add_got[8]{}, sub_got[8]{};
+    std::memcpy(add_got, fp_out.v[3], 16);
+    std::memcpy(sub_got, fp_out.v[4], 16);
+
+    const uint16_t add_exp[8] = {0x4380u, 0x7e00u, 0x7e05u, 0x7e03u, 0xfe01u, 0x8000u, 0x0000u, 0x7c00u};
+    const uint16_t sub_exp[8] = {0xba00u, 0x7c00u, 0x7e05u, 0x7e03u, 0xfe01u, 0x0000u, 0x0000u, 0x7e00u};
+    for (int k = 0; k < 8; k++) {
+        CHECK(add_got[k] == add_exp[k]);
+        CHECK(sub_got[k] == sub_exp[k]);
+    }
+
+#if defined(A64DIFF_WITH_DYNARMIC)
+    CpuState dyn_int{}, dyn_fp_strict{}, dyn_fp_canon{};
+    CHECK(exec_dynarmic(int_insns, in, NanMode::Strict, dyn_int));
+    CHECK(compare_states(int_out, dyn_int, NanMode::Strict).match);
+    CHECK(exec_dynarmic(fp16_insns, fp_in, NanMode::Strict, dyn_fp_strict));
+    CHECK(compare_states(fp_out, dyn_fp_strict, NanMode::Strict).match);
+    CHECK(exec_dynarmic(fp16_insns, fp_in, NanMode::Canonical, dyn_fp_canon));
+    CHECK(compare_states(fp_out, dyn_fp_canon, NanMode::Canonical).match);
+#endif
+#if defined(__aarch64__) && defined(__linux__)
+    CpuState sil_int{}, sil_fp{};
+    CHECK(exec_native_arm64(int_insns, in, sil_int));
+    CHECK(compare_states(int_out, sil_int, NanMode::Strict).match);
+    CHECK(exec_native_arm64(fp16_insns, fp_in, sil_fp));
+    CHECK(compare_states(fp_out, sil_fp, NanMode::Strict).match);
+#endif
+}
+
 }  // namespace
 
 int main() {
     test_bmi2_lsr64_regression_and_minimizer();
     test_arm64_fmin_signed_zero_and_fmaxnm_snan();
     test_canonical_vs_strict_nan_modes();
+    test_decoder_bitmasks_and_fp16_process_nans();
     test_trace_roundtrip_compact_size_and_fuzz_consistency();
-    std::printf("a64diff_test: PASS (all 4 suites)\n");
+    std::printf("a64diff_test: PASS (all 5 suites)\n");
     return 0;
 }

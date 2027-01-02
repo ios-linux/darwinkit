@@ -116,17 +116,16 @@ inline std::string disasm_a64(uint32_t w) {
     const uint32_t rm = (w >> 16) & 31u;
     const char p = (w >> 31) ? 'x' : 'w';
     if (w == 0xd503201fu) return "nop";
-    if ((w & 0x7fe0fc00u) == 0x1ac02000u) {
+    if ((w & 0x7fe0f000u) == 0x1ac02000u) {
         static const char *const kSh[4] = {"lslv", "lsrv", "asrv", "rorv"};
         std::snprintf(buf, sizeof buf, "%s %c%u, %c%u, %c%u", kSh[(w >> 10) & 3u], p, rd, p, rn, p, rm);
         return buf;
     }
-    if ((w & 0x7fe0fc00u) == 0x1ac00800u) {
+    if ((w & 0x7fe0f800u) == 0x1ac00800u) {
         std::snprintf(buf, sizeof buf, "%s %c%u, %c%u, %c%u", ((w >> 10) & 1u) ? "sdiv" : "udiv", p, rd, p, rn, p, rm);
         return buf;
     }
-    if ((w & 0x7f000000u) == 0x11000000u || (w & 0x7f000000u) == 0x51000000u ||
-        (w & 0x7f000000u) == 0x31000000u || (w & 0x7f000000u) == 0x71000000u) {
+    if ((w & 0x1f000000u) == 0x11000000u) {
         const bool sub = ((w >> 30) & 1u) != 0;
         const bool setf = ((w >> 29) & 1u) != 0;
         const uint32_t imm12 = (w >> 10) & 0xfffu;
@@ -139,26 +138,34 @@ inline std::string disasm_a64(uint32_t w) {
         std::snprintf(buf, sizeof buf, "%s%s %c%u, %c%u, %c%u", sub ? "sub" : "add", setf ? "s" : "", p, rd, p, rn, p, rm);
         return buf;
     }
-    if ((w & 0x1f200000u) == 0x0a000000u) {
-        static const char *const kLog[4] = {"and", "orr", "eor", "ands"};
-        std::snprintf(buf, sizeof buf, "%s %c%u, %c%u, %c%u", kLog[(w >> 29) & 3u], p, rd, p, rn, p, rm);
+    if ((w & 0x1f000000u) == 0x0a000000u) {
+        static const char *const kLog[8] = {"and", "bic", "orr", "orn", "eor", "eon", "ands", "bics"};
+        const uint32_t idx = (((w >> 29) & 3u) << 1) | ((w >> 21) & 1u);
+        std::snprintf(buf, sizeof buf, "%s %c%u, %c%u, %c%u", kLog[idx], p, rd, p, rn, p, rm);
         return buf;
     }
-    if ((w & 0x7f800000u) == 0x53000000u || (w & 0x7f800000u) == 0x13000000u) {
+    if ((w & 0x3f800000u) == 0x13000000u) {
         const bool is_s = ((w >> 30) & 1u) == 0;
         const uint32_t immr = (w >> 16) & 63u;
         const uint32_t imms = (w >> 10) & 63u;
         std::snprintf(buf, sizeof buf, "%s %c%u, %c%u, #%u, #%u", is_s ? "sbfm" : "ubfm", p, rd, p, rn, immr, imms);
         return buf;
     }
-    if ((w & 0x7fe08000u) == 0x1b000000u) {
+    if ((w & 0x7fe00000u) == 0x1b000000u) {
         const uint32_t ra = (w >> 10) & 31u;
         const bool msub = ((w >> 15) & 1u) != 0;
         std::snprintf(buf, sizeof buf, "%s %c%u, %c%u, %c%u, %c%u", msub ? "msub" : "madd", p, rd, p, rn, p, rm, p, ra);
         return buf;
     }
-    if ((w & 0x5fe00c00u) == 0x1a800000u) {
-        std::snprintf(buf, sizeof buf, "csel_family %c%u, %c%u, %c%u, cond=%u", p, rd, p, rn, p, rm, (w >> 12) & 15u);
+    if ((w & 0x3fe00800u) == 0x1a800000u) {
+        static const char *const kCs[4] = {"csel", "csinc", "csinv", "csneg"};
+        const uint32_t idx = (((w >> 30) & 1u) << 1) | ((w >> 10) & 1u);
+        std::snprintf(buf, sizeof buf, "%s %c%u, %c%u, %c%u, cond=%u", kCs[idx], p, rd, p, rn, p, rm, (w >> 12) & 15u);
+        return buf;
+    }
+    if ((w & 0x7ffffc00u) >= 0x5ac00000u && (w & 0x7ffffc00u) <= 0x5ac01400u) {
+        static const char *const k1[6] = {"rbit", "rev16", "rev32", "rev", "clz", "cls"};
+        std::snprintf(buf, sizeof buf, "%s %c%u, %c%u", k1[(w >> 10) & 7u], p, rd, p, rn);
         return buf;
     }
     if ((w & 0xffc00000u) == 0xf9400000u || (w & 0xffc00000u) == 0xf9000000u) {
@@ -170,7 +177,13 @@ inline std::string disasm_a64(uint32_t w) {
         std::snprintf(buf, sizeof buf, "fp_scalar v%u, v%u, v%u (raw=%08x)", rd, rn, rm, w);
         return buf;
     }
-    if ((w & 0x9f200400u) == 0x0e200400u || (w & 0x9f200400u) == 0x0e400400u) {
+    if ((w & 0xffe0fc00u) == 0x4e401400u || (w & 0xffe0fc00u) == 0x4ec01400u) {
+        std::snprintf(buf, sizeof buf, "%s v%u.8h, v%u.8h, v%u.8h", ((w >> 23) & 1u) ? "fsub" : "fadd", rd, rn, rm);
+        return buf;
+    }
+    if ((w & 0xffe0fc00u) == 0x4e20d400u || (w & 0xffe0fc00u) == 0x4ea0d400u ||
+        (w & 0xffe0fc00u) == 0x6e20dc00u || (w & 0xffe0fc00u) == 0x4ea08400u ||
+        (w & 0xffe0fc00u) == 0x6e201c00u) {
         std::snprintf(buf, sizeof buf, "neon_vec v%u, v%u, v%u (raw=%08x)", rd, rn, rm, w);
         return buf;
     }

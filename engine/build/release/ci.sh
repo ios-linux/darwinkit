@@ -55,7 +55,7 @@ collect)
 		(cd "$OUT/destdir" && find . ! -type l -perm /7022 -printf '%m %p\n') > "$P/modes" ;;
 	arm64jit)
 		cp -p "$OUT/build-arm64jit/libarm64jit.so" "$OUT/build-arm64jit/a64hugecopy" "$OUT/build-arm64jit/a64-aot-elf" "$P/"
-		[ -f "$OUT/build-arm64jit/libastcenc_avx2.so" ] && cp -p "$OUT/build-arm64jit/libastcenc_avx2.so" "$P/"
+		if [ -f "$OUT/build-arm64jit/libastcenc_avx2.so" ]; then cp -p "$OUT/build-arm64jit/libastcenc_avx2.so" "$P/"; fi
 		cp "$X/external/dynarmic/LICENSE.txt" "$P/licenses/dynarmic-LICENSE" ;;
 	mtlvk)
 		cp -p "$OUT/cargo-mtlvk/release/mtlvk" "$P/"
@@ -78,7 +78,7 @@ stage)
 		(cd "$OUT/destdir" && while read -r m f; do chmod "$m" "$f"; done) < "$P/modes" ;;
 	arm64jit)
 		mkdir -p "$L" && cp -p "$P/libarm64jit.so" "$P/a64hugecopy" "$P/a64-aot-elf" "$L/"
-		[ -f "$P/libastcenc_avx2.so" ] && cp -p "$P/libastcenc_avx2.so" "$L/"
+		if [ -f "$P/libastcenc_avx2.so" ]; then cp -p "$P/libastcenc_avx2.so" "$L/"; fi
 		;;
 	mtlvk) mkdir -p "$OUT/cargo-mtlvk/release" && cp -p "$P/mtlvk" "$OUT/cargo-mtlvk/release/" ;;
 	launcher) mkdir -p "$OUT/cargo-launcher/release" && cp -p "$P/x86sim" "$OUT/cargo-launcher/release/" ;;
