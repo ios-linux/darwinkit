@@ -977,6 +977,17 @@ class TestMegaWaveM8CIAndSupplyChain(unittest.TestCase):
             self.assertIn(required_token, rel_txt, f"release.yml missing required Wave P/Q token: {required_token!r}")
         # Deprecated actions/attest-sbom replaced by unified actions/attest (L15)
         self.assertNotIn("actions/attest-sbom@", rel_txt)
+        # SignPath must not set skip-decompress: 'true' on GitHub-wrapped artifact zips & must verify Authenticode (MEDIUM-1)
+        self.assertNotIn("skip-decompress: 'true'", rel_txt)
+        self.assertGreaterEqual(rel_txt.count("Get-AuthenticodeSignature"), 2)
+        # Cosign must sign SHA256SUMS BEFORE release-manifest.py generate so cosign_bundle_url is populated (LOW-1)
+        idx_cosign_sums = rel_txt.index("cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS")
+        idx_manifest_gen = rel_txt.index("engine/build/release/release-manifest.py generate")
+        idx_cosign_manifest = rel_txt.index(
+            "cosign sign-blob --yes --bundle dist/release-manifest.json.sigstore.json dist/release-manifest.json"
+        )
+        self.assertLess(idx_cosign_sums, idx_manifest_gen)
+        self.assertLess(idx_manifest_gen, idx_cosign_manifest)
 
     def test_wave_o2_to_t_workflows_actions_and_seam_d_contracts(self) -> None:
         # benchmark-abba.yml unified 150s ABBA + real fault/crash/oscillation/M3 env scrub + 0-fault gate (B3, L16)
@@ -992,13 +1003,31 @@ class TestMegaWaveM8CIAndSupplyChain(unittest.TestCase):
             "STRICT 0-FAULT GATE",
             "oscillation_events",
             "LP_NATIVE_VECTOR_WIDTH",
+            "LP_NUM_THREADS",
             "MTLVK_VRAM_TARGETS",
+            "MTLVK_DRAW_STATS",
+            "MTLVK_LOG_PASSES",
             "MTLVK_QUAD_DIAG",
+            "SIMFB_RING_LINUX",
+            "X86SIM_METAL",
             "count_dmesg_faults",
+            'data.get("guest_crashes"',
         ):
             self.assertIn(tok, abba_txt, f"benchmark-abba.yml missing {tok!r}")
 
-        # setup-toolchain supports cli-only, multi-tier cache with old-archive pruning, fail-closed xtool, and windows-11-arm detection (M12)
+        # Verify bench-sim-smoothness.py collects pre-delete guest CrashReporter logs (HIGH-2)
+        bench_mod = _load_module("bench_sim_smoothness_test", "scripts/bench-sim-smoothness.py")
+        with tempfile.TemporaryDirectory(prefix="dk-bench-crash-") as td:
+            crash_dir = Path(td) / "var" / "device-a64-abba-a1" / "data" / "Library" / "Logs" / "DiagnosticReports"
+            crash_dir.mkdir(parents=True)
+            (crash_dir / "SpringBoard-2026-01-01.ips").write_text('{"bug_type":"309"}\n', encoding="utf-8")
+            (crash_dir / "ignored.txt").write_text("not a crash\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"X86SIM_DATA": td}, clear=False):
+                found = bench_mod.collect_guest_crashes("abba-a1")
+            self.assertEqual(len(found), 1)
+            self.assertTrue(found[0].endswith("SpringBoard-2026-01-01.ips"))
+
+        # setup-toolchain supports cli-only, multi-tier cache with old-archive pruning, fail-closed xtool on Linux & Windows, and windows-11-arm detection (M12, LOW-2)
         st_data = yaml.safe_load((REPO_ROOT / "actions/setup-toolchain/action.yml").read_text(encoding="utf-8"))
         st_inputs = st_data["inputs"]
         for inp in (
@@ -1014,6 +1043,7 @@ class TestMegaWaveM8CIAndSupplyChain(unittest.TestCase):
         self.assertIn("actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830", st_txt)
         self.assertIn("windows-11-arm", st_txt)
         self.assertIn("has no xtool binary", st_txt)
+        self.assertIn(r"has no bin\xtool.exe binary", st_txt)
         self.assertIn('rm -f "$cache_dir"/darwinkit-cli-*.tar.zst', st_txt)
 
         # windows-release-ux.yml triggers on shim, pkgtools & win-tools (H7, PR #145 parity)
@@ -1027,15 +1057,16 @@ class TestMegaWaveM8CIAndSupplyChain(unittest.TestCase):
             self.assertIn("engine/tools/win-tools/**", paths)
         self.assertIn("engine/tools/win-tools/Cargo.toml", w6_txt)
 
-        # build-guest-shims.yml includes simstubd/simhw/libsimml/hotreload/simswt & scopes --stamp with --shims/--platforms (H8)
+        # build-guest-shims.yml includes simstubd/simhw/libsimml/hotreload/simswt, skips simswt under all without swiftc (HIGH-1) & scopes --stamp (H8)
         shims_txt = (REPO_ROOT / ".github/workflows/build-guest-shims.yml").read_text(encoding="utf-8")
         self.assertIn("engine/build/release/check-shim-freshness.py --stamp", shims_txt)
         self.assertIn("ios tvos watchos xros", shims_txt)
         for shim_name in ("simstubd", "simhw", "libsimml", "hotreload", "simswt"):
             self.assertIn(shim_name, shims_txt)
+        self.assertIn('[[ "$SHIMS" == "all" && "$t" == "simswt" && ! -x engine/sdks/swift-6.4.2/usr/bin/swiftc ]]', shims_txt)
         self.assertIn('--shims "${built_targets[@]}" --platforms "${built_platforms[@]}"', shims_txt)
 
-        # engine-ci.yml wires M4/M5/M6 Seam D Rust & C++ suites (H7)
+        # engine-ci.yml wires M1/M4/M5/M6 Seam D Rust & C/C++ suites (H7, MEDIUM-2, LOW-3)
         eci_txt = (REPO_ROOT / ".github/workflows/engine-ci.yml").read_text(encoding="utf-8")
         eci_data = yaml.safe_load(eci_txt)
         self.assertIn("cpp-frontier-tests", eci_data["jobs"])
@@ -1045,10 +1076,13 @@ class TestMegaWaveM8CIAndSupplyChain(unittest.TestCase):
             "engine/tools/cache-sidecar/Cargo.toml",
             "engine/linux/mlrt/Cargo.toml",
             "engine/tools/win-tools/Cargo.toml",
+            "engine/tests/fuzz/Cargo.toml",
             "engine/tests/arm64jit",
             "engine/tests/ipc_bench",
             "engine/tests/fuzz",
             "engine/linux/a64native",
+            "engine/tests/simhw/storekit_jws_test.c",
+            "engine/host/simhw/simhw_jws.c",
         ):
             self.assertIn(tok, eci_txt, f"engine-ci.yml missing Seam D path {tok!r}")
 
@@ -1067,7 +1101,7 @@ class TestMegaWaveM8CIAndSupplyChain(unittest.TestCase):
         self.assertIn("engine/tools/win-kernel/build-kernel.sh", w4_txt)
         self.assertIn("engine/tools/win-kernel/build-kernel.sh", w5_txt)
 
-        # arm64-silicon-verify.yml (E16 + E3 + E13 on ubuntu-24.04-arm + ubuntu-24.04) (B4, M10)
+        # arm64-silicon-verify.yml (E16 + E3 + E13 on ubuntu-24.04-arm + ubuntu-24.04) (B4, M10, HIGH-3)
         a64_txt = (REPO_ROOT / ".github/workflows/arm64-silicon-verify.yml").read_text(encoding="utf-8")
         a64_data = yaml.safe_load(a64_txt)
         self.assertEqual(a64_data["jobs"]["e16-a64diff-arm64-oracle"]["runs-on"], "ubuntu-24.04-arm")
@@ -1082,13 +1116,18 @@ class TestMegaWaveM8CIAndSupplyChain(unittest.TestCase):
         for tok in (
             "engine/build/submodules.sh --depth 1 --jobs 8 external/dynarmic",
             "-DA64DIFF_WITH_DYNARMIC=ON",
+            "^A64DIFF_WITH_DYNARMIC:BOOL=ON$",
             "oracle.bin",
             "--require-dynarmic",
-            "diff-report.json",
+            "diff-report-canonical.json",
+            "diff-report-strict.json",
             "engine/tools/a64diff",
             "engine/linux/a64native",
-            'a64native_microbench',
+            "a64native_microbench",
             '--json --out "$out_dir/e3-summary.json"',
+            "sud_gate_lt_3us",
+            "speedup_gate_ge_5x",
+            "checksum_match",
             "engine/tools/metalc/Cargo.toml",
             "darwinkit-metalc",
             "DKSV",

@@ -464,23 +464,34 @@ jobs:
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'windows-portable-zip' }}
           github-artifact-id: ${{ steps.upload_win_bundle.outputs.artifact-id }}
           wait-for-completion: 'true'
-          skip-decompress: 'true'
           output-artifact-directory: D:\dk-rel\signed-raw
 
-      - name: Normalize & verify SignPath-signed Windows x86_64 zip
+      - name: Normalize & verify SignPath-signed Windows x86_64 zip (Authenticode Valid)
         if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $verPlain = $env:REL_TAG.TrimStart('v')
           $dstDir = 'D:\dk-rel\signed'
-          if (Test-Path $dstDir) { Remove-Item -Recurse -Force $dstDir }
-          New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+          $verifyDir = 'D:\dk-rel\signed-verify'
+          foreach ($d in @($dstDir, $verifyDir)) {
+            if (Test-Path $d) { Remove-Item -Recurse -Force $d }
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+          }
           $signedZip = Get-ChildItem -Path 'D:\dk-rel\signed-raw' -Recurse -File -Filter '*.zip' | Select-Object -First 1
           if (-not $signedZip) { throw "SignPath did not produce a signed .zip under D:\dk-rel\signed-raw" }
           $target = Join-Path $dstDir "darwinkit-${verPlain}-windows-x86_64.zip"
           Copy-Item -Force $signedZip.FullName $target
-          Write-Host "Normalized SignPath-signed Windows x86_64 bundle: $target"
+          Expand-Archive -Path $target -DestinationPath $verifyDir -Force
+          $dkExe = Join-Path $verifyDir 'bin\darwinkit.exe'
+          if (-not (Test-Path $dkExe)) { throw "Signed x86_64 zip missing bin\darwinkit.exe" }
+          $sig = Get-AuthenticodeSignature -FilePath $dkExe
+          Write-Host "x86_64 Authenticode Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            throw "SignPath x86_64 Authenticode verification failed: Status=$($sig.Status) ($($sig.StatusMessage))"
+          }
+          Remove-Item -Recurse -Force $verifyDir
+          Write-Host "Normalized & verified SignPath-signed Windows x86_64 bundle: $target"
 
       - name: Upload SignPath-signed Windows x86_64 bundle
         if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
@@ -638,10 +649,9 @@ jobs:
           artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIG_SLUG || 'windows-portable-zip' }}
           github-artifact-id: ${{ steps.upload_win_arm64.outputs.artifact-id }}
           wait-for-completion: 'true'
-          skip-decompress: 'true'
           output-artifact-directory: ${{ runner.temp }}/win-arm64-signed-raw
 
-      - name: Normalize & verify SignPath-signed Windows ARM64 zip
+      - name: Normalize & verify SignPath-signed Windows ARM64 zip (Authenticode Valid)
         if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
         shell: pwsh
         run: |
@@ -649,13 +659,25 @@ jobs:
           $verPlain = $env:REL_TAG.TrimStart('v')
           $rawDir = Join-Path $env:RUNNER_TEMP 'win-arm64-signed-raw'
           $dstDir = Join-Path $env:RUNNER_TEMP 'win-arm64-signed'
-          if (Test-Path $dstDir) { Remove-Item -Recurse -Force $dstDir }
-          New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'win-arm64-signed-verify'
+          foreach ($d in @($dstDir, $verifyDir)) {
+            if (Test-Path $d) { Remove-Item -Recurse -Force $d }
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+          }
           $signedZip = Get-ChildItem -Path $rawDir -Recurse -File -Filter '*.zip' | Select-Object -First 1
           if (-not $signedZip) { throw "SignPath did not produce a signed .zip under $rawDir" }
           $target = Join-Path $dstDir "darwinkit-${verPlain}-windows-arm64.zip"
           Copy-Item -Force $signedZip.FullName $target
-          Write-Host "Normalized SignPath-signed Windows ARM64 bundle: $target"
+          Expand-Archive -Path $target -DestinationPath $verifyDir -Force
+          $dkExe = Join-Path $verifyDir 'bin\darwinkit.exe'
+          if (-not (Test-Path $dkExe)) { throw "Signed ARM64 zip missing bin\darwinkit.exe" }
+          $sig = Get-AuthenticodeSignature -FilePath $dkExe
+          Write-Host "ARM64 Authenticode Status=$($sig.Status) Signer=$($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') {
+            throw "SignPath ARM64 Authenticode verification failed: Status=$($sig.Status) ($($sig.StatusMessage))"
+          }
+          Remove-Item -Recurse -Force $verifyDir
+          Write-Host "Normalized & verified SignPath-signed Windows ARM64 bundle: $target"
 
       - name: Upload SignPath-signed Windows ARM64 Plane 1 bundle
         if: ${{ vars.SIGNPATH_PROJECT_SLUG != '' }}
@@ -944,7 +966,11 @@ jobs:
           upload-artifact: false
           upload-release-assets: false
 
-      - name: Verify release assets, build SHA256SUMS, emit artifact SBOMs & release-manifest.json
+      - name: Install Cosign for keyless OIDC signing
+        if: steps.prep.outputs.fast_promote != 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Verify release assets, build SHA256SUMS, emit artifact SBOMs, Cosign-sign & build release-manifest.json
         env:
           WANT_PUBLISH: ${{ (github.event_name == 'push' || inputs.publish) && 'true' || 'false' }}
         run: |
@@ -1001,7 +1027,16 @@ jobs:
               echo "SHA_SIM=$SHA_SIM"
             } >> "$GITHUB_ENV"
 
-            # 4. Emit and locally verify atomic release-manifest.json via M3 engine/build/release/release-manifest.py
+            # 4. Keyless Cosign OIDC sign SHA256SUMS BEFORE generating release-manifest.json so cosign_bundle_url is populated
+            identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
+            cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
+            cosign verify-blob \
+              --bundle dist/SHA256SUMS.sigstore.json \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              dist/SHA256SUMS
+
+            # 5. Emit and locally verify atomic release-manifest.json via M3 engine/build/release/release-manifest.py
             if [[ -f engine/build/release/release-manifest.py ]]; then
               python3 engine/build/release/release-manifest.py generate \
                 --tag "$TAG" \
@@ -1045,6 +1080,14 @@ jobs:
           PY
             fi
             test -s dist/release-manifest.json
+
+            # 6. Keyless Cosign OIDC sign & verify release-manifest.json
+            cosign sign-blob --yes --bundle dist/release-manifest.json.sigstore.json dist/release-manifest.json
+            cosign verify-blob \
+              --bundle dist/release-manifest.json.sigstore.json \
+              --certificate-identity "$identity" \
+              --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+              dist/release-manifest.json
           fi
           cat dist/SHA256SUMS
 
@@ -1094,28 +1137,6 @@ jobs:
             echo "- \`$SIMROOTFS\`: \`$SHA_SIM\`"
             echo "- Fast-path draft promotion: \`$FAST_PROMOTE\`"
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Install Cosign for keyless OIDC signing
-        if: steps.prep.outputs.fast_promote != 'true'
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
-      - name: Sign SHA256SUMS & release-manifest.json with keyless Cosign OIDC
-        if: steps.prep.outputs.fast_promote != 'true'
-        run: |
-          set -euo pipefail
-          cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
-          cosign sign-blob --yes --bundle dist/release-manifest.json.sigstore.json dist/release-manifest.json
-          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@${GITHUB_REF}"
-          cosign verify-blob \
-            --bundle dist/SHA256SUMS.sigstore.json \
-            --certificate-identity "$identity" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            dist/SHA256SUMS
-          cosign verify-blob \
-            --bundle dist/release-manifest.json.sigstore.json \
-            --certificate-identity "$identity" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            dist/release-manifest.json
 
       - name: Attest SLSA Level 3 build provenance over unified SHA256SUMS
         if: steps.prep.outputs.fast_promote != 'true'

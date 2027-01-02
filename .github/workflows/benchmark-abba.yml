@@ -287,16 +287,22 @@ jobs:
 
             echo "::group::ABBA Leg $leg_id (arm=$arm label=$arm_label direct=${direct_val:-none} mtlvk_diag=none)"
             dmesg_before=$(count_dmesg_faults)
-            # Scrub renderer/instrumentation env vars between legs so Arm A and Arm B stay strictly isolated
+            # Scrub all M3 renderer/instrumentation env vars between legs so Arm A and Arm B stay strictly isolated
             env \
               -u X86SIM_DIRECT_VKMTL \
               -u LP_NATIVE_VECTOR_WIDTH \
+              -u LP_NUM_THREADS \
               -u MTLVK_VRAM_TARGETS \
               -u MTLVK_VRAM_MIN_PIXELS \
               -u MTLVK_TIMING \
+              -u MTLVK_DRAW_STATS \
+              -u MTLVK_LOG_PASSES \
               -u X86SIM_VKMTL_PROBE_CAPS \
               -u MTLVK_QUAD_DIAG \
               -u SIMFB_FILE_WRITE \
+              -u SIMFB_RING \
+              -u SIMFB_RING_LINUX \
+              -u X86SIM_METAL \
               -u X86SIM_OS_LOG \
               -u X86SIM_A64_PERFMAP \
               ${direct_val:+X86SIM_DIRECT_VKMTL="$direct_val"} \
@@ -315,8 +321,8 @@ jobs:
             dmesg_delta=$(( dmesg_after > dmesg_before ? dmesg_after - dmesg_before : 0 ))
             printf '%s\n' "$dmesg_delta" > "$OUT_DIR/leg-${leg_id}.dmesg_faults"
 
-            # Count any guest CrashReporter .ips / .crash reports left under this leg's isolated data root
-            crash_count=$(find "$arm_data" -path '*/Library/Logs/DiagnosticReports/*' \( -name '*.ips' -o -name '*.crash' \) 2>/dev/null | wc -l || true)
+            # Secondary post-run scan for any residual CrashReporter files (primary count is captured pre-delete in leg JSON)
+            crash_count=$(find "$arm_data" \( -path '*/Library/Logs/DiagnosticReports/*' -o -path '*/Library/Logs/CrashReporter/*' \) \( -name '*.ips' -o -name '*.crash' \) 2>/dev/null | wc -l || true)
             printf '%s\n' "${crash_count:-0}" > "$OUT_DIR/leg-${leg_id}.crashes"
 
             rm -rf "$arm_data" "$arm_cache"
@@ -339,7 +345,9 @@ jobs:
               data = json.loads(p.read_text(encoding="utf-8"))
               dmesg_f = int((out_dir / f"leg-{leg_id}.dmesg_faults").read_text(encoding="utf-8").strip() or "0")
               crashes_file = out_dir / f"leg-{leg_id}.crashes"
-              guest_crashes = int(crashes_file.read_text(encoding="utf-8").strip() or "0") if crashes_file.is_file() else 0
+              post_crashes = int(crashes_file.read_text(encoding="utf-8").strip() or "0") if crashes_file.is_file() else 0
+              json_crashes = int(data.get("guest_crashes", 0) or 0)
+              guest_crashes = max(json_crashes, post_crashes)
 
               # Inspect BOTH cadence_1x and cadence_fast for renderer faults, oscillation, swipe errors, and frozen output
               total_r_faults = 0

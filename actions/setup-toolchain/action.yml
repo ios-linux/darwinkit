@@ -756,8 +756,11 @@ runs:
           if (Test-Path $dkExe) {
             Add-Content -Path $env:GITHUB_ENV -Value "DARWINKIT_BIN=$dkExe"
           }
-          if (($env:INSTALL_XTOOL -eq 'true') -and (Test-Path (Join-Path $winBundleBin 'xtool.exe'))) {
+          if ($env:INSTALL_XTOOL -eq 'true') {
             $xt = Join-Path $winBundleBin 'xtool.exe'
+            if (-not (Test-Path $xt)) {
+              throw "$bundleZipName has no bin\xtool.exe binary (required by install_xtool=true)"
+            }
             Add-Content -Path $env:GITHUB_ENV -Value "XTOOL_BIN=$xt"
             & $xt --version
             if ($LASTEXITCODE -ne 0) { throw "xtool.exe --version failed" }

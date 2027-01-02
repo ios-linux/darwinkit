@@ -146,6 +146,8 @@ jobs:
           cmake -S engine/tools/a64diff -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DA64DIFF_WITH_DYNARMIC=ON
+          grep -q '^A64DIFF_WITH_DYNARMIC:BOOL=ON$' "$bdir/CMakeCache.txt" \
+            || { echo "::error::CMakeCache.txt did not enable A64DIFF_WITH_DYNARMIC=ON"; exit 1; }
           ninja -C "$bdir" -j"$(nproc)"
           ctest --test-dir "$bdir" --output-on-failure
 
@@ -156,7 +158,7 @@ jobs:
           mkdir -p "$out_dir"
           # Time ONLY actual differential verification (after apt-get, submodules, cmake, ninja & ctest)
           t0=$(date +%s)
-          "$bin" verify --trace "$oracle_dir/oracle.bin" --require-dynarmic --nan-mode canonical --out "$out_dir/diff-report.json" \
+          "$bin" verify --trace "$oracle_dir/oracle.bin" --require-dynarmic --nan-mode canonical --out "$out_dir/diff-report-canonical.json" \
             | tee "$out_dir/a64diff-canonical.log"
           "$bin" verify --trace "$oracle_dir/oracle.bin" --require-dynarmic --nan-mode strict --out "$out_dir/diff-report-strict.json" \
             | tee "$out_dir/a64diff-strict.log"
@@ -213,7 +215,27 @@ jobs:
             cp "$out_dir/e3-stdout.json" "$out_dir/e3-summary.json"
           fi
           test -s "$out_dir/e3-summary.json"
-          cat "$out_dir/e3-summary.json" >> "$GITHUB_STEP_SUMMARY"
+          # Strictly enforce E3 ARM64 performance & correctness gates (microbench exits 0 even if perf gates fail!)
+          python3 - "$out_dir/e3-summary.json" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, pathlib, sys
+          d = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          print("## E3 a64native ARM64 Micro-Runner Gate\n")
+          print(f"- Summary: `{json.dumps(d)}`")
+          failures = []
+          if d.get("checksum_match") is not True:
+              failures.append(f"checksum_match={d.get('checksum_match')!r} != True")
+          if d.get("speedup_gate_ge_5x") is not True:
+              failures.append(f"speedup_gate_ge_5x={d.get('speedup_gate_ge_5x')!r} (speedup_x={d.get('speedup_x')})")
+          if d.get("sud_supported") is not True:
+              failures.append(f"sud_supported={d.get('sud_supported')!r} != True on ubuntu-24.04-arm")
+          if d.get("sud_correct") is not True:
+              failures.append(f"sud_correct={d.get('sud_correct')!r} != True")
+          if d.get("sud_gate_lt_3us") is not True:
+              failures.append(f"sud_gate_lt_3us={d.get('sud_gate_lt_3us')!r} (sud_median_us={d.get('sud_median_us')})")
+          if failures:
+              sys.exit("E3 a64native gate FAILED: " + "; ".join(failures))
+          print("E3 a64native ARM64 gates PASSED (checksum_match, speedup >= 5x, SUD supported/correct/< 3us).")
+          PY
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

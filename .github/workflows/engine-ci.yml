@@ -146,10 +146,11 @@ jobs:
             engine/tools/cache-sidecar/target
             engine/tools/win-tools/target
             engine/linux/mlrt/target
-          key: ci-frontier-crates-${{ runner.os }}-${{ hashFiles('engine/tools/metalc/Cargo.*', 'engine/tools/cache-sidecar/Cargo.*', 'engine/tools/win-tools/Cargo.*', 'engine/linux/mlrt/Cargo.*') }}
+            engine/tests/fuzz/target
+          key: ci-frontier-crates-${{ runner.os }}-${{ hashFiles('engine/tools/metalc/Cargo.*', 'engine/tools/cache-sidecar/Cargo.*', 'engine/tools/win-tools/Cargo.*', 'engine/linux/mlrt/Cargo.*', 'engine/tests/fuzz/Cargo.*') }}
           restore-keys: |
             ci-frontier-crates-${{ runner.os }}-
-      - name: Run darwinkit-metalc, darwinkit-cache, win-tools & mlrt unit tests
+      - name: Run darwinkit-metalc, darwinkit-cache, win-tools, mlrt & Rust fuzz smoke unit tests
         run: |
           set -euo pipefail
           tested=0
@@ -157,7 +158,8 @@ jobs:
             engine/tools/metalc/Cargo.toml \
             engine/tools/cache-sidecar/Cargo.toml \
             engine/tools/win-tools/Cargo.toml \
-            engine/linux/mlrt/Cargo.toml
+            engine/linux/mlrt/Cargo.toml \
+            engine/tests/fuzz/Cargo.toml
           do
             if [[ -f "$manifest" ]]; then
               echo "::group::cargo test $manifest"
@@ -171,7 +173,7 @@ jobs:
           echo "Tested $tested frontier Rust crates."
 
   cpp-frontier-tests:
-    # CTest suites for Wave O2/R/T C/C++ suites (arm64jit, ipc_bench, fuzz --smoke, a64native, a64diff)
+    # CTest & ASan/UBSan C/C++ suites for Wave O2/R/S/T (arm64jit, ipc_bench, fuzz --smoke, a64native, a64diff, simhw storekit_jws)
     if: github.event.action != 'labeled' || github.event.label.name == 'appimage'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -181,7 +183,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - name: Run standalone C/C++ CTest suites (arm64jit, ipc_bench, fuzz, a64native, a64diff)
+      - name: Run standalone C/C++ CTest & ASan/UBSan suites (arm64jit, ipc_bench, fuzz, a64native, a64diff, simhw)
         run: |
           set -euo pipefail
           suites=()
@@ -196,20 +198,34 @@ jobs:
               suites+=("$dir")
             fi
           done
-          if (( ${#suites[@]} == 0 )); then
-            echo "::notice::No standalone Wave R/T CMake test suites present on this branch yet."
+          has_simhw="false"
+          if [[ -f engine/tests/simhw/storekit_jws_test.c && -f engine/host/simhw/simhw_jws.c ]]; then
+            has_simhw="true"
+          fi
+          if (( ${#suites[@]} == 0 )) && [[ "$has_simhw" != "true" ]]; then
+            echo "::notice::No standalone Wave R/S/T C/C++ test suites present on this branch yet."
             exit 0
           fi
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
-          for dir in "${suites[@]}"; do
-            bdir="$RUNNER_TEMP/ctest-$(basename "$dir")"
-            echo "::group::CTest $dir"
-            cmake -S "$dir" -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
-            ninja -C "$bdir" -j"$(nproc)"
-            ctest --test-dir "$bdir" --output-on-failure
+          if (( ${#suites[@]} > 0 )); then
+            sudo apt-get -o Acquire::Retries=3 update -qq
+            sudo apt-get -o DPkg::Lock::Timeout=60 install -y -qq --no-install-recommends cmake ninja-build clang >/dev/null
+            for dir in "${suites[@]}"; do
+              bdir="$RUNNER_TEMP/ctest-$(basename "$dir")"
+              echo "::group::CTest $dir"
+              cmake -S "$dir" -B "$bdir" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+              ninja -C "$bdir" -j"$(nproc)"
+              ctest --test-dir "$bdir" --output-on-failure
+              echo "::endgroup::"
+            done
+          fi
+          if [[ "$has_simhw" == "true" ]]; then
+            echo "::group::simhw storekit_jws_test (ASan+UBSan)"
+            cc -std=c11 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined \
+              -o "$RUNNER_TEMP/storekit_jws_test" \
+              engine/tests/simhw/storekit_jws_test.c engine/host/simhw/simhw_jws.c -lm
+            "$RUNNER_TEMP/storekit_jws_test"
             echo "::endgroup::"
-          done
+          fi
 
   mdns-wire-avahi:
     # ios-linux/ios-on-linux#17: the phone's Bonjour on the host's network (X86SIM_MDNS_WIRE), both ways, against a real

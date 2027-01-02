@@ -116,6 +116,10 @@ jobs:
                 echo "::notice::Skipping '$t' ($p): target not yet registered in engine/build/mac-build-arm64-shims.sh"
                 continue
               fi
+              if [[ "$SHIMS" == "all" && "$t" == "simswt" && ! -x engine/sdks/swift-6.4.2/usr/bin/swiftc ]]; then
+                echo "::notice::Skipping 'simswt' ($p): Linux Swift 6.4.2 toolchain not staged at engine/sdks/swift-6.4.2/usr/bin/swiftc"
+                continue
+              fi
               # pairsimhost is iOS + watchOS only; mtlprobe is committed for ios/tvos/watchos
               if [[ "$t" == "pairsimhost" && "$p" != "ios" && "$p" != "watchos" ]]; then
                 continue
